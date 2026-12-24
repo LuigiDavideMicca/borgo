@@ -561,7 +561,7 @@ func TestLoginReplacesAnExistingSession(t *testing.T) {
 func TestAuthed(t *testing.T) {
 	t.Setenv("SESSION_SECRET", "test-secret-long-enough-to-be-a-key")
 	handler := Authed(func(w http.ResponseWriter, r *http.Request) {
-		WriteJSON(w, http.StatusOK, map[string]bool{"ok": true})
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 	})
 
 	w := httptest.NewRecorder()

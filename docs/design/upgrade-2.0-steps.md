@@ -1,6 +1,17 @@
-# Upgrade steps for 2.0
+# What `borgo upgrade` does for 2.0
 
-What `borgo upgrade` does for each break of 2.0: how it finds the places a break applies, and the rewrite it makes there, or the step it leaves for a person with the file and the line. One heading per area; every break listed in [upgrading](../upgrading.md#20) has a row.
+One row per break of 2.0, for the `borgo upgrade` command to be written from: how the old form is found in an app, and what the command does about it — the rewrite, where it is mechanical, or the line it prints for a person, by file and line. [Upgrading](../upgrading.md#20) is the same list said to people; a break that is in one and not in the other is a bug.
+
+Not written yet: the command itself. This page is its specification.
+
+## Tightened defaults and conventions
+
+| Break | Detection | Rewrite | Left for a person |
+|---|---|---|---|
+| An app that uses sessions refuses a production boot without `SESSION_SECRET` | After `borgogen` has run, `api/borgo.gen.go` contains `UsesSessions(`; and none of `.env`, `.env.production`, the compose file, `fly.toml` or the unit `borgo deploy init` wrote names `SESSION_SECRET` | None: a key is not something a command writes into a deployment. In a scaffold with no `.env` at all, offer to write one with a fresh key, as `create-borgo` does | "This app uses sessions (*the place `UsesSessions` names*): set `SESSION_SECRET` (`openssl rand -base64 48`) wherever it is deployed, or the boot refuses." Also: any `_test.go` that calls `borgo.ServeContext` or `borgo.CheckEnv` without a `t.Setenv("SESSION_SECRET"`, by file and line |
+| The CSRF check is on under `borgo dev` | (a) a `.tsx` under `pages/`, `islands/` or `lib/` with a `<form` whose `method` is `post` (any case) and no `<CsrfField` between it and its `</form>`; (b) a call `fetch(` whose first argument is a string or template starting `/api` and whose options name a `method` other than `GET`/`HEAD`; (c) `BORGO_CSRF=1` in a script of `package.json` or a `.env*` file | (a) insert `<CsrfField />` as the first child of the form and add the import from `borgo-framework`; (b) rename `fetch` to `apiFetch` and add the import; (c) remove the assignment | A `<form>` built by a component of the app's own (the tag is not in the file that sets `method`), a `fetch` whose address or method is computed, and any shell or test script that posts to the dev server with a cookie jar: listed by file and line |
+| `borgo.WriteJSON` is removed | A selector `X.WriteJSON` in any `.go` file of the app's module, where `X` is the name the file imports `github.com/LuigiDavideMicca/borgo` under (what `borgogen`'s `refuseRemoved` finds, syntax only) | Rename the selector to `X.JSON`; arguments unchanged. `gofmt` the file | Nothing: the bridge read both names alike, so `.borgo/api-types.d.ts` does not change |
+| Tailwind is decided by the first import of `style.css`; `--tailwind` does nothing | (a) `--tailwind` in a script of `package.json`, a `Dockerfile`, a CI file or a unit; (b) `style.scss` and a `style.css` that imports `tailwindcss` both in the app root; (c) a `style.css` with no `style.scss` beside it whose first import is not `tailwindcss` (the test is `importsTailwind` in `packages/borgo/src/build.ts`) | (a) remove the flag from `package.json` scripts. (c) when the file has `@import "tailwindcss"` further down: move that line above the other imports. (b) when a script of `package.json` had `--tailwind` before step (a): the app is Tailwind's, delete `style.scss` after showing it | (a) the flag in files other than `package.json`, by file and line. (b) with no script that had the flag: which of the two stylesheets to delete. (c) with no Tailwind import anywhere in the file: add the import, or rename to `style.scss` |
 
 ## Typed bridge
 

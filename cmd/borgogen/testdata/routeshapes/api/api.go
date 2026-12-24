@@ -178,7 +178,7 @@ func kDefer(w http.ResponseWriter, r *http.Request) {
 
 //borgo:route GET /api/k2-deferrefusal
 func k2(w http.ResponseWriter, r *http.Request) {
-	defer func() { borgo.WriteJSON(w, 200, Thing{}) }()
+	defer func() { borgo.JSON(w, 200, Thing{}) }()
 	w.WriteHeader(202)
 }
 

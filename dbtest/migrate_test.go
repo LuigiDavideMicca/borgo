@@ -42,6 +42,9 @@ func tables(t *testing.T, b backend, db *sql.DB) string {
 		rows.Scan(&n)
 		names = append(names, n)
 	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
 	sort.Strings(names)
 	return strings.Join(names, ",")
 }

@@ -97,17 +97,6 @@ func validatePattern(by, pattern, file string, line int) {
 	patternCheck.Handle(pattern, http.NotFoundHandler())
 }
 
-// WriteJSON writes v as a JSON response with the given status code.
-//
-// Deprecated: use JSON, which is the same call with the response's type
-// visible to borgogen: borgo.JSON(w, status, v) writes exactly what this
-// does, and a v of interface type infers what this took. For a refusal that
-// must stay out of a route's type, use Error. WriteJSON keeps working, and
-// borgogen keeps reading it, until 2.0.
-func WriteJSON(w http.ResponseWriter, status int, v any) {
-	writeJSON(w, status, v)
-}
-
 // the buffers writeJSON encodes into. A response's bytes are copied by
 // whatever writes them, so the buffer is free again once Write has returned
 var jsonBuffers sync.Pool
@@ -1234,10 +1223,16 @@ func CheckEnv() error {
 	secret := os.Getenv("SESSION_SECRET")
 	switch {
 	case secret == "":
-		// said at the first session USE instead (sessionSecret): an app
-		// with no sessions was warned at every boot about routes it does
-		// not have. the short-key case below stays a boot refusal - a weak
-		// key is a mistake, not an omission
+		// an app with no sessions is not told of routes it does not have.
+		// One that has them - borgogen saw the use in api/, or the app said
+		// so with UsesSessions - is refused here in production since 2.0,
+		// and warned under borgo dev. Anything neither saw still learns at
+		// the first session use (sessionSecret). the short-key case below
+		// is a boot refusal for everybody - a weak key is a mistake, not an
+		// omission
+		if err := sessionsWithoutSecret(); err != nil {
+			return err
+		}
 	case len(secret) < sessionSecretMinLen:
 		return fmt.Errorf(
 			"borgo: SESSION_SECRET is %d bytes; it must be at least %d (openssl rand -base64 48). "+

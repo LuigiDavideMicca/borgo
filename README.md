@@ -32,7 +32,7 @@ Every position above is argued, with its bill attached, in [why borgo works this
 
 ## Quickstart
 
-Prerequisites: [Bun](https://bun.sh) >= 1.5.0, [Go](https://go.dev) >= 1.27.4. Apps use React 19.3 or newer.
+Prerequisites: [Bun](https://bun.sh) >= 1.5.0, [Go](https://go.dev) >= 1.27.5. Apps use React 19.3.1 or newer.
 
 ```bash
 bunx create-borgo@latest my-app
@@ -165,7 +165,7 @@ func init() {
 
 ### Dev experience
 
-`borgo dev` keeps the browser hot: component and hook edits apply through react-refresh with state intact, styles recompile and swap in place (`style.scss` by default, Tailwind v4 behind the opt-in `--tailwind` flag), Go changes rebuild the binary and reload once the new API answers, and a broken build keeps serving the error overlay instead of taking the port down. When something is off, `borgo doctor` diagnoses the environment — bun and go versions, the bun shim on `PATH`, docker, the two ports and who holds them, disk space, generated types, dependencies, write access — with a one-line fix beside each failing check. Deep dive: [dev experience](docs/dev-experience.md); stuck? [FAQ and troubleshooting](docs/faq-and-troubleshooting.md).
+`borgo dev` keeps the browser hot: component and hook edits apply through react-refresh with state intact, styles recompile and swap in place (`style.scss` by default, Tailwind v4 for a `style.css` that begins with `@import "tailwindcss"`), Go changes rebuild the binary and reload once the new API answers, and a broken build keeps serving the error overlay instead of taking the port down. When something is off, `borgo doctor` diagnoses the environment — bun and go versions, the bun shim on `PATH`, docker, the two ports and who holds them, disk space, generated types, dependencies, write access — with a one-line fix beside each failing check. Deep dive: [dev experience](docs/dev-experience.md); stuck? [FAQ and troubleshooting](docs/faq-and-troubleshooting.md).
 
 ### Security
 
@@ -194,12 +194,14 @@ cmd/borgogen            go: static analysis codegen for the typed bridge and rou
                         so go.mod requires golang.org/x/tools - a build-time tool that never links into
                         your api binary, which is why "zero deps" means zero *runtime* deps
 examples/tasks          demo app: tasks crud with gorm + sqlite, sse, websockets, islands, deferred hydration
-docs/                   getting started, then deep dives: pages, typed bridge, client nav, realtime,
-                        auth, middleware, database, environment, security, dev experience, pwa,
-                        deploy, performance, faq; api reference and the 0.30 upgrade guide
+docs/                   getting started, then one page per subject: pages, typed bridge, client nav,
+                        realtime, auth, middleware, database, migrations, jobs, cron, storage,
+                        environment, security, content, i18n, images, fonts, sitemaps and feeds,
+                        social cards, theme, sites, client entries, pwa, testing, dev experience,
+                        deploy, cdn, mirror, performance, faq; api reference, stability, upgrading
 ```
 
-Commands (in an app): `borgo dev` (both servers, watch, fast refresh), `borgo build` (client assets in `public/assets/`, Go binary in `dist/`), `borgo start` (run from build output, supervising both processes on one host), `borgo export` (static site in `dist/site/`), `borgo deploy init <caddy|nginx|systemd|compose>` (deploy configs), `borgo pwa init` (the installed app and its service worker), `borgo doctor` (environment diagnosis). Ports via `PORT` (the public port the Go binary answers, 3000) and `API_PORT` (Go's internal listener, 3501, loopback-only under `borgo start` and `borgo dev`); the render service takes a free loopback port each boot (`BORGO_RENDER_PORT` pins one).
+Commands (in an app): `borgo dev` (both servers, watch, fast refresh), `borgo build` (client assets in `public/assets/`, Go binary in `dist/`), `borgo start` (run from build output, supervising both processes on one host), `borgo export` (static site in `dist/site/`), `borgo mirror` (the Go binary alone, as a cache in front of another server's app), `borgo deploy init <caddy|nginx|systemd|compose|fly|cloudrun>` (deploy configs), `borgo pwa init` (the installed app and its service worker), `borgo migrate` (the app's SQL migrations: `status` and `up`), `borgo font` (fonts downloaded into `fonts/`), `borgo i18n check` (the message files against each other), `borgo indexnow` (changed addresses told to search engines), `borgo check` (a production build read as a crawler and a phone read it), `borgo routes` (every page and API route, how it is served and what it ships), `borgo doctor` (environment diagnosis). The [CLI reference](docs/dev-experience.md#cli-reference) has the flags. Ports via `PORT` (the public port the Go binary answers, 3000) and `API_PORT` (Go's internal listener, 3501, loopback-only under `borgo start` and `borgo dev`); the render service takes a free loopback port each boot (`BORGO_RENDER_PORT` pins one).
 
 ### Deploying
 
@@ -299,9 +301,9 @@ Everything here is a deliberate choice, with the reason attached:
 - **No React Server Components.** Loaders returning serialized props are the model: they cover data-on-the-server with a runtime small enough to read. RSC needs deep bundler/runtime integration that would be most of the framework's weight for one feature — [the argument, its costs, and what would reopen it](docs/why.md#why-no-react-server-components).
 - **No edge or function targets.** borgo is a process that stays up while it is used: a box of yours, or a container a platform [stops when idle](docs/deploy.md#switched-off-when-idle-fly-cloud-run), and never one invocation per request. Pages that declare `revalidate` are rendered once and shared with on-demand invalidation from Go — ISR economics without the edge — and `borgo export` covers the fully static case.
 - **Images of the app only, made at build.** The images of [`images/`](docs/images.md) are made into AVIF, WebP and their own kind at a ladder of widths and shown by `<Image>` as a `<picture>`; a picture of `public/`, of `images/` or of the app's store named at run time is resized by [`/_image`](docs/images.md#a-picture-named-at-run-time) when `images.ts` turns it on, at a width of the list and nothing else; one from another host is never fetched. Fonts get the same treatment as files of the app: [`fonts.ts`](docs/fonts.md) serves the files you give it under hashed names, preloads them and fits a fallback to them, and converts or subsets nothing.
-- **No plugin system.** The framework is small enough that the extension mechanism is reading the source and changing it.
+- **No plugin system for the framework.** The framework is small enough that the extension mechanism is reading the source and changing it. The one place a plugin is taken is the build of the browser code: [`client.config.ts`](docs/client-entries.md#plugins-clientconfigts) hands Bun bundler plugins to it, which is how a `.vue` or `.svelte` component is compiled.
 - **Loader data is not streamed on client navigations** — one JSON payload, fetched in parallel with the route chunk (and usually prefetched on hover). Streaming applies to initial SSR, where it matters most.
-- **Auth is mechanics, not policy.** Signed cookie, hashing, login/logout/register handlers and CSRF for actions are provided; the user store, its schema, OAuth and everything beyond username/password stay in your hands.
+- **Auth is mechanics, not policy.** Signed cookie, hashing, login/logout/register handlers and CSRF for actions are provided; the user store and its schema stay in your hands. Sign-in through a provider is three packages beside the core — OpenID Connect ([`borgo/oidc`](docs/auth-and-sessions.md#signing-in-through-a-provider-borgooidc)), SAML ([`borgo/saml`](docs/auth-and-sessions.md#signing-in-through-a-saml-provider-borgosaml)) and LDAP ([`borgo/ldap`](docs/auth-and-sessions.md#signing-in-against-a-directory-borgoldap)); 2FA, email verification and password reset are yours.
 - **The typed bridge is static analysis, no runtime reflection.** Helpers are followed across the packages of your module, inline `json.NewEncoder(w).Encode(v)` is read, and `//borgo:type` covers custom marshalers; what stays invisible is a helper *outside* your module, an encoder stored in a variable, and a dynamically chosen type — those routes type as `unknown`, so the escape hatch is visible, not silent.
 - **WebSocket topics are a relay, not RPC.** The Go process forwards `{event, data}` between subscribers and `borgo.Push`; per-message business logic belongs in Go routes. The relay runs no logic of its own: who may hold a topic is `borgo.CanSubscribe`'s answer, taken once at the handshake with the session verified, and a production relay with no answer refuses every subscription.
 

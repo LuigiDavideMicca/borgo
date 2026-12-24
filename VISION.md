@@ -28,7 +28,7 @@ What configuration exists is environment variables, and they describe facts abou
 
 ### 4. Keep the public API small
 
-The Go module exports roughly two dozen symbols. The npm package has one entry point users are expected to import. That is the whole surface, and it is small enough that [the reference](docs/api-reference.md) fits on one page.
+The root Go package exports a little over a hundred names, and the npm package has one entry point users are expected to import. That is the whole surface, and [the reference](docs/api-reference.md) lists all of it in one file of about a thousand lines.
 
 Every export is a promise that outlives the release it shipped in. An unexported helper can be rewritten on a Tuesday; an exported one is a support obligation for the rest of 1.x. When a change can be made without adding a name, make it without adding a name.
 
@@ -82,7 +82,7 @@ The following will not be added to borgo's core:
 
 - **An ORM.** Use `database/sql`, `sqlc`, GORM, whatever fits. The core imposes no database and no schema, which is what lets `borgo.Auth` be mechanics rather than policy.
 - **A job broker.** 1.3 ships [package `jobs`](docs/jobs.md), and it is meant to stay small: rows of a table in the app's own database - Postgres, or since 1.4 SQLite - enqueued in the transaction of the change that causes them, retried with a growing wait, stopped with the server, run at least once. It is a package an app imports or does not - the root package knows nothing of it - built on `database/sql` alone. What stays out: a broker or a server of its own, any database but those two, priorities, ordering, rate limits, exactly-once runs and workflows of steps.
-- **Email sending.**
+- **Email sending in the core.** The root package sends no mail and imports nothing that does. 2.0 ships [package `mail`](docs/mail.md) beside it, as `jobs` is beside it: a `Mailer`, a mail server or a provider's HTTP API as transports, letters sent through the queue, and the refusal of anything a visitor could write a header with. An app that sends none carries none of it. What stays out: a provider SDK, templates kept anywhere but in the app, bounces and complaints, lists and campaigns, signing with DKIM.
 - **A scheduler of its own.** 1.4's [`borgo.Cron`](docs/cron.md) runs a function on a cron schedule inside the process that serves, and with a store in the app's own database runs each time once across instances. What stays out: a scheduler process, a schedule kept anywhere but in the code, and runs on machines that do not register the job.
 - **A Redis abstraction.**
 - **GraphQL.**
@@ -90,7 +90,7 @@ The following will not be added to borgo's core:
 - **Cloud provider SDKs.**
 - **A CMS.**
 - **A large plugin system.** The framework is small enough that the extension mechanism is reading the source and changing it. A plugin API is a second public API surface with all the stability obligations of the first and none of the test coverage.
-- **Magic configuration.** No config file that changes framework behaviour, no auto-detection of tooling (Tailwind is opt-in via an explicit flag, never sniffed), no implicit middleware ordering.
+- **Magic configuration.** No config file that changes framework behaviour, no auto-detection of tooling (Tailwind is opt-in in the app's own stylesheet, whose first import says so, never sniffed from `node_modules`), no implicit middleware ordering.
 
 ### The rule behind the list
 

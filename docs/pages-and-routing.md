@@ -546,7 +546,7 @@ Forms the runtime cannot re-render in place stay native: a `GET` form, a cross-o
 </form>;
 ```
 
-`<CsrfField />` is required inside every `<form method="post">` — see [CSRF protection](security.md#csrf-protection) for what it defends against. Required in *production*, that is: under `borgo dev` the check is off unless you set `BORGO_CSRF=1`, and it is skipped for a request carrying neither a session nor a csrf cookie. So a form that forgot the field works all the way through development and fails on the first real deploy. Add the field as you write the form, not when something 403s.
+`<CsrfField />` is required inside every `<form method="post">` — see [CSRF protection](security.md#csrf-protection) for what it defends against. Under `borgo dev` too, since 2.0: a form that forgot the field is answered `403 invalid csrf token` on your machine, and there the answer goes on to say that the field is what is missing. (In 1.x the check was off under `borgo dev`, and such a form worked all the way through development and failed on the first real deploy.) The check is skipped for a request carrying neither a session nor a csrf cookie.
 
 The same is true one level down of a browser call that mutates through `/api/*`: those echo the token in an `X-CSRF-Token` header rather than a field, and `apiFetch` from `borgo-framework` is the `fetch` that attaches it. Loaders and actions are unaffected — their `api` client calls the api's internal listener, and the header check guards the public port, not that listener.
 

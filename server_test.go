@@ -135,6 +135,8 @@ func TestSSEOutlivesWriteTimeout(t *testing.T) {
 			events++
 		}
 	}
+	// how the stream ended is not what is asked here: the count is
+	_ = scanner.Err()
 	if events != 3 {
 		t.Fatalf("want 3 events through the write timeout, got %d", events)
 	}
@@ -153,7 +155,7 @@ func TestEarlyHintsReachTheClientBeforeTheBody(t *testing.T) {
 		case <-body:
 		case <-time.After(5 * time.Second): // never wedge the server's Close
 		}
-		WriteJSON(w, http.StatusTeapot, map[string]string{"ok": "yes"})
+		writeJSON(w, http.StatusTeapot, map[string]string{"ok": "yes"})
 	}))))
 	defer srv.Close()
 
@@ -748,7 +750,7 @@ func TestARefusedRunCanBeFixedAndRetried(t *testing.T) {
 		routesMu.Unlock()
 	}()
 	Handle(pattern, func(w http.ResponseWriter, r *http.Request) {
-		WriteJSON(w, http.StatusOK, map[string]string{"retried": "yes"})
+		writeJSON(w, http.StatusOK, map[string]string{"retried": "yes"})
 	})
 
 	port := freePort(t)

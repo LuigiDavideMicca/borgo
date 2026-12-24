@@ -18,6 +18,87 @@ Both halves at the same version: a scaffold from 1.0 on pins the Go module in `g
 
 ## 2.0
 
+A major: it may break what it needs to, and [API stability](api-stability.md#what-a-major-may-do) says what it owes for each break - a line here with the edit that moves an app across, and a failure that names the fix.
+
+### Tightened defaults and conventions
+
+**An app that uses sessions does not start in production without `SESSION_SECRET`.** In 1.x it started, `/healthz` was green, and the first sign-in answered `500 {"error":"session write failed"}`. Now `borgo build` writes `borgo.UsesSessions("api/auth.go:12: borgo.SetSession")` into `api/borgo.gen.go` when `api/` uses `SetSession`, `GetSession`, `Authed`, `Auth`, `Signup`, `CheckSession` or the `oidc`, `saml` or `ldap` module, and the boot answers `borgo: this app uses sessions (api/auth.go:12: borgo.SetSession) and SESSION_SECRET is not set, so borgo refuses to start…`. Under `borgo dev` the same words are a warning and the app runs. An app with no sessions starts without a key as before.
+
+What to do: set `SESSION_SECRET` to at least 32 random bytes in the environment of every deployment, or in `.env.production` — `openssl rand -base64 48`. A test binary of yours that calls `borgo.ServeContext` on the app's routes needs it too: `t.Setenv("SESSION_SECRET", "…32 bytes or more…")`. If the sessions are written in a package other than `api/`, nothing changes for the app until it calls `borgo.UsesSessions("where")` before `Serve`, which is worth doing. Commit the regenerated `api/borgo.gen.go`.
+
+**The CSRF check is on under `borgo dev`.** In 1.x it was off there unless `BORGO_CSRF=1`, so a form without its `<CsrfField />`, or a `fetch` to `/api` that changes something, worked through all of development and answered `403 invalid csrf token` on the first deploy. Now it answers that on your machine, and under `borgo dev` the answer goes on to say which it is and what to write: `POST /tasks: the form was posted with no __borgo_csrf field: put <CsrfField /> inside the <form>…`, or `POST /api/tasks: this request has no X-CSRF-Token header: it was not sent through apiFetch…`. Production answers the three words it always did, and nothing about what it accepts has changed.
+
+What to do: put `<CsrfField />` (from `borgo-framework`) inside every `<form method="post">`, and replace `fetch` with `apiFetch` for every `POST`, `PUT`, `PATCH` and `DELETE` a page sends to `/api`. Both were already required in production. A script of yours that posts to a running `borgo dev` with a session cookie and no token — a seed script, a test with a cookie jar — is refused now as it would be in production: send the `X-CSRF-Token` header with the `borgo_csrf` cookie's value, or run that one with `BORGO_CSRF=0`. A `BORGO_CSRF=1` left in a dev script is harmless and can go.
+
+**`borgo.WriteJSON` is removed.** It was deprecated in 1.0 for `borgo.JSON`, which is the same call with the response's type visible to the typed bridge. An app that still calls it does not build: `borgo build` and `borgo dev` stop with `api/notes.go:81: borgo.WriteJSON was removed in 2.0: write borgo.JSON(w, status, v)…`, once per call, in every package of the app.
+
+What to do: rename each `borgo.WriteJSON(w, status, v)` to `borgo.JSON(w, status, v)` — the arguments do not change, and neither does what is written. Where the call answers a refusal that should stay out of the route's type, `borgo.Error(w, status, message)` is the one to use. In a shell: `grep -rl 'borgo\.WriteJSON(' --include='*.go' . | xargs sed -i 's/borgo\.WriteJSON(/borgo.JSON(/g'`. The generated types do not change: the bridge read both names alike.
+
+**Tailwind is decided by the stylesheet, not by `--tailwind`.** A `style.css` in the app root whose first import is `@import "tailwindcss";` is compiled by Tailwind, by `dev`, `build`, `start` and `export` alike. In 1.x the flag had to be on all four scripts, and a command without it left the last build's stylesheet in place, or failed on a clean clone; that case now just works. `--tailwind` is still accepted everywhere, does nothing, and prints one line: `--tailwind does nothing since 2.0: a style.css whose first import is @import "tailwindcss"; is compiled by Tailwind on every command - remove it from the scripts of package.json`.
+
+What to do: remove `--tailwind` from the scripts of `package.json`, when convenient. Two arrangements that the flag used to settle now stop the build, each with its way out in the message:
+
+- `style.scss` **and** a Tailwind `style.css` in the app root (`the app has both style.scss and a style.css that imports "tailwindcss"…`): delete the one the app does not use. With the flag 1.x compiled `style.css`, without it `style.scss`.
+- A `style.css` that was compiled under `--tailwind` and does not *begin* with the import — another `@import` stands first, or there is none (`style.css is the app's stylesheet, and its first import is not @import "tailwindcss";…`): move `@import "tailwindcss";` to the top of the file, above the other imports; or, if the app does not use Tailwind, rename the file to `style.scss`.
+
+An app scaffolded by `create-borgo --tailwind` is in neither case and needs no edit.
+
+### Floors and dependencies
+
+Go and Bun stay where 1.7 left them: the `go` directive is `go 1.27.5` and `engines.bun` is `>=1.5.0`, the newest stable release of each. What moves:
+
+- **The React floor is 19.3.1.** `borgo-framework` declares the peer range `^19.3.1` for `react` and `react-dom`, where it was `^19.3.0`. React 19.3.1 changes nothing in React or React DOM themselves; it is the release that fixes an unauthenticated remote code execution in React's server components packages ([GHSA-xqc2-xf4c-x3h3](https://github.com/advisories/GHSA-xqc2-xf4c-x3h3), which 19.3.0 has), and one floor for every app is the one that is safe for all of them. What to do: `bun add react@^19.3.1 react-dom@^19.3.1`. `bunx borgo doctor` names an app that is short of it, with this command.
+- **Sass 2.3 refuses a selector it used to warn about.** `borgo-framework` requires `sass-embedded` `^2.3.0`, and in Sass 2.3 two compound selectors with no space between them, as `[class]a`, are an error where they were a warning ([its release notes](https://github.com/sass/dart-sass/releases/tag/2.3.0)). A `style.scss` that has one stops compiling with `Adjacent compound selectors must be separated by whitespace` and the line it is on. Write `a[class]`.
+- **Markdown is read by `marked` 18.4.4**, which fixes the reading of some GFM tables, autolinks and emphasis. A content page that leaned on one of those bugs renders as Markdown says it should; nothing to do unless a page looks different.
+- **The Solid recipe names an override.** An app that followed [Widgets in Vue, Solid and Svelte](recipes.md#widgets-in-vue-solid-and-svelte) installed `babel-preset-solid`, which brings `parse5` 7 and its denial of service ([GHSA-wp8c-jm64-5g84](https://github.com/advisories/GHSA-wp8c-jm64-5g84)); `bun audit` reports it. It is a parser run at build time on the app's own source. Add `"overrides": { "parse5": "^8.1.1" }` to `package.json` and `bun install`.
+- **A queue says when its read of what is due is cut short.** Package `jobs` never looked at the error that ends such a read: a tick that lost its connection midway worked the kinds it had read and said nothing. It still works them, and logs `borgo jobs: what is due: …` through `Queue.Logf`. A new line in the log of an app whose database drops connections, and nothing to change.
+
+A new app from `create-borgo` starts with these ranges. An app scaffolded earlier keeps the ones in its own `package.json`: only the two React lines above are required.
+
+### CLI and tooling
+
+**`borgo start --front-only` is removed.** The flag ran the Bun front alone against an API on another host. Since 0.30 the Go binary is the front and the render service runs behind it on loopback, so the flag has been refused with an explanation ever since; 2.0 takes it out. Passing it stops `borgo start` before anything runs, exit `1`:
+
+```text
+--front-only was removed in borgo 2.0 - the go binary answers the public port and the render service runs behind it on loopback, so the two halves run together: start the app with `borgo start`, without the flag, on one host
+```
+
+What to do: `grep -rn -- "--front-only" Dockerfile docker-compose.yml package.json deploy/ *.service` and delete the flag where it is found. `borgo start` on one host is the whole command; [deploy](deploy.md) has the shapes it is run in.
+
+Not breaks, and nothing to do for them:
+
+- **`borgo dev` says what each rebuild took.** The line `ready in` now counts from the command to an app that answers, with its steps - a line of the shape `ready in 9.8s (codegen 410ms, go build 7.9s, api start 520ms, bundle 610ms, render start 380ms)` - where it was the render service's own start alone, and every save ends in a line of the same shape: `api rebuilt in 2.1s (codegen 300ms, go build 1.3s, api restart 480ms)`. [Performance](performance.md#the-dev-loop) names the steps. A script that waits for `ready in` in the output of `borgo dev` still finds it, once, when the app answers.
+- **New commands**: [`borgo routes`](dev-experience.md#borgo-routes) and [`borgo docs`](dev-experience.md#the-docs-on-disk); **`--json`** on `borgo doctor`, `borgo build` and `borgo routes`, each a versioned shape.
+- **The npm package carries its docs**, `node_modules/borgo-framework/docs/`: the tarball goes from about 0.48 MB to about 0.97 MB.
+- **`create-borgo` writes an `AGENTS.md`**. An app made earlier has none; nothing reads the file but a coding agent.
+- **`.borgo/routes.gen.tsx` exports one more name**, `layoutFiles`: each page's layout files, outermost first. Generated, and read by `borgo routes`.
+
+### Data to migrate
+
+**The `borgo_jobs` table gains a column.** An app that uses [package `jobs`](jobs.md) runs one statement, in a migration of its own, **before** it deploys 2.0:
+
+```sql
+alter table borgo_jobs add column history text not null default '';
+```
+
+It is `jobs.SchemaUpgrade` on Postgres and `jobs.SchemaUpgradeSQLite` on SQLite, the same text. Why: the runs of a job that failed are kept in it, one line each, for [a jobs page](jobs.md#an-admin-page) to show; 1.x kept the last error alone.
+
+- **The order is the migration first, the deploy after.** A 1.x process works on the upgraded table as it did - it never names the column, and the default fills it - so the two versions can share the table for as long as a rolling deploy takes. The reverse order does not work: 2.0's `Start` refuses a table without the column, naming the statement, and runs nothing.
+- **Nothing in the table is lost or run twice for it.** The jobs waiting, the ones 1.x had begun and the dead ones are run, retried and swept as they would have been; a test of borgo's builds a 1.x table, fills it as 1.7 does, and holds 2.0 to this. On Postgres 11 or later, and on SQLite, the statement rewrites no row.
+- **A new app** copies `jobs.Schema` or `jobs.SchemaSQLite` as before: they have the column.
+
+**`Counts` tells a job that waits from one that is due.** A job whose `run_at` is in the future was counted as `ready`; it is now `scheduled`, if it never ran, or `retrying`, if a run of it failed and the next one waits. A dashboard or an alert that reads `ready` as "everything not yet run" adds the two; one that reads it as "the backlog a worker could take now" has become right. The rows did not change: both are `state = 'ready'` in the table, and a query of yours on `state` reads what it read.
+
+### New packages
+
+Four packages beside the core, each to import or not: the root package imports none of them, and an app that uses none carries none. All are provisional - usable, and still free to change in a minor with a note here - and all are the standard library alone.
+
+- **[Package `mail`](mail.md)**: a `Mailer`, a mail server or a provider's API as transports, letters sent through the queue, `.eml` files in development, a recorder for tests. An app that sends mail with a library of its own changes nothing.
+- **[Package `account`](account.md)**: a password reset by mail and the confirmation of an address, as functions and handlers. The [recipe](recipes.md#password-reset-by-mail) that builds a reset by hand still works.
+- **[Package `totp`](totp.md)**: codes from an authenticator app, and recovery codes.
+- **[Package `passkey`](passkey.md)**: WebAuthn, the relying party's half.
+- **A job for later**, in [package `jobs`](jobs.md#a-job-for-later): `EnqueueAt` and `EnqueueIn`. And [what a jobs page asks](jobs.md#an-admin-page) - `List`, `Get`, `RunNow`, `Cancel`, and `jobs.Admin`, the same as handlers behind a check of yours. Provisional.
+
 ### The typed bridge
 
 Regenerate and commit first: `go tool borgogen` (or `bun run build`) rewrites `.borgo/api-types.d.ts`, and a CI step that diffs it against the committed copy fails until the new one is committed. What changed in it, and what each change asks of an app:

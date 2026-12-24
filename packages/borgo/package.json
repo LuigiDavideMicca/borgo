@@ -17,19 +17,24 @@
     "./package.json": "./package.json"
   },
   "files": [
-    "src"
+    "src",
+    "docs"
   ],
+  "scripts": {
+    "prepack": "bun scripts/copy-docs.ts",
+    "postpack": "bun scripts/copy-docs.ts --clean"
+  },
   "engines": {
     "bun": ">=1.5.0"
   },
   "dependencies": {
-    "marked": "^18.4.2",
+    "marked": "^18.4.4",
     "react-refresh": "^0.19.0",
-    "sass-embedded": "^2.2.0"
+    "sass-embedded": "^2.3.0"
   },
   "peerDependencies": {
-    "react": "^19.3.0",
-    "react-dom": "^19.3.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
     "@resvg/resvg-wasm": "^2.6.2",
     "satori": ">=0.64.0",
     "highlight.js": "^11.13.0"

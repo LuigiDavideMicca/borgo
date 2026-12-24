@@ -34,7 +34,7 @@ import (
 //     or OPTIONS route, where a form value is the query's. A helper that
 //     reads a name it is handed is read with the name each call hands it.
 //   - status: every constant status under 400 the route answers with -
-//     borgo.JSON, borgo.WriteJSON, w.WriteHeader, http.Redirect, borgo's
+//     borgo.JSON, w.WriteHeader, http.Redirect, borgo's
 //     own handlers, mounted or called - and 200 for an answer Go writes
 //     without a status: w.Write, a json.Encoder on the writer, io.Copy,
 //     fmt.Fprint, a template executed into it, http.ServeContent and

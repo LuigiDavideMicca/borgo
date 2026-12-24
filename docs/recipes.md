@@ -70,7 +70,7 @@ func main() {
 
 ## Password reset by mail
 
-borgo has no password reset and sends no mail. What it has are the pieces a reset is built from: the hashing, the form validation and the limiter. The parts that are yours: a table of reset requests, and a way to send a message.
+Since 2.0 this is [package `account`](account.md), with the letters sent by [package `mail`](mail.md): use those. What follows is the same reset built by hand from the core alone - the hashing, the form validation and the limiter - for an app that wants no package for it, or wants to see what one does. The parts that are yours: a table of reset requests, and a way to send a message.
 
 Three rules make a reset safe, and the code below keeps each:
 
@@ -1496,7 +1496,7 @@ export const client = defineClient({
 
 ### Solid
 
-`bun add -d solid-js babel-preset-solid @babel/core @babel/preset-typescript`. Solid's JSX is not React's: babel-preset-solid turns it into DOM expressions, and the plugin's filter keeps it to Solid's own folder, so a React `.tsx` elsewhere is never handed to it:
+`bun add -d solid-js babel-preset-solid @babel/core @babel/preset-typescript`. Solid's JSX is not React's: babel-preset-solid turns it into DOM expressions, and the plugin's filter keeps it to Solid's own folder, so a React `.tsx` elsewhere is never handed to it. babel-preset-solid still installs `parse5` 7, which has a denial of service fixed only in 8.1.1 ([GHSA-wp8c-jm64-5g84](https://github.com/advisories/GHSA-wp8c-jm64-5g84)): it parses your own source at build time, and `"overrides": { "parse5": "^8.1.1" }` in the app's `package.json` lifts it until the preset does. The plugin:
 
 ```ts no-check
 import { transformAsync } from "@babel/core";

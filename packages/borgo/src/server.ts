@@ -1,3 +1,4 @@
+import { BUNDLE_MS_HEADER, DEV_TIMED_ENV } from "./dev-timings";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join } from "node:path";
@@ -370,6 +371,9 @@ export async function serve({
     throw new Error("borgo: the render service runs behind the go front - start the app with `borgo start` or `borgo dev`");
   }
   const started = performance.now();
+  // what the build of the pages took, when this boot made one: borgo dev
+  // asks, to say it beside the steps of its own (dev-timings.ts)
+  let bundleMs: number | null = null;
   // the app's declared environment is checked before anything binds: a
   // missing or malformed variable refuses the boot naming every failure at
   // once, instead of surfacing at whichever request reads it first
@@ -397,6 +401,7 @@ export async function serve({
       reportBuildFailure(error);
       throw error;
     }
+    bundleMs = performance.now() - buildStarted;
     if (announce) {
       console.log(`  ${c.sage(g.ok)} built in ${c.bold(fmtMs(performance.now() - buildStarted))}`);
     }
@@ -649,8 +654,8 @@ export async function serve({
 
   // csrf: one double-submit token, a cookie on rendered pages, echoed in a
   // hidden field by a page form action and in X-CSRF-Token by a proxied /api/*
-  // call; a cross-site post can read neither. on by default in production, off
-  // in dev, BORGO_CSRF decides either way
+  // call; a cross-site post can read neither. on by default, under borgo dev
+  // too since 2.0; BORGO_CSRF decides either way
   const csrfEnforced = switches.csrfEnforced;
   // from the resolved set, not read at its one use below the listen: refusing
   // a value it cannot read has to happen before a port is bound
@@ -1017,7 +1022,11 @@ export async function serve({
   // the go front asks this to report the render service as reachable; it
   // stays out of the request log, as it always did
   const bootTime = Date.now();
-  const healthz = () => Response.json({ status: "ok", uptime: (Date.now() - bootTime) / 1000 });
+  const healthz = () =>
+    Response.json(
+      { status: "ok", uptime: (Date.now() - bootTime) / 1000 },
+      dev && bundleMs !== null ? { headers: { [BUNDLE_MS_HEADER]: String(Math.round(bundleMs)) } } : undefined,
+    );
 
   function logRequest(req: Request, path: string, status: number, ms: number) {
     if (path.startsWith("/assets/") || path === "/favicon.ico") return;
@@ -1208,8 +1217,11 @@ export async function serve({
 
   if (quiet) return;
   const ready = performance.now() - started;
+  // under borgo dev the session says both lines itself, with the go build
+  // and the restarts this process cannot see
+  const timedBySession = dev && render && process.env[DEV_TIMED_ENV] === "1";
   if (reloading) {
-    console.log(`  ${c.sage(g.ok)} rebuilt in ${fmtMs(ready)}`);
+    if (!timedBySession) console.log(`  ${c.sage(g.ok)} rebuilt in ${fmtMs(ready)}`);
     return;
   }
 
@@ -1223,7 +1235,8 @@ export async function serve({
     const colored = pattern.replace(/:\w+[+*]?/g, (m) => c.terracotta(m));
     console.log(`  ${colored}${" ".repeat(width - pattern.length)}  ${c.dim(file)}`);
   }
-  console.log(`\n  ${c.sage(g.ok)} ready in ${c.bold(fmtMs(ready))}`);
+  if (timedBySession) console.log("");
+  else console.log(`\n  ${c.sage(g.ok)} ready in ${c.bold(fmtMs(ready))}`);
   if (render) {
     // the public address is the go front's to print; this one is the cable
     console.log(`  ${c.terracotta(g.arrow)} render  ${c.blue(`http://127.0.0.1:${port}`)} ${c.dim("loopback, behind the go front")}`);

@@ -13,3 +13,5 @@ dist
 test-results
 playwright-report
 *.exe
+# the docs copied into the npm package when it is packed (packages/borgo/scripts/copy-docs.ts)
+packages/borgo/docs

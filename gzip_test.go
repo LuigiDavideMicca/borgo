@@ -124,7 +124,7 @@ func TestGzipMiddlewareCompressesLargeJSON(t *testing.T) {
 		items[i] = "a task title that repeats"
 	}
 	rec := serveGzip(t, "gzip", func(w http.ResponseWriter, r *http.Request) {
-		WriteJSON(w, http.StatusOK, items)
+		writeJSON(w, http.StatusOK, items)
 	})
 
 	if got := rec.Header().Get("Content-Encoding"); got != "gzip" {
@@ -151,7 +151,7 @@ func TestGzipMiddlewareCompressesLargeJSON(t *testing.T) {
 
 func TestGzipMiddlewareLeavesSmallResponsesIdentity(t *testing.T) {
 	rec := serveGzip(t, "gzip", func(w http.ResponseWriter, r *http.Request) {
-		WriteJSON(w, http.StatusCreated, map[string]string{"ok": "yes"})
+		writeJSON(w, http.StatusCreated, map[string]string{"ok": "yes"})
 	})
 	if got := rec.Header().Get("Content-Encoding"); got != "" {
 		t.Fatalf("Content-Encoding = %q, want none", got)
@@ -814,7 +814,7 @@ func TestGzipTrailersReachARealClient(t *testing.T) {
 // pooled gzip writers must never leak one response's bytes into another
 func TestGzipConcurrentResponsesStayIsolated(t *testing.T) {
 	handler := gzipMiddleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		WriteJSON(w, http.StatusOK, map[string]string{"who": strings.Repeat(r.URL.Path, 200)})
+		writeJSON(w, http.StatusOK, map[string]string{"who": strings.Repeat(r.URL.Path, 200)})
 	}))
 	var wg sync.WaitGroup
 	for i := range 32 {
@@ -873,12 +873,12 @@ func BenchmarkGzipCompressed(b *testing.B) {
 	for i := range items {
 		items[i] = "a task title that repeats"
 	}
-	benchGzip(b, "gzip", func(w http.ResponseWriter) { WriteJSON(w, http.StatusOK, items) })
+	benchGzip(b, "gzip", func(w http.ResponseWriter) { writeJSON(w, http.StatusOK, items) })
 }
 
 func BenchmarkGzipSmallIdentity(b *testing.B) {
 	benchGzip(b, "gzip", func(w http.ResponseWriter) {
-		WriteJSON(w, http.StatusOK, map[string]string{"ok": "yes"})
+		writeJSON(w, http.StatusOK, map[string]string{"ok": "yes"})
 	})
 }
 
@@ -886,7 +886,7 @@ func BenchmarkGzipSmallIdentity(b *testing.B) {
 // through the writer too, so the cost it pays has to stay visible
 func BenchmarkGzipClientRefusesEncoding(b *testing.B) {
 	benchGzip(b, "", func(w http.ResponseWriter) {
-		WriteJSON(w, http.StatusOK, map[string]string{"ok": "yes"})
+		writeJSON(w, http.StatusOK, map[string]string{"ok": "yes"})
 	})
 }
 

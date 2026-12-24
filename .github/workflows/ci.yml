@@ -5,8 +5,8 @@ on:
     branches: [main]
   pull_request:
   schedule:
-    # the weekly jobs: bun-latest, govulncheck, the long fuzz, the race
-    # detector on the other two platforms
+    # the weekly jobs: bun-latest, govulncheck, bun audit, the long fuzz, the
+    # race detector on the other two platforms
     - cron: "23 5 * * 1"
   # the weekly jobs by hand, without waiting for monday
   workflow_dispatch:
@@ -601,6 +601,26 @@ jobs:
           (cd imagecodec && govulncheck ./...)
           (cd saml && govulncheck ./...)
           (cd ldap && govulncheck ./...)
+
+  # the same look at the npm side, over the four lockfiles of the repository.
+  # bun audit reads a lockfile and asks the registry: nothing is installed. On
+  # the schedule for the reason govulncheck gives
+  bun-audit:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.5.0
+
+      - name: bun audit
+        run: |
+          bun audit
+          (cd site && bun audit)
+          (cd bench && bun audit)
+          (cd bench/site && bun audit)
 
   # the race detector on the platforms the push jobs do not give it: ubuntu
   # runs it on every push, macos on the watchdog tests alone, windows not at

@@ -195,7 +195,7 @@ async function logout() {
 }
 ```
 
-Everything else about it is `fetch`: same arguments, same return, safe methods passed straight through. Under `borgo dev` the check is off unless `BORGO_CSRF=1`, so a bare `fetch` that works through all of development meets it on the first deploy. A plain `fetch("/api/x", { method: "POST" })` from a page in a browser holding the cookie answers `403` — that is the check doing its job, and swapping the call for `apiFetch` is the fix. If you would rather roll it yourself, `csrfCookieValue(document.cookie)` reads the token and `CSRF_HEADER` is the header name.
+Everything else about it is `fetch`: same arguments, same return, safe methods passed straight through. The check is on under `borgo dev` as it is in production (since 2.0; in 1.x a bare `fetch` worked through all of development and met the check on the first deploy). A plain `fetch("/api/x", { method: "POST" })` from a page in a browser holding the cookie answers `403` — that is the check doing its job, and swapping the call for `apiFetch` is the fix. Under `borgo dev` the `403` says so itself: after `invalid csrf token` it names the request and which of the two it is, a form posted with no `<CsrfField />` or a call not sent through `apiFetch`. In production the answer is those three words alone. If you would rather roll it yourself, `csrfCookieValue(document.cookie)` reads the token and `CSRF_HEADER` is the header name.
 
 **Loaders and actions need none of this.** Their `api` client and `apiUrl` address the api's internal listener — loopback, behind the key minted for this boot — and the header check guards the public port, not that listener, so a server-side `api("POST /api/login", …)` is not checked here and cannot start failing because of it. The form action that called it already passed the field check on the way in.
 
@@ -240,8 +240,8 @@ Clients that carry neither cookie — `curl`, a mobile app, a server-to-server c
 Conflicting duplicate `borgo_csrf` cookies read as **no token**, and the request is refused rather than waved through — see [duplicate cookies](#duplicate-cookies-are-treated-as-no-cookie). The check still *runs*: an attacker who can plant a duplicate must not be able to switch the check off by making the browser look token-less.
 
 ```bash
-BORGO_CSRF=1    # force both checks on in development
 BORGO_CSRF=0    # disable both (do not do this in production)
+BORGO_CSRF=1    # on, which is also what unset means - under borgo dev too, since 2.0
 ```
 
 ### BREACH: the token in a compressed page
@@ -295,11 +295,11 @@ Set `SESSION_SECURE=1` in production. Unset, it follows the origin the app decla
 
 `SESSION_SECRET` is treated differently depending on how it is wrong, because the two cases fail in opposite directions.
 
-**Absent is reported, not enforced.** borgo boots, and logs `borgo: SESSION_SECRET not set (or under 32 bytes): sessions and auth refuse until it is` once, at the first request that carries a session cookie or tries to set one: an app with no sessions is a legitimate app, and nothing at boot can tell one from the other. The failure is per request and it is closed — `SetSession` returns `ErrNoSessionSecret`, and borgo refuses to *verify* a session too, so a deployment that loses the variable logs everyone out rather than letting anyone in.
+**Absent refuses the start of an app that uses sessions.** Since 2.0, where `api/` uses a session — `SetSession`, `GetSession`, `Authed`, `Auth`, `Signup`, `CheckSession`, or the `oidc`, `saml` and `ldap` modules — the generated mounting declares it (`borgo.UsesSessions`) and a production boot with no key is an error that names the variable and the place; `borgo dev` warns with the same words and runs. An app with no sessions is a legitimate app and boots without a key. Whatever the boot could not see fails per request and closed — `SetSession` returns `ErrNoSessionSecret`, and borgo refuses to *verify* a session too, so a deployment that loses the variable logs everyone out rather than letting anyone in.
 
 **Shorter than 32 bytes refuses to boot.** A short key is not a weaker secret, it is a searchable one: the security of the cookie rests on nobody being able to produce its HMAC, and a handful of bytes can be exhausted offline from a single captured cookie. Setting one is a deliberate act with a wrong value, so borgo treats it like any other malformed environment variable and stops, naming the length it got and the length it needs. Everywhere else in the framework a secret under the floor is indistinguishable from no secret at all.
 
-The *absent* case is the one whose failure mode is per request, and you should know its shape: `/healthz` stays green, every page that does not touch a session keeps working, and `SetSession` returns `ErrNoSessionSecret`, which `LoginHandler` and `RegisterHandler` answer as a `500` with `{"error":"session write failed"}`. **Nothing is logged at startup: sign in once after a deploy, or have your deploy script do it and assert on the answer** — the line at that first session request is the only warning you get. Making it fatal is on the table for a future major ([api stability](api-stability.md#what-counts-as-a-breaking-change) lists it as breaking), because tightening it would stop apps that boot fine today.
+What the boot cannot see is a session written outside `api/`, in another package of the app: borgogen reads `api/` only. There the *absent* case keeps the shape it had in 1.x, and you should know it: `/healthz` stays green, every page that does not touch a session keeps working, and `SetSession` returns `ErrNoSessionSecret`, which `LoginHandler` and `RegisterHandler` answer as a `500` with `{"error":"session write failed"}`, with one line logged at that first session request. One call before `Serve` closes it: `borgo.UsesSessions("auth/login.go: SetSession")`.
 
 Generate one properly:
 
@@ -514,14 +514,14 @@ Deliberate omissions. Each is a policy decision that belongs to your app or your
 - **No lockout, and no rate limit you did not ask for beyond sign-in.** The login handler caps concurrent password hashing and sheds excess with `503` plus `Retry-After`, which stops a flood from starving the rest of the API, and it stops listening to an address after ten failed sign-ins in a minute (`BORGO_LOGIN_ATTEMPTS`), answering `429`. That covers one address guessing; a guesser spread over many, per-account lockout, and the choice of which other routes are limited are yours — in the reverse proxy, with [`borgo.Limit`](#rate-limiting-a-route-borgolimit) on a route, or in [`api/middleware.go`](middleware-and-authorization.md#rate-limiting).
 - **No WAF, no bot detection, no captcha.**
 - **No TLS.** Terminate it at Caddy, nginx, or your load balancer. `borgo deploy init caddy` writes a config that runs as written on a certificate from Caddy's own local CA, and gets a public one after two edits: your domain, and the `tls internal` line deleted.
-- **No OAuth, no SSO, no 2FA, no email verification, no password reset.** `borgo.Auth` gives you the mechanics — hashing, session issuance, guards — over *your* user store. The policy is yours. See [auth and sessions](auth-and-sessions.md).
+- **No policy about accounts.** `borgo.Auth` gives you the mechanics — hashing, session issuance, guards — over *your* user store, and the packages beside it give the rest as mechanics too: sign-in through a provider ([`oidc`](auth-and-sessions.md#signing-in-through-a-provider-borgooidc), [`saml`](auth-and-sessions.md#signing-in-through-a-saml-provider-borgosaml), [`ldap`](auth-and-sessions.md#signing-in-against-a-directory-borgoldap)) and, since 2.0, [a password reset and a confirmed address](account.md), [codes from an authenticator app](totp.md) and [passkeys](passkey.md). Which of them an account must have, and what each may bypass, is yours. See [auth and sessions](auth-and-sessions.md).
 - **No secret management.** `SESSION_SECRET` and friends come from the environment; use your platform's secret store.
 - **No audit log of its own.** `/metrics` counts requests by route and status; it is not an audit trail. [`Auth.OnEvent`](#an-audit-trail-authonevent) tells your code of every sign-in, and where that is written is yours.
 - **No dependency scanning of your app.** The `borgo` package your binary links imports nothing outside the Go standard library (the module's one requirement, `golang.org/x/tools`, belongs to `borgogen`, a build-time tool), and the npm surface is small: that is the part borgo can control.
 
 ## Before you go live
 
-- `SESSION_SECRET` set, 32+ random bytes, out of version control — confirmed by a sign-in that works after the deploy, since nothing stops a secretless boot and nothing is logged until a request uses a session.
+- `SESSION_SECRET` set, 32+ random bytes, out of version control. An app whose `api/` uses sessions does not start without it; one that writes them elsewhere calls `borgo.UsesSessions` or confirms with a sign-in that works after the deploy.
 - `SESSION_SECURE=1`, and TLS terminating in front of the app.
 - `borgo.CanSubscribe` registered in `api/` if the app uses WebSocket topics — without one every subscription is refused — and deciding by the session, never by how hard a topic name is to guess.
 - CSRF left on (`BORGO_CSRF` unset in production), `<CsrfField />` in every `<form method="post">`, and `apiFetch` — not bare `fetch` — behind every browser `POST`/`PUT`/`PATCH`/`DELETE` to `/api/*`.

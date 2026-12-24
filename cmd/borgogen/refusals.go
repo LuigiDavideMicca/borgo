@@ -21,7 +21,7 @@ import (
 //
 // Only what the code proves is there:
 //
-//   - borgo.JSON, borgo.WriteJSON and borgo.Error under a constant status,
+//   - borgo.JSON and borgo.Error under a constant status,
 //     in the call or handed to a helper as one: the type written;
 //   - an encoder on the writer after w.WriteHeader(status): the type encoded;
 //   - http.Error and http.NotFound: a text body, which is no JSON - undefined;

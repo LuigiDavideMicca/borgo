@@ -147,6 +147,35 @@ A page that exports `revalidate` opts its rendered HTML into a shared cache — 
 
 **The honest limits.** The cache is per instance: two borgo processes behind a load balancer each hold their own copies, and `borgo.Revalidate` drops the pages in *this* one — for multiple instances you need to reach each, or accept the clock as the bound. The cache is bounded at 512 entries (the key includes the query string, so an attacker varying queries meets LRU eviction, not unbounded growth). And it is still your server doing the serving — a CDN edge in front of a cacheable page is faster than any of this; what ISR buys is dynamic data with render-once economics, no edge required. With `BORGO_CDN=1` the same copies tell a CDN it may keep them, under `s-maxage` and the page's tags, and `borgo.Revalidate` reaches the CDN as a purge: [behind a CDN](cdn.md) has the setup and the table of what every kind of response says to a cache.
 
+## The dev loop
+
+New in 2.0, `borgo dev` says what it spent. Once the app answers it prints the time from the command, with its steps, and every save ends in a line of the same shape:
+
+```text
+ready in 9.8s (codegen 410ms, go build 7.9s, api start 520ms, bundle 610ms, render start 380ms)
+pages/about.tsx changed, rebuilding app
+app rebuilt in 720ms (bundle 410ms, render restart 310ms)
+api/ping.go changed, rebuilding api
+api rebuilt in 2.1s (codegen 300ms, go build 1.3s, api restart 480ms)
+```
+
+The figures above show the shape and are not a measurement. The steps are the ones the session runs: `codegen` is borgogen and the Go env package, `go build` the compiler and the linker, `api start` or `api restart` the old process stopped and the new one answering, `bundle` the render service's build of the pages, `render start` or `render restart` the rest of its boot, `css` a stylesheet compiled in place. A Go save whose binary comes out the same restarts nothing and says `api checked in`.
+
+`bench/dev-loop.ts` measures the same loop from outside, with nothing read from what borgo prints: the clock starts when `borgo dev` is spawned, or when a file is written, and stops at the first response that shows it.
+
+```bash
+bun bench/dev-loop.ts                 # examples/tasks, 5 runs of each
+bun bench/dev-loop.ts --runs 9 --json
+```
+
+| what | how it is measured |
+| --- | --- |
+| time to ready | `borgo dev` spawned to the first `200` of a page; Go build cache and `node_modules` warm, one session thrown away first |
+| page edit | `pages/about.tsx` written to a `GET /about` that carries the edit |
+| Go edit | `api/ping.go` written to a `GET /api/ping` that carries the edit |
+
+**Not yet a baseline.** The one run made so far was on a laptop that was running other test suites and benchmarks at the same time - an 11th Gen Intel Core i7-1165G7, 8 threads, 32 GB, Windows 11 Pro, Bun 1.5.0, Go 1.27.5, `examples/tasks` - and its figures say more about that load than about borgo: time to ready 15.1, 15.7, 22.0, 46.8 and 54.9 s (median 22.0 s); a page edit 5.4, 6.1, 6.1, 10.3 and 15.0 s (median 6.1 s); a Go edit 55.8 and 89.0 s, two runs before the script's deadline stopped it. They are written here so that nobody takes them for the number: run the script on a machine at rest, and put its medians in this place.
+
 ## Unit costs measured on the 1.7 branch
 
 The same laptop as below, at other work: read the ratios.

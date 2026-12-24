@@ -314,10 +314,11 @@ describe("tailwind", () => {
       expect(css.length).toBeGreaterThan(200);
 
       const p = pkg("app");
-      // export compiles css too: without the flag it deletes the app's only
-      // stylesheet out of a gitignored directory
+      // the stylesheet's first import is what makes it Tailwind's (borgo
+      // 2.0): the scripts carry no flag, and none has to be remembered
+      expect(css.trimStart().startsWith('@import "tailwindcss";')).toBe(true);
       for (const script of ["dev", "build", "start", "export"] as const) {
-        expect(`${script}: ${p.scripts[script]}`).toContain("--tailwind");
+        expect(`${script}: ${p.scripts[script]}`).not.toContain("--tailwind");
       }
       expect(p.devDependencies.tailwindcss).toBeTruthy();
       expect(p.devDependencies["@tailwindcss/postcss"]).toBeTruthy();
@@ -340,7 +341,7 @@ describe("tailwind", () => {
     expect(css).toContain(".theme button[aria-pressed=true]");
     const p = pkg("web");
     for (const script of ["dev", "build", "start"] as const) {
-      expect(`${script}: ${p.scripts[script]}`).toContain("--tailwind");
+      expect(`${script}: ${p.scripts[script]}`).not.toContain("--tailwind");
     }
   });
 
@@ -1348,7 +1349,8 @@ describe("linter", () => {
     run(["app", "--linter", "biome", "--tailwind", NG]);
     const p = pkg("app");
     expect(p.scripts.dev).toContain("borgo dev");
-    expect(p.scripts.dev).toContain("--tailwind");
+    expect(p.scripts.dev).not.toContain("--tailwind");
+    expect(p.devDependencies.tailwindcss).toBeTruthy();
     expect(p.scripts.build).toContain("borgo build");
   });
 });
@@ -1483,7 +1485,8 @@ describe("the scaffolded tree", () => {
     run(["app", "--template", "full", "--tailwind", "--linter", "eslint", NG]);
     const p = pkg("app");
     expect(p.name).toBe("app");
-    expect(p.scripts.dev).toContain("--tailwind");
+    expect(p.scripts.dev).not.toContain("--tailwind");
+    expect(p.devDependencies.tailwindcss).toBeTruthy();
     expect(p.scripts.lint).toBe("eslint .");
     expect(p.dependencies["borgo-framework"]).toBeTruthy();
   });

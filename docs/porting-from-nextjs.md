@@ -27,7 +27,7 @@ A recipe for one kind of app: a public site in several languages built on Next.j
 | `next/image`, `remotePatterns: []` | [`images/`](images.md) and `<Image>` - [the recipe](recipes.md#images-from-nextimage) | Every image is made at build |
 | `ThemeProvider`, `ThemeToggle` | [`theme.ts`](theme.md), `useTheme()`, `<ThemeToggle />` | No script in the head; the toggle works without JavaScript |
 | `global-error.tsx`, `[locale]/not-found.tsx`, `[locale]/[...rest]` | `_500.tsx`, `_404.tsx`, `pages/[lang]/[...rest].tsx` returning `notFound()` | `_404.tsx` takes its language from the first segment |
-| Tailwind v4 through PostCSS | `--tailwind` when the app is made, or `@import "tailwindcss"` in `style.css` - [dev experience](dev-experience.md) | |
+| Tailwind v4 through PostCSS | `create-borgo --tailwind` when the app is made, or `@import "tailwindcss";` first in `style.css` - [dev experience](dev-experience.md) | |
 | a clock that renders the time | `useHydrated()` | The server's time is not the visitor's |
 | Vitest and Testing Library | [`borgo-framework/testing`](testing.md) for loaders and actions; components stay plain React tests | |
 

@@ -245,6 +245,20 @@ describe("runAction: the csrf gate", () => {
     expect(await res!.text()).toBe("invalid csrf token");
   });
 
+  // 2.0: the check is on under borgo dev, and there the refusal says why
+  test("classic, under borgo dev: the same first line, then the cause and the fix", async () => {
+    const res = await runAction(
+      post({ Cookie: "borgo_csrf=tok", "Content-Type": "application/x-www-form-urlencoded" }, "title=a"),
+      match({ action: async () => ({}) }),
+      opts({ dev: true, csrfRejects: async () => true }),
+    );
+    expect(res!.status).toBe(403);
+    const text = await res!.text();
+    expect(text.startsWith("invalid csrf token\n")).toBe(true);
+    expect(text).toContain("borgo dev");
+    expect(text).toContain("<CsrfField />");
+  });
+
   test("the gate runs before the action, not after", async () => {
     let ran = false;
     await runAction(

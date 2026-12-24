@@ -671,8 +671,6 @@ func (f *fnWalk) call(call *ast.CallExpr, st written) written {
 		case "JSON":
 			t, _ := jsonType(info, call)
 			return f.body(call, st, code(1), t)
-		case "WriteJSON":
-			return f.body(call, st, code(1), argType(info, call, 2))
 		case "Error":
 			// borgo.Error, and not the Error of borgo.Invalid or *borgo.Refusal
 			if sig, ok := callee(info, call).Type().(*types.Signature); ok && sig.Recv() == nil {

@@ -19,7 +19,7 @@ export async function loader({ params, api }: LoaderContext) {
 
 And every page picks how it ships, with one export: nothing for per-request SSR (streamed through Suspense), `revalidate`/`tags` for cached pages Go invalidates on demand, `prerender` for static export, `hydrate = false` for zero JavaScript, `"visible"` to defer it, islands in between. The [repository README](https://github.com/LuigiDavideMicca/borgo#every-page-picks-how-it-ships) shows the whole menu; the [docs](https://github.com/LuigiDavideMicca/borgo/blob/main/docs/README.md) go deep on each.
 
-This package is the Bun/TypeScript core: SSR render service, file-based router, build pipeline, dev orchestrator and the `borgo` CLI. It ships its TypeScript source directly — Bun runs it natively, and what you read on npm is what runs. Requires Bun >= 1.5.0, Go >= 1.27.5 and React >= 19.3 (`bunx borgo doctor` checks all three, and most of your machine besides).
+This package is the Bun/TypeScript core: SSR render service, file-based router, build pipeline, dev orchestrator and the `borgo` CLI. It ships its TypeScript source directly — Bun runs it natively, and what you read on npm is what runs. Requires Bun >= 1.5.0, Go >= 1.27.5 and React >= 19.3.1 (`bunx borgo doctor` checks all three, and most of your machine besides).
 
 ## CLI
 
@@ -44,7 +44,7 @@ Run the CLI through Bun (`bun run dev` in an app). If you hit `error: bun is not
 0.30 inverts the topology: the Go binary answers the public port and serves `/api` in its own process, and the Bun process is a render service behind it on loopback. App code mostly does not change; deployments can. [Upgrading to 0.30](https://github.com/LuigiDavideMicca/borgo/blob/main/docs/migration-0.30.md) has every case. The ones most apps meet:
 
 - **WebSocket topics need a rule.** Register `borgo.CanSubscribe` in `api/`, or `borgo start` refuses every subscription. `borgo.Push` is a call inside the Go process; `BORGO_PUSH_KEY` and `BORGO_PUSH_INSECURE` refuse the boot by name if still set.
-- **One host, one container.** `--front-only` is refused, and `API_PORT` is a loopback-only listener: anything that dialed the API directly goes through the public port.
+- **One host, one container.** `--front-only` is gone (refused since 0.30, removed in 2.0), and `API_PORT` is a loopback-only listener: anything that dialed the API directly goes through the public port.
 - **`BORGO_FRONT_READ_TIMEOUT` and `BORGO_API_TIMEOUT` are gone**, for `BORGO_READ_TIMEOUT` and `BORGO_RENDER_TIMEOUT`.
 - **`env/env.gen.go`** is written from `env.ts` when it declares server variables: commit it.
 - **A Dockerfile from a 0.2x template** does not copy `middleware.ts` into the runtime image: add it to the copy line, with `[ -e "$d" ]` in place of `[ -d "$d" ]`, before adding one.

@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
@@ -8,6 +8,7 @@ import {
   readBuildImages,
   rebuildBeforeServing,
   reportBuildFailure,
+  tailwindFlagNotice,
   warnDeadRoutes,
   type BuildResult,
 } from "./build";
@@ -19,8 +20,14 @@ import { GO_MISSING, goBuildBeside, goBuildWasRefused, hasGo } from "./go-build"
 
 const command = process.argv[2];
 
-// tailwind is opt-in by flag, never by detection; the env carries it to children
-if (process.argv.includes("--tailwind")) process.env.BORGO_TAILWIND = "1";
+// the stylesheet's first import decides whether Tailwind compiles it (2.0).
+// The flag is still taken, so that a script written for 1.x runs, and says
+// once that it does nothing: a child that inherits the mark stays quiet
+const tailwindNotice = tailwindFlagNotice(process.argv);
+if (tailwindNotice && process.env.BORGO_TAILWIND !== "1") {
+  process.env.BORGO_TAILWIND = "1";
+  console.warn(`  ${c.terracotta(g.change)} ${tailwindNotice}`);
+}
 
 const debug = debugEnabled(process.argv);
 
@@ -32,7 +39,7 @@ const badArg = exportArgs?.ok === false ? exportArgs.reason : unknownArg(command
 if (badArg) {
   console.log(`\n  ${banner(command)}\n`);
   console.log(`  ${c.red(g.err)} ${badArg}`);
-  console.log(`  usage: borgo ${command} [--tailwind]\n`);
+  console.log(`  usage: borgo ${command}${command === "build" || command === "doctor" ? " [--json]" : ""} [--tailwind]\n`);
   process.exit(1);
 }
 
@@ -55,15 +62,6 @@ async function framed<T>(run: () => Promise<T>): Promise<T> {
     reportBuildFailure(error, debug);
     process.exit(1);
   }
-}
-
-async function assetLine(path: string, note = "") {
-  const file = Bun.file(path);
-  if (!(await file.exists())) return;
-  const bytes = new Uint8Array(await file.arrayBuffer());
-  const gzip = Bun.gzipSync(bytes).length;
-  const label = note ? c.dim(note) : c.dim(`gzip: ${kb(gzip)}`);
-  console.log(`  ${c.sage(g.ok)} ${path.padEnd(40)} ${kb(bytes.length).padStart(9)} ${label}`);
 }
 
 // `start` runs itself again below for the same reason and two more. These run
@@ -94,40 +92,84 @@ switch (command) {
 
   case "build": {
     const t0 = performance.now();
-    console.log(`\n  ${banner("build")}\n`);
+    // --json: stdout carries the report and nothing else, so what the build
+    // says on the way goes where a person still reads it
+    const json = process.argv.includes("--json");
+    const { assetFile, buildFailure, buildReport } = await import("./build-report");
+    const say = json ? console.error : console.log;
+    const print = console.log;
+    if (json) console.log = console.error;
+    const failed = (step: Parameters<typeof buildFailure>[0], error: unknown): never => {
+      if (json) print(JSON.stringify(buildFailure(step, error), null, 2));
+      process.exit(1);
+    };
+    say(`\n  ${banner("build")}\n`);
 
     if (!hasGo()) {
       console.error(`  ${c.red(g.err)} ${GO_MISSING}`);
-      process.exit(1);
+      failed("toolchain", GO_MISSING);
     }
-    if (!(await runBorgogen())) process.exit(1);
+    if (!(await runBorgogen())) failed("codegen", "code generation failed (api types or the go env package)");
     const bin = `dist/${goBinName()}`;
     const goBuild = goBuildBeside(bin);
-    const { assets, names, fonts, preloaded, clientAssets } = await build();
-    const rel = (p: string) => p.replaceAll("\\", "/").replace(/^.*?(public\/assets\/)/, "$1");
+    let built: BuildResult;
+    try {
+      built = await buildAssets(false);
+    } catch (error) {
+      reportBuildFailure(error, debug);
+      built = failed("bundle", error);
+    }
+    const { assets, names, fonts, preloaded, clientAssets } = built;
+    const sizes = new Map<string, { bytes: number; gzip: number } | null>();
+    const size = (file: string) => {
+      if (!sizes.has(file)) {
+        let found: { bytes: number; gzip: number } | null = null;
+        try {
+          const bytes = readFileSync(file);
+          found = { bytes: bytes.length, gzip: Bun.gzipSync(bytes).length };
+        } catch {}
+        sizes.set(file, found);
+      }
+      return sizes.get(file)!;
+    };
     const bySize = (a: { kind: string; size: number }, b: { kind: string; size: number }) =>
       a.kind === b.kind ? b.size - a.size : a.kind === "entry-point" ? -1 : 1;
-    for (const asset of assets.sort(bySize)) {
-      await assetLine(rel(asset.path), asset.kind === "entry-point" ? "entry (runtime + react)" : "");
+    const assetLine = (path: string, note = "") => {
+      const s = size(path);
+      if (!s) return;
+      const label = note ? c.dim(note) : c.dim(`gzip: ${kb(s.gzip)}`);
+      say(`  ${c.sage(g.ok)} ${path.padEnd(40)} ${kb(s.bytes).padStart(9)} ${label}`);
+    };
+    for (const asset of [...assets].sort(bySize)) {
+      assetLine(assetFile(asset.path), asset.kind === "entry-point" ? "entry (runtime + react)" : "");
     }
-    for (const asset of clientAssets.sort(bySize)) {
-      await assetLine(rel(asset.path), asset.kind === "entry-point" ? "client entry" : "");
+    for (const asset of [...clientAssets].sort(bySize)) {
+      assetLine(assetFile(asset.path), asset.kind === "entry-point" ? "client entry" : "");
     }
-    if (names["style.css"]) await assetLine(`public/assets/${names["style.css"]}`);
+    if (names["style.css"]) assetLine(`public/assets/${names["style.css"]}`);
     for (const name of fonts) {
-      await assetLine(`public/assets/${name}`, name.endsWith(".css") ? "" : preloaded.includes(name) ? "font, preloaded" : "font");
+      assetLine(`public/assets/${name}`, name.endsWith(".css") ? "" : preloaded.includes(name) ? "font, preloaded" : "font");
     }
 
     if (!(await goBuild.finish())) {
       console.error(`  ${c.red(g.err)} go build failed`);
-      process.exit(1);
+      failed("go", "go build failed");
     }
     const binSize = Bun.file(bin).size;
-    console.log(`  ${c.sage(g.ok)} ${bin.padEnd(28)} ${kb(binSize).padStart(9)} ${c.dim("go front binary")}`);
-    console.log(`\n  done in ${c.bold(fmtMs(performance.now() - t0))}`);
-    console.log(
+    say(`  ${c.sage(g.ok)} ${bin.padEnd(28)} ${kb(binSize).padStart(9)} ${c.dim("go front binary")}`);
+    say(`\n  done in ${c.bold(fmtMs(performance.now() - t0))}`);
+    say(
       `  ${c.dim(`${g.dot} restart borgo start to serve this build ${g.dot} a server left running holds the previous document, whose assets are gone`)}\n`,
     );
+    if (json) {
+      print(
+        JSON.stringify(
+          buildReport({ assets, clientAssets, stylesheet: names["style.css"], fonts, preloaded, binary: { file: bin, bytes: binSize }, durationMs: performance.now() - t0, size }),
+          null,
+          2,
+        ),
+      );
+    }
     break;
   }
 
@@ -224,23 +266,6 @@ switch (command) {
     const topology = frontTopology(process.env);
     topology.otherRenderPorts = others;
     Object.assign(process.env, renderEnv(topology));
-
-    // --front-only meant "the front server is here, the api is elsewhere".
-    // The go binary is the front now, and this process is the render service
-    // behind it on loopback - so skipping the child leaves a renderer with no
-    // front, listening where nothing outside this machine can reach it. A
-    // split deployment needs the go host to name a render service it can
-    // reach, which is a deploy shape phase 1 has not wired yet: refused here
-    // rather than started as something that cannot serve a request
-    if (process.argv.includes("--front-only")) {
-      console.error(
-        `  ${c.red(g.err)} --front-only is not available in this topology\n` +
-          `  the go binary answers the public port and this process renders behind it;\n` +
-          `  running only the renderer would bind loopback with no front in front of it.\n` +
-          `  a split deployment is not wired yet - run \`borgo start\` on one host for now`,
-      );
-      process.exit(1);
-    }
 
     // the rebuild comes before the go front starts: the front indexes
     // public/ at boot, and a rebuild after it served every new asset as one
@@ -376,7 +401,7 @@ switch (command) {
 
   case "doctor": {
     const { doctor } = await import("./doctor");
-    process.exit(await doctor());
+    process.exit(await doctor(undefined, { json: process.argv.includes("--json") }));
   }
 
   case "pwa": {
@@ -450,13 +475,23 @@ switch (command) {
     process.exit(openapiCommand(process.argv.slice(3)));
   }
 
+  case "routes": {
+    const { routesCommand } = await framed(() => import("./routes"));
+    process.exit(await routesCommand(process.argv.slice(3)));
+  }
+
+  case "docs": {
+    const { docsCommand } = await import("./docs-cli");
+    process.exit(docsCommand(process.argv.slice(3)));
+  }
+
   case "check": {
     const { check } = await import("./check");
     process.exit(await check(process.argv.slice(3)));
   }
 
   default: {
-    console.log(`\n  ${banner()}\n\n  usage: borgo <dev|build|start|mirror|export|deploy|pwa|doctor|i18n|font|indexnow|migrate|check>\n`);
+    console.log(`\n  ${banner()}\n\n  usage: borgo <dev|build|start|mirror|export|deploy|pwa|doctor|i18n|font|indexnow|migrate|check|routes|openapi|docs>\n`);
     // the banner answers --help and --version, which must not exit 1
     process.exit(!command || /^(-h|--help|-v|--version)$/.test(command) ? 0 : 1);
   }

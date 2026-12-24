@@ -1,6 +1,6 @@
 # Background jobs
 
-What this covers: work done after the request that caused it - a letter, a push, a post to somebody's webhook - kept in Postgres, or in SQLite for an app without one, until it is done, retried with a growing wait when it fails, run by whichever instance claims it first, and stopped with the server. It is package `github.com/LuigiDavideMicca/borgo/jobs`, new in 1.3, [stable](api-stability.md) since 1.4, when it learned SQLite. For work on a schedule - at three every night, every five minutes - see [scheduled jobs](cron.md).
+What this covers: work done after the request that caused it - a letter, a push, a post to somebody's webhook - kept in Postgres, or in SQLite for an app without one, until it is done, retried with a growing wait when it fails, run by whichever instance claims it first, and stopped with the server. It is package `github.com/LuigiDavideMicca/borgo/jobs`, new in 1.3, [stable](api-stability.md) since 1.4, when it learned SQLite. 2.0 added [a job for later](#a-job-for-later), the history of a job's failed runs, and [what a jobs page asks](#an-admin-page), which are [provisional](api-stability.md); the table gained one column for them, and [a table made by 1.x](#a-table-made-by-1x) is upgraded by one statement. For work on a schedule - at three every night, every five minutes - see [scheduled jobs](cron.md).
 
 A job is a row of one table, `borgo_jobs`. Nothing else is needed: no broker, no second process, no server of its own. The price is that every look at the table is a query.
 
@@ -20,6 +20,7 @@ create table borgo_jobs (
     claim        text,
     locked_until timestamptz,
     last_error   text not null default '',
+    history      text not null default '',
     created_at   timestamptz not null default now(),
     updated_at   timestamptz not null default now(),
     finished_at  timestamptz,
@@ -33,6 +34,16 @@ create index borgo_jobs_finished on borgo_jobs (state, finished_at) where state 
 Copy it into a file of `db/migrations/`, `0007_jobs.sql` or whatever number comes next. A copy and not a call, for the reason every migration is a file: what ran against the database is history, and it stays what it was when a later borgo changes `jobs.Schema`. If one does, its [upgrade notes](upgrading.md) give the migration to write. CI runs it on Postgres 17.
 
 `Start` reads the table once and refuses to start, naming `jobs.Schema`, if it is not there.
+
+### A table made by 1.x
+
+2.0 added one column, `history`, where the runs of a job that failed are kept. A table created from 1.x's `jobs.Schema` lacks it, and `Start` refuses to start on one, naming the migration: `jobs.SchemaUpgrade`, or `jobs.SchemaUpgradeSQLite`, which is the same statement.
+
+```sql
+alter table borgo_jobs add column history text not null default '';
+```
+
+Copy it into the next file of `db/migrations/`, and run the migration **before** the new version is deployed: a 1.x process goes on working on the upgraded table - it never names the column, and the default fills it - so the order that loses nothing is the migration first, the deploy after. On Postgres 11 or later, and on SQLite, the statement rewrites no row. Every job the table holds is kept and run as it would have been: the ones waiting, the ones a run of 1.x had begun, the dead ones an admin may still retry. Only their history begins with 2.0.
 
 ### On SQLite
 
@@ -61,6 +72,7 @@ create table borgo_jobs (
     claim        text,
     locked_until integer,
     last_error   text not null default '',
+    history      text not null default '',
     created_at   integer not null default (cast((julianday('now') - 2440587.5) * 86400000 as integer)),
     updated_at   integer not null default (cast((julianday('now') - 2440587.5) * 86400000 as integer)),
     finished_at  integer,
@@ -189,6 +201,36 @@ func invite(ctx context.Context, conn *sql.DB, email string) error {
 - **A key is required**, and a kind nobody registered is refused with `jobs.ErrUnknownKind`. Both are refused before anything is written: a job with no key would be every job with no key, and a kind no process runs would wait in the table for ever.
 - **On the database itself the queue is woken at once.** In a transaction it cannot be, because the job does not exist until the commit: call `Wake` after it, or the job waits for the next look, a second away (`Poll`).
 
+## A job for later
+
+`EnqueueAt` writes a job that no process runs before a time, and `EnqueueIn` one that waits for a duration: the reminder a day before, the trial's last day, the second letter three days after the first. New in 2.0.
+
+```go
+func remind(ctx context.Context, conn *sql.DB, bookingID int64, start time.Time) error {
+	raw, err := json.Marshal(letter{To: "…", Subject: "Tomorrow", Body: "…"})
+	if err != nil {
+		return err
+	}
+	_, err = queue.EnqueueAt(ctx, conn, "mail", "remind-"+strconv.FormatInt(bookingID, 10), string(raw), start.Add(-24*time.Hour))
+	return err
+}
+
+func followUp(ctx context.Context, tx *sql.Tx, signupID int64, payload string) error {
+	_, err := queue.EnqueueIn(ctx, tx, "mail", "follow-up-"+strconv.FormatInt(signupID, 10), payload, 72*time.Hour)
+	return err
+}
+```
+
+Everything else is `Enqueue`'s: the transaction, the key that makes it one job, the refusals.
+
+- **Never early, and up to a `Poll` late.** The time is compared with the database's clock, the one every instance agrees on, at each look at the table. A job for 09:00:00 is claimed at the first look after it: within a second, with the default `Poll`.
+- **`EnqueueIn` counts on the database's clock**, from the moment the row is written; this machine's clock is not asked. `EnqueueAt` takes a time of yours, in any zone, and a time already past is now. The zero `time.Time` is refused: it is a time nobody set.
+- **It survives everything a job survives**: a restart, a deploy, an instance that goes away. It is a row.
+- **To take it back**, `queue.Cancel(ctx, id)` deletes a job no run has in hand, and frees its key; `queue.RunNow(ctx, id)` makes it due at once. To move it, cancel and enqueue again in one transaction of yours.
+- **It is shown as `scheduled`** by `Counts`, `List` and `Get`, until its time; then `ready`. A job whose run failed and waits for the next is `retrying`. In the table both are `state = 'ready'` with a `run_at` in the future: no seventh state was added, and a query of yours that reads `state` reads what it did.
+
+It is not a calendar: there is no "every Monday". That is [`borgo.Cron`](cron.md), whose job can enqueue one here.
+
 ## Running jobs
 
 The queue looks at the table every `Poll` (a second), and at once when woken. For each kind with a worker free it claims due jobs - with `FOR UPDATE SKIP LOCKED` on Postgres, under the file's write lock on SQLite - so two instances on one database never take the same job, and each instance runs at most `Concurrency` jobs of a kind at once.
@@ -224,58 +266,48 @@ queue.Open = func(kind, key, stored string) (string, error) { return box.Open(ki
 
 ## An admin page
 
-borgo draws no admin page; the queue answers the four questions one asks, and the routes and the page are yours, behind your own check of who is an admin:
+borgo draws no admin page. The queue answers what one asks, as functions and - new in 2.0, [provisional](api-stability.md) - as handlers that answer JSON, for the app to mount behind its own check of who is an admin:
 
 ```go
-type jobsOverview struct {
-	Counts []jobs.Count `json:"counts"`
-	Dead   []jobs.Dead  `json:"dead"`
-}
-
 // a PLACEHOLDER: who may see and change the queue is the app's decision
 func isAdmin(r *http.Request) bool { return false }
 
-//borgo:route GET /api/admin/jobs
-func listJobs(w http.ResponseWriter, r *http.Request) {
-	if !isAdmin(r) {
-		borgo.Error(w, http.StatusForbidden, map[string]string{"error": "admins only"})
-		return
-	}
-	counts, err := queue.Counts(r.Context())
-	var dead []jobs.Dead
-	if err == nil {
-		dead, err = queue.Dead(r.Context(), 100)
-	}
-	if err != nil {
-		borgo.Log(r).Error("admin jobs", "err", err)
-		borgo.Error(w, http.StatusInternalServerError, map[string]string{"error": "could not read the queue"})
-		return
-	}
-	borgo.JSON(w, http.StatusOK, jobsOverview{Counts: counts, Dead: dead})
-}
-
-//borgo:route POST /api/admin/jobs/{id}/retry
-func retryJob(w http.ResponseWriter, r *http.Request) {
-	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
-	if !isAdmin(r) || err != nil {
-		borgo.Error(w, http.StatusNotFound, map[string]string{"error": "no such job"})
-		return
-	}
-	found, err := queue.Retry(r.Context(), id)
-	switch {
-	case err != nil:
-		borgo.Error(w, http.StatusInternalServerError, map[string]string{"error": "could not retry it"})
-	case !found:
-		borgo.Error(w, http.StatusNotFound, map[string]string{"error": "no dead job has that id"})
-	default:
-		w.WriteHeader(http.StatusNoContent)
-	}
+func mountJobsAdmin(queue *jobs.Queue) {
+	admin := &jobs.Admin{Queue: queue, Allow: isAdmin}
+	borgo.Handle("GET /api/admin/jobs", admin.List)
+	borgo.Handle("GET /api/admin/jobs/counts", admin.Counts)
+	borgo.Handle("GET /api/admin/jobs/{id}", admin.Job)
+	borgo.Handle("POST /api/admin/jobs/{id}/retry", admin.Retry)
+	borgo.Handle("POST /api/admin/jobs/{id}/discard", admin.Discard)
+	borgo.Handle("POST /api/admin/jobs/{id}/cancel", admin.Cancel)
+	borgo.Handle("POST /api/admin/jobs/{id}/run-now", admin.RunNow)
 }
 ```
 
-- **`Counts`** is how many jobs each kind has in each state: `ready`, `running`, `done`, `dead`.
-- **`Dead(ctx, limit)`** is the dead jobs, the latest first, with their key, attempts, and the last error. Not the payload: an admin page has no business reading letters.
-- **`Retry(ctx, id)`** gives a dead job all its attempts again, from now. **`Discard(ctx, id)`** deletes it, and its key with it. Both answer `false` for an id that is not a dead job, so neither can touch a job that is running or done.
+`Allow` is asked on every request before anything is read, and **with no `Allow` set nobody is let in**: every handler answers `403`. So does one whose `Allow` panics. The addresses are yours; a handler that takes a job reads it from `{id}`. The four that change something answer `405` to anything but a `POST`, and as routes of the app they are under its [CSRF check](security.md) like any other.
+
+| Handler | Asks | Answers |
+| --- | --- | --- |
+| `Counts` | | `200` `{"counts":[{"kind","state","n"}]}` |
+| `List` | `?state=` one of the six, or none for all; `?kind=`; `?limit=` (50, at most 500); `?before=` | `200` `{"jobs":[…],"next":123}`; `400` `{"error":"bad_request"}` |
+| `Job` | `{id}` | `200` a job with its `history`; `404` `{"error":"not_found"}` |
+| `Retry` | `{id}` of a dead job | `204`; `404` when no dead job has that id |
+| `Discard` | `{id}` of a dead job | `204`; `404` |
+| `Cancel` | `{id}` of a job that is ready, scheduled or retrying | `204`; `404` |
+| `RunNow` | `{id}` of a job that is scheduled or retrying | `204`; `404` |
+
+Every one answers `403` `{"error":"forbidden"}` to a request `Allow` refuses, and `500` `{"error":"unavailable"}` when the database does not answer, with the error told to the queue's `Logf`. Every answer is `Cache-Control: no-store`.
+
+The functions under them, for a page that is rendered on the server or an API of another shape:
+
+- **`Counts(ctx)`** is how many jobs each kind has in each state. The states are six: `ready`, due and waiting for a worker; `scheduled`, [enqueued for later](#a-job-for-later) and not due; `retrying`, failed and waiting for its next run; `running`; `done`; `dead`. Until 2.0 the second and third were counted as `ready`.
+- **`List(ctx, jobs.ListOptions{State, Kind, Limit, Before})`** is one page of jobs, the newest first, with a `Next` to ask the following page with - `0` on the last. Pages are cut by id, so a job enqueued while somebody reads does not move the ones after it. On a table of millions, a state few jobs are in is found by reading past the others: it is a page for an admin, not a query for every request.
+- **`Get(ctx, id)`** is one job - its kind, key, state, attempts, last error, and when it was created, may next run and finished - with `MaxAttempts`, when this process registered its kind, and `History`: every run of it that failed, with its number, its time and its scrubbed error, oldest first, the latest hundred. A run whose process died is there too.
+- **`Dead(ctx, limit)`** is the dead jobs, the latest to die first: what 1.x had, kept.
+- **`Retry(ctx, id)`** gives a dead job all its attempts again, from now; its history is kept. **`Discard(ctx, id)`** deletes it, and its key with it. Both answer `false` for an id that is not a dead job, so neither can touch a job that is running or done.
+- **`Cancel(ctx, id)`** deletes a job that is ready, scheduled or retrying, and frees its key. A running job is not cancelled: its run would go on regardless. **`RunNow(ctx, id)`** makes a scheduled or retrying job due at once, its attempts as they are.
+
+None of them reads a payload: an admin page has no business reading letters.
 
 The last error is scrubbed before it is written: `jobs.Scrub` cuts an address to its scheme and host - a webhook's path is often its secret - a mailbox to its domain, and any run of 24 letters and digits, which is what a token, a key or a hash looks like; then folds whitespace and keeps 500 characters. It is a filter for the errors such work produces, not a guarantee: an error that spells a secret some other way keeps it, so do not build errors out of the payload.
 
@@ -283,7 +315,8 @@ Done jobs are deleted after `KeepDone` (a week) and dead ones after `KeepDead` (
 
 ## What it is not
 
-- **Not a scheduler.** There is no "run at nine" and no delay on `Enqueue`: that is [`borgo.Cron`](cron.md), whose job can enqueue one here with a key that names the time, `report-2026-12-07`, and the key does the rest.
+- **Not a calendar.** [A job for later](#a-job-for-later) runs once, at its time. "Every night at three" is [`borgo.Cron`](cron.md), whose job can enqueue one here with a key that names the time, `report-2026-12-07`, and the key does the rest.
+- **Not an admin page.** The data one needs is [here](#an-admin-page); the page is the app's.
 - **Not ordered.** Jobs of a kind are claimed oldest first, and run in parallel up to `Concurrency` per instance, on as many instances as run the kind. Nothing waits for the job before it.
 - **Not a priority queue**, and not a rate limiter towards whoever the jobs call: `Concurrency` is the one knob, and it is per instance.
 - **Not woken by `NOTIFY`.** An instance learns of a job another instance wrote at its next look, up to `Poll` later. Every statement the queue sends stands alone, so a pooler in transaction mode is no obstacle.

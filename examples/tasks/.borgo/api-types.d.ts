@@ -17,6 +17,18 @@ export interface AttachmentView {
   type: string;
 }
 
+// ContactMessage as encoding/json reads it, which is not
+// the response it writes: a field the decoder never receives is not an
+// error, and neither is one that arrives null, so every property below
+// is optional and admits null whatever its Go type is.
+export interface ContactMessage$Request {
+  name?: string | null;
+  email?: string | null;
+  message?: string | null;
+  website?: string | null;
+  submission?: string | null;
+}
+
 export interface Where {
   country: string;
 }
@@ -108,7 +120,7 @@ declare module "borgo-framework" {
   interface ApiRoutes {
     "POST /api/attachments": { response: AttachmentView; request: AttachmentForm$Request; multipart: true; errors: { 400: { error: string } | undefined; 401: { error: string } | undefined; 413: { error: string }; 415: { error: string }; 500: { error: string } | undefined } };
     "GET /api/attachments/{key}": { response: unknown; errors: { 401: { error: string } | undefined; 404: undefined } };
-    "POST /api/contact": { response: unknown };
+    "POST /api/contact": { response: unknown; request: ContactMessage$Request; errors: { 400: { error: string }; 413: { error: string }; 415: { error: string }; 429: { error: string }; 500: Record<string, string> | null; 503: Record<string, string> | null } };
     "GET /api/country": { response: Where };
     "GET /api/events": { response: unknown };
     "POST /api/login": { response: Me; request: Credentials$Request };

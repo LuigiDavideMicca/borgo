@@ -3,7 +3,9 @@ package borgo
 import (
 	"context"
 	"encoding/hex"
+	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -167,7 +169,7 @@ func TestCsrfEnforcedFollowsTheFrontServersRule(t *testing.T) {
 		want      bool
 	}{
 		{"", "", true},   // production by default
-		{"", "1", false}, // off in dev
+		{"", "1", true},  // and under borgo dev, since 2.0
 		{"", "0", true},  // explicitly not dev
 		{"1", "1", true}, // BORGO_CSRF decides either way
 		{"0", "", false},
@@ -183,6 +185,79 @@ func TestCsrfEnforcedFollowsTheFrontServersRule(t *testing.T) {
 	t.Setenv("BORGO_CSRF", "yes")
 	if _, err := csrfEnforced(); err == nil {
 		t.Error("BORGO_CSRF=yes was read as something")
+	} else if !strings.Contains(err.Error(), "unset means on") || strings.Contains(err.Error(), "off in dev") {
+		t.Errorf("the refusal still describes the default of 1.x: %v", err)
+	}
+	t.Setenv("BORGO_CSRF", "")
+	t.Setenv("BORGO_DEV", "maybe")
+	if _, err := csrfEnforced(); err == nil {
+		t.Error("BORGO_DEV=maybe was read as something")
+	}
+}
+
+// under borgo dev the refusal says which of the two mistakes it is, since
+// that is where the check is first met (2.0); production says what it said
+func TestCsrfRefusalNamesItsCauseUnderDevOnly(t *testing.T) {
+	ok := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(204) })
+	form := func() *http.Request {
+		r := httptest.NewRequest("POST", "/api/tasks", strings.NewReader("title=a"))
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		r.Header.Set("Cookie", "borgo_csrf=tok")
+		return r
+	}
+	fetchNoHeader := func() *http.Request {
+		r := httptest.NewRequest("POST", "/api/tasks", strings.NewReader(`{"title":"a"}`))
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("Cookie", "borgo_csrf=tok")
+		return r
+	}
+	stale := func() *http.Request {
+		r := fetchNoHeader()
+		r.Header.Set("X-CSRF-Token", "other")
+		return r
+	}
+	foreign := func() *http.Request {
+		r := form()
+		r.Header.Set("Sec-Fetch-Site", "cross-site")
+		return r
+	}
+	sessionOnly := func() *http.Request {
+		r := form()
+		r.Header.Set("Cookie", "borgo_session=x")
+		return r
+	}
+	for _, c := range []struct {
+		name string
+		req  func() *http.Request
+		want []string
+	}{
+		{"a form posted to /api", form, []string{"<form>", "<CsrfField />", "apiFetch", "POST /api/tasks"}},
+		{"a fetch without the header", fetchNoHeader, []string{"X-CSRF-Token", "apiFetch", "POST /api/tasks"}},
+		{"a token that is not the cookie's", stale, []string{"does not match", "borgo_csrf"}},
+		{"another origin", foreign, []string{"another origin", "Sec-Fetch-Site: cross-site"}},
+		{"a session and no token", sessionOnly, []string{"borgo_csrf", "<form>"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			csrfMiddleware(ok, true).ServeHTTP(w, c.req())
+			body := w.Body.String()
+			if w.Code != http.StatusForbidden || !strings.HasPrefix(body, "invalid csrf token") {
+				t.Fatalf("%d %q", w.Code, body)
+			}
+			for _, want := range c.want {
+				if !strings.Contains(body, want) {
+					t.Errorf("under dev the refusal does not say %q:\n%s", want, body)
+				}
+			}
+			if !strings.Contains(body, "borgo dev") {
+				t.Errorf("the refusal does not say the detail is borgo dev's:\n%s", body)
+			}
+			w = httptest.NewRecorder()
+			csrfMiddleware(ok, false).ServeHTTP(w, c.req())
+			if w.Code != http.StatusForbidden || w.Body.String() != "invalid csrf token" {
+				t.Errorf("production: %d %q", w.Code, w.Body.String())
+			}
+		})
 	}
 }
 
