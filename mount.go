@@ -445,8 +445,7 @@ func (m *Mounter) Ready(check func(ctx context.Context) error) {
 	if taken {
 		panic("borgo.Mounter.Ready: the package " + name + " has a readiness check already: one per package [BORGO_E9046]")
 	}
-	addReady(readyCheck{name: name, check: check, pkg: true, advisory: advisory})
-	recordOwner("readiness check", name, m.prefix)
+	addReady(readyCheck{name: name, check: check, pkg: true, advisory: advisory, mount: m.prefix})
 }
 
 // mountedDigest is migrate.Digest of the files the package name handed to

@@ -200,6 +200,8 @@ A third review found the same fault three times over - a value checked in one re
 
 - **The registries are closed before they are judged** (T-6). The owners were checked at the top of `Serve` and the registries latched when the mux was built, after the environment was parsed; a goroutine of a dependency that registered in between was mounted and never judged. The latch is now set first - routes, exports, middleware, codecs, hooks, and the scheduled jobs' own - then the check runs, and a refusal or a run that stops before it mounts opens them again. A route's owner is written in the same hold of the lock that takes the route, so no route is ever in the registry with nobody to answer for it. `Mounter.HandleExport` had no latch at all, and has one.
 
+- **The rest of the process-wide setters are owned** (T-7). `CheckSession`, `FanOut`, `CanSubscribe`, `CanPublish`, `Coalesce` and the metric constructors record their caller; `OnPanic`, `FanOut` and `Ready` have the latch the others had; a hook cleared with `nil` is a registration. Every exported function of package `borgo` that writes a package-level variable was listed again. Left without an owner, each for a reason: `Realtime()` makes the process's one relay if there is none and returns it - the relay `Serve` would make, from the same environment, and it replaces nothing; `UsesSessions` can only make the boot ask for `SESSION_SECRET`; `ClientIP` fills a cache of the environment; `Under`, `AllowRegistrations` and `ExpectMounted` are held by rules of their own (E9041, E9069).
+
 ## Stated limits
 
 What the checks do not do, said here so that nobody reads them as doing it:

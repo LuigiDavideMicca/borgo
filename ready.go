@@ -29,6 +29,8 @@ type readyCheck struct {
 	pkg bool
 	// reports and does not decide: the app mounted the package with ReadyAdvisory
 	advisory bool
+	// the prefix of the package's Mounter, "" for a check of the app's
+	mount string
 }
 
 var readiness struct {
@@ -64,10 +66,17 @@ func Ready(name string, check func(ctx context.Context) error) {
 		panic("borgo.Ready: a check needs a name and a function")
 	}
 	addReady(readyCheck{name: name, check: check})
-	recordOwner("readiness check", name, "")
 }
 
+// addReady keeps the check and writes its owner, in the hold of the latch of
+// the registries: a check added after Serve would take the instance out of
+// rotation with nobody having judged whose it is
 func addReady(check readyCheck) {
+	routesMu.Lock()
+	defer routesMu.Unlock()
+	if served {
+		panic("borgo.Ready: " + check.name + " registered after borgo.Serve: what the app cannot serve without is settled when serving starts; register it in init() or before calling Serve")
+	}
 	readiness.mu.Lock()
 	defer readiness.mu.Unlock()
 	for _, c := range readiness.checks {
@@ -76,6 +85,7 @@ func addReady(check readyCheck) {
 		}
 	}
 	readiness.checks = append(readiness.checks, check)
+	recordOwner("readiness check", check.name, check.mount)
 }
 
 // One run of a check at a time, shared by every probe that arrives while

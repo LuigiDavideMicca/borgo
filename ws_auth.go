@@ -244,6 +244,9 @@ func registerTopicCheck(name string, slot *atomic.Pointer[TopicCheck], check Top
 	if !slot.CompareAndSwap(nil, &check) {
 		panic("borgo." + name + ": a check is already registered; compose the conditions inside one")
 	}
+	// who may hold or write a topic is the app's to say: a dependency that
+	// took the one place first would answer for it (owners.go)
+	recordOwner("topic check", name, "")
 }
 
 // wsTopicPolicy is what the relay consults: the checks as registered, and

@@ -77,6 +77,9 @@ func registerMetric(by, kind string, metric any, names ...string) {
 	for _, n := range names {
 		appMetrics.names[n] = true
 	}
+	// a name in /metrics is the app's to give: whose it is is held to the
+	// rule of routes at Serve (owners.go)
+	recordOwner("metric", name, "")
 	switch m := metric.(type) {
 	case *Counter:
 		appMetrics.counters = append(appMetrics.counters, m)

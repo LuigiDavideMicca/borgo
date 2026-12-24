@@ -16,6 +16,7 @@ type busEvent struct {
 // with a FanOut, Push goes to the bus and tells no socket itself; Deliver is
 // what brings an event from the bus to the sockets of this process
 func TestPushGoesThroughTheFanOutAndDeliverReachesTheSockets(t *testing.T) {
+	openRegistries(t)
 	resetTopicChecks(t)
 	relay, base := startRelay(t, nil)
 	withProcessRelay(t, relay)

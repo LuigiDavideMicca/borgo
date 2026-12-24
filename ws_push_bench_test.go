@@ -17,6 +17,7 @@ var benchEvent = map[string]any{"id": 12345, "body": strings.Repeat("hello ", 40
 // what a push costs before a socket is written to: its encoding, on a topic
 // nobody holds and on one somebody does, alone and through a bus
 func BenchmarkPush(b *testing.B) {
+	openRegistries(b)
 	relay := newWSRelay(wsRelayOptions{dev: true})
 	prev := processRelay.Swap(relay)
 	b.Cleanup(func() { processRelay.Store(prev); FanOut(nil) })

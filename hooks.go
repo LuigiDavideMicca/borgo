@@ -311,15 +311,22 @@ var panicHook struct {
 // whatever pages somebody. One hook; a second call replaces the first. It
 // runs on the request's goroutine before the 500 is written, so it should
 // hand the error on and return.
+//
+// Called before Serve, like UseMiddleware; nil takes the hook away.
 func OnPanic(f func(r *http.Request, v any, stack []byte)) {
+	routesMu.Lock()
+	defer routesMu.Unlock()
+	if served {
+		panic("borgo.OnPanic: called after borgo.Serve: who is told of a panic is settled when serving starts; call it in init() or before calling Serve")
+	}
 	panicHook.mu.Lock()
 	panicHook.f = f
 	panicHook.mu.Unlock()
 	// it is handed the request of every panic, cookies and all: whose it is
-	// is held to the rule of routes at Serve (owners.go)
-	if f != nil {
-		recordOwner("panic hook", "OnPanic", "")
-	}
+	// is held to the rule of routes at Serve (owners.go). Taking it away is
+	// a registration like any other - the app's reporter gone is the app's
+	// to decide
+	recordOwner("panic hook", "OnPanic", "")
 }
 
 // reportPanic calls the hook, which must not be able to turn one panic into
