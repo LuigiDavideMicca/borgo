@@ -3,6 +3,7 @@
 // attribute may exist, and no attribute whose name begins with "on" outside a custom element (where React writes
 // every valid name, and so does the renderer). Run twice: with the JavaScript escape and with Bun.escapeHTML.
 import * as React from "react";
+import { jsx } from "react/jsx-runtime";
 import { renderToString } from "react-dom/server";
 import { escapeHtml, FULL, renderToHtml, report, setNativeEscape } from "../engine";
 const N = FULL ? 20000 : 2500;
@@ -12,6 +13,28 @@ const atoms = ["<", ">", '"', "'", "&", "/", "=", " ", "\n", "\t", "\0", "\u2028
 const str = () => { let s = ""; const n = 1 + Math.floor(rnd() * 8); for (let i = 0; i < n; i++) s += atoms[Math.floor(rnd() * atoms.length)]; return s; };
 const names = () => { const pool = ["title", "className", "id", "href", "src", "data-x", "aria-label", "alt", "value", "placeholder", "name", "lang", "role", "action", "formAction", "xlinkHref", "download", "content", "style2", "srcSet", "poster", "cite", "data", "is", "slot", "itemProp", "onclick", "onMouseOver", "ONLOAD", "srcdoc", "formaction"]; return rnd() < 0.15 ? str().slice(0, 12) : pool[Math.floor(rnd() * pool.length)]; };
 const h = React.createElement;
+// The shapes a props object reaches a renderer in, beyond a plain literal. jsx() hands a config without a key to
+// the element as its props, as it is; with a key it copies by ASSIGNMENT, so a "__proto__" key of a JSON row
+// becomes the prototype of the props. React writes own props only, and so must the renderer: whatever is drawn
+// here for the inherited side (markup, handlers, urls, a style, children) may appear in neither output.
+function hostile(voidTag: boolean): any {
+  const o: any = { dangerouslySetInnerHTML: { __html: "<x-pwn></x-pwn>" }, onclick: str(), onClick: str(), href: "javascript:" + str(), style: { color: str() }, className: str(), "x-pwn": "1", nonce: str(), value: str() };
+  if (!voidTag && rnd() < 0.5) { delete o.dangerouslySetInnerHTML; o.children = h("x-pwn", null); }
+  return o;
+}
+function shaped(p: any, voidTag: boolean): any {
+  const r = rnd();
+  if (r < 0.70) return p;
+  // a row of JSON with a "__proto__" key, spread with a key
+  if (r < 0.80) { const row = JSON.parse(JSON.stringify({ key: "k" }).slice(0, -1) + ',"__proto__":' + JSON.stringify(hostile(voidTag), (_k, v) => (v && v.$$typeof ? undefined : v)) + "}"); return Object.assign(row, p); }
+  // props that inherit, with no key
+  if (r < 0.86) return Object.assign(Object.create(hostile(voidTag)), p);
+  if (r < 0.90) return Object.assign(Object.create(null), p);
+  if (r < 0.94) return new Proxy(p, {});
+  // a getter whose value is another hostile string at each read
+  if (r < 0.98) { let n = 0; const vals = [str(), str(), str(), str()]; return Object.defineProperty(p, rnd() < 0.5 ? "title" : "data-g", { enumerable: true, configurable: true, get: () => vals[n++ % 4] }); }
+  return Object.defineProperty(p, "title", { enumerable: true, configurable: true, get() { throw new Error("a getter that throws"); } });
+}
 function tree() {
   const p: any = {}; const k = 1 + Math.floor(rnd() * 4);
   for (let i = 0; i < k; i++) p[names()] = rnd() < 0.9 ? str() : rnd() < 0.5 ? Math.floor(rnd() * 100) : true;
@@ -20,7 +43,8 @@ function tree() {
   const tag = tags[Math.floor(rnd() * tags.length)];
   const voidTag = tag === "img" || tag === "input" || tag === "area";
   if (tag === "img") p.loading = "lazy";
-  return h("section", { style }, voidTag ? h(tag, p) : h(tag, p, str(), str(), h("b", null, str())), h("textarea", { defaultValue: str() }), h("script", null, str()), h("script", { type: "application/json", dangerouslySetInnerHTML: { __html: JSON.stringify(str()).replace(/</g, "\\u003c") } }), h("style", null, str()), h("select", { defaultValue: str() }, h("option", { value: str() }, str())), h("svg", null, h("title", null, str()), h("text", { [names()]: str() }, str())), h("pre", null, "\n" + str()));
+  if (!voidTag) p.children = [str(), str(), h("b", { key: "b" }, str())];
+  return h("section", { style: shaped(style, false) }, jsx(tag, shaped(p, voidTag)), h("textarea", { defaultValue: str() }), h("script", null, str()), h("script", { type: "application/json", dangerouslySetInnerHTML: { __html: JSON.stringify(str()).replace(/</g, "\\u003c") } }), h("style", null, str()), h("select", { defaultValue: str() }, h("option", { value: str() }, str())), h("svg", null, h("title", null, str()), h("text", { [names()]: str() }, str())), h("pre", null, "\n" + str()));
 }
 async function parsed(html: string) {
   let bad = 0;

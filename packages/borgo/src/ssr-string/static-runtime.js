@@ -1,10 +1,10 @@
 // Runtime of the static-segment transform (server build only). No React import: the transformed module passes
 // its own createElement, so the elements belong to the app's React.
 // what Fizz sees on a fallback: the original JSX. `f` is that function, or (one list per build) its number in the list
+// The renderer knows these two functions by identity (engine.js, markOf) and writes their elements from `html`
+// and `t` without calling them. No marker property: one could be inherited.
 export function StaticHtml(props) { return typeof props.f === "number" ? one(props.f)() : props.f(); }
-StaticHtml.$$ssr = 1;
 export function Template(props) { return typeof props.f === "number" ? one(props.f)(props.h) : props.f(props.h); }
-Template.$$ssr = 2;
 export const __ssrS = (ce, html, f, key) => ce(StaticHtml, key === undefined ? { html, f } : { key, html, f });
 // xs.map(cb) where the result is rendered: the compiled callback only when `map` is the array's own, so that the
 // elements it returns go into a plain array and from there to the renderer; anything else gets the callback as written

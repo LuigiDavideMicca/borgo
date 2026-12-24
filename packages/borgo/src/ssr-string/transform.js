@@ -389,7 +389,7 @@ function transform(source, filename, runtimePath = "ssr-string/static-runtime", 
       const fn = unwrapFn(n.declaration);
       if (fn) candidates.push([fn.id ? fn.id.name : null, fn]);
     }
-    for (const k in n) if (k !== "type" && k !== "start" && k !== "end") scan(n[k], n, k);
+    for (const k of Object.keys(n)) if (k !== "type" && k !== "start" && k !== "end") scan(n[k], n, k);
   })(ast, { type: "" }, "");
   for (const [name, fn] of candidates) if (name === null || (!valueUsed.has(name) && once(name))) components.add(fn);
   // React's own wrappers render their children and read none: <Suspense>, <Fragment>, <StrictMode>, <Profiler>,
@@ -483,7 +483,7 @@ function transform(source, filename, runtimePath = "ssr-string/static-runtime", 
     if (t === "ArrayExpression") { for (const e of node.elements) if (e) visit(e, edits, false, safe && e.type !== "SpreadElement", false); return; }
     if (t === "ReturnStatement") return visit(node.argument, edits, false, ret, false);
     if (t === "CallExpression" && safe && arrayMap(node, edits)) return;
-    for (const k in node) {
+    for (const k of Object.keys(node)) {
       if (k === "type" || k === "start" || k === "end") continue;
       visit(node[k], edits, false, false, ret);
     }
@@ -504,7 +504,7 @@ function transform(source, filename, runtimePath = "ssr-string/static-runtime", 
     if (!n || typeof n !== "object") return;
     if (Array.isArray(n)) { for (const x of n) count(x); return; }
     if (n.type === "JSXElement") { stats.jsxElements++; if (hostName(n)) stats.hostElements++; }
-    for (const k in n) if (k !== "type" && k !== "start" && k !== "end") count(n[k]);
+    for (const k of Object.keys(n)) if (k !== "type" && k !== "start" && k !== "end") count(n[k]);
   })(ast);
   if (hoisted.length === 0) return { code: source, changed: false, stats };
   if (compact) {

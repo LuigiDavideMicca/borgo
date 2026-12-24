@@ -5,6 +5,11 @@
 // test/ssr-string compares it with react-dom/server byte for byte; a react version that is not listed in
 // PINNED_REACT (pinned.js) leaves it off (index.ts).
 import { PINNED_REACT, pinReason } from "./pinned.js";
+import { StaticHtml, Template } from "./static-runtime.js";
+// React writes a host element's OWN props and a style object's own names (hasOwnProperty in every loop of
+// ReactFizzConfigDOM), so a "__proto__" key of a JSON row, or a polluted Object.prototype, puts nothing in its
+// HTML. Every enumeration of props, style and prop-like objects here asks the same question.
+const hasOwn = Object.prototype.hasOwnProperty;
 export function createEngine(React, ReactDOM, RC_FN, RX_FN) {
 // String-building server renderer for React 19.3.1 client components.
 // Output contract: accepted by an unmodified hydrateRoot with zero mismatches,
@@ -162,6 +167,7 @@ function styleAttr(style) {
     );
   let s = "";
   for (const name in style) {
+    if (!hasOwn.call(style, name)) continue;
     const v = style[name];
     if (v == null || typeof v === "boolean" || v === "") continue;
     let n, val;
@@ -342,16 +348,36 @@ const SUSPENSE_EX = Error("ssr-string suspense exception (implementation detail 
 function newSeg(last, embedded) {
   return { b: false, chunks: [], lastText: last, embedded };
 }
+// ---- context, beside react-dom/server in one process.
+// A context's value lives on the context object (_currentValue), which react-dom/server writes too - and it
+// LEAVES its last task's providers written there between two slices of its work (ReactFizzServer performWork
+// pops only when it is re-entered), remembering in a variable of its own what it left. So, with a page that
+// react-dom/server is streaming in the same process:
+//   - a context this walk has no provider for is not read from _currentValue, where another request's value may
+//     be sitting, but from _currentValue2: the second field React keeps for renderers that are not the primary
+//     one, which no renderer of a server writes and so still holds the default (the boot check asks);
+//   - what this walk writes it takes back before it yields, to the value it FOUND at that moment, not to one it
+//     saw in an earlier slice: react-dom/server finds what it left.
+// CTX_DEPTH counts, on the context object and under a symbol nobody else has, the providers of this walk that are
+// open for it.
+const CTX_DEPTH = Symbol("borgo.ssr.providers");
+const readCtx = (c) => (c[CTX_DEPTH] > 0 ? c._currentValue : c._currentValue2);
 function switchTo(target) {
   while (ctxTop !== target) {
-    ctxTop.context._currentValue = ctxTop.parentValue;
+    const c = ctxTop.context;
+    c._currentValue = ctxTop.parentValue;
+    c[CTX_DEPTH]--;
     ctxTop = ctxTop.parent;
   }
 }
+// a task taken up again: its providers are opened from the outermost in, each over what is there NOW
 function enterCtx(node) {
   if (node === null) return;
   enterCtx(node.parent);
-  node.context._currentValue = node.value;
+  const c = node.context;
+  node.parentValue = c._currentValue;
+  c._currentValue = node.value;
+  c[CTX_DEPTH] = (c[CTX_DEPTH] | 0) + 1;
 }
 
 function pushText(text) {
@@ -499,15 +525,15 @@ function useStateImpl(initial) {
   return [typeof initial === "function" ? initial() : initial, dispatchDuringRender];
 }
 const Dispatcher = {
-  readContext: (c) => c._currentValue,
+  readContext: readCtx,
   use(usable) {
     if (usable !== null && typeof usable === "object") {
       if (typeof usable.then === "function") return unwrapThenable(usable);
-      if (usable.$$typeof === REACT_CONTEXT_TYPE) return usable._currentValue;
+      if (usable.$$typeof === REACT_CONTEXT_TYPE) return readCtx(usable);
     }
     throw Error("An unsupported type was passed to use(): " + String(usable));
   },
-  useContext: (c) => c._currentValue,
+  useContext: readCtx,
   useMemo: (create, deps) => (tracked !== null ? trackedMemo(create, deps) : create()),
   useReducer: (reducer, initialArg, init) => (tracked !== null ? trackedReducer(reducer, initialArg, init) : [init !== undefined ? init(initialArg) : initialArg, dispatchDuringRender]),
   useRef: (initialValue) => (tracked !== null ? trackedMemo(() => ({ current: initialValue }), EMPTY_DEPS) : { current: initialValue }),
@@ -581,6 +607,7 @@ function preloadHint(href, as, options) {
   const lp = Object.assign({ rel: "preload", href: imageSrcSet ? undefined : href, as }, options);
   let s = "<link";
   for (const k in lp) {
+    if (!hasOwn.call(lp, k)) continue;
     const v = lp[k];
     if (v != null) s += attr(k, v);
   }
@@ -610,12 +637,13 @@ function renderNode(node) {
     return;
   }
   if (node == null || t === "boolean") return;
-  if (t === "object" && node.$$typeof === REACT_ELEMENT_TYPE && typeof node.type === "function" && node.type.$$ssr !== undefined) {
+  let mark;
+  if (t === "object" && node.$$typeof === REACT_ELEMENT_TYPE && typeof node.type === "function" && (mark = markOf(node.type)) !== 0) {
     // static segments cannot suspend themselves (their slots have their own renderNode)
-    if (node.type.$$ssr === 1) { out += node.props.html; lastText = false; }
-    else if (node.type.$$ssr === 2) runTemplate(node.props.t, node.props.h);
-    else if (node.type.$$ssr === 3) renderSlot(node.props.s);
-    else if (node.type.$$ssr === 4) renderRegion(node.props.c);
+    if (mark === 1) { out += node.props.html; lastText = false; }
+    else if (mark === 2) runTemplate(node.props.t, node.props.h);
+    else if (mark === 3) renderSlot(node.props.s);
+    else if (mark === 4) renderRegion(node.props.c);
     else renderClient(node.props);
     return;
   }
@@ -678,6 +706,11 @@ function renderDestructive(node) {
     default:
       return;
   }
+  // what a suspended task is taken up from: the node being rendered when something threw, whatever kind it is
+  // (React stashes task.node at every renderNodeDestructive). Set here and not only where a component is called:
+  // a Consumer's function, an iterator or a lazy node can throw a promise too, and the task must not be retried
+  // from a component that had already finished.
+  curNode = node;
   const tt = node.$$typeof;
   if (tt === REACT_ELEMENT_TYPE) {
     const type = node.type;
@@ -707,13 +740,19 @@ function renderDestructive(node) {
   }
   if (typeof node.then === "function") {
     curNode = node;
+    // React: "clear any previous thenable state that was created by the parent component" (task.thenableState =
+    // null). Both of them: the state of the component being rendered, and the state a retried task carries for
+    // its first component - which, when the task is this promise, is not a component at all. Left in place it
+    // was consumed by the first function component of the resolved value, whose use(p) then returned the value
+    // of THIS promise.
     thenIdx = 0;
     thenState = null;
+    pendingThenState = null;
     renderDestructive(unwrapThenable(node));
     return;
   }
   if (tt === REACT_CONTEXT_TYPE) {
-    renderDestructive(node._currentValue);
+    renderDestructive(readCtx(node));
     return;
   }
   unsupported("object as a child");
@@ -774,7 +813,7 @@ function renderClass(node, type, props) {
     for (const k in defaults) if (newProps[k] === undefined) newProps[k] = defaults[k];
   }
   const contextType = type.contextType;
-  const context = typeof contextType === "object" && contextType !== null ? contextType._currentValue : emptyContextObject;
+  const context = typeof contextType === "object" && contextType !== null ? readCtx(contextType) : emptyContextObject;
   rendering = true;
   const inst = new type(newProps, context);
   const initialState = inst.state !== undefined ? inst.state : null;
@@ -869,6 +908,7 @@ function quickProps(p) {
   // finite numbers, booleans, strings: the wire form without JSON.stringify; null = not that simple
   let s = "";
   for (const k in p) {
+    if (!hasOwn.call(p, k)) continue;
     const v = p[k];
     let w;
     switch (typeof v) {
@@ -899,7 +939,7 @@ function pureValue(v) {
   if (Array.isArray(v)) { for (let i = 0; i < v.length; i++) if (!pureValue(v[i])) return false; return true; }
   const pr = Object.getPrototypeOf(v);
   if (pr !== Object.prototype && pr !== null) return false;
-  for (const k in v) if (!pureValue(v[k])) return false;
+  for (const k in v) if (hasOwn.call(v, k) && !pureValue(v[k])) return false;
   return true;
 }
 const isEl = (v) => v !== null && typeof v === "object" && v.$$typeof === REACT_ELEMENT_TYPE;
@@ -909,8 +949,9 @@ function plainTree(n) {
   if (n.$$typeof !== REACT_ELEMENT_TYPE) return false;
   if (typeof n.type !== "string" && n.type !== REACT_FRAGMENT_TYPE) {
     // compiled host JSX is as plain as its child holes
-    if (n.type.$$ssr === 1) return true;
-    if (n.type.$$ssr !== 2) return false;
+    const mark = markOf(n.type);
+    if (mark === 1) return true;
+    if (mark !== 2) return false;
     const ops = n.props.t, h = n.props.h;
     for (let i = 0; i < ops.length; ) {
       const op = ops[i];
@@ -947,11 +988,16 @@ function cache(fn) {
 //   ClientBound { t, p, u }  the component `t` with props `p` rendered in the client layer; `u` = its useId ordinal
 //   ServerRegion { c }       server content inside a client component (a slot): back to the server layer
 function RawHtml() { return null; }
-RawHtml.$$ssr = 1;
 function ServerRegion() { return null; }
-ServerRegion.$$ssr = 4;
 function ClientBound() { return null; }
-ClientBound.$$ssr = 5;
+// Which of the renderer's own element types a function is: 1 finished HTML (written RAW from props.html), 2 a
+// template, 3 a slot, 4 a server region, 5 a client root; 0 for every other function. By IDENTITY, with the two
+// functions of static-runtime.js that transformed modules create elements of, and never by a property of the
+// function: a property can be inherited, and a polluted Object.prototype must not turn an app's component into
+// something whose props.html is written unescaped.
+function markOf(type) {
+  return type === StaticHtml || type === RawHtml ? 1 : type === Template ? 2 : type === SlotOut ? 3 : type === ServerRegion ? 4 : type === ClientBound ? 5 : 0;
+}
 function renderRegion(c) {
   const pLayer = layer, pScope = idScope, pId = treeId, pOv = treeOverflow;
   lastText = false;
@@ -979,7 +1025,6 @@ function renderClient(props) {
   lastText = false;
 }
 function SlotOut() { return null; }
-SlotOut.$$ssr = 3;
 // returns the wire form; o.v = what the client component receives on the server
 function convProp(v, it, o) {
   switch (typeof v) {
@@ -1015,7 +1060,7 @@ function convProp(v, it, o) {
     return w;
   }
   const w = {}, l = {}, x = { v: undefined };
-  for (const key in v) { const y = v[key]; if (y === undefined) { l[key] = y; continue; } w[key] = convProp(y, it, x); l[key] = x.v; }
+  for (const key in v) { if (!hasOwn.call(v, key)) continue; const y = v[key]; if (y === undefined) { l[key] = y; continue; } w[key] = convProp(y, it, x); l[key] = x.v; }
   o.v = l;
   return w;
 }
@@ -1052,6 +1097,7 @@ function renderBoundary(type, props, id) {
       const w = {}, x = { v: undefined };
       local = {};
       for (const k in props) {
+        if (!hasOwn.call(props, k)) continue;
         const v = props[k];
         if (v === undefined) { local[k] = v; continue; }
         if (pureValue(v)) w[k] = local[k] = v;
@@ -1124,7 +1170,7 @@ function renderComponent(node, type, props) {
     }
   }
   if (typeof type === "function") {
-    const mark = type.$$ssr;
+    const mark = markOf(type);
     if (mark === 1) {
       out += props.html;
       lastText = false;
@@ -1189,14 +1235,17 @@ function renderComponent(node, type, props) {
         const prev = type._currentValue;
         const value = props.value;
         type._currentValue = value;
+        type[CTX_DEPTH] = (type[CTX_DEPTH] | 0) + 1;
         ctxTop = { parent: ctxTop, context: type, parentValue: prev, value };
         renderDestructive(props.children);
+        // (a throw leaves through switchTo, in the catch of the renderNode around this element)
         type._currentValue = prev;
+        type[CTX_DEPTH]--;
         ctxTop = ctxTop.parent;
         return;
       }
       case REACT_CONSUMER_TYPE:
-        renderDestructive(props.children(type._context._currentValue));
+        renderDestructive(props.children(readCtx(type._context)));
         return;
       case REACT_LAZY_TYPE: {
         curNode = node;
@@ -1320,6 +1369,7 @@ function imgPreload(props) {
   const lp = { rel: "preload", as: "image", href: srcSet ? undefined : src, imageSrcSet: srcSet, imageSizes: sizes, crossOrigin, integrity: props.integrity, type: props.type, fetchPriority: props.fetchPriority, referrerPolicy: props.referrerPolicy };
   let s = "<link";
   for (const k in lp) {
+    if (!hasOwn.call(lp, k)) continue;
     const v = lp[k];
     if (v != null) s += attr(k, v);
   }
@@ -1343,6 +1393,7 @@ function renderHost(type, props) {
   let inner = null;
   let s = info.open;
   for (const key in props) {
+    if (!hasOwn.call(props, key)) continue;
     const v = props[key];
     if (v == null) continue;
     if (key === "children") children = v;
@@ -1377,6 +1428,7 @@ function renderSpecial(info, type, props) {
   switch (info.kind) {
     case T_GENERIC:
       for (const key in props) {
+        if (!hasOwn.call(props, key)) continue;
         const v = props[key];
         if (v == null) continue;
         if (key === "children") children = v;
@@ -1389,6 +1441,7 @@ function renderSpecial(info, type, props) {
     case T_IMG:
       if (info.kind === T_IMG) imgPreload(props);
       for (const key in props) {
+        if (!hasOwn.call(props, key)) continue;
         const v = props[key];
         if (v == null) continue;
         if (key === "children" || key === "dangerouslySetInnerHTML")
@@ -1400,6 +1453,7 @@ function renderSpecial(info, type, props) {
       return;
     case T_A:
       for (const key in props) {
+        if (!hasOwn.call(props, key)) continue;
         const v = props[key];
         if (v == null) continue;
         if (key === "children") children = v;
@@ -1411,6 +1465,7 @@ function renderSpecial(info, type, props) {
       break;
     case T_SELECT:
       for (const key in props) {
+        if (!hasOwn.call(props, key)) continue;
         const v = props[key];
         if (v == null) continue;
         if (key === "children") children = v;
@@ -1433,6 +1488,7 @@ function renderSpecial(info, type, props) {
     case T_OPTION: {
       let value = null, selected = null;
       for (const key in props) {
+        if (!hasOwn.call(props, key)) continue;
         const v = props[key];
         if (v == null) continue;
         if (key === "children") children = v;
@@ -1471,6 +1527,7 @@ function renderSpecial(info, type, props) {
     case T_TEXTAREA: {
       let value = null, defaultValue = null;
       for (const key in props) {
+        if (!hasOwn.call(props, key)) continue;
         const v = props[key];
         if (v == null) continue;
         if (key === "children") children = v;
@@ -1496,6 +1553,7 @@ function renderSpecial(info, type, props) {
       let name = null, formAction = null, formEncType = null, formMethod = null, formTarget = null, value = null,
         defaultValue = null, checked = null, defaultChecked = null;
       for (const key in props) {
+        if (!hasOwn.call(props, key)) continue;
         const v = props[key];
         if (v == null) continue;
         switch (key) {
@@ -1534,6 +1592,7 @@ function renderSpecial(info, type, props) {
     case T_BUTTON: {
       let name = null, formAction = null, formEncType = null, formMethod = null, formTarget = null;
       for (const key in props) {
+        if (!hasOwn.call(props, key)) continue;
         const v = props[key];
         if (v == null) continue;
         switch (key) {
@@ -1559,6 +1618,7 @@ function renderSpecial(info, type, props) {
     case T_FORM: {
       let action = null, encType = null, method = null, target = null;
       for (const key in props) {
+        if (!hasOwn.call(props, key)) continue;
         const v = props[key];
         if (v == null) continue;
         switch (key) {
@@ -1581,6 +1641,7 @@ function renderSpecial(info, type, props) {
     }
     case T_MENUITEM:
       for (const key in props) {
+        if (!hasOwn.call(props, key)) continue;
         const v = props[key];
         if (v == null) continue;
         if (key === "children" || key === "dangerouslySetInnerHTML")
@@ -1592,6 +1653,7 @@ function renderSpecial(info, type, props) {
       return;
     case T_OBJECT:
       for (const key in props) {
+        if (!hasOwn.call(props, key)) continue;
         const v = props[key];
         if (v == null) continue;
         if (key === "children") children = v;
@@ -1606,6 +1668,7 @@ function renderSpecial(info, type, props) {
     case T_TITLE: {
       if (layer !== 1 && !req.inHead && !(fmt.mode === 4 || fmt.scope & 1 || props.itemProp != null)) unsupported("hoisted <title>");
       for (const key in props) {
+        if (!hasOwn.call(props, key)) continue;
         const v = props[key];
         if (v == null) continue;
         if (key === "children") children = v;
@@ -1625,6 +1688,7 @@ function renderSpecial(info, type, props) {
       if (layer !== 1 && !req.inHead && !(fmt.mode === 4 || fmt.scope & 1 || props.itemProp != null || typeof rel !== "string" || typeof href !== "string" || href === ""))
         unsupported("hoistable <link>");
       for (const key in props) {
+        if (!hasOwn.call(props, key)) continue;
         const v = props[key];
         if (v == null) continue;
         if (key === "children" || key === "dangerouslySetInnerHTML")
@@ -1640,6 +1704,7 @@ function renderSpecial(info, type, props) {
  if (layer !== 1 && !req.inHead && !(typeof props.src !== "string" || !props.src || !a || typeof a === "function" || typeof a === "symbol" || props.onLoad || props.onError || fmt.mode === 4 || fmt.scope & 1 || props.itemProp != null))
         unsupported("hoistable async <script>");
       for (const key in props) {
+        if (!hasOwn.call(props, key)) continue;
         const v = props[key];
         if (v == null) continue;
         if (key === "children") children = v;
@@ -1658,6 +1723,7 @@ function renderSpecial(info, type, props) {
       if (layer !== 1 && !req.inHead && !(fmt.mode === 4 || fmt.scope & 1 || props.itemProp != null || typeof precedence !== "string" || typeof href !== "string" || href === ""))
         unsupported("hoistable <style>");
       for (const key in props) {
+        if (!hasOwn.call(props, key)) continue;
         const v = props[key];
         if (v == null) continue;
         if (key === "children") children = v;
@@ -1676,6 +1742,7 @@ function renderSpecial(info, type, props) {
     case T_META:
       if (layer !== 1 && !req.inHead && !(fmt.mode === 4 || fmt.scope & 1 || props.itemProp != null)) unsupported("hoisted <meta>");
       for (const key in props) {
+        if (!hasOwn.call(props, key)) continue;
         const v = props[key];
         if (v == null) continue;
         if (key === "children" || key === "dangerouslySetInnerHTML")
@@ -1687,6 +1754,7 @@ function renderSpecial(info, type, props) {
       return;
     case T_PRE:
       for (const key in props) {
+        if (!hasOwn.call(props, key)) continue;
         const v = props[key];
         if (v == null) continue;
         if (key === "children") children = v;
@@ -1711,6 +1779,7 @@ function renderSpecial(info, type, props) {
       }
       if (type === "html") s = "<!DOCTYPE html>" + s;
       for (const key in props) {
+        if (!hasOwn.call(props, key)) continue;
         const v = props[key];
         if (v == null) continue;
         if (key === "children") children = v;
@@ -1721,6 +1790,7 @@ function renderSpecial(info, type, props) {
       break;
     case T_CUSTOM:
       for (const key in props) {
+        if (!hasOwn.call(props, key)) continue;
         const v = props[key];
         if (v == null) continue;
         if (key === "children") children = v;
@@ -1922,9 +1992,16 @@ function runTask(r, task) {
       ts = thenState;
     }
     thenState = null; pendingThenState = null; rendering = false;
+    const again = thrown !== null && typeof thrown === "object" && typeof thrown.then === "function" && !(thrown instanceof Unsupported);
+    if (again) {
+      // Suspended again: the same task and segment, taken up next time from where it stopped NOW - the node that
+      // threw and what surrounded it - as React does, whose task carries the last node it entered. The node it
+      // was first suspended on may be several steps back (a promise that resolved to <A />, an async A that
+      // returned a promise of its own): retried from there, A would be called again at every ping, for ever.
+      task.node = curNode; task.fmt = fmt; task.ctx = ctxTop; task.treeId = treeId; task.treeOverflow = treeOverflow; task.layer = layer; task.idScope = idScope;
+    }
     switchTo(null);
-    if (thrown !== null && typeof thrown === "object" && typeof thrown.then === "function" && !(thrown instanceof Unsupported)) {
-      // suspended again: same task, same segment
+    if (again) {
       task.ts = ts;
       r.pendingAll++;
       const ping = () => pingTask(r, task);
@@ -2111,6 +2188,8 @@ function internalsShapeOk() {
   if (el.$$typeof !== REACT_ELEMENT_TYPE || !("props" in el) || !("type" in el)) return "element shape changed";
   const ctx = React.createContext(1);
   if (ctx.$$typeof !== REACT_CONTEXT_TYPE || !("_currentValue" in ctx) || ctx.Provider !== ctx) return "context shape changed";
+  // the default, where no server renderer writes it; and a counter of this walk's own can be kept on the object
+  if (ctx._currentValue2 !== 1 || !Object.isExtensible(ctx)) return "context without a second value";
   if (ctx.Consumer.$$typeof !== REACT_CONSUMER_TYPE || ctx.Consumer._context !== ctx) return "consumer shape changed";
   const memo = React.memo(() => null);
   if (memo.$$typeof !== REACT_MEMO_TYPE || typeof memo.type !== "function") return "memo shape changed";
