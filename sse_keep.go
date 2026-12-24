@@ -209,7 +209,7 @@ func readLastEventID(key []byte, id, identity string, now time.Time) hubClaim {
 	want := resumeMAC(key, "sse", "", parts[0], gen, admitted, int64(expires), identity)
 	signed := hmac.Equal(want[:], given)
 	claim.epoch, claim.seq, claim.gen, claim.admitted = parts[0], seq, gen, admitted
-	claim.signed = signed && now.Unix() <= int64(expires)
+	claim.signed = signed && now.UnixMilli() <= int64(expires)
 	return claim
 }
 

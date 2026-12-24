@@ -88,6 +88,9 @@ type wsMember struct {
 	// the session as the handshake read it; nil for a socket with none
 	session json.RawMessage
 	topics  []string
+	// the reader a resume token of this socket is given to: resumeIdentity.
+	// Empty in an app that keeps no topic
+	who string
 }
 
 func newWSRelay(opts wsRelayOptions) *wsRelay {
@@ -375,7 +378,9 @@ func (h *wsRelay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		return who
 	})
-	if claims != nil && who == "" {
+	// every socket of an app that keeps a topic is remembered by its reader:
+	// a Disconnect ends that reader's tokens, whichever socket was given them
+	if who == "" && (claims != nil || keepRules.Load() != nil) {
 		who = wsResumeIdentity(r)
 	}
 	// joined before the socket is served: one that ends at once must still
@@ -431,7 +436,7 @@ func (h *wsRelay) joinIfJudged(c *wsConn, r *http.Request, topics []string, judg
 	if read, shared := sessionReadAt(r); now != judged || (shared && read != now) {
 		return false
 	}
-	h.members[c] = wsMember{session: session, topics: topics}
+	h.members[c] = wsMember{session: session, topics: topics, who: who}
 	for _, topic := range topics {
 		subs := h.topics[topic]
 		if subs == nil {
@@ -477,11 +482,11 @@ func (h *wsRelay) disconnect(match func(session json.RawMessage, topics []string
 	for c, m := range members {
 		if match(m.session, m.topics) {
 			c.close(wsCloseTryAgainLater, wsDialAgain)
-			// and no history is read across this moment: whoever is let back
-			// in starts from the present, and so does everybody else on its
-			// topics, once
+			// and its reader resumes across this moment on no topic: whoever
+			// is let back in starts from the present. The others on its topics
+			// are not touched
 			h.mu.Lock()
-			h.cutAt(m.topics)
+			h.revoke(m.who, m.topics)
 			h.mu.Unlock()
 			// out of the relay now, not when the peer answers the close: a
 			// peer that never answers used to hold its topics, and its place

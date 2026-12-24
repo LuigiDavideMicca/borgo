@@ -65,6 +65,10 @@ const (
 
 	// how long a resume token is honoured after it was given
 	resumeTokenLife = 24 * time.Hour
+	// how many readers a Disconnect closed are remembered at once, each for as
+	// long as a token it held can live. Past it a Disconnect cuts the topics
+	// of the socket it closes, which is wider and never narrower
+	defaultMostRevoked = 16384
 	// the longest position a handshake may carry for one topic
 	resumeEntryMost = 128
 )
@@ -232,6 +236,8 @@ var keepStats struct {
 	sseRecovered, sseReset                      atomic.Int64
 	replayedEvents, replayedBytes               atomic.Int64
 	evictedTopics, evictedBytes, broken, reborn atomic.Int64
+	// revocations that could not be kept by reader, and cut a topic instead
+	widened atomic.Int64
 }
 
 type keptEvent struct {
@@ -269,7 +275,7 @@ func (t *topicHistory) at(i int) *keptEvent { return &t.ring[(t.head+i)%len(t.ri
 func keepMetrics(gauge, counter func(name, help string, value int64), labelled func(name, help, label string, values map[string]int64)) {
 	gauge("borgo_ws_kept_topics", "topics borgo.Keep holds a history for now", keepStats.topics.Load())
 	gauge("borgo_ws_kept_bytes", "bytes of events kept for them, against BORGO_REALTIME_KEEP_BYTES", keepStats.bytes.Load())
-	labelled("borgo_ws_resumes_total", "subscriptions that came back with a position, by how it ended: recovered, or not - too_old (the history no longer holds it), epoch (another history: a restart, another instance, a topic aged out), token (not this reader's word), cut (a Disconnect or Forget since), too_large (more than one handshake is sent)", "result", map[string]int64{
+	labelled("borgo_ws_resumes_total", "subscriptions that came back with a position, by how it ended: recovered, or not - too_old (the history no longer holds it), epoch (another history: a restart, another instance, a topic aged out), token (not this reader's word), cut (a Disconnect of this reader, or a Forget of the topic, since), too_large (more than one handshake is sent)", "result", map[string]int64{
 		resumeRecovered: keepStats.recovered.Load(), resumeTooOld: keepStats.tooOld.Load(), resumeEpoch: keepStats.epoch.Load(),
 		resumeRefused: keepStats.token.Load(), resumeCut: keepStats.cut.Load(), resumeTooLarge: keepStats.large.Load(),
 	})
@@ -277,6 +283,7 @@ func keepMetrics(gauge, counter func(name, help string, value int64), labelled f
 	counter("borgo_ws_replayed_bytes_total", "and their bytes", keepStats.replayedBytes.Load())
 	counter("borgo_ws_kept_evicted_topics_total", "histories nobody held that were dropped to stay within BORGO_REALTIME_KEEP_TOPICS", keepStats.evictedTopics.Load())
 	counter("borgo_ws_kept_evicted_bytes_total", "bytes of kept events let go of to stay within BORGO_REALTIME_KEEP_BYTES", keepStats.evictedBytes.Load())
+	counter("borgo_ws_revocations_widened_total", "revocations that could not be kept for one reader - a socket with no session, or more readers revoked in a day than are remembered - and cut the history for every reader instead", keepStats.widened.Load())
 	labelled("borgo_sse_resumes_total", "event streams of a kept hub that came back with a Last-Event-ID, by how it ended", "result", map[string]int64{
 		"recovered": keepStats.sseRecovered.Load(), "reset": keepStats.sseReset.Load(),
 	})
@@ -295,12 +302,27 @@ type keeper struct {
 	mostBytes int64
 	mostTopic int64
 	sweeping  bool
+	// the readers a Disconnect closed, and the moment of each: no token given
+	// to one of them at or before it is honoured, on any topic. A reader is
+	// let go of when no token of before its mark can still be alive
+	revoked     map[string]int64
+	revocations []revocation
+	mostRevoked int
+	// the moment of the latest token and of the latest mark, in milliseconds:
+	// a token is always of after every mark there is, and a mark of after
+	// every token, whatever the clock does between two of them
+	issued, marked int64
+}
+
+type revocation struct {
+	who string
+	at  int64
 }
 
 func newKeeper() keeper {
 	bytes, _ := keepBoundFromEnv("BORGO_REALTIME_KEEP_BYTES", defaultKeepBytes)
 	topics, _ := keepBoundFromEnv("BORGO_REALTIME_KEEP_TOPICS", defaultKeepTopics)
-	return keeper{idle: list.New(), active: list.New(), mostBytes: bytes, mostTopic: topics}
+	return keeper{idle: list.New(), active: list.New(), mostBytes: bytes, mostTopic: topics, mostRevoked: defaultMostRevoked}
 }
 
 // an epoch is 12 random bytes, written in 16 characters
@@ -503,12 +525,67 @@ func (h *wsRelay) cutAt(topics []string) {
 	}
 }
 
+// revoke ends every token the reader of a closed socket was given so far, on
+// every topic: what Disconnect does to the histories. The others who read the
+// same topics keep theirs - the cut of a whole topic, which this was before,
+// let one account that left a room void the resume of everybody on every
+// topic its socket held (M1 of the security review). A socket with no session
+// is "nobody", which is every such socket: for it, and past the bound of
+// readers remembered, the topics are cut as before. Called with mu held
+func (h *wsRelay) revoke(who string, topics []string) {
+	k := &h.keeper
+	if len(k.kept) == 0 {
+		// no history, so no token that names one
+		return
+	}
+	now := h.markNow()
+	// a reader whose last token has ended needs no mark
+	spent := now - resumeTokenLife.Milliseconds()
+	for len(k.revocations) > 0 && k.revocations[0].at <= spent {
+		old := k.revocations[0]
+		k.revocations = k.revocations[1:]
+		if k.revoked[old.who] == old.at {
+			delete(k.revoked, old.who)
+		}
+	}
+	if _, marked := k.revoked[who]; who == "" || who == readerNobody || (!marked && len(k.revoked) >= k.mostRevoked) || len(k.revocations) >= 4*k.mostRevoked {
+		if who != "" && who != readerNobody {
+			keepStats.widened.Add(1)
+		}
+		h.cutAt(topics)
+		return
+	}
+	if k.revoked == nil {
+		k.revoked = map[string]int64{}
+	}
+	k.revoked[who] = now
+	k.revocations = append(k.revocations, revocation{who, now})
+}
+
+// markNow is the moment of a revocation: after every token given so far
+func (h *wsRelay) markNow() int64 {
+	k := &h.keeper
+	k.marked = max(time.Now().UnixMilli(), k.issued, k.marked)
+	return k.marked
+}
+
+// issueNow is the moment a token is given at: after every revocation so far
+func (h *wsRelay) issueNow() time.Time {
+	k := &h.keeper
+	now := time.Now()
+	if ms := now.UnixMilli(); ms <= k.marked {
+		now = time.UnixMilli(k.marked + 1)
+	}
+	k.issued = max(k.issued, now.UnixMilli())
+	return now
+}
+
 // Forget cuts the history of the topics named: the events kept for them are
 // let go of, and nobody resumes across this moment - every subscriber that
 // reconnects is told it did not recover, once, and asks for the state.
 //
-// Disconnect does this for the topics of the sockets it closes. Forget is
-// for what Disconnect cannot see: a member taken out of a room while their
+// Disconnect ends the tokens of the readers whose sockets it closes. Forget
+// is for what Disconnect cannot see: a member taken out of a room while their
 // socket was down holds no socket to close, and still holds the word they
 // were given when they joined. Call it where the change is stored, with the
 // topics the change touches:
@@ -566,9 +643,10 @@ func (h *wsRelay) sweep() {
 // many times it was cut, the first position this reader may resume from,
 // when the token ends, and who the reader is - the session the handshake read, so a token is of no use
 // under another session, after a sign-out, or after the session was written
-// again. It is not what admits a socket: CanSubscribe judges every
-// handshake, a resuming one as any other, and the token only bounds how far
-// back an admitted socket is sent.
+// again. When it ends also says when it was given, a day before, which is what
+// a Disconnect of its reader is compared with. It is not what admits a socket:
+// CanSubscribe judges every handshake, a resuming one as any other, and the
+// token only bounds how far back an admitted socket is sent.
 const resumeTokenVersion = "1"
 
 var resumeKeyed struct {
@@ -619,9 +697,10 @@ func resumeMAC(key []byte, purpose, topic, epoch string, gen, admitted uint64, e
 }
 
 // resumeToken is "1.<epoch>.<cuts>.<admitted>.<expires>.<mac>", every part
-// of letters, digits, "-" and "_": it travels in an address as it is
+// of letters, digits, "-" and "_": it travels in an address as it is. expires
+// is in milliseconds
 func resumeToken(key []byte, purpose, topic, epoch string, gen, admitted uint64, now time.Time, identity string) string {
-	expires := now.Add(resumeTokenLife).Unix()
+	expires := now.Add(resumeTokenLife).UnixMilli()
 	mac := resumeMAC(key, purpose, topic, epoch, gen, admitted, expires, identity)
 	return resumeTokenVersion + "." + epoch + "." + strconv.FormatUint(gen, 10) + "." + strconv.FormatUint(admitted, 10) + "." + strconv.FormatInt(expires, 10) + "." + base64.RawURLEncoding.EncodeToString(mac[:])
 }
@@ -640,6 +719,10 @@ type resumeClaim struct {
 	seq      uint64
 	gen      uint64
 	admitted uint64
+	// when the token was given, in milliseconds
+	issued int64
+	// its reader was closed by a Disconnect since
+	revoked bool
 }
 
 // positionNumber reads a number as a position is written: digits only, no
@@ -684,24 +767,32 @@ func readResume(key []byte, purpose, topic, entry, identity string, now time.Tim
 	want := resumeMAC(key, purpose, topic, epoch, gen, admitted, int64(expires), identity)
 	signed := hmac.Equal(want[:], given)
 	claim.epoch, claim.seq, claim.gen, claim.admitted = epoch, seq, gen, admitted
-	claim.signed = signed && now.Unix() <= int64(expires)
+	claim.issued = int64(expires) - resumeTokenLife.Milliseconds()
+	claim.signed = signed && now.UnixMilli() <= int64(expires)
 	return claim
 }
+
+// the reader of every socket with no session
+const readerNobody = "nobody"
 
 // resumeIdentity is who a token is given to: the session this request
 // carries, as the handshake's checks read it - the signed cookie itself,
 // which is written again at every sign-in, or what the app's middleware said
 // the session is. A request without one is "nobody": a token given to nobody
-// is honoured for nobody, which is every socket without a session
+// is honoured for nobody, which is every socket without a session. Of a
+// session it is a hash: every socket is remembered by it, for Disconnect, and
+// a cookie is not held a second time for that
 func resumeIdentity(data []byte, ok bool, payload string, signed bool) string {
+	var sum [sha256.Size]byte
 	switch {
 	case !ok:
-		return "nobody"
+		return readerNobody
 	case signed:
-		return "cookie:" + payload
+		sum = sha256.Sum256([]byte("cookie:" + payload))
 	default:
-		return "session:" + string(data)
+		sum = sha256.Sum256(append([]byte("session:"), data...))
 	}
+	return "reader:" + string(sum[:])
 }
 
 // wsResumes reads the resume= pair of a handshake: one entry for each topic,
@@ -768,9 +859,9 @@ func judgeResume(t *topicHistory, claim *resumeClaim, frames, bytes int) (result
 		// not this reader's token, or a position from before the reader was
 		// let in, or one this history never gave
 		return resumeRefused, 0, 0
-	case claim.gen != t.gen:
-		// its own token, of before a cut: somebody was taken out since, and
-		// what the history held then is not handed on
+	case claim.gen != t.gen || claim.revoked:
+		// its own token, of before a cut of the topic, or of before its reader
+		// was disconnected: what the history holds is not handed on
 		return resumeCut, 0, 0
 	}
 	behind := t.seq - claim.seq
@@ -811,7 +902,8 @@ func countResume(result string) {
 // nothing live is queued before these and nothing is queued twice
 func (h *wsRelay) joinKept(c *wsConn, topics []string, claims []resumeClaim, who string) {
 	frames, bytes := replayMostFrames, replayMostBytes
-	now := time.Now()
+	now := h.issueNow()
+	revokedAt, revoked := h.keeper.revoked[who]
 	var key []byte
 	for i, topic := range topics {
 		claim := &claims[i]
@@ -829,6 +921,7 @@ func (h *wsRelay) joinKept(c *wsConn, topics []string, claims []resumeClaim, who
 		h.expire(t, now.UnixNano())
 		from, missed, recovered := t.seq, 0, false
 		if claim.claimed {
+			claim.revoked = revoked && claim.issued <= revokedAt
 			result, n, size := judgeResume(t, claim, frames, bytes)
 			countResume(result)
 			if result == resumeRecovered {

@@ -646,11 +646,10 @@ func TestAPositionThatDoesNotReadIsNotRecoveredAndNeverAnError(t *testing.T) {
 
 // --- revocation ---
 
-// Disconnect cuts the history of every kept topic the sockets it closes
-// held: what was kept is let go of, and every token given before is of
-// another time. Nobody resumes across the cut - not the member taken out, if
-// it is let back in, whatever position it gives, and not anybody else on the
-// topic: they refetch once. A token given after the cut resumes as any other
+// Disconnect ends every token given so far to the reader of a socket it
+// closes. That reader does not resume across the moment, let back in,
+// whatever position it gives; anybody else on the topic does. A token given
+// after it resumes as any other
 func TestNoResumeCrossesADisconnect(t *testing.T) {
 	resetTopicChecks(t)
 	t.Setenv("SESSION_SECRET", checkSecret)
@@ -676,9 +675,6 @@ func TestNoResumeCrossesADisconnect(t *testing.T) {
 	if n := Disconnect(func(s testSession, _ []string) bool { return s.User == "eve" }); n != 1 {
 		t.Fatalf("closed %d", n)
 	}
-	if _, n, _, _ := historyOfTopic(relay, "room:1"); n != 0 {
-		t.Fatalf("%d events are still kept from before the cut", n)
-	}
 	// said while she is out
 	pushN(t, relay, "room:1", 2)
 
@@ -696,19 +692,21 @@ func TestNoResumeCrossesADisconnect(t *testing.T) {
 	if got := keepStats.cut.Load() - cut; got != 5 {
 		t.Fatalf("%d resumes counted as cut, want all 5", got)
 	}
+	// the revocation is eve's: another member, who was away through it, is
+	// sent what she missed
 	other := as(ada, "topics=room:1&resume="+at(3, adaWord))
 	word := other.joined("room:1")
-	if word.Recovered {
-		t.Fatal("another member resumed across the cut")
+	if !word.Recovered {
+		t.Fatal("another member's resume was voided by eve's Disconnect")
 	}
-	if got := other.frames(quiet); len(got) != 0 {
+	if got := seqs(t, "room:1", other.frames(quiet)); fmt.Sprint(got) != "[4 5]" {
 		t.Fatalf("got %v", got)
 	}
 	other.conn.Close()
 	pushN(t, relay, "room:1", 1)
 	after := as(ada, "topics=room:1&resume="+at(5, word))
 	if again := after.joined("room:1"); !again.Recovered {
-		t.Fatalf("a position taken after the cut was refused: %+v", again)
+		t.Fatalf("a position taken after the revocation was refused: %+v", again)
 	}
 	if got := seqs(t, "room:1", after.frames(quiet)); fmt.Sprint(got) != "[6]" {
 		t.Fatalf("got %v", got)
@@ -1625,3 +1623,128 @@ func TestNoLogLineCarriesAToken(t *testing.T) {
 type writerFunc func([]byte) (int, error)
 
 func (f writerFunc) Write(b []byte) (int, error) { return f(b) }
+
+// M1 of the security review: a Disconnect used to cut every topic the closed
+// socket held, for everybody - one account leaving a room, or signing out,
+// voided the resume of every reader of a site-wide topic its socket also
+// held. The revocation is of the reader that was closed: its tokens end, on
+// every topic, and everybody else's are what they were
+func TestADisconnectEndsTheTokensOfTheReaderItClosedAndOfNobodyElse(t *testing.T) {
+	resetTopicChecks(t)
+	t.Setenv("SESSION_SECRET", checkSecret)
+	keepOnly(t, "feed", "room:*")
+	CanSubscribe(admitAll)
+	relay, base := startRelay(t, func(r *wsRelay) { r.opts.dev = false })
+	prev := processRelay.Swap(relay)
+	t.Cleanup(func() { processRelay.Store(prev) })
+	as := func(cookie *http.Cookie, query string) *wsPeer {
+		return dialWSRaw(t, base, relayRequest(query, "http://app.test", "Sec-WebSocket-Version: 13\r\nCookie: "+cookie.Name+"="+cookie.Value+"\r\n"))
+	}
+	// the feed has a history before anybody reads it
+	pushN(t, relay, "feed", 1)
+	pushN(t, relay, "room:1", 1)
+	readers := []*http.Cookie{
+		setAndExtract(t, testSession{User: "ada"}, time.Hour),
+		setAndExtract(t, testSession{User: "bob"}, time.Hour),
+		setAndExtract(t, testSession{User: "cy"}, time.Hour),
+	}
+	var words []joinedWord
+	var peers []*wsPeer
+	for _, cookie := range readers {
+		p := as(cookie, "topics=feed&resume=0")
+		words = append(words, p.joined("feed"))
+		peers = append(peers, p)
+	}
+	eve := setAndExtract(t, testSession{User: "eve"}, time.Hour)
+	e := as(eve, "topics=feed,room:1&resume=0,0")
+	eveFeed, eveRoom := e.joined("feed"), e.joined("room:1")
+	pushN(t, relay, "feed", 3)
+	for _, p := range peers {
+		if got := seqs(t, "feed", p.frames(quiet)); fmt.Sprint(got) != "[2 3 4]" {
+			t.Fatalf("a reader read %v", got)
+		}
+		// away: a tunnel, a lid
+		p.conn.Close()
+	}
+	e.frames(quiet)
+	cut, widened := keepStats.cut.Load(), keepStats.widened.Load()
+	// eve signs out, or leaves room:1, and the app disconnects her
+	if n := Disconnect(func(s testSession, _ []string) bool { return s.User == "eve" }); n != 1 {
+		t.Fatalf("closed %d", n)
+	}
+	pushN(t, relay, "feed", 2)
+	pushN(t, relay, "room:1", 2)
+	for i, cookie := range readers {
+		back := as(cookie, "topics=feed&resume="+at(4, words[i]))
+		if word := back.joined("feed"); !word.Recovered || word.Seq != 6 {
+			t.Fatalf("reader %d, who missed two events and no revocation, was told %+v", i, word)
+		}
+		if got := seqs(t, "feed", back.frames(quiet)); fmt.Sprint(got) != "[5 6]" {
+			t.Fatalf("reader %d was replayed %v", i, got)
+		}
+		back.conn.Close()
+	}
+	if got := keepStats.cut.Load() - cut; got != 0 {
+		t.Fatalf("%d resumes of other readers ended in cut", got)
+	}
+	// and eve's own word is worth nothing, on either topic, at any position
+	back := as(eve, "topics=feed,room:1&resume="+at(4, eveFeed)+","+at(1, eveRoom))
+	feed, room := back.joined("feed"), back.joined("room:1")
+	if feed.Recovered || room.Recovered {
+		t.Fatalf("the reader that was disconnected resumed: feed %+v, room:1 %+v", feed, room)
+	}
+	if got := back.frames(quiet); len(got) != 0 {
+		t.Fatalf("and was sent what was said while it was out: %v", got)
+	}
+	if got := keepStats.cut.Load() - cut; got != 2 {
+		t.Fatalf("%d resumes counted as cut, want eve's 2", got)
+	}
+	back.conn.Close()
+	// what she is given now is a word of after the revocation: honoured
+	pushN(t, relay, "feed", 1)
+	again := as(eve, "topics=feed&resume="+at(6, feed))
+	if word := again.joined("feed"); !word.Recovered {
+		t.Fatalf("a token given after the revocation was refused: %+v", word)
+	}
+	if got := seqs(t, "feed", again.frames(quiet)); fmt.Sprint(got) != "[7]" {
+		t.Fatalf("got %v", got)
+	}
+	if got := keepStats.widened.Load() - widened; got != 0 {
+		t.Fatalf("%d revocations fell back to the topic", got)
+	}
+}
+
+// the marks are bounded: past the bound a Disconnect cuts the topics of the
+// socket it closes, as it did before there were marks, and says so on
+// /metrics - wider than it needs to be, never narrower
+func TestPastTheBoundOfMarksADisconnectCutsTheTopic(t *testing.T) {
+	resetTopicChecks(t)
+	t.Setenv("SESSION_SECRET", checkSecret)
+	keepOnly(t, "feed")
+	CanSubscribe(admitAll)
+	relay, base := startRelay(t, func(r *wsRelay) { r.opts.dev = false; r.keeper.mostRevoked = 2 })
+	prev := processRelay.Swap(relay)
+	t.Cleanup(func() { processRelay.Store(prev) })
+	dial := func(cookie *http.Cookie, query string) *wsPeer {
+		return dialWSRaw(t, base, relayRequest(query, "http://app.test", "Sec-WebSocket-Version: 13\r\nCookie: "+cookie.Name+"="+cookie.Value+"\r\n"))
+	}
+	pushN(t, relay, "feed", 1)
+	ada := setAndExtract(t, testSession{User: "ada"}, time.Hour)
+	a := dial(ada, "topics=feed&resume=0")
+	word := a.joined("feed")
+	a.conn.Close()
+	widened := keepStats.widened.Load()
+	for _, user := range []string{"u1", "u2", "u3"} {
+		dial(setAndExtract(t, testSession{User: user}, time.Hour), "topics=feed&resume=0").joined("feed")
+		if n := Disconnect(func(s testSession, _ []string) bool { return s.User == user }); n != 1 {
+			t.Fatalf("closed %d", n)
+		}
+	}
+	if got := keepStats.widened.Load() - widened; got != 1 {
+		t.Fatalf("%d revocations widened to the topic, want the third", got)
+	}
+	back := dial(ada, "topics=feed&resume="+at(1, word))
+	if got := back.joined("feed"); got.Recovered {
+		t.Fatal("past the bound of marks the topic was not cut")
+	}
+}

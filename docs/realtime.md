@@ -278,7 +278,7 @@ A history holds events from before some of its readers were let in, and a positi
 
 - **Every handshake is judged by `CanSubscribe`, a resuming one too**, with the session of that moment. The token admits nobody.
 - **The token bounds how far back.** It is an HMAC, under a key the process makes when it starts and holds nowhere else, of the topic, the history's epoch, the first position this reader may resume from, an expiry a day ahead, and the session the handshake carried. A resume is honoured only from a position at or after the one the token names: a member admitted a second ago who claims position 0 is sent nothing from before. A token is of no use under another session, with no session, on another topic - one of the same pattern included - or after the session cookie was written again (a sign-in, a refresh of a sliding session: one refetch).
-- **A revocation cuts the history.** [`borgo.Disconnect`](#who-may-hold-a-topic) lets go of what is kept for every topic the sockets it closes held, and no token given before is honoured on them: whoever is let back in starts from the present, and everybody else on the topic refetches once. `Disconnect` sees the sockets that are open. For a member taken out while their socket was down, cut by name where the change is stored:
+- **A revocation ends the reader's tokens.** [`borgo.Disconnect`](#who-may-hold-a-topic) ends every token given so far to the reader of each socket it closes - the session that socket's handshake carried - on every kept topic: let back in, that reader starts from the present, and nobody else is touched, so a room where people come and go, or a site whose sign-out calls `Disconnect`, keeps resuming. A socket with no session cannot be told from another: closing one cuts the history of its topics for everybody, as does a `Disconnect` past the 16,384 readers remembered at once, each for a day (`borgo_ws_revocations_widened_total` counts those). `Disconnect` sees the sockets that are open. For a member taken out while their socket was down, cut by name where the change is stored:
 
 ```go no-check
 removeMember(room, user)
@@ -305,7 +305,7 @@ Everything kept is in memory, in the process, and gone when it exits.
 
 An event larger than its topic may keep is delivered and numbered, and empties the history: the next resume is told it did not recover. Past the bytes of the process, the topics longest without an event are emptied first. Past the number of topics, the ones nobody holds go first - those that never had an event before any other, then the longest quiet; a topic a socket holds is never dropped, since its numbers would start again under it, so the sockets bound those. A resume that would carry more than one handshake may is not recovered. A subscriber too slow for its queue is closed as before, and now comes back with its position.
 
-On `/metrics`: `borgo_ws_kept_topics` and `borgo_ws_kept_bytes`; `borgo_ws_resumes_total{result}`, by how each resume ended - `recovered`, `too_old`, `epoch`, `token`, `cut`, `too_large` - which is the measure of whether the bounds fit the app (many `too_old`: a larger `Events` or a longer `For`); `borgo_ws_replayed_events_total` and `borgo_ws_replayed_bytes_total`; `borgo_ws_kept_evicted_topics_total` and `borgo_ws_kept_evicted_bytes_total`.
+On `/metrics`: `borgo_ws_kept_topics` and `borgo_ws_kept_bytes`; `borgo_ws_resumes_total{result}`, by how each resume ended - `recovered`, `too_old`, `epoch`, `token`, `cut`, `too_large` - which is the measure of whether the bounds fit the app (many `too_old`: a larger `Events` or a longer `For`); `borgo_ws_replayed_events_total` and `borgo_ws_replayed_bytes_total`; `borgo_ws_kept_evicted_topics_total` and `borgo_ws_kept_evicted_bytes_total`; `borgo_ws_revocations_widened_total`, the revocations that cut a whole topic because they could not be kept for one reader.
 
 ### What it does not do
 
@@ -313,7 +313,6 @@ On `/metrics`: `borgo_ws_kept_topics` and `borgo_ws_kept_bytes`; `borgo_ws_resum
 - No acknowledgement from the browser and no delivery guarantee to a client that never comes back. The database is the truth; an event should carry an id the app can de-duplicate by, since a refetch and a live event can report the same change.
 - No order across topics, no history for a subscriber that was never there - a first join starts at the present - and `__count` is not kept.
 - The position lives in the page's memory: a reload is a first join.
-- A busy room whose members come and go by `Disconnect` is cut at each: resumes there mostly end in `cut`, and the page refetches as in 1.x.
 
 ### A hub that can be resumed
 
