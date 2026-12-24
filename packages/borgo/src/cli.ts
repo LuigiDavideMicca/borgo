@@ -430,12 +430,33 @@ switch (command) {
   }
 
   case "deploy": {
+    if (process.argv[3] === "push") {
+      // the tree to a box over ssh, built and started there: deploy-push.ts
+      const { deployPush, parsePushArgv, PushError, PUSH_USAGE } = await import("./deploy-push");
+      console.log(`\n  ${banner("deploy push")}\n`);
+      const parsed = parsePushArgv(process.argv.slice(4));
+      if (!parsed.ok) {
+        console.log(`  ${c.red(g.err)} ${parsed.reason}`);
+        console.log(`  usage: ${PUSH_USAGE}\n`);
+        process.exit(1);
+      }
+      try {
+        const code = await deployPush(parsed.options);
+        console.log("");
+        process.exit(code);
+      } catch (error) {
+        if (!(error instanceof PushError)) throw error;
+        console.log(`  ${c.red(g.err)} ${error.message}\n`);
+        process.exit(1);
+      }
+    }
     const { deployInit } = await import("./deploy");
     const parsed = parseInitArgv(process.argv.slice(3), 1);
     if (!parsed.ok) {
       console.log(`\n  ${banner("deploy")}\n`);
       console.log(`  ${c.red(g.err)} ${parsed.reason}`);
-      console.log(`  usage: borgo deploy init <caddy|nginx|systemd|compose|fly|cloudrun> [--force]\n`);
+      console.log(`  usage: borgo deploy init <caddy|nginx|systemd|compose|fly|cloudrun> [--force]`);
+      console.log(`         borgo deploy push <host> [--dry-run] ${c.dim("- see docs/deploy.md")}\n`);
       process.exit(1);
     }
     process.exit(deployInit(parsed.target, parsed.force));

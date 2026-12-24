@@ -90,8 +90,8 @@ if (which === "late") {
     await text(ssr2(page(5)(), { onError() {} }, "late.tsx"));
     await text(ssr2(page(5)(), { onError() {} }, "late.tsx"));
     check("S3 wrapper: the next request of that route goes to react-dom/server", 1, fizzCalls - before);
-    check("S3 wrapper: said once, with its code", "1 true", lines2.length + " " + /pages\/late\.tsx.*portal.*\[BORGO_E8003\]$/.test(lines2[0] ?? ""));
-    check("S3 wrapper: what onError hears carries the code", true, await (async () => { let m = ""; const r = await renderToHtml(page(5)(), { onError: (e: unknown) => { m = (e as Error).message; } }); for await (const _ of r.rest); return m.endsWith("[BORGO_E8003]"); })());
+    check("S3 wrapper: said once, with its code", "1 true", lines2.length + " " + /pages\/late\.tsx.*portal.*\[BORGO_E9003\]$/.test(lines2[0] ?? ""));
+    check("S3 wrapper: what onError hears carries the code", true, await (async () => { let m = ""; const r = await renderToHtml(page(5)(), { onError: (e: unknown) => { m = (e as Error).message; } }); for await (const _ of r.rest); return m.endsWith("[BORGO_E9003]"); })());
 
     // ---- a refusal is not for ever: the route is tried again, later and later
     const sometimes = (bad: boolean) => h("main", null, bad ? h("title", null, "hoisted") : "fine");
@@ -99,7 +99,7 @@ if (which === "late") {
     await text(ssr2(sometimes(true), { onError() {} }, "data.tsx"));
     check("decay: a refusal in the first walk is react-dom/server's", 1, fizzCalls - before);
     const r1 = (await ssr2.state()).refusals["data.tsx"]!;
-    check("decay: counted, with its code and when it is tried again", "1 BORGO_E8002 30000", `${r1.times} ${r1.code} ${r1.retryAt - clock}`);
+    check("decay: counted, with its code and when it is tried again", "1 BORGO_E9002 30000", `${r1.times} ${r1.code} ${r1.retryAt - clock}`);
     await text(ssr2(sometimes(false), { onError() {} }, "data.tsx"));
     check("decay: until then the route goes straight to react-dom/server", 2, fizzCalls - before);
     clock += 30_001;

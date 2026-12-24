@@ -869,6 +869,12 @@ func serveFront(ctx context.Context, onShutdown func(), renderer *url.URL, apiPo
 	var imagesHandler http.Handler
 	if images != nil {
 		imagesHandler = images
+		if images.remote != nil {
+			// a pattern of images.ts that names this machine is honoured
+			// under borgo dev and nowhere else
+			images.remote.setDev(dev)
+			images.remote.announce()
+		}
 		liveImages.Store(images)
 		defer liveImages.Store(nil)
 	}

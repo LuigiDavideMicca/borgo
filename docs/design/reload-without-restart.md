@@ -1,3 +1,4 @@
+<!-- proposal: not built -->
 # Design note: a new page without a restart
 
 Status: **a proposal, not built.** It covers row U4 of the 2.0 gap list. The decision asked is at the end.

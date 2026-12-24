@@ -18,7 +18,7 @@ describe("the boot check", () => {
       // a page it cannot take goes to react-dom/server, and its route is remembered
       expect(Object.keys(r.state.denied)).toEqual(["b.tsx"]);
       // and named once, with its code
-      expect(r.lines).toEqual(["borgo: pages/b.tsx is rendered by react-dom/server: the renderer does not take hoisted <title> (tried again in 30 s) [BORGO_E8002]"]);
+      expect(r.lines).toEqual(["borgo: pages/b.tsx is rendered by react-dom/server: the renderer does not take hoisted <title> (tried again in 30 s) [BORGO_E9002]"]);
     } else {
       // the scheduled job on a react newer than the pin: this branch is what it is there to assert
       expect(r.state.off).toContain(`react ${r.react} is not one of the versions it was checked against`);
@@ -51,7 +51,7 @@ describe("the boot check", () => {
     expect(r.same).toBe(true);
     expect(r.lines.length).toBe(1);
     expect(r.lines[0]).toStartWith("borgo: the string renderer is off for this process (react 19.99.0");
-    expect(r.lines[0]).toEndWith("pages render with react-dom/server [BORGO_E8001]");
+    expect(r.lines[0]).toEndWith("pages render with react-dom/server [BORGO_E9001]");
   });
 
   test("a canary page that is not react-dom/server's bytes leaves it off", async () => {

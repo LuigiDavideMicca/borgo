@@ -1,3 +1,4 @@
+<!-- proposal: not built -->
 # Design note: taking the connection, and sending a file without copying it, through borgo's writers
 
 Status: **a proposal, not built.** It covers row S7 of the 2.0 gap list. The decision asked is at the end.

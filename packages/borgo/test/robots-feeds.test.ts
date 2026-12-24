@@ -116,7 +116,7 @@ describe("feeds.ts", () => {
     [{ feeds: [feed({ path: "/" })] }, "is the home page"],
     [{ feeds: [feed({ path: "/caf%C3%A9.xml" })] }, "is written decoded"],
     [{ feeds: [feed(), feed()] }, "is declared twice"],
-    [{ feeds: [feed({ format: "json" as never })] }, 'format is "rss" or "atom"'],
+    [{ feeds: [feed({ format: "yaml" as never })] }, 'format is "rss", "atom" or "json"'],
     [{ feeds: [feed({ title: undefined as never })] }, "title is required"],
     [{ feeds: [feed({ items: [] as never })] }, "items is a function"],
     [{ feeds: [feed({ link: "javascript:alert(1)" })] }, "link is a path of the site or an http(s) address"],

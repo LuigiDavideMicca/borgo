@@ -39,15 +39,15 @@ export type { I18n, I18nConfig, Pathnames } from "./i18n";
 export { defineHosts, defineRedirects } from "./redirects";
 export type { HostRedirect, Hosts, Redirect, RedirectStatus, TrailingSlash } from "./redirects";
 export { Image } from "./images";
-export type { ImageCandidate, ImageProps, ImageSource, StaticImage } from "./images";
+export type { ImageArt, ImageCandidate, ImageFocus, ImageProps, ImageSource, StaticImage } from "./images";
 export { defineImages } from "./images-config";
-export type { ImageSettings, ImagesConfig } from "./images-config";
+export type { ImageCrop, ImageSettings, ImagesConfig, RemoteImagePattern, RemoteImages } from "./images-config";
 export { defineSitemap } from "./sitemap";
-export type { ChangeFrequency, Sitemap, SitemapConfig, SitemapContext, SitemapEntry } from "./sitemap";
+export type { ChangeFrequency, Sitemap, SitemapConfig, SitemapContext, SitemapEntry, SitemapImage, SitemapNews, SitemapVideo, SitemapVideoPlatform, SitemapVideoRestriction } from "./sitemap";
 export { defineRobots } from "./robots";
 export type { Robots, RobotsConfig, RobotsRule } from "./robots";
 export { defineFeeds } from "./feeds";
-export type { FeedAuthor, FeedContext, FeedDeclaration, FeedItem, Feeds, FeedsConfig } from "./feeds";
+export type { FeedAuthor, FeedContext, FeedDeclaration, FeedFormat, FeedItem, Feeds, FeedsConfig } from "./feeds";
 export { content, defineContent } from "./content";
 export type {
   CollectionConfig,
@@ -69,7 +69,7 @@ export type {
 export { defineLlms } from "./llms";
 export type { Llms, LlmsConfig, LlmsContext, LlmsLink, LlmsSection } from "./llms";
 export { defineFont } from "./fonts";
-export type { FallbackFont, Font, FontCardSource, FontDeclaration, FontDisplay, FontSource, FontStyle } from "./fonts";
+export type { FallbackFont, Font, FontCardSource, FontDeclaration, FontDisplay, FontSource, FontStyle, FontSubset } from "./fonts";
 export { defineCsp } from "./csp";
 export type { Csp, CspDirective } from "./csp";
 export { defineCard } from "./card";

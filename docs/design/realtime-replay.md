@@ -1,3 +1,4 @@
+<!-- proposal: not built -->
 # Design note: realtime that can be resumed — order, replay, and how durable
 
 Status: **a proposal, not built.** It covers row X1 of the 2.0 gap list. The decision asked is at the end.

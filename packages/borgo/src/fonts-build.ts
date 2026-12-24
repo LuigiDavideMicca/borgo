@@ -1,10 +1,13 @@
 // fonts.ts at build: every file checked and copied under its content hash,
 // one stylesheet of @font-face rules, and the head that links them.
-import { statSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, extname, join } from "node:path";
 import { readAppModule } from "./app-module";
-import { FALLBACK_FACES, fallbackOverrides, fontFormat, isVariableFont, readFontMetrics, type FontFormat, type FontMetrics } from "./font-metrics";
-import { checkFont, fallbackFamily, fallbackFor, fontStack, slugOf, variableOf, type FontDeclaration } from "./fonts";
+import { fallbackOverrides, fallbackVariant, fontFormat, isVariableFont, readFontMetrics, type FallbackVariant, type FontFormat, type FontMetrics } from "./font-metrics";
+import { decodeFont, encodeWoff2 } from "./font-sfnt";
+import { subsetFont, SubsetRefusal, unicodeRangeOf } from "./font-subset";
+import { checkFont, fallbackFamily, fallbackFor, fontStack, slugOf, subsetCharacters, unicodeRanges, variableOf, type FontDeclaration } from "./fonts";
 
 const MAX_FONT_FILE = 32 * 1024 * 1024;
 
@@ -81,16 +84,143 @@ function metricSource(d: FontDeclaration): number {
 
 const percent = (value: number) => `${(value * 100).toFixed(2)}%`;
 
-export function fallbackFace(d: FontDeclaration, metrics: FontMetrics): string {
+// descriptors: the weight and style of the face a fallback stands in for, when the family has more than one
+export function fallbackFace(d: FontDeclaration, metrics: FontMetrics, variant: FallbackVariant = "regular", descriptors = ""): string {
   const face = fallbackFor(d);
   if (!face) return "";
-  const o = fallbackOverrides(metrics, face);
-  const local = FALLBACK_FACES[face].local.map((name) => `local('${name}')`).join(",");
+  const o = fallbackOverrides(metrics, face, variant);
+  const local = fallbackVariant(face, variant).local.map((name) => `local('${name}')`).join(",");
   return (
-    `@font-face{font-family:'${fallbackFamily(d.family)}';src:${local};` +
+    `@font-face{font-family:'${fallbackFamily(d.family)}';${descriptors}src:${local};` +
     `ascent-override:${percent(o.ascent)};descent-override:${percent(o.descent)};` +
     `line-gap-override:${percent(o.lineGap)};size-adjust:${percent(o.sizeAdjust)}}`
   );
+}
+
+const weightOf = (weight: number | string | undefined) => String(weight ?? 400).trim().replace(/\s+/g, " ");
+
+// The fallback faces of a family. One face - one weight and style - gets the
+// one rule 1.x wrote, with no descriptor. A family of several gets a face per
+// weight and style it declares, each fitted to its own file and drawn in the
+// system face's own bold or italic, so a bold heading moves as little as the text
+export function fallbackFaces(d: FontDeclaration, measured: FontMetrics[]): string[] {
+  if (!fallbackFor(d)) return [];
+  const faces = new Map<string, { weight: string; style: string; metrics: FontMetrics }>();
+  d.src.forEach((s, i) => {
+    const weight = weightOf(s.weight);
+    const style = s.style ?? "normal";
+    if (!faces.has(`${weight}/${style}`)) faces.set(`${weight}/${style}`, { weight, style, metrics: measured[i]! });
+  });
+  if (faces.size === 1) return [fallbackFace(d, measured[metricSource(d)]!)];
+  return [...faces.values()].map(({ weight, style, metrics }) => {
+    // a range is a variable font, measured at its default instance: the regular cut
+    const bold = !weight.includes(" ") && Number(weight) >= 600;
+    const italic = style === "italic";
+    const variant: FallbackVariant = bold && italic ? "boldItalic" : bold ? "bold" : italic ? "italic" : "regular";
+    return fallbackFace(d, metrics, variant, `font-style:${style};font-weight:${weight};`);
+  });
+}
+
+// a file borgo font add --url wrote is the bytes it pinned, or the build stops
+export const FONT_LOCK = "fonts.lock.json";
+export type FontLock = { version: 1; files: Record<string, { url: string; sha256: string; size: number }> };
+
+export const sha256Hex = (bytes: Uint8Array): string => createHash("sha256").update(bytes).digest("hex");
+
+export function readFontLock(root: string): FontLock | null {
+  const path = join(root, FONT_LOCK);
+  if (!existsSync(path)) return null;
+  const refuse = (why: string): never => {
+    throw new Error(`${FONT_LOCK} ${why} - it is written by borgo font add --url; restore it from the repository, or delete it and add the fonts again [BORGO_E4124]`);
+  };
+  let value: unknown;
+  try {
+    value = JSON.parse(readFileSync(path, "utf8"));
+  } catch {
+    return refuse("is not JSON");
+  }
+  const lock = value as { version?: unknown; files?: unknown };
+  if (!lock || typeof lock !== "object" || lock.version !== 1 || !lock.files || typeof lock.files !== "object" || Array.isArray(lock.files)) {
+    return refuse("is not a lock of version 1: { version: 1, files: { ... } }");
+  }
+  for (const [file, entry] of Object.entries(lock.files as Record<string, unknown>)) {
+    const e = entry as { url?: unknown; sha256?: unknown; size?: unknown } | null;
+    if (!e || typeof e !== "object" || typeof e.url !== "string" || typeof e.sha256 !== "string" || !/^[0-9a-f]{64}$/.test(e.sha256) || !Number.isInteger(e.size)) {
+      return refuse(`has an entry for ${JSON.stringify(file)} that is not { url, sha256, size }`);
+    }
+  }
+  return lock as FontLock;
+}
+
+function checkPinned(lock: FontLock | null, path: string, bytes: Uint8Array, where: string): void {
+  const pinned = lock && Object.hasOwn(lock.files, path) ? lock.files[path]! : null;
+  if (!pinned) return;
+  const sum = sha256Hex(bytes);
+  if (sum !== pinned.sha256) {
+    throw new Error(
+      `${where} is not the file ${FONT_LOCK} pins: its sha256 is ${sum}, and the one downloaded from ${pinned.url} was ${pinned.sha256} - ` +
+        `restore the file, or run borgo font add --url again with --force if the change is meant [BORGO_E4123]`,
+    );
+  }
+}
+
+const FONT_CACHE = join(".borgo", "cache", "fonts");
+// part of every key: raised when what the build makes of a font changes
+const MAKER = "1";
+
+type MadeFont = { bytes: Uint8Array; range?: string };
+
+// The woff2 the build makes of a file: the whole font, or cut to characters.
+// Kept in .borgo/cache/fonts under the file's bytes and the characters, and
+// reused only when the kept bytes still hash to what was recorded
+function makeFont(bytes: Uint8Array, characters: number[] | null, where: string, cacheDir: string | null, used: Set<string>): MadeFont {
+  const key = sha256Hex(new TextEncoder().encode(`${MAKER}\0${sha256Hex(bytes)}\0${characters ? unicodeRangeOf(characters) : "whole"}`)).slice(0, 32);
+  if (cacheDir) {
+    used.add(`${key}.woff2`).add(`${key}.json`);
+    try {
+      const kept = new Uint8Array(readFileSync(join(cacheDir, `${key}.woff2`)));
+      const record = JSON.parse(readFileSync(join(cacheDir, `${key}.json`), "utf8")) as { sha256?: unknown; range?: unknown };
+      if (record.sha256 === sha256Hex(kept) && fontFormat(kept) === "woff2" && (record.range === undefined || (typeof record.range === "string" && unicodeRanges(record.range)))) {
+        return { bytes: kept, ...(typeof record.range === "string" ? { range: record.range } : {}) };
+      }
+    } catch {
+      // not there, or not whole: made again
+    }
+  }
+  let made: MadeFont;
+  try {
+    const font = decodeFont(bytes);
+    if (characters) {
+      const cut = subsetFont(font, characters);
+      if (cut.characters.length === 0) {
+        throw new Error(`${where}: the subset names no character this font has - a subset is cut from what the file covers [BORGO_E4121]`);
+      }
+      made = { bytes: encodeWoff2(cut.sfnt), range: unicodeRangeOf(cut.characters) };
+    } else made = { bytes: encodeWoff2(font) };
+    // what is published is read back by the reader every font file is held to
+    readFontMetrics(made.bytes);
+  } catch (error) {
+    if (/\[BORGO_E\d{4}\]$/.test((error as Error).message)) throw error;
+    if (error instanceof SubsetRefusal) {
+      throw new Error(`${where} cannot be cut to a subset: ${error.message} - leave subset out for this file, or give a file cut already, with its unicodeRange [BORGO_E4122]`);
+    }
+    throw new Error(
+      `${where} cannot be made into a woff2: ${(error as Error).message} - ` +
+        `${characters ? "leave subset out for this file" : "add convert: false to serve the file as it is"}, or give its .woff2 [BORGO_E4120]`,
+    );
+  }
+  if (cacheDir) {
+    try {
+      mkdirSync(cacheDir, { recursive: true });
+      const tmp = join(cacheDir, `${key}.${process.pid}.tmp`);
+      writeFileSync(tmp, made.bytes);
+      renameSync(tmp, join(cacheDir, `${key}.woff2`));
+      writeFileSync(join(cacheDir, `${key}.json`), JSON.stringify({ sha256: sha256Hex(made.bytes), ...(made.range ? { range: made.range } : {}) }));
+    } catch {
+      // a cache that cannot be written costs the next build its time, nothing else
+    }
+  }
+  return made;
 }
 
 async function readFontFile(full: string, where: string): Promise<Uint8Array> {
@@ -111,13 +241,18 @@ async function readFontFile(full: string, where: string): Promise<Uint8Array> {
 
 // the declarations as the build reads them, every file read once: checked,
 // measured and named, and nothing written yet
-export async function planFonts(declarations: FontDeclaration[], root = process.cwd()): Promise<FontPlan> {
+// cache: false makes every file again and keeps nothing in .borgo/cache/fonts
+export async function planFonts(declarations: FontDeclaration[], root = process.cwd(), options: { cache?: boolean } = {}): Promise<FontPlan> {
+  const cacheDir = options.cache === false ? null : join(root, FONT_CACHE);
+  const usedCache = new Set<string>();
+  const lock = readFontLock(root);
+  const made = new Map<string, { name: string; ext: string; range?: string }>();
   const files = new Map<string, PlannedFile>();
   const preload: BuiltFonts["preload"] = [];
   const rules: string[] = [];
   const families = new Map<string, number>();
   const variables = new Map<string, number>();
-  const read = new Map<string, { name: string; metrics: FontMetrics; ext: string }>();
+  const read = new Map<string, { bytes: Uint8Array; metrics: FontMetrics; ext: string }>();
 
   for (const [i, d] of declarations.entries()) {
     checkFont(d);
@@ -162,21 +297,42 @@ export async function planFonts(declarations: FontDeclaration[], root = process.
         } catch (error) {
           throw new Error(`${where} cannot be read as a font: ${(error as Error).message}`);
         }
-        const name = `${slugOf(basename(s.path, extname(s.path))) || "font"}-${contentHash(bytes)}${ext}`;
-        files.set(name, { name, bytes });
-        file = { name, metrics, ext };
+        checkPinned(lock, s.path, bytes, where);
+        file = { bytes, metrics, ext };
         read.set(s.path, file);
       }
       measured.push(file.metrics);
-      const url = `/assets/${file.name}`;
-      if ((s.preload ?? d.preload ?? false) && !preload.some((p) => p.file === file!.name)) {
-        preload.push({ file: file.name, type: TYPES[file.ext]!.type });
+      // what is served: the file as it is, or the woff2 the build makes of it -
+      // every .ttf, .otf and .woff unless convert is false, and any file with a subset
+      const wanted = subsetCharacters(s.subset ?? d.subset);
+      const within = wanted && s.unicodeRange ? unicodeRanges(s.unicodeRange)! : null;
+      const characters = wanted && within ? wanted.filter((c) => within.some(([from, to]) => c >= from && c <= to)) : wanted;
+      const convert = characters !== null || ((s.convert ?? d.convert ?? true) && ext !== ".woff2");
+      const madeKey = `${s.path}\0${convert ? (characters ? unicodeRangeOf(characters) : "whole") : "as it is"}`;
+      let out = made.get(madeKey);
+      if (!out) {
+        const stem = slugOf(basename(s.path, extname(s.path))) || "font";
+        if (convert) {
+          const woff2 = makeFont(file.bytes, characters, where, cacheDir, usedCache);
+          out = { name: `${stem}-${contentHash(woff2.bytes)}.woff2`, ext: ".woff2", ...(woff2.range ? { range: woff2.range } : {}) };
+          files.set(out.name, { name: out.name, bytes: woff2.bytes });
+        } else {
+          out = { name: `${stem}-${contentHash(file.bytes)}${ext}`, ext };
+          files.set(out.name, { name: out.name, bytes: file.bytes });
+        }
+        made.set(madeKey, out);
       }
-      const weight = String(s.weight ?? 400).trim().replace(/\s+/g, " ");
+      const url = `/assets/${out.name}`;
+      if ((s.preload ?? d.preload ?? false) && !preload.some((p) => p.file === out!.name)) {
+        preload.push({ file: out.name, type: TYPES[out.ext]!.type });
+      }
+      const weight = weightOf(s.weight);
+      // a subset says what it holds: the characters asked for that the font has
+      const range = out.range ?? (s.unicodeRange ? s.unicodeRange.trim().replace(/\s*,\s*/g, ",") : "");
       faces.push(
         `@font-face{font-family:'${d.family}';font-style:${s.style ?? "normal"};font-weight:${weight};` +
-          `font-display:${d.display ?? "swap"};src:url(${url}) format('${TYPES[file.ext]!.css}')` +
-          `${s.unicodeRange ? `;unicode-range:${s.unicodeRange.trim().replace(/\s*,\s*/g, ",")}` : ""}}`,
+          `font-display:${d.display ?? "swap"};src:url(${url}) format('${TYPES[out.ext]!.css}')` +
+          `${range ? `;unicode-range:${range}` : ""}}`,
       );
     }
     rules.push(...faces);
@@ -187,6 +343,7 @@ export async function planFonts(declarations: FontDeclaration[], root = process.
       const refusal = fontSourceRefusal(s.path);
       if (refusal) throw new Error(`${where} ${refusal}`);
       const bytes = await readFontFile(join(root, s.path), where);
+      checkPinned(lock, s.path, bytes, where);
       const format = fontFormat(bytes);
       const ext = extname(s.path).toLowerCase();
       if (!format || !TYPES[ext]!.formats.includes(format)) throw new Error(`${where} is not a ${ext.slice(1)} font${format ? ` - its bytes are ${format}` : ""}`);
@@ -200,11 +357,14 @@ export async function planFonts(declarations: FontDeclaration[], root = process.
         throw new Error(`${where} is a variable font, which a card draws at its default instance whatever weight it asks - name the static file of weight ${s.weight} (borgo font add takes --card-weights)`);
       }
     }
-    const fallback = fallbackFace(d, measured[metricSource(d)]!);
-    if (fallback) rules.push(fallback);
+    rules.push(...fallbackFaces(d, measured));
     rules.push(`:root{${variable}:${fontStack(d)}}`, `.${variable.slice(2)}{font-family:var(${variable})}`);
   }
 
+  // what this build did not ask for is a file of a font, or a subset, the app no longer has
+  if (cacheDir && existsSync(cacheDir)) {
+    for (const name of readdirSync(cacheDir)) if (!usedCache.has(name)) rmSync(join(cacheDir, name), { force: true, recursive: true });
+  }
   const css = rules.join("\n") + "\n";
   const stylesheet = `fonts-${contentHash(css)}.css`;
   return { files: [...files.values()], css, built: { stylesheet, preload } };

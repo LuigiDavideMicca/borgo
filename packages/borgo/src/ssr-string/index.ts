@@ -94,7 +94,7 @@ export function createStringSsr(
   // late: met after the shell of a response had been sent
   const refuse = (key: string | undefined, reason: string, late: boolean) => {
     if (key === undefined) return;
-    const code = late ? "BORGO_E8003" : "BORGO_E8002";
+    const code = late ? "BORGO_E9003" : "BORGO_E9002";
     let r = refusals.get(key);
     if (!r) refusals.set(key, (r = { reason, code, times: 0, late: 0, retryAt: 0 }));
     r.reason = reason;
@@ -110,8 +110,8 @@ export function createStringSsr(
       if (!quiet) {
         log(
           late
-            ? `borgo: pages/${key}: the renderer met ${reason} after the first bytes were sent; the browser renders that part, and the page is react-dom/server's for the next ${Math.round(wait / 60_000)} min [BORGO_E8003]`
-            : `borgo: pages/${key} is rendered by react-dom/server: the renderer does not take ${reason} (tried again in ${Math.round(wait / 1000)} s) [BORGO_E8002]`,
+            ? `borgo: pages/${key}: the renderer met ${reason} after the first bytes were sent; the browser renders that part, and the page is react-dom/server's for the next ${Math.round(wait / 60_000)} min [BORGO_E9003]`
+            : `borgo: pages/${key} is rendered by react-dom/server: the renderer does not take ${reason} (tried again in ${Math.round(wait / 1000)} s) [BORGO_E9002]`,
         );
       }
     }
@@ -212,7 +212,7 @@ export function createStringSsr(
       if (slot.used) engine.cache(() => {});
     }
     ready = { at: Date.now(), ms: Math.round((performance.now() - t0) * 10) / 10 };
-    if (why && !quiet) log(`borgo: the string renderer is off for this process (${why}); pages render with react-dom/server [BORGO_E8001]`);
+    if (why && !quiet) log(`borgo: the string renderer is off for this process (${why}); pages render with react-dom/server [BORGO_E9001]`);
     writeStats();
   };
   // The first render starts the boot and does not wait for it: that page, and the ones that arrive while the
@@ -457,7 +457,7 @@ export function installStaticSegments(
   const state = (g[INSTALLED] = { totals, off: null as string | null, filled: () => Promise.resolve() });
   const giveUp = (why: string) => {
     state.off = why;
-    if (!quiet) log(`borgo: the static-segment transform is off for this process (${why}); pages load as written [BORGO_E8004]`);
+    if (!quiet) log(`borgo: the static-segment transform is off for this process (${why}); pages load as written [BORGO_E9004]`);
     return why;
   };
   // a react the renderer was not compared on: its pages are react-dom/server's, which has no use for segments

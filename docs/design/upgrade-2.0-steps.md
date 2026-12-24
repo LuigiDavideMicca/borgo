@@ -80,5 +80,7 @@ The default changes: `borgo start` renders with borgo's renderer unless `BORGO_S
 | `2.0/typed-bridge` | `2.0-85-typed-bridge.ts`: the subclass of `ApiError` that declares `route`, types a 1.x borgogen wrote (the command to run is in the finding: the upgrade runs no generator), and a `grep` for `borgogen:` in a script or a workflow. The cast on a route that is no longer `unknown` and the offered `borgo.Limit` rewrite are not detected: the first needs two generations of the types to compare, the second is not a break |
 | `2.0/route-groups`, `2.0/slots`, `2.0/guard-export` | `2.0-87-routes.ts`: three steps from one file, each closed with its own `--confirm` |
 | `2.0/renderer` | `2.0-88-renderer.ts`: `BORGO_SSR=string` (taken out of scripts and `.env*`, named elsewhere), an install without optional dependencies, a binding of a page's module that the file writes, a test that reads a page's stream; the last two closed with `--confirm` |
+| `2.0/font-conversion` | `2.0-92-font-conversion.ts`: each `.ttf`, `.otf` and `.woff` of `fonts.ts`, by line; writes nothing, closed with `--confirm` |
+| `2.0/images-gif` | `2.0-93-images-gif.ts`: each `.gif` of `images/`; writes nothing, closed with `--confirm` |
 | `agents-block` | `80-agents-block.ts` (every upgrade) |
 | `versions` | `90-versions.ts` (every upgrade) |

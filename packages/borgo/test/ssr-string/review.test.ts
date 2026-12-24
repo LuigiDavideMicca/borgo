@@ -80,6 +80,6 @@ test("every code the renderer prints is in the registry, as a render or a boot c
   const dir = new URL("../../src/ssr-string/", import.meta.url);
   const codes = new Set<string>();
   for (const file of ["index.ts", "engine.js"]) for (const m of readFileSync(new URL(file, dir), "utf8").matchAll(/BORGO_E\d{4}/g)) codes.add(m[0]);
-  expect([...codes].sort()).toEqual(["BORGO_E8001", "BORGO_E8002", "BORGO_E8003", "BORGO_E8004"]);
+  expect([...codes].sort()).toEqual(["BORGO_E9001", "BORGO_E9002", "BORGO_E9003", "BORGO_E9004"]);
   for (const c of codes) expect(["render", "boot"]).toContain(ERRORS[c]!.where);
 });

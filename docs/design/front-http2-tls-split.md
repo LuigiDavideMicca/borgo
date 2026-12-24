@@ -1,3 +1,4 @@
+<!-- proposal: not built -->
 # Design note: HTTP/2 and TLS in the front, the two halves apart, a port that outlives its process
 
 Status: **a proposal, not built.** Nothing on this page exists. It covers row X4 of the 2.0 gap list: three limits 1.x chose on purpose, and what lifting each would cost. The decision asked is at the end.

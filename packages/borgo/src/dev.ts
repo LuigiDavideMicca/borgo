@@ -335,7 +335,7 @@ export function watchedSide(file: string, contentDirs: readonly string[] = []): 
   // fonts.ts's files are read by the build the render service runs at boot
   if (/\.(woff2?|ttf|otf)$/i.test(file)) return "app";
   // images/ is made into sizes by the build
-  if (/^images[\\/].+\.(jpe?g|png|webp|avif)$/i.test(file)) return "app";
+  if (/^images[\\/].+\.(jpe?g|png|webp|avif|gif)$/i.test(file)) return "app";
   // messages/<lang>.json are read by the render service at boot
   if (/^messages[\\/][^\\/]+\.json$/.test(file)) return "app";
   return null;
@@ -923,7 +923,7 @@ export async function dev() {
     // there were none, and an app calling ServeImagesFrom was refused its boot
     if (existsSync("images.ts")) {
       try {
-        await (await import("./build")).writeRuntimeImages();
+        await (await import("./build")).writeRuntimeImages(undefined, true);
       } catch {
         // the build of the pages says what is wrong with images.ts
       }

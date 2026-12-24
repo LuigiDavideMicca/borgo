@@ -360,7 +360,7 @@ a wrong byte or a wrong value, and where the review found its three.
    that follows, an hour at most — because what was refused may have come
    from one request's data and must not pin a route until the next restart.
    Every refusal is counted (`refusals` in `BORGO_SSR_STATS`) and logged once
-   per route and cause (`BORGO_E8002`). An error that is not `Unsupported`
+   per route and cause (`BORGO_E9002`). An error that is not `Unsupported`
    propagates as the same error `react-dom/server` would have thrown for the
    app's bug. An overflow of the stack is a refusal, not an error (see
    "Depth" below).
@@ -382,7 +382,7 @@ a wrong byte or a wrong value, and where the review found its three.
 5. **A refusal after the shell.** Inside a `Suspense` boundary that finishes
    late the page can no longer be handed back. On a page that hydrates, the
    boundary is left to the browser exactly as a boundary that threw
-   (`$RX`), the page's `onError` hears it with `BORGO_E8003` (so a shared
+   (`$RX`), the page's `onError` hears it with `BORGO_E9003` (so a shared
    copy is not stored), and the route is `react-dom/server`'s for ten
    minutes or more. On a page that exports `hydrate = false` nothing in the
    browser could render the part, and the visitor would keep the fallback
