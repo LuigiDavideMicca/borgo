@@ -219,3 +219,67 @@ test("a record the document does not have, or a marker with no record, hydrates 
   expect(like.textContent).toBe("likes 3");
   expect(document.querySelector("u")!.textContent).toBe("forged");
 });
+
+// ---- markers the server did not write (the security review's probes): raw HTML of the app can hold a comment
+
+test("a forged marker that names a property of the list of records (~blength) costs nothing: the boundaries after it hydrate", async () => {
+  const Page = () => h("main", null, h("div", { dangerouslySetInnerHTML: { __html: "<!--~blength--><!--~/--><!--~bat--><!--~/--><!--~b-1--><!--~/--><!--~b0x0--><!--~/-->" } }), h(Like, { start: 2 }));
+  await load(Page);
+  const like = document.querySelector("[data-like]")!;
+  await click(like);
+  expect(like.textContent).toBe("likes 3");
+  expect(errors).toEqual([]);
+});
+
+test("a lone closing comment in raw HTML among server children closes nothing: its boundary and the ones after it hydrate", async () => {
+  likes = cardClicks = 0;
+  const Page = () => h("main", null, h(Card, { title: "t" }, h("div", { className: "cms", dangerouslySetInnerHTML: { __html: "cms <!--~/--> html" } })), h(Like, { start: 2 }));
+  const { before } = await load(Page);
+  expect(errors).toEqual([]);
+  expect(sameNodes(before)).toBe(true);
+  const like = document.querySelector("[data-like]")!;
+  await click(like);
+  expect(like.textContent).toBe("likes 3");
+  // the card is a live root, and its server child is where it was
+  await click(document.querySelector(".cms"));
+  expect(cardClicks).toBe(1);
+  await click(document.querySelector(".toggle"));
+  expect(document.querySelector(".cms")).toBeNull();
+});
+
+test("a boundary whose closing comment a browser moved out of its parent (<p><Client/></p> drawing a <div>) is lost alone", async () => {
+  const { html, records } = serve(() => h("main", null, h(Like, { start: 1 }), h(Like, { start: 2 })));
+  errors.length = 0;
+  // what a parser makes of <p><!--~b0--><div>..</div><!--~/--></p>: the <p> ends at the <div>
+  const [first, second] = html.replace(/^<main>|<\/main>$/g, "").split(/(?=<!--~b1)/);
+  const open = first!.slice(0, first!.indexOf("-->") + 3);
+  document.body.innerHTML = `<main><p>${open}</p><div>${first!.slice(open.length).replace("<!--~/-->", "")}</div><!--~/--><p></p>${second}</main>`;
+  (globalThis as { __b?: unknown }).__b = (0, eval)(`(${scriptJson(records)})`);
+  forget();
+  await React.act(async () => boot(table));
+  const [, live] = [...document.querySelectorAll("[data-like]")];
+  await click(live!);
+  expect(live!.textContent).toBe("likes 3");
+  expect(errors).toEqual([]);
+});
+
+test("a boundary that throws while it is mounted is lost alone", async () => {
+  const Page = () => h("main", null, h(Like, { start: 1 }), h(Like, { start: 2 }));
+  const { html, records } = serve(Page);
+  errors.length = 0;
+  document.body.innerHTML = html;
+  // a record whose reference is not in the page's table
+  const broken = JSON.parse(JSON.stringify(records));
+  broken[0] = [[77, "x"]];
+  (globalThis as { __b?: unknown }).__b = broken;
+  forget();
+  await React.act(async () => boot(table));
+  const [, live] = [...document.querySelectorAll("[data-like]")];
+  await click(live!);
+  expect(live!.textContent).toBe("likes 3");
+});
+
+test("...and says so in the console", () => {
+  expect(errors.length).toBe(1);
+  expect(errors[0]).toContain("TypeError");
+});

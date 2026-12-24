@@ -113,8 +113,9 @@ function Slot({ k }) {
 
 function mount(s, e) {
   const n = s.data.slice(2);
-  const record = self.__b?.[n];
-  if (!record) return;
+  // a number and nothing else: a marker the app's own HTML held must not name a property of the list
+  const record = /^\d+$/.test(n) && self.__b?.[n];
+  if (!Array.isArray(record)) return;
   s.$r = 1;
   const ref = record[0];
   const props = record[1] || {};
@@ -138,14 +139,20 @@ function scan(from, until) {
     if (d[1] === "l") slots[d.slice(2)] ||= { t: c.nextSibling };
     else if (d[1] !== "/") open.push(c);
     else {
-      const s = open.pop();
-      if (!s) continue;
+      // the server writes the two comments of a pair under one parent: a closing comment whose parent holds no open
+      // marker closes nothing (raw HTML of the app, or a parser that moved it), and what was opened inside is over
+      let i = open.length;
+      while (i && open[i - 1].parentNode !== c.parentNode) i--;
+      if (!i) continue;
+      const s = open[i - 1];
+      open.length = i - 1;
       if (s.data[1] === "s") slots[s.data.slice(2)] ||= { s, e: c };
       else if (!s.$r) {
         // directly among a slot's nodes: marked for the root around it, before that root reads them
         const o = open[open.length - 1];
         if (o && o.data[1] === "s" && o.parentNode === s.parentNode) { s.after(document.createComment("$")); c.before(document.createComment("/$")); }
-        mount(s, c);
+        // one boundary that cannot be mounted costs that boundary
+        try { mount(s, c); } catch (x) { console.error(x); }
       }
     }
   }
