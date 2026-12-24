@@ -43,11 +43,11 @@ export type { ImageArt, ImageCandidate, ImageFocus, ImageProps, ImageSource, Sta
 export { defineImages } from "./images-config";
 export type { ImageSettings, ImagesConfig } from "./images-config";
 export { defineSitemap } from "./sitemap";
-export type { ChangeFrequency, Sitemap, SitemapConfig, SitemapContext, SitemapEntry } from "./sitemap";
+export type { ChangeFrequency, Sitemap, SitemapConfig, SitemapContext, SitemapEntry, SitemapImage, SitemapNews, SitemapVideo, SitemapVideoPlatform, SitemapVideoRestriction } from "./sitemap";
 export { defineRobots } from "./robots";
 export type { Robots, RobotsConfig, RobotsRule } from "./robots";
 export { defineFeeds } from "./feeds";
-export type { FeedAuthor, FeedContext, FeedDeclaration, FeedItem, Feeds, FeedsConfig } from "./feeds";
+export type { FeedAuthor, FeedContext, FeedDeclaration, FeedFormat, FeedItem, Feeds, FeedsConfig } from "./feeds";
 export { content, defineContent } from "./content";
 export type {
   CollectionConfig,
