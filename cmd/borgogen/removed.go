@@ -85,7 +85,7 @@ func refuseRemoved(root string) {
 			if rel, err := filepath.Rel(root, name); err == nil {
 				name = rel
 			}
-			found = append(found, fmt.Sprintf("%s:%d: %s.%s was removed in 2.0: "+removedIn2[sel.Sel.Name], filepath.ToSlash(name), pos.Line, alias, sel.Sel.Name))
+			found = append(found, fmt.Sprintf("%s:%d: %s.%s was removed in 2.0: ", filepath.ToSlash(name), pos.Line, alias, sel.Sel.Name)+fmt.Sprintf(removedIn2[sel.Sel.Name], alias))
 			if alias != "borgo" {
 				// said once under the name the docs use, so that a search finds it
 				found[len(found)-1] += fmt.Sprintf(" (borgo.%s was removed in 2.0)", sel.Sel.Name)
