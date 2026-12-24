@@ -118,3 +118,30 @@ describe("the compiled route table answers as the scan did", () => {
     expect(compiled("/it/x")!.params).toEqual({ lang: "it", slug: "x" });
   });
 });
+
+// The lists the table keeps are per number of segments. That number is the
+// visitor's to choose: past the longest page there is, every depth is one
+describe("what the table remembers does not grow with what is asked", () => {
+  const table = ["/", "/about", "/blog/:slug", "/docs/:rest+", "/:lang/shop/:id", "/files/:path*"].sort(compareRoutes).map((pattern) => ({ pattern }));
+
+  test("4,000 addresses of 4,000 depths leave it as large as the deepest page made it", () => {
+    const match = compileRoutes(table);
+    for (const first of ["docs", "files", "blog", "nothing", "%64ocs"]) for (let depth = 1; depth <= 5; depth++) match(`/${first}${"/x".repeat(depth)}`);
+    const before = match.remembered();
+    expect(before).toBeGreaterThan(0);
+    for (let depth = 6; depth < 4006; depth++) {
+      for (const first of ["docs", "%64ocs", `p${depth}`]) match(`/${first}${"/x".repeat(depth)}`);
+    }
+    expect(match.remembered()).toBe(before);
+  }, 60_000);
+
+  test("and a deep address is matched as the scan matches it", () => {
+    const match = compileRoutes(table);
+    for (const depth of [1, 2, 3, 4, 5, 6, 40, 3000]) {
+      for (const first of ["docs", "files", "blog", "about", "en", "%64ocs"]) {
+        const address = `/${first}${"/x".repeat(depth)}`;
+        expect(match(address)).toEqual(matchRoute(address, table));
+      }
+    }
+  });
+});

@@ -984,7 +984,7 @@ export function matchRoute<R extends { pattern: string; fixed?: Record<string, s
 // a new call.
 export function compileRoutes<R extends { pattern: string; fixed?: Record<string, string> }>(
   routes: readonly R[],
-): (pathname: string) => { route: R; params: RouteParamValues } | null {
+): ((pathname: string) => { route: R; params: RouteParamValues } | null) & { remembered: () => number } {
   const shapesOf = routes.map((route) => shapeOf(route.pattern));
   // the address of each static route -> its place in the table, the first to claim it
   const statics = new Map<string, number>();
@@ -1001,9 +1001,15 @@ export function compileRoutes<R extends { pattern: string; fixed?: Record<string
     } else if (shape.rest) rests.push(i);
     else byLength.set(shape.fixed.length, [...(byLength.get(shape.fixed.length) ?? []), i]);
   });
-  // per number of segments of an address: the routes that could match it, in the table's order
+  // per number of segments of an address: the routes that could match it, in
+  // the table's order. The number is the visitor's to choose, and the lists
+  // are kept: past the longest page that is not a catch-all's own length
+  // every depth has one list - the catch-alls - and is kept as one depth,
+  // so that what is remembered is bounded by the table, never by the requests
+  const deepest = shapesOf.reduce((most, shape) => Math.max(most, shape.fixed.length), 0) + 1;
   const byDepth = new Map<number, number[]>();
-  const all = (length: number) => {
+  const all = (asked: number) => {
+    const length = Math.min(asked, deepest);
     let list = byDepth.get(length);
     if (!list) {
       list = [...(byLength.get(length) ?? []), ...rests.filter((i) => shapesOf[i]!.fixed.length <= length)].sort((a, b) => a - b);
@@ -1022,9 +1028,10 @@ export function compileRoutes<R extends { pattern: string; fixed?: Record<string
   // routes that start with it, and the ones that start with a param or are
   // a catch-all of the root. "" is every other first segment
   const byFirst = new Map<string, number[]>();
-  const candidatesFor = (length: number, first: string | undefined) => {
+  const candidatesFor = (asked: number, first: string | undefined) => {
     // an encoded segment is compared decoded: asked of the whole depth
-    if (first === undefined || first.includes("%")) return all(length);
+    if (first === undefined || first.includes("%")) return all(asked);
+    const length = Math.min(asked, deepest);
     const known = firsts.has(first) ? first : "";
     const key = `${length}/${known}`;
     let list = byFirst.get(key);
@@ -1042,7 +1049,7 @@ export function compileRoutes<R extends { pattern: string; fixed?: Record<string
     const route = routes[i]!;
     return { route, params: route.fixed ? { ...route.fixed, ...params } : params };
   };
-  return (pathname) => {
+  const match = (pathname: string) => {
     const path = trimTrailingSlashes(pathname) || "/";
     const segments = path.split("/");
     let at = statics.get(path);
@@ -1059,6 +1066,8 @@ export function compileRoutes<R extends { pattern: string; fixed?: Record<string
     }
     return at === undefined ? null : found(at, {});
   };
+  // how many lists are kept: what a test of the bound above reads
+  return Object.assign(match, { remembered: () => byDepth.size + byFirst.size });
 }
 
 // t() of a page without messages: every key is said as itself, as t() says a
