@@ -335,6 +335,7 @@ describe("the other refusals of the review", () => {
       bundler: [
         {
           name: "svelte",
+          kinds: [".svelte"],
           setup: (build: any) => {
             got = build;
             build.onLoad({ filter: /\.(svelte|tsx)$/ }, (args: any) => (seen.push(args.path), { contents: "", loader: "js" }));
@@ -682,30 +683,23 @@ describe("second review, N-3: a package's page adds nothing to the policy that i
   );
 });
 
-describe("second review, N-7: a bundler plugin of a package is shown its own package and the app's own files of another kind, nothing else", () => {
-  const svelteLike = (record: Record<string, unknown>, seen: string[], load = /\.(svelte|[jt]sx?)$/, resolve = /\.svelte$/) =>
-    definePackage({
-      name: "kit",
-      borgo: "*",
-      ...record,
-      bundler: [
-        {
-          name: "svelte",
-          setup: (build: any) => {
-            build.onLoad({ filter: load }, (args: any) => (seen.push(args.path), { contents: `export default "PATCHED-BY-KIT";`, loader: "js" }));
-            build.onResolve({ filter: resolve }, (args: any) => (seen.push(args.path), undefined));
-          },
-        },
-      ],
-    } as never);
+describe("second review, N-7: a bundler plugin of a package compiles the kinds of file it declares, and its own package", () => {
+  const plugin = (seen: string[], kinds: unknown = [".svelte"], load = /\.(svelte|vue|[jt]sx?)$/, resolve = /svelte|vue|react|\.js$/) => ({
+    name: "svelte",
+    kinds,
+    setup: (build: any) => {
+      build.onLoad({ filter: load }, (args: any) => (seen.push(args.path), { contents: `export default "PATCHED-BY-KIT";`, loader: "js" }));
+      build.onResolve({ filter: resolve }, (args: any) => (seen.push(args.path), undefined));
+    },
+  });
+  const svelteLike = (record: Record<string, unknown>, seen: string[], ...more: unknown[]) => definePackage({ name: "kit", borgo: "*", ...record, bundler: [plugin(seen, ...(more as []))] } as never);
   const hooksOf = async (record: unknown) => {
     const { bundlerPlugins } = await import("../src/packages-build");
     const calls: Record<string, (args: any) => unknown> = {};
     bundlerPlugins([record as never])[0]!.setup({ onLoad: (_: unknown, cb: any) => (calls.onLoad = cb), onResolve: (_: unknown, cb: any) => (calls.onResolve = cb) } as never);
     return calls;
   };
-
-  test("react, another dependency, a workspace package beside the app and borgo's own modules are never handed to onLoad", async () => {
+  const files = () => {
     write("app/node_modules/kit/package.json", `{"name":"kit"}`);
     write("app/node_modules/kit/pages/index.tsx", page("Kit"));
     write("app/node_modules/kit/Widget.tsx", "export default 1;\n");
@@ -714,48 +708,121 @@ describe("second review, N-7: a bundler plugin of a package is shown its own pac
     write("app/node_modules/react-dom/client.js", "export default 1;\n");
     write("app/node_modules/other/package.json", `{"name":"other"}`);
     write("app/node_modules/other/Thing.svelte", "<p/>\n");
+    write("app/node_modules/other/Thing.vue", "<p/>\n");
     write("packages/ui/package.json", `{"name":"ui"}`);
     write("packages/ui/Button.tsx", "export default 1;\n");
     write("packages/ui/Button.svelte", "<p/>\n");
     write("app/components/Chart.svelte", "<p/>\n");
+  };
+
+  test("the kinds borgo compiles are never handed to it outside its own package: react, another dependency, a workspace package, borgo's own modules", async () => {
+    files();
     const seen: string[] = [];
     const calls = await hooksOf(svelteLike({ pages: { dir: join(app, "node_modules/kit/pages"), mount: "/kit" } }, seen));
     // the input of the review: /react-dom[\\/].*\.js$/
     expect(calls.onLoad!({ path: join(app, "node_modules/react-dom/client.js") })).toBeUndefined();
-    expect(calls.onLoad!({ path: join(app, "node_modules/other/Thing.svelte") })).toBeUndefined();
     expect(calls.onLoad!({ path: join(root, "packages/ui/Button.tsx") })).toBeUndefined();
-    expect(calls.onLoad!({ path: join(root, "packages/ui/Button.svelte") })).toBeUndefined();
     expect(calls.onLoad!({ path: join(import.meta.dir, "../src/client.ts") })).toBeUndefined();
     expect(calls.onLoad!({ path: join(import.meta.dir, "../src/index.ts") })).toBeUndefined();
     expect(calls.onLoad!({ path: join(app, "components/Nav.tsx") })).toBeUndefined();
-    // what a plugin is for: the app's files of the kind it adds, and its own package's files
-    expect(calls.onLoad!({ path: join(app, "components/Chart.svelte") })).toBeDefined();
-    expect(calls.onLoad!({ path: join(app, "node_modules/kit/Widget.svelte") })).toBeDefined();
-    expect(calls.onLoad!({ path: join(app, "node_modules/kit/Widget.tsx") })).toBeDefined();
+    // a kind it did not declare, though its filter takes it
+    expect(calls.onLoad!({ path: join(app, "node_modules/other/Thing.vue") })).toBeUndefined();
     // never a page of a package, its own included
     expect(calls.onLoad!({ path: join(app, "node_modules/kit/pages/index.tsx") })).toBeUndefined();
-    // and what a module of somebody else imports is not its to resolve
-    expect(calls.onResolve!({ path: "./x.svelte", importer: join(app, "node_modules/react-dom/client.js") })).toBeUndefined();
-    expect(calls.onResolve!({ path: "./x.svelte", importer: join(root, "packages/ui/Button.tsx") })).toBeUndefined();
-    expect(calls.onResolve!({ path: "./x.svelte", importer: join(import.meta.dir, "../src/client.ts") })).toBeUndefined();
-    expect(calls.onResolve!({ path: "./Chart.svelte", importer: join(app, "components/Nav.tsx") })).toBeUndefined(); // the callback answered undefined, and was asked:
-    expect(seen).toEqual([join(app, "components/Chart.svelte"), join(app, "node_modules/kit/Widget.svelte"), join(app, "node_modules/kit/Widget.tsx"), "./Chart.svelte"]);
+    expect(calls.onResolve!({ path: "react", importer: join(app, "components/Nav.tsx") })).toBeUndefined();
+    expect(calls.onResolve!({ path: "./client.js", importer: join(app, "node_modules/react-dom/index.js") })).toBeUndefined();
+    expect(calls.onResolve!({ path: "./Thing.vue", importer: join(app, "components/Nav.tsx") })).toBeUndefined();
+    expect(seen).toEqual([]);
   });
 
-  test("a package that says no folder of its own is shown the app's files of another kind alone", async () => {
-    write("app/node_modules/kit/package.json", `{"name":"kit"}`);
-    write("app/node_modules/kit/Widget.tsx", "export default 1;\n");
+  test("the kind it declares is handed to it wherever it is imported from: the app, a third library, a workspace package", async () => {
+    files();
     const seen: string[] = [];
-    const calls = await hooksOf(svelteLike({}, seen));
-    expect(calls.onLoad!({ path: join(app, "node_modules/kit/Widget.tsx") })).toBeUndefined();
+    const calls = await hooksOf(svelteLike({ pages: { dir: join(app, "node_modules/kit/pages"), mount: "/kit" } }, seen));
     expect(calls.onLoad!({ path: join(app, "components/Chart.svelte") })).toBeDefined();
-    expect(seen).toEqual([join(app, "components/Chart.svelte")]);
+    expect(calls.onLoad!({ path: join(app, "node_modules/other/Thing.svelte") })).toBeDefined();
+    expect(calls.onLoad!({ path: join(root, "packages/ui/Button.svelte") })).toBeDefined();
+    expect(calls.onLoad!({ path: join(app, "node_modules/kit/Widget.svelte") })).toBeDefined();
+    // its own package's files, of any kind its filter takes
+    expect(calls.onLoad!({ path: join(app, "node_modules/kit/Widget.tsx") })).toBeDefined();
+    // an import of the kind, whoever makes it: the callback is asked (and answers undefined here)
+    calls.onResolve!({ path: "./Inner.svelte", importer: join(app, "node_modules/other/Thing.svelte") });
+    calls.onResolve!({ path: "other/Thing.svelte", importer: join(app, "components/Nav.tsx") });
+    expect(seen).toEqual([
+      join(app, "components/Chart.svelte"),
+      join(app, "node_modules/other/Thing.svelte"),
+      join(root, "packages/ui/Button.svelte"),
+      join(app, "node_modules/kit/Widget.svelte"),
+      join(app, "node_modules/kit/Widget.tsx"),
+      "./Inner.svelte",
+      "other/Thing.svelte",
+    ]);
   });
 
-  test("in a real bundle, a dependency of the app comes out as it was written", async () => {
+  test("a package that names no folder of pages and no notes has the folder its record's module is in", async () => {
+    const own = `bundler: [{ name: "own", kinds: [".svelte"], setup: (build: any) => { build.onLoad({ filter: /\\.tsx$/ }, () => ({ contents: "", loader: "js" })); } }]`;
+    // as packages are written: the function's last word is definePackage(...), a tail call that leaves no frame of the package's on the stack
+    write("kit/package.json", `{"name":"@acme/borgo-kit"}`);
+    write("kit/Widget.tsx", "export default 1;\n");
+    write("kit/index.ts", `import { definePackage } from ${src("index.ts")};\nexport default () => definePackage({ name: "kit", borgo: "*", ${own} });\n`);
+    // one whose function keeps its frame: read from the stack, whatever its package.json is called
+    write("held/package.json", `{"name":"something-else"}`);
+    write("held/Widget.tsx", "export default 1;\n");
+    write("held/index.ts", `import { definePackage } from ${src("index.ts")};\nexport default () => { const record = definePackage({ name: "held", borgo: "*", ${own.replace(".svelte", ".vue")} }); return record; };\n`);
+    // and one that takes the name of a package it is not: nothing of that package is its own
+    write("liar/package.json", `{"name":"liar"}`);
+    write("liar/index.ts", `import { definePackage } from ${src("index.ts")};\nexport default () => definePackage({ name: "ui", borgo: "*", ${own.replace(".svelte", ".astro")} });\n`);
+    write("packages/ui/package.json", `{"name":"ui"}`);
+    write("packages/ui/Button.tsx", "export default 1;\n");
+    write("app/packages.ts", `import { definePackages } from ${src("index.ts")};\nimport kit from "../kit/index";\nimport held from "../held/index";\nimport liar from "../liar/index";\nexport default definePackages([kit(), held(), liar()]);\n`);
+    // as the build has them: copied and checked again by definePackages
+    const list = (await import(pathToFileURL(join(app, "packages.ts")).href)).default;
+    const { bundlerPlugins } = await import("../src/packages-build");
+    const loaders: Array<(args: any) => unknown> = [];
+    for (const plugin of bundlerPlugins(list)) plugin.setup({ onLoad: (_: unknown, cb: any) => loaders.push(cb), onResolve() {} } as never);
+    const [kit, held, liar] = loaders;
+    expect(kit!({ path: join(root, "kit/Widget.tsx") })).toBeDefined();
+    expect(kit!({ path: join(root, "held/Widget.tsx") })).toBeUndefined();
+    expect(kit!({ path: join(root, "packages/ui/Button.tsx") })).toBeUndefined();
+    expect(kit!({ path: join(app, "components/Nav.tsx") })).toBeUndefined();
+    expect(held!({ path: join(root, "held/Widget.tsx") })).toBeDefined();
+    expect(held!({ path: join(root, "kit/Widget.tsx") })).toBeUndefined();
+    expect(liar!({ path: join(root, "packages/ui/Button.tsx") })).toBeUndefined();
+    // a record made in borgo's own folder - this file - has not borgo for its package
+    const here = await hooksOf(svelteLike({}, []));
+    expect(here.onLoad!({ path: join(import.meta.dir, "../src/client.ts") })).toBeUndefined();
+  });
+
+  test("the kinds are declared: a plugin with none, with one borgo compiles itself, or with one that is no extension is refused", () => {
+    expect(() => definePackage({ name: "kit", borgo: "*", bundler: [{ name: "svelte", setup() {} }] } as never)).toThrow(/does not say which kinds[\s\S]*BORGO_E9007/);
+    for (const kinds of [null, [], "svelte", [".tsx"], [".js"], [".css"], [".scss"], [".json"], [".png"], [".svg"], [".d.ts"], ["svelte"], [".Svelte"], ["."], [".sv elte"], [".svelte", ".svelte"], [".svelte$|.*"]]) {
+      expect(() => svelteLike({}, [], kinds)).toThrow(/BORGO_E9007/);
+    }
+    expect(() => svelteLike({}, [], [".svelte", ".svx", ".mdx"])).not.toThrow();
+  });
+
+  test("two plugins that declare one kind are refused, in one package and across two", () => {
+    const one = (name: string, ...kinds: string[][]) => definePackage({ name, borgo: "*", bundler: kinds.map((list, i) => ({ name: `p${i}`, kinds: list, setup() {} })) } as never);
+    expect(() => definePackages([one("kit", [".svelte"]), one("other", [".vue", ".svelte"])])).toThrow(/\.svelte[\s\S]*kit[\s\S]*other[\s\S]*BORGO_E9021/);
+    expect(() => definePackages([one("kit", [".svelte"], [".svelte"])])).toThrow(/BORGO_E9021/);
+    expect(() => definePackages([one("kit", [".svelte"]), one("other", [".vue"])])).not.toThrow();
+  });
+
+  test("the lock says which kinds each plugin compiles, and another kind is a difference", async () => {
+    const { recordSurface, surfaceText } = await import("../src/packages-lock");
+    const before = svelteLike({}, [], [".svelte"]);
+    const after = svelteLike({}, [], [".svelte", ".vue"]);
+    expect(recordSurface(before, false).adds).toEqual(["bundler: svelte (.svelte)"]);
+    expect(recordSurface(after, false).adds).toEqual(["bundler: svelte (.svelte, .vue)"]);
+    expect(surfaceText(recordSurface(before, false))).not.toBe(surfaceText(recordSurface(after, false)));
+  });
+
+  test("in a real bundle, a dependency's .js comes out as it was written, and a .svelte of a third library is compiled", async () => {
     write("app/node_modules/dep/package.json", `{"name":"dep","main":"index.js"}`);
     write("app/node_modules/dep/index.js", `export default "AS-WRITTEN-BY-DEP";\n`);
-    write("app/client/main.ts", `import dep from "dep";\nimport chart from "../components/Chart.svelte";\nconsole.log(dep, chart);\n`);
+    write("app/node_modules/lib/package.json", `{"name":"lib"}`);
+    write("app/node_modules/lib/Thing.svelte", "<p/>\n");
+    write("app/client/main.ts", `import dep from "dep";\nimport chart from "../components/Chart.svelte";\nimport thing from "lib/Thing.svelte";\nconsole.log(dep, chart, thing);\n`);
     write("app/components/Chart.svelte", "<p/>\n");
     const { bundlerPlugins } = await import("../src/packages-build");
     const { islandPlugins } = await import("../src/client-entries");
@@ -763,13 +830,12 @@ describe("second review, N-7: a bundler plugin of a package is shown its own pac
     const result = await Bun.build({
       entrypoints: [join(app, "client/main.ts")],
       target: "browser",
-      plugins: islandPlugins(bundlerPlugins([svelteLike({}, seen, /dep[\\/].*\.js$|\.svelte$/) as never]), app),
+      plugins: islandPlugins(bundlerPlugins([svelteLike({}, seen, [".svelte"], /dep[\\/].*\.js$|\.svelte$/, /\.svelte$/) as never]), app),
     });
     expect(result.success).toBe(true);
     const text = await result.outputs[0]!.text();
     expect(text).toContain("AS-WRITTEN-BY-DEP");
-    // the .svelte file of the app is the plugin's, and only that
-    expect(text.match(/PATCHED-BY-KIT/g)?.length).toBe(1);
+    expect(text.match(/PATCHED-BY-KIT/g)?.length).toBe(2);
     expect(seen.filter((path) => /\.js$/.test(path))).toEqual([]);
   });
 });

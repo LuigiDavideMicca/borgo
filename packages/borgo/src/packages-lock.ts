@@ -41,7 +41,7 @@ export type PackageSurface = {
   // everybody and "Users" for the role admin are two entries
   admin?: { href: string; label: string; role?: string }[];
   panels?: string[];
-  // what else it does at build or to a convention: "style", "bundler: <plugin>", "sitemap", "feeds", "llms", "types", "agents"
+  // what else it does at build or to a convention: "style", "bundler: <plugin> (<kinds>)", "sitemap", "feeds", "llms", "types", "agents"
   adds?: string[];
   // the Go half, as borgogen read it from main.go: prefix, routes, tables, jobs, cron, commands, exports...
   go?: Record<string, unknown>;
@@ -76,7 +76,8 @@ export function recordSurface(pkg: PackageRecord, dev: boolean, tags: readonly P
   if (pkg.dev?.panels?.length) out.panels = pkg.dev.panels.map((panel) => panel.id).sort();
   const adds = [
     ...(pkg.style ? ["style"] : []),
-    ...(pkg.bundler ?? []).map((plugin) => `bundler: ${plugin.name}`),
+    // with the kinds of file it compiles: the last parenthesis, whatever the name is
+    ...(pkg.bundler ?? []).map((plugin) => `bundler: ${plugin.name} (${plugin.kinds.join(", ")})`),
     ...(["sitemap", "feeds", "llms", "types", "agents"] as const).filter((key) => pkg[key] !== undefined),
   ];
   if (adds.length) out.adds = adds;

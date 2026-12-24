@@ -411,7 +411,7 @@ A head tag of a package is not one of the tags a package may add. `head()` retur
 
 ## BORGO_E9007
 
-The style or bundler transform of a package is not what the contract takes. `style` is a function from the stylesheet's text to text, and it must return a string. `bundler` is a list of Bun plugins, each with a `filter` that says which client modules it reads; a plugin never sees a page of another package or a server module. [Packages](packages.md#the-three-transforms).
+The style or bundler transform of a package is not what the contract takes. `style` is a function from the stylesheet's text to text, and it must return a string. `bundler` is a list of Bun plugins, each with `kinds` - the kinds of file it compiles, `[".svelte"]`, none of them one borgo compiles itself (scripts, stylesheets, json, pictures) - and each registering with a `filter` of its own; a plugin never sees a page of a package or a server module. [Packages](packages.md#the-three-transforms).
 
 ## BORGO_E9008
 
@@ -464,6 +464,10 @@ A page of a package would take an address a dynamic page of the app, or of anoth
 ## BORGO_E9020
 
 A page or a layout of a package exports a csp that adds what the package's record does not declare. A mounted file is a page, and a page may export `csp`; on a package's page that export adds to the policy of the package's addresses, outside `packages.lock.json`. So it may hold only what the record's own `csp` holds - origins the app accepted - or close a directive with `'none'`. Declare the origin in the record, `csp: { "connect-src": ["https://stats.example.com"] }`, and accept it with `borgo packages accept`. Raised by the build for a file it can read, and by the server before it listens for every page and layout as loaded. [Packages](packages.md#the-content-security-policy).
+
+## BORGO_E9021
+
+Two bundler plugins of the app's packages declare the same kind of file. A plugin says which kinds it compiles (`kinds: [".svelte"]`) and is handed every file of those kinds, wherever it is imported from; two plugins for one kind would each answer for the same module, and the first in the list would win without a word. Take one of the two packages out of `packages.ts`, or use the option the package has for another kind. [Packages](packages.md#the-three-transforms).
 
 ## BORGO_E9040
 

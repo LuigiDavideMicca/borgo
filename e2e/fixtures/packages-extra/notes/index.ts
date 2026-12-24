@@ -13,6 +13,7 @@ export default function notes(options: { mount?: string } = {}) {
     bundler: [
       {
         name: "notes-motto",
+        kinds: [".motto"],
         setup(build) {
           build.onLoad({ filter: /\.motto$/ }, async (args) => ({
             contents: `export default ${JSON.stringify(`compiled by notes: ${(await Bun.file(args.path).text()).trim()}`)};`,

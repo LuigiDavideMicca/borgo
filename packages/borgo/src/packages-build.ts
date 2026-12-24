@@ -14,10 +14,12 @@ import type { ClientPlugin } from "./client-config";
 import type { Csp } from "./csp";
 import type { EnvSpec } from "./env";
 import {
+  BORGO_COMPILED,
   cspLiteral,
   headTagHtml,
   inRange,
   readPackagesValue,
+  recordOrigin,
   resolveHead,
   type PackageChoices,
   type Packages,
@@ -461,23 +463,18 @@ export function styleSources(mounted: readonly MountedPackage[], appDir = proces
 // are kept from it by the narrowing client.config.ts's plugins already get
 // (islandPlugins), which the build wraps these in. A plugin without a filter
 // of its own is refused when it registers
-// the kinds of module borgo compiles itself
-const OWN_KIND = /\.(?:[cm]?[jt]sx?|css|scss|sass|json)$/i;
 const FRAMEWORK_MODULE = /^(?:react|react-dom|scheduler|borgo-framework)(?:\/|$)/;
 const inside = (dir: string, path: string): boolean => {
   const rel = relative(dir, path);
   return rel !== "" && !rel.startsWith("..") && !isAbsolute(rel);
 };
-// a file of the app's own tree, not of a dependency installed in it
-function isOfApp(path: string, appDir: string): boolean {
-  return inside(appDir, path) && !posix(relative(appDir, path)).split("/").includes("node_modules");
-}
 // the folders that are a package's own: the one its package.json is in, found
 // from what the record names of its files - its pages, its notes. A record
 // that names neither has no folder a plugin of it is shown
 function ownRoots(pkg: PackageRecord, appDir: string): string[] {
   const roots = new Set<string>();
-  for (const named of [pkg.pages?.dir, pkg.agents]) {
+  // and the file of the module that made the record, for a package that names neither
+  for (const named of [pkg.pages?.dir, pkg.agents, recordOrigin(pkg), listedRoot(pkg.name, appDir)]) {
     if (named === undefined) continue;
     let at: string;
     try {
@@ -486,19 +483,69 @@ function ownRoots(pkg: PackageRecord, appDir: string): string[] {
       continue;
     }
     const root = packageRootOf(at, appDir);
-    if (root) roots.add(real(root));
+    // borgo's own folder is no package's: a record of borgo's own, or one a test makes
+    if (root && real(root) !== BORGO_ROOT) roots.add(real(root));
   }
   return [...roots];
 }
-// What a plugin of a package is shown (the second review, N-7): a file of its
-// own package, and a file of the app's own tree of a kind borgo does not
-// compile itself. Not react, not another dependency, not a workspace package
-// beside the app, not borgo's own modules: a plugin adds a kind of file to
-// the app, and a module of somebody else comes out as it was written
-function shownTo(roots: readonly string[], path: string, appDir: string): boolean {
+const BORGO_ROOT = real(resolve(import.meta.dir, ".."));
+// Where the module of a listed package is, read from packages.ts itself: the
+// folder of the package.json above each module the file imports, kept for
+// the record that has that package's name - "kit" for kit, @acme/kit,
+// borgo-kit and @acme/borgo-kit. The stack cannot say it: a package's
+// function ends in `return definePackage(...)`, a tail call, and its frame
+// is gone before definePackage runs. Returns the package.json's own path,
+// which packageRootOf reads the folder of
+function listedRoot(name: string, appDir: string): string | undefined {
+  let text: string;
+  try {
+    text = readFileSync(join(appDir, PACKAGES_FILE), "utf8");
+  } catch {
+    return undefined;
+  }
+  let imports: Array<{ path: string }>;
+  try {
+    imports = new Bun.Transpiler({ loader: "ts" }).scanImports(text);
+  } catch {
+    return undefined;
+  }
+  const found = new Set<string>();
+  for (const one of imports) {
+    let file: string;
+    try {
+      file = real(Bun.resolveSync(one.path, appDir));
+    } catch {
+      continue;
+    }
+    const root = packageRootOf(file, appDir);
+    if (!root || real(root) === BORGO_ROOT) continue;
+    let said: unknown;
+    try {
+      said = (JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as { name?: unknown }).name;
+    } catch {
+      continue;
+    }
+    if (typeof said !== "string") continue;
+    const bare = said.replace(/^@[^/]+\//, "").replace(/^borgo-/, "");
+    if (bare === name) found.add(join(root, "package.json"));
+  }
+  // two packages that answer to one name: neither is taken for it
+  return found.size === 1 ? [...found][0] : undefined;
+}
+const ofKind = (kinds: readonly string[], path: string): boolean => {
+  const name = path.split(/[?#]/)[0]!.toLowerCase();
+  return kinds.some((kind) => name.endsWith(kind));
+};
+// What a plugin of a package is shown (the second review, N-7): a file of a
+// kind it declared, wherever it is - the app, a library in node_modules, a
+// workspace package - and a file of its own package. Not react, not another
+// dependency's scripts, not borgo's own modules: a kind borgo compiles is
+// none a plugin declares, so a module of somebody else comes out as it was
+// written. The plugin's own filter narrows this; it never widens it
+function shownTo(roots: readonly string[], kinds: readonly string[], path: string): boolean {
+  if (ofKind(kinds, path)) return true;
   const at = real(path);
-  if (roots.some((root) => inside(root, at))) return true;
-  return isOfApp(at, real(appDir)) && !OWN_KIND.test(at);
+  return roots.some((root) => inside(root, at));
 }
 
 export function bundlerPlugins(list: readonly PackageRecord[], appDir = process.cwd()): import("bun").BunPlugin[] {
@@ -518,6 +565,7 @@ export function bundlerPlugins(list: readonly PackageRecord[], appDir = process.
   for (const pkg of list) {
     const roots = pkg.bundler?.length ? ownRoots(pkg, appDir) : [];
     for (const plugin of pkg.bundler ?? []) {
+      const kinds = plugin.kinds;
       out.push({
         name: `borgo-package:${pkg.name}:${plugin.name}`,
         setup(build) {
@@ -535,12 +583,17 @@ export function bundlerPlugins(list: readonly PackageRecord[], appDir = process.
               // adds a kind of file, it does not rewrite the app's code, what
               // the app imports or what the app depends on
               if (kind === "onLoad") {
-                if (!args.path || isPage(args.path) || !shownTo(roots, args.path, appDir)) return undefined;
+                if (!args.path || isPage(args.path) || !shownTo(roots, kinds, args.path)) return undefined;
               } else {
                 if (args.importer && isPage(args.importer)) return undefined;
-                // an import made by a module of somebody else is not its to answer
-                if (args.importer && !roots.some((root) => inside(root, real(args.importer!))) && !isOfApp(real(args.importer), real(appDir))) return undefined;
-                if (!args.path || FRAMEWORK_MODULE.test(args.path) || OWN_KIND.test(args.path) || (!/\.[A-Za-z0-9]+$/.test(args.path) && !args.path.includes(":"))) return undefined;
+                if (!args.path || FRAMEWORK_MODULE.test(args.path)) return undefined;
+                // an import of a kind it declared, whoever makes it; anything
+                // else only when a module of its own package asks, and never
+                // a module of a kind borgo compiles
+                if (!ofKind(kinds, args.path)) {
+                  const own = args.importer !== undefined && roots.some((root) => inside(root, real(args.importer!)));
+                  if (!own || BORGO_COMPILED.test(args.path) || (!/\.[A-Za-z0-9]+$/.test(args.path) && !args.path.includes(":"))) return undefined;
+                }
               }
               return callback(args);
             });
@@ -751,7 +804,7 @@ export function summarize(
         csp: pkg.csp ?? {},
         head: [...(heads?.get(pkg.name)?.[dev ? "dev" : "build"] ?? resolveHead(pkg, { dev }))],
         style: Boolean(pkg.style),
-        bundler: (pkg.bundler ?? []).map((plugin) => plugin.name),
+        bundler: (pkg.bundler ?? []).map((plugin) => `${plugin.name} (${plugin.kinds.join(", ")})`),
         content: Object.keys(pkg.content ?? {}),
         sitemap: Boolean(pkg.sitemap),
         feeds: Boolean(pkg.feeds),

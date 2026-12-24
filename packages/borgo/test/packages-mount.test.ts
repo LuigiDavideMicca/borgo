@@ -227,7 +227,7 @@ describe("a package's bundler plugins", () => {
       name: "kit",
       borgo: "*",
       bundler: [
-        { name: "wide", setup: (build: any) => build.onLoad({ filter: /.*/ }, () => undefined) },
+        { name: "wide", kinds: [".svelte"], setup: (build: any) => build.onLoad({ filter: /.*/ }, () => undefined) },
       ],
     });
     const fake = { onLoad() {}, onResolve() {} };
@@ -235,7 +235,7 @@ describe("a package's bundler plugins", () => {
     const narrow = definePackage({
       name: "kit2",
       borgo: "*",
-      bundler: [{ name: "tsx", setup: (build: any) => build.onLoad({ filter: /\.tsx$/ }, (args: any) => (seen.push(args.path), { contents: "", loader: "js" })) }],
+      bundler: [{ name: "tsx", kinds: [".svelte"], setup: (build: any) => build.onLoad({ filter: /\.tsx$/ }, (args: any) => (seen.push(args.path), { contents: "", loader: "js" })) }],
     });
     let loader: ((args: { path: string }) => unknown) | null = null;
     bundlerPlugins([narrow])[0]!.setup({ onLoad: (_: unknown, cb: any) => (loader = cb), onResolve() {} } as never);

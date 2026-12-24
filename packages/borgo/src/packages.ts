@@ -73,8 +73,8 @@ export type PackageRecord = {
   csp?: Csp;
   head?: (ctx: PackageHeadContext) => readonly PackageHeadTag[];
   style?: (css: string, ctx: PackageStyleContext) => string | Promise<string>;
-  // bun plugins for the client graph only, each with a filter of its own
-  bundler?: readonly ClientPlugin[];
+  // bun plugins for the client graph only, each for the kinds of file it declares
+  bundler?: readonly PackageBundlerPlugin[];
   content?: Record<string, PackageCollection>;
   sitemap?: (ctx: PackageListContext) => PackageSitemapEntry[] | Promise<PackageSitemapEntry[]>;
   feeds?: (ctx: PackageListContext) => PackageFeedItem[] | Promise<PackageFeedItem[]>;
@@ -87,6 +87,17 @@ export type PackageRecord = {
   // a Markdown file of the package, appended to the app's AGENTS.md block
   agents?: string | URL;
 };
+
+// A bundler plugin of a package: a bun plugin, and the kinds of file it
+// compiles - [".svelte"]. A file of one of those kinds is handed to it
+// wherever it is imported from; a kind borgo compiles itself is none a
+// package declares, and one kind has one plugin in an app
+export type PackageBundlerPlugin = ClientPlugin & { kinds: readonly string[] };
+// what borgo's own pipeline compiles: scripts, stylesheets, json, pictures
+export const BORGO_COMPILED = /\.(?:[cm]?[jt]sx?|css|scss|sass|json|jpe?g|png|webp|avif|gif|svg|bmp|tiff?|ico|heic)$/i;
+const BUNDLER_KIND = /^(?:\.[a-z0-9]+)+$/;
+export const bundlerKinds = (pkg: Pick<PackageRecord, "bundler">): Array<{ plugin: string; kinds: readonly string[] }> =>
+  (pkg.bundler ?? []).map((plugin) => ({ plugin: plugin.name, kinds: plugin.kinds }));
 
 // What the app itself says of a package, beside the list in packages.ts and
 // by the package's name - never something a package can say of itself:
@@ -140,6 +151,36 @@ export const isReservedPackageName = (name: string): boolean => RESERVED_PACKAGE
 // borgo's own packages, which carry a reserved name: the records
 // borgo-framework/tailwind makes, and what definePackage returns of one. A
 // copy of such a record, or another record under the name, is not one
+// Where a record was made: the file of the module that called definePackage,
+// read from the stack - the folder of a package that names no pages and no
+// notes is the one that module's package.json is in. Kept beside the record,
+// not in it, and carried to every copy definePackage makes of it. A function
+// that ends in `return definePackage(...)` leaves no frame (a tail call):
+// for those the build reads the imports of packages.ts (packages-build.ts)
+const origins = new WeakMap<object, string>();
+export const recordOrigin = (record: object): string | undefined => origins.get(record);
+function callerFile(): string | undefined {
+  // read here and not at the top: this module is in the browser's bundle too, where there is no path
+  const here = (import.meta as { path?: string }).path;
+  if (typeof here !== "string") return undefined;
+  const THIS_FILE = here.replaceAll("\\", "/").toLowerCase();
+  const lines = (new Error().stack ?? "").split("\n").slice(1);
+  for (const line of lines) {
+    const m = /\(?((?:file:\/\/\/?|[A-Za-z]:[\\/]|\/)[^()\n]*?):\d+:\d+\)?\s*$/.exec(line);
+    if (!m) continue;
+    let file = m[1]!;
+    if (file.startsWith("file:")) {
+      try {
+        file = decodeURIComponent(new URL(file).pathname).replace(/^\/([A-Za-z]:)/, "$1");
+      } catch {
+        continue;
+      }
+    }
+    if (file.replaceAll("\\", "/").toLowerCase() === THIS_FILE) continue;
+    return file;
+  }
+  return undefined;
+}
 const BORGO_OWN_NAMES = ["tailwind"];
 const ownRecords = new WeakSet<object>();
 export function defineOwnPackage(record: PackageRecord): PackageRecord {
@@ -475,6 +516,7 @@ export function definePackage(record: PackageRecord): PackageRecord {
   if (typeof name !== "string" || !PACKAGE_NAME.test(name)) {
     throw refused("BORGO_E9002", `definePackage: name is ${JSON.stringify(name)}, and a package's name is lower-case letters, digits and -, starting with a letter: it is the namespace of its tables, jobs, settings and commands`);
   }
+  const origin = origins.get(record) ?? callerFile();
   const borgoOwn = ownRecords.has(record) && BORGO_OWN_NAMES.includes(name);
   if (isReservedPackageName(name) && !borgoOwn) throw refused("BORGO_E9002", `definePackage: "${name}" is a name borgo keeps for itself - a command, a folder or a namespace of its own`);
   const at = `package ${name}`;
@@ -510,9 +552,22 @@ export function definePackage(record: PackageRecord): PackageRecord {
   if (r.bundler !== undefined) {
     if (!Array.isArray(r.bundler)) throw refused("BORGO_E9007", `${at}: bundler is a list of bun plugins`);
     r.bundler.forEach((plugin, i) => {
-      const p = plugin as Partial<ClientPlugin> | null;
+      const p = plugin as Partial<PackageBundlerPlugin> | null;
       if (!p || typeof p !== "object" || typeof p.name !== "string" || typeof p.setup !== "function") {
         throw refused("BORGO_E9007", `${at}: bundler[${i}] is not a bun plugin: an object with a name and a setup(build) function`);
+      }
+      const says = `${at}: the bundler plugin ${JSON.stringify(p.name)}`;
+      if (!Array.isArray(p.kinds) || p.kinds.length === 0 || p.kinds.length > 32) {
+        throw refused("BORGO_E9007", `${says} does not say which kinds of file it compiles: kinds: [".svelte"] - a file of a kind it declares is handed to it wherever it is imported from, and nothing else outside the package is`);
+      }
+      for (const kind of p.kinds as unknown[]) {
+        if (typeof kind !== "string" || !BUNDLER_KIND.test(kind) || kind.length > 32) {
+          throw refused("BORGO_E9007", `${says} declares the kind ${JSON.stringify(kind)}, and a kind is the end of a file's name in lower case, from its dot: ".svelte"`);
+        }
+        if (BORGO_COMPILED.test(`x${kind}`)) {
+          throw refused("BORGO_E9007", `${says} declares the kind ${kind}, which borgo compiles itself: a plugin of a package adds a kind of file - ".svelte", ".vue" - and never takes the app's scripts, stylesheets, json or pictures`);
+        }
+        if ((p.kinds as unknown[]).filter((other) => other === kind).length > 1) throw refused("BORGO_E9007", `${says} declares the kind ${kind} twice`);
       }
     });
   }
@@ -560,6 +615,7 @@ export function definePackage(record: PackageRecord): PackageRecord {
   if (r.agents !== undefined && typeof r.agents !== "string" && !(r.agents instanceof URL)) throw refused("BORGO_E9008", `${at}: agents is a Markdown file of the package: new URL("./AGENTS.md", import.meta.url)`);
   const made = deepFreeze(r) as unknown as PackageRecord;
   if (borgoOwn) ownRecords.add(made);
+  if (origin) origins.set(made, origin);
   return made;
 }
 
@@ -616,7 +672,15 @@ function snapshot(record: object): Record<string, unknown> {
       const plugins: unknown[] = [];
       for (let i = 0; i < Math.min(value.length, 1000); i++) {
         const plugin = Reflect.getOwnPropertyDescriptor(value, String(i))?.value as unknown;
-        plugins.push(plugin && typeof plugin === "object" ? ownFields(plugin, `definePackage: bundler[${i}]`) : plugin);
+        const copy = plugin && typeof plugin === "object" ? ownFields(plugin, `definePackage: bundler[${i}]`) : plugin;
+        // the kinds, each read once: what is checked is what the lock and the facade read
+        if (copy && typeof copy === "object" && Array.isArray((copy as { kinds?: unknown }).kinds)) {
+          const said = (copy as { kinds: unknown[] }).kinds;
+          const kinds: unknown[] = [];
+          for (let k = 0; k < Math.min(said.length, 1000); k++) kinds.push(Reflect.getOwnPropertyDescriptor(said, String(k))?.value);
+          (copy as { kinds: unknown[] }).kinds = kinds;
+        }
+        plugins.push(copy);
       }
       r[key] = plugins;
     } else if ((key === "commands" || key === "content") && isPlain(value)) {
@@ -690,6 +754,18 @@ export function definePackages(list: readonly PackageRecord[], choices?: Package
     for (const b of copies) {
       if (a !== b && tablePrefix(b.name).startsWith(tablePrefix(a.name))) {
         throw refused("BORGO_E9001", `definePackages: the names ${a.name} and ${b.name} overlap - ${tablePrefix(b.name)}* is inside ${tablePrefix(a.name)}*, so a table or a setting of ${b.name} would be ${a.name}'s too; one of the two needs another name`);
+      }
+    }
+  }
+  // a kind of file has one plugin: two would each answer for the same module, the first silently
+  const claimed = new Map<string, string>();
+  for (const pkg of copies) {
+    for (const plugin of pkg.bundler ?? []) {
+      for (const kind of plugin.kinds) {
+        const mine = `the plugin ${plugin.name} of package ${pkg.name}`;
+        const other = claimed.get(kind);
+        if (other) throw refused("BORGO_E9021", `definePackages: files of the kind ${kind} are compiled by ${other} and by ${mine} - one kind of file has one plugin in an app; take one of the two packages out of the list, or ask its options for another kind`);
+        claimed.set(kind, mine);
       }
     }
   }

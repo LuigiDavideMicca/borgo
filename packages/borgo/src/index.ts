@@ -88,6 +88,7 @@ export type {
   PackageListContext,
   PackageLlmsEntry,
   PackagePages,
+  PackageBundlerPlugin,
   PackageRecord,
   PackageSitemapEntry,
   PackageStyleContext,
