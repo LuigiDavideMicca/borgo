@@ -419,6 +419,11 @@ func (q *Queue) claimDue(ctx context.Context) {
 			due = append(due, kind)
 		}
 	}
+	// a read cut short is a tick that saw fewer kinds: said, and the kinds it
+	// did read are still worked
+	if err := rows.Err(); err != nil && ctx.Err() == nil {
+		q.Logf("borgo jobs: what is due: %v", err)
+	}
 	rows.Close()
 	sort.Strings(due)
 	for _, name := range due {

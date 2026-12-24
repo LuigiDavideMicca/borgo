@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"strings"
@@ -435,4 +436,68 @@ func (c flakyConn) ExecContext(context.Context, string, []driver.NamedValue) (dr
 		return nil, errors.New("the database is restarting")
 	}
 	return driver.RowsAffected(1), nil
+}
+
+// the read of the due kinds cut short by the database: the tick says so, and
+// still works the kinds it did read
+func TestADueReadCutShortIsSaid(t *testing.T) {
+	d := &cutDriver{}
+	db := sql.OpenDB(d)
+	defer db.Close()
+	q := New(db)
+	var mu sync.Mutex
+	var said []string
+	q.Logf = func(format string, args ...any) {
+		mu.Lock()
+		defer mu.Unlock()
+		said = append(said, fmt.Sprintf(format, args...))
+	}
+	q.Register(Kind{Name: "mail", Run: func(context.Context, Job) error { return nil }})
+	q.sq, _ = q.queries()
+	d.due = q.sq.due(1)
+	q.claimDue(context.Background())
+	mu.Lock()
+	defer mu.Unlock()
+	if len(said) != 1 || !strings.Contains(said[0], "what is due") || !strings.Contains(said[0], "the connection was cut") {
+		t.Errorf("logged %q, want one line that says the read of what is due was cut", said)
+	}
+	if d.claims != 1 {
+		t.Errorf("%d claims sent for the kind that was read, want 1", d.claims)
+	}
+}
+
+// a database that answers the due query with one kind and then an error, and
+// every other query with no rows
+type cutDriver struct {
+	due    string
+	claims int
+}
+
+func (d *cutDriver) Connect(context.Context) (driver.Conn, error) { return cutConn{d}, nil }
+func (d *cutDriver) Driver() driver.Driver                        { return nil }
+
+type cutConn struct{ d *cutDriver }
+
+func (c cutConn) Prepare(string) (driver.Stmt, error) { return nil, errors.New("unused") }
+func (c cutConn) Close() error                        { return nil }
+func (c cutConn) Begin() (driver.Tx, error)           { return fakeTx{}, nil }
+func (c cutConn) QueryContext(_ context.Context, query string, _ []driver.NamedValue) (driver.Rows, error) {
+	if query == c.d.due {
+		return &cutRows{}, nil
+	}
+	c.d.claims++
+	return fakeRows{}, nil
+}
+
+type cutRows struct{ read int }
+
+func (*cutRows) Columns() []string { return []string{"kind"} }
+func (*cutRows) Close() error      { return nil }
+func (r *cutRows) Next(dest []driver.Value) error {
+	r.read++
+	if r.read == 1 {
+		dest[0] = "mail"
+		return nil
+	}
+	return errors.New("the connection was cut")
 }
