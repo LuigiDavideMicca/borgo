@@ -9,6 +9,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unsafe"
 )
 
 // keepOnly makes the patterns given the only ones kept, for one test:
@@ -1115,7 +1116,7 @@ func keptTotals(relay *wsRelay) (topics int, bytes int64, sum int64) {
 		sum += int64(h.bytes)
 		inRing := 0
 		for i := 0; i < h.n; i++ {
-			inRing += cap(h.at(i).frame)
+			inRing += cap(h.at(i).frame) + keptSlotBytes
 		}
 		if inRing != h.bytes {
 			panic("a history's bytes are not its frames'")
@@ -1940,5 +1941,64 @@ func TestPastTheBytesOfTheProcessTheLargestHistoryIsEmptiedFirst(t *testing.T) {
 	}
 	if listed != holding {
 		t.Fatalf("%d histories listed by size, %d hold events", listed, holding)
+	}
+}
+
+// L2 of the security review: a kept event is its frame and a place in the
+// ring, and the places were neither counted nor let go of - a third over the
+// bytes on /metrics for small events, and an emptied history of 8192 events
+// held 256 KiB that nothing counted. A place is counted with its frame, and
+// a history that holds nothing holds no ring
+func TestThePlacesOfARingAreCountedAndLetGo(t *testing.T) {
+	if keptSlotBytes != int(unsafe.Sizeof(keptEvent{})) {
+		t.Fatalf("a place in a ring is %d bytes and is counted as %d", unsafe.Sizeof(keptEvent{}), keptSlotBytes)
+	}
+	keepWith(t, "room:*", KeepOptions{Events: 8192, For: 300 * time.Millisecond})
+	relay, _ := startRelay(t, nil)
+	gauge := keepStats.bytes.Load()
+	pushN(t, relay, "room:1", 1000)
+	pushN(t, relay, "room:2", 1000)
+	relay.mu.Lock()
+	h := relay.keeper.kept["room:1"]
+	frames := 0
+	for i := 0; i < h.n; i++ {
+		frames += cap(h.at(i).frame)
+	}
+	n, bytes, process := h.n, h.bytes, relay.keeper.bytes
+	relay.mu.Unlock()
+	if n != 1000 || bytes != frames+1000*keptSlotBytes {
+		t.Fatalf("%d events are counted as %d bytes: their frames are %d, and their places %d more", n, bytes, frames, n*keptSlotBytes)
+	}
+	if got := keepStats.bytes.Load() - gauge; got != process || process != 2*int64(bytes) {
+		t.Fatalf("the gauge says %d, the process %d, two topics of %d", got, process, bytes)
+	}
+	// cut, a history lets go of its ring
+	relay.mu.Lock()
+	relay.cutAt([]string{"room:1"})
+	ring, left := h.ring, h.bytes
+	relay.mu.Unlock()
+	if ring != nil || left != 0 {
+		t.Fatalf("an emptied history holds a ring of %d places and counts %d bytes", len(ring), left)
+	}
+	// and so does one whose events all aged out
+	time.Sleep(350 * time.Millisecond)
+	relay.mu.Lock()
+	two := relay.keeper.kept["room:2"]
+	if two != nil {
+		relay.expire(two, time.Now().UnixNano())
+		ring, left = two.ring, two.bytes
+	}
+	process = relay.keeper.bytes
+	relay.mu.Unlock()
+	if two != nil && (ring != nil || left != 0) {
+		t.Fatalf("a history whose events aged out holds a ring of %d places and counts %d bytes", len(ring), left)
+	}
+	if process != 0 || keepStats.bytes.Load() != gauge {
+		t.Fatalf("%d bytes are still counted for nothing kept", process)
+	}
+	// a history that was emptied keeps again
+	pushN(t, relay, "room:1", 3)
+	if seq, n, _, _ := historyOfTopic(relay, "room:1"); seq != 1003 || n != 3 {
+		t.Fatalf("after the cut: seq %d, %d events", seq, n)
 	}
 }

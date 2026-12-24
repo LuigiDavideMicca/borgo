@@ -60,11 +60,14 @@ func (k *hubHistory) dropOldest() {
 	*e = keptEvent{}
 	k.head = (k.head + 1) % len(k.ring)
 	k.n--
+	if k.n == 0 {
+		k.ring, k.head = nil, 0
+	}
 }
 
+// empty lets go of the events and of the ring that held them
 func (k *hubHistory) empty() {
-	clear(k.ring)
-	k.head, k.n, k.bytes = 0, 0, 0
+	k.ring, k.head, k.n, k.bytes = nil, 0, 0, 0
 }
 
 func (k *hubHistory) expire(now int64) {

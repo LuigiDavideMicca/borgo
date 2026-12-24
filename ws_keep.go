@@ -246,6 +246,11 @@ type keptEvent struct {
 	at    int64
 }
 
+// what a kept event takes beside its frame: its place in the ring. Counted
+// with the frame in a topic's bytes and the process's - for small events it
+// is a third of what is held - and pinned to the struct by a test
+const keptSlotBytes = 32
+
 // topicHistory is one kept topic. All of it under the relay's mu
 type topicHistory struct {
 	topic string
@@ -433,21 +438,25 @@ func (h *wsRelay) emptyHistory(t *topicHistory) {
 	k := &h.keeper
 	k.bytes -= int64(t.bytes)
 	keepStats.bytes.Add(-int64(t.bytes))
-	clear(t.ring)
-	t.head, t.n, t.bytes = 0, 0, 0
+	// the ring goes with what it held: an emptied history of 8192 events kept
+	// a quarter of a megabyte that nothing counted (L2 of the security review)
+	t.ring, t.head, t.n, t.bytes = nil, 0, 0, 0
 	h.sized(t, false)
 }
 
 // dropOldest lets go of the oldest event a topic holds
 func (h *wsRelay) dropOldest(t *topicHistory) {
 	e := t.at(0)
-	size := cap(e.frame)
+	size := cap(e.frame) + keptSlotBytes
 	*e = keptEvent{}
 	t.head = (t.head + 1) % len(t.ring)
 	t.n--
 	t.bytes -= size
 	h.keeper.bytes -= int64(size)
 	keepStats.bytes.Add(-int64(size))
+	if t.n == 0 {
+		t.ring, t.head = nil, 0
+	}
 	h.sized(t, false)
 }
 
@@ -487,7 +496,7 @@ func (h *wsRelay) keep(topic string, message *wsEventWriter) {
 		k.idle.MoveToBack(t.idle)
 	}
 	frame := message.frame()
-	size := cap(frame)
+	size := cap(frame) + keptSlotBytes
 	opts := &t.rule.opts
 	if size > opts.Bytes || (k.mostBytes > 0 && int64(size) > k.mostBytes) {
 		// delivered, and too large to keep: what was kept before it no longer
