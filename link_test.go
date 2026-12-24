@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -439,5 +440,102 @@ func TestServeJoinsItsHalvesByTheDirectory(t *testing.T) {
 	stop()
 	if _, err := os.Lstat(api); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("the api's socket file is still there after the shutdown: %v", err)
+	}
+}
+
+// N3: whose the directory is. A directory of another user - not this
+// process's, not root's - is one its owner can swap the sockets in, whatever
+// its mode says; and the peer of a dial is this user or nobody.
+func TestTheLinkAsksWhoseItsDirectoryAndItsPeerAre(t *testing.T) {
+	for _, c := range []struct {
+		owner, me int
+		want      bool
+	}{
+		{1000, 1000, true}, // the user both halves run as
+		{0, 1000, true},    // root made it for them
+		{0, 0, true},
+		{1001, 1000, false}, // somebody else's
+		{1000, 0, false},    // this process is root, in a directory a user owns
+	} {
+		if got := linkOwnerAllowed(c.owner, c.me); got != c.want {
+			t.Errorf("a directory of uid %d for a process of uid %d: allowed is %v", c.owner, c.me, got)
+		}
+	}
+	for _, c := range []struct {
+		peer, me int
+		want     bool
+	}{{1000, 1000, true}, {0, 0, true}, {0, 1000, false}, {1001, 1000, false}, {1000, 0, false}} {
+		if got := linkPeerAllowed(c.peer, c.me); got != c.want {
+			t.Errorf("a peer of uid %d for a process of uid %d: allowed is %v", c.peer, c.me, got)
+		}
+	}
+}
+
+// a socket named in BORGO_RENDER_URL is in a directory too, and it is asked
+// about as BORGO_LINK_DIR's is - the key goes to whoever listens there
+func TestASocketNamedByURLIsInADirectoryThatIsChecked(t *testing.T) {
+	dir := linkDirForTest(t)
+	check := linkDirRefusal
+	t.Cleanup(func() { linkDirRefusal = check })
+	var asked []string
+	linkDirRefusal = func(d string, info os.FileInfo) error {
+		asked = append(asked, d)
+		if strings.HasSuffix(d, "open") {
+			return errors.New("borgo: writable by others [BORGO_E3121]")
+		}
+		return nil
+	}
+	if _, err := oneRenderURL("unix:" + filepath.Join(dir, "render.sock")); err != nil || len(asked) != 1 || asked[0] != dir {
+		t.Fatalf("a socket in a good directory: %v, asked about %q", err, asked)
+	}
+	open := filepath.Join(dir, "open")
+	if err := os.Mkdir(open, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if u, err := oneRenderURL("unix:" + filepath.Join(open, "render.sock")); err == nil || !strings.Contains(err.Error(), "BORGO_E3121") {
+		t.Errorf("a socket in a directory that is refused: %v, %v", u, err)
+	}
+	if u, err := oneRenderURL("unix:" + filepath.Join(dir, "missing", "render.sock")); err == nil || !strings.Contains(err.Error(), "BORGO_E3120") {
+		t.Errorf("a socket in no directory: %v, %v", u, err)
+	}
+	// and where no directory can be closed, no socket is named
+	linkSupported = false
+	if u, err := oneRenderURL("unix:" + filepath.Join(dir, "render.sock")); err == nil || !strings.Contains(err.Error(), "BORGO_E3120") {
+		t.Errorf("a unix: address where the link is not available: %v, %v", u, err)
+	}
+}
+
+// the key is stated after the dial, so a dial whose peer is refused states
+// nothing: the front answers 503 and the listener never sees a request
+func TestAPeerThatIsRefusedIsNeverSentTheKey(t *testing.T) {
+	quietLog(t)
+	dir := linkDirForTest(t)
+	var requests atomic.Int64
+	socketRenderer(t, dir, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		io.WriteString(w, "<html>from whoever listens</html>")
+	}))
+	check := linkPeerRefusal
+	t.Cleanup(func() { linkPeerRefusal = check })
+	linkPeerRefusal = func(path string, conn net.Conn) error {
+		return errors.New("the peer is another user's process")
+	}
+	u, err := oneRenderURL("unix:" + filepath.Join(dir, linkRenderSocket))
+	if err != nil {
+		t.Fatal(err)
+	}
+	front := httptest.NewServer(newFrontHandler(apiUnderTest(), frontOptions{trusted: trustAll}, u, testInternalKey, 2*time.Second))
+	defer front.Close()
+	failed := linkErrors.Load()
+	res, err := http.Get(front.URL + "/page")
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.StatusCode != http.StatusServiceUnavailable || requests.Load() != 0 {
+		t.Errorf("answered %d, and the listener was sent %d requests", res.StatusCode, requests.Load())
+	}
+	if linkErrors.Load() == failed {
+		t.Error("the refused peer was not counted")
 	}
 }

@@ -12,7 +12,9 @@ func linkSupportedHere() bool { return false }
 // an AF_UNIX socket file is a reparse point, which Stat reports as irregular
 const socketsAreIrregular = true
 
-func linkDirRefusal(string, os.FileInfo) error { return nil }
+func platformLinkDirRefusal(string, os.FileInfo) error { return nil }
+
+func platformLinkPeerRefusal(string, net.Conn) error { return nil }
 
 // reached by the tests alone, which switch the link on to drive the listener
 func listenOwnerOnly(path string) (net.Listener, error) { return net.Listen("unix", path) }

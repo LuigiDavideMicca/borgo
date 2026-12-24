@@ -49,6 +49,7 @@ export const ERRORS: Record<string, ErrorEntry> = {
   BORGO_E3122: { where: "boot", meaning: "A socket of the link has a path longer than a socket address holds." },
   BORGO_E3123: { where: "boot", meaning: "A socket of the link cannot be bound: another process serves it, or something that is no socket is in its place." },
   BORGO_E3124: { where: "boot", meaning: "The file of BORGO_INTERNAL_KEY_FILE holds no usable key." },
+  BORGO_E3125: { where: "front", meaning: "A socket of the link was answered by a process of another user: nothing was sent on it." },
   BORGO_E3130: { where: "boot", meaning: "LISTEN_FDS cannot be used: not a number, more than one socket, or not on this system." },
   BORGO_E3131: { where: "boot", meaning: "LISTEN_FDS is set for another process: the socket is not this one's." },
   BORGO_E3132: { where: "boot", meaning: "The descriptor systemd is said to have handed over is not a listening tcp socket." },

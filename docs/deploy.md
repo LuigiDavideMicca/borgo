@@ -253,7 +253,8 @@ secrets:
 
 **What closes the directory.**
 
-- *Its mode.* A directory writable by group or others is refused at startup ([`BORGO_E3121`](errors.md#borgo_e3121)): whoever can create a file there can stand a socket of their own in a half's place.
+- *Its owner and its mode.* A directory that belongs to anybody but the user the half runs as, or root, is refused at startup, and so is one writable by group or others ([`BORGO_E3121`](errors.md#borgo_e3121)): whoever owns it or can create a file in it can stand a socket of their own in a half's place - two halves running as root in a directory a host user made is the case. A socket named by `BORGO_RENDER_URL=unix:...` is in a directory too, and it is held to the same rule. The directories above it are not looked at: keep it under one only root writes to (`/run`).
+- *Who answers.* On Linux the front asks the kernel which user listens on `render.sock` each time it connects (`SO_PEERCRED`) and closes the connection, with nothing sent, when it is not its own ([`BORGO_E3125`](errors.md#borgo_e3125)) - which also meets a socket replaced while the front runs. On macOS and the BSDs, and in the render service on every system (Bun reads no peer credentials), the owner of the socket file is read instead, by path.
 - *The mode of each socket*, `0600` from the moment it exists. Connecting to a socket needs write permission on it, so **both halves run as the same user** - the `user:` lines above - and nobody else on the machine connects. Mount the volume in these two containers and in no other: a third container with the same user id that mounts it is inside.
 - *The key*, still checked on every request in both directions. The socket is not the key: a request over `api.sock` without it is answered `403` and logged.
 

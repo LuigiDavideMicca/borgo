@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log"
 	"net"
 	"net/url"
 	"os"
@@ -206,8 +207,29 @@ func linkSocketOf(host string) string {
 	return ""
 }
 
-// renderSocketURL reads the unix: spelling of BORGO_RENDER_URL
+// linkOwnerAllowed is whose a directory of the link may be: this process's
+// user, or root. Anybody else's is one its owner can take the sockets out of
+// and put their own in, whatever its mode says - the case of two halves that
+// run as root in a directory a user made.
+func linkOwnerAllowed(owner, me int) bool { return owner == me || owner == 0 }
+
+// linkPeerAllowed is who may be at the other end of the link: a process of
+// this process's user. Not root either: root does not need the socket.
+func linkPeerAllowed(peer, me int) bool { return peer == me }
+
+// the two checks of the platform, as variables for the tests
+var (
+	linkDirRefusal  = platformLinkDirRefusal
+	linkPeerRefusal = platformLinkPeerRefusal
+)
+
+// renderSocketURL reads the unix: spelling of BORGO_RENDER_URL. The socket
+// is in a directory, and that directory is asked about as BORGO_LINK_DIR is:
+// the key goes to whoever listens at the path.
 func renderSocketURL(v string) (*url.URL, error) {
+	if !linkSupported {
+		return nil, fmt.Errorf("borgo: BORGO_RENDER_URL: %q names a socket, and the modes that keep other users out of one mean nothing on this system: name the render service by http://host:port [BORGO_E3120]", v)
+	}
 	path := strings.TrimPrefix(v, "unix:")
 	if path == "" || !filepath.IsAbs(path) || strings.ContainsAny(path, "?#") {
 		return nil, fmt.Errorf("borgo: BORGO_RENDER_URL: invalid address %q (want unix:/an/absolute/path/render.sock, or http://host:port)", v)
@@ -216,6 +238,14 @@ func renderSocketURL(v string) (*url.URL, error) {
 	if err := socketPathRefusal(path); err != nil {
 		return nil, fmt.Errorf("borgo: BORGO_RENDER_URL: %w", err)
 	}
+	dir := filepath.Dir(path)
+	info, err := os.Stat(dir)
+	if err != nil || !info.IsDir() {
+		return nil, fmt.Errorf("borgo: BORGO_RENDER_URL: the directory of %s is not there: the render service's socket is in a directory both halves can name [BORGO_E3120]", path)
+	}
+	if err := linkDirRefusal(dir, info); err != nil {
+		return nil, err
+	}
 	return unixRenderURL(path), nil
 }
 
@@ -223,6 +253,9 @@ func renderSocketURL(v string) (*url.URL, error) {
 // service's socket that failed. In the split the render service's container
 // has no /metrics; the front reports the link.
 var linkErrors atomic.Int64
+
+// one line a minute for a peer that is refused
+var linkPeerSaid = sparseLog{every: time.Minute}
 
 var tcpDialer = &net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}
 
@@ -239,6 +272,15 @@ func linkDial(ctx context.Context, network, addr string) (net.Conn, error) {
 			linkErrors.Add(1)
 		}
 		return nil, err
+	}
+	// who answered, before a byte is written: the first thing the front
+	// says on this connection is the key. A socket swapped while the front
+	// runs is met here, which no check at boot can
+	if err := linkPeerRefusal(path, conn); err != nil {
+		conn.Close()
+		linkErrors.Add(1)
+		linkPeerSaid.say(fmt.Sprintf("borgo: the socket %s was answered, and not by the render service: %v. Nothing was sent on it [BORGO_E3125]", path, err), func(line string) { log.Print(line) })
+		return nil, fmt.Errorf("borgo: the peer of %s is refused: %w", path, err)
 	}
 	return conn, nil
 }

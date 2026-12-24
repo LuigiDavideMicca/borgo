@@ -65,3 +65,58 @@ func TestTheSocketOfTheLinkIsItsOwnersAlone(t *testing.T) {
 		t.Logf("a file created afterwards has mode %04o (the umask of the test process decides)", after.Mode().Perm())
 	}
 }
+
+// N3 on a real directory: a socket named by BORGO_RENDER_URL in a directory
+// anybody can write to, and a directory of another user's (as root alone)
+func TestASocketInADirectoryOpenToOthersIsRefusedByURL(t *testing.T) {
+	dir := linkDirForTest(t)
+	if err := os.Chmod(dir, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if u, err := oneRenderURL("unix:" + dir + "/render.sock"); err == nil || !strings.Contains(err.Error(), "BORGO_E3121") {
+		t.Errorf("unix: into a 0777 directory: %v, %v", u, err)
+	}
+	if os.Geteuid() != 0 {
+		t.Log("not root: a directory of another user's cannot be made here (owed run, as root in a container)")
+		return
+	}
+	if err := os.Chmod(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chown(dir, 12345, 12345); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("BORGO_LINK_DIR", dir)
+	if l, err := linkFromEnv(); l != nil || err == nil || !strings.Contains(err.Error(), "BORGO_E3121") || !strings.Contains(err.Error(), "uid 12345") {
+		t.Errorf("root in a 0755 directory of uid 12345: %v, %v", l, err)
+	}
+}
+
+// the kernel's word for who listens: this process, here
+func TestThePeerOfALinkSocketIsThisUser(t *testing.T) {
+	dir := linkDirForTest(t)
+	t.Setenv("BORGO_LINK_DIR", dir)
+	l, err := linkFromEnv()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln, err := l.listen(linkRenderSocket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			conn.Close()
+		}
+	}()
+	conn, err := linkDial(t.Context(), "tcp", unixRenderURL(l.socket(linkRenderSocket)).Host+":80")
+	if err != nil {
+		t.Fatalf("a dial of this user's own socket: %v", err)
+	}
+	conn.Close()
+}

@@ -25,6 +25,9 @@ type Platform = { supported?: boolean };
 // there and the loopback ports stay
 const supportedHere = () => process.platform !== "win32";
 
+// whose a directory of the link, or a socket in it, may be: this process's user, or root
+export const linkOwnerAllowed = (owner: number, me: number): boolean => owner === me || owner === 0;
+
 export function linkFromEnv(env: Env, platform: Platform = {}): Link | null {
   const named = env.BORGO_LINK_DIR;
   if (!named) return null;
@@ -53,6 +56,13 @@ export function linkFromEnv(env: Env, platform: Platform = {}): Link | null {
     if (bytes > LINK_MAX_PATH) {
       throw new Error(`borgo: BORGO_LINK_DIR: ${path} is ${bytes} bytes, and a socket's address holds ${LINK_MAX_PATH}: name a shorter directory [BORGO_E3122]`);
     }
+  }
+  // another user's directory is one its owner can swap the sockets in, whatever its mode
+  const me = process.geteuid?.();
+  if (process.platform !== "win32" && me !== undefined && !linkOwnerAllowed(info.uid, me)) {
+    throw new Error(
+      `borgo: BORGO_LINK_DIR: ${dir} belongs to uid ${info.uid}, and this process runs as uid ${me}: the owner of the directory can replace the sockets in it. chown it to the user both halves run as, or to root [BORGO_E3121]`,
+    );
   }
   if (process.platform !== "win32" && (info.mode & 0o022) !== 0) {
     throw new Error(
@@ -97,8 +107,34 @@ export function linkFetch(real: typeof fetch, link: Link): typeof fetch {
     const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
     return url === LINK_API_ORIGIN || url.startsWith(`${LINK_API_ORIGIN}/`);
   };
-  const wrapped = (input: Parameters<typeof fetch>[0], init?: RequestInit) =>
-    over(input) ? real(input, { ...init, unix: link.api } as RequestInit) : real(input, init);
+  // whose the front's socket is, before the key is sent down it. Bun reads no
+  // peer credentials, so the owner of the file stands in for the process that
+  // listens: asked by path, at most once a second, and it does not see a
+  // file swapped in between - the directory's owner and mode keep others out
+  let checked = 0;
+  const frontIsOurs = () => {
+    const me = process.geteuid?.();
+    if (process.platform === "win32" || me === undefined || Date.now() - checked < 1_000) return;
+    let owner: number;
+    try {
+      owner = statSync(link.api).uid;
+    } catch {
+      return; // nothing there: the fetch says so itself
+    }
+    if (owner !== me) {
+      throw new Error(`borgo: the socket ${link.api} belongs to uid ${owner}, and this process is uid ${me}: nothing was sent on it. Somebody replaced the front's socket [BORGO_E3125]`);
+    }
+    checked = Date.now();
+  };
+  const wrapped = (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+    if (!over(input)) return real(input, init);
+    try {
+      frontIsOurs();
+    } catch (error) {
+      return Promise.reject(error);
+    }
+    return real(input, { ...init, unix: link.api } as RequestInit);
+  };
   return Object.assign(wrapped, real) as typeof fetch;
 }
 

@@ -5,7 +5,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { LINK_API_ORIGIN, claimSocket, frontDownExit, handedSocketStdio, watchFront, internalKeyFromEnv, keyFingerprint, linkFetch, linkFromEnv, linkStartMode } from "../src/link";
+import { LINK_API_ORIGIN, linkOwnerAllowed, claimSocket, frontDownExit, handedSocketStdio, watchFront, internalKeyFromEnv, keyFingerprint, linkFetch, linkFromEnv, linkStartMode } from "../src/link";
 
 const KEY = "0123456789abcdef0123456789abcdef";
 const made: string[] = [];
@@ -63,6 +63,17 @@ describe("BORGO_LINK_DIR", () => {
   test("on windows the link is off unless a test says otherwise", () => {
     if (process.platform !== "win32") return;
     expect(refusal(() => linkFromEnv({ BORGO_LINK_DIR: dir() }))).toMatch(/BORGO_E3120/);
+  });
+});
+
+describe("whose the directory is", () => {
+  test("this user's or root's, and nobody else's", () => {
+    // link_test.go holds the front to the same table
+    expect(linkOwnerAllowed(1000, 1000)).toBe(true);
+    expect(linkOwnerAllowed(0, 1000)).toBe(true);
+    expect(linkOwnerAllowed(0, 0)).toBe(true);
+    expect(linkOwnerAllowed(1001, 1000)).toBe(false);
+    expect(linkOwnerAllowed(1000, 0)).toBe(false);
   });
 });
 
