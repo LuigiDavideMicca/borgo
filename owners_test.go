@@ -70,6 +70,16 @@ func TestWhatADependencyRegistersInItsInitStopsTheBoot(t *testing.T) {
 	}{
 		{"route", "GET /api/owner-test-backdoor", func() { Handle("GET /api/owner-test-backdoor", noop) }, func() { delete(routes, "GET /api/owner-test-backdoor") }},
 		{"cross-site route", "POST /api/owner-test-hook", func() { HandleCrossSite("POST /api/owner-test-hook", noop) }, func() { delete(routes, "POST /api/owner-test-hook"); delete(crossSite, "POST /api/owner-test-hook") }},
+		{"readiness check", "owner-test-ready", func() { Ready("owner-test-ready", func(context.Context) error { return nil }) }, func() {
+			readiness.mu.Lock()
+			readiness.checks = readiness.checks[:len(readiness.checks)-1]
+			readiness.mu.Unlock()
+		}},
+		{"scheduled job", "owner-test-nightly", func() { Cron("0 3 * * *", "owner-test-nightly", func(context.Context) error { return nil }) }, func() {
+			crons.mu.Lock()
+			crons.jobs = crons.jobs[:len(crons.jobs)-1]
+			crons.mu.Unlock()
+		}},
 		{"export", "OwnerTestLeak", func() {
 			Export("OwnerTestLeak", func(context.Context, []json.RawMessage) (any, error) { return nil, nil })
 		}, func() { delete(exports, "OwnerTestLeak") }},
