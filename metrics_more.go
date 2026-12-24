@@ -114,6 +114,7 @@ func renderGauges() string {
 	if t := liveTLS.Load(); t != nil {
 		b.WriteString(t.render())
 	}
+	b.WriteString(renderLinkMetrics())
 	gauge := func(name, help string, value int64) {
 		fmt.Fprintf(&b, "# HELP %s %s\n# TYPE %s gauge\n%s %d\n", name, help, name, name, value)
 	}

@@ -1,0 +1,296 @@
+package borgo
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"net"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+// The link is what joins the front to the render service. In 1.x it is two
+// loopback ports and a key minted per boot, which holds while both halves
+// are processes of one container. BORGO_LINK_DIR names a directory instead:
+// the render service listens on <dir>/render.sock, the front's internal
+// listener on <dir>/api.sock, and the two halves can be two containers that
+// mount the directory. Nothing listens on a routable address, and the key
+// and the session header never cross a network.
+//
+// What closes the directory: its mode (not writable by group or others,
+// refused otherwise), the mode of each socket (0600: the user that created
+// it and nobody else connects), and the key, still checked on every request
+// - the socket is not the key. Both halves therefore run as one user.
+//
+// docs/design/front-http2-tls-split.md, option A.
+
+const (
+	linkRenderSocket = "render.sock"
+	linkAPISocket    = "api.sock"
+	// what a socket address holds: 104 bytes with the terminating zero on
+	// macOS and the BSDs, 108 on Linux. The smaller, so that a path that
+	// boots on one boots on the other.
+	linkMaxPath = 103
+	// how long a boot waits on a socket file that is already there to learn
+	// whether somebody answers on it
+	linkProbe = time.Second
+)
+
+// linkSupported is whether this platform can close the directory. On Windows
+// a mode says nothing about who opens a file, so the link is refused there
+// and the loopback ports stay. A variable for the tests, which drive the
+// listener and the dialer on any platform.
+var linkSupported = linkSupportedHere()
+
+type frontLink struct{ dir string }
+
+func (l *frontLink) socket(name string) string { return filepath.Join(l.dir, name) }
+
+// linkEnvRefusal is what CheckEnv says of BORGO_LINK_DIR
+func linkEnvRefusal() error {
+	_, err := linkFromEnv()
+	return err
+}
+
+// linkFromEnv reads BORGO_LINK_DIR: nil with it unset, the directory when it
+// can be used, a refusal for anything else. Nothing is created here.
+func linkFromEnv() (*frontLink, error) {
+	dir := os.Getenv("BORGO_LINK_DIR")
+	if dir == "" {
+		return nil, nil
+	}
+	if !linkSupported {
+		return nil, errors.New("borgo: BORGO_LINK_DIR is not available on this system: the modes that keep other users out of the directory and its sockets mean nothing here. Unset it, and the two halves are joined over loopback as before [BORGO_E3120]")
+	}
+	// borgo dev restarts each half on its own and joins them over loopback
+	if dev, _ := strconv.ParseBool(os.Getenv("BORGO_DEV")); dev {
+		return nil, errors.New("borgo: BORGO_LINK_DIR is set under borgo dev: the directory joins the two halves of a production deployment, and the dev server joins its own over loopback. Unset it here [BORGO_E3120]")
+	}
+	if !filepath.IsAbs(dir) {
+		return nil, fmt.Errorf("borgo: BORGO_LINK_DIR: %q is not an absolute path: the two halves must name one directory whatever each was started from [BORGO_E3120]", dir)
+	}
+	dir = filepath.Clean(dir)
+	info, err := os.Stat(dir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, fmt.Errorf("borgo: BORGO_LINK_DIR: %s does not exist: create it, owned by the user both halves run as, mode 0700 [BORGO_E3120]", dir)
+		}
+		return nil, fmt.Errorf("borgo: BORGO_LINK_DIR: %s: %v [BORGO_E3120]", dir, pathless(err))
+	}
+	if !info.IsDir() {
+		return nil, fmt.Errorf("borgo: BORGO_LINK_DIR: %s is not a directory [BORGO_E3120]", dir)
+	}
+	l := &frontLink{dir: dir}
+	for _, name := range []string{linkRenderSocket, linkAPISocket} {
+		if err := socketPathRefusal(l.socket(name)); err != nil {
+			return nil, fmt.Errorf("borgo: BORGO_LINK_DIR: %w", err)
+		}
+	}
+	if err := linkDirRefusal(dir, info); err != nil {
+		return nil, err
+	}
+	return l, nil
+}
+
+// socketPathRefusal refuses a path longer than a socket address holds. The
+// kernel would truncate nothing and say "invalid argument", which names
+// neither the path nor the limit.
+func socketPathRefusal(path string) error {
+	if len(path) > linkMaxPath {
+		return fmt.Errorf("%s is %d bytes, and a socket's address holds %d: name a shorter directory [BORGO_E3122]", path, len(path), linkMaxPath)
+	}
+	return nil
+}
+
+// pathless is err without the path an *os.PathError repeats
+func pathless(err error) error {
+	var pe *os.PathError
+	if errors.As(err, &pe) {
+		return pe.Err
+	}
+	return err
+}
+
+// listen binds the socket name in the directory, mode 0600. A socket file
+// already there is a question: somebody answers on it, and it is another
+// front's, never unlinked under it; or nobody does - the process that made
+// it was killed - and it is replaced. A file that is no socket is somebody's
+// file, refused and left as it is.
+func (l *frontLink) listen(name string) (net.Listener, error) {
+	path := l.socket(name)
+	if info, err := os.Lstat(path); err == nil {
+		if !isSocketFile(path, info) {
+			return nil, fmt.Errorf("borgo: %s is in the way and is not a socket: nothing was removed. The directory of BORGO_LINK_DIR is for the two sockets alone [BORGO_E3123]", path)
+		}
+		if conn, err := net.DialTimeout("unix", path, linkProbe); err == nil {
+			conn.Close()
+			return nil, fmt.Errorf("borgo: %s is already served by another process: two fronts cannot share one BORGO_LINK_DIR [BORGO_E3123]", path)
+		}
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return nil, fmt.Errorf("borgo: the socket file %s was left by a process that is gone, and cannot be removed: %v [BORGO_E3123]", path, pathless(err))
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("borgo: %s: %v [BORGO_E3123]", path, pathless(err))
+	}
+	ln, err := listenOwnerOnly(path)
+	if err != nil {
+		return nil, fmt.Errorf("borgo: cannot listen on %s: %v [BORGO_E3123]", path, err)
+	}
+	return loopbackPeers{ln}, nil
+}
+
+// isSocketFile reports a socket file. Windows marks one as a reparse point
+// that Go reads as irregular, not as a socket, on some versions: there the
+// name the link gave it is the evidence.
+func isSocketFile(path string, info os.FileInfo) bool {
+	if info.Mode()&os.ModeSocket != 0 {
+		return true
+	}
+	return socketsAreIrregular && info.Mode()&os.ModeIrregular != 0 && strings.HasSuffix(path, ".sock")
+}
+
+// loopbackPeers gives the connections of a unix listener the peer address
+// every handler behind the internal listener has always seen. A unix socket
+// has no peer address ("@", or nothing), and the code past the key - ClientIP,
+// the trusted-proxy rule, the logs - reads a host and a port. The peer of the
+// link is this machine by construction.
+type loopbackPeers struct{ net.Listener }
+
+func (l loopbackPeers) Accept() (net.Conn, error) {
+	conn, err := l.Listener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	return loopbackPeer{conn}, nil
+}
+
+type loopbackPeer struct{ net.Conn }
+
+var linkPeerAddr net.Addr = &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)}
+
+func (loopbackPeer) RemoteAddr() net.Addr { return linkPeerAddr }
+
+// A render service on a socket is named to the rest of the front as a host:
+// the pool, the proxy, the probe and the cache's own client all build urls
+// and compare hosts, and none of them needs to know. The transport's dialer
+// is the one place that does.
+
+const linkHostSuffix = ".sock.borgo.internal"
+
+var linkHosts sync.Map // host -> socket path
+
+// unixRenderURL names the socket at path as a url the front can carry
+func unixRenderURL(path string) *url.URL {
+	sum := sha256.Sum256([]byte(path))
+	host := hex.EncodeToString(sum[:8]) + linkHostSuffix
+	linkHosts.Store(host, path)
+	return &url.URL{Scheme: "http", Host: host}
+}
+
+// linkSocketOf is the socket a host stands for, or ""
+func linkSocketOf(host string) string {
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	if path, ok := linkHosts.Load(host); ok {
+		return path.(string)
+	}
+	return ""
+}
+
+// renderSocketURL reads the unix: spelling of BORGO_RENDER_URL
+func renderSocketURL(v string) (*url.URL, error) {
+	path := strings.TrimPrefix(v, "unix:")
+	if path == "" || !filepath.IsAbs(path) || strings.ContainsAny(path, "?#") {
+		return nil, fmt.Errorf("borgo: BORGO_RENDER_URL: invalid address %q (want unix:/an/absolute/path/render.sock, or http://host:port)", v)
+	}
+	path = filepath.Clean(path)
+	if err := socketPathRefusal(path); err != nil {
+		return nil, fmt.Errorf("borgo: BORGO_RENDER_URL: %w", err)
+	}
+	return unixRenderURL(path), nil
+}
+
+// linkErrors is borgo_render_link_errors_total: dials of the render
+// service's socket that failed. In the split the render service's container
+// has no /metrics; the front reports the link.
+var linkErrors atomic.Int64
+
+var tcpDialer = &net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}
+
+// linkDial is the dialer of every transport that reaches the render service:
+// the socket for a host that stands for one, tcp as before for any other
+func linkDial(ctx context.Context, network, addr string) (net.Conn, error) {
+	path := linkSocketOf(addr)
+	if path == "" {
+		return tcpDialer.DialContext(ctx, network, addr)
+	}
+	conn, err := (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, "unix", path)
+	if err != nil {
+		if ctx.Err() == nil {
+			linkErrors.Add(1)
+		}
+		return nil, err
+	}
+	return conn, nil
+}
+
+// renderLinkMetrics is the link's part of /metrics: nothing without a socket
+func renderLinkMetrics() string {
+	used := false
+	linkHosts.Range(func(_, _ any) bool { used = true; return false })
+	if !used {
+		return ""
+	}
+	return fmt.Sprintf("# HELP borgo_render_link_errors_total dials of the render service's socket that failed\n# TYPE borgo_render_link_errors_total counter\nborgo_render_link_errors_total %d\n", linkErrors.Load())
+}
+
+// keyFingerprint names a key without being one: the first eight hex digits
+// of its SHA-256. Both halves log it at boot, so a mismatch between two
+// containers is read off two lines.
+func keyFingerprint(key string) string {
+	sum := sha256.Sum256([]byte(key))
+	return hex.EncodeToString(sum[:4])
+}
+
+// keyFromFile reads BORGO_INTERNAL_KEY_FILE: one line, as a secret mount
+// writes it. The mode of the file is not checked - a container's secret is
+// mounted world-readable inside a container that holds one user - and the
+// key itself is never quoted in a refusal.
+func keyFromFile(file string) (string, error) {
+	refuse := func(why string) (string, error) {
+		return "", fmt.Errorf("borgo: BORGO_INTERNAL_KEY_FILE: %s: %s [BORGO_E3124]", file, why)
+	}
+	info, err := os.Stat(file)
+	if err != nil {
+		return refuse(pathless(err).Error())
+	}
+	if !info.Mode().IsRegular() || info.Size() > 4096 {
+		return refuse("not a file that holds a key")
+	}
+	raw, err := os.ReadFile(file)
+	if err != nil {
+		return refuse(pathless(err).Error())
+	}
+	key := strings.TrimRight(string(raw), "\r\n")
+	if strings.ContainsAny(key, "\r\n") {
+		return refuse("the key is one line, and this file has more")
+	}
+	if len(key) < internalKeyMinLen {
+		return refuse(fmt.Sprintf("the key is %d bytes, and the link needs at least %d bytes (openssl rand -base64 48)", len(key), internalKeyMinLen))
+	}
+	// the same key twice is not two keys: the supervisor of both halves in
+	// one container hands its child what it read from the file
+	if stated := os.Getenv("BORGO_INTERNAL_KEY"); stated != "" && !keysEqual(stated, key) {
+		return refuse("BORGO_INTERNAL_KEY is set as well and the two differ - both cannot be the key: unset one")
+	}
+	return key, nil
+}

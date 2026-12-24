@@ -44,6 +44,11 @@ export const ERRORS: Record<string, ErrorEntry> = {
   BORGO_E3112: { where: "boot", meaning: "The file of BORGO_TLS_KEY is readable by its group or by others." },
   BORGO_E3113: { where: "boot", meaning: "SESSION_SECURE is off while the front serves TLS itself." },
   BORGO_E3114: { where: "front", meaning: "The certificate files changed and do not load: the certificate in memory is kept." },
+  BORGO_E3120: { where: "boot", meaning: "BORGO_LINK_DIR cannot be used: not a directory both halves can name, or not on this system." },
+  BORGO_E3121: { where: "boot", meaning: "The directory of BORGO_LINK_DIR is writable by its group or by others." },
+  BORGO_E3122: { where: "boot", meaning: "A socket of the link has a path longer than a socket address holds." },
+  BORGO_E3123: { where: "boot", meaning: "A socket of the link cannot be bound: another process serves it, or something that is no socket is in its place." },
+  BORGO_E3124: { where: "boot", meaning: "The file of BORGO_INTERNAL_KEY_FILE holds no usable key." },
   // 4xxx: a build refused, or warned, for what the app declares
   BORGO_E4001: { where: "build", meaning: "client.config.ts is not what the build can read." },
   BORGO_E4002: { where: "build", meaning: "A page file has a catch-all segment that is not the last one." },

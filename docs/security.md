@@ -509,6 +509,10 @@ A country is a fact about the visitor that the visitor must not be able to choos
 - **A cached copy carries no country.** The request a shared render is made from is built from four chosen headers, and neither name is among them.
 - **It is a hint, not a control.** A visitor behind a VPN or Tor is in the country of the exit, and a GeoIP file is wrong for some fraction of addresses. A decision with legal weight — who may buy, who may sign up — does not rest on it alone.
 
+## The link between the halves
+
+The front and the render service trust each other completely: the front states the session, the visitor's address and the scheme, and the render service believes them. What keeps a third party out of that conversation is, by default, loopback and a key minted per boot. With [`BORGO_LINK_DIR`](deploy.md#two-containers-the-split) it is a directory: two sockets of mode `0600` in a directory nobody else can write to, and a key from a secret file. Anyone who can open the two sockets *and* holds the key can ask the render service for any page as any session, so: mount the directory in the two containers only, run both as one user that nothing else runs as, and treat the key file as you treat `SESSION_SECRET`. The key is compared in constant time on every request in both directions, a request without it is answered `403` and logged, and neither half ever prints the key - only its fingerprint.
+
 ## TLS at the front
 
 With [`BORGO_TLS_CERT` and `BORGO_TLS_KEY`](deploy.md#tls-and-http2-at-the-front) set the front terminates TLS itself. What that means for this page:

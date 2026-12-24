@@ -81,6 +81,11 @@ const (
 // and a key is what turns them from an api into a cable between two
 // processes that recognise each other.
 func internalKey() (string, error) {
+	// the operator's, from a secret file, where the two halves are two
+	// containers and no supervisor mints one for both (link.go)
+	if file := os.Getenv("BORGO_INTERNAL_KEY_FILE"); file != "" {
+		return keyFromFile(file)
+	}
 	key := os.Getenv("BORGO_INTERNAL_KEY")
 	if len(key) < internalKeyMinLen {
 		return "", fmt.Errorf("borgo: BORGO_INTERNAL_KEY must be set to at least %d bytes in front mode: the supervisor mints one per boot (openssl rand -base64 48 by hand)", internalKeyMinLen)
@@ -95,6 +100,21 @@ func internalKey() (string, error) {
 // it would be silently joined onto every forwarded request.
 func renderURL() (*url.URL, error) {
 	v := os.Getenv("BORGO_RENDER_URL")
+	// BORGO_LINK_DIR alone makes the binary a front too: the render service
+	// is on the directory's socket, and a front in a container of its own
+	// is told nothing else
+	link, err := linkFromEnv()
+	if err != nil {
+		return nil, err
+	}
+	if link != nil {
+		if v != "" && !strings.HasPrefix(v, "unix:") {
+			return nil, fmt.Errorf("borgo: BORGO_RENDER_URL=%s beside BORGO_LINK_DIR: the directory says the render service is on %s, and the two cannot both be where it is. Unset one [BORGO_E3120]", v, link.socket(linkRenderSocket))
+		}
+		if v == "" {
+			return unixRenderURL(link.socket(linkRenderSocket)), nil
+		}
+	}
 	if v == "" {
 		return nil, nil
 	}
@@ -106,6 +126,9 @@ func renderURL() (*url.URL, error) {
 }
 
 func oneRenderURL(v string) (*url.URL, error) {
+	if strings.HasPrefix(v, "unix:") {
+		return renderSocketURL(v)
+	}
 	u, err := url.Parse(v)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		return nil, fmt.Errorf("borgo: BORGO_RENDER_URL: invalid url %q (want http://host:port)", v)
@@ -828,6 +851,17 @@ func newFrontHandler(api http.Handler, opts frontOptions, renderer *url.URL, key
 	}
 	api = guardRequests(limitBody(opts.maxBody, api))
 	transport := http.DefaultTransport.(*http.Transport).Clone()
+	// the render service on a socket, where BORGO_LINK_DIR put it: tcp as
+	// before for every other host
+	transport.DialContext = linkDial
+	// and never through a proxy of the environment, which a name that is no
+	// loopback address would otherwise be sent to
+	transport.Proxy = func(r *http.Request) (*url.URL, error) {
+		if linkSocketOf(r.URL.Host) != "" {
+			return nil, nil
+		}
+		return http.ProxyFromEnvironment(r)
+	}
 	// one host, many concurrent pages: the default of two idle connections
 	// per host would open a socket per request under any load
 	transport.MaxIdleConnsPerHost = 256

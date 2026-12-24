@@ -1,4 +1,5 @@
 import { BUNDLE_MS_HEADER, DEV_TIMED_ENV } from "./dev-timings";
+import { LINK_API_ORIGIN, claimSocket, keyFingerprint, linkFetch, ownerOnly } from "./link";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join } from "node:path";
@@ -628,9 +629,18 @@ export async function serve({
   const port = render ? switches.renderPort : Number(process.env.PORT || 3000);
   // BORGO_HOST, as the go front reads it: the interface the public port is on
   const hostname = render ? "127.0.0.1" : process.env.BORGO_HOST || undefined;
-  const api =
-    process.env.API_URL ||
-    `http://${render ? "127.0.0.1" : "localhost"}:${process.env.API_PORT || 3501}`;
+  // BORGO_LINK_DIR: this process listens on a socket in the directory and
+  // reaches the api on the other one, by a name fetch sends down it (link.ts)
+  const link = render ? switches.link : null;
+  if (link) {
+    globalThis.fetch = linkFetch(globalThis.fetch, link);
+    // the generated go.ts reads the key where the supervisor of both halves leaves it
+    process.env.BORGO_INTERNAL_KEY = switches.internalKey;
+    await claimSocket(link.render);
+  }
+  const api = link
+    ? LINK_API_ORIGIN
+    : process.env.API_URL || `http://${render ? "127.0.0.1" : "localhost"}:${process.env.API_PORT || 3501}`;
   const apiUrl = `${api}/api`;
   // what every call to the api carries besides the browser's cookies
   const apiDefaults: Record<string, string> = render ? apiHopHeaders(switches.internalKey) : {};
@@ -1135,9 +1145,13 @@ export async function serve({
     }
   };
 
-  await bindRetry(() => Bun.serve({
-    port,
-    ...(hostname ? { hostname } : {}),
+  // the socket is its owner's alone from the moment it exists
+  const bound = <T,>(start: () => T): T => (link ? ownerOnly(link.render, start) : start());
+  if (link && !quiet) {
+    console.log(`  the render service listens on ${link.render} (BORGO_LINK_DIR); the key of the link has the fingerprint ${keyFingerprint(switches.internalKey)} - the front prints the same one`);
+  }
+  await bindRetry(() => bound(() => Bun.serve({
+    ...(link ? { unix: link.render } : { port, ...(hostname ? { hostname } : {}) }),
     // bun's ceiling is out of the way and borgo counts instead: every body
     // read in this process goes through a counter (`runAction`), and
     // body-limit.test.ts fails the build if another appears without one.
@@ -1288,7 +1302,7 @@ export async function serve({
       }
       return secure(response);
     },
-  }));
+  })));
 
   // bound, so what the browsers fetch on hearing this is answered: the go
   // front's dev channel greets them with the changed files and the chunk

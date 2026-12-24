@@ -2,7 +2,7 @@
 
 What this covers: what a borgo process keeps to itself, what that means when two or more of them run behind a load balancer, and what an app does about each. One instance needs none of this page.
 
-A borgo instance is the pair `borgo start` supervises, the Go front and its render service. [The two halves cannot be split](deploy.md#two-containers-not-yet), so scaling out is running more pairs, each with its own public port, behind something that spreads requests over them. borgo has no cluster mode and no shared state of its own: an instance does not know the others exist. Everything below follows from that.
+A borgo instance is the pair `borgo start` supervises, the Go front and its render service. [The two halves stay on one machine](deploy.md#two-containers-the-split) - one container, or two joined by a directory - so scaling out is running more pairs, each with its own public port, behind something that spreads requests over them. borgo has no cluster mode and no shared state of its own: an instance does not know the others exist. Everything below follows from that.
 
 ## What is shared and what is not
 

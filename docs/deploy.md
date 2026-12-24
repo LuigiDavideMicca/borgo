@@ -222,11 +222,56 @@ The image never sees `.env` - `.dockerignore` keeps it out, on purpose. So a `BO
 
 The two ways `SESSION_SECRET` can be wrong both stop the start since 2.0. **Missing**, in an app whose `api/` uses sessions: `borgo.Serve` refuses to start and names the variable, so the container restart-loops with the reason on stderr. (An app with no sessions starts without one; one that writes sessions only outside `api/` still boots and fails its session routes per request, closed — see [cookies and sessions](security.md#cookies-and-sessions).) **Set but shorter than 32 bytes**: the same refusal, in every app.
 
-## Two containers? Not yet
+## Two containers: the split
 
-The two halves cannot be split across containers or hosts. The render service binds loopback and answers only requests carrying the boot key the front minted, which is the property that lets it skip verifying anything for itself; reaching it from another container would mean a key on the wire, a listener on a routable address, and a deployment shape that has been neither designed nor tested. `borgo start --front-only`, which before 0.30 ran the Bun front against a remote API, was refused from 0.30 on and is gone in 2.0: passing it stops `borgo start` with a line that says so.
+One container runs both halves, as the generated `Dockerfile` and compose file do, and that stays the deployment to start from. Since 2.0 the halves can also be two containers of one pod or one compose project - a front image with the Go binary and `public/` and no Bun in it, a render image with Bun and the build and no Go - joined by a directory both mount:
 
-So one container runs both, as the generated `Dockerfile` and compose file do. A [mirror](mirror.md) is not a split: it is a second front, on another server, that keeps what the origin shares and forwards the rest to the origin over https; the origin still runs both halves together. Scale by running more of them behind your reverse proxy, each with its own public port; nothing in a borgo process is shared between instances anyway — the SSE hub, the topic relay and the page cache are per-process, which the [realtime](realtime.md#honest-limits) page states as a limit in its own right. Sessions are signed cookies, so they work on any instance. [More than one instance](more-than-one-instance.md) goes through each of those, and what an app does about it.
+```yaml
+services:
+  front:
+    image: app-front
+    command: ["/app/dist/api"]            # or: borgo start --front
+    user: "10001:10001"
+    environment: { BORGO_LINK_DIR: /run/borgo, BORGO_INTERNAL_KEY_FILE: /run/secrets/borgo_key }
+    volumes: [link:/run/borgo]
+    secrets: [borgo_key]
+    ports: ["3000:3000"]
+  render:
+    image: app-render
+    command: ["borgo", "start", "--render"]
+    user: "10001:10001"
+    environment: { BORGO_LINK_DIR: /run/borgo, BORGO_INTERNAL_KEY_FILE: /run/secrets/borgo_key, BORGO_FRONT_DOWN_EXIT: 90s }
+    volumes: [link:/run/borgo]
+    secrets: [borgo_key]
+volumes:
+  link: { driver_opts: { type: tmpfs, device: tmpfs, o: "uid=10001,gid=10001,mode=0700" } }
+secrets:
+  borgo_key: { file: ./borgo_key }        # openssl rand -base64 48 > borgo_key
+```
+
+**What `BORGO_LINK_DIR` does.** The render service listens on `<dir>/render.sock` and on no port; the front's internal listener - the one loaders and form actions call the api on - is `<dir>/api.sock` and no longer `127.0.0.1:$API_PORT`; and the front finds the render service on the socket without being told (`BORGO_RENDER_URL` stays unset, or names a socket as `unix:/run/borgo/render.sock`). Nothing listens on a routable address, and the key and the session header never cross a network: the property the loopback ports gave one container is kept, moved from "loopback" to "a directory only these two can open".
+
+**What closes the directory.**
+
+- *Its mode.* A directory writable by group or others is refused at startup ([`BORGO_E3121`](errors.md#borgo_e3121)): whoever can create a file there can stand a socket of their own in a half's place.
+- *The mode of each socket*, `0600` from the moment it exists. Connecting to a socket needs write permission on it, so **both halves run as the same user** - the `user:` lines above - and nobody else on the machine connects. Mount the volume in these two containers and in no other: a third container with the same user id that mounts it is inside.
+- *The key*, still checked on every request in both directions. The socket is not the key: a request over `api.sock` without it is answered `403` and logged.
+
+**The key is the operator's.** With one command, `borgo start` mints a key per boot and hands it to both halves. Two containers have no common parent, so each reads the same secret file: `BORGO_INTERNAL_KEY_FILE`, one line, 32 bytes or more ([`BORGO_E3124`](errors.md#borgo_e3124)). The file's mode is not checked - a container's secret is mounted world-readable inside a container that holds one user. Each half prints the key's fingerprint at boot, the first eight hex digits of its SHA-256, so two halves holding different keys are read off two log lines instead of off a page of `403`.
+
+**`borgo start --front` and `borgo start --render`** each run one half, and refuse to start without the directory and a key. `--front` is the Go binary and nothing else, so a front image needs no Bun and can run `dist/api` directly with the same environment. Neither flag is `borgo start` as it always was; with `BORGO_LINK_DIR` set and no flag, one command still supervises both halves, joined by the sockets.
+
+**Supervision is the orchestrator's.** Each container exits on its own failure. The front leaves when the render service has not answered for `BORGO_RENDER_DOWN_EXIT`; the render service leaves when the front's socket has not answered for `BORGO_FRONT_DOWN_EXIT` (`90s`, `2m`; unset is never). A render container stopped on its own drains nothing: stop the front first, which drains the requests in flight while the render service still answers them.
+
+**At boot and after a crash.** A socket file left by a process that was killed is replaced. One that somebody answers on is another process's and is never unlinked under it, and a file that is no socket is refused and left ([`BORGO_E3123`](errors.md#borgo_e3123)). The path of each socket is at most 103 bytes ([`BORGO_E3122`](errors.md#borgo_e3122)).
+
+**What to watch.** The render container has no `/metrics`; the front reports the link: `borgo_render_link_errors_total` counts dials of `render.sock` that failed, beside the `503`s the pages got.
+
+**Limits.** Not on Windows, where a file's mode says nothing about who opens it: `BORGO_LINK_DIR` is refused there and the loopback ports remain ([`BORGO_E3120`](errors.md#borgo_e3120)). Not under `borgo dev`. One render socket per directory, so not with `BORGO_RENDER_PROCESSES` above 1. And not across hosts: a socket is a file, and two machines do not share one - reaching a render service on another host would still mean a key on the wire and a listener on a routable address, which is still neither designed nor tested. A loader that builds its own url from `apiUrl` keeps working: in the split it is a name (`http://api.sock.borgo.internal`) that the render service's `fetch` sends down the socket.
+
+`borgo start --front-only`, which before 0.30 ran the Bun front against a remote API, is gone in 2.0: passing it stops `borgo start` with a line that says so.
+
+A [mirror](mirror.md) is not a split: it is a second front, on another server, that keeps what the origin shares and forwards the rest to the origin over https; the origin still runs both halves together. Scale by running more of them behind your reverse proxy, each with its own public port; nothing in a borgo process is shared between instances anyway — the SSE hub, the topic relay and the page cache are per-process, which the [realtime](realtime.md#honest-limits) page states as a limit in its own right. Sessions are signed cookies, so they work on any instance. [More than one instance](more-than-one-instance.md) goes through each of those, and what an app does about it.
 
 ## More than one core for the pages
 
@@ -965,6 +1010,9 @@ These are borgo's own variables. Your application's variables get the same disci
 | `BORGO_WS_HANDSHAKES_PER_CLIENT` | `1200` | websocket handshakes one client address opens in a minute; the next is answered `429` with `Retry-After`. `0` is no limit |
 | `BORGO_WS_HANDSHAKES_PER_SESSION` | `120` | websocket handshakes one session opens in a minute, from any address; past it `429`. `0` is no limit |
 | `BORGO_RENDER_PROCESSES` | `1` | how many [render services](#more-than-one-core-for-the-pages) `borgo start` runs, 1 to 64 |
+| `BORGO_LINK_DIR` | unset | 2.0: a directory both halves mount, in place of the two loopback ports: the render service listens on `render.sock` in it, the front's internal listener on `api.sock`, both mode `0600`. Refused when it is not an absolute path to a directory, when group or others can write to it, under `borgo dev` and on Windows. [Two containers](#two-containers-the-split) |
+| `BORGO_INTERNAL_KEY_FILE` | unset | 2.0: a file with the key of the link on one line, 32 bytes or more - the same secret in both containers of a split. A different key in `BORGO_INTERNAL_KEY` beside it is refused |
+| `BORGO_FRONT_DOWN_EXIT` | never | 2.0, render service: a duration, `90s`: with `borgo start --render`, the process exits when the front's socket has not answered for that long |
 | `BORGO_RENDER_DOWN_EXIT` | never | a duration, `90s`: the front exits when the render service has not answered for that long, for the restart policy to start both again |
 | `BORGO_MAX_INFLIGHT` | 1024 | api requests served at once; the next is answered `503` with `Retry-After`. `0` is no limit. A value that is not a whole number is refused at startup: `invalid value "many" (want a whole number of requests; 0 means no limit, unset is 1024)` |
 | `BORGO_HANDLER_TIMEOUT` | no limit | how long an api handler has before its context is cancelled (duration string; `0` is no limit) |

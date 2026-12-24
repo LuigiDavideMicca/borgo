@@ -114,6 +114,26 @@ The file of `BORGO_TLS_KEY` is readable by its group or by others, so every proc
 
 The certificate files changed on disk and what they hold now does not load - a renewal caught half written, a file that is not a certificate, a key whose mode was opened, a pair that is not valid today. Nothing is refused: the certificate in memory goes on being served, the line is written to the log once a minute for as long as it is true, and the files are read again when they change. Look at what the renewal wrote. [TLS at the front](deploy.md#tls-and-http2-at-the-front).
 
+## BORGO_E3120
+
+`BORGO_LINK_DIR` names the directory that joins the front to the render service, and it cannot be used as written: the path is not absolute, does not exist or is not a directory; `BORGO_RENDER_URL` names a port beside it, which is a second answer to where the render service is; it is set under `borgo dev`, which joins its own halves over loopback; or the system is Windows, where a file's mode does not say who may open it, so nothing would keep other users out of the sockets. Create the directory (`mkdir -m 700`), owned by the user both halves run as, and name it by its absolute path in both; on Windows, and for one container, unset it - the loopback ports of 1.x are still the default. [Two containers](deploy.md#two-containers-the-split).
+
+## BORGO_E3121
+
+The directory of `BORGO_LINK_DIR` is writable by its group or by others. Whoever can create a file there can put a socket of their own where one half expects the other's, and is handed the key of the link with the first request. `chmod 700` (or `750`, `755`: readable is allowed), owned by the user both halves run as. [Two containers](deploy.md#two-containers-the-split).
+
+## BORGO_E3122
+
+`<BORGO_LINK_DIR>/render.sock` or `api.sock` is longer than 103 bytes, which is what a socket's address holds on macOS and the BSDs (Linux holds 107). The kernel would answer "invalid argument" and name neither the path nor the limit. Name a shorter directory - `/run/borgo` is what the documentation uses. The same limit holds for a `unix:` address in `BORGO_RENDER_URL`.
+
+## BORGO_E3123
+
+A socket of the link could not be bound. Either a process already answers on it - a second front, or a second render service, started on the same `BORGO_LINK_DIR`: the file is left alone and this one does not start - or something that is not a socket has the name, and is somebody's file that borgo does not remove. A socket file left behind by a process that was killed is not this error: nobody answers on it, and it is replaced. Give each deployment a directory of its own, and keep it for the two sockets alone.
+
+## BORGO_E3124
+
+`BORGO_INTERNAL_KEY_FILE` names a file that holds no usable key: it is missing or is not a regular file, it holds more than one line, the line is shorter than 32 bytes, or `BORGO_INTERNAL_KEY` is set to a different key beside it. The key is what each half checks on every request of the other, the same in both containers: `openssl rand -base64 48 > key`, mounted in both as a secret. At boot each half prints the first eight hex digits of the key's SHA-256, so that two halves holding different keys are read off two log lines. [Two containers](deploy.md#two-containers-the-split).
+
 ## BORGO_E4001
 
 `client.config.ts` is not what the build can read: a key it does not know, `plugins` that is not a list of Bun plugins, a `define` borgo owns, a `shared` package named twice. The message names the key. [Client entries](client-entries.md).

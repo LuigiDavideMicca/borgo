@@ -33,12 +33,16 @@ const connRefused = (err: unknown) => {
 export async function callExport<T>(name: string, args: unknown[]): Promise<T> {
   const port = env().API_PORT;
   const key = env().BORGO_INTERNAL_KEY;
-  if (!port || !key) {
+  // BORGO_LINK_DIR: the api is on a socket, addressed by the name the render
+  // service's fetch sends down it (LINK_API_ORIGIN of link.ts, spelled here
+  // because this file imports nothing)
+  const link = !!env().BORGO_LINK_DIR && env().BORGO_DEV !== "1";
+  if ((!port && !link) || !key) {
     throw new Error(
       `go export ${name}: this process is not a borgo render service (API_PORT and BORGO_INTERNAL_KEY are unset). Exports are called from middleware.ts, loaders and actions, never from the browser`,
     );
   }
-  const url = `http://127.0.0.1:${port}/__borgo/export/${name}`;
+  const url = `${link ? "http://api.sock.borgo.internal" : `http://127.0.0.1:${port}`}/__borgo/export/${name}`;
   const init = {
     method: "POST",
     headers: { "Content-Type": "application/json", "X-Borgo-Internal": key },

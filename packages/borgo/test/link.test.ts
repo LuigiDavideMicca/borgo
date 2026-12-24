@@ -1,0 +1,199 @@
+// The link: the directory that joins the render service to the front in
+// place of two loopback ports (docs/deploy.md, "Two containers"). The same
+// rules link.go holds the front to, read from the same variables.
+import { afterEach, describe, expect, test } from "bun:test";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { LINK_API_ORIGIN, claimSocket, frontDownExit, watchFront, internalKeyFromEnv, keyFingerprint, linkFetch, linkFromEnv, linkStartMode } from "../src/link";
+
+const KEY = "0123456789abcdef0123456789abcdef";
+const made: string[] = [];
+const dir = () => {
+  const d = mkdtempSync(join(tmpdir(), "bl"));
+  if (process.platform !== "win32") chmodSync(d, 0o700);
+  made.push(d);
+  return d;
+};
+afterEach(() => {
+  for (const d of made.splice(0)) rmSync(d, { recursive: true, force: true });
+});
+// the platform rule is a parameter: the listener and the client are driven here on any system
+const anywhere = { supported: true };
+const refusal = (run: () => unknown): string => {
+  try {
+    run();
+  } catch (error) {
+    return (error as Error).message;
+  }
+  return "";
+};
+
+describe("BORGO_LINK_DIR", () => {
+  test("unset, there is no link", () => {
+    expect(linkFromEnv({}, anywhere)).toBeNull();
+    expect(linkFromEnv({ BORGO_LINK_DIR: "" }, anywhere)).toBeNull();
+  });
+
+  test("a directory names the two sockets", () => {
+    const d = dir();
+    expect(linkFromEnv({ BORGO_LINK_DIR: d }, anywhere)).toEqual({ dir: d, render: join(d, "render.sock"), api: join(d, "api.sock") });
+  });
+
+  test("what cannot be used is refused, with the code the front gives", () => {
+    const d = dir();
+    writeFileSync(join(d, "a-file"), "");
+    const long = join(d, "d".repeat(100));
+    mkdirSync(long);
+    expect(refusal(() => linkFromEnv({ BORGO_LINK_DIR: "run/borgo" }, anywhere))).toMatch(/absolute.*BORGO_E3120/);
+    expect(refusal(() => linkFromEnv({ BORGO_LINK_DIR: join(d, "missing") }, anywhere))).toMatch(/does not exist.*BORGO_E3120/);
+    expect(refusal(() => linkFromEnv({ BORGO_LINK_DIR: join(d, "a-file") }, anywhere))).toMatch(/not a directory.*BORGO_E3120/);
+    expect(refusal(() => linkFromEnv({ BORGO_LINK_DIR: long }, anywhere))).toMatch(/bytes.*BORGO_E3122/);
+    expect(refusal(() => linkFromEnv({ BORGO_LINK_DIR: d }, { supported: false }))).toMatch(/loopback.*BORGO_E3120/);
+  });
+
+  test.skipIf(process.platform === "win32")("a directory group or others can write to is refused", () => {
+    const d = dir();
+    chmodSync(d, 0o770);
+    expect(refusal(() => linkFromEnv({ BORGO_LINK_DIR: d }, anywhere))).toMatch(/BORGO_E3121/);
+    chmodSync(d, 0o755);
+    expect(linkFromEnv({ BORGO_LINK_DIR: d }, anywhere)).not.toBeNull();
+  });
+
+  test("on windows the link is off unless a test says otherwise", () => {
+    if (process.platform !== "win32") return;
+    expect(refusal(() => linkFromEnv({ BORGO_LINK_DIR: dir() }))).toMatch(/BORGO_E3120/);
+  });
+});
+
+describe("the key of the link", () => {
+  test("is the variable, or one line of a file", () => {
+    const d = dir();
+    writeFileSync(join(d, "key"), KEY + "\r\n");
+    expect(internalKeyFromEnv({ BORGO_INTERNAL_KEY: KEY })).toBe(KEY);
+    expect(internalKeyFromEnv({ BORGO_INTERNAL_KEY_FILE: join(d, "key") })).toBe(KEY);
+    // the same key twice is not two keys
+    expect(internalKeyFromEnv({ BORGO_INTERNAL_KEY: KEY, BORGO_INTERNAL_KEY_FILE: join(d, "key") })).toBe(KEY);
+    expect(internalKeyFromEnv({})).toBe("");
+  });
+
+  test("a file that holds no usable key is refused, and never quoted", () => {
+    const d = dir();
+    writeFileSync(join(d, "short"), "too-short\n");
+    writeFileSync(join(d, "two"), `${KEY}\n${KEY}\n`);
+    writeFileSync(join(d, "key"), KEY);
+    const short = refusal(() => internalKeyFromEnv({ BORGO_INTERNAL_KEY_FILE: join(d, "short") }));
+    expect(short).toMatch(/32 bytes.*BORGO_E3124/);
+    expect(short).not.toContain("too-short");
+    expect(refusal(() => internalKeyFromEnv({ BORGO_INTERNAL_KEY_FILE: join(d, "two") }))).toMatch(/one line.*BORGO_E3124/);
+    expect(refusal(() => internalKeyFromEnv({ BORGO_INTERNAL_KEY_FILE: join(d, "missing") }))).toMatch(/BORGO_E3124/);
+    expect(refusal(() => internalKeyFromEnv({ BORGO_INTERNAL_KEY_FILE: d }))).toMatch(/BORGO_E3124/);
+    const both = refusal(() => internalKeyFromEnv({ BORGO_INTERNAL_KEY_FILE: join(d, "key"), BORGO_INTERNAL_KEY: "another-key-another-key-another-key-0" }));
+    expect(both).toMatch(/differ.*BORGO_E3124/);
+    expect(both).not.toContain("another-key");
+  });
+
+  test("its fingerprint is the front's: eight hex digits of its sha-256", () => {
+    // link_test.go checks the same value from the same key
+    expect(keyFingerprint(KEY)).toBe(new Bun.CryptoHasher("sha256").update(KEY).digest("hex").slice(0, 8));
+    expect(keyFingerprint(KEY)).toHaveLength(8);
+    expect(keyFingerprint(KEY + "x")).not.toBe(keyFingerprint(KEY));
+  });
+});
+
+describe("borgo start --front and --render", () => {
+  const d = dir;
+  test("neither flag is the whole app, as before", () => {
+    expect(linkStartMode([], {}, anywhere)).toEqual({ mode: "both", link: null });
+  });
+  test("one half needs the directory and the operator's key", () => {
+    const linkDir = d();
+    expect(refusal(() => linkStartMode(["--front"], {}, anywhere))).toMatch(/BORGO_LINK_DIR/);
+    expect(refusal(() => linkStartMode(["--render"], { BORGO_LINK_DIR: linkDir }, anywhere))).toMatch(/BORGO_INTERNAL_KEY_FILE/);
+    expect(refusal(() => linkStartMode(["--front", "--render"], { BORGO_LINK_DIR: linkDir, BORGO_INTERNAL_KEY: KEY }, anywhere))).toMatch(/one half/);
+    expect(linkStartMode(["--render"], { BORGO_LINK_DIR: linkDir, BORGO_INTERNAL_KEY: KEY }, anywhere).mode).toBe("render");
+    expect(linkStartMode(["--front"], { BORGO_LINK_DIR: linkDir, BORGO_INTERNAL_KEY: KEY }, anywhere).mode).toBe("front");
+  });
+  test("several render processes do not share one socket", () => {
+    expect(refusal(() => linkStartMode([], { BORGO_LINK_DIR: d(), BORGO_RENDER_PROCESSES: "2" }, anywhere))).toMatch(/BORGO_RENDER_PROCESSES/);
+  });
+});
+
+describe("a render service whose front is gone", () => {
+  test("BORGO_FRONT_DOWN_EXIT is off unless set, and refuses what is not a time", () => {
+    expect(frontDownExit({})).toBe(0);
+    expect(frontDownExit({ BORGO_FRONT_DOWN_EXIT: "0" })).toBe(0);
+    expect(frontDownExit({ BORGO_FRONT_DOWN_EXIT: "90s" })).toBe(90_000);
+    expect(frontDownExit({ BORGO_FRONT_DOWN_EXIT: "2m" })).toBe(120_000);
+    for (const bad of ["5s", "soon", "90", "-1s"]) expect(refusal(() => frontDownExit({ BORGO_FRONT_DOWN_EXIT: bad }))).toMatch(/BORGO_FRONT_DOWN_EXIT/);
+  });
+
+  test("it is told once the front's socket has not answered for that long, and not while it answers", async () => {
+    const d = dir();
+    const link = linkFromEnv({ BORGO_LINK_DIR: d }, anywhere)!;
+    const front = Bun.serve({ unix: link.api, fetch: () => new Response("up") });
+    let down = "";
+    const watch = watchFront(link, 150, (why) => (down ||= why), 40);
+    try {
+      await Bun.sleep(350);
+      expect(down).toBe("");
+      front.stop(true);
+      await Bun.sleep(500);
+      expect(down).toContain("api.sock");
+    } finally {
+      clearInterval(watch);
+      front.stop(true);
+    }
+  });
+});
+
+describe("the two sockets", () => {
+  test("a request for the api's name goes to its socket, and no other request does", async () => {
+    const d = dir();
+    const link = linkFromEnv({ BORGO_LINK_DIR: d }, anywhere)!;
+    const seen: string[] = [];
+    const front = Bun.serve({
+      unix: link.api,
+      fetch(req) {
+        seen.push(`${req.method} ${new URL(req.url).pathname} ${req.headers.get("x-borgo-internal")}`);
+        return new Response("from the front");
+      },
+    });
+    const other = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response("from a port") });
+    try {
+      const fetchOverLink = linkFetch(fetch, link);
+      const res = await fetchOverLink(`${LINK_API_ORIGIN}/api/hello`, { headers: { "X-Borgo-Internal": KEY } });
+      expect(await res.text()).toBe("from the front");
+      expect(await (await fetchOverLink(new URL(`${LINK_API_ORIGIN}/api/url`))).text()).toBe("from the front");
+      expect(await (await fetchOverLink(new Request(`${LINK_API_ORIGIN}/api/request`, { method: "POST", body: "x" }))).text()).toBe("from the front");
+      expect(seen).toEqual([`GET /api/hello ${KEY}`, "GET /api/url null", "POST /api/request null"]);
+      // anything else is fetched as it always was: the key's socket is not a proxy for the world
+      expect(await (await fetchOverLink(`http://127.0.0.1:${other.port}/`)).text()).toBe("from a port");
+      expect(seen).toHaveLength(3);
+    } finally {
+      front.stop(true);
+      other.stop(true);
+    }
+  });
+
+  test("a socket file nobody answers on is replaced; one that answers, or a file, is not", async () => {
+    const d = dir();
+    const path = join(d, "render.sock");
+    // nothing there
+    await claimSocket(path);
+    const live = Bun.serve({ unix: path, fetch: () => new Response("live") });
+    try {
+      let said = "";
+      await claimSocket(path).catch((error) => (said = (error as Error).message));
+      expect(said).toMatch(/already.*BORGO_E3123/);
+      expect(existsSync(path)).toBe(true);
+    } finally {
+      live.stop(true);
+    }
+    writeFileSync(join(d, "notes.sock"), "notes");
+    let said = "";
+    await claimSocket(join(d, "notes.sock")).catch((error) => (said = (error as Error).message));
+    expect(said).toMatch(/not a socket.*BORGO_E3123/);
+    expect(existsSync(join(d, "notes.sock"))).toBe(true);
+  });
+});

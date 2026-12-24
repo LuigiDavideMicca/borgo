@@ -1,0 +1,196 @@
+// The link: what joins the render service to the front. Two loopback ports
+// and a key minted per boot in 1.x; with BORGO_LINK_DIR, two sockets in a
+// directory both halves mount - <dir>/render.sock is this process's,
+// <dir>/api.sock the front's - so the halves can be two containers and
+// nothing listens on a routable address. link.go is the front's side of
+// every rule here, with the same codes.
+import { chmodSync, lstatSync, readFileSync, statSync, unlinkSync } from "node:fs";
+import { isAbsolute, join, normalize } from "node:path";
+
+export const LINK_RENDER_SOCKET = "render.sock";
+export const LINK_API_SOCKET = "api.sock";
+// what a socket address holds on macOS and the BSDs, the smaller of the two
+export const LINK_MAX_PATH = 103;
+// the front's internal listener, as a name: a url carries no socket, so the
+// api is addressed by this origin and linkFetch sends such a request down
+// <dir>/api.sock. Nothing resolves it and nothing is meant to.
+export const LINK_API_ORIGIN = "http://api.sock.borgo.internal";
+const KEY_MIN_LEN = 32;
+
+export type Link = { dir: string; render: string; api: string };
+type Env = Record<string, string | undefined>;
+type Platform = { supported?: boolean };
+
+// a mode says nothing about who opens a file on Windows: the link is refused
+// there and the loopback ports stay
+const supportedHere = () => process.platform !== "win32";
+
+export function linkFromEnv(env: Env, platform: Platform = {}): Link | null {
+  const named = env.BORGO_LINK_DIR;
+  if (!named) return null;
+  if (!(platform.supported ?? supportedHere())) {
+    throw new Error(
+      "borgo: BORGO_LINK_DIR is not available on this system: the modes that keep other users out of the directory and its sockets mean nothing here. Unset it, and the two halves are joined over loopback as before [BORGO_E3120]",
+    );
+  }
+  if (!isAbsolute(named)) {
+    throw new Error(`borgo: BORGO_LINK_DIR: "${named}" is not an absolute path: the two halves must name one directory whatever each was started from [BORGO_E3120]`);
+  }
+  const dir = normalize(named).replace(/[\\/]+$/, "") || named;
+  let info: ReturnType<typeof statSync>;
+  try {
+    info = statSync(dir);
+  } catch (error) {
+    if ((error as { code?: string }).code === "ENOENT") {
+      throw new Error(`borgo: BORGO_LINK_DIR: ${dir} does not exist: create it, owned by the user both halves run as, mode 0700 [BORGO_E3120]`);
+    }
+    throw new Error(`borgo: BORGO_LINK_DIR: ${dir}: ${(error as { code?: string }).code ?? "cannot be read"} [BORGO_E3120]`);
+  }
+  if (!info.isDirectory()) throw new Error(`borgo: BORGO_LINK_DIR: ${dir} is not a directory [BORGO_E3120]`);
+  const link = { dir, render: join(dir, LINK_RENDER_SOCKET), api: join(dir, LINK_API_SOCKET) };
+  for (const path of [link.render, link.api]) {
+    const bytes = Buffer.byteLength(path);
+    if (bytes > LINK_MAX_PATH) {
+      throw new Error(`borgo: BORGO_LINK_DIR: ${path} is ${bytes} bytes, and a socket's address holds ${LINK_MAX_PATH}: name a shorter directory [BORGO_E3122]`);
+    }
+  }
+  if (process.platform !== "win32" && (info.mode & 0o022) !== 0) {
+    throw new Error(
+      `borgo: BORGO_LINK_DIR: ${dir} is writable by group or others (mode ${(info.mode & 0o777).toString(8).padStart(4, "0")}): whoever can create a file there can stand in for either half. chmod 700, owned by the user both halves run as [BORGO_E3121]`,
+    );
+  }
+  return link;
+}
+
+// BORGO_INTERNAL_KEY, or the one line of BORGO_INTERNAL_KEY_FILE: "" when
+// neither is set. The key is never quoted in a refusal.
+export function internalKeyFromEnv(env: Env): string {
+  const file = env.BORGO_INTERNAL_KEY_FILE;
+  if (!file) return env.BORGO_INTERNAL_KEY ?? "";
+  const refuse = (why: string): never => {
+    throw new Error(`borgo: BORGO_INTERNAL_KEY_FILE: ${file}: ${why} [BORGO_E3124]`);
+  };
+  let raw = "";
+  try {
+    const info = statSync(file);
+    if (!info.isFile() || info.size > 4096) refuse("not a file that holds a key");
+    raw = readFileSync(file, "utf8");
+  } catch (error) {
+    if ((error as Error).message.includes("BORGO_E3124")) throw error;
+    refuse((error as { code?: string }).code ?? "cannot be read");
+  }
+  const key = raw.replace(/[\r\n]+$/, "");
+  if (/[\r\n]/.test(key)) refuse("the key is one line, and this file has more");
+  if (Buffer.byteLength(key) < KEY_MIN_LEN) {
+    refuse(`the key is ${Buffer.byteLength(key)} bytes, and the link needs at least ${KEY_MIN_LEN} bytes (openssl rand -base64 48)`);
+  }
+  if (env.BORGO_INTERNAL_KEY && env.BORGO_INTERNAL_KEY !== key) refuse("BORGO_INTERNAL_KEY is set as well and the two differ: unset one");
+  return key;
+}
+
+// what both halves print at boot, so a mismatch between two containers is read off two lines
+export const keyFingerprint = (key: string): string => new Bun.CryptoHasher("sha256").update(key).digest("hex").slice(0, 8);
+
+// fetch, with the requests for the api's name sent down its socket
+export function linkFetch(real: typeof fetch, link: Link): typeof fetch {
+  const over = (input: Parameters<typeof fetch>[0]): boolean => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    return url === LINK_API_ORIGIN || url.startsWith(`${LINK_API_ORIGIN}/`);
+  };
+  const wrapped = (input: Parameters<typeof fetch>[0], init?: RequestInit) =>
+    over(input) ? real(input, { ...init, unix: link.api } as RequestInit) : real(input, init);
+  return Object.assign(wrapped, real) as typeof fetch;
+}
+
+const answers = (path: string): Promise<boolean> =>
+  Bun.connect({ unix: path, socket: { open: (socket) => socket.end(), data() {}, error() {} } }).then(
+    () => true,
+    () => false,
+  );
+
+// before this process binds path: a socket file nobody answers on was left by
+// a process that is gone and is removed; one that answers is another render
+// service's and is never unlinked under it; a file that is no socket is
+// somebody's, refused and left
+export async function claimSocket(path: string): Promise<void> {
+  // asked first: a socket somebody serves cannot always be looked at (windows
+  // answers EACCES), and it is the one case nothing may be removed in
+  if (await answers(path)) throw new Error(`borgo: ${path} is already served by another process: two render services cannot share one BORGO_LINK_DIR [BORGO_E3123]`);
+  try {
+    const info = lstatSync(path);
+    if (info.isFile() || info.isDirectory() || info.isSymbolicLink()) {
+      throw new Error(`borgo: ${path} is in the way and is not a socket: nothing was removed. The directory of BORGO_LINK_DIR is for the two sockets alone [BORGO_E3123]`);
+    }
+  } catch (error) {
+    if ((error as { code?: string }).code === "ENOENT") return;
+    if ((error as Error).message.includes("BORGO_E3123")) throw error;
+  }
+  try {
+    unlinkSync(path);
+  } catch (error) {
+    if ((error as { code?: string }).code !== "ENOENT") {
+      throw new Error(`borgo: the socket file ${path} was left by a process that is gone, and cannot be removed: ${(error as { code?: string }).code} [BORGO_E3123]`);
+    }
+  }
+}
+
+// binds with the socket its owner's alone from the moment it exists: the
+// file is created with what the umask leaves, so it is narrowed for the bind
+export function ownerOnly<T>(path: string, bind: () => T): T {
+  const old = process.platform === "win32" ? 0 : process.umask(0o177);
+  try {
+    const bound = bind();
+    if (process.platform !== "win32") chmodSync(path, 0o600);
+    return bound;
+  } finally {
+    if (process.platform !== "win32") process.umask(old);
+  }
+}
+
+// which half `borgo start` is asked to be. One half alone has no supervisor
+// to mint a key for both, and no loopback to share: it needs the directory
+// and the operator's key.
+export function linkStartMode(args: readonly string[], env: Env, platform: Platform = {}): { mode: "both" | "front" | "render"; link: Link | null } {
+  const front = args.includes("--front");
+  const render = args.includes("--render");
+  if (front && render) throw new Error("borgo start: --front and --render are each one half of the app: name one, or neither for both in one command");
+  const link = linkFromEnv(env, platform);
+  if (link && Number(env.BORGO_RENDER_PROCESSES) > 1) {
+    throw new Error("borgo: BORGO_RENDER_PROCESSES above 1 beside BORGO_LINK_DIR: the directory holds one render socket. Run more render containers behind more fronts, or unset one of the two");
+  }
+  if (!front && !render) return { mode: "both", link };
+  const flag = front ? "--front" : "--render";
+  if (!link) throw new Error(`borgo start ${flag}: BORGO_LINK_DIR is not set. One half alone reaches the other through a directory both mount`);
+  if (Buffer.byteLength(internalKeyFromEnv(env)) < KEY_MIN_LEN) {
+    throw new Error(
+      `borgo start ${flag}: no key of ${KEY_MIN_LEN} bytes or more. One half alone is given the key the other has: BORGO_INTERNAL_KEY_FILE names a secret file with it (openssl rand -base64 48), the same in both containers`,
+    );
+  }
+  return { mode: front ? "front" : "render", link };
+}
+
+// BORGO_FRONT_DOWN_EXIT, in the front's own grammar for BORGO_RENDER_DOWN_EXIT:
+// "90s", "2m", ten seconds or more; unset or 0 is never
+export function frontDownExit(env: Env): number {
+  const v = env.BORGO_FRONT_DOWN_EXIT;
+  if (!v || v === "0") return 0;
+  const m = /^(\d+)(s|m)$/.exec(v);
+  const ms = m ? Number(m[1]) * (m[2] === "m" ? 60_000 : 1_000) : 0;
+  if (ms < 10_000) throw new Error(`borgo: BORGO_FRONT_DOWN_EXIT: invalid value "${v}" (want ten seconds or more, as "90s" or "2m"; 0 or unset means the render service never exits for a front that is down)`);
+  return ms;
+}
+
+// the render half's watch on the front: its socket not answering for `after`
+// ms in a row ends this process, so that the orchestrator restarts the pair
+// from a known state - the mirror of the front's BORGO_RENDER_DOWN_EXIT
+export function watchFront(link: Link, after: number, down: (why: string) => void, every = Math.max(1_000, Math.floor(after / 6))): ReturnType<typeof setInterval> {
+  let since = 0;
+  return setInterval(async () => {
+    if (await answers(link.api)) {
+      since = 0;
+      return;
+    }
+    since ||= Date.now();
+    if (Date.now() - since >= after) down(`the front has not answered on ${link.api} for ${Math.round((Date.now() - since) / 1000)} s`);
+  }, every);
+}

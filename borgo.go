@@ -797,7 +797,15 @@ func serveFront(ctx context.Context, onShutdown func(), renderer *url.URL, apiPo
 		return err
 	}
 	// every process of the render service, the first of which is renderer
-	all, err := renderURLs(os.Getenv("BORGO_RENDER_URL"))
+	all := []*url.URL{renderer}
+	if named := os.Getenv("BORGO_RENDER_URL"); named != "" {
+		if all, err = renderURLs(named); err != nil {
+			return err
+		}
+	}
+	// the directory the two halves are joined by, when one is named: the
+	// internal listener is a socket in it, and no loopback port is opened
+	link, err := linkFromEnv()
 	if err != nil {
 		return err
 	}
@@ -841,10 +849,20 @@ func serveFront(ctx context.Context, onShutdown func(), renderer *url.URL, apiPo
 	if err != nil {
 		return err
 	}
-	internalLn, err := net.Listen("tcp", internal.Addr)
+	var internalLn net.Listener
+	if link != nil {
+		internalLn, err = link.listen(linkAPISocket)
+	} else {
+		internalLn, err = net.Listen("tcp", internal.Addr)
+	}
 	if err != nil {
 		publicLn.Close()
 		return err
+	}
+	if link != nil {
+		// the key is the operator's here, the same in two containers: named
+		// by what a mismatch can be read off, never by itself
+		log.Printf("borgo: the halves are joined by %s (BORGO_LINK_DIR): the api answers the render service on %s, and the key of the link has the fingerprint %s - the render service prints the same one", link.dir, link.socket(linkAPISocket), keyFingerprint(key))
 	}
 
 	mux, patterns, latched := mountRoutes()
@@ -1203,6 +1221,9 @@ func CheckEnv() error {
 		return err
 	}
 	if err := tlsEnvRefusal(); err != nil {
+		return err
+	}
+	if err := linkEnvRefusal(); err != nil {
 		return err
 	}
 	if _, err := listenAddr("0"); err != nil {

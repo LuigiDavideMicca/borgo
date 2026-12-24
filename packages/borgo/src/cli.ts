@@ -220,6 +220,32 @@ switch (command) {
     // stop during the rebuild, or during the imports before it, with no
     // front yet, was the default action and exit 143 (found by the
     // verifiers of that fix)
+    // one half alone, for a deployment that runs the two in two containers
+    // joined by BORGO_LINK_DIR (link.ts); neither flag is the whole app
+    const { frontDownExit, linkStartMode, watchFront } = await import("./link");
+    let half: ReturnType<typeof linkStartMode>;
+    let frontGone = 0;
+    try {
+      half = linkStartMode(process.argv.slice(3), process.env);
+      frontGone = frontDownExit(process.env);
+    } catch (error) {
+      console.error(`  ${c.red(g.err)} ${(error as Error).message}`);
+      process.exit(1);
+    }
+    if (half.mode === "front") {
+      // the go binary and nothing else: it finds the render service on the
+      // directory's socket, and its own failure is this command's
+      const bin = `dist/${goBinName()}`;
+      if (!existsSync(bin)) {
+        console.error(`  ${c.red(g.err)} ${bin} not found - run \`borgo build\` first`);
+        process.exit(1);
+      }
+      const { BORGO_RENDER: _render, BORGO_RENDER_PORT: _port, BORGO_RENDER_URL: _url, ...frontEnv } = process.env;
+      const front = Bun.spawn([bin], { stdout: "inherit", stderr: "inherit", env: frontEnv });
+      for (const signal of ["SIGINT", "SIGTERM"] as const) process.on(signal, () => front.kill(signal));
+      process.exit(await front.exited);
+    }
+    const renderOnly = half.mode === "render";
     let apiProc: import("bun").Subprocess | null = null;
     let stopping = false;
     // every render service answers under this one stamp: the front reads a new
@@ -257,19 +283,23 @@ switch (command) {
     // one named - refused when something already answers there. A fixed
     // default was where two apps on one machine met, every page a 403
     let others: number[] = [];
+    let topology: ReturnType<typeof frontTopology>;
     try {
       const processes = renderProcesses(process.env);
-      process.env.BORGO_RENDER_PORT = String(await resolveRenderPort(process.env));
+      // a render service alone listens on the directory's socket and on no port
+      if (renderOnly) process.env.BORGO_RENDER_PORT ||= "1";
+      else process.env.BORGO_RENDER_PORT = String(await resolveRenderPort(process.env));
       if (processes > 1) {
         // one more than needed: the first one's may be among them, free again
         const own = Number(process.env.BORGO_RENDER_PORT);
         others = (await freePorts(processes)).filter((port) => port !== own).slice(0, processes - 1);
       }
+      // the key of the link is read here: a file that holds none refuses the start
+      topology = frontTopology(process.env);
     } catch (error) {
       console.error(`  ${c.red(g.err)} ${(error as Error).message}`);
       process.exit(1);
     }
-    const topology = frontTopology(process.env);
     topology.otherRenderPorts = others;
     Object.assign(process.env, renderEnv(topology));
 
@@ -293,7 +323,16 @@ switch (command) {
       restampBuiltWorker();
     }
 
-    {
+    if (renderOnly) {
+      // no front of this command's to drain: the orchestrator stops both
+      // containers, and this one leaves when the front's socket stays down
+      if (frontGone && half.link) {
+        watchFront(half.link, frontGone, (why) => {
+          console.error(`  ${c.red(g.err)} ${why} (BORGO_FRONT_DOWN_EXIT): exiting so that the pair is restarted`);
+          process.exit(1);
+        }).unref();
+      }
+    } else {
       const bin = `dist/${goBinName()}`;
       if (!existsSync(bin)) {
         console.error(`  ${c.red(g.err)} ${bin} not found - run \`borgo build\` first`);
