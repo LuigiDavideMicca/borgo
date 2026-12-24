@@ -56,5 +56,5 @@ export function createdConventionLines(packages: ReadonlyArray<{ name: string; s
   if (adding("llms").length && !existsSync(join(appDir, "llms.ts"))) {
     lines.push(`/llms.txt is made by ${said(adding("llms"))}: the app has no llms.ts, so it is titled ${JSON.stringify(appName(appDir))} and holds their sections alone`);
   }
-  return lines.length ? [`  ${"~"} made by packages, since an origin is known where the app runs (BORGO_ORIGIN, i18n.ts or sites.ts):`, ...lines.map((line) => `      ${line}`)] : [];
+  return lines.length ? ["  ~ made by packages - served where the app has an origin to write addresses under (BORGO_ORIGIN, i18n.ts or sites.ts):", ...lines.map((line) => `      ${line}`)] : [];
 }

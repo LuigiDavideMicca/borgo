@@ -15,6 +15,7 @@ import { dirname, join } from "node:path";
 import { banner, c, g, version as BORGO_VERSION } from "./colors";
 import { patternToKey } from "./localized";
 import { inRange } from "./packages";
+import { terminalSafe } from "./packages-conventions";
 import { PACKAGE_TYPES_INCLUDE, coversPackageTypes, tsconfigInclude } from "./packages-types";
 import { filePathToPattern, isSlotFolder, routeGroups, SLOT_FOLDER } from "./router";
 
@@ -998,6 +999,8 @@ export function checkPackageTypes(d: DoctorEnv): Check | null {
     .listTree(".borgo/packages")
     .map((p) => p.replaceAll("\\", "/"))
     .filter((p) => p.endsWith(".d.ts"))
+    // a folder and a file a package named: shown as a terminal may be shown them
+    .map((p) => terminalSafe(p, 120))
     .sort();
   if (!written.length) return null;
   const text = d.readFile("tsconfig.json");

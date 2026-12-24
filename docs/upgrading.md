@@ -139,6 +139,9 @@ New in 2.0, and provisional: [packages](packages.md) - a `packages.ts` at the ap
 
 - **The types a package writes need a line of `tsconfig.json`.** They are under `.borgo/packages/`, which `"**/*"` does not reach: `".borgo/packages/**/*.d.ts"` in `include`. New apps have it; `bunx borgo upgrade --write` adds it to an app with a `packages.ts` (step `2.0/package-types`), and `borgo doctor` fails while packages write types the config does not include ([BORGO_E6025](errors.md#borgo_e6025)).
 
+- **`borgo build --json` and `borgo routes --json` gain a `packages` key**, the build's block as data; `version` stays `1` in both. A reader that lists the keys it expects gains one to expect.
+- **`borgo <package> <command>` needs a build on record.** The word is looked for among the names `borgo build` or `borgo dev` wrote to `.borgo/`, read as data; `packages.ts` is imported for a word that is one of them and for no other.
+
 What to check after adding a package: the block `borgo build` prints for it, and `borgo doctor`, which fails on a package built for another borgo.
 
 Also new, for an app that mounts a package in Go: `migrate.Migrator.Sources`, and the `package` field of a route in `.borgo/api-routes.json`. `borgo mcp` has a seventh tool, `packages`.
