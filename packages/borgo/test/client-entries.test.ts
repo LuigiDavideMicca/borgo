@@ -562,9 +562,24 @@ describe.skipIf(!hasReact)("a real build of client/", () => {
           // a tree that holds these is never what borgo start serves: it rebuilds
           expect(readBuildMode().mode).toBe("dev");
           expect(rebuildBeforeServing()).toBe("public/assets holds a dev build");
+          const devFiles = readdirSync("public/assets");
           await buildAssets(false);
           expect(readFileSync(join("public/assets", readBuildClientEntries().widgets!.js), "utf8")).not.toContain("sourceMappingURL");
           expect(rebuildBeforeServing()).toBeNull();
+          // and the dev build's own files are gone from what is served: no
+          // file left under public/ carries a map - the app's source, inline -
+          // whatever its name, and none of dev's scripts is still there
+          const walk = (at: string): string[] => readdirSync(at, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(join(at, e.name)) : [join(at, e.name)]));
+          for (const file of walk("public")) {
+            const text = readFileSync(file, "utf8");
+            expect(`${file}: ${text.includes("sourceMappingURL=data:")}`).toBe(`${file}: false`);
+            expect(`${file}: ${text.includes("const answer: number")}`).toBe(`${file}: false`);
+            expect(file.endsWith(".map")).toBe(false);
+          }
+          const prodFiles = new Set(readdirSync("public/assets"));
+          const devScripts = devFiles.filter((f) => f.endsWith(".js"));
+          expect(devScripts.length).toBeGreaterThan(0);
+          expect(devScripts.filter((f) => prodFiles.has(f))).toEqual([]);
         });
       } finally {
         rmSync(dir, { recursive: true, force: true });
