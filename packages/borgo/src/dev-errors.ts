@@ -410,6 +410,25 @@ export function openInEditor(
   return { ok: true, argv };
 }
 
+// a body read up to a size and no further: null past it, and the rest is not read
+async function boundedText(stream: ReadableStream<Uint8Array> | null, max: number): Promise<string | null> {
+  if (!stream) return "";
+  const reader = stream.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > max) {
+      await reader.cancel().catch(() => {});
+      return null;
+    }
+    chunks.push(value);
+  }
+  return Buffer.concat(chunks).toString("utf8");
+}
+
 const json = (value: unknown, status = 200) =>
   new Response(JSON.stringify(value), { status, headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" } });
 
@@ -434,8 +453,8 @@ export async function devTools(
   }
   let body: Record<string, unknown>;
   try {
-    const text = await req.text();
-    if (text.length > 256 * 1024) return json({ error: "too large" }, 413);
+    const text = await boundedText(req.body, 256 * 1024);
+    if (text === null) return json({ error: "too large" }, 413);
     body = JSON.parse(text);
     if (body === null || typeof body !== "object") throw new Error("not an object");
   } catch {
