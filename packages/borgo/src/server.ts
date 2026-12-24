@@ -1331,7 +1331,9 @@ export async function serve({
     return;
   }
 
-  const table: Array<[string, string]> = routes.map((r) => [r.pattern, `pages/${r.file}`]);
+  // (packages) a page a package mounts is named by its package and its own file
+  const mountedBy = (manifest as { packageFiles?: Record<string, { package: string; file: string }> }).packageFiles ?? {};
+  const table: Array<[string, string]> = routes.map((r) => [r.pattern, mountedBy[r.file] ? `${mountedBy[r.file]!.package}: ${mountedBy[r.file]!.file}` : `pages/${r.file}`]);
   if (notFound) table.push(["404", `pages/${notFound.file}`]);
   if (serverError) table.push(["500", `pages/${serverError.file}`]);
   const width = Math.max(...table.map(([pattern]) => pattern.length));
