@@ -8,7 +8,7 @@ Read [VISION.md](VISION.md) first if you are proposing a feature — it says wha
 | --- | --- | --- |
 | [Bun](https://bun.sh) | `>= 1.5.0` | Declared in `engines.bun` for both packages. The CLI, the render service, the build and the TypeScript tests all run on it. |
 | [Go](https://go.dev) | `>= 1.27.5` | The floor declared in the `go` directive of every module, raised with the toolchains the suite proves. |
-| [React](https://react.dev) | `>= 19.3.0` | The peer range of `borgo-framework`; the workspace installs it. |
+| [React](https://react.dev) | `>= 19.3.1` | The peer range of `borgo-framework`; the workspace installs it. |
 | Git | any recent | — |
 
 The `ci` job runs in two columns: `go-floor` pins Go and Bun to exactly the floors above, and `go-latest` runs Go `stable` with the Bun the lockfiles were produced with, because `--frozen-lockfile` is resolver-sensitive. So a change that needs a newer toolchain than the table says fails the floor column. If you raise a floor, raise it in every `go.mod` / `engines` / `peerDependencies`, in the floor column, in `borgo doctor`'s minimums and in this table, all in one release. A separate weekly job, `bun-latest`, runs `check:docs` and `bun run test` on Bun `latest` as an early warning for the pin; it runs on a schedule only, never on a pull request.

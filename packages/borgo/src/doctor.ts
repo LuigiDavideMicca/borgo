@@ -231,7 +231,7 @@ export function versionAtLeast(version: string, min: string): boolean {
 const MIN_BUN = "1.5.0";
 const MIN_GO = "1.27.5";
 // the peer range of react and react-dom in borgo-framework's package.json
-const MIN_REACT = "19.3.0";
+const MIN_REACT = "19.3.1";
 // enough for node_modules, a go build cache and the emitted bundle
 const MIN_FREE_BYTES = 512 * 1024 * 1024;
 

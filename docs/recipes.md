@@ -1496,7 +1496,7 @@ export const client = defineClient({
 
 ### Solid
 
-`bun add -d solid-js babel-preset-solid @babel/core @babel/preset-typescript`. Solid's JSX is not React's: babel-preset-solid turns it into DOM expressions, and the plugin's filter keeps it to Solid's own folder, so a React `.tsx` elsewhere is never handed to it:
+`bun add -d solid-js babel-preset-solid @babel/core @babel/preset-typescript`. Solid's JSX is not React's: babel-preset-solid turns it into DOM expressions, and the plugin's filter keeps it to Solid's own folder, so a React `.tsx` elsewhere is never handed to it. babel-preset-solid still installs `parse5` 7, which has a denial of service fixed only in 8.1.1 ([GHSA-wp8c-jm64-5g84](https://github.com/advisories/GHSA-wp8c-jm64-5g84)): it parses your own source at build time, and `"overrides": { "parse5": "^8.1.1" }` in the app's `package.json` lifts it until the preset does. The plugin:
 
 ```ts no-check
 import { transformAsync } from "@babel/core";

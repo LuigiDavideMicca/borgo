@@ -16,6 +16,20 @@ Both halves at the same version: a scaffold from 1.0 on pins the Go module in `g
 
 `bun run build` regenerates `.borgo/api-types.d.ts`; commit it. A type error after an upgrade is usually the upgrade telling you something, and the sections below say what.
 
+## 2.0
+
+### Floors and dependencies
+
+Go and Bun stay where 1.7 left them: the `go` directive is `go 1.27.5` and `engines.bun` is `>=1.5.0`, the newest stable release of each. What moves:
+
+- **The React floor is 19.3.1.** `borgo-framework` declares the peer range `^19.3.1` for `react` and `react-dom`, where it was `^19.3.0`. React 19.3.1 changes nothing in React or React DOM themselves; it is the release that fixes an unauthenticated remote code execution in React's server components packages ([GHSA-xqc2-xf4c-x3h3](https://github.com/advisories/GHSA-xqc2-xf4c-x3h3), which 19.3.0 has), and one floor for every app is the one that is safe for all of them. What to do: `bun add react@^19.3.1 react-dom@^19.3.1`. `bunx borgo doctor` names an app that is short of it, with this command.
+- **Sass 2.3 refuses a selector it used to warn about.** `borgo-framework` requires `sass-embedded` `^2.3.0`, and in Sass 2.3 two compound selectors with no space between them, as `[class]a`, are an error where they were a warning ([its release notes](https://github.com/sass/dart-sass/releases/tag/2.3.0)). A `style.scss` that has one stops compiling with `Adjacent compound selectors must be separated by whitespace` and the line it is on. Write `a[class]`.
+- **Markdown is read by `marked` 18.4.4**, which fixes the reading of some GFM tables, autolinks and emphasis. A content page that leaned on one of those bugs renders as Markdown says it should; nothing to do unless a page looks different.
+- **The Solid recipe names an override.** An app that followed [Widgets in Vue, Solid and Svelte](recipes.md#widgets-in-vue-solid-and-svelte) installed `babel-preset-solid`, which brings `parse5` 7 and its denial of service ([GHSA-wp8c-jm64-5g84](https://github.com/advisories/GHSA-wp8c-jm64-5g84)); `bun audit` reports it. It is a parser run at build time on the app's own source. Add `"overrides": { "parse5": "^8.1.1" }` to `package.json` and `bun install`.
+- **A queue says when its read of what is due is cut short.** Package `jobs` never looked at the error that ends such a read: a tick that lost its connection midway worked the kinds it had read and said nothing. It still works them, and logs `borgo jobs: what is due: …` through `Queue.Logf`. A new line in the log of an app whose database drops connections, and nothing to change.
+
+A new app from `create-borgo` starts with these ranges. An app scaffolded earlier keeps the ones in its own `package.json`: only the two React lines above are required.
+
 ## 1.7
 
 New, and off unless asked for: [several render processes](deploy.md#more-than-one-core-for-the-pages) behind one front, and the configs of [Fly and Cloud Run](deploy.md#switched-off-when-idle-fly-cloud-run) from `borgo deploy init`.
