@@ -74,7 +74,8 @@ export function validRemoteHost(host: string): boolean {
 
 // a path or a query in its one spelling: a percent sign only before two
 // upper-case hex digits, and behind one never a character written as itself,
-// a slash, a backslash or a control character
+// a slash, a backslash, a percent sign or a control character - nothing a
+// server that decodes once more than this one would read as another path
 export function validRemotePath(s: string): boolean {
   for (let i = 0; i < s.length; i++) {
     const c = s[i]!;
@@ -83,10 +84,23 @@ export function validRemotePath(s: string): boolean {
     const hex = s.slice(i + 1, i + 3);
     if (!/^[0-9A-F]{2}$/.test(hex)) return false;
     const b = parseInt(hex, 16);
-    if (b < 0x20 || b === 0x7f || /[A-Za-z0-9\-._~/\\]/.test(String.fromCharCode(b))) return false;
+    if (b < 0x20 || b === 0x7f || /[A-Za-z0-9\-._~/\\%]/.test(String.fromCharCode(b))) return false;
     i += 2;
   }
   return true;
+}
+
+// whether a path has a segment some server reads as "." or "..": the two
+// themselves, and the two with a parameter behind a semicolon, which a
+// servlet container takes off before it walks the path
+export function dotSegment(pathname: string): boolean {
+  return pathname
+    .replace(/^\//, "")
+    .split("/")
+    .some((segment) => {
+      const name = segment.split(";")[0];
+      return name === "." || name === "..";
+    });
 }
 
 // the address of a picture of another site, or null when it is not written
@@ -133,7 +147,7 @@ export function parseRemoteSrc(src: string): RemoteUrl | null {
   const pathname = q < 0 ? tail : tail.slice(0, q);
   const query = q < 0 ? null : tail.slice(q + 1);
   if (!validRemotePath(pathname) || !validRemotePath(query ?? "")) return null;
-  if (pathname.slice(1).split("/").some((segment) => segment === "." || segment === "..")) return null;
+  if (dotSegment(pathname)) return null;
   return { protocol, hostname, port: portNumber, pathname, query };
 }
 
@@ -197,7 +211,7 @@ export function resolveRemotePattern(value: unknown, at: string): ResolvedRemote
   if (typeof port !== "number" || !Number.isInteger(port) || port < 0 || port > 65535) throw new Error(`${at}.port is a port, 1 to 65535, or left out for the protocol's own`);
   const own = protocol === "https" ? 443 : 80;
   const pathname = pattern.pathname ?? "/";
-  if (typeof pathname !== "string" || !pathname.startsWith("/") || pathname.includes("?") || !validRemotePath(pathname) || pathname.split("/").some((s) => s === "." || s === "..")) {
+  if (typeof pathname !== "string" || !pathname.startsWith("/") || pathname.includes("?") || !validRemotePath(pathname) || dotSegment(pathname)) {
     throw new Error(`${at}.pathname is ${JSON.stringify(pathname)} - the start of the path a picture may have, as "/uploads/", percent-encoded as a URL is`);
   }
   const query = pattern.query ?? false;
@@ -242,7 +256,7 @@ export function remoteSourceRefusal(src: string, patterns: readonly ResolvedRemo
   if (!url) {
     return (
       "is not an address as /_image takes one: lower-case scheme and host, no user, no fragment, the port only when it is not the scheme's own, " +
-      "the path percent-encoded with upper-case hex and without . or .. segments [BORGO_E4101]"
+      "the path percent-encoded with upper-case hex, without . or .. segments (nor ..;) and without an encoded slash, dot or percent sign [BORGO_E4101]"
     );
   }
   if (!patterns.some((p) => remotePatternMatches(p, url))) {

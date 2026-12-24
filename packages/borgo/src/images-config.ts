@@ -302,3 +302,13 @@ export function settingsFor(config: ImagesConfig | null, path: string): Resolved
   }
   return out;
 }
+
+// .borgo/images.json as the go front reads it. A dev build alone writes
+// loopback: the leave to fetch pictures from this machine, for a cms on the
+// developer's own, which the front honours only where its process is borgo
+// dev's too. A production build writes no such line, so nothing a production
+// process is told - BORGO_DEV in its environment - opens this machine to it
+export function runtimeImagesFile(runtime: ResolvedRuntimeImages, dev: boolean): ResolvedRuntimeImages | (ResolvedRuntimeImages & { remote: { loopback: true } }) {
+  if (!dev || !runtime.remote) return runtime;
+  return { ...runtime, remote: { ...runtime.remote, loopback: true } };
+}

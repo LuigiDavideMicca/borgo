@@ -459,7 +459,12 @@ func (ri *runtimeImages) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		shared = ri.access.Shared != nil && ri.access.Shared(req.name)
 	}
-	src, err := ri.openSource(r.Context(), req)
+	ctx := r.Context()
+	if req.kind == "remote" {
+		// a fetch is made on the word of whoever asks
+		ctx = context.WithValue(ctx, imageClientKey{}, ClientIP(r))
+	}
+	src, err := ri.openSource(ctx, req)
 	if err != nil {
 		refuseUnread(w, req, err)
 		return
@@ -563,8 +568,8 @@ func refuseUnread(w http.ResponseWriter, req imageRequest, err error) {
 	case errors.As(err, &remote):
 		// the reason was logged when the fetch failed; the visitor is told
 		// the kind of failure and nothing of the other site's answer
-		if remote.status == http.StatusServiceUnavailable {
-			w.Header().Set("Retry-After", "2")
+		if remote.retry > 0 {
+			w.Header().Set("Retry-After", strconv.Itoa(remote.retry))
 		}
 		imageRefusal(w, remote.status, remote.msg)
 	case errors.Is(err, storage.ErrNotFound), errors.Is(err, fs.ErrNotExist):

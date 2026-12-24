@@ -7,7 +7,7 @@ import { preload } from "react-dom";
 import { renderToString } from "react-dom/server";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { checkImagesConfig, defineImages, resolveRuntimeImages } from "../src/images-config";
+import { checkImagesConfig, defineImages, resolveRuntimeImages, runtimeImagesFile } from "../src/images-config";
 import { parseRemoteSrc, remotePatternMatches, remoteSourceRefusal, resolveRemoteImages, resolveRemotePattern, type ResolvedRemotePattern } from "../src/images-remote";
 import { Image, runtimeImageUrl, runtimeSourceRefusal } from "../src/images";
 import { registerCsrf, registerImageRuntime } from "../src/internal";
@@ -176,5 +176,27 @@ describe("<Image> renders a picture of another site through /_image", () => {
   test("width and height are required, as for every picture the build never saw", () => {
     registerImageRuntime({ widths: [320], formats: [], remote });
     expect(() => renderToString(createElement(Image, { src: "https://media.example.com/uploads/a.jpg", alt: "" }))).toThrow(/width and height/);
+  });
+});
+
+describe("the leave to fetch from this machine is a dev build's alone", () => {
+  const config = defineImages({ runtime: { widths: [320], remote: ["http://localhost:1337/uploads/", "https://media.example.com"] } });
+  test("a production build writes no loopback line, a dev build writes it", () => {
+    const runtime = resolveRuntimeImages(config)!;
+    const production = JSON.parse(JSON.stringify(runtimeImagesFile(runtime, false)));
+    expect(production.remote.loopback).toBeUndefined();
+    expect(JSON.stringify(production)).not.toContain("loopback");
+    // the list itself is the same: the front says at boot which line it does not honour
+    expect(production.remote.patterns).toHaveLength(2);
+    const dev = JSON.parse(JSON.stringify(runtimeImagesFile(runtime, true)));
+    expect(dev.remote.loopback).toBe(true);
+    expect(dev.remote.patterns).toEqual(production.remote.patterns);
+  });
+  test("an app with no remote list has nothing written of it either way", () => {
+    const runtime = resolveRuntimeImages(defineImages({ runtime: { widths: [320] } }))!;
+    expect(runtimeImagesFile(runtime, true)).toEqual(runtime);
+  });
+  test("images.ts cannot write the line itself", () => {
+    expect(() => checkImagesConfig(defineImages({ runtime: { remote: { patterns: ["https://media.example.com"], loopback: true } as never } }))).toThrow(/BORGO_E4100/);
   });
 });

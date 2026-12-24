@@ -923,7 +923,7 @@ export async function dev() {
     // there were none, and an app calling ServeImagesFrom was refused its boot
     if (existsSync("images.ts")) {
       try {
-        await (await import("./build")).writeRuntimeImages();
+        await (await import("./build")).writeRuntimeImages(undefined, true);
       } catch {
         // the build of the pages says what is wrong with images.ts
       }

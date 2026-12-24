@@ -872,7 +872,7 @@ func serveFront(ctx context.Context, onShutdown func(), renderer *url.URL, apiPo
 		if images.remote != nil {
 			// a pattern of images.ts that names this machine is honoured
 			// under borgo dev and nowhere else
-			images.remote.dev = dev
+			images.remote.setDev(dev)
 			images.remote.announce()
 		}
 		liveImages.Store(images)

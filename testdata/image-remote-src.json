@@ -16,7 +16,10 @@
     "http://[::1]:1337/a.jpg",
     "https://media.example.com/a(1)!~*'.jpg",
     "https://media.example.com/a.jpg?",
-    "https://media.example.com/a//b.jpg"
+    "https://media.example.com/a//b.jpg",
+    "https://media.example.com/a;v=2/b.jpg",
+    "https://media.example.com/a..b;/c.jpg",
+    "https://media.example.com/...;/c.jpg"
   ],
   "refused": [
     "",
@@ -51,6 +54,16 @@
     "https://media.example.com/a/./b.jpg",
     "https://media.example.com/a/..",
     "https://media.example.com/a%2Fb.jpg",
+    "https://media.example.com/a/..;/b.jpg",
+    "https://media.example.com/..;x=1/a.jpg",
+    "https://media.example.com/.;/a.jpg",
+    "https://media.example.com/a/.;v=2/b.jpg",
+    "https://media.example.com/a/..;",
+    "https://media.example.com/a%25b.jpg",
+    "https://media.example.com/a%252Fb.jpg",
+    "https://media.example.com/%252E%252E/a.jpg",
+    "https://media.example.com/a.jpg?x=%252F",
+    "https://media.example.com/a%2Eb.jpg",
     "https://media.example.com/a%5Cb.jpg",
     "https://media.example.com/%2E%2E/a.jpg",
     "https://media.example.com/%2e%2e/a.jpg",

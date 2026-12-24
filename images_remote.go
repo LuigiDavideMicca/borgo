@@ -47,13 +47,27 @@ const (
 	// fetches at once from one host, and those waiting behind them
 	remoteHostFetches = 4
 	remoteHostQueue   = 16
-	// fetches at once in all
+	// fetches at once in all, and those waiting behind them in all: a list
+	// with a wildcard is as many hosts as somebody cares to name
 	remoteFetches = 16
+	remoteWaiting = 64
 	// how long a fetch that failed is not tried again
 	remoteFailureFor = 30 * time.Second
 	// how long a picture that was fetched once is kept current when the
-	// other site stops answering
+	// other site stops answering, before it is asked about again - and how
+	// long past its revalidate at the very most, counted from the last time
+	// the site vouched for it
 	remoteStaleFor = time.Minute
+	remoteStaleMax = 24 * time.Hour
+	// addresses of one host that led nowhere, within the window, before the
+	// host's new addresses are fetched one at a time
+	remoteHostMisses = 32
+	remoteMissWindow = 30 * time.Second
+	// fetches made on one visitor's word in a minute, for pictures not had
+	// yet, and how many of them may lead nowhere
+	remoteClientFetches = 120
+	remoteClientMisses  = 30
+	remoteClientWindow  = time.Minute
 	// what is remembered: pictures fetched, addresses that failed, hosts
 	maxRemoteRecords  = 4096
 	maxRemoteFailures = 1024
@@ -84,6 +98,10 @@ type imageRemoteSettings struct {
 	Timeout int `json:"timeout"`
 	// seconds a fetched picture is taken as current before it is asked for again
 	Revalidate int `json:"revalidate"`
+	// written by a dev build alone: the patterns that name this machine are
+	// honoured, where the process is borgo dev's too. A production build
+	// writes no such line, whatever the process is told
+	Loopback bool `json:"loopback,omitempty"`
 }
 
 func (s *imageRemoteSettings) check(file string) error {
@@ -96,7 +114,7 @@ func (s *imageRemoteSettings) check(file string) error {
 	for _, p := range s.Patterns {
 		host := strings.TrimPrefix(p.Hostname, "*.")
 		if (p.Protocol != "https" && p.Protocol != "http") || !validRemoteHost(host) || p.Port < 0 || p.Port > 65535 ||
-			!strings.HasPrefix(p.Pathname, "/") || !validRemotePath(p.Pathname) {
+			!strings.HasPrefix(p.Pathname, "/") || !validRemotePath(p.Pathname) || dotSegment(p.Pathname) {
 			return fmt.Errorf("borgo: %s: remote names %s://%s%s, which is no address the build writes - run borgo build again", file, p.Protocol, p.Hostname, p.Pathname)
 		}
 		// "*.com" would be every site there is
@@ -186,8 +204,9 @@ func validRemoteHost(host string) bool {
 // validRemotePath is a path or a query spelled the one way it is taken: the
 // characters a URL writes as themselves, a percent sign only before two
 // upper-case hex digits, and behind one never a character that is written as
-// itself, a slash, a backslash or a control character - so a path has one
-// spelling, and none that another server would read as a different path
+// itself, a slash, a backslash, a percent sign or a control character - so a
+// path has one spelling, and none that another server, decoding once more
+// than this one, would read as a different path
 func validRemotePath(s string) bool {
 	for i := 0; i < len(s); i++ {
 		c := s[i]
@@ -203,7 +222,7 @@ func validRemotePath(s string) bool {
 				return false
 			}
 			b := byte(hi<<4 | lo)
-			if b < 0x20 || b == 0x7f || b == '/' || b == '\\' || b == '.' || b == '-' || b == '_' || b == '~' ||
+			if b < 0x20 || b == 0x7f || b == '/' || b == '\\' || b == '%' || b == '.' || b == '-' || b == '_' || b == '~' ||
 				(b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') {
 				return false
 			}
@@ -298,12 +317,23 @@ func parseRemoteSrc(src string) (remoteURL, error) {
 	if !validRemotePath(u.path) || strings.Contains(u.path, "?") || !validRemotePath(u.query) {
 		return u, errRemoteSpelling
 	}
-	for _, seg := range strings.Split(u.path[1:], "/") {
-		if seg == "." || seg == ".." {
-			return u, errRemoteSpelling
-		}
+	if dotSegment(u.path) {
+		return u, errRemoteSpelling
 	}
 	return u, nil
+}
+
+// dotSegment is whether a path has a segment that some server reads as "."
+// or "..": the two themselves, and the two with a parameter behind a
+// semicolon, which a servlet container takes off before it walks the path
+func dotSegment(path string) bool {
+	for _, seg := range strings.Split(strings.TrimPrefix(path, "/"), "/") {
+		name, _, _ := strings.Cut(seg, ";")
+		if name == "." || name == ".." {
+			return true
+		}
+	}
+	return false
 }
 
 // matches is whether u is an address p allows
@@ -340,6 +370,7 @@ var remoteBlocked = func() []netip.Prefix {
 		"10.0.0.0/8",         // private
 		"100.64.0.0/10",      // carrier-grade nat
 		"127.0.0.0/8",        // loopback
+		"168.63.129.16/32",   // the wire server of a cloud, a public number that answers from inside
 		"169.254.0.0/16",     // link-local, the metadata service of a cloud among them
 		"172.16.0.0/12",      // private
 		"192.0.0.0/24",       // protocol assignments
@@ -351,15 +382,17 @@ var remoteBlocked = func() []netip.Prefix {
 		"203.0.113.0/24",     // documentation
 		"224.0.0.0/4",        // multicast
 		"240.0.0.0/4",        // reserved, broadcast
-		"::/128",             // unspecified
-		"::1/128",            // loopback
+		"::/96",              // unspecified, loopback, and ipv4-compatible: any ipv4 address in other clothes
 		"::ffff:0:0/96",      // ipv4-mapped: unmapped before it is looked up, refused if it is not
+		"::ffff:0:0:0/96",    // ipv4-translated: an ipv4 address in other clothes
 		"64:ff9b::/96",       // nat64: an ipv4 address in other clothes
 		"64:ff9b:1::/48",     // local nat64
 		"100::/64",           // discard
 		"2001::/23",          // protocol assignments, teredo among them
 		"2001:db8::/32",      // documentation
 		"2002::/16",          // 6to4: an ipv4 address in other clothes
+		"3fff::/20",          // documentation
+		"5f00::/16",          // segment routing
 		"fc00::/7",           // unique local, the metadata service of a cloud among them
 		"fe80::/10",          // link-local
 		"fec0::/10",          // site-local
@@ -392,12 +425,35 @@ type remoteError struct {
 	msg    string
 	result string
 	reason string
+	// the site did not answer, which is not the site saying no: a picture
+	// had from it before may be shown a while longer
+	down bool
+	// seconds after which asking again is worth it
+	retry int
 }
 
 func (e *remoteError) Error() string { return e.msg + ": " + e.reason }
 
 func remoteRefused(reason string) *remoteError {
-	return &remoteError{http.StatusBadGateway, "the picture could not be fetched", "refused", reason}
+	return &remoteError{status: http.StatusBadGateway, msg: "the picture could not be fetched", result: "refused", reason: reason}
+}
+
+func remoteFailed(reason string, down bool) *remoteError {
+	return &remoteError{status: http.StatusBadGateway, msg: "the picture could not be fetched", result: "failed", reason: reason, down: down}
+}
+
+// said is a reason as a log line takes it: one line, of a length
+func said(reason string) string {
+	reason = strings.Map(func(c rune) rune {
+		if c < 0x20 || c == 0x7f {
+			return ' '
+		}
+		return c
+	}, reason)
+	if len(reason) > 300 {
+		reason = reason[:300]
+	}
+	return reason
 }
 
 // remoteRecord is a picture that was fetched: what its bytes hash to, and
@@ -407,6 +463,8 @@ type remoteRecord struct {
 	etag    string
 	fetched time.Time
 	fresh   time.Time
+	// the last time the site sent it, or said it is still this one
+	validated time.Time
 }
 
 type remoteFailure struct {
@@ -422,9 +480,17 @@ type remoteFlight struct {
 }
 
 type remoteGate struct {
-	slots   chan struct{}
+	slots chan struct{}
+	// the one fetch at a time of an address not had yet, while the host is
+	// over its budget of addresses that led nowhere
+	lane    chan struct{}
 	waiting atomic.Int32
-	used    time.Time
+	// the rest under remoteImages.mu. standing: who is in line or fetching -
+	// a gate somebody stands at is not forgotten
+	standing    int
+	used        time.Time
+	misses      int
+	missesSince time.Time
 }
 
 // remoteImages fetches the pictures of the addresses images.ts lists
@@ -441,8 +507,14 @@ type remoteImages struct {
 	lookup    func(ctx context.Context, host string) ([]netip.Addr, error)
 	allowAddr func(host string, addr netip.Addr) bool
 	now       func() time.Time
+	// the addresses of this machine's own interfaces
+	ownAddrs func() []netip.Addr
 
-	all chan struct{}
+	all     chan struct{}
+	waiting atomic.Int32
+	// what one visitor may have fetched in a minute, and how much of it may
+	// lead nowhere
+	perClient, missesPerClient *attemptLimiter
 
 	mu       sync.Mutex
 	records  map[string]*remoteRecord
@@ -454,7 +526,7 @@ type remoteImages struct {
 // counted on /metrics: how the fetches of pictures of other sites ended, and
 // the bytes they brought
 var (
-	remoteFetchResults = [...]string{"ok", "not_modified", "refused", "not_found", "failed", "too_large", "not_image", "timeout", "busy"}
+	remoteFetchResults = [...]string{"ok", "not_modified", "refused", "not_found", "denied", "failed", "too_large", "not_image", "timeout", "busy", "limited"}
 	remoteFetchCounts  [len(remoteFetchResults)]atomic.Int64
 	remoteFetchBytes   atomic.Int64
 )
@@ -501,6 +573,10 @@ func newRemoteImages(settings imageRemoteSettings, maxPixels int64, cache *image
 		return net.DefaultResolver.LookupNetIP(ctx, "ip", host)
 	}
 	r.allowAddr = r.addrAllowed
+	r.ownAddrs = machineAddrs()
+	clock := func() time.Time { return r.now() }
+	r.perClient = &attemptLimiter{most: remoteClientFetches, per: remoteClientWindow, now: clock, book: map[string]*attemptWindow{}}
+	r.missesPerClient = &attemptLimiter{most: remoteClientMisses, per: remoteClientWindow, now: clock, book: map[string]*attemptWindow{}}
 	transport := &http.Transport{
 		// no proxy of the environment: a proxy would be handed the name, and
 		// the check of the address made here would be of the proxy's
@@ -559,14 +635,59 @@ func remoteLoopbackHost(host string) bool {
 	return err == nil && addr.Unmap().IsLoopback()
 }
 
+// setDev is whether this machine may be fetched from: where the process is
+// borgo dev's and the build was a dev build, the two together. BORGO_DEV in
+// the environment of a production build opens nothing
+func (r *remoteImages) setDev(process bool) { r.dev = process && r.settings.Loopback }
+
 // addrAllowed is whether a picture of host may be fetched from addr: a
-// public address, or under borgo dev this machine's own for a host that is
-// written as this machine
+// public address that is not one of this machine's own, or under borgo dev
+// this machine's loopback for a host that is written as this machine
 func (r *remoteImages) addrAllowed(host string, addr netip.Addr) bool {
-	if remoteAddrAllowed(addr) {
+	if r.dev && remoteLoopbackHost(host) && addr.Unmap().IsLoopback() {
 		return true
 	}
-	return r.dev && remoteLoopbackHost(host) && addr.Unmap().IsLoopback()
+	if !remoteAddrAllowed(addr) {
+		return false
+	}
+	// the public address of this machine leads to this machine: to what
+	// listens on every interface and trusts whoever is already inside
+	for _, own := range r.ownAddrs() {
+		if own == addr.Unmap() {
+			return false
+		}
+	}
+	return true
+}
+
+// machineAddrs reads the addresses of this machine's interfaces, and again
+// when what it read is half a minute old: an address may come and go
+func machineAddrs() func() []netip.Addr {
+	var (
+		mu   sync.Mutex
+		at   time.Time
+		have []netip.Addr
+	)
+	return func() []netip.Addr {
+		mu.Lock()
+		defer mu.Unlock()
+		if !at.IsZero() && time.Since(at) < 30*time.Second {
+			return have
+		}
+		at, have = time.Now(), nil
+		addrs, err := net.InterfaceAddrs()
+		if err != nil {
+			return nil
+		}
+		for _, a := range addrs {
+			if ipnet, ok := a.(*net.IPNet); ok {
+				if addr, ok := netip.AddrFromSlice(ipnet.IP); ok {
+					have = append(have, addr.Unmap())
+				}
+			}
+		}
+		return have
+	}
 }
 
 // dial connects to the host of a fetch: the name is resolved here, every
@@ -583,11 +704,11 @@ func (r *remoteImages) dial(ctx context.Context, network, address string) (net.C
 	} else {
 		addrs, err = r.lookup(ctx, host)
 		if err != nil {
-			return nil, &remoteError{http.StatusBadGateway, "the picture could not be fetched", "failed", "resolving " + host + ": " + err.Error()}
+			return nil, remoteFailed("resolving "+host+": "+err.Error(), true)
 		}
 	}
 	if len(addrs) == 0 {
-		return nil, &remoteError{http.StatusBadGateway, "the picture could not be fetched", "failed", host + " has no address"}
+		return nil, remoteFailed(host+" has no address", true)
 	}
 	// one address that is not allowed refuses the name: a name that answers
 	// with a public address and a private one is not asked which it meant
@@ -638,8 +759,9 @@ func remoteRequestHeader(etag string) http.Header {
 	return h
 }
 
-// gate is the host's turnstile
-func (r *remoteImages) gate(host string) *remoteGate {
+// enter is the host's turnstile, with the caller counted as standing at it;
+// nil when as many hosts are remembered as may be and somebody stands at each
+func (r *remoteImages) enter(host string) *remoteGate {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	g := r.gates[host]
@@ -648,50 +770,146 @@ func (r *remoteImages) gate(host string) *remoteGate {
 			// the one longest unused that nobody stands at
 			var oldest string
 			for name, other := range r.gates {
-				if len(other.slots) == 0 && other.waiting.Load() == 0 && (oldest == "" || other.used.Before(r.gates[oldest].used)) {
+				if other.standing == 0 && (oldest == "" || other.used.Before(r.gates[oldest].used)) {
 					oldest = name
 				}
 			}
+			if oldest == "" {
+				return nil
+			}
 			delete(r.gates, oldest)
 		}
-		g = &remoteGate{slots: make(chan struct{}, remoteHostFetches)}
+		g = &remoteGate{slots: make(chan struct{}, remoteHostFetches), lane: make(chan struct{}, 1)}
 		r.gates[host] = g
 	}
+	g.standing++
 	g.used = r.now()
 	return g
 }
 
-var errRemoteBusy = &remoteError{http.StatusServiceUnavailable, "too many pictures are being fetched: try again", "busy", "the host's queue is full"}
+func (r *remoteImages) leave(g *remoteGate) {
+	r.mu.Lock()
+	g.standing--
+	r.mu.Unlock()
+}
+
+// overBudget is whether the host's addresses have led nowhere too often of late
+func (r *remoteImages) overBudget(g *remoteGate) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.now().Sub(g.missesSince) > remoteMissWindow {
+		g.misses = 0
+	}
+	return g.misses >= remoteHostMisses
+}
+
+// missed counts an address of host that was not had and led nowhere
+func (r *remoteImages) missed(host string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	g := r.gates[host]
+	if g == nil {
+		return
+	}
+	now := r.now()
+	if g.misses == 0 || now.Sub(g.missesSince) > remoteMissWindow {
+		g.misses, g.missesSince = 0, now
+	}
+	g.misses++
+}
+
+func remoteBusy(reason string) *remoteError {
+	return &remoteError{status: http.StatusServiceUnavailable, msg: "too many pictures are being fetched: try again", result: "busy", reason: reason, down: true, retry: 2}
+}
+
+// turn waits for the caller's turn to fetch from host, within ctx, and
+// answers what gives the turn back. had is a picture asked about again: it
+// has a copy to show meanwhile and never stands in line - it takes a turn
+// that is free, or is told there is none. A picture not had yet stands in
+// the host's line, which has a length, and in the line of all, which has one
+// too; of a host whose addresses keep leading nowhere, one such at a time
+func (r *remoteImages) turn(ctx context.Context, host string, had bool) (func(), error) {
+	g := r.enter(host)
+	if g == nil {
+		return nil, remoteBusy("fetches are standing at every host that is remembered")
+	}
+	var held []chan struct{}
+	release := func() {
+		for _, c := range held {
+			<-c
+		}
+		r.leave(g)
+	}
+	take := func(c chan struct{}) bool {
+		select {
+		case c <- struct{}{}:
+			held = append(held, c)
+			return true
+		default:
+			return false
+		}
+	}
+	if had {
+		if take(g.slots) && take(r.all) {
+			return release, nil
+		}
+		release()
+		return nil, remoteBusy("no fetch is free for a picture that is had")
+	}
+	if r.overBudget(g) && !take(g.lane) {
+		release()
+		return nil, remoteBusy("the host's addresses keep leading nowhere: its new ones are fetched one at a time")
+	}
+	if !take(g.slots) {
+		if g.waiting.Add(1) > remoteHostQueue {
+			g.waiting.Add(-1)
+			release()
+			return nil, remoteBusy("the host's line is full")
+		}
+		select {
+		case g.slots <- struct{}{}:
+			held = append(held, g.slots)
+			g.waiting.Add(-1)
+		case <-ctx.Done():
+			g.waiting.Add(-1)
+			release()
+			return nil, remoteBusy("no turn came within the time of a fetch")
+		}
+	}
+	if !take(r.all) {
+		if r.waiting.Add(1) > remoteWaiting {
+			r.waiting.Add(-1)
+			release()
+			return nil, remoteBusy("the line of all fetches is full")
+		}
+		select {
+		case r.all <- struct{}{}:
+			held = append(held, r.all)
+			r.waiting.Add(-1)
+		case <-ctx.Done():
+			r.waiting.Add(-1)
+			release()
+			return nil, remoteBusy("no turn came within the time of a fetch")
+		}
+	}
+	return release, nil
+}
 
 // fetch asks the other site for the picture once, and reads it within the
-// limits. notModified is the site saying the picture it was asked about by
+// limits. ctx carries the time the whole of it may take, the wait for a turn
+// included. notModified is the site saying the picture it was asked about by
 // etag is still that one
-func (r *remoteImages) fetch(ctx context.Context, u remoteURL, etag string) (data []byte, newEtag string, notModified bool, err error) {
-	g := r.gate(u.hostport())
-	if g.waiting.Add(1) > remoteHostQueue {
-		g.waiting.Add(-1)
-		return nil, "", false, errRemoteBusy
+func (r *remoteImages) fetch(ctx context.Context, u remoteURL, etag string, had bool) (data []byte, newEtag string, notModified bool, err error) {
+	release, err := r.turn(ctx, u.hostport(), had)
+	if err != nil {
+		return nil, "", false, err
 	}
-	select {
-	case g.slots <- struct{}{}:
-		g.waiting.Add(-1)
-	case <-ctx.Done():
-		g.waiting.Add(-1)
-		return nil, "", false, ctx.Err()
-	}
-	defer func() { <-g.slots }()
-	select {
-	case r.all <- struct{}{}:
-	case <-ctx.Done():
-		return nil, "", false, ctx.Err()
-	}
-	defer func() { <-r.all }()
+	defer release()
 
-	ctx, cancel := context.WithTimeout(ctx, time.Duration(r.settings.Timeout)*time.Second)
-	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 	if err != nil {
-		return nil, "", false, remoteRefused(err.Error())
+		// the error would name the address, query and all
+		return nil, "", false, remoteRefused("the address is not one a request is made of")
 	}
 	req.Header = remoteRequestHeader(etag)
 	res, err := r.client.Do(req)
@@ -699,20 +917,26 @@ func (r *remoteImages) fetch(ctx context.Context, u remoteURL, etag string) (dat
 		return nil, "", false, remoteFetchError(ctx, err)
 	}
 	defer res.Body.Close()
+	answered := "the site answered " + strconv.Itoa(res.StatusCode)
 	switch {
 	case res.StatusCode == http.StatusNotModified && etag != "":
 		return nil, etag, true, nil
+	case res.StatusCode == http.StatusOK:
 	case res.StatusCode == http.StatusNotFound || res.StatusCode == http.StatusGone:
-		return nil, "", false, &remoteError{http.StatusNotFound, "no such picture", "not_found", "the site answered " + strconv.Itoa(res.StatusCode)}
-	case res.StatusCode != http.StatusOK:
-		return nil, "", false, &remoteError{http.StatusBadGateway, "the picture could not be fetched", "failed", "the site answered " + strconv.Itoa(res.StatusCode)}
+		return nil, "", false, &remoteError{status: http.StatusNotFound, msg: "no such picture", result: "not_found", reason: answered}
+	case res.StatusCode == http.StatusUnauthorized || res.StatusCode == http.StatusForbidden || res.StatusCode == http.StatusUnavailableForLegalReasons:
+		// the site says no: what was had of it is not shown past that
+		return nil, "", false, &remoteError{status: http.StatusBadGateway, msg: "the picture could not be fetched", result: "denied", reason: answered}
+	default:
+		// a site that is down or pressed is not a site saying no
+		return nil, "", false, remoteFailed(answered, res.StatusCode >= 500 || res.StatusCode == http.StatusTooManyRequests)
 	}
 	// asked for as it is, and taken only so: a body in another coding is a
 	// few bytes that say they are many
 	if enc := res.Header.Get("Content-Encoding"); enc != "" && !strings.EqualFold(enc, "identity") {
 		return nil, "", false, remoteRefused("the answer is Content-Encoding: " + enc)
 	}
-	tooLarge := &remoteError{http.StatusRequestEntityTooLarge, "the picture is larger than this server fetches", "too_large", "more than " + strconv.FormatInt(r.settings.MaxBytes, 10) + " bytes"}
+	tooLarge := &remoteError{status: http.StatusRequestEntityTooLarge, msg: "the picture is larger than this server fetches", result: "too_large", reason: "more than " + strconv.FormatInt(r.settings.MaxBytes, 10) + " bytes"}
 	if res.ContentLength > r.settings.MaxBytes {
 		return nil, "", false, tooLarge
 	}
@@ -723,12 +947,22 @@ func (r *remoteImages) fetch(ctx context.Context, u remoteURL, etag string) (dat
 	if int64(len(data)) > r.settings.MaxBytes {
 		return nil, "", false, tooLarge
 	}
-	// what it is, is what its bytes are: the type the site states is not asked
+	notPicture := &remoteError{status: http.StatusUnsupportedMediaType, msg: "not a picture this server reads", result: "not_image", reason: "the bytes are no jpeg, png, gif, webp or avif"}
+	// what it is, is what its bytes are: the type the site states is not
+	// asked. And the bytes of another site go to no decoder but one that runs
+	// shut in - go's own code, or WebAssembly - not even for their header
+	if format, dec := pictureDecoder(data); format != "" && !dec.Sandboxed {
+		notPicture.reason = "the bytes are " + format + ", and the decoder registered for it does not say it runs shut in: a build without -tags nodynamic decodes with a library of the host, which is handed no bytes of another site - borgo build passes the tag"
+		return nil, "", false, notPicture
+	}
 	if _, _, err := inspectPicture(data, r.maxPixels, maxImageSide); err != nil {
 		if errors.Is(err, errPictureTooBig) {
-			return nil, "", false, &remoteError{http.StatusRequestEntityTooLarge, "the picture has more pixels than this server decodes", "too_large", err.Error()}
+			return nil, "", false, &remoteError{status: http.StatusRequestEntityTooLarge, msg: "the picture has more pixels than this server decodes", result: "too_large", reason: err.Error()}
 		}
-		return nil, "", false, &remoteError{http.StatusUnsupportedMediaType, "not a picture this server reads", "not_image", "the bytes are no jpeg, png, gif, webp or avif"}
+		if errors.Is(err, errPictureScans) {
+			notPicture.reason = err.Error()
+		}
+		return nil, "", false, notPicture
 	}
 	newEtag = res.Header.Get("ETag")
 	if len(newEtag) > 256 || strings.ContainsAny(newEtag, "\r\n") {
@@ -744,10 +978,20 @@ func remoteFetchError(ctx context.Context, err error) error {
 		return re
 	}
 	var timeout interface{ Timeout() bool }
-	if errors.Is(ctx.Err(), context.DeadlineExceeded) || (errors.As(err, &timeout) && timeout.Timeout()) {
-		return &remoteError{http.StatusGatewayTimeout, "the picture took too long to fetch", "timeout", err.Error()}
+	late := errors.Is(ctx.Err(), context.DeadlineExceeded) || (errors.As(err, &timeout) && timeout.Timeout())
+	// the client's error names the address it asked, query and all, and the
+	// query may be a signature: what is kept is what went wrong
+	for {
+		var asked *url.Error
+		if !errors.As(err, &asked) || asked.Err == nil {
+			break
+		}
+		err = asked.Err
 	}
-	return &remoteError{http.StatusBadGateway, "the picture could not be fetched", "failed", err.Error()}
+	if late {
+		return &remoteError{status: http.StatusGatewayTimeout, msg: "the picture took too long to fetch", result: "timeout", reason: err.Error(), down: true}
+	}
+	return remoteFailed(err.Error(), true)
 }
 
 func remoteVersion(data []byte) string {
@@ -793,10 +1037,31 @@ func (r *remoteImages) current(ctx context.Context, src string, u remoteURL) (*r
 		}
 		delete(r.failures, src)
 	}
+	had := r.records[src] != nil
 	r.mu.Unlock()
+	// a fetch for a picture not had yet is made on a visitor's word: one
+	// visitor's word is good for so many in a minute, and for fewer that
+	// lead nowhere
+	client, _ := ctx.Value(imageClientKey{}).(string)
+	if !had && client != "" {
+		wait := max(r.perClient.wait(client), r.missesPerClient.wait(client))
+		if wait > 0 {
+			countRemoteFetch("limited")
+			return nil, &remoteError{status: http.StatusTooManyRequests, msg: "too many new pictures asked for: try again", result: "limited", reason: "one visitor's fetches in a minute", retry: int(wait/time.Second) + 1}
+		}
+		r.perClient.failed(client)
+	}
 	rec, _, err := r.refresh(ctx, src, u, false)
+	var re *remoteError
+	if !had && client != "" && errors.As(err, &re) && re.result != "busy" {
+		r.missesPerClient.failed(client)
+	}
 	return rec, err
 }
+
+// imageClientKey carries who asked, as ClientIP names them, to the fetches
+// made on their word
+type imageClientKey struct{}
 
 // refresh fetches src, once however many ask. whole asks for the bytes
 // whatever the site's etag says
@@ -831,26 +1096,39 @@ func (r *remoteImages) refresh(ctx context.Context, src string, u remoteURL, who
 		etag = old.etag
 	}
 	// the fetch is everybody's who waits for it: a visitor who leaves does
-	// not fail the others. Bounded by the timeout all the same
-	data, newEtag, same, err := r.fetch(context.WithoutCancel(ctx), u, etag)
+	// not fail the others. Its time begins here, before the wait for a turn:
+	// the line is inside the time of a fetch, not in front of it
+	fetching, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Duration(r.settings.Timeout)*time.Second)
+	data, newEtag, same, err := r.fetch(fetching, u, etag, old != nil)
+	cancel()
 	now := r.now()
-	fresh := now.Add(time.Duration(r.settings.Revalidate) * time.Second)
+	revalidate := time.Duration(r.settings.Revalidate) * time.Second
+	fresh := now.Add(revalidate)
 	switch {
 	case err != nil:
 		var re *remoteError
 		if !errors.As(err, &re) {
-			re = &remoteError{http.StatusBadGateway, "the picture could not be fetched", "failed", err.Error()}
+			re = remoteFailed(said(err.Error()), true)
 		}
 		countRemoteFetch(re.result)
-		log.Printf("borgo: /_image: fetching %s: %s", u.forLog(), re.reason)
-		if old != nil && re.result != "not_found" && re.result != "not_image" && re.result != "too_large" && re.result != "refused" && !whole {
-			// the site is not answering: the picture had is kept a while
-			// longer rather than lost with it
+		log.Printf("borgo: /_image: fetching %s: %s", u.forLog(), said(re.reason))
+		if old == nil && re.result != "busy" {
+			r.missed(u.hostport())
+		}
+		// the site is not answering: the picture had is kept a while longer
+		// rather than lost with it - while it is the site that is down, not
+		// the site that says no, and not past a day from the last time it
+		// vouched for the picture
+		if old != nil && !whole && re.down && now.Before(old.validated.Add(revalidate+remoteStaleMax)) {
 			r.mu.Lock()
 			old.fresh = now.Add(remoteStaleFor)
 			r.mu.Unlock()
 			fl.rec, fl.err = old, nil
 			return old, nil, nil
+		}
+		if old != nil && !whole && r.cache != nil {
+			// what was made of it goes with it
+			r.cache.forget(imageTag(src))
 		}
 		r.mu.Lock()
 		delete(r.records, src)
@@ -873,14 +1151,14 @@ func (r *remoteImages) refresh(ctx context.Context, src string, u remoteURL, who
 	case same:
 		countRemoteFetch("not_modified")
 		r.mu.Lock()
-		old.fresh = fresh
+		old.fresh, old.validated = fresh, now
 		r.mu.Unlock()
 		fl.rec, fl.err = old, nil
 		return old, nil, nil
 	}
 	countRemoteFetch("ok")
 	remoteFetchBytes.Add(int64(len(data)))
-	rec := &remoteRecord{version: remoteVersion(data), etag: newEtag, fetched: now, fresh: fresh}
+	rec := &remoteRecord{version: remoteVersion(data), etag: newEtag, fetched: now, fresh: fresh, validated: now}
 	if old != nil && old.version == rec.version {
 		// the same picture: the time it was first had stays, and with it the
 		// Last-Modified its sizes are answered with
@@ -912,9 +1190,6 @@ func (r *remoteImages) forget(src string) {
 	delete(r.failures, src)
 	r.mu.Unlock()
 }
-
-// keep url imported where only its errors are named
-var _ = url.Parse
 
 // announce says, once at boot, what of the list is not honoured here
 func (r *remoteImages) announce() {
