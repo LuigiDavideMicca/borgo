@@ -477,7 +477,7 @@ func (h *wsRelay) joinIfJudged(c *wsConn, r *http.Request, topics []string, judg
 	session, _ := sessionData(r)
 	payer := ""
 	if claims != nil {
-		payer = replayPayer(who, r)
+		payer = replayPayer(name, r)
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()

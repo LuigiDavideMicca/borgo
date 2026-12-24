@@ -930,3 +930,56 @@ func TestAReaderKeyThatPanicsLetsNothingResume(t *testing.T) {
 		t.Fatalf("said %d times: %s", n, logged.String())
 	}
 }
+
+// N10 of the second security review: what a reader is replayed in a minute
+// was counted for its session, and an account signs in as often as it likes
+// - each session had a minute of its own. Where the app names accounts
+// (ReaderKey), the minute is the account's
+func TestTheReplayOfAMinuteIsTheAccountsWhereAKeyIsDeclared(t *testing.T) {
+	resetTopicChecks(t)
+	t.Setenv("SESSION_SECRET", checkSecret)
+	keepWith(t, "room:*", KeepOptions{Events: 64, For: time.Minute, Bytes: keepMostBytes})
+	CanSubscribe(admitAll)
+	readerKeyed(t, func(s testSession) string { return s.User })
+	relay, base := startRelay(t, func(r *wsRelay) { r.opts.dev = false })
+	born(relay, "room:1")
+	as := func(cookie *http.Cookie, query string) *wsPeer {
+		return dialWSRaw(t, base, relayRequest(query, "http://app.test", "Sec-WebSocket-Version: 13\r\nCookie: "+cookie.Name+"="+cookie.Value+"\r\n"))
+	}
+	// one account, signed in thirty times; and somebody else
+	var sessions []*http.Cookie
+	var entries []string
+	for i := 0; i < 31; i++ {
+		who := testSession{User: "mallory", Role: fmt.Sprint("session ", i)}
+		if i == 30 {
+			who = testSession{User: "ada"}
+		}
+		cookie := setAndExtract(t, who, time.Hour)
+		p := as(cookie, "topics=room:1&resume=0")
+		sessions, entries = append(sessions, cookie), append(entries, at(0, p.joined("room:1")))
+		p.conn.Close()
+	}
+	big := strings.Repeat("x", 100<<10)
+	for j := 0; j < 4; j++ {
+		if err := relay.publishEvent("room:1", "message", big); err != nil {
+			t.Fatal(err)
+		}
+	}
+	replayed := keepStats.replayedBytes.Load()
+	recovered := 0
+	for i := 0; i < 30; i++ {
+		p := as(sessions[i], "topics=room:1&resume="+entries[i])
+		if p.joined("room:1").Recovered {
+			recovered++
+		}
+		p.conn.Close()
+	}
+	if got := keepStats.replayedBytes.Load() - replayed; recovered == 30 || got > replayAMinuteBytes {
+		t.Fatalf("one account was replayed %d bytes over %d of its 30 sessions (a minute gives a reader %d)", got, recovered, replayAMinuteBytes)
+	}
+	p := as(sessions[30], "topics=room:1&resume="+entries[30])
+	if !p.joined("room:1").Recovered {
+		t.Fatal("another account pays for it")
+	}
+	p.conn.Close()
+}

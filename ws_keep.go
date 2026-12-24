@@ -1161,9 +1161,14 @@ type replayed struct{ frames, bytes int }
 
 // replayPayer is who a replay is counted for: the reader, or the address of
 // a socket whose reader is nobody
-func replayPayer(who string, r *http.Request) string {
-	if strings.HasPrefix(who, readerPrefix) {
-		return who
+//
+// A reader is the name its marks are filed under: the account, where the
+// app names accounts with ReaderKey, and the session otherwise. Counted by
+// the session alone, an account had a minute for each time it signed in
+// (N10 of the second security review) - which, without a key, it still has
+func replayPayer(name string, r *http.Request) string {
+	if named(name) {
+		return name
 	}
 	return "client:" + ByClient(r)
 }

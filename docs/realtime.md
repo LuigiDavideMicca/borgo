@@ -337,11 +337,17 @@ Everything kept is in memory, in the process, and gone when it exits.
 | Kept topics nobody holds, of the process | 10,000 | `BORGO_REALTIME_KEEP_TOPICS` (`0` for no bound) |
 | Readers whose tokens were ended, remembered for a day each | 65,536 | `BORGO_REALTIME_KEEP_READERS` (`0` for no bound); past it a revocation cuts the topics of the sockets it closes, for everybody |
 | What the replays of one handshake carry, whatever its topics | 2 MiB and 8192 events | half of what a socket may have unread |
-| What one reader is replayed in a minute, over all its handshakes | 8 MiB and 32768 events | four full handshakes; a reader is a session, or an address where the handshake carried none |
+| What one reader is replayed in a minute, over all its handshakes | 8 MiB and 32768 events | four full handshakes; a reader is an account where `borgo.ReaderKey` names one, a session otherwise, and an address where the handshake carried no session |
 
 What is counted for an event is its frame and the 40 bytes of its place in the history, in a topic's bytes and in the process's; a history that holds no event holds no memory but its name. An event larger than its topic may keep is delivered and numbered, and empties the history: the next resume is told it did not recover. Past the bytes of the process, the largest histories are emptied first - of those about one size, the longest without an event - so an account that fills the topics it may write to loses its own before a quiet room loses anything. The number of topics bounds the histories nobody holds - the ones a reader that lost its connection is about to come back for: past it the longest quiet goes. A topic a socket holds is never dropped, since its numbers would start again under it, and is not counted: the sockets bound those. A resume that would carry more than one handshake may is not recovered. A subscriber too slow for its queue is closed as before, and now comes back with its position.
 
 On `/metrics`: `borgo_ws_kept_topics` and `borgo_ws_kept_bytes`; `borgo_ws_resumes_total{result}`, by how each resume ended - `recovered`, `too_old`, `epoch`, `token`, `cut`, `too_large` - which is the measure of whether the bounds fit the app (many `too_old`: a larger `Events` or a longer `For`); `borgo_ws_replayed_events_total` and `borgo_ws_replayed_bytes_total`; `borgo_ws_kept_evicted_topics_total` and `borgo_ws_kept_evicted_bytes_total`; `borgo_ws_revocations_widened_total`, the revocations that cut a whole topic because they could not be kept for one reader.
+
+Who shares the minute's replay is worth knowing before it surprises somebody:
+
+- **With `borgo.ReaderKey`** it is the account's, over all its sessions and devices: ten tabs that come back together share 8 MiB, and those past it are told `recovered: false` and refetch.
+- **Without a key** it is the session's, and an account that signs in again has a new one: there, the bound that holds is the handshake limit of the address.
+- **With no borgo session** - an app whose `CanSubscribe` reads something else - it is the address's, as `ByClient` counts one: a `/64` for IPv6, and whatever a trusted proxy says in `X-Forwarded-For`. Everybody behind one NAT, or behind a proxy that is not listed as trusted, shares one 8 MiB a minute, and any of them can spend it by resuming one old position four times: the others refetch. Nothing is lost, but for such an app with many readers behind one address the replay is not something to count on.
 
 ### What it does not do
 
