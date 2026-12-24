@@ -231,10 +231,17 @@ func takeConnection(h http.Hijacker, t *taking) (net.Conn, *bufio.ReadWriter, er
 		}
 		leave = func() { share(); all() }
 	}
+	// given back however the call below ends without a connection: net/http
+	// panics when it is asked after the handler returned
+	taken := false
+	defer func() {
+		if !taken {
+			hijackedConns.release()
+			leave()
+		}
+	}()
 	conn, rw, err := h.Hijack()
 	if err != nil {
-		hijackedConns.release()
-		leave()
 		if errors.Is(err, http.ErrNotSupported) {
 			hijacks.unsupported.Add(1)
 		} else {
@@ -243,6 +250,7 @@ func takeConnection(h http.Hijacker, t *taking) (net.Conn, *bufio.ReadWriter, er
 		}
 		return nil, nil, err
 	}
+	taken = true
 	hijacks.ok.Add(1)
 	held := &hijackedConn{Conn: conn, leave: leave}
 	// a connection dropped without Close gives its place back when it is

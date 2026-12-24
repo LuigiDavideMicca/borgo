@@ -303,3 +303,33 @@ func TestAnUpgradeThroughAProxyIsNotAHandlersHijack(t *testing.T) {
 		conn.Close()
 	}
 }
+
+// L2: net/http panics when Hijack is called after the handler returned. The
+// place taken for the attempt comes back all the same.
+func TestAHijackThatPanicsInNetHTTPLeaksNoPlace(t *testing.T) {
+	resetHijacks(t)
+	late := make(chan http.ResponseWriter, 1)
+	// the mirror's chain: no gzip writer, no recovery writer
+	srv := httptest.NewServer(observeRequests(nil, false, observation{}, progressDeadlines(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		late <- w
+	}))))
+	defer srv.Close()
+	res, err := http.Get(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	w := <-late
+	panicked := func() (v any) {
+		defer func() { v = recover() }()
+		Hijack(w)
+		return nil
+	}()
+	if panicked == nil {
+		t.Skip("this net/http returns from a Hijack after ServeHTTP finished: nothing to leak")
+	}
+	if held := hijackedConns.held.Load(); held != 0 {
+		t.Errorf("%d places are held after a Hijack that panicked", held)
+		hijackedConns.held.Store(0)
+	}
+}
