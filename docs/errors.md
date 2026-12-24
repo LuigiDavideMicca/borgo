@@ -132,7 +132,7 @@ A socket of the link could not be bound. Either a process already answers on it 
 
 ## BORGO_E3124
 
-`BORGO_INTERNAL_KEY_FILE` names a file that holds no usable key: it is missing or is not a regular file, it holds more than one line, the line is shorter than 32 bytes, or `BORGO_INTERNAL_KEY` is set to a different key beside it. The key is what each half checks on every request of the other, the same in both containers: `openssl rand -base64 48 > key`, mounted in both as a secret. At boot each half prints the first eight hex digits of the key's SHA-256, so that two halves holding different keys are read off two log lines. [Two containers](deploy.md#two-containers-the-split).
+`BORGO_INTERNAL_KEY_FILE` names a file that holds no usable key: `BORGO_LINK_DIR` is not set (the file is the link's alone: with both halves under one `borgo start` the key is minted at every boot, so unset the variable), or it is missing or is not a regular file, it holds more than one line, the line is shorter than 32 bytes, or `BORGO_INTERNAL_KEY` is set to a different key beside it. The key is what each half checks on every request of the other, the same in both containers: `openssl rand -base64 48 > key`, mounted in both as a secret. At boot each half prints the first eight hex digits of the key's SHA-256, so that two halves holding different keys are read off two log lines. [Two containers](deploy.md#two-containers-the-split).
 
 ## BORGO_E3125
 

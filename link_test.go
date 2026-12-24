@@ -134,6 +134,14 @@ func TestTheKeyOfTheLinkComesFromAFile(t *testing.T) {
 	t.Setenv("BORGO_INTERNAL_KEY", "")
 	// as a secret mount writes it: one line, a newline behind
 	t.Setenv("BORGO_INTERNAL_KEY_FILE", write("key", testInternalKey+"\r\n"))
+	// N6: the file is the link's. Without the directory the two halves are
+	// on loopback, where the supervisor mints a key per boot and nothing
+	// needs one that sits in a file for every user of the machine to read
+	t.Setenv("BORGO_LINK_DIR", "")
+	if key, err := internalKey(); key != "" || err == nil || !strings.Contains(err.Error(), "BORGO_E3124") || !strings.Contains(err.Error(), "BORGO_LINK_DIR") {
+		t.Fatalf("a key file with no link directory: %q, %v", key, err)
+	}
+	t.Setenv("BORGO_LINK_DIR", dir)
 	key, err := internalKey()
 	if err != nil || key != testInternalKey {
 		t.Fatalf("a key in a file: %q, %v", key, err)

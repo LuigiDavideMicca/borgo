@@ -80,6 +80,10 @@ export function internalKeyFromEnv(env: Env): string {
   const refuse = (why: string): never => {
     throw new Error(`borgo: BORGO_INTERNAL_KEY_FILE: ${file}: ${why} [BORGO_E3124]`);
   };
+  // the file is the link's alone (front.go internalKey has the reason)
+  if (!env.BORGO_LINK_DIR?.trim()) {
+    refuse("a key in a file is for two halves joined by BORGO_LINK_DIR, which is not set. With both halves under one borgo start the key is minted at every boot: unset the variable");
+  }
   let raw = "";
   try {
     const info = statSync(file);

@@ -84,6 +84,14 @@ func internalKey() (string, error) {
 	// the operator's, from a secret file, where the two halves are two
 	// containers and no supervisor mints one for both (link.go)
 	if file := os.Getenv("BORGO_INTERNAL_KEY_FILE"); file != "" {
+		// the file is the link's, and only the link's. Its mode is not
+		// asked about - a secret mount is 0444 by default in a container
+		// that holds one user - so it is not read where the halves talk on
+		// loopback and the machine may hold other users: there the
+		// supervisor mints a key per boot, and no file is needed
+		if strings.TrimSpace(os.Getenv("BORGO_LINK_DIR")) == "" {
+			return "", fmt.Errorf("borgo: BORGO_INTERNAL_KEY_FILE: %s: a key in a file is for two halves joined by BORGO_LINK_DIR, which is not set. With both halves under one borgo start the key is minted at every boot: unset the variable [BORGO_E3124]", file)
+		}
 		return keyFromFile(file)
 	}
 	key := os.Getenv("BORGO_INTERNAL_KEY")

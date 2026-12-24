@@ -82,10 +82,12 @@ describe("the key of the link", () => {
     const d = dir();
     writeFileSync(join(d, "key"), KEY + "\r\n");
     expect(internalKeyFromEnv({ BORGO_INTERNAL_KEY: KEY })).toBe(KEY);
-    expect(internalKeyFromEnv({ BORGO_INTERNAL_KEY_FILE: join(d, "key") })).toBe(KEY);
+    expect(internalKeyFromEnv({ BORGO_LINK_DIR: d, BORGO_INTERNAL_KEY_FILE: join(d, "key") })).toBe(KEY);
     // the same key twice is not two keys
-    expect(internalKeyFromEnv({ BORGO_INTERNAL_KEY: KEY, BORGO_INTERNAL_KEY_FILE: join(d, "key") })).toBe(KEY);
+    expect(internalKeyFromEnv({ BORGO_INTERNAL_KEY: KEY, BORGO_LINK_DIR: d, BORGO_INTERNAL_KEY_FILE: join(d, "key") })).toBe(KEY);
     expect(internalKeyFromEnv({})).toBe("");
+    // the file is the link's: with the halves on loopback the supervisor mints the key
+    expect(refusal(() => internalKeyFromEnv({ BORGO_INTERNAL_KEY_FILE: join(d, "key") }))).toMatch(/BORGO_LINK_DIR.*BORGO_E3124/);
   });
 
   test("a file that holds no usable key is refused, and never quoted", () => {
@@ -93,13 +95,13 @@ describe("the key of the link", () => {
     writeFileSync(join(d, "short"), "too-short\n");
     writeFileSync(join(d, "two"), `${KEY}\n${KEY}\n`);
     writeFileSync(join(d, "key"), KEY);
-    const short = refusal(() => internalKeyFromEnv({ BORGO_INTERNAL_KEY_FILE: join(d, "short") }));
+    const short = refusal(() => internalKeyFromEnv({ BORGO_LINK_DIR: d, BORGO_INTERNAL_KEY_FILE: join(d, "short") }));
     expect(short).toMatch(/32 bytes.*BORGO_E3124/);
     expect(short).not.toContain("too-short");
-    expect(refusal(() => internalKeyFromEnv({ BORGO_INTERNAL_KEY_FILE: join(d, "two") }))).toMatch(/one line.*BORGO_E3124/);
-    expect(refusal(() => internalKeyFromEnv({ BORGO_INTERNAL_KEY_FILE: join(d, "missing") }))).toMatch(/BORGO_E3124/);
-    expect(refusal(() => internalKeyFromEnv({ BORGO_INTERNAL_KEY_FILE: d }))).toMatch(/BORGO_E3124/);
-    const both = refusal(() => internalKeyFromEnv({ BORGO_INTERNAL_KEY_FILE: join(d, "key"), BORGO_INTERNAL_KEY: "another-key-another-key-another-key-0" }));
+    expect(refusal(() => internalKeyFromEnv({ BORGO_LINK_DIR: d, BORGO_INTERNAL_KEY_FILE: join(d, "two") }))).toMatch(/one line.*BORGO_E3124/);
+    expect(refusal(() => internalKeyFromEnv({ BORGO_LINK_DIR: d, BORGO_INTERNAL_KEY_FILE: join(d, "missing") }))).toMatch(/BORGO_E3124/);
+    expect(refusal(() => internalKeyFromEnv({ BORGO_LINK_DIR: d, BORGO_INTERNAL_KEY_FILE: d }))).toMatch(/BORGO_E3124/);
+    const both = refusal(() => internalKeyFromEnv({ BORGO_LINK_DIR: d, BORGO_INTERNAL_KEY_FILE: join(d, "key"), BORGO_INTERNAL_KEY: "another-key-another-key-another-key-0" }));
     expect(both).toMatch(/differ.*BORGO_E3124/);
     expect(both).not.toContain("another-key");
   });
