@@ -67,6 +67,7 @@ export const ERRORS: Record<string, ErrorEntry> = {
   BORGO_E6022: { where: "doctor", meaning: "A folder of pages/ starts with @: a slot since 2.0." },
   BORGO_E6023: { where: "doctor", meaning: "A page or a layout exports guard: run before its loaders since 2.0." },
   BORGO_E6024: { where: "doctor", meaning: "A package of packages.ts is built for a range of borgo this one is outside of." },
+  BORGO_E6025: { where: "doctor", meaning: "Packages write types under .borgo/packages/ and tsconfig.json does not include them." },
   // 7xxx: a //borgo:route directive borgogen cannot read
   BORGO_E7001: { where: "codegen", meaning: "A //borgo:route directive writes one attribute twice." },
   BORGO_E7002: { where: "codegen", meaning: "An attribute of a //borgo:route directive is not written the way it is read." },

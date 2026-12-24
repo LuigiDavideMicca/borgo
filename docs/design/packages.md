@@ -29,7 +29,7 @@ type PackageRecord = {
   head?: (ctx: { dev: boolean }) => PackageHeadTag[];
   style?: (css: string, ctx: { dev: boolean; file: string }) => string | Promise<string>;
   bundler?: ClientPlugin[];           // each with a filter
-  content?: Record<string, (ctx: { dev: boolean }) => PackageContentEntry[] | Promise<PackageContentEntry[]>>;
+  content?: Record<string, PackageCollection>; // a collection of content.ts, its dir or file inside the package
   sitemap?: (ctx) => SitemapEntry[];  feeds?: (ctx) => Record<string, Feed>;  llms?: (ctx) => LlmsLink[];
   types?: () => Record<string, string>;
   admin?: { label: string; href: string; role?: string }[];

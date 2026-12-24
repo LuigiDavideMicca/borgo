@@ -4,7 +4,7 @@
 // table, a chain of style transforms, bundler plugins for the client graph,
 // generated files under .borgo/, and the lines the build prints so that what
 // a package adds is read before it is shipped.
-import { terminalSafe } from "./packages-conventions";
+import { createdConventionLines, terminalSafe } from "./packages-conventions";
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -726,7 +726,7 @@ export function readGoPackages(appDir = process.cwd()): GoPackage[] | null {
 // What each package adds, one block per package, in list order: what a
 // review of a build log reads. A Go package no line of packages.ts names is
 // listed too: it is mounted all the same
-export function packageLines(read: PackagesFile, readGo: readonly GoPackage[] | null): string[] {
+export function packageLines(read: PackagesFile, readGo: readonly GoPackage[] | null, appDir = process.cwd()): string[] {
   // every string here was chosen by a package: none reaches the terminal with
   // an escape, a carriage return or a control character in it
   const safe = <T>(value: T): T =>
@@ -769,6 +769,8 @@ export function packageLines(read: PackagesFile, readGo: readonly GoPackage[] | 
     if (commands.length) row("commands", commands.map((command) => `borgo ${name} ${command}`).join(", "));
     if (pkg?.agents) row("agents", "a block of AGENTS.md");
   }
+  // a convention the app has no file for, made by the packages
+  lines.push(...createdConventionLines(file.packages, appDir));
   if (names.length) {
     lines.push(
       `      ${c.dim(`accepted in ${"packages.lock.json"} ${g.dot} a package is code the app runs with the app's rights: these lines say what it declares, and the checks behind them are advisory, not a sandbox`)}`,

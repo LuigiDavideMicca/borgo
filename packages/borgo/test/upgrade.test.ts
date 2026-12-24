@@ -297,6 +297,34 @@ describe("2.0/tailwind-package", () => {
   });
 });
 
+describe("2.0/registration-owners", () => {
+  const lines = async (files: Record<string, string>) => {
+    const root = mkdtempSync(join(tmpdir(), "borgo-upgrade-owners-"));
+    try {
+      for (const [file, text] of Object.entries({ "package.json": JSON.stringify({ name: "a", dependencies: { "borgo-framework": "^1.7.0" } }), "go.mod": "module example.com/app\n\ngo 1.24\n", ...files })) {
+        writeFileSync(join(root, file), text);
+      }
+      return ((await upgrade(root, { to: "2.0.0" })).steps.find((one) => one.id === "2.0/registration-owners")?.findings ?? []).map((f) => `${f.kind} ${f.file}:${f.line} ${f.message}`);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  };
+  const main = (imports: string, body = "") => `package main\n\nimport (\n\t"net/http"\n${imports}\n)\n\nfunc main() {\n${body}\t_ = http.StatusOK\n}\n`;
+
+  test("an import for its init() alone is named, with the line to write and the code of the refusal", async () => {
+    const found = await lines({ "main.go": main('\t_ "example.com/metrics/auto"\n\t_ "modernc.org/sqlite"\n\t_ "example.com/app/internal/boot"\n\t_ "embed"') });
+    expect(found).toHaveLength(1);
+    expect(found[0]).toStartWith("confirm main.go:5 example.com/metrics/auto is imported for what its init() does");
+    expect(found[0]).toContain('borgo.AllowRegistrations("example.com/metrics/auto")');
+    expect(found[0]).toContain("BORGO_E8067");
+  }, 180_000);
+
+  test("an app that already allows one, and an app with no such import, are asked nothing", async () => {
+    expect(await lines({ "main.go": main('\t_ "example.com/metrics/auto"', '\tborgo.AllowRegistrations("example.com/metrics/auto")\n') })).toEqual([]);
+    expect(await lines({ "main.go": main('\t_ "github.com/lib/pq"') })).toEqual([]);
+  }, 180_000);
+});
+
 describe("2.0/package-types", () => {
   const TSCONFIG = `{\n  "include": ["**/*", ".borgo/api-types.d.ts"]\n}\n`;
   const app = (files: Record<string, string>) => {

@@ -131,7 +131,7 @@ Four packages beside the core, each to import or not: the root package imports n
 
 ### Packages
 
-New in 2.0, and provisional: [packages](packages.md) - a `packages.ts` at the app root that lists code written elsewhere, each package adding pages under a mount, settings, accepted additions to the policy, head tags, and a Go half mounted in `main.go` with `pkg.Mount(borgo.Under("/api/name"), options)`. An app that lists none is unchanged, with four exceptions:
+New in 2.0, and provisional: [packages](packages.md) - a `packages.ts` at the app root that lists code written elsewhere, each package adding pages under a mount, settings, accepted additions to the policy, head tags, and a Go half mounted in `main.go` with `pkg.Mount(borgo.Under("/api/name"), options)`. An app that lists none is unchanged, with five exceptions:
 
 - **Tailwind is a package the app lists.** A `style.css` that imports `"tailwindcss"` is compiled by `tailwind()` of `borgo-framework/tailwind`, named in `packages.ts`; without that line the build stops and prints the file to write ([BORGO_E8015](errors.md#borgo_e8015)). `bunx borgo upgrade --write` writes `packages.ts` for an app that has none, and `packages.lock.json` beside it (step `2.0/tailwind-package`); in an app that has one it says where to add the line. `bunx create-borgo --tailwind` writes both files.
 - **What the app accepts of its packages is a file, `packages.lock.json`.** The build compares it with what the listed packages add and stops on any difference ([BORGO_E8012](errors.md#borgo_e8012)): after adding a package, updating one, or adding the Tailwind line by hand, run `bunx borgo packages accept` and commit the file. [What the app accepts](packages.md#what-the-app-accepts).
@@ -142,6 +142,9 @@ New in 2.0, and provisional: [packages](packages.md) - a `packages.ts` at the ap
 
 - **`borgo build --json` and `borgo routes --json` gain a `packages` key**, the build's block as data; `version` stays `1` in both. A reader that lists the keys it expects gains one to expect.
 - **`borgo <package> <command>` needs a build on record.** The word is looked for among the names `borgo build` or `borgo dev` wrote to `.borgo/`, read as data; `packages.ts` is imported for a word that is one of them and for no other.
+
+- **A dependency cannot register with borgo by being imported.** In 1.x any Go package could call `borgo.Handle`, `HandleCrossSite`, `UseMiddleware`, `Export`, `Cron` or `Ready` - from its `init()`, without the app writing a line. 2.0 records who registered each thing and refuses to start when it was a package outside the app's own module that the app did not mount ([BORGO_E8067](errors.md#borgo_e8067), naming the package, its file and line). What to do: for a dependency that registers on purpose, add `borgo.AllowRegistrations("example.com/dep")` in `main()`, before `borgo.Serve`; for one written as a package, mount it. The step `2.0/registration-owners` names the imports made for their `init()` alone, and is closed with `bunx borgo upgrade --confirm 2.0/registration-owners` once the app starts. Code of the app's own module is unaffected. [Who registered what](packages.md#who-registered-what).
+- **A package's migration file is read against a list of allowed statements**, and package names are reserved more widely than in the first builds of this surface; neither concerns an app of 1.x, which had no packages.
 
 What to check after adding a package: the diff of `packages.lock.json`, the block `borgo build` prints for it, and `borgo doctor`, which fails on a package built for another borgo.
 

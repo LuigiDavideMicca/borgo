@@ -184,15 +184,15 @@ Each adds to a file the app may already have, after the app's own entries:
 
 | Field | Adds |
 |---|---|
-| `content` | data collections, named for the package (`analytics`, `analytics-notes`), read with [`content`](content.md) like the app's. Never merged into a collection the app has |
-| `sitemap` | entries of [`sitemap.xml`](sitemaps-and-feeds.md), in the app's own shape |
+| `content` | collections declared as in [`content.ts`](content.md) - `{ dir }` for Markdown, `{ file }` for data, with a schema - from a folder or a file inside the package, named for the package (`analytics`, `analytics-notes`). They go through the app's own content pipeline and are read with `content` like the app's. Never merged into a collection the app has |
+| `sitemap` | entries of [`sitemap.xml`](sitemaps-and-feeds.md), in the app's own shape. Addresses at the package's mount or under it, and no others |
 | `feeds` | feeds, under names of the package's |
 | `llms` | a section of [`llms.txt`](sitemaps-and-feeds.md), titled with the package's name |
-| `admin` | `{ label, href, role? }` entries, written to `.borgo/admin.gen.ts` for the app to draw where it wants: `import { admin } from "../.borgo/admin.gen"` |
-| `types` | `.d.ts` files, written under `.borgo/packages/<name>/`. The app's `tsconfig.json` names them, as it names the other generated types: `".borgo/packages/**/*.d.ts"` in `include` |
+| `admin` | `{ label, href, role? }` entries, written to `.borgo/admin.gen.ts` for the app to draw where it wants: `import { admin } from "../.borgo/admin.gen"`, handed to [`<PackagesAdmin entries={admin} roles={...} />`](api-reference.md) or drawn by the app's own code. The list is navigation; what guards an entry's page is the layouts above it |
+| `types` | `.d.ts` files, written under `.borgo/packages/<name>/`. The templates' `tsconfig.json` includes `".borgo/packages/**/*.d.ts"`; `borgo upgrade --write` adds it to an older app (step `2.0/package-types`) and `borgo doctor` fails without it ([BORGO_E6025](errors.md#borgo_e6025)) |
 | `agents` | a Markdown file, written into a block of the app's `AGENTS.md` between `<!-- borgo:packages:begin -->` and `<!-- borgo:packages:end -->` |
 
-The `sitemap`, `feeds` and `llms` entries are served when the app has the convention's file; a package adds to a sitemap, it does not create one.
+The `sitemap`, `feeds` and `llms` entries are added to the app's file when it has one. When it has none, **the package's presence creates the convention**, and the build's block says so in a line of its own: `/sitemap.xml` lists the packages' entries alone, each package's items are a feed at `/feeds/<package>.xml`, and `/llms.txt` is titled with the app's `package.json` name. They are served where the app has an origin to write addresses under (`BORGO_ORIGIN`, `i18n.ts` or `sites.ts`); without one nothing is served, and the boot says what to set.
 
 ## Dev panels
 
@@ -200,7 +200,7 @@ The `sitemap`, `feeds` and `llms` entries are served when the app has the conven
 dev: { panels: [{ id: "analytics", title: "Views", entry: new URL("./panel.ts", import.meta.url) }] }
 ```
 
-Under `borgo dev` alone, a corner of the page lists the packages' panels; a panel's module is loaded when its tab is opened and draws into a shadow root: `export default (root: HTMLElement, panel: { id, title }) => void`. A production build has neither the script nor the modules.
+Under `borgo dev` alone, the packages' panels are tabs of [the dev tools' bar](dev-experience.md#the-dev-tools-bar-and-the-panels-of-packages), a collapsed `borgo` button in a corner of every page; a panel's module is loaded when its tab is opened and draws into a shadow root: `export default (root: HTMLElement, panel: { id, title }) => void`. The list and the modules are served to the developer alone - the caller the Go front states is on the loopback and unproxied, holding the page's dev token - like the other dev tools. A production build has neither the script nor the modules.
 
 ## Commands
 
@@ -211,7 +211,7 @@ bunx borgo analytics where     # a TypeScript command, from the record's `comman
 bunx borgo analytics prune     # a Go command, registered with m.Command
 ```
 
-A TypeScript command is `(args) => number | void`, run in the CLI's process. A Go command runs in the app's own binary, built and started as `./app package analytics prune`, which `main.go` hands to `borgo.PackageCommand`. A name borgo uses for a command of its own is not a package's name. An unknown command lists the ones there are ([BORGO_E8016](errors.md#borgo_e8016)).
+A TypeScript command is `(args) => number | void`, run in the CLI's process. A Go command runs in the app's own binary, built and started as `./app package analytics prune`, which `main.go` hands to `borgo.PackageCommand`. A name borgo uses for a command of its own is not a package's name. The word after `borgo` is looked up in `.borgo/packages.json`, the record of the last build: a package's command needs a build on record, and `packages.ts` is imported only for a word that names a listed package. An unknown command lists the ones there are ([BORGO_E8016](errors.md#borgo_e8016)).
 
 ## The Go half
 

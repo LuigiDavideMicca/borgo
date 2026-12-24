@@ -1785,7 +1785,7 @@ export function packagesReport(dir = process.cwd()): string[] {
   const file = readPackagesFile(dir);
   const go = readGoPackages(dir);
   if (!file && !go?.length) return [];
-  return packageLines(file ?? { version: 1, borgo: "", packages: [] }, go);
+  return packageLines(file ?? { version: 1, borgo: "", packages: [] }, go, dir);
 }
 
 export type Asset = { path: string; kind: "entry-point" | "chunk" | string; size: number };

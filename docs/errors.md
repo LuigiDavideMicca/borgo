@@ -210,6 +210,10 @@ A page or a layout exports `guard`. A note: since 2.0 it runs before the loaders
 
 A package of packages.ts is built for a range of borgo this one is outside of. `borgo doctor` read packages.ts and one of its packages declares a `borgo` range that does not hold this version. Install a version of the package made for this borgo, or take its line out of packages.ts. The same package stops `borgo build` with [BORGO_E8011](#borgo_e8011). [Packages](packages.md#versions).
 
+## BORGO_E6025
+
+Packages write types under .borgo/packages/ and tsconfig.json does not include them. A package's `.d.ts` files are written to `.borgo/packages/<name>/`, and TypeScript reads them when `tsconfig.json` has `".borgo/packages/**/*.d.ts"` in `include`, as the templates do since 2.0. `bunx borgo upgrade --write` adds the line (step `2.0/package-types`). [Packages](packages.md#entries-in-the-apps-conventions).
+
 ## BORGO_E7001
 
 A `//borgo:route` directive writes one attribute twice, as two `limit=`. Keep one. [Typed bridge](typed-bridge.md).
