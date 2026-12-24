@@ -56,7 +56,7 @@ import { THEME_PATH, holdSettings, lookFromCookie, themeFromCookie, themeRules, 
 import { answerThemePost } from "./theme-server";
 import { overlayHtml } from "./overlay";
 import { answerForDoor, decidePage, resolvePageMiddleware } from "./page-middleware";
-import { NOT_FOUND_HEADER, canonicalPath, makeRouteBoundary, matchRoute, safeDecode, trimTrailingSlashes, splitLayoutData, type Head, type Route, type RouteParamValues } from "./router";
+import { NOT_FOUND_HEADER, canonicalPath, compileRoutes, makeRouteBoundary, safeDecode, trimTrailingSlashes, splitLayoutData, type Head, type Route, type RouteParamValues } from "./router";
 import {
   answerNotFound,
   csrfRejects,
@@ -772,6 +772,8 @@ export async function serve({
   // named here, once, in the process that imports the page module
   // under localePrefix "never" a page is in the language of its request: one
   // copy for everybody would be one language for everybody
+  // which page an address is: the table read once, not walked per request
+  const matchPage = compileRoutes(routes);
   const perRequest = i18n?.localePrefix === "never" ? new Set<unknown>(routes) : null;
   // with theme.ts every page is kept in one copy per theme, and per language
   // when it has several: the front is told which entries are pages, and the
@@ -950,7 +952,7 @@ export async function serve({
     }
 
     if (req.method === "POST") {
-      const target = matchRoute(pathname, routes);
+      const target = matchPage(pathname);
       const answered = await runAction(req, target, actionOptions);
       if (answered) return answered;
     }
@@ -960,7 +962,7 @@ export async function serve({
       return new Response("method not allowed", { status: 405, headers: { Allow: "GET, HEAD" } });
     }
 
-    const matched = matchRoute(pathname, routes);
+    const matched = matchPage(pathname);
     const wantsProps = url.searchParams.get("__borgo") === "props";
 
     // i18n.ts's detect: an address with no language in it, which no page of

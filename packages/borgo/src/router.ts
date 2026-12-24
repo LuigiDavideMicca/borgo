@@ -614,6 +614,101 @@ export function matchRoute<R extends { pattern: string; fixed?: Record<string, s
   return null;
 }
 
+// The table read once, for whoever asks it on every request: the render
+// service. Which route answers is matchRoute's to say - the first in the
+// table's order whose pattern the path matches - and this answers the same
+// for every address, without walking the table: the property test in
+// test/router-compiled.test.ts holds the two against each other.
+//
+// A route with no param is found by its address in a map. The others are kept
+// by their number of segments and by their first segment where that is
+// text - /tasks/:id is asked only by an address under /tasks - in the
+// table's order, with the catch-alls that could reach that depth among
+// them; they are tried up to the place of the static route found, since an
+// earlier one that matches is the answer. isr.go's routeTable is the same
+// idea on the Go side.
+//
+// The table is read when this is called: one that changes afterwards wants
+// a new call.
+export function compileRoutes<R extends { pattern: string; fixed?: Record<string, string> }>(
+  routes: readonly R[],
+): (pathname: string) => { route: R; params: RouteParamValues } | null {
+  const shapesOf = routes.map((route) => shapeOf(route.pattern));
+  // the address of each static route -> its place in the table, the first to claim it
+  const statics = new Map<string, number>();
+  // the others: fixed-length ones by their length, and the catch-alls
+  const byLength = new Map<number, number[]>();
+  const rests: number[] = [];
+  shapesOf.forEach((shape, i) => {
+    const pattern = routes[i]!.pattern;
+    // a "%" in a page's name is matched as the scan matches it, not by the map:
+    // the map is asked the decoded address
+    const isStatic = !shape.rest && !pattern.includes("%") && shape.fixed.every((segment) => !segment.startsWith(":"));
+    if (isStatic) {
+      if (!statics.has(pattern)) statics.set(pattern, i);
+    } else if (shape.rest) rests.push(i);
+    else byLength.set(shape.fixed.length, [...(byLength.get(shape.fixed.length) ?? []), i]);
+  });
+  // per number of segments of an address: the routes that could match it, in the table's order
+  const byDepth = new Map<number, number[]>();
+  const all = (length: number) => {
+    let list = byDepth.get(length);
+    if (!list) {
+      list = [...(byLength.get(length) ?? []), ...rests.filter((i) => shapesOf[i]!.fixed.length <= length)].sort((a, b) => a - b);
+      byDepth.set(length, list);
+    }
+    return list;
+  };
+  // the first segments that are text in a route with a param: the only ones
+  // a list is kept for, so that no address makes this grow
+  const firsts = new Set<string>();
+  shapesOf.forEach((shape, i) => {
+    const first = shape.fixed[1];
+    if (first !== undefined && !first.startsWith(":") && !statics.has(routes[i]!.pattern)) firsts.add(first);
+  });
+  // of those, the ones an address with this first segment could match: the
+  // routes that start with it, and the ones that start with a param or are
+  // a catch-all of the root. "" is every other first segment
+  const byFirst = new Map<string, number[]>();
+  const candidatesFor = (length: number, first: string | undefined) => {
+    // an encoded segment is compared decoded: asked of the whole depth
+    if (first === undefined || first.includes("%")) return all(length);
+    const known = firsts.has(first) ? first : "";
+    const key = `${length}/${known}`;
+    let list = byFirst.get(key);
+    if (!list) {
+      list = all(length).filter((i) => {
+        const own = shapesOf[i]!.fixed[1];
+        // a text first segment with a "%" in it is matched as the scan does: everywhere
+        return own === undefined || own.startsWith(":") || own.includes("%") || own === known;
+      });
+      byFirst.set(key, list);
+    }
+    return list;
+  };
+  const found = (i: number, params: RouteParamValues) => {
+    const route = routes[i]!;
+    return { route, params: route.fixed ? { ...route.fixed, ...params } : params };
+  };
+  return (pathname) => {
+    const path = trimTrailingSlashes(pathname) || "/";
+    const segments = path.split("/");
+    let at = statics.get(path);
+    if (at === undefined && path.includes("%")) {
+      // /citt%C3%A0 is /città's address too. A segment that decodes to one
+      // with a slash in it makes a longer address, which the count refuses
+      at = statics.get(segments.map((segment) => (segment.includes("%") ? safeDecode(segment) : segment)).join("/"));
+      if (at !== undefined && shapesOf[at]!.fixed.length !== segments.length) at = undefined;
+    }
+    for (const i of candidatesFor(segments.length, segments[1])) {
+      if (at !== undefined && i > at) break;
+      const params = matchPattern(shapesOf[i]!, segments);
+      if (params) return found(i, params);
+    }
+    return at === undefined ? null : found(at, {});
+  };
+}
+
 // t() of a page without messages: every key is said as itself, as t() says a
 // key its messages do not have
 const noMessages: Translate = Object.assign((key: string) => key, { raw: () => undefined, rich: (key: string) => key, has: () => false });
