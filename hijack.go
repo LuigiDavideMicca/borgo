@@ -499,8 +499,13 @@ func (w *recoverWriter) ReadFrom(src io.Reader) (int64, error) {
 		return copyThrough(w, src)
 	}
 	w.commit()
-	w.wrote = true
-	return below.ReadFrom(src)
+	n, err := below.ReadFrom(src)
+	// only what reached the writer underneath began the response: an empty
+	// file puts nothing there, and a panic after it is still answered 500
+	if n > 0 {
+		w.wrote = true
+	}
+	return n, err
 }
 
 // Hijack takes the connection, by the guard of hijack.go.

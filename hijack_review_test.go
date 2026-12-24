@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -331,5 +333,38 @@ func TestAHijackThatPanicsInNetHTTPLeaksNoPlace(t *testing.T) {
 	if held := hijackedConns.held.Load(); held != 0 {
 		t.Errorf("%d places are held after a Hijack that panicked", held)
 		hijackedConns.held.Store(0)
+	}
+}
+
+// L3: an empty file handed to the kernel's copy puts nothing on the wire, so
+// a panic after it is still answered 500
+func TestAnEmptyFileThenAPanicIsStillA500(t *testing.T) {
+	quietLog(t)
+	empty := filepath.Join(t.TempDir(), "empty.bin")
+	if err := os.WriteFile(empty, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// the recovery writer with no gzip writer above it: the app's middleware
+	srv := httptest.NewServer(recoverMiddleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		f, err := os.Open(empty)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer f.Close()
+		// the file itself, as http.ServeContent hands one over: io.Copy
+		// would wrap it first
+		w.(io.ReaderFrom).ReadFrom(f)
+		panic("after an empty file")
+	})))
+	defer srv.Close()
+	res, err := http.Get(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(res.Body)
+	res.Body.Close()
+	if res.StatusCode != http.StatusInternalServerError || !strings.Contains(string(body), "internal server error") {
+		t.Errorf("answered %d %q, want the 500", res.StatusCode, body)
 	}
 }
