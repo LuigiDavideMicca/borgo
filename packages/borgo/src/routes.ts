@@ -27,6 +27,7 @@ import { isrPolicyTable } from "./isr";
 import { resolvePageMiddleware } from "./page-middleware";
 import { slotFolder, type HydrateMode, type Route } from "./router";
 import type { AssetNames } from "./util";
+import { packagesData, type PackageReport } from "./packages-report";
 
 export const ROUTES_VERSION = 1;
 
@@ -124,6 +125,9 @@ export type RoutesReport = {
   // null: no .borgo/api-routes.json, or one written in a shape this borgo does not know
   api: ApiRow[] | null;
   clientEntries: ClientEntryRow[];
+  // (2.0) what each package adds, as the build on record wrote it down: the
+  // pages above say their package by their file, this says the rest
+  packages: PackageReport[];
   middleware: {
     // matcher null: the file has none, and covers every address
     pages: { file: "middleware.ts"; matcher: string[] | null } | null;
@@ -133,6 +137,7 @@ export type RoutesReport = {
 };
 
 export type RoutesInput = {
+  packages?: readonly PackageReport[];
   routes: Route[];
   notFound: Route | null;
   // the module of middleware.ts, or null
@@ -352,6 +357,7 @@ export function routeTable(input: RoutesInput): RoutesReport {
       : null,
     api,
     clientEntries,
+    packages: [...(input.packages ?? [])],
     middleware: {
       pages: pageMw ? { file: "middleware.ts", matcher: Array.isArray(matcher) ? (matcher as string[]) : null } : null,
       api: goCover ? { file: "api/middleware.go", matcher: goCover.matcher, ...(goCover.unread ? { unread: true as const } : {}) } : null,
@@ -555,6 +561,7 @@ export async function routesCommand(argv: readonly string[], dir = process.cwd()
       preloads: readModulePreloads(),
       assetNames: readAssetNames(),
       clientEntries: readBuildClientEntries(),
+      packages: packagesData(),
       buildMode: readBuildMode().mode,
       size,
     });

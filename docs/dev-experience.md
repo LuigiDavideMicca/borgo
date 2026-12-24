@@ -155,6 +155,20 @@ Where the session is, is in `.borgo/dev.json`, written when `borgo dev` starts a
 
 A session that was killed leaves the file behind: `pid` says whether it is alive. `secret` is new for each session and is what `errors.json` is read with; the file is written for its owner alone (mode `0600`) where the system has such a thing, and `.borgo/` is ignored by git.
 
+### The dev tools' bar, and the panels of packages
+
+A [package](packages.md#dev-panels) can add a panel to `borgo dev`. In an app whose packages add one, every page of the developer's carries a small `borgo` button in its lower right corner - closed until it is pressed, and absent from an app without panels. Pressed, it shows one tab per panel, by the title the package gave it; a panel's module is asked for when its tab is first opened, and is drawn in a shadow root of its own, inside the bar's, so the styles of a panel, of the bar and of the page never meet.
+
+Nothing of it is among the public assets. The build writes each panel's module and the list of them to `.borgo/dev-panels/`, a production build removes the folder, and three addresses serve them under `borgo dev` alone:
+
+| Address | Answers |
+| --- | --- |
+| `GET /__borgo/dev/panels.js` | the bar: borgo's own script, the same for every app, with no word of a package in it |
+| `GET /__borgo/dev/panels.json` | `{ version: 1, panels: [{ id, title, package, src }] }`, to a request that carries the page's token in `X-Borgo-Dev` |
+| `GET /__borgo/dev/panels/<id>.js?k=…` | a panel's module, by the address the list gave for it: `k` is made from the session's token and the panel's id, and says nothing of the token |
+
+All three answer the caller [the other dev tools answer](#who-may-ask) and nobody else: a phone on the same network, a page of another site, a visitor through a tunnel are told `403`, whatever `BORGO_HOST` the session listens on. A panel is a package's code running in the developer's browser, on the app's origin: it is in the build's block (`dev  panel <id>`), and it is never served by `borgo start`.
+
 ### Who may ask
 
 The overlay has three addresses - `errors.json`, `error` (the browser's report) and `open` (the editor) - and they exist under `borgo dev` only: in production every `/__borgo/` address is a `404`, and no production bundle carries any of the overlay. Under `borgo dev` they answer the developer, and the developer is all of this at once:
@@ -206,6 +220,7 @@ Nineteen checks, in three groups. A check that has nothing to say about your app
 | social cards | project | a page or a `_layout.tsx` exports `card` and `satori` or `@resvg/resvg-wasm` is not installed: the boot refuses |
 | write access | project | `.borgo`, `public/assets` or `dist` not writable — a read-only checkout, a synced folder, an antivirus |
 | playwright | project | playwright is a dependency but no browsers are installed |
+| package types | project | (2.0) packages write types under `.borgo/packages/` and `tsconfig.json` does not include them ([BORGO_E6025](errors.md#borgo_e6025)): `borgo upgrade --write` adds `".borgo/packages/**/*.d.ts"` |
 
 Every failing check prints its one-line fix. The exit code is 1 when a *real* check fails, so you can gate a script on it; the informational ones print a note in blue and are deliberately kept out of it, because not having Docker on a laptop is not a broken environment. On Windows it reads `netstat` by row shape rather than by the English word `LISTENING`, so it still names the process holding a port on a localized system.
 
@@ -293,6 +308,7 @@ The command builds nothing. It reads what `borgo build`, or a `borgo dev` sessio
     pages: { file: "middleware.ts", matcher: string[] | null } | null,
     api: { file: "api/middleware.go", matcher: string[] | null, unread?: true } | null,
   },
+  packages: Array<PackageReport>,      // what each package adds: the shape under borgo build --json
 }
 ```
 
@@ -455,11 +471,46 @@ Flags:
     preloaded?: true,         // a font the document preloads
   }>,
   binary: { file: string, bytes: number },   // the Go front, "dist/api"
+  packages: Array<PackageReport>,            // what each package adds; [] without packages
 }
 
 // a build that failed, with exit 1
 { version: 1, ok: false, step: "toolchain" | "codegen" | "bundle" | "go", error: string }
 ```
+
+`packages` is the block the table prints for [packages](packages.md), as data, read from what the build wrote down - `.borgo/packages.json` and, for the Go half, `.borgo/api-packages.json`. `borgo routes --json` carries the same list under the same key:
+
+```text
+PackageReport = {
+  name: string,
+  listed: boolean,                 // false: mounted in main.go, named by no line of packages.ts
+  version?: string,
+  borgo?: string,                  // the range of borgo it says it is for
+  mount?: string, layout?: "own" | "app",
+  pages: Array<{ path: string, file: string }>,
+  settings: string[],              // the names it adds to the env schema
+  csp: Record<string, string[]>,   // what it adds to the policy, by directive
+  head: Array<object>,             // its tags in every document's head, as written
+  style: boolean,                  // it transforms the app's stylesheet
+  bundler: string[],               // the names of its plugins, which run on client modules alone
+  content: string[],               // the collections it adds
+  adds: Array<"sitemap" | "feeds" | "llms">,    // the conventions it adds entries to
+  makes: Array<"sitemap" | "feeds" | "llms">,   // of those, the ones the app has no file for: served because of packages
+  types: string[],                 // under .borgo/packages/<name>/
+  admin: Array<{ label: string, href: string, role?: string }>,
+  panels: Array<{ id: string, title: string }>,
+  commands: string[],              // borgo <name> <command>, of both halves
+  agents: boolean,                 // it adds a block to AGENTS.md
+  go: {                            // its Go half as borgogen read it; null without one
+    module?: string, prefix?: string,
+    routes: string[], exports: string[], tables: string[], migrations: number,
+    jobs: string[], crons: string[], commands: string[],
+    middleware: boolean, ready: boolean,
+  } | null,
+}
+```
+
+Every string in it that a package chose - a name, a version, a label, a title, an attribute of a head tag - has its control characters, escape sequences, line breaks and invisible characters taken out, so that a log that prints one shows what is there and nothing that moves the cursor. Adding the key did not move `version`.
 
 `step` is where it stopped: `toolchain` with no `go` on `PATH`, `codegen` in borgogen or the Go env package, `bundle` in anything `public/assets/` is made of, `go` in `go build`. `error` is one line; the full account - the compiler's output, the file and the line - is on stderr, as it is without the flag. All three reports - this one, `doctor`'s and [`routes`'](#the-json-report) - follow one rule: a key may be added, and a key that goes or changes meaning raises `version`.
 
