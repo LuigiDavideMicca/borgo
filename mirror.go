@@ -1070,6 +1070,10 @@ func serveMirror(ctx context.Context, onShutdown func(), cfg *mirrorConfig, grac
 		return err
 	}
 	publicTimeouts(public)
+	cert, err := tlsFromEnv()
+	if err != nil {
+		return err
+	}
 	cache, err := newMirrorCache(cfg.dir, cfg.memMax, cfg.diskMax, cfg.key, log.Printf)
 	if err != nil {
 		return fmt.Errorf("borgo: %s: %w", mirrorCacheDirEnv, err)
@@ -1083,6 +1087,7 @@ func serveMirror(ctx context.Context, onShutdown func(), cfg *mirrorConfig, grac
 	var counters *metrics
 	if metricsOn {
 		counters = newMetrics(startTime)
+		counters.proto = cert != nil
 	}
 	m := newMirror(cfg, cache, trusted, counters)
 	// a mirror of a mirror would ask itself, or ask another that forwards
@@ -1101,12 +1106,13 @@ func serveMirror(ctx context.Context, onShutdown func(), cfg *mirrorConfig, grac
 	watch := observation{trusted: trusted, accessLog: accessLog}
 	public.Handler = observeRequests(nil, false, watch, progressDeadlines(m))
 	defer armStreamShutdown(public)()
+	defer serveTLSOn(public, cert)()
 	log.Printf("borgo: mirror of %s for %s://%s on %s", cfg.origin, cfg.siteScheme, cfg.siteHost, public.Addr)
 
 	parentExited, stopWatchingParent := watchParent(parentPID)
 	defer stopWatchingParent()
 	errCh := make(chan error, 2)
-	go func() { errCh <- public.Serve(publicLn) }()
+	go func() { errCh <- servePublic(public, publicLn, cert) }()
 	servers := []*http.Server{public}
 	if purgeSrv != nil {
 		go func() { errCh <- purgeSrv.Serve(purgeLn) }()

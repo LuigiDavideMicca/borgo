@@ -617,6 +617,14 @@ func serveContext(ctx context.Context, onShutdown func()) error {
 	}
 	// bound here, not in ListenAndServe: a port in use is a refusal like the
 	// others, with the registry untouched and no banner printed
+	// https on this port, when the operator set the pair: not for the api of
+	// an export, which is its own loaders' and on loopback
+	var cert *frontTLS
+	if !strings.HasPrefix(srv.Addr, "127.0.0.1:") || os.Getenv("BORGO_API_LOOPBACK") == "" {
+		if cert, err = tlsFromEnv(); err != nil {
+			return err
+		}
+	}
 	ln, err := net.Listen("tcp", srv.Addr)
 	if err != nil {
 		return err
@@ -629,6 +637,7 @@ func serveContext(ctx context.Context, onShutdown func()) error {
 			undoRefusedRun(latched, ln)
 		}
 	}()
+	defer serveTLSOn(srv, cert)()
 	// the same public port protections the front applies, minus the one that
 	// would break this shape. An api alone is still on a public port, and
 	// what guarded it through 0.22 was the bun front server that is no
@@ -721,7 +730,7 @@ func serveContext(ctx context.Context, onShutdown func()) error {
 	defer stopWatchingParent()
 
 	errCh := make(chan error, 1)
-	go func() { errCh <- srv.Serve(ln) }()
+	go func() { errCh <- servePublic(srv, ln, cert) }()
 	select {
 	case err := <-errCh:
 		onShutdown()
@@ -816,6 +825,11 @@ func serveFront(ctx context.Context, onShutdown func(), renderer *url.URL, apiPo
 		return err
 	}
 	publicTimeouts(public)
+	// https and HTTP/2 on the public port, when the operator set the pair
+	cert, err := tlsFromEnv()
+	if err != nil {
+		return err
+	}
 	internal, err := newServer(apiPort, nil)
 	if err != nil {
 		return err
@@ -840,6 +854,7 @@ func serveFront(ctx context.Context, onShutdown func(), renderer *url.URL, apiPo
 			undoRefusedRun(latched, publicLn, internalLn)
 		}
 	}()
+	defer serveTLSOn(public, cert)()
 	api := Middleware(mux)
 	// read after mountRoutes latched the registry: nothing can register now
 	app := registeredMiddleware()
@@ -944,6 +959,7 @@ func serveFront(ctx context.Context, onShutdown func(), renderer *url.URL, apiPo
 	var counters *metrics
 	if metricsOn {
 		counters = newMetrics(startTime)
+		counters.proto = cert != nil
 	}
 	// on only with the counters on, which vitalsEnabled holds it to
 	renderDownExit, err := envRenderDownExit()
@@ -1011,7 +1027,7 @@ func serveFront(ctx context.Context, onShutdown func(), renderer *url.URL, apiPo
 	defer stopWatchingParent()
 
 	errCh := make(chan error, 2)
-	go func() { errCh <- public.Serve(publicLn) }()
+	go func() { errCh <- servePublic(public, publicLn, cert) }()
 	go func() { errCh <- internal.Serve(internalLn) }()
 	both := func() {
 		// the purges of the last requests go out under the same grace
@@ -1184,6 +1200,9 @@ func CheckEnv() error {
 		log.Printf("borgo: the hash-slot cap is fixed at %d for the life of this process; the environment now asks for %d (BORGO_HASH_SLOTS is read once, at package init)", cap(hashSlots), slots)
 	}
 	if _, err := sessionSecure(); err != nil {
+		return err
+	}
+	if err := tlsEnvRefusal(); err != nil {
 		return err
 	}
 	if _, err := listenAddr("0"); err != nil {

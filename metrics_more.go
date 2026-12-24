@@ -111,6 +111,9 @@ func NewCounter(name, help string) *Counter {
 // renderGauges is the second half of /metrics
 func renderGauges() string {
 	var b strings.Builder
+	if t := liveTLS.Load(); t != nil {
+		b.WriteString(t.render())
+	}
 	gauge := func(name, help string, value int64) {
 		fmt.Fprintf(&b, "# HELP %s %s\n# TYPE %s gauge\n%s %d\n", name, help, name, name, value)
 	}

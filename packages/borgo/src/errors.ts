@@ -7,7 +7,8 @@ export type ErrorEntry = {
   meaning: string;
   // where it is raised: build, boot, dev, doctor, codegen; handler is a call
   // of a Go handler that was answered with an error
-  where: "build" | "boot" | "dev" | "doctor" | "codegen" | "cli" | "render" | "handler";
+  // front is something the running front could not do, said in its log
+  where: "build" | "boot" | "dev" | "doctor" | "codegen" | "cli" | "render" | "handler" | "front";
 };
 
 export const ERRORS: Record<string, ErrorEntry> = {
@@ -36,6 +37,12 @@ export const ERRORS: Record<string, ErrorEntry> = {
   BORGO_E3102: { where: "handler", meaning: "A handler asked to take the connection of a request whose body it had not read to its end." },
   BORGO_E3103: { where: "handler", meaning: "A handler asked to take its connection while the process held BORGO_MAX_HIJACKED of them." },
   BORGO_E3104: { where: "handler", meaning: "A handler asked to take its connection while its server was shutting down." },
+  // 3110 to 3119: TLS on the public port
+  BORGO_E3110: { where: "boot", meaning: "One of BORGO_TLS_CERT and BORGO_TLS_KEY is set without the other." },
+  BORGO_E3111: { where: "boot", meaning: "BORGO_TLS_CERT and BORGO_TLS_KEY cannot be read as a certificate and its private key." },
+  BORGO_E3112: { where: "boot", meaning: "The file of BORGO_TLS_KEY is readable by its group or by others." },
+  BORGO_E3113: { where: "boot", meaning: "SESSION_SECURE is off while the front serves TLS itself." },
+  BORGO_E3114: { where: "front", meaning: "The certificate files changed and do not load: the certificate in memory is kept." },
   // 4xxx: a build refused, or warned, for what the app declares
   BORGO_E4001: { where: "build", meaning: "client.config.ts is not what the build can read." },
   BORGO_E4002: { where: "build", meaning: "A page file has a catch-all segment that is not the last one." },

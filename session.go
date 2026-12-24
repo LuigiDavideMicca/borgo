@@ -63,6 +63,11 @@ func sessionSecure() (bool, error) {
 // off, where a Secure cookie on http://localhost is one Safari does not
 // keep. util.ts's sessionSecure reads the same rule.
 func unsetSessionSecure() bool {
+	// the front answers https itself (tls.go): the port has no plain http
+	// for a cookie to be sent over, under borgo dev as anywhere
+	if tlsRequested() {
+		return true
+	}
 	if dev, _ := strconv.ParseBool(os.Getenv("BORGO_DEV")); dev {
 		return false
 	}

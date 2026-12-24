@@ -540,7 +540,8 @@ export function envBool(name: string, v: string | undefined, unsetMeans: string)
 export function sessionSecure(env: Record<string, string | undefined>): boolean {
   return (
     envBool("SESSION_SECURE", env.SESSION_SECURE, "secure when BORGO_ORIGIN is https, outside borgo dev") ??
-    (boolish(env.BORGO_DEV ?? "") !== true && /^https:\/\/./i.test(env.BORGO_ORIGIN ?? ""))
+    // the front answers https itself (tls.go): no plain http to send a cookie over, dev included
+    (!!(env.BORGO_TLS_CERT || env.BORGO_TLS_KEY) || (boolish(env.BORGO_DEV ?? "") !== true && /^https:\/\/./i.test(env.BORGO_ORIGIN ?? "")))
   );
 }
 

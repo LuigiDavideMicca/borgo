@@ -257,7 +257,7 @@ func (l *routeLabel) loggedKind() string {
 // not something to keep in a log.
 func accessRecord(r *http.Request, label *routeLabel, names *pathNames, status int, bytes int64, elapsed time.Duration, country bool) {
 	// room for the five that are not always there
-	attrs := append(make([]slog.Attr, 0, 15),
+	attrs := append(make([]slog.Attr, 0, 16),
 		slog.String("request_id", RequestID(r)),
 		slog.String("trace_id", TraceID(r)),
 		slog.String("method", r.Method),
@@ -284,6 +284,10 @@ func accessRecord(r *http.Request, label *routeLabel, names *pathNames, status i
 	}
 	if label.redirect != "" {
 		attrs = append(attrs, slog.String("redirect", label.redirect))
+	}
+	if r.TLS != nil {
+		// the front answered https itself: which of its two protocols
+		attrs = append(attrs, slog.String("proto", protoLabel(r)))
 	}
 	if label.hijacked {
 		// the handler took the connection: the status is what it became, the

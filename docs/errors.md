@@ -90,6 +90,26 @@ A Go handler asked to take its connection while the process already held `BORGO_
 
 A Go handler asked to take its connection while its server was shutting down. The server closes what its handlers took as it stops, and a connection taken after that would be one nothing closes. The call returns an error that is `http.ErrServerClosed`; answer the request, or let it end. [Taking the connection](realtime.md#taking-the-connection).
 
+## BORGO_E3110
+
+One of `BORGO_TLS_CERT` and `BORGO_TLS_KEY` is set and the other is not. The two turn TLS on together: one names the certificate chain, the other its private key. Refused at boot, because the alternative is a port served in the clear by a deployment that asked for https. Set both, or neither. [TLS at the front](deploy.md#tls-and-http2-at-the-front).
+
+## BORGO_E3111
+
+`BORGO_TLS_CERT` and `BORGO_TLS_KEY` do not load as a certificate and its private key: a file is missing or is not a file, is not PEM, or the key is another certificate's. The message carries what `crypto/tls` said and never the key. Refused at boot. [TLS at the front](deploy.md#tls-and-http2-at-the-front).
+
+## BORGO_E3112
+
+The file of `BORGO_TLS_KEY` is readable by its group or by others, so every process of theirs on the machine can read the private key. Refused at boot, on every system but Windows, where the mode of a file says nothing. `chmod 600` the file, owned by the user borgo runs as; a secret mounted by Docker or Kubernetes takes a `mode: 0400`. [Security](security.md#tls-at-the-front).
+
+## BORGO_E3113
+
+`SESSION_SECURE` is `0` or `false` while `BORGO_TLS_CERT` is set. The public port answers https only, and a session cookie without `Secure` would still be sent by the browser over plain http to whatever answers port 80 of the same name. Refused at boot; unset `SESSION_SECURE`, which is on by itself when the front serves TLS. [Security](security.md#tls-at-the-front).
+
+## BORGO_E3114
+
+The certificate files changed on disk and what they hold now does not load - a renewal caught half written, a file that is not a certificate, a key whose mode was opened, a pair that is not valid today. Nothing is refused: the certificate in memory goes on being served, the line is written to the log once a minute for as long as it is true, and the files are read again when they change. Look at what the renewal wrote. [TLS at the front](deploy.md#tls-and-http2-at-the-front).
+
 ## BORGO_E4001
 
 `client.config.ts` is not what the build can read: a key it does not know, `plugins` that is not a list of Bun plugins, a `define` borgo owns, a `shared` package named twice. The message names the key. [Client entries](client-entries.md).
