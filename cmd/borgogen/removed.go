@@ -95,7 +95,8 @@ func refuseRemoved(root string) {
 		return nil
 	})
 	if len(found) > 0 {
-		fail("%s\n\nsee docs/upgrading.md, 2.0", strings.Join(found, "\n"))
+		// the code is docs/errors.md's: a script matches it, not these words
+		fail("%s\n\n[BORGO_E1001] see docs/upgrading.md, 2.0 - `borgo upgrade --write` makes this edit", strings.Join(found, "\n"))
 	}
 }
 

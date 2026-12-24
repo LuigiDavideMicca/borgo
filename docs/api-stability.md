@@ -136,7 +136,7 @@ Deliberately outside the guarantee, in any release:
 - **Exact generated formatting.** Whitespace, ordering, comments and the file header in generated files.
 - **Log lines.** Wording, colour, ordering and the presence of any particular startup, build or warning message. Do not parse them; `/healthz` and `/metrics` exist for machines.
 - **Console output shape.** The startup route table, the build asset table, `borgo doctor`'s report layout. The exit codes are covered; the text is not.
-- **Error message text.** Sentinel errors (`ErrUserExists`, `ErrNoSessionSecret`) are covered because they are compared with `errors.Is`; the strings inside them are not.
+- **Error message text.** The words of a message may get clearer in any release. Two things inside a message are covered, because they are what a program compares: sentinel errors (`ErrUserExists`, `ErrNoSessionSecret`), compared with `errors.Is`, and, since 2.0, [error codes](errors.md) - a `BORGO_E####` keeps its meaning for the whole major, is not reused, and is in the `--json` reports as `code`. A failure that has no code yet may gain one in a minor.
 - **Timing and internal tuning.** Pool sizes, buffer thresholds, the hash-slot count, backoff schedules, prefetch delays and cache TTLs in the client runtime. Documented defaults for *user-visible* behaviour — `Bind`'s 1 MB, the 7-day session, the timeouts with environment variables — are covered.
 - **Dependencies' own APIs.** React, Bun and Go's standard library are yours to track; borgo pins ranges but does not re-promise their surfaces.
 - **The example app, the templates' application code, and anything under `examples/`.** Templates are a starting point, not a library.

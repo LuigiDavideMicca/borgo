@@ -1,3 +1,4 @@
+import { errorCodeOf } from "./errors";
 // What `borgo build --json` prints: one object on stdout, in place of the
 // table. A build that fails prints one too, and exits 1 as it always did.
 // The shape is documented in docs/dev-experience.md and carries a version:
@@ -31,7 +32,8 @@ export type BuildReport = {
 // the stylesheet - everything `public/assets` is made of), "go" (go build)
 export type BuildStep = "toolchain" | "codegen" | "bundle" | "go";
 
-export type BuildFailure = { version: typeof BUILD_REPORT_VERSION; ok: false; step: BuildStep; error: string };
+// `code`: the BORGO_E#### of a failure borgo names (docs/errors.md)
+export type BuildFailure = { version: typeof BUILD_REPORT_VERSION; ok: false; step: BuildStep; error: string; code?: string };
 
 type Output = { path: string; kind: string; size: number };
 
@@ -72,5 +74,6 @@ export function buildReport(input: BuildReportInput): BuildReport {
 }
 
 export function buildFailure(step: BuildStep, error: unknown): BuildFailure {
-  return { version: BUILD_REPORT_VERSION, ok: false, step, error: error instanceof Error ? error.message : String(error) };
+  const code = errorCodeOf(error) ?? (typeof error === "string" ? /\bBORGO_E\d{4}\b/.exec(error)?.[0] : undefined);
+  return { version: BUILD_REPORT_VERSION, ok: false, step, error: error instanceof Error ? error.message : String(error), ...(code ? { code } : {}) };
 }

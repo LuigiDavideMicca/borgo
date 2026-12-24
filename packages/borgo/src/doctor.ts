@@ -16,7 +16,8 @@ import { banner, c, g } from "./colors";
 
 // info: bad news worth printing that is not a broken environment; never counts
 // towards the exit code, never renders red
-export type Check = { name: string; ok: boolean; detail: string; fix?: string; info?: boolean };
+// `code`: the BORGO_E#### of a failure borgo names (docs/errors.md)
+export type Check = { name: string; ok: boolean; detail: string; fix?: string; info?: boolean; code?: string };
 
 export type DoctorEnv = {
   platform: NodeJS.Platform;
@@ -802,6 +803,7 @@ export function checkDeps(d: DoctorEnv): Check | null {
       name,
       ok: false,
       detail: `react ${react} is older than the required ${MIN_REACT}`,
+      code: "BORGO_E6001",
       fix: `bun add react@^${MIN_REACT} react-dom@^${MIN_REACT}`,
     };
   }
@@ -913,7 +915,7 @@ export type DoctorReport = {
   ok: boolean;
   failed: number;
   notes: number;
-  checks: Array<{ name: string; status: "pass" | "note" | "fail"; detail: string; fix?: string }>;
+  checks: Array<{ name: string; status: "pass" | "note" | "fail"; detail: string; fix?: string; code?: string }>;
   // false outside a borgo app, where the project checks are skipped
   inApp?: boolean;
 };
@@ -930,6 +932,7 @@ export function doctorReport(results: readonly Check[], inApp?: boolean): Doctor
       status: r.ok ? ("pass" as const) : r.info ? ("note" as const) : ("fail" as const),
       detail: r.detail,
       ...(!r.ok && r.fix ? { fix: r.fix } : {}),
+      ...(!r.ok && r.code ? { code: r.code } : {}),
     })),
     ...(inApp === undefined ? {} : { inApp }),
   };

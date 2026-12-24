@@ -13,6 +13,7 @@ import {
 import { basename, dirname, extname, isAbsolute, join, relative } from "node:path";
 import { readAppModule } from "./app-module";
 import { c, g } from "./colors";
+import { errorAnchor, errorCodeOf } from "./errors";
 import { NO_BUILD_OUTPUTS, precompressAssets, type BuildOutputs } from "./compress";
 import {
   APP_ENV_FILE,
@@ -1404,7 +1405,7 @@ export function stylesheetPipeline(dir = "."): StylesheetPipeline {
       reason:
         'the app has both style.scss and a style.css that imports "tailwindcss". In 1.x the --tailwind flag chose between them; ' +
         "since 2.0 the stylesheet decides, and two of them cannot - delete the one the app does not use: " +
-        "style.scss if this is a Tailwind app, style.css if it is a Sass one",
+        "style.scss if this is a Tailwind app, style.css if it is a Sass one [BORGO_E1003]",
     };
   }
   if (scss) return { kind: "sass" };
@@ -1414,7 +1415,7 @@ export function stylesheetPipeline(dir = "."): StylesheetPipeline {
     reason:
       'style.css is the app\'s stylesheet, and its first import is not `@import "tailwindcss";`. Since 2.0 that line is what hands ' +
       "the stylesheet to Tailwind, where 1.x asked for the --tailwind flag: put it first in style.css, before any other import - " +
-      "or, if the app does not use Tailwind, rename the file to style.scss, where plain css is compiled as it is",
+      "or, if the app does not use Tailwind, rename the file to style.scss, where plain css is compiled as it is [BORGO_E1004]",
   };
 }
 
@@ -1935,6 +1936,9 @@ export function reportBuildFailure(error: unknown, debug = debugEnabled()): void
   }
   const message = error instanceof Error ? error.message : String(error);
   console.error(`\n  ${c.red(g.err)} ${message}`);
+  // the code a script matches, and where it is explained
+  const code = errorCodeOf(error);
+  if (code) console.error(`    ${c.dim(`${code} ${g.dot} docs/${errorAnchor(code)}`)}`);
   for (const cause of causeChain(error)) console.error(`    ${c.dim(`caused by ${g.dot}`)} ${cause}`);
   // an fs error carries the path it failed on
   const path = (error as { path?: unknown }).path;

@@ -415,7 +415,7 @@ export async function upgrade(
   const current = currentVersion(root);
   if (!current) {
     throw new Error(
-      "borgo upgrade: this is not the root of a borgo app - no borgo-framework in package.json and no github.com/LuigiDavideMicca/borgo in go.mod",
+      "borgo upgrade: this is not the root of a borgo app - no borgo-framework in package.json and no github.com/LuigiDavideMicca/borgo in go.mod [BORGO_E5001]",
     );
   }
   const target = options.to ?? ownVersion();
@@ -518,7 +518,8 @@ export async function upgradeCommand(argv: readonly string[], root = process.cwd
     report = await upgrade(root, { write: args.write, to: args.to });
   } catch (error) {
     const message = (error as Error).message;
-    if (args.json) console.log(JSON.stringify({ version: UPGRADE_REPORT_VERSION, ok: false, error: message }, null, 2));
+    const code = /\bBORGO_E\d{4}\b/.exec(message)?.[0];
+    if (args.json) console.log(JSON.stringify({ version: UPGRADE_REPORT_VERSION, ok: false, error: message, ...(code ? { code } : {}) }, null, 2));
     else console.log(`\n  ${banner("upgrade")}\n\n  ${c.red(g.err)} ${message}\n`);
     return 1;
   }

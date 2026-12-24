@@ -319,7 +319,8 @@ export function defineEnv<const S extends EnvSchema>(
   const refusal = () =>
     new Error(
       `borgo env: ${failures.length} variable${failures.length === 1 ? "" : "s"} refused:\n` +
-        failures.map((f) => `  - ${f}`).join("\n"),
+        failures.map((f) => `  - ${f}`).join("\n") +
+        "\n  [BORGO_E2002]",
     );
 
   const serverSpecs: Record<string, ServerSpec> = {};

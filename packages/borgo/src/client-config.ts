@@ -69,43 +69,47 @@ export function sharedRefusal(specifier: unknown): string | null {
 const BORGO_DEFINE = /^__BORGO_/;
 const ENV_DEFINE = /^(process\.env|Bun\.env|import\.meta\.env)(\.|\[|$)/;
 
+// a refusal of client.config.ts carries its code (errors.ts, docs/errors.md).
+// Written out here, not imported: this module is one the browser reaches
+const refused = (message: string): Error => Object.assign(new Error(message), { code: "BORGO_E4001" });
+
 export function checkClientConfig(value: unknown, at = "client.config.ts: client"): ClientConfig {
-  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error(`${at} is an object: { plugins, define }`);
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw refused(`${at} is an object: { plugins, define }`);
   const config = value as Record<string, unknown>;
   for (const key of Object.keys(config)) {
-    if (!KEYS.includes(key)) throw new Error(`${at} has "${key}", which is neither "plugins" nor "define" nor "shared" nor "islands"`);
+    if (!KEYS.includes(key)) throw refused(`${at} has "${key}", which is neither "plugins" nor "define" nor "shared" nor "islands"`);
   }
   if (config.plugins !== undefined) {
-    if (!Array.isArray(config.plugins)) throw new Error(`${at}.plugins is a list of bun plugins`);
+    if (!Array.isArray(config.plugins)) throw refused(`${at}.plugins is a list of bun plugins`);
     config.plugins.forEach((plugin, i) => {
       const p = plugin as Partial<ClientPlugin> | null;
       if (!p || typeof p !== "object" || typeof p.name !== "string" || typeof p.setup !== "function") {
-        throw new Error(`${at}.plugins[${i}] is not a bun plugin: an object with a name and a setup(build) function`);
+        throw refused(`${at}.plugins[${i}] is not a bun plugin: an object with a name and a setup(build) function`);
       }
     });
   }
   if (config.define !== undefined) {
     if (!config.define || typeof config.define !== "object" || Array.isArray(config.define)) {
-      throw new Error(`${at}.define is an object of identifiers and the code each is replaced by`);
+      throw refused(`${at}.define is an object of identifiers and the code each is replaced by`);
     }
     for (const [key, code] of Object.entries(config.define)) {
-      if (typeof code !== "string") throw new Error(`${at}.define["${key}"] is the code it is replaced by, as a string: JSON.stringify(value)`);
-      if (BORGO_DEFINE.test(key)) throw new Error(`${at}.define["${key}"] is borgo's to define`);
+      if (typeof code !== "string") throw refused(`${at}.define["${key}"] is the code it is replaced by, as a string: JSON.stringify(value)`);
+      if (BORGO_DEFINE.test(key)) throw refused(`${at}.define["${key}"] is borgo's to define`);
       if (ENV_DEFINE.test(key.replace(/\s+/g, ""))) {
-        throw new Error(
+        throw refused(
           `${at}.define["${key}"] is a value of the environment, which a define would freeze into a public file - declare it as a client variable of env.ts (defineEnv({ client: { BORGO_PUBLIC_... } })) and import env there`,
         );
       }
     }
   }
-  if (config.islands !== undefined && typeof config.islands !== "boolean") throw new Error(`${at}.islands is true or false`);
+  if (config.islands !== undefined && typeof config.islands !== "boolean") throw refused(`${at}.islands is true or false`);
   if (config.shared !== undefined) {
-    if (!Array.isArray(config.shared)) throw new Error(`${at}.shared is a list of packages: ["@smart-state/core"]`);
+    if (!Array.isArray(config.shared)) throw refused(`${at}.shared is a list of packages: ["@smart-state/core"]`);
     const shared = config.shared as unknown[];
     shared.forEach((specifier, i) => {
       const why = sharedRefusal(specifier);
-      if (why) throw new Error(`${at}.shared[${i}] ${typeof specifier === "string" ? `"${specifier}" ` : ""}${why}`);
-      if (shared.indexOf(specifier) !== i) throw new Error(`${at}.shared names "${specifier}" twice`);
+      if (why) throw refused(`${at}.shared[${i}] ${typeof specifier === "string" ? `"${specifier}" ` : ""}${why}`);
+      if (shared.indexOf(specifier) !== i) throw refused(`${at}.shared names "${specifier}" twice`);
     });
   }
   return config as ClientConfig;
