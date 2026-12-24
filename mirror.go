@@ -371,7 +371,7 @@ func (m *mirror) serve(w http.ResponseWriter, r *http.Request) {
 	// ever a key (mayUseStore)
 	if !m.mayUseStore(r) {
 		m.count(r, mirrorBypass)
-		m.proxy.ServeHTTP(w, r)
+		m.proxy.ServeHTTP(proxied(w, r), r)
 		return
 	}
 	target := r.URL.EscapedPath()
@@ -455,7 +455,7 @@ func (m *mirror) serve(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	m.count(r, mirrorMiss)
-	m.proxy.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), mirrorFillKey{}, fill)))
+	m.proxy.ServeHTTP(proxied(w, r), r.WithContext(context.WithValue(r.Context(), mirrorFillKey{}, fill)))
 }
 
 // mirrorCodings is the codings of the store a client takes, as one word: two

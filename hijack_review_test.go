@@ -217,3 +217,89 @@ func TestTheRelayOpensBehindAMiddlewareThatSetsACookie(t *testing.T) {
 		t.Error("the relay's sockets were counted as a handler's")
 	}
 }
+
+// a server behind a proxy that answers an upgrade as a websocket library
+// would: its own 101, then a line
+func upgradingBackend(t *testing.T) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Upgrade") == "" {
+			w.WriteHeader(404)
+			return
+		}
+		conn, _, err := http.NewResponseController(w).Hijack()
+		if err != nil {
+			t.Errorf("the backend could not take its own connection: %v", err)
+			return
+		}
+		defer conn.Close()
+		io.WriteString(conn, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: tunnel\r\nConnection: Upgrade\r\n\r\nfrom the backend\n")
+		conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+		bufio.NewReader(conn).ReadString('\n')
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+const upgradeRequest = "GET /socket HTTP/1.1\r\nHost: www.example.com\r\nConnection: Upgrade\r\nUpgrade: tunnel\r\n\r\n"
+
+// M2: an upgrade a reverse proxy of borgo's carries - the render service's
+// 101 through the front, the origin's through a mirror - is no handler's
+// hijack: not counted against BORGO_MAX_HIJACKED, not refused for a cookie
+// the app's middleware staged, which reaches the 101 as in 1.7, and recorded
+// as it was
+func TestAnUpgradeThroughAProxyIsNotAHandlersHijack(t *testing.T) {
+	resetHijacks(t)
+	hijackedConns.max.Store(1)
+	hijackedConns.held.Add(1) // the handlers' one place is taken
+	defer hijackedConns.held.Add(-1)
+	backend := upgradingBackend(t)
+	u, _ := url.Parse(backend.URL)
+
+	counters := newMetrics(time.Now())
+	front := httptest.NewServer(newFrontHandler(apiUnderTest(), frontOptions{trusted: trustAll, app: cookieSettingApp(), metrics: counters}, u, testInternalKey, time.Second))
+	defer front.Close()
+
+	cfg := &mirrorConfig{origin: u, siteHost: "www.example.com", siteScheme: "https", key: testMirrorKey, memMax: 1 << 20, timeout: 2 * time.Second}
+	cache, err := newMirrorCache(t.TempDir(), cfg.memMax, 1<<20, cfg.key, t.Logf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// the chain serveMirror mounts
+	mirror := httptest.NewServer(observeRequests(nil, false, observation{}, progressDeadlines(newMirror(cfg, cache, nil, nil))))
+	defer mirror.Close()
+
+	for _, c := range []struct {
+		name, base string
+		cookie     bool
+	}{{"the front", front.URL, true}, {"a mirror", mirror.URL, false}} {
+		taken := hijacks.ok.Load()
+		conn, err := net.Dial("tcp", strings.TrimPrefix(c.base, "http://"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		io.WriteString(conn, upgradeRequest)
+		conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+		br := bufio.NewReader(conn)
+		res, err := http.ReadResponse(br, nil)
+		if err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		if res.StatusCode != http.StatusSwitchingProtocols {
+			t.Errorf("%s: the upgrade was answered %d with the handlers' places full", c.name, res.StatusCode)
+			conn.Close()
+			continue
+		}
+		if line, _ := br.ReadString('\n'); line != "from the backend\n" {
+			t.Errorf("%s: the tunnel carried %q", c.name, line)
+		}
+		if got := res.Header.Values("Set-Cookie"); c.cookie && (len(got) != 1 || !strings.HasPrefix(got[0], "visitor=v1")) {
+			t.Errorf("%s: the 101 carries the cookies %q, want the one the middleware staged", c.name, got)
+		}
+		if hijacks.ok.Load() != taken || hijackedConns.held.Load() != 1 {
+			t.Errorf("%s: the proxied upgrade was counted as a handler's hijack", c.name)
+		}
+		io.WriteString(conn, "bye\n")
+		conn.Close()
+	}
+}

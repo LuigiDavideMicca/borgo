@@ -477,7 +477,7 @@ func (f *front) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				http.Error(w, "the dev tools answer this machine only", http.StatusForbidden)
 				return
 			}
-			f.proxy.ServeHTTP(w, r)
+			f.proxy.ServeHTTP(proxied(w, r), r)
 			return
 		}
 		http.NotFound(w, r)
@@ -812,7 +812,7 @@ func (f *front) serveGuarded(w http.ResponseWriter, r *http.Request) {
 	if r.Header.Get("Upgrade") != "" {
 		r = r.WithContext(context.WithValue(r.Context(), renderPlaceKey{}, leave))
 	}
-	f.proxy.ServeHTTP(w, r)
+	f.proxy.ServeHTTP(proxied(w, r), r)
 	traceOf(r).hopDone()
 }
 

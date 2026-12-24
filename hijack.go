@@ -721,6 +721,32 @@ func copyThrough(w io.Writer, src io.Reader) (int64, error) {
 	return io.CopyBuffer(writerOnly{w}, src, buf)
 }
 
+// proxiedWriter is what a reverse proxy of borgo's writes to when the
+// request asks for an upgrade: the render service's 101 through the front,
+// the origin's through a mirror. httputil.ReverseProxy takes the connection
+// through http.ResponseController, which would arrive at the guard as a
+// handler's hijack: counted against BORGO_MAX_HIJACKED, refused for a cookie
+// the app's middleware staged, recorded as taken. It is none of those - no
+// handler of the app holds the connection, and the proxy copies the header,
+// the staged cookies with it, into the 101 it writes - so it is taken as the
+// relay's sockets are, and recorded as 1.x recorded it.
+type proxiedWriter struct{ http.ResponseWriter }
+
+func (p proxiedWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	return takeBelow(p.ResponseWriter, &taking{relay: true, carriesCookies: true})
+}
+
+// everything else - Flush, the deadlines - reaches the writers underneath
+func (p proxiedWriter) Unwrap() http.ResponseWriter { return p.ResponseWriter }
+
+// proxied is w for a request that asks for no upgrade, which is nearly all
+func proxied(w http.ResponseWriter, r *http.Request) http.ResponseWriter {
+	if r.Header.Get("Upgrade") == "" {
+		return w
+	}
+	return proxiedWriter{w}
+}
+
 // hijackResults is borgo_hijacks_total, one value a result
 func hijackResults() [7]hijackResult {
 	return [7]hijackResult{
