@@ -373,9 +373,10 @@ a wrong byte or a wrong value, and where the review found its three.
    Every refusal that is counted is in `refusals` in `BORGO_SSR_STATS`, and
    logged once per route and cause (`BORGO_E9002`). An error that is not
    `Unsupported` propagates as the same error `react-dom/server` would have
-   thrown for the app's bug; an object as a child is one of these (React's
-   own error), since `react-dom/server` throws on it too and a refusal would
-   only add a route-wide state to an error page. An overflow of the stack is
+   thrown for the app's bug; an object as a child, a portal and an element
+   whose type is not a component are three of these (React's own errors),
+   since `react-dom/server` throws on them too and a refusal would only add
+   a route-wide state to an error page. An overflow of the stack is
    a refusal, not an error (see "Depth" below).
 3. **The static-segment transform.** It turns host JSX into strings at load
    time, so its mistake would be a wrong byte on every request. Its rule is
@@ -509,7 +510,7 @@ with a stated right answer), red before its fix.
 | A task suspended twice was retried from its first node (found by that fuzzer) | a promise that resolves to `<A />`, `A` async | `A` called again at every ping, 1,686 times in 3 s, the page never ended | a task carries the node that threw | `programs/review.ts async`; the fuzzer counts calls of async components in both renderers |
 | A context without a provider read what `react-dom/server` had left (found by that fuzzer) | a page under `<Secret value="A">` streamed by `react-dom/server`, then a page of the renderer with no provider | the second page read `"A"` | reads the default (`_currentValue2`) | `programs/review.ts async` (use, `contextType`, Consumer; interleaved pages of both renderers) |
 | An abandoned walk kept running | a `Suspense` part waiting, then a refusal or an error in the first walk | the part rendered later, for a request `react-dom/server` was rendering again | the request is retired | `programs/review-engine.ts abandoned` |
-| A refusal after the shell was never read | a portal returned by a component after `use()` inside `Suspense` | the route stayed with the renderer; on a `hydrate = false` page the fallback stayed for good | see 5 above | `programs/review-engine.ts late` (23 cases, with the decay of a refusal) |
+| A refusal after the shell was never read | something handed back, returned by a component after `use()` inside `Suspense` (then a portal; since a portal is React's error, a `SuspenseList`) | the route stayed with the renderer; on a `hydrate = false` page the fallback stayed for good | see 5 above | `programs/review-engine.ts late` (23 cases, with the decay of a refusal) |
 | `cache()` keyed objects by JSON | `perms(new User(1))`, `perms(new User(2))` | one entry | identity | `programs/review-engine.ts cache` (23 cases) |
 | A request's store outlived it | a timer created in a render that calls a cached function later | answered from the finished request's store | calls through | the same, two cases |
 | A key written as a JSX string was copied as source | `<li key="a\">` under `BORGO_SSR_STATIC=1` | the module did not parse; entities were not decoded | its value, as JSON | `programs/review-engine.ts transform` (16 cases) |
@@ -545,17 +546,44 @@ function as a function component), which is the answer the reviewer expected
 and the only stable one. An app that calls `use()` there has this leak under
 `react-dom/server` today, with or without borgo's renderer.
 
-**Still refused where `react-dom/server` throws too** (found while fixing N1,
-not changed): a portal (`Portals are not currently supported by the server
-renderer`), and an element whose type is not a component — `undefined`,
-`null`, a number, a boolean, an object or a symbol React does not know
-(`Element type is invalid`), which data can reach through
-`components[row.kind]`. Both end as the error page they would be without the
-renderer, after a second render by `react-dom/server`; the route is then
-handed back for 30 seconds, which the rules above keep from growing unless
-such requests follow one another with no page of the route rendered in
-between. Telling an invalid type from one the renderer merely does not
-implement (`SuspenseList`, `ViewTransition`) needs React's own list of types.
+**What `react-dom/server` throws on is thrown here too** (the two cases that
+paragraph used to list as still refused; changed after the second review, red
+first). A portal, and an element whose type is not a component — `undefined`,
+`null`, a number, a boolean, a bigint, a plain object, an object or a symbol
+React does not know — which data reaches through `components[row.kind]` or a
+portal behind a flag a visitor sets. Until this change both were refusals:
+the page was rendered a second time by `react-dom/server`, which threw, and
+the route was handed back for 30 seconds or more, so a visitor could keep a
+healthy route on the slow path by sending such a request at each new try.
+Now the renderer throws React's own error with `react-dom/server` 19.3.1's
+message (`Portals are not currently supported by the server renderer. …`,
+`Element type is invalid: expected a string … but got: undefined.`,
+`ReactDOMServer does not yet support scope components.`): one render, the
+error page it always was, no refusal, nothing remembered for the route.
+Inside a `Suspense` boundary it is that boundary's error, in the same bytes
+as `react-dom/server`'s; after the shell it is `$RX` and no refusal.
+
+Which types are invalid is read from `renderElement` of the installed
+`react-dom/server` (`react-dom-server.bun.production.js` 19.3.1), not
+guessed: it renders a string, a function, the symbols `Fragment`,
+`StrictMode`, `Profiler`, legacy hidden, `Activity`, `SuspenseList`,
+`ViewTransition`, `Suspense`, and the objects whose `$$typeof` is
+`forwardRef`, `memo`, a context, a consumer or `lazy`; it throws its own
+error for a scope; everything else is `Element type is invalid`. Of that
+list the renderer does not render two, `SuspenseList` and `ViewTransition`,
+and those two alone are still handed back (`element type
+Symbol(react.suspense_list)`): they come from the app's source, not from
+data. A new React that adds a type to `renderElement` would be thrown on by
+the renderer where `react-dom/server` renders it — the pin (`PINNED_REACT`)
+is what keeps such a React from being rendered by the renderer at all.
+
+| Input | Before | Now | Test |
+| --- | --- | --- | --- |
+| `h(components[row.kind])` with a `kind` nobody wrote; an element whose type is `null`, `42`, `true`, `10n`, `{}`, an object from JSON, an element, a portal, an unknown symbol — as the root, and under a component in a list | refused (`element type undefined`), rendered again by `react-dom/server`, which threw; route handed back | React's error, the same message; `react-dom/server` not called; no refusal | `programs/review-engine.ts throws` (86 cases) |
+| a portal as the root, as a child, returned by a component, in a list, made by `createPortal` | refused (`portal`), the same | React's error, the same message | the same |
+| both inside `Suspense`, before and after the shell | refused; after the shell the route was handed back for ten minutes | the boundary's error, `react-dom/server`'s bytes; `$RX` and no refusal | the same |
+| twenty such requests in a row on a route, then a good one | 21 renders by `react-dom/server`, the route handed back | 0, and the good one is the renderer's | the same |
+| `SuspenseList`, `ViewTransition`, and every other type `react-dom/server` renders | handed back / rendered | unchanged: the same bytes, or handed back for those two | the same |
 
 ## What each test covers
 
@@ -566,7 +594,7 @@ implement (`SuspenseList`, `ViewTransition`) needs React's own list of types.
 | `transform-fuzz.test.ts` | generated modules: components returning JSX among components that clone, filter, count, map and inspect their children and props, helpers, held elements, contexts — the module as written by `react-dom/server` against the transformed module by the renderer and by `react-dom/server` | 3 × 6,000 components |
 | `layers-fuzz.test.ts` | the layered mode's markers and prop codec | 2 × 3,000 trees |
 | `cache.test.ts` | `cache()` calls through without the renderer and through the renderer's once it is there | 3 tests |
-| `review.test.ts` | what the security review found, as above: inherited props and a polluted `Object.prototype` against `react-dom/server`; `use()`, retries and contexts with both renderers at once; the abandoned walk, the late refusal and its decay, `cache()` keys and retention, depth, the transform's keys and cache key, the codes of the log lines; and the second review's six (the wait of a route handed back, a burst of refusals, `use()` outside a function component, an attribute named twice, the tables of names, what a finished request holds) | 13 tests: 1,014 + 600 + 65 cases, 400 fuzzed trees (3,000), 6 + 23 + 34 + 6 + 27 + 60 + 31 cases |
+| `review.test.ts` | what the security review found, as above: inherited props and a polluted `Object.prototype` against `react-dom/server`; `use()`, retries and contexts with both renderers at once; the abandoned walk, the late refusal and its decay, `cache()` keys and retention, depth, the transform's keys and cache key, the codes of the log lines; and the second review's six (the wait of a route handed back, a burst of refusals, `use()` outside a function component, an attribute named twice, the tables of names, what a finished request holds); and what `react-dom/server` throws on thrown in its words, a portal and an invalid element type | 14 tests: 1,014 + 600 + 65 cases, 400 fuzzed trees (3,000), 6 + 23 + 34 + 6 + 27 + 60 + 31 + 86 cases |
 | `e2e/server-pages.e2e.ts` | `BORGO_ENGINE=2`: documents against `react-dom/server`'s, island ids in Chromium, `cache()`, async components | 9 tests |
 | `boot.test.ts` | pinned/unpinned React, a canary that differs, a missing parser, a file the transform throws on, the lazy boot, the transform's cache (hit, stale, missing, filled after the boot), the switches, the extracted scripts | 15 tests |
 | `libraries.test.ts` | sonner, Radix, react-aria-components, swr, react-hook-form, zustand, jotai rendered by both (when installed) | 6 |
@@ -635,9 +663,11 @@ implement (`SuspenseList`, `ViewTransition`) needs React's own list of types.
   refused one after the other.** The wait starts over when the renderer has
   rendered the route again; a visitor who sends what is refused at each new
   try, before any other request of the route, still makes it grow. The page
-  is correct throughout, and what is refused for data is narrower than it
-  was (no object as a child), but the two cases under "Still refused where
-  `react-dom/server` throws too" remain. Not measured under real traffic.
+  is correct throughout, and what data alone can make the renderer refuse is
+  narrower than it was: not an object as a child, not a portal, not an
+  invalid element type. What is left is what the app's own code does with
+  data (a hoisted `<title>` drawn only for some rows, a function as a form's
+  `action`, a tree deeper than the stack). Not measured under real traffic.
 - **A page that hydrates and is refused after the shell** shows that boundary
   rendered by the browser, once per route and waiting period. It is correct
   and slower for that visitor; nothing measures how often it happens in an

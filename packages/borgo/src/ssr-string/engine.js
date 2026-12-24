@@ -32,6 +32,10 @@ const REACT_MEMO_TYPE = Symbol.for("react.memo");
 const REACT_LAZY_TYPE = Symbol.for("react.lazy");
 const REACT_ACTIVITY_TYPE = Symbol.for("react.activity");
 const REACT_LEGACY_HIDDEN_TYPE = Symbol.for("react.legacy_hidden");
+// the three symbols react-dom/server's renderElement knows and this walk does not render
+const REACT_SUSPENSE_LIST_TYPE = Symbol.for("react.suspense_list");
+const REACT_VIEW_TRANSITION_TYPE = Symbol.for("react.view_transition");
+const REACT_SCOPE_TYPE = Symbol.for("react.scope");
 const REACT_MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
 
 class Unsupported extends Error {
@@ -730,7 +734,10 @@ function renderDestructive(node) {
     else renderComponent(node, type, node.props);
     return;
   }
-  if (tt === REACT_PORTAL_TYPE) unsupported("portal");
+  // React's own error, in react-dom/server's words: it throws on a portal too, so there is no page to hand back,
+  // and a refusal would be remembered for the route
+  if (tt === REACT_PORTAL_TYPE)
+    throw Error("Portals are not currently supported by the server renderer. Render them conditionally so that they only appear on the client render.");
   if (tt === REACT_LAZY_TYPE) {
     curNode = node;
     renderDestructive(node._init(node._payload));
@@ -1319,8 +1326,16 @@ function renderComponent(node, type, props) {
     renderHost(type, props);
     return;
   }
-  // SuspenseList, ViewTransition, Scope, unknown: Fizz decides
-  unsupported("element type " + (typeof type === "symbol" ? String(type) : typeof type === "object" && type !== null ? String(type.$$typeof) : typeof type));
+  // What is left is one of two things. A type react-dom/server renders and this walk does not (the rest of the
+  // symbols of its renderElement): handed back. Or no component at all - undefined, null, a number, a boolean, an
+  // object or a symbol React does not know, which data reaches through components[row.kind]: react-dom/server
+  // throws on it, so it is React's error here too, in its words, and never a refusal a route would remember.
+  if (type === REACT_SUSPENSE_LIST_TYPE || type === REACT_VIEW_TRANSITION_TYPE) unsupported("element type " + String(type));
+  if (type === REACT_SCOPE_TYPE) throw Error("ReactDOMServer does not yet support scope components.");
+  throw Error(
+    "Element type is invalid: expected a string (for built-in components) or a class/function (for composite components) but got: " +
+      ((type == null ? type : typeof type) + "."),
+  );
 }
 
 const B_PENDING = 0, B_COMPLETED = 1, B_ERRORED = 4;

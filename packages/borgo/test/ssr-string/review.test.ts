@@ -86,6 +86,12 @@ test("N1, N4: an object as a child is React's error, not a refusal; the wait of 
   expect(r.cases).toBe(34);
 }, 60_000);
 
+test("a portal and an element whose type is not a component are React's errors, in react-dom/server's words, and no refusal; what react-dom/server renders is rendered or handed back", async () => {
+  const r = await program("review-engine", ["throws"]);
+  expect(r.different).toEqual([]);
+  expect(r.cases).toBe(86);
+}, 60_000);
+
 test("every code the renderer prints is in the registry, as a render or a boot code", async () => {
   const { ERRORS } = await import("../../src/errors");
   const { readFileSync } = await import("node:fs");

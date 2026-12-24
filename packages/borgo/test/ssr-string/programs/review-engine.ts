@@ -15,6 +15,11 @@ const check = (name: string, right: unknown, got: unknown) => cases.push({ name,
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 const later = <T,>(v: T, ms: number): Promise<T> => new Promise((r) => setTimeout(() => r(v), ms));
 const portal = () => ({ $$typeof: Symbol.for("react.portal"), key: null, children: "x", containerInfo: {}, implementation: null });
+// something react-dom/server renders and the engine hands back: what a refusal is made of in these cases. (Until
+// the third review it was a portal, which react-dom/server throws on: that is an error of the page now, not a
+// refusal - the "throws" cases.)
+const refused = () => h(Symbol.for("react.suspense_list") as never, null, "x");
+const REFUSED = "element type Symbol(react.suspense_list)";
 const outcome = async (make: () => unknown, options: Record<string, unknown> = {}): Promise<string> => {
   try {
     return (await collect(renderToHtml(make(), { onError() {}, ...options }))).html;
@@ -26,7 +31,7 @@ const outcome = async (make: () => unknown, options: Record<string, unknown> = {
 if (which === "abandoned") {
   // S2: the first walk starts a part that waits, then meets something it hands back (or an error): from that
   // moment the page is react-dom/server's, and nothing of the abandoned walk may run again
-  for (const [name, last] of [["a refusal", portal], ["an error", () => h(() => { throw new Error("root"); })]] as const) {
+  for (const [name, last] of [["a refusal", refused], ["an error", () => h(() => { throw new Error("root"); })]] as const) {
     let calls = 0, after = 0, gone = false, errors = 0;
     const p = later("v", 5);
     const Slow = () => { calls++; if (gone) after++; return h("i", null, React.use(p)); };
@@ -34,7 +39,6 @@ if (which === "abandoned") {
     // renders what it returns)
     const Async = async () => { await p; return h(Slow); };
     try {
-      // @ts-expect-error a shape React's types do not describe, on purpose
       renderToHtml(h("div", null, h(React.Suspense, { fallback: "f" }, h(Slow), h(Async)), last()), { onError() { if (gone) errors++; } });
     } catch { /* handed back, or thrown */ }
     gone = true;
@@ -61,7 +65,7 @@ if (which === "retired") {
     "rendered in one walk": async (i) => { renderToHtml(h("div", null, h(Pin), text(i)), { onError() {} }); },
     "streamed to its end": async (i) => { await collect(renderToHtml(h("div", null, h(Pin), text(i), h(React.Suspense, { fallback: "f" }, h(Wait, { p: later(text(i), 3) }))), { onError() {} })); },
     "whose stream the caller cancelled": async (i) => { const r = await renderToHtml(h("div", null, h(Pin), text(i), h(React.Suspense, { fallback: "f" }, h(Wait, { p: new Promise(() => {}) }))), { onError() {} }); await r.rest.return(); },
-    "handed back in the first walk, with a part waiting": async (i) => { try { renderToHtml(h("div", null, h(Pin), text(i), h(React.Suspense, { fallback: "f" }, h(Wait, { p: new Promise(() => {}) })), portal() as never), { onError() {} }); } catch { /* handed back */ } },
+    "handed back in the first walk, with a part waiting": async (i) => { try { renderToHtml(h("div", null, h(Pin), text(i), h(React.Suspense, { fallback: "f" }, h(Wait, { p: new Promise(() => {}) })), refused() as never), { onError() {} }); } catch { /* handed back */ } },
     "that failed before its shell": async (i) => { await collect(renderToHtml(h("div", null, h(Pin), text(i), h(Wait, { p: later(0, 2).then(() => { throw new Error("late"); }) })), { onError() {} })).catch(() => {}); },
   };
   for (const [name, render] of Object.entries(ways)) {
@@ -74,15 +78,15 @@ if (which === "retired") {
   }
   for (const t of timers) clearInterval(t);
   // and what a caller reads of a request after its end is still there
-  const Late = ({ p }: { p: Promise<unknown> }) => { React.use(p); return portal() as never; };
+  const Late = ({ p }: { p: Promise<unknown> }) => { React.use(p); return refused() as never; };
   const r = await renderToHtml(h("main", null, h(React.Suspense, { fallback: "f" }, h(Late, { p: later(0, 3) }))), { onError() {} });
   for await (const _ of r.rest);
-  check("N6 what was refused can still be read when the stream has ended", "portal true", `${r.rest.refused} ${(await r.rest.next()).done}`);
+  check("N6 what was refused can still be read when the stream has ended", REFUSED + " true", `${r.rest.refused} ${(await r.rest.next()).done}`);
 }
 
 if (which === "late") {
   // S3: something the engine hands back, met after the shell went out
-  const Late = ({ p }: { p: Promise<unknown> }) => { React.use(p); return portal() as never; };
+  const Late = ({ p }: { p: Promise<unknown> }) => { React.use(p); return refused() as never; };
   const page = (ms: number) => () => h("main", null, h("p", null, "shell"), h(React.Suspense, { fallback: h("b", null, "wait") }, h(Late, { p: later(0, ms) })));
   const settled = () => h("main", null, h(React.Suspense, { fallback: "wait" }, h("i", null, "now")));
   // (a) a page the browser hydrates: the client renders that part, and the caller is told
@@ -92,7 +96,7 @@ if (which === "late") {
     let html = r.shell;
     for await (const c of r.rest) html += c;
     check("S3 on a page that hydrates, the part is left to the client ($RX)", true, html.includes("$RX("));
-    check("S3 and the stream says what was refused", "portal", r.rest.refused);
+    check("S3 and the stream says what was refused", REFUSED, r.rest.refused);
     check("S3 and onError heard it once", 1, errors.length);
   }
   // (b) a page nothing hydrates: a part still waiting when the shell is ready could be refused later with nobody
@@ -125,7 +129,7 @@ if (which === "late") {
     await text(ssr2(page(5)(), { onError() {} }, "late.tsx"));
     await text(ssr2(page(5)(), { onError() {} }, "late.tsx"));
     check("S3 wrapper: the next request of that route goes to react-dom/server", 1, fizzCalls - before);
-    check("S3 wrapper: said once, with its code", "1 true", lines2.length + " " + /pages\/late\.tsx.*portal.*\[BORGO_E9003\]$/.test(lines2[0] ?? ""));
+    check("S3 wrapper: said once, with its code", "1 true", lines2.length + " " + /pages\/late\.tsx.*react\.suspense_list.*\[BORGO_E9003\]$/.test(lines2[0] ?? ""));
     check("S3 wrapper: what onError hears carries the code", true, await (async () => { let m = ""; const r = await renderToHtml(page(5)(), { onError: (e: unknown) => { m = (e as Error).message; } }); for await (const _ of r.rest); return m.endsWith("[BORGO_E9003]"); })());
 
     // ---- a refusal is not for ever: the route is tried again, later and later
@@ -232,7 +236,7 @@ if (which === "backoff") {
 
   // N4: a refusal after the shell is known when it happens, not when the response ends; and the requests that
   // were on their way when a route is handed back are one refusal, not one each
-  const Refused = ({ p }: { p: Promise<unknown> }) => { React.use(p); return portal() as never; };
+  const Refused = ({ p }: { p: Promise<unknown> }) => { React.use(p); return refused() as never; };
   // one part refused after 5 ms, another that keeps the response open for 80
   const open = () => h("main", null, h(React.Suspense, { fallback: "a" }, h(Refused, { p: later(0, 5) })), h(React.Suspense, { fallback: "b" }, h(Ok, { p: later("SLOW", 80) })));
   {
@@ -241,7 +245,7 @@ if (which === "backoff") {
     const r = await renderToHtml(open(), { onError() {}, onRefused: (reason: string) => void heard.push(`${reason} ${ended}`) });
     for await (const _ of r.rest);
     ended = true;
-    check("N4 the engine says what it refused when it refuses it, once, before the stream ends", "portal false", heard.join(" | "));
+    check("N4 the engine says what it refused when it refuses it, once, before the stream ends", REFUSED + " false", heard.join(" | "));
     // a caller that throws from it breaks nothing
     const r2 = await renderToHtml(open(), { onError() {}, onRefused: () => { throw new Error("caller"); } });
     let html = r2.shell;
@@ -252,7 +256,7 @@ if (which === "backoff") {
     const first = text(ssr(open(), { onError() {} }, "open.tsx"));
     await sleep(40);
     const state = await ssr.state();
-    check("N4 wrapper: the route is handed back while the response that met the refusal is still open", "portal BORGO_E9003 600000", `${state.denied["open.tsx"]} ${state.refusals["open.tsx"]?.code} ${(state.refusals["open.tsx"]?.retryAt ?? 0) - clock}`);
+    check("N4 wrapper: the route is handed back while the response that met the refusal is still open", REFUSED + " BORGO_E9003 600000", `${state.denied["open.tsx"]} ${state.refusals["open.tsx"]?.code} ${(state.refusals["open.tsx"]?.retryAt ?? 0) - clock}`);
     before = fizzCalls;
     await text(ssr(open(), { onError() {} }, "open.tsx"));
     check("N4 wrapper: and a visitor who arrives meanwhile gets react-dom/server's page", 1, fizzCalls - before);
@@ -267,9 +271,9 @@ if (which === "backoff") {
     check("N4 fifty requests refused after the shell at once are one step of the wait", "1 1 600000", `${r.times} ${r.streak} ${r.retryAt - clock}`);
     // and fifty refused before it, each after a wait of its own (no boundary: the page is handed back)
     const early = () => h("main", null, h(Refused, { p: later(0, 5) }));
-    const pages = await Promise.all(Array.from({ length: 50 }, () => text(ssr(early(), { onError() {} }, "burst-early.tsx")).catch((e) => "react-dom/server: " + String(e.message).slice(0, 7))));
+    const pages = await Promise.all(Array.from({ length: 50 }, () => text(ssr(early(), { onError() {} }, "burst-early.tsx"))));
     const e = (await ssr.state()).refusals["burst-early.tsx"]!;
-    check("N4 fifty requests handed back at once are one step of the wait", "1 1 30000 50", `${e.times} ${e.streak} ${e.retryAt - clock} ${pages.filter((p) => p === "react-dom/server: Portals").length}`);
+    check("N4 fifty requests handed back at once are one step of the wait", "1 1 30000 50", `${e.times} ${e.streak} ${e.retryAt - clock} ${pages.filter((p) => p === "<main>x</main>").length}`);
   }
   {
     // a page of the route that was on its way when the route was handed back, and ends well: it was not the new
@@ -279,6 +283,111 @@ if (which === "backoff") {
     await slow;
     const m = (await ssr.state()).refusals["mixed.tsx"]!;
     check("N4 a page already on its way that ends well does not end the wait", "1 true", `${m.streak} ${"mixed.tsx" in (await ssr.state()).denied}`);
+  }
+}
+
+if (which === "throws") {
+  // What react-dom/server throws on is an error of the page with either renderer, never a refusal: a refusal is
+  // remembered for the route, and these are reached by data (components[row.kind], a portal behind a flag a
+  // visitor sets). The engine throws React's error in react-dom/server's words; what react-dom/server does
+  // render and the engine does not is still handed back.
+  const text = async (s: Promise<ReadableStream<Uint8Array>>) => new Response(await s).text();
+  const message = (p: Promise<unknown>) => p.then((html) => "RENDERED " + html, (e) => (e instanceof engine.Unsupported ? "UNSUPPORTED " + (e as { reason: string }).reason : "THROWS " + String((e as Error)?.message ?? e)));
+  const byReact = (make: () => unknown) => message((async () => { const s = await renderToReadableStream(make() as never, { onError() {} }); await s.allReady; return new Response(s).text(); })());
+  const byEngine = (make: () => unknown) => message((async () => (await collect(renderToHtml(make(), { onError() {} }))).html)());
+  const el = (type: unknown) => ({ ...h("div", null, "x"), type });
+  const components: Record<string, unknown> = { note: (p: { children?: unknown }) => h("p", null, p.children as never) };
+  const INVALID = "THROWS Element type is invalid: expected a string (for built-in components) or a class/function (for composite components) but got: ";
+  const invalid: [string, () => unknown, string][] = [
+    ["undefined (components[row.kind] with a kind nobody wrote)", () => h(components["nope"] as never, null, "x"), "undefined."],
+    ["a name of Object.prototype (components[row.kind], kind = constructor) is a function and renders as one", () => h("div", null, typeof components["constructor"]), ""],
+    ["null", () => el(null), "null."],
+    ["a number", () => el(42), "number."],
+    ["a boolean", () => el(true), "boolean."],
+    ["a bigint", () => el(10n), "bigint."],
+    ["a plain object", () => el({}), "object."],
+    ["an object from JSON", () => el(JSON.parse('{"$$typeof":"Symbol(react.memo)","type":"script"}')), "object."],
+    ["an object with a $$typeof React does not know", () => el({ $$typeof: Symbol.for("react.nothing") }), "object."],
+    ["an element as a type", () => el(h("b")), "object."],
+    ["a portal as a type", () => el(portal()), "object."],
+    ["a symbol React does not know", () => el(Symbol.for("react.nothing")), "symbol."],
+    ["a symbol of its own", () => el(Symbol("x")), "symbol."],
+    ["the symbol of an element", () => el(Symbol.for("react.transitional.element")), "symbol."],
+  ];
+  for (const [name, make, got] of invalid) {
+    const react = await byReact(make);
+    check(`type: ${name} - React's error, as react-dom/server words it`, react, await byEngine(make));
+    if (got) check(`   (which is that throw)`, INVALID + got, react);
+    // under a component, in an array, inside a provider: wherever the walk meets it
+    const deep = () => h("main", null, h(React.Fragment, null, [h("i", { key: 1 }, "a"), h((() => make()) as never, { key: 2 })]));
+    check(`type: ${name}, under a component in a list`, await byReact(deep), await byEngine(deep));
+  }
+  const PORTAL = "THROWS Portals are not currently supported by the server renderer. Render them conditionally so that they only appear on the client render.";
+  const portals: [string, () => unknown][] = [
+    ["as the root", () => portal()],
+    ["as a child", () => h("div", null, "a", portal() as never)],
+    ["returned by a component", () => h("div", null, h((() => portal()) as never))],
+    ["in a list", () => h("ul", null, [h("li", { key: 1 }), portal() as never])],
+    ["made by react-dom's createPortal", () => h("div", null, ReactDOM.createPortal("x", { nodeType: 1 } as never))],
+  ];
+  for (const [name, make] of portals) {
+    const react = await byReact(make);
+    check(`portal ${name} - React's error, as react-dom/server words it`, react, await byEngine(make));
+    check(`   (which is that throw)`, PORTAL, react);
+  }
+  check("a scope component is react-dom/server's own throw too", await byReact(() => el(Symbol.for("react.scope"))), await byEngine(() => el(Symbol.for("react.scope"))));
+  // what react-dom/server renders: every type of its renderElement. Rendered the same, or handed back - never thrown
+  const Ctx = React.createContext("d");
+  const rendered: [string, () => unknown, string?][] = [
+    ["SuspenseList", () => h(Symbol.for("react.suspense_list") as never, null, h("i", null, "x")), "element type Symbol(react.suspense_list)"],
+    ["ViewTransition", () => h(Symbol.for("react.view_transition") as never, null, h("i", null, "x")), "element type Symbol(react.view_transition)"],
+    ["Activity", () => h(React.Activity, { mode: "visible", children: h("i", null, "x") })],
+    ["a hidden Activity", () => h(React.Activity, { mode: "hidden", children: h("i", null, "x") })],
+    ["legacy hidden", () => h(Symbol.for("react.legacy_hidden") as never, null, h("i", null, "x"))],
+    ["Fragment, StrictMode, Profiler", () => h(React.Fragment, null, h(React.StrictMode, null, h(React.Profiler, { id: "p", onRender() {} }, h("i", null, "x"))))],
+    ["Suspense", () => h(React.Suspense, { fallback: "f" }, h("i", null, "x"))],
+    ["lazy", () => h(React.lazy(() => ({ then(ok: (m: unknown) => void) { ok({ default: () => h("i", null, "x") }); } }) as never))],
+    ["memo of forwardRef", () => h(React.memo(React.forwardRef(() => h("i", null, "x"))))],
+    ["a context as a provider, a provider and a consumer", () => h(Ctx, { value: "v" }, h(Ctx.Provider, { value: "w" }, h(Ctx.Consumer, null, ((v: string) => h("i", null, v)) as never)))],
+    ["a class and a function", () => h(class extends React.Component { render() { return h(() => h("i", null, "x")); } })],
+  ];
+  for (const [name, make, reason] of rendered) {
+    const react = await byReact(make), ours = await byEngine(make);
+    check(`react-dom/server renders ${name}`, true, react.startsWith("RENDERED "));
+    check(`   and the engine ${reason ? "hands it back" : "writes the same"}`, reason ? "UNSUPPORTED " + reason : react, ours);
+  }
+  {
+    // inside a boundary: that boundary's error, as any other, in the same bytes; after the shell the part is the
+    // browser's and nothing is refused
+    const heard = async (render: (onError: (e: unknown) => void) => Promise<string>) => { const errors: string[] = []; const html = await render((e) => void errors.push(String((e as Error)?.message ?? e))); return html + " | " + errors.join(" | "); };
+    for (const [name, bad] of [["an invalid type", () => el(undefined)], ["a portal", portal]] as const) {
+      const make = () => h("main", null, h(React.Suspense, { fallback: h("b", null, "f") }, h("div", null, bad() as never)));
+      const react = await heard(async (onError) => { const s = await renderToReadableStream(make(), { onError }); await s.allReady; return new Response(s).text(); });
+      const ours = await heard(async (onError) => { try { return (await collect(renderToHtml(make(), { onError }))).html; } catch (e) { return e instanceof engine.Unsupported ? "UNSUPPORTED " + (e as { reason: string }).reason : "THROWS " + (e as Error).message; } });
+      check(`${name} inside Suspense: the boundary fails, as in react-dom/server`, react, ours);
+      const Late = ({ p }: { p: Promise<unknown> }) => { React.use(p); return bad() as never; };
+      const errors: string[] = [];
+      const r = await renderToHtml(h("main", null, h(React.Suspense, { fallback: "f" }, h(Late, { p: later(0, 5) }))), { onError: (e: unknown) => void errors.push((e as Error).message) });
+      let html = r.shell;
+      for await (const c of r.rest) html += c;
+      check(`${name} after the shell: an error of that part, not a refusal`, "true undefined 1", `${html.includes("$RX(")} ${r.rest.refused} ${errors.length}`);
+    }
+  }
+  // the wrapper: the hostile request is the error page it was, rendered once, and the route stays the renderer's
+  let fizzCalls = 0;
+  const counting = ((e: never, init: never) => { fizzCalls++; return renderToReadableStream(e, init); }) as never;
+  const ssr = createStringSsr(React, ReactDOM, counting, { log() {}, now: () => 1_000_000 });
+  await ssr.state();
+  const Row = ({ kind }: { kind: string }) => h("div", null, h(components[kind] as never, null, "row"));
+  const Flag = ({ on }: { on: boolean }) => h("div", null, "menu", on ? (portal() as never) : null);
+  for (const [file, good, bad] of [["rows.tsx", () => h(Row, { kind: "note" }), () => h(Row, { kind: "nope" })], ["flag.tsx", () => h(Flag, { on: false }), () => h(Flag, { on: true })]] as const) {
+    fizzCalls = 0; // the boot check rendered its canary with both
+    const first = await text(ssr(good(), { onError() {} }, file));
+    check(`wrapper ${file}: the hostile request is the error react-dom/server throws`, await byReact(bad), await message(text(ssr(bad(), { onError() {} }, file))));
+    check(`wrapper ${file}: react-dom/server did not render it a second time, and the route is not handed back`, "0 undefined false", `${fizzCalls} ${(await ssr.state()).refusals[file]} ${file in (await ssr.state()).denied}`);
+    for (let i = 0; i < 20; i++) await text(ssr(bad(), { onError() {} }, file)).catch(() => {});
+    check(`wrapper ${file}: nor after twenty of them`, "0 undefined", `${fizzCalls} ${(await ssr.state()).refusals[file]}`);
+    check(`wrapper ${file}: the next visitor's page is the renderer's`, first + " 0", (await text(ssr(good(), { onError() {} }, file))) + " " + fizzCalls);
   }
 }
 
