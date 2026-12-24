@@ -290,6 +290,10 @@ describe("the page being left is behind middleware.ts and api/middleware.go too"
     expect(await open("/dashboard", null, JSON.stringify({ covers: ["/dashboard/*"] }))).toBe(false);
     expect(await open("/dashboard/x", null, JSON.stringify({ covers: ["/dashboard/*"] }))).toBe(false);
     expect(await open("/photos", null, JSON.stringify({ covers: ["/dashboard/*"] }))).toBe(true);
+    // in any spelling of the address: the matcher is written against the decoded one
+    for (const spelled of ["/%64ashboard", "/dashboard/", "/dashboard/%78", "/d%61shboard/x/"]) {
+      expect([spelled, await open(spelled, null, JSON.stringify({ covers: ["/dashboard/*"] }))]).toEqual([spelled, false]);
+    }
     // a middleware borgo cannot read the matcher of may cover every page
     expect(await open("/photos", null, "{}")).toBe(false);
   });

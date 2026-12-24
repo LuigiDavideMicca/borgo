@@ -275,7 +275,17 @@ export async function leftOpen(
   },
 ): Promise<boolean> {
   if (!left.startsWith("/")) return false;
-  if (w.goCovers?.(left)) return false;
+  // api/middleware.go's matcher is written against the decoded address, and
+  // the browser's word is the address as it spells it: asked of both
+  if (w.goCovers) {
+    let plain = left;
+    try {
+      plain = decodeURIComponent(left);
+    } catch {
+      return false;
+    }
+    if (w.goCovers(left) || w.goCovers(plain)) return false;
+  }
   if (!w.mw) return true;
   const at = new URL(w.url.href);
   at.pathname = left;
