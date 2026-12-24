@@ -5,8 +5,9 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-// The example app served once per renderer - react-dom/server, and borgo's own
-// (packages/borgo/src/ssr-string) - from the same build. Every document must
+// The example app served once per renderer - react-dom/server, borgo's own
+// (packages/borgo/src/ssr-string), and borgo's own with the static-segment
+// transform - from the same build. Every document must
 // be the same bytes whichever rendered it, once what a request randomises is
 // taken out (nonce, csrf token, clocks); and borgo's renderer must have handed
 // no page of this app back to react-dom/server.
@@ -98,14 +99,17 @@ const stats = (app: App): Stats[] =>
 let react: App;
 const others: Record<string, App> = {};
 const MODES: Record<string, Record<string, string>> = {
-  string: { BORGO_SSR: "string" },
+  // each switch said, never left to the environment this suite was started in
+  string: { BORGO_SSR: "string", BORGO_SSR_STATIC: "0" },
+  // the same, with the app's modules loaded through the static-segment transform
+  static: { BORGO_SSR: "string", BORGO_SSR_STATIC: "1" },
 };
 
 test.describe.configure({ mode: "serial" });
 
 test.beforeAll(async () => {
   test.setTimeout(240_000);
-  react = await start({ BORGO_SSR: "react" });
+  react = await start({ BORGO_SSR: "react", BORGO_SSR_STATIC: "0" });
   for (const [name, env] of Object.entries(MODES)) others[name] = await start(env);
   // /slow suspends once per process, on a promise of the module (1.5 s): settled everywhere before anything is compared
   await Promise.all([react, ...Object.values(others)].map((app) => get(app.base, "/slow")));
@@ -167,6 +171,20 @@ for (const mode of Object.keys(MODES)) {
     expect(others[mode]!.log()).not.toContain("renderer is off");
   });
 }
+
+test("static: the transform rewrote the app's modules, and gave up on none", async () => {
+  const files = stats(others.static!);
+  expect(files.length).toBeGreaterThan(0);
+  for (const s of files) {
+    expect(s.segments).not.toBeNull();
+    expect(s.segments!.files).toBeGreaterThan(20);
+    expect(s.segments!.changed).toBeGreaterThan(20);
+    expect(s.segments!.failed).toBe(0);
+  }
+  expect(others.static!.log()).not.toContain("transform is off");
+  // without the switch no module is touched
+  for (const s of stats(others.string!)) expect(s.segments).toBeNull();
+});
 
 test("react: with BORGO_SSR=react no page goes through borgo's renderer", async () => {
   // the stats file is the renderer's: react-dom/server alone writes none

@@ -1,5 +1,6 @@
 #!/usr/bin/env bun
 import { existsSync, readFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
@@ -346,6 +347,10 @@ switch (command) {
 
     // before any page is imported: a module is loaded once, and an image loaded without it is a path
     registerImageImports(readBuildImages);
+    // and, where the switches of ssr-string ask for it, a page's static markup
+    // is made strings as its module is loaded: before the manifest, for the
+    // same reason
+    (await import("./ssr-string/index")).installRendererBeforePages(createRequire(join(process.cwd(), "package.json")));
     // `borgo build` printed these on a machine this operator may never have seen
     try {
       const manifest = pathToFileURL(join(process.cwd(), ".borgo/routes.gen.tsx")).href;
