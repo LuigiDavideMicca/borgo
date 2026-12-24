@@ -579,6 +579,34 @@ One trap worth knowing: TypeScript skips dot-directories, so `.borgo/api-types.d
 
 Every template ships this. If your editor suddenly cannot find the route types, that line is the first thing to check.
 
+## An OpenAPI document: borgo openapi
+
+New in 2.0. A mobile client, a partner, a tool that draws a reference do not read `api-types.d.ts`. `borgo openapi` writes what borgogen knows as an OpenAPI 3.1 document, from `.borgo/api-routes.json` and `.borgo/api-types.d.ts` and nothing else: no handler runs, and the Go is not read again.
+
+```bash
+go tool borgogen              # or bun run build, or borgo dev: whatever last wrote .borgo/
+borgo openapi > openapi.json
+borgo openapi --out openapi.json --title "Tasks API" --version 2.1.0 --server https://tasks.example
+```
+
+`--title` and `--version` default to the `name` and `version` of `package.json`. What the document holds, and where each part comes from:
+
+| In the document | Read from |
+| --- | --- |
+| a path and a method per route | the pattern; `{name...}` is written `{name}` and described as the rest of the path, `{$}` is not written |
+| path parameters | the pattern, each a required string |
+| query parameters | `query`: the names the handler reads, each an optional string |
+| the request body | `request`, the `$Request` shape: no property required, every one nullable, as the decoder accepts. A `BindMultipart` route lists `multipart/form-data` beside `application/json`, a file as `format: binary` |
+| the responses | `status`, with the response type under each 2xx that carries a body; `errors`, [the refusals borgogen could prove](#typed-errors-what-a-route-refuses-with); `401` where the route answers nobody without a session; `429` for a [`limit=`](#a-limit-on-the-directive); `default` for a route whose status the code does not say |
+| `security` | `session` and `auth`: the `borgo_session` cookie, required or optional, and the `Authorization` header for a route that reads it itself |
+| `components.schemas` | every interface a route reaches, `TaskCreate$Request` spelled `TaskCreate.Request` because OpenAPI takes no `$` in a name |
+| `x-borgo-handler`, `x-borgo-source` | the handler and its `file:line` |
+
+- **The bytes are a function of the two files.** Keys are written in one order, so a document committed beside the code changes when the api does and at no other time; run it in CI after `go tool borgogen` and fail on a diff, as for the types.
+- **A number is a `number`.** TypeScript does not say integer, and the document is written from the TypeScript, so an `int` field is `type: number`.
+- **What it cannot read says so.** The text of a `//borgo:type` override is any TypeScript; where it is more than names, arrays, records, unions and literals, the schema is `{}` with a `description` that quotes it, never a guess.
+- **`unknown` is no body.** A route whose response borgogen could not type has its status and no content.
+
 ## Honest limits
 
 The bridge is static analysis, and it says `unknown` rather than guessing. What it cannot see:
@@ -591,7 +619,7 @@ The bridge is static analysis, and it says `unknown` rather than guessing. What 
 
 And three things it does not try to be:
 
-- **It is not an OpenAPI document.** The types are generated for the app's own pages, from the app's own handlers, and there is no export for other consumers. An api that outside parties call wants a contract written for them: keep those routes few and stable, and describe them by hand or with the tool your consumers already use.
+- **It is not a contract with anybody else.** The types are generated for the app's own pages, from the app's own handlers. From 2.0 [`borgo openapi`](#an-openapi-document-borgo-openapi) writes the same facts as an OpenAPI document for the readers who are not those pages; it describes what the code does today and promises nothing about tomorrow, so an api that outside parties call still wants its routes few, stable and [versioned by their path](#versioning-an-api-a-prefix-not-a-mechanism).
 - **It has no opinion on pagination.** A list route takes whatever cursor its query takes and says in its response whether there is more; `borgo` gives neither a page type nor a helper, because the right shape is the database's.
 - **It does not version the api.** The pages and the handlers ship in one deploy and change together, which is what makes the bridge safe; [a tab opened before a deploy](deploy.md) is sent to load the new page whole. A route other software depends on is versioned the way any Go api is: a new path beside the old one.
 

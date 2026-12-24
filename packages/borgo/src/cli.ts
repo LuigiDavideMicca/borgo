@@ -445,6 +445,11 @@ switch (command) {
     process.exit(await migrateCommand(process.argv.slice(3)));
   }
 
+  case "openapi": {
+    const { openapiCommand } = await import("./openapi");
+    process.exit(openapiCommand(process.argv.slice(3)));
+  }
+
   case "check": {
     const { check } = await import("./check");
     process.exit(await check(process.argv.slice(3)));
