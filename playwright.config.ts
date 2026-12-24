@@ -39,7 +39,7 @@ export default defineConfig({
     {
       name: "app",
       dependencies: ["served-app"],
-      testIgnore: /fastrefresh|export|clear-all|isr|borgo-check|i18n-never|i18n-detect|sites|site-template|client-polish|(?:pwa|theme)\.e2e\.ts$/,
+      testIgnore: /fastrefresh|ssr-string|export|clear-all|isr|borgo-check|i18n-never|i18n-detect|sites|site-template|client-polish|(?:pwa|theme)\.e2e\.ts$/,
       use: { baseURL: appURL },
     },
     // an app of its own, built from e2e/fixtures/i18n-never and served on
@@ -53,6 +53,14 @@ export default defineConfig({
     {
       name: "theme",
       testMatch: /theme\.e2e\.ts$/,
+    },
+    // borgo's own page renderer against react-dom/server in a browser: every
+    // case of packages/borgo/test/ssr-string/corpus.tsx, its DOM and what
+    // development React says while hydrating it. A server of its own, on a
+    // port the system picks
+    {
+      name: "renderer",
+      testMatch: /ssr-string-hydrate\.e2e\.ts$/,
     },
     // sites.ts: three sites from one process, e2e/fixtures/sites, on ports
     // of its own. The browser reaches their names through this rule, which

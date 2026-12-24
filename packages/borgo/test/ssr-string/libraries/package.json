@@ -1,0 +1,19 @@
+{
+  "name": "borgo-ssr-string-libraries",
+  "private": true,
+  "type": "module",
+  "description": "Real libraries for packages/borgo/test/ssr-string/libraries.test.ts. Not a workspace member: the scheduled react-release job of .github/workflows/ci.yml installs it. react and react-dom are whatever that job is testing.",
+  "dependencies": {
+    "@radix-ui/react-dialog": "1.3.6",
+    "@radix-ui/react-switch": "1.4.6",
+    "@radix-ui/react-tabs": "1.2.6",
+    "jotai": "3.1.1",
+    "react": "19.3.1",
+    "react-aria-components": "1.23.0",
+    "react-dom": "19.3.1",
+    "react-hook-form": "7.94.0",
+    "sonner": "2.0.8",
+    "swr": "2.5.1",
+    "zustand": "5.1.1"
+  }
+}
