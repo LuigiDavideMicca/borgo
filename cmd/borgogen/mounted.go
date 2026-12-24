@@ -1,0 +1,516 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"go/ast"
+	"go/constant"
+	"go/token"
+	"go/types"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+
+	"github.com/LuigiDavideMicca/borgo/migrate"
+	"golang.org/x/tools/go/packages"
+)
+
+// Packages an app mounts (provisional in 2.0).
+//
+// The app's main, or its api package, hands a place to a package's Mount:
+//
+//	analytics.Mount(borgo.Under("/api/analytics"), analytics.Options{DB: db})
+//
+// and the function that takes the Mounter says whose it is, in its doc
+// comment:
+//
+//	//borgo:package analytics
+//	func Mount(m *borgo.Mounter, o Options) {
+//		m.Package("analytics")
+//		m.Handle("POST /collect", collect)
+//	}
+//
+// The directive is on the function, not on the package clause: it marks the
+// one function an app calls, which is also where borgo.Under's Mounter is
+// seen going. What the package registers through a *borgo.Mounter, anywhere
+// in its Go package, is read as that package's: its routes are typed in
+// api-types.d.ts under their full patterns and carry "package" in
+// api-routes.json, and .borgo/api-packages.json says what each package adds.
+//
+// What is read is what is written as constants: the prefix, the patterns,
+// the names of commands, scheduled jobs and job kinds. A prefix or a pattern
+// that is computed fails the run; a computed name of anything else is left
+// out, with a note.
+
+var packageDirectiveRe = regexp.MustCompile(`^//borgo:package(\s+(\S*))?\s*$`)
+var packageNameRe = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
+
+// packageRecord is one package in .borgo/api-packages.json
+type packageRecord struct {
+	Name string `json:"name"`
+	// the Go package that holds its Mount, by import path
+	Module string `json:"module"`
+	Prefix string `json:"prefix"`
+	// the full patterns
+	Routes  []string `json:"routes"`
+	Exports []string `json:"exports"`
+	// the tables its migrations create, when the directory they are embedded
+	// from is found; left out otherwise
+	Tables     []string `json:"tables,omitempty"`
+	Migrations int      `json:"migrations"`
+	Jobs       []string `json:"jobs"`
+	Crons      []string `json:"crons"`
+	Commands   []string `json:"commands"`
+	Middleware bool     `json:"middleware"`
+	Ready      bool     `json:"ready"`
+}
+
+// mountedPackage is a package the app mounts, read
+type mountedPackage struct {
+	record packageRecord
+	pkg    *packages.Package
+	decls  map[*types.Func]*ast.FuncDecl
+	loader *helperLoader
+	routes []route
+}
+
+// routeUnit is a route with where its handler is read from: the api package
+// for a route of the app, the mounted package for one of a package
+type routeUnit struct {
+	route
+	pkg    *packages.Package
+	decls  map[*types.Func]*ast.FuncDecl
+	loader *helperLoader
+	// the package that mounted it; "" for a route of the app
+	owner string
+}
+
+// mentionsUnder is whether any Go file of the app's root or of api/ writes
+// .Under( - what every mounting has. The load of the main package, a go list
+// of its own, is paid only by an app that mounts something
+func mentionsUnder(root string) bool {
+	for _, dir := range []string{root, filepath.Join(root, "api")} {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			continue
+		}
+		for _, e := range entries {
+			name := e.Name()
+			if e.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") || name == "borgo.gen.go" {
+				continue
+			}
+			if raw, err := os.ReadFile(filepath.Join(dir, name)); err == nil && strings.Contains(string(raw), ".Under(") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// a place handed to a function: the call and the borgo.Under inside it
+type mounting struct {
+	fset   *token.FileSet
+	info   *types.Info
+	call   *ast.CallExpr
+	under  *ast.CallExpr
+	pos    token.Position
+	callee *types.Func
+	prefix string
+}
+
+// collectMounted reads the packages the app mounts. cfg is the load of the
+// api package, overlay and all.
+func collectMounted(root string, cfg *packages.Config, api *packages.Package) []*mountedPackage {
+	if !mentionsUnder(root) {
+		return nil
+	}
+	sources := []*packages.Package{api}
+	if mains, err := packages.Load(cfg, "."); err == nil && len(mains) == 1 && mains[0].TypesInfo != nil {
+		// errors in it are not refused here: go build says them, and what
+		// is needed of it is its calls
+		sources = append(sources, mains[0])
+	}
+	var found []mounting
+	for _, src := range sources {
+		for _, file := range src.Syntax {
+			if strings.HasSuffix(src.Fset.Position(file.Pos()).Filename, "_test.go") {
+				continue
+			}
+			handed := map[*ast.CallExpr]bool{}
+			ast.Inspect(file, func(n ast.Node) bool {
+				call, ok := n.(*ast.CallExpr)
+				if !ok {
+					return true
+				}
+				for _, arg := range call.Args {
+					inner, ok := ast.Unparen(arg).(*ast.CallExpr)
+					if !ok {
+						continue
+					}
+					if name, _ := borgoFunc(src.TypesInfo, inner); name == "Under" {
+						handed[inner] = true
+						found = append(found, mounting{fset: src.Fset, info: src.TypesInfo, call: call, under: inner, pos: src.Fset.Position(call.Pos())})
+					}
+				}
+				return true
+			})
+			ast.Inspect(file, func(n ast.Node) bool {
+				call, ok := n.(*ast.CallExpr)
+				if !ok {
+					return true
+				}
+				if name, _ := borgoFunc(src.TypesInfo, call); name == "Under" && !handed[call] {
+					fail("%s: borgo.Under is not handed straight to a package's Mount, so what is mounted there cannot be read: write the call as pkg.Mount(borgo.Under(\"/api/name\"), options) [BORGO_E8061]", src.Fset.Position(call.Pos()))
+				}
+				return true
+			})
+		}
+	}
+	if len(found) == 0 {
+		return nil
+	}
+	var paths []string
+	seenPath := map[string]bool{}
+	for i := range found {
+		m := &found[i]
+		if len(m.under.Args) != 1 {
+			fail("%s: borgo.Under takes one prefix [BORGO_E8060]", m.pos)
+		}
+		tv := m.info.Types[m.under.Args[0]]
+		if tv.Value == nil || tv.Value.Kind() != constant.String {
+			fail("%s: the prefix given to borgo.Under is computed: a package's place is read where it is written, so that its routes are typed and listed - write it as a constant, borgo.Under(\"/api/name\") [BORGO_E8060]", m.pos)
+		}
+		m.prefix = constant.StringVal(tv.Value)
+		m.callee = callee(m.info, m.call)
+		if m.callee == nil || m.callee.Pkg() == nil || m.callee.Signature().Recv() != nil {
+			fail("%s: borgo.Under is handed to something that is not a package-level function, so what is mounted there cannot be read: write the call as pkg.Mount(borgo.Under(%q), options) [BORGO_E8061]", m.pos, m.prefix)
+		}
+		if path := m.callee.Pkg().Path(); !seenPath[path] {
+			seenPath[path] = true
+			paths = append(paths, path)
+		}
+	}
+	// what main imports beside them, to say which packages are imported and
+	// never mounted
+	mounted := map[string]bool{}
+	for path := range seenPath {
+		mounted[path] = true
+	}
+	for _, src := range sources {
+		for path := range src.Imports {
+			if !seenPath[path] && path != borgoPath && !strings.HasPrefix(path, borgoPath+"/internal/") && strings.Contains(strings.SplitN(path, "/", 2)[0], ".") {
+				seenPath[path] = true
+				paths = append(paths, path)
+			}
+		}
+	}
+	sort.Strings(paths)
+	load := &packages.Config{
+		Dir: root, Overlay: cfg.Overlay,
+		Mode: packages.NeedName | packages.NeedFiles | packages.NeedSyntax |
+			packages.NeedTypes | packages.NeedTypesInfo | packages.NeedImports | packages.NeedModule,
+	}
+	loaded, err := packages.Load(load, paths...)
+	if err != nil {
+		fail("loading the packages the app mounts: %v", err)
+	}
+	byPath := map[string]*packages.Package{}
+	for _, p := range loaded {
+		byPath[p.PkgPath] = p
+	}
+	for _, p := range loaded {
+		if mounted[p.PkgPath] {
+			continue
+		}
+		for _, file := range p.Syntax {
+			for _, d := range file.Decls {
+				if fd, ok := d.(*ast.FuncDecl); ok {
+					if name, has := packageDirective(fd); has {
+						fmt.Fprintf(os.Stderr, "borgogen: note: %s is imported and its package %s is not mounted: importing a package mounts nothing - call %s.%s(borgo.Under(\"/api/%s\"), ...) in main.go, or drop the import\n", p.PkgPath, name, p.Name, fd.Name.Name, name)
+					}
+				}
+			}
+		}
+	}
+	var out []*mountedPackage
+	names := map[string]token.Position{}
+	for _, m := range found {
+		p := byPath[m.callee.Pkg().Path()]
+		if p == nil || len(p.Errors) > 0 {
+			reason := "it was not found"
+			if p != nil {
+				reason = p.Errors[0].Error()
+			}
+			fail("%s: the package %s, mounted under %s, cannot be read: %s", m.pos, m.callee.Pkg().Path(), m.prefix, reason)
+		}
+		var decl *ast.FuncDecl
+		for _, file := range p.Syntax {
+			for _, d := range file.Decls {
+				if fd, ok := d.(*ast.FuncDecl); ok && fd.Recv == nil && fd.Name.Name == m.callee.Name() {
+					decl = fd
+				}
+			}
+		}
+		name, has := "", false
+		if decl != nil {
+			name, has = packageDirective(decl)
+		}
+		if !has {
+			fail("%s: %s.%s is handed borgo.Under(%q) and has no //borgo:package directive: the function a package is mounted by says the package's name in its doc comment - //borgo:package name, on the line above func %s [BORGO_E8062]", m.pos, m.callee.Pkg().Name(), m.callee.Name(), m.prefix, m.callee.Name())
+		}
+		where := p.Fset.Position(decl.Pos())
+		if !packageNameRe.MatchString(name) {
+			fail("%s: //borgo:package %s: the name of a package is lower case letters, digits and -, a letter first [BORGO_E8062]", where, name)
+		}
+		if first, twice := names[name]; twice {
+			fail("%s: the package %s is mounted twice, here and at %s: its tables, jobs and commands have one owner - call its Mount once [BORGO_E8065]", m.pos, name, first)
+		}
+		names[name] = m.pos
+		mp := &mountedPackage{pkg: p, decls: funcDecls(p), loader: newHelperLoader(root, p)}
+		mp.record = packageRecord{Name: name, Module: p.PkgPath, Prefix: m.prefix, Routes: []string{}, Exports: []string{}, Jobs: []string{}, Crons: []string{}, Commands: []string{}}
+		mp.read(where)
+		mp.readMigrations()
+		out = append(out, mp)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].record.Name < out[j].record.Name })
+	return out
+}
+
+// packageDirective is the name a //borgo:package line of the function's doc
+// comment says; has is true for a line that says none, too
+func packageDirective(fd *ast.FuncDecl) (name string, has bool) {
+	if fd.Doc == nil {
+		return "", false
+	}
+	for _, c := range fd.Doc.List {
+		if match := packageDirectiveRe.FindStringSubmatch(c.Text); match != nil {
+			return match[2], true
+		}
+	}
+	return "", false
+}
+
+// mounterMethod is the name of the method of *borgo.Mounter a call calls, or ""
+func mounterMethod(info *types.Info, call *ast.CallExpr) string {
+	sel, ok := call.Fun.(*ast.SelectorExpr)
+	if !ok {
+		return ""
+	}
+	fn, ok := info.Uses[sel.Sel].(*types.Func)
+	if !ok || fn.Pkg() == nil || fn.Pkg().Path() != borgoPath {
+		return ""
+	}
+	recv := fn.Signature().Recv()
+	if recv == nil {
+		return ""
+	}
+	t := recv.Type()
+	if ptr, ok := t.(*types.Pointer); ok {
+		t = ptr.Elem()
+	}
+	if named, ok := t.(*types.Named); !ok || named.Obj().Name() != "Mounter" {
+		return ""
+	}
+	return fn.Name()
+}
+
+func constArg(info *types.Info, call *ast.CallExpr, i int) (string, bool) {
+	if i >= len(call.Args) {
+		return "", false
+	}
+	tv := info.Types[call.Args[i]]
+	if tv.Value == nil || tv.Value.Kind() != constant.String {
+		return "", false
+	}
+	return constant.StringVal(tv.Value), true
+}
+
+var mountedPatternRe = regexp.MustCompile(`^(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS) (/\S*)$`)
+
+// read is every call the package makes on a *borgo.Mounter
+func (mp *mountedPackage) read(mountAt token.Position) {
+	p, rec := mp.pkg, &mp.record
+	info := p.TypesInfo
+	note := func(pos token.Pos, what string) {
+		fmt.Fprintf(os.Stderr, "borgogen: note: %s: package %s: %s is computed, so it is not in api-packages.json\n", p.Fset.Position(pos), rec.Name, what)
+	}
+	said := false
+	for _, file := range p.Syntax {
+		if strings.HasSuffix(p.Fset.Position(file.Pos()).Filename, "_test.go") {
+			continue
+		}
+		ast.Inspect(file, func(n ast.Node) bool {
+			call, ok := n.(*ast.CallExpr)
+			if !ok {
+				return true
+			}
+			pos := p.Fset.Position(call.Pos())
+			switch mounterMethod(info, call) {
+			case "Package":
+				name, ok := constArg(info, call, 0)
+				if !ok || name != rec.Name {
+					got := "a computed name"
+					if ok {
+						got = fmt.Sprintf("%q", name)
+					}
+					fail("%s: m.Package says %s and the //borgo:package directive at %s says %s: the two are one name - write m.Package(%q) [BORGO_E8063]", pos, got, mountAt, rec.Name, rec.Name)
+				}
+				said = true
+			case "Handle":
+				pattern, ok := constArg(info, call, 0)
+				if !ok {
+					fail("%s: package %s: the pattern given to m.Handle is computed: a mounted route is typed and listed by its pattern - write it as a constant, m.Handle(\"GET /path\", handler) [BORGO_E8064]", pos, rec.Name)
+				}
+				match := mountedPatternRe.FindStringSubmatch(pattern)
+				if match == nil || len(call.Args) != 2 {
+					fail("%s: package %s: %q is not a pattern of m.Handle: \"METHOD /path\", the path starting at the package's prefix [BORGO_E8064]", pos, rec.Name, pattern)
+				}
+				full := match[1] + " " + rec.Prefix
+				if match[2] != "/" {
+					full += match[2]
+				}
+				target := initialised(p, call.Args[1])
+				fn, decl := handlerTarget(info, target)
+				if fn == nil && decl == nil {
+					warn("%s: m.Handle with a handler expression that is not a function, a method, a closure or a conversion of one; the route is registered but its request and response types stay unknown", pos)
+				}
+				mp.routes = append(mp.routes, route{pattern: full, handler: fn, decl: decl, authed: isAuthed(info, target), pos: pos})
+				rec.Routes = append(rec.Routes, full)
+			case "HandleExport":
+				if name, ok := constArg(info, call, 0); ok {
+					rec.Exports = append(rec.Exports, rec.Name+"."+name)
+				} else {
+					note(call.Pos(), "the name of an export")
+				}
+			case "Middleware":
+				rec.Middleware = true
+			case "Ready":
+				rec.Ready = true
+			case "Cron":
+				if name, ok := constArg(info, call, 1); ok {
+					rec.Crons = append(rec.Crons, rec.Name+"."+name)
+				} else {
+					note(call.Pos(), "the name of a scheduled job")
+				}
+			case "Command":
+				if name, ok := constArg(info, call, 0); ok {
+					rec.Commands = append(rec.Commands, name)
+				} else {
+					note(call.Pos(), "the name of a command")
+				}
+			case "Jobs":
+				for _, arg := range call.Args[min(1, len(call.Args)):] {
+					name, ok := kindName(info, arg)
+					if !ok {
+						note(arg.Pos(), "the name of a job kind")
+						continue
+					}
+					rec.Jobs = append(rec.Jobs, rec.Name+"."+name)
+				}
+			}
+			return true
+		})
+	}
+	if !said {
+		fail("%s: the package %s never says its name to its Mounter: the first line of its Mount is m.Package(%q) [BORGO_E8063]", mountAt, rec.Name, rec.Name)
+	}
+	sort.Strings(rec.Routes)
+	sort.Strings(rec.Exports)
+	sort.Strings(rec.Jobs)
+	sort.Strings(rec.Crons)
+	sort.Strings(rec.Commands)
+}
+
+// kindName is the constant Name of a jobs.Kind{...} literal
+func kindName(info *types.Info, expr ast.Expr) (string, bool) {
+	lit, ok := ast.Unparen(expr).(*ast.CompositeLit)
+	if !ok {
+		return "", false
+	}
+	for _, el := range lit.Elts {
+		kv, ok := el.(*ast.KeyValueExpr)
+		if !ok {
+			continue
+		}
+		if key, ok := kv.Key.(*ast.Ident); ok && key.Name == "Name" {
+			tv := info.Types[kv.Value]
+			if tv.Value != nil && tv.Value.Kind() == constant.String {
+				return constant.StringVal(tv.Value), true
+			}
+		}
+	}
+	return "", false
+}
+
+var embedRe = regexp.MustCompile(`^//go:embed\s+(.+)$`)
+
+// readMigrations finds the directory the package embeds its .sql files from
+// - //go:embed migrations/*.sql, or //go:embed migrations - and reads how
+// many there are and the tables they create. More than one such directory,
+// or none, and nothing is said of them.
+func (mp *mountedPackage) readMigrations() {
+	p := mp.pkg
+	if len(p.GoFiles) == 0 {
+		return
+	}
+	base := filepath.Dir(p.GoFiles[0])
+	dirs := map[string]bool{}
+	for _, file := range p.Syntax {
+		for _, group := range file.Comments {
+			for _, c := range group.List {
+				match := embedRe.FindStringSubmatch(c.Text)
+				if match == nil {
+					continue
+				}
+				for _, pattern := range strings.Fields(match[1]) {
+					pattern = strings.Trim(pattern, "\"`")
+					dir := pattern
+					if strings.HasSuffix(pattern, ".sql") {
+						dir = filepath.ToSlash(filepath.Dir(pattern))
+					}
+					if strings.ContainsAny(dir, "*?[") || dir == "." {
+						continue
+					}
+					full := filepath.Join(base, filepath.FromSlash(dir))
+					if entries, err := os.ReadDir(full); err == nil {
+						for _, e := range entries {
+							if strings.HasSuffix(e.Name(), ".sql") {
+								dirs[full] = true
+								break
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	if len(dirs) != 1 {
+		return
+	}
+	for dir := range dirs {
+		fsys := os.DirFS(dir)
+		// the names are read the same by either dialect's reader
+		names, err := migrate.Names(fsys, migrate.SQLite)
+		if err != nil {
+			return
+		}
+		mp.record.Migrations = len(names)
+		if tables, err := migrate.Tables(fsys, migrate.SQLite); err == nil {
+			mp.record.Tables = tables
+		}
+	}
+}
+
+func encodePackages(mounted []*mountedPackage) string {
+	records := make([]packageRecord, 0, len(mounted))
+	for _, mp := range mounted {
+		records = append(records, mp.record)
+	}
+	raw, err := json.MarshalIndent(records, "", "  ")
+	if err != nil {
+		fail("api-packages.json: %v", err)
+	}
+	return string(raw) + "\n"
+}

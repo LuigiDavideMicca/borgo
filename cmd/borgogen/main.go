@@ -163,6 +163,8 @@ func run(root string) (err error) {
 	exportFns := collectExports(pkg, decls)
 	sessions := sessionUse(root, pkg)
 	routes = append(routes, directives...)
+	// what the packages the app mounts register, read beside the app's own
+	mounted := collectMounted(root, cfg, pkg)
 
 	sort.Slice(routes, func(i, j int) bool {
 		am, ap := splitPattern(routes[i].pattern)
@@ -189,11 +191,34 @@ func run(root string) (err error) {
 		overrides: collectTypeOverrides(pkg),
 	}
 	loader := newHelperLoader(root, pkg)
+	apiPkg, apiLoader := pkg, loader
+	units := make([]routeUnit, 0, len(routes))
+	for _, r := range routes {
+		units = append(units, routeUnit{route: r, pkg: pkg, decls: decls, loader: loader})
+	}
+	for _, mp := range mounted {
+		for _, r := range mp.routes {
+			units = append(units, routeUnit{route: r, pkg: mp.pkg, decls: mp.decls, loader: mp.loader, owner: mp.record.Name})
+		}
+	}
+	// stable: the app's routes stay in the order sorted above, and a
+	// package's fall among them by path and method
+	sort.SliceStable(units, func(i, j int) bool {
+		am, ap := splitPattern(units[i].pattern)
+		bm, bp := splitPattern(units[j].pattern)
+		if ap != bp {
+			return ap < bp
+		}
+		return am < bm
+	})
 	entries := make(map[string]string, len(routes))
 	var records []routeRecord
 	first := make(map[string]token.Position, len(routes))
 	patterns := make([]string, 0, len(routes))
-	for _, r := range routes {
+	for _, unit := range units {
+		// the package the handler is read in: the api's, or the one that
+		// mounted the route
+		r, pkg, decls, loader := unit.route, unit.pkg, unit.decls, unit.loader
 		if prev, dup := first[r.pattern]; dup {
 			// two borgo.Handle calls for one pattern: http.ServeMux panics at
 			// startup, and emitting the key twice would put two conflicting
@@ -280,7 +305,7 @@ func run(root string) (err error) {
 		handler := ""
 		if r.handler != nil {
 			handler = r.handler.Name()
-			if hp := r.handler.Pkg(); hp != nil && hp != pkg.Types {
+			if hp := r.handler.Pkg(); hp != nil && hp != apiPkg.Types {
 				handler = hp.Name() + "." + handler
 			}
 		}
@@ -290,9 +315,10 @@ func run(root string) (err error) {
 			File: file, Line: line,
 			Response: resp, Request: req, Multipart: gen.multipart,
 			Query: query, Status: status, Session: session, Auth: auth, CrossSite: r.crossSite,
-			Errors: errs, Notes: said.list, Limit: r.limit.record(),
+			Errors: errs, Notes: said.list, Limit: r.limit.record(), Package: unit.owner,
 		})
 	}
+	pkg, loader = apiPkg, apiLoader
 
 	wsKeys, wsEntries, wsPatterns := collectPushes(pushSources(pkg, loader), gen)
 	// before the defs are written out: the export stubs add the types they
@@ -346,6 +372,7 @@ func run(root string) (err error) {
 		records = []routeRecord{}
 	}
 	writeIfChanged(filepath.Join(root, ".borgo", "api-routes.json"), routeFile{Version: routeFileVersion, Routes: records}.encode())
+	writeIfChanged(filepath.Join(root, ".borgo", "api-packages.json"), encodePackages(mounted))
 	writeMiddlewareCover(root, mw)
 	fmt.Printf("borgogen: %d routes -> .borgo/api-types.d.ts\n", len(patterns))
 	goPath := filepath.Join(root, ".borgo", "go.ts")

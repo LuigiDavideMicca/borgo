@@ -1,0 +1,116 @@
+package main
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+)
+
+// testdata/mounted: an app whose main mounts a package, cms, under /api/cms,
+// beside a route of its own, and imports another that it never mounts
+func TestAMountedPackagesRoutesAreTypedUnderTheirFullPatterns(t *testing.T) {
+	var types string
+	stderr := captureStderr(t, func() { types = generateFresh(t, "mounted") })
+	wants(t, types,
+		`"GET /api/hello": { response: Hello }`,
+		// a method value, a function, and a closure in a helper of the package
+		`"GET /api/cms": { response: Array<Entry> | null };`,
+		`"POST /api/cms/entries": { response: Entry; request: NewEntry$Request; errors: {`,
+		`"GET /api/cms/entries/{id}": { response: Entry; errors: { 404: Record<string, string> | null } };`,
+	)
+	typechecks(t, types)
+	// imported, never mounted: said, and no error
+	if !strings.Contains(stderr, "borgogen: note: ") || !strings.Contains(stderr, "testdata/mounted/spare is imported and its package spare is not mounted") {
+		t.Errorf("the import that mounts nothing is not noted:\n%s", stderr)
+	}
+	// a job kind that is not a literal is left out, and said
+	if !strings.Contains(stderr, "package cms: the name of a job kind is computed") {
+		t.Errorf("the computed kind is not noted:\n%s", stderr)
+	}
+
+	root := filepath.Join("testdata", "mounted")
+	var packages []packageRecord
+	if err := json.Unmarshal([]byte(read(t, filepath.Join(root, ".borgo", "api-packages.json"))), &packages); err != nil {
+		t.Fatal(err)
+	}
+	want := []packageRecord{{
+		Name: "cms", Module: "github.com/LuigiDavideMicca/borgo/cmd/borgogen/testdata/mounted/cms", Prefix: "/api/cms",
+		Routes:     []string{"GET /api/cms", "GET /api/cms/entries/{id}", "POST /api/cms/entries"},
+		Exports:    []string{},
+		Tables:     []string{"cms_entries", "cms_drafts"},
+		Migrations: 2,
+		Jobs:       []string{"cms.publish"},
+		Crons:      []string{"cms.sweep"},
+		Commands:   []string{"reindex"},
+		Middleware: true, Ready: true,
+	}}
+	if !reflect.DeepEqual(packages, want) {
+		t.Errorf("api-packages.json = %+v\nwant %+v", packages, want)
+	}
+
+	var file routeFile
+	if err := json.Unmarshal([]byte(read(t, filepath.Join(root, ".borgo", "api-routes.json"))), &file); err != nil {
+		t.Fatal(err)
+	}
+	owners := map[string]string{}
+	for _, r := range file.Routes {
+		owners[r.Pattern] = r.Package
+		if r.Pattern == "POST /api/cms/entries" && (r.File != "cms/cms.go" || r.Line == 0 || r.Handler != "cms.create" || r.Request != "NewEntry$Request") {
+			t.Errorf("the record of a mounted route: %+v", r)
+		}
+	}
+	if want := map[string]string{"GET /api/hello": "", "GET /api/cms": "cms", "GET /api/cms/entries/{id}": "cms", "POST /api/cms/entries": "cms"}; !reflect.DeepEqual(owners, want) {
+		t.Errorf("the packages of api-routes.json = %v, want %v", owners, want)
+	}
+	// a route of the app's carries no "package" at all
+	if raw := read(t, filepath.Join(root, ".borgo", "api-routes.json")); strings.Count(raw, `"package"`) != 3 {
+		t.Errorf("api-routes.json names a package %d times, want 3", strings.Count(raw, `"package"`))
+	}
+}
+
+// an app that mounts nothing writes the empty list, and pays no second load
+func TestAnAppThatMountsNothingListsNoPackage(t *testing.T) {
+	generate(t, "app")
+	if got := read(t, filepath.Join("testdata", "app", ".borgo", "api-packages.json")); got != "[]\n" {
+		t.Errorf("api-packages.json = %q", got)
+	}
+	if mentionsUnder(filepath.Join("testdata", "app")) {
+		t.Error("testdata/app is read as an app that mounts something")
+	}
+}
+
+func TestAMountingThatCannotBeReadStopsTheRun(t *testing.T) {
+	cases := []struct{ dir, code string; words []string }{
+		{"mountcomputed", "BORGO_E8060", []string{"main.go:12:", "is computed", `borgo.Under("/api/name")`}},
+		{"mountloose", "BORGO_E8061", []string{"main.go:10:", "not handed straight to a package's Mount"}},
+		{"mountnodirective", "BORGO_E8062", []string{"main.go:10:", "pkg.Mount", "//borgo:package name"}},
+		{"mountbaddirective", "BORGO_E8062", []string{"pkg.go:10:", "//borgo:package Pkg", "lower case"}},
+		{"mountname", "BORGO_E8063", []string{"pkg.go:11:", `m.Package says "other"`, `m.Package("pkg")`}},
+		{"mountunnamed", "BORGO_E8063", []string{"never says its name", `m.Package("pkg")`}},
+		{"mountpattern", "BORGO_E8064", []string{"pkg.go:14:", "is computed", `m.Handle("GET /path", handler)`}},
+		{"mountrelative", "BORGO_E8064", []string{"pkg.go:12:", `"GET x" is not a pattern`}},
+		{"mounttwice", "BORGO_E8065", []string{"main.go:11:", "mounted twice", "main.go:10:"}},
+	}
+	for _, c := range cases {
+		t.Run(c.dir, func(t *testing.T) {
+			root := filepath.Join("testdata", c.dir)
+			os.RemoveAll(filepath.Join(root, ".borgo"))
+			err := run(root)
+			if err == nil {
+				t.Fatal("the run went through")
+			}
+			for _, word := range append(c.words, "["+c.code+"]") {
+				if !strings.Contains(err.Error(), word) {
+					t.Errorf("the refusal does not say %q:\n%s", word, err)
+				}
+			}
+			// refused before anything was written
+			if _, statErr := os.Stat(filepath.Join(root, ".borgo")); statErr == nil {
+				t.Error("a refused run left a .borgo behind")
+			}
+		})
+	}
+}

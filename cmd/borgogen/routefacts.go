@@ -77,6 +77,9 @@ type routeRecord struct {
 	Auth      []string `json:"auth"`
 	// registered with borgo.HandleCrossSite; left out of every other route
 	CrossSite bool `json:"crossSite,omitempty"`
+	// the package that mounted it through a borgo.Mounter; left out of a
+	// route of the app's own
+	Package string `json:"package,omitempty"`
 	// what the route refuses with: the TypeScript of each body by its status,
 	// as the errors member of its entry in api-types.d.ts; left out of a
 	// route no refusal of which the code shows (refusals.go)
