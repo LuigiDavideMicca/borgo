@@ -1,6 +1,6 @@
 # Sitemap, robots.txt, feeds and llms.txt
 
-What this covers: the files a site hands to crawlers and to feed readers. `sitemap.ts` lists the site's addresses, from the pages it has and the entries it adds, with the `hreflang` alternates of every language filled in; `robots.ts` writes `/robots.txt`; `feeds.ts` writes RSS 2.0 and Atom feeds, one per language if the site has several, and links them from the head of every page; `llms.ts`, new in 1.4, writes `/llms.txt` for language models. The render service answers them, the go front caches them as it caches a page, and `borgo export` writes them as files. New in 1.3: the job of `app/sitemap.ts`, `app/robots.ts` and a hand-written feed route in Next.js.
+What this covers: the files a site hands to crawlers and to feed readers. `sitemap.ts` lists the site's addresses, from the pages it has and the entries it adds, with the `hreflang` alternates of every language filled in; `robots.ts` writes `/robots.txt`; `feeds.ts` writes RSS 2.0, Atom and, from 2.0, JSON Feed feeds, one per language if the site has several, and links them from the head of every page; `llms.ts`, new in 1.4, writes `/llms.txt` for language models. From 2.0 a sitemap entry also names the page's images and videos, and the page as a news article. The render service answers them, the go front caches them as it caches a page, and `borgo export` writes them as files. New in 1.3: the job of `app/sitemap.ts`, `app/robots.ts` and a hand-written feed route in Next.js.
 
 Each is a file at the app root, beside `index.html`, and each is optional: without it nothing changes, and a `robots.txt` of `public/` is served as it was.
 
@@ -80,6 +80,72 @@ The rules, which are Google's:
 ### Large sites
 
 The protocol allows 50,000 addresses or 50 MiB to a file. Past either, `/sitemap.xml` is a sitemap index naming `/sitemaps/1.xml`, `/sitemaps/2.xml` and so on - every address of one segment under `/sitemaps/` is the sitemap's, a part or a `404`, and the build refuses a page or a file there - each a part of the list, each with the newest `lastModified` of its addresses. Every part comes from the same `entries()`, called again: an index read under one revalidation and a part under the next can disagree for that window, as two pages of any list can.
+
+### Images, videos and news
+
+New in 2.0. An entry of `entries()` may say what the page shows, in the three extensions of the protocol search engines read: the images on it, the videos on it, and the page as a news article.
+
+```ts
+// sitemap.ts
+import { defineSitemap } from "borgo-framework";
+
+export const sitemap = defineSitemap({
+  origin: "https://example.com",
+  entries: () => [
+    {
+      path: "/tasks/7",
+      images: ["/photos/harbour.jpg", { url: "https://cdn.example.com/pier.jpg" }],
+      videos: [
+        {
+          thumbnail: "/photos/mooring.jpg",
+          title: "Mooring a boat",
+          description: "How a boat is tied to the pier, knot by knot.",
+          content: "https://media.example.com/mooring.mp4",
+          duration: 312,
+          published: "2026-12-07",
+        },
+      ],
+      news: { publication: { name: "The Harbour Gazette", language: "en" }, date: "2026-12-23T08:00:00+01:00", title: "The pier reopens" },
+    },
+  ],
+});
+```
+
+```xml
+<url><loc>https://example.com/tasks/7</loc>
+  <image:image><image:loc>https://example.com/photos/harbour.jpg</image:loc></image:image>
+  <image:image><image:loc>https://cdn.example.com/pier.jpg</image:loc></image:image>
+  <video:video><video:thumbnail_loc>https://example.com/photos/mooring.jpg</video:thumbnail_loc><video:title>Mooring a boat</video:title>…</video:video>
+  <news:news><news:publication><news:name>The Harbour Gazette</news:name><news:language>en</news:language></news:publication>
+    <news:publication_date>2026-12-23T07:00:00.000Z</news:publication_date><news:title>The pier reopens</news:title></news:news>
+</url>
+```
+
+Every address among them is a path of the site, written under the origin, or an `http(s)` address as it is - a picture on a CDN's host is fine. A path takes no query: an address with one, such as a picture of [`/_image`](images.md#a-picture-named-at-run-time), is written whole, `https://example.com/_image?src=…`. A file declares the namespace of an extension when one of its own entries uses it, and not otherwise: a sitemap with none of this is byte for byte the file it was.
+
+**`images`** - a list of 1 to 1000 addresses, each a string or `{ url }`. The protocol's image extension is the address alone since 2022, when the caption, the title, the place and the licence were retired; an object with any of them is refused rather than written to be ignored.
+
+**`videos`** - a list of:
+
+| Field | What it is |
+| --- | --- |
+| `thumbnail`, `title`, `description` | Required: the picture a result shows, a title of at most 100 characters, a description of at most 2048. |
+| `content`, `player` | The media file itself, and a player of it. One of the two is required. |
+| `duration` | Seconds, a whole number from 1 to 28800. |
+| `published`, `expires` | When it was first published, and when it stops being available: dates as `lastModified` takes them. |
+| `rating`, `views` | From `0.0` to `5.0`; a whole number. |
+| `tags` | At most 32 texts. |
+| `familyFriendly` | `false` for a video shown only with safe search off. |
+| `restriction` | `{ relationship: "allow" \| "deny", countries: ["IT", "FR"] }`, ISO 3166 codes. |
+| `platform` | `{ relationship: "allow" \| "deny", platforms: ["web", "mobile", "tv"] }`. |
+| `requiresSubscription`, `live` | `true` or `false`. |
+| `uploader` | A name, or `{ name, info? }` with the page about them. |
+
+They are written in the order the extension's schema lists them, `true` and `false` as `yes` and `no`.
+
+**`news`** - `{ publication: { name, language }, date, title }`: the publication as its own site names it, the article's language as two or three letters (`en`, `it`) or `zh-cn` or `zh-tw`, when it was first published, and its title. For a page of `pages/[lang]/`, leave `language` out: the article is listed once per language, each in the language of its address (`pt-br` is written `pt`), and a language given for an entry listed in several is refused. A news crawler reads the articles of the last two days and at most 1000 of them: give `news` to those entries and to no older one - a sitemap whose entries name more than 1000 articles is refused, and borgo does not drop an old article's `news` for you, since the date an article counts from is yours to say.
+
+Each is checked when `entries()` is, and a bad one is the same `500` with the entry named in the log - [`BORGO_E4110`](errors.md#borgo_e4110) for `images`, [`BORGO_E4111`](errors.md#borgo_e4111) for a video, [`BORGO_E4112`](errors.md#borgo_e4112) for `news`: a field that is none of the above (`thumbnail_loc` for `thumbnail`), a missing required one, a number out of its range, an address that is not one. Every text is escaped as XML, as the rest of the file is. The extensions count toward the 50 MiB of a file, namespaces included, and [`content.sitemap`](content.md#the-sitemap-and-a-feed) writes none: map over its entries to add them.
 
 ### IndexNow
 
@@ -164,7 +230,7 @@ export const feeds = defineFeeds({
 });
 ```
 
-A feed is RSS 2.0 unless it says `format: "atom"`. It takes `title` and `description`, strings or functions of `{ lang }`; `link`, the page it is the feed of, `/` when absent; `author`, a name or `{ name, email?, url? }`, for every item that names none; `items`, called as `entries()` is; `head`; `revalidate` and `tags`. An item is:
+A feed is RSS 2.0 unless it says `format: "atom"`, or `format: "json"` for [JSON Feed](#json-feed). It takes `title` and `description`, strings or functions of `{ lang }`; `link`, the page it is the feed of, `/` when absent; `author`, a name or `{ name, email?, url? }`, for every item that names none; `items`, called as `entries()` is; `head`; `revalidate` and `tags`. An item is:
 
 | Field | What it is |
 | --- | --- |
@@ -178,6 +244,58 @@ A feed is RSS 2.0 unless it says `format: "atom"`. It takes `title` and `descrip
 | `id` | Stable across a change of `url`: the RSS `<guid>`, the Atom `<id>`, which Atom wants as a URI - `tag:example.com,2026:post-1`. The `url` when absent. |
 
 Every text is escaped as XML, a character XML 1.0 cannot carry - a control character, a lone surrogate - is replaced with `U+FFFD`, and HTML content goes in a CDATA section that a `]]>` in it cannot end. An Atom feed needs an author for every entry, on the feed or on each item, and the feed is refused without one.
+
+### JSON Feed
+
+New in 2.0. `format: "json"` writes the feed as [JSON Feed 1.1](https://www.jsonfeed.org/version/1.1/), the same declaration and the same items:
+
+```ts
+// feeds.ts
+import { defineFeeds } from "borgo-framework";
+
+export const feeds = defineFeeds({
+  origin: "https://example.com",
+  feeds: [
+    {
+      path: "/blog/feed.json",
+      format: "json",
+      title: "The blog",
+      link: "/blog",
+      items: () => [{ title: "Hello", url: "/blog/hello", date: "2026-12-07", summary: "A first post", content: "<p>Hello.</p>" }],
+    },
+  ],
+});
+```
+
+```json
+{
+  "version": "https://jsonfeed.org/version/1.1",
+  "title": "The blog",
+  "home_page_url": "https://example.com/blog",
+  "feed_url": "https://example.com/blog/feed.json",
+  "items": [
+    {
+      "id": "https://example.com/blog/hello",
+      "url": "https://example.com/blog/hello",
+      "title": "Hello",
+      "content_html": "<p>Hello.</p>",
+      "summary": "A first post",
+      "date_published": "2026-12-07T00:00:00.000Z"
+    }
+  ]
+}
+```
+
+| Of the declaration or the item | In the feed |
+| --- | --- |
+| `title`, `description`, `link`, the feed's own address | `title`, `description`, `home_page_url`, `feed_url` |
+| the language of a `/[lang]` feed | `language` |
+| `author` | `authors`, one of `{ name, url? }`. The format has no field for an email, so an `email` is not written. |
+| `id`, `url`, `title`, `summary` | `id` (any text: it need not be a URI, as Atom's must), `url`, `title`, `summary` |
+| `content` | `content_html`. The format wants a content in every item: one without `content` gets `content_text`, its `summary`, or its `title` when it has neither. |
+| `date`, `updated` | `date_published`, `date_modified`, in UTC |
+
+It is answered as `application/feed+json; charset=utf-8`, linked from the head with that type, cached and exported like the other two. The whole document is written by `JSON.stringify`: a quote, a control character or half a surrogate pair in a title is an escape inside its string, never a way out of it. No author is required. The format's other fields - `icon`, `favicon`, `next_url`, attachments, an item's `image` and `tags` - are not written: there is nothing in a declaration to write them from. Give the path the extension `.json`: a static host then serves it as `application/json`, which readers take.
 
 **One feed per language.** A `path` that starts with `/[lang]` is a feed in each language of `i18n.ts`, `items` called with `lang`:
 
@@ -262,7 +380,7 @@ A link's `url` is a path of the site, written under the origin, or an `http(s)` 
 
 ## Where they are answered
 
-The render service answers `/sitemap.xml`, `/sitemaps/<n>.xml`, `/robots.txt`, every feed, `/llms.txt` and `/llms-full.txt` after [`middleware.ts`](middleware-and-authorization.md) and before the router: a `[slug]` page or a catch-all steps aside for them, as it would for a file of `public/`. A `GET` or a `HEAD`; anything else is a `405`. The content types are `application/xml`, `text/plain` - `llms.txt` too, which is markdown a browser and a crawler both show as text -, `application/rss+xml` and `application/atom+xml`, each with `charset=utf-8`.
+The render service answers `/sitemap.xml`, `/sitemaps/<n>.xml`, `/robots.txt`, every feed, `/llms.txt` and `/llms-full.txt` after [`middleware.ts`](middleware-and-authorization.md) and before the router: a `[slug]` page or a catch-all steps aside for them, as it would for a file of `public/`. A `GET` or a `HEAD`; anything else is a `405`. The content types are `application/xml`, `text/plain` - `llms.txt` too, which is markdown a browser and a crawler both show as text -, `application/rss+xml`, `application/atom+xml` and `application/feed+json`, each with `charset=utf-8`.
 
 Each address is declared to the go front as a page is, with the `revalidate` and `tags` of its file - `robots.txt` as `"manual"` - so with `revalidate` the front answers from its cache, a `RevalidateTag("posts")` from Go drops the sitemap and the feed that declared `posts`, and the access log names the address by its route. Without `revalidate`, the sitemap and the feeds are computed on every request, as a page without it is rendered on every request. Under `borgo dev` nothing is cached.
 
@@ -298,7 +416,7 @@ The same address answered twice is a build error, as two redirects for one addre
 ## Limits
 
 - **A query in a sitemap address** is refused: a sitemap lists pages, and a query is a page's state. Pagination that is a path, `/blog/page/2`, is fine.
-- **Images, videos and news** extensions of the sitemap protocol are not written.
-- **JSON Feed** is not written; RSS and Atom are what readers and platforms import.
+- **The extensions are what an entry says.** Nothing reads a page to find its pictures or its videos; a page gets `images`, `videos` or `news` from `entries()`, and a page listed on its own has none until an entry names it. An old article's `news` is not dropped for you.
+- **A JSON Feed is the fields a declaration has.** No `icon`, no attachments, no `image` or `tags` of an item, no `next_url`: a feed is one document.
 - **HTML in `content` is not rewritten**: relative links stay relative.
 - **One origin per file.** A site served under two hosts lists the one it declares, or the one `BORGO_ORIGIN` names; that is the point of declaring it.

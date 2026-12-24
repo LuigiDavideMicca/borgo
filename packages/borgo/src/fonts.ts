@@ -7,6 +7,10 @@ export type FontDisplay = "auto" | "block" | "swap" | "fallback" | "optional";
 export type FontStyle = "normal" | "italic";
 export type FallbackFont = "Arial" | "Times New Roman" | "Courier New";
 
+// the characters a file is cut to at build: a unicode-range ("U+0020-007E, U+00A0"),
+// or the ranges and the characters of a text together
+export type FontSubset = string | { ranges?: string; text?: string };
+
 export type FontSource = {
   // a font file of the app, relative to the app root: fonts/inter-400.woff2
   path: string;
@@ -17,6 +21,10 @@ export type FontSource = {
   unicodeRange?: string;
   // overrides the font's preload for this file
   preload?: boolean;
+  // new in 2.0: the file cut to these characters at build, over the family's
+  subset?: FontSubset;
+  // new in 2.0: false serves a .ttf, .otf or .woff as it is; the build makes a woff2 of it otherwise
+  convert?: boolean;
 };
 
 // a static file a social card draws the family with, at one weight and style:
@@ -42,6 +50,10 @@ export type FontDeclaration = {
   adjustFallback?: FallbackFont | false;
   // the custom property holding the stack; the class is its name without the dashes
   variable?: string;
+  // new in 2.0: every file of the family cut to these characters at build
+  subset?: FontSubset;
+  // new in 2.0: false serves every .ttf, .otf and .woff of the family as it is
+  convert?: boolean;
 };
 
 export type Font = {
@@ -81,6 +93,33 @@ export function unicodeRanges(range: string): [number, number][] | null {
     ranges.push([from, to]);
   }
   return ranges;
+}
+
+const MAX_SUBSET_TEXT = 100_000;
+
+function checkSubset(subset: unknown, at: string): void {
+  if (subset === undefined) return;
+  const bad = () => new Error(`${at}: subset is a unicode-range, "U+0020-007E, U+00A0", or { ranges, text } - the characters the file is cut to`);
+  if (typeof subset === "string") {
+    if (!unicodeRanges(subset)) throw bad();
+    return;
+  }
+  if (!subset || typeof subset !== "object" || Array.isArray(subset)) throw bad();
+  const { ranges, text, ...rest } = subset as { ranges?: unknown; text?: unknown };
+  if (Object.keys(rest).length || (ranges === undefined && text === undefined)) throw bad();
+  if (ranges !== undefined && (typeof ranges !== "string" || !unicodeRanges(ranges))) throw bad();
+  if (text !== undefined && (typeof text !== "string" || text === "" || text.length > MAX_SUBSET_TEXT)) throw bad();
+}
+
+// the code points a subset names, in order, each once; null when there is no subset
+export function subsetCharacters(subset: FontSubset | undefined): number[] | null {
+  if (subset === undefined) return null;
+  const ranges = typeof subset === "string" ? subset : subset.ranges;
+  const text = typeof subset === "string" ? undefined : subset.text;
+  const points = new Set<number>();
+  for (const [from, to] of ranges ? (unicodeRanges(ranges) ?? []) : []) for (let c = from; c <= to; c++) points.add(c);
+  for (const ch of text ?? "") points.add(ch.codePointAt(0)!);
+  return [...points].sort((a, b) => a - b);
 }
 
 export const slugOf = (name: string): string =>
@@ -125,7 +164,7 @@ export const variableOf = (d: FontDeclaration): string => d.variable ?? `--font-
 // the shape of a declaration, where fonts.ts is written; what needs the files is checked at build
 export function checkFont(d: FontDeclaration): void {
   if (!d || typeof d !== "object") throw new Error("defineFont: pass { family, src: [{ path, weight, style }] }");
-  const { family, src, display, preload, fallback, adjustFallback, variable, card } = d;
+  const { family, src, display, preload, fallback, adjustFallback, variable, card, subset, convert } = d;
   if (typeof family !== "string" || !SAFE_NAME.test(family) || family.trim() !== family) {
     throw new Error(`defineFont: family ${JSON.stringify(family)} is a name of letters, digits, spaces, - and _`);
   }
@@ -142,10 +181,17 @@ export function checkFont(d: FontDeclaration): void {
       throw new Error(`${where}: unicodeRange is a list like "U+0000-00FF, U+0131"`);
     }
     if (s.preload !== undefined && typeof s.preload !== "boolean") throw new Error(`${where}: preload is true or false`);
+    checkSubset(s.subset, where);
+    if (s.convert !== undefined && typeof s.convert !== "boolean") throw new Error(`${where}: convert is true or false`);
+    if ((s.subset ?? subset) !== undefined && (s.convert ?? convert) === false) {
+      throw new Error(`${where}: a subset is written as a woff2 - leave convert on for a file that has a subset`);
+    }
   });
-  const faces = src.map((s) => `${String(s.weight ?? 400).trim().replace(/\s+/g, " ")}/${s.style ?? "normal"}/${s.unicodeRange ? JSON.stringify(unicodeRanges(s.unicodeRange)) : ""}`);
+  checkSubset(subset, at);
+  if (convert !== undefined && typeof convert !== "boolean") throw new Error(`${at}: convert is true or false`);
+  const faces = src.map((s) => `${String(s.weight ?? 400).trim().replace(/\s+/g, " ")}/${s.style ?? "normal"}/${s.unicodeRange ? JSON.stringify(unicodeRanges(s.unicodeRange)) : ""}/${JSON.stringify(s.subset ?? subset ?? "")}`);
   const twice = faces.findIndex((f, i) => faces.indexOf(f) !== i);
-  if (twice >= 0) throw new Error(`${at} src[${twice}]: the same weight, style and unicodeRange as src[${faces.indexOf(faces[twice]!)}] - one file per face`);
+  if (twice >= 0) throw new Error(`${at} src[${twice}]: the same weight, style, unicodeRange and subset as src[${faces.indexOf(faces[twice]!)}] - one file per face`);
   if (card !== undefined) {
     if (!Array.isArray(card) || card.length === 0) throw new Error(`${at}: card lists static files a social card draws the family with, at least one - or leave it out`);
     card.forEach((s, i) => {

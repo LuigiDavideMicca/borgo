@@ -108,6 +108,8 @@ type imageSettings struct {
 	MaxPixels int64                    `json:"maxPixels"`
 	CacheSize int64                    `json:"cacheSize"`
 	MaxAge    int                      `json:"maxAge"`
+	// where pictures of other sites may be fetched from; nil for nowhere
+	Remote *imageRemoteSettings `json:"remote,omitempty"`
 }
 
 // readImageSettings is the build's file, or nil when runtime images are off
@@ -142,6 +144,11 @@ func readImageSettings(file string) (*imageSettings, error) {
 			return nil, fmt.Errorf("borgo: %s: the %s settings are out of range - run borgo build again", file, f)
 		}
 	}
+	if s.Remote != nil {
+		if err := s.Remote.check(file); err != nil {
+			return nil, err
+		}
+	}
 	return &s, nil
 }
 
@@ -156,6 +163,8 @@ type runtimeImages struct {
 	store                storage.Store
 	access               ImageAccess
 	cache                *imageCache
+	// the pictures of other sites, where images.ts lists any (images_remote.go)
+	remote *remoteImages
 	// BORGO_CDN, and whether a purge by tag reaches it
 	cdn        bool
 	tagsPurged func() bool
@@ -237,6 +246,9 @@ func newRuntimeImages(file string, isPublic func(string) bool, cdn bool, cacheDi
 	for _, f := range settings.Formats {
 		ri.formats[f] = true
 	}
+	if settings.Remote != nil {
+		ri.remote = newRemoteImages(*settings.Remote, settings.MaxPixels, cache)
+	}
 	sum := sha256.Sum256(must(json.Marshal(settings.Encoding)))
 	ri.fingerprint = hex.EncodeToString(sum[:8])
 	return ri, nil
@@ -258,8 +270,9 @@ func imageCacheDirFromEnv() string {
 // imageRequest is one request, read and checked
 type imageRequest struct {
 	src    string
-	kind   string // public, images, store
+	kind   string // public, images, store, remote
 	name   string // the path in its folder, or the key
+	remote remoteURL
 	width  int
 	format string // avif, webp, or "" for the fallback
 }
@@ -367,6 +380,15 @@ func (ri *runtimeImages) parseImageQuery(raw string) (imageRequest, error) {
 			return imageRequest{}, fmt.Errorf("%w: src names no key a store reads", errImageRequest)
 		}
 		return req, nil
+	case ri.remote != nil && (strings.HasPrefix(req.src, "https://") || strings.HasPrefix(req.src, "http://")):
+		// a picture of another site: an address images.ts lists, in its one
+		// spelling, or no request at all - this is not a proxy
+		u, err := parseRemoteSrc(req.src)
+		if err != nil || !ri.remote.allowed(u) {
+			return imageRequest{}, fmt.Errorf("%w: src is not an address runtime.remote of images.ts lists, written as a URL is: lower-case scheme and host, no user, no fragment, no default port", errImageRequest)
+		}
+		req.kind, req.name, req.remote = "remote", u.forLog(), u
+		return req, nil
 	default:
 		return imageRequest{}, fmt.Errorf(`%w: src is a path of public/ ("/photos/a.jpg"), of images/ ("images/team/a.jpg") or a key of the store ("store:avatars/0f3a")`, errImageRequest)
 	}
@@ -437,7 +459,12 @@ func (ri *runtimeImages) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		shared = ri.access.Shared != nil && ri.access.Shared(req.name)
 	}
-	src, err := ri.openSource(r.Context(), req)
+	ctx := r.Context()
+	if req.kind == "remote" {
+		// a fetch is made on the word of whoever asks
+		ctx = context.WithValue(ctx, imageClientKey{}, ClientIP(r))
+	}
+	src, err := ri.openSource(ctx, req)
 	if err != nil {
 		refuseUnread(w, req, err)
 		return
@@ -472,7 +499,7 @@ func (ri *runtimeImages) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 			imageRefusal(w, 499, "the client went away")
 		default:
-			log.Printf("borgo: /_image: making %s at %d: %v", req.src, req.width, err)
+			log.Printf("borgo: /_image: making %s at %d: %v", req.logName(), req.width, err)
 			imageRefusal(w, http.StatusInternalServerError, "the picture could not be made")
 		}
 		return
@@ -517,6 +544,15 @@ func (ri *runtimeImages) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	http.ServeContent(w, r, "", src.modTime, bytes.NewReader(body))
 }
 
+// logName is the picture as a log line names it: a remote address without
+// its query, which may be a signature
+func (req imageRequest) logName() string {
+	if req.kind == "remote" {
+		return req.remote.forLog()
+	}
+	return req.src
+}
+
 // imageUnread is a source that was found and could not be read
 type imageUnread struct{ err error }
 
@@ -527,7 +563,15 @@ func (e *imageUnread) Unwrap() error { return e.err }
 // is not there, and a store that did not answer is not that - 503, as
 // Uploads.Serve says it, for the browser and a cache to ask again
 func refuseUnread(w http.ResponseWriter, req imageRequest, err error) {
+	var remote *remoteError
 	switch {
+	case errors.As(err, &remote):
+		// the reason was logged when the fetch failed; the visitor is told
+		// the kind of failure and nothing of the other site's answer
+		if remote.retry > 0 {
+			w.Header().Set("Retry-After", strconv.Itoa(remote.retry))
+		}
+		imageRefusal(w, remote.status, remote.msg)
 	case errors.Is(err, storage.ErrNotFound), errors.Is(err, fs.ErrNotExist):
 		imageRefusal(w, http.StatusNotFound, "no such picture")
 	case errors.Is(err, errImageSourceTooBig):
@@ -535,7 +579,7 @@ func refuseUnread(w http.ResponseWriter, req imageRequest, err error) {
 	case errors.Is(err, context.Canceled):
 		imageRefusal(w, 499, "the client went away")
 	default:
-		log.Printf("borgo: /_image: reading %s: %v", req.src, err)
+		log.Printf("borgo: /_image: reading %s: %v", req.logName(), err)
 		w.Header().Set("Retry-After", "2")
 		imageRefusal(w, http.StatusServiceUnavailable, "the picture could not be read: try again")
 	}
@@ -565,6 +609,9 @@ var errImageSourceTooBig = errors.New("source larger than the limit")
 // openSource finds the picture a request names, without reading it: its
 // version is what the cache key is made with, so a changed file is a new key
 func (ri *runtimeImages) openSource(ctx context.Context, req imageRequest) (imageSource, error) {
+	if req.kind == "remote" {
+		return ri.remote.source(ctx, req.src, req.remote)
+	}
 	if req.kind == "store" {
 		info, err := ri.store.Stat(ctx, req.name)
 		if err != nil {
@@ -693,7 +740,7 @@ func (ri *runtimeImages) cached(ctx context.Context, key, tag string, req imageR
 		return nil, "", false, err
 	}
 	if err := ri.cache.put(tag, key, ext, body); err != nil {
-		log.Printf("borgo: /_image: keeping %s: %v", req.src, err)
+		log.Printf("borgo: /_image: keeping %s: %v", req.logName(), err)
 	}
 	return body, ext, false, nil
 }
@@ -757,12 +804,20 @@ func RevalidateImage(src string) error {
 	if strings.TrimSpace(src) == "" {
 		return errors.New("borgo.RevalidateImage: an empty src names no picture")
 	}
-	if !strings.HasPrefix(src, "/") && !strings.HasPrefix(src, "images/") && !strings.HasPrefix(src, "store:") {
-		return fmt.Errorf(`borgo.RevalidateImage: %q is not a src: a path of public/, of images/, or "store:" and a key`, src)
+	remote := strings.HasPrefix(src, "https://") || strings.HasPrefix(src, "http://")
+	if remote {
+		if _, err := parseRemoteSrc(src); err != nil {
+			return fmt.Errorf("borgo.RevalidateImage: %q is not the address of a picture as <Image> was given it", src)
+		}
+	} else if !strings.HasPrefix(src, "/") && !strings.HasPrefix(src, "images/") && !strings.HasPrefix(src, "store:") {
+		return fmt.Errorf(`borgo.RevalidateImage: %q is not a src: a path of public/, of images/, "store:" and a key, or the address of a picture of another site`, src)
 	}
 	tag := imageTag(src)
 	if ri := liveImages.Load(); ri != nil {
 		ri.cache.forget(tag)
+		if remote && ri.remote != nil {
+			ri.remote.forget(src)
+		}
 	}
 	emitPurge(purgeKindTag, "borgo-image:"+tag)
 	return nil
@@ -856,6 +911,23 @@ func (c *imageCache) get(tag, key string) ([]byte, string, bool) {
 		return body, ext, true
 	}
 	return nil, "", false
+}
+
+// read is one file of a picture's folder that is not a size of it: the
+// bytes a picture of another site was fetched as
+func (c *imageCache) read(tag, name, ext string) ([]byte, bool) {
+	rel := tag + "/" + name + "." + ext
+	c.mu.Lock()
+	e := c.entries[rel]
+	if e != nil {
+		e.used = time.Now()
+	}
+	c.mu.Unlock()
+	if e == nil {
+		return nil, false
+	}
+	body, err := os.ReadFile(filepath.Join(c.dir, filepath.FromSlash(rel)))
+	return body, err == nil
 }
 
 func (c *imageCache) put(tag, key, ext string, body []byte) error {

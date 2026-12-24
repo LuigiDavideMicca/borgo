@@ -24,7 +24,8 @@ A recipe for one kind of app: a public site in several languages built on Next.j
 | `@vercel/analytics` | a visit counter by its script - `index.html`, or one site's [`analytics`](sites.md#analytics-per-site) - and [the access log](recipes.md#counting-visits-without-following-anyone) | |
 | `JsonLd`: `<script type="application/ld+json">` through `dangerouslySetInnerHTML` | the same component, in the body | A data block is not run, and no policy applies to it |
 | `next/font` | [`fonts.ts`](fonts.md), `borgo font add` | A fallback face fitted to each font |
-| `next/image`, `remotePatterns: []` | [`images/`](images.md) and `<Image>` - [the recipe](recipes.md#images-from-nextimage) | Every image is made at build |
+| `next/image` | [`images/`](images.md) and `<Image>` - [the recipe](recipes.md#images-from-nextimage) | Every image is made at build |
+| `remotePatterns` | [`runtime.remote`](images.md#a-picture-from-another-site) of `images.ts` | The same idea, by a list: `<Image src="https://…">` is fetched and resized by `/_image`. No `dangerouslyAllowSVG`, no `dangerouslyAllowLocalIP`: an SVG and a private address are never fetched |
 | `ThemeProvider`, `ThemeToggle` | [`theme.ts`](theme.md), `useTheme()`, `<ThemeToggle />` | No script in the head; the toggle works without JavaScript |
 | `global-error.tsx`, `[locale]/not-found.tsx`, `[locale]/[...rest]` | `_500.tsx`, `_404.tsx`, `pages/[lang]/[...rest].tsx` returning `notFound()` | `_404.tsx` takes its language from the first segment |
 | Tailwind v4 through PostCSS | `create-borgo --tailwind` when the app is made, or `@import "tailwindcss";` first in `style.css` - [dev experience](dev-experience.md) | |

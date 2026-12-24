@@ -424,7 +424,7 @@ export type ClientBuildOptions = {
 // holds it to what those entry points actually reach
 export const BROWSER_MODULES = new Set([
   "api", "asset-origin", "card", "client", "client-api", "client-config", "client-overlay", "content", "csp", "csrf-mask", "dev-client", "env", "feeds",
-  "fonts", "forms", "fragment", "go-call", "href", "i18n", "images", "images-config", "index", "internal", "islands-runtime",
+  "fonts", "forms", "fragment", "go-call", "href", "i18n", "images", "images-config", "images-remote", "index", "internal", "islands-runtime",
   "isr", "llms", "localize-head", "messages", "mount", "page-middleware", "page-state", "pwa-app", "redirects", "refresh-runtime",
   "robots", "router", "runtime", "shared-socket", "sitemap", "sites", "theme", "translator", "view-transition",
 ]);
