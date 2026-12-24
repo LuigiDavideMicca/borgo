@@ -12,6 +12,8 @@
 // tools/call are all of the protocol a server of tools needs.
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { lookup } from "node:dns/promises";
+import { isIP } from "node:net";
 import { docsDir, searchDocs } from "./docs-cli";
 
 // the revisions this server answers, the newest first
@@ -33,7 +35,14 @@ const MAX_LINE = 4 * 1024 * 1024;
 
 type Json = Record<string, unknown>;
 type Outcome = { text: string; isError: boolean };
-export type McpContext = { cwd: string };
+export type McpContext = {
+  cwd: string;
+  // `borgo mcp --allow-remote-check`: said by the person who started the
+  // server, never by a message. Without it `check` goes to this machine only
+  allowRemoteCheck?: boolean;
+  // every address a name has; the system's resolver unless a test gives one
+  resolve?: (name: string) => Promise<string[]>;
+};
 
 class Refused extends Error {
   constructor(
@@ -47,13 +56,13 @@ class Refused extends Error {
 const cli = () => resolve(import.meta.dir, "cli.ts");
 
 // a command of this CLI, in the app's directory: an argv, never a shell line
-async function command(ctx: McpContext, argv: string[], timeout = TOOL_TIMEOUT_MS): Promise<Outcome> {
+async function command(ctx: McpContext, argv: string[], timeout = TOOL_TIMEOUT_MS, env: Record<string, string> = {}): Promise<Outcome> {
   const proc = Bun.spawn([process.execPath, cli(), ...argv], {
     cwd: ctx.cwd,
     stdin: "ignore",
     stdout: "pipe",
     stderr: "pipe",
-    env: { ...process.env, NO_COLOR: "1", BORGO_TAILWIND: "1" },
+    env: { ...process.env, NO_COLOR: "1", BORGO_TAILWIND: "1", ...env },
   });
   let late = false;
   const timer = setTimeout(() => {
@@ -78,8 +87,12 @@ async function devErrors(ctx: McpContext): Promise<Outcome> {
   const file = join(ctx.cwd, ".borgo", "dev.json");
   if (!existsSync(file)) return { text: "no borgo dev is running here: .borgo/dev.json is written when it starts and removed when it stops. Start `borgo dev`, load the page that fails, and ask again.", isError: true };
   let address: URL;
+  let secret = "";
   try {
-    address = new URL(String((JSON.parse(readFileSync(file, "utf8")) as { errors?: unknown }).errors));
+    const session = JSON.parse(readFileSync(file, "utf8")) as { errors?: unknown; secret?: unknown };
+    address = new URL(String(session.errors));
+    // what the dev server reads the errors to: written in the file for a tool like this one
+    if (typeof session.secret === "string" && /^[0-9a-f]{16,128}$/.test(session.secret)) secret = session.secret;
   } catch {
     return { text: ".borgo/dev.json does not name where the errors are read: it is not one `borgo dev` of this version wrote", isError: true };
   }
@@ -89,7 +102,7 @@ async function devErrors(ctx: McpContext): Promise<Outcome> {
     return { text: `.borgo/dev.json names ${address.origin}${address.pathname}, which is not an address of this machine's borgo dev: nothing was asked of it`, isError: true };
   }
   try {
-    const res = await fetch(address, { signal: AbortSignal.timeout(5_000), redirect: "error" });
+    const res = await fetch(address, { signal: AbortSignal.timeout(5_000), redirect: "error", headers: secret ? { "X-Borgo-Dev": secret } : {} });
     const text = (await res.text()).slice(0, MAX_OUTPUT);
     return res.ok ? { text, isError: false } : { text: `borgo dev answered ${res.status} at ${address.pathname}`, isError: true };
   } catch {
@@ -115,6 +128,52 @@ const httpUrl = (value: string, name: string): string => {
   // as the URL parsed it: nothing of the given string reaches the argv unread
   return url.href;
 };
+
+// an address of this machine, written as an address: 127.0.0.0/8, ::1, and
+// the first of those as IPv6 writes it. Not a name, and not 0.0.0.0
+export function loopbackAddress(ip: string): boolean {
+  const kind = isIP(ip);
+  if (kind === 4) return ip.startsWith("127.");
+  if (kind !== 6) return false;
+  const low = ip.toLowerCase();
+  if (low === "::1") return true;
+  const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(low);
+  return mapped !== null && isIP(mapped[1]!) === 4 && mapped[1]!.startsWith("127.");
+}
+
+const systemResolve = async (name: string): Promise<string[]> => (await lookup(name, { all: true, verbatim: true })).map((found) => found.address);
+
+// Where `check` may be sent. Its argument is written by whoever writes the
+// tool call - in the end, by whatever text the agent read - and a crawler, or
+// a browser that runs the scripts it finds, is not sent by that to the
+// address a cloud keeps its credentials at or to a machine of the network.
+// So: this machine. An address is one of its loopback addresses; a name is
+// resolved here, once, every answer of it has to be one, and the crawler is
+// handed the address - a name that answers differently a moment later is
+// never asked again. `--allow-remote-check` lifts all of it
+export async function checkTarget(value: string, ctx: McpContext): Promise<string> {
+  const href = httpUrl(value, "url");
+  if (ctx.allowRemoteCheck) return href;
+  const url = new URL(href);
+  if (url.username || url.password) throw new Refused(INVALID_PARAMS, '"url" carries no user or password');
+  const refuse = (why: string) =>
+    new Refused(INVALID_PARAMS, `"url" is ${why}: check goes to this machine only (127.0.0.1, localhost, [::1]). To check another, the person who starts the server passes: borgo mcp --allow-remote-check`);
+  const host = url.hostname.replace(/^\[|\]$/g, "");
+  if (isIP(host)) {
+    if (!loopbackAddress(host)) throw refuse("not an address of this machine");
+    return url.href;
+  }
+  let addresses: string[];
+  try {
+    addresses = await (ctx.resolve ?? systemResolve)(host);
+  } catch {
+    addresses = [];
+  }
+  if (addresses.length === 0) throw refuse("a name that resolves to nothing");
+  if (!addresses.every(loopbackAddress)) throw refuse("a name that does not resolve to this machine alone");
+  url.hostname = isIP(addresses[0]!) === 6 ? `[${addresses[0]}]` : addresses[0]!;
+  return url.href;
+}
 
 type Tool = {
   name: string;
@@ -154,10 +213,10 @@ export const MCP_TOOLS: Tool[] = [
       },
       additionalProperties: false,
     },
-    run(args, ctx) {
+    async run(args, ctx) {
       const argv = ["check"];
       const url = text(args, "url");
-      if (url !== undefined) argv.push(httpUrl(url, "url"));
+      if (url !== undefined) argv.push(await checkTarget(url, ctx));
       const max = args.max_pages;
       if (max !== undefined) {
         if (typeof max !== "number" || !Number.isInteger(max) || max < 1 || max > 100_000) throw new Refused(INVALID_PARAMS, '"max_pages" is a whole number from 1 to 100000');
@@ -165,7 +224,9 @@ export const MCP_TOOLS: Tool[] = [
       }
       if (args.browser !== undefined && typeof args.browser !== "boolean") throw new Refused(INVALID_PARAMS, '"browser" is true or false');
       argv.push(args.browser === true ? "--browser" : "--no-browser", "--json");
-      return command(ctx, argv, CHECK_TIMEOUT_MS);
+      // and the browser of the check, where there is one, asks this machine
+      // alone for whatever the pages name (check.ts, browserMayAsk)
+      return command(ctx, argv, CHECK_TIMEOUT_MS, ctx.allowRemoteCheck ? {} : { BORGO_CHECK_LOOPBACK_ONLY: "1" });
     },
   },
   {
@@ -263,11 +324,12 @@ export async function handleMessage(message: unknown, ctx: McpContext): Promise<
 
 // reads stdin to its end, a line at a time, and answers each in the order it
 // came: a client that sends two calls gets two replies, the first first
-export async function mcpCommand(argv: readonly string[], ctx: McpContext = { cwd: process.cwd() }): Promise<number> {
-  if (argv.length) {
-    console.error("  usage: borgo mcp   (the Model Context Protocol over stdio; it takes no argument)");
+export async function mcpCommand(argv: readonly string[], given: McpContext = { cwd: process.cwd() }): Promise<number> {
+  if (argv.some((arg) => arg !== "--allow-remote-check")) {
+    console.error("  usage: borgo mcp [--allow-remote-check]   (the Model Context Protocol over stdio)\n  --allow-remote-check   let the check tool crawl an address that is not this machine");
     return 1;
   }
+  const ctx: McpContext = { ...given, ...(argv.includes("--allow-remote-check") ? { allowRemoteCheck: true } : {}) };
   const say = (reply: Json) => process.stdout.write(`${JSON.stringify(reply)}\n`);
   const decoder = new TextDecoder();
   let held = "";

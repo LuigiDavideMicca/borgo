@@ -5,7 +5,8 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { MCP_PROTOCOL_VERSIONS, MCP_TOOLS, handleMessage } from "../src/mcp";
+import { MCP_PROTOCOL_VERSIONS, MCP_TOOLS, checkTarget, handleMessage, loopbackAddress } from "../src/mcp";
+import { browserMayAsk } from "../src/check";
 
 const CLI = join(import.meta.dir, "..", "src", "cli.ts");
 
@@ -144,13 +145,15 @@ describe("borgo mcp", () => {
       port: 0,
       fetch(req) {
         hosts.push(new URL(req.url).pathname);
+        // the dev server reads its errors to whoever has the secret of the file
+        if (req.headers.get("x-borgo-dev") !== "ab".repeat(32)) return Response.json({ error: "no" }, { status: 403 });
         return Response.json({ version: 1, errors: [{ id: 1, kind: "render", message: "boom", route: "/" }] });
       },
     });
     try {
       mkdirSync(join(dir, ".borgo"), { recursive: true });
       const url = `http://127.0.0.1:${server.port}`;
-      writeFileSync(join(dir, ".borgo", "dev.json"), JSON.stringify({ version: 1, pid: process.pid, port: server.port, url, errors: `${url}/__borgo/dev/errors.json` }));
+      writeFileSync(join(dir, ".borgo", "dev.json"), JSON.stringify({ version: 1, pid: process.pid, port: server.port, url, secret: "ab".repeat(32), errors: `${url}/__borgo/dev/errors.json` }));
       const held = await s.call("tools/call", { name: "errors", arguments: {} });
       expect(JSON.parse(text(held)).errors[0].message).toBe("boom");
       expect(hosts).toEqual(["/__borgo/dev/errors.json"]);
@@ -172,6 +175,99 @@ describe("borgo mcp", () => {
     const flag = await s.call("tools/call", { name: "check", arguments: { url: "--help" } });
     expect(flag.error?.code).toBe(-32602);
   }, 60_000);
+
+  // the attack: whoever writes the tool's arguments - a page the agent read,
+  // a file of a repository - sends the crawler, and with browser: true a
+  // browser that runs what it finds, at the cloud's metadata address or a
+  // machine of the network
+  test("check goes to this machine and nowhere else, unless the person who started the server said otherwise", async () => {
+    const far = ["http://169.254.169.254/latest/meta-data/", "http://192.168.1.1/", "http://10.0.0.5:8080/", "http://[fd00::1]/", "http://0.0.0.0:3000/", "http://2130706433.example/", "http://127.0.0.1.example/"];
+    const resolve = async (name: string) => (name === "2130706433.example" || name === "127.0.0.1.example" ? ["203.0.113.9"] : []);
+    for (const url of far) {
+      const reply = (await handleMessage({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "check", arguments: { url, browser: true } } }, { cwd: dir, resolve })) as Reply;
+      expect(reply.error?.code, url).toBe(-32602);
+      expect(reply.error?.message).toContain("--allow-remote-check");
+    }
+    // through the process a client starts, too
+    const spawned = await s.call("tools/call", { name: "check", arguments: { url: "http://169.254.169.254/latest/meta-data/" } });
+    expect(spawned.error?.code).toBe(-32602);
+    expect(spawned.error?.message).toContain("--allow-remote-check");
+  }, 60_000);
+
+  test("a name is what it resolves to, every address of it, and it is the address that is crawled", async () => {
+    expect(loopbackAddress("127.0.0.1")).toBe(true);
+    expect(loopbackAddress("127.8.9.10")).toBe(true);
+    expect(loopbackAddress("::1")).toBe(true);
+    expect(loopbackAddress("::ffff:127.0.0.1")).toBe(true);
+    for (const ip of ["0.0.0.0", "10.0.0.1", "169.254.169.254", "192.168.1.1", "128.0.0.1", "::", "fe80::1", "::ffff:10.0.0.1", "127.0.0.1.evil", "localhost", ""]) expect(loopbackAddress(ip)).toBe(false);
+
+    const names: Record<string, string[]> = {
+      "app.test": ["127.0.0.1"],
+      // the DNS trick: one loopback answer among others, or a name that changes its answer
+      "rebind.test": ["127.0.0.1", "10.0.0.5"],
+      "metadata.test": ["169.254.169.254"],
+      "six.test": ["::1"],
+      "none.test": [],
+    };
+    const ctx = { cwd: dir, resolve: async (name: string) => names[name] ?? [] };
+    expect(await checkTarget("http://127.0.0.1:3000/", ctx)).toBe("http://127.0.0.1:3000/");
+    expect(await checkTarget("http://[::1]:3000/", ctx)).toBe("http://[::1]:3000/");
+    // resolved once, here, and the address is what the crawler is given: a second answer is never asked for
+    expect(await checkTarget("http://app.test:3000/x?y=1", ctx)).toBe("http://127.0.0.1:3000/x?y=1");
+    expect(await checkTarget("http://six.test:3000/", ctx)).toBe("http://[::1]:3000/");
+    for (const name of ["rebind.test", "metadata.test", "none.test"]) {
+      await expect(checkTarget(`http://${name}:3000/`, ctx)).rejects.toThrow("--allow-remote-check");
+    }
+    // credentials in an address are not carried anywhere
+    await expect(checkTarget("http://user:pw@127.0.0.1:3000/", ctx)).rejects.toThrow();
+    // said by the person who started the server: any address, as given
+    expect(await checkTarget("https://staging.example/", { ...ctx, allowRemoteCheck: true })).toBe("https://staging.example/");
+  });
+
+  test("a redirect that leads off the address checked is not followed, and the browser pass asks this machine only", async () => {
+    let elsewhere = 0;
+    const other = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => (elsewhere++, new Response("<html><head><title>x</title></head><body>other</body></html>", { headers: { "content-type": "text/html" } })) });
+    const app = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch(req) {
+        const path = new URL(req.url).pathname;
+        if (path === "/away") return new Response(null, { status: 302, headers: { location: `http://127.0.0.1:${other.port}/secret` } });
+        if (path === "/") return new Response(`<!doctype html><html lang="en"><head><title>home</title><meta name="description" content="d"></head><body><a href="/away">away</a><a href="http://127.0.0.1:${other.port}/linked">out</a></body></html>`, { headers: { "content-type": "text/html" } });
+        return new Response("no", { status: 404 });
+      },
+    });
+    try {
+      const reply = (await handleMessage({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "check", arguments: { url: `http://127.0.0.1:${app.port}` } } }, { cwd: dir })) as Reply;
+      expect(text(reply)).toContain('"pages"');
+      expect(elsewhere).toBe(0);
+    } finally {
+      app.stop(true);
+      other.stop(true);
+    }
+    // what the browser of the check may ask for when it is this machine's alone
+    for (const url of ["http://127.0.0.1:3000/x", "http://localhost:3000/", "http://[::1]:3000/a.js", "data:text/plain,x", "blob:http://127.0.0.1:3000/1", "about:blank"]) expect(browserMayAsk(url, true)).toBe(true);
+    for (const url of ["http://169.254.169.254/latest/meta-data/", "http://192.168.1.1/", "https://example.com/a.js", "http://127.0.0.1.example/", "ws://10.0.0.5/", "file:///etc/passwd", "not a url"]) {
+      expect(browserMayAsk(url, true)).toBe(false);
+      expect(browserMayAsk(url, false)).toBe(true);
+    }
+  }, 120_000);
+
+  test("borgo mcp --allow-remote-check is the one argument it takes", async () => {
+    const bad = Bun.spawnSync([process.execPath, CLI, "mcp", "--allow-everything"], { cwd: dir, stdin: "ignore", stdout: "pipe", stderr: "pipe", env: { ...process.env, NO_COLOR: "1" } });
+    expect(bad.exitCode).toBe(1);
+    expect(bad.stderr.toString()).toContain("--allow-remote-check");
+    const open = Bun.spawn([process.execPath, CLI, "mcp", "--allow-remote-check"], { cwd: dir, stdin: "pipe", stdout: "pipe", stderr: "pipe", env: { ...process.env, NO_COLOR: "1" } });
+    // an address that is refused without the flag gets as far as the checker, which finds nobody there
+    open.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "check", arguments: { url: "http://127.0.0.1:1/", max_pages: 1 } } })}\n`);
+    open.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "check", arguments: { url: "http://192.0.2.1:9/", max_pages: 1 } } })}\n`);
+    open.stdin.end();
+    const out = await new Response(open.stdout).text();
+    expect(await open.exited).toBe(0);
+    const replies = out.trim().split("\n").map((line) => JSON.parse(line) as Reply);
+    expect(replies).toHaveLength(2);
+    for (const reply of replies) expect(reply.error).toBeUndefined();
+  }, 120_000);
 
   test("what is not understood is answered as JSON-RPC says", async () => {
     expect((await s.call("resources/list")).error?.code).toBe(-32601);
