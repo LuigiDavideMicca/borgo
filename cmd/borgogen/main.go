@@ -3,7 +3,7 @@
 //
 //   - .borgo/api-types.d.ts - route pattern -> response and request types.
 //     The response type of a route is the union of the T in every
-//     borgo.JSON[T] and borgo.WriteJSON call reachable from its handler
+//     borgo.JSON[T] call reachable from its handler
 //     (helper functions are followed, into other packages of the same module
 //     too); the request type comes from borgo.Bind[T] and borgo.BindMax[T]
 //     calls the same way. An inline json.NewEncoder(w).Encode(v) on the
@@ -110,6 +110,8 @@ func run(root string) (err error) {
 	if _, statErr := os.Stat(filepath.Join(root, "api")); statErr != nil {
 		fail("no api/ directory here; run borgogen from the app root")
 	}
+	// before the load: what it refuses is a package that no longer compiles
+	refuseRemoved(root)
 
 	// no NeedDeps: dependency types come from export data instead of a full
 	// source re-typecheck of the import graph, which dominates wall time
@@ -2216,8 +2218,7 @@ func takesHTTP(fn *types.Func) bool {
 	return false
 }
 
-// bridgeTypes unions the response type (borgo.JSON[T] and borgo.WriteJSON
-// calls) and the request type (borgo.Bind[T] calls) reachable from the
+// bridgeTypes unions the response type (borgo.JSON[T] calls) and the request type (borgo.Bind[T] calls) reachable from the
 // handler. Helper calls are followed: freely within the same package, and
 // into other packages of the same module when the helper is a package-level
 // function taking a writer or request, capped at maxCrossPkgDepth hops.
@@ -2265,12 +2266,6 @@ func (g *tsGen) bridgeTypes(pkg *packages.Package, decls map[*types.Func]*ast.Fu
 						// JSON hands the value to encoding/json through an any,
 						// so what reaches the wire is the unaddressable shape
 						answer(call).add(g.tsType(inst.TypeArgs.At(0), site{}))
-					}
-				}
-			case "WriteJSON":
-				if len(call.Args) == 3 && !isErrorStatus(pkg.TypesInfo, call.Args[1]) {
-					if tv := pkg.TypesInfo.Types[call.Args[2]]; tv.Type != nil {
-						answer(call).add(g.tsType(types.Default(tv.Type), site{}))
 					}
 				}
 			case "":

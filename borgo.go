@@ -97,17 +97,6 @@ func validatePattern(by, pattern, file string, line int) {
 	patternCheck.Handle(pattern, http.NotFoundHandler())
 }
 
-// WriteJSON writes v as a JSON response with the given status code.
-//
-// Deprecated: use JSON, which is the same call with the response's type
-// visible to borgogen: borgo.JSON(w, status, v) writes exactly what this
-// does, and a v of interface type infers what this took. For a refusal that
-// must stay out of a route's type, use Error. WriteJSON keeps working, and
-// borgogen keeps reading it, until 2.0.
-func WriteJSON(w http.ResponseWriter, status int, v any) {
-	writeJSON(w, status, v)
-}
-
 // the buffers writeJSON encodes into. A response's bytes are copied by
 // whatever writes them, so the buffer is free again once Write has returned
 var jsonBuffers sync.Pool

@@ -78,5 +78,5 @@ func GetNote(w http.ResponseWriter, r *http.Request) {
 //borgo:route DELETE /api/notes/{id}
 func DeleteNote(w http.ResponseWriter, r *http.Request) {
 	borgo.Push("notes", "deleted", 1)
-	borgo.WriteJSON(w, http.StatusOK, Deleted{OK: true})
+	borgo.JSON(w, http.StatusOK, Deleted{OK: true})
 }

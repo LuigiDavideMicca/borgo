@@ -2014,3 +2014,61 @@ func TestNumericStringIsNotJSONNumber(t *testing.T) {
 		t.Error("`${number}` is now exactly json.Number: emit it, and retire the pin in TestWhereTheRequestTypeCannotBeExact")
 	}
 }
+
+// borgo.WriteJSON was removed in 2.0. The compiler would say "undefined", which
+// names no fix: borgogen, which runs first in borgo build and borgo dev, says
+// what to write, for every call in the app and not only those in api/
+func TestRemovedWriteJSONIsNamedWithItsFix(t *testing.T) {
+	err := run(filepath.Join("testdata", "writejson"))
+	if err == nil {
+		t.Fatal("an app that calls borgo.WriteJSON generated")
+	}
+	for _, want := range []string{
+		"api/a.go:11",
+		"lib/b.go:11",
+		"borgo.WriteJSON was removed in 2.0",
+		"borgo.JSON(w, status, v)",
+		"b.JSON(w, status, v)",
+		"borgo.Error",
+	} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("the refusal does not say %q:\n%v", want, err)
+		}
+	}
+	if strings.Contains(err.Error(), "b.go:19") {
+		t.Errorf("a WriteJSON that is not borgo's was refused:\n%v", err)
+	}
+}
+
+// an app that uses sessions says so in its generated mounting, so that a
+// production boot without SESSION_SECRET is refused (2.0); one that has no
+// session anywhere in api/ says nothing, and boots without a key as before
+func TestSessionUseIsDeclaredInTheMounting(t *testing.T) {
+	for _, c := range []struct {
+		dir, want string
+	}{
+		{"authroutes", `borgo.UsesSessions("api/auth.go:33: borgo.Auth")`},
+		{"sessiononly", `borgo.UsesSessions("api/login.go:11: borgo.SetSession")`},
+		{"sessionmodule", `borgo.UsesSessions("api/sso.go:6: borgo/oidc")`},
+		{"middleware", ""},
+		{"app", `borgo.UsesSessions("api/widgets.go:112: borgo.Authed")`},
+		{"borgoname", ""},
+	} {
+		t.Run(c.dir, func(t *testing.T) {
+			root := filepath.Join("testdata", c.dir)
+			if err := run(root); err != nil {
+				t.Fatal(err)
+			}
+			gen := read(t, filepath.Join(root, "api", "borgo.gen.go"))
+			if c.want == "" {
+				if strings.Contains(gen, "UsesSessions") {
+					t.Errorf("an app with no session use declares one\n%s", gen)
+				}
+				return
+			}
+			if !strings.Contains(gen, c.want) {
+				t.Errorf("borgo.gen.go missing %q\n%s", c.want, gen)
+			}
+		})
+	}
+}
