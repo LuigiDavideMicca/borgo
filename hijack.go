@@ -399,6 +399,15 @@ func (w *recoverWriter) take(t *taking) (net.Conn, *bufio.ReadWriter, error) {
 	// nothing is left to commit, and a panic has no response to answer on
 	w.wrote = true
 	w.taken = conn
+	if !t.relay && w.req != nil {
+		// a handler that serves the connection before it returns - a
+		// library's websocket, a tunnel - is not a request in flight for the
+		// life of the socket: its place among BORGO_MAX_INFLIGHT is given
+		// back and its BORGO_HANDLER_TIMEOUT stopped, as borgo.SSE does for
+		// a stream. The hold is in the context of the request this writer
+		// was made for, which is the one the guard handed down
+		longLived(w.req)
+	}
 	return conn, rw, nil
 }
 
