@@ -262,7 +262,7 @@ func (m *Mounter) Handle(pattern string, h http.HandlerFunc) {
 	register("borgo.Mounter.Handle (package "+name+")", full, func(w http.ResponseWriter, r *http.Request) {
 		once.Do(func() { wrapped = m.around(h) })
 		wrapped.ServeHTTP(w, r)
-	}, false, file, line)
+	}, false, file, line, m.prefix)
 	mounts.mu.Lock()
 	m.routes = append(m.routes, full)
 	mounts.mu.Unlock()
@@ -272,7 +272,6 @@ func (m *Mounter) Handle(pattern string, h http.HandlerFunc) {
 	}
 	mounts.owner[full] = name
 	mounts.ownerMu.Unlock()
-	recordOwner("route", full, m.prefix)
 }
 
 // around is h inside the package's middleware, the first registered outermost
@@ -327,16 +326,21 @@ func (m *Mounter) HandleExport(name string, h ExportHandler) {
 	}
 	full := pkg + "." + name
 	routesMu.Lock()
+	if served {
+		routesMu.Unlock()
+		panic("borgo.Mounter.HandleExport: " + full + " registered after borgo.Serve: what a package adds is mounted when serving starts - call its Mount in main, before Serve [BORGO_E9045]")
+	}
 	if _, dup := exports[full]; dup {
 		routesMu.Unlock()
 		panic("borgo.Mounter.HandleExport: " + full + " registered twice [BORGO_E9046]")
 	}
 	exports[full] = h
+	// with the export, in one hold: see register
+	recordOwner("export", full, m.prefix)
 	routesMu.Unlock()
 	mounts.mu.Lock()
 	m.exports = append(m.exports, full)
 	mounts.mu.Unlock()
-	recordOwner("export", full, m.prefix)
 }
 
 // Migrations hands over the package's migrations, the .sql files at the root

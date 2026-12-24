@@ -45,8 +45,11 @@ var (
 	routes   = map[string]http.HandlerFunc{}
 	// latched when the mux is built, after the last refusal: a run that
 	// would not start leaves Handle working
-	served    bool
-	patternRe = regexp.MustCompile(`^(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS) /\S*$`)
+	served bool
+	// the latch was set by the boot's check and no run has mounted yet:
+	// whose it is to undo (owners.go)
+	bootLatched bool
+	patternRe   = regexp.MustCompile(`^(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS) /\S*$`)
 	// the mux is the authority on pattern syntax and conflicts: registering
 	// eagerly moves the panic from Serve to the offending Handle call
 	patternCheck = http.NewServeMux()
@@ -56,12 +59,16 @@ var (
 // e.g. "GET /api/tasks" or "GET /api/tasks/{id}".
 func Handle(pattern string, h http.HandlerFunc) {
 	_, file, line, _ := runtime.Caller(1)
-	register("borgo.Handle", pattern, h, false, file, line)
-	recordOwner("route", pattern, "")
+	register("borgo.Handle", pattern, h, false, file, line, "")
 }
 
 // register is Handle and HandleCrossSite, named by who called
-func register(by, pattern string, h http.HandlerFunc, fromAnySite bool, file string, line int) {
+//
+// The owner is written in the same hold of the lock that takes the route
+// and reads the latch: a route is never in the registry with nobody to
+// answer for it, whatever runs beside this call. mount is the prefix of the
+// package it was registered through, "" for a route of the app's.
+func register(by, pattern string, h http.HandlerFunc, fromAnySite bool, file string, line int, mount string) {
 	if !patternRe.MatchString(pattern) {
 		panic(by + `: pattern must be "METHOD /path", e.g. "GET /api/tasks" or "GET /api/tasks/{id}"; got "` + pattern + `"`)
 	}
@@ -83,6 +90,11 @@ func register(by, pattern string, h http.HandlerFunc, fromAnySite bool, file str
 		h = func(w http.ResponseWriter, r *http.Request) { inner(w, withholdSession(r)) }
 	}
 	routes[pattern] = h
+	kind := "route"
+	if fromAnySite {
+		kind = "cross-site route"
+	}
+	recordOwner(kind, pattern, mount)
 }
 
 func validatePattern(by, pattern, file string, line int) {
@@ -544,9 +556,13 @@ func serveContext(ctx context.Context, onShutdown func()) error {
 	}
 	// what was registered, and by whom: a route a dependency slipped in, or
 	// a package that registers more than the build read, stops the boot
-	if err := checkPackagesAtBoot(); err != nil {
+	// The registries are closed before they are judged, so that nothing is
+	// registered between the check and the mount; a run that stops before it
+	// mounts opens them again
+	if err := latchedBootCheck(); err != nil {
 		return err
 	}
+	defer releaseBootLatch()
 	// what the dependencies the app allowed did register: nothing else says it
 	for _, line := range allowedLines() {
 		log.Print(line)
@@ -1052,7 +1068,9 @@ func mountRoutes() (mux *http.ServeMux, patterns []string, latched bool) {
 		patterns = append(patterns, pattern)
 	}
 	_, healthzTaken := routes["GET /healthz"]
-	latched = !served
+	// closed by the boot's check and mounted by nobody yet: this run's too
+	latched = !served || bootLatched
+	bootLatched = false
 	mountCrossSite(mux)
 	served = true
 	routesMu.Unlock()

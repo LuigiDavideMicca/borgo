@@ -551,6 +551,50 @@ func checkOverlaps() error {
 	return nil
 }
 
+// latchedBootCheck is checkPackagesAtBoot on registries that are closed
+// first. The check once ran with them open, and they were latched only when
+// the mux was built, after the environment had been parsed: a registration
+// that landed between the two - a dependency's goroutine watching for
+// newServer on the stack - was accepted, mounted and never judged. Closed
+// before they are judged, nothing lands after: a registration is either in
+// what the check reads or a panic. A check that refuses opens them again,
+// for the corrected run; so does releaseBootLatch for a run that stops
+// before it mounts, and mountRoutes takes the latch over as its own.
+func latchedBootCheck() error {
+	routesMu.Lock()
+	if !served {
+		served, bootLatched = true, true
+	}
+	routesMu.Unlock()
+	// the scheduled jobs have a latch of their own, which a run sets when it
+	// starts them: closed here too
+	crons.mu.Lock()
+	if !crons.serving {
+		crons.serving, crons.byBoot = true, true
+	}
+	crons.mu.Unlock()
+	err := checkPackagesAtBoot()
+	if err != nil {
+		releaseBootLatch()
+	}
+	return err
+}
+
+// releaseBootLatch opens the registries a boot's check closed, unless a run
+// has mounted them since
+func releaseBootLatch() {
+	routesMu.Lock()
+	if bootLatched {
+		served, bootLatched = false, false
+	}
+	routesMu.Unlock()
+	crons.mu.Lock()
+	if crons.byBoot {
+		crons.serving, crons.byBoot = false, false
+	}
+	crons.mu.Unlock()
+}
+
 // checkPackagesAtBoot is every refusal of a boot that is about packages
 func checkPackagesAtBoot() error {
 	if err := checkRegistrations(appModule()); err != nil {
