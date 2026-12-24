@@ -394,19 +394,36 @@ export type SlotData = Array<Record<string, Record<string, unknown>>>;
 
 const plainObject = (one: unknown): one is Record<string, unknown> => one !== null && typeof one === "object" && !Array.isArray(one);
 
-export function splitLayoutData(props: Record<string, unknown>): {
+declare global {
+  // (2.0) false in the browser's bundle of an app none of whose layouts has a
+  // slot: the build substitutes it (build.ts, slotsDefine), every branch that
+  // asks it folds, and the slots and the intercepted navigations are no code
+  // its pages download. Written out where it is asked: held in a const it is
+  // not folded. Where nothing substitutes it - the server, a test, a bundle
+  // made by hand - it is undefined, and the code is all there
+  var __BORGO_SLOTS__: boolean | undefined;
+}
+
+// The layouts' part alone: all there is to take apart in an app without
+// slots, and what the browser's bundle of such an app holds - the slots' part
+// below is then no code any of its pages downloads.
+export function splitFrames(props: Record<string, unknown>): {
   page: Record<string, unknown>;
   layouts: Array<Record<string, unknown> | null>;
-  slots: SlotData;
   bare: boolean;
 } {
-  const framed = Object.hasOwn(props, LAYOUT_DATA);
-  if (!framed && !Object.hasOwn(props, SLOT_DATA)) return { page: props, layouts: [], slots: [], bare: false };
-  const { [LAYOUT_DATA]: carried, [SLOT_DATA]: held, ...page } = props;
+  if (!Object.hasOwn(props, LAYOUT_DATA)) return { page: props, layouts: [], bare: false };
+  const { [LAYOUT_DATA]: carried, ...page } = props;
+  if (!Array.isArray(carried)) return { page, layouts: [], bare: carried === false };
+  const layouts = carried.map((one) => (one !== null && typeof one === "object" && !Array.isArray(one) ? one : null));
+  return { page, layouts: layouts as Array<Record<string, unknown> | null>, bare: false };
+}
+
+export function splitLayoutData(props: Record<string, unknown>): ReturnType<typeof splitFrames> & { slots: SlotData } {
+  if (!Object.hasOwn(props, SLOT_DATA)) return { ...splitFrames(props), slots: [] };
+  const { [SLOT_DATA]: held, ...framed } = props;
   const slots = (Array.isArray(held) ? held.map((one) => (plainObject(one) ? one : {})) : []) as SlotData;
-  if (!Array.isArray(carried)) return { page, layouts: [], slots, bare: framed && carried === false };
-  const layouts = carried.map((one) => (plainObject(one) ? one : null));
-  return { page, layouts: layouts as Array<Record<string, unknown> | null>, slots, bare: false };
+  return { ...splitFrames(framed), slots };
 }
 
 // What a layout is given beside children and its own data: each of its slots
@@ -1088,7 +1105,7 @@ const noMessages: Translate = Object.assign((key: string) => key, { raw: () => u
 export function resolveHead(module: PageModule, props: Record<string, unknown>, context: Partial<Omit<HeadContext, "layouts">> = {}): Head {
   // the page's head is told the page's props, as its component is, and
   // beside them what the layouts loaded
-  const { page, layouts } = splitLayoutData(props);
+  const { page, layouts } = globalThis.__BORGO_SLOTS__ !== false ? splitLayoutData(props) : splitFrames(props);
   const head = typeof module.head === "function" ? module.head(page, { t: noMessages, ...context, layouts }) : module.head;
   return head ?? {};
 }

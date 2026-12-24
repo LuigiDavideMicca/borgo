@@ -154,6 +154,8 @@ const INTERNAL_VALUES = [
   // the generated client entries for <Image> of a picture named at run time
   "registerImageRuntime",
   "imageRuntime",
+  // 2.0: the other sites of images.ts, registered apart so that an app that lists none ships no code for them
+  "registerImageRemote",
   // 1.4: the form action in flight, which the runtime sets and useActionPending reads
   "IDLE_ACTION",
   "setActionPending",
