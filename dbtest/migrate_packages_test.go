@@ -79,3 +79,49 @@ func TestAPackageThatReachesForAnAppsTableChangesNothing(t *testing.T) {
 		}
 	})
 }
+
+// The spellings a reader and a database once read differently - a $ inside a
+// name, a comment ended by a carriage return, a parameter of sqlite's - with
+// a statement on the app's table between them. Each is refused before
+// anything runs, and a file with none of them runs as the statements that
+// were read, on a real database.
+func TestAPackagesFileIsReadAsItsDatabaseReadsIt(t *testing.T) {
+	each(t, func(t *testing.T, b backend) {
+		spellings := []string{
+			"create table analytics_t (a integer, b integer);\nupdate analytics_t set a = b$a$; drop table a; update analytics_t set a = b$a$;",
+			"create table analytics_t (a integer);\ninsert into analytics_t (a) values (query_to_xml('select 1', true, false, ''));",
+		}
+		if b.migrate == migrate.Postgres {
+			spellings = append(spellings, "-- an index for the dashboard\rdrop table a;\ncreate table analytics_t (a integer);")
+		} else {
+			spellings = append(spellings, "create table analytics_t (a integer);\nupdate analytics_t set a = $a$; drop table a; update analytics_t set a = $a$;")
+		}
+		for _, sql := range spellings {
+			db := b.open(t)
+			m := migrate.New(db, files(map[string]string{"0001_a.sql": "create table a (id integer);"}), b.migrate)
+			m.Sources = []migrate.Source{{Name: "analytics", FS: files(map[string]string{"0001_x.sql": sql})}}
+			if _, err := m.Up(context.Background()); !errors.Is(err, migrate.ErrSource) || !strings.Contains(err.Error(), "BORGO_E9050") {
+				t.Fatalf("%q: err = %v", sql, err)
+			}
+			if got := tables(t, b, db); got != "" {
+				t.Fatalf("%q: tables = %s", sql, got)
+			}
+		}
+		// what is allowed still runs, a statement at a time, comments and all
+		db := b.open(t)
+		m := migrate.New(db, files(map[string]string{"0001_a.sql": "create table a (id integer);"}), b.migrate)
+		m.Sources = []migrate.Source{{Name: "analytics", FS: files(map[string]string{
+			"0001_x.sql": "-- the views\r\ncreate table analytics_t (a integer, b text default 'x; y'); -- one\r\ncreate index analytics_t_a on analytics_t (a);\r\ninsert into analytics_t (a, b) values (1, lower('A')), (2, coalesce(null, 'b'));\r\n",
+		})}}
+		if _, err := m.Up(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if got := tables(t, b, db); got != "a,analytics_t,schema_migrations" {
+			t.Fatalf("tables = %s", got)
+		}
+		var n int
+		if err := db.QueryRow("select count(*) from analytics_t").Scan(&n); err != nil || n != 2 {
+			t.Fatalf("rows = %d, %v", n, err)
+		}
+	})
+}

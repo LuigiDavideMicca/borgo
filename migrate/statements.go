@@ -17,10 +17,11 @@ type statement struct {
 
 // the bytes the reader below cares about
 const (
-	lineFeed    = 10
-	singleQuote = 39
-	doubleQuote = 34
-	backQuote   = 96
+	lineFeed       = 10
+	carriageReturn = 13
+	singleQuote    = 39
+	doubleQuote    = 34
+	backQuote      = 96
 )
 
 // split reads a migration as statements: comments dropped, quoted text kept
@@ -37,7 +38,25 @@ const (
 //
 // nested is postgres's reading: a comment holds comments of its own, and [ is
 // an array's. sqlite's comment ends at the first */, and its [ quotes a name.
+//
+// Two more places where the two databases part, each of which once let a
+// statement pass unread (a reader that ends a quote or a comment later than
+// the database does reads a statement as text):
+//   - $tag$...$tag$ opens only where a name cannot go on: a $ after a letter,
+//     a digit, _ or another $ is part of that name, so b$a$ is a column
+//   - postgres ends a -- comment at a carriage return as well as a line feed;
+//     sqlite at the line feed alone
 func split(sql string, nested bool) []statement {
+	return splitAs(sql, nested, true)
+}
+
+// splitAs is split with the dollar quote on or off. sqlite has no such
+// quote: its $a$ is a parameter, and what stands between two of them is
+// statements. The app's own files are read as they always were, with the
+// quote in both dialects - they are sent whole, and the reading only decides
+// what they are refused for. A package's file is read as its database reads
+// it (packageStatements), because that reading is what is checked and sent.
+func splitAs(sql string, nested, dollar bool) []statement {
 	if end := strings.IndexByte(sql, 0); end >= 0 {
 		sql = sql[:end]
 	}
@@ -72,14 +91,14 @@ func split(sql string, nested bool) []statement {
 		c := sql[i]
 		switch {
 		case c == '-' && i+1 < len(sql) && sql[i+1] == '-':
-			for i < len(sql) && sql[i] != lineFeed {
+			for i < len(sql) && sql[i] != lineFeed && !(nested && sql[i] == carriageReturn) {
 				i++
 			}
 			words.WriteByte(' ')
 		case c == '/' && i+1 < len(sql) && sql[i+1] == '*':
 			i = commentEnd(sql, i, nested)
 			words.WriteByte(' ')
-		case c == '$' && dollarTag(sql[i:]) != "":
+		case dollar && c == '$' && !(i > 0 && (wordByte(sql[i-1]) || sql[i-1] == '$' || sql[i-1] >= 0x80)) && dollarTag(sql[i:]) != "":
 			tag := dollarTag(sql[i:])
 			end := strings.Index(sql[i+len(tag):], tag)
 			if end < 0 {
@@ -124,6 +143,11 @@ func split(sql string, nested bool) []statement {
 	}
 	flush(len(sql))
 	return out
+}
+
+// packageStatements is a package's file as dialect's own reader cuts it
+func packageStatements(body string, dialect Dialect) []statement {
+	return splitAs(body, dialect == Postgres, dialect == Postgres)
 }
 
 // commentEnd is the last byte of the comment that begins at i, or the end of

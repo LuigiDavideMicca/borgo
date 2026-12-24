@@ -268,10 +268,13 @@ A package's file is read statement by statement against a list of allowed forms,
 
 - **Allowed**, on tables and indexes whose bare names start with the package's prefix (`analytics_`): `CREATE TABLE`, `CREATE INDEX`, `ALTER TABLE` (a rename stays inside the prefix), `ALTER INDEX ... RENAME`, `DROP TABLE` and `DROP INDEX` without `CASCADE` and with every target in the prefix, and `INSERT`, `UPDATE`, `DELETE` on its own tables without subqueries.
 - **Refused**: everything else - views, triggers, functions, `TRUNCATE`, `DROP SCHEMA`, `GRANT`, quoted or schema-qualified names, anything the reader does not recognise.
+- **Function calls are a short list.** An expression may call `now`, `gen_random_uuid`, `lower`, `upper`, `coalesce`, `nullif`, `length`, `trim`, `substr`, `replace`, `round`, `abs`, `min`, `max`, `cast`, `strftime`, `date_trunc` and their like - functions that compute from their arguments. Any other name before a parenthesis is refused, as is a function named in quotes or with a schema: `query_to_xml` runs a query, `dblink` opens a connection, `pg_read_file` and `load_extension` reach the disk. A type with a length is one of the usual ones (`varchar(80)`, `numeric(10, 2)`, `timestamp(3)`); the whole list is `callable` in `migrate/owned.go`.
+
+**What is checked is what runs.** The file is cut into statements as its database cuts it - a `$` inside a name opens no dollar quote, SQLite has no dollar quote at all, Postgres ends a `--` comment at a carriage return - and a package's file is sent to the database as those statements, one at a time, each prepared alone; Postgres refuses to prepare a text that holds two commands. The app's own files are sent whole, as before.
 
 Two package names whose prefixes overlap (`my_` and `my_cms_`) are refused ([BORGO_E9052](errors.md#borgo_e9052)), and so are reserved names ([BORGO_E9053](errors.md#borgo_e9053)).
 
-**This check is advisory, not a sandbox**, and `borgo migrate status` and the build's block say so. It reads `.sql` files. It makes a mistake - and a lazy attack - fail before it runs; it is no barrier against a package that means harm, whose Go code holds the database handle the app gave it and can run any statement. The records of a package the app no longer mounts are shown as `removed` by `borgo migrate status` and do not stop `Up`; its tables stay until the app drops them.
+**This check is advisory, not a sandbox**, and `borgo migrate status` and the build's block say so. It reads `.sql` files, and its reading of SQL is borgo's own, not the database's parser. It makes a mistake - and a lazy attack - fail before it runs; it is no barrier against a package that means harm, whose Go code holds the database handle the app gave it and can run any statement. The records of a package the app no longer mounts are shown as `removed` by `borgo migrate status` and do not stop `Up`; its tables stay until the app drops them.
 
 ## What a package cannot do
 

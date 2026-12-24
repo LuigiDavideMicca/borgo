@@ -9,7 +9,7 @@ import (
 // one line: it reads the statements of a package's files and catches a file
 // that reaches outside the package's names; it does not confine a package
 // that means harm.
-const Advisory = "the check of a package's migrations is advisory, not a sandbox: it reads the statements of the .sql files - an expression that calls a function of the database, and the package's own Go code, are not read"
+const Advisory = "the check of a package's migrations is advisory, not a sandbox: it reads the statements of the .sql files, and the package's own Go code is not read"
 
 // the names no package takes: its tables, job kinds or commands would read
 // as the app's or as borgo's own. The words of the borgo CLI are here
@@ -101,6 +101,56 @@ var foreignWords = map[string]bool{
 	"PARTITION": true, "OWNER": true, "SCHEMA": true, "TABLESPACE": true, "TRIGGER": true, "RULE": true, "VALUES": true,
 }
 
+// what may stand before a parenthesis in an expression or a definition: the
+// words of the grammar, the types that take a length, and a short list of
+// functions that compute from their arguments alone. Any other name before a
+// parenthesis is a call of a function of the database - query_to_xml runs a
+// query, dblink opens a connection, pg_read_file and load_extension reach
+// the disk - and is refused, as is a name in quotes or one of another schema.
+var callable = map[string]bool{}
+
+func init() {
+	for _, word := range strings.Fields(`
+		VALUES KEY UNIQUE CHECK IN AND OR NOT AS DEFAULT WHERE ON CONFLICT SET WHEN THEN ELSE CASE EXISTS INCLUDE ANY ALL SOME BETWEEN IS FILTER ROW EXCLUDE DISTINCT IDENTITY
+		VARCHAR CHAR CHARACTER VARYING NCHAR NVARCHAR NUMERIC DECIMAL DEC FLOAT DOUBLE REAL BIT VARBIT TIME TIMETZ TIMESTAMP TIMESTAMPTZ INTERVAL
+		INT INTEGER BIGINT SMALLINT TINYINT MEDIUMINT TEXT BLOB BINARY VARBINARY DATETIME DATE
+		NOW CURRENT_TIMESTAMP CURRENT_DATE CURRENT_TIME LOCALTIMESTAMP CLOCK_TIMESTAMP STATEMENT_TIMESTAMP TRANSACTION_TIMESTAMP
+		GEN_RANDOM_UUID UUID_GENERATE_V4 UUIDV7 RANDOM RANDOMBLOB HEX UNHEX MD5 ENCODE DECODE
+		LOWER UPPER INITCAP LENGTH CHAR_LENGTH OCTET_LENGTH TRIM LTRIM RTRIM BTRIM SUBSTR SUBSTRING REPLACE CONCAT LPAD RPAD LEFT RIGHT INSTR STRPOS POSITION PRINTF FORMAT QUOTE
+		COALESCE NULLIF IFNULL IIF TYPEOF CAST GREATEST LEAST MIN MAX
+		ABS ROUND FLOOR CEIL CEILING TRUNC MOD POWER SQRT SIGN
+		JULIANDAY STRFTIME UNIXEPOCH DATE_TRUNC TO_TIMESTAMP TO_CHAR TO_DATE AGE
+		JSON JSONB JSON_OBJECT JSON_ARRAY JSON_EXTRACT JSON_BUILD_OBJECT JSON_BUILD_ARRAY JSONB_BUILD_OBJECT JSONB_BUILD_ARRAY TO_JSON TO_JSONB`) {
+		callable[word] = true
+	}
+}
+
+// called is what is wrong with the word at j when a parenthesis follows it,
+// or ""
+func called(t []string, j int) string {
+	if j+1 >= len(t) || t[j+1] != "(" {
+		return ""
+	}
+	w := t[j]
+	if w != "Q" && !isName(w) {
+		return ""
+	}
+	// references users (id), references other.users (id): the table of a foreign key
+	if j > 0 && t[j-1] == "REFERENCES" || j > 2 && t[j-1] == "." && t[j-3] == "REFERENCES" {
+		return ""
+	}
+	if w == "Q" {
+		return "calls a function named in quotes, which cannot be checked"
+	}
+	if j > 0 && t[j-1] == "." {
+		return "calls the function " + strings.ToLower(w) + " of a schema, which cannot be checked"
+	}
+	if !callable[w] {
+		return "calls the function " + strings.ToLower(w) + ", which is not on the short list a package's file may call (now, lower, coalesce, length, round...): a function of the database can read and write what is not the package's"
+	}
+	return ""
+}
+
 // owned refuses a file of a package that holds a statement which is not of
 // one of the forms below, each on names of the package's own. A list of what
 // is allowed: a statement the list does not have is refused, whatever it is.
@@ -112,10 +162,11 @@ var foreignWords = map[string]bool{
 //
 // N and I are bare, unqualified names that begin with the package's prefix.
 // No statement holds a query (select, from, using, join, with, returning),
-// and drop takes no cascade.
-func owned(pkg string, f file, dialect Dialect) error {
+// drop takes no cascade, and an expression calls only the functions of
+// callable: a function of the database runs what its name does not show.
+func owned(pkg string, f file) error {
 	prefix := strings.ToUpper(TablePrefix(pkg))
-	for _, s := range split(f.body, dialect == Postgres) {
+	for _, s := range f.statements {
 		if why := ownedStatement(tokens(s.words), prefix); why != "" {
 			return fmt.Errorf("%w: %s/%s: %q %s - a file of the package %s creates, alters, drops and writes only tables and indexes named %s..., written bare, with no query in the statement; this check is advisory, not a sandbox [BORGO_E9050]", ErrSource, pkg, f.name, firstWords(s.words), why, pkg, strings.ToLower(prefix))
 		}
@@ -177,6 +228,9 @@ func ownedStatement(t []string, prefix string) string {
 			w := t[j]
 			if w == ";" {
 				return "holds a second statement"
+			}
+			if why := called(t, j); why != "" {
+				return why
 			}
 			allowed := false
 			for _, m := range more {

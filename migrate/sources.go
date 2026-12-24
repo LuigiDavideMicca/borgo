@@ -79,7 +79,10 @@ func (m *Migrator) files() ([]file, error) {
 			return nil, fmt.Errorf("package %s: %w", s.Name, err)
 		}
 		for i := range own {
-			if err := owned(s.Name, own[i], m.Dialect); err != nil {
+			// read once: the statements checked here are the ones Up sends
+			own[i].source = s.Name
+			own[i].statements = packageStatements(own[i].body, m.Dialect)
+			if err := owned(s.Name, own[i]); err != nil {
 				return nil, err
 			}
 			own[i].name = s.Name + "/" + own[i].name

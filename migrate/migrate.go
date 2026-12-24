@@ -144,6 +144,10 @@ type file struct {
 	// another file of the same number: refused, unless both were applied
 	// by a runner that took them (refuse)
 	shares string
+	// the package it is a file of, "" for the app's own. A package's file
+	// always carries its statements: the ones that were checked are the ones
+	// that are sent (send)
+	source string
 }
 
 type record struct {
@@ -470,6 +474,7 @@ func LockKey(table string) int64 {
 }
 
 type querier interface {
+	PrepareContext(ctx context.Context, query string) (*sql.Stmt, error)
 	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
 	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
 	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
@@ -553,7 +558,7 @@ func (m *Migrator) runInTransaction(ctx context.Context, conn *sql.Conn, layout 
 		return fmt.Errorf("migrate: %s: %w", f.name, err)
 	}
 	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, f.body); err != nil {
+	if err := send(ctx, tx, f); err != nil {
 		return fmt.Errorf("migrate: %s: %w", f.name, err)
 	}
 	if err := m.record(ctx, tx, layout, f); err != nil {
@@ -572,11 +577,51 @@ func (m *Migrator) runInTransaction(ctx context.Context, conn *sql.Conn, layout 
 // CONCURRENTLY that failed stays behind, invalid
 func (m *Migrator) runOutside(ctx context.Context, conn *sql.Conn, layout layout, f file) error {
 	for _, s := range f.statements {
-		if _, err := conn.ExecContext(ctx, s.text); err != nil {
+		var err error
+		if f.source != "" {
+			err = sendOne(ctx, conn, s.text)
+		} else {
+			_, err = conn.ExecContext(ctx, s.text)
+		}
+		if err != nil {
 			return fmt.Errorf("migrate: %s, outside a transaction, at %q: %w", f.name, shorten(s.text), err)
 		}
 	}
 	return m.record(ctx, conn, layout, f)
+}
+
+// send runs a file in the transaction its caller holds. The app's own file
+// is sent whole, as it is written. A package's is sent as the statements the
+// check read (owned), one at a time: sent whole, the statements that ran were
+// the ones the database's reader found in the text, and wherever the two
+// readers parted - a quote or a comment one of them ended sooner - a
+// statement nobody had checked ran.
+func send(ctx context.Context, ex querier, f file) error {
+	if f.source == "" {
+		_, err := ex.ExecContext(ctx, f.body)
+		return err
+	}
+	for _, s := range f.statements {
+		if err := sendOne(ctx, ex, s.text); err != nil {
+			return fmt.Errorf("at %q: %w", shorten(s.text), err)
+		}
+	}
+	return nil
+}
+
+// sendOne runs one statement of a package's file, prepared first: postgres
+// refuses to prepare a text that holds two commands, so a text the check
+// read as one statement and the database reads as two is an error there,
+// not a second statement. (A sqlite driver may stop at the first statement
+// or run them all; there the reader's own cut is the whole of the barrier.)
+func sendOne(ctx context.Context, ex querier, text string) error {
+	stmt, err := ex.PrepareContext(ctx, text)
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+	_, err = stmt.ExecContext(ctx)
+	return err
 }
 
 func shorten(s string) string {
@@ -698,7 +743,7 @@ func (m *Migrator) upSQLite(ctx context.Context, conn *sql.Conn, files []file) (
 					}
 					return nil
 				}
-				if _, err := conn.ExecContext(ctx, f.body); err != nil {
+				if err := send(ctx, conn, f); err != nil {
 					return fmt.Errorf("migrate: %s: %w", f.name, err)
 				}
 				if keys == 1 {

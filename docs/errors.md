@@ -495,7 +495,7 @@ A name a package gives a job, a cron entry, a command, an export or a readiness 
 
 ## BORGO_E9050
 
-A migration of a package touches a table or an index that is not the package's. A package's migrations create, alter and drop only names that start with its own prefix (`analytics_`), written bare so that they can be checked. `migrate` refuses the file before running any of it. [Packages](packages.md#migrations).
+A migration of a package touches a table or an index that is not the package's. A package's migrations create, alter and drop only names that start with its own prefix (`analytics_`), written bare so that they can be checked, hold no query, and call only a short list of functions (`now`, `lower`, `coalesce`...): a function of the database, `query_to_xml` or `dblink`, reads what its name does not show. `migrate` refuses the file before running any of it. [Packages](packages.md#migrations).
 
 ## BORGO_E9051
 
