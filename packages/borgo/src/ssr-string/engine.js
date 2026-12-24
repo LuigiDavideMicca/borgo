@@ -346,6 +346,8 @@ let localId = 0;
 let thenIdx = 0;
 let thenState = null;
 let pendingThenState = null;
+// the node a retried task is taken up from: the only one that may be given pendingThenState (renderFunction)
+let pendingThenNode = null;
 let rendering = false;
 let suspendedThenable = null;
 const SUSPENSE_EX = Error("ssr-string suspense exception (implementation detail of use())");
@@ -783,8 +785,13 @@ function renderArray(children) {
 
 function renderFunction(node, fn, props, ref) {
   curNode = node;
-  thenState = pendingThenState;
+  // What a retried task remembers of the promises its component had read is that component's: the node the task
+  // is taken up from. When that node is not a function component - use() called in a Consumer's function or a
+  // class's render suspended it - the first function component rendered after it is another one, and given that
+  // state its use(p2) returned the value of the promise its parent had read.
+  thenState = node === pendingThenNode ? pendingThenState : null;
   pendingThenState = null;
+  pendingThenNode = null;
   localId = 0;
   thenIdx = 0;
   rendering = true;
@@ -2015,6 +2022,7 @@ function runTask(r, task) {
   idScope = task.idScope;
   curBoundary = b;
   pendingThenState = task.ts;
+  pendingThenNode = task.node;
   curNode = task.node;
   try {
     renderDestructive(task.node);

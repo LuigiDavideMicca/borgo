@@ -18,7 +18,8 @@ const pick = (n: number) => Math.floor(rnd() * n);
 const later = <T,>(v: T, ms: number): Promise<T> => (ms < 0 ? Promise.resolve(v) : new Promise((r) => setTimeout(() => r(v), ms)));
 const delay = () => (rnd() < 0.3 ? -1 : pick(4));
 
-type Counts = { asyncCalls: number; calls: number };
+// rules: the tree as react-dom/server is given it - see kind 9
+type Counts = { asyncCalls: number; calls: number; rules?: boolean };
 type Plan = { build: (c: Counts) => React.ReactNode; markers: string[]; suspense: boolean; shape: string[] };
 const Ctx = React.createContext("root");
 
@@ -30,7 +31,7 @@ function plan(withSuspense: boolean): Plan {
   let suspense = false;
   type Make = (c: Counts) => React.ReactNode;
   function node(depth: number, ctx: string): Make {
-    const kind = depth > 4 ? 0 : pick(withSuspense ? 10 : 9);
+    const kind = depth > 4 ? 0 : pick(withSuspense ? 11 : 10);
     const at = shape.length; shape.push("");
     const made = make(kind, depth, ctx, (label) => { shape[at] = "  ".repeat(depth) + label; });
     return made;
@@ -70,7 +71,22 @@ function plan(withSuspense: boolean): Plan {
         const d = delay(), d2 = delay(), id = uid++; markers.push(`[u${id}=v${id}]`); say(`async after ${d} with use u${id} after ${d2}`);
         return (c) => { const p2 = later(`v${id}`, d2); const B = ({ p }: { p: Promise<string> }) => h("i", null, `[u${id}=${React.use(p)}]`); const A = async () => { c.asyncCalls++; await later(0, d); return h("div", null, h(B, { p: p2 })); }; return h(A); };
       }
-      case 9: { suspense = true; say("suspense"); const ks = kids(); return (c) => h(React.Suspense, { fallback: h("b", null, "~") }, ...ks.map((k) => k(c))); }
+      case 9: { // use() in a Consumer's function or in a class's render, then a component that reads a promise of its own
+        // (the second review's shape). Outside React's rules, and react-dom/server keeps the state of such a use()
+        // from one render to the next, so its answer depends on what it rendered before: it is given the same
+        // render function as a function component, which writes the same bytes
+        const ks = kids(), d1 = delay(), d2 = delay(), id = uid++, id2 = uid++, inClass = rnd() < 0.5; markers.push(`[u${id}=v${id}]`, `[u${id2}=v${id2}]`); say(`use u${id} after ${d1} in ${inClass ? "a class's render" : "a Consumer's function"}, then use u${id2} after ${d2}`);
+        return (c) => {
+          const p1 = later(`v${id}`, d1), p2 = later(`v${id2}`, d2);
+          const B = ({ p }: { p: Promise<string> }) => h("i", null, `[u${id2}=${React.use(p)}]`);
+          const render = () => h("p", null, `[u${id}=${React.use(p1)}]`, h(B, { p: p2 }), ...ks.map((k) => k(c)));
+          if (c.rules) return h(() => render());
+          if (inClass) return h(class extends React.Component { render() { return render(); } });
+          // @ts-expect-error a shape React's types do not describe, on purpose
+          return h(Ctx.Consumer, null, render);
+        };
+      }
+      case 10: { suspense = true; say("suspense"); const ks = kids(); return (c) => h(React.Suspense, { fallback: h("b", null, "~") }, ...ks.map((k) => k(c))); }
     }
   }
   const root = node(0, "root");
@@ -114,7 +130,7 @@ const within = <T,>(p: Promise<T>, who: string): Promise<T> => Promise.race([p, 
 if (process.argv[3] === "show") {
   const p = plan(process.argv[4] === "s");
   console.log(p.shape.join("\n"));
-  console.log("react ", await within(byReact(p.build({ asyncCalls: 0, calls: 0 })), "react-dom").catch((e) => String(e)));
+  console.log("react ", await within(byReact(p.build({ asyncCalls: 0, calls: 0, rules: true })), "react-dom").catch((e) => String(e)));
   console.log("engine", await within(byEngine(p.build({ asyncCalls: 0, calls: 0 })), "the engine").catch((e) => String(e)));
   process.exit(0);
 }
@@ -125,7 +141,7 @@ for (let i = 0; i < N; i++) {
   const p = plan(i % 2 === 1);
   try {
     // both at once, as a server has them: a page react-dom/server is streaming beside pages of the engine
-    const cf = { asyncCalls: 0, calls: 0 }, co = { asyncCalls: 0, calls: 0 };
+    const cf = { asyncCalls: 0, calls: 0, rules: true }, co = { asyncCalls: 0, calls: 0 };
     const [f, o] = await Promise.all([within(byReact(p.build(cf)), "react-dom"), within(byEngine(p.build(co)), "the engine")]);
     trees++;
     const fr = held(f, p.markers);

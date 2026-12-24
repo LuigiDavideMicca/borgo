@@ -18,10 +18,10 @@ test("B1/B2: a polluted Object.prototype changes nothing react-dom/server does n
   expect(r.bytes).toBeGreaterThan(580);
 }, 120_000);
 
-test("S1: use() gives its own promise's value after a retry; a retried task starts where it stopped; contexts beside react-dom/server", async () => {
+test("S1, N2: use() gives its own promise's value after a retry, also after a use() in a Consumer's function or a class's render; a retried task starts where it stopped; contexts beside react-dom/server", async () => {
   const r = await program("review", ["async"]);
   expect(r.different).toEqual([]);
-  expect(r.cases).toBe(16);
+  expect(r.cases).toBe(65);
 }, 120_000);
 
 test("async components, use(), promises as children, context and Suspense interleaved: the engine against react-dom/server, both at once", async () => {

@@ -199,6 +199,41 @@ if (which === "async") {
     const make = () => { let ready = false; const p = later(0, 2).then(() => { ready = true; }); const Done = () => h("u", null, "done"); return h("div", null, h(Done), h(C.Consumer, null, (v: string) => { if (!ready) throw p; return h("em", null, v); })); };
     check("a Consumer that suspends is retried as itself", await byReact(make), String(await within(byEngine(make))));
   }
+  // N2: use() where what is being rendered is not a function component - a Consumer's function, a class's render.
+  // Outside React's rules. The engine handed what the retried task remembered of that use() to the component that
+  // came next, whose own use(p2) then returned p1's value. What is right here is not what react-dom/server does
+  // with the same tree: it keeps the state of such a use() in a variable of the module, from one render to the
+  // next, and gives ONE, TWO or the value of ANOTHER render's promise depending on what was rendered before. So
+  // each tree is compared with react-dom/server's bytes for the tree that keeps the rules: the same render
+  // function, as a function component.
+  {
+    const C = React.createContext("d");
+    const B = ({ p }: { p: Promise<string> }) => h("b", null, React.use(p));
+    type Hold = (render: () => React.ReactNode) => React.ReactElement;
+    const holds: Record<string, Hold> = {
+      // @ts-expect-error a shape React's types do not describe, on purpose
+      "a Consumer's function": (render) => h(C.Consumer, null, render),
+      "a class's render": (render) => h(class extends React.Component { render() { return render(); } }),
+    };
+    const asComponent: Hold = (render) => h(() => render());
+    const shapes: [string, (hold: Hold, p1: Promise<string>, p2: Promise<string>) => unknown][] = [
+      ["then a component", (hold, p1, p2) => hold(() => [React.use(p1), h(B, { key: 1, p: p2 })])],
+      ["then a component under elements", (hold, p1, p2) => hold(() => h("div", null, React.use(p1), h("p", null, h(B, { p: p2 }))))],
+      ["then a component that reads two promises", (hold, p1, p2) => { const B2 = () => h("b", null, React.use(p2), React.use(p1)); return hold(() => [React.use(p1), h(B2, { key: 1 })]); }],
+      ["inside a component that read a promise itself", (hold, p1, p2) => { const A = () => h("u", null, React.use(p2), hold(() => [React.use(p1), h(B, { key: 1, p: p2 })])); return h(A); }],
+    ];
+    for (const [where, hold] of Object.entries(holds)) {
+      for (const [name, shape] of shapes) {
+        for (const [d1, d2] of [[2, 6], [6, 2], [3, 3]] as const) {
+          for (const boundary of [true, false]) {
+            const make = (how: Hold) => () => { const el = shape(how, later("ONE", d1), later("TWO", d2)); return boundary ? h(React.Suspense, { fallback: "f" }, el as never) : h("main", null, el as never); };
+            check(`N2 use() in ${where}, ${name}, ${d1}/${d2} ms${boundary ? ", in Suspense" : ""}`, await byReact(make(asComponent)), String(await within(byEngine(make(hold)))));
+          }
+        }
+      }
+    }
+    check("N2 (and the bytes compared have both values in them)", "true", String((await byReact(() => h("main", null, asComponent(() => [React.use(later("ONE", 2)), h(B, { key: 1, p: later("TWO", 4) })])))) === "<main>ONE<b>TWO</b></main>"));
+  }
 
   // ---- beside react-dom/server in one process: the app's context objects are shared by the two renderers
   const Secret = React.createContext("default");
