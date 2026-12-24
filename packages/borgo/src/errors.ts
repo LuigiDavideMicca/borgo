@@ -58,6 +58,11 @@ export const ERRORS: Record<string, ErrorEntry> = {
   BORGO_E4143: { where: "build", meaning: "The animations of one build are more pixels, over all their frames, than a build makes." },
   BORGO_E4150: { where: "build", meaning: "A \"use client\" module of a server page cannot be made a boundary." },
   BORGO_E4151: { where: "render", meaning: "A server component passed a client component a prop that cannot cross to the browser." },
+  // 42xx: borgo's page renderer stepping aside for react-dom/server: a line of the log, never a failed page
+  BORGO_E4201: { where: "boot", meaning: "The page renderer is off for this process: every page renders with react-dom/server." },
+  BORGO_E4202: { where: "render", meaning: "A page was handed back to react-dom/server: it uses something the page renderer does not take." },
+  BORGO_E4203: { where: "render", meaning: "The page renderer met something it does not take after the first bytes of a page were sent." },
+  BORGO_E4204: { where: "boot", meaning: "The static-segment transform is off for this process: page modules load as written." },
   // 5xxx: a command that cannot run where it was run
   BORGO_E5001: { where: "cli", meaning: "`borgo upgrade` was run outside the root of a borgo app." },
   // 6xxx: the checks of borgo doctor: a failing check carries its own
@@ -114,11 +119,6 @@ export const ERRORS: Record<string, ErrorEntry> = {
   BORGO_E8016: { where: "cli", meaning: "The compose file mounts a folder beside itself for writing, which a release folder would lose." },
   BORGO_E8017: { where: "cli", meaning: "The folder of a push already holds a deployment this command did not make." },
   BORGO_E8018: { where: "cli", meaning: "The lock of a running push was removed under it." },
-  // 9xxx: borgo's page renderer stepping aside for react-dom/server: a line of the log, never a failed page
-  BORGO_E9001: { where: "boot", meaning: "The page renderer is off for this process: every page renders with react-dom/server." },
-  BORGO_E9002: { where: "render", meaning: "A page was handed back to react-dom/server: it uses something the page renderer does not take." },
-  BORGO_E9003: { where: "render", meaning: "The page renderer met something it does not take after the first bytes of a page were sent." },
-  BORGO_E9004: { where: "boot", meaning: "The static-segment transform is off for this process: page modules load as written." },
 };
 
 export const ERROR_DOCS = "errors.md";

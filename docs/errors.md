@@ -182,6 +182,22 @@ With `BORGO_ENGINE=2`, a page that says `hydrate = false` is rendered from serve
 
 A server component gave a client component (a module that begins with `"use client"`) a prop that cannot be written into the document and read back in the browser: a function, a symbol, a bigint, a number JSON cannot write, `undefined` in a list, an instance of a class (a `Date`, a `Map`, a promise, one of the app's own), an object that holds itself, or a key named `__proto__`. The message names the prop by its path, `props.items[2].onClick of <Menu>`. Text, numbers, booleans, `null`, lists and plain objects of those cross; an element crosses as markup the server rendered. Pass the data and let the client component make the function or the object from it. The page answers as any page whose render threw. [Client navigation](client-navigation.md#use-client-in-a-server-page).
 
+## BORGO_E4201
+
+The page renderer is off for this process, and every page renders with `react-dom/server`, as in 1.x. Printed once at boot with the reason: a React the renderer was not compared on, a React whose internals are not shaped as it expects, or a test page it did not render byte for byte like `react-dom/server`. Pages are correct and merely not faster. Install a React the release names, or set `BORGO_SSR=react` to stop the line. [The page renderer](performance.md#the-page-renderer).
+
+## BORGO_E4202
+
+A page was handed back to `react-dom/server`: it uses something the page renderer does not take, named in the line (a `SuspenseList`, a hoisted `<title>`, a function as a form's `action`, a tree deeper than the stack, …). The page is correct. Its components ran twice in that request; the route then goes straight to `react-dom/server` and is tried again later — after 30 seconds the first time, twice as long after each refusal that follows it, an hour at most, and from 30 seconds again once the renderer has rendered the route — because what was refused may have come from one request's data. Printed once per page and cause; `BORGO_SSR_STATS` counts every time under `refusals`. [The page renderer](performance.md#the-page-renderer).
+
+## BORGO_E4203
+
+The page renderer met something it does not take after the first bytes of a page were sent, inside a `Suspense` boundary that finished late. That response left the boundary to the browser, which renders it as it renders a boundary that failed on the server; the page's `onError` heard it, so a shared copy is not stored. The route is `react-dom/server`'s for ten minutes or more before it is tried again. A page that exports `hydrate = false` never gets here: with nothing in the browser to render the part, such a page is rendered by `react-dom/server` whenever a part of it is still waiting when its shell is ready. [The page renderer](performance.md#the-page-renderer).
+
+## BORGO_E4204
+
+`BORGO_SSR_STATIC=1` is set and the static-segment transform is off for this process: its parser, `oxc-parser`, could not be loaded (a platform it has no binary for, an install without optional dependencies) or a file could not be transformed. Page modules load as written and render as without the variable. Install with optional dependencies on the platform that runs the app. [The page renderer](performance.md#the-page-renderer).
+
 ## BORGO_E5001
 
 `borgo upgrade` was run outside the root of a borgo app: no `borgo-framework` in `package.json` and no borgo module in `go.mod`. Run it where `package.json` is. [borgo upgrade](dev-experience.md#borgo-upgrade).
@@ -389,19 +405,3 @@ The folder of the push already holds a deployment this command did not make - a 
 ## BORGO_E8018
 
 The lock of a running push was removed under it - an `--unlock` from elsewhere - and the push stopped at its next step without touching anything more: nothing was deleted or switched. `--list` shows what the box holds. [Deploy](deploy.md#a-push-step-by-step).
-
-## BORGO_E9001
-
-The page renderer is off for this process, and every page renders with `react-dom/server`, as in 1.x. Printed once at boot with the reason: a React the renderer was not compared on, a React whose internals are not shaped as it expects, or a test page it did not render byte for byte like `react-dom/server`. Pages are correct and merely not faster. Install a React the release names, or set `BORGO_SSR=react` to stop the line. [The page renderer](performance.md#the-page-renderer).
-
-## BORGO_E9002
-
-A page was handed back to `react-dom/server`: it uses something the page renderer does not take, named in the line (a `SuspenseList`, a hoisted `<title>`, a function as a form's `action`, a tree deeper than the stack, …). The page is correct. Its components ran twice in that request; the route then goes straight to `react-dom/server` and is tried again later — after 30 seconds the first time, twice as long after each refusal that follows it, an hour at most, and from 30 seconds again once the renderer has rendered the route — because what was refused may have come from one request's data. Printed once per page and cause; `BORGO_SSR_STATS` counts every time under `refusals`. [The page renderer](performance.md#the-page-renderer).
-
-## BORGO_E9003
-
-The page renderer met something it does not take after the first bytes of a page were sent, inside a `Suspense` boundary that finished late. That response left the boundary to the browser, which renders it as it renders a boundary that failed on the server; the page's `onError` heard it, so a shared copy is not stored. The route is `react-dom/server`'s for ten minutes or more before it is tried again. A page that exports `hydrate = false` never gets here: with nothing in the browser to render the part, such a page is rendered by `react-dom/server` whenever a part of it is still waiting when its shell is ready. [The page renderer](performance.md#the-page-renderer).
-
-## BORGO_E9004
-
-`BORGO_SSR_STATIC=1` is set and the static-segment transform is off for this process: its parser, `oxc-parser`, could not be loaded (a platform it has no binary for, an install without optional dependencies) or a file could not be transformed. Page modules load as written and render as without the variable. Install with optional dependencies on the platform that runs the app. [The page renderer](performance.md#the-page-renderer).

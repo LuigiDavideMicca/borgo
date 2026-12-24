@@ -2146,7 +2146,7 @@ function runTask(r, task) {
       r.unsupported = thrown;
       // what the page's onError is told, with the code docs/errors.md explains it under
       if (r.shellSent) {
-        thrown.message = "the page renderer met " + thrown.reason + " after the first bytes were sent: the browser renders that part [BORGO_E9003]";
+        thrown.message = "the page renderer met " + thrown.reason + " after the first bytes were sent: the browser renders that part [BORGO_E4203]";
         // said now, not when the response ends: the caller stops sending the route here while this one is open
         if (r.onRefused !== null) try { r.onRefused(thrown.reason); } catch {}
       }

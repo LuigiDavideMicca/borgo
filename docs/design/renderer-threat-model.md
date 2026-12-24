@@ -371,7 +371,7 @@ a wrong byte or a wrong value, and where the review found its three.
    back (a request that was on its way) changes nothing, so a burst is one
    step of the wait and not the hour.
    Every refusal that is counted is in `refusals` in `BORGO_SSR_STATS`, and
-   logged once per route and cause (`BORGO_E9002`). An error that is not
+   logged once per route and cause (`BORGO_E4202`). An error that is not
    `Unsupported` propagates as the same error `react-dom/server` would have
    thrown for the app's bug; an object as a child, a portal and an element
    whose type is not a component are three of these (React's own errors),
@@ -398,7 +398,7 @@ a wrong byte or a wrong value, and where the review found its three.
 5. **A refusal after the shell.** Inside a `Suspense` boundary that finishes
    late the page can no longer be handed back. On a page that hydrates, the
    boundary is left to the browser exactly as a boundary that threw
-   (`$RX`), the page's `onError` hears it with `BORGO_E9003` (so a shared
+   (`$RX`), the page's `onError` hears it with `BORGO_E4203` (so a shared
    copy is not stored), and the route is `react-dom/server`'s for ten
    minutes or more — from the moment of the refusal (the renderer's
    `onRefused`), not from the end of that response, which other parts may

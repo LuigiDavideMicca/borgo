@@ -129,8 +129,8 @@ if (which === "late") {
     await text(ssr2(page(5)(), { onError() {} }, "late.tsx"));
     await text(ssr2(page(5)(), { onError() {} }, "late.tsx"));
     check("S3 wrapper: the next request of that route goes to react-dom/server", 1, fizzCalls - before);
-    check("S3 wrapper: said once, with its code", "1 true", lines2.length + " " + /pages\/late\.tsx.*react\.suspense_list.*\[BORGO_E9003\]$/.test(lines2[0] ?? ""));
-    check("S3 wrapper: what onError hears carries the code", true, await (async () => { let m = ""; const r = await renderToHtml(page(5)(), { onError: (e: unknown) => { m = (e as Error).message; } }); for await (const _ of r.rest); return m.endsWith("[BORGO_E9003]"); })());
+    check("S3 wrapper: said once, with its code", "1 true", lines2.length + " " + /pages\/late\.tsx.*react\.suspense_list.*\[BORGO_E4203\]$/.test(lines2[0] ?? ""));
+    check("S3 wrapper: what onError hears carries the code", true, await (async () => { let m = ""; const r = await renderToHtml(page(5)(), { onError: (e: unknown) => { m = (e as Error).message; } }); for await (const _ of r.rest); return m.endsWith("[BORGO_E4203]"); })());
 
     // ---- a refusal is not for ever: the route is tried again, later and later
     const sometimes = (bad: boolean) => h("main", null, bad ? h("title", null, "hoisted") : "fine");
@@ -138,7 +138,7 @@ if (which === "late") {
     await text(ssr2(sometimes(true), { onError() {} }, "data.tsx"));
     check("decay: a refusal in the first walk is react-dom/server's", 1, fizzCalls - before);
     const r1 = (await ssr2.state()).refusals["data.tsx"]!;
-    check("decay: counted, with its code and when it is tried again", "1 BORGO_E9002 30000", `${r1.times} ${r1.code} ${r1.retryAt - clock}`);
+    check("decay: counted, with its code and when it is tried again", "1 BORGO_E4202 30000", `${r1.times} ${r1.code} ${r1.retryAt - clock}`);
     await text(ssr2(sometimes(false), { onError() {} }, "data.tsx"));
     check("decay: until then the route goes straight to react-dom/server", 2, fizzCalls - before);
     clock += 30_001;
@@ -256,7 +256,7 @@ if (which === "backoff") {
     const first = text(ssr(open(), { onError() {} }, "open.tsx"));
     await sleep(40);
     const state = await ssr.state();
-    check("N4 wrapper: the route is handed back while the response that met the refusal is still open", REFUSED + " BORGO_E9003 600000", `${state.denied["open.tsx"]} ${state.refusals["open.tsx"]?.code} ${(state.refusals["open.tsx"]?.retryAt ?? 0) - clock}`);
+    check("N4 wrapper: the route is handed back while the response that met the refusal is still open", REFUSED + " BORGO_E4203 600000", `${state.denied["open.tsx"]} ${state.refusals["open.tsx"]?.code} ${(state.refusals["open.tsx"]?.retryAt ?? 0) - clock}`);
     before = fizzCalls;
     await text(ssr(open(), { onError() {} }, "open.tsx"));
     check("N4 wrapper: and a visitor who arrives meanwhile gets react-dom/server's page", 1, fizzCalls - before);
