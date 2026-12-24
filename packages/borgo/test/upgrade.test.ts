@@ -214,7 +214,7 @@ describe("versions and arguments", () => {
 
   test("every step file gives steps with an id of their own, and the docs they name exist", async () => {
     const steps = await loadSteps();
-    expect(steps.length).toBeGreaterThanOrEqual(9);
+    expect(steps.length).toBeGreaterThanOrEqual(11);
     expect(new Set(steps.map((s) => s.id)).size).toBe(steps.length);
     for (const step of steps) {
       const [page, anchor] = step.docs.split("#");
@@ -400,6 +400,47 @@ describe.skipIf(!hasGo)("an app in the shape of 1.7", () => {
 
     expect((await run("--force")).code).toBe(1);
   }, 180_000);
+
+  test("the typed bridge: a subclass of ApiError that declares route, types written by 1.x, a grep for borgogen's lines", async () => {
+    const root = app("bridge", {
+      "package.json": PACKAGE_17.replace('"typecheck": "go tool borgogen && tsc --noEmit"', '"typecheck": "go tool borgogen 2>&1 | grep -v borgogen: ; tsc --noEmit"'),
+      "api/x.txt": "",
+      ".borgo/api-types.d.ts": 'declare module "borgo-framework" {\n  interface ApiRoutes {\n    "GET /api/notes": { response: Note[] };\n  }\n}\n',
+      "lib/errors.ts": [
+        'import { ApiError } from "borgo-framework";',
+        "export class Quiet extends ApiError {",
+        "  retry = false;",
+        "  describe() {",
+        "    const route = 1;",
+        "    return { route };",
+        "  }",
+        "}",
+        "export class Routed extends ApiError {",
+        "  // where it came from",
+        "  readonly route: string = \"\";",
+        "}",
+        "export class Other extends Error {",
+        "  route = 1;",
+        "}",
+      ].join("\n"),
+      ".github/workflows/ci.yml": "steps:\n  - run: go tool borgogen 2>&1 | grep 'borgogen:' && exit 1\n  - run: go tool borgogen 2>&1 | grep 'borgogen: warning:'\n",
+    });
+    const report = await upgrade(root, { to: "2.0.0" });
+    const bridge = report.steps.find((s) => s.id === "2.0/typed-bridge")!;
+    expect(bridge.findings.map((f) => `${f.kind} ${f.file}:${f.line}`)).toEqual([
+      "manual .borgo/api-types.d.ts:1",
+      "manual .github/workflows/ci.yml:2",
+      "manual lib/errors.ts:11",
+      "manual package.json:9",
+    ]);
+    // types that 2.0 wrote are not named
+    const fresh = app("bridge-fresh", {
+      "package.json": PACKAGE_17,
+      "api/x.txt": "",
+      ".borgo/api-types.d.ts": 'declare module "borgo-framework" {\n  interface ApiRoutes {\n    "GET /api/notes": { response: Note[]; errors: { 404: undefined } };\n  }\n}\n',
+    });
+    expect((await upgrade(fresh, { to: "2.0.0" })).steps.find((s) => s.id === "2.0/typed-bridge")).toBeUndefined();
+  }, 120_000);
 
   test("outside an app it says so and exits 1", async () => {
     const root = app("empty", { "package.json": "{}" });

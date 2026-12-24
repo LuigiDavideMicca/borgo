@@ -52,5 +52,6 @@ The command is `packages/borgo/src/upgrade.ts`, and each row below is one file o
 | `2.0/session-secret` | `2.0-60-session-secret.ts` |
 | `2.0/react-floor` | `2.0-70-react-floor.ts` |
 | `2.0/jobs-history` | `2.0-80-jobs-history.ts` |
+| `2.0/typed-bridge` | `2.0-85-typed-bridge.ts`: the subclass of `ApiError` that declares `route`, types a 1.x borgogen wrote (the command to run is in the finding: the upgrade runs no generator), and a `grep` for `borgogen:` in a script or a workflow. The cast on a route that is no longer `unknown` and the offered `borgo.Limit` rewrite are not detected: the first needs two generations of the types to compare, the second is not a break |
 | `agents-block` | `80-agents-block.ts` (every upgrade) |
 | `versions` | `90-versions.ts` (every upgrade) |
