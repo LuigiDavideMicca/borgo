@@ -31,9 +31,15 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    # react, react-dom and what is published with them move together, in a
+    # pull request of their own: a security release of React does not wait
+    # behind a Playwright bump
     groups:
+      react:
+        patterns: ["react", "react-dom", "react-server-dom-*", "react-refresh", "@types/react", "@types/react-dom"]
       bun:
         patterns: ["*"]
+        exclude-patterns: ["react", "react-dom", "react-server-dom-*", "react-refresh", "@types/react", "@types/react-dom"]
     # Solid 2 and Babel 8 change what the solid client entries are built
     # with (no solid-js/web, no isTSX in the TypeScript preset): moving to
     # them is a piece of work of its own, not a weekly bump
@@ -68,3 +74,30 @@ updates:
     groups:
       site-docker:
         patterns: ["*"]
+  # the benchmark's two lockfiles: nothing else reads them, and the one of
+  # bench/site was five months behind with an advisory in it
+  - package-ecosystem: bun
+    directories:
+      - /bench
+      - /bench/site
+    schedule:
+      interval: weekly
+    groups:
+      bench-bun:
+        patterns: ["*"]
+  # the Dockerfiles of the example and of the templates float on golang:1.27
+  # and oven/bun:1.5: there is no digest to move, but a new Bun minor is a
+  # tag to write in five files. A new Go minor is not proposed: the go
+  # directive is the floor, and it moves by hand
+  - package-ecosystem: docker
+    directories:
+      - /examples/tasks
+      - /packages/create-borgo/templates/*
+    schedule:
+      interval: weekly
+    groups:
+      app-docker:
+        patterns: ["*"]
+    ignore:
+      - dependency-name: golang
+        update-types: ["version-update:semver-minor", "version-update:semver-major"]
