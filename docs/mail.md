@@ -58,7 +58,7 @@ func smtpMailer() (mail.Mailer, error) {
 
 - **TLS is required, by STARTTLS, unless told otherwise.** A server that does not offer STARTTLS is not spoken to: a letter and a password are never sent in the clear because somebody on the way removed the offer. `Security: mail.TLS` is for a port that speaks TLS from the first byte, 465; `mail.Plain` is for a relay on this machine or a catcher on a developer's laptop, and a password is sent on it only to this machine. The certificate is checked against the server's name, TLS 1.2 at least; `TLSConfig` is for a server with a certificate authority of your own.
 - **`Timeout` is the whole of one send**, thirty seconds unless set: the connection, the TLS, the server's last answer. A cancelled context ends it sooner.
-- **What the server answers decides what the error is.** A `5xx` - no such mailbox, a sender it will not take - is `mail.ErrRejected`: trying again would be refused again. Anything else - the server away, a `4xx`, a timeout - is an error worth another try.
+- **What the server answers decides what the error is.** A `5xx` - no such mailbox, a sender it will not take - is `mail.ErrRejected`: trying again would be refused again. Anything else - the server away, a `4xx`, a timeout - is an error worth another try. Either way the server's words go through [`jobs.Scrub`](jobs.md#an-admin-page) before they are in the error: a refusal names the mailbox it refused, and the error is what a log and a dead job keep - of a mailbox, its domain is left. A provider's error body is scrubbed the same.
 - **One connection per letter**, and `AUTH PLAIN`. A server that takes only `LOGIN` or OAuth is not spoken to.
 
 `Usable()` says at boot what is wrong with the settings.
@@ -76,7 +76,7 @@ func apiMailer() mail.Mailer {
 }
 ```
 
-`mail.JSON` posts the letter as one JSON object with a bearer token - `from`, `to`, `cc`, `bcc`, `reply_to`, `subject`, `text`, `html`, `headers`, and `attachments` as `filename`, `content` in base64 and `content_type`. Several providers take that shape or one near it; check yours against its own documentation before relying on it, since borgo's tests run against a server of their own and no provider's. For one that differs, write the `Provider`:
+`mail.JSON` posts the letter as one JSON object with a bearer token - `from`, `to`, `cc`, `bcc`, `reply_to`, `subject`, `text`, `html`, `headers`, and `attachments` as `filename`, `content` in base64 and `content_type`. Each address is sent as it was parsed, written again - the bare address, or the quoted name and the address in angle brackets - and never as the text it came in: a comment or a name with a comma in it is two recipients to a parser that splits on commas. Several providers take that shape or one near it; check yours against its own documentation before relying on it, since borgo's tests run against a server of their own and no provider's. For one that differs, write the `Provider`:
 
 ```go
 type myProvider struct{ key string }
@@ -133,7 +133,7 @@ func invite(ctx context.Context, conn *sql.DB, queue *jobs.Queue, inviteID int64
 - **A letter no transport could send is refused when it is enqueued**, with `mail.ErrInvalid`, not left to die in the queue.
 - **`mail.ErrRejected` and `mail.ErrInvalid` from the transport make the letter dead at once**; any other error is tried again: eight sends in all, a minute before the second, doubled each time up to an hour. `QueueOptions` changes the kind's name, the attempts, the waits, the timeout and how many are sent at once.
 
-**What a letter says is in the `borgo_jobs` table until it is sent**, and thirty days more if it dies. A reset link is a key to an account: before such a letter is queued, set the queue's [`Seal` and `Open`](jobs.md#what-a-job-carries), which keep the payload unreadable in the table and in its backups. The last error of a dead letter is [scrubbed](jobs.md#an-admin-page): the mailbox is cut to its domain.
+**What a letter says is in the `borgo_jobs` table until it is sent**, and thirty days more if it dies. A reset link is a key to an account: before such a letter is queued, set the queue's [`Seal` and `Open`](jobs.md#what-a-job-carries), which keep the payload unreadable in the table and in its backups. A queue without them warns in the log, once, the first time a letter is enqueued or run - not at `Queue`, since `Seal` may be set after it - and `(*Queued).Sealed()` says which it is; [package `account`](account.md#the-letter) refuses to send its letters through one that is not. The last error of a dead letter is [scrubbed](jobs.md#an-admin-page): the mailbox is cut to its domain.
 
 For the one letter that must be on its way before the answer is - or an app with no queue - call the transport itself: it is a `Mailer` too.
 

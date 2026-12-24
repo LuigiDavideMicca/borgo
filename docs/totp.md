@@ -180,6 +180,11 @@ type codeForm struct {
 // shared by every instance in production: limitpg.New(db)
 var codeLimits borgo.LimitStore = borgo.NewMemoryLimitStore()
 
+// PLACEHOLDER: one letter a day to the account's address, through package
+// mail with the day in the key so that it is one - "somebody who knows your
+// password is guessing codes: change it"
+func warnOwner(ctx context.Context, userID string) {}
+
 //borgo:route POST /api/login/code
 func loginCode(w http.ResponseWriter, r *http.Request) {
 	// who passed the first step, from the app's own record of it
@@ -201,6 +206,21 @@ func loginCode(w http.ResponseWriter, r *http.Request) {
 		borgo.Error(w, http.StatusTooManyRequests, map[string]string{"error": "too many tries, retry later"})
 		return
 	}
+	// and twenty in a day. Whoever is here has the password already, and the
+	// first limit alone is patient guessing: past twenty the step is closed
+	// for the account until tomorrow, and its owner is told why
+	day, err := codeLimits.Take(r.Context(), "totp-day:"+half.ID, 20, 24*time.Hour)
+	if err != nil {
+		w.Header().Set("Retry-After", "1")
+		borgo.Error(w, http.StatusServiceUnavailable, map[string]string{"error": "unavailable, retry in a moment"})
+		return
+	}
+	if day > 0 {
+		warnOwner(r.Context(), half.ID)
+		w.Header().Set("Retry-After", fmt.Sprint(int(day.Seconds())+1))
+		borgo.Error(w, http.StatusTooManyRequests, map[string]string{"error": "too many tries today: use a recovery code, or try tomorrow"})
+		return
+	}
 	if err := codes.Verify(r.Context(), half.ID, half.Secret, body.Code, time.Now()); err != nil {
 		answerCode(w, r, err)
 		return
@@ -215,6 +235,8 @@ func loginCode(w http.ResponseWriter, r *http.Request) {
 ```
 
 **Count the tries.** Six digits are a million codes, and three of them are right at any moment: unlimited, a script finds one in minutes. The package does not count, because the count belongs in the store every instance shares: [`borgo.LimitStore`](security.md#a-count-every-instance-shares-borgolimitwith), by account as above - not by address alone, which an attacker has many of. [`borgo.LimitWith`](security.md#a-count-every-instance-shares-borgolimitwith) around the route, keyed by the half sign-in, does the same with the `429` written for you. A limit that cannot be counted refuses, as everywhere in borgo. And end the half sign-in after a few wrong codes, so that the password has to be typed again.
+
+**A short window is not enough: cap the day, and say so.** Five tries in five minutes reads as strict and is 1,440 tries a day, 43,200 a month, each with three right codes in a million: about one chance in eight of getting in within a month, for somebody who has the password and a script with patience - which is exactly who reaches this step. The second limit above is what closes it: twenty tries a day is 600 a month and under one chance in five hundred. When it is reached the account's second step is closed until the next day, recovery codes aside, and the owner gets a letter: a code step under that many wrong tries means the password is known to somebody else, and the person who can fix that is the one who is not being asked. The lockout is by account, so somebody who knows a password can keep its owner from signing in with a code for as long as they keep trying: the letter is what ends that, and the recovery codes are the way in meanwhile.
 
 ## Recovery codes
 

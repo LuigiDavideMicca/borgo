@@ -13,7 +13,7 @@ Each is two requests, with the browser's `navigator.credentials` between them:
 | **Registration** | `BeginRegistration` writes the options and a `Ceremony` | `navigator.credentials.create` | `FinishRegistration` checks the answer and returns the `Credential` to store |
 | **Sign-in** | `BeginLogin` writes the options and a `Ceremony` | `navigator.credentials.get` | `ParseLogin` names the credential; `FinishLogin` checks the answer against the stored one |
 
-The `Ceremony` is what the server remembers between the two: the challenge, which ceremony it is for, and when it is over. Keep it where the browser cannot change it, and spend it once.
+The `Ceremony` is what the server remembers between the two: the challenge, which ceremony it is for, when it is over, the account a registration was begun for, and the credentials a sign-in was begun for (a hash of each). Keep it where the browser cannot change it, and spend it once.
 
 ## The relying party
 
@@ -24,6 +24,9 @@ var passkeys = &passkey.Config{
 	RPID:    "example.com",
 	RPName:  "Example",
 	Origins: []string{"https://app.example.com"},
+	// the passkey is the only factor here: the person is verified, at
+	// registration too, so that no passkey is made that could not sign in
+	UserVerification: passkey.VerificationRequired,
 }
 
 func checkPasskeys() error { return passkeys.Usable() }
@@ -31,7 +34,8 @@ func checkPasskeys() error { return passkeys.Usable() }
 
 - **`RPID`** is the domain the passkeys belong to: the app's host or a parent of it, with no scheme and no port. A credential is bound to it for good. **Change it and every passkey of every account is lost**, so choose the registrable domain - `example.com`, not `app.example.com` - unless another app under it must not be able to use them.
 - **`Origins`** is every origin the app is served from, as a browser writes it: scheme, host, and a port when it is not the default. They are compared exactly. In development, `RPID: "localhost"` and `Origins: []string{"http://localhost:3000"}`: browsers allow WebAuthn over http there and nowhere else.
-- **`UserVerification`** is `passkey.VerificationPreferred` unless set. With `passkey.VerificationRequired`, an answer whose authenticator did not verify the person - only touched, no fingerprint and no PIN - is refused: set it when the passkey is the only factor.
+- **`UserVerification`** is `passkey.VerificationPreferred` unless set. With `passkey.VerificationRequired`, an answer whose authenticator did not verify the person - only touched, no fingerprint and no PIN - is refused: set it when the passkey is the only factor, as on this page. Left at preferred, a passkey may be registered that only knows it was touched: good as a second step after a password, and refused at a sign-in with no username.
+- **A sign-in with no username requires verification whatever this says.** `BeginLogin(nil)` asks for `"required"` and `FinishLogin` refuses an answer without it: the passkey is then all there is, and an authenticator that verifies nobody would be the account for whoever picked it up. `UsernamelessWithoutVerification: true` takes it anyway, for an app that has decided holding the device is enough.
 - **`ResidentKey`** (`"preferred"`) asks the authenticator to keep the account, which is what lets somebody sign in without typing a username. **`Timeout`** (five minutes) is how long a ceremony may take. **`CrossOrigin`** takes an answer given inside a frame of another site's, which is refused otherwise.
 
 `Usable` says what is wrong with the settings; the four functions call it too, and what it returns is not an `ErrInvalid`: it is the app's mistake, not the browser's.
@@ -188,6 +192,14 @@ func finishPasskey(w http.ResponseWriter, r *http.Request) {
 		borgo.Error(w, http.StatusBadRequest, map[string]string{"error": "start again"})
 		return
 	}
+	// the ceremony was begun for one account, and is finished by the same
+	// one: a ceremony begun as somebody else - before signing out and in, or
+	// in another tab - must not add a passkey to this account
+	var handle []byte
+	if err := conn.QueryRowContext(r.Context(), `select passkey_handle from users where id = $1`, me.ID).Scan(&handle); err != nil || !bytes.Equal(cer.UserID, handle) {
+		borgo.Error(w, http.StatusBadRequest, map[string]string{"error": "start again"})
+		return
+	}
 	cred, err := passkeys.FinishRegistration(cer, answer)
 	if err != nil {
 		// which check failed is for the log: the person is told only that it did
@@ -232,7 +244,7 @@ What `FinishRegistration` checks before it returns a credential: the answer is t
 
 ## Signing in
 
-No session yet, so the routes are open, and what protects them is the ceremony. With `BeginLogin(nil)` the options name no credential and the authenticator offers the accounts it holds for the site - a sign-in with no username:
+No session yet, so the routes are open, and what protects them is the ceremony - and [a limit on both](#the-errors), `begin` included. With `BeginLogin(nil)` the options name no credential and the authenticator offers the accounts it holds for the site - a sign-in with no username, for which the person must be verified:
 
 ```go
 //borgo:route POST /api/passkeys/login/begin
@@ -284,10 +296,19 @@ func finishPasskeyLogin(w http.ResponseWriter, r *http.Request) {
 		refused("not proven", err)
 		return
 	}
-	// the counter and the backup state, as they are now
-	if _, err := conn.ExecContext(r.Context(), `update passkeys set sign_count = $2, backed_up = $3, last_used_at = now() where id = $1`,
-		id, login.SignCount, login.BackedUp); err != nil {
+	// the counter and the backup state, as they are now. The counter only
+	// goes forward: of two sign-ins checked against the same stored count,
+	// the second finds the row moved on and is refused, which is the check
+	// FinishLogin made, made again where the two cannot both pass. A counter
+	// of 0 is an authenticator that keeps none
+	res, err := conn.ExecContext(r.Context(), `update passkeys set sign_count = $2, backed_up = $3, last_used_at = now()
+	    where id = $1 and (sign_count < $2 or $2 = 0)`, id, login.SignCount, login.BackedUp)
+	if err != nil {
 		borgo.Error(w, http.StatusInternalServerError, map[string]string{"error": "try again"})
+		return
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		refused("the counter moved on meanwhile", nil)
 		return
 	}
 	if err := borgo.SetSession(w, who{ID: userID}, 7*24*time.Hour); err != nil {
@@ -314,11 +335,11 @@ export async function signInWithPasskey() {
 }
 ```
 
-What `FinishLogin` checks: the ceremony, the origin and the relying party as at a registration, for `webauthn.get`; that the answer names the stored credential it was handed; that the credential's eligibility for backup is what it was when it was made, which never changes on a real one; and the signature, with the stored key, over the authenticator's data and the hash of the client data exactly as they were sent - ECDSA over P-256 or RSA PKCS #1 v1.5, both with SHA-256.
+What `FinishLogin` checks: the ceremony, the origin and the relying party as at a registration, for `webauthn.get`; that the answer names the stored credential it was handed, and - for a sign-in begun with a list of credentials - one of that list; that the person was verified, when the sign-in had no username or the app requires it; that the credential's eligibility for backup is what it was when it was made, which never changes on a real one; and the signature, with the stored key, over the authenticator's data and the hash of the client data exactly as they were sent - ECDSA over P-256 or RSA PKCS #1 v1.5, both with SHA-256.
 
-**Whose credential it is, is the app's.** The package knows no accounts: the row says which user the credential belongs to, and the session is set to that user. When the sign-in was begun for one account - a passkey as the second step after a password, with `BeginLogin(theirCredentials)` - check that the row's `user_id` is that account before `FinishLogin`: the list in the options is advice to the browser, not a check. `login.UserHandle` is the `User.ID` the authenticator kept, for an app that would rather find the account by it; it is covered by no signature on its own, so the credential's row is what decides.
+**Whose credential it is, is the app's.** The package knows no accounts: the row says which user the credential belongs to, and the session is set to that user. When the sign-in was begun for one account - a passkey as the second step after a password, with `BeginLogin(theirCredentials)` - the `Ceremony` remembers those credentials and `FinishLogin` refuses any other, so another account's passkey does not pass the step; check that the row's `user_id` is that account all the same, since it costs one comparison and the row is what the session is made from. `login.UserHandle` is the `User.ID` the authenticator kept, for an app that would rather find the account by it; it is covered by no signature on its own, so the credential's row is what decides.
 
-**After every sign-in, write back `SignCount` and `BackedUp`.** The first is the next sign-in's comparison; the second says whether losing this device loses the passkey.
+**After every sign-in, write back `SignCount` and `BackedUp`.** The first is the next sign-in's comparison; the second says whether losing this device loses the passkey. Write the count only forward - `where sign_count < $2 or $2 = 0` - and refuse the sign-in when no row changed: `FinishLogin` compared against the count the handler read, and two requests that read the same one would otherwise both pass.
 
 ### A counter that went back
 
@@ -337,7 +358,12 @@ Synced passkeys - iCloud Keychain, Google Password Manager - keep no counter: it
 
 An error that is none of them is the app's: settings `Usable` refuses, or a stored public key that cannot be read.
 
-Answer every refused sign-in alike, as above. A refused answer costs the server a hash and at most one signature check; [`borgo.Limit`](security.md#rate-limiting-a-route-borgolimit) on the two `finish` routes bounds what a stranger can ask for.
+Answer every refused sign-in alike, as above. A refused answer costs the server a hash and at most one signature check, and every `begin` keeps a ceremony for whoever asked: [`borgo.Limit`](security.md#rate-limiting-a-route-borgolimit) on both sign-in routes - `login/begin` as much as `login/finish`, since it is the one a stranger can call without having anything - bounds what can be asked for. The registration routes are behind a session; a limit by user there costs nothing.
+
+```go no-check
+borgo.Handle("POST /api/passkeys/login/begin", borgo.Limit(20, time.Minute, nil)(beginPasskeyLogin))
+borgo.Handle("POST /api/passkeys/login/finish", borgo.Limit(20, time.Minute, nil)(finishPasskeyLogin))
+```
 
 ## CSRF
 
