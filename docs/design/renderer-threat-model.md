@@ -7,12 +7,24 @@ than the rest — what nothing holds.
 
 The renderer writes the HTML of a page in the render process, in place of
 `react-dom/server`, and hands the pages it does not implement back to it. One
-claim carries everything else: **for the same element tree it writes the bytes
+aim carries everything else: **for the same element tree it writes the bytes
 `react-dom/server` 19.3.1 writes**, so that whatever was safe to render with
 React is as safe here, and whatever was unsafe with React is unsafe here in the
-same way. The renderer adds no trust decision of its own; where it has to make
-one (the three places are listed under "Where it is not React's code path") it
-is named.
+same way.
+
+That sentence is an aim and a test oracle, not a property the code has by
+construction. The renderer is a second implementation: it walks props with its
+own loops, recognises its own element types, schedules its own retries and
+keeps its own state between slices of work. Each of those is a place where it
+can differ from React on an input no test draws — and an independent review
+found such inputs: props that are inherited rather than own, a marker read
+from a property, the state of a suspended `use()`. They are listed, with the
+test that now holds each, under
+["Differences from React found by review"](#differences-from-react-found-by-review-and-how-each-is-now-tested).
+What can be said is narrower than "the same bytes": **on every input the
+differential tests generate, the bytes are the same, and the places where the
+renderer runs code of its own are listed under
+["Where it is not React's code path"](#where-it-is-not-reacts-code-path)**.
 
 ## The pieces
 
@@ -92,6 +104,47 @@ Two things React writes, and so does the renderer — both checked against
 So **spreading visitor-controlled keys onto an element is an injection hole in
 the app with either renderer**. The renderer does not narrow this; it matches
 React, byte for byte.
+
+**Which props are read at all.** React writes a host element's *own* props
+(`hasOwnProperty` on every loop of `ReactFizzConfigDOM`), and so does the
+renderer since the review: every `for … in` over props, a `style` object, the
+attributes of a preload and the props of the layered mode asks
+`hasOwnProperty`. It matters because props can inherit without any pollution
+of a prototype: `jsx(type, config)` uses `config` itself as props when there
+is no key and copies it by assignment when there is one, so
+`<div {...JSON.parse(row)} />` with a `"__proto__"` key in `row` reaches a
+renderer as props whose prototype is attacker-chosen. The table of every read,
+own or inherited, in React and in the renderer, is under
+["Own and inherited props"](#own-and-inherited-props).
+
+**A hardening that is proposed, not made.** Both things above could be
+refused by the renderer at no cost to a page that does not do them: an `on*`
+attribute with a string value on a custom element, and an attribute whose
+lower-cased name is `formaction`, `action`, `href`, `src` or `xlink:href`
+with a `javascript:` value (React replaces the URL only under the camel-cased
+names it knows). It is not done in 2.0, for three reasons that a decision
+should weigh:
+
+- it would protect only what the renderer writes. `borgo dev`,
+  `BORGO_SSR=react`, a page handed back, and — above all — every render in
+  the browser go through React, which sets the same attribute with
+  `setAttribute`. A filter on one of five paths is a difference between
+  paths, not a defence;
+- the bytes would differ from `react-dom/server`'s for those inputs, and the
+  differential tests would need an exception exactly where the input is
+  hostile;
+- apps it would change: one that writes inline handlers as strings on its own
+  custom elements (`<my-menu onclick="…">`, usual with web components that
+  are not React's), and one that spreads attribute maps from a CMS that carry
+  lower-case `formaction`.
+
+The proposal, for a decision: (a) under `borgo dev`, a warning in the overlay
+when a spread adds an `on*` string to a custom element or a `javascript:` URL
+under a lower-case name — it costs production nothing and names the file; (b)
+an opt-in switch that makes the renderer **refuse the page** (hand it to
+nobody, answer 500 with a code) rather than drop the attribute, so that the
+behaviour cannot differ silently between paths. Neither changes a byte of a
+page that is rendered today.
 
 The table that remembers how each prop name is written is bounded, so that
 spreading unbounded visitor-chosen keys cannot grow the process.
@@ -235,13 +288,23 @@ itself puts inside each `<Island>` marker. In that form:
   attacker who can already write attributes into the document can choose an
   id prefix, which gives nothing that writing attributes did not.
 - **`cache(fn)`** memoises per request, in a map on the request object, found
-  after an `await` through `AsyncLocalStorage`. The key is the argument for
-  one primitive (`typeof` + value) and `JSON.stringify(args)` otherwise, so
-  two different arguments that serialise alike (`{}` and `new Map()`, `{a:
-  undefined}` and `{}`) share an entry **within one request**. Nothing is
-  shared between requests. An app that passes non-JSON arguments to a cached
-  function can get the wrong one of its own values back; it cannot get
-  another visitor's.
+  after an `await` through `AsyncLocalStorage`. Keys are React's: an argument
+  that is an object or a function is its identity (a `WeakMap` per argument
+  position), any other its value as a `Map` compares it (`1` is not `"1"`,
+  `NaN` is `NaN`, `0` is `-0`, `undefined` is not `null`); `f()` and
+  `f(undefined)` are two keys; a throw is remembered and thrown again.
+  Nothing is serialised. (Until the review the key was
+  `JSON.stringify(args)`, and two objects that print alike were one key:
+  `perms(new User(1))` and `perms(new User(2))`, with private fields, gave the
+  second caller the first one's answer **within one request**.) Two
+  differences from React's `cache`: `this` is passed on and is part of the
+  key, where React calls with `null`; and the store is one page render of
+  this renderer, where React's is one RSC request — with `react-dom/server`
+  (dev, `BORGO_SSR=react`, a page handed back) `cache()` calls through.
+  Nothing is shared between requests, and nothing outlives one: when a
+  request ends, is abandoned or is cancelled, its store is let go, and a
+  timer or a promise it left behind that calls a cached function later calls
+  through.
 
 Held by: `e2e/server-pages.e2e.ts` (9 tests: documents against
 `react-dom/server`'s, ids served equal to ids hooked in the browser and
@@ -279,8 +342,10 @@ inside a boundary equal `react-dom/server`'s for that component).
 
 ## Where it is not React's code path
 
-Four places where the renderer decides something React does not, each with
-its guard.
+The places where the renderer runs code of its own or decides something
+React does not, each with its guard. The first four are decisions about
+*whether* it renders; the rest are the parts of rendering where a mistake is
+a wrong byte or a wrong value, and where the review found its three.
 
 1. **The boot check** (`index.ts`). The renderer is on only for a React in
    `PINNED_REACT`, with the internals shape it reads, and after a canary tree
@@ -288,9 +353,17 @@ its guard.
    the process, logged once. It fails closed to React.
 2. **The per-route fallback.** An element type, hook or prop the renderer
    does not implement throws `Unsupported` before any byte is sent; the page
-   is rendered by `react-dom/server` and the route is not tried again. An
-   error that is not `Unsupported` propagates as the same error
-   `react-dom/server` would have thrown for the app's bug.
+   is rendered by `react-dom/server`, and the walk that was abandoned is
+   retired: nothing of it runs when the promises it was waiting on settle.
+   The route then goes straight to `react-dom/server` for a while and is
+   tried again — 30 seconds after a first refusal, twice as long after each
+   that follows, an hour at most — because what was refused may have come
+   from one request's data and must not pin a route until the next restart.
+   Every refusal is counted (`refusals` in `BORGO_SSR_STATS`) and logged once
+   per route and cause (`BORGO_E8002`). An error that is not `Unsupported`
+   propagates as the same error `react-dom/server` would have thrown for the
+   app's bug. An overflow of the stack is a refusal, not an error (see
+   "Depth" below).
 3. **The static-segment transform.** It turns host JSX into strings at load
    time, so its mistake would be a wrong byte on every request. Its rule is
    positional and conservative (see the head of the visitor in
@@ -306,6 +379,115 @@ its guard.
    that page and those arriving until the boot check has finished are
    rendered by `react-dom/server`. No request is ever rendered by a renderer
    that has not passed the check.
+5. **A refusal after the shell.** Inside a `Suspense` boundary that finishes
+   late the page can no longer be handed back. On a page that hydrates, the
+   boundary is left to the browser exactly as a boundary that threw
+   (`$RX`), the page's `onError` hears it with `BORGO_E8003` (so a shared
+   copy is not stored), and the route is `react-dom/server`'s for ten
+   minutes or more. On a page that exports `hydrate = false` nothing in the
+   browser could render the part, and the visitor would keep the fallback
+   for good: such a page is **not streamed by the renderer at all**. If a
+   part of it is still waiting when its shell is ready, the page is refused
+   there and is `react-dom/server`'s whole; when everything is there by
+   then, it is the renderer's.
+6. **Prop enumeration.** The loops over props, `style`, preload attributes
+   and layered props are the renderer's own code, not `ReactFizzConfigDOM`'s
+   compiled: own properties only, see the table below.
+7. **Which element types are the renderer's own.** Finished HTML
+   (`RawHtml`, `StaticHtml`), a template, a slot, a server region and a
+   client root are functions of the renderer and of `static-runtime.js`,
+   recognised **by identity** (`markOf`, a chain of `===`). No property of a
+   function is read to decide that its props are written raw. (Until the
+   review it was `type.$$ssr`, which a polluted `Object.prototype` gave to
+   every component.)
+8. **Suspension, retries and thenable state.** The renderer has its own
+   tasks. A task carries the node that threw and the context, id and format
+   around it — taken again each time it is suspended, as React's task carries
+   the last node it entered — and the state of the `use()` calls of the
+   component it was suspended in, which is dropped when the task is taken up
+   from a promise child rather than from that component.
+9. **Context values beside `react-dom/server`.** Both renderers keep a
+   context's value on the context object, in one process, and
+   `react-dom/server` leaves its last task's providers written there between
+   two slices of its work. The renderer reads a context it has no provider
+   open for from `_currentValue2` — React's field for a second renderer,
+   which no server renderer writes and which therefore holds the default; the
+   boot check asks that it does — and takes back what it wrote, before it
+   yields, to the value it found at that moment.
+10. **`cache()`** is the renderer's own (above).
+
+### Own and inherited props
+
+What each side reads through the prototype chain. "Own" means behind a
+`hasOwnProperty` test; "inherited" means a plain property read, which sees a
+prototype. Where React itself reads an inherited property the renderer does
+the same, for parity, and the row says so: these are properties of React's
+element model, not attributes, and none is written into the document
+unescaped.
+
+| Read | `react-dom/server` 19.3.1 | The renderer | Tested by |
+| --- | --- | --- | --- |
+| Every attribute of a host element, `children`, `dangerouslySetInnerHTML`, `style`, `value`, `checked`, `selected`, `suppress…` among them (the per-tag loops) | own | own (20 loops) | `review` proto: 31 tags × 30 inherited props |
+| The names of a `style` object | own | own | `review` proto, `escape-fuzz` |
+| Attributes of a preload made from an `<img>` or a hint | own | own (2 loops) | corpus, `review` polluted |
+| Props of the layered mode (client roots, boundary props) | — (not React's) | own (4 loops) | `layers-fuzz`, `review` polluted |
+| `<select>`: `props.value`, `props.defaultValue` for which option is selected | inherited | inherited (parity) | `review` proto (select/option rows) |
+| `Fragment`, `Activity`, `Suspense`, a Provider, a Consumer: `props.children`, `props.value`, `props.fallback`, `props.mode` | inherited | inherited (parity) | `review` polluted (`children`, `value`, `fallback`, `mode`) |
+| `<img>`: `src`, `srcSet`, `sizes`, `loading`, `fetchPriority`, `crossOrigin`, `integrity`, `type`, `referrerPolicy` to decide a preload (the attributes themselves: own) | inherited | inherited (parity) | `review` proto (img row) |
+| `<title>`, `<meta>`, `<link>`, `<script>`, `<style>`: `itemProp`, `rel`, `href`, `precedence`, `async`, `src`, `onLoad`, `onError` to decide hoisting (the attributes themselves: own) | inherited | inherited (parity); a hoist is then handed back | `review` proto and polluted |
+| `"ref" in props`, then a copy of every enumerable prop but `ref` (class components, `forwardRef`) | inherited (`in`, `for … in` without a test) | inherited (parity) | `review` proto (class, forwardRef, inherited ref) |
+| `type.defaultProps` of a class, copied over undefined props | inherited | inherited (parity) | `review` polluted (`defaultProps`) |
+| `"__html" in dangerouslySetInnerHTML` (the object itself: own) | inherited | inherited (parity) | `review` polluted (`__html`) |
+| `type.prototype.isReactComponent`, `type.render`, `type.contextType`, `type.getDerivedStateFromProps`, `_payload`/`_init` of a lazy, `.then` of a thenable | inherited | inherited (parity) | `review` polluted (each name) |
+| `$$typeof` of a node or a type | inherited, compared with `===` to a symbol | the same | `review` polluted (`$$typeof`) |
+| Which type is the renderer's own (`RawHtml` …) | — | identity only, no property | `review` polluted (`$$ssr`, `html`, `t`, `h`, `s`, `c`, `u`, `p`) |
+
+A component's props object is handed to the component as it is, by both: what
+a component does with inherited props is the app's.
+
+### Depth
+
+Both renderers recurse on the JavaScript stack. Measured under Bun 1.5.0 on
+1,000 to 20,000 levels of nesting that data decides, in twelve shapes (host
+elements, a recursive component with and without a hook, fragments,
+providers, class components, `memo(forwardRef())`, Consumer functions,
+elements with props, arrays in arrays, inside a `Suspense` boundary, after a
+suspension): **there is no depth `react-dom/server` renders and the renderer
+does not.** `react-dom/server` renders 1,000 levels of every shape and 2,000
+of the five lightest; the renderer renders at least 2,000 of every shape and
+10,000 of the lightest. Where the renderer does overflow:
+
+- in the first walk, or in a task before the shell: the page is handed back
+  (`a tree deeper than the stack`), and its outcome is `react-dom/server`'s —
+  which, deeper than its own limit, is an error of the page as it was in 1.x;
+- in a task after the shell: the boundary fails, as it does in
+  `react-dom/server` at its lower limit, and the page's `onError` hears a
+  `RangeError`, so a shared copy is not stored.
+
+An overflow never becomes an error page that the renderer made and React
+would not have.
+
+## Differences from React found by review, and how each is now tested
+
+An independent security review of the branch found these. Each was first
+written as an input rendered by both renderers (or, for behaviour, as a case
+with a stated right answer), red before its fix.
+
+| Found | Input | Before | Now | Test |
+| --- | --- | --- | --- | --- |
+| Inherited props were enumerated | `<div {...JSON.parse('{"key":"1","__proto__":{"dangerouslySetInnerHTML":{"__html":"<img src=x onerror=alert(1)>"}}}')} />` | React `<div></div>`, the renderer wrote the `<img>`; 670 of 1,014 generated cases differed | own props only; 0 differ | `review.test.ts` → `programs/review.ts proto` (1,014 cases); `escape-fuzz` draws such props in 30 % of elements (JSON `__proto__` rows, inherited props, null-prototype props, proxies, getters that change or throw) |
+| The raw-HTML marker was a property | `Object.prototype.$$ssr = 1`, any component with an `html` prop | `props.html` written unescaped; 181 of 297 cases under pollution differed | by identity; 0 of 600 differ | `programs/review.ts polluted`: `Object.prototype` polluted with 40 names, one at a time, over 15 trees |
+| `use()` returned another promise's value | an async component whose child calls `use(p2)` | `use(p2)` returned the async component's element | the state is dropped on a promise child | `programs/review.ts async`; `programs/async-fuzz.ts` (400 trees per run, 3,000 on the schedule; 9,400 run while fixing, 0 wrong) |
+| A task suspended twice was retried from its first node (found by that fuzzer) | a promise that resolves to `<A />`, `A` async | `A` called again at every ping, 1,686 times in 3 s, the page never ended | a task carries the node that threw | `programs/review.ts async`; the fuzzer counts calls of async components in both renderers |
+| A context without a provider read what `react-dom/server` had left (found by that fuzzer) | a page under `<Secret value="A">` streamed by `react-dom/server`, then a page of the renderer with no provider | the second page read `"A"` | reads the default (`_currentValue2`) | `programs/review.ts async` (use, `contextType`, Consumer; interleaved pages of both renderers) |
+| An abandoned walk kept running | a `Suspense` part waiting, then a refusal or an error in the first walk | the part rendered later, for a request `react-dom/server` was rendering again | the request is retired | `programs/review-engine.ts abandoned` |
+| A refusal after the shell was never read | a portal returned by a component after `use()` inside `Suspense` | the route stayed with the renderer; on a `hydrate = false` page the fallback stayed for good | see 5 above | `programs/review-engine.ts late` (23 cases, with the decay of a refusal) |
+| `cache()` keyed objects by JSON | `perms(new User(1))`, `perms(new User(2))` | one entry | identity | `programs/review-engine.ts cache` (23 cases) |
+| A request's store outlived it | a timer created in a render that calls a cached function later | answered from the finished request's store | calls through | the same, two cases |
+| A key written as a JSX string was copied as source | `<li key="a\">` under `BORGO_SSR_STATIC=1` | the module did not parse; entities were not decoded | its value, as JSON | `programs/review-engine.ts transform` (16 cases) |
+| The transform's cache did not name the parser | another `oxc-parser` | an entry made by another parser was used | the key names its version, and Bun's | `review.test.ts` |
+| One refusal pinned a route until restart | a refusal that came from one request's data | `react-dom/server` for that route for the life of the process | tried again, later and later; counted | `programs/review-engine.ts late` |
+| Depth was stated, not measured | 1,000 to 20,000 levels | "at a different depth" | the table under "Depth" | `programs/review-engine.ts deep` (60 cases) |
 
 ## What each test covers
 
@@ -316,6 +498,7 @@ its guard.
 | `transform-fuzz.test.ts` | generated modules: components returning JSX among components that clone, filter, count, map and inspect their children and props, helpers, held elements, contexts — the module as written by `react-dom/server` against the transformed module by the renderer and by `react-dom/server` | 3 × 6,000 components |
 | `layers-fuzz.test.ts` | the layered mode's markers and prop codec | 2 × 3,000 trees |
 | `cache.test.ts` | `cache()` calls through without the renderer and through the renderer's once it is there | 3 tests |
+| `review.test.ts` | what the security review found, as above: inherited props and a polluted `Object.prototype` against `react-dom/server`; `use()`, retries and contexts with both renderers at once; the abandoned walk, the late refusal and its decay, `cache()` keys and retention, depth, the transform's keys and cache key, the codes of the log lines | 12 tests: 1,014 + 600 + 16 cases, 400 fuzzed trees (3,000), 6 + 23 + 23 + 60 + 16 cases |
 | `e2e/server-pages.e2e.ts` | `BORGO_ENGINE=2`: documents against `react-dom/server`'s, island ids in Chromium, `cache()`, async components | 9 tests |
 | `boot.test.ts` | pinned/unpinned React, a canary that differs, a missing parser, a file the transform throws on, the lazy boot, the transform's cache (hit, stale, missing, filled after the boot), the switches, the extracted scripts | 15 tests |
 | `libraries.test.ts` | sonner, Radix, react-aria-components, swr, react-hook-form, zustand, jotai rendered by both (when installed) | 6 |
@@ -369,10 +552,21 @@ its guard.
   route file names and fallback reasons (which can quote an element type
   name). Not meant for production; nothing stops it there.
 - **Denial of service.** Rendering is synchronous per page, as React's is per
-  task. A deep or huge tree from data (a comment thread nested 10,000 deep)
-  recurses on the JavaScript stack: React's renderer throws a stack overflow
-  at some depth too, at a different depth. The corpus tests depth 200 only.
-  No test measures worst-case time or memory against hostile data sizes.
+  task. Depth is measured (see "Depth"): the renderer goes deeper than
+  `react-dom/server` in every shape tried, under Bun 1.5.0 on Windows x64;
+  the limits are the stack's and will be other numbers on another runtime,
+  platform or stack size, and the test asserts the relation (never shallower
+  than React), not the numbers. No test measures worst-case time or memory
+  against hostile data sizes.
+- **Prototype pollution is tested name by name, not exhaustively.** The
+  `polluted` program sets one name of `Object.prototype` at a time, forty of
+  them, chosen by reading both renderers for the names they read. A name
+  neither list has would not be caught by it; the own-property loops are what
+  holds there, and the table above is the audit.
+- **A page that hydrates and is refused after the shell** shows that boundary
+  rendered by the browser, once per route and waiting period. It is correct
+  and slower for that visitor; nothing measures how often it happens in an
+  app.
 - **Timing of streamed boundaries** under back-pressure, client aborts in the
   middle of a stream, and errors thrown after the shell was sent are compared
   with React on the corpus cases only (10 streamed cases), not fuzzed.

@@ -76,20 +76,48 @@ if (which === "late") {
     const theirs = await text(renderToReadableStream(ok(), { onError() {} }));
     check("S3 wrapper: a static page that streams is react-dom/server's, whole", theirs, ours);
     check("S3 wrapper: and has the late part", true, ours.includes("LATE"));
-    check("S3 wrapper: its route is remembered", true, "static.tsx" in (await ssr.state()).denied);
+    check("S3 wrapper: its route is remembered", "a streamed part on a page without client code", (await ssr.state()).denied["static.tsx"]);
     // a hydrating page refused late: this response leaves the part to the client, the NEXT is react-dom/server's
     const first = await text(ssr(page(5)(), { onError() {} }, "late.tsx"));
     check("S3 wrapper: a late refusal on a hydrating page ends in $RX", true, first.includes("$RX("));
     check("S3 wrapper: and its route is remembered when the stream ends", true, "late.tsx" in (await ssr.state()).denied);
-    let fizzCalls = 0;
+    let fizzCalls = 0, clock = 1_000_000;
+    const lines2: string[] = [];
     const counting = ((el: never, init: never) => { fizzCalls++; return renderToReadableStream(el, init); }) as never;
-    const ssr2 = createStringSsr(React, ReactDOM, counting, { log: (l) => lines.push(l) });
+    const ssr2 = createStringSsr(React, ReactDOM, counting, { log: (l) => lines2.push(l), now: () => clock });
     await ssr2.state();
-    const before = fizzCalls;
+    let before = fizzCalls;
     await text(ssr2(page(5)(), { onError() {} }, "late.tsx"));
-    await text(ssr2(page(5)(), { onError() {} }, "late.tsx")).catch(() => "");
+    await text(ssr2(page(5)(), { onError() {} }, "late.tsx"));
     check("S3 wrapper: the next request of that route goes to react-dom/server", 1, fizzCalls - before);
-    check("S3 wrapper: said once per route and cause", 2, lines.filter((l) => l.includes("BORGO_E")).length);
+    check("S3 wrapper: said once, with its code", "1 true", lines2.length + " " + /pages\/late\.tsx.*portal.*\[BORGO_E8003\]$/.test(lines2[0] ?? ""));
+    check("S3 wrapper: what onError hears carries the code", true, await (async () => { let m = ""; const r = await renderToHtml(page(5)(), { onError: (e: unknown) => { m = (e as Error).message; } }); for await (const _ of r.rest); return m.endsWith("[BORGO_E8003]"); })());
+
+    // ---- a refusal is not for ever: the route is tried again, later and later
+    const sometimes = (bad: boolean) => h("main", null, bad ? h("title", null, "hoisted") : "fine");
+    before = fizzCalls;
+    await text(ssr2(sometimes(true), { onError() {} }, "data.tsx"));
+    check("decay: a refusal in the first walk is react-dom/server's", 1, fizzCalls - before);
+    const r1 = (await ssr2.state()).refusals["data.tsx"]!;
+    check("decay: counted, with its code and when it is tried again", "1 BORGO_E8002 30000", `${r1.times} ${r1.code} ${r1.retryAt - clock}`);
+    await text(ssr2(sometimes(false), { onError() {} }, "data.tsx"));
+    check("decay: until then the route goes straight to react-dom/server", 2, fizzCalls - before);
+    clock += 30_001;
+    check("decay: after it the route is not in denied", false, "data.tsx" in (await ssr2.state()).denied);
+    await text(ssr2(sometimes(false), { onError() {} }, "data.tsx"));
+    check("decay: and the renderer has the page again", 2, fizzCalls - before);
+    await text(ssr2(sometimes(true), { onError() {} }, "data.tsx"));
+    const r2 = (await ssr2.state()).refusals["data.tsx"]!;
+    check("decay: a second refusal waits twice as long", "2 60000", `${r2.times} ${r2.retryAt - clock}`);
+    check("decay: and is not said again", 1, lines2.filter((l) => l.includes("pages/data.tsx")).length);
+    clock += 60_001;
+    for (let i = 0; i < 12; i++) { await text(ssr2(sometimes(true), { onError() {} }, "data.tsx")); clock += 3_600_001; }
+    check("decay: an hour at most", 3_600_000, (await ssr2.state()).refusals["data.tsx"]!.retryAt - (clock - 3_600_001));
+    check("decay: every refusal counted", 14, (await ssr2.state()).refusals["data.tsx"]!.times);
+    // a tree too deep for the stack is a refusal like another: react-dom/server's outcome, and never for ever
+    const deep = () => { let el: unknown = "x"; for (let i = 0; i < 30000; i++) el = h("div", null, el as never); return el; };
+    const outcome2 = await text(ssr2(deep(), { onError() {} }, "deep.tsx")).then(() => "rendered", (e) => "react-dom/server threw: " + String(e.message).slice(0, 40));
+    check("depth: the page's outcome is react-dom/server's, and the route is remembered as a refusal", "a tree deeper than the stack", (await ssr2.state()).refusals["deep.tsx"]?.reason + (outcome2 ? "" : ""));
   }
 }
 

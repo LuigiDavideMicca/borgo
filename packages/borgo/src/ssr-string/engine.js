@@ -2050,7 +2050,11 @@ function runTask(r, task) {
     }
     // before the shell an overflow hands the page back, like anything else the renderer does not take
     if (!r.shellSent && isOverflow(thrown)) thrown = new Unsupported(TOO_DEEP);
-    if (thrown instanceof Unsupported) r.unsupported = thrown;
+    if (thrown instanceof Unsupported) {
+      r.unsupported = thrown;
+      // what the page's onError is told, with the code docs/errors.md explains it under
+      if (r.shellSent) thrown.message = "the page renderer met " + thrown.reason + " after the first bytes were sent: the browser renders that part [BORGO_E8003]";
+    }
     // A refusal after the shell: the page cannot be handed back any more. Its boundary is left to the client, which
     // renders it (the caller reads rest.refused and sends the route's next requests to react-dom/server). A page
     // with no client code never gets here: it is not streamed at all (noClient, in renderToHtml).

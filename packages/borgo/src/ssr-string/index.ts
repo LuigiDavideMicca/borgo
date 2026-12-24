@@ -40,13 +40,24 @@ const loadEngine = async (React: unknown, ReactDOM: unknown): Promise<Engine> =>
 const breathe = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
 
 // layers: how the renderer is told that a page is server components with client roots in it (engine.js)
-type Init = { nonce?: string; onError: (error: unknown) => void; layers?: { ref: (type: unknown) => string | undefined; plain: true } };
+// noClient: the page sends no client code that could render a part of it (hydrate = false)
+type Init = { nonce?: string; onError: (error: unknown) => void; layers?: { ref: (type: unknown) => string | undefined; plain: true }; noClient?: boolean };
+// A route the renderer handed back. Not for ever: what it refused may have come from the data of one request, so
+// the route is react-dom/server's for a while and is then tried again - 30 seconds after a first refusal, twice
+// as long after each one that follows, an hour at most. A refusal met after the shell cost a visitor a part
+// rendered by the browser, and waits ten minutes before its first new try.
+export type Refusal = { reason: string; code: string; times: number; late: number; retryAt: number };
+const RETRY_FIRST = 30_000;
+const RETRY_LATE = 600_000;
+const RETRY_MOST = 3_600_000;
 export type Rendered = ReadableStream<Uint8Array> & { allReady?: Promise<unknown> };
 type Render = (element: unknown, init: Init) => Promise<Rendered>;
 export type StringSsr = ((element: unknown, init: Init, routeKey?: string) => Promise<Rendered>) & {
   // why the renderer is off for this process, null when it is on. Loads the renderer and runs its boot check
   // when the first render has not started them yet, and waits for both
-  state(): Promise<{ off: string | null; denied: Record<string, string> }>;
+  // denied: the routes that are react-dom/server's right now, and why; refusals: every route that was ever handed
+  // back by this process, how often, and when it is tried again
+  state(): Promise<{ off: string | null; denied: Record<string, string>; refusals: Record<string, Refusal> }>;
   // true while the renderer is in the server layer of a page whose islands are roots of their own: <Island> asks
   scoping(): boolean;
 };
@@ -65,10 +76,47 @@ export function createStringSsr(
   React: typeof import("react"),
   ReactDOM: unknown,
   renderToReadableStream: Render,
-  options: { statsPrefix?: string; log?: (line: string) => void } = {},
+  options: { statsPrefix?: string; log?: (line: string) => void; now?: () => number } = {},
 ): StringSsr {
   const log = options.log ?? ((line: string) => console.error(line));
-  const denied = new Map<string, string>();
+  const now = options.now ?? Date.now;
+  const refusals = new Map<string, Refusal>();
+  const said = new Set<string>();
+  const isDenied = (key: string): boolean => {
+    const r = refusals.get(key);
+    return r !== undefined && now() < r.retryAt;
+  };
+  const deniedNow = (): Record<string, string> => {
+    const out: Record<string, string> = {};
+    for (const [key, r] of refusals) if (now() < r.retryAt) out[key] = r.reason;
+    return out;
+  };
+  // late: met after the shell of a response had been sent
+  const refuse = (key: string | undefined, reason: string, late: boolean) => {
+    if (key === undefined) return;
+    const code = late ? "BORGO_E8003" : "BORGO_E8002";
+    let r = refusals.get(key);
+    if (!r) refusals.set(key, (r = { reason, code, times: 0, late: 0, retryAt: 0 }));
+    r.reason = reason;
+    r.code = code;
+    r.times++;
+    if (late) r.late++;
+    const wait = Math.min((late || r.late > 0 ? RETRY_LATE : RETRY_FIRST) * 2 ** Math.min(r.times - 1, 12), RETRY_MOST);
+    r.retryAt = now() + wait;
+    // once per route and cause, however often it comes back
+    const line = key + "\n" + reason;
+    if (!said.has(line) && said.size < 2048) {
+      said.add(line);
+      if (!quiet) {
+        log(
+          late
+            ? `borgo: pages/${key}: the renderer met ${reason} after the first bytes were sent; the browser renders that part, and the page is react-dom/server's for the next ${Math.round(wait / 60_000)} min [BORGO_E8003]`
+            : `borgo: pages/${key} is rendered by react-dom/server: the renderer does not take ${reason} (tried again in ${Math.round(wait / 1000)} s) [BORGO_E8002]`,
+        );
+      }
+    }
+    if (statsFile) writeStats();
+  };
   const routes = new Map<string, { string: number; react: number }>();
   let off: string | null = null;
   let engine: Engine = null;
@@ -85,7 +133,7 @@ export function createStringSsr(
     try {
       writeFileSync(
         statsFile,
-        JSON.stringify({ off, ready, warming, denied: Object.fromEntries(denied), segments: segmentTotals(), routes: Object.fromEntries(routes) }, null, 1),
+        JSON.stringify({ off, ready, warming, denied: deniedNow(), refusals: Object.fromEntries(refusals), segments: segmentTotals(), routes: Object.fromEntries(routes) }, null, 1),
       );
     } catch {}
   };
@@ -164,7 +212,7 @@ export function createStringSsr(
       if (slot.used) engine.cache(() => {});
     }
     ready = { at: Date.now(), ms: Math.round((performance.now() - t0) * 10) / 10 };
-    if (why && !quiet) log(`borgo: the string renderer is off for this process (${why}); pages render with react-dom/server`);
+    if (why && !quiet) log(`borgo: the string renderer is off for this process (${why}); pages render with react-dom/server [BORGO_E8001]`);
     writeStats();
   };
   // The first render starts the boot and does not wait for it: that page, and the ones that arrive while the
@@ -179,7 +227,7 @@ export function createStringSsr(
       warming++;
       return renderToReadableStream(element, init);
     }
-    if (off === null && !(routeKey !== undefined && denied.has(routeKey))) {
+    if (off === null && !(routeKey !== undefined && refusals.size !== 0 && isDenied(routeKey))) {
       try {
         const r = engine.renderToHtml(element, init);
         if (typeof r === "string") {
@@ -207,20 +255,23 @@ export function createStringSsr(
             }
             const step = await rest.next();
             if (step.done) {
+              // something the renderer does not take, met after the shell: this response left that part to the
+              // browser; the route's next ones are react-dom/server's
+              if (rest.refused !== undefined) refuse(routeKey, rest.refused, true);
               done();
               c.close();
             } else c.enqueue(encoder.encode(step.value));
           },
           cancel() {
             rest.return();
+            if (rest.refused !== undefined) refuse(routeKey, rest.refused, true);
             done();
           },
         });
         return Object.assign(body, { allReady });
       } catch (e) {
         if (!(e instanceof engine.Unsupported)) throw e;
-        if (routeKey !== undefined) denied.set(routeKey, (e as { reason: string }).reason);
-        if (statsFile) writeStats();
+        refuse(routeKey, (e as { reason: string }).reason, false);
       }
     }
     count(routeKey, "react");
@@ -229,7 +280,7 @@ export function createStringSsr(
   return Object.assign(render, {
     state: async () => {
       await (booted ??= boot());
-      return { off, denied: Object.fromEntries(denied) };
+      return { off, denied: deniedNow(), refusals: Object.fromEntries(refusals) };
     },
     scoping: () => decided && off === null && engine.scoping() === true,
   });
@@ -406,7 +457,7 @@ export function installStaticSegments(
   const state = (g[INSTALLED] = { totals, off: null as string | null, filled: () => Promise.resolve() });
   const giveUp = (why: string) => {
     state.off = why;
-    if (!quiet) log(`borgo: the static-segment transform is off for this process (${why}); pages load as written`);
+    if (!quiet) log(`borgo: the static-segment transform is off for this process (${why}); pages load as written [BORGO_E8004]`);
     return why;
   };
   // a react the renderer was not compared on: its pages are react-dom/server's, which has no use for segments

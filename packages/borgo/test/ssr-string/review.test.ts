@@ -67,3 +67,19 @@ test("what a file's cached transform is keyed by includes the parser's version a
   expect(key).toContain(`.bun-${Bun.version}.`);
   expect(key).toContain(".19.3.1.");
 });
+
+test("S3: a refusal after the shell - the browser renders the part on a page that hydrates, a page without client code is never streamed; a route is handed back for a while, not for ever", async () => {
+  const r = await program("review-engine", ["late"]);
+  expect(r.different).toEqual([]);
+  expect(r.cases).toBe(23);
+}, 60_000);
+
+test("every code the renderer prints is in the registry, as a render or a boot code", async () => {
+  const { ERRORS } = await import("../../src/errors");
+  const { readFileSync } = await import("node:fs");
+  const dir = new URL("../../src/ssr-string/", import.meta.url);
+  const codes = new Set<string>();
+  for (const file of ["index.ts", "engine.js"]) for (const m of readFileSync(new URL(file, dir), "utf8").matchAll(/BORGO_E\d{4}/g)) codes.add(m[0]);
+  expect([...codes].sort()).toEqual(["BORGO_E8001", "BORGO_E8002", "BORGO_E8003", "BORGO_E8004"]);
+  for (const c of codes) expect(["render", "boot"]).toContain(ERRORS[c]!.where);
+});
