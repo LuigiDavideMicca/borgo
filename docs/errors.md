@@ -110,6 +110,14 @@ The `guard` export of a page, or of a layout above it, is not a function. Since 
 
 A layout's loader returned a key that is the name of one of the layout's slots, and both would be the same prop. Rename the key or the slot folder. [Pages and routing](pages-and-routing.md).
 
+## BORGO_E4100
+
+`runtime.remote` of `images.ts` is not a list of addresses pictures may be fetched from: a line that is no address or pattern, a wildcard wider than one site's names (`*.com`), a scheme other than `https` or `http`, a number out of its range. Raised where `defineImages` is called and by the build; the message names the line. Write each as `"https://media.example.com"`, `"https://media.example.com/uploads/"` or `{ hostname: "*.example.com" }`. [Images](images.md#a-picture-from-another-site).
+
+## BORGO_E4101
+
+An `<Image>` names a picture of another site - a `src` that starts with `https://` or `http://` - that `runtime.remote` of `images.ts` does not list, or that is not spelled the one way `/_image` takes an address. Raised where the page is rendered, so the page fails instead of showing a picture that answers `400`. Add the site to `runtime.remote`, or write the address as a URL is written: lower-case scheme and host, the path percent-encoded. [Images](images.md#a-picture-from-another-site).
+
 ## BORGO_E4110
 
 The `images` of an entry `entries()` of `sitemap.ts` returned are not what the image extension takes: not a list, an empty one or one of more than 1000, an address that is neither a path of the site nor an `http(s)` address, a path with a query, or an object with anything but `url`. Raised when the sitemap is computed, so `/sitemap.xml` answers `500` with the entry named in the log, and `borgo export` fails. Write each image as `"/photos/a.jpg"`, `"https://cdn.example.com/a.jpg"` or `{ url }`. [Sitemap](sitemaps-and-feeds.md#images-videos-and-news).
@@ -141,6 +149,14 @@ A file that `borgo font add --url` downloaded has other bytes than the ones `fon
 ## BORGO_E4124
 
 `fonts.lock.json` is not what `borgo font add --url` writes: not JSON, not version 1, or an entry without its `url`, `sha256` and `size`. Restore it from the repository, or delete it and add the fonts again. [Fonts](fonts.md#a-font-from-an-address).
+
+## BORGO_E4125
+
+`borgo font add --url` refused the address before or while asking it: not `https`, a name and password in it, a host that resolves to this machine or to a private network, a redirect to any of those, or more than three redirects. A font is downloaded from a public `https` address; one of a private network is copied by hand into `fonts/`. [Fonts](fonts.md#a-font-from-an-address).
+
+## BORGO_E4126
+
+The address answered something that is not one whole font: an error status, more than 8 MiB, a page of HTML, a font collection, or bytes the build's own check of a font file refuses. Nothing was written. Give the address of the `.woff2`, `.woff`, `.ttf` or `.otf` file itself - a stylesheet address of a font service is CSS, not a font. [Fonts](fonts.md#a-font-from-an-address).
 
 ## BORGO_E4140
 

@@ -4,7 +4,8 @@ import { existsSync, lstatSync, realpathSync, mkdirSync, mkdtempSync, readdirSyn
 import { tmpdir } from "node:os";
 import { basename, dirname, join, sep } from "node:path";
 import { banner, c, g } from "./colors";
-import { fontSourceRefusal, planFonts, readFonts } from "./fonts-build";
+import { FONT_LOCK, fontSourceRefusal, planFonts, readFontLock, readFonts, sha256Hex, type FontLock } from "./fonts-build";
+import { EXTENSION_OF, fetchFontUrl, fontUrlRefusal, printableUrl, type Lookup } from "./font-url";
 import { checkFont, slugOf, unicodeRanges, variableOf, type FontDeclaration, type FontSource, type FontStyle } from "./fonts";
 import { addDeclaration, declarationSource, exportNameFor, removeDeclaration, usableExportName, type Edit } from "./fonts-file";
 import {
@@ -37,6 +38,11 @@ export type AddOptions = {
   dir: string;
   name?: string;
   force: boolean;
+  // new in 2.0: one file from an address, in place of the catalogue
+  url?: string;
+  weight?: number | string;
+  style?: FontStyle;
+  allowLoopback?: boolean;
 };
 
 export type FontArgv =
@@ -51,13 +57,15 @@ export const FONT_USAGE = [
   "borgo font add <family> [--weights 400,700|variable] [--card-weights 400,700] [--styles normal,italic]",
   "                        [--subsets latin,latin-ext] [--preload] [--variable --font-sans]",
   "                        [--name sans] [--dir fonts] [--force]",
+  "borgo font add <family> --url https://host/font.woff2 [--weight 400|100-900] [--style italic]",
+  "                        [--preload] [--variable --font-sans] [--name sans] [--dir fonts] [--force] [--allow-loopback]",
   "borgo font search <query>",
   "borgo font list",
   "borgo font remove <family> [--keep-files]",
 ];
 
-const VALUED = ["--weights", "--card-weights", "--styles", "--subsets", "--variable", "--dir", "--name"] as const;
-const SWITCHES: Record<string, readonly string[]> = { add: ["--preload", "--force"], remove: ["--keep-files"], search: [], list: [] };
+const VALUED = ["--weights", "--card-weights", "--styles", "--subsets", "--variable", "--dir", "--name", "--url", "--weight", "--style"] as const;
+const SWITCHES: Record<string, readonly string[]> = { add: ["--preload", "--force", "--allow-loopback"], remove: ["--keep-files"], search: [], list: [] };
 // read off the whole argv by cli.ts, legal after any command
 const GLOBAL = new Set(["--tailwind", "--debug"]);
 
@@ -140,6 +148,32 @@ export function parseFontArgv(argv: readonly string[]): FontArgv {
   if (name !== undefined) {
     if (!usableExportName(name)) return { ok: false, reason: `--name is the name of the export, an identifier like sans` };
     options.name = name;
+  }
+  const url = values.get("--url");
+  if (url !== undefined) {
+    for (const flag of ["--weights", "--card-weights", "--styles", "--subsets"]) {
+      if (values.has(flag)) return { ok: false, reason: `${flag} picks files of the catalogue: with --url the file is the one at the address, and --weight and --style say what it is` };
+    }
+    options.allowLoopback = switches.has("--allow-loopback");
+    const refusal = fontUrlRefusal(url, options.allowLoopback);
+    if (refusal) return { ok: false, reason: `--url ${printableUrl(url)} ${refusal} [BORGO_E4125]` };
+    options.url = url;
+    const weight = values.get("--weight");
+    if (weight !== undefined) {
+      const m = /^([1-9][0-9]{0,3})(?:[- ]([1-9][0-9]{0,3}))?$/.exec(weight.trim());
+      if (!m || Number(m[1]) > 1000 || (m[2] !== undefined && (Number(m[2]) > 1000 || Number(m[2]) < Number(m[1])))) {
+        return { ok: false, reason: "--weight is a number from 1 to 1000, or a range like 100-900 for a variable font" };
+      }
+      options.weight = m[2] !== undefined ? `${m[1]} ${m[2]}` : Number(m[1]);
+    }
+    const style = values.get("--style");
+    if (style !== undefined) {
+      if (style !== "normal" && style !== "italic") return { ok: false, reason: "--style is normal or italic" };
+      options.style = style;
+    }
+  } else {
+    for (const flag of ["--weight", "--style"]) if (values.has(flag)) return { ok: false, reason: `${flag} says what the file of --url is: without --url, --weights and --styles pick the files` };
+    if (switches.has("--allow-loopback")) return { ok: false, reason: "--allow-loopback is for --url" };
   }
   const dirRefusal = fontDirRefusal(options.dir);
   if (dirRefusal) return { ok: false, reason: `--dir ${JSON.stringify(options.dir)} ${dirRefusal}` };
@@ -571,6 +605,134 @@ export async function fontAdd(options: AddOptions, root = process.cwd(), origins
   return { plan, written: fonts, licence, fontsTs, warnings };
 }
 
+export type AddUrlResult = {
+  family: string;
+  path: string;
+  url: string;
+  size: number;
+  sha256: string;
+  exportName: string;
+  variable: string;
+  fontsTs: "created" | "updated" | { snippet: string; reason: string };
+};
+
+// the lock as it is written: its files in order, so two adds in either order are one file
+const lockText = (lock: FontLock): string =>
+  JSON.stringify({ version: 1, files: Object.fromEntries(Object.entries(lock.files).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) }, null, 2) + "\n";
+
+// One font file from an address, into fonts/<family>/, pinned by its sha256 in
+// fonts.lock.json and declared in fonts.ts. Fetched now, once: the build reads
+// the file and the lock, and asks nobody
+export async function fontAddUrl(options: AddOptions, root = process.cwd(), lookup?: Lookup): Promise<AddUrlResult> {
+  if (!existsSync(join(root, "index.html")) || !existsSync(join(root, "package.json"))) {
+    throw new FontSourceError("this is not the root of a borgo app - run it beside index.html and package.json");
+  }
+  const family = options.family;
+  const id = slugOf(family);
+  if (!ID.test(id)) throw new FontSourceError(`${JSON.stringify(family)} gives no folder name - a family is a name with a latin letter or a digit in it`);
+  const fetched = await fetchFontUrl(options.url!, { loopback: options.allowLoopback === true, lookup });
+  // named after the address's last segment, held to letters, digits and dashes; the extension is what the bytes are
+  let stem = id;
+  try {
+    stem = slugOf(decodeURIComponent(basename(new URL(fetched.url).pathname)).replace(/\.[A-Za-z0-9]{1,5}$/, "")).slice(0, 80) || id;
+  } catch {
+    // a name that does not decode: the family's
+  }
+  const path = `${options.dir}/${id}/${stem}${EXTENSION_OF[fetched.format]}`;
+  const pathRefusal = fontSourceRefusal(path);
+  if (pathRefusal) throw new FontSourceError(`${path} ${pathRefusal}`);
+  const source: FontSource = { path, ...(options.weight !== undefined ? { weight: options.weight } : {}), ...(options.style === "italic" ? { style: "italic" as const } : {}), ...(options.preload ? { preload: true } : {}) };
+  const declaration: FontDeclaration = { family, ...(options.variable ? { variable: options.variable } : {}), src: [source] };
+  try {
+    checkFont(declaration);
+  } catch (error) {
+    throw new FontSourceError((error as Error).message.replace(/^defineFont[^:]*: /, ""));
+  }
+  // read by the build's own reader before it is written into the app
+  const staging = mkdtempSync(join(tmpdir(), "borgo-font-"));
+  try {
+    mkdirSync(dirname(join(staging, path)), { recursive: true });
+    writeFileSync(join(staging, path), fetched.bytes);
+    try {
+      await planFonts([{ ...declaration, convert: false }], staging, { cache: false });
+    } catch (error) {
+      throw new FontSourceError(`what ${printableUrl(fetched.url)} sent is not a font the build would serve: ${(error as Error).message.replace(/^fonts\.ts, /, "").replace(/ \[BORGO_E\d{4}\]$/, "")} [BORGO_E4126]`);
+    }
+  } finally {
+    rmSync(staging, { recursive: true, force: true });
+  }
+  if (!options.force && existsSync(join(root, path)) && !sameBytes(join(root, path), fetched.bytes)) {
+    throw new FontSourceError(`${path} is already there, with other bytes - move it, or add --force to replace it and pin the new ones`);
+  }
+
+  const exportName = options.name ?? exportNameFor(id);
+  const fontsPath = join(root, "fonts.ts");
+  const raw = existsSync(fontsPath) ? new Uint8Array(readFileSync(fontsPath)) : null;
+  const before = raw && decodeUtf8(raw);
+  const block = declarationSource(exportName, declaration, `${family}, from ${printableUrl(options.url!)} - pinned in ${FONT_LOCK}; its licence is yours to read and to keep beside the file`);
+  let edit: Edit = raw && before === null ? { ok: false, reason: "fonts.ts is not utf-8" } : addDeclaration(before ?? null, exportName, family, block);
+  if (!edit.ok && /already declares/.test(edit.reason)) edit = { ok: false, reason: `fonts.ts already declares ${family}: add the line to its src` };
+  let current: FontDeclaration[] = [];
+  if (raw && before !== null) {
+    try {
+      current = await readDeclarations(root);
+    } catch (error) {
+      if (edit.ok) edit = { ok: false, reason: `fonts.ts does not load as it is: ${firstLine(error)}` };
+    }
+    // a second file of a family already there - its bold, its italic - is downloaded and pinned, and its line is the developer's to add
+    if (current.some((d) => d.family.toLowerCase() === family.toLowerCase())) edit = { ok: false, reason: `fonts.ts already declares ${family}: add the line to its src` };
+    const variable = variableOf(declaration);
+    const taken = current.find((d) => variableOf(d) === variable && d.family.toLowerCase() !== family.toLowerCase());
+    if (taken) throw new FontSourceError(`${variable} is already the variable of ${taken.family} - give this one another with --variable`);
+  }
+  if (edit.ok) {
+    try {
+      const after = await readDeclarations(root, edit.text);
+      if (canonical(after) !== canonical([...current, declaration])) edit = { ok: false, reason: "the build would not read fonts.ts as it should with the declaration added" };
+    } catch (error) {
+      edit = { ok: false, reason: `fonts.ts would not load with the declaration added: ${firstLine(error)}` };
+    }
+  }
+  const lock: FontLock = readFontLock(root) ?? { version: 1, files: {} };
+  const sum = sha256Hex(fetched.bytes);
+  // the address as it is printed: a query may hold a token, and the lock is committed
+  lock.files[path] = { url: printableUrl(fetched.url), sha256: sum, size: fetched.bytes.length };
+  const targets: { path: string; bytes: Uint8Array | string }[] = [{ path, bytes: fetched.bytes }, { path: FONT_LOCK, bytes: lockText(lock) }];
+  writeAll(root, edit.ok ? [...targets, { path: "fonts.ts", bytes: edit.text }] : targets);
+  const snippet = edit.ok ? "" : current.some((d) => d.family.toLowerCase() === family.toLowerCase()) ? `{ ${Object.entries(source).map(([k, v]) => `${k}: ${JSON.stringify(v)}`).join(", ")} },` : block;
+  return {
+    family,
+    path,
+    url: printableUrl(fetched.url),
+    size: fetched.bytes.length,
+    sha256: sum,
+    exportName,
+    variable: variableOf(declaration),
+    fontsTs: edit.ok ? (raw === null ? "created" : "updated") : { snippet, reason: edit.reason },
+  };
+}
+
+function printAddUrl(result: AddUrlResult) {
+  const width = Math.max(result.path.length, FONT_LOCK.length) + 2;
+  out(`${c.bold(result.family)} ${c.dim(`from ${result.url}`)}`);
+  out();
+  out(`${c.sage(g.ok)} ${result.path.padEnd(width)}${size(result.size).padStart(9)}`);
+  out(`${c.sage(g.ok)} ${FONT_LOCK.padEnd(width)}${"".padStart(9)}  ${c.dim(`sha256 ${result.sha256.slice(0, 16)}… pinned: the build stops if the file is ever other bytes`)}`);
+  if (typeof result.fontsTs === "string") {
+    out(`${c.sage(g.ok)} ${"fonts.ts".padEnd(width)}${"".padStart(9)}  ${c.dim(`${result.fontsTs}: export const ${result.exportName}`)}`);
+  } else {
+    out(`${c.yellow("!")} ${"fonts.ts".padEnd(width)}${"".padStart(9)}  ${c.dim(`left as it is: ${result.fontsTs.reason}`)}`);
+    out();
+    out("add this to fonts.ts yourself:");
+    out();
+    for (const line of result.fontsTs.snippet.trimEnd().split("\n")) out(`  ${line}`);
+  }
+  out(`${c.yellow("!")} no licence came with it: a font is software with a licence - read the one this file is under, and keep its text beside the file`);
+  out();
+  out(c.dim("downloaded once, now: the file and the lock are the app's, commit them. The build serves the file and fetches nothing."));
+  out();
+}
+
 async function notFound(family: string, origins: FontOrigins): Promise<string> {
   let near: CatalogueFont[] = [];
   try {
@@ -766,6 +928,17 @@ export async function fontRemove(family: string, keepFiles: boolean, root = proc
     rmSync(a.bak, { force: true });
     removed.push(a.path);
   }
+  // a file that is gone is pinned no longer: its line of the lock goes with it
+  try {
+    const lock = readFontLock(root);
+    if (lock && removed.some((path) => Object.hasOwn(lock.files, path))) {
+      for (const path of removed) delete lock.files[path];
+      if (Object.keys(lock.files).length) writeAtomic(join(root, FONT_LOCK), lockText(lock));
+      else rmSync(join(root, FONT_LOCK), { force: true });
+    }
+  } catch {
+    // a lock that does not read is the next build's to name
+  }
   for (const dir of new Set(doomed.map((p) => dirname(p)))) {
     const full = join(root, dir);
     try {
@@ -881,6 +1054,10 @@ export async function fontCommand(argv: readonly string[]): Promise<number> {
       case "help":
         return usage();
       case "add":
+        if (parsed.options.url !== undefined) {
+          printAddUrl(await fontAddUrl(parsed.options));
+          return 0;
+        }
         printAdd(await fontAdd(parsed.options, process.cwd(), fontOrigins(), interactiveProgress()));
         return 0;
       case "search": {
