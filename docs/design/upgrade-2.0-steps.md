@@ -47,6 +47,7 @@ The command is `packages/borgo/src/upgrade.ts`, and each row below is one file o
 - **The CSRF rewrites (a) and (b) are not made.** Inserting `<CsrfField />` and renaming `fetch` to `apiFetch` need a TSX parser, and the package has none it can rely on at run time. Both are found by pattern and listed by file and line; only (c), `BORGO_CSRF=1`, is rewritten.
 - **`SESSION_SECRET`: no `.env` is offered.** The command asks nothing. Where the app uses sessions is read from the Go files when `api/borgo.gen.go` does not say yet - an app that 2.0 has not built.
 - **The stylesheet, a case the table did not have**: the scripts pass `--tailwind`, `style.scss` exists, and `style.css` imports Tailwind but not first. 1.x compiled `style.css`; 2.0 would compile `style.scss` and ignore the other without a word. The command moves the import and sets `style.scss` aside, as in (b).
+- **The routes: nothing is rewritten, and nothing is asked.** The table has the command ask, once per folder, which meaning is wanted, and rename the folder or the export on the answer. The command asks nothing, and a rename of a folder of `pages/` or of an export moves addresses and imports a pattern cannot follow. The three steps - `2.0/route-groups`, `2.0/slots`, `2.0/guard-export` in `2.0-87-routes.ts` - list every folder and every file, by file and line: the addresses the build would stop on (`groupAddressRefs`, the same finder; two files a group makes one address; a slot beside no layout) as manual findings that go when the file is mended, and the question itself - is this a group, a slot, a guard? - as a finding that stays until `--confirm <step>`. There is no `--rename-guard`.
 
 ## The step files
 
@@ -61,5 +62,6 @@ The command is `packages/borgo/src/upgrade.ts`, and each row below is one file o
 | `2.0/react-floor` | `2.0-70-react-floor.ts` |
 | `2.0/jobs-history` | `2.0-80-jobs-history.ts` |
 | `2.0/typed-bridge` | `2.0-85-typed-bridge.ts`: the subclass of `ApiError` that declares `route`, types a 1.x borgogen wrote (the command to run is in the finding: the upgrade runs no generator), and a `grep` for `borgogen:` in a script or a workflow. The cast on a route that is no longer `unknown` and the offered `borgo.Limit` rewrite are not detected: the first needs two generations of the types to compare, the second is not a break |
+| `2.0/route-groups`, `2.0/slots`, `2.0/guard-export` | `2.0-87-routes.ts`: three steps from one file, each closed with its own `--confirm` |
 | `agents-block` | `80-agents-block.ts` (every upgrade) |
 | `versions` | `90-versions.ts` (every upgrade) |

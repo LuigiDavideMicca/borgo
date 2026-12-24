@@ -47,6 +47,8 @@ An app scaffolded by `create-borgo --tailwind` is in neither case and needs no e
 
 ### Routes
 
+`bunx borgo upgrade` lists all three for your app, by file and line, and rewrites none of them: which meaning a folder or an export has is yours to say. Each stays in the plan until you have: `bunx borgo upgrade --confirm 2.0/route-groups`, `2.0/slots`, `2.0/guard-export`. The refusals below carry codes: [`BORGO_E4004` to `BORGO_E4009`](errors.md#borgo_e4004).
+
 **A folder of `pages/` whose name is in parentheses is a route group, and no longer a segment of the address.** `pages/(shop)/cart.tsx` was the page of `/(shop)/cart` in 1.x; in 2.0 it is the page of `/cart`, and `pages/(shop)/_layout.tsx` is a layout for the pages of that folder alone. This is what [route groups](pages-and-routing.md#route-groups) are: a second frame for a set of pages without a segment in their addresses, which 1.x could not express. Only a folder whose *whole* name is in parentheses changes: `pages/(x).tsx` and `pages/a(b)/c.tsx` route as before.
 
 What says so: `borgo build` and `borgo dev` stop when the app's own code still names the old address in a string — `pages/(shop)/ is a route group since 2.0… pages/index.tsx:14: /(shop)/cart · write /cart` — once per place, by file and line; `tsc` refuses `href("/(shop)/cart")`, the route no longer being one; two files that become one address stop the build, naming both; and `borgo doctor` lists every folder that is a group, with one page and its address, for the app that had such a folder and no link to it.

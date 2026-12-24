@@ -584,6 +584,50 @@ describe.skipIf(!hasGo)("an app in the shape of 1.7", () => {
     expect(read(every, "style.scss.borgo-1x.2")).toBe("again\n");
   }, 120_000);
 
+  test("the routes of 2.0: groups, slots and guard are named by file and line, nothing is rewritten, and a decision is confirmed", async () => {
+    const files: Record<string, string> = {
+      "package.json": JSON.stringify({ name: "routes", scripts: { build: "borgo build" }, dependencies: { "borgo-framework": "^1.7.0", react: "^19.3.1", "react-dom": "^19.3.1" } }, null, 2) + "\n",
+      "pages/index.tsx": 'export default () => <a href="/(shop)/cart">cart</a>;\n',
+      "pages/(shop)/cart.tsx": "export default () => null;\n",
+      "pages/(shop)/about.tsx": "export default () => null;\n",
+      "pages/about.tsx": "export default () => null;\n",
+      "pages/@alice/index.tsx": "export default () => null;\n",
+      "pages/app/_layout.tsx": "// export const guard = 1;\nexport const guard = () => null;\nexport default ({ children }: { children: unknown }) => children;\n",
+      "pages/app/@side/default.tsx": "export default () => null;\n",
+      "pages/app/index.tsx": "export default () => null;\n",
+      "lib/nav.ts": 'import { guard } from "../pages/app/_layout";\nexport const links = ["/(shop)/cart", "/cart"];\nexport { guard };\n',
+    };
+    const root = app("routes", files);
+    const before = Object.fromEntries(Object.keys(files).map((file) => [file, read(root, file)]));
+    const report = await upgrade(root, { to: "2.0.0", write: true });
+    // nothing of it is a rewrite
+    for (const file of Object.keys(files)) if (file !== "package.json") expect(read(root, file)).toBe(before[file]!);
+    const of = (id: string) => report.steps.find((step) => step.id === id)!.findings.map((f) => `${f.kind} ${f.file}:${f.line}`).sort();
+    expect(of("2.0/route-groups")).toEqual(["confirm pages/(shop)/about.tsx:1", "manual lib/nav.ts:2", "manual pages/about.tsx:1", "manual pages/index.tsx:1"].sort());
+    expect(of("2.0/slots")).toEqual(["confirm pages/app/@side/default.tsx:1", "manual pages/@alice/index.tsx:1"]);
+    expect(of("2.0/guard-export")).toEqual(["confirm pages/app/_layout.tsx:2", "manual lib/nav.ts:1"]);
+    const said = (id: string) => report.steps.find((step) => step.id === id)!.findings.map((f) => f.message).join("\n");
+    expect(said("2.0/route-groups")).toContain("BORGO_E4004");
+    expect(said("2.0/route-groups")).toContain("BORGO_E4007");
+    expect(said("2.0/route-groups")).toContain("/cart");
+    expect(said("2.0/slots")).toContain("BORGO_E4005");
+    expect(said("2.0/slots")).toContain("/@alice");
+    // a decision taken is said once, and the question is not asked again
+    for (const id of ["2.0/route-groups", "2.0/slots", "2.0/guard-export"]) {
+      const out = Bun.spawnSync([process.execPath, cli, "upgrade", "--to", "2.0.0", "--confirm", id], { cwd: root, stdout: "pipe", stderr: "pipe", env: { ...process.env, NO_COLOR: "1" } });
+      expect(out.exitCode).toBe(0);
+    }
+    const after = await upgrade(root, { to: "2.0.0" });
+    const kinds = (id: string) => (after.steps.find((step) => step.id === id)?.findings ?? []).map((f) => f.kind);
+    expect(kinds("2.0/route-groups")).not.toContain("confirm");
+    expect(kinds("2.0/slots")).toEqual(["manual"]);
+    expect(kinds("2.0/guard-export")).toEqual(["manual"]);
+    // an app with none of the three is asked nothing
+    const plain = app("routes-none", { "package.json": files["package.json"]!, "pages/index.tsx": "export default () => null;\n", "pages/docs/[slug].tsx": "export default () => null;\n" });
+    const none = await upgrade(plain, { to: "2.0.0" });
+    for (const id of ["2.0/route-groups", "2.0/slots", "2.0/guard-export"]) expect(none.steps.find((step) => step.id === id)).toBeUndefined();
+  }, 120_000);
+
   test("outside an app it says so and exits 1", async () => {
     const root = app("empty", { "package.json": "{}" });
     await expect(upgrade(root, { to: "2.0.0" })).rejects.toThrow("not the root of a borgo app");

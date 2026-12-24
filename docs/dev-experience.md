@@ -325,6 +325,8 @@ What it rewrites for 2.0:
 - `react` and `react-dom` move to `^19.3.1`, `borgo-framework` in `package.json` and the Go module in `go.mod` to the target.
 - The block of `AGENTS.md` between borgo's two markers is replaced by this version's. An app with no `AGENTS.md` gets none.
 
+What it asks about the routes, and never rewrites: a folder of `pages/` in parentheses, which is a route group since 2.0 - with every place of the app's code that still names the address the folder had, and every pair of files a group makes one address; a folder whose name starts with `@`, which is a slot of the layout beside it - and stops the build when no layout is; and a file of `pages/` that exports `guard`, which borgo now calls before the route's loaders. Each is a question only the app can answer - group or segment, slot or segment, a guard or a name of your own - so each stays pending until you say it is settled: `bunx borgo upgrade --confirm 2.0/route-groups`, `2.0/slots`, `2.0/guard-export`.
+
 What it leaves, each with its file and line: the same flags in a `Dockerfile`, a compose file, a CI workflow, a unit or a script; a stylesheet arrangement it cannot decide; a `<form method="post">` with no `<CsrfField />` and a `fetch` to `/api` that changes something; a test that boots the app without `SESSION_SECRET`; and two things no file can show - that `SESSION_SECRET` is set where the app is deployed, and that the `borgo_jobs` migration has run. Those two are marked `?` and stay pending until somebody says they are done:
 
 ```bash
