@@ -8,9 +8,10 @@
 // Paths are compared as the disk has them - links and junctions followed -
 // and by segments, never as text: /x/kit2 is not inside /x/kit. On Windows,
 // where the disk does not tell A from a, neither does the comparison.
-import { existsSync, realpathSync, statSync } from "node:fs";
-import { basename, isAbsolute, relative, resolve, sep } from "node:path";
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { APP_FOLDERS } from "./conventions";
 
 const refused = (code: string, message: string): Error => Object.assign(new Error(`${message} [${code}]`), { code });
 const HOW = `root: new URL(".", import.meta.url)`;
@@ -54,8 +55,53 @@ export function packageRoot(pkg: Rooted, appDir = process.cwd()): string | null 
   if (holds(root, app)) {
     throw refused("BORGO_E9022", `${at} is ${said}${linked}, which is the app's own folder or one above it: a package's root holds the package's files and nothing of the app's - ${HOW}, in a file of the package`);
   }
-  if (fold(basename(root)) === "node_modules") throw refused("BORGO_E9022", `${at} is ${said}${linked}, a node_modules folder: every package installed there would be this one's own - name the package's folder`);
+  // a folder the app's conventions give a meaning to, or one inside it: the
+  // app's pages, islands, source, data and build output are not a package's
+  for (const folder of APP_FOLDERS) {
+    const taken = join(app, folder);
+    if (holds(taken, root) || (existsSync(taken) && holds(realOf(taken), root))) {
+      throw refused("BORGO_E9022", `${at} is ${said}${linked}, which is the app's ${folder}/ or inside it: a folder borgo reads as the app's own is never a package's - a package kept in the app's tree lives beside them, in a folder of its own`);
+    }
+  }
+  // under node_modules, one installed package's folder and nothing else:
+  // what follows the last node_modules is name or @scope/name. Not
+  // node_modules itself, not .bin, not the installer's store (.pnpm), not a
+  // scope's folder - each holds other packages - and not a folder inside a
+  // package, which is named by the package's own top folder
+  const parts = root.split(sep).filter(Boolean);
+  const last = parts.map(fold).lastIndexOf("node_modules");
+  if (last >= 0) {
+    const after = parts.slice(last + 1);
+    const one = after.length === 1 && INSTALLED.test(after[0]!);
+    const scoped = after.length === 2 && after[0]!.startsWith("@") && INSTALLED.test(after[0]!.slice(1)) && INSTALLED.test(after[1]!);
+    if (!one && !scoped) {
+      throw refused(
+        "BORGO_E9022",
+        `${at} is ${said}${linked}, which under node_modules is not one installed package's folder: what follows the last node_modules is name or @scope/name - not node_modules itself, .bin, the installer's store or a scope's folder, which hold other packages, and not a folder inside the package. From a file below the package's top folder, name the top: new URL("..", import.meta.url)`,
+      );
+    }
+  }
   return root;
+}
+
+// a folder name an installer gives a package: no leading dot or underscore
+const INSTALLED = /^[a-z0-9~-][a-z0-9._~-]*$/i;
+const PACKAGE_NAME = /^(?:@[a-z0-9~-][a-z0-9._~-]*\/)?[a-z0-9~-][a-z0-9._~-]*$/;
+
+// The name in the package.json at the root, when there is one and it is a
+// package's name: what the lock says beside the path, so that a root naming
+// the folder of another installed package - react-dom's - reads as that
+// package to whoever accepts it. Whether the record's module was loaded from
+// that folder is not something the build can know without guessing (a tail
+// call drops the caller's frame), so it is shown, not judged
+export function rootPackageName(pkg: Rooted): string | undefined {
+  if (pkg.root === undefined || pkg.root === null) return undefined;
+  try {
+    const name: unknown = (JSON.parse(readFileSync(join(realOf(named(pkg.root as string | URL)), "package.json"), "utf8")) as { name?: unknown } | null)?.name;
+    return typeof name === "string" && name.length <= 214 && PACKAGE_NAME.test(name) ? name : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 // What a record names of its own files, each inside its root. A record that

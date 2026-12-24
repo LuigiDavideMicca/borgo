@@ -1105,6 +1105,85 @@ describe("third review, T-3: what is checked of a page is what is served - read 
   );
 });
 
+// T-4: the root was any folder that is there and is not the app, a folder
+// above it or node_modules itself - so islands/, .borgo/, node_modules/.bin,
+// a scope folder, the installer's store or react-dom were a package's "own".
+describe("third review, T-4: a root is a folder that can be a package's own", () => {
+  const one = (name: string, more: Record<string, unknown>) => definePackage({ name, borgo: "*", ...more } as never);
+
+  test("a folder the app's conventions give a meaning to, or one inside it, is never a package's own", async () => {
+    const { checkPackages } = await import("../src/packages-build");
+    const { APP_FOLDERS } = await import("../src/conventions");
+    const check = (...list: unknown[]) => checkPackages(definePackages(list as never), undefined, app);
+    for (const folder of ["pages", "islands", "lib", "content", "public", "client", "api", ".borgo", "dist"]) expect(APP_FOLDERS as readonly string[]).toContain(folder);
+    for (const folder of APP_FOLDERS) {
+      write(`app/${folder}/inner/x.ts`, "");
+      expect(() => check(one("kit", { root: join(app, folder) }))).toThrow(new RegExp(`package kit[\\s\\S]*${folder.replace(".", "\\.")}[\\s\\S]*BORGO_E9022`));
+      expect(() => check(one("kit", { root: join(app, folder, "inner") }))).toThrow(/BORGO_E9022/);
+    }
+    // by a link, and whatever the case on a disk that does not tell
+    symlinkSync(join(app, "islands"), join(root, "to-islands"), "junction");
+    expect(() => check(one("kit", { root: join(root, "to-islands") }))).toThrow(/islands[\s\S]*BORGO_E9022/);
+    if (process.platform === "win32") expect(() => check(one("kit", { root: join(app, "ISLANDS") }))).toThrow(/BORGO_E9022/);
+    // a folder of the app that no convention reads is a package's to have: a package kept in the app's own tree
+    write("app/vendor/kit/x.ts", "");
+    write("app/packages/kit2/x.ts", "");
+    expect(() => check(one("kit", { root: join(app, "vendor/kit") }), one("kit2", { root: join(app, "packages/kit2") }))).not.toThrow();
+  });
+
+  test("under node_modules a root is one installed package's folder: name or @scope/name after the last node_modules, nothing else", async () => {
+    const { checkPackages } = await import("../src/packages-build");
+    const check = (...list: unknown[]) => checkPackages(definePackages(list as never), undefined, app);
+    for (const dir of ["node_modules/.bin", "node_modules/.pnpm/kit@1.0.0/node_modules/kit", "node_modules/.pnpm/node_modules", "node_modules/@acme/kit/src", "node_modules/kit/src", "node_modules/.cache/x", "node_modules/_tmp", "node_modules/kit", "node_modules/@acme/kit"]) {
+      write(`app/${dir}/x.ts`, "");
+    }
+    for (const bad of ["node_modules/.bin", "node_modules/.pnpm", "node_modules/.pnpm/kit@1.0.0", "node_modules/@acme", "node_modules/kit/src", "node_modules/@acme/kit/src", "node_modules/.cache", "node_modules/.cache/x", "node_modules/.pnpm/node_modules", "node_modules/_tmp"]) {
+      expect(() => check(one("kit", { root: join(app, bad) }))).toThrow(/package kit[\s\S]*node_modules[\s\S]*BORGO_E9022/);
+    }
+    for (const good of ["node_modules/kit", "node_modules/@acme/kit", "node_modules/.pnpm/kit@1.0.0/node_modules/kit"]) {
+      expect(() => check(one("kit", { root: join(app, good) }))).not.toThrow();
+    }
+    // the app's own node_modules or one above it: the same rule
+    write("node_modules/.bin/x.ts", "");
+    expect(() => check(one("kit", { root: join(root, "node_modules/.bin") }))).toThrow(/BORGO_E9022/);
+  });
+
+  test("the lock says which installed package a root is: a root that names another package's folder reads as that package", async () => {
+    const { recordSurface, lockDifferences } = await import("../src/packages-lock");
+    write("app/node_modules/react-dom/package.json", `{"name":"react-dom","version":"19.0.0"}`);
+    write("app/node_modules/kit/package.json", `{"name":"kit"}`);
+    write("app/node_modules/bare/x.ts", "");
+    write("app/node_modules/odd/package.json", `{"name":"a\u001b[2Jb"}`);
+    const at = (where: string) => recordSurface(one("kit", { root: join(app, where) }), false);
+    expect(at("node_modules/kit")).toEqual({ root: "node_modules/kit", rootPackage: "kit" });
+    expect(at("node_modules/react-dom")).toEqual({ root: "node_modules/react-dom", rootPackage: "react-dom" });
+    // no package.json, or a name that is no package's: said as it is
+    expect(at("node_modules/bare")).toEqual({ root: "node_modules/bare" });
+    expect(at("node_modules/odd")).toEqual({ root: "node_modules/odd" });
+    // and what `borgo packages accept` shows of the move
+    const lines = lockDifferences({ version: 1, packages: { kit: at("node_modules/kit") } }, { kit: at("node_modules/react-dom") }).join("\n");
+    expect(lines).toContain(`package kit: root: accepted "node_modules/kit", now "node_modules/react-dom"`);
+    expect(lines).toContain(`package kit: rootPackage: accepted "kit", now "react-dom"`);
+  });
+
+  test("what the server is held to at boot survives a copy: the package at the root, not the path of the root", async () => {
+    const { bootText, recordSurface, surfaceText } = await import("../src/packages-lock");
+    write("app/node_modules/.pnpm/kit@1.0.0/node_modules/kit/package.json", `{"name":"kit"}`);
+    write("app/node_modules/kit/package.json", `{"name":"kit"}`);
+    write("app/node_modules/other/package.json", `{"name":"other"}`);
+    const at = (where: string) => one("kit", { root: join(app, where), csp: { "img-src": ["https://img.example"] } });
+    const store = at("node_modules/.pnpm/kit@1.0.0/node_modules/kit");
+    const copied = at("node_modules/kit");
+    // the lock tells the two apart; the boot does not
+    expect(surfaceText(recordSurface(store, false))).not.toBe(surfaceText(recordSurface(copied, false)));
+    expect(bootText(store, false)).toBe(bootText(copied, false));
+    expect(bootText(store, false)).toContain(`"rootPackage":"kit"`);
+    expect(bootText(store, false)).not.toContain(`"root":`);
+    // another package at the root is another record
+    expect(bootText(at("node_modules/other"), false)).not.toBe(bootText(copied, false));
+  });
+});
+
 describe("beside the other blocks of 2.0", () => {
   test("a package has no field for the app's images or fonts: no remote pattern, no font source comes from a record", () => {
     // images.ts and fonts.ts are files of the app, read from the app root alone; a record that names

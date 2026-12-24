@@ -6,7 +6,7 @@ import { cspOf, type Csp } from "./csp";
 import { defineEnv, envMetaOf, type EnvMeta } from "./env";
 import type { Feeds } from "./feeds";
 import type { Llms, LlmsSection } from "./llms";
-import { recordSurface, surfaceText } from "./packages-lock";
+import { bootText } from "./packages-lock";
 import { headTagHtml, pageCspRefusal, readPackagesValue, packagesCsp, resolveHead, type PackageHeadTag, type PackageListContext, type PackageRecord } from "./packages";
 import type { Sitemap, SitemapEntry } from "./sitemap";
 import { appName, createdFeeds, createdLlms, createdSitemap, packageFeedPath } from "./packages-conventions";
@@ -160,7 +160,7 @@ export function packagesRuntime(
     const names = list.map((pkg) => pkg.name);
     const differs = [...new Set([...names, ...Object.keys(checked)])].find((name) => {
       const pkg = list.find((one) => one.name === name);
-      return !pkg || checked[name] !== surfaceText(recordSurface(pkg, dev, tagsOf.get(pkg.name)!));
+      return !pkg || checked[name] !== bootText(pkg, dev, tagsOf.get(pkg.name)!);
     });
     if (differs !== undefined) {
       throw new Error(

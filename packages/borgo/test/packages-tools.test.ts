@@ -13,13 +13,13 @@ import { buildDevPanels, DEV_PANELS_DIR } from "../src/packages-panels";
 import { DEV_PANELS_CLIENT, devPanels, panelKey } from "../src/dev-panels";
 import { packageCommands } from "../src/packages-cli";
 import { packagesRuntime } from "../src/packages-runtime";
-import { recordSurface, surfaceText } from "../src/packages-lock";
+import { bootText } from "../src/packages-lock";
 import type { PackageRecord } from "../src/packages";
 import { definePackages } from "../src/packages";
 import { parseContent } from "../src/content-runtime";
 
 // what the build writes into the manifest of each record: the boot takes no list without it
-const checkedOf = (list: readonly PackageRecord[], dev: boolean) => Object.fromEntries(list.map((one) => [one.name, surfaceText(recordSurface(one, dev))]));
+const checkedOf = (list: readonly PackageRecord[], dev: boolean) => Object.fromEntries(list.map((one) => [one.name, bootText(one, dev)]));
 
 const made: string[] = [];
 const tmp = () => {

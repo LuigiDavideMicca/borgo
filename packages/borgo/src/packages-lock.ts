@@ -12,7 +12,7 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { CSP_DIRECTIVES } from "./csp";
 import { headTagHtml, resolveHead, type PackageHeadTag, type PackageRecord } from "./packages";
-import { rootText } from "./packages-root";
+import { rootPackageName, rootText } from "./packages-root";
 
 export const PACKAGES_LOCK = "packages.lock.json";
 export const PACKAGES_LOCK_VERSION = 1;
@@ -43,6 +43,9 @@ export type PackageSurface = {
   admin?: { href: string; label: string; role?: string }[];
   // its own folder, from the app's folder, links followed: "node_modules/cms"
   root?: string;
+  // the name in the package.json at that folder: which installed package the
+  // root is. A root that names react-dom's folder reads "react-dom" here
+  rootPackage?: string;
   panels?: string[];
   // what else it does at build or to a convention: "style", "bundler: <plugin> (<kinds>)", "sitemap", "feeds", "llms", "types", "agents"
   adds?: string[];
@@ -65,6 +68,8 @@ export function recordSurface(pkg: PackageRecord, dev: boolean, tags: readonly P
   // the package's own folder, from the app's: a package that moves is a difference
   const root = rootText(pkg);
   if (root !== undefined) out.root = root;
+  const rootPackage = rootPackageName(pkg);
+  if (rootPackage !== undefined) out.rootPackage = rootPackage;
   if (pkg.pages) {
     out.mount = pkg.pages.mount;
     out.layout = pkg.pages.layout ?? "app";
@@ -88,6 +93,18 @@ export function recordSurface(pkg: PackageRecord, dev: boolean, tags: readonly P
   ];
   if (adds.length) out.adds = adds;
   return out;
+}
+
+// What the server is held to when it starts: the record's surface without
+// the path of its root. The path is the build machine's - an image whose
+// node_modules was copied with its links followed, or laid out by another
+// installer, has the same package at another path, and would never start.
+// Which package is at the root (`rootPackage`, the name in its package.json)
+// survives the copy and stays in; the path stays in the lock, where a
+// package that moves is a difference the app accepts
+export function bootText(pkg: PackageRecord, dev: boolean, tags?: readonly PackageHeadTag[]): string {
+  const { root: _path, ...held } = recordSurface(pkg, dev, tags);
+  return surfaceText(held);
 }
 
 // the whole of it: both modes of the head, the pages and what stands above

@@ -98,7 +98,18 @@ A package that names files of its own - `pages.dir`, `agents`, a collection of `
 root: new URL(".", import.meta.url), // in a file at the top of the package
 ```
 
-It is the one meaning of "the package's files": everything the record names must be inside it, links followed, and a [bundler plugin](#the-three-transforms) of the package may compile the files there. It is declared and never guessed - not from a `package.json` nearby, not from where `definePackage` was called. A root is refused ([BORGO_E9022](errors.md#borgo_e9022)) when it is not a folder that is there, when it is the app's folder or one above it, when it is a `node_modules` folder, and when it is the root of another package of the list or inside one - by whatever path or link it is named. So is a record that names files and declares none. The root is pinned in `packages.lock.json` as a path from the app (`"root": "node_modules/cms"`): a package that moves is a difference to accept.
+It is the one meaning of "the package's files": everything the record names must be inside it, links followed, and a [bundler plugin](#the-three-transforms) of the package may compile the files there. It is declared and never guessed - not from a `package.json` nearby, not from where `definePackage` was called. A root is refused ([BORGO_E9022](errors.md#borgo_e9022)), by whatever path or link it is named, when it is:
+
+- not a folder that is there, the app's folder or one above it;
+- one of the folders borgo reads as the app's own, or a folder inside one: `pages`, `islands`, `public`, `images`, `messages`, `client`, `lib`, `components`, `content`, `api`, `db`, `dist`, `.borgo` (the list is `APP_FOLDERS` in `src/conventions.ts`). A package kept in the app's tree lives beside them, in a folder of its own;
+- under `node_modules`, anything but one installed package's folder: what follows the last `node_modules` is `name` or `@scope/name`. Not `node_modules` itself, `.bin`, the installer's store (`.pnpm`), a scope's folder, nor a folder inside the package - a record written in `dist/index.js` names the top with `new URL("..", import.meta.url)`;
+- the root of another package of the list, or inside one.
+
+So is a record that names files and declares none.
+
+The root is pinned in `packages.lock.json` twice: as a path from the app (`"root": "node_modules/cms"`), so that a package that moves is a difference to accept, and as the name in the `package.json` found there (`"rootPackage": "cms"`). borgo cannot know which folder a record's module was loaded from without guessing, so it does not judge a root that names another installed package's folder: it shows it. A lock that reads `"root": "node_modules/react-dom"`, `"rootPackage": "react-dom"` under a package called `cms` is a package claiming react-dom's files as its own, and is for the reader of the diff to refuse.
+
+At boot the server is held to the package at the root (`rootPackage`), not to the path: an image whose `node_modules` was copied with its links followed, or installed by another tool, has the same package at another path and starts.
 
 ## Versions
 

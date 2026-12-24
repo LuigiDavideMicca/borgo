@@ -1,5 +1,5 @@
 import { Glob } from "bun";
-import { PACKAGES_LOCK, checkLock, packageSurface, recordSurface, resolveHeads, surfaceText, type PackageHeads, type PackageSurface } from "./packages-lock";
+import { PACKAGES_LOCK, bootText, checkLock, packageSurface, resolveHeads, type PackageHeads, type PackageSurface } from "./packages-lock";
 import {
   existsSync,
   mkdirSync,
@@ -32,6 +32,7 @@ import { asNeededRedirects, defineI18n, languagePrefix, type I18n } from "./i18n
 import { checkTrailingSlash, compileHosts, compileRedirects, hostMatches, type CompiledHosts, type Redirect, type TrailingSlash } from "./redirects";
 import { compileSites, defineSites, type Sites, type SitesConfig } from "./sites";
 import { checkCsp } from "./csp";
+import { CASED_FOLDERS } from "./conventions";
 import { ORIGIN_ENV, originsNeeded, refuseSiteFileConflicts, runtimeOrigin } from "./metadata-routes";
 import { checkSitemapShape, type Sitemap } from "./sitemap";
 import { defineTheme, themeClientSettings, themePathConflict, type ThemeConfig, type ThemeSettings } from "./theme";
@@ -695,7 +696,7 @@ export function caseOnlyMismatches(
 // `Style.scss` compiles on windows; on linux cssSource finds no source, the
 // build drops the stylesheet, exits 0 and the site ships unstyled
 export const CONVENTIONAL_PATHS = [
-  "index.html", "style.scss", "style.css", "pages", "islands", "public", "images", "messages", "client",
+  "index.html", "style.scss", "style.css", ...CASED_FOLDERS,
   "env.ts", "middleware.ts", "i18n.ts", "redirects.ts", "fonts.ts", "images.ts", "sitemap.ts", "robots.ts", "feeds.ts",
   "client.config.ts", "llms.ts", "content.ts",
   "theme.ts", "pwa.ts",
@@ -1422,7 +1423,7 @@ export async function generateManifest(dev = false, imagesConfig?: Promise<Image
       surfaces[one.name] = { go };
     }
     checkLock(surfaces);
-    buildSurfaces = { dev, record: Object.fromEntries(packages.map((pkg) => [pkg.name, surfaceText(recordSurface(pkg, dev, packageHeads.get(pkg.name)![dev ? "dev" : "build"]))])) };
+    buildSurfaces = { dev, record: Object.fromEntries(packages.map((pkg) => [pkg.name, bootText(pkg, dev, packageHeads.get(pkg.name)![dev ? "dev" : "build"])])) };
   } else if (existsSync(PACKAGES_LOCK) || (readGoPackages() ?? []).length) {
     const surfaces: Record<string, PackageSurface> = {};
     for (const one of readGoPackages() ?? []) {

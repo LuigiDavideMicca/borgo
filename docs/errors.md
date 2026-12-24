@@ -471,7 +471,7 @@ Two bundler plugins of the app's packages declare the same kind of file. A plugi
 
 ## BORGO_E9022
 
-The root of a package is not a folder of its own, or what the package names of its files is outside it. A record says which folder is the package's with `root: new URL(".", import.meta.url)`; its pages, its notes, its collections and its dev panels are inside it. Refused: a root that is not a folder that is there, the app's own folder or one above it, a `node_modules` folder, the root of another package or a folder inside one - links followed - and a record that names files and declares no root. For the author of the package to fix; an app that meets it on an update pins the previous version. [Packages](packages.md#the-packages-own-folder).
+The root of a package is not a folder of its own, or what the package names of its files is outside it. A record says which folder is the package's with `root: new URL(".", import.meta.url)`; its pages, its notes, its collections and its dev panels are inside it. Refused: a root that is not a folder that is there, the app's own folder or one above it, a folder borgo reads as the app's (`pages`, `islands`, `lib`, `content`, `public`, `client`, `api`, `.borgo`, `dist`...) or one inside it, under `node_modules` anything but one installed package's folder (`name` or `@scope/name` after the last `node_modules`), the root of another package or a folder inside one - links followed - and a record that names files and declares no root. For the author of the package to fix; an app that meets it on an update pins the previous version. [Packages](packages.md#the-packages-own-folder).
 
 ## BORGO_E9040
 
