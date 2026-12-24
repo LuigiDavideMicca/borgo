@@ -348,6 +348,10 @@ func TestNothingStagedReachesATakenConnection(t *testing.T) {
 func TestTakenConnectionsAreCapped(t *testing.T) {
 	resetHijacks(t)
 	hijackedConns.max.Store(2)
+	// the process's limit is what is asked here, and every connection of a
+	// test is one address: its share is the whole
+	hijackedClientShare = 1
+	defer func() { hijackedClientShare = 10 }()
 	before := hijacks.capped.Load()
 	release := make(chan struct{})
 	srv := httptest.NewServer(Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

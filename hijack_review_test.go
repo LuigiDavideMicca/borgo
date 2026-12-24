@@ -3,6 +3,7 @@ package borgo
 import (
 	"bufio"
 	"context"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -103,5 +104,72 @@ func TestATakenConnectionServedInTheHandlerLeavesTheGuard(t *testing.T) {
 	}
 	if n := timeoutsTotal.Load() - timeouts; n != 0 {
 		t.Errorf("%d tunnels were counted as handlers past BORGO_HANDLER_TIMEOUT", n)
+	}
+}
+
+// M1: one address does not hold every taken connection of the process: a
+// tenth of BORGO_MAX_HIJACKED each, and each one also counted against
+// BORGO_MAX_CONNECTIONS_PER_CLIENT with the sockets and streams of the address
+func TestOneClientCannotHoldEveryTakenConnection(t *testing.T) {
+	api := http.NewServeMux()
+	api.HandleFunc("GET /api/tunnel", func(w http.ResponseWriter, r *http.Request) {
+		conn, rw, err := Hijack(w)
+		if errors.Is(err, ErrTooManyFromClient) {
+			http.Error(w, "too many", http.StatusTooManyRequests)
+			return
+		}
+		if err != nil {
+			t.Errorf("refused: %v", err)
+			return
+		}
+		io.WriteString(conn, "held\n")
+		// kept past the handler, as a library keeps it
+		go func() {
+			conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+			rw.Reader.ReadString('\n')
+			conn.Close()
+		}()
+	})
+	const request = "GET /api/tunnel HTTP/1.1\r\nHost: app.test\r\n\r\n"
+	for name, limits := range map[string][2]int64{
+		"a tenth of BORGO_MAX_HIJACKED":    {20, 0},
+		"BORGO_MAX_CONNECTIONS_PER_CLIENT": {1000, 2},
+	} {
+		t.Run(name, func(t *testing.T) {
+			resetHijacks(t)
+			hijackedConns.max.Store(limits[0])
+			perClient := clientConnections.max.Load()
+			clientConnections.max.Store(limits[1])
+			defer clientConnections.max.Store(perClient)
+			refused := hijacks.client.Load()
+			front := reviewFront(t, api, frontOptions{})
+			first, line := openTunnel(t, front.URL, request)
+			second, line2 := openTunnel(t, front.URL, request)
+			if line != "held\n" || line2 != "held\n" {
+				t.Fatalf("the first two were answered %q and %q", line, line2)
+			}
+			_, line = openTunnel(t, front.URL, request)
+			if !strings.HasPrefix(line, "HTTP/1.1 429 ") {
+				t.Errorf("the third from one address was answered %q", line)
+			}
+			if n := hijacks.client.Load() - refused; n != 1 {
+				t.Errorf("the refusal was counted %d times", n)
+			}
+			if held := hijackedConns.held.Load(); held != 2 {
+				t.Errorf("%d places of the process are held, want the two that were taken", held)
+			}
+			// a place comes back with its connection
+			io.WriteString(first, "bye\n")
+			deadline := time.Now().Add(3 * time.Second)
+			for hijackedConns.held.Load() != 1 && time.Now().Before(deadline) {
+				time.Sleep(5 * time.Millisecond)
+			}
+			third, line := openTunnel(t, front.URL, request)
+			if line != "held\n" {
+				t.Errorf("after one closed, the next was answered %q", line)
+			}
+			io.WriteString(second, "bye\n")
+			io.WriteString(third, "bye\n")
+		})
 	}
 }

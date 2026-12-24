@@ -45,6 +45,29 @@ var ErrBodyUnread = errors.New("borgo: the connection cannot be taken, the reque
 // BORGO_MAX_HIJACKED taken connections.
 var ErrTooManyHijacked = errors.New("borgo: the connection cannot be taken, BORGO_MAX_HIJACKED connections are held already. Close the ones that are done, or raise the limit (0 is no limit) [BORGO_E3103]")
 
+// ErrTooManyFromClient is what Hijack answers when the client's address
+// already holds its share: a tenth of BORGO_MAX_HIJACKED in connections
+// handlers took, or BORGO_MAX_CONNECTIONS_PER_CLIENT with the relay's sockets
+// and the event streams of the same address counted in.
+var ErrTooManyFromClient = errors.New("borgo: the connection cannot be taken, this client's address holds its share already: a tenth of BORGO_MAX_HIJACKED in taken connections, or BORGO_MAX_CONNECTIONS_PER_CLIENT with its sockets and streams. Answer 429, the count is the client's own to lower [BORGO_E3105]")
+
+// clientHijacked counts the connections handlers took, by client address.
+// The process's limit alone was one address's to fill: a thousand silent
+// connections from one machine, and every later Hijack refused. A tenth of
+// it each is the share the relay's sockets have (realtime_cap.go).
+var clientHijacked = newClientCap(0)
+
+// the part of BORGO_MAX_HIJACKED one address may hold: one in this many
+var hijackedClientShare int64 = 10
+
+func hijackedPerClient() int64 {
+	max := hijackedConns.max.Load()
+	if max <= 0 {
+		return 0
+	}
+	return (max + hijackedClientShare - 1) / hijackedClientShare
+}
+
 // errShuttingDown is what Hijack answers while the handler's server shuts
 // down: an error that is http.ErrServerClosed. A connection taken then would
 // be one nothing closes.
@@ -58,7 +81,7 @@ var hijackedConns = newConnCap("BORGO_MAX_HIJACKED", defaultMaxHijacked)
 
 // how each attempt ended, for borgo_hijacks_total
 var hijacks struct {
-	ok, committed, unsupported, capped, body, shutdown atomic.Int64
+	ok, committed, unsupported, capped, body, shutdown, client atomic.Int64
 }
 
 // taking is one attempt to take a connection, as it goes down through the
@@ -75,6 +98,8 @@ type taking struct {
 	unread bool
 	// what the handlers of the server the request came to have taken
 	server *serverTaken
+	// the request, from the writer that knows it: whose client is counted
+	req *http.Request
 }
 
 // guardedWriter is one of borgo's writers: it refuses for what it holds,
@@ -184,9 +209,29 @@ func takeConnection(h http.Hijacker, t *taking) (net.Conn, *bufio.ReadWriter, er
 		hijacks.capped.Add(1)
 		return nil, nil, ErrTooManyHijacked
 	}
+	// one address may not hold them all: a share of the process's limit, and
+	// counted with the relay's sockets and the event streams of the client
+	leave := func() {}
+	if t.req != nil {
+		share, ok := clientHijacked.takeUpTo(t.req, hijackedPerClient())
+		if !ok {
+			hijackedConns.release()
+			hijacks.client.Add(1)
+			return nil, nil, ErrTooManyFromClient
+		}
+		all, ok := clientConnections.take(t.req)
+		if !ok {
+			share()
+			hijackedConns.release()
+			hijacks.client.Add(1)
+			return nil, nil, ErrTooManyFromClient
+		}
+		leave = func() { share(); all() }
+	}
 	conn, rw, err := h.Hijack()
 	if err != nil {
 		hijackedConns.release()
+		leave()
 		if errors.Is(err, http.ErrNotSupported) {
 			hijacks.unsupported.Add(1)
 		} else {
@@ -196,7 +241,7 @@ func takeConnection(h http.Hijacker, t *taking) (net.Conn, *bufio.ReadWriter, er
 		return nil, nil, err
 	}
 	hijacks.ok.Add(1)
-	held := &hijackedConn{Conn: conn}
+	held := &hijackedConn{Conn: conn, leave: leave}
 	// a connection dropped without Close gives its place back when it is
 	// collected: the descriptor has a finalizer of its own
 	runtime.SetFinalizer(held, (*hijackedConn).release)
@@ -236,6 +281,8 @@ type hijackedConn struct {
 	once sync.Once
 	// takes it off the shutdown of its server; nil without one
 	forget func()
+	// gives back the place of its client's address
+	leave func()
 }
 
 func (c *hijackedConn) Close() error {
@@ -246,6 +293,9 @@ func (c *hijackedConn) Close() error {
 func (c *hijackedConn) release() {
 	c.once.Do(func() {
 		hijackedConns.release()
+		if c.leave != nil {
+			c.leave()
+		}
 		if c.forget != nil {
 			c.forget()
 		}
@@ -386,6 +436,10 @@ func (w *recoverWriter) take(t *taking) (net.Conn, *bufio.ReadWriter, error) {
 		// over what a writer above this one said: this one is nearer the
 		// connection, and the body it watched is nearer the connection's
 		t.unread = !w.bodyEnded
+	}
+	if w.req != nil {
+		// the writer nearest the connection says whose request it is
+		t.req = w.req
 	}
 	if t.server == nil && w.req != nil {
 		if srv, _ := w.req.Context().Value(http.ServerContextKey).(*http.Server); srv != nil {
@@ -650,13 +704,14 @@ func copyThrough(w io.Writer, src io.Reader) (int64, error) {
 }
 
 // hijackResults is borgo_hijacks_total, one value a result
-func hijackResults() [6]hijackResult {
-	return [6]hijackResult{
+func hijackResults() [7]hijackResult {
+	return [7]hijackResult{
 		{"ok", hijacks.ok.Load()},
 		{"committed", hijacks.committed.Load()},
 		{"body", hijacks.body.Load()},
 		{"unsupported", hijacks.unsupported.Load()},
 		{"cap", hijacks.capped.Load()},
+		{"client", hijacks.client.Load()},
 		{"shutdown", hijacks.shutdown.Load()},
 	}
 }

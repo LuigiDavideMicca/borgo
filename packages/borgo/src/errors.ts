@@ -32,11 +32,12 @@ export const ERRORS: Record<string, ErrorEntry> = {
   BORGO_E3007: { where: "dev", meaning: "A page's form was posted with no CSRF field." },
   BORGO_E3008: { where: "dev", meaning: "The CSRF field of a page's form does not match the borgo_csrf cookie." },
   BORGO_E3009: { where: "dev", meaning: "A page's form was posted by a page of another origin." },
-  // 31xx: the front's own network. 3101 to 3104: a Go handler that asked for its connection and was refused
+  // 31xx: the front's own network. 3101 to 3105: a Go handler that asked for its connection and was refused
   BORGO_E3101: { where: "handler", meaning: "A handler asked to take its connection after the response had begun." },
   BORGO_E3102: { where: "handler", meaning: "A handler asked to take the connection of a request whose body it had not read to its end." },
   BORGO_E3103: { where: "handler", meaning: "A handler asked to take its connection while the process held BORGO_MAX_HIJACKED of them." },
   BORGO_E3104: { where: "handler", meaning: "A handler asked to take its connection while its server was shutting down." },
+  BORGO_E3105: { where: "handler", meaning: "A handler asked to take its connection while its client address held its share of them." },
   // 3110 to 3119: TLS on the public port
   BORGO_E3110: { where: "boot", meaning: "One of BORGO_TLS_CERT and BORGO_TLS_KEY is set without the other." },
   BORGO_E3111: { where: "boot", meaning: "BORGO_TLS_CERT and BORGO_TLS_KEY cannot be read as a certificate and its private key." },

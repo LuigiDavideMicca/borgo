@@ -93,7 +93,11 @@ func newClientCap(max int64) *clientCap {
 // take reserves a place for the request's client: the function gives it
 // back, once however often it is called. False at the client's limit.
 func (c *clientCap) take(r *http.Request) (func(), bool) {
-	max := c.max.Load()
+	return c.takeUpTo(r, c.max.Load())
+}
+
+// takeUpTo is take against a limit the caller names; none at 0 or below
+func (c *clientCap) takeUpTo(r *http.Request, max int64) (func(), bool) {
 	if max <= 0 {
 		return func() {}, true
 	}

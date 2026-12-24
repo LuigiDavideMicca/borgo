@@ -90,6 +90,10 @@ A Go handler asked to take its connection while the process already held `BORGO_
 
 A Go handler asked to take its connection while its server was shutting down. The server closes what its handlers took as it stops, and a connection taken after that would be one nothing closes. The call returns an error that is `http.ErrServerClosed`; answer the request, or let it end. [Taking the connection](realtime.md#taking-the-connection).
 
+## BORGO_E3105
+
+A Go handler asked to take its connection while the client's address already held its share: a tenth of `BORGO_MAX_HIJACKED` in connections handlers took (100 of the default 1,000), or `BORGO_MAX_CONNECTIONS_PER_CLIENT` with the relay's sockets and the event streams of the same address counted in. The call returns `borgo.ErrTooManyFromClient` and the response can still be answered; answer `429`. Without this bound one address could hold every place under `BORGO_MAX_HIJACKED`. [Taking the connection](realtime.md#taking-the-connection).
+
 ## BORGO_E3110
 
 One of `BORGO_TLS_CERT` and `BORGO_TLS_KEY` is set and the other is not. The two turn TLS on together: one names the certificate chain, the other its private key. Refused at boot, because the alternative is a port served in the clear by a deployment that asked for https. Set both, or neither. [TLS at the front](deploy.md#tls-and-http2-at-the-front).
