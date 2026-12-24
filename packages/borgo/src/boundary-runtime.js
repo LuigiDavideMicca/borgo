@@ -2,8 +2,9 @@
 // entry of each such page by the build (boundaries.ts, boundaryEntrySource), followed by that page's client
 // modules and one call of boot(): no module of its own, no request of its own.
 //
-// The server wrote, around each client component it rendered, <!--~b<n>--> ... <!--~/-->, and in one script
-// self.__b = [[reference, props, slots] ...], the n-th for boundary n. Each boundary is hydrated as a React root
+// The server wrote, around each client component it rendered, <!--~b<n>.<token>--> ... <!--~/-->, and in one script
+// self.__b = [token, [reference, props, slots] ...], the n-th for boundary n. The token is of this render and on
+// every marker that opens (b, s, l): a comment the app's own HTML holds does not have it, and is no marker. Each boundary is hydrated as a React root
 // of its own, on an object that stands for "the nodes between its two comments"; the HTML between boundaries is
 // never described to React. A server child the component was given (a slot) is where the server wrote it,
 // <!--~s<k>--> ... <!--~/-->, or, when the component did not draw it, after the boundary in <!--~l<k>--><template>:
@@ -112,9 +113,9 @@ function Slot({ k }) {
 }
 
 function mount(s, e) {
-  const n = s.data.slice(2);
-  // a number and nothing else: a marker the app's own HTML held must not name a property of the list
-  const record = /^\d+$/.test(n) && self.__b?.[n];
+  const n = s.$k;
+  // a number and nothing else, whatever wrote the marker: never a property of the list
+  const record = /^\d+$/.test(n) && self.__b[n];
   if (!Array.isArray(record)) return;
   s.$r = 1;
   const ref = record[0];
@@ -136,9 +137,13 @@ function scan(from, until) {
   for (let c; (c = walker.nextNode()) && c !== until; ) {
     const d = c.data;
     if (d[0] !== "~") continue;
-    if (d[1] === "l") slots[d.slice(2)] ||= { t: c.nextSibling };
-    else if (d[1] !== "/") open.push(c);
-    else {
+    if (d[1] !== "/") {
+      const [k, t] = d.slice(2).split(".");
+      if (!t || t !== (self.__b || 0)[0]) continue;
+      c.$k = k;
+      if (d[1] === "l") slots[k] ||= { t: c.nextSibling };
+      else open.push(c);
+    } else {
       // the server writes the two comments of a pair under one parent: a closing comment whose parent holds no open
       // marker closes nothing (raw HTML of the app, or a parser that moved it), and what was opened inside is over
       let i = open.length;
@@ -146,7 +151,7 @@ function scan(from, until) {
       if (!i) continue;
       const s = open[i - 1];
       open.length = i - 1;
-      if (s.data[1] === "s") slots[s.data.slice(2)] ||= { s, e: c };
+      if (s.data[1] === "s") slots[s.$k] ||= { s, e: c };
       else if (!s.$r) {
         // directly among a slot's nodes: marked for the root around it, before that root reads them
         const o = open[open.length - 1];

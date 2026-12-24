@@ -461,6 +461,16 @@ export function crossProps(props: unknown, slot: (node: unknown) => [number, unk
   return { wire: Object.keys(wire).length ? wire : undefined, slots, local: out.l as Record<string, unknown> };
 }
 
+// What a document's markers carry after their number, and its script first: 8 characters of 0-9a-z drawn for one
+// render (41 bits). It is not the nonce and is not made from it: a copy kept by the page cache is replayed with
+// another nonce in place of the render's wherever those bytes stand, and a nonce in a comment could be read by
+// markup that cannot run a script. A kept copy keeps its token: what its HTML holds was written before it was drawn
+export function boundaryToken(): string {
+  let token = "";
+  for (const byte of crypto.getRandomValues(new Uint8Array(8))) token += (byte % 36).toString(36);
+  return token;
+}
+
 // One boundary of a document, as the page's script carries it: [reference, props?, slots?], shortest first
 export type BoundaryRecord = [BoundaryRef] | [BoundaryRef, Record<string, unknown>] | [BoundaryRef, Record<string, unknown> | 0, (string | number)[][]];
 

@@ -11,6 +11,7 @@ import {
   boundaryEntrySource,
   boundaryRecord,
   boundaryTable,
+  boundaryToken,
   classifyPages,
   crossProps,
   moduleFacts,
@@ -312,6 +313,18 @@ describe("what crosses a boundary", () => {
     expect(script).not.toContain("\u2029");
     const back = (0, eval)(`(${script})`);
     expect(back[0][1]).toEqual(hostile);
+  });
+});
+
+describe("the token of a document's markers", () => {
+  test("is 8 characters a comment and a script can carry as they are, and another for each render", () => {
+    const drawn = new Set<string>();
+    for (let i = 0; i < 200; i++) {
+      const token = boundaryToken();
+      expect(token).toMatch(/^[0-9a-z]{8}$/);
+      drawn.add(token);
+    }
+    expect(drawn.size).toBe(200);
   });
 });
 

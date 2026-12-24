@@ -56,7 +56,7 @@ import { NOT_FOUND_SHARED_PATH, RENDER_ERRORED_HEADER, isrPolicyTable, notFoundP
 import { THEME_PATH, holdSettings, lookFromCookie, themeFromCookie, themeRules, themeScript, type ThemeSettings } from "./theme";
 import { pageRenderer } from "./ssr-string/index";
 import { rendererSwitches } from "./ssr-string/switches";
-import { boundaryRecord, crossProps, referenceTable, type BoundaryRecord, type BoundaryRef } from "./boundaries";
+import { boundaryRecord, boundaryToken, crossProps, referenceTable, type BoundaryRecord, type BoundaryRef } from "./boundaries";
 import { readBoundaryIndex } from "./boundaries-build";
 import { answerThemePost } from "./theme-server";
 import { overlayHtml } from "./overlay";
@@ -842,9 +842,10 @@ export async function serve({
     // shared copies must know the 200 it drained completed as a fallback
     failed?: { errored: boolean },
   ) => {
-    // the boundaries of this document, in the order the renderer met them: the n-th is <!--~b<n>-->
+    // the boundaries of this document, in the order the renderer met them, after the token its markers carry:
+    // the n-th is <!--~b<n>.<token>-->, from 1
     const bounded = route.module.hydrate === false ? boundaryPages.get(route.file) : undefined;
-    const records: BoundaryRecord[] = [];
+    const records: (string | BoundaryRecord)[] = [];
     return renderDocument(
       req,
       route,
@@ -853,7 +854,7 @@ export async function serve({
       {
         ...renderOptions,
         sharedRender: shared,
-        ...(bounded ? { boundaries: () => (records.length ? { records, entry: bounded.entry, preload: bounded.preload } : null) } : {}),
+        ...(bounded ? { boundaries: () => (records.length > 1 ? { records, entry: bounded.entry, preload: bounded.preload } : null) } : {}),
         ...(failed
           ? {
               onError: (error: unknown) => {
@@ -875,9 +876,12 @@ export async function serve({
               // boundaries waits for it instead, once: rendered by react-dom/server it would answer no click
               await (renderPageStream as unknown as { state: () => Promise<unknown> }).state();
               const table = await bounded.table();
+              const token = boundaryToken();
               records.length = 0;
+              records.push(token);
               layers = {
                 ...layers,
+                token,
                 bound: (type: unknown, props: unknown, slot: (node: unknown) => [number, unknown]) => {
                   if (type === null || (typeof type !== "function" && typeof type !== "object")) return null;
                   const ref = table.get(type);

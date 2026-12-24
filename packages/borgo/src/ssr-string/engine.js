@@ -1224,7 +1224,7 @@ function renderSlot(sl) {
   // server content inside a client component: back to the server layer; context provided by client ancestors stays
   sl.r = true;
   const pLayer = layer, pScope = idScope, pId = treeId, pOv = treeOverflow, pCtx = ctxTop;
-  out += "<!--~s" + sl.k + "-->";
+  out += "<!--~s" + sl.k + (sl.t || "") + "-->";
   lastText = false;
   layer = 1; idScope = null;
   // ...unless the boundary is a root of its own in the browser (layers.bound): a boundary inside these children is
@@ -1255,12 +1255,12 @@ function renderSlot(sl) {
 // comment. useId counts from the boundary as hydrateRoot will, under identifierPrefix "<n>": "_<n>R_<tree>_".
 let boundSlots = null;
 const boundSlot = (node) => {
-  const sl = { k: req.n++, node, r: false, ctx: ctxTop };
+  const sl = { k: req.n++, node, r: false, ctx: ctxTop, t: req.tk };
   (boundSlots ??= []).push(sl);
   return [sl.k, React.createElement(SlotOut, { s: sl })];
 };
 function renderBound(type, r, slots) {
-  out += "<!--~b" + r.n + "-->";
+  out += "<!--~b" + r.n + req.tk + "-->";
   const pLayer = layer, pScope = idScope, pId = treeId, pOv = treeOverflow;
   layer = 2; idScope = r.n + "R_"; treeId = 1; treeOverflow = ""; lastText = false;
   try {
@@ -1272,7 +1272,7 @@ function renderBound(type, r, slots) {
   lastText = false;
   if (slots !== null)
     for (const sl of slots)
-      if (!sl.r) { sl.r = true; out += "<!--~l" + sl.k + "--><template>"; lastText = false; renderNode(sl.node); out += "</template>"; lastText = false; }
+      if (!sl.r) { sl.r = true; out += "<!--~l" + sl.k + sl.t + "--><template>"; lastText = false; renderNode(sl.node); out += "</template>"; lastText = false; }
 }
 const EMPTY_PROPS = {};
 function renderComponent(node, type, props) {
@@ -2201,6 +2201,9 @@ function createRequest(options) {
     // layers: { ref(type) -> client module id | undefined, usesId(id) -> boolean, nav: boolean }
     // layers.bound(type, props, slot) -> null | { n, props }: a client boundary that is a root of its own (renderBound)
     bound: (options && options.layers && options.layers.bound) || null,
+    // layers.token: what this document's markers carry after their number, so that a comment the app's own HTML
+    // holds is not one of them
+    tk: options && options.layers && typeof options.layers.token === "string" && options.layers.token ? "." + options.layers.token : "",
     ref: (options && options.layers && options.layers.ref) || null,
     usesId: (options && options.layers && options.layers.usesId) || null,
     nav: !!(options && options.layers && options.layers.nav),

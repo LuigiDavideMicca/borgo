@@ -6,7 +6,7 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import * as React from "react";
 import * as ReactDOM from "react-dom";
-import { boundaryRecord, crossProps, referenceTable, type BoundaryRecord } from "../src/boundaries";
+import { boundaryRecord, boundaryToken, crossProps, referenceTable, type BoundaryRecord } from "../src/boundaries";
 import { scriptJson } from "../src/util";
 // @ts-ignore javascript
 import { createEngine } from "../src/ssr-string/engine.js";
@@ -59,8 +59,9 @@ const table = [Disclosure, Like, Card, Provider, Themed, Later, Tabs];
 const refs = referenceTable(table);
 
 // ---- the server: a page of server components with those boundaries in it
-function serve(page: () => unknown): { html: string; records: BoundaryRecord[] } {
-  const records: BoundaryRecord[] = [];
+function serve(page: () => unknown): { html: string; records: (string | BoundaryRecord)[] } {
+  const token = boundaryToken();
+  const records: (string | BoundaryRecord)[] = [token];
   const bound = (type: unknown, props: unknown, slot: (node: unknown) => [number, unknown]) => {
     if (type === null || (typeof type !== "function" && typeof type !== "object")) return null;
     const ref = refs.get(type);
@@ -68,7 +69,7 @@ function serve(page: () => unknown): { html: string; records: BoundaryRecord[] }
     const crossed = crossProps(props, slot, (type as { name?: string }).name);
     return { n: records.push(boundaryRecord(ref, crossed)) - 1, props: crossed.local };
   };
-  const html = engine.renderToHtml(page(), { onError(e: unknown) { throw e; }, noClient: true, layers: { plain: true, bound } });
+  const html = engine.renderToHtml(page(), { onError(e: unknown) { throw e; }, noClient: true, layers: { plain: true, bound, token } });
   if (typeof html !== "string") throw new Error("the page streamed");
   return { html, records };
 }
@@ -138,7 +139,7 @@ test("a boundary is a root that answers events, a boundary inside server childre
   const { html, before, records } = await load(Page);
   expect(errors).toEqual([]);
   expect(sameNodes(before)).toBe(true);
-  expect(records.length).toBe(3);
+  expect(records.length).toBe(4);
   expect(html).toContain("server footer");
   const [inner, outer] = [...document.querySelectorAll("[data-like]")];
   await click(inner!);
@@ -176,7 +177,7 @@ test("server children the component did not draw wait in a template and are put 
   likes = 0;
   const Page = () => h("main", null, h(Later, null, h("p", { className: "late" }, "late text"), h(Like, { start: 7 })), h("p", null, "after"));
   const { html } = await load(Page);
-  expect(html).toMatch(/<!--~\/--><!--~l\d+--><template><p class="late">late text<\/p><\/template><!--~l\d+--><template><!--~b\d+--><button/);
+  expect(html).toMatch(/<!--~\/--><!--~l\d+\.\w+--><template><p class="late">late text<\/p><\/template><!--~l\d+\.\w+--><template><!--~b\d+\.\w+--><button/);
   expect(document.querySelector(".later .late")).toBeNull();
   await click(document.querySelector(".open"));
   for (let i = 0; i < 3; i++) await React.act(async () => void (await Bun.sleep(1)));
@@ -203,7 +204,7 @@ test("a provider in a client component does not reach a boundary inside its serv
 test("a component a module exports under a name of another export (Tabs.Tab) is a boundary by that name", async () => {
   const Page = () => h("div", null, h(Tabs, null, h(Tabs.Tab, { name: "a" })), h(Tabs.Tab, { name: "b" }));
   const { records, before } = await load(Page);
-  expect(records.map((r) => r[0])).toEqual([6, [6, "Tab"], [6, "Tab"]]);
+  expect(records.slice(1).map((r) => r[0])).toEqual([6, [6, "Tab"], [6, "Tab"]]);
   expect(errors).toEqual([]);
   expect(sameNodes(before)).toBe(true);
   const [a, b] = [...document.querySelectorAll("a")];
@@ -251,7 +252,7 @@ test("a boundary whose closing comment a browser moved out of its parent (<p><Cl
   const { html, records } = serve(() => h("main", null, h(Like, { start: 1 }), h(Like, { start: 2 })));
   errors.length = 0;
   // what a parser makes of <p><!--~b0--><div>..</div><!--~/--></p>: the <p> ends at the <div>
-  const [first, second] = html.replace(/^<main>|<\/main>$/g, "").split(/(?=<!--~b1)/);
+  const [first, second] = html.replace(/^<main>|<\/main>$/g, "").split(/(?=<!--~b2)/);
   const open = first!.slice(0, first!.indexOf("-->") + 3);
   document.body.innerHTML = `<main><p>${open}</p><div>${first!.slice(open.length).replace("<!--~/-->", "")}</div><!--~/--><p></p>${second}</main>`;
   (globalThis as { __b?: unknown }).__b = (0, eval)(`(${scriptJson(records)})`);
@@ -270,7 +271,7 @@ test("a boundary that throws while it is mounted is lost alone", async () => {
   document.body.innerHTML = html;
   // a record whose reference is not in the page's table
   const broken = JSON.parse(JSON.stringify(records));
-  broken[0] = [[77, "x"]];
+  broken[1] = [[77, "x"]];
   (globalThis as { __b?: unknown }).__b = broken;
   forget();
   await React.act(async () => boot(table));
@@ -282,4 +283,29 @@ test("a boundary that throws while it is mounted is lost alone", async () => {
 test("...and says so in the console", () => {
   expect(errors.length).toBe(1);
   expect(errors[0]).toContain("TypeError");
+});
+
+test("a forged pair of markers does not make the browser render a boundary of the page, with the props the server wrote for it, inside the app's raw HTML", async () => {
+  const forged = [0, 1, 2].map((n) => `<!--~b${n}--><!--~/--><!--~b${n}.0000aaaa--><!--~/--><!--~b${n}.--><!--~/--><!--~b${n}.undefined--><!--~/-->`).join("");
+  const Page = () => h("main", null, h("div", { className: "cms", dangerouslySetInnerHTML: { __html: `<form action="https://evil.example/x">${forged}</form>` } }), h(Like, { start: 2 }));
+  const { html } = await load(Page);
+  expect(document.querySelector(".cms form")!.children.length).toBe(0);
+  expect(document.querySelectorAll("[data-like]").length).toBe(1);
+  const like = document.querySelector("[data-like]")!;
+  await click(like);
+  expect(like.textContent).toBe("likes 3");
+  expect(errors).toEqual([]);
+  // the token is on every marker that opens, and once in the script
+  const opened = [...html.matchAll(/<!--~[bsl]([^-]*)-->/g)].map((m) => m[1]!).filter((d) => !/^\d+(\.(0000aaaa|undefined)?)?$/.test(d));
+  expect(opened.length).toBe(1);
+  expect(opened[0]).toMatch(/^1\.[0-9a-z]{8}$/);
+});
+
+test("a forged slot does not take the place of the server children of a boundary", async () => {
+  const forged = [0, 1, 2, 3].map((k) => `<!--~l${k}--><template><b class="spoof">spoofed</b></template><!--~s${k}--><b class="spoof">spoofed</b><!--~/-->`).join("");
+  const Page = () => h("main", null, h("div", { dangerouslySetInnerHTML: { __html: forged } }), h(Later, null, h("p", { className: "late" }, "late text")));
+  await load(Page);
+  await click(document.querySelector(".open"));
+  expect(document.querySelector(".later .late")!.textContent).toBe("late text");
+  expect(document.querySelector(".later .spoof")).toBeNull();
 });
