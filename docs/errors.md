@@ -134,6 +134,18 @@ A socket of the link could not be bound. Either a process already answers on it 
 
 `BORGO_INTERNAL_KEY_FILE` names a file that holds no usable key: it is missing or is not a regular file, it holds more than one line, the line is shorter than 32 bytes, or `BORGO_INTERNAL_KEY` is set to a different key beside it. The key is what each half checks on every request of the other, the same in both containers: `openssl rand -base64 48 > key`, mounted in both as a secret. At boot each half prints the first eight hex digits of the key's SHA-256, so that two halves holding different keys are read off two log lines. [Two containers](deploy.md#two-containers-the-split).
 
+## BORGO_E3130
+
+`LISTEN_FDS` is set and cannot be followed: it is not a number, it is more than `1` - borgo has one public port and serves one handed socket, so the `.socket` unit has one `ListenStream=` - or the system is Windows, where no service manager hands a process a socket by descriptor. Unset `LISTEN_FDS` and `LISTEN_PID` and the port is opened by the process itself, from `PORT`. [A restart that refuses nobody](deploy.md#a-restart-that-refuses-nobody).
+
+## BORGO_E3131
+
+`LISTEN_FDS` is set, and `LISTEN_PID` does not name this process or one that started it. systemd sets the two for the service it starts; anywhere else they are leftovers - exported in a shell, inherited by a process started by hand - and descriptor 3 here is whatever this process happens to have open, never served on. Under systemd the unit's `ExecStart` is `borgo start` or the binary itself, with no wrapper that daemonises in between. Otherwise unset both.
+
+## BORGO_E3132
+
+The two variables say a socket was handed over as descriptor 3, and what is there is something else: not open, not a socket, not a stream socket, not of the internet family, or not listening. Nothing is served on it. The `.socket` unit wants one `ListenStream=` naming a tcp port (`ListenStream=443`, or `127.0.0.1:3000` behind a proxy); a unix socket, a datagram socket and `Accept=yes` are not what the front serves on.
+
 ## BORGO_E4001
 
 `client.config.ts` is not what the build can read: a key it does not know, `plugins` that is not a list of Bun plugins, a `define` borgo owns, a `shared` package named twice. The message names the key. [Client entries](client-entries.md).

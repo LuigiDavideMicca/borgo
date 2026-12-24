@@ -625,7 +625,7 @@ func serveContext(ctx context.Context, onShutdown func()) error {
 			return err
 		}
 	}
-	ln, err := net.Listen("tcp", srv.Addr)
+	ln, err := listenPublic(srv.Addr)
 	if err != nil {
 		return err
 	}
@@ -845,7 +845,7 @@ func serveFront(ctx context.Context, onShutdown func(), renderer *url.URL, apiPo
 	// loopback only, by address and not by convention: the old topology
 	// bound the api on every interface and called it internal
 	internal.Addr = "127.0.0.1:" + apiPort
-	publicLn, err := net.Listen("tcp", public.Addr)
+	publicLn, err := listenPublic(public.Addr)
 	if err != nil {
 		return err
 	}
@@ -1157,6 +1157,12 @@ func watchParent(pid int) (<-chan struct{}, func()) {
 // internal/stopping, a jobs.Queue among them, all at once and under the one
 // grace: the work a request left behind is given what the request was given
 func shutdownAll(grace time.Duration, servers ...*http.Server) {
+	// a socket the service manager handed over is left first: this process's
+	// copy is closed, what was accepted is served for a moment more, and
+	// what arrives from here on waits in the socket for the next process
+	if h := handed.Load(); h != nil {
+		leaveHanded(h)
+	}
 	var wg sync.WaitGroup
 	for _, srv := range servers {
 		wg.Go(func() { shutdown(srv, grace) })
@@ -1224,6 +1230,9 @@ func CheckEnv() error {
 		return err
 	}
 	if err := linkEnvRefusal(); err != nil {
+		return err
+	}
+	if err := inheritEnvRefusal(); err != nil {
 		return err
 	}
 	if _, err := listenAddr("0"); err != nil {

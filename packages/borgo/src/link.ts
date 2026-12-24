@@ -169,6 +169,17 @@ export function linkStartMode(args: readonly string[], env: Env, platform: Platf
   return { mode: front ? "front" : "render", link };
 }
 
+// systemd's socket activation hands the public socket to the service as
+// descriptor 3 (LISTEN_FDS). The service is `borgo start`, and the front is
+// its child: the child is given the descriptor at the same number, or it
+// would be told of a socket it does not have. The front checks for itself
+// that the process LISTEN_PID names started it, and what the descriptor is
+// (inherit.go). stdin is the spawn's own, as it was.
+export function handedSocketStdio(env: Env, stdin: "inherit" | "ignore" = "ignore", platform = process.platform): { stdio?: ["inherit" | "ignore", "inherit", "inherit", number] } {
+  if (platform === "win32" || !(Number(env.LISTEN_FDS) > 0)) return {};
+  return { stdio: [stdin, "inherit", "inherit", 3] };
+}
+
 // BORGO_FRONT_DOWN_EXIT, in the front's own grammar for BORGO_RENDER_DOWN_EXIT:
 // "90s", "2m", ten seconds or more; unset or 0 is never
 export function frontDownExit(env: Env): number {

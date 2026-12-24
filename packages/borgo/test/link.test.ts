@@ -5,7 +5,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { LINK_API_ORIGIN, claimSocket, frontDownExit, watchFront, internalKeyFromEnv, keyFingerprint, linkFetch, linkFromEnv, linkStartMode } from "../src/link";
+import { LINK_API_ORIGIN, claimSocket, frontDownExit, handedSocketStdio, watchFront, internalKeyFromEnv, keyFingerprint, linkFetch, linkFromEnv, linkStartMode } from "../src/link";
 
 const KEY = "0123456789abcdef0123456789abcdef";
 const made: string[] = [];
@@ -116,6 +116,17 @@ describe("borgo start --front and --render", () => {
   });
   test("several render processes do not share one socket", () => {
     expect(refusal(() => linkStartMode([], { BORGO_LINK_DIR: d(), BORGO_RENDER_PROCESSES: "2" }, anywhere))).toMatch(/BORGO_RENDER_PROCESSES/);
+  });
+});
+
+describe("a socket systemd handed to borgo start", () => {
+  test("is passed on to the front at the number it came with, and only when there is one", () => {
+    expect(handedSocketStdio({}, "ignore", "linux")).toEqual({});
+    expect(handedSocketStdio({ LISTEN_FDS: "0" }, "ignore", "linux")).toEqual({});
+    expect(handedSocketStdio({ LISTEN_FDS: "many" }, "ignore", "linux")).toEqual({});
+    expect(handedSocketStdio({ LISTEN_FDS: "1" }, "ignore", "linux")).toEqual({ stdio: ["ignore", "inherit", "inherit", 3] });
+    expect(handedSocketStdio({ LISTEN_FDS: "1" }, "inherit", "linux")).toEqual({ stdio: ["inherit", "inherit", "inherit", 3] });
+    expect(handedSocketStdio({ LISTEN_FDS: "1" }, "ignore", "win32")).toEqual({});
   });
 });
 

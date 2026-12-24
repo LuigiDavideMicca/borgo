@@ -1010,6 +1010,7 @@ These are borgo's own variables. Your application's variables get the same disci
 | `BORGO_WS_HANDSHAKES_PER_CLIENT` | `1200` | websocket handshakes one client address opens in a minute; the next is answered `429` with `Retry-After`. `0` is no limit |
 | `BORGO_WS_HANDSHAKES_PER_SESSION` | `120` | websocket handshakes one session opens in a minute, from any address; past it `429`. `0` is no limit |
 | `BORGO_RENDER_PROCESSES` | `1` | how many [render services](#more-than-one-core-for-the-pages) `borgo start` runs, 1 to 64 |
+| `LISTEN_FDS`, `LISTEN_PID` | unset | 2.0: systemd's, never set by hand: with a `.socket` unit the front serves on the socket handed over as descriptor 3 and opens no port. [A restart that refuses nobody](#a-restart-that-refuses-nobody) |
 | `BORGO_LINK_DIR` | unset | 2.0: a directory both halves mount, in place of the two loopback ports: the render service listens on `render.sock` in it, the front's internal listener on `api.sock`, both mode `0600`. Refused when it is not an absolute path to a directory, when group or others can write to it, under `borgo dev` and on Windows. [Two containers](#two-containers-the-split) |
 | `BORGO_INTERNAL_KEY_FILE` | unset | 2.0: a file with the key of the link on one line, 32 bytes or more - the same secret in both containers of a split. A different key in `BORGO_INTERNAL_KEY` beside it is refused |
 | `BORGO_FRONT_DOWN_EXIT` | never | 2.0, render service: a duration, `90s`: with `borgo start --render`, the process exits when the front's socket has not answered for that long |
@@ -1035,7 +1036,34 @@ Four more exist for the build, not the runtime: `BORGO_SOURCEMAP=1` asks a produ
 
 **A rebuild is not a redeploy: restart the process after one.** `borgo start` resolves the document and the built asset names *once, at boot* — `index.html` is read into the shell it serves and the hashed filenames come from the record that build wrote — and neither is consulted again. Run `bun run build` (or `borgo build`) while a `borgo start` is live and the running process keeps serving the old document, naming chunks the finished build has already swept from `public/assets`; the new bytes are on disk and nothing is using them. Restart it and the boot reads both afresh. The reverse case is handled for you: a `borgo start` that finds no route manifest, a build that did not finish, or a file the build recorded that is missing from `public/assets`, empty, or of another length than recorded, builds before it serves and prints on stdout the cause it verified and how long the build took. So does one that finds assets left by `borgo dev` or `borgo export`, which are unfit to serve for different reasons. The check covers every chunk the record names, not only the entries.
 
-For a redeploy with no dropped requests, run two instances and switch the proxy between them:
+### A restart that refuses nobody
+
+Since 2.0, on one box under systemd, the public socket can be systemd's instead of the process's. A `.socket` unit opens it and hands it to the service; the socket stays open while the service restarts, and connections that arrive in between wait in its queue instead of being refused:
+
+```ini
+# /etc/systemd/system/borgo.socket
+[Socket]
+ListenStream=3000
+[Install]
+WantedBy=sockets.target
+```
+
+```ini
+# /etc/systemd/system/borgo.service - as the systemd section above writes it, plus:
+[Unit]
+Requires=borgo.socket
+After=borgo.socket
+```
+
+`systemctl enable --now borgo.socket`, and from then on `systemctl restart borgo` drops no connection. Nothing is configured in borgo: systemd sets `LISTEN_FDS=1` and `LISTEN_PID`, the front finds the socket as descriptor 3 and serves on it in place of opening `PORT` - `PORT` and `BORGO_HOST` are then not read, the address is the unit's - and `borgo start` passes the descriptor on to the front it starts. TLS at the front works on it as on a port of its own.
+
+What the front checks before it serves on a descriptor it did not open: that `LISTEN_PID` names this process or the `borgo start` that started it ([`BORGO_E3131`](errors.md#borgo_e3131)), that there is exactly one ([`BORGO_E3130`](errors.md#borgo_e3130)), and that descriptor 3 is a socket, a stream socket, tcp, and listening ([`BORGO_E3132`](errors.md#borgo_e3132)). Anything else refuses the startup: a port is never opened beside a socket that was asked for and could not be used.
+
+On the way out the order changes: after `BORGO_SHUTDOWN_DELAY` the front closes its copy of the listener, serves what it had already accepted for 100 ms more, and only then shuts down. Without the wait, a connection accepted a moment before the shutdown has its request read a moment after and is closed unanswered - one to seven requests per restart when measured, none in five runs with it. On a port of the process's own the order is as before: closing that listener early would refuse exactly the connections that, on a handed socket, wait for the successor.
+
+Limits: Linux with systemd (or anything that speaks its protocol); one socket; a request the old process is still answering when `BORGO_SHUTDOWN_TIMEOUT` ends is cut as before; and a websocket or an event stream is closed by the restart and reconnects to the new process - what is not refused is the connection that arrives during it. Two services started on one socket by mistake both accept on it, and nothing in either can tell.
+
+For a redeploy with no dropped requests on anything else, run two instances and switch the proxy between them:
 
 ```bash
 # start the new version on a second port

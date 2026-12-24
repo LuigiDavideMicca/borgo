@@ -513,6 +513,10 @@ A country is a fact about the visitor that the visitor must not be able to choos
 
 The front and the render service trust each other completely: the front states the session, the visitor's address and the scheme, and the render service believes them. What keeps a third party out of that conversation is, by default, loopback and a key minted per boot. With [`BORGO_LINK_DIR`](deploy.md#two-containers-the-split) it is a directory: two sockets of mode `0600` in a directory nobody else can write to, and a key from a secret file. Anyone who can open the two sockets *and* holds the key can ask the render service for any page as any session, so: mount the directory in the two containers only, run both as one user that nothing else runs as, and treat the key file as you treat `SESSION_SECRET`. The key is compared in constant time on every request in both directions, a request without it is answered `403` and logged, and neither half ever prints the key - only its fingerprint.
 
+## A socket handed over by systemd
+
+With a `.socket` unit the front [serves on a descriptor it did not open](deploy.md#a-restart-that-refuses-nobody). `LISTEN_FDS` and `LISTEN_PID` are only environment, so they are not believed on their own: the process named must be this one or the `borgo start` that started it, and descriptor 3 must be a listening tcp socket - by `fstat`, `SO_TYPE`, the address family and `SO_ACCEPTCONN` - or the startup is refused. The descriptor is marked close-on-exec, so nothing the app starts inherits the public port.
+
 ## TLS at the front
 
 With [`BORGO_TLS_CERT` and `BORGO_TLS_KEY`](deploy.md#tls-and-http2-at-the-front) set the front terminates TLS itself. What that means for this page:

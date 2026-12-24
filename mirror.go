@@ -1078,7 +1078,7 @@ func serveMirror(ctx context.Context, onShutdown func(), cfg *mirrorConfig, grac
 	if err != nil {
 		return fmt.Errorf("borgo: %s: %w", mirrorCacheDirEnv, err)
 	}
-	publicLn, err := net.Listen("tcp", public.Addr)
+	publicLn, err := listenPublic(public.Addr)
 	if err != nil {
 		return err
 	}

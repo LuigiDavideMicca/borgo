@@ -189,6 +189,8 @@ switch (command) {
         stdout: "inherit",
         stderr: "inherit",
         stdin: "inherit",
+        // a socket systemd handed this command goes on to the one that serves on it
+        ...(await import("./link")).handedSocketStdio(process.env, "inherit"),
         env: {
           ...outside,
           ...startEnv(process.env),
@@ -222,7 +224,7 @@ switch (command) {
     // verifiers of that fix)
     // one half alone, for a deployment that runs the two in two containers
     // joined by BORGO_LINK_DIR (link.ts); neither flag is the whole app
-    const { frontDownExit, linkStartMode, watchFront } = await import("./link");
+    const { frontDownExit, handedSocketStdio, linkStartMode, watchFront } = await import("./link");
     let half: ReturnType<typeof linkStartMode>;
     let frontGone = 0;
     try {
@@ -241,7 +243,7 @@ switch (command) {
         process.exit(1);
       }
       const { BORGO_RENDER: _render, BORGO_RENDER_PORT: _port, BORGO_RENDER_URL: _url, ...frontEnv } = process.env;
-      const front = Bun.spawn([bin], { stdout: "inherit", stderr: "inherit", env: frontEnv });
+      const front = Bun.spawn([bin], { stdout: "inherit", stderr: "inherit", ...handedSocketStdio(process.env), env: frontEnv });
       for (const signal of ["SIGINT", "SIGTERM"] as const) process.on(signal, () => front.kill(signal));
       process.exit(await front.exited);
     }
@@ -376,6 +378,7 @@ switch (command) {
       apiProc = Bun.spawn([bin], {
         stdout: "inherit",
         stderr: "inherit",
+        ...handedSocketStdio(process.env),
         env: {
           ...withoutRenderEnv(process.env),
           ...goFrontEnv(topology),
