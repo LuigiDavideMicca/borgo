@@ -540,11 +540,15 @@ func (h *wsRelay) cutAt(topics []string) {
 // topic its socket held (M1 of the security review). A socket with no session
 // is "nobody", which is every such socket: for it, and past the bound of
 // readers remembered, the topics are cut as before. Called with mu held
-func (h *wsRelay) revoke(who string, topics []string) {
+//
+// It returns whether the topics were cut, which is what the other instances
+// are told. topics is nil for a reader another instance closed: past the
+// bound there is nothing narrower left than every history
+func (h *wsRelay) revoke(who string, topics []string) (cut bool) {
 	k := &h.keeper
 	if len(k.kept) == 0 {
 		// no history, so no token that names one
-		return
+		return false
 	}
 	now := h.markNow()
 	// a reader whose last token has ended needs no mark
@@ -560,14 +564,22 @@ func (h *wsRelay) revoke(who string, topics []string) {
 		if who != "" && who != readerNobody {
 			keepStats.widened.Add(1)
 		}
+		if topics == nil {
+			for _, t := range k.kept {
+				t.gen++
+				h.emptyHistory(t)
+			}
+			return true
+		}
 		h.cutAt(topics)
-		return
+		return true
 	}
 	if k.revoked == nil {
 		k.revoked = map[string]int64{}
 	}
 	k.revoked[who] = now
 	k.revocations = append(k.revocations, revocation{who, now})
+	return false
 }
 
 // markNow is the moment of a revocation: after every token given so far
@@ -605,15 +617,26 @@ func (h *wsRelay) issueNow() time.Time {
 // As after Disconnect, a handshake in flight is sent back to dial again and
 // be judged afresh. A topic nothing keeps, or with no history, is passed
 // over. Without a relay in the process it does nothing.
-func Forget(topics ...string) {
+//
+// The cut is of this process. With more than one instance, FanOutForget
+// hands it to the app's bus and DeliverForget makes it in the others; the
+// error is the bus's, and the cut holds here whatever it says. Without a bus
+// a reader that another instance gave its token to resumes there.
+func Forget(topics ...string) error {
 	h := processRelay.Load()
-	if h == nil {
-		return
+	if h == nil || len(topics) == 0 {
+		return nil
 	}
 	h.mu.Lock()
-	defer h.mu.Unlock()
 	wsJudged.Add(1)
 	h.cutAt(topics)
+	h.mu.Unlock()
+	// here first, and then the other instances: the bus is not asked under
+	// the relay's lock, and what it fails to carry is still revoked here
+	if err := h.tell(revoked{topics: topics}); err != nil {
+		return fmt.Errorf("borgo.Forget: revoked in this process, and borgo.FanOutForget could not tell the other instances: %w", err)
+	}
+	return nil
 }
 
 // how often the histories are looked over for what has aged out
@@ -780,8 +803,12 @@ func readResume(key []byte, purpose, topic, entry, identity string, now time.Tim
 	return claim
 }
 
-// the reader of every socket with no session
-const readerNobody = "nobody"
+// the reader of every socket with no session, and what the name of every
+// other begins with
+const (
+	readerNobody = "nobody"
+	readerPrefix = "reader:"
+)
 
 // resumeIdentity is who a token is given to: the session this request
 // carries, as the handshake's checks read it - the signed cookie itself,
@@ -800,7 +827,7 @@ func resumeIdentity(data []byte, ok bool, payload string, signed bool) string {
 	default:
 		sum = sha256.Sum256(append([]byte("session:"), data...))
 	}
-	return "reader:" + string(sum[:])
+	return readerPrefix + string(sum[:])
 }
 
 // wsResumes reads the resume= pair of a handshake: one entry for each topic,

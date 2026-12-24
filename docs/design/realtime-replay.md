@@ -108,6 +108,8 @@ As built, three things were found while building and closed:
 
 **More than one instance.** Each instance numbers and keeps what it delivers, under its own epoch. A client that reconnects to the instance it left recovers; one that lands on another gets `recovered: false` and refetches. Correct everywhere, useful where reconnects come back to the same instance. Option B is what makes it hold across instances.
 
+As built after the security review (M3): "correct everywhere" did not hold for a revocation. `Forget` and the revocation of a `Disconnect` reached one process, and a member removed through instance A kept the token instance B had given. `borgo.FanOutForget` and `borgo.DeliverForget` are the two ends of `FanOut` and `Deliver` for a revocation: topic names and reader hashes, made here first and handed to the app's bus after, the sender passing its own message over. Without a bus the limit stands, and [more than one instance](../more-than-one-instance.md#revocations-fanoutforget-and-deliverforget) says so.
+
 **What breaks from 1.x.** No topic is kept unless `Keep` names it, and `onOpen` gains a field. As built, one thing: the event name `__joined` is the relay's own, and `borgo upgrade` names each line of an app that writes it (`2.0/realtime-joined`). Upgrading line: *"`borgo.Keep` gives a topic a numbered history; a subscription with `resume: true` is told at each reconnect whether it recovered what it missed. Topics that are not kept, and subscriptions that do not ask, are byte for byte as before."*
 
 ### B: A, with the history in a store — durable across restarts, one order across instances

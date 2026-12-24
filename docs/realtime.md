@@ -286,6 +286,8 @@ borgo.Disconnect(func(me Me, _ []string) bool { return me.UserID == user })
 borgo.Forget("room:" + room)
 ```
 
+Both are of the process they run in. Behind several instances a revocation has to reach the one that gave the token: [`borgo.FanOutForget` and `borgo.DeliverForget`](more-than-one-instance.md#revocations-fanoutforget-and-deliverforget) carry it over the app's bus, and without a bus it does not get there.
+
 An app whose `CanSubscribe` reads something else than borgo's session - a header, a token of its own - has one reader as far as a token can tell, "nobody": there, a position is bounded by when its token was given and by `Forget`, and not by who presents it.
 
 Whatever is wrong with a resume - a token that is not this reader's, a position too old, another epoch, a cut, something that does not read as a position at all - the answer is the same word, `recovered: false`, and nothing after it. A client is never told why; `/metrics` is.

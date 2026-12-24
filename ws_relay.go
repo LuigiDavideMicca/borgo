@@ -51,6 +51,8 @@ type wsRelayOptions struct {
 type wsRelay struct {
 	opts   wsRelayOptions
 	window time.Duration
+	// this instance among the others, in a revocation handed to a bus
+	id string
 
 	// mu also orders the fan-out: every subscriber of a topic sees its events
 	// in one order, as bun's single thread gave them. Held through a publish,
@@ -99,6 +101,7 @@ func newWSRelay(opts wsRelayOptions) *wsRelay {
 	return &wsRelay{
 		opts:    opts,
 		window:  wsCountWindow,
+		id:      newEpoch(),
 		topics:  map[string]map[*wsConn]struct{}{},
 		changed: map[string]struct{}{},
 		members: map[*wsConn]wsMember{},
@@ -487,6 +490,7 @@ func (h *wsRelay) disconnect(match func(session json.RawMessage, topics []string
 	}
 	h.mu.Unlock()
 	n := 0
+	var told revoked
 	for c, m := range members {
 		if match(m.session, m.topics) {
 			c.close(wsCloseTryAgainLater, wsDialAgain)
@@ -494,7 +498,11 @@ func (h *wsRelay) disconnect(match func(session json.RawMessage, topics []string
 			// is let back in starts from the present. The others on its topics
 			// are not touched
 			h.mu.Lock()
-			h.revoke(m.who, m.topics)
+			if h.revoke(m.who, m.topics) {
+				told.topics = append(told.topics, m.topics...)
+			} else if m.who != "" {
+				told.readers = append(told.readers, m.who)
+			}
 			h.mu.Unlock()
 			// out of the relay now, not when the peer answers the close: a
 			// peer that never answers used to hold its topics, and its place
@@ -502,6 +510,12 @@ func (h *wsRelay) disconnect(match func(session json.RawMessage, topics []string
 			h.leave(c)
 			n++
 		}
+	}
+	// the other instances revoke what this one did, when there is a bus
+	slices.Sort(told.topics)
+	told.topics = slices.Compact(told.topics)
+	if err := h.tell(told); err != nil {
+		sayForgetNotTold(err)
 	}
 	return n
 }
