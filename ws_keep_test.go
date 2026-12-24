@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unsafe"
@@ -737,8 +738,7 @@ func TestNoResumeCrossesADisconnect(t *testing.T) {
 // Disconnect sees the sockets that are open. A member taken out while its
 // socket was down - a phone in a tunnel - holds a token and no socket to
 // close: Forget is the cut made by name, for the topics the change touches.
-// Let back in later, that member reads nothing of the time it was out, and a
-// handshake in flight when Forget runs is sent back to be judged again
+// Let back in later, that member reads nothing of the time it was out
 func TestForgetCutsTheHistoryOfAMemberWhoseSocketWasDown(t *testing.T) {
 	resetTopicChecks(t)
 	t.Setenv("SESSION_SECRET", checkSecret)
@@ -763,11 +763,7 @@ func TestForgetCutsTheHistoryOfAMemberWhoseSocketWasDown(t *testing.T) {
 	if n := Disconnect(func(s testSession, _ []string) bool { return s.User == "eve" }); n != 0 {
 		t.Fatalf("closed %d", n)
 	}
-	judged := wsJudged.Load()
 	Forget("room:1", "room:never", "plain")
-	if wsJudged.Load() == judged {
-		t.Fatal("a handshake in flight is not sent back to be judged again")
-	}
 	pushN(t, relay, "room:1", 2)
 	pushN(t, relay, "room:2", 2)
 	q := as("topics=room:1,room:2&resume=" + at(2, one) + "," + at(2, two))
@@ -2062,4 +2058,84 @@ func TestAnOpenSocketIsGivenAFreshTokenBeforeItsOwnEnds(t *testing.T) {
 		defer relay.mu.Unlock()
 		return relay.keeper.renewals.Len() == 0
 	}, "the sockets that left to be forgotten")
+}
+
+// L7 of the security review: Forget sent back every handshake in flight in
+// the process, whatever it asked for, as Disconnect does. Where a user can
+// make the app call it - leaving and joining an open room - that user held
+// off every new socket of the app. A handshake is sent back to be judged
+// again when it asks for a topic that was forgotten while it was being
+// judged, and no other is
+func TestForgetSendsBackOnlyTheHandshakesOfTheTopicsItNames(t *testing.T) {
+	resetTopicChecks(t)
+	keepOnly(t, "room:*")
+	entered := make(chan string, 8)
+	var gate atomic.Pointer[chan struct{}]
+	hold := func() chan struct{} {
+		release := make(chan struct{})
+		gate.Store(&release)
+		return release
+	}
+	release := hold()
+	CanSubscribe(func(_ *http.Request, topic string) bool {
+		entered <- topic
+		<-*gate.Load()
+		return true
+	})
+	relay, base := startRelay(t, func(r *wsRelay) { r.opts.dev = false })
+	withProcessRelay(t, relay)
+	// each is begun, and held at the check of its first topic
+	dial := func(query, first string) chan *wsPeer {
+		done := make(chan *wsPeer, 1)
+		go func() { done <- joinRelay(t, base, query) }()
+		for {
+			select {
+			case topic := <-entered:
+				if topic == first {
+					return done
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatal("a handshake never reached its check")
+			}
+		}
+	}
+	other := dial("topics=room:other&resume=0", "room:other")
+	named := dial("topics=room:2,room:1&resume=0,0", "room:2")
+	unkept := dial("topics=plain", "plain")
+	judged := wsJudged.Load()
+	if err := Forget("room:1", "plain"); err != nil {
+		t.Fatal(err)
+	}
+	if wsJudged.Load() != judged {
+		t.Fatal("Forget sent back every handshake in flight, as a Disconnect does")
+	}
+	close(release)
+	await := func(done chan *wsPeer) *wsPeer {
+		select {
+		case p := <-done:
+			return p
+		case <-time.After(3 * time.Second):
+			t.Fatal("a handshake never finished")
+			return nil
+		}
+	}
+	// the handshake of a topic nobody forgot is let in on the answer it has
+	await(other).joined("room:other")
+	// the ones that asked for a forgotten topic are judged again: the answer
+	// they hold may be of before the change Forget was called for
+	await(named).closed(wsCloseTryAgainLater, "dial again", time.Second)
+	await(unkept).closed(wsCloseTryAgainLater, "dial again", time.Second)
+	// and one that begins after the Forget is not sent back by it
+	back := joinRelay(t, base, "topics=room:1&resume=0")
+	back.joined("room:1")
+
+	// more Forgets than are remembered while one handshake is judged: it
+	// cannot be told what they named, and is judged again
+	release = hold()
+	late := dial("topics=room:late&resume=0", "room:late")
+	for i := 0; i <= forgetsRemembered; i++ {
+		Forget(fmt.Sprintf("room:x%d", i))
+	}
+	close(release)
+	await(late).closed(wsCloseTryAgainLater, "dial again", time.Second)
 }

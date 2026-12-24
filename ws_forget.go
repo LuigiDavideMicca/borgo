@@ -26,6 +26,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"slices"
 	"strings"
 	"sync/atomic"
 )
@@ -92,6 +93,52 @@ func readForget(cut json.RawMessage) (m forgetMessage, readers []string, err err
 
 const forgetMessageVersion = 1
 
+// how many Forgets a handshake can be judged across and still be told what
+// they named, and how many topics of one are remembered by name
+const (
+	forgetsRemembered = 64
+	forgetTopicsNamed = 64
+)
+
+// noteForget remembers that these topics were forgotten, for the handshakes
+// being judged now: one that asks for any of them holds an answer of
+// CanSubscribe that may be of before the change, and is sent back to be
+// judged again. Only those - counted with the Disconnects, every Forget sent
+// back every handshake of the process, and a user who could make the app
+// call it held off all of its new sockets (L7 of the security review).
+// Called with mu held
+func (h *wsRelay) noteForget(topics []string) {
+	serial := h.forgets.Load() + 1
+	named := []string(nil)
+	if len(topics) <= forgetTopicsNamed {
+		named = slices.Clone(topics)
+	}
+	h.forgotten[serial%forgetsRemembered] = named
+	h.forgets.Store(serial)
+}
+
+// forgottenSince is whether a Forget since the count seen named one of these
+// topics - or may have: more Forgets than are remembered, or one of more
+// topics than are named. Called with mu held
+func (h *wsRelay) forgottenSince(seen uint64, topics []string) bool {
+	now := h.forgets.Load()
+	if now-seen > forgetsRemembered {
+		return true
+	}
+	for serial := seen + 1; serial <= now; serial++ {
+		named := h.forgotten[serial%forgetsRemembered]
+		if named == nil {
+			return true
+		}
+		for _, topic := range named {
+			if slices.Contains(topics, topic) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // what one message names at most, in bytes: a Postgres NOTIFY carries fewer
 // than 8,000, and a name written as json can be longer than it is
 const forgetMessageMost = 2500
@@ -121,7 +168,7 @@ func (h *wsRelay) forget(from string, topics, readers []string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if len(topics) > 0 {
-		wsJudged.Add(1)
+		h.noteForget(topics)
 		h.cutAt(topics)
 	}
 	for _, who := range readers {

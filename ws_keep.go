@@ -665,9 +665,11 @@ func (h *wsRelay) issueNow() time.Time {
 //	borgo.Disconnect(func(me Me, _ []string) bool { return me.UserID == user })
 //	borgo.Forget("room:" + room)
 //
-// As after Disconnect, a handshake in flight is sent back to dial again and
-// be judged afresh. A topic nothing keeps, or with no history, is passed
-// over. Without a relay in the process it does nothing.
+// A handshake that is being judged when Forget runs, and asks for one of
+// the topics named, is sent back to dial again and be judged afresh, as
+// after a Disconnect; the others are not touched. A topic nothing keeps, or
+// with no history, has nothing to cut. Without a relay in the process it
+// does nothing.
 //
 // The cut is of this process. With more than one instance, FanOutForget
 // hands it to the app's bus and DeliverForget makes it in the others; the
@@ -679,7 +681,7 @@ func Forget(topics ...string) error {
 		return nil
 	}
 	h.mu.Lock()
-	wsJudged.Add(1)
+	h.noteForget(topics)
 	h.cutAt(topics)
 	h.mu.Unlock()
 	// here first, and then the other instances: the bus is not asked under

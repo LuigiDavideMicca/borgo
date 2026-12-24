@@ -68,6 +68,10 @@ type wsRelay struct {
 	windows map[string]*wsWindow
 	// the histories of the topics borgo.Keep names: ws_keep.go
 	keeper keeper
+	// how many Forgets there were, and what the latest named: ws_forget.go.
+	// The count is written with mu held and read anywhere
+	forgets   atomic.Uint64
+	forgotten [forgetsRemembered][]string
 }
 
 // wsJudged counts the Disconnect calls, so a handshake that was checked
@@ -249,7 +253,7 @@ func (h *wsRelay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// relay: Serve's chain puts this on every request, an embedder's need
 	// not, and 32 topics were 32 reads of the store behind CheckSession
 	// (found by the verifier of the phase)
-	judged := wsJudged.Load()
+	judged, forgets := wsJudged.Load(), h.forgets.Load()
 	r = ensureSessionOnce(r)
 	handshake := wsHandshakeRefusal(r)
 	if why := wsOriginRefusal(r, h.opts.trusted, h.opts.allowNoOrigin); why != "" {
@@ -396,7 +400,7 @@ func (h *wsRelay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// began: its checks may have read the side of a change that call was
 	// made to revoke, so it is sent back to dial again and be judged afresh.
 	// One pass of checks per handshake, however many Disconnects there are
-	if !h.joinIfJudged(c, r, topics, judged, claims, who) {
+	if !h.joinIfJudged(c, r, topics, judged, forgets, claims, who) {
 		c.close(wsCloseTryAgainLater, wsDialAgain)
 		c.serve(nil, nil)
 		return
@@ -435,13 +439,17 @@ func (h *wsRelay) upgrade(w http.ResponseWriter, r *http.Request) *wsConn {
 
 // joinIfJudged joins the socket unless a Disconnect ran since judged was
 // read, or since the session was: the answer may be one a middleware in
-// front of the relay took before the handshake began
-func (h *wsRelay) joinIfJudged(c *wsConn, r *http.Request, topics []string, judged uint64, claims []resumeClaim, who string) bool {
+// front of the relay took before the handshake began. Or unless a Forget
+// since named one of its topics
+func (h *wsRelay) joinIfJudged(c *wsConn, r *http.Request, topics []string, judged, forgets uint64, claims []resumeClaim, who string) bool {
 	session, _ := sessionData(r)
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	now := wsJudged.Load()
 	if read, shared := sessionReadAt(r); now != judged || (shared && read != now) {
+		return false
+	}
+	if h.forgets.Load() != forgets && h.forgottenSince(forgets, topics) {
 		return false
 	}
 	var asks []string

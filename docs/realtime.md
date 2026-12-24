@@ -286,6 +286,8 @@ borgo.Disconnect(func(me Me, _ []string) bool { return me.UserID == user })
 borgo.Forget("room:" + room)
 ```
 
+`Forget` is narrower than `Disconnect` towards the handshakes being judged while it runs: one that asks for a topic it names is sent back to dial again, since the answer it holds may be of before the change, and every other handshake of the process is let in as if nothing had happened. So a `Forget` an ordinary user can cause - leaving an open room - delays nobody outside that room.
+
 Both are of the process they run in. Behind several instances a revocation has to reach the one that gave the token: [`borgo.FanOutForget` and `borgo.DeliverForget`](more-than-one-instance.md#revocations-fanoutforget-and-deliverforget) carry it over the app's bus, and without a bus it does not get there.
 
 An app whose `CanSubscribe` reads something else than borgo's session - a header, a token of its own - has one reader as far as a token can tell, "nobody": there, a position is bounded by when its token was given and by `Forget`, and not by who presents it. Two things follow for such an app, and for no other:
