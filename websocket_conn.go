@@ -135,7 +135,9 @@ func newWSConn(conn net.Conn, src io.Reader) *wsConn {
 // socket. The 101 carries the security headers from here: it is written to
 // the hijacked socket, past every wrapper that adds them to a response.
 func wsUpgrade(w http.ResponseWriter, r *http.Request, security *securityConfig) (*wsConn, error) {
-	conn, brw, err := http.NewResponseController(w).Hijack()
+	// by the guard every writer has (hijack.go), as the relay's own: counted
+	// against BORGO_MAX_SOCKETS and not against BORGO_MAX_HIJACKED
+	conn, brw, err := takeBelow(w, &taking{relay: true})
 	if err != nil {
 		// nothing was written: the caller still holds a response it can answer
 		return nil, fmt.Errorf("%w: %v", errWSNotHijacked, err)

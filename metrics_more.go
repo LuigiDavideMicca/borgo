@@ -122,6 +122,12 @@ func renderGauges() string {
 	gauge("borgo_websocket_connections_max", "BORGO_MAX_SOCKETS, 0 for no limit", wsSockets.max.Load())
 	gauge("borgo_event_streams", "event streams borgo.SSE holds", sseStreams.held.Load())
 	gauge("borgo_event_streams_max", "BORGO_MAX_STREAMS, 0 for no limit", sseStreams.max.Load())
+	gauge("borgo_hijacked_connections", "connections handlers took and have not closed", hijackedConns.held.Load())
+	gauge("borgo_hijacked_connections_max", "BORGO_MAX_HIJACKED, 0 for no limit", hijackedConns.max.Load())
+	fmt.Fprint(&b, "# HELP borgo_hijacks_total attempts of a handler to take its connection, by how each ended\n# TYPE borgo_hijacks_total counter\n")
+	for _, r := range hijackResults() {
+		fmt.Fprintf(&b, "borgo_hijacks_total{result=%q} %d\n", r.result, r.n)
+	}
 	counter("borgo_panics_total", "handlers that panicked and were answered 500", panicsTotal.Load())
 	gauge("borgo_api_requests_in_flight", "api requests counted against BORGO_MAX_INFLIGHT", guardServing.Load())
 	counter("borgo_overload_refusals_total", "api requests answered 503 past BORGO_MAX_INFLIGHT", overloadsTotal.Load())

@@ -102,6 +102,7 @@ type progressWriter struct {
 	timeout time.Duration
 	// decided at the first commit: an event stream keeps its own deadlines
 	decided, stream bool
+	taken           bool // the connection was taken: hijack.go
 }
 
 func (p *progressWriter) progress() {
@@ -131,6 +132,9 @@ func (p *progressWriter) Write(b []byte) (int, error) {
 }
 
 func (p *progressWriter) FlushError() error {
+	if p.taken {
+		return http.ErrHijacked
+	}
 	p.progress()
 	return http.NewResponseController(p.ResponseWriter).Flush()
 }
@@ -138,7 +142,7 @@ func (p *progressWriter) FlushError() error {
 func (p *progressWriter) Flush() { p.FlushError() }
 
 // ResponseController reaches the connection through here: SetReadDeadline,
-// Hijack for a websocket, EnableFullDuplex
+// EnableFullDuplex. Hijack has a method of its own: hijack.go
 func (p *progressWriter) Unwrap() http.ResponseWriter { return p.ResponseWriter }
 
 // defaultMaxBodiesPerClient is BORGO_MAX_BODIES_PER_CLIENT's default: how

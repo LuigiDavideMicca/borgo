@@ -285,5 +285,10 @@ func accessRecord(r *http.Request, label *routeLabel, names *pathNames, status i
 	if label.redirect != "" {
 		attrs = append(attrs, slog.String("redirect", label.redirect))
 	}
+	if label.hijacked {
+		// the handler took the connection: the status is what it became, the
+		// bytes and the time are of the request, not of what followed
+		attrs = append(attrs, slog.Bool("hijacked", true))
+	}
 	slog.LogAttrs(r.Context(), slog.LevelInfo, "request", attrs...)
 }

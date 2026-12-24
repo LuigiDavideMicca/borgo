@@ -5,8 +5,9 @@
 export type ErrorEntry = {
   // one line: what went wrong, not how it is worded today
   meaning: string;
-  // where it is raised: build, boot, dev, doctor, codegen
-  where: "build" | "boot" | "dev" | "doctor" | "codegen" | "cli" | "render";
+  // where it is raised: build, boot, dev, doctor, codegen; handler is a call
+  // of a Go handler that was answered with an error
+  where: "build" | "boot" | "dev" | "doctor" | "codegen" | "cli" | "render" | "handler";
 };
 
 export const ERRORS: Record<string, ErrorEntry> = {
@@ -111,6 +112,11 @@ export const ERRORS: Record<string, ErrorEntry> = {
   BORGO_E8016: { where: "cli", meaning: "The compose file mounts a folder beside itself for writing, which a release folder would lose." },
   BORGO_E8017: { where: "cli", meaning: "The folder of a push already holds a deployment this command did not make." },
   BORGO_E8018: { where: "cli", meaning: "The lock of a running push was removed under it." },
+  // 9xxx: a Go handler that asked for its connection and was refused
+  BORGO_E9001: { where: "handler", meaning: "A handler asked to take its connection after the response had begun." },
+  BORGO_E9002: { where: "handler", meaning: "A handler asked to take the connection of a request whose body it had not read to its end." },
+  BORGO_E9003: { where: "handler", meaning: "A handler asked to take its connection while the process held BORGO_MAX_HIJACKED of them." },
+  BORGO_E9004: { where: "handler", meaning: "A handler asked to take its connection while its server was shutting down." },
 };
 
 export const ERROR_DOCS = "errors.md";

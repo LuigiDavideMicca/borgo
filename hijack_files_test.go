@@ -1,0 +1,396 @@
+package borgo
+
+import (
+	"bytes"
+	"compress/gzip"
+	"context"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+// A file through borgo's writers: handed to the writer underneath only where
+// the gzip writer has stepped aside, never past the declared length, and the
+// same bytes on the wire as a handler with no writer around it.
+
+func fileOfBytes(t *testing.T, n int) (string, []byte) {
+	t.Helper()
+	content := make([]byte, n)
+	for i := range content {
+		content[i] = byte('a' + i%23)
+	}
+	name := filepath.Join(t.TempDir(), "download.bin")
+	if err := os.WriteFile(name, content, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return name, content
+}
+
+// kernelRecorder stands where the connection's writer does and says what it
+// was handed: the test's sendfile
+type kernelRecorder struct {
+	*httptest.ResponseRecorder
+	handed []string
+}
+
+func (k *kernelRecorder) ReadFrom(src io.Reader) (int64, error) {
+	said := fmt.Sprintf("%T", src)
+	if lr, ok := src.(*io.LimitedReader); ok {
+		said = fmt.Sprintf("%d of %T", lr.N, lr.R)
+	}
+	k.handed = append(k.handed, said)
+	return io.Copy(k.ResponseRecorder.Body, src)
+}
+
+// plainRecorder has no ReadFrom, as an HTTP/2 stream has none
+type plainRecorder struct{ http.ResponseWriter }
+
+func TestTheKernelPathIsTakenOnlyWhereGzipSteppedAside(t *testing.T) {
+	name, content := fileOfBytes(t, 100_000)
+	serveFile := func(w http.ResponseWriter, r *http.Request) { http.ServeFile(w, r, name) }
+	copyFile := func(header map[string]string, bytes int64) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			f, err := os.Open(name)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			defer f.Close()
+			for k, v := range header {
+				w.Header().Set(k, v)
+			}
+			io.Copy(w, io.LimitReader(f, bytes))
+		}
+	}
+	cases := []struct {
+		name    string
+		handler http.HandlerFunc
+		header  map[string]string
+		handed  []string
+		body    []byte
+	}{
+		{"ServeFile, whole", serveFile, nil, []string{"100000 of *os.File"}, content},
+		{"ServeFile, whole, to a client that takes gzip", serveFile, map[string]string{"Accept-Encoding": "gzip"}, []string{"100000 of *os.File"}, content},
+		{"ServeFile, one range", serveFile, map[string]string{"Range": "bytes=10-50009"}, []string{"50000 of *os.File"}, content[10:50010]},
+		// several ranges are a multipart body net/http writes through a pipe
+		{"ServeFile, two ranges", serveFile, map[string]string{"Range": "bytes=0-9,20-29"}, nil, nil},
+		// compressible, no ranges: the gzip writer must see the bytes
+		{"a copy the gzip writer compresses", copyFile(map[string]string{"Content-Type": "text/plain"}, 100_000), map[string]string{"Accept-Encoding": "gzip"}, nil, nil},
+		// passthrough, but no declared length to hold the kernel to
+		{"a copy with no declared length", copyFile(map[string]string{"Content-Type": "text/plain", "Accept-Ranges": "bytes"}, 100_000), nil, nil, content},
+		{"a copy with its length declared and ranges accepted", copyFile(map[string]string{"Content-Length": "100000", "Accept-Ranges": "bytes"}, 100_000), nil, []string{"100000 of *os.File"}, content},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			rec := &kernelRecorder{ResponseRecorder: httptest.NewRecorder()}
+			r := httptest.NewRequest("GET", "/download.bin", nil)
+			for k, v := range c.header {
+				r.Header.Set(k, v)
+			}
+			Middleware(c.handler).ServeHTTP(rec, r)
+			if fmt.Sprint(rec.handed) != fmt.Sprint(c.handed) {
+				t.Errorf("the writer underneath was handed %v, want %v", rec.handed, c.handed)
+			}
+			if c.body != nil && !bytes.Equal(rec.Body.Bytes(), c.body) {
+				t.Errorf("%d bytes of body, want %d", rec.Body.Len(), len(c.body))
+			}
+		})
+	}
+	t.Run("not a file", func(t *testing.T) {
+		rec := &kernelRecorder{ResponseRecorder: httptest.NewRecorder()}
+		Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Length", "100000")
+			w.Header().Set("Accept-Ranges", "bytes")
+			// no WriterTo and no file: a body from somewhere else
+			io.Copy(w, io.LimitReader(struct{ io.Reader }{bytes.NewReader(content)}, 100_000))
+		})).ServeHTTP(rec, httptest.NewRequest("GET", "/", nil))
+		if len(rec.handed) != 0 || !bytes.Equal(rec.Body.Bytes(), content) {
+			t.Errorf("handed %v, %d bytes", rec.handed, rec.Body.Len())
+		}
+	})
+	t.Run("a writer with no ReadFrom, as an HTTP/2 stream", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		Middleware(http.HandlerFunc(serveFile)).ServeHTTP(plainRecorder{rec}, httptest.NewRequest("GET", "/download.bin", nil))
+		if !bytes.Equal(rec.Body.Bytes(), content) {
+			t.Errorf("%d bytes of body", rec.Body.Len())
+		}
+	})
+	t.Run("the public port sends it in pieces, the deadline moving before each", func(t *testing.T) {
+		rec := &kernelRecorder{ResponseRecorder: httptest.NewRecorder()}
+		r := httptest.NewRequest("GET", "/download.bin", nil)
+		r = r.WithContext(context.WithValue(r.Context(), http.ServerContextKey, &http.Server{WriteTimeout: time.Minute}))
+		counted := &statusWriter{ResponseWriter: rec}
+		progressDeadlines(Middleware(http.HandlerFunc(serveFile))).ServeHTTP(counted, r)
+		want := []string{"32768 of *os.File", "32768 of *os.File", "32768 of *os.File", "1696 of *os.File"}
+		if fmt.Sprint(rec.handed) != fmt.Sprint(want) {
+			t.Errorf("handed %v, want %v", rec.handed, want)
+		}
+		if !bytes.Equal(rec.Body.Bytes(), content) || counted.bytes != int64(len(content)) || counted.status != 200 {
+			t.Errorf("%d bytes of body, %d counted, status %d", rec.Body.Len(), counted.bytes, counted.status)
+		}
+	})
+}
+
+// the kernel's copy does not count against Content-Length as Write does: a
+// handler whose length is shorter than what it copies would have its extra
+// bytes read by the client as the start of the next response
+func TestTheKernelPathNeverPassesTheDeclaredLength(t *testing.T) {
+	name, content := fileOfBytes(t, 4096)
+	rec := &kernelRecorder{ResponseRecorder: httptest.NewRecorder()}
+	var copyErr error
+	Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		f, _ := os.Open(name)
+		defer f.Close()
+		w.Header().Set("Content-Length", "100")
+		w.Header().Set("Accept-Ranges", "bytes")
+		_, copyErr = io.Copy(w, io.LimitReader(f, 4096))
+	})).ServeHTTP(rec, httptest.NewRequest("GET", "/", nil))
+	if fmt.Sprint(rec.handed) != "[100 of *os.File]" {
+		t.Errorf("handed %v", rec.handed)
+	}
+	// the recorder takes what a connection would refuse; the real refusal is
+	// on the wire, below
+	_ = copyErr
+	srv := httptest.NewServer(Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		f, _ := os.Open(name)
+		defer f.Close()
+		w.Header().Set("Content-Length", "100")
+		w.Header().Set("Accept-Ranges", "bytes")
+		if _, err := io.Copy(w, io.LimitReader(f, 4096)); err != http.ErrContentLength {
+			t.Errorf("the copy past the length answered %v, want http.ErrContentLength", err)
+		}
+	})))
+	defer srv.Close()
+	got := exchange(t, srv.URL, "GET / HTTP/1.1\r\nHost: app.test\r\nConnection: close\r\n\r\n")
+	_, body, _ := strings.Cut(got, "\r\n\r\n")
+	if body != string(content[:100]) {
+		t.Errorf("%d bytes of body on the wire, want the 100 declared", len(body))
+	}
+}
+
+// what a client reads through borgo's writers is what it reads from the
+// handler with nothing around it, on both chains and over HTTP/2
+func TestAFileIsTheSameBytesThroughTheWriters(t *testing.T) {
+	name, _ := fileOfBytes(t, 300_000)
+	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("ETag", `"v1"`)
+		http.ServeFile(w, r, name)
+	})
+	requests := map[string]func(*http.Request){
+		"whole":             func(*http.Request) {},
+		"a range":           func(r *http.Request) { r.Header.Set("Range", "bytes=1000-200999") },
+		"the last bytes":    func(r *http.Request) { r.Header.Set("Range", "bytes=-500") },
+		"several ranges":    func(r *http.Request) { r.Header.Set("Range", "bytes=0-99,5000-5099") },
+		"a range past it":   func(r *http.Request) { r.Header.Set("Range", "bytes=400000-500000") },
+		"head":              func(r *http.Request) { r.Method = "HEAD" },
+		"if-none-match":     func(r *http.Request) { r.Header.Set("If-None-Match", `"v1"`) },
+		"a gzip client":     func(r *http.Request) { r.Header.Set("Accept-Encoding", "gzip") },
+		"if-range, stale":   func(r *http.Request) { r.Header.Set("Range", "bytes=0-9"); r.Header.Set("If-Range", `"v0"`) },
+		"a malformed range": func(r *http.Request) { r.Header.Set("Range", "bytes=9-1") },
+	}
+	plain := httptest.NewServer(h)
+	defer plain.Close()
+	wrapped := map[string]*httptest.Server{
+		"borgo.Middleware": httptest.NewServer(Middleware(h)),
+		"the public port":  httptest.NewUnstartedServer(observeRequests(nil, false, observation{}, progressDeadlines(Middleware(h)))),
+		"HTTP/2":           httptest.NewUnstartedServer(observeRequests(nil, false, observation{}, progressDeadlines(Middleware(h)))),
+	}
+	wrapped["the public port"].Config.WriteTimeout = time.Minute
+	wrapped["the public port"].Start()
+	wrapped["HTTP/2"].EnableHTTP2 = true
+	wrapped["HTTP/2"].Config.WriteTimeout = time.Minute
+	wrapped["HTTP/2"].StartTLS()
+	for _, srv := range wrapped {
+		defer srv.Close()
+	}
+	answer := func(srv *httptest.Server, edit func(*http.Request)) (int, http.Header, []byte) {
+		r, _ := http.NewRequest("GET", srv.URL+"/download.bin", nil)
+		edit(r)
+		// the transport must not negotiate gzip of its own
+		client := srv.Client()
+		if tr, ok := client.Transport.(*http.Transport); ok {
+			tr.DisableCompression = true
+		}
+		res, err := client.Do(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		body, err := io.ReadAll(res.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res.StatusCode, res.Header, body
+	}
+	// a multipart answer names a boundary net/http draws at random
+	comparable := func(h http.Header, body []byte) (string, string) {
+		kind := h.Get("Content-Type")
+		if _, boundary, ok := strings.Cut(kind, "boundary="); ok {
+			return strings.ReplaceAll(kind, boundary, "B"), strings.ReplaceAll(string(body), boundary, "B")
+		}
+		return kind, string(body)
+	}
+	for what, edit := range requests {
+		status, header, body := answer(plain, edit)
+		kind, text := comparable(header, body)
+		for chain, srv := range wrapped {
+			gotStatus, gotHeader, gotBody := answer(srv, edit)
+			gotKind, gotText := comparable(gotHeader, gotBody)
+			if gotStatus != status || gotText != text || gotKind != kind {
+				t.Errorf("%s through %s: %d with %d bytes of %s, want %d with %d of %s", what, chain, gotStatus, len(gotBody), gotKind, status, len(body), kind)
+			}
+			for _, name := range []string{"Content-Length", "Content-Range", "Accept-Ranges", "Etag", "Last-Modified", "Content-Encoding"} {
+				if gotHeader.Get(name) != header.Get(name) {
+					t.Errorf("%s through %s: %s is %q, want %q", what, chain, name, gotHeader.Get(name), header.Get(name))
+				}
+			}
+		}
+	}
+}
+
+// a file that shrinks between the length being declared and the bytes being
+// sent: the client gets a short body and a closed connection, never a hang
+// and never bytes of anything else
+func TestAFileTruncatedWhileItIsSent(t *testing.T) {
+	name, content := fileOfBytes(t, 200_000)
+	srv := httptest.NewServer(Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		f, err := os.Open(name)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer f.Close()
+		w.Header().Set("Content-Length", "200000")
+		w.Header().Set("Accept-Ranges", "bytes")
+		w.WriteHeader(200)
+		if err := os.Truncate(name, 1000); err != nil {
+			t.Error(err)
+		}
+		io.Copy(w, io.LimitReader(f, 200_000))
+	})))
+	defer srv.Close()
+	got := exchange(t, srv.URL, "GET / HTTP/1.1\r\nHost: app.test\r\n\r\n")
+	_, body, _ := strings.Cut(got, "\r\n\r\n")
+	if body != string(content[:1000]) {
+		t.Errorf("%d bytes of body, want the 1000 the file still had", len(body))
+	}
+}
+
+// a reader that stops is cut a write timeout after it stopped; one that
+// keeps reading, however long the whole download takes, is not
+func TestADownloadIsCutForAReaderThatStoppedAndNotForASlowOne(t *testing.T) {
+	big := filepath.Join(t.TempDir(), "big.bin")
+	f, err := os.Create(big)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const size = 64 << 20
+	if err := f.Truncate(size); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	ended := make(chan time.Duration, 4)
+	srv := httptest.NewUnstartedServer(observeRequests(nil, false, observation{}, progressDeadlines(Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		began := time.Now()
+		http.ServeFile(w, r, big)
+		ended <- time.Since(began)
+	})))))
+	srv.Config.WriteTimeout = 400 * time.Millisecond
+	srv.Start()
+	defer srv.Close()
+	dial := func() net.Conn {
+		conn, err := net.Dial("tcp", strings.TrimPrefix(srv.URL, "http://"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		io.WriteString(conn, "GET /big.bin HTTP/1.1\r\nHost: app.test\r\n\r\n")
+		return conn
+	}
+	// stopped: a few bytes read, then nothing
+	stalled := dial()
+	defer stalled.Close()
+	io.ReadFull(stalled, make([]byte, 4096))
+	select {
+	case took := <-ended:
+		if took > 5*time.Second {
+			t.Errorf("the stalled download was held %s", took)
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("a reader that stopped holds its download past the write timeout")
+	}
+	// slow: a megabyte, a pause shorter than the timeout, and so on - the
+	// whole takes several timeouts
+	slow := dial()
+	defer slow.Close()
+	began := time.Now()
+	var total int64
+	piece := make([]byte, 1<<20)
+	slow.SetReadDeadline(time.Now().Add(60 * time.Second))
+	for total < size {
+		n, err := io.ReadAtLeast(slow, piece, 1)
+		total += int64(n)
+		if err != nil {
+			break
+		}
+		if total < 16<<20 {
+			time.Sleep(100 * time.Millisecond)
+		}
+	}
+	if total < size {
+		t.Errorf("the slow download was cut at %d of %d bytes after %s", total, size, time.Since(began))
+	}
+	if time.Since(began) < 2*srv.Config.WriteTimeout {
+		t.Logf("the slow download took %s, less than two timeouts: the pause did not bite on this machine", time.Since(began))
+	}
+}
+
+// the gzip writer's decision is not changed by the ReadFrom it gained: an
+// io.Copy of something compressible is compressed as it was
+func TestACopyIsStillCompressed(t *testing.T) {
+	text := strings.Repeat("the same line again and again\n", 2000)
+	srv := httptest.NewServer(Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		io.Copy(w, struct{ io.Reader }{strings.NewReader(text)})
+	})))
+	defer srv.Close()
+	r, _ := http.NewRequest("GET", srv.URL, nil)
+	r.Header.Set("Accept-Encoding", "gzip")
+	res, err := http.DefaultTransport.RoundTrip(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	if res.Header.Get("Content-Encoding") != "gzip" {
+		t.Fatalf("not compressed: %v", res.Header)
+	}
+	zr, err := gzip.NewReader(res.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain, _ := io.ReadAll(zr)
+	if string(plain) != text {
+		t.Errorf("%d bytes after gunzip, want %d", len(plain), len(text))
+	}
+}
+
+// an empty source through ReadFrom commits nothing, as a copy that never
+// reached Write committed nothing: the recovery still answers a panic
+func TestAnEmptyCopyLeavesTheResponseUncommitted(t *testing.T) {
+	rec := httptest.NewRecorder()
+	captureLog(t, func() {
+		Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			io.Copy(w, struct{ io.Reader }{strings.NewReader("")})
+			panic("after an empty copy")
+		})).ServeHTTP(rec, httptest.NewRequest("GET", "/", nil))
+	})
+	if rec.Code != http.StatusInternalServerError {
+		t.Errorf("answered %d, want the recovery's 500", rec.Code)
+	}
+}

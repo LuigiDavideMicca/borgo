@@ -263,7 +263,13 @@ func Middleware(h http.Handler) http.Handler {
 // 500 too; once bytes are committed the panic is only logged.
 func recoverMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		rw := &recoverWriter{ResponseWriter: w}
+		rw := &recoverWriter{ResponseWriter: w, req: r}
+		// watched for one question: was it read before the connection is taken
+		if r.Body != nil && r.Body != http.NoBody && r.ContentLength != 0 {
+			rw.body = r.Body
+			r.Body = (*watchedBody)(rw)
+			defer func() { r.Body = rw.body }()
+		}
 		defer func() {
 			// the write paths commit from Write, WriteHeader and Flush; a
 			// handler that staged a cookie and returned without writing
@@ -272,6 +278,11 @@ func recoverMiddleware(next http.Handler) http.Handler {
 			v := recover()
 			if v == nil {
 				return
+			}
+			if rw.taken != nil {
+				// no response is left to answer on, and net/http closes
+				// nothing it handed over; after the line below is written
+				defer rw.taken.Close()
 			}
 			if v == http.ErrAbortHandler {
 				panic(v) // net/http's own signal to drop the response
@@ -323,14 +334,20 @@ func dropAbandonedHeaders(h http.Header) {
 // Flush and Unwrap so streaming handlers and http.ResponseController reach
 // the real writer.
 //
-// Hijack is not a method here or on gzipResponseWriter, so `w.(http.Hijacker)`
-// fails in a borgo handler; ResponseController.Hijack still succeeds through
-// Unwrap, on a connection that may already hold staged headers or a gzip
-// stream. Supporting in-process upgrades means a Hijack that refuses once
-// bytes are buffered or committed, not a blind forward.
+// Hijack is a method here and on every other writer of borgo's, so
+// `w.(http.Hijacker)` and ResponseController.Hijack reach the same guard: one
+// that refuses once bytes are buffered or committed, not a blind forward
+// (hijack.go).
 type recoverWriter struct {
 	http.ResponseWriter
 	wrote bool
+	// the connection, once a handler took it: hijack.go
+	taken net.Conn
+	// the request, for the server whose shutdown ends what a handler took
+	req *http.Request
+	// the request's body when it has one, and whether it was read to its end
+	body      io.ReadCloser
+	bodyEnded bool
 }
 
 // commit runs the Set-Cookie/Cache-Control guard as the headers reach the
@@ -369,6 +386,9 @@ func (w *recoverWriter) Flush() { w.FlushError() }
 
 // FlushError is what http.ResponseController asks for: whether it went out
 func (w *recoverWriter) FlushError() error {
+	if w.taken != nil {
+		return http.ErrHijacked
+	}
 	w.commit()
 	w.wrote = true
 	return http.NewResponseController(w.ResponseWriter).Flush()
@@ -1191,6 +1211,9 @@ func CheckEnv() error {
 		return err
 	}
 	if _, err := connCapFromEnv("BORGO_WS_HANDSHAKES_PER_SESSION", defaultWsHandshakesPerSession); err != nil {
+		return err
+	}
+	if _, err := connCapFromEnv(hijackedConns.name, defaultMaxHijacked); err != nil {
 		return err
 	}
 	if _, err := connCapFromEnv(sseStreams.name, defaultMaxStreams); err != nil {

@@ -1,0 +1,658 @@
+package borgo
+
+import (
+	"bufio"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"runtime"
+	"sync"
+	"sync/atomic"
+	"weak"
+)
+
+// A handler that takes the connection - a protocol of its own, a library's
+// websocket - and a file that reaches the wire without being copied through
+// this process, both through the writers borgo puts around a handler.
+//
+// Until 2.0 none of the writers had a Hijack, so `w.(http.Hijacker)` was
+// false, while http.ResponseController walked their Unwrap to the connection
+// and took it whatever the writers held: a status, a cookie and a body that
+// were staged and not sent were dropped without a word. Each writer now has
+// the method, so the assertion and the controller arrive at one guard: it
+// refuses once anything is staged or written, counts what it hands out, and
+// leaves every writer on the way inert.
+//
+// From Hijack on, the handler is a server: no deadline, no body cap, no
+// security header, no CSRF rule and no place in BORGO_MAX_INFLIGHT follow the
+// connection. What is left is the count, BORGO_MAX_HIJACKED, and the end of
+// the server: its Shutdown closes what its handlers took.
+
+// ErrCommitted is what Hijack answers once the response has begun: a status,
+// a byte of body, a flush, or a Set-Cookie staged in the header. The response
+// is untouched and completes as it would have.
+var ErrCommitted = errors.New("borgo: the connection cannot be taken, the response has begun: a status, a body byte, a flush or a staged Set-Cookie came first. Call Hijack before anything is written, and delete a cookie that is not meant to be sent (w.Header().Del(\"Set-Cookie\")) [BORGO_E9001]")
+
+// ErrBodyUnread is what Hijack answers for a request whose body was not read
+// to its end: the bytes still on the connection would be the first the new
+// protocol reads.
+var ErrBodyUnread = errors.New("borgo: the connection cannot be taken, the request has a body that was not read to its end. Read r.Body until io.EOF before Hijack, or answer the request without taking it [BORGO_E9002]")
+
+// ErrTooManyHijacked is what Hijack answers when the process already holds
+// BORGO_MAX_HIJACKED taken connections.
+var ErrTooManyHijacked = errors.New("borgo: the connection cannot be taken, BORGO_MAX_HIJACKED connections are held already. Close the ones that are done, or raise the limit (0 is no limit) [BORGO_E9003]")
+
+// errShuttingDown is what Hijack answers while the handler's server shuts
+// down: an error that is http.ErrServerClosed. A connection taken then would
+// be one nothing closes.
+var errShuttingDown = fmt.Errorf("borgo: the connection cannot be taken, the server is shutting down: answer the request, or let it end [BORGO_E9004]: %w", http.ErrServerClosed)
+
+// defaultMaxHijacked is BORGO_MAX_HIJACKED's default. A taken connection has
+// left every deadline borgo owns, so their number is what bounds them.
+const defaultMaxHijacked = 1000
+
+var hijackedConns = newConnCap("BORGO_MAX_HIJACKED", defaultMaxHijacked)
+
+// how each attempt ended, for borgo_hijacks_total
+var hijacks struct {
+	ok, committed, unsupported, capped, body, shutdown atomic.Int64
+}
+
+// taking is one attempt to take a connection, as it goes down through the
+// writers: who asks, and what the writers that know the request learned
+type taking struct {
+	// borgo's own relay: counted against BORGO_MAX_SOCKETS by the relay,
+	// closed at shutdown by the relay, and recorded as it was before the
+	// guard existed. Otherwise a handler: counted against BORGO_MAX_HIJACKED
+	// and recorded as taken
+	relay bool
+	// the request's body was not read to its end, by the writer nearest the
+	// connection that watched one: a middleware above it may have read the
+	// connection's body whole and handed on a copy
+	unread bool
+	// what the handlers of the server the request came to have taken
+	server *serverTaken
+}
+
+// guardedWriter is one of borgo's writers: it refuses for what it holds,
+// asks the writer under it, and goes inert when the connection is taken
+type guardedWriter interface {
+	take(t *taking) (net.Conn, *bufio.ReadWriter, error)
+}
+
+// Hijack takes the connection of a response nothing was written on, as
+// w.(http.Hijacker).Hijack() does in a borgo handler: the same guard.
+//
+//	conn, rw, err := borgo.Hijack(w)
+//
+// ErrCommitted when the handler already wrote, set a status or staged a
+// cookie; ErrBodyUnread when the request's body was not read; an error that
+// is http.ErrNotSupported on an HTTP/2 stream, which has no connection to
+// take; ErrTooManyHijacked past BORGO_MAX_HIJACKED; an error that is
+// http.ErrServerClosed while the server shuts down. After any of them the
+// response is as it was and can be answered.
+//
+// The connection returned is the handler's to close: its Close gives the
+// place back, and the Shutdown of the server it came to closes it if the
+// handler has not. An upgrade is a GET the CSRF rule does not cover, so a handler
+// a browser can reach checks OriginRefusal first.
+func Hijack(w http.ResponseWriter) (net.Conn, *bufio.ReadWriter, error) {
+	return takeBelow(w, &taking{})
+}
+
+// OriginRefusal is why a request's Origin is not this server, or "": the
+// rule /ws admits a handshake by. A handler that upgrades a connection calls
+// it first - browsers attach cookies to a websocket handshake from any page,
+// and nothing else stands between another site and the socket.
+//
+//	if why := borgo.OriginRefusal(r); why != "" {
+//		http.Error(w, why, http.StatusForbidden)
+//		return
+//	}
+//
+// The scheme a proxy states is believed from BORGO_TRUSTED_PROXIES alone, and
+// a request with no Origin is refused unless BORGO_WS_ALLOW_NO_ORIGIN admits
+// it, as on /ws. A setting that cannot be read refuses.
+func OriginRefusal(r *http.Request) string {
+	trusted, err := trustedProxies()
+	if err != nil {
+		return err.Error()
+	}
+	allowNoOrigin, err := wsAllowNoOriginFromEnv()
+	if err != nil {
+		return err.Error()
+	}
+	return wsOriginRefusal(r, trusted, allowNoOrigin)
+}
+
+// takeBelow takes the connection through whatever w is: one of borgo's
+// writers, somebody's wrapper, or the connection's own writer.
+func takeBelow(w http.ResponseWriter, t *taking) (net.Conn, *bufio.ReadWriter, error) {
+	for {
+		switch below := w.(type) {
+		case guardedWriter:
+			return below.take(t)
+		case http.Hijacker:
+			if guardedBelow(w) {
+				// a wrapper with a Hijack of its own over one of borgo's
+				// writers: its method reaches the guard, which asks again
+				// from there and counts
+				return below.Hijack()
+			}
+			return takeConnection(below, t)
+		case interface{ Unwrap() http.ResponseWriter }:
+			w = below.Unwrap()
+		default:
+			hijacks.unsupported.Add(1)
+			return nil, nil, fmt.Errorf("borgo: this response has no connection to take: %w", http.ErrNotSupported)
+		}
+	}
+}
+
+// guardedBelow reports whether one of borgo's writers stands under w
+func guardedBelow(w http.ResponseWriter) bool {
+	for {
+		u, ok := w.(interface{ Unwrap() http.ResponseWriter })
+		if !ok {
+			return false
+		}
+		w = u.Unwrap()
+		if _, ok := w.(guardedWriter); ok {
+			return true
+		}
+	}
+}
+
+// takeConnection is the one place a connection leaves net/http: counted
+// before it is asked for, so the limit is never passed by two at once
+func takeConnection(h http.Hijacker, t *taking) (net.Conn, *bufio.ReadWriter, error) {
+	if t.relay {
+		return h.Hijack()
+	}
+	if t.unread {
+		hijacks.body.Add(1)
+		return nil, nil, ErrBodyUnread
+	}
+	if t.server != nil && t.server.isDown() {
+		hijacks.shutdown.Add(1)
+		return nil, nil, errShuttingDown
+	}
+	if !hijackedConns.take() {
+		hijacks.capped.Add(1)
+		return nil, nil, ErrTooManyHijacked
+	}
+	conn, rw, err := h.Hijack()
+	if err != nil {
+		hijackedConns.release()
+		if errors.Is(err, http.ErrNotSupported) {
+			hijacks.unsupported.Add(1)
+		} else {
+			// net/http's own refusal: taken already
+			hijacks.committed.Add(1)
+		}
+		return nil, nil, err
+	}
+	hijacks.ok.Add(1)
+	held := &hijackedConn{Conn: conn}
+	// a connection dropped without Close gives its place back when it is
+	// collected: the descriptor has a finalizer of its own
+	runtime.SetFinalizer(held, (*hijackedConn).release)
+	if t.server != nil {
+		// a shutdown that began since the question above closes it here, at
+		// once: the handler holds a connection that is closed, as one whose
+		// other side left
+		t.server.hold(held)
+	}
+	return held, rw, nil
+}
+
+// refuseCommitted counts the refusal of a writer that holds something
+func refuseCommitted() (net.Conn, *bufio.ReadWriter, error) {
+	hijacks.committed.Add(1)
+	return nil, nil, ErrCommitted
+}
+
+// stagedCookie reports a Set-Cookie waiting in the header, under any
+// spelling of the key: a sign-in the handler staged and would lose
+func stagedCookie(h http.Header) bool {
+	if len(h["Set-Cookie"]) > 0 {
+		return true
+	}
+	for k, v := range h {
+		if len(v) > 0 && sameField(k, "Set-Cookie") {
+			return true
+		}
+	}
+	return false
+}
+
+// hijackedConn is a connection a handler took: its Close gives the place
+// under BORGO_MAX_HIJACKED back, once.
+type hijackedConn struct {
+	net.Conn
+	once sync.Once
+	// takes it off the shutdown of its server; nil without one
+	forget func()
+}
+
+func (c *hijackedConn) Close() error {
+	c.release()
+	return c.Conn.Close()
+}
+
+func (c *hijackedConn) release() {
+	c.once.Do(func() {
+		hijackedConns.release()
+		if c.forget != nil {
+			c.forget()
+		}
+	})
+}
+
+// NetConn is the connection underneath, as tls.Conn names its own: for a
+// handler that needs the *net.TCPConn. Close this one, not that, or the
+// place is held until the connection is collected.
+func (c *hijackedConn) NetConn() net.Conn { return c.Conn }
+
+// ReadFrom keeps the kernel's copy for a tunnel: io.Copy(conn, upstream)
+func (c *hijackedConn) ReadFrom(r io.Reader) (int64, error) {
+	if rf, ok := c.Conn.(io.ReaderFrom); ok {
+		return rf.ReadFrom(r)
+	}
+	return io.Copy(writerOnly{c.Conn}, r)
+}
+
+// CloseWrite half-closes a tunnel whose one side ended, where the
+// connection can
+func (c *hijackedConn) CloseWrite() error {
+	if hc, ok := c.Conn.(interface{ CloseWrite() error }); ok {
+		return hc.CloseWrite()
+	}
+	return fmt.Errorf("borgo: this connection cannot be half-closed: %w", http.ErrNotSupported)
+}
+
+// serverTaken is what the handlers of one server took and still hold.
+// net/http's Shutdown neither waits for a taken connection nor closes it, so
+// this does: the one thing a handler could otherwise keep past the end of
+// its server.
+type serverTaken struct {
+	mu   sync.Mutex
+	down bool
+	// by weak pointers: this must not be what keeps alive a connection its
+	// handler dropped, whose place comes back when it is collected
+	conns map[weak.Pointer[hijackedConn]]struct{}
+}
+
+// one for each server, as the latches of sse.go and for their reasons: a weak
+// key, since a server stopped with Close or dropped never runs the hook. An
+// entry is not deleted when its server shuts down - a handler still running
+// then must find it shut, not a new one - and goes when the server is
+// collected.
+var takenByServer sync.Map // weak.Pointer[http.Server] -> *serverTaken
+
+func dropTaken(key weak.Pointer[http.Server]) { takenByServer.Delete(key) }
+
+// takenOf arms the server's shutdown the first time it is asked. Serve and
+// ServeContext ask as they start (armStreamShutdown). A server borgo did not
+// start is armed by the first connection a handler takes on it, which leaves
+// one case declared and not closed: that first one, taken while Shutdown is
+// already running, is not closed by it - net/http has no way to ask whether a
+// server is shutting down, and its hooks have run by then.
+func takenOf(srv *http.Server) *serverTaken {
+	key := weak.Make(srv)
+	if st, ok := takenByServer.Load(key); ok {
+		return st.(*serverTaken)
+	}
+	fresh := &serverTaken{}
+	actual, loaded := takenByServer.LoadOrStore(key, fresh)
+	if !loaded {
+		// neither may capture srv: the hook lives inside the server, and the
+		// cleanup must not reference what it waits on
+		srv.RegisterOnShutdown(fresh.shut)
+		runtime.AddCleanup(srv, dropTaken, key)
+	}
+	return actual.(*serverTaken)
+}
+
+func (st *serverTaken) isDown() bool {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	return st.down
+}
+
+// hold keeps c to be closed when the server shuts down, or closes it now if
+// it has
+func (st *serverTaken) hold(c *hijackedConn) {
+	key := weak.Make(c)
+	st.mu.Lock()
+	if st.down {
+		st.mu.Unlock()
+		c.Close()
+		return
+	}
+	if st.conns == nil {
+		st.conns = map[weak.Pointer[hijackedConn]]struct{}{}
+	}
+	st.conns[key] = struct{}{}
+	// written under the lock that whoever closes c from here must take first
+	c.forget = func() {
+		st.mu.Lock()
+		delete(st.conns, key)
+		st.mu.Unlock()
+	}
+	st.mu.Unlock()
+}
+
+// shut closes every connection the server's handlers still hold, and has
+// every later one closed as it is taken
+func (st *serverTaken) shut() {
+	st.mu.Lock()
+	st.down = true
+	conns := st.conns
+	st.conns = nil
+	st.mu.Unlock()
+	for key := range conns {
+		if c := key.Value(); c != nil {
+			c.Close()
+		}
+	}
+}
+
+// the request's body as the recovery writer watches it: the same allocation
+// as the writer, so a request with a body costs no more than one without
+type watchedBody recoverWriter
+
+func (b *watchedBody) Read(p []byte) (int, error) {
+	n, err := b.body.Read(p)
+	if err == io.EOF {
+		b.bodyEnded = true
+	}
+	return n, err
+}
+
+func (b *watchedBody) Close() error { return b.body.Close() }
+
+// Hijack takes the connection, by the guard of hijack.go.
+func (w *recoverWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) { return w.take(&taking{}) }
+
+func (w *recoverWriter) take(t *taking) (net.Conn, *bufio.ReadWriter, error) {
+	if w.wrote || stagedCookie(w.Header()) {
+		return refuseCommitted()
+	}
+	if w.body != nil {
+		// over what a writer above this one said: this one is nearer the
+		// connection, and the body it watched is nearer the connection's
+		t.unread = !w.bodyEnded
+	}
+	if t.server == nil && w.req != nil {
+		if srv, _ := w.req.Context().Value(http.ServerContextKey).(*http.Server); srv != nil {
+			t.server = takenOf(srv)
+		}
+	}
+	conn, rw, err := takeBelow(w.ResponseWriter, t)
+	if err != nil {
+		return nil, nil, err
+	}
+	// nothing is left to commit, and a panic has no response to answer on
+	w.wrote = true
+	w.taken = conn
+	return conn, rw, nil
+}
+
+// ReadFrom is what io.Copy and http.ServeContent find: the bytes go on as
+// the writer underneath takes them, the kernel's copy where it has one.
+func (w *recoverWriter) ReadFrom(src io.Reader) (int64, error) {
+	below, ok := kernelPath(w.ResponseWriter, src)
+	if !ok {
+		return copyThrough(w, src)
+	}
+	w.commit()
+	w.wrote = true
+	return below.ReadFrom(src)
+}
+
+// Hijack takes the connection, by the guard of hijack.go.
+func (g *gzipResponseWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	return g.take(&taking{})
+}
+
+func (g *gzipResponseWriter) take(t *taking) (net.Conn, *bufio.ReadWriter, error) {
+	if g.status != 0 || len(g.buf) > 0 || g.passthrough || g.gz != nil {
+		return refuseCommitted()
+	}
+	conn, rw, err := takeBelow(g.rw, t)
+	if err != nil {
+		return nil, nil, err
+	}
+	// pinned to passthrough with a status held: a late Write goes to the
+	// writer underneath, which refuses it, and nothing is buffered again
+	g.taken = true
+	g.passthrough = true
+	g.status = http.StatusSwitchingProtocols
+	return conn, rw, nil
+}
+
+// ReadFrom hands a file to the writer underneath only where this one has
+// already stepped aside: a response in passthrough with its length declared.
+// Anything else is copied through Write, which is where the decision to
+// compress is made, with a pooled buffer.
+func (g *gzipResponseWriter) ReadFrom(src io.Reader) (int64, error) {
+	file, limit := sourceFile(src)
+	below, direct := g.rw.(io.ReaderFrom)
+	if file != nil && direct && g.status == 0 {
+		// the implicit 200 of a first write, which is where passthrough is
+		// decided from the headers the handler set
+		g.WriteHeader(http.StatusOK)
+	}
+	if file == nil || !direct || !g.passthrough || g.taken || g.bodyless || g.declared < 0 {
+		return copyThrough(g, src)
+	}
+	// never past the length the response declared: the kernel's copy does
+	// not count against it as Write does, and bytes past it would be read
+	// by the client as the start of the next response
+	want := g.declared - g.written
+	if limit != nil {
+		want = min(want, limit.N)
+	}
+	var sent int64
+	if want > 0 {
+		n, err := below.ReadFrom(&io.LimitedReader{R: file, N: want})
+		// counted as send counts a Write
+		g.written += n
+		sent = n
+		if limit != nil {
+			limit.N -= n
+		}
+		if err != nil {
+			g.writeFailed = true
+			return sent, err
+		}
+		if n < want {
+			// the file ended first: reportLengthMismatch says so
+			return sent, nil
+		}
+	}
+	if limit != nil && limit.N <= 0 {
+		return sent, nil
+	}
+	// whatever the source still holds is past the declared length: through
+	// Write, where net/http refuses it as it always did
+	n, err := copyThrough(g, src)
+	return sent + n, err
+}
+
+// Hijack takes the connection, by the guard of hijack.go.
+func (s *statusWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) { return s.take(&taking{}) }
+
+func (s *statusWriter) take(t *taking) (net.Conn, *bufio.ReadWriter, error) {
+	if s.status != 0 || s.timed {
+		return refuseCommitted()
+	}
+	conn, rw, err := takeBelow(s.ResponseWriter, t)
+	if err != nil {
+		return nil, nil, err
+	}
+	s.taken = true
+	if !t.relay {
+		// recorded once, when the handler returns, as what it became: never
+		// the status a writer was holding
+		s.status = http.StatusSwitchingProtocols
+		s.timed = true
+		s.hijacked = true
+	}
+	return conn, rw, nil
+}
+
+// ReadFrom counts what the writer underneath took
+func (s *statusWriter) ReadFrom(src io.Reader) (int64, error) {
+	below, ok := kernelPath(s.ResponseWriter, src)
+	if !ok {
+		return copyThrough(s, src)
+	}
+	s.commit(http.StatusOK)
+	n, err := below.ReadFrom(src)
+	s.bytes += n
+	return n, err
+}
+
+// Hijack takes the connection, by the guard of hijack.go.
+func (s *securedWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) { return s.take(&taking{}) }
+
+func (s *securedWriter) take(t *taking) (net.Conn, *bufio.ReadWriter, error) {
+	if s.committed {
+		return refuseCommitted()
+	}
+	conn, rw, err := takeBelow(s.ResponseWriter, t)
+	if err != nil {
+		return nil, nil, err
+	}
+	// the headers are the handler's to write now: nothing is applied late
+	s.committed = true
+	s.taken = true
+	return conn, rw, nil
+}
+
+func (s *securedWriter) ReadFrom(src io.Reader) (int64, error) {
+	below, ok := kernelPath(s.ResponseWriter, src)
+	if !ok {
+		return copyThrough(s, src)
+	}
+	s.commit()
+	return below.ReadFrom(src)
+}
+
+// Hijack takes the connection, by the guard of hijack.go.
+func (p *progressWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) { return p.take(&taking{}) }
+
+func (p *progressWriter) take(t *taking) (net.Conn, *bufio.ReadWriter, error) {
+	if p.decided {
+		return refuseCommitted()
+	}
+	conn, rw, err := takeBelow(p.ResponseWriter, t)
+	if err != nil {
+		return nil, nil, err
+	}
+	// as an event stream: no deadline is armed on it again. net/http cleared
+	// the ones it had armed as it handed the connection over
+	p.decided, p.stream = true, true
+	p.taken = true
+	return conn, rw, nil
+}
+
+// progressPiece is how much of a file goes to the kernel between two moves
+// of the write deadline: what one Write of a copied download carried, so the
+// reader that was slow enough to be cut and the one that was not are the
+// same two as before the kernel's copy
+const progressPiece = proxyBufferSize
+
+// ReadFrom sends a file in pieces, moving the write deadline before each as
+// Write does before every write. Anything that is not a file is copied
+// through Write.
+func (p *progressWriter) ReadFrom(src io.Reader) (int64, error) {
+	file, limit := sourceFile(src)
+	below, direct := p.ResponseWriter.(io.ReaderFrom)
+	if file == nil || !direct {
+		return copyThrough(p, src)
+	}
+	var sent int64
+	for {
+		piece := int64(progressPiece)
+		if limit != nil {
+			if limit.N <= 0 {
+				return sent, nil
+			}
+			piece = min(piece, limit.N)
+		}
+		p.progress()
+		// a limit of its own each time: the writer underneath recognises a
+		// file, or one limit over a file, and nothing deeper
+		n, err := below.ReadFrom(&io.LimitedReader{R: file, N: piece})
+		sent += n
+		if limit != nil {
+			limit.N -= n
+		}
+		if err != nil || n < piece {
+			return sent, err
+		}
+	}
+}
+
+// fileSource reports a source the kernel can send: a file, or the limit
+// over one that http.ServeContent passes
+func fileSource(src io.Reader) bool {
+	file, _ := sourceFile(src)
+	return file != nil
+}
+
+func sourceFile(src io.Reader) (*os.File, *io.LimitedReader) {
+	switch s := src.(type) {
+	case *os.File:
+		return s, nil
+	case *io.LimitedReader:
+		if f, ok := s.R.(*os.File); ok {
+			return f, s
+		}
+	}
+	return nil, nil
+}
+
+// kernelPath is the ReadFrom of the writer underneath, for a source the
+// kernel can send. Without both - an HTTP/2 stream, somebody's wrapper, a
+// reader that is not a file - the bytes are copied through Write, as before
+// the writers had a ReadFrom.
+func kernelPath(w http.ResponseWriter, src io.Reader) (io.ReaderFrom, bool) {
+	if !fileSource(src) {
+		return nil, false
+	}
+	rf, ok := w.(io.ReaderFrom)
+	return rf, ok
+}
+
+// copyThrough copies through the writer's own Write with a pooled buffer:
+// what io.Copy did with a buffer of its own for each call
+func copyThrough(w io.Writer, src io.Reader) (int64, error) {
+	buf := proxyCopyBuffers.Get()
+	defer proxyCopyBuffers.Put(buf)
+	// writerOnly: CopyBuffer would otherwise find the ReadFrom again
+	return io.CopyBuffer(writerOnly{w}, src, buf)
+}
+
+// hijackResults is borgo_hijacks_total, one value a result
+func hijackResults() [6]hijackResult {
+	return [6]hijackResult{
+		{"ok", hijacks.ok.Load()},
+		{"committed", hijacks.committed.Load()},
+		{"body", hijacks.body.Load()},
+		{"unsupported", hijacks.unsupported.Load()},
+		{"cap", hijacks.capped.Load()},
+		{"shutdown", hijacks.shutdown.Load()},
+	}
+}
+
+type hijackResult struct {
+	result string
+	n      int64
+}

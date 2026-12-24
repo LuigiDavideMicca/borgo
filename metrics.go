@@ -142,6 +142,8 @@ type routeLabel struct {
 	mirror string
 	// the site of sites.ts it was for; "" without one
 	site string
+	// a handler took the connection: hijack.go
+	hijacked bool
 }
 
 type routeLabelKey struct{}
@@ -184,6 +186,9 @@ type statusWriter struct {
 	// BORGO_SERVER_TIMING: written on the first final status, nil when off
 	timing *requestTiming
 	timed  bool
+	// the connection was taken (hijack.go); hijacked when by a handler,
+	// which is recorded as a 101
+	taken, hijacked bool
 }
 
 func (s *statusWriter) commit(code int) {
@@ -244,6 +249,9 @@ func (s *statusWriter) Flush() { s.FlushError() }
 
 // FlushError is what http.ResponseController asks for: whether it went out
 func (s *statusWriter) FlushError() error {
+	if s.taken {
+		return http.ErrHijacked
+	}
 	s.commit(http.StatusOK)
 	return http.NewResponseController(s.ResponseWriter).Flush()
 }
@@ -294,6 +302,7 @@ func finishRequest(m *metrics, dev bool, watch observation, r *http.Request, sw 
 		// a handler that returned without writing: net/http sends 200
 		status = http.StatusOK
 	}
+	label.hijacked = sw.hijacked
 	elapsed := time.Since(started)
 	if dev && !strings.HasPrefix(r.URL.Path, "/assets/") && r.URL.Path != "/favicon.ico" {
 		log.Printf("%-4s %-24s %d %s", r.Method, r.URL.Path, status, elapsed.Round(100*time.Microsecond))
