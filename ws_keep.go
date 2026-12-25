@@ -574,14 +574,19 @@ func (h *wsRelay) expire(t *topicHistory, now int64) {
 }
 
 // keep numbers an event of a kept topic and puts its frame in the history;
-// called with mu held, before the frame is queued to anybody
-func (h *wsRelay) keep(topic string, message *wsEventWriter) {
+// called with mu held, before the frame is queued to anybody. words is what
+// bornAhead made for the topic's first event, nil when it made nothing
+func (h *wsRelay) keep(topic string, message *wsEventWriter, words *bornWords) {
 	now := time.Now().UnixNano()
 	k := &h.keeper
 	t := k.kept[topic]
 	if t == nil {
 		t = h.historyOf(topic, message.rule, now)
-		h.sayBorn(topic, t)
+		if words != nil {
+			// the history the words were made for
+			t.epoch = words.epoch
+		}
+		h.sayBorn(topic, t, words)
 	}
 	if t.seq == keepLastSeq {
 		// the numbers are spent. The history is another from here: whoever
@@ -1391,18 +1396,104 @@ func joinedFrameEnd(recovered bool) string {
 // sayBorn tells the sockets that asked to resume a topic before it had a
 // history where it stands now that it has one: the word they would have been
 // given at the handshake, ahead of the event that made the history, so each
-// has a place to come back from. Called with mu held, by the first event
-func (h *wsRelay) sayBorn(topic string, t *topicHistory) {
+// has a place to come back from. Called with mu held, by the first event.
+//
+// The token of each is the one bornAhead made, where it made one and the
+// reader was not marked since: a token of before a mark is ended, and a
+// socket that is still here was left open by whatever made the mark. The
+// others are made here - the few bornAhead left, and the sockets that joined
+// while it was signing
+func (h *wsRelay) sayBorn(topic string, t *topicHistory, words *bornWords) {
 	subs := h.topics[topic]
 	if len(subs) == 0 {
 		return
 	}
-	now := h.issueNow()
+	k := &h.keeper
+	var now time.Time
 	for c := range subs {
-		if m := h.members[c]; slices.Contains(m.asks, topic) {
-			c.send(joinedFrame(topic, t, resumeToken(resumeKey(), "ws", topic, t.epoch, t.gen, t.seq, now, m.who), false))
+		m := h.members[c]
+		if !slices.Contains(m.asks, topic) {
+			continue
 		}
+		token := ""
+		if words != nil && max(k.revoked[m.name].at, k.floor) < words.issued.UnixMilli() {
+			token = words.tokens[c]
+		}
+		if token == "" {
+			if now.IsZero() {
+				now = h.issueNow()
+			}
+			token = resumeToken(resumeKey(), "ws", topic, t.epoch, t.gen, t.seq, now, m.who)
+		}
+		c.send(joinedFrame(topic, t, token, false))
 	}
+}
+
+// how many words of a topic's first event are signed under the relay's lock:
+// past it they are made ahead, by bornAhead
+var bornUnderLock = 32
+
+// how many times bornAhead lets go of the lock for one event: sockets go on
+// joining while it signs, and a push is not held for them
+const bornRounds = 2
+
+// bornWords is the tokens of a topic's first event, made before the event
+// has its number: for the history that event makes, of the epoch here
+type bornWords struct {
+	epoch  string
+	issued time.Time
+	tokens map[*wsConn]string
+}
+
+// bornAhead makes the tokens a topic's first event owes - one for each
+// socket that holds the topic and asked to resume it - without the relay's
+// lock, which it is called with and returns with: it lets go of it to sign.
+// They were made by sayBorn, in the hold that numbers the event: a topic ten
+// thousand sockets wait on was ten thousand HMACs with every push and every
+// handshake of the process waiting (L8 of the security review).
+//
+// nil when the topic has a history, or when so few are owed that the lock
+// is not worth letting go of. Whoever calls it reads again whatever it read
+// under the lock before: another push may have made the history meanwhile,
+// and then these words are nobody's - keep is handed them and does not look
+func (h *wsRelay) bornAhead(topic string) *bornWords {
+	type owedWord struct {
+		c   *wsConn
+		who string
+	}
+	var words *bornWords
+	for round := 0; round < bornRounds; round++ {
+		if h.keeper.kept[topic] != nil {
+			return nil
+		}
+		var owed []owedWord
+		for c := range h.topics[topic] {
+			if m := h.members[c]; slices.Contains(m.asks, topic) {
+				if words != nil && words.tokens[c] != "" {
+					continue
+				}
+				owed = append(owed, owedWord{c, m.who})
+			}
+		}
+		if len(owed) <= bornUnderLock {
+			return words
+		}
+		if words == nil {
+			// the moment is taken here, under the lock: a mark made while
+			// the tokens are being signed is of after it, and sayBorn sees it
+			words = &bornWords{epoch: newEpoch(), issued: h.issueNow(), tokens: make(map[*wsConn]string, len(owed))}
+		}
+		h.mu.Unlock()
+		key := resumeKey()
+		for _, o := range owed {
+			words.tokens[o.c] = resumeToken(key, "ws", topic, words.epoch, 0, 0, words.issued, o.who)
+		}
+		h.mu.Lock()
+	}
+	if h.keeper.kept[topic] != nil {
+		return nil
+	}
+	return words
 }
 
 // said once per process: an event of a kept topic that Coalesce would hold

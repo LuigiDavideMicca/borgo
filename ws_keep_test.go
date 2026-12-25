@@ -205,10 +205,10 @@ func TestNumberingAndKeepingAllocateNothing(t *testing.T) {
 	defer relay.mu.Unlock()
 	i := 0
 	for ; i < 20; i++ {
-		relay.keep("room:1", messages[i])
+		relay.keep("room:1", messages[i], nil)
 	}
 	allocs := testing.AllocsPerRun(runs, func() {
-		relay.keep("room:1", messages[i])
+		relay.keep("room:1", messages[i], nil)
 		i++
 	})
 	if allocs != 0 {
@@ -226,7 +226,7 @@ func BenchmarkKeep(b *testing.B) {
 	defer relay.mu.Unlock()
 	b.ReportAllocs()
 	for b.Loop() {
-		relay.keep("room:1", m)
+		relay.keep("room:1", m, nil)
 	}
 }
 
@@ -2413,5 +2413,114 @@ func TestASweepLooksAtSoManyHistoriesInOneHold(t *testing.T) {
 	}
 	if kept, _, _ := keptTotals(relay); kept != 0 {
 		t.Fatalf("the next pass left %d histories", kept)
+	}
+}
+
+// L8 of the security review, the other thing left: the word of a topic's
+// first event - one HMAC for each socket that holds the topic and asked to
+// resume it - was made under the relay's lock, by the push that made the
+// history. Past a few they are made ahead, with the lock let go of, and the
+// push queues them where they belong: before its event. A word made before
+// its reader's tokens ended is not the one that is sent
+func TestTheWordsOfAFirstEventAreSignedWithoutTheRelaysLock(t *testing.T) {
+	keepOnly(t, "room:*")
+	prev := bornUnderLock
+	bornUnderLock = 2
+	t.Cleanup(func() { bornUnderLock = prev })
+	relay, base := startRelay(t, nil)
+	join := func(topic string) (peers []*wsPeer) {
+		for i := 0; i < 5; i++ {
+			p := joinRelay(t, base, "topics="+topic+"&resume=0")
+			if word := p.joined(topic); word.Epoch != "" {
+				t.Fatalf("a topic with no history: %+v", word)
+			}
+			peers = append(peers, p)
+		}
+		return peers
+	}
+	// the first event, as publish makes it, with a pause between the words
+	// and the event: a word made in the second hold is of a later moment
+	first := func(topic string, between func(words *bornWords)) *bornWords {
+		_, message, err := relay.encodeEvent(topic, "message", 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		relay.mu.Lock()
+		defer relay.mu.Unlock()
+		words := relay.bornAhead(topic)
+		if words == nil || len(words.tokens) != 5 {
+			t.Fatalf("the words made ahead for five sockets: %+v", words)
+		}
+		time.Sleep(5 * time.Millisecond)
+		if between != nil {
+			between(words)
+		}
+		relay.keep(topic, message, words)
+		relay.sendOrHold(topic, message, 0)
+		return words
+	}
+	said := func(topic string, peers []*wsPeer, words *bornWords, ahead bool) (told []joinedWord) {
+		made := map[string]bool{}
+		for _, token := range words.tokens {
+			made[token] = true
+		}
+		for _, p := range peers {
+			word := p.joined(topic)
+			if word.Recovered || word.Epoch != words.epoch || word.Seq != 0 {
+				t.Fatalf("at the first event a socket was told %+v", word)
+			}
+			if made[word.Resume] != ahead {
+				t.Fatalf("a word made ahead was sent: %v, and it should be: %v", made[word.Resume], ahead)
+			}
+			if got := seqs(t, topic, p.frames(quiet)); fmt.Sprint(got) != "[1]" {
+				t.Fatalf("got %v", got)
+			}
+			told = append(told, word)
+		}
+		return told
+	}
+	// every word is one its socket comes back with
+	back := func(topic string, peers []*wsPeer, told []joinedWord) {
+		for _, p := range peers {
+			p.conn.Close()
+		}
+		pushN(t, relay, topic, 1)
+		for _, word := range told {
+			q := joinRelay(t, base, "topics="+topic+"&resume="+at(1, word))
+			if again := q.joined(topic); !again.Recovered {
+				t.Fatalf("a word of the first event did not resume: %+v", again)
+			}
+			if got := seqs(t, topic, q.frames(quiet)); fmt.Sprint(got) != "[2]" {
+				t.Fatalf("got %v", got)
+			}
+			q.conn.Close()
+		}
+	}
+
+	peers := join("room:a")
+	words := first("room:a", nil)
+	back("room:a", peers, said("room:a", peers, words, true))
+
+	// every token of the process ends between the words and the event
+	peers = join("room:b")
+	words = first("room:b", func(words *bornWords) {
+		relay.keeper.floor = words.issued.UnixMilli()
+	})
+	back("room:b", peers, said("room:b", peers, words, false))
+
+	// few enough are made under the lock, as they were
+	bornUnderLock = 8
+	peers = join("room:c")
+	relay.mu.Lock()
+	few := relay.bornAhead("room:c")
+	relay.mu.Unlock()
+	if few != nil {
+		t.Fatalf("five words, with eight made under the lock: %+v", few)
+	}
+	pushN(t, relay, "room:c", 1)
+	for _, p := range peers {
+		if word := p.joined("room:c"); word.Epoch == "" || word.Resume == "" {
+			t.Fatalf("told %+v", word)
+		}
 	}
 }

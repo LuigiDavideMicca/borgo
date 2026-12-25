@@ -686,8 +686,10 @@ func (h *wsRelay) publish(topic, event string, message *wsEventWriter) {
 	defer h.mu.Unlock()
 	if message.rule != nil {
 		// numbered and kept in the hold that queues it: the order of the
-		// numbers is the order of the sockets. Never held for a window
-		h.keep(topic, message)
+		// numbers is the order of the sockets. Never held for a window. The
+		// words of a first event are made before that hold, which bornAhead
+		// lets go of the lock for
+		h.keep(topic, message, h.bornAhead(topic))
 		window = 0
 	}
 	h.sendOrHold(topic, message, window)
@@ -707,7 +709,13 @@ func (h *wsRelay) publishFrom(c *wsConn, topic, event string, message *wsEventWr
 	defer h.mu.Unlock()
 	if _, joined := h.members[c]; joined {
 		if message.rule != nil {
-			h.keep(topic, message)
+			words := h.bornAhead(topic)
+			// the lock may have been let go of: a Disconnect that took c out
+			// meanwhile is one this message is not sent past
+			if _, still := h.members[c]; !still {
+				return
+			}
+			h.keep(topic, message, words)
 		}
 		h.sendOrHold(topic, message, window)
 	}
