@@ -522,7 +522,7 @@ switch (command) {
     if (!parsed.ok) {
       console.log(`\n  ${banner("deploy")}\n`);
       console.log(`  ${c.red(g.err)} ${parsed.reason}`);
-      console.log(`  usage: borgo deploy init <caddy|nginx|systemd|compose|fly|cloudrun> [--force]`);
+      console.log(`  usage: borgo deploy init <caddy|nginx|systemd|socket|compose|fly|cloudrun> [--force]`);
       console.log(`         borgo deploy push <host> [--dry-run] ${c.dim("- see docs/deploy.md")}\n`);
       process.exit(1);
     }

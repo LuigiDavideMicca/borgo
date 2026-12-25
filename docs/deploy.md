@@ -13,7 +13,7 @@ The command writes this page's blessed config for a target into your project, te
 The ports come from the app's `.env`, deliberately, and not from the shell you ran the command in: a `PORT` exported for something else that afternoon would otherwise be baked into the unit file, the compose file and the proxy in front of them, giving you a deployment that works from one terminal with nothing in any of the three files to say why. A `.env` that names no port, or names something that is not one, gets 3000/3501.
 
 ```bash
-bunx borgo deploy init <caddy|nginx|systemd|compose|fly|cloudrun> [--force]
+bunx borgo deploy init <caddy|nginx|systemd|socket|compose|fly|cloudrun> [--force]
 ```
 
 | Target | Writes | It is | Then |
@@ -21,6 +21,7 @@ bunx borgo deploy init <caddy|nginx|systemd|compose|fly|cloudrun> [--force]
 | `caddy` | `Caddyfile` | reverse proxy with a 1 MiB body cap, the forwarding headers, and `tls internal` so it runs offline as written | `caddy run --config Caddyfile`; to go live, set your domain and delete `tls internal` |
 | `nginx` | `site.conf` | the same, spelled out: websocket upgrades, `proxy_buffering off` for SSE, long read timeout | set domain and certs, link into `sites-enabled/` |
 | `systemd` | `borgo.service` | a hardened unit running `bun run start`, reading its secrets from the app's `.env` | copy to `/etc/systemd/system/`, `systemctl enable --now` |
+| `socket` | `borgo.socket` | since 2.0: the public port as a systemd socket beside the unit, so [a restart refuses nobody](#a-restart-that-refuses-nobody) | copy both to `/etc/systemd/system/`, `systemctl enable --now` the two |
 | `compose` | `docker-compose.yml` | build, ports, `NODE_ENV` and `BUN_CONFIG_MAX_HTTP_REQUESTS`, restart policy, a `/healthz` healthcheck, a required `SESSION_SECRET` if the app already signs sessions, and a `DB_PATH` with a `/data` volume - written live for an app with `db/migrations/`, commented out otherwise | `docker compose up -d` |
 
 Which one? **One box, Docker installed** → `compose` and you are done. **One box, no Docker** → `systemd`, plus `caddy` or `nginx` in front for TLS. **A proxy already terminates TLS for other apps** → just `caddy`/`nginx` to add the site. The generated files are a starting point in your repo, not managed state — edit them freely; `deploy init` never touches them again without `--force`.
@@ -1042,22 +1043,27 @@ Four more exist for the build, not the runtime: `BORGO_SOURCEMAP=1` asks a produ
 
 Since 2.0, on one box under systemd, the public socket can be systemd's instead of the process's. A `.socket` unit opens it and hands it to the service; the socket stays open while the service restarts, and connections that arrive in between wait in its queue instead of being refused:
 
+`bunx borgo deploy init socket` writes the unit, and `bunx borgo deploy init systemd` run after it (with `--force` over a unit written before) writes the service that goes with it:
+
 ```ini
-# /etc/systemd/system/borgo.socket
+# borgo.socket
 [Socket]
 ListenStream=3000
+
 [Install]
 WantedBy=sockets.target
 ```
 
 ```ini
-# /etc/systemd/system/borgo.service - as the systemd section above writes it, plus:
+# borgo.service - what changes when borgo.socket stands beside it, for an app named my-app
 [Unit]
-Requires=borgo.socket
-After=borgo.socket
+Requires=my-app.socket
+After=network.target my-app.socket
 ```
 
-`systemctl enable --now borgo.socket`, and from then on `systemctl restart borgo` drops no connection. Nothing is configured in borgo: systemd sets `LISTEN_FDS=1` and `LISTEN_PID`, the front finds the socket as descriptor 3 and serves on it in place of opening `PORT` - `PORT` and `BORGO_HOST` are then not read, the address is the unit's - and `borgo start` passes the descriptor on to the front it starts. TLS at the front works on it as on a port of its own, and `borgo mirror` under a `.socket` unit serves on its socket the same way.
+and its start line becomes `/usr/local/bin/bun /srv/my-app/node_modules/.bin/borgo start` in place of `bun run start`. That is not a detail: systemd hands the socket to the process it starts and names it in `LISTEN_PID`, and borgo takes the socket only as that process. `bun run start` is a process of its own that starts `borgo start` as its child, so under it the socket is refused at startup ([`BORGO_E3131`](errors.md#borgo_e3131)) - a start script that does more than `borgo start` has to do the rest elsewhere (`ExecStartPre=`).
+
+Copy the two to `/etc/systemd/system/` under the app's name, `systemctl enable --now my-app.socket my-app`, and from then on `systemctl restart my-app` drops no connection. Nothing is configured in borgo: systemd sets `LISTEN_FDS=1` and `LISTEN_PID`, the front finds the socket as descriptor 3 and serves on it in place of opening `PORT` - `PORT` and `BORGO_HOST` are then not read, the address is the unit's - and `borgo start` passes the descriptor on to the front it starts. TLS at the front works on it as on a port of its own, and `borgo mirror` under a `.socket` unit serves on its socket the same way.
 
 What the front checks before it serves on a descriptor it did not open: that `LISTEN_PID` names this process, or its parent when that is the `borgo start` handing the socket on - no further ancestor, so a wrapper script between systemd and borgo is refused: `exec` from it ([`BORGO_E3131`](errors.md#borgo_e3131)), that there is exactly one ([`BORGO_E3130`](errors.md#borgo_e3130)), and that descriptor 3 is a socket, a stream socket, tcp, and listening ([`BORGO_E3132`](errors.md#borgo_e3132)). Anything else refuses the startup: a port is never opened beside a socket that was asked for and could not be used.
 

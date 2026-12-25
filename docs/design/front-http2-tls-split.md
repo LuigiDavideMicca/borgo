@@ -158,7 +158,8 @@ Which of these does 2.0 build: **A** (TLS and HTTP/2 from certificate files, the
 
 Option A was chosen and built on `2.0/front-net`, in the order above: TLS and HTTP/2 (`tls.go`), the link (`link.go`, `packages/borgo/src/link.ts`), the handed socket (`inherit.go`). The first line of this file stays, because not everything the note names exists:
 
-- **Not built:** the `borgo deploy init` targets `tls` and `split` and the generated `borgo.socket` unit (the three are written by hand in `docs/deploy.md`; the generator's tests run `systemd-analyze` and Docker, which the machine this was built on could not); the transport axis on `front_test.go`'s table (the TLS tests drive the whole front over both protocols instead, in `tls_test.go`); the Playwright run over https; the bench gate and the TLS numbers in `bench/results`.
+- **Built after the rest:** `borgo deploy init socket`, which writes `borgo.socket`, and a `borgo.service` that needs it and starts borgo itself (the unit as it was started `bun run start`, under which the socket is refused); neither has been through `systemd-analyze` or a real activation yet.
+- **Not built:** the `borgo deploy init` targets `tls` and `split` (the two are written by hand in `docs/deploy.md`; the generator's tests run Docker, which the machine this was built on could not); the transport axis on `front_test.go`'s table (the TLS tests drive the whole front over both protocols instead, in `tls_test.go`); the Playwright run over https; the bench gate and the TLS numbers in `bench/results`.
 - **Named here and read by no code, on purpose:** `BORGO_TLS_DOMAINS` (option B) and `BORGO_REUSE_PORT` (option C), which were not chosen.
 
 What was decided where the note left a choice, each the more cautious of the two:

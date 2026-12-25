@@ -1,4 +1,4 @@
-// borgo deploy init <target>: caddy, nginx, systemd, compose, fly or cloudrun config templated
+// borgo deploy init <target>: caddy, nginx, systemd, socket, compose, fly or cloudrun config templated
 // with the app's name and ports. never overwrites without --force
 import { randomBytes } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -18,6 +18,9 @@ export type DeployContext = {
   // the app runs work on a clock or from a queue (borgo.Cron, package jobs),
   // which an instance that is switched off does not
   background?: boolean;
+  // a `borgo.socket` unit stands beside the service (deploy init socket): the
+  // service then needs it, and is borgo itself with nothing in between
+  socket?: boolean;
 };
 
 // session.go refuses a SESSION_SECRET shorter than this at startup (an unset
@@ -253,7 +256,28 @@ export function nginxConf({ name, port }: DeployContext): string {
   ].join("\n");
 }
 
-export function systemdUnit({ name, port, apiPort }: DeployContext): string {
+// the public socket as systemd's: it stays open while the service restarts,
+// and what arrives in between waits in its queue. Exactly what the front
+// takes on descriptor 3 - one socket, tcp, a stream, no Accept=
+export function socketUnit({ name, port }: DeployContext): string {
+  return [
+    "[Unit]",
+    `Description=${name} (borgo app): the public socket`,
+    "",
+    "[Socket]",
+    "# the address visitors reach: PORT and BORGO_HOST are not read by a service",
+    "# started on this socket. Behind a proxy on the same box, 127.0.0.1:" + port + ".",
+    "# A port below 1024 needs no capability in the service: systemd opens it.",
+    "# One ListenStream= and no Accept=: borgo refuses anything else.",
+    `ListenStream=${port}`,
+    "",
+    "[Install]",
+    "WantedBy=sockets.target",
+    "",
+  ].join("\n");
+}
+
+export function systemdUnit({ name, port, apiPort, socket }: DeployContext): string {
   // the key is never written here: a unit file lands in the project directory,
   // is world-readable under /etc/systemd/system and shows in `systemctl show`
   const session = [
@@ -291,14 +315,31 @@ export function systemdUnit({ name, port, apiPort }: DeployContext): string {
   return [
     "[Unit]",
     `Description=${name} (borgo app)`,
-    "After=network.target",
+    ...(socket
+      ? [
+          `# the public port is ${name}.socket's: it stays open while this service`,
+          "# restarts, and connections that arrive in between wait instead of",
+          "# being refused",
+          `Requires=${name}.socket`,
+          `After=network.target ${name}.socket`,
+        ]
+      : ["After=network.target"]),
     "",
     "[Service]",
     `WorkingDirectory=/srv/${name}`,
     "# absolute path is systemd's rule, not borgo's: check yours with `command -v bun`.",
     "# the official installer writes ~/.bun/bin/bun, which is not readable by User=",
     "# below - copy or symlink it somewhere system-wide, or point this line at it.",
-    "ExecStart=/usr/local/bin/bun run start",
+    ...(socket
+      ? [
+          "# borgo itself, not `bun run start`: systemd hands the socket to the",
+          "# process it starts and to no other, and borgo takes it only as that",
+          "# process - through a script or a runner in between it is refused",
+          "# (BORGO_E3131). A start script that does more than `borgo start`",
+          "# has to do it elsewhere",
+          `ExecStart=/usr/local/bin/bun /srv/${name}/node_modules/.bin/borgo start`,
+        ]
+      : ["ExecStart=/usr/local/bin/bun run start"]),
     "Environment=NODE_ENV=production",
     `Environment=PORT=${port}`,
     "# the api's listener, loopback-only: the render service beside it calls",
@@ -577,6 +618,12 @@ export const targets: Record<string, { file: string; render: (ctx: DeployContext
     next: ({ name }) =>
       `copy to /etc/systemd/system/${name}.service, then: systemctl enable --now ${name}`,
   },
+  socket: {
+    file: "borgo.socket",
+    render: socketUnit,
+    next: ({ name }) =>
+      `copy to /etc/systemd/system/${name}.socket beside ${name}.service, then: systemctl enable --now ${name}.socket ${name}`,
+  },
   compose: {
     file: "docker-compose.yml",
     render: composeYml,
@@ -635,6 +682,7 @@ export function projectContext(dir = "."): DeployContext {
     secret: secret && secret.length >= SESSION_SECRET_MIN ? secret : null,
     database: existsSync(join(dir, "db", "migrations")),
     background: runsInBackground(dir),
+    socket: existsSync(join(dir, targets.socket.file)),
   };
 }
 
@@ -681,12 +729,29 @@ export function deployInit(target: string | undefined, force = false, dir = ".")
   }
   console.log(`  ${c.sage(g.ok)} ${file} ${c.dim(`${g.dot} ${target} config for ${ctx.name} on port ${ctx.port}`)}`);
 
-  if (target === "systemd") {
+  if (target === "systemd" || target === "socket") {
     for (const ignoreFile of [".gitignore", ".dockerignore"]) {
       if (ensureIgnored(dir, ignoreFile, file) === "added") {
         console.log(`  ${c.sage(g.ok)} ${ignoreFile} ${c.dim(`${g.dot} ${file} added`)}`);
       }
     }
+  }
+  if (target === "socket") {
+    // the service beside it has to be the one for a socket. One already
+    // written may have been edited: it is not rewritten, it is said
+    let service: string | null = null;
+    try {
+      service = readFileSync(join(dir, targets.systemd.file), "utf8");
+    } catch {}
+    if (service === null) {
+      console.log(`  ${c.terracotta(g.arrow)} no ${targets.systemd.file} yet ${c.dim(`${g.dot} borgo deploy init systemd writes the service that starts on this socket`)}`);
+    } else if (!service.split("\n").some((line) => line.trim() === `Requires=${ctx.name}.socket`)) {
+      console.log(
+        `  ${c.terracotta(g.arrow)} ${targets.systemd.file} was written for a port of its own ${c.dim(`${g.dot} borgo deploy init systemd --force rewrites it for the socket (Requires=, After=, and an ExecStart= that is borgo itself)`)}`,
+      );
+    }
+  }
+  if (target === "systemd") {
     // printed, not written: a terminal is not a file anything commits
     if (!ctx.secret) {
       console.log(`  ${c.terracotta(g.arrow)} no SESSION_SECRET in .env ${c.dim(`${g.dot} echo 'SESSION_SECRET=${randomSecret()}' >> .env`)}`);
