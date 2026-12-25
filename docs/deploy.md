@@ -13,7 +13,7 @@ The command writes this page's blessed config for a target into your project, te
 The ports come from the app's `.env`, deliberately, and not from the shell you ran the command in: a `PORT` exported for something else that afternoon would otherwise be baked into the unit file, the compose file and the proxy in front of them, giving you a deployment that works from one terminal with nothing in any of the three files to say why. A `.env` that names no port, or names something that is not one, gets 3000/3501.
 
 ```bash
-bunx borgo deploy init <caddy|nginx|systemd|socket|compose|fly|cloudrun> [--force]
+bunx borgo deploy init <caddy|nginx|systemd|socket|tls|compose|split|fly|cloudrun> [--force]
 ```
 
 | Target | Writes | It is | Then |
@@ -22,7 +22,9 @@ bunx borgo deploy init <caddy|nginx|systemd|socket|compose|fly|cloudrun> [--forc
 | `nginx` | `site.conf` | the same, spelled out: websocket upgrades, `proxy_buffering off` for SSE, long read timeout | set domain and certs, link into `sites-enabled/` |
 | `systemd` | `borgo.service` | a hardened unit running `bun run start`, reading its secrets from the app's `.env` | copy to `/etc/systemd/system/`, `systemctl enable --now` |
 | `socket` | `borgo.socket` | since 2.0: the public port as a systemd socket beside the unit, so [a restart refuses nobody](#a-restart-that-refuses-nobody) | copy both to `/etc/systemd/system/`, `systemctl enable --now` the two |
+| `tls` | `borgo-tls.conf` | since 2.0: a drop-in for the unit that makes [the front answer https itself](#tls-and-http2-at-the-front) - the two certificate paths and, without a socket unit, port 443 and the one capability it takes | put the certificate and its key in place, copy to `/etc/systemd/system/<app>.service.d/tls.conf`, `systemctl daemon-reload`, restart |
 | `compose` | `docker-compose.yml` | build, ports, `NODE_ENV` and `BUN_CONFIG_MAX_HTTP_REQUESTS`, restart policy, a `/healthz` healthcheck, a required `SESSION_SECRET` if the app already signs sessions, and a `DB_PATH` with a `/data` volume - written live for an app with `db/migrations/`, commented out otherwise | `docker compose up -d` |
+| `split` | `docker-compose.split.yml` | since 2.0: [the two halves in two containers](#two-containers-the-split) of one image, joined by a directory of sockets and a key in a secret file; the port, the session key and the database handled as in `compose`, all three on the front | `openssl rand -base64 48 > borgo_key`, `docker compose -f docker-compose.split.yml up -d` |
 
 Which one? **One box, Docker installed** → `compose` and you are done. **One box, no Docker** → `systemd`, plus `caddy` or `nginx` in front for TLS. **A proxy already terminates TLS for other apps** → just `caddy`/`nginx` to add the site. The generated files are a starting point in your repo, not managed state — edit them freely; `deploy init` never touches them again without `--force`.
 
@@ -225,30 +227,37 @@ The two ways `SESSION_SECRET` can be wrong both stop the start since 2.0. **Miss
 
 ## Two containers: the split
 
-One container runs both halves, as the generated `Dockerfile` and compose file do, and that stays the deployment to start from. Since 2.0 the halves can also be two containers of one pod or one compose project - a front image with the Go binary and `public/` and no Bun in it, a render image with Bun and the build and no Go - joined by a directory both mount:
+One container runs both halves, as the generated `Dockerfile` and compose file do, and that stays the deployment to start from. Since 2.0 the halves can also be two containers of one pod or one compose project, joined by a directory both mount. `bunx borgo deploy init split` writes the compose file as `docker-compose.split.yml`, beside the one-container file and without touching it:
 
 ```yaml
+# docker-compose.split.yml, for an app on port 3000 with no sessions and no database
 services:
   front:
-    image: app-front
-    command: ["/app/dist/api"]            # or: borgo start --front
-    user: "10001:10001"
-    environment: { BORGO_LINK_DIR: /run/borgo, BORGO_INTERNAL_KEY_FILE: /run/secrets/borgo_key }
-    volumes: [link:/run/borgo]
-    secrets: [borgo_key]
+    build: .
+    command: ["/app/dist/api"]            # what borgo start --front runs
+    user: "1000:1000"
     ports: ["3000:3000"]
-  render:
-    image: app-render
-    command: ["borgo", "start", "--render"]
-    user: "10001:10001"
-    environment: { BORGO_LINK_DIR: /run/borgo, BORGO_INTERNAL_KEY_FILE: /run/secrets/borgo_key, BORGO_FRONT_DOWN_EXIT: 90s }
+    environment: { PORT: "3000", BORGO_LINK_DIR: /run/borgo, BORGO_INTERNAL_KEY_FILE: /run/secrets/borgo_key }
     volumes: [link:/run/borgo]
     secrets: [borgo_key]
+    restart: unless-stopped
+  render:
+    build: .
+    command: ["bun", "/app/node_modules/.bin/borgo", "start", "--render"]
+    user: "1000:1000"
+    environment: { NODE_ENV: production, BORGO_LINK_DIR: /run/borgo, BORGO_INTERNAL_KEY_FILE: /run/secrets/borgo_key, BORGO_FRONT_DOWN_EXIT: 90s, BUN_CONFIG_MAX_HTTP_REQUESTS: "16384" }
+    volumes: [link:/run/borgo]
+    secrets: [borgo_key]
+    restart: unless-stopped
 volumes:
-  link: { driver_opts: { type: tmpfs, device: tmpfs, o: "uid=10001,gid=10001,mode=0700" } }
+  link: { driver_opts: { type: tmpfs, device: tmpfs, o: "uid=1000,gid=1000,mode=0700" } }
 secrets:
   borgo_key: { file: ./borgo_key }        # openssl rand -base64 48 > borgo_key
 ```
+
+**One image, started twice.** Both services build the scaffolded `Dockerfile`, whose image holds both halves, and each starts its own: the front is `dist/api` and nothing else, the render service is `borgo start --render` by the path the image has it at (`borgo` is not on the image's `PATH`). `1000` is the `bun` user of the `oven/bun` image the `Dockerfile` ends on (`docker compose -f docker-compose.split.yml run --rm render id` says so, or says what to write instead), and it is written three times - on each half and in the volume's options - because it has to be the same in all three. Two smaller images - a front with the Go binary and what it reads beside it (`public/`, `.borgo/`, the app's own files) and no Bun in it, a render image with Bun and the build and no Go - are yours to write, with `image:` in place of `build:`; borgo generates neither.
+
+**What the generated file adds for the app.** The front also gets the `/healthz` check of the one-container file (it runs `bun`, which the shared image has and a front image of your own would not), and whatever the app keeps is the front's alone, since the Go half signs the sessions and opens the database: the required `SESSION_SECRET` line when the `.env` holds a key, and `DB_PATH` with the `/data` volume when the app has `db/migrations/`. The render service gets neither. The command writes no key: `borgo_key` is made on the box with the line above, and `deploy init split` adds it to `.gitignore` and `.dockerignore`, because it stands beside a `Dockerfile` that copies the directory. Compose mounts a secret file as it is on the host, owner and mode, so user `1000` has to be able to read it.
 
 **What `BORGO_LINK_DIR` does.** The render service listens on `<dir>/render.sock` and on no port; the front's internal listener - the one loaders and form actions call the api on - is `<dir>/api.sock` and no longer `127.0.0.1:$API_PORT`; and the front finds the render service on the socket without being told (`BORGO_RENDER_URL` stays unset, or names a socket as `unix:/run/borgo/render.sock`). Nothing listens on a routable address, and the key and the session header never cross a network: the property the loopback ports gave one container is kept, moved from "loopback" to "a directory only these two can open".
 
@@ -341,6 +350,22 @@ BORGO_TLS_CERT=/etc/borgo/fullchain.pem   # the certificate and its chain, PEM
 BORGO_TLS_KEY=/etc/borgo/privkey.pem      # its private key, PEM, readable by the service's user only
 PORT=443
 ```
+
+Under the unit of [systemd, no Docker](#systemd-no-docker), `bunx borgo deploy init tls` writes them as a drop-in, `borgo-tls.conf`, to copy to `/etc/systemd/system/<app>.service.d/tls.conf`:
+
+```ini
+# borgo-tls.conf
+[Service]
+Environment=BORGO_TLS_CERT=/etc/borgo/fullchain.pem
+Environment=BORGO_TLS_KEY=/etc/borgo/privkey.pem
+# unless the app's .env names a port: that file is read after these lines and wins
+Environment=PORT=443
+# a port below 1024 as www-data, put back into the bounding set the unit empties
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+```
+
+The last three lines are for a service that opens the port itself. Beside [a socket unit](#a-restart-that-refuses-nobody) the drop-in is the two paths alone: the port is the socket's (set it to 443 there), systemd opens it, and the service needs no capability - run `deploy init tls` after `deploy init socket`, with `--force` over a drop-in written before. No certificate and no key is ever written by the command: the file names two paths.
 
 With them the public port speaks TLS and nothing else, HTTP/1.1 and HTTP/2 on the one port; a plain `http://` request to it is answered `400`. With neither set the server is built by the same lines as in 1.x and no request takes a new branch. One alone is refused at startup ([`BORGO_E3110`](errors.md#borgo_e3110)).
 
