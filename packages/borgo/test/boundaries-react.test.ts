@@ -355,3 +355,11 @@ test("whether a boundary stands among the server children of another is said the
     }
   }
 });
+
+test("react-dom/server's development build has nothing to say of a client component given several server children: each stands in a list under a key", async () => {
+  said.length = 0;
+  const served = await byReact(() => h(Layout, null, h(Disclosure, { title: "who" }, h(Members), h(Counter, { label: "inside" }), "text", h("b", null, "bold"))));
+  expect(served.errors).toEqual([]);
+  expect(said).toEqual([]);
+  expect(served.html).toContain("<b>bold</b>");
+});

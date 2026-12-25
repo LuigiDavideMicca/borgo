@@ -128,7 +128,8 @@ export function reactBoundaries(
       (node, guarded) => {
         const s: Slot = { k: slotNumber++, node, g: guarded === true, r: false };
         slots.push(s);
-        return [s.k, h(SlotOut, { s })];
+        // (under a key: several server children are a list, and React's development build asks one of each)
+        return [s.k, h(SlotOut, { key: s.k, s })];
       },
       use(Inside) === true,
     )!;
