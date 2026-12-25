@@ -484,6 +484,34 @@ describe("the part of the runtime only a boundary among server children needs", 
     expect((await nestFile(false)).name).toBe(built.name);
     expect(boundaryEntryName("-nest.tsx", new Set())).toBe("b-nest");
   });
+  test("under borgo dev too: the file is built as written, under a name of its own, and a page's entry bundled for development still leaves the one import to the browser", async () => {
+    const [dev, production] = [await nestFile(true), await nestFile(false)];
+    expect(dev.name).not.toBe(production.name);
+    expect(dev.name).toBe(`b--nest-${dev.hash}.js`);
+    expect(dev.text.length).toBeGreaterThan(production.text.length);
+    expect(dev.text).toContain(BRIDGE);
+    expect(dev.text).not.toMatch(/^import /m);
+    expect(dev.text).toMatch(/export\s*\{\s*nest\s*\}/);
+    const dir = mkdtempSync(join(tmpdir(), "borgo-boundaries-dev-"));
+    try {
+      writeFileSync(join(dir, "Counter.tsx"), `"use client";\nimport { useState } from "react";\nexport function Counter() { const [n] = useState(0); return n; }\n`);
+      const runtime = (await Bun.file(join(src, "boundary-runtime.js")).text()).replaceAll("\r\n", "\n");
+      writeFileSync(join(dir, "b-index.tsx"), boundaryEntrySource({ modules: [{ file: join(dir, "Counter.tsx"), names: ["Counter"] }], borgo: false }, runtime, () => "./Counter.tsx", { nest: dev.name }));
+      for (const development of [true, false]) {
+        const built = await Bun.build({ entrypoints: [join(dir, "b-index.tsx")], splitting: true, development, minify: !development, target: "browser", external: ["react", "react-dom/client", `./${dev.name}`], throw: false });
+        expect(built.logs.map(String)).toEqual([]);
+        expect(built.outputs.length).toBe(1);
+        const text = await built.outputs[0]!.text();
+        expect(text).toContain(`import("./${dev.name}")`);
+        expect(text).not.toContain(BRIDGE);
+        // nothing of the bundler's own loader for imports it follows
+        expect(text).not.toContain("modulepreload");
+        expect(text).toMatch(/from\s*"react-dom\/client"/);
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
   test("the server says whether a boundary stood among the server children of another, drawn or not, and only then", () => {
     const A = () => null;
     const B = () => null;

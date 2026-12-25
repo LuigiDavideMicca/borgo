@@ -8,7 +8,10 @@ import { join, resolve } from "node:path";
 
 const here = import.meta.dir;
 process.chdir(here);
-if (process.env.NODE_ENV !== "production") throw new Error("run it as NODE_ENV=production bun measure.ts: bun chooses the JSX runtime as it starts");
+// --dev: the build and the render service of `borgo dev` (NODE_ENV=development bun measure.ts --dev), without its
+// go front and its watcher: what a page with boundaries is under react-dom/server and the development bundles
+const dev = process.argv.includes("--dev");
+if (process.env.NODE_ENV !== (dev ? "development" : "production")) throw new Error(`run it as NODE_ENV=${dev ? "development" : "production"} bun measure.ts${dev ? " --dev" : ""}: bun chooses the JSX runtime as it starts`);
 if (!process.env.BOUNDARIES_MEASURE) {
   // the app is laid out here and built in a process started after: one that never looked for the link before it was there
   const link = resolve("node_modules/borgo-framework");
@@ -38,15 +41,15 @@ if (!process.env.BOUNDARIES_MEASURE) {
 const src = resolve(here, "../../../src");
 const { freePorts, frontTopology, renderEnv } = await import(join(src, "util.ts"));
 const { buildAssets } = await import(join(src, "build.ts"));
-await buildAssets(false);
+await buildAssets(dev);
 
 const [apiPort, frontPort, renderPort] = await freePorts(3);
-Object.assign(process.env, { API_PORT: String(apiPort), PORT: String(frontPort), BORGO_RENDER_PORT: String(renderPort), BORGO_HOST: "127.0.0.1", BORGO_RELOAD: "1" });
+Object.assign(process.env, { API_PORT: String(apiPort), PORT: String(frontPort), BORGO_RENDER_PORT: String(renderPort), BORGO_HOST: "127.0.0.1", BORGO_RELOAD: "1", ...(dev ? { BORGO_DEV: "1", BORGO_DEV_SECRET: "measure" } : {}) });
 delete process.env.API_URL;
 const topology = frontTopology(process.env);
 Object.assign(process.env, renderEnv(topology));
 const { serve } = await import(join(src, "server.ts"));
-await serve({ dev: false, quiet: true });
+await serve({ dev, quiet: true });
 
 const gz = (bytes: Uint8Array | string) => Bun.gzipSync(typeof bytes === "string" ? Buffer.from(bytes) : bytes).length;
 const assets = Object.fromEntries(readdirSync("public/assets").map((name) => [name, readFileSync(join("public/assets", name))]));
