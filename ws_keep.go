@@ -127,10 +127,11 @@ var keepRules atomic.Pointer[[]*keepRule]
 // A history holds events from before some of its readers were let in, and
 // what it holds is replayed to whoever comes back with the relay's token.
 // That gives an app that keeps a topic one duty: wherever it stores that
-// somebody may no longer read something, it calls Forget for the topics
-// the change touches, or ForgetFor when the account lost access everywhere
-// - always, beside Disconnect, which reaches only the sockets that are
-// open. And three things to decide: who may publish to a kept topic
+// somebody may no longer read something, it ends their tokens: with
+// ForgetReaders, where a ReaderKey names accounts; otherwise with Forget
+// for the topics the change touches, or ForgetFor when the account lost
+// access everywhere - always, since Disconnect reaches only the sockets
+// that are open. And three things to decide: who may publish to a kept topic
 // (CanPublish - whoever may, fills its history), which events are worth a
 // place in it (send typing and the like on a topic that is not kept), and
 // what happens to content the app deletes (it is replayed until For, unless

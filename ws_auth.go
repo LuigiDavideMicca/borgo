@@ -83,12 +83,14 @@ func CanPublish(check TopicCheck) {
 // closes it again.
 //
 // In an app that keeps topics (Keep) it also ends the resume tokens of the
-// session of each socket it closes, on every kept topic: let back in, that
-// reader starts from the present, and no other reader is touched. A socket
+// session of each socket it closes - of its account, where a ReaderKey
+// names one - on every kept topic: let back in, that reader starts from
+// the present, and no other reader is touched. A socket
 // with no session cannot be told from another, and closing one cuts the
 // history of its topics for everybody. It does not reach a session that
 // has no socket open - the same person on another device - so a revocation
-// also calls Forget for the topics it touches, or ForgetFor in place of
+// calls ForgetReaders in its place where a ReaderKey is declared, and
+// otherwise also Forget for the topics it touches, or ForgetFor in place of
 // Disconnect when the account lost access everywhere. The revocation is of
 // this process; FanOutForget hands it to the others.
 //
