@@ -286,6 +286,34 @@ test("a forged marker that names a property of the list of records (~blength) co
   expect(errors).toEqual([]);
 });
 
+test("a comment that carries the render's token and is not exactly a marker the server writes (~l__proto__, ~lconstructor, a field after the token, another letter) is a foreign comment", async () => {
+  const { html, records } = serve(() => h("main", null, h("div", { className: "raw" }), h(Like, { start: 2 })));
+  const token = records[0] as string;
+  expect(token).toMatch(/^[0-9a-z]{8}$/);
+  const foreign = `<!--~l__proto__.${token}--><template><b class="spoof">a</b></template><!--~lconstructor.${token}--><template><b class="spoof">b</b></template><!--~b1.${token}.x--><u>kept</u><!--~/--><!--~z1.${token}--><i>kept</i><!--~/-->`;
+  errors.length = 0;
+  reported.length = 0;
+  document.body.innerHTML = html.replace('<div class="raw">', `<div class="raw">${foreign}`);
+  expect(document.querySelectorAll(".raw template").length).toBe(2);
+  (globalThis as { __b?: unknown }).__b = (0, eval)(`(${scriptJson(records)})`);
+  const raw = document.querySelector(".raw")!;
+  const comments = [...raw.childNodes].filter((n) => n.nodeType === 8);
+  const before = raw.innerHTML;
+  forget();
+  await React.act(async () => boot(table));
+  for (let i = 0; i < 4; i++) await React.act(async () => void (await Bun.sleep(1)));
+  // none of them was taken for a marker: no number, no end, no slot scanned under it
+  for (const c of comments) expect(Object.keys(c).filter((key) => key[0] === "$")).toEqual([]);
+  expect(asked()).toBe(false);
+  expect(raw.innerHTML).toBe(before);
+  expect(document.querySelectorAll("[data-like]").length).toBe(1);
+  const like = document.querySelector("[data-like]")!;
+  await click(like);
+  expect(like.textContent).toBe("likes 3");
+  expect(errors).toEqual([]);
+  expect(reported).toEqual([]);
+});
+
 test("a lone closing comment in raw HTML among server children closes nothing: its boundary and the ones after it hydrate", async () => {
   likes = cardClicks = 0;
   const Page = () => h("main", null, h(Card, { title: "t" }, h("div", { className: "cms", dangerouslySetInnerHTML: { __html: "cms <!--~/--> html" } })), h(Like, { start: 2 }));

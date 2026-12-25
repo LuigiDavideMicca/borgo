@@ -179,7 +179,9 @@ function scan(root, m) {
     // what was opened under a parent this comment is not in is over (its closing comment was moved by a parser)
     while (open.length && !open[open.length - 1].parentNode.contains(c)) open.pop();
     if (d[1] !== "/") {
-      const [k, t] = d.slice(2).split(".");
+      // a marker is a letter the server writes, a number, the render's token and nothing else: any other comment
+      // is the app's own (the number is all digits, so never a name every object has: slots[k])
+      const [, k, t] = /^~[bcsl](\d+)\.(.+)$/.exec(d) || "";
       if (!t || t !== (self.__b || 0)[0]) continue;
       c.$k = k;
       c.$c = m || d[1] === "c";
