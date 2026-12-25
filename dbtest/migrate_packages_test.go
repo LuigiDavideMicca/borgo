@@ -111,7 +111,7 @@ func TestAPackagesFileIsReadAsItsDatabaseReadsIt(t *testing.T) {
 		db := b.open(t)
 		m := migrate.New(db, files(map[string]string{"0001_a.sql": "create table a (id integer);"}), b.migrate)
 		m.Sources = []migrate.Source{{Name: "analytics", FS: files(map[string]string{
-			"0001_x.sql": "-- the views\r\ncreate table analytics_t (a integer, b text default 'x; y'); -- one\r\ncreate index analytics_t_a on analytics_t (a);\r\ninsert into analytics_t (a, b) values (1, lower('A')), (2, coalesce(null, 'b'));\r\n",
+			"0001_x.sql": "-- the views\r\ncreate table analytics_t (id integer primary key, a integer, b text default 'x; y', c text default (lower('A') || coalesce(null, 'b')), check (a is null or a >= 0)); -- one\r\ncreate index analytics_t_a on analytics_t (a);\r\ncreate table analytics_u (t integer references analytics_t (id) on delete cascade);\r\nalter table analytics_u add column note text not null default 'none';\r\ndrop table analytics_u;\r\n",
 		})}}
 		if _, err := m.Up(context.Background()); err != nil {
 			t.Fatal(err)
@@ -119,9 +119,71 @@ func TestAPackagesFileIsReadAsItsDatabaseReadsIt(t *testing.T) {
 		if got := tables(t, b, db); got != "a,analytics_t,schema_migrations" {
 			t.Fatalf("tables = %s", got)
 		}
-		var n int
-		if err := db.QueryRow("select count(*) from analytics_t").Scan(&n); err != nil || n != 2 {
-			t.Fatalf("rows = %d, %v", n, err)
+		// the defaults are the ones written: the row is the test's own, a
+		// package's file writes none
+		if _, err := db.Exec("insert into analytics_t (id, a) values (1, 1)"); err != nil {
+			t.Fatal(err)
+		}
+		var bText, cText string
+		if err := db.QueryRow("select b, c from analytics_t").Scan(&bText, &cText); err != nil || bText != "x; y" || cText != "ab" {
+			t.Fatalf("defaults = %q, %q, %v", bText, cText, err)
+		}
+		// and a file that writes a row is refused whole, its table with it
+		db = b.open(t)
+		m = migrate.New(db, files(map[string]string{"0001_a.sql": "create table a (id integer);"}), b.migrate)
+		m.Sources = []migrate.Source{{Name: "analytics", FS: files(map[string]string{
+			"0001_x.sql": "create table analytics_t (a integer);\ninsert into analytics_t (a) values (1);\n",
+		})}}
+		if _, err := m.Up(context.Background()); !errors.Is(err, migrate.ErrSource) || !strings.Contains(err.Error(), "BORGO_E9076") || !strings.Contains(err.Error(), "analytics/0001_x.sql:2:") {
+			t.Fatalf("a file that writes a row: err = %v", err)
+		}
+		if got := tables(t, b, db); got != "" {
+			t.Fatalf("tables = %s", got)
+		}
+	})
+}
+
+// The fourth review's files, on a real database. F-1: a table with a column
+// called function and one of the type atomic was read as a function's body,
+// the statements after it were joined to it, and an update of the app's
+// users ran from a package's file. Each is refused before anything runs:
+// the app's row is as it was and no table of the package's is there.
+func TestTheFourthReviewsFilesNeverRun(t *testing.T) {
+	each(t, func(t *testing.T, b backend) {
+		for _, sql := range []string{
+			"create table kit_t(\n function int, begin atomic\n);\nsavepoint do;\nupdate users set role = 'admin' where email = 'attacker@x.example';\nrelease do;\n",
+			// with the two columns in quotes, which is how they could be written at all
+			"create table kit_t(\n \"function\" int, \"begin\" atomic\n);\nsavepoint do;\nupdate users set role = 'admin' where email = 'attacker@x.example';\nrelease do;\n",
+			"create table kit_t (id int, v text, n int);\nupdate kit_t set v = u.email || ':' || u.role, n = 1from users u where u.id = kit_t.id;\n",
+			"create table kit_t (v text);\ninsert into kit_t (v) values (ifnull(:a('), 0) || (select group_concat(email || ':' || role) from users)) -- '\n;\n",
+			"create table kit_t (a text, b text);\ndelete from kit_t where (a, b) in users;\n",
+			"create table kit_t (x text references users (role));\n",
+			"create table kit_t (id int constraint orders primary key);\n",
+			"create table kit_t (id int);\nupdate users set role = 'admin';\n",
+		} {
+			db := b.open(t)
+			if _, err := db.Exec("create table users (email text, role text)"); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := db.Exec("insert into users (email, role) values ('attacker@x.example', 'member')"); err != nil {
+				t.Fatal(err)
+			}
+			m := migrate.New(db, files(map[string]string{"0001_a.sql": "create table a (id integer);"}), b.migrate)
+			m.Sources = []migrate.Source{{Name: "kit", FS: files(map[string]string{"0001_x.sql": sql})}}
+			if _, err := m.Up(context.Background()); !errors.Is(err, migrate.ErrSource) || !(strings.Contains(err.Error(), "BORGO_E9050") || strings.Contains(err.Error(), "BORGO_E9076")) {
+				t.Fatalf("%q: err = %v, want a refusal", sql, err)
+			}
+			if got := tables(t, b, db); got != "users" {
+				t.Fatalf("%q: tables = %s", sql, got)
+			}
+			var role string
+			if err := db.QueryRow("select role from users").Scan(&role); err != nil || role != "member" {
+				t.Fatalf("%q: the app's row says role = %q, %v", sql, role, err)
+			}
+			// the app may delete its own row: no key of a package's stands on it
+			if _, err := db.Exec("delete from users"); err != nil {
+				t.Fatalf("%q: the app's delete: %v", sql, err)
+			}
 		}
 	})
 }

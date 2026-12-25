@@ -148,6 +148,8 @@ type file struct {
 	// always carries its statements: the ones that were checked are the ones
 	// that are sent (send)
 	source string
+	// a package's file as it was read, for the digest of what is about to run
+	raw []byte
 }
 
 type record struct {
@@ -185,8 +187,10 @@ func checkDialect(d Dialect) error {
 }
 
 // readFiles reads fsys: every migration, in order, read and checked, before
-// anything is sent to the database
-func readFiles(fsys fs.FS, dialect Dialect) ([]file, error) {
+// anything is sent to the database. The files of a package (pkg) are only
+// read here, once: what they hold is judged by the grammar of a package's
+// migrations and by nothing else
+func readFiles(fsys fs.FS, dialect Dialect, pkg bool) ([]file, error) {
 	entries, err := fs.ReadDir(fsys, ".")
 	if err != nil {
 		return nil, fmt.Errorf("migrate: %w", err)
@@ -222,8 +226,10 @@ func readFiles(fsys fs.FS, dialect Dialect) ([]file, error) {
 		if err != nil {
 			return nil, fmt.Errorf("migrate: %w", err)
 		}
-		f, err := read(dialect, name, number, raw)
-		if err != nil {
+		var f file
+		if pkg {
+			f = file{name: name, number: number, body: strings.TrimPrefix(string(raw), bom), sum: Checksum(raw), raw: raw}
+		} else if f, err = read(dialect, name, number, raw); err != nil {
 			return nil, err
 		}
 		if shared {
@@ -936,7 +942,7 @@ func Names(fsys fs.FS, dialect Dialect) ([]string, error) {
 	if err := checkDialect(dialect); err != nil {
 		return nil, err
 	}
-	files, err := readFiles(fsys, dialect)
+	files, err := readFiles(fsys, dialect, false)
 	if err != nil {
 		return nil, err
 	}
@@ -956,22 +962,28 @@ func Names(fsys fs.FS, dialect Dialect) ([]string, error) {
 // so that a checkout on Windows and one on Linux say the same. The build
 // writes it into packages.lock.json and into the generated list of what the
 // app mounts; the boot computes it again over the fs.FS the package handed
-// to its Mounter, which is the one that runs.
+// to its Mounter - and the migrator computes it once more over the bytes it
+// has read and is about to run (Source.Digest), which is the comparison that
+// counts: the one made before anything is sent.
 func Digest(fsys fs.FS) (string, error) {
-	// the names are read the same by either dialect's reader
-	names, err := Names(fsys, SQLite)
+	files, err := readFiles(fsys, SQLite, true)
 	if err != nil {
 		return "", err
 	}
+	if err := sharedNumber(files); err != nil {
+		return "", err
+	}
+	return digestOf(files), nil
+}
+
+// digestOf is Digest of files that were read: of those bytes, not of a
+// second reading of where they came from
+func digestOf(files []file) string {
 	h := sha256.New()
-	for _, name := range names {
-		body, err := fs.ReadFile(fsys, name)
-		if err != nil {
-			return "", fmt.Errorf("migrate: %w", err)
-		}
-		h.Write([]byte(name + "\n"))
-		h.Write(bytes.ReplaceAll(body, []byte("\r\n"), []byte("\n")))
+	for _, f := range files {
+		h.Write([]byte(f.name + "\n"))
+		h.Write(bytes.ReplaceAll(f.raw, []byte("\r\n"), []byte("\n")))
 		h.Write([]byte{0})
 	}
-	return "sha256:" + hex.EncodeToString(h.Sum(nil)), nil
+	return "sha256:" + hex.EncodeToString(h.Sum(nil))
 }

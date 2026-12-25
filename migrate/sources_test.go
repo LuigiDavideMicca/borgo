@@ -29,17 +29,17 @@ func TestAPackagesFilesFollowTheAppsUnderItsName(t *testing.T) {
 
 func TestAPackageTouchesOnlyItsOwnNames(t *testing.T) {
 	refused := map[string]string{
-		"create table users (id integer);":                          "users",
-		"create table if not exists public.users (id integer);":     "users",
-		"alter table tasks add column seen integer;":                "tasks",
-		"drop table if exists tasks;":                               "tasks",
-		"drop table analytics_views, tasks;":                        "tasks",
-		"create unique index tasks_one on analytics_views (id);":    "tasks_one",
-		"create index analytics_one on tasks (id);":                 "tasks",
-		"drop index tasks_one;":                                     "tasks_one",
-		"create table \"analytics_views\" (id integer);":            "in quotes",
-		"-- a comment\ncreate temporary table scratch (id integer)": "scratch",
-		"create table analyticsviews (id integer);":                 "analyticsviews",
+		"create table users (id integer);":                       "users",
+		"create table if not exists public.users (id integer);":  "users",
+		"alter table tasks add column seen integer;":             "tasks",
+		"drop table if exists tasks;":                            "tasks",
+		"create unique index tasks_one on analytics_views (id);": "tasks_one",
+		"create index analytics_one on tasks (id);":              "tasks",
+		"drop index tasks_one;":                                  "tasks_one",
+		"create table \"analytics_views\" (id integer);":         "in quotes",
+		"create table analyticsviews (id integer);":              "analyticsviews",
+		"drop table analytics_views;\ndrop table tasks;":         "tasks",
+		"create table scratch (id integer);":                     "scratch",
 	}
 	for sql, word := range refused {
 		_, err := sourced(nil, "analytics", map[string]string{"0001_x.sql": sql}).files()
@@ -47,12 +47,27 @@ func TestAPackageTouchesOnlyItsOwnNames(t *testing.T) {
 			t.Errorf("%q: err = %v, want a refusal naming %s and the file", sql, err, word)
 		}
 	}
+	// two of the files above as they were first written: a list of names in
+	// one drop and a temporary table are no forms of the grammar, so the
+	// refusal is of the form (E9076), before any name in it is read
+	for sql, word := range map[string]string{
+		"drop table analytics_views, tasks;":                        "where the statement ends",
+		"-- a comment\ncreate temporary table scratch (id integer)": "create temporary",
+	} {
+		_, err := sourced(nil, "analytics", map[string]string{"0001_x.sql": sql}).files()
+		if !errors.Is(err, ErrSource) || !strings.Contains(err.Error(), word) || !strings.Contains(err.Error(), "analytics/0001_x.sql") || !strings.Contains(err.Error(), "[BORGO_E9076]") {
+			t.Errorf("%q: err = %v, want a refusal of the form, with the file", sql, err)
+		}
+	}
 	taken := []string{
 		"create table analytics_views (id integer, note text default 'create table users');",
 		"create table if not exists analytics_views(id integer);",
 		"CREATE INDEX IF NOT EXISTS analytics_views_path ON analytics_views (id);",
 		"alter table analytics_views add column seen integer;\ndrop index analytics_views_path;\ndrop table analytics_views;",
-		"insert into analytics_views (id) values (1);",
+	}
+	// a row is written by the package's Go code, never by its file
+	if _, err := sourced(nil, "analytics", map[string]string{"0001_x.sql": "insert into analytics_views (id) values (1);"}).files(); !errors.Is(err, ErrSource) || !strings.Contains(err.Error(), "[BORGO_E9076]") || !strings.Contains(err.Error(), "Go") {
+		t.Errorf("an insert: err = %v, want a refusal that points to Go", err)
 	}
 	for _, sql := range taken {
 		if _, err := sourced(nil, "analytics", map[string]string{"0001_x.sql": sql}).files(); err != nil {

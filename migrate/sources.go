@@ -13,11 +13,12 @@ import (
 // 0001 is not the app's 0001. Provisional in 2.0, with the rest of the
 // package surface.
 //
-// A package's files hold only statements of a short list of forms, each on
-// tables and indexes whose names begin with the package's name and an
-// underscore - analytics_views for the package analytics, my_cms_entries for
-// my-cms - and Up refuses a file with any other statement before anything
-// runs. The check is advisory, not a sandbox: see Advisory.
+// A package's files are held to a grammar of their own (grammar.go): a
+// short list of tokens and a short list of statements, each on tables and
+// indexes whose names begin with the package's name and an underscore -
+// analytics_views for the package analytics, my_cms_entries for my-cms - and
+// Up refuses a file with anything else before anything runs. The check is
+// advisory, not a sandbox: see Advisory.
 type Source struct {
 	Name string
 	FS   fs.FS
@@ -50,7 +51,7 @@ func sourceOf(recorded string) string {
 // files is every migration of this build: the app's, then each package's in
 // the order of Sources, every one read and checked before the database is
 func (m *Migrator) files() ([]file, error) {
-	out, err := readFiles(m.FS, m.Dialect)
+	out, err := readFiles(m.FS, m.Dialect, false)
 	if err != nil {
 		return nil, err
 	}
@@ -74,21 +75,18 @@ func (m *Migrator) files() ([]file, error) {
 		if s.FS == nil {
 			return nil, fmt.Errorf("%w: the package %s has no FS [BORGO_E9051]", ErrSource, s.Name)
 		}
-		own, err := readFiles(s.FS, m.Dialect)
+		own, err := readFiles(s.FS, m.Dialect, true)
 		if err != nil {
 			return nil, fmt.Errorf("package %s: %w", s.Name, err)
 		}
 		for i := range own {
 			// read once: the statements checked here are the ones Up sends
 			own[i].source = s.Name
-			var odd *unread
-			if own[i].statements, odd = packageStatements(own[i].body, m.Dialect); odd != nil {
-				line := 1 + strings.Count(own[i].body[:odd.at], "\n")
-				return nil, fmt.Errorf("%w: %s/%s:%d: the file %s - a package's file is refused where the reader cannot prove that it reads what the database reads, whatever the statement would do: write it in plain ASCII outside strings and comments, with no $ outside a $tag$ quote of postgres, no backslash in a plain string, no nested comment and no [name] or `name` [BORGO_E9076]", ErrSource, s.Name, own[i].name, line, odd.why)
+			statements, _, bad := parsePackage(own[i].body, TablePrefix(s.Name), m.Dialect, false)
+			if bad != nil {
+				return nil, refused(s.Name, own[i].name, own[i].body, bad)
 			}
-			if err := owned(s.Name, own[i]); err != nil {
-				return nil, err
-			}
+			own[i].statements = statements
 			own[i].name = s.Name + "/" + own[i].name
 			if own[i].shares != "" {
 				own[i].shares = s.Name + "/" + own[i].shares
@@ -97,6 +95,20 @@ func (m *Migrator) files() ([]file, error) {
 		out = append(out, own...)
 	}
 	return out, nil
+}
+
+// refused is the error for the first place of a package's file that is not
+// of the grammar, with its line
+func refused(pkg, name, body string, bad *refusal) error {
+	at := min(bad.at, len(body))
+	where := fmt.Sprintf("%s:%d", name, 1+strings.Count(body[:at], "\n"))
+	if pkg != "" {
+		where = pkg + "/" + where
+	}
+	if bad.notOwn {
+		return fmt.Errorf("%w: %s: the file %s; this check is a reader, not a sandbox [BORGO_E9050]", ErrSource, where, bad.why)
+	}
+	return fmt.Errorf("%w: %s: the file %s - a package's migration file holds only statements of a short list of forms (create table, create index, alter table, drop table, drop index, each on the package's own tables and indexes), written in a short list of tokens and each ended by a semicolon; anything else is refused, whatever it would do, and a package that needs more - rows to write, a query, a trigger - does that work in Go. The list is in docs/packages.md; this check is a reader, not a sandbox [BORGO_E9076]", ErrSource, where, bad.why)
 }
 
 // mounted is whether a recorded name is of a source of this build, or the app's
@@ -113,32 +125,31 @@ func (m *Migrator) mounted(recorded string) bool {
 	return false
 }
 
-// Tables is the tables the migrations of fsys create, in the order they are
-// created, in lower case: what a build prints of a package.
+// Tables is the tables the migrations of a package in fsys create, in the
+// order they are created, in lower case: what a build prints of a package.
+// The files are read by the grammar of a package's migrations, and one that
+// is not of it is the error Up would give.
 func Tables(fsys fs.FS, dialect Dialect) ([]string, error) {
 	if err := checkDialect(dialect); err != nil {
 		return nil, err
 	}
-	files, err := readFiles(fsys, dialect)
+	files, err := readFiles(fsys, dialect, true)
 	if err != nil {
 		return nil, err
 	}
 	var out []string
 	seen := map[string]bool{}
 	for _, f := range files {
-		for _, st := range split(f.body, dialect == Postgres) {
-			t := tokens(st.words)
-			if len(t) == 0 || t[0] != "CREATE" {
-				continue
-			}
-			i := skipWords(t, 1, "TEMP", "TEMPORARY", "UNLOGGED", "GLOBAL", "LOCAL")
-			if i >= len(t) || t[i] != "TABLE" {
-				continue
-			}
-			i = skipWords(t, i+1, "IF", "NOT", "EXISTS")
-			if i < len(t) && isName(t[i]) && !seen[t[i]] {
-				seen[t[i]] = true
-				out = append(out, strings.ToLower(t[i]))
+		// any package's names, and the functions of either database: a
+		// build lists the tables before it knows which database will run them
+		_, tables, bad := parsePackage(f.body, "", dialect, true)
+		if bad != nil {
+			return nil, refused("", f.name, f.body, bad)
+		}
+		for _, t := range tables {
+			if !seen[t] {
+				seen[t] = true
+				out = append(out, t)
 			}
 		}
 	}

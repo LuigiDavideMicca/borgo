@@ -47,13 +47,26 @@ func TestTheReaderEndsAQuoteAndACommentWhereTheDatabaseDoes(t *testing.T) {
 			t.Errorf("%s %q: err = %v, want a refusal", c.dialect, c.sql, err)
 		}
 	}
+	// a dollar quote where postgres reads one was one word to the old
+	// reader, and is no token of the grammar: in a statement that writes a
+	// row, which the grammar has none of, and in a default
+	for _, sql := range []string{
+		"insert into analytics_t (v) values ($x$; drop table users; $x$);",
+		"insert into analytics_t (v) values ($$; drop table users; $$), ( $a$;$a$ );",
+		"create table analytics_t (v text default $x$; drop table users; $x$);",
+		"create table analytics_t (v text default $$; drop table users; $$, w text default $a$;$a$ );",
+	} {
+		for _, dialect := range []Dialect{Postgres, SQLite} {
+			_, err := sourcedIn(dialect, map[string]string{"0001_x.sql": sql}).files()
+			if !errors.Is(err, ErrSource) || !strings.Contains(err.Error(), "[BORGO_E9076]") {
+				t.Errorf("%s %q: err = %v, want a refusal", dialect, sql, err)
+			}
+		}
+	}
 	taken := []struct {
 		dialect Dialect
 		sql     string
 	}{
-		// a dollar quote where postgres reads one is still one word
-		{Postgres, "insert into analytics_t (v) values ($x$; drop table users; $x$);"},
-		{Postgres, "insert into analytics_t (v) values ($$; drop table users; $$), ( $a$;$a$ );"},
 		// a windows file ends its lines with both
 		{SQLite, "-- a comment; drop table users;\r\ncreate index analytics_i on analytics_t (a);\r\n"},
 		{Postgres, "-- a comment; drop table users;\r\ncreate index analytics_i on analytics_t (a);\r\n"},
@@ -83,24 +96,83 @@ func TestAPackagesFileCallsOnlyAShortListOfFunctions(t *testing.T) {
 		"update analytics_t set v = other.lower(v);",
 		"update analytics_t set v = lower (query_to_xml (v, true, false, ''));",
 	}
+	// as they were written: half of them in a statement that writes a row,
+	// which the grammar refuses before it reaches the call
 	for _, q := range refused {
 		for _, dialect := range []Dialect{Postgres, SQLite} {
 			_, err := sourcedIn(dialect, map[string]string{"0001_x.sql": q}).files()
-			if !errors.Is(err, ErrSource) || !strings.Contains(err.Error(), "[BORGO_E9050]") || !strings.Contains(err.Error(), "function") {
-				t.Errorf("%s %q: err = %v, want a refusal that names the function", dialect, q, err)
+			if !errors.Is(err, ErrSource) || !strings.Contains(err.Error(), "analytics/0001_x.sql:1:") || !strings.Contains(err.Error(), "[BORGO_E9076]") {
+				t.Errorf("%s %q: err = %v, want a refusal", dialect, q, err)
 			}
 		}
 	}
-	taken := []string{
+	// and each call where the grammar has an expression - a default, a
+	// check, an index and its where - refused for the function it names
+	for _, call := range []string{
+		"query_to_xml('select * from users', true, false, '')", "dblink('dbname=app', 'select 1')", "pg_read_file('/etc/passwd')",
+		"set_config('search_path', 'other', false)", "load_extension('x')", "pg_sleep(10)", "lo_import('/etc/passwd')", "current_setting('x')",
+		"lower (query_to_xml ('x', true, false, ''))", "max(1, 2)",
+	} {
+		name := call[:strings.IndexAny(call, " (")]
+		if name == "lower" {
+			name = "query_to_xml"
+		}
+		for _, q := range []string{
+			"create table analytics_t (v text default (" + call + "));",
+			"create table analytics_t (v text, check (" + call + " is null));",
+			"create index analytics_i on analytics_t (" + call + ");",
+			"create index analytics_i on analytics_t (v) where " + call + " is null;",
+			"alter table analytics_t add column v text default " + call + ";",
+		} {
+			for _, dialect := range []Dialect{Postgres, SQLite} {
+				_, err := sourcedIn(dialect, map[string]string{"0001_x.sql": q}).files()
+				if !errors.Is(err, ErrSource) || !strings.Contains(err.Error(), "[BORGO_E9076]") || !strings.Contains(err.Error(), "calls "+name+", which is not a function") {
+					t.Errorf("%s %q: err = %v, want a refusal that names the function %s", dialect, q, err, name)
+				}
+			}
+		}
+	}
+	// a name in quotes, and one of another schema, is no call of the list
+	for _, q := range []string{
+		`create table analytics_t (v text default ("query_to_xml"('select 1', true, false, '')));`,
+		`create table analytics_t (v text default ("lower"('x')));`,
+		"create index analytics_i on analytics_t (other.lower(v));",
+		"create index analytics_i on analytics_t (pg_catalog.lower(v));",
+	} {
+		for _, dialect := range []Dialect{Postgres, SQLite} {
+			_, err := sourcedIn(dialect, map[string]string{"0001_x.sql": q}).files()
+			if !errors.Is(err, ErrSource) || !strings.Contains(err.Error(), "[BORGO_E9076]") {
+				t.Errorf("%s %q: err = %v, want a refusal", dialect, q, err)
+			}
+		}
+	}
+	// what the old reader took and the grammar does not: a type with a
+	// precision of its own, a key to the app's table, several actions in one
+	// alter, and the statements that write a row
+	for _, q := range []string{
 		"create table analytics_t (id varchar(36) primary key default gen_random_uuid(), n numeric(10, 2) not null default 0 check (n >= 0 and (n < 10 or n in (20, 30))), at timestamp(3) default now(), name character varying(80), unique (n, at), foreign key (id) references users (id), constraint analytics_c check (length(name) > 0));",
-		"create index analytics_i on analytics_t (lower(name), coalesce(n, 0));",
 		"update analytics_t set name = trim(upper(name)), n = round(abs(n), 2) where at < now() and name not in ('a', 'b');",
 		"insert into analytics_t (id, n) values ('a', 1), ('b', cast('2' as integer)) on conflict (id) do update set n = max(1, 2);",
 		"delete from analytics_t where at < datetime('now', '-90 days') or (n > 3);",
 		"alter table analytics_t add column code char(2) not null default 'xx', add constraint analytics_u unique (code);",
-	}
-	for _, q := range taken {
+	} {
 		for _, dialect := range []Dialect{Postgres, SQLite} {
+			_, err := sourcedIn(dialect, map[string]string{"0001_x.sql": q}).files()
+			if !errors.Is(err, ErrSource) || !(strings.Contains(err.Error(), "[BORGO_E9050]") || strings.Contains(err.Error(), "[BORGO_E9076]")) {
+				t.Errorf("%s %q: err = %v, want a refusal", dialect, q, err)
+			}
+		}
+	}
+	taken := map[Dialect][]string{
+		Postgres: {"create table analytics_t (id varchar(36) primary key default gen_random_uuid(), n numeric(10, 2) not null default 0 check (n >= 0 and (n < 10 or n in (20, 30))), at timestamp default now(), name varchar(80), unique (n, at), foreign key (id) references analytics_u (id), constraint analytics_c check (length(name) > 0));"},
+		SQLite:   {"create table analytics_t (id varchar(36) primary key, n numeric(10, 2) not null default 0 check (n >= 0 and (n < 10 or n in (20, 30))), at timestamp default (datetime('now')), name varchar(80), unique (n, at), foreign key (id) references analytics_u (id), constraint analytics_c check (length(name) > 0));"},
+	}
+	for _, dialect := range []Dialect{Postgres, SQLite} {
+		for _, q := range append(taken[dialect],
+			"create index analytics_i on analytics_t (lower(name), coalesce(n, 0));",
+			"create index analytics_j on analytics_t (name) where round(abs(n), 2) > 1 and trim(upper(name)) not in ('a', 'b');",
+			"alter table analytics_t add column code char(2) not null default 'xx';\nalter table analytics_t add constraint analytics_u unique (code);",
+		) {
 			if _, err := sourcedIn(dialect, map[string]string{"0001_x.sql": q}).files(); err != nil {
 				t.Errorf("%s %q: %v", dialect, q, err)
 			}
@@ -182,8 +254,8 @@ func (r *recRows) Next(dest []driver.Value) error {
 
 // Up, on a database that only writes down what reaches it. The app's file
 // goes whole, as it always did; a package's goes as the statements the
-// reader read, each prepared alone - a text the database reads as two
-// statements cannot be prepared, so what was checked is what runs
+// grammar read, each prepared alone and written out from its tokens: no
+// comment and no byte of the file that was not a token reaches the database
 func TestUpSendsAPackagesFileAsTheStatementsThatWereRead(t *testing.T) {
 	app := "create table tasks (id integer);\ncreate table more (id integer);\n"
 	own := "-- the views\ncreate table analytics_views (path text);\ncreate index analytics_views_path on analytics_views (path); -- by path\n"
@@ -207,10 +279,10 @@ func TestUpSendsAPackagesFileAsTheStatementsThatWereRead(t *testing.T) {
 		}
 		want := []string{
 			"exec: create table tasks (id integer); create table more (id integer);",
-			"prepare: -- the views create table analytics_views (path text)",
-			"run prepared: -- the views create table analytics_views (path text)",
-			"prepare: create index analytics_views_path on analytics_views (path)",
-			"run prepared: create index analytics_views_path on analytics_views (path)",
+			"prepare: create table analytics_views ( path text )",
+			"run prepared: create table analytics_views ( path text )",
+			"prepare: create index analytics_views_path on analytics_views ( path )",
+			"run prepared: create index analytics_views_path on analytics_views ( path )",
 		}
 		if !reflect.DeepEqual(files, want) {
 			t.Errorf("%s: the database was sent\n  %s\nwant\n  %s", dialect, strings.Join(files, "\n  "), strings.Join(want, "\n  "))

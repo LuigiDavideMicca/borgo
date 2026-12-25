@@ -3,7 +3,6 @@ package migrate
 import (
 	"slices"
 	"strings"
-	"unicode/utf8"
 )
 
 // statement is one statement of a migration: its text as written, to be
@@ -40,6 +39,10 @@ const (
 // nested is postgres's reading: a comment holds comments of its own, and [ is
 // an array's. sqlite's comment ends at the first */, and its [ quotes a name.
 //
+// A package's files are not read here: they have a grammar of their own
+// (grammar.go). This reader only decides what the app's own files, which are
+// sent whole, are refused for.
+//
 // Two more places where the two databases part, each of which once let a
 // statement pass unread (a reader that ends a quote or a comment later than
 // the database does reads a statement as text):
@@ -48,48 +51,8 @@ const (
 //   - postgres ends a -- comment at a carriage return as well as a line feed;
 //     sqlite at the line feed alone
 func split(sql string, nested bool) []statement {
-	return splitAs(sql, nested, true)
-}
-
-// splitAs is split with the dollar quote on or off. sqlite has no such
-// quote: its $a$ is a parameter, and what stands between two of them is
-// statements. The app's own files are read as they always were, with the
-// quote in both dialects - they are sent whole, and the reading only decides
-// what they are refused for. A package's file is read as its database reads
-// it (packageStatements), because that reading is what is checked and sent.
-func splitAs(sql string, nested, dollar bool) []statement {
-	return readSQL(sql, nested, dollar, nil)
-}
-
-// unread is the first place of a package's file where the reader cannot
-// prove that it reads what the database reads
-type unread struct {
-	at  int
-	why string
-}
-
-// readSQL is the reader itself. With strict it also notes the first place that
-// a package's file may not hold (packageStatements has the rule).
-func readSQL(sql string, nested, dollar bool, strict *unread) []statement {
-	odd := func(at int, why string) {
-		if strict != nil && strict.why == "" {
-			strict.at, strict.why = at, why
-		}
-	}
 	if end := strings.IndexByte(sql, 0); end >= 0 {
-		odd(end, "holds a NUL byte, where sqlite stops reading and postgres does not")
 		sql = sql[:end]
-	}
-	if strict != nil && !utf8.ValidString(sql) {
-		at := 0
-		for at < len(sql) {
-			r, size := utf8.DecodeRuneInString(sql[at:])
-			if r == utf8.RuneError && size == 1 {
-				break
-			}
-			at += size
-		}
-		odd(at, "is not UTF-8")
 	}
 	var out []statement
 	var words strings.Builder
@@ -123,42 +86,21 @@ func readSQL(sql string, nested, dollar bool, strict *unread) []statement {
 		switch {
 		case c == '-' && i+1 < len(sql) && sql[i+1] == '-':
 			for i < len(sql) && sql[i] != lineFeed && !(nested && sql[i] == carriageReturn) {
-				if sql[i] == carriageReturn && !(i+1 < len(sql) && sql[i+1] == lineFeed) {
-					odd(i, "holds a carriage return with no line feed after it, where postgres ends a -- comment and sqlite does not")
-				}
 				i++
-			}
-			if i < len(sql) && sql[i] == carriageReturn && !(i+1 < len(sql) && sql[i+1] == lineFeed) {
-				odd(i, "holds a carriage return with no line feed after it, where postgres ends a -- comment and sqlite does not")
 			}
 			words.WriteByte(' ')
 		case c == '/' && i+1 < len(sql) && sql[i+1] == '*':
-			from := i
 			i = commentEnd(sql, i, nested)
-			if i >= len(sql) {
-				odd(from, "opens a /* comment that is never closed")
-			} else if strings.Contains(sql[from+2:i+1], "/*") {
-				odd(from, "holds a /* comment inside a /* comment, which postgres reads as one comment and sqlite ends at the first */")
-			}
 			words.WriteByte(' ')
-		case dollar && c == '$' && !(i > 0 && (wordByte(sql[i-1]) || sql[i-1] == '$' || sql[i-1] >= 0x80)) && dollarTag(sql[i:]) != "":
+		case c == '$' && !(i > 0 && (wordByte(sql[i-1]) || sql[i-1] == '$' || sql[i-1] >= 0x80)) && dollarTag(sql[i:]) != "":
 			tag := dollarTag(sql[i:])
-			if strings.IndexFunc(tag, func(r rune) bool { return r >= 0x80 }) >= 0 {
-				odd(i, "opens a $tag$ quote whose tag holds a letter outside ASCII")
-			}
 			end := strings.Index(sql[i+len(tag):], tag)
 			if end < 0 {
-				odd(i, "opens a "+tag+" quote that is never closed")
 				i = len(sql)
 			} else {
 				i += len(tag) + end + len(tag) - 1
 			}
 			words.WriteString(" q ")
-		case c == '$':
-			// a parameter ($1, sqlite's $name), a $ inside a name, and to
-			// sqlite everything that postgres reads as a $tag$ quote
-			odd(i, "holds a $ outside a string that opens no $tag$ quote of postgres - a parameter, or a $ inside a name")
-			words.WriteByte(c)
 		// sqlite quotes a name as [name] and `name` too. To postgres [ opens
 		// an array, and what it holds is read as anything else is
 		case c == singleQuote || c == doubleQuote || (!nested && (c == backQuote || c == '[')):
@@ -166,25 +108,13 @@ func readSQL(sql string, nested, dollar bool, strict *unread) []statement {
 			if c == '[' {
 				closing = ']'
 			}
-			if c == '[' || c == backQuote {
-				odd(i, "quotes a name with "+string(c)+", which only sqlite reads as a quote")
-			}
-			if (c == singleQuote || c == doubleQuote) && i > 1 && sql[i-1] == '&' && (sql[i-2] == 'U' || sql[i-2] == 'u') {
-				odd(i, "holds a U& quote, whose escapes only postgres reads")
-			}
-			// postgres's E'...' takes a backslash as an escape; to sqlite the
-			// e is a name and the backslash a character like any other. The
-			// app's own files, which are sent whole, are read as they always
-			// were: with the escape in both
-			escapes := (nested || strict == nil) && c == singleQuote && i > 0 && (sql[i-1] == 'E' || sql[i-1] == 'e') && (i < 2 || !wordByte(sql[i-2]))
+			// postgres's E'...' takes a backslash as an escape
+			escapes := c == singleQuote && i > 0 && (sql[i-1] == 'E' || sql[i-1] == 'e') && (i < 2 || !wordByte(sql[i-2]))
 			j := i + 1
 			for j < len(sql) {
 				if escapes && sql[j] == '\\' {
 					j += 2
 					continue
-				}
-				if sql[j] == '\\' {
-					odd(j, "holds a backslash in a quote, which postgres reads as an escape under standard_conforming_strings = off and sqlite never does")
 				}
 				if sql[j] == closing {
 					// a doubled quote is the quote itself
@@ -196,56 +126,17 @@ func readSQL(sql string, nested, dollar bool, strict *unread) []statement {
 				}
 				j++
 			}
-			if j >= len(sql) {
-				odd(i, "opens a quote that is never closed")
-			}
 			// quoted text is one word, whatever it holds
 			words.WriteString(" q ")
 			i = j
 		case c == ';':
 			flush(i)
 		default:
-			switch {
-			case c >= 0x80:
-				odd(i, "holds a character outside ASCII outside a string and a comment")
-			case c == '\\':
-				odd(i, "holds a backslash outside a string")
-			case c == backQuote:
-				odd(i, "holds a `, which sqlite reads as a quote and postgres as an operator")
-			case c == carriageReturn && !(i+1 < len(sql) && sql[i+1] == lineFeed):
-				odd(i, "holds a carriage return with no line feed after it")
-			case c < ' ' && c != '\t' && c != lineFeed && c != carriageReturn:
-				odd(i, "holds a control character")
-			}
 			words.WriteByte(c)
 		}
 	}
 	flush(len(sql))
 	return out
-}
-
-// packageStatements is a package's file as dialect's own reader cuts it, and
-// the first place, if any, where the file holds what a package's file may
-// not: the reader has four times ended a quote or a comment where the
-// database did not, so what it cannot prove that both read alike is refused
-// rather than read. Outside a string, a quoted name and a comment:
-//
-//   - a byte outside ASCII, a backslash, a backquote, a control character
-//   - a $ that does not open a $tag$ quote of postgres with an ASCII tag (a
-//     parameter, a $ inside a name; to sqlite, every $)
-//
-// and anywhere: a NUL, text that is not UTF-8, a carriage return with no
-// line feed after it outside a string, a backslash in '...' or "..." (in
-// postgres's E'...' it is the escape it says it is), a U& quote, a comment
-// inside a /* comment, [name] and `name`, and a quote or a comment that is
-// never closed.
-func packageStatements(body string, dialect Dialect) ([]statement, *unread) {
-	var strict unread
-	statements := readSQL(body, dialect == Postgres, dialect == Postgres, &strict)
-	if strict.why == "" {
-		return statements, nil
-	}
-	return statements, &strict
 }
 
 // commentEnd is the last byte of the comment that begins at i, or the end of

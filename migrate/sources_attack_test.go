@@ -59,19 +59,36 @@ func TestAPackagesFileIsReadByStatementNotByItsFirstWords(t *testing.T) {
 			t.Errorf("%q: err = %v, want a refusal naming the file", sql, err)
 		}
 	}
-	taken := []string{
+	// what the reader that tried to follow any statement took, and the
+	// grammar does not: a key to a table of the app's, the options of one
+	// database, several actions or names in a statement, and every statement
+	// that writes a row - of the package's own table too
+	for _, sql := range []string{
 		"create table analytics_a (id integer primary key, user_id integer references users (id) on delete cascade on update set null);",
 		"create unlogged table if not exists analytics_a (id integer) without rowid;",
 		"create unique index concurrently if not exists analytics_i on only analytics_a using btree (a, b desc) where a > 0;",
 		"alter table if exists analytics_a add column b text not null default 'drop table users', drop column c, alter column d set not null;",
-		"alter table analytics_a rename to analytics_b;",
-		"alter table analytics_a rename column a to b;",
 		"alter index analytics_i rename to analytics_j;",
 		"drop table if exists analytics_a, analytics_b restrict;",
 		"drop index concurrently if exists analytics_i, analytics_j;",
 		"insert into analytics_a (a, b) values (1, 'select'), (2, 'x') on conflict (a) do update set b = 'y';",
 		"update analytics_a set a = a + 1 where b = 'x';",
 		"delete from analytics_a where a < 3;",
+	} {
+		_, err := sourced(nil, "analytics", map[string]string{"0001_x.sql": sql}).files()
+		if !errors.Is(err, ErrSource) || !strings.Contains(err.Error(), "analytics/0001_x.sql:1:") || !(strings.Contains(err.Error(), "[BORGO_E9050]") || strings.Contains(err.Error(), "[BORGO_E9076]")) {
+			t.Errorf("%q: err = %v, want a refusal naming the file", sql, err)
+		}
+	}
+	taken := []string{
+		"create table analytics_a (id integer primary key, other_id integer references analytics_b (id) on delete cascade on update set null);",
+		"create table if not exists analytics_a (id integer);",
+		"create unique index if not exists analytics_i on analytics_a (a, b desc) where a > 0;",
+		"alter table analytics_a add column b text not null default 'drop table users';\nalter table analytics_a drop column c;\nalter table analytics_a alter column d set not null;",
+		"alter table analytics_a rename to analytics_b;",
+		"alter table analytics_a rename column a to b;",
+		"drop table if exists analytics_a;\ndrop table if exists analytics_b;",
+		"drop index if exists analytics_i;",
 	}
 	for _, sql := range taken {
 		if _, err := sourced(nil, "analytics", map[string]string{"0001_x.sql": sql}).files(); err != nil {
