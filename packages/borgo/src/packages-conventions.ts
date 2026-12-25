@@ -20,8 +20,12 @@ export function terminalSafe(text: unknown, max = 200): string {
   const clean = String(text)
     // CSI, OSC and the two-byte escapes, whole
     .replace(/\u001b\[[0-?]*[ -/]*[@-~]|\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)?|\u001b[@-Z\\-_]/g, "")
-    .replace(/[\u0000-\u001f\u007f-\u009f]/g, " ")
-    .replace(/[\u00ad\u061c\u180e\u200b-\u200f\u2028-\u202f\u2060-\u206f\ufeff\ufff9-\ufffb]/g, "");
+    // by what Unicode says of a character, as packages.ts refuses them
+    // (UNSEEN): a control, a line break of any kind and a space that is not
+    // the space become a space; a format character and whatever is shown as
+    // nothing are taken out
+    .replace(/[\p{Cc}\p{Zl}\p{Zp}]|(?! )\p{Zs}/gu, " ")
+    .replace(/[\p{Cf}\p{Default_Ignorable_Code_Point}\u2800]/gu, "");
   return clean.length > max ? `${clean.slice(0, max - 1)}…` : clean;
 }
 

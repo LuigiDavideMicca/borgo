@@ -168,6 +168,12 @@ export function readLock(dir = process.cwd()): PackagesLock | null {
   // the formatter's, and the order of keys is whoever merged it last: what
   // is compared is the characters outside white space, as a count of each -
   // a key twice or a value spelled with escapes is more of them or others
+  if (padded(text)) {
+    throw refused(
+      "BORGO_E9012",
+      `${PACKAGES_LOCK} holds an empty line, or more than ${WIDEST_GAP} spaces in a row outside a string - white space that can push a line of it out of sight of whoever reads the file or a diff of it: write it again with \`borgo packages accept\`, and read what that prints`,
+    );
+  }
   if (squeezed(text) !== squeezed(lockText(l.packages as Record<string, PackageSurface>))) {
     throw refused(
       "BORGO_E9012",
@@ -175,6 +181,40 @@ export function readLock(dir = process.cwd()): PackagesLock | null {
     );
   }
   return l as PackagesLock;
+}
+
+// The white space between the tokens of the lock is not compared, so it is
+// bounded: no line that is empty before the last token, and no run of spaces
+// and tabs longer than any indentation borgo or a formatter writes. A line
+// pushed ten thousand lines down or five thousand columns right is the text
+// borgo writes to a comparison of tokens, and not to a person
+const WIDEST_GAP = 80;
+function padded(json: string): boolean {
+  const text = json.trimEnd();
+  let quoted = false;
+  let gap = 0;
+  // a line with no token on it: true from a line break until a token is met
+  let bare = true;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]!;
+    if (quoted) {
+      if (ch === "\\") i++;
+      else if (ch === '"') quoted = false;
+      continue;
+    }
+    if (ch === "\n") {
+      if (bare) return true;
+      bare = true;
+      gap = 0;
+    } else if (ch === " " || ch === "\t") {
+      if (++gap > WIDEST_GAP) return true;
+    } else if (ch !== "\r") {
+      bare = false;
+      gap = 0;
+      if (ch === '"') quoted = true;
+    }
+  }
+  return false;
 }
 
 // the characters of a JSON text without the white space between its tokens, in one order
@@ -241,7 +281,20 @@ const cut = (value: unknown): string => {
 // is all a person has to read before the file says it. Every line is safe to
 // print, whatever the file somebody wrote holds
 export function lockDifferences(lock: PackagesLock | null, surfaces: Record<string, PackageSurface>, whole = false): string[] {
-  return differences(lock, surfaces, whole).map((line) => terminalSafe(line, whole ? 200_000 : 4000));
+  // in full, a package that is new is many lines: each is made safe by
+  // itself, so that the breaks borgo wrote stay breaks and the text is read
+  // as lines - made safe whole it was one line of any length, at the one
+  // moment a person is asked to read it. A break a package wrote is inside
+  // a JSON string, and is written there as an escape
+  if (whole) {
+    return differences(lock, surfaces, true).map((text) =>
+      text
+        .split("\n")
+        .map((line) => terminalSafe(line, 200_000))
+        .join("\n"),
+    );
+  }
+  return differences(lock, surfaces, false).map((line) => terminalSafe(line, 4000));
 }
 function differences(lock: PackagesLock | null, surfaces: Record<string, PackageSurface>, whole: boolean): string[] {
   const short = whole ? (value: unknown) => JSON.stringify(value) ?? "nothing" : cut;

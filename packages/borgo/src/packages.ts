@@ -110,10 +110,18 @@ const PLUGIN_NAME = /^[a-z0-9][a-z0-9-]{0,63}$/;
 // A character that moves the cursor, reverses the order text is shown in or
 // takes no room at all: none is in what a package says of itself, which is
 // read by a person in packages.lock.json and in a terminal before it is accepted
-const UNSEEN = /[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028-\u202f\u2060-\u206f\ufeff\ufff9-\ufffb]/;
+// By what Unicode says of a character, not by a list of ranges, which was
+// short: the tag characters, the variation selectors, the fillers of Hangul
+// and every space that is not the space passed it. Controls, format
+// characters (the marks of direction and of no width among them), the line
+// and paragraph separators, whatever Unicode says is shown as nothing, the
+// blank of braille, and the spaces other than U+0020
+export const UNSEEN = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}\u2800]|(?! )\p{Zs}/u;
 export const unseen = (text: string): string | null => {
   const found = UNSEEN.exec(text);
-  return found ? `\\u${found[0].charCodeAt(0).toString(16).padStart(4, "0")}` : null;
+  if (!found) return null;
+  const code = found[0].codePointAt(0)!;
+  return code > 0xffff ? `\\u{${code.toString(16)}}` : `\\u${code.toString(16).padStart(4, "0")}`;
 };
 export const bundlerKinds = (pkg: Pick<PackageRecord, "bundler">): Array<{ plugin: string; kinds: readonly string[] }> =>
   (pkg.bundler ?? []).map((plugin) => ({ plugin: plugin.name, kinds: plugin.kinds }));
