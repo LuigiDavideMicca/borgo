@@ -300,7 +300,7 @@ export type LayoutProps<L extends (...args: any[]) => unknown = () => {}, S exte
   children: ReactNode;
 } & { [K in S]: ReactNode } & Exclude<Awaited<ReturnType<L>>, Response>;
 
-// A slot page (2.0): a file of a folder @name/ beside a _layout.tsx. The
+// A slot page (2.0): a file of a folder (@name)/ beside a _layout.tsx. The
 // layout is given it as the prop `name`, beside children: the file at the
 // page's own place under the layout, else the slot's default.tsx - chosen
 // for each route at build. It is part of the page it is shown with, not a
@@ -899,18 +899,25 @@ export function filePathToPattern(file: string): string {
   return "/" + cleaned.replace(/^\//, "");
 }
 
-// How a slot's folder is spelled under pages/: pages/dashboard/@team/. The
-// one place that says it: the build, borgo routes, borgo doctor, the dev
-// client and every message ask here, so that another spelling is a change of
-// these two strings - and, for one in parentheses, of isRouteGroup below,
-// which would read it as a group
-export const SLOT_FOLDER = { before: "@", after: "" } as const;
-export const isSlotFolder = (folder: string): boolean => folder.startsWith(SLOT_FOLDER.before) && folder.endsWith(SLOT_FOLDER.after);
+// How a slot's folder is spelled under pages/: pages/dashboard/(@team)/. In
+// parentheses, as every folder that is no part of an address, and with an @
+// that says it is a slot and no group. A bare @team would be the spelling of
+// an address - /@luigi, a profile - so a folder that only starts with @ is a
+// folder like any other. The one place that says it: the build, borgo routes,
+// borgo doctor, the dev client and every message ask here - and isRouteGroup
+// below, for which a name that starts with @ is no group's.
+// Whatever stands between "(@" and ")" without a parenthesis of its own is a
+// slot's folder, a name that is no prop too - "(@)", "(@ side)": the build
+// refuses those by name (BORGO_E4005) instead of routing them as something else
+export const SLOT_FOLDER = { before: "(@", after: ")" } as const;
+export const isSlotFolder = (folder: string): boolean =>
+  folder.startsWith(SLOT_FOLDER.before) && folder.endsWith(SLOT_FOLDER.after) && !/[()]/.test(folder.slice(SLOT_FOLDER.before.length, -SLOT_FOLDER.after.length));
 export const slotFolderName = (folder: string): string => folder.slice(SLOT_FOLDER.before.length, folder.length - SLOT_FOLDER.after.length);
 export const slotFolder = (name: string): string => `${SLOT_FOLDER.before}${name}${SLOT_FOLDER.after}`;
 
-// a folder name that is a route group: parentheses around a name with none inside
-export const isRouteGroup = (folder: string): boolean => /^\([^()]+\)$/.test(folder);
+// a folder name that is a route group: parentheses around a name with none
+// inside, which does not start with @ - that one is a slot
+export const isRouteGroup = (folder: string): boolean => /^\([^()]+\)$/.test(folder) && !isSlotFolder(folder);
 
 // the route groups a page file is in, outermost first
 export const routeGroups = (file: string): string[] => file.split("/").slice(0, -1).filter(isRouteGroup);

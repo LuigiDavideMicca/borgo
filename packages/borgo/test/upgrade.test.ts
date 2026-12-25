@@ -593,7 +593,8 @@ describe.skipIf(!hasGo)("an app in the shape of 1.7", () => {
       "pages/about.tsx": "export default () => null;\n",
       "pages/@alice/index.tsx": "export default () => null;\n",
       "pages/app/_layout.tsx": "// export const guard = 1;\nexport const guard = () => null;\nexport default ({ children }: { children: unknown }) => children;\n",
-      "pages/app/@side/default.tsx": "export default () => null;\n",
+      "pages/app/(@side)/default.tsx": "export default () => null;\n",
+      "pages/(@old)/index.tsx": "export default () => null;\n",
       "pages/app/index.tsx": "export default () => null;\n",
       "lib/nav.ts": 'import { guard } from "../pages/app/_layout";\nexport const links = ["/(shop)/cart", "/cart"];\nexport { guard };\n',
     };
@@ -604,14 +605,17 @@ describe.skipIf(!hasGo)("an app in the shape of 1.7", () => {
     for (const file of Object.keys(files)) if (file !== "package.json") expect(read(root, file)).toBe(before[file]!);
     const of = (id: string) => report.steps.find((step) => step.id === id)!.findings.map((f) => `${f.kind} ${f.file}:${f.line}`).sort();
     expect(of("2.0/route-groups")).toEqual(["confirm pages/(shop)/about.tsx:1", "manual lib/nav.ts:2", "manual pages/about.tsx:1", "manual pages/index.tsx:1"].sort());
-    expect(of("2.0/slots")).toEqual(["confirm pages/app/@side/default.tsx:1", "manual pages/@alice/index.tsx:1"]);
+    // pages/@alice/ is a folder of an address, as it was: nothing is said of it
+    expect(of("2.0/slots")).toEqual(["confirm pages/app/(@side)/default.tsx:1", "manual pages/(@old)/index.tsx:1"]);
     expect(of("2.0/guard-export")).toEqual(["confirm pages/app/_layout.tsx:2", "manual lib/nav.ts:1"]);
     const said = (id: string) => report.steps.find((step) => step.id === id)!.findings.map((f) => f.message).join("\n");
     expect(said("2.0/route-groups")).toContain("BORGO_E4004");
     expect(said("2.0/route-groups")).toContain("BORGO_E4007");
     expect(said("2.0/route-groups")).toContain("/cart");
     expect(said("2.0/slots")).toContain("BORGO_E4005");
-    expect(said("2.0/slots")).toContain("/@alice");
+    expect(said("2.0/slots")).toContain("/(@old)");
+    expect(said("2.0/slots")).not.toContain("@alice");
+    expect(said("2.0/route-groups")).not.toContain("(@");
     // a decision taken is said once, and the question is not asked again
     for (const id of ["2.0/route-groups", "2.0/slots", "2.0/guard-export"]) {
       const out = Bun.spawnSync([process.execPath, cli, "upgrade", "--to", "2.0.0", "--confirm", id], { cwd: root, stdout: "pipe", stderr: "pipe", env: { ...process.env, NO_COLOR: "1" } });

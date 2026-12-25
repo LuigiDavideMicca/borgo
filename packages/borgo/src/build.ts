@@ -43,7 +43,7 @@ import { checkImagesConfig, resolveRuntimeImages, runtimeImagesFile, type Images
 import { buildContent, contentImages, readContentFolders } from "./content-run";
 import { localizeRoutes, patternToKey, type LocalizedRoute } from "./localized";
 import { field } from "./forms";
-import { compareRoutes, filePathToPattern, isRouteGroup, isSlotFolder, patternRefusal, SLOT_FOLDER, routeGroups, slotFolder, slotFolderName, withoutGroups } from "./router";
+import { compareRoutes, filePathToPattern, isRouteGroup, isSlotFolder, patternRefusal, routeGroups, slotFolder, slotFolderName, withoutGroups } from "./router";
 import { exitOnSignals, type AssetNames } from "./util";
 import {
   ClientBundleFailed,
@@ -150,7 +150,7 @@ export function refuseUnroutable(pages: Array<{ pattern: string; file: string }>
 }
 
 // (2.0) The slots of the layouts, read from the files of pages/: a folder
-// @name/ beside a _layout.tsx is a slot of that layout, and its files are
+// (@name)/ beside a _layout.tsx is a slot of that layout, and its files are
 // slot pages, not pages. Which slot page a route shows is decided here, at
 // build, by one rule: the file at the page's own place under the layout,
 // route groups left out of both sides; else the slot's default.tsx; else the
@@ -229,7 +229,7 @@ export function planSlots(files: readonly string[]): SlotPlan {
     }
     if (!layoutDirs.has(dir)) {
       problems.push(
-        `${where} is a slot of pages/${dir ? dir + "/" : ""}_layout.tsx, and there is no such file - since 2.0 a folder of pages/ whose name starts with ${SLOT_FOLDER.before} is a slot of the layout beside it, and no part of an address. For a slot, add the layout. For pages at /${[...routeSegments(dir), folder].join("/")}/... as 1.x routed them, rename the folder so that its name does not start with ${SLOT_FOLDER.before} and send the old addresses there from redirects.ts; one page keeps the address as a file, pages/${dir ? dir + "/" : ""}${folder}.tsx [BORGO_E4005]`,
+        `${where} is a slot of pages/${dir ? dir + "/" : ""}_layout.tsx, and there is no such file - a folder of pages/ named ${slotFolder("name")} is a slot of the layout beside it, and no part of an address. For a slot, add the layout. For pages at /${[...routeSegments(dir), `@${name}`].join("/")}/..., name the folder @${name}, without the parentheses [BORGO_E4005]`,
       );
       continue;
     }
@@ -315,7 +315,7 @@ export function planSlots(files: readonly string[]): SlotPlan {
             if (byPlace.has(placeIn(dir, file)) || byPlace.has("default.tsx")) continue;
             const where = `pages/${dir ? dir + "/" : ""}${slotFolder(name)}/`;
             throw new Error(
-              `${where} has no page for pages/${file} and no default.tsx - add one of the two: ${where}default.tsx is what the slot shows wherever it has no page of its own, and \`export default () => null\` is a slot that shows nothing. (Since 2.0 a folder of pages/ whose name starts with ${SLOT_FOLDER.before} is a slot of the layout beside it and no part of an address: for pages at /${slotFolder(name)}/... as 1.x routed them, rename the folder and send the old addresses there from redirects.ts.) [BORGO_E4005]`,
+              `${where} has no page for pages/${file} and no default.tsx - add one of the two: ${where}default.tsx is what the slot shows wherever it has no page of its own, and \`export default () => null\` is a slot that shows nothing. (A folder of pages/ named ${slotFolder("name")} is a slot of the layout beside it and no part of an address: for pages at an address, name the folder @${name}, without the parentheses.) [BORGO_E4005]`,
             );
           }
         }
@@ -1265,7 +1265,7 @@ export async function generateManifest(dev = false, imagesConfig?: Promise<Image
 
   // a full basename: `endsWith("_layout.tsx")` made pages/post_layout.tsx a
   // phantom layout importing "../pages/post/_layout"
-  // (2.0) the folders @name/ are the layouts' slots: their files are no pages
+  // (2.0) the folders (@name)/ are the layouts' slots: their files are no pages
   const slotPlan = planSlots(files);
   const layoutDirs = files
     .filter((f) => !slotPlan.isSlotFile(f) && (f === "_layout.tsx" || f.endsWith("/_layout.tsx")))

@@ -353,7 +353,9 @@ const guardText = (guards: RouteGuard[]) =>
     ? guards.map((gd) => (gd.export ? `${gd.file} ${gd.export}` : `${gd.file} ${gd.matcher === null ? "[every address]" : `[${gd.matcher}]`}`)).join(", ")
     : "-";
 
-// the slots of a layout for a page, after the layout's file: (@activity: default.tsx)
+// the slots of a layout for a page, after the layout's file, each as its file
+// from the layout's folder: [(@activity)/default.tsx]. In brackets: the
+// folder's own parentheses inside a pair of parentheses read as nothing
 function slotsText(page: PageRow, layout: string): string {
   const own = (page.slots ?? []).filter((slot) => slot.layout === layout);
   if (!own.length) return "";
@@ -364,7 +366,7 @@ function slotsText(page: PageRow, layout: string): string {
     const files = (page.intercepts ?? []).filter((one) => one.layout === layout && one.slot === name).map((one) => inSlot(name, one.file).replace(/^\(\.+\)+/, ""));
     return files.length ? `, over it: ${files.join(" ")}` : "";
   };
-  return ` (${own.map((slot) => `${slotFolder(slot.name)}: ${inSlot(slot.name, slot.file)}${over(slot.name)}`).join(", ")})`;
+  return ` [${own.map((slot) => `${slotFolder(slot.name)}/${inSlot(slot.name, slot.file)}${over(slot.name)}`).join(", ")}]`;
 }
 
 export function pageMode(page: PageRow): string {

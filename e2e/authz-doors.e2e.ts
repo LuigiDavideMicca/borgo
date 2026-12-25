@@ -164,7 +164,7 @@ for (const area of AREAS) {
       const card = await closed("card", path, area);
       expect([path, card.status === 200 && card.type === "image/png"]).toEqual([path, false]);
     }
-    for (const path of [`/${area}/none/such`, `${page}/more`, `/${area}/@side`, `/${area}/@modal/(..)open/1`]) await closed("no page", path, area);
+    for (const path of [`/${area}/none/such`, `${page}/more`, `/${area}/(@side)`, `/${area}/(@modal)/(..)open/1`]) await closed("no page", path, area);
   });
 
   test(`behind ${CLOSED_BY[area]}: an intercepted navigation into it and out of it`, async () => {

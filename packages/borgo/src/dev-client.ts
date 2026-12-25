@@ -111,7 +111,7 @@ export function devUpdatePlan(files: string[], currentFile: string | null, entri
   if (files.some((f) => !/\.tsx?$/.test(f) || /(^|\/)_(layout|404|500)\.tsx$/.test(f))) {
     return "reload";
   }
-  // (2.0) a slot page - a file of a folder @name/ of pages/ - is in the entry
+  // (2.0) a slot page - a file of a folder (@name)/ of pages/ - is in the entry
   // with its layout, and shown with pages that are not its own file
   if (files.some((f) => f.startsWith("pages/") && f.split("/").slice(1, -1).some(isSlotFolder))) return "reload";
   if (!currentFile) return "reload";

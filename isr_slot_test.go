@@ -22,7 +22,7 @@ func TestIsrADocumentWithAFailedSlotIsNeverTheKeptCopy(t *testing.T) {
 			render := func(r *http.Request) (int, http.Header, string, error) {
 				_, h, _ := plainPage("")(r)
 				if atomic.AddInt32(&renders, 1) == 1 {
-					h.Set(renderErroredHeader, "the slot @team failed to load")
+					h.Set(renderErroredHeader, "the slot (@team) failed to load")
 					return 200, h, "<html>team: resting</html>", nil
 				}
 				return 200, h, "<html>team: 3 online</html>", nil
@@ -36,7 +36,7 @@ func TestIsrADocumentWithAFailedSlotIsNeverTheKeptCopy(t *testing.T) {
 			}
 			select {
 			case line := <-said:
-				if !strings.Contains(line, "the slot @team failed to load") {
+				if !strings.Contains(line, "the slot (@team) failed to load") {
 					t.Errorf("the reason was not said: %q", line)
 				}
 			case <-time.After(2 * time.Second):

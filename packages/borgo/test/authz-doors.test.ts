@@ -219,7 +219,7 @@ describe.skipIf(!able)("no door of the render service opens for a visitor who ma
       });
 
       test("an address under it that no page answers, and the error page", async () => {
-        for (const path of [`/${area}/none/such`, `${page}/more`, `/${area}/none/such?__borgo=props`, `/${area}/@side`, `/${area}/@modal/(..)open/1`]) {
+        for (const path of [`/${area}/none/such`, `${page}/more`, `/${area}/none/such?__borgo=props`, `/${area}/(@side)`, `/${area}/(@modal)/(..)open/1`]) {
           await closed("no page", path, behind(area));
         }
       });
@@ -345,8 +345,8 @@ export default function Frame({ children, modal }: LayoutProps<() => {}, "modal"
 `,
     "pages/[lang]/index.tsx": "export default () => <h1>home</h1>;\n",
     "pages/[lang]/login.tsx": "export default () => <h1>sign in</h1>;\n",
-    "pages/[lang]/@modal/default.tsx": "export default () => null;\n",
-    "pages/[lang]/@modal/(.)vault/[id].tsx": `import { ran } from "../../../../lib/doors";
+    "pages/[lang]/(@modal)/default.tsx": "export default () => null;\n",
+    "pages/[lang]/(@modal)/(.)vault/[id].tsx": `import { ran } from "../../../../lib/doors";
 export async function loader() {
   return { secret: ran("lang.interceptor") };
 }

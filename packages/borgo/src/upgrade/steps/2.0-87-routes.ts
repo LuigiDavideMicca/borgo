@@ -1,11 +1,11 @@
 // The routes of 2.0: a folder of pages/ in parentheses is a route group, one
-// whose name starts with @ is a slot of the layout beside it, and `guard` is
+// named (@name) is a slot of the layout beside it, and `guard` is
 // an export borgo reads. Each gave a meaning to a name a 1.x app could have
 // used for something else, and which meaning is wanted is the app's to say:
 // nothing here is rewritten. Every place is named, by file and line; the
 // three questions no file can answer stay pending until --confirm.
 import { lineAt, type Finding, type Step, type UpgradeApp } from "../../upgrade";
-import { filePathToPattern, isRouteGroup, isSlotFolder, routeGroups } from "../../router";
+import { filePathToPattern, isRouteGroup, isSlotFolder, routeGroups, slotFolder, slotFolderName } from "../../router";
 import { patternToKey } from "../../localized";
 
 const CODE = /\.(ts|tsx|js|jsx|mjs)$/;
@@ -73,7 +73,7 @@ const slots: Step = {
   id: "2.0/slots",
   from: "1.0.0",
   to: "2.0.0",
-  title: "A folder of pages/ whose name starts with @ is a slot of the layout beside it",
+  title: `A folder of pages/ named ${slotFolder("name")} is a slot of the layout beside it`,
   docs: "upgrading.md#routes",
   detect(app) {
     const pages = pagesOf(app);
@@ -97,7 +97,7 @@ const slots: Step = {
           file: `pages/${example}`,
           line: 1,
           manual: true,
-          message: `pages/${folder}/ is a slot of pages/${layout} since 2.0, and there is no such layout: the build stops [BORGO_E4005]. For pages at ${old}/... as 1.x routed them, rename the folder so that its name does not start with @ (an address that must stay ${old} is a page with a param, as pages/[handle].tsx); for a slot, add the layout`,
+          message: `pages/${folder}/ is a slot of pages/${layout} since 2.0, and there is no such layout: the build stops [BORGO_E4005]. For pages at ${old}/... as 1.x routed them, rename the folder so that it is not ${slotFolder("name")} and send the old addresses there from redirects.ts; for a slot, add the layout`,
         });
       } else {
         found.push({
@@ -105,7 +105,7 @@ const slots: Step = {
           line: 1,
           manual: true,
           confirm: true,
-          message: `pages/${folder}/ is a slot since 2.0: the prop ${JSON.stringify(name.slice(1))} of pages/${layout}, and no part of an address - nothing answers at ${old}/... any more. If a slot is what is wanted, nothing moves here; for the 1.x addresses, rename the folder. Then: borgo upgrade --confirm 2.0/slots`,
+          message: `pages/${folder}/ is a slot since 2.0: the prop ${JSON.stringify(slotFolderName(name))} of pages/${layout}, and no part of an address - nothing answers at ${old}/... any more. If a slot is what is wanted, nothing moves here; for the 1.x addresses, rename the folder. Then: borgo upgrade --confirm 2.0/slots`,
         });
       }
     }
