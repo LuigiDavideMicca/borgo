@@ -322,7 +322,9 @@ func (p *parser) here() string {
 	if p.i >= len(p.t) {
 		return "the end of the file"
 	}
-	text := p.t[p.i].text
+	// a string of the file may hold a line end and a tab: what is said of
+	// it is one line, whatever the file wrote
+	text := strings.Join(strings.Fields(p.t[p.i].text), " ")
 	if len(text) > 40 {
 		text = text[:40] + "..."
 	}

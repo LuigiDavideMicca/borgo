@@ -385,3 +385,21 @@ func TestAPackagesFileNeverRunsOutsideTheTransaction(t *testing.T) {
 		}
 	}
 }
+
+// What a refusal says of the file is one line: a string of the file may hold
+// a line end, and the message that quotes it does not.
+func TestARefusalIsOneLine(t *testing.T) {
+	for _, sql := range []string{
+		"create table kit_t (a text default 'x' 'one\ntwo\r\nthree\tfour');",
+		"create table kit_t (a text 'one\ntwo');",
+		"'one\n[BORGO_E0000] two' create table kit_t (a text);",
+	} {
+		for _, dialect := range []Dialect{SQLite, Postgres} {
+			m := sourcedIn(dialect, map[string]string{"0001_x.sql": sql})
+			_, err := m.files()
+			if !errors.Is(err, ErrSource) || strings.ContainsAny(err.Error(), "\n\r\t") {
+				t.Errorf("%s %q: err = %q, want a refusal on one line", dialect, sql, err)
+			}
+		}
+	}
+}
