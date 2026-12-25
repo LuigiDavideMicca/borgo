@@ -46,7 +46,7 @@ import { field } from "./forms";
 import { compareRoutes, filePathToPattern, isRouteGroup, isSlotFolder, patternRefusal, SLOT_FOLDER, routeGroups, slotFolder, slotFolderName, withoutGroups } from "./router";
 import { exitOnSignals, type AssetNames } from "./util";
 import { rendererSwitches } from "./ssr-string/switches";
-import { forgetBoundaries, indexBoundaries, planBoundaries, writeBoundaryIndex, type BoundaryPlan } from "./boundaries-build";
+import { boundariesJoinPages, forgetBoundaries, indexBoundaries, planBoundaries, writeBoundaryIndex, type BoundaryPlan } from "./boundaries-build";
 import { islandsShownLater } from "./boundaries";
 import {
   ClientBundleFailed,
@@ -2640,7 +2640,7 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
   // the pages' loader for nothing. Not under dev (fast refresh is the pages' own), and not where
   // client.config.ts gives the pages' bundle plugins or shared files of its own: there the entries stay a bundle
   // apart, as below. A build with no boundary has no such entry, and is what it was
-  const joined = !dev && !!boundaries?.entries.size && (hasIslands || hydratedPages) && !shared && !forIslands.length;
+  const joined = boundariesJoinPages({ dev, entries: boundaries?.entries.size ?? 0, islands: hasIslands, hydratedPages, shared: !!shared, islandPlugins: forIslands.length > 0 });
   const result = await Bun.build({
     entrypoints: [
       `${genDir}/client.tsx`,

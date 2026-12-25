@@ -87,6 +87,17 @@ export async function planBoundaries(root: string, genDir: string, pages: readon
   return { classified, entries, nest };
 }
 
+// Whether the entries of the server pages' boundaries are built WITH the pages' bundle, so that there is one React
+// in /assets/: a page with an island and a boundary runs one, and a visitor who goes from a hydrated page to a
+// server page fetches it once. Only in an app that has a hydrated page or an island beside its boundaries: one of
+// server pages alone has no second React to save, and would be given the pages' loader for nothing. Not under
+// borgo dev (fast refresh is the pages' own, and its prelude is not on the way of a boundary entry), and not where
+// client.config.ts gives the pages' bundle shared files or plugins of its own: there the entries are a bundle
+// apart, with a React of their own, and an island and a boundary of one page are still each a root that works -
+// what they cannot share there is a module that holds state (a store both import is two stores)
+export const boundariesJoinPages = (app: { dev: boolean; entries: number; islands: boolean; hydratedPages: boolean; shared: boolean; islandPlugins: boolean }): boolean =>
+  !app.dev && app.entries > 0 && (app.islands || app.hydratedPages) && !app.shared && !app.islandPlugins;
+
 // boundary-nest.js, which imports nothing, as one file of its own: every entry names it, so it is made before them.
 // Named after what it holds and nothing else (the bundler's own hash differs with the folder a build runs in): no
 // page's entry is b--<anything>

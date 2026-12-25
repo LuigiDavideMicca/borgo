@@ -27,7 +27,7 @@ import {
 } from "../src/boundaries";
 import { boundaryTail, scriptJson } from "../src/util";
 import { OnlyIfDrawn } from "../src/only-if-drawn";
-import { forgetBoundaries, indexBoundaries, nestFile, readBoundaryIndex } from "../src/boundaries-build";
+import { boundariesJoinPages, forgetBoundaries, indexBoundaries, nestFile, readBoundaryIndex } from "../src/boundaries-build";
 import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -531,6 +531,20 @@ describe("the part of the runtime only a boundary among server children needs", 
 });
 
 describe("an app with islands beside its boundaries", () => {
+  test("has one React in /assets/ - its boundary entries are built with the pages' bundle - in a production build, and nowhere the pages' bundle is not theirs to join", () => {
+    const app = { dev: false, entries: 2, islands: true, hydratedPages: false, shared: false, islandPlugins: false };
+    expect(boundariesJoinPages(app)).toBe(true);
+    expect(boundariesJoinPages({ ...app, islands: false, hydratedPages: true })).toBe(true);
+    // server pages alone: no second React to save
+    expect(boundariesJoinPages({ ...app, islands: false })).toBe(false);
+    // no boundary: the pages' bundle is given nothing, and is what it was
+    expect(boundariesJoinPages({ ...app, entries: 0 })).toBe(false);
+    // borgo dev, and client.config.ts's shared files or plugins for the islands: a bundle apart
+    expect(boundariesJoinPages({ ...app, dev: true })).toBe(false);
+    expect(boundariesJoinPages({ ...app, shared: true })).toBe(false);
+    expect(boundariesJoinPages({ ...app, islandPlugins: true })).toBe(false);
+  });
+
   test("its islands' entry ends by leaving the page's runtime a way to ask for the islands shown later, by the name the runtime asks, and hydrates each by what the entry hydrates with", async () => {
     for (const hydrate of ["hydrateRoot", "scoped"]) {
       const lines = islandsShownLater(hydrate);
