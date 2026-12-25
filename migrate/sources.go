@@ -143,6 +143,24 @@ func (m *Migrator) mounted(recorded string) bool {
 // The files are read by the grammar of a package's migrations, and one that
 // is not of it is the error Up would give.
 func Tables(fsys fs.FS, dialect Dialect) ([]string, error) {
+	return tablesOf("", fsys, dialect)
+}
+
+// TablesOf is Tables for the package name: a table, an index or a
+// constraint that is not the package's is refused as Up refuses it, by the
+// same prefix.
+func TablesOf(name string, fsys fs.FS, dialect Dialect) ([]string, error) {
+	if !sourceName.MatchString(name) {
+		return nil, fmt.Errorf("%w: %q is not the name of a package - lower case letters, digits and -, a letter first [BORGO_E9051]", ErrSource, name)
+	}
+	return tablesOf(name, fsys, dialect)
+}
+
+func tablesOf(name string, fsys fs.FS, dialect Dialect) ([]string, error) {
+	prefix := ""
+	if name != "" {
+		prefix = TablePrefix(name)
+	}
 	if err := checkDialect(dialect); err != nil {
 		return nil, err
 	}
@@ -153,11 +171,11 @@ func Tables(fsys fs.FS, dialect Dialect) ([]string, error) {
 	var out []string
 	seen := map[string]bool{}
 	for _, f := range files {
-		// any package's names, and the functions of either database: a
-		// build lists the tables before it knows which database will run them
-		_, tables, bad := parsePackage(f.body, "", dialect, true)
+		// the functions of either database: a build lists the tables
+		// before it knows which database will run them
+		_, tables, bad := parsePackage(f.body, prefix, dialect, true)
 		if bad != nil {
-			return nil, refused("", f.name, f.body, bad)
+			return nil, refused(name, f.name, f.body, bad)
 		}
 		for _, t := range tables {
 			if !seen[t] {

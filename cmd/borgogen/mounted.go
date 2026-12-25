@@ -597,7 +597,9 @@ func (mp *mountedPackage) readMigrations() {
 		// read by the grammar of a package's migrations, as Up will read
 		// them: a file Up would refuse is refused here, at the build, and
 		// not printed in the lock as a package with no tables
-		tables, err := migrate.Tables(fsys, migrate.SQLite)
+		// - and by the package's own prefix, so a name that is not its own
+		// stops the build and not the first Up
+		tables, err := migrate.TablesOf(mp.record.Name, fsys, migrate.SQLite)
 		if err != nil {
 			if mp.migrates {
 				fail("%s: package %s: the migrations in %s are not ones a package may hand over: %v [BORGO_E9075]", mp.migratesAt, mp.record.Name, filepath.ToSlash(dir), err)
