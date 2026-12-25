@@ -46,7 +46,7 @@ import { field } from "./forms";
 import { compareRoutes, filePathToPattern, isRouteGroup, isSlotFolder, patternRefusal, SLOT_FOLDER, routeGroups, slotFolder, slotFolderName, withoutGroups } from "./router";
 import { exitOnSignals, type AssetNames } from "./util";
 import { rendererSwitches } from "./ssr-string/switches";
-import { boundariesJoinPages, forgetBoundaries, indexBoundaries, planBoundaries, writeBoundaryIndex, type BoundaryPlan } from "./boundaries-build";
+import { boundariesJoinPages, boundarySourceMaps, forgetBoundaries, indexBoundaries, keepBoundaryMaps, planBoundaries, writeBoundaryIndex, type BoundaryPlan } from "./boundaries-build";
 import { islandsShownLater } from "./boundaries";
 import {
   ClientBundleFailed,
@@ -2773,7 +2773,7 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
       ...(boundaries.nest ? { external: [`./${boundaries.nest.name}`] } : {}),
       define,
       plugins: [appTranspile(define, dev, envSwap), imageImportPlugin(imagePlan?.images ?? null)],
-      ...(sourceMaps && !dev ? { sourcemap: "external" as const } : {}),
+      ...boundarySourceMaps(dev, sourceMaps),
       throw: false,
     });
     const undo = () => takeBack([...result.outputs.map((o) => outPath(o.path)), ...bundle.outputs.map((o) => o.path), ...(clientBuild?.outputs ?? []).map((o) => o.path)]);
@@ -2782,12 +2782,8 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
       throw new BundleFailed(bundle.logs);
     }
     // its names need no making safe: an entry is b-<letters, digits, dashes>, a chunk b-<hash>. A map is never
-    // left where it is served: beside the pages' maps when maps were asked for
-    for (const output of bundle.outputs) {
-      if (output.kind !== "sourcemap" && !output.path.endsWith(".map")) continue;
-      renameSync(output.path, join(process.cwd(), "dist", "sourcemaps", basename(output.path)));
-    }
-    boundaryOutputs = bundle.outputs.filter((o) => o.kind !== "sourcemap" && !o.path.endsWith(".map")).map((o) => ({ path: o.path, kind: o.kind, hash: o.hash, size: o.size }));
+    // left where it is served: beside the pages' maps, when maps were asked for and under borgo dev
+    boundaryOutputs = keepBoundaryMaps(bundle.outputs, join(process.cwd(), dev ? DEV_SOURCEMAPS : join("dist", "sourcemaps"))).map((o) => ({ path: o.path, kind: o.kind, hash: o.hash, size: o.size }));
     await writeNest();
     try {
       writeBoundaryIndex(genDir, indexBoundaries(boundaries, bundle.metafile));

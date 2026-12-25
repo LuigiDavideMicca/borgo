@@ -28,8 +28,8 @@ import {
 } from "../src/boundaries";
 import { boundaryTail, scriptJson } from "../src/util";
 import { OnlyIfDrawn } from "../src/only-if-drawn";
-import { boundariesJoinPages, forgetBoundaries, indexBoundaries, nestFile, readBoundaryIndex } from "../src/boundaries-build";
-import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { boundariesJoinPages, boundarySourceMaps, forgetBoundaries, indexBoundaries, keepBoundaryMaps, nestFile, readBoundaryIndex } from "../src/boundaries-build";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -536,6 +536,39 @@ describe("the part of the runtime only a boundary among server children needs", 
         // nothing of the bundler's own loader for imports it follows
         expect(text).not.toContain("modulepreload");
         expect(text).toMatch(/from\s*"react-dom\/client"/);
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+  test("under borgo dev an entry's bundle is written with its source map, as the pages' bundle is: external, kept out of what is served, naming the client component's own file - and in production, unasked, there is none", async () => {
+    const dev = await nestFile(true);
+    const dir = mkdtempSync(join(tmpdir(), "borgo-boundaries-maps-"));
+    try {
+      writeFileSync(join(dir, "Counter.tsx"), `"use client";\nimport { useState } from "react";\nexport function Counter() { const [n] = useState(0); return n; }\n`);
+      const runtime = (await Bun.file(join(src, "boundary-runtime.js")).text()).replaceAll("\r\n", "\n");
+      writeFileSync(join(dir, "b-index.tsx"), boundaryEntrySource({ modules: [{ file: join(dir, "Counter.tsx"), names: ["Counter"] }], borgo: false }, runtime, () => "./Counter.tsx", { nest: dev.name }));
+      expect(boundarySourceMaps(true, false)).toEqual({ sourcemap: "external" });
+      expect(boundarySourceMaps(false, true)).toEqual({ sourcemap: "external" });
+      expect(boundarySourceMaps(false, false)).toEqual({});
+      for (const development of [true, false]) {
+        const outdir = join(dir, development ? "dev" : "production");
+        const kept = join(outdir, "kept");
+        mkdirSync(outdir, { recursive: true });
+        const built = await Bun.build({ entrypoints: [join(dir, "b-index.tsx")], outdir, splitting: true, development, minify: !development, target: "browser", external: ["react", "react-dom/client", `./${dev.name}`], ...boundarySourceMaps(development, false), throw: false });
+        expect(built.logs.map(String)).toEqual([]);
+        const served = keepBoundaryMaps(built.outputs, kept);
+        expect(served.map((o) => o.path.replaceAll("\\", "/").split("/").pop())).toEqual(["b-index.js"]);
+        // what is served names no map, and none is left beside it
+        expect(readFileSync(served[0]!.path, "utf8")).not.toContain("sourceMappingURL");
+        expect(readdirSync(outdir).filter((name) => name.endsWith(".map"))).toEqual([]);
+        if (!development) {
+          expect(existsSync(kept)).toBe(false);
+          continue;
+        }
+        expect(readdirSync(kept)).toEqual(["b-index.js.map"]);
+        const map = JSON.parse(readFileSync(join(kept, "b-index.js.map"), "utf8")) as { sources: string[] };
+        expect(map.sources.some((source) => source.replaceAll("\\", "/").endsWith("Counter.tsx"))).toBe(true);
       }
     } finally {
       rmSync(dir, { recursive: true, force: true });

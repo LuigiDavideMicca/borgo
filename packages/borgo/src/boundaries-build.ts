@@ -1,7 +1,7 @@
 // "use client" boundaries at `borgo build` with BORGO_ENGINE=2: the files read and written around the pure parts
 // of boundaries.ts. Nothing here is reached by a build without the switch, except forgetBoundaries.
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { BoundaryBuildError, NEST_IMPORT, boundaryEntryName, boundaryEntrySource, classifyPages, serverManifestSource, type Classified, type ParseSync } from "./boundaries";
 
@@ -101,6 +101,23 @@ export const boundariesJoinPages = (app: { dev: boolean; entries: number; island
 // boundary-nest.js, which imports nothing, as one file of its own: every entry names it, so it is made before them.
 // Named after what it holds and nothing else (the bundler's own hash differs with the folder a build runs in): no
 // page's entry is b--<anything>
+// the source maps of the entries' own bundle, as the pages' bundle has them: asked for in production, always under
+// `borgo dev` - where the error overlay reads one to name the line of the app's own source - and "external", so
+// nothing in a served file names a map
+export const boundarySourceMaps = (dev: boolean, wanted: boolean): { sourcemap?: "external" } => (wanted || dev ? { sourcemap: "external" } : {});
+
+// ...and a map is never left where it is served: moved to `kept` (beside the pages' maps) under its own name, which
+// is <the file as served>.map. What is returned is the outputs without the maps; a bundle without any writes nothing
+export function keepBoundaryMaps<T extends { path: string; kind: string }>(outputs: readonly T[], kept: string): T[] {
+  const isMap = (output: T) => output.kind === "sourcemap" || output.path.endsWith(".map");
+  for (const output of outputs) {
+    if (!isMap(output)) continue;
+    mkdirSync(kept, { recursive: true });
+    renameSync(output.path, join(kept, basename(output.path)));
+  }
+  return outputs.filter((output) => !isMap(output));
+}
+
 export async function nestFile(dev: boolean): Promise<{ name: string; text: string; hash: string }> {
   const built = await Bun.build({ entrypoints: [fileURLToPath(new URL(NEST_IMPORT, import.meta.url))], minify: !dev, target: "browser", throw: false });
   const output = built.outputs.find((o) => o.kind === "entry-point");
