@@ -247,9 +247,12 @@ func openRegistries(t testing.TB) {
 // The fourth review, G-2: the names in /metrics had an owner and no latch.
 // A counter made by a dependency's goroutine after Serve had judged the
 // registrations was recorded and never judged. A metric made after Serve
-// is a panic now, as a route is, and nothing of it is kept.
+// is a panic now, as a route is, and nothing of it is kept - when the code
+// that makes it is not the app's own.
 func TestAMetricMadeAfterServeIsAPanicAndIsNotKept(t *testing.T) {
 	openSetters(t)
+	builtFrom(t, "example.com/shop", false)
+	lateCallerIs(t, "github.com/x/dep")
 	owners.mu.Lock()
 	before := len(owners.list)
 	owners.mu.Unlock()
@@ -287,5 +290,55 @@ func TestAMetricMadeAfterServeIsAPanicAndIsNotKept(t *testing.T) {
 	owners.mu.Unlock()
 	if after != before {
 		t.Errorf("%d registrations were recorded after Serve", after-before)
+	}
+}
+
+// the package whose code makes a metric after Serve: a test says another
+func lateCallerIs(t *testing.T, pkg string) {
+	t.Helper()
+	was := lateCaller
+	lateCaller = func() (string, string) { return pkg, "late.go:7" }
+	t.Cleanup(func() { lateCaller = was })
+}
+
+// An app of 1.x that makes a metric the first time a handler needs it loses
+// nothing: the app's own code is judged where it calls, as Serve would have
+// judged it, and its metric is kept and written in /metrics.
+func TestAMetricTheAppMakesAfterServeIsKept(t *testing.T) {
+	openSetters(t)
+	builtFrom(t, "example.com/shop", false)
+	routesMu.Lock()
+	served = true
+	routesMu.Unlock()
+	defer func() {
+		routesMu.Lock()
+		served = false
+		routesMu.Unlock()
+	}()
+	for _, app := range []string{"main", "example.com/shop", "example.com/shop/api"} {
+		lateCallerIs(t, app)
+		name := "t7_lazy_" + strings.NewReplacer(".", "_", "/", "_").Replace(app) + "_total"
+		NewCounter(name, "made by the app after Serve").Add(3)
+		if body := scrape(t, nil, "127.0.0.1:1", nil).Body.String(); !strings.Contains(body, name+" 3") {
+			t.Errorf("/metrics lacks %s made by %s after Serve", name, app)
+		}
+	}
+	// a package the app allowed is not the app: who is allowed is settled
+	// when Serve judges, and is not asked again
+	owners.mu.Lock()
+	was := owners.allowed
+	owners.allowed = map[string]string{"github.com/acme/stats": "main"}
+	owners.mu.Unlock()
+	defer func() { owners.mu.Lock(); owners.allowed = was; owners.mu.Unlock() }()
+	for _, other := range []string{"github.com/acme/stats", "example.com/shopper", "reflect", "runtime", ""} {
+		lateCallerIs(t, other)
+		func() {
+			defer func() {
+				if msg, _ := recover().(string); !strings.Contains(msg, "after borgo.Serve") {
+					t.Errorf("a metric made after Serve by %q: want a panic, got %q", other, msg)
+				}
+			}()
+			NewCounter("t7_lazy_other_total", "")
+		}()
 	}
 }

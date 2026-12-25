@@ -57,6 +57,10 @@ var appMetrics struct {
 	histograms []*Histogram
 }
 
+// lateCaller is the package whose code makes a metric after Serve, read
+// from the stack as every owner is. A variable, for the tests.
+var lateCaller = callerOwner
+
 // registerMetric keeps a metric under the names it writes, the first its own;
 // by is the function the app called
 func registerMetric(by, kind string, metric any, names ...string) {
@@ -65,12 +69,21 @@ func registerMetric(by, kind string, metric any, names ...string) {
 		panic("borgo." + by + ": " + name + " is not a name for an app's " + kind + " (lower case, digits and underscores, not starting with borgo_)")
 	}
 	// whose a name in /metrics is is judged when Serve starts: one made
-	// later would be recorded and never judged, so it is refused, in the
-	// hold of the lock that reads the latch, as a route is
+	// later would be recorded and never judged. So it is judged here, in the
+	// hold of the lock that reads the latch: the app's own code makes a
+	// metric when it likes, as it did before packages (the first time a
+	// handler needs it), and anybody else's is refused, as a route is. A
+	// package the app allowed is not asked about: who is allowed was settled
+	// at Serve. A binary that does not say which module is the app's judges
+	// nobody at Serve, and nobody here.
 	routesMu.Lock()
 	defer routesMu.Unlock()
 	if served {
-		panic("borgo." + by + ": " + name + " made after borgo.Serve: the names in /metrics are settled when serving starts - make the " + kind + " in a package-level var, in init() or before calling Serve")
+		if app := appModule(); app != "" {
+			if owner, _ := lateCaller(); owner != "main" && !within(owner, app) && !borgoOwn(owner) {
+				panic("borgo." + by + ": " + name + " made after borgo.Serve by the package " + owner + ", which is not of the app's module " + app + ": whose the names in /metrics are is settled when serving starts - make the " + kind + " in a package-level var, in init() or before the app calls Serve")
+			}
+		}
 	}
 	appMetrics.mu.Lock()
 	defer appMetrics.mu.Unlock()
