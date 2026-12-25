@@ -2366,3 +2366,52 @@ func TestAFreshFatTopicDoesNotPushOutAnEstablishedOne(t *testing.T) {
 		t.Fatalf("the process keeps %d bytes (%d in the histories)", bytes, sum)
 	}
 }
+
+// L8 of the security review, what was left of it: the sweep read every
+// history of the process in one hold of the relay's lock, every five
+// seconds - a third of a million of them at the cap of sockets, with every
+// push and every handshake waiting. A pass is made of holds of so many
+// histories each, and one that is dropped by somebody else where the pass
+// stands does not lose it its place
+func TestASweepLooksAtSoManyHistoriesInOneHold(t *testing.T) {
+	keepWith(t, "room:*", KeepOptions{Events: 8, For: 30 * time.Millisecond})
+	prevSweep, prevAtOnce := keepSweepEvery, sweepAtOnce
+	keepSweepEvery, sweepAtOnce = time.Hour, 3
+	t.Cleanup(func() { keepSweepEvery, sweepAtOnce = prevSweep, prevAtOnce })
+	relay, _ := startRelay(t, nil)
+	for i := 0; i < 10; i++ {
+		pushN(t, relay, fmt.Sprintf("room:%d", i), 1)
+	}
+	time.Sleep(60 * time.Millisecond)
+	if done := relay.sweepSome(); done {
+		t.Fatal("ten histories were one hold, at three a hold")
+	}
+	if kept, _, _ := keptTotals(relay); kept != 7 {
+		t.Fatalf("the first hold left %d of 10 histories: it looks at 3", kept)
+	}
+	// the one the pass stands at is dropped by a full table meanwhile
+	relay.mu.Lock()
+	relay.dropHistory(relay.keeper.kept["room:3"])
+	relay.mu.Unlock()
+	if done := relay.sweepSome(); done {
+		t.Fatal("six histories left were one hold")
+	}
+	if kept, _, _ := keptTotals(relay); kept != 3 {
+		t.Fatalf("the second hold left %d histories", kept)
+	}
+	if done := relay.sweepSome(); !done {
+		t.Fatal("the pass did not end with the last history")
+	}
+	if kept, bytes, _ := keptTotals(relay); kept != 0 || bytes != 0 {
+		t.Fatalf("after the pass %d histories and %d bytes are kept", kept, bytes)
+	}
+	// and the pass after it begins at the beginning
+	pushN(t, relay, "room:later", 1)
+	time.Sleep(60 * time.Millisecond)
+	if done := relay.sweepSome(); !done {
+		t.Fatal("one history was more than one hold")
+	}
+	if kept, _, _ := keptTotals(relay); kept != 0 {
+		t.Fatalf("the next pass left %d histories", kept)
+	}
+}

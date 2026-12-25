@@ -29,6 +29,7 @@ import (
 	"math/bits"
 	"net/http"
 	"os"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -307,6 +308,8 @@ type topicHistory struct {
 	// hold events
 	idle, active *list.Element
 	class        int
+	// among all of them, in the order the sweep reads them
+	all *list.Element
 }
 
 func (t *topicHistory) at(i int) *keptEvent { return &t.ring[(t.head+i)%len(t.ring)] }
@@ -343,6 +346,12 @@ func keepMetrics(gauge, counter func(name, help string, value int64), labelled f
 // an empty one. Under the relay's mu
 type keeper struct {
 	kept map[string]*topicHistory
+	// every one of them, the oldest first, and where the sweep stands among
+	// them: a pass is made of several holds of the lock, and passAt is the
+	// next history it reads, passLeft how many it still may
+	all      list.List
+	passAt   *list.Element
+	passLeft int
 	// nobody holds them, the longest quiet first: what a full table drops
 	idle *list.List
 	// they hold events, by size - a list for each power of two of bytes, the
@@ -488,6 +497,7 @@ func (h *wsRelay) historyOf(topic string, rule *keepRule, now int64) *topicHisto
 	}
 	t := &topicHistory{topic: topic, rule: rule, epoch: newEpoch(), last: now}
 	k.kept[topic] = t
+	t.all = k.all.PushBack(t)
 	if len(h.topics[topic]) == 0 {
 		h.roomAmongIdle(1)
 		t.idle = k.idle.PushBack(t)
@@ -519,6 +529,11 @@ func (h *wsRelay) dropHistory(t *topicHistory) {
 		k.idle.Remove(t.idle)
 		t.idle = nil
 	}
+	if k.passAt == t.all {
+		// where the sweep stands: it goes on from the one after
+		k.passAt = t.all.Next()
+	}
+	k.all.Remove(t.all)
 	delete(k.kept, t.topic)
 	keepStats.topics.Add(-1)
 }
@@ -915,24 +930,53 @@ func (h *wsRelay) sweepSoon() {
 	time.AfterFunc(keepSweepEvery, h.sweep)
 }
 
+// how many histories the sweep reads in one hold of the relay's lock
+var sweepAtOnce = 1024
+
 // sweep lets go of the events that aged out, and of the topics nobody holds
-// that have been quiet for as long as their rule keeps an event
+// that have been quiet for as long as their rule keeps an event. One pass
+// over every history, in as many holds of the lock as it takes: read in one,
+// a third of a million histories - what the sockets of a full process can
+// hold - kept every push and every handshake waiting, every five seconds
+// (L8 of the security review)
 func (h *wsRelay) sweep() {
+	for !h.sweepSome() {
+		// whoever waited for the lock goes first
+		runtime.Gosched()
+	}
+}
+
+// sweepSome is one hold of a pass, and whether the pass ended with it. The
+// histories a pass reads are the ones there were when it began: one made
+// since is at the end of the list, and is the next pass's
+func (h *wsRelay) sweepSome() (done bool) {
 	h.mu.Lock()
-	h.keeper.sweeping = false
+	k := &h.keeper
+	if k.passLeft == 0 {
+		k.passAt, k.passLeft = k.all.Front(), k.all.Len()
+	}
 	now := time.Now().UnixNano()
-	for _, t := range h.keeper.kept {
+	for n := 0; n < sweepAtOnce && k.passAt != nil && k.passLeft > 0; n++ {
+		t := k.passAt.Value.(*topicHistory)
+		k.passAt, k.passLeft = k.passAt.Next(), k.passLeft-1
 		h.expire(t, now)
 		if t.idle != nil && now-t.last >= int64(t.rule.opts.For) {
 			h.dropHistory(t)
 		}
 	}
+	if k.passAt != nil && k.passLeft > 0 {
+		h.mu.Unlock()
+		return false
+	}
+	k.passAt, k.passLeft = nil, 0
+	k.sweeping = false
 	owed := h.renewalsDue(time.Now())
 	h.sweepSoon()
 	h.mu.Unlock()
 	if len(owed) > 0 {
 		h.renew(owed)
 	}
+	return true
 }
 
 // --- the resume token ---
