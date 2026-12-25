@@ -1057,7 +1057,7 @@ Requires=borgo.socket
 After=borgo.socket
 ```
 
-`systemctl enable --now borgo.socket`, and from then on `systemctl restart borgo` drops no connection. Nothing is configured in borgo: systemd sets `LISTEN_FDS=1` and `LISTEN_PID`, the front finds the socket as descriptor 3 and serves on it in place of opening `PORT` - `PORT` and `BORGO_HOST` are then not read, the address is the unit's - and `borgo start` passes the descriptor on to the front it starts. TLS at the front works on it as on a port of its own.
+`systemctl enable --now borgo.socket`, and from then on `systemctl restart borgo` drops no connection. Nothing is configured in borgo: systemd sets `LISTEN_FDS=1` and `LISTEN_PID`, the front finds the socket as descriptor 3 and serves on it in place of opening `PORT` - `PORT` and `BORGO_HOST` are then not read, the address is the unit's - and `borgo start` passes the descriptor on to the front it starts. TLS at the front works on it as on a port of its own, and `borgo mirror` under a `.socket` unit serves on its socket the same way.
 
 What the front checks before it serves on a descriptor it did not open: that `LISTEN_PID` names this process, or its parent when that is the `borgo start` handing the socket on - no further ancestor, so a wrapper script between systemd and borgo is refused: `exec` from it ([`BORGO_E3131`](errors.md#borgo_e3131)), that there is exactly one ([`BORGO_E3130`](errors.md#borgo_e3130)), and that descriptor 3 is a socket, a stream socket, tcp, and listening ([`BORGO_E3132`](errors.md#borgo_e3132)). Anything else refuses the startup: a port is never opened beside a socket that was asked for and could not be used.
 
