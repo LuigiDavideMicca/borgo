@@ -345,6 +345,13 @@ const RESIDUE: Array<Residue & { test: RegExp }> = [
   },
 ];
 
+// Whether a document that was written names no script of the build: what `borgo export` calls "zero js" on a
+// hydrate = false page. An island anywhere in the page ships the islands' entry, from this origin or from
+// BORGO_ASSET_ORIGIN; an entry of client/ is javascript too; and so is the page's own entry when its server
+// components draw "use client" boundaries (BORGO_ENGINE=2), which the document names after their props (self.__b)
+export const shipsNoScript = (html: string): boolean =>
+  !/<script\b[^>]*(?:src="(?:https?:\/\/[^"/]+)?\/assets\/islands-client|data-borgo-entry=)/.test(html) && !/<script\b[^>]*>self\.__b=/.test(html);
+
 export function requestResidue(html: string): Residue[] {
   return RESIDUE.filter((r) => r.test.test(html)).map(({ what, why }) => ({ what, why }));
 }
@@ -809,7 +816,7 @@ export async function exportSite(options: { language?: string } = {}): Promise<n
         // what the render drew decides: an island anywhere in the page ships the
         // islands entry, from this origin or from BORGO_ASSET_ORIGIN, and an
         // entry of client/ is javascript too
-        const zeroJs = route.module.hydrate === false && !/<script\b[^>]*(?:src="(?:https?:\/\/[^"/]+)?\/assets\/islands-client|data-borgo-entry=)/.test(html);
+        const zeroJs = route.module.hydrate === false && shipsNoScript(html);
         const rel = join(outDir, outputPath(path)).replaceAll("\\", "/");
         const note = zeroJs ? ` ${g.dot} zero js` : "";
         console.log(`  ${c.sage(g.ok)} ${path.padEnd(16)} ${c.dim(`${g.arrow} ${rel}${note}`)}`);
