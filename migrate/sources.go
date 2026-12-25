@@ -19,9 +19,17 @@ import (
 // analytics_views for the package analytics, my_cms_entries for my-cms - and
 // Up refuses a file with anything else before anything runs. The check is
 // advisory, not a sandbox: see Advisory.
+//
+// Digest, when it is not empty, is migrate.Digest of the files the build
+// read as this package's: Up computes it again over the bytes it has just
+// read from FS - the same bytes it parses and sends - and refuses the
+// package before anything runs when the two differ. borgo.PackageMigrations
+// fills it from the list the build generated; a Source written by hand, or
+// of a binary with no such list, leaves it empty and is not held.
 type Source struct {
-	Name string
-	FS   fs.FS
+	Name   string
+	FS     fs.FS
+	Digest string
 }
 
 // ErrSource is the refusal of a Source that cannot be one, or of a file of
@@ -78,6 +86,11 @@ func (m *Migrator) files() ([]file, error) {
 		own, err := readFiles(s.FS, m.Dialect, true)
 		if err != nil {
 			return nil, fmt.Errorf("package %s: %w", s.Name, err)
+		}
+		// the files in the lock are the files that run: held here, on the
+		// bytes that are parsed below and sent, and before any of it is
+		if got := digestOf(own); s.Digest != "" && got != s.Digest {
+			return nil, fmt.Errorf("%w: the migrations of the package %s (%s) are not the files the build read (%s): what packages.lock.json says of them - their number, their tables, their hash - describes other files, and none of these was run. A package hands m.Migrations the one directory of .sql files it embeds, as it is; if the files changed, build again [BORGO_E9077]", ErrSource, s.Name, got, s.Digest)
 		}
 		for i := range own {
 			// read once: the statements checked here are the ones Up sends

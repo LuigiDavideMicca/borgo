@@ -502,13 +502,46 @@ func MountedPackages() []MountedPackage {
 //	migrations.Sources = borgo.PackageMigrations()
 //
 // Called after the packages' Mounts. Nothing runs them but the app.
+//
+// Each source carries the digest of the files the build read as that
+// package's migrations (MountedPackage.MigrationsHash, from the generated
+// list of what the app mounts), and the migrator refuses, before anything
+// runs, files that are not those [BORGO_E9077]: an app migrates before it
+// serves, and `migrate up` never serves, so the comparison Serve makes comes
+// after the fact or not at all. With a generated list that does not name
+// the package, or names it with no digest, nothing of the package runs. A
+// binary with no generated list - a test's - is not held.
 func PackageMigrations() []migrate.Source {
+	owners.mu.Lock()
+	listed := owners.expected != nil
+	read := map[string]string{}
+	if listed {
+		for _, p := range owners.expected.packages {
+			read[p.Name] = p.MigrationsHash
+		}
+		for _, more := range owners.alsoExpected {
+			for _, p := range more.packages {
+				if read[p.Name] == "" {
+					read[p.Name] = p.MigrationsHash
+				}
+			}
+		}
+	}
+	owners.mu.Unlock()
 	mounts.mu.Lock()
 	defer mounts.mu.Unlock()
 	var out []migrate.Source
 	for _, m := range mounts.list {
 		if m.name != "" && m.migrations != nil {
-			out = append(out, migrate.Source{Name: m.name, FS: m.migrations})
+			s := migrate.Source{Name: m.name, FS: m.migrations}
+			if listed {
+				// no digest of any files is this text: files the build did
+				// not read are refused, whatever they are
+				if s.Digest = read[m.name]; s.Digest == "" {
+					s.Digest = "none: the generated list of what the app mounts names no migrations of this package - build again"
+				}
+			}
+			out = append(out, s)
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })

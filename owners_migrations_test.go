@@ -1,6 +1,10 @@
 package borgo
 
 import (
+	"context"
+	"database/sql"
+	"database/sql/driver"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -75,6 +79,89 @@ func TestTheMigrationsAPackageHandsOverAreTheOnesTheBuildRead(t *testing.T) {
 		}
 	}
 }
+
+// The fourth review, G-1: that comparison is made at Serve, and the app
+// migrates before it serves - `./app migrate up` never serves at all. The
+// digest the build read goes with the source to the migrator, which holds
+// it to the bytes it is about to send.
+func TestTheBuildsDigestGoesWithTheSourceToTheMigrator(t *testing.T) {
+	freshOwners(t)
+	prefix, name := freshMount(t)
+	read := fstest.MapFS{"0001_notes.sql": {Data: []byte("create table " + name + "_notes (id integer);\n")}}
+	digest, err := migrate.Digest(read)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := Under(prefix)
+	m.Package(name)
+	other := fstest.MapFS{"0001_notes.sql": {Data: []byte("create table " + name + "_notes (id integer);\ncreate table " + name + "_more (id integer);\n")}}
+	m.Migrations(other)
+	source := func() migrate.Source {
+		t.Helper()
+		for _, s := range PackageMigrations() {
+			if s.Name == name {
+				return s
+			}
+		}
+		t.Fatal("the package is not among the sources")
+		return migrate.Source{}
+	}
+	up := func(s migrate.Source) error {
+		// Plan reads and checks every file, and stops before the database
+		// when a package's is refused: the database is never asked
+		db := sql.OpenDB(noDatabase{})
+		defer db.Close()
+		mg := &migrate.Migrator{DB: db, FS: fstest.MapFS{}, Dialect: migrate.SQLite, Sources: []migrate.Source{s}}
+		_, err := mg.Plan(context.Background())
+		return err
+	}
+	// no generated list: a test's binary, or a Source written by hand - not held
+	if s := source(); s.Digest != "" {
+		t.Fatalf("with no generated list the source says the digest %q", s.Digest)
+	}
+	// the list a build wrote: its digest goes with the source, and files
+	// built in code are refused by the migrator, before Serve and without it
+	owners.mu.Lock()
+	owners.expected = &expectedMounts{packages: []MountedPackage{{Name: name, Prefix: prefix, Migrations: true, MigrationsHash: digest}}}
+	owners.mu.Unlock()
+	s := source()
+	if s.Digest != digest {
+		t.Fatalf("the source says %q, and the build read %s", s.Digest, digest)
+	}
+	if err := up(s); !errors.Is(err, migrate.ErrSource) || !strings.Contains(err.Error(), "[BORGO_E9077]") || !strings.Contains(err.Error(), name) {
+		t.Fatalf("files built in code: err = %v, want BORGO_E9077 from the migrator", err)
+	}
+	// a second generated file linked in names the package: the same
+	owners.mu.Lock()
+	owners.expected = &expectedMounts{}
+	owners.alsoExpected = []expectedMounts{{packages: []MountedPackage{{Name: name, Prefix: prefix, Migrations: true, MigrationsHash: digest}}}}
+	owners.mu.Unlock()
+	if s := source(); s.Digest != digest {
+		t.Fatalf("a second generated list: the source says %q", s.Digest)
+	}
+	// a list that does not name the package, or names it with no digest:
+	// the build read no such files, and none runs
+	for _, listed := range [][]MountedPackage{nil, {{Name: name, Prefix: prefix, Migrations: true}}, {{Name: name, Prefix: prefix}}} {
+		owners.mu.Lock()
+		owners.expected, owners.alsoExpected = &expectedMounts{packages: listed}, nil
+		owners.mu.Unlock()
+		s := source()
+		if s.Digest == "" || s.Digest == digest {
+			t.Fatalf("%v: the source says the digest %q", listed, s.Digest)
+		}
+		if err := up(s); !errors.Is(err, migrate.ErrSource) || !strings.Contains(err.Error(), "[BORGO_E9077]") {
+			t.Fatalf("%v: err = %v, want BORGO_E9077", listed, err)
+		}
+	}
+}
+
+// noDatabase is a database nothing may reach
+type noDatabase struct{}
+
+func (noDatabase) Connect(context.Context) (driver.Conn, error) {
+	return nil, errors.New("the database was asked")
+}
+func (noDatabase) Driver() driver.Driver { return nil }
 
 // shopBinary builds an app of the module named, from files, with borgo
 // replaced by this tree and nothing resolved from the network, and returns
