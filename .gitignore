@@ -19,3 +19,5 @@ packages/borgo/docs
 packages/borgo/test/ssr-string/.gen
 packages/borgo/test/ssr-string/libraries/node_modules
 packages/borgo/test/ssr-string/libraries/bun.lock
+# the app the dev test of the boundaries lays out and takes away (packages/borgo/test/boundaries-dev.test.ts)
+packages/borgo/test/fixtures/.boundaries-dev-*
