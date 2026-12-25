@@ -844,10 +844,17 @@ throws, a failed Suspense, providers across server children, failed
 hydration, undrawn and guarded slots) and `boundaries-react.test.ts` (the
 marker exchange cut at every byte; for each page shape, the records of the
 two renderers equal and the document in the browser equal before and after
-the same clicks; the hand-back through the renderer in production mode).
+the same clicks; the hand-back through the renderer in production mode; an
+island and a boundary on one page, and an island among server children shown
+later) and `boundaries-dev.test.ts` (the render service of `borgo dev` on the
+fixture app, from an app never built through an edit of a client component,
+of a server component, a prop that cannot cross and a build refused and
+mended: what it answers and which files its documents name, without a
+browser).
 **Not held by anything yet:** a real browser's parser and React's hydration
 in it (happy-dom is not an HTML5 tree builder: the moved-marker cases are
-built by hand), `borgo dev` end to end, the full `review`/`layers-fuzz`
+built by hand), `borgo dev` in a browser (its two development bundles side
+by side, the reload after a save), the full `review`/`layers-fuzz`
 suites after the engine changes, and any fuzzing of `crossProps`, of
 `swapMarkers` or of the runtime's marker scan.
 
