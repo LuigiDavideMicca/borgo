@@ -357,7 +357,7 @@ The data travels with the page's props under the key `borgo:layouts`, which is w
 
 ### Slots: a layout with more than one hole
 
-*New in 2.0.* A layout has one hole, `children`. A dashboard whose frame shows the page and, beside it, a feed of activity and who is online has three, each with its own data and its own way to fail. A folder named `(@name)`, beside a `_layout.tsx`, is a **slot** of that layout: a prop of it, named `name`. In parentheses, as a [route group](#route-groups), because it is no part of an address; the `@` says it is a slot. A folder that only starts with `@` is a folder like any other - `pages/@luigi/index.tsx` is the page of `/@luigi`.
+*New in 2.0.* A layout has one hole, `children`. A dashboard whose frame shows the page and, beside it, a feed of activity and who is online has three, each with its own data and its own way to fail. A folder named `(@name)`, beside a `_layout.tsx`, is a **slot** of that layout: a prop of it, named `name`. In parentheses, as a [route group](#route-groups), because it is no part of an address; the `@` says it is a slot. A folder that only starts with `@` is a folder like any other - `pages/@luigi/index.tsx` is the page of `/@luigi`. A slot written that way, as Next.js writes it, is therefore pages: the build stops on an [interceptor](#a-page-shown-over-the-page-one-came-from) inside one and names the folder to rename, and says so of a `default.tsx` in one beside a layout.
 
 ```
 pages/dashboard/

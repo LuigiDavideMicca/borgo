@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Component, Suspense, createElement, type ReactNode } from "react";
 import { renderToString } from "react-dom/server";
-import { generateManifest, planSlots } from "../src/build";
+import { generateManifest, planSlots, slotLookalikes } from "../src/build";
 import { checkSlots, isFailure, type DoctorEnv } from "../src/doctor";
 import { erroredRender, planExport } from "../src/export";
 import { LAYOUT_DATA, SLOT_DATA, SLOT_ERROR, SLOT_FOLDER, filePathToPattern, isSlotFolder, slotFolder, slotFolderName, slotFailureOf, loadRoute, makeRouteBoundary, resolveHead, slotProps, splitLayoutData, type LoaderContext, type Route, type SlotModule } from "../src/router";
@@ -78,6 +78,34 @@ describe("which slot page a route shows: chosen at build, by one rule", () => {
     expect(filePathToPattern("@luigi/index.tsx")).toBe("/@luigi");
     expect(filePathToPattern("@luigi/posts/[id].tsx")).toBe("/@luigi/posts/:id");
     expect(filePathToPattern("(app)/@team/index.tsx")).toBe("/@team");
+  });
+
+  // a slot written as Next.js writes it, @modal/, is a folder of an address
+  // here, and no name can be refused: /@luigi is a page. What only a slot holds
+  // gives it away - an interceptor stops the build, a default.tsx is said
+  test("a slot spelled without its parentheses: an interceptor in it stops the build, and names the folder to rename", () => {
+    const refused: Array<[string[], string]> = [
+      [
+        ["photos/_layout.tsx", "photos/index.tsx", "photos/[id].tsx", "photos/@modal/default.tsx", "photos/@modal/(.)[id].tsx"],
+        "pages/photos/@modal/(.)[id].tsx: (.) and (..) are read in a slot, and pages/photos/@modal/ is a folder of the address /photos/@modal - a slot's folder is in parentheses: rename it to pages/photos/(@modal)/ [BORGO_E4006]",
+      ],
+      [
+        ["(app)/photos/index.tsx", "account/index.tsx", "(app)/photos/@modal/(..)account/index.tsx"],
+        "pages/(app)/photos/@modal/(..)account/index.tsx: (.) and (..) are read in a slot, and pages/(app)/photos/@modal/ is a folder of the address /photos/@modal - a slot's folder is in parentheses: rename it to pages/(app)/photos/(@modal)/ [BORGO_E4006]",
+      ],
+    ];
+    for (const [given, message] of refused) expect(() => planSlots(given).check(given.filter((f) => !f.includes("@") && !f.endsWith("_layout.tsx")))).toThrow(message);
+    // a group inside it is a group, and a name that is no prop's is nobody's slot
+    for (const given of [["index.tsx", "@luigi/(wide)/index.tsx"], ["index.tsx", "@my-handle/(.)x.tsx"], ["index.tsx", "@/(.)x.tsx"]]) expect(() => planSlots(given).check(["index.tsx"])).not.toThrow();
+  });
+
+  test("a slot spelled without its parentheses: a default.tsx in it, beside a layout, is said - and is a page still", () => {
+    const files = ["dashboard/_layout.tsx", "dashboard/index.tsx", "dashboard/@team/default.tsx", "dashboard/(wide)/@feed/default.tsx", "@luigi/index.tsx", "@luigi/default.tsx", "dashboard/@me/index.tsx", "dashboard/(@side)/default.tsx"];
+    expect(slotLookalikes(files)).toEqual([
+      "pages/dashboard/@team/default.tsx is the page of /dashboard/@team/default: a folder that starts with @ is a segment of the address. If a slot of pages/dashboard/_layout.tsx is meant, name the folder pages/dashboard/(@team)/",
+    ]);
+    expect(planSlots(files).isSlotFile("dashboard/@team/default.tsx")).toBe(false);
+    expect(slotLookalikes(["_layout.tsx", "index.tsx", "@luigi/index.tsx", "@me.tsx", "(@side)/default.tsx"])).toEqual([]);
   });
 
   test("a slot beside no layout is told what the folder is, and how to spell a folder of an address", () => {

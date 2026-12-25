@@ -96,7 +96,7 @@ A folder of `pages/` named `(@name)` is a slot of the layout beside it, and this
 
 ## BORGO_E4006
 
-An interceptor - `(.)name` or `(..)name` in a slot - is not written where, or for what, one can stand: the marker is not the first thing in the slot, `(...)` is used, `(..)` goes above `pages/`, no page has the address it intercepts, two files intercept one page in one slot, or the page it intercepts says `hydrate = false`. The message names the file and the case. [Pages and routing](pages-and-routing.md).
+An interceptor - `(.)name` or `(..)name` in a slot - is not written where, or for what, one can stand: the marker is not the first thing in the slot, `(...)` is used, `(..)` goes above `pages/`, no page has the address it intercepts, two files intercept one page in one slot, the page it intercepts says `hydrate = false`, or it is in a folder `@name` - a slot written without its parentheses, which is a segment of an address: rename the folder to `(@name)`. The message names the file and the case. [Pages and routing](pages-and-routing.md).
 
 ## BORGO_E4007
 

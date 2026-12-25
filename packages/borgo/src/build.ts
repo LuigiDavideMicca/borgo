@@ -43,7 +43,7 @@ import { checkImagesConfig, resolveRuntimeImages, runtimeImagesFile, type Images
 import { buildContent, contentImages, readContentFolders } from "./content-run";
 import { localizeRoutes, patternToKey, type LocalizedRoute } from "./localized";
 import { field } from "./forms";
-import { compareRoutes, filePathToPattern, isRouteGroup, isSlotFolder, patternRefusal, routeGroups, slotFolder, slotFolderName, withoutGroups } from "./router";
+import { compareRoutes, filePathToPattern, isRouteGroup, isSlotFolder, patternRefusal, routeGroups, slotFolder, slotFolderName, unwrappedSlotName, withoutGroups } from "./router";
 import { exitOnSignals, type AssetNames } from "./util";
 import {
   ClientBundleFailed,
@@ -196,6 +196,19 @@ export function planSlots(files: readonly string[]): SlotPlan {
     if (!isSlotFile(file) && !file.split("/").pop()!.startsWith("_")) pageAt.set(withoutGroups(file), file);
   }
   const problems: string[] = [];
+  // @modal/ without its parentheses is a folder of an address, whatever its
+  // name: /@luigi is a page. An interceptor is what no address has and only a
+  // slot holds, so one inside it says a slot was meant
+  for (const file of files.filter((f) => !isSlotFile(f)).sort()) {
+    const parts = file.split("/");
+    const at = parts.findIndex((part, i) => i < parts.length - 1 && unwrappedSlotName(part) !== null);
+    if (at < 0 || !parts.slice(at + 1).some((part) => /^\(\.+\)/.test(part) && !isRouteGroup(part))) continue;
+    const dir = parts.slice(0, at).join("/");
+    const beside = `pages/${dir ? dir + "/" : ""}`;
+    problems.push(
+      `pages/${file}: (.) and (..) are read in a slot, and ${beside}${parts[at]}/ is a folder of the address /${[...routeSegments(dir), parts[at]].join("/")} - a slot's folder is in parentheses: rename it to ${beside}${slotFolder(unwrappedSlotName(parts[at]!)!)}/ [BORGO_E4006]`,
+    );
+  }
   for (const file of files.filter(isSlotFile).sort()) {
     const parts = file.split("/");
     const at = parts.findIndex((part, i) => i < parts.length - 1 && isSlotFolder(part));
@@ -322,6 +335,27 @@ export function planSlots(files: readonly string[]): SlotPlan {
       }
     },
   };
+}
+
+// A default.tsx is the one file a slot must have and a page seldom is: in a
+// folder @name beside a layout it is most likely a slot written without its
+// parentheses. It is a page - /@luigi/default may be meant - so the build says
+// it and goes on. One line for each such folder
+export function slotLookalikes(files: readonly string[]): string[] {
+  const said: string[] = [];
+  for (const file of [...files].sort()) {
+    const parts = file.split("/");
+    const folder = parts[parts.length - 2];
+    const name = folder === undefined ? null : unwrappedSlotName(folder);
+    if (name === null || parts[parts.length - 1] !== "default.tsx" || parts.slice(0, -2).some(isSlotFolder)) continue;
+    const dir = parts.slice(0, -2).join("/");
+    const beside = `pages/${dir ? dir + "/" : ""}`;
+    if (!files.includes(`${dir ? dir + "/" : ""}_layout.tsx`)) continue;
+    said.push(
+      `pages/${file} is the page of ${filePathToPattern(file)}: a folder that starts with @ is a segment of the address. If a slot of ${beside}_layout.tsx is meant, name the folder ${beside}${slotFolder(name)}/`,
+    );
+  }
+  return said;
 }
 
 // the segments a folder of pages/ adds to an address: its route groups left out
@@ -1293,6 +1327,7 @@ export async function generateManifest(dev = false, imagesConfig?: Promise<Image
     .map((file) => ({ file, pattern: filePathToPattern(file) }))
     .sort((a, b) => compareRoutes(a.pattern, b.pattern));
   refuseUnroutable(pageFiles);
+  for (const note of slotLookalikes(files)) console.warn(`  ${c.terracotta(g.change)} ${note}`);
   refuseGroupAddresses(files, sources);
 
   // i18n.ts names the languages: every page under pages/[lang]/ becomes one

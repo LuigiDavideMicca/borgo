@@ -915,6 +915,12 @@ export const isSlotFolder = (folder: string): boolean =>
 export const slotFolderName = (folder: string): string => folder.slice(SLOT_FOLDER.before.length, folder.length - SLOT_FOLDER.after.length);
 export const slotFolder = (name: string): string => `${SLOT_FOLDER.before}${name}${SLOT_FOLDER.after}`;
 
+// The same folder written without its parentheses, as Next.js writes it:
+// @team. Here that is a segment of an address, and the build reads it as one;
+// it asks this only to say so where the folder holds what a slot alone holds.
+// The name it would have as a prop, or null
+export const unwrappedSlotName = (folder: string): string | null => /^@([A-Za-z_][A-Za-z0-9_]*)$/.exec(folder)?.[1] ?? null;
+
 // a folder name that is a route group: parentheses around a name with none
 // inside, which does not start with @ - that one is a slot
 export const isRouteGroup = (folder: string): boolean => /^\([^()]+\)$/.test(folder) && !isSlotFolder(folder);
