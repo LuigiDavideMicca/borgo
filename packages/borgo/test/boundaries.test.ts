@@ -215,6 +215,33 @@ describe("the graph of a server page", () => {
     expect(() => classifyPages([{ file: "o.tsx", roots: ["/app/pages/o.tsx"] }], cjs)).toThrow(BoundaryBuildError);
     expect(() => classifyPages([{ file: "o.tsx", roots: ["/app/pages/o.tsx"] }], cjs)).toThrow(/old-kit\/index\.js.*CommonJS/);
   });
+  test("a client module that imports <Island> from borgo is refused, its own file named (BORGO_E4156)", () => {
+    const withFiles = (more: Record<string, string>): GraphIo => ({ ...io, read: (f) => more[f] ?? io.read(f), resolve: (r, from) => (r in more ? r : r === "other-kit" ? null : [`/app/components/${r.slice(2)}.tsx`].find((f) => r.startsWith("./") && from.startsWith("/app/components/") && f in more) ?? (r.startsWith("../components/") && `/app/components/${r.slice(14)}.tsx` in more ? `/app/components/${r.slice(14)}.tsx` : io.resolve(r, from))) });
+    const pageOf = `import { Shell } from "../components/Shell";\nexport const hydrate = false;\nexport default () => <Shell />;`;
+    const classify = (more: Record<string, string>) => classifyPages([{ file: "i.tsx", roots: ["/app/pages/i.tsx"] }], withFiles({ "/app/pages/i.tsx": pageOf, ...more }), (f) => f.slice(5));
+    // the boundary's own file
+    const own = { "/app/components/Shell.tsx": `"use client";\nimport { Island } from "borgo-framework";\nexport const Shell = () => <Island name="Clock" />;` };
+    expect(() => classify(own)).toThrow(BoundaryBuildError);
+    let thrown: unknown;
+    try {
+      classify(own);
+    } catch (e) {
+      thrown = e;
+    }
+    expect((thrown as BoundaryBuildError).code).toBe("BORGO_E4156");
+    expect((thrown as BoundaryBuildError).message).toMatch(/^components\/Shell\.tsx imports Island from borgo-framework.*without <Island>.* \[BORGO_E4156\]$/);
+    // a client module the boundary imports, under another local name
+    const below = {
+      "/app/components/Shell.tsx": `"use client";\nimport { Inner } from "./Inner";\nexport const Shell = () => <Inner />;`,
+      "/app/components/Inner.tsx": `import { Island as Alone } from "borgo-framework";\nexport const Inner = () => <Alone name="Clock" />;`,
+    };
+    expect(() => classify(below)).toThrow(/^components\/Inner\.tsx imports Island from borgo-framework.*\[BORGO_E4156\]$/);
+    // the word in a comment or a string, a type, another package's Island, another name of borgo's: not refused
+    const fine = {
+      "/app/components/Shell.tsx": `"use client";\n// an <Island> would be import { Island } from "borgo-framework"\nimport { Island } from "other-kit";\nimport type { Island as T } from "borgo-framework";\nimport { Link } from "borgo-framework";\nexport const Shell = () => <Island title='import { Island } from "borgo-framework"'><Link href="/" /></Island>;`,
+    };
+    expect(classify(fine).pages["i.tsx"]).toEqual({ modules: [{ file: "/app/components/Shell.tsx", names: ["Shell"] }], borgo: true });
+  });
   test("a component that is a boundary only because a client module exports it again, and that a server module of the page imports from where it is written, is named", () => {
     const more: Record<string, string> = {
       "/app/pages/rows.tsx": `import { UserRow, Badge } from "../components/client";\nimport { UserRow as Row } from "../components/UserRow";\nexport const hydrate = false;\nexport default function Page() { return <><UserRow /><Row user={{}} /><Badge /></>; }`,

@@ -62,6 +62,7 @@ export const ERRORS: Record<string, ErrorEntry> = {
   BORGO_E4153: { where: "dev", meaning: "A client component did not draw the server children it was given, and they were sent hidden." },
   BORGO_E4154: { where: "render", meaning: "A page with \"use client\" boundaries was rendered by react-dom/server: its boundaries are rendered anew in the browser, not hydrated." },
   BORGO_E4155: { where: "build", meaning: "A component is a client component of a server page only through a client module that exports it again, and a server module imports it directly too." },
+  BORGO_E4156: { where: "build", meaning: "A client component of a server page imports <Island>, which a client component renders directly instead." },
   // 42xx: borgo's page renderer stepping aside for react-dom/server: a line of the log, never a failed page
   BORGO_E4201: { where: "boot", meaning: "The page renderer is off for this process: every page renders with react-dom/server." },
   BORGO_E4202: { where: "render", meaning: "A page was handed back to react-dom/server: it uses something the page renderer does not take." },

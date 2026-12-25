@@ -130,8 +130,8 @@ export type Classified = {
 };
 
 export class BoundaryBuildError extends BorgoError {
-  constructor(message: string) {
-    super("BORGO_E4150", `${message} [BORGO_E4150]`);
+  constructor(message: string, code = "BORGO_E4150") {
+    super(code, `${message} [${code}]`);
   }
 }
 
@@ -166,7 +166,9 @@ export function classifyPages(pages: readonly { file: string; roots: readonly st
     }
     return [...names].sort();
   };
-  // does anything a client module brings with it ask for borgo-framework
+  // does anything a client module brings with it ask for borgo-framework. An <Island> is a component hydrated
+  // alone on a page that is not: what a client module draws is hydrated already, and the page's entry registers
+  // no islands, so the module that imports it by name is refused (BORGO_E4156)
   const borgoBelow = new Map<string, boolean>();
   const usesBorgo = (file: string): boolean => {
     const known = borgoBelow.get(file);
@@ -174,12 +176,16 @@ export function classifyPages(pages: readonly { file: string; roots: readonly st
     borgoBelow.set(file, false);
     let uses = false;
     for (const edge of factsOf(file).edges) {
-      if (BORGO.test(edge.request)) uses = true;
-      else {
+      if (BORGO.test(edge.request)) {
+        if (edge.names !== "*" && edge.names.includes("Island")) {
+          throw new BoundaryBuildError(`${where(file)} imports Island from ${edge.request} and is a client component of a server page: inside a client component the component is rendered directly, without <Island> - it is hydrated with the component that draws it`, "BORGO_E4156");
+        }
+        uses = true;
+      } else {
         const next = target(edge.request, file);
         if (next && usesBorgo(next)) uses = true;
       }
-      if (uses) break;
+      // no stopping at the first yes: every module below is looked at for the <Island>
     }
     borgoBelow.set(file, uses);
     return uses;
