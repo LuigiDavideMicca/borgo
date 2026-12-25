@@ -536,8 +536,14 @@ export function crossProps(props: unknown, slot: (node: unknown, guarded?: boole
 // another nonce in place of the render's wherever those bytes stand, and a nonce in a comment could be read by
 // markup that cannot run a script. A kept copy keeps its token: what its HTML holds was written before it was drawn
 export function boundaryToken(): string {
+  // 252 is seven whole runs of the 36 letters: a byte from there up would make the first four more likely, and is
+  // drawn again
   let token = "";
-  for (const byte of crypto.getRandomValues(new Uint8Array(8))) token += (byte % 36).toString(36);
+  while (token.length < 8) {
+    for (const byte of crypto.getRandomValues(new Uint8Array(8))) {
+      if (byte < 252 && token.length < 8) token += (byte % 36).toString(36);
+    }
+  }
   return token;
 }
 
