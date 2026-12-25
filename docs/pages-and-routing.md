@@ -357,17 +357,17 @@ The data travels with the page's props under the key `borgo:layouts`, which is w
 
 ### Slots: a layout with more than one hole
 
-*New in 2.0.* A layout has one hole, `children`. A dashboard whose frame shows the page and, beside it, a feed of activity and who is online has three, each with its own data and its own way to fail. A folder whose name starts with `@`, beside a `_layout.tsx`, is a **slot** of that layout: a prop of it, named as the folder.
+*New in 2.0.* A layout has one hole, `children`. A dashboard whose frame shows the page and, beside it, a feed of activity and who is online has three, each with its own data and its own way to fail. A folder named `(@name)`, beside a `_layout.tsx`, is a **slot** of that layout: a prop of it, named `name`. In parentheses, as a [route group](#route-groups), because it is no part of an address; the `@` says it is a slot. A folder that only starts with `@` is a folder like any other - `pages/@luigi/index.tsx` is the page of `/@luigi`.
 
 ```
 pages/dashboard/
   _layout.tsx           Layout({ children, activity, team })
   index.tsx             /dashboard
   reports.tsx           /dashboard/reports
-  @activity/
+  (@activity)/
     index.tsx           what `activity` is at /dashboard
     default.tsx         what `activity` is at every other address under the layout
-  @team/
+  (@team)/
     default.tsx         what `team` is everywhere under the layout
 ```
 
@@ -389,7 +389,7 @@ export default function Layout({ children, activity, team }: LayoutProps<() => {
 ```
 
 ```tsx
-// pages/dashboard/@activity/index.tsx - a slot page
+// pages/dashboard/(@activity)/index.tsx - a slot page
 import type { LoaderContext } from "borgo-framework";
 
 export async function loader({ request }: LoaderContext) {
@@ -407,8 +407,8 @@ export default function Activity({ events }: { events: Array<{ id: number; text:
 }
 ```
 
-- **No address.** Like a [route group](#route-groups), a slot folder is no segment of anything: `/dashboard/@activity` is no page. `LayoutProps` takes the slots' names as its second parameter.
-- **Which slot page a route shows: one rule, at build.** The file of the slot at the page's own place under the layout (`pages/dashboard/reports.tsx` ↔ `pages/dashboard/@activity/reports.tsx`, route groups left out of both sides, a `[param]` file matching the file of the same name); else the slot's `default.tsx`; else the build stops and names the slot and the page. The choice is written into the route tables, so a full load and a client navigation show the same thing. A slot that shows nothing somewhere says so: a `default.tsx` whose component returns `null`.
+- **No address.** Like a [route group](#route-groups), a slot folder is no segment of anything: `/dashboard/(@activity)` is no page. `LayoutProps` takes the slots' names as its second parameter.
+- **Which slot page a route shows: one rule, at build.** The file of the slot at the page's own place under the layout (`pages/dashboard/reports.tsx` ↔ `pages/dashboard/(@activity)/reports.tsx`, route groups left out of both sides, a `[param]` file matching the file of the same name); else the slot's `default.tsx`; else the build stops and names the slot and the page. The choice is written into the route tables, so a full load and a client navigation show the same thing. A slot that shows nothing somewhere says so: a `default.tsx` whose component returns `null`.
 - **A slot page is part of the page it is shown with**, not a route. It exports its component, and `loader`, `ErrorBoundary` and `Loading` when it has them. `head`, `action`, `guard`, `hydrate`, `revalidate`, `prerender`, `csp` and the other exports of a page are refused by the build, by name.
 - **Its loader** is told what a page's loader is told, `guarded` included, and runs with the route's other loaders, after the route's [guards](middleware-and-authorization.md#guards-export-const-guard). It returns props for the slot's component. It does not answer for the page: a `Response` from it is the slot's failure.
 - **Its failure is its own.** A slot's loader that throws does not fail the route: the page and the other slots are rendered, the answer is the page's (a `200`), and the slot shows its `ErrorBoundary` export, or a plain notice. The error goes to the server's log and to [`onServerError`](#reporting-errors); nothing of it reaches the browser. What the slot's component throws while rendering in the browser is caught by the same boundary, which is reset by the next navigation.
@@ -419,7 +419,7 @@ export default function Activity({ events }: { events: Array<{ id: number; text:
 - **`hydrate = false`.** The slots are rendered on the server with the page and ship no JavaScript, like it.
 - **`_404.tsx`** is under `pages/_layout.tsx`: the root layout's slots show their `default.tsx` there. `_500.tsx` drawn without its layouts has none.
 - **Slots nest as layouts nest**: a slot belongs to the layout of its folder, and a route has the slots of every layout above it. A slot folder may hold route groups; it holds no `_layout.tsx`, no slot of its own and no error page - the build refuses each, naming the file.
-- **`borgo routes`** names them after the layout: `pages/dashboard/_layout.tsx (@activity: index.tsx, @team: default.tsx)`.
+- **`borgo routes`** names them after the layout: `pages/dashboard/_layout.tsx [(@activity)/index.tsx, (@team)/default.tsx]`.
 
 The slot pages of a layout are in the shared entry chunk with the layout. One that is heavy and rarely seen belongs behind an [`<Island>`](#hydration-control) or an import of its own.
 
@@ -432,13 +432,13 @@ pages/photos/
   _layout.tsx           Layout({ children, modal })
   index.tsx             /photos         the grid
   [id].tsx              /photos/:id     the photo's own page
-  @modal/
+  (@modal)/
     default.tsx         export default () => null
     (.)[id].tsx         /photos/:id, reached by a navigation from under this layout
 ```
 
 ```tsx
-// pages/photos/@modal/(.)[id].tsx
+// pages/photos/(@modal)/(.)[id].tsx
 export default function PhotoModal({ id, title }: { id: number; title: string }) {
   return (
     <dialog open aria-label={title}>
@@ -449,7 +449,7 @@ export default function PhotoModal({ id, title }: { id: number; title: string })
 }
 ```
 
-- **Which page it names.** `(.)x` is the page `x` at the layout's own level: `pages/photos/@modal/(.)[id].tsx` stands in for `pages/photos/[id].tsx`. `(..)x` is one segment of the address up, once for each: `pages/photos/@modal/(..)login.tsx` stands in for `pages/login.tsx`. Route groups are not levels, on either side. The rest of the name is the page's path as its file has it (`(.)album/[id].tsx`). The page must exist: the build stops on an interceptor of no page, and names the address it looked for. `(...)`, from the root, is not supported.
+- **Which page it names.** `(.)x` is the page `x` at the layout's own level: `pages/photos/(@modal)/(.)[id].tsx` stands in for `pages/photos/[id].tsx`. `(..)x` is one segment of the address up, once for each: `pages/photos/(@modal)/(..)login.tsx` stands in for `pages/login.tsx`. Route groups are not levels, on either side. The rest of the name is the page's path as its file has it (`(.)album/[id].tsx`). The page must exist: the build stops on an interceptor of no page, and names the address it looked for. `(...)`, from the root, is not supported.
 - **A client navigation opens it; a full load is the page.** A click on a link, or `navigate()`, from a page under the layout: the interceptor is rendered in its slot, the address in the bar becomes the target's, a history entry is added, and the page on screen - its state, its scroll, its other slots - is left as it is. A reload, a link opened in a new tab, a shared link, a crawler: the request is for a document, and the document is the page. Nothing of the interceptor is in it.
 - **Back and forward.** Back from it shows the page it was opened over, with the slot back to what the route says. Forward to it opens it again, when the page on screen is the one it was opened over; reached from anywhere else, that entry is the page itself.
 - **Its props.** An interceptor without a `loader` is given the props of the page it stands in for: the page's loader runs. With a `loader` of its own, that one gives the props - a modal often needs less than the page - and the page's loader still runs before it: what it returns is dropped, and a `Response` from it (`notFound()`, a redirect) is the answer.
@@ -459,7 +459,7 @@ export default function PhotoModal({ id, title }: { id: number; title: string })
 - **The server decides.** The browser says which page it is leaving (`__borgo_from`, beside `?__borgo=props`); the render service looks both addresses up in its own table and answers the interceptor's props only if the page being left has that interceptor above it. Anything else is answered as an ordinary navigation, and the browser then does that. The go front never reads such a request from a kept copy and never keeps its answer. On a document the parameter means nothing, and the page is kept as any other.
 - **Links and forms inside it.** A link to another page the layout intercepts replaces what the slot shows, with a new history entry. Any other link is an ordinary navigation, and the slot is its route's again. A `<form method="post">` posts to the address in the bar, which is the target's: the page's `action` runs, behind its guards, and its answer is shown in the interceptor - `actionData` among its props - while the page under it stays. Without JavaScript the post is answered with the page, as any post is.
 - **What it does not do.** The title and the head stay those of the page under it. [View transitions](client-navigation.md#view-transitions) do not run for it. `revalidate()` while it is open reads the interceptor's props again, not the page's under it. A target that says `hydrate = false` is never reached by a client navigation, so an interceptor of it is refused at build; and under [`borgo export`](deploy.md) there is no props endpoint, so every navigation is a full load and shows the page.
-- **`borgo routes`** names the interceptors after the slot: `pages/photos/_layout.tsx (@modal: default.tsx, over it: [id].tsx)`.
+- **`borgo routes`** names the interceptors after the slot: `pages/photos/_layout.tsx [(@modal)/default.tsx, over it: [id].tsx]`.
 
 ### Asking once per request
 
