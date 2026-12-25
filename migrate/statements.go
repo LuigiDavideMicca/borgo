@@ -204,7 +204,12 @@ func isTrigger(words []string) bool {
 // hasBody is a statement whose text goes on past its first semicolon, to an
 // END of its own: a trigger, and a function or a procedure with the SQL
 // standard's body, BEGIN ATOMIC ... END, which Postgres has had since 14.
-// Its BEGIN and its END are no transaction's
+// Its BEGIN and its END are no transaction's.
+//
+// By the grammar, CREATE [OR REPLACE] FUNCTION|PROCEDURE: the word function
+// among the first few once made a body of a table with a column called
+// function and one of the type atomic, and every statement after it in the
+// file - a COMMIT among them - was stepped over as that body's
 func hasBody(words []string) bool {
 	if isTrigger(words) {
 		return true
@@ -212,12 +217,15 @@ func hasBody(words []string) bool {
 	if len(words) < 2 || words[0] != "CREATE" {
 		return false
 	}
-	routine := false
-	for i, w := range words[1:] {
-		if i < 3 && (w == "FUNCTION" || w == "PROCEDURE") {
-			routine = true
-		}
-		if routine && w == "ATOMIC" && words[i] == "BEGIN" {
+	at := 1
+	if len(words) > 3 && words[1] == "OR" && words[2] == "REPLACE" {
+		at = 3
+	}
+	if words[at] != "FUNCTION" && words[at] != "PROCEDURE" {
+		return false
+	}
+	for i := at + 2; i < len(words); i++ {
+		if words[i] == "ATOMIC" && words[i-1] == "BEGIN" {
 			return true
 		}
 	}
