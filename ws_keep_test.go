@@ -2043,6 +2043,13 @@ func TestAnOpenSocketIsGivenAFreshTokenBeforeItsOwnEnds(t *testing.T) {
 	p.joined("room:quiet")
 	p.joined("plain")
 	plain := joinRelay(t, base, "topics=room:1")
+	// the 101 is written before the socket is among the topic's: a push in
+	// between is not this socket's, and the frame counted below never comes
+	waitFor(t, func() bool {
+		relay.mu.Lock()
+		defer relay.mu.Unlock()
+		return len(relay.topics["room:1"]) == 2
+	}, "the second socket to be among the topic's")
 	pushN(t, relay, "room:1", 1)
 	if got := seqs(t, "room:1", []string{p.nextEvent(time.Second)}); fmt.Sprint(got) != "[3]" {
 		t.Fatalf("got %v", got)
