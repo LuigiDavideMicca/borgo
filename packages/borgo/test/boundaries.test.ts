@@ -17,6 +17,7 @@ import {
   classifyPages,
   onceLoaded,
   crossProps,
+  islandsShownLater,
   moduleFacts,
   referenceTable,
   serverManifestSource,
@@ -526,6 +527,24 @@ describe("the part of the runtime only a boundary among server children needs", 
     // a server component among server children is no boundary
     expect(layers.bound(() => null, {}, slot, true)).toBeNull();
     expect(said).toEqual(["nested"]);
+  });
+});
+
+describe("an app with islands beside its boundaries", () => {
+  test("its islands' entry ends by leaving the page's runtime a way to ask for the islands shown later, by the name the runtime asks, and hydrates each by what the entry hydrates with", async () => {
+    for (const hydrate of ["hydrateRoot", "scoped"]) {
+      const lines = islandsShownLater(hydrate);
+      const js = new Bun.Transpiler({ loader: "ts" }).transformSync(lines.join("\n"));
+      expect(js).toContain(`${hydrate}(el, tree)`);
+      expect(js).toContain("mountIslands({ createElement, hydrateRoot: once, islands })");
+      // called once as the entry runs, as the entry of an app without boundaries calls mountIslands
+      expect(js.match(/^mountAll\(\);$/gm)).toEqual(["mountAll();"]);
+      expect(js).toMatch(/self\.__bi = mountAll;/);
+    }
+    const runtime = await Bun.file(join(dirname(import.meta.dir), "src/boundary-runtime.js")).text();
+    expect(runtime).toContain("self.__bi?.()");
+    // ...and nothing of it is in what every app with islands is sent
+    for (const file of ["islands-runtime.ts", "runtime.ts", "internal.ts"]) expect(await Bun.file(join(dirname(import.meta.dir), "src", file)).text()).not.toContain("__bi");
   });
 });
 

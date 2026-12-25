@@ -771,7 +771,15 @@ the browser, and is not parsed again or re-inserted from a string anywhere
 in the runtime. DOM clobbering: the runtime looks up nothing by id or name
 (`self.__b` is assigned by a script before the entry runs; a page with CSP
 that blocks the inline script leaves `__b` undefined and the entry mounts
-nothing).
+nothing). One name is read that a script may not have set: `self.__bi`,
+which the islands' entry of an app with boundaries leaves so that an island
+among server children shown later is hydrated (`islandsShownLater`; the two
+entries may be two bundles, so it is a global and not an import). On a page
+without islands nothing sets it, and an element of the app's own HTML with
+`id="__bi"` is then what a browser answers by that name: the call is in a
+`try`, so it costs nothing (`boundaries-react.test.ts`), and it is made only
+the first time server children leave their template. The entry hydrates an
+element once (a `WeakSet`), whoever asks and however often.
 
 **A hostile package marked `"use client"`** gets what any imported package
 gets on the server (it runs there to render) and, new with this mode, its

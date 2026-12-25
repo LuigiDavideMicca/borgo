@@ -92,7 +92,9 @@ function Slot({ k }) {
     if (m.t) {
       // not drawn by the server: its nodes wait in a template, and are put in place when it is shown
       m.n = [document.createComment(""), ...m.t.content.childNodes, document.createComment("")];
+      // (i: an island among them was not in the document when the islands' entry looked for its own)
       m.t = 0;
+      m.i = 1;
     }
     // shown later, or again, or by a render that is not a hydration
     if (m.h || !hydrating || !m.n[0]?.isConnected) { m.h = 1; return; }
@@ -128,7 +130,11 @@ function Slot({ k }) {
   useLayoutEffect(() => () => nest && nest.left(m), []);
   // the same nodes, in front of one marker React owns; then the boundaries among them that have no place of
   // their own above, each mounted from here
-  return [adopted || h("template", { key: 0, ref: (t) => { if (t) t.before(...m.n); else for (const n of m.n) n.remove(); } }), nest ? m.b.map((s) => (adopted && s.$p ? null : h(nest.N, { key: s.$k, s }))) : null];
+  // (the first time what waited in a template is in the document, the islands' entry of the page, where an app has
+  // islands, is asked to look for its own again: self.__bi, which that entry leaves - boundaries.ts,
+  // islandsShownLater. In a try: an element of the app's own HTML with that id is what a browser answers by that
+  // name while no entry has set it, and a call that throws here would take the root with it)
+  return [adopted || h("template", { key: 0, ref: (t) => { if (t) { t.before(...m.n); if (m.i) try { m.i = self.__bi?.(); } catch {} } else for (const n of m.n) n.remove(); } }), nest ? m.b.map((s) => (adopted && s.$p ? null : h(nest.N, { key: s.$k, s }))) : null];
 }
 
 // The root of a boundary. Two kinds are rendered and not hydrated - React takes the server's nodes away in the

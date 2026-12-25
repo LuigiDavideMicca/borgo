@@ -363,3 +363,182 @@ test("react-dom/server's development build has nothing to say of a client compon
   expect(said).toEqual([]);
   expect(served.html).toContain("<b>bold</b>");
 });
+
+// ---- an island and a boundary on one page: two runtimes, one React
+describe("a page with an island and a boundary", () => {
+  // what server.ts gives <Island> for createElement with BORGO_ENGINE=2 (scopedIslandElement), and the component the
+  // renderer starts an island's id scope at (IslandScope)
+  const IslandScope = ({ children }: { prefix: string; children?: unknown }) => children as never;
+  const scopedH = ((type: unknown, props: Record<string, unknown> | null, ...children: unknown[]) => {
+    const make = h as (...args: unknown[]) => unknown;
+    if (type !== "div" || props == null || typeof props["data-borgo-island"] !== "string" || !engine.scoping()) return make(type, props, ...children);
+    const iid = React.useId().replace(/[^A-Za-z0-9]/g, "");
+    return make("div", { ...props, "data-borgo-iid": iid }, make(IslandScope, { prefix: iid }, ...children));
+  }) as typeof React.createElement;
+  // as in the fixture app: islands/Counter.tsx exports the client component of components/Counter.tsx
+  const islands = { Counter };
+  let Island: typeof import("../src/index").Island;
+  let registerIslands: typeof import("../src/internal").registerIslands;
+  let mountIslands: typeof import("../src/runtime").mountIslands;
+  let hydrateRoot: typeof import("react-dom/client").hydrateRoot;
+  // what the islands' entry of such an app ends with, as the build writes it (islandsShownLater)
+  let entryEnd: (scope: Record<string, unknown>) => void;
+  beforeAll(async () => {
+    ({ Island } = await import("../src/index"));
+    ({ registerIslands } = await import("../src/internal"));
+    ({ mountIslands } = await import("../src/runtime"));
+    ({ hydrateRoot } = await import("react-dom/client"));
+    const { islandsShownLater } = await import("../src/boundaries");
+    const js = new Bun.Transpiler({ loader: "ts" }).transformSync(islandsShownLater("scoped").join("\n"));
+    entryEnd = (scope) => void new Function(...Object.keys(scope), js)(...Object.values(scope));
+  });
+  async function islandsByEngine(page: () => unknown): Promise<Served> {
+    registerIslands(islands, scopedH);
+    const records: (string | BoundaryRecord | 0)[] = [];
+    const errors: unknown[] = [];
+    const html = engine.renderToHtml(page(), { onError: (e: unknown) => void errors.push(e), noClient: true, layers: { plain: true, ref: (type: unknown) => (type === IslandScope ? "island" : undefined), ...boundaryLayers(refs, records, {}) } });
+    expect(typeof html).toBe("string");
+    return { html: html as string, records, undrawn: [], errors };
+  }
+  async function islandsByReact(page: () => unknown): Promise<Served> {
+    registerIslands(islands, h);
+    const records: (string | BoundaryRecord | 0)[] = [];
+    const errors: unknown[] = [];
+    const onError = (e: unknown) => void errors.push(e);
+    const apart = async (element: unknown, identifierPrefix: string) => {
+      const stream = await renderToReadableStream(element as React.ReactNode, { identifierPrefix, onError });
+      await stream.allReady;
+      return new native.Response(stream).text();
+    };
+    const made = reactBoundaries(React, page(), boundaryLayers(refs, records, {}), records, apart, (type) => type === Island);
+    const stream = await renderToReadableStream(made.element as React.ReactNode, { onError });
+    await stream.allReady;
+    return { html: await new native.Response(made.body(stream)).text(), records, undrawn: [], errors };
+  }
+  // the two entries of such a page, in the order the document names them: the page's boundaries, then the islands.
+  // Answers the islands hydrated so far, each a root
+  async function openBoth(served: Served) {
+    registerIslands(islands, h);
+    document.body.innerHTML = served.html;
+    (globalThis as { __b?: unknown }).__b = (0, eval)(`(${scriptJson(served.records)})`);
+    forget();
+    const roots: Element[] = [];
+    const scoped = ((el: Element, tree: React.ReactNode) => (roots.push(el), hydrateRoot(el, tree, { identifierPrefix: el.getAttribute("data-borgo-iid") ?? "" }))) as typeof hydrateRoot;
+    await React.act(async () => {
+      boot(table);
+      entryEnd({ createElement: h, hydrateRoot, mountIslands, islands, scoped, self: globalThis });
+    });
+    await settle();
+    return roots;
+  }
+  afterAll(() => void delete (globalThis as { __bi?: unknown }).__bi);
+  const counts = () => Object.fromEntries([...document.querySelectorAll(".counter")].map((el) => [el.querySelector("label")!.textContent, el.querySelector("output")!.textContent]));
+  const withoutScopes = (html: string) => html.replace(/ data-borgo-iid="[^"]*"/g, "");
+
+  test("the island is the islands' and the boundary the page's under either renderer, each answers its own clicks once, and an island among server children keeps its state when they are hidden and shown", async () => {
+    const page = () =>
+      h(Layout, null,
+        h(Island, { name: "Counter", props: { label: "island" } }),
+        h(Counter, { label: "boundary" }),
+        h(Disclosure, { title: "who" }, h(Members), h(Island, { name: "Counter", props: { label: "island inside" } }), h(Counter, { label: "boundary inside" })),
+      );
+    const states: string[][] = [[], []];
+    for (const [i, by] of [islandsByEngine, islandsByReact].entries()) {
+      const served = await by(page);
+      expect(served.errors).toEqual([]);
+      // the boundaries and nothing else are recorded: an island's component, though the page's table holds it, is the island's
+      expect(served.records.slice(1)).toEqual([[0, { label: "boundary" }], [1, { title: "who", children: [0, 0, 0] }, [[0, "children", 0], [1, "children", 1], [2, "children", 2]]], [0, { label: "boundary inside" }]]);
+      expect(served.html.match(/data-borgo-island="Counter"/g)!.length).toBe(2);
+      expect(served.html.match(new RegExp(`<!--~${i ? "c" : "b"}\\d`, "g"))!.length).toBe(3);
+      if (!i) expect(new Set(served.html.match(/data-borgo-iid="[^"]+"/g)).size).toBe(2);
+      said.length = reported.length = 0;
+      const roots = await openBoth(served);
+      expect(roots.length).toBe(2);
+      // (under react-dom/server an island's ids are the whole page's, and React's development build says so: as in 1.x)
+      if (!i) expect(said).toEqual([]);
+      expect(reported).toEqual([]);
+      idsHold();
+      states[i]!.push(withoutScopes(shown()));
+      await press(".counter button");
+      expect(counts()).toEqual({ island: "1", boundary: "1", "island inside": "1", "boundary inside": "1" });
+      states[i]!.push(withoutScopes(shown()));
+      await press(".disclose");
+      expect(Object.keys(counts())).toEqual(["island", "boundary"]);
+      await press(".disclose");
+      expect(counts()).toEqual({ island: "1", boundary: "1", "island inside": "1", "boundary inside": "1" });
+      await press(".counter button");
+      expect(counts()).toEqual({ island: "2", boundary: "2", "island inside": "2", "boundary inside": "2" });
+      states[i]!.push(withoutScopes(shown()));
+      idsHold();
+      // shown again, nothing was hydrated a second time
+      expect(roots.length).toBe(2);
+      if (!i) expect(said).toEqual([]);
+      expect(reported).toEqual([]);
+    }
+    expect(states[1]).toEqual(states[0]!);
+  });
+
+  test("an island among server children a client component did not draw is hydrated when it shows them, once: the page's boundaries ask the islands' entry to look again", async () => {
+    const page = () => h(Layout, null, h(Island, { name: "Counter", props: { label: "seen" } }), h(Gate, { allowed: false }, h(Island, { name: "Counter", props: { label: "hidden" } }), h(Counter, { label: "boundary" })));
+    for (const [i, by] of [islandsByEngine, islandsByReact].entries()) {
+      const served = await by(page);
+      expect(served.errors).toEqual([]);
+      expect(served.html).toMatch(/<template><div data-borgo-island="Counter"/);
+      said.length = reported.length = 0;
+      const roots = await openBoth(served);
+      expect(roots.map((el) => el.querySelector("label")!.textContent)).toEqual(["seen"]);
+      await press(".unlock");
+      expect(roots.map((el) => el.querySelector("label")!.textContent)).toEqual(["seen", "hidden"]);
+      await press(".counter button");
+      expect(counts()).toEqual({ seen: "1", hidden: "1", boundary: "1" });
+      // asked again by anything, no island is hydrated a second time
+      await React.act(async () => (globalThis as unknown as { __bi: () => void }).__bi());
+      await press(".counter button");
+      expect(counts()).toEqual({ seen: "2", hidden: "2", boundary: "2" });
+      expect(roots.length).toBe(2);
+      idsHold();
+      if (!i) expect(said).toEqual([]);
+      expect(reported).toEqual([]);
+    }
+  });
+
+  test("a page whose islands' entry has not run when server children are shown loses nothing: the entry finds them in the document", async () => {
+    const served = await islandsByEngine(() => h(Layout, null, h(Gate, { allowed: false }, h(Island, { name: "Counter", props: { label: "hidden" } }))));
+    registerIslands(islands, h);
+    document.body.innerHTML = served.html;
+    (globalThis as { __b?: unknown }).__b = (0, eval)(`(${scriptJson(served.records)})`);
+    forget();
+    delete (globalThis as { __bi?: unknown }).__bi;
+    said.length = reported.length = 0;
+    await React.act(async () => boot(table));
+    await press(".unlock");
+    const roots: Element[] = [];
+    const scoped = ((el: Element, tree: React.ReactNode) => (roots.push(el), hydrateRoot(el, tree, { identifierPrefix: el.getAttribute("data-borgo-iid") ?? "" }))) as typeof hydrateRoot;
+    await React.act(async () => entryEnd({ createElement: h, hydrateRoot, mountIslands, islands, scoped, self: globalThis }));
+    await press(".counter button");
+    expect(counts()).toEqual({ hidden: "1" });
+    expect(roots.length).toBe(1);
+    expect(said).toEqual([]);
+    expect(reported).toEqual([]);
+  });
+  test("an element of the app's own HTML that the browser names __bi (id=\"__bi\") is not the islands' entry: the server children are shown all the same", async () => {
+    const served = await islandsByEngine(() => h(Layout, null, h(Gate, { allowed: false }, h("p", { className: "open" }, "secret"), h(Counter, { label: "boundary" }))));
+    document.body.innerHTML = served.html;
+    (globalThis as { __b?: unknown }).__b = (0, eval)(`(${scriptJson(served.records)})`);
+    forget();
+    // (what a browser does for an element with that id; happy-dom is told)
+    (globalThis as { __bi?: unknown }).__bi = document.createElement("a");
+    said.length = reported.length = 0;
+    try {
+      await React.act(async () => boot(table));
+      await press(".unlock");
+      await press(".counter button");
+      expect(document.querySelector(".open")!.textContent).toBe("secret");
+      expect(counts()).toEqual({ boundary: "1" });
+      expect(said).toEqual([]);
+      expect(reported).toEqual([]);
+    } finally {
+      delete (globalThis as { __bi?: unknown }).__bi;
+    }
+  });
+});
