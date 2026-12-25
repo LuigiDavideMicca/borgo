@@ -175,7 +175,7 @@ export function linkFetch(real: typeof fetch, link: Link): typeof fetch {
 }
 
 const answers = (path: string): Promise<boolean> =>
-  Bun.connect({ unix: path, socket: { open: (socket) => socket.end(), data() {}, error() {} } }).then(
+  Bun.connect({ unix: path, socket: { open: (socket) => void socket.end(), data() {}, error() {} } }).then(
     () => true,
     () => false,
   );
@@ -186,7 +186,7 @@ type Probe = (path: string) => Promise<string>;
 const probe: Probe = (path) => {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const late = new Promise<string>((resolve) => (timer = setTimeout(() => resolve("ETIMEDOUT"), 1_000)));
-  const dial = Bun.connect({ unix: path, socket: { open: (socket) => socket.end(), data() {}, error() {} } }).then(
+  const dial = Bun.connect({ unix: path, socket: { open: (socket) => void socket.end(), data() {}, error() {} } }).then(
     () => "",
     (error) => String((error as { code?: string }).code ?? "UNKNOWN"),
   );
