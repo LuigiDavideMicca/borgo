@@ -491,10 +491,10 @@ New in 2.0, provisional. See [packages](packages.md#the-go-half).
 | `(*Mounter).Command(name, run PackageCommandFunc)` | A command: `borgo <package> <name>`. | provisional |
 | `(*Mounter).Ready(check)` | `Ready` under the package's name. | provisional |
 | `MountedPackages() []MountedPackage` | Every package the app mounted and what each added. | provisional |
-| `PackageMigrations() []migrate.Source` | The migrations the mounted packages handed over, for `migrate.Migrator.Sources`. | provisional |
+| `PackageMigrations() []migrate.Source` | The migrations the mounted packages handed over, for `migrate.Migrator.Sources`, each with the hash of the files the build read. | provisional |
 | `PackageCommand(ctx, args, out) (code int, ran bool)` | Runs `package <name> <command>` when `args` ask for it; `main` calls it before `Serve`. | provisional |
 | `PackageCommandFunc`, `MountedPackage`, `Mounter` | The types of the above. | provisional |
-| `migrate.Source{Name, FS}`, `migrate.Migrator.Sources`, `migrate.ErrSource`, `migrate.Removed`, `migrate.TablePrefix(name)`, `migrate.Tables(fsys, dialect)` | In package `migrate`: the migrations of mounted packages, run after the app's and recorded as `<name>/<file>`; a file that names a table or an index outside `<name>_` is refused. | provisional |
+| `migrate.Source{Name, FS, Digest}`, `migrate.Migrator.Sources`, `migrate.ErrSource`, `migrate.Removed`, `migrate.TablePrefix(name)`, `migrate.Tables(fsys, dialect)`, `migrate.Digest(fsys)` | In package `migrate`: the migrations of mounted packages, run after the app's and recorded as `<name>/<file>`. A file is taken only when it is of the [grammar of a package's migrations](packages.md#migrations) - definitions of tables and indexes named `<name>_...` - and, when `Digest` is set, only when the files read are the ones the build hashed. | provisional |
 
 ### Migrations: package `migrate`
 

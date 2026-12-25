@@ -145,7 +145,7 @@ export const ERRORS: Record<string, ErrorEntry> = {
   BORGO_E9045: { where: "boot", meaning: "A package was mounted after borgo.Serve." },
   BORGO_E9046: { where: "boot", meaning: "A name a package gives a job, a cron entry, a command, an export or a readiness check is not valid, or a value it hands over is nil." },
   BORGO_E9047: { where: "cli", meaning: "`./app package <name> <command>` names a package that is not mounted, or a command it does not have." },
-  BORGO_E9050: { where: "boot", meaning: "A migration of a package touches a table or an index that is not the package's." },
+  BORGO_E9050: { where: "boot", meaning: "A migration of a package names a table, an index or a constraint that is not the package's." },
   BORGO_E9051: { where: "boot", meaning: "The migration sources of a package are not named, or are handed over twice." },
   BORGO_E9052: { where: "cli", meaning: "Two sources of migrations have table prefixes one inside the other." },
   BORGO_E9053: { where: "cli", meaning: "A source of migrations has a name that is not a package's to take." },
@@ -164,8 +164,8 @@ export const ERRORS: Record<string, ErrorEntry> = {
   BORGO_E9072: { where: "boot", meaning: "Two mounted packages have table prefixes one inside the other." },
   BORGO_E9073: { where: "codegen", meaning: "A name a package registers is computed, or is not in its shape." },
   BORGO_E9074: { where: "codegen", meaning: "Two packages mounted in main.go have table prefixes one inside the other." },
-  BORGO_E9075: { where: "codegen", meaning: "A mounted package hands its Mounter migrations the build cannot read." },
-  BORGO_E9076: { where: "boot", meaning: "A migration of a package holds text the reader cannot prove it reads as the database does." },
+  BORGO_E9075: { where: "codegen", meaning: "A mounted package hands its Mounter migrations the build cannot read, or ones migrate would refuse." },
+  BORGO_E9076: { where: "boot", meaning: "A migration of a package holds something that is not of the grammar of a package's migrations." },
   BORGO_E9077: { where: "boot", meaning: "The migrations a package hands over at run time are not the files the build read." },
 };
 
