@@ -2327,3 +2327,42 @@ func TestTheBoundOfMarksCountsReadersNotSockets(t *testing.T) {
 		t.Fatalf("%d resumes cut, %d revocations widened", c, w)
 	}
 }
+
+// N11 of the second security review: past the bytes of the process, the
+// history emptied was the one longest without an event among the largest -
+// so an account that keeps a few fat topics and writes them in turn was
+// always the freshest, and an established room of that size was emptied at
+// each overflow, as soon as it grew back. Among the largest it is the ones
+// written last that are looked at, and the one that holds most goes: being
+// fresher protects nobody
+func TestAFreshFatTopicDoesNotPushOutAnEstablishedOne(t *testing.T) {
+	keepWith(t, "room:*", KeepOptions{Events: 100, For: time.Minute, Bytes: 16 << 10})
+	relay, _ := startRelay(t, nil)
+	relay.keeper.mostBytes = 64 << 10
+	big := strings.Repeat("x", 3000)
+	push := func(topic string, n int) {
+		for i := 0; i < n; i++ {
+			if err := relay.publishEvent(topic, "message", big); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	// a room that has been there a while, and holds 12 KiB
+	push("room:established", 4)
+	evicted := keepStats.evictedBytes.Load()
+	// and somebody's four topics, kept full and written in turn
+	for round := 0; round < 6; round++ {
+		for i := 0; i < 4; i++ {
+			push(fmt.Sprintf("room:fat%d", i), 5)
+		}
+	}
+	if keepStats.evictedBytes.Load() == evicted {
+		t.Fatal("nothing was let go of: the test filled too little")
+	}
+	if _, n, _, _ := historyOfTopic(relay, "room:established"); n != 4 {
+		t.Fatalf("the established room holds %d of its 4 events: it was emptied for topics that were only fresher", n)
+	}
+	if _, bytes, sum := keptTotals(relay); bytes > 64<<10 || bytes != sum {
+		t.Fatalf("the process keeps %d bytes (%d in the histories)", bytes, sum)
+	}
+}

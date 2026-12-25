@@ -420,16 +420,47 @@ func (h *wsRelay) sized(t *topicHistory, wrote bool) {
 	}
 }
 
+// how many of the histories written last, and of the ones longest quiet, of
+// the largest size held, are looked at for the one to empty: the walk is
+// under the relay's lock
+const largestAmong = 64
+
 // largest is the history a full memory empties: of the largest size held,
-// the one longest without an event. One that holds much is what filling the
-// memory takes, and a quiet room of a few events is not: emptying the
-// quietest let an account that keeps a few dozen fat topics fresh push every
-// quiet room out, for good (L1 of the security review). Called with mu held
+// among the ones written last and the ones longest quiet, the one that
+// holds most - and of two that hold the same, the one longer quiet. One
+// that holds much is what filling the memory takes, and a quiet room of a
+// few events is not: emptying the quietest let an account that keeps a few
+// dozen fat topics fresh push every quiet room out, for good (L1 of the
+// security review). And among the largest, emptying the one longest without
+// an event did the same to an established room of that size, since the
+// account that writes its topics in turn is always the freshest (N11 of the
+// second review): what it holds decides, and being written last protects
+// nobody. Where they hold the same to the byte it is the longest quiet that
+// goes, which among rooms alike is the one fewest will come back to.
+//
+// It cannot tell whose a topic is. A room that is both among the largest and
+// busy goes with the rest of them; what keeps an account from filling the
+// memory at all is CanPublish on the kept patterns, and Bytes sized so that
+// the topics an app expects fit BORGO_REALTIME_KEEP_BYTES. Called with mu held
 func (h *wsRelay) largest() *topicHistory {
 	k := &h.keeper
 	for class := keepSizeClasses - 1; class > 0; class-- {
-		if front := k.bySize[class].Front(); front != nil {
-			return front.Value.(*topicHistory)
+		var most *topicHistory
+		weigh := func(t *topicHistory) {
+			if most == nil || t.bytes > most.bytes || (t.bytes == most.bytes && t.last < most.last) {
+				most = t
+			}
+		}
+		seen := 0
+		for e := k.bySize[class].Front(); e != nil && seen < largestAmong; e, seen = e.Next(), seen+1 {
+			weigh(e.Value.(*topicHistory))
+		}
+		seen = 0
+		for e := k.bySize[class].Back(); e != nil && seen < largestAmong; e, seen = e.Prev(), seen+1 {
+			weigh(e.Value.(*topicHistory))
+		}
+		if most != nil {
+			return most
 		}
 	}
 	return nil
