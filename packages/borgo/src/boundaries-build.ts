@@ -32,8 +32,8 @@ export type BoundaryPlan = {
 
 // Reads the graph of each server page from disk, writes the server's manifest and one entry per page that has a
 // boundary. `pages`: each server page with the files it is rendered from (itself, its layouts, its slots),
-// relative to the app's root
-export async function planBoundaries(root: string, genDir: string, pages: readonly { file: string; roots: readonly string[] }[], options: { theme?: string | null; dev?: boolean } = {}): Promise<BoundaryPlan> {
+// relative to the app's root. `islands`: whether the app has islands - false, and no entry asks for them
+export async function planBoundaries(root: string, genDir: string, pages: readonly { file: string; roots: readonly string[] }[], options: { theme?: string | null; dev?: boolean; islands?: boolean } = {}): Promise<BoundaryPlan> {
   forgetBoundaries(genDir);
   let parse: ParseSync;
   try {
@@ -81,7 +81,7 @@ export async function planBoundaries(root: string, genDir: string, pages: readon
   const taken = new Set<string>();
   for (const file of Object.keys(classified.pages).sort()) {
     const name = boundaryEntryName(file, taken);
-    writeFileSync(join(genAbs, `${name}.tsx`), boundaryEntrySource(classified.pages[file]!, runtime, specifier, { theme: options.theme, ...(nest ? { nest: nest.name } : {}) }));
+    writeFileSync(join(genAbs, `${name}.tsx`), boundaryEntrySource(classified.pages[file]!, runtime, specifier, { theme: options.theme, islands: options.islands, ...(nest ? { nest: nest.name } : {}) }));
     entries.set(file, `${genDir}/${name}.tsx`);
   }
   return { classified, entries, nest };

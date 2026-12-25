@@ -307,18 +307,26 @@ export function serverManifestSource(pages: Record<string, PageBoundaries>, spec
   return lines.join("\n");
 }
 
+// how boundary-runtime.js asks the islands' entry for the islands among server children shown later
+// (islandsShownLater, below): the statement an app without islands is not sent
+export const ISLANDS_ASK = "if (m.i) try { m.i = self.__bi?.(); } catch {}";
+
 // how boundary-runtime.js names boundary-nest.js, beside it
 export const NEST_IMPORT = "./boundary-nest.js";
 
 // .borgo/b-<page>.tsx: the entry of one server page. The runtime is written INTO it (it is small, and a module of
 // its own would be one more request on every such page), then the page's client modules by the names of its
 // table, then the call. `runtime` is the text of boundary-runtime.js
-export function boundaryEntrySource(page: PageBoundaries, runtime: string, specifier: (file: string) => string, options: { theme?: string | null; nest?: string } = {}): string {
+// `islands: false`: the app has no island, so nothing answers the runtime's question about the islands shown later
+// (ISLANDS_ASK), and the entry is written without it
+export function boundaryEntrySource(page: PageBoundaries, runtime: string, specifier: (file: string) => string, options: { theme?: string | null; nest?: string; islands?: boolean } = {}): string {
   // The one file the runtime may ask for later, boundary-nest.js, by the name the build gave it (`nest`): beside
   // the entry, wherever that is served from. The bundler is told to leave that import as it is written (the
   // build's `external`): following it, it would add its own loader for such imports to the chunk every page
   // shares, more bytes than the file itself
-  const body = runtime.replace(/^export /gm, "").replace(`import("${NEST_IMPORT}")`, () => `import(${JSON.stringify(options.nest ? `./${options.nest}` : NEST_IMPORT)})`);
+  if (options.islands === false && !runtime.includes(ISLANDS_ASK)) throw new Error(`boundary-runtime.js no longer asks for the islands shown later as boundaries.ts names it (${ISLANDS_ASK})`);
+  const asked = options.islands === false ? runtime.replace(ISLANDS_ASK, () => "") : runtime;
+  const body = asked.replace(/^export /gm, "").replace(`import("${NEST_IMPORT}")`, () => `import(${JSON.stringify(options.nest ? `./${options.nest}` : NEST_IMPORT)})`);
   const imports: string[] = [];
   const table: string[] = [];
   page.modules.forEach((m, i) => {

@@ -10,6 +10,7 @@ import {
   NEST_IMPORT,
   boundaryEntryName,
   boundaryEntrySource,
+  ISLANDS_ASK,
   boundaryLayers,
   boundaryRecord,
   boundaryTable,
@@ -559,6 +560,26 @@ describe("an app with islands beside its boundaries", () => {
     expect(runtime).toContain("self.__bi?.()");
     // ...and nothing of it is in what every app with islands is sent
     for (const file of ["islands-runtime.ts", "runtime.ts", "internal.ts"]) expect(await Bun.file(join(dirname(import.meta.dir), "src", file)).text()).not.toContain("__bi");
+  });
+
+  test("the entry of a page asks the islands' entry only in an app that has islands: in an app without any the call is not in the entry at all", async () => {
+    const runtime = await Bun.file(join(dirname(import.meta.dir), "src/boundary-runtime.js")).text();
+    // the call the build takes away is in the runtime as it is named, once: a runtime rewritten around it is refused
+    expect(runtime.split(ISLANDS_ASK).length).toBe(2);
+    const page = { modules: [{ file: "/app/components/Counter.tsx", names: ["Counter"] }], borgo: false };
+    const specifier = (f: string) => f.replace("/app/", "../");
+    const withIslands = boundaryEntrySource(page, runtime, specifier, { islands: true });
+    const without = boundaryEntrySource(page, runtime, specifier, { islands: false });
+    expect(withIslands).toContain("self.__bi?.()");
+    // (a comment of the runtime names it, and comments are not sent: what is looked at is the code)
+    const code = (source: string) => new Bun.Transpiler({ loader: "js", minifyWhitespace: true }).transformSync(source);
+    expect(code(withIslands)).toContain("__bi");
+    expect(code(without)).not.toContain("__bi");
+    // nothing else of the entry is different
+    expect(withIslands.replace(ISLANDS_ASK, "")).toBe(without);
+    // and an entry made without being told is the one that asks
+    expect(boundaryEntrySource(page, runtime, specifier)).toBe(withIslands);
+    expect(() => boundaryEntrySource(page, "export function boot() {}", specifier, { islands: false })).toThrow(/__bi/);
   });
 });
 
