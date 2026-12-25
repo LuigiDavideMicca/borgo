@@ -13,7 +13,8 @@
 // The records are the same values, numbered in the order React met the boundaries.
 //
 // A marker is a comment, which React cannot write: it writes <template data-borgo-m="...">, and the bytes are
-// exchanged on their way out (swapMarkers). A <template> may stand wherever a comment may.
+// exchanged on their way out (swapMarkers). A <template> may stand wherever a comment may. Every such template,
+// the one that closes too, carries the render's token, and no other template is exchanged.
 import type * as ReactTypes from "react";
 import { BoundaryGuardError, type boundaryLayers } from "./boundaries";
 import { OnlyIfDrawn } from "./only-if-drawn";
@@ -27,54 +28,70 @@ const CONSUMER = Symbol.for("react.consumer");
 
 const OPEN = '<template data-borgo-m="';
 const CLOSE = '"></template>';
-// what a marker says: it closes, or it opens a boundary, a slot or a template with a number and the token
-const SAYS = /^(?:\/|([csl])(\d+)\.([0-9a-z]+))$/;
+// what a marker says before the token: it closes, or it opens a boundary, a slot or a template with a number
+const SAYS = /^(?:\/|([csl])(\d+))$/;
+// no marker says more than this between OPEN and CLOSE, its token included
 const LONGEST = 48;
 
-// The bytes of a document on their way out: each <template data-borgo-m="x"></template> becomes <!--~x-->.
-// `met(kind, number, token)` hears every marker that opens. What is held back between two pieces is a marker cut
-// in two, never more than one marker's length
-export function swapMarkers(met: (kind: string, n: number, token: string) => void = () => {}) {
+// The bytes of a document on their way out: each <template data-borgo-m="x.<token>"></template> becomes <!--~x.<token>-->,
+// and the one that closes, "/.<token>", <!--~/-->. Only a template that carries `token`, the token of this render,
+// is a marker - the closing one too. Raw HTML the app itself writes may hold the text of a marker (user content,
+// which a sanitiser reads as a harmless template, or as the text of a comment): exchanged, it would be a comment
+// where the app wrote none, and INSIDE a comment of the app's it would end that comment early and make markup of
+// what follows. That HTML was written before the token existed, so it cannot carry it.
+// `met(kind, number)` hears every marker that opens. What is held back between two pieces is a marker cut in two,
+// never more than one marker's length; and the end of a marker is looked for within that length of its beginning,
+// so text made of beginnings costs its own length and not its square
+export function swapMarkers(token: string, met: (kind: string, n: number) => void = () => {}) {
+  const whole = OPEN.length + LONGEST + CLOSE.length;
   let held = "";
   const swap = (text: string, last: boolean): string => {
-    let s = held + text;
+    const s = held + text;
     held = "";
     let out = "";
+    // from: where what is not written yet begins; at: where the next marker is looked for
+    let from = 0;
     let at = 0;
+    let end = s.length;
     for (;;) {
       const i = s.indexOf(OPEN, at);
       if (i < 0) break;
-      const j = s.indexOf(CLOSE, i + OPEN.length);
+      const start = i + OPEN.length;
+      const within = s.slice(start, start + LONGEST + CLOSE.length);
+      const j = within.indexOf(CLOSE);
       if (j < 0) {
         // not whole yet: kept for the next piece, unless it is already longer than a marker is
-        if (!last && s.length - i < OPEN.length + LONGEST + CLOSE.length) {
+        if (!last && s.length - i < whole) {
           held = s.slice(i);
-          s = s.slice(0, i);
+          end = i;
+          break;
         }
-        break;
+        at = i + 1;
+        continue;
       }
-      const said = SAYS.exec(j - i - OPEN.length <= LONGEST ? s.slice(i + OPEN.length, j) : "");
+      const inside = within.slice(0, j);
+      const dot = inside.lastIndexOf(".");
+      const said = dot > 0 && inside.slice(dot + 1) === token ? SAYS.exec(inside.slice(0, dot)) : null;
       if (!said) {
         // a template of the app's own
         at = i + 1;
         continue;
       }
-      if (said[1]) met(said[1], Number(said[2]), said[3]!);
-      out += s.slice(0, i) + "<!--~" + said[0] + "-->";
-      s = s.slice(j + CLOSE.length);
-      at = 0;
+      if (said[1]) met(said[1], Number(said[2]));
+      out += s.slice(from, i) + "<!--~" + (said[1] ? inside : "/") + "-->";
+      from = at = start + j + CLOSE.length;
     }
     if (!last && !held) {
       // the piece may end inside the first bytes of a marker
-      for (let k = Math.min(OPEN.length - 1, s.length); k > 0; k--) {
+      for (let k = Math.min(OPEN.length - 1, end - from); k > 0; k--) {
         if (s.endsWith(OPEN.slice(0, k))) {
-          held = s.slice(s.length - k);
-          s = s.slice(0, s.length - k);
+          held = s.slice(end - k);
+          end -= k;
           break;
         }
       }
     }
-    return out + s;
+    return out + s.slice(from, end);
   };
   return { push: (text: string) => swap(text, false), end: () => swap("", true) };
 }
@@ -118,7 +135,7 @@ export function reactBoundaries(
   // a server child, where the client component draws it
   function SlotOut({ s }: { s: Slot }) {
     s.r = true;
-    return h(React.Fragment, null, mark("s" + s.k + token), h(Inside, { value: true }, rewrite(s.node)), mark("/"));
+    return h(React.Fragment, null, mark("s" + s.k + token), h(Inside, { value: true }, rewrite(s.node)), mark("/" + token));
   }
   const bound = (type: unknown, props: unknown) => {
     const slots: Slot[] = [];
@@ -137,7 +154,7 @@ export function reactBoundaries(
       const cs = [...provided];
       given.push({ type, slots, cs, vs: cs.map(use) });
     }
-    return h(React.Fragment, null, mark("c" + r.n + token), h(type, r.props), mark("/"));
+    return h(React.Fragment, null, mark("c" + r.n + token), h(type, r.props), mark("/" + token));
   };
 
   // What stands in for a component: itself for what is not one. A client component of the page becomes the
@@ -248,7 +265,7 @@ export function reactBoundaries(
 
   const body = <T extends ReadableStream<Uint8Array>>(rendered: T): T => {
     const written = new Set<number>();
-    const swap = () => swapMarkers((kind, n, said) => void (kind === "c" && "." + said === token && written.add(n)));
+    const swap = () => swapMarkers(layers.token, (kind, n) => void (kind === "c" && written.add(n)));
     // the server children nothing drew, each rendered apart and whole; rendering one may give more
     const undrawn = async (): Promise<string> => {
       let html = "";

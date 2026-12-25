@@ -723,10 +723,19 @@ stand-in for every server component (which calls it and walks what it
 returns) and for every client component of the table (which records it
 through the same `boundaryLayers`/`crossProps` and writes the same markers).
 A marker is written as `<template data-borgo-m="…">` and exchanged for the
-comment on the way out (`swapMarkers`): the value is matched against
-`^(/|[csl]\d+\.[0-9a-z]+)$`, so nothing else an app puts in such a template
-becomes a comment, and an app that writes that attribute itself still needs
-the token. Boundaries are marked `~c`: the browser renders them anew
+comment on the way out (`swapMarkers`). Only a template whose value ends in
+this render's token is exchanged, the closing one too (`/.<token>`, written
+out as `<!--~/-->`). Until the third review the token was not compared there
+and the closing template carried none: raw HTML of the app's holding
+`<!-- <template data-borgo-m="/"></template><img …> -->` - one harmless
+comment to a sanitiser that keeps comments - left the server as
+`<!-- <!--~/--><img …> -->`, a comment that ends at the marker and an
+element after it that nothing had sanitised. The page's CSP stops a script
+there and not markup (a form, a link, an image request). A test holds each
+forged shape inside a comment, cut at every byte. The end of a marker is
+also looked for within a marker's length of its beginning: before, a long
+piece of raw HTML made of beginnings cost its length squared (measured: 0.4 s
+of the server's time for 480 kB in one piece). Boundaries are marked `~c`: the browser renders them anew
 (`createRoot`) instead of hydrating, since their ids are the whole page's.
 Undrawn server children are rendered at the end of the page, apart, under
 the contexts their boundary stood in; a guarded one is not rendered. A

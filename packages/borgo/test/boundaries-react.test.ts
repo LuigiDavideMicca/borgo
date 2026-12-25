@@ -20,29 +20,55 @@ const h = React.createElement;
 const engine = createEngine(React, ReactDOM, RC_FN, RX_FN);
 
 describe("the markers on their way out", () => {
-  const doc = '<main><template data-borgo-m="c1.ab12cd34"></template><p>x</p><template data-borgo-m="s0.ab12cd34"></template>y<template data-borgo-m="/"></template><template data-borgo-m="/"></template><template data-borgo-m="l12.ab12cd34"></template><template>kept</template></main>';
+  const doc = '<main><template data-borgo-m="c1.ab12cd34"></template><p>x</p><template data-borgo-m="s0.ab12cd34"></template>y<template data-borgo-m="/.ab12cd34"></template><template data-borgo-m="/.ab12cd34"></template><template data-borgo-m="l12.ab12cd34"></template><template>kept</template></main>';
   const want = "<main><!--~c1.ab12cd34--><p>x</p><!--~s0.ab12cd34-->y<!--~/--><!--~/--><!--~l12.ab12cd34--><template>kept</template></main>";
   test("each is the comment the browser's runtime reads, and every one that opens is heard", () => {
     const met: string[] = [];
-    const swap = swapMarkers((kind, n, token) => void met.push(`${kind}${n}.${token}`));
+    const swap = swapMarkers("ab12cd34", (kind, n) => void met.push(`${kind}${n}`));
     expect(swap.push(doc) + swap.end()).toBe(want);
-    expect(met).toEqual(["c1.ab12cd34", "s0.ab12cd34", "l12.ab12cd34"]);
+    expect(met).toEqual(["c1", "s0", "l12"]);
   });
   test("wherever the bytes are cut in two, or into single characters", () => {
     for (let cut = 0; cut <= doc.length; cut++) {
-      const swap = swapMarkers();
+      const swap = swapMarkers("ab12cd34");
       expect(swap.push(doc.slice(0, cut)) + swap.push(doc.slice(cut)) + swap.end()).toBe(want);
     }
-    const swap = swapMarkers();
+    const swap = swapMarkers("ab12cd34");
     let out = "";
     for (const ch of doc) out += swap.push(ch);
     expect(out + swap.end()).toBe(want);
   });
   test("a template of the app's own is left as it is, also one that looks like the beginning of a marker", () => {
-    for (const own of ['<template data-borgo-m="x1.t"></template>', '<template data-borgo-m="c1"></template>', '<template data-borgo-m="c1.ab">text</template>', `<template data-borgo-m="${"c".repeat(400)}`, '<template data-borgo-m="c1.AB"></template>', "<template data-borgo", "<template"]) {
-      const swap = swapMarkers();
+    for (const own of ['<template data-borgo-m="x1.ab12cd34"></template>', '<template data-borgo-m="c1"></template>', '<template data-borgo-m="c1.ab12cd34">text</template>', `<template data-borgo-m="${"c".repeat(400)}`, '<template data-borgo-m="c1.AB12CD34"></template>', "<template data-borgo", "<template"]) {
+      const swap = swapMarkers("ab12cd34");
       expect(swap.push(own) + swap.push("<i>after</i>") + swap.end()).toBe(own + "<i>after</i>");
     }
+  });
+  // Raw HTML an app writes (user content through a sanitiser that keeps comments) may hold the text of a marker.
+  // Exchanged for a comment INSIDE a comment, it would end that comment early and leave what follows it as markup
+  // the sanitiser never saw as markup. Only a template that carries this render's token is a marker - the one
+  // that closes too - and that token did not exist when the app's HTML was written
+  test("a template without this render's token is no marker, opening or closing: what an app's own comment holds stays in the comment", () => {
+    for (const forged of ['<template data-borgo-m="/"></template>', '<template data-borgo-m="/.zzzzzzzz"></template>', '<template data-borgo-m="c1.zzzzzzzz"></template>', '<template data-borgo-m="s0.ab12cd3"></template>', '<template data-borgo-m="l2.ab12cd34x"></template>']) {
+      const raw = `<div><!-- ${forged}<img src=x onerror=alert(1)> --></div>`;
+      const met: string[] = [];
+      const swap = swapMarkers("ab12cd34", (kind, n) => void met.push(`${kind}${n}`));
+      expect(swap.push(raw) + swap.end()).toBe(raw);
+      expect(met).toEqual([]);
+      for (let cut = 0; cut <= raw.length; cut++) {
+        const cutSwap = swapMarkers("ab12cd34");
+        expect(cutSwap.push(raw.slice(0, cut)) + cutSwap.push(raw.slice(cut)) + cutSwap.end()).toBe(raw);
+      }
+    }
+  });
+  test("many beginnings of a marker and no end cost what their bytes cost, not their square", () => {
+    const raw = '<template data-borgo-m="'.repeat(40_000) + '"></template>';
+    const from = performance.now();
+    const swap = swapMarkers("ab12cd34");
+    // (in one piece, as React hands on a long string of raw HTML)
+    const out = swap.push(raw) + swap.end();
+    expect(out).toBe(raw);
+    expect(performance.now() - from).toBeLessThan(1_000);
   });
 });
 
