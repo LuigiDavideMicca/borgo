@@ -243,3 +243,49 @@ func openRegistries(t testing.TB) {
 		routesMu.Unlock()
 	})
 }
+
+// The fourth review, G-2: the names in /metrics had an owner and no latch.
+// A counter made by a dependency's goroutine after Serve had judged the
+// registrations was recorded and never judged. A metric made after Serve
+// is a panic now, as a route is, and nothing of it is kept.
+func TestAMetricMadeAfterServeIsAPanicAndIsNotKept(t *testing.T) {
+	openSetters(t)
+	owners.mu.Lock()
+	before := len(owners.list)
+	owners.mu.Unlock()
+	routesMu.Lock()
+	served = true
+	routesMu.Unlock()
+	defer func() {
+		routesMu.Lock()
+		served = false
+		routesMu.Unlock()
+	}()
+	for name, late := range map[string]func(){
+		"t7_late_total":   func() { NewCounter("t7_late_total", "") },
+		"t7_late_gauge":   func() { NewGauge("t7_late_gauge", "", func() int64 { return 1 }) },
+		"t7_late_seconds": func() { NewHistogram("t7_late_seconds", "", 1) },
+	} {
+		func() {
+			defer func() {
+				msg, _ := recover().(string)
+				if !strings.Contains(msg, "after borgo.Serve") || !strings.Contains(msg, name) {
+					t.Errorf("%s: want a panic naming the late metric, got %q", name, msg)
+				}
+			}()
+			late()
+		}()
+		appMetrics.mu.Lock()
+		kept := appMetrics.names[name]
+		appMetrics.mu.Unlock()
+		if kept {
+			t.Errorf("%s is in /metrics", name)
+		}
+	}
+	owners.mu.Lock()
+	after := len(owners.list)
+	owners.mu.Unlock()
+	if after != before {
+		t.Errorf("%d registrations were recorded after Serve", after-before)
+	}
+}

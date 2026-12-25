@@ -64,6 +64,14 @@ func registerMetric(by, kind string, metric any, names ...string) {
 	if !metricName.MatchString(name) || strings.HasPrefix(name, "borgo_") {
 		panic("borgo." + by + ": " + name + " is not a name for an app's " + kind + " (lower case, digits and underscores, not starting with borgo_)")
 	}
+	// whose a name in /metrics is is judged when Serve starts: one made
+	// later would be recorded and never judged, so it is refused, in the
+	// hold of the lock that reads the latch, as a route is
+	routesMu.Lock()
+	defer routesMu.Unlock()
+	if served {
+		panic("borgo." + by + ": " + name + " made after borgo.Serve: the names in /metrics are settled when serving starts - make the " + kind + " in a package-level var, in init() or before calling Serve")
+	}
 	appMetrics.mu.Lock()
 	defer appMetrics.mu.Unlock()
 	for _, n := range names {
