@@ -16,6 +16,7 @@
           "role": "admin"
         }
       ],
+      "agents": "sha256:48fca9d19fece2a1a78537bb4191c425c3432588810ee6315421336f447a344c",
       "behind": [
         "pages/_layout.tsx"
       ],
@@ -23,7 +24,10 @@
         "where"
       ],
       "content": [
-        "analytics-notes"
+        {
+          "dir": "content/notes",
+          "name": "analytics-notes"
+        }
       ],
       "csp": {
         "connect-src": [
@@ -37,6 +41,9 @@
         "commands": [
           "prune"
         ],
+        "cronSpecs": {
+          "analytics.nightly": "0 3 * * *"
+        },
         "crons": [
           "analytics.nightly"
         ],
@@ -74,8 +81,16 @@
       "root": "../../analytics",
       "rootPackage": "borgo-example-analytics",
       "settings": [
-        "ANALYTICS_KEEP_DAYS",
-        "ANALYTICS_SITE"
+        {
+          "default": 90,
+          "name": "ANALYTICS_KEEP_DAYS",
+          "type": "number"
+        },
+        {
+          "default": "example",
+          "name": "ANALYTICS_SITE",
+          "type": "string"
+        }
       ]
     }
   }

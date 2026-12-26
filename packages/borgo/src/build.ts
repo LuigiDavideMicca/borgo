@@ -53,6 +53,7 @@ import {
   appLayoutChain,
   refuseMountOverlaps,
   type AppChain,
+  agentsHash,
   bundlerPlugins,
   checkPackages,
   mountPages,
@@ -1414,6 +1415,7 @@ export async function generateManifest(dev = false, imagesConfig?: Promise<Image
         over: takenOver[pkg.name],
         go: Object.keys(go).length ? go : null,
         heads: packageHeads.get(pkg.name),
+        agents: agentsHash(pkg),
       });
     }
     // a package mounted in main.go that packages.ts does not list has a Go half alone

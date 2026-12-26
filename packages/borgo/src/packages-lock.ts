@@ -13,7 +13,7 @@ import { join } from "node:path";
 import { CSP_DIRECTIVES } from "./csp";
 import { headTagHtml, resolveHead, unseen, type PackageHeadTag, type PackageRecord } from "./packages";
 import { terminalSafe } from "./packages-conventions";
-import { rootPackageName, rootText } from "./packages-root";
+import { inRootText, rootPackageName, rootText } from "./packages-root";
 
 export const PACKAGES_LOCK = "packages.lock.json";
 export const PACKAGES_LOCK_VERSION = 2;
@@ -36,9 +36,16 @@ export type PackageSurface = {
   // the tags written into every document, as written; `headDev` when borgo dev's differ
   head?: string[];
   headDev?: string[];
-  settings?: string[];
+  // each variable with what the record declares of it: a default that
+  // changes is a difference, as a name that comes or goes is
+  settings?: SettingSurface[];
   commands?: string[];
-  content?: string[];
+  // each collection with the folder (or the file) it is read from and the
+  // addresses its entries are given
+  content?: CollectionSurface[];
+  // sha256 of the package's notes for coding agents, as the build copies
+  // them into the app's AGENTS.md: notes written again are a difference
+  agents?: string;
   // each entry with its role as a word of its own: "Users (admin)" for
   // everybody and "Users" for the role admin are two entries
   admin?: { href: string; label: string; role?: string }[];
@@ -54,6 +61,41 @@ export type PackageSurface = {
   go?: Record<string, unknown>;
 };
 export type PackagesLock = { version: number; packages: Record<string, PackageSurface> };
+
+// one setting: `type` is written out ("string" when the record leaves it
+// out), `optional` and `default` only when the record has them
+export type SettingSurface = { name: string; type: string; optional?: true; default?: string | number | boolean };
+// one collection: `dir` or `file` from the package's root, with /; `url` when
+// it is a pattern, `computedUrl` when it is a function of the package's,
+// whose answers the lock cannot say; `kind` and `site` when declared
+export type CollectionSurface = { name: string; dir?: string; file?: string; kind?: string; url?: string; computedUrl?: true; site?: string[] };
+
+function settingSurface(name: string, declared: unknown): SettingSurface {
+  const spec = (declared && typeof declared === "object" ? declared : {}) as { type?: unknown; optional?: unknown; default?: unknown };
+  const out: SettingSurface = { name, type: spec.type === undefined ? "string" : String(spec.type) };
+  if (spec.optional) out.optional = true;
+  if (spec.default !== undefined) {
+    const value = spec.default;
+    // as JSON writes it, or as text: a value JSON has no word for - NaN, an
+    // object - is never a default that is silently not there
+    out.default = typeof value === "string" || typeof value === "boolean" || (typeof value === "number" && Number.isFinite(value)) ? value : String(value);
+  }
+  return out;
+}
+
+function collectionSurface(pkg: PackageRecord, name: string, declared: unknown): CollectionSurface {
+  const out: CollectionSurface = { name };
+  // not a collection: said by its name alone, and refused where it is read (packages-content.ts)
+  if (!declared || typeof declared !== "object") return out;
+  const col = declared as { dir?: unknown; file?: unknown; kind?: unknown; url?: unknown; site?: unknown };
+  if (col.dir !== undefined) out.dir = inRootText(pkg, col.dir);
+  if (col.file !== undefined) out.file = inRootText(pkg, col.file);
+  if (col.kind !== undefined) out.kind = String(col.kind);
+  if (typeof col.url === "function") out.computedUrl = true;
+  else if (col.url !== undefined) out.url = String(col.url);
+  if (col.site !== undefined) out.site = (Array.isArray(col.site) ? col.site : [col.site]).map(String).sort();
+  return out;
+}
 
 // a package's tags in both modes, each asked for once. `head` is a function,
 // and a function may answer differently each time it is called: whoever
@@ -81,9 +123,9 @@ export function recordSurface(pkg: PackageRecord, dev: boolean, tags: readonly P
   }
   const head = tags.map((tag) => headTagHtml(tag, pkg.name));
   if (head.length) out.head = head;
-  if (pkg.settings && Object.keys(pkg.settings).length) out.settings = Object.keys(pkg.settings).sort();
+  if (pkg.settings && Object.keys(pkg.settings).length) out.settings = Object.keys(pkg.settings).sort().map((name) => settingSurface(name, pkg.settings![name]));
   if (pkg.commands && Object.keys(pkg.commands).length) out.commands = Object.keys(pkg.commands).sort();
-  if (pkg.content && Object.keys(pkg.content).length) out.content = Object.keys(pkg.content).sort();
+  if (pkg.content && Object.keys(pkg.content).length) out.content = Object.keys(pkg.content).sort().map((name) => collectionSurface(pkg, name, pkg.content![name]));
   if (pkg.admin?.length) out.admin = pkg.admin.map((entry) => ({ href: entry.href, label: entry.label, ...(entry.role ? { role: entry.role } : {}) }));
   if (pkg.dev?.panels?.length) out.panels = pkg.dev.panels.map((panel) => panel.id).sort();
   const adds = [
@@ -112,7 +154,10 @@ export function bootText(pkg: PackageRecord, dev: boolean, tags?: readonly Packa
 // them, the Go half
 export function packageSurface(
   pkg: PackageRecord,
-  more: { pages?: string[]; behind?: string[]; notBehind?: string[]; over?: string[]; go?: Record<string, unknown> | null; heads?: PackageHeads } = {},
+  // `agents`: the hash of the package's notes (agentsHash, packages-build.ts).
+  // Read from a file, so it is the build's to hand over and no part of what
+  // the server computes again as it starts
+  more: { pages?: string[]; behind?: string[]; notBehind?: string[]; over?: string[]; go?: Record<string, unknown> | null; heads?: PackageHeads; agents?: string | null } = {},
 ): PackageSurface {
   const heads = more.heads ?? resolveHeads(pkg);
   const out = recordSurface(pkg, false, heads.build);
@@ -123,6 +168,7 @@ export function packageSurface(
   if (more.notBehind?.length) out.notBehind = more.notBehind;
   if (more.over?.length) out.over = more.over;
   if (more.go) out.go = more.go;
+  if (more.agents) out.agents = more.agents;
   return out;
 }
 

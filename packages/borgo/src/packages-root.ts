@@ -172,3 +172,17 @@ export function rootText(pkg: Rooted, appDir = process.cwd()): string | undefine
     return String(pkg.root);
   }
 }
+
+// a file or a folder of the package as the lock writes it: from the
+// package's root, links followed, with / - the same wherever the package is
+// installed. One that cannot be read is written as it was said; the build
+// refuses it
+export function inRootText(pkg: Rooted, file: unknown): string {
+  try {
+    const at = realOf(named(file as string | URL));
+    if (pkg.root === undefined || pkg.root === null) return at.replaceAll("\\", "/");
+    return relative(realOf(named(pkg.root)), at).replaceAll("\\", "/") || ".";
+  } catch {
+    return String(file);
+  }
+}

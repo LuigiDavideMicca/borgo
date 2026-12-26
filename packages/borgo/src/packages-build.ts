@@ -6,6 +6,7 @@
 // a package adds is read before it is shipped.
 import { createdConventionLines, terminalSafe } from "./packages-conventions";
 import { isBorgoTailwind } from "./tailwind";
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -21,6 +22,7 @@ import {
   inRange,
   readPackagesValue,
   resolveHead,
+  UNSEEN,
   type PackageChoices,
   type Packages,
   type PackageAdminEntry,
@@ -647,10 +649,13 @@ const AGENTS_MAX = 8 * 1024;
 
 // what a package's notes for coding agents may be: text, of a size a person
 // reads, that cannot close the block it is written into
-// characters a reader does not see and a tool that reads the file does:
-// controls, zero-width and bidirectional marks, tags, variation selectors
-const UNSEEN = /[\u0000-\u0008\u000B-\u001F\u007F-\u009F\u00AD\u034F\u061C\u115F\u1160\u17B4\u17B5\u180B-\u180F\u200B-\u200F\u2028-\u202F\u2060-\u206F\u3164\uFE00-\uFE0F\uFEFF\uFFA0\uFFF0-\uFFFB]|\uDB40[\uDC00-\uDDEF]/g;
-export const visibleText = (text: string): string => text.replace(UNSEEN, "");
+// A character a reader does not see and a tool that reads the file does is
+// taken out, by the one reading of "not seen" a record's own text is held to
+// (UNSEEN, packages.ts) and not by a list of ranges of its own, which was
+// short. The line break and the tab are Markdown's and stay; a space that is
+// not the space becomes one, so that the words around it stay apart
+const EVERY_UNSEEN = new RegExp(UNSEEN.source, "gu");
+export const visibleText = (text: string): string => text.replace(EVERY_UNSEEN, (ch) => (ch === "\n" || ch === "\t" ? ch : /\p{Zs}/u.test(ch) ? " " : ""));
 
 export function agentsText(pkg: PackageRecord, appDir = process.cwd()): string | null {
   if (pkg.agents === undefined) return null;
@@ -670,6 +675,16 @@ export function agentsText(pkg: PackageRecord, appDir = process.cwd()): string |
   if (text.length > AGENTS_MAX) throw refused("BORGO_E9008", `package ${pkg.name}: agents is ${text.length} characters, and a package's notes are at most ${AGENTS_MAX}: they are read on every task`);
   if (/<!--|-->/.test(text)) throw refused("BORGO_E9008", `package ${pkg.name}: agents has an HTML comment, which could close the block borgo writes it into - take it out`);
   return text.trim();
+}
+
+// The notes as packages.lock.json holds them: a hash of the text agentsText
+// returns, which is the text the build copies into the app's AGENTS.md. null
+// for a package with none. The file is prose a coding tool may take as
+// guidance, so an update that writes it again is a difference the app
+// accepts, like a route
+export function agentsHash(pkg: PackageRecord, appDir = process.cwd()): string | null {
+  const text = agentsText(pkg, appDir);
+  return text === null ? null : `sha256:${createHash("sha256").update(text).digest("hex")}`;
 }
 
 export function packagesAgentsBlock(list: readonly PackageRecord[]): string | null {
@@ -796,6 +811,8 @@ export type GoPackage = {
   migrationsHash?: string;
   jobs?: string[];
   crons?: string[];
+  // the schedule of each, by name, as written in the call of m.Cron
+  cronSpecs?: Record<string, string>;
   commands?: string[];
   middleware?: boolean;
   ready?: boolean;
