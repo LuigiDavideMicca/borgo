@@ -3,7 +3,7 @@
 // the components log is compared between plain React and borgo, in a browser (e2e/boundaries-tree.e2e.ts).
 // @ts-nocheck
 import { Fragment, Suspense, StrictMode, createElement as h } from "react";
-import { CloneDeep, Deep, MapDeep, Inject, Peek, Pick, Tab, Tabs, Twice, Wrap, Toggle, Btn, Bomb, Catch, ClickCard, Counter, Deferred, Driver, Hider, IdBox, Popper, Probe, Provider, StoreView, StrictShell, Sus, T, Themed, Wait, effects, ids, release, snap } from "./client";
+import { Census, CloneDeep, Deep, MapDeep, Inject, Peek, Pick, Tab, Tabs, Twice, Wrap, Toggle, Btn, Bomb, Catch, ClickCard, Counter, Deferred, Driver, Hider, IdBox, Popper, Probe, Provider, StoreView, StrictShell, Sus, T, Themed, Wait, effects, ids, release, snap } from "./client";
 
 const two = (kind, slow) => () => h("main", null, h("p", null, h(Counter, { name: "A" })), h("p", null, h(Counter, { name: "B", slow })), h(Driver, { kind, targets: ["A", "B"] }));
 
@@ -385,6 +385,37 @@ export const scenarios = [
     async run({ click, log }) {
       await click(".go");
       log("end [" + snap() + "] ids differ: " + (new Set([...document.querySelectorAll("[data-id=tw]")].map((el) => el.id)).size === 2));
+    },
+  },
+  {
+    id: "children-values",
+    title: "undefined, null, false, true, an empty string, 0, lists in lists and markup in one list of children",
+    Page: () => h("main", null, h(Census, null, undefined, null, false, true, "", 0, "text", 7, [h("b", { key: "x" }, "x"), [undefined, null, h("i", { key: "y" }, "y"), ["deep", 0, ""]], false], h("p", null, undefined, "in", null, 0, false)), h(Census, null, [undefined, [null, [true]]]), h(Census, null, 0)),
+    async run({ log }) {
+      log("end [" + snap() + "] " + [...document.querySelectorAll("[data-v=census]")].map((el) => el.childNodes.length + ":" + el.textContent).join(" | "));
+    },
+  },
+  {
+    id: "children-empty",
+    title: "children that are undefined, an empty string, null: what a component is handed and counts",
+    Page: () => h("main", null, h(Census, null, undefined), h(Census, null, ""), h(Census, null, null)),
+    async run({ log }) {
+      log("end [" + snap() + "] " + [...document.querySelectorAll("[data-v=census]")].map((el) => el.childNodes.length + ":" + el.textContent).join(" | "));
+    },
+  },
+  {
+    id: "children-iterable",
+    title: "an iterable among the children: a Set, a Map's values and a generator's result",
+    Page: () => {
+      function* gen() {
+        yield h("b", { key: "g1" }, "g1");
+        yield "g2";
+        yield null;
+      }
+      return h("main", null, h(Census, null, new Set([h("i", { key: "s1" }, "s1"), "s2"]), "mid", h("p", null, new Map([["k", h("u", { key: "m1" }, "m1")]]).values())), h(Census, null, gen()));
+    },
+    async run({ log }) {
+      log("end [" + snap() + "] " + [...document.querySelectorAll("[data-v=census]")].map((el) => el.childNodes.length + ":" + el.textContent).join(" | "));
     },
   },
 ];

@@ -276,6 +276,8 @@ function build(d) {
   if (!d || !d.pop) return d;
   const [t, a, b, c] = d;
   if (!t) return a.map((x) => made(build(x)));
+  // nothing there, in a list (5); a Set (6); what is gone through once (7)
+  if (t > 4) return t > 5 ? (t > 6 ? a.map(build).values() : new Set(a.map(build))) : void 0;
   if (t === 2) return aSlot(a);
   const p = typeof a === "string" ? { key: a } : {};
   if (t === 1) return h(Fragment, p, build(b));

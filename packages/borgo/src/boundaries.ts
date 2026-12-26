@@ -486,8 +486,15 @@ export function crossProps(props: unknown, slot: SlotFn, component = "Component"
         return 1;
       case "undefined":
         // a prop that is undefined is a prop that is not there, on both sides
-        if (inList) refuse("undefined in a list", path);
-        return 0;
+        if (!inList) return 0;
+        // in a list it is a place of the list, and JSON has no word for it: where elements cross it is written
+        // beside the props as one of them ([5]: nothing there), and the browser's list holds undefined at that place
+        // as the server's does - what React.Children counts and skips the same on both sides
+        if (!describe) refuse("undefined in a list", path);
+        els.push([[5], ...keys]);
+        out.w = 0;
+        out.l = undefined;
+        return 2;
       case "function":
         return refuse(`a function${(v as { name?: string }).name ? ` (${(v as { name: string }).name})` : ""}`, path);
       case "symbol":
@@ -519,6 +526,16 @@ export function crossProps(props: unknown, slot: SlotFn, component = "Component"
       // in a list its place is kept (0); under a key nothing is written
       out.w = 0;
       out.l = element;
+      return 2;
+    }
+    // what can be gone through, among the children: React draws what it yields, and a component may count it. It
+    // crosses as what it is - a Set a Set, what can be gone through once (a generator's result, a Map's values)
+    // something that can be gone through once
+    if (describe && keys[0] === "children" && !Array.isArray(o) && typeof (o as { [Symbol.iterator]?: unknown })[Symbol.iterator] === "function") {
+      const d = describe(v, slot);
+      els.push([d.w, ...keys]);
+      out.w = 0;
+      out.l = d.l;
       return 2;
     }
     if (open.has(o)) refuse("an object that holds itself", path);
@@ -800,7 +817,7 @@ export function describer(table: WeakMap<object, BoundaryRef>, React: DescriberR
       return { w: v, l: v };
     }
     if (Array.isArray(v)) {
-      const items = v.map((one) => describe(one, slot, d, calls, looking));
+      const items = v.map((one): Described => (one === undefined ? { w: [5], l: one } : describe(one, slot, d, calls, looking)));
       // (the note React made on each child of a list that was written out goes with what stands for it: see crossProps)
       items.forEach((item, i) => {
         const noted = (v[i] as { _store?: { validated?: unknown } } | null)?._store;
@@ -811,7 +828,16 @@ export function describer(table: WeakMap<object, BoundaryRef>, React: DescriberR
     }
     const o = v as { $$typeof?: unknown; type: unknown; key: unknown; props: Record<string, unknown> };
     // (an object that is no element, an iterator, a promise: the renderer's to render, or to refuse by name)
-    if (o.$$typeof !== ELEMENT) return opaque(v, slot);
+    if (o.$$typeof !== ELEMENT) {
+      const iterator = (v as { [Symbol.iterator]?: () => unknown })[Symbol.iterator];
+      if (typeof iterator !== "function" || typeof v === "string") return opaque(v, slot);
+      // [6, list]: a Set; [7, list]: what is gone through once, as it is on this side from here on (what the
+      // component counted the renderer cannot draw after it, under React either); any other, a list
+      const once = v instanceof Set ? 6 : iterator.call(v) === v ? 7 : 0;
+      const items = Array.from(v as Iterable<unknown>, (one): Described => (one === undefined ? { w: [5], l: one } : describe(one, slot, d, calls, looking)));
+      const local = items.map((i) => i.l);
+      return { w: [once, items.map((i) => i.w)], l: once === 6 ? new Set(local) : once ? local.values() : local };
+    }
     const key = o.key == null ? 0 : String(o.key);
     const keyed = key === 0 ? {} : { key };
     const type = o.type;

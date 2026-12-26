@@ -693,6 +693,33 @@ describe("server children as elements", () => {
     expect((records[1] as unknown[])[3]).toEqual([[["p", 0, 0, ["b", 0, 0, "x"]], "children"]]);
   });
 
+  test("a list holds undefined where React's holds it, and what can be gone through crosses as what it is: a Set a Set, a generator's result something gone through once - each member written as any child is, data and never markup", () => {
+    function* gen() {
+      yield h("b", { key: "g" }, "</script><script>alert(1)</script>");
+      yield undefined;
+    }
+    const g = given({ children: [undefined, "a", [undefined, null], new Set([h("i", { key: "s" }, "s"), "-->"]), gen()], rows: [1, undefined, { deep: [undefined] }] });
+    expect(g.record[1]).toEqual({ children: [0, "a", [0, null], 0, 0], rows: [1, 0, { deep: [0] }] });
+    expect(g.els).toEqual([
+      [[5], "children", 0],
+      [[5], "children", 2, 0],
+      [[6, [["i", "s", 0, "s"], "-->"]], "children", 3],
+      [[7, [["b", "g", 0, "</script><script>alert(1)</script>"], [5]]], "children", 4],
+      [[5], "rows", 1],
+      [[5], "rows", 2, "deep", 0],
+    ]);
+    const local = g.local as unknown as { children: unknown[]; rows: unknown[] };
+    expect(local.children.length).toBe(5);
+    expect(0 in local.children && local.children[0] === undefined).toBe(true);
+    expect(local.children[3]).toBeInstanceOf(Set);
+    expect(React.Children.count(local.children)).toBe(React.Children.count([undefined, "a", [undefined, null], new Set([h("i", { key: "s" }, "s"), "-->"]), gen()]));
+    expect(local.rows).toEqual([1, undefined, { deep: [undefined] }]);
+    // a Set that is no child is data, and data is JSON: refused by name as before
+    expect(() => given({ tags: new Set(["a"]) })).toThrow("an instance of Set");
+    // ...and where no element crosses as one, undefined in a list has no word
+    expect(() => boundaryLayers(table, [] as never, {}).bound(Wrap, { rows: [undefined] }, () => [0, null])).toThrow("undefined in a list");
+  });
+
   test("how deep is a number: at 2 the children of a child are elements too", () => {
     const g = given({ children: h("ul", null, h("li", null, "1"), h("li", null, h("b", null, h("i", null, "x")))) }, 2);
     expect(g.els).toEqual([[["ul", 0, 0, [0, [["li", 0, 0, "1"], ["li", 0, 0, [2, 0]]]]], "children"]]);

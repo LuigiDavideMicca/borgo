@@ -265,9 +265,17 @@ export function MapDeep({ children }) {
   const box = Children.only(children);
   return h("div", { "data-v": "mapdeep" }, Children.map(box.props.children, (c, i) => h("span", { "data-i": i, className: "m" }, c)), h("i", { className: "n" }, Children.count(box.props.children)));
 }
+// says what React makes of a list of children that holds everything a list may hold
+export function Census({ children }) {
+  const all = Children.toArray(children);
+  const seen = [];
+  Children.forEach(children, (c) => seen.push(c === null ? "null" : c === undefined ? "undefined" : typeof c === "object" ? "el" : typeof c + ":" + c));
+  useLayoutEffect(() => void L(`census: count=${Children.count(children)} toArray=${all.length} [${all.map((c) => (isValidElement(c) ? kind(c) + "#" + c.key : typeof c + ":" + c)).join(" ")}] forEach=[${seen.join(" ")}] array=${Array.isArray(children)} length=${Array.isArray(children) ? children.length : "-"} holes=[${Array.isArray(children) ? children.map((c) => (c === undefined ? "u" : c === null ? "n" : typeof c === "boolean" ? String(c)[0] : Array.isArray(c) ? "a" + c.length : ".")).join("") : ""}]`), []);
+  return h("div", { "data-v": "census" }, children);
+}
 // draws what it was handed in two places
 export function Twice({ children }) {
   return h("div", null, h("div", { "data-v": "first" }, children), h("div", { "data-v": "second" }, children));
 }
 
-export const table = [Counter, Driver, StoreView, Catch, Wait, Bomb, Sus, Provider, Themed, Deferred, Hider, IdBox, ClickCard, Btn, Popper, StrictShell, Probe, Toggle, Wrap, Inject, Tab, Tabs, Pick, Peek, Twice, Deep, CloneDeep, MapDeep];
+export const table = [Counter, Driver, StoreView, Catch, Wait, Bomb, Sus, Provider, Themed, Deferred, Hider, IdBox, ClickCard, Btn, Popper, StrictShell, Probe, Toggle, Wrap, Inject, Tab, Tabs, Pick, Peek, Twice, Deep, CloneDeep, MapDeep, Census];
