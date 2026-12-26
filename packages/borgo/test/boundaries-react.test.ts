@@ -374,23 +374,26 @@ test("both renderers mark the same things for the browser's one tree: boundaries
         h(Disclosure, { title: "d" }, h(React.Suspense, { fallback: h("i", null, "three") }, h(Frame, null, h(Counter, { start: 2 })))),
         h(React.StrictMode, null, h(Counter, { start: 3 }), h("p", null, "strict"))),
   };
-  // every marker by its letter and number, in the order of the document; a fallback apart (react-dom/server's
-  // path writes it at the end of the page, the renderer after its Suspense)
-  // (how many of each: react-dom/server's path writes what is not drawn at the end of the page, and numbers what
-  // stands in it last)
+  // how many of each (react-dom/server's path writes what is not drawn at the end of the page, and numbers what
+  // stands in it last). A Suspense apart: borgo's renderer marks one only where the browser's tree needs it - a
+  // boundary stands in it, or it stands among nodes React is told of - and react-dom/server's path every one
   const marks = (html: string) => {
-    const all = [...html.matchAll(/<!--~(?:([bcslrfm])(\d+)\.\w+|\/)-->/g)].map((m) => (m[1] ? (m[1] === "c" ? "b" : m[1]) : "/"));
-    return { order: [...all].sort().join(""), fallbacks: all.filter((mark) => mark === "f") };
+    const count: Record<string, number> = {};
+    for (const m of html.matchAll(/<!--~([bcslrfm])\d+\.\w+-->/g)) count[m[1] === "c" ? "b" : m[1]!] = (count[m[1] === "c" ? "b" : m[1]!] ?? 0) + 1;
+    return count;
   };
   for (const [name, page] of Object.entries({ ...pages, ...more })) {
     const ours = await byEngine(page);
     const theirs = await byReact(page);
-    expect([name, marks(theirs.html)]).toEqual([name, marks(ours.html)]);
-    expect([name, theirs.records.length, theirs.records.filter(Array.isArray).length]).toEqual([name, ours.records.length, ours.records.filter(Array.isArray).length]);
+    const [o, t] = [marks(ours.html), marks(theirs.html)];
+    expect([name, t.b, t.l, t.m, t.f]).toEqual([name, o.b, o.l, o.m, o.f]);
+    // (what a Suspense that failed held is in neither document)
+    if (name !== "failed") expect([name, (t.r ?? 0) >= (o.r ?? 0), (t.s ?? 0) - (t.r ?? 0)]).toEqual([name, true, (o.s ?? 0) - (o.r ?? 0)]);
+    expect([name, theirs.records.filter(Array.isArray).length]).toEqual([name, ours.records.filter(Array.isArray).length]);
     if (name !== "waits") continue;
-    expect(marks(ours.html).order).toContain("r");
-    expect(marks(ours.html).order).toContain("m");
-    expect(marks(ours.html).fallbacks.length).toBe(2);
+    // the one that holds no boundary and stands among no nodes React is told of is as it always was
+    expect([o.r, t.r, o.m, o.f]).toEqual([2, 3, 1, 2]);
+    expect(ours.html).toContain("<!--$--><p>no boundary</p><!--/$-->");
     for (const served of [ours, theirs]) {
       expect(served.html).toMatch(/<!--~f\d+\.\w+--><template><i>one<\/i><\/template>/);
       expect(served.html).toMatch(/<!--~f\d+\.\w+--><template><i>three<\/i><\/template>/);

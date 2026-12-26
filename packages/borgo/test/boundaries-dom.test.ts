@@ -640,7 +640,68 @@ test("a boundary a server component draws among server children only once it has
   const Page = () => h("main", null, h(Card, { title: "t" }, h(React.Suspense, { fallback: h("i", null, "wait") }, h(Waits))));
   const { html } = await serveLate(() => h(Page), () => release("then"));
   expect(html).toContain("likes ");
-  expect(html).toMatch(/<!--~r(\d+)\.\w+--><!--\$\?--><template id="[^"]+"><\/template><i>wait<\/i><!--\/\$--><!--~\/-->/);
+  // (until what it waits for arrives its fallback is what it holds: the slot the content takes the place of)
+  expect(html).toMatch(/<!--~r(\d+)\.\w+--><!--\$\?--><template id="[^"]+"><\/template><!--~s(\d+)\.\w+--><i>wait<\/i><!--~\/--><!--\/\$--><!--~\/-->/);
+  expect(html).toMatch(/<div hidden id="S:0"><!--~s\d+\.\w+--><!--~b\d+\.\w+--><button/);
   // its fallback is kept for the browser's tree, which may show it again
   expect(html).toMatch(/<!--~f\d+\.\w+--><template><i>wait<\/i><\/template>/);
+});
+
+// ---- the order React comes to the nodes in: a boundary that stands directly among server children is drawn after them
+
+test("server children that begin with a boundary, end with one, or have one between two elements are hydrated as they stand, hidden, and shown again", async () => {
+  for (const children of [
+    () => [h(Like, { key: 1, start: 1 }), h("p", { key: 2, className: "srv" }, "after")],
+    () => [h("p", { key: 1, className: "srv" }, "before"), h(Like, { key: 2, start: 1 }), h("p", { key: 3, className: "srv" }, "between"), h(Like, { key: 4, start: 5 }), "text"],
+    () => [h(Like, { key: 1, start: 1 }), h(Like, { key: 2, start: 5 }), h("div", { key: 3, className: "srv" }, h(Like, { start: 9 }))],
+  ]) {
+    likes = 0;
+    const { before } = await load(() => h("main", null, h("p", null, "lead"), h(Card, { title: "t" }, children()), h(Provider, null, children()), h(Like, { start: 20 })));
+    expect(errors).toEqual([]);
+    expect(reported).toEqual([]);
+    expect(sameNodes(before)).toBe(true);
+    const all = [...document.querySelectorAll("[data-like]")];
+    for (const like of all) await click(like);
+    expect(likes).toBe(all.length);
+    expect(all.every((like) => like.isConnected)).toBe(true);
+    const srv = [...document.querySelectorAll("article .srv")];
+    await click(document.querySelector(".toggle"));
+    expect(document.querySelectorAll("article .srv, article [data-like]").length).toBe(0);
+    await click(document.querySelector(".toggle"));
+    expect([...document.querySelectorAll("article .srv")]).toEqual(srv);
+    for (const like of [...document.querySelectorAll("article [data-like]")]) await click(like);
+    expect(errors).toEqual([]);
+  }
+});
+
+test("a Suspense that failed on the server, among the server children of a client component, shows its fallback, costs its neighbours nothing, and goes and comes back with them", async () => {
+  likes = 0;
+  const records: (string | BoundaryRecord | 0)[] = [];
+  const failed: unknown[] = [];
+  const Page = () => h("main", null, h(Card, { title: "t" }, h("p", { className: "srv" }, "one"), h(React.Suspense, { fallback: h("i", { className: "fb" }, "unavailable") }, h(Throws)), h(Like, { start: 1 }), h("p", { className: "srv" }, "two")));
+  const html = engine.renderToHtml(h(Page), { onError(e: unknown) { failed.push(e); }, noClient: true, layers: layersFor(records) });
+  expect(failed.length).toBe(1);
+  expect(html).toMatch(/<!--~r\d+\.\w+--><!--\$!--><template[^>]*><\/template><!--~s\d+\.\w+--><i class="fb">unavailable<\/i><!--~\/--><!--\/\$--><!--~\/-->/);
+  errors.length = 0;
+  reported.length = 0;
+  document.body.innerHTML = html;
+  (globalThis as { __b?: unknown }).__b = (0, eval)(`(${scriptJson(records)})`);
+  const fb = document.querySelector(".fb")!;
+  const srv = [...document.querySelectorAll(".srv")];
+  forget();
+  await React.act(async () => boot(table));
+  for (let i = 0; i < 4; i++) await React.act(async () => void (await Bun.sleep(1)));
+  expect(errors).toEqual([]);
+  // the fallback the server wrote is the node that is shown, and the rest was hydrated as it stood
+  expect(document.querySelector(".fb")).toBe(fb);
+  expect([...document.querySelectorAll(".srv")]).toEqual(srv);
+  const like = document.querySelector("[data-like]")!;
+  await click(like);
+  expect(like.textContent).toBe("likes 2");
+  await click(document.querySelector(".toggle"));
+  expect(document.querySelectorAll(".fb, .srv, [data-like]").length).toBe(0);
+  await click(document.querySelector(".toggle"));
+  expect(document.querySelector(".fb")).toBe(fb);
+  expect([...document.querySelectorAll(".srv")]).toEqual(srv);
+  expect(errors).toEqual([]);
 });

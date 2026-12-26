@@ -1472,14 +1472,16 @@ function logError(error) {
 function renderSuspense(props) {
   const pSeg = seg, pFmt = fmt, pCtx = ctxTop, pId = treeId, pOv = treeOverflow, pBoundary = curBoundary, pHold = holdId, pHoldOv = holdOv;
   // A Suspense a server component wrote, on a page whose boundaries are one tree in the browser (layers.place):
-  // it is in that tree too, so that a client component under it that waits later shows this fallback and hides
-  // this content, as React does. It takes a number among the boundaries, <!--~r<n>--> before it and <!--~/-->
-  // after it; what it holds is a slot of that tree, <!--~s<k>--> ... <!--~/--> inside React's own two comments;
-  // and when a boundary stands in it, its fallback follows in <!--~f<n>--><template> (flushBoundary)
+  // it is in that tree too when a boundary stands in it, so that a client component under it that waits later
+  // shows this fallback and hides this content, as React does - and when it stands among nodes React is told of
+  // (the server children of a client component, `within`; what another such Suspense holds), where React would
+  // take its comments for a Suspense of its own. It takes a number among the boundaries (rn), and what it holds
+  // is a slot of that tree (sk). What says so in the document is written when the Suspense is, once it is known
+  // whether a boundary stands in it (flushBoundary): any other is written as it always was
   const rn = layer === 1 && req.place !== null && !req.nav ? req.place() : 0;
-  const b = { b: true, status: B_PENDING, pending: 0, content: null, fallback: null, id: -1, digest: undefined, mode: pFmt.mode, flushed: false, blocking: false, req: null, nav: req.nav, up: pBoundary, bn: null, rn, rt: req.tk, fbs: null };
+  const b = { b: true, status: B_PENDING, pending: 0, content: null, fallback: null, id: -1, digest: undefined, mode: pFmt.mode, flushed: false, blocking: false, req: null, nav: req.nav, up: pBoundary, bn: null, rn, sk: 0, rt: req.tk, fbs: null, mk: false, within: inSlot };
   const content = newSeg(false, false);
-  pSeg.chunks.push(rn !== 0 ? out + "<!--~r" + rn + req.tk + "-->" : out, b);
+  pSeg.chunks.push(out, b);
   seg = content;
   out = "";
   if (rn !== 0) {
@@ -1488,7 +1490,7 @@ function renderSuspense(props) {
     setTree(treeId, treeOverflow, 2, 1);
     holdId = treeId; holdOv = treeOverflow;
     treeId = pId; treeOverflow = pOv;
-    out = "<!--~s" + req.n++ + req.tk + "-->";
+    b.sk = req.n++;
   }
   lastText = false;
   curBoundary = b;
@@ -1496,7 +1498,7 @@ function renderSuspense(props) {
   let errored = false;
   try {
     renderNode(props.children);
-    content.chunks.push(rn !== 0 ? out + "<!--~/-->" : out);
+    content.chunks.push(out);
   } catch (x) {
     seg = pSeg; curBoundary = pBoundary; fmt = pFmt; treeId = pId; treeOverflow = pOv; holdId = pHold; holdOv = pHoldOv;
     switchTo(pCtx);
@@ -2059,17 +2061,42 @@ function flushSeg(s) {
   }
   return r;
 }
+// whether what is being written is what a marked Suspense holds (flushBoundary)
+let held = false;
+function flushHeld(b, part) {
+  const was = held;
+  held = true;
+  const text = "<!--~s" + b.sk + b.rt + "-->" + flushSeg(part) + "<!--~/-->";
+  held = was;
+  return text;
+}
+// A Suspense of the server layer that the browser's one tree holds too (renderSuspense): <!--~r<n>--> before it and
+// <!--~/--> after it; what it holds - or, where it failed, its fallback, which is all there is to show - a slot of
+// that tree, <!--~s<k>--> ... <!--~/--> inside React's own two comments; and the fallback of one that did not
+// fail after it, in <!--~f<n>--><template> (fallbackKept)
 function flushBoundary(b) {
-  // (rn: a Suspense of the server layer that the browser's one tree holds too, renderSuspense: its closing comment)
-  const end = b.rn !== 0 ? "<!--/$--><!--~/-->" : "<!--/$-->";
-  if (b.status === B_ERRORED)
-    return "<!--$!--><template" + (b.digest != null ? ' data-dgst="' + esc(b.digest) + '"' : "") + "></template>" + (b.nav ? "" : flushSeg(b.fallback)) + end;
-  if (b.status === B_COMPLETED) return b.nav ? flushSeg(b.content) : "<!--$-->" + flushSeg(b.content) + end + fallbackKept(b);
+  const among = b.rn !== 0 && !b.nav && (b.within || held);
+  if (b.status === B_ERRORED) {
+    const failed = "<!--$!--><template" + (b.digest != null ? ' data-dgst="' + esc(b.digest) + '"' : "") + "></template>";
+    if (among) return "<!--~r" + b.rn + b.rt + "-->" + failed + flushHeld(b, b.fallback) + "<!--/$--><!--~/-->";
+    return failed + (b.nav ? "" : flushSeg(b.fallback)) + "<!--/$-->";
+  }
+  if (b.status === B_COMPLETED) {
+    if (b.nav) return flushSeg(b.content);
+    if (!among && (b.rn === 0 || b.bn === null)) return "<!--$-->" + flushSeg(b.content) + "<!--/$-->";
+    return "<!--~r" + b.rn + b.rt + "--><!--$-->" + flushHeld(b, b.content) + "<!--/$--><!--~/-->" + fallbackKept(b);
+  }
   const r = b.req;
   b.id = r.nextId++;
   b.flushed = true;
   r.flushedPending++;
-  return '<!--$?--><template id="' + r.idPrefix + "B:" + b.id.toString(16) + '"></template>' + (b.fbs = flushSeg(b.fallback)) + end;
+  const pending = '<!--$?--><template id="' + r.idPrefix + "B:" + b.id.toString(16) + '"></template>';
+  if (b.rn === 0) return pending + flushSeg(b.fallback) + "<!--/$-->";
+  // (still waiting when it is written: whether a boundary will stand in it is not known yet, so it is marked. Its
+  // fallback is the slot until what it waits for takes its place, flushLate - or for good, where that fails)
+  b.mk = true;
+  b.fbs = flushSeg(b.fallback);
+  return "<!--~r" + b.rn + b.rt + "-->" + pending + "<!--~s" + b.sk + b.rt + "-->" + b.fbs + "<!--~/--><!--/$--><!--~/-->";
 }
 // The fallback of a Suspense of the server layer in which a boundary stands, for the browser's tree to show when a
 // client component under it waits: in a template, after the Suspense
@@ -2125,7 +2152,7 @@ function flushLate(r) {
   r.erroredQueue.length = 0;
   for (const b of r.completedQueue) {
     const id = b.id.toString(16);
-    const content = flushSeg(b.content);
+    const content = b.mk ? flushHeld(b, b.content) : flushSeg(b.content);
     body += segOpen(b.mode, r.idPrefix + "S:" + id) + content + segClose(b.mode);
     body += r.script + ">" + (r.sentRC ? '$RC("' : RC_FN) + r.idPrefix + "B:" + id + '","' + r.idPrefix + "S:" + id + '")</script>' + fallbackKept(b);
     r.sentRC = true;
