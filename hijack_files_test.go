@@ -994,3 +994,116 @@ func TestTheSlowReaderDoesNotCountTheServersSilenceAsItsOwnPause(t *testing.T) {
 		t.Errorf("the reader is said to have paused %s: that was the server's silence", longest)
 	}
 }
+
+// noReadFrom is a connection that still says it is TCP and has no ReadFrom:
+// a counting connection, a PROXY-protocol listener. net/http copies through
+// its buffers there, and no sendfile is underneath
+type noReadFrom struct{ net.Conn }
+
+type noReadFromListener struct{ net.Listener }
+
+func (l noReadFromListener) Accept() (net.Conn, error) {
+	c, err := l.Listener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	return noReadFrom{c}, nil
+}
+
+func TestAConnectionWithNoReadFromHasNoSendfileUnderneath(t *testing.T) {
+	defer func(was bool) { pieceIsOfferedAgain = was }(pieceIsOfferedAgain)
+	pieceIsOfferedAgain = true
+	srv, content := pausingServer(t)
+	srv.Config.WriteTimeout = 2 * time.Second
+	srv.Config.ConnContext = keepPublicConn
+	srv.Listener = noReadFromListener{srv.Listener}
+	srv.Start()
+	defer srv.Close()
+	res, err := srv.Client().Get(srv.URL + "/big.bin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	got, err := readWithOnePause(res.Body, nil)
+	wholeFile(t, got, err, content)
+}
+
+// A handler that sends two sources and looks at neither error: when the
+// first is given up at its timeout nothing more goes out - what arrives is
+// a prefix of what was meant, never the later bytes after a hole - and the
+// client can tell the response is broken, whatever the framing
+func TestAfterAPieceIsGivenUpNothingMoreIsSent(t *testing.T) {
+	const size, first, tail = 32 << 20, 24 << 20, 8 << 20
+	content := make([]byte, size)
+	for i := range content {
+		content[i] = byte(i*31 + i>>11)
+	}
+	name := filepath.Join(t.TempDir(), "two.bin")
+	if err := os.WriteFile(name, content, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	twoSources := func(length bool) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			file, err := os.Open(name)
+			if err != nil {
+				return
+			}
+			defer file.Close()
+			w.Header().Set("Content-Type", "application/octet-stream")
+			if length {
+				w.Header().Set("Content-Length", fmt.Sprint(size))
+			} else {
+				w.Header().Set("Content-Encoding", "identity") // the gzip writer steps aside
+			}
+			io.CopyN(w, file, first) // the error is not looked at
+			file.Seek(size-tail, io.SeekStart)
+			io.CopyN(w, file, tail)
+			if f, ok := w.(http.Flusher); ok {
+				f.Flush()
+			}
+		})
+	}
+	for _, c := range []struct {
+		name, proto string
+		handler     http.Handler
+	}{
+		{"HTTP/1.1 with a length", "HTTP/1.1", progressDeadlines(twoSources(true))},
+		{"HTTP/1.1 chunked", "HTTP/1.1", progressDeadlines(twoSources(false))},
+		{"HTTP/1.0 with no length", "HTTP/1.0", progressDeadlines(twoSources(false))},
+		{"HTTP/1.1 with a length, through the gzip writer", "HTTP/1.1", progressDeadlines(Middleware(twoSources(true)))},
+		{"HTTP/1.0 with no length, through the gzip writer", "HTTP/1.0", progressDeadlines(Middleware(twoSources(false)))},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			srv := httptest.NewUnstartedServer(c.handler)
+			srv.Config.WriteTimeout = 500 * time.Millisecond
+			srv.Config.ConnContext = keepPublicConn
+			srv.Start()
+			defer srv.Close()
+			conn, err := net.Dial("tcp", strings.TrimPrefix(srv.URL, "http://"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			io.WriteString(conn, "GET /two.bin "+c.proto+"\r\nHost: app.test\r\n\r\n")
+			res, err := http.ReadResponse(bufio.NewReader(conn), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer res.Body.Close()
+			time.Sleep(1500 * time.Millisecond) // three write timeouts: the first source is given up
+			conn.SetReadDeadline(time.Now().Add(20 * time.Second))
+			got, err := io.ReadAll(res.Body)
+			if len(got) >= size {
+				t.Fatalf("the whole body came: the reader did not stall the server on this machine")
+			}
+			if len(got) > first || !bytes.Equal(got, content[:len(got)]) {
+				t.Errorf("%d bytes came and they are not the start of the file: the first difference at %d - later bytes after a hole", len(got), firstDifference(got, content))
+			}
+			if err == nil {
+				t.Errorf("the client read %d of %d bytes and no error: a body that ended, with nothing to say it is broken", len(got), size)
+			} else {
+				t.Logf("the client sees: %d bytes, then %v", len(got), err)
+			}
+		})
+	}
+}

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"os"
@@ -732,6 +733,9 @@ const (
 	progressTickMax = 250 * time.Millisecond
 )
 
+// said once: sendPiece, the offer that did not wait
+var noSendfileOnce sync.Once
+
 // where a piece that waits is offered again: sendPiece
 var pieceIsOfferedAgain = runtime.GOOS == "linux"
 
@@ -772,6 +776,14 @@ func sendfileUnderneath(r *http.Request) bool {
 	// a HEAD has no body: net/http copies the file to nowhere
 	if r.ProtoMajor != 1 || r.TLS != nil || r.Method == http.MethodHead {
 		return false
+	}
+	// the connection itself, where the server keeps it (keepPublicConn, on
+	// every server borgo builds): one that is not a *net.TCPConn - wrapped
+	// to count, or to read a PROXY header - has no sendfile in it, whatever
+	// address it reports
+	if conn := r.Context().Value(publicConnKey{}); conn != nil {
+		_, tcp := conn.(*net.TCPConn)
+		return tcp
 	}
 	_, tcp := r.Context().Value(http.LocalAddrContextKey).(*net.TCPAddr)
 	return tcp
@@ -850,6 +862,11 @@ func (p *progressWriter) sendPiece(below io.ReaderFrom, file *os.File, piece int
 			return sent, err
 		}
 		if n == 0 && time.Since(now) < wait/2 {
+			// "sendfile is underneath" was wrong for this connection
+			p.sendfile = false
+			noSendfileOnce.Do(func() {
+				log.Printf("borgo: a piece of a file came back with a deadline error and no wait: no sendfile is underneath this connection, though it is plain HTTP/1.1 on a TCP address - a file there has the whole write timeout per piece")
+			})
 			return sent, err
 		}
 	}
@@ -859,6 +876,9 @@ func (p *progressWriter) sendPiece(below io.ReaderFrom, file *os.File, piece int
 // Write does before every write. Anything that is not a file is copied
 // through Write.
 func (p *progressWriter) ReadFrom(src io.Reader) (int64, error) {
+	if p.failed != nil {
+		return 0, p.failed
+	}
 	file, limit := sourceFile(src)
 	below, direct := p.ResponseWriter.(io.ReaderFrom)
 	// a regular file alone: a pipe is an *os.File too - the output of a
@@ -877,16 +897,25 @@ func (p *progressWriter) ReadFrom(src io.Reader) (int64, error) {
 			piece = min(piece, limit.N)
 		}
 		p.progress()
-		n, err := p.sendPiece(below, file, piece)
+		var n int64
+		err := p.resetIfCut(func() (err error) {
+			n, err = p.sendPiece(below, file, piece)
+			return err
+		})
 		sent += n
 		if limit != nil {
 			limit.N -= n
 		}
-		if err != nil || n < piece {
+		if err != nil {
+			// nothing follows a piece given up: front_deadlines.go fail
+			p.fail(err)
+			return sent, err
+		}
+		if n < piece {
 			// what follows the file - the end of the response - has a
 			// whole timeout, not what was left of a tick
 			p.progress()
-			return sent, err
+			return sent, nil
 		}
 		p.kernelPiece = true
 	}

@@ -1,7 +1,10 @@
 package borgo
 
 import (
+	"context"
+	"errors"
 	"io"
+	"net"
 	"net/http"
 	"time"
 )
@@ -53,7 +56,12 @@ func progressDeadlines(next http.Handler) http.Handler {
 			r.Body = &progressBody{ReadCloser: r.Body, rc: rc, timeout: srv.ReadTimeout}
 		}
 		if srv.WriteTimeout > 0 {
-			w = &progressWriter{ResponseWriter: w, rc: rc, timeout: srv.WriteTimeout, sendfile: sendfileUnderneath(r)}
+			conn, _ := r.Context().Value(publicConnKey{}).(net.Conn)
+			p := &progressWriter{ResponseWriter: w, rc: rc, timeout: srv.WriteTimeout, sendfile: sendfileUnderneath(r), conn: conn, closeEnds: !r.ProtoAtLeast(1, 1)}
+			// what net/http still holds goes out here, where a failure
+			// can still reset the connection: resetIfCut
+			defer p.flushAtTheEnd()
+			w = p
 		}
 		next.ServeHTTP(w, r)
 	})
@@ -102,10 +110,23 @@ type progressWriter struct {
 	timeout time.Duration
 	// decided at the first commit: an event stream keeps its own deadlines
 	decided, stream bool
-	taken           bool // the connection was taken: hijack.go
-	kernelPiece     bool // a whole piece of a file went to the kernel: hijack.go sendPiece
-	sendfile        bool // sendfile is underneath this response: hijack.go sendfileUnderneath
-	length          bool // a Content-Length is declared: hijack.go lengthDeclared
+	taken           bool     // the connection was taken: hijack.go
+	kernelPiece     bool     // a whole piece of a file went to the kernel: hijack.go sendPiece
+	sendfile        bool     // sendfile is underneath this response: hijack.go sendfileUnderneath
+	length          bool     // a Content-Length is declared: hijack.go lengthDeclared
+	failed          error    // the first write that failed: nothing is sent after it (fail)
+	conn            net.Conn // the connection, where the server keeps it: keepPublicConn
+	closeEnds       bool     // HTTP/1.0: with no length the body ends where the connection closes
+}
+
+// keepPublicConn is the ConnContext of borgo's servers: the connection a
+// request came on, as net/http holds it, for the two things only it can
+// say - whether sendfile is underneath (hijack.go sendfileUnderneath) and
+// how to end a response that failed half way (fail)
+type publicConnKey struct{}
+
+func keepPublicConn(ctx context.Context, c net.Conn) context.Context {
+	return context.WithValue(ctx, publicConnKey{}, c)
 }
 
 func (p *progressWriter) progress() {
@@ -131,19 +152,90 @@ func (p *progressWriter) WriteHeader(code int) {
 }
 
 func (p *progressWriter) Write(b []byte) (int, error) {
+	if p.failed != nil {
+		return 0, p.failed
+	}
 	p.progress()
 	// these bytes may wait in net/http's buffer and go out with the next
 	// piece of a file: that piece has the whole timeout (hijack.go sendPiece)
 	p.kernelPiece = false
-	return p.ResponseWriter.Write(b)
+	var n int
+	err := p.resetIfCut(func() (err error) {
+		n, err = p.ResponseWriter.Write(b)
+		return err
+	})
+	if err != nil {
+		p.fail(err)
+	}
+	return n, err
+}
+
+// resetIfCut runs one write of a body that ends where the connection closes
+// - HTTP/1.0 with no length, on plain TCP - so that its failure closes the
+// connection with a reset. net/http closes the connection itself, in order,
+// inside the write that fails: what the client then reads is an end like any
+// other, and half a body passes for a whole one. So the reset is asked for
+// before the write and taken back after it, two socket options a write, for
+// those responses alone.
+func (p *progressWriter) resetIfCut(write func() error) error {
+	tcp, ok := p.conn.(*net.TCPConn)
+	if !ok || !p.closeEnds || p.length || p.stream || p.taken {
+		return write()
+	}
+	tcp.SetLinger(0)
+	err := write()
+	if err == nil {
+		tcp.SetLinger(-1)
+	}
+	return err
+}
+
+func (p *progressWriter) flushAtTheEnd() {
+	if _, tcp := p.conn.(*net.TCPConn); tcp && p.closeEnds && p.decided && !p.length && !p.stream && !p.taken && p.failed == nil {
+		p.FlushError()
+	}
+}
+
+// fail ends the response at its first write that failed. A file sent by the
+// kernel leaves no error behind in net/http's buffers, and progress() armed
+// a fresh deadline: a handler that did not look at the error sent its next
+// bytes after a hole, and a response with no length then ended as if whole.
+// So the failure is kept and every later write returns it; the deadline is
+// left over, so that what net/http writes at the end - the last chunk -
+// fails too; and a plain TCP connection is closed at once with a reset, the
+// one signal a body that ends at the close can give.
+func (p *progressWriter) fail(err error) {
+	if p.failed != nil || err == nil || errors.Is(err, http.ErrBodyNotAllowed) || errors.Is(err, http.ErrContentLength) || errors.Is(err, http.ErrHijacked) {
+		return
+	}
+	p.failed = err
+	if p.taken {
+		return
+	}
+	p.rc.SetWriteDeadline(time.Unix(1, 0))
+	// plain HTTP/1 only: over TLS the connection kept is the TLS one, and
+	// on HTTP/2 it carries other streams. Closed here and not left to
+	// net/http, which may close its half first and wait: the client would
+	// read a clean end in that wait
+	if tcp, ok := p.conn.(*net.TCPConn); ok {
+		tcp.SetLinger(0)
+		tcp.Close()
+	}
 }
 
 func (p *progressWriter) FlushError() error {
 	if p.taken {
 		return http.ErrHijacked
 	}
+	if p.failed != nil {
+		return p.failed
+	}
 	p.progress()
-	return http.NewResponseController(p.ResponseWriter).Flush()
+	err := p.resetIfCut(http.NewResponseController(p.ResponseWriter).Flush)
+	if err != nil && !errors.Is(err, http.ErrNotSupported) {
+		p.fail(err)
+	}
+	return err
 }
 
 func (p *progressWriter) Flush() { p.FlushError() }

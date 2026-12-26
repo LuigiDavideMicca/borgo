@@ -511,6 +511,7 @@ func newServer(port string, handler http.Handler) (*http.Server, error) {
 		ReadTimeout:       readTimeout,
 		WriteTimeout:      writeTimeout,
 		IdleTimeout:       idleTimeout,
+		ConnContext:       keepPublicConn,
 	}, nil
 }
 
