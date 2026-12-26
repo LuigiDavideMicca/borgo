@@ -51,7 +51,7 @@ async function visit(page: Page, id: string, r: "react" | "borgo", env: string, 
 }
 
 test("the comparison pages were read", () => {
-  expect(PAGES.length).toBe(51);
+  expect(PAGES.length).toBe(57);
 });
 
 // NOT EQUAL TO REACT, on every path, and listed so that it is seen: what a server child holds is described for
@@ -59,7 +59,7 @@ test("the comparison pages were read", () => {
 // component that looks inside a child for the first time in the browser - after a click - finds one element that
 // stands for the markup, where React hands it the elements. Sending every level of every child would close it
 // and double the document; it is the owner's to weigh
-const READ_LATE = new Set(["children-peek-late"]);
+const READ_LATE = new Set<string>([]);
 
 // via: who writes the document of the page under borgo - its own renderer ("engine"; a page it does not take, one
 // with a part still waited for after the first, is react-dom/server's as in server.ts), or react-dom/server for

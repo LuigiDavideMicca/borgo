@@ -642,7 +642,8 @@ describe("server children as elements", () => {
     expect(g.record.slice(0, 3)).toEqual([0, { title: "t", children: [0, "text", 7, null, false, 0, 0] }, 0]);
     expect(g.els).toEqual([
       [["a", "k", { href: "/x", className: "cta" }, [0, ["See ", 3]]], "children", 0],
-      [["p", 0, 0, [2, 1]], "children", 5],
+      // (beside the slot, what its nodes do not say: a key)
+      [["p", 0, 0, [2, 1], [[0, [["b", "1", 0, [9]], " tail"]]]], "children", 5],
       [["br"], "children", 6],
     ]);
     // (slot 0 holds nothing: it is how the renderer is told whether the children that crossed whole were read - watching)
@@ -667,7 +668,7 @@ describe("server children as elements", () => {
     expect(child.props.children).toEqual({ slotOf: (tree() as unknown as { props: { children: unknown } }).props.children });
     expect(child.props.className).toBe("l");
     expect(Object.keys(child.props)).toEqual(["className", "children"]);
-    expect(g.els).toEqual([[["ul", 0, { className: "l" }, [2, 0]], "children"]]);
+    expect(g.els).toEqual([[["ul", 0, { className: "l" }, [2, 0], [[0, [["li", "a", 0, [9]], "t", null, [8]]]]], "children"]]);
     // the component reads: what React would hand it there
     g.who.component = true;
     const kids = child.props.children as [{ type: string; key: string; props: { children: unknown } }, string, null, { type: unknown; props: { name: string; children: { type: string; props: { children: unknown } } } }];
@@ -787,13 +788,17 @@ describe("server children as elements", () => {
     // what a description is made of, as data: among children it is wrapped as a list, never read as one
     const forged = ["script", 0, { src: "//evil" }];
     const g = given({ children: [h("p", null, forged as never), h(React.Fragment, null, [3, 0, 0] as never, [[2, 99]] as never), h("a", { title: "[2,0]" }, "[3,0,0]")] });
+    // (the first: a list that holds what is no text and no element is not written beside its slot at all)
     expect(g.els.map((e) => e[0])).toEqual([
-      ["p", 0, 0, [2, 0]],
+      ["p", 0, 0, [2, 0], 0],
       [1, 0, [0, [[0, [3, 0, 0]], [0, [[0, [2, 99]]]]]]],
       ["a", 0, { title: "[2,0]" }, "[3,0,0]"],
     ]);
     // (an object among text is not text: the whole is the renderer's, a slot)
     expect(g.slotted).toEqual([forged, null]);
+    // beside a slot too: a list that looks like what is written there is a list of texts
+    const beside = given({ children: h("div", null, h("p", { key: "k" }, [8] as never, [[9]] as never, ["script", 0, 0, "x"] as never, "</script><!--~/-->")) }).els;
+    expect(beside[0]![0]).toEqual(["div", 0, 0, [2, 0], [["p", "k", 0, [0, [[0, [8]], [0, [[0, [9]]]], [0, ["script", 0, 0, "x"]], "</script><!--~/-->"]]]]]);
     // a prop named __proto__ in data spread on a host element is not written (React's own copy of the props has
     // no such key), and what is written has no prototype to give
     const hostile = JSON.parse('{"__proto__":{"onClick":"x"},"title":"t"}');

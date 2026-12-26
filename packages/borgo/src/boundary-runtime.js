@@ -280,6 +280,7 @@ function Slot({ k }) {
 }
 
 // <elements>
+import { __CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE as internals } from "react";
 // A server child that crossed as an element (boundaries.ts, describer): what the server wrote of it, as the React
 // element the component is given - a host element with its own props, a client component of the page's table, a
 // Fragment, a Suspense, a list - and where the description stops, a slot. The component reads it as it reads any
@@ -301,21 +302,87 @@ function fill(props, places, make) {
   }
   return props;
 }
-function build(d) {
+// (`s`: what the server wrote beside a slot, read with the slot's nodes - see late)
+function build(d, s) {
   if (!d || !d.pop) return d;
   const [t, a, b, c] = d;
-  if (!t) return a.map((x) => made(build(x)));
+  if (!t) return a.map((x) => made(build(x, s)));
   // nothing there, in a list (5); a Set (6); what is gone through once (7)
-  if (t > 4) return t > 5 ? (t > 6 ? a.map(build).values() : new Set(a.map(build))) : void 0;
+  if (t > 4 && t < 8) return t > 5 ? (t > 6 ? a.map((x) => build(x)).values() : new Set(a.map((x) => build(x)))) : void 0;
   if (t === 2) return aSlot(a, b || 0);
   const p = typeof a === "string" ? { key: a } : {};
-  if (t === 1) return h(Fragment, p, build(b));
+  if (t === 1) return h(Fragment, p, build(b, s));
   if (t === 4) return h(Suspense, Object.assign(p, { fallback: build(b) }), build(c));
   if (t === 3) {
     const type = b.pop ? (table[b[0]] || 0)[b[1]] : table[b];
     return type ? h(type, Object.assign(fill(fill(c || {}, d[4], aSlot), d[5], build), p)) : null;
   }
-  return typeof t !== "string" ? null : d.length > 3 ? h(t, Object.assign(p, b), build(c)) : h(t, Object.assign(p, b));
+  // beside a slot: the next element among the nodes, or the next client component, is the one meant
+  const n = s && comes(s.n, s.e);
+  if (s) s.n = n && past(n);
+  if (t === 8) {
+    const e = n ? ofNode(n) : null;
+    return a && e ? h(e.type, { ...e.props, key: a }) : e;
+  }
+  if (typeof t !== "string") return null;
+  Object.assign(p, b);
+  if (d.length < 4) return h(t, p);
+  if (s) {
+    const inner = n && n.nodeType === 1 ? n.firstChild : null;
+    return (c || 0)[0] === 9 ? holding(t, p, every(inner)) : h(t, p, build(c, { n: inner }));
+  }
+  // what it holds is a slot, and may be looked into
+  return c[0] === 2 && d[4] !== 0 && !c[2] ? late(h(t, p), aSlot(c[1], 0), c[1], d[4]) : h(t, p, build(c));
+}
+
+// A component that looks into a slot for the first time here, and not while the server rendered it (after a
+// click: `child.props.children`), is given what React would hand it: elements, made now of the slot's own nodes -
+// a tag, the attributes that are a string in both (FROM), its texts, a client component by its record - and of
+// what the server wrote beside the slot for what the nodes do not say (boundaries.ts, sidecar: a key, a prop that
+// is no such attribute, a number, a place that holds nothing). React's own reading, while it renders the element,
+// is given the slot, and places the server's nodes as it always did: it is told apart by React being at work on
+// a render (A) and having out the hooks it has between components, which are all one function that throws.
+// (A class's render reads as React's own, here as on the server.)
+// NOTHING OF THE NODES BECOMES MORE THAN A TEXT: a tag's name, the value of an attribute on the list, a text. A
+// node is never a component, a ref, a function or dangerouslySetInnerHTML - those come from the server's script
+// (a record, the sidecar) or from nowhere, whatever a script or an extension made of the document since.
+const FROM = /^(class|id|title|lang|dir|role|(data|aria)-[a-z0-9-]+)$/;
+const comes = (n, end) => {
+  for (; n && n !== end; n = n.nextSibling) if (n.nodeType === 1 || n.$l) return n;
+};
+const past = (n) => (n.$e || n).nextSibling;
+// (an element that holds nothing has no `children` at all)
+const holding = (t, p, c) => (c === void 0 ? h(t, p) : h(t, p, c));
+// one node: an element, or the client component a marker opens
+function ofNode(n) {
+  if (n.nodeType !== 1) return n.$l;
+  const p = {};
+  for (const a of n.attributes) if (FROM.test(a.name)) p[a.name === "class" ? "className" : a.name] = a.value;
+  return holding(n.localName, p, every(n.firstChild));
+}
+// all of them, from n: one, a list, or nothing (a text a parser cut in two is one text)
+function every(n, end) {
+  const out = [];
+  for (let text = 0; n && n !== end; n = past(n)) {
+    if (n.nodeType === 3) text ? (out[out.length - 1] += n.data) : n.data && (text = out.push(n.data));
+    else if (n.nodeType === 1 || n.$l) text = void out.push(made(ofNode(n)));
+  }
+  return out.length > 1 ? out : out[0];
+}
+function late(e, stand, k, w) {
+  let got;
+  const props = Object.defineProperty({ ...e.props }, "children", {
+    enumerable: true,
+    get() {
+      if (got) return got[0];
+      const f = slots[k];
+      if (!internals || !f || (internals.A && internals.H.useState === internals.H.useEffect)) return stand;
+      const first = f.t ? f.t.content.firstChild : f.n[1];
+      const end = f.t ? null : f.n[f.n.length - 1];
+      return (got = [w ? build(w[0], { n: first, e: end }) : every(first, end)])[0];
+    },
+  });
+  return Object.create(Object.getPrototypeOf(e), { ...Object.getOwnPropertyDescriptors(e), props: { value: props, enumerable: true } });
 }
 // </elements>
 

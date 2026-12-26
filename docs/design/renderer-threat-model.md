@@ -833,6 +833,27 @@ from the runtime's own pair, such a boundary was never hydrated.
 names from `.borgo/boundaries.json`, read with a plain-name filter
 (`^[A-Za-z0-9._-]+\.js$`), prefixed by the asset origin and HTML-escaped.
 
+**Elements made of nodes (the late read).** A client component that reads
+`child.props.children` for the first time in the browser is handed elements
+the runtime makes then of the slot's nodes, with what the server wrote
+beside the slot (`boundaries.ts`, sidecar; `boundary-runtime.js`, late).
+The nodes are this response's markup, but by the time they are read a
+script of the page or an extension may have changed them. What a node can
+become is bounded in the runtime, not by trust in the document: its tag's
+name as a string type, the value of an attribute on a fixed list (`class`,
+`id`, `title`, `lang`, `dir`, `role`, `data-*`, `aria-*`) as a string
+prop, a text. A node never gives a component type (a client component
+comes from its own record, found by the marker the runtime's scan matched
+with the token at load - a marker forged afterwards has no record), nor a
+`ref`, a `key`, a function, a `style`, an `href`, or
+`dangerouslySetInnerHTML`: those are in the server's script or absent. So
+whoever changes the document changes what a component reads of it as
+text - which the document already showed - and may make it draw an element
+of another tag with listed attributes (a `<script>` React creates does
+not run). The sidecar is written through `crossProps` and `scriptJson`
+like any record; a visitor's list among children is wrapped as a list of
+texts there too (test: a list that looks like `[8]`, `[9]`, a tag).
+
 Held by: `boundaries.test.ts` (directive, graph, the re-export warning,
 references, every refusal with its path, the depth limit, `scriptJson`
 round trip of hostile strings and keys, the record filter, the tail, the

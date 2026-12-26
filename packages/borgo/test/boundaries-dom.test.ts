@@ -97,7 +97,13 @@ class Catches extends React.Component<{ children?: React.ReactNode }, { failed: 
   static getDerivedStateFromError() { return { failed: true }; }
   render() { return this.state.failed ? h("p", { className: "caught" }, "caught") : this.props.children; }
 }
-const table = [Disclosure, Like, Card, Provider, Themed, Later, Tabs, Slow, Differs, Gate, Swap, Reads, Boom, Catches];
+// keeps the one child it was handed, for a test to look into later, and draws it
+let held: React.ReactElement<{ children?: React.ReactNode }> | undefined;
+function Holds({ children }: { children?: React.ReactNode }) {
+  held = React.Children.only(children) as React.ReactElement<{ children?: React.ReactNode }>;
+  return h("div", { className: "holds" }, children);
+}
+const table = [Disclosure, Like, Card, Provider, Themed, Later, Tabs, Slow, Differs, Gate, Swap, Reads, Boom, Catches, Holds];
 const refs = referenceTable(table);
 
 // ---- the server: a page of server components with those boundaries in it
@@ -792,6 +798,79 @@ describe("server children as elements", () => {
     // the client component among them is live, as an element of its parent's tree
     await click(document.querySelector("[data-like]"));
     expect(document.querySelector("[data-like]")!.textContent).toBe("likes 5");
+  });
+
+  // everything a component can reach from an element, as text: types, keys, props
+  const all = (node: unknown, out: { types: unknown[]; props: [string, unknown][]; texts: string[] } = { types: [], props: [], texts: [] }) => {
+    if (Array.isArray(node)) for (const one of node) all(one, out);
+    else if (React.isValidElement(node)) {
+      const el = node as React.ReactElement<Record<string, unknown>>;
+      out.types.push(el.type);
+      if (el.key !== null) out.props.push(["key", el.key]);
+      for (const name of Object.keys(el.props)) name === "children" ? all(el.props.children, out) : out.props.push([name, el.props[name]]);
+    } else if (typeof node === "string") out.texts.push(node);
+    return out;
+  };
+
+  test("read late: the server writes beside a slot only what its nodes do not say - nothing for tags, classes and texts; a key, a prop that is no attribute, a number; and 0 where a server component stands in it", async () => {
+    const Srv = () => h("s", null, "server");
+    const record = (child: unknown) => {
+      asElements = 1;
+      try {
+        return JSON.stringify((serve(() => h("main", null, h(Holds, null, child as React.ReactNode))).records[1] as unknown[])[3]);
+      } finally {
+        asElements = 0;
+      }
+    };
+    // nothing beside the slot
+    expect(record(h("ul", null, h("li", { className: "a", id: "i", "data-x": "1", "aria-label": "l" }, h("b", null, "x"), " and ", h("i", null, "y")), h("li", null, "two")))).toBe('[[["ul",0,0,[2,0]],"children"]]');
+    // a key; a style; a number; a place that holds nothing; an href (which React may rewrite on its way out)
+    expect(record(h("ul", null, h("li", { key: "k" }, "one"), h("li", null, "two")))).toBe('[[["ul",0,0,[2,0],[[0,[["li","k",0,[9]],[8]]]]],"children"]]');
+    expect(record(h("p", null, h("b", { style: { color: "red" } }, "x")))).toBe('[[["p",0,0,[2,0],[["b",0,{"style":{"color":"red"}},[9]]]],"children"]]');
+    expect(record(h("p", null, h("b", null, 1), h("i", null, "y")))).toBe('[[["p",0,0,[2,0],[[0,[["b",0,0,1],[8]]]]],"children"]]');
+    expect(record(h("p", null, h("b", null, "x"), null))).toBe('[[["p",0,0,[2,0],[[0,[[8],null]]]],"children"]]');
+    expect(record(h("p", null, h("a", { href: "/x" }, "x")))).toBe('[[["p",0,0,[2,0],[["a",0,{"href":"/x"},[9]]]],"children"]]');
+    // what the nodes are not as it was written: a first line break dropped, a tbody added
+    expect(record(h("div", null, h("pre", null, "\nx")))).toBe('[[["div",0,0,[2,0],[["pre",0,0,"\\nx"]]],"children"]]');
+    // a server component in it: not to be made of the nodes
+    expect(record(h("p", null, h("b", null, "x"), h(Srv)))).toBe('[[["p",0,0,[2,0],0],"children"]]');
+    // names every object has are props like any other, and never reach a prototype
+    expect(record(h("p", null, h("b", { "data-ok": "1", ...JSON.parse('{"__proto__":"x"}') }, "x")))).not.toContain("__proto__");
+  });
+
+  test("read late, after the document was changed by something else: a node gives a tag, a listed attribute and a text and nothing more - never a component, a ref, a key, a function, a style or dangerouslySetInnerHTML the server did not write", async () => {
+    const Page = () =>
+      h("main", null, h(Holds, null, h("ul", null, h("li", { className: "plain" }, h("b", null, "x"), " text"), h("li", null, h("a", { href: "/safe", title: "t" }, "link"), h("span", { dangerouslySetInnerHTML: { __html: "<em>server</em>" } })), h("li", null, h(Like, { start: 1 })))));
+    asElements = 1;
+    let loaded;
+    try {
+      loaded = await load(Page);
+    } finally {
+      asElements = 0;
+    }
+    expect(errors).toEqual([]);
+    const token = (globalThis as unknown as { __b: unknown[] }).__b[0] as string;
+    // what a script or an extension may have done to the document since
+    const plain = document.querySelector("li.plain")!;
+    for (const [name, value] of [["onclick", "alert(1)"], ["ref", "r"], ["key", "forged"], ["style", "color:red"], ["is", "x-evil"], ["dangerouslysetinnerhtml", "<img>"], ["children", "c"], ["__proto__", "p"], ["constructor", "c"], ["href", "javascript:alert(1)"], ["data-added", "seen"]] as const) plain.setAttribute(name, value);
+    plain.querySelector("b")!.textContent = "changed";
+    plain.append(document.createComment(`~b1.${token}`), document.createElement("script"), document.createComment("~/"));
+    document.querySelector("a")!.setAttribute("href", "javascript:alert(2)");
+    document.querySelector("span")!.innerHTML = "<img src=x onerror=alert(3)>";
+    const read = all(held!.props.children);
+    // a type is a tag's name, or a client component the server recorded
+    for (const type of read.types) expect(typeof type === "string" || type === Like).toBe(true);
+    expect(read.types.filter((type) => typeof type !== "string")).toEqual([Like]);
+    // no prop is a function or an object but the ones the server wrote, and none has a name that is not on the list
+    const props = Object.fromEntries(read.props.map(([name, value]) => [name, JSON.stringify(value)]));
+    expect(props).toEqual({ className: '"plain"', "data-added": '"seen"', href: '"/safe"', title: '"t"', dangerouslySetInnerHTML: '{"__html":"\u003cem>server\u003c/em>"}'.replace("\\u003c", "<"), start: "1" });
+    for (const [, value] of read.props) expect(typeof value).not.toBe("function");
+    // what a changed document does change: the texts, the tags, the listed attributes - what it already showed
+    expect(read.texts).toEqual(["changed", " text", "link"]);
+    expect(read.types).toContain("script");
+    // ...and the same elements every time
+    expect(held!.props.children).toBe(held!.props.children);
+    void loaded;
   });
 
   test("a child that is not ready when it is asked for - a static segment of the server build whose JSX is still loading - is waited for, and is then the same element it is on every later request", async () => {

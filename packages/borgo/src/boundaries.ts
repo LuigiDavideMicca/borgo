@@ -710,9 +710,26 @@ export function boundaryRecord(ref: BoundaryRef, crossed: Pick<Crossed, "wire" |
 // always did; one that throws a promise is waited for. A static segment of the server build (static-runtime.js)
 // is a component that can be called: it gives its JSX back, once the module that holds it is loaded.
 // `depth` levels of host elements are described; below that what a host element holds is one slot, unless it is
-// only text, which is written in place. What is none of these (a context provider, memo, lazy, a class) is a slot.
+// only text, which is written in place. A component that looks into that slot while the server renders it is
+// given one level more (looked into, below). One that looks for the first time IN THE BROWSER - after a click -
+// is given elements the browser makes of the slot's own nodes, which are this response's markup: a tag, its
+// class, its texts. What the nodes cannot give back is written beside the slot, and nothing else (sidecar):
+//   ["a", key|0, props|0, [2, k]]           the slot's nodes say it all: nothing more is written
+//   ["a", key|0, props|0, [2, k], [s]]      s: what they do not say, in the shape of a description -
+//       [8]                                 one element of the nodes, or one client component, as it stands
+//       [8, key]                            a client component that has a key
+//       ["a", key|0, props|0, s | [9]]      an element with a key, or a prop that is no attribute of the nodes';
+//                                           [9]: everything it holds is as its nodes say
+//       "text" | 12 | null | [5] | [0, [...]] | [1, key|0, s]   as in a description
+//   ["a", key|0, props|0, [2, k], 0]        not to be made of the nodes (a server component, a Suspense, a
+//                                           provider stands in it): the slot stays what the browser is given What is none of these (a context provider, memo, lazy, a class) is a slot.
 const FRAGMENT = Symbol.for("react.fragment");
 const SUSPENSE = Symbol.for("react.suspense");
+// the attributes the browser reads back from a node as props (boundary-runtime.js has the same list): what a
+// string is in both, under one name but for class
+export const FROM_NODES = /^(class|id|title|lang|dir|role|(data|aria)-[a-z0-9-]+)$/;
+// elements whose nodes are not what was written: raw text, a first line break dropped, content kept apart
+const NOT_AS_WRITTEN = /^(script|style|textarea|pre|listing|title|noscript|template|html|head|body|plaintext|xmp|iframe|noembed|noframes)$/;
 
 // Whether a client component drew what it was given is known of a slot: the renderer writes it, or does not. Of a
 // child that crossed whole - a text in a tag, a tag that holds nothing, a client component - nothing is written
@@ -839,6 +856,62 @@ export function describer(table: WeakMap<object, BoundaryRef>, React: DescriberR
     }
   };
   // d: host elements above this one; calls: server components called on the way to it
+  // What the nodes of a slot do not say of what it holds (see above): [what is written, whether the nodes say all]
+  const cannot = {};
+  const beside = (v: unknown, top: boolean): [unknown, boolean] => {
+    if (v === undefined) return [[5], false];
+    if (v === null || typeof v === "boolean") return [v, false];
+    // (a parser makes \n of \r\n and drops a NUL; an empty text is no node)
+    if (typeof v === "string") return [v, v !== "" && !/[\r\0]/.test(v)];
+    if (typeof v === "number" && Number.isFinite(v)) return [v, false];
+    if (Array.isArray(v)) {
+      const items = v.map((one) => beside(one, false));
+      // a list of two or more that an element holds directly, no text beside a text (one node, or two)
+      let all = top && v.length > 1;
+      items.forEach(([, said], i) => {
+        if (!said || Array.isArray(v[i]) || (i > 0 && typeof v[i] === "string" && typeof v[i - 1] === "string")) all = false;
+      });
+      return [[0, items.map(([w, said], i) => (said && typeof v[i] !== "string" ? [8] : w))], all];
+    }
+    const o = v as { $$typeof?: unknown; type: unknown; key: unknown; props: Record<string, unknown> };
+    if (typeof v !== "object" || o.$$typeof !== ELEMENT) throw cannot;
+    const key = o.key == null ? 0 : String(o.key);
+    const type = o.type;
+    if (typeof type === "string") {
+      const { children, ...rest } = o.props;
+      const crossed = crossProps(rest, () => { throw cannot; }, type);
+      let plain = key === 0 && !NOT_AS_WRITTEN.test(type);
+      for (const name in rest) if (typeof rest[name] !== "string" || !FROM_NODES.test(name === "className" ? "class" : name) || name === "class") plain = false;
+      const w: unknown[] = [type, key, crossed.wire ?? 0];
+      if (children === undefined) {
+        if (!crossed.wire) w.pop();
+        if (!crossed.wire && key === 0) w.pop();
+        return [w, plain];
+      }
+      if (!plain && NOT_AS_WRITTEN.test(type)) {
+        // its text as it was written, and nothing but a text
+        if (typeof children !== "string" && !(typeof children === "number" && Number.isFinite(children))) throw cannot;
+        w.push(children);
+        return [w, false];
+      }
+      const [inner, said] = beside(children, true);
+      w.push(said ? [9] : inner);
+      return [w, plain && said];
+    }
+    if (type === FRAGMENT) return [[1, key, beside(o.props.children, false)[0]], false];
+    // a client component: its marker is among the nodes, and its record says the rest
+    if (type !== null && (typeof type === "function" || typeof type === "object") && table.has(type as object)) return [key === 0 ? [8] : [8, key], key === 0];
+    throw cannot;
+  };
+  const sidecar = (children: unknown): unknown => {
+    try {
+      const [w, said] = beside(children, true);
+      return said ? undefined : [w];
+    } catch {
+      return 0;
+    }
+  };
+
   const describe = (v: unknown, slot: SlotFn, d: number, calls: number, looking?: Looking): Described => {
     if (empty(v)) return { w: v ?? null, l: v };
     if (text(v)) {
@@ -888,6 +961,8 @@ export function describer(table: WeakMap<object, BoundaryRef>, React: DescriberR
       }
       const [k, standsFor] = slot(children);
       const w: unknown[] = [type, key, crossed.wire ?? 0, [2, k]];
+      const s = sidecar(children);
+      if (s !== undefined) w.push(s);
       if (!looking) return { w, l: h(type, { ...rest, ...keyed }, standsFor) };
       looking.lazy = true;
       let looked: Described | undefined;
@@ -905,6 +980,7 @@ export function describer(table: WeakMap<object, BoundaryRef>, React: DescriberR
           // the slot is nobody's now: neither drawn nor sent hidden
           if (held) held.r = true;
           w[3] = below.w;
+          w.length = 4;
           return (looked = below).l;
         },
       });

@@ -13,6 +13,9 @@
 //   26/12  2,702 B and 3,009 B: +67 and +55. A page react-dom/server wrote is hydrated and no longer drawn anew:
 //          a boundary is placed by the lists of children on the way to it, which its record says, and the
 //          boundaries of borgo's renderer by the same lists, counted from their numbers (one way for both)
+//   26/12  3,621 B with elements: +612. A component that looks into a child's children for the first time in
+//          the browser is handed elements, made of the slot's nodes and of what the server wrote beside it
+//          (it was handed one element that stood for the markup). Without elements nothing: 2,702 B
 import { afterAll, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -20,7 +23,7 @@ import { join } from "node:path";
 import { boundaryEntrySource } from "../src/boundaries";
 
 const MARGIN = 24;
-const BUDGET = { opaque: 2702 + MARGIN, elements: 3009 + MARGIN };
+const BUDGET = { opaque: 2702 + MARGIN, elements: 3621 + MARGIN };
 
 const dir = mkdtempSync(join(tmpdir(), "borgo-entry-budget-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));

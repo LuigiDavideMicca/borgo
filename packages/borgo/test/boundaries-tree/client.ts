@@ -288,9 +288,35 @@ export function PeekLate({ children }) {
   useLayoutEffect(() => void (looked && L(`peeklate: the child's children: ${inner.length} [${inner.map(kind).join(" ")}]`)), [looked]);
   return h("div", { "data-v": "peeklate" }, h("button", { className: "look", onClick: () => look(true) }, "look"), child);
 }
+// everything a component can read of what it was handed, written out
+export const dump = (node) => {
+  if (typeof node === "string") return JSON.stringify(node);
+  if (typeof node === "number") return "#" + node;
+  if (node === null || node === undefined || typeof node === "boolean") return String(node);
+  if (Array.isArray(node)) return "[" + node.map(dump).join(" ") + "]";
+  if (!isValidElement(node)) return "?" + typeof node;
+  const { children, ...rest } = node.props;
+  const type = typeof node.type === "string" ? node.type : typeof node.type === "function" ? "component " + node.type.name : String(node.type);
+  const props = Object.keys(rest).sort().map((name) => ` ${name}=${JSON.stringify(rest[name])}`).join("");
+  return `<${type}${node.key === null ? "" : " key:" + node.key}${props}${"ref" in rest ? " REF" : ""}>${"children" in node.props ? dump(children) : ""}</>`;
+};
+// looks into its child for the first time in the browser: in the handler of a click, and in the render after it
+export function LateDump({ children }) {
+  const [looked, look] = useState(false);
+  const child = Children.only(children);
+  const read = looked ? dump(child.props.children) : "";
+  useLayoutEffect(() => void (looked && L("latedump, in the render: " + read)), [looked]);
+  return h("div", { "data-v": "latedump" }, h("button", { className: "look", onClick: () => (L("latedump, in the handler: " + dump(child.props.children)), look(true)) }, "look"), child);
+}
+// ...and then draws what it found in place of the child
+export function LateDraw({ children }) {
+  const [looked, look] = useState(false);
+  const child = Children.only(children);
+  return h("div", { "data-v": "latedraw" }, h("button", { className: "look", onClick: () => look(true) }, "look"), looked ? h("section", null, child.props.children) : child);
+}
 // draws what it was handed in two places
 export function Twice({ children }) {
   return h("div", null, h("div", { "data-v": "first" }, children), h("div", { "data-v": "second" }, children));
 }
 
-export const table = [Counter, Driver, StoreView, Catch, Wait, Bomb, Sus, Provider, Themed, Deferred, Hider, IdBox, ClickCard, Btn, Popper, StrictShell, Probe, Toggle, Wrap, Inject, Tab, Tabs, Pick, Peek, Twice, Deep, CloneDeep, MapDeep, Census, Again, PeekLate];
+export const table = [LateDump, LateDraw, Counter, Driver, StoreView, Catch, Wait, Bomb, Sus, Provider, Themed, Deferred, Hider, IdBox, ClickCard, Btn, Popper, StrictShell, Probe, Toggle, Wrap, Inject, Tab, Tabs, Pick, Peek, Twice, Deep, CloneDeep, MapDeep, Census, Again, PeekLate];

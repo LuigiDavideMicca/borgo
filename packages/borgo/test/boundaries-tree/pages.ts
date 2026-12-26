@@ -3,7 +3,7 @@
 // the components log is compared between plain React and borgo, in a browser (e2e/boundaries-tree.e2e.ts).
 // @ts-nocheck
 import { Component, Fragment, Suspense, StrictMode, createElement as h, useId } from "react";
-import { Theme, Again, PeekLate, Census, CloneDeep, Deep, MapDeep, Inject, Peek, Pick, Tab, Tabs, Twice, Wrap, Toggle, Btn, Bomb, Catch, ClickCard, Counter, Deferred, Driver, Hider, IdBox, Popper, Probe, Provider, StoreView, StrictShell, Sus, T, Themed, Wait, effects, ids, release, snap } from "./client";
+import { LateDump, LateDraw, Theme, Again, PeekLate, Census, CloneDeep, Deep, MapDeep, Inject, Peek, Pick, Tab, Tabs, Twice, Wrap, Toggle, Btn, Bomb, Catch, ClickCard, Counter, Deferred, Driver, Hider, IdBox, Popper, Probe, Provider, StoreView, StrictShell, Sus, T, Themed, Wait, effects, ids, release, snap } from "./client";
 
 const two = (kind, slow) => () => h("main", null, h("p", null, h(Counter, { name: "A" })), h("p", null, h(Counter, { name: "B", slow })), h(Driver, { kind, targets: ["A", "B"] }));
 
@@ -518,6 +518,60 @@ export const scenarios = [
     id: "children-peek-late",
     title: "the children of a child read for the first time in the browser, after a click: never while the server rendered",
     Page: () => h("main", null, h(PeekLate, null, h("ul", null, h("li", { key: "a" }, "1"), h("li", null, h("b", null, "2")), "three"))),
+    async run({ click, log }) {
+      await click(".look");
+      log("end [" + snap() + "]");
+    },
+  },
+  {
+    id: "late-keys",
+    title: "read late: keys two and three levels down",
+    Page: () => h("main", null, h(LateDump, null, h("ul", null, h("li", { key: "a" }, h("b", { key: "x" }, "1"), h("i", { key: "y" }, "2")), h("li", { key: "b" }, "two"), h("li", null, [h("u", { key: "k1" }, "k"), h("u", { key: "k2" }, "l")])))),
+    async run({ click, log }) {
+      await click(".look");
+      log("end [" + snap() + "]");
+    },
+  },
+  {
+    id: "late-props",
+    title: "read late: props that are no attribute - a style object, a boolean, a number, dangerouslySetInnerHTML - beside ones that are",
+    Page: () => h("main", null, h(LateDump, null, h("div", null, h("p", { style: { color: "red", marginTop: 2 }, hidden: true, tabIndex: 3, className: "c", "data-x": "1", "aria-label": "p" }, "styled"), h("span", { dangerouslySetInnerHTML: { __html: "<em>raw</em>" } }), h("a", { href: "/x", title: "t" }, "link"), h("input", { disabled: true, defaultValue: "v", readOnly: false }), h("b", { id: "plain", className: "x y", lang: "it", dir: "ltr", role: "note", title: "T" }, "plain")))),
+    async run({ click, log }) {
+      await click(".look");
+      log("end [" + snap() + "]");
+    },
+  },
+  {
+    id: "late-texts",
+    title: "read late: texts beside each other, a number, places that hold nothing, an empty text, a list in a list, a fragment",
+    Page: () => h("main", null, h(LateDump, null, h("div", null, h("p", null, "a", "b", 1, null, "c", h("b", null, "d"), "e", false, undefined, ""), h("span", null, "x", h("i", null, "y"), "z"), h("q", null, 7), h("s", null, ""), h("em", null, ["one"]), h("ol", null, [h("li", { key: 1 }, "i"), [h("li", { key: 2 }, "ii")]], h("li", null, "iii")), h("dl", null, h(Fragment, null, h("dt", null, "t"), h("dd", null, "d"))), h("p", null, "  spaced  ", h("br"), "line\nbreak &amp; <tag>")))),
+    async run({ click, log }) {
+      await click(".look");
+      log("end [" + snap() + "]");
+    },
+  },
+  {
+    id: "late-comments",
+    title: "read late: comments and what looks like a marker among the nodes, written by the app as raw HTML",
+    Page: () => h("main", null, h(LateDump, null, h("div", null, h("section", { dangerouslySetInnerHTML: { __html: "<!--~b1.zzzzzzzz--><i>raw</i><!--~/--><!-- a note -->" } }), h("p", null, h("b", null, "after"), " it"), h("article", { id: "art", dangerouslySetInnerHTML: { __html: "<!--~s0.zzzzzzzz-->x<!--~/-->" } })))),
+    async run({ click, log }) {
+      await click(".look");
+      log("end [" + snap() + "]");
+    },
+  },
+  {
+    id: "late-client",
+    title: "read late: client components two levels down, one with a key, one that holds server children",
+    Page: () => h("main", null, h(LateDump, null, h("ul", null, h("li", null, h(Counter, { name: "L" })), h("li", null, h(Counter, { key: "k", name: "M" }), h("b", null, "x")), h("li", null, h(Wrap, null, h("i", null, "inside"), h("u", null, "too")))))),
+    async run({ click, log }) {
+      await click(".look");
+      log("end [" + snap() + "]");
+    },
+  },
+  {
+    id: "late-draw",
+    title: "read late and drawn: what was found is drawn in another element in place of the child",
+    Page: () => h("main", null, h(LateDraw, null, h("ul", null, h("li", { key: "a", className: "one" }, h("b", null, "1"), " and ", h("i", { style: { color: "blue" } }, "2")), h("li", null, "two")))),
     async run({ click, log }) {
       await click(".look");
       log("end [" + snap() + "]");
