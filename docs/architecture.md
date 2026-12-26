@@ -343,7 +343,7 @@ Go edits go through a scratch binary: the build writes `.borgo/next-api` while t
 
 ## Honest limits
 
-**The route table is compiled, not a trie.** Since 2.0 the render service reads its table once (`compileRoutes`): a page without a param is found by its address in a map, and the pages with one are kept by depth and first segment, in the order `matchRoute` would have tried them, which stays the definition of which page answers. One lookup takes about a microsecond at 20 routes and at 2,000 alike (`bun bench/tools/route-match.ts`); the scan it replaced took about a hundred at 2,000. A table of thousands of routes that all start with a `[param]` at the same depth is still walked one by one. The browser's router and the build still use the scan, on tables they read once or twice.
+**The route table is compiled, not a trie.** Since 2.0 the render service reads its table once (`compileRoutes`): a page without a param is found by its address in a map, and the pages with one are kept by depth and first segment, in the order `matchRoute` would have tried them, which stays the definition of which page answers. One lookup takes about a microsecond at 20 routes and at 2,000 alike (`bun scripts/route-match.ts`); the scan it replaced took about a hundred at 2,000. A table of thousands of routes that all start with a `[param]` at the same depth is still walked one by one. The browser's router and the build still use the scan, on tables they read once or twice.
 
 **Everything is resolved at boot, including the route table.** Adding, renaming or deleting a page requires a restart. There is no watch mode in production, by design.
 
