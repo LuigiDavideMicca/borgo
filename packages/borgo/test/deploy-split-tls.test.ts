@@ -423,3 +423,29 @@ describe("deploy.md prints what deploy init split and tls write", () => {
     }
   });
 });
+
+describe("the port of .env in the tls drop-in", () => {
+  const allowed = (text: string) => text.split("\n").filter((line) => line.startsWith("SocketBindAllow="));
+  test("is written as a number, never as it was typed", () => {
+    expect(allowed(tlsDropIn({ ...ctx, envPort: "080" }))).toEqual(["SocketBindAllow=tcp:443", "SocketBindAllow=tcp:80"]);
+    expect(allowed(tlsDropIn({ ...ctx, envPort: "00443" }))).toEqual(["SocketBindAllow=tcp:443"]);
+    expect(allowed(tlsDropIn(projectContext(app("PORT=0100\n"))))).toEqual(["SocketBindAllow=tcp:443", "SocketBindAllow=tcp:100"]);
+  });
+  test("is nothing but one to five digits, whoever calls", () => {
+    for (const envPort of ["\n80", " 80", "80 ", "0x50", "-5", "8e1", "80\nExecStartPre=/bin/x", "0", "000000080", "1e2", "\u0668\u0660"]) {
+      expect(tlsDropIn({ ...ctx, envPort })).toBe(tlsDropIn(ctx));
+    }
+  });
+  test("a line systemd reads differently adds no port, and the context says so", () => {
+    for (const line of ["export PORT=81", "PORT=80 # the old port", 'PORT="80"', "PORT='80'", " PORT=80", "PORT = 80", "PORT=80 "]) {
+      const made = projectContext(app(line + "\n"));
+      expect(allowed(tlsDropIn(made))).toEqual(["SocketBindAllow=tcp:443"]);
+      expect(made.envPortUnread).toBe(true);
+    }
+    const dir = app("export PORT=81\n");
+    expect(quietly(() => deployInit("tls", false, dir)).out).toContain("systemd may read differently");
+    const plain = projectContext(app("PORT=80\r\n"));
+    expect(plain.envPortUnread).toBeUndefined();
+    expect(allowed(tlsDropIn(plain))).toEqual(["SocketBindAllow=tcp:443", "SocketBindAllow=tcp:80"]);
+  });
+});

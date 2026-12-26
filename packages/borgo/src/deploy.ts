@@ -22,6 +22,8 @@ export type DeployContext = {
   // file is read after every Environment= line and wins, so it is the port
   // the front really opens
   envPort?: string;
+  // .env names a port on a line systemd's EnvironmentFile= reads differently
+  envPortUnread?: boolean;
   // a `borgo.socket` unit stands beside the service (deploy init socket): the
   // service then needs it, and is borgo itself with nothing in between
   socket?: boolean;
@@ -600,7 +602,13 @@ export function splitComposeYml({ name, port, secret, database }: DeployContext)
 // set is not given: the drop-in puts that one back
 // a port below 1024 that the app's .env names, other than 443: under the
 // unit that file is read last and wins, so it is the port the front opens
-const lowEnvPort = ({ envPort }: DeployContext): string | null => (envPort && envPort !== "443" && Number(envPort) < 1024 ? envPort : null);
+// checked here and not left to the caller, and written as the number it is:
+// what goes into the unit file is one to five digits with no leading zero
+const lowEnvPort = ({ envPort }: DeployContext): string | null => {
+  if (!envPort || !/^\d{1,5}$/.test(envPort)) return null;
+  const n = Number(envPort);
+  return n >= 1 && n < 1024 && n !== 443 ? String(n) : null;
+};
 
 export function tlsDropIn(ctx: DeployContext): string {
   const { name, socket } = ctx;
@@ -872,6 +880,21 @@ export const targets: Record<string, { file: string; render: (ctx: DeployContext
 
 // from the app's `.env`, never from the shell that ran `deploy init`: an
 // exported PORT from another project would be baked into every generated file
+// whether the line of .env that names PORT is PORT=<digits> and nothing more:
+// the one form envFile above and systemd's EnvironmentFile= surely read
+// alike. `export PORT=81` is a key named "export PORT" to systemd, and
+// `PORT=80 # c` a value with the comment in it
+function plainPortLine(dir: string): boolean {
+  let raw: string;
+  try {
+    raw = readFileSync(join(dir, ".env"), "utf8");
+  } catch {
+    return false;
+  }
+  const named = raw.split(/\r?\n/).filter((line) => /^\s*(?:export\s+)?PORT\s*=/.test(line));
+  return named.length > 0 && /^PORT=\d+$/.test(named[named.length - 1]!);
+}
+
 function portOf(value: string | undefined, fallback: string): string {
   const n = Number(value);
   return value && /^\d+$/.test(value) && n >= 1 && n <= 65535 ? value : fallback;
@@ -910,7 +933,7 @@ export function projectContext(dir = "."): DeployContext {
     database: existsSync(join(dir, "db", "migrations")),
     background: runsInBackground(dir),
     socket: existsSync(join(dir, targets.socket.file)),
-    ...(env.PORT ? { envPort: portOf(env.PORT, "3000") } : {}),
+    ...(env.PORT ? (plainPortLine(dir) ? { envPort: portOf(env.PORT, "3000") } : { envPortUnread: true }) : {}),
   };
 }
 
@@ -977,6 +1000,7 @@ export function deployInit(target: string | undefined, force = false, dir = ".")
     } else {
       const other = lowEnvPort(ctx);
       // EnvironmentFile= beats Environment=, the drop-in's included
+      if (ctx.envPortUnread) console.log(`  ${c.terracotta(g.arrow)} .env names a port on a line systemd may read differently ${c.dim(`${g.dot} export, quotes, spaces or a comment: the drop-in allows 443 alone. write PORT=<number> alone on its line, or add a SocketBindAllow= line for it`)}`);
       if (ctx.envPort) console.log(`  ${c.terracotta(g.arrow)} .env names a port ${c.dim(`${g.dot} the unit reads it after the drop-in, and it wins: set PORT=443 there`)}`);
       // said here too: the drop-in's comment is read by who opens the file
       console.log(`  ${c.terracotta(g.arrow)} the unit may bind ${other ? `443, ${other} (the port of .env)` : "443"} and no other port below 1024 ${c.dim(`${g.dot} SocketBindAllow= and SocketBindDeny=1-1023 in the drop-in: another one fails with EPERM until a SocketBindAllow= line names it`)}`);
