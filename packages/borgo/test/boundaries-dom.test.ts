@@ -152,8 +152,9 @@ afterAll(async () => {
 });
 
 // the document as a browser has it once the entry runs: the body parsed, self.__b set by the page's script
-async function load(page: () => unknown) {
+async function load(page: () => unknown, change?: (records: (string | BoundaryRecord | 0)[]) => void) {
   const { html, records } = serve(page);
+  change?.(records);
   errors.length = 0;
   reported.length = 0;
   document.body.innerHTML = html;
@@ -871,6 +872,40 @@ describe("server children as elements", () => {
     // ...and the same elements every time
     expect(held!.props.children).toBe(held!.props.children);
     void loaded;
+  });
+
+  test("an element whose one child is nothing - null, false, undefined, 0, an empty text, true - at the first level and below it, is that element in the browser, and every client component of the page is live", async () => {
+    for (const nothing of [null, false, undefined, 0, "", true]) {
+      for (const deep of [false, true]) {
+        const inner = h("div", { className: "x" }, nothing as React.ReactNode);
+        const { before } = await asElementsAt(1, () => h("main", null, h(Holds, null, deep ? h("section", null, inner) : inner), h(Like, { start: 1 })));
+        const said = `${String(nothing) || '""'}${deep ? ", below" : ""}`;
+        expect(errors, said).toEqual([]);
+        expect(sameNodes(before), said).toBe(true);
+        const child = deep ? (held!.props.children as React.ReactElement<{ children?: React.ReactNode }>) : held!;
+        expect(child.props.children, said).toBe(nothing as never);
+        await click(document.querySelector("[data-like]"));
+        expect(document.querySelector("[data-like]")!.textContent, said).toBe("likes 2");
+      }
+    }
+  });
+
+  test("a record the runtime cannot read costs its own boundary, which stays the server's markup, and is said once: the boundaries before and after it are live", async () => {
+    const Page = () => h("main", null, h(Like, { start: 1 }), h(Holds, null, h("div", { className: "x" }, h("b", null, "kept"))), h(Like, { start: 5 }));
+    asElements = 1;
+    let loaded;
+    try {
+      // (what no server writes: a client component with no reference)
+      loaded = await load(Page, (records) => void ((records[2] as unknown[])[3] = [[["div", 0, 0, [3]], "children"]]));
+    } finally {
+      asElements = 0;
+    }
+    expect(sameNodes(loaded.before)).toBe(true);
+    expect(document.querySelector(".holds b")!.textContent).toBe("kept");
+    const likes = [...document.querySelectorAll("[data-like]")];
+    for (const like of likes) await click(like);
+    expect(likes.map((like) => like.textContent)).toEqual(["likes 2", "likes 6"]);
+    expect(reported.length).toBe(1);
   });
 
   test("a child that is not ready when it is asked for - a static segment of the server build whose JSX is still loading - is waited for, and is then the same element it is on every later request", async () => {

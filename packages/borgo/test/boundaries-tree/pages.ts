@@ -3,6 +3,7 @@
 // the components log is compared between plain React and borgo, in a browser (e2e/boundaries-tree.e2e.ts).
 // @ts-nocheck
 import { Component, Fragment, Suspense, StrictMode, createElement as h, useId } from "react";
+import { grammar } from "./grammar";
 import { Kinds, LateDump, LateDraw, Theme, Again, PeekLate, Census, CloneDeep, Deep, MapDeep, Inject, Peek, Pick, Tab, Tabs, Twice, Wrap, Toggle, Btn, Bomb, Catch, ClickCard, Counter, Deferred, Driver, Hider, IdBox, Popper, Probe, Provider, StoreView, StrictShell, Sus, T, Themed, Wait, effects, ids, release, snap } from "./client";
 
 const two = (kind, slow) => () => h("main", null, h("p", null, h(Counter, { name: "A" })), h("p", null, h(Counter, { name: "B", slow })), h(Driver, { kind, targets: ["A", "B"] }));
@@ -611,6 +612,9 @@ export const scenarios = [
     },
   },
 ];
+
+// the generated pages: every value that draws nothing, everywhere a child can stand (grammar.ts)
+scenarios.push(...grammar);
 
 // a server component that waits before it draws what it holds
 async function Late({ ms, children }) {

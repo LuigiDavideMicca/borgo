@@ -325,9 +325,24 @@ export function Kinds({ name, children }) {
   useLayoutEffect(() => void L(said), []);
   return h("div", { "data-v": "kinds-" + name }, name);
 }
+// One case of the grammar pages (grammar.ts): reads everything it was handed, at every level - while it renders
+// ("early": on the server too), only once the page's steps ask it to, outside any render and then in the render
+// after ("late": never while the server renders it), or never ("unread") - and draws it as it was handed
+export const lookers = [];
+export function Gram({ name, mode, children }) {
+  const [looked, look] = useState(false);
+  const read = mode === "early" || looked ? dump(children) : "";
+  useLayoutEffect(() => void (mode === "late" && lookers.push(() => (L(`${name}, outside a render: ${dump(children)}`), look(true)))), []);
+  useLayoutEffect(() => void (read && L(`${name}, in the render: ${read}`)), [read]);
+  return h("div", { "data-g": name }, children);
+}
+// a client component that draws what it was handed and reads none of it
+export function GBox({ children }) {
+  return h("span", { className: "box" }, children);
+}
 // draws what it was handed in two places
 export function Twice({ children }) {
   return h("div", null, h("div", { "data-v": "first" }, children), h("div", { "data-v": "second" }, children));
 }
 
-export const table = [Kinds, LateDump, LateDraw, Counter, Driver, StoreView, Catch, Wait, Bomb, Sus, Provider, Themed, Deferred, Hider, IdBox, ClickCard, Btn, Popper, StrictShell, Probe, Toggle, Wrap, Inject, Tab, Tabs, Pick, Peek, Twice, Deep, CloneDeep, MapDeep, Census, Again, PeekLate];
+export const table = [Gram, GBox, Kinds, LateDump, LateDraw, Counter, Driver, StoreView, Catch, Wait, Bomb, Sus, Provider, Themed, Deferred, Hider, IdBox, ClickCard, Btn, Popper, StrictShell, Probe, Toggle, Wrap, Inject, Tab, Tabs, Pick, Peek, Twice, Deep, CloneDeep, MapDeep, Census, Again, PeekLate];

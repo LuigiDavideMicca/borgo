@@ -312,13 +312,15 @@ function build(d, s) {
   // nothing there, in a list (5); a Set (6); what is gone through once (7); a Map (10); any other that is gone
   // through, as often as it is asked (11)
   if (t === 5) return;
+  // a number JSON has no word for, by its name
+  if (t === 12) return +a;
   if (t > 5 && t !== 8 && t !== 9) {
     const l = a.map((x) => build(x));
     return t < 7 ? new Set(l) : t < 8 ? l.values() : t < 11 ? new Map(l) : { [Symbol.iterator]: () => l.values() };
   }
   if (t === 2) return aSlot(a, b || 0);
   const p = typeof a === "string" ? { key: a } : {};
-  if (t === 1) return h(Fragment, p, build(b, s));
+  if (t === 1) return d.length < 3 ? h(Fragment, p) : h(Fragment, p, build(b, s));
   if (t === 4) return h(Suspense, Object.assign(p, { fallback: build(b) }), build(c));
   if (t === 3) {
     const type = b.pop ? (table[b[0]] || 0)[b[1]] : table[b];
@@ -339,7 +341,7 @@ function build(d, s) {
     return (c || 0)[0] === 9 ? holding(t, p, every(inner)) : h(t, p, build(c, { n: inner }));
   }
   // what it holds is a slot, and may be looked into
-  return c[0] === 2 && d[4] !== 0 && !c[2] ? late(h(t, p), aSlot(c[1], 0), c[1], d[4]) : h(t, p, build(c));
+  return (c || 0)[0] === 2 && d[4] !== 0 && !c[2] ? late(h(t, p), aSlot(c[1], 0), c[1], d[4]) : h(t, p, build(c));
 }
 
 // A component that looks into a slot for the first time here, and not while the server rendered it (after a
@@ -420,6 +422,16 @@ function element(s) {
   return wrap(h(type, props));
 }
 
+// (a record that cannot be read costs its own boundary, which stays the server's markup, and not the page: the
+// error is the window's, as one thrown by any script is - the console says it, and whatever listens there hears it)
+function tried(s) {
+  try {
+    return element(s);
+  } catch (e) {
+    reportError(e);
+  }
+}
+
 // The markers under `root`, in the order of the document, and under the template of every slot the server did not
 // see drawn. Every slot is remembered, and what stands in each holder - a slot, a StrictMode, the page (`q`, or
 // that template's slot) - is put in its heap
@@ -465,7 +477,7 @@ function scan(root, q) {
         s.$e = c;
         // (what cannot be drawn is in no heap, and stays the server's markup; neither is a Suspense that holds no
         // boundary and stands among nodes React is never told of)
-        if (x === "m" ? s.$t : x === "r" ? s.$s && (o || slots[s.$s].q.p) : (s.$l = element(s))) put(o ? (o.$t ||= {}) : q, s);
+        if (x === "m" ? s.$t : x === "r" ? s.$s && (o || slots[s.$s].q.p) : (s.$l = tried(s))) put(o ? (o.$t ||= {}) : q, s);
       }
     }
   }

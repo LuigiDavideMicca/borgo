@@ -52,7 +52,7 @@ async function visit(page: Page, id: string, r: "react" | "borgo", env: string, 
 }
 
 test("the comparison pages were read", () => {
-  expect(PAGES.length).toBe(58);
+  expect(PAGES.length).toBe(85);
 });
 
 // via: who writes the document of the page under borgo - its own renderer ("engine"; a page it does not take, one
@@ -89,7 +89,11 @@ for (const [env, via] of [["production", "engine"], ["development", "engine"], [
       }
       expect(borgo.mount, "the order of the first effects").toEqual(react.mount);
       // what React itself says of the page (an error nobody catches, a mismatch) is the same, and nothing else is said
-      expect(borgo.said.map((line) => line.slice(0, 60)), "what the console heard").toEqual(react.said.map((line) => line.slice(0, 60)));
+      // (ONE LINE IS LEFT OUT, on both sides: React's development build says "Received NaN for the `children`
+      // attribute" when it is handed <p>{NaN}</p> to hydrate. Under borgo that <p> is the server's markup, which
+      // React is never handed, and nothing says it; the component is handed NaN, and the page shows "NaN", as there)
+      const heard = (said: string[]) => said.filter((line) => !line.includes("Received NaN for the")).map((line) => line.slice(0, 60));
+      expect(heard(borgo.said), "what the console heard").toEqual(heard(react.said));
     });
   }
 }

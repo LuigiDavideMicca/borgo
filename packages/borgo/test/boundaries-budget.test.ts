@@ -24,6 +24,10 @@
 //          gone through is one, not a list
 //   26/12  4,115 B with elements: +28. An element whose children may be looked into is made without a copy
 //          where React leaves its props open (production): about a millisecond less on a page of 500 rows
+//   27/12  3,122 B without, 4,121 B with elements (from 3,097 and 4,082, measured: the split of 26/12 had taken 35
+//          and 33 B back and the figures here had stayed): +25 and +39. A record the runtime cannot read costs its
+//          own boundary and is said, not the page; among children NaN and the infinities are numbers, and
+//          children that are undefined, or not there at all, are that for a component that asks
 import { afterAll, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -31,7 +35,7 @@ import { join } from "node:path";
 import { boundaryEntrySource } from "../src/boundaries";
 
 const MARGIN = 24;
-const BUDGET = { opaque: 3132 + MARGIN, elements: 4115 + MARGIN };
+const BUDGET = { opaque: 3122 + MARGIN, elements: 4121 + MARGIN };
 
 const dir = mkdtempSync(join(tmpdir(), "borgo-entry-budget-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
