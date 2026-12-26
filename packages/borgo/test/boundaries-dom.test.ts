@@ -103,7 +103,13 @@ function Holds({ children }: { children?: React.ReactNode }) {
   held = React.Children.only(children) as React.ReactElement<{ children?: React.ReactNode }>;
   return h("div", { className: "holds" }, children);
 }
-const table = [Disclosure, Like, Card, Provider, Themed, Later, Tabs, Slow, Differs, Gate, Swap, Reads, Boom, Catches, Holds];
+// looks into what it was handed at every level, as a library that searches its children for an item does
+function Walks({ children }: { children?: React.ReactNode }) {
+  const walk = (c: unknown): void => React.Children.forEach(c as React.ReactNode, (x) => void (React.isValidElement(x) && walk((x.props as { children?: unknown }).children)));
+  walk(children);
+  return h("ol", null, children);
+}
+const table = [Disclosure, Like, Card, Provider, Themed, Later, Tabs, Slow, Differs, Gate, Swap, Reads, Boom, Catches, Holds, Walks];
 const refs = referenceTable(table);
 
 // ---- the server: a page of server components with those boundaries in it
@@ -906,6 +912,30 @@ describe("server children as elements", () => {
     for (const like of likes) await click(like);
     expect(likes.map((like) => like.textContent)).toEqual(["likes 2", "likes 6"]);
     expect(reported.length).toBe(1);
+  });
+
+  test("a component that looks into its children at every level costs the server a walk of the tree, not one walk per level: every element is read a bounded number of times", () => {
+    // (counted, not timed: a prop of each element that says when it is read)
+    let reads = 0;
+    const counted = () => ({ style: Object.defineProperty({}, "color", { enumerable: true, get: () => (reads++, "red") }) });
+    const walked = (tree: React.ReactNode, elements: number) => {
+      reads = 0;
+      asElements = 1;
+      try {
+        serve(() => h("main", null, h(Walks, null, tree)));
+      } finally {
+        asElements = 0;
+      }
+      return reads / elements;
+    };
+    // a chain of 1600: what was 2.3 s of one request's time
+    let chain: React.ReactElement = h("i", { key: "k", ...counted() }, 1);
+    for (let i = 0; i < 1600; i++) chain = h("div", { key: "k" + i, ...counted() }, chain, h("b", null, 2));
+    expect(walked(chain, 1601)).toBeLessThan(6);
+    // 200 levels, 100 keyed leaves at each
+    let wide: React.ReactElement = h("i", null, "x");
+    for (let i = 0; i < 200; i++) wide = h("div", counted(), wide, ...Array.from({ length: 100 }, (_, j) => h("b", { key: j, ...counted() }, j)));
+    expect(walked(wide, 200 * 101)).toBeLessThan(6);
   });
 
   test("a child that is not ready when it is asked for - a static segment of the server build whose JSX is still loading - is waited for, and is then the same element it is on every later request", async () => {

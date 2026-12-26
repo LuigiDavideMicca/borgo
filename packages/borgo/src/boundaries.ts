@@ -880,7 +880,20 @@ export function describer(table: WeakMap<object, BoundaryRef>, React: DescriberR
   // d: host elements above this one; calls: server components called on the way to it
   // What the nodes of a slot do not say of what it holds (see above): [what is written, whether the nodes say all]
   const cannot = {};
+  // (remembered per element, for this render: a component that looks into every level asks for what stands
+  // beside each slot on its way down, and each element under it is walked once, not once per level above it)
+  const walked = new WeakMap<object, [unknown, boolean] | 0>();
   const beside = (v: unknown, top: boolean): [unknown, boolean] => {
+    if (v === null || typeof v !== "object" || Array.isArray(v)) return besideOf(v, top);
+    const known = walked.get(v);
+    if (known === 0) throw cannot;
+    if (known) return known;
+    walked.set(v, 0);
+    const made = besideOf(v, top);
+    walked.set(v, made);
+    return made;
+  };
+  const besideOf = (v: unknown, top: boolean): [unknown, boolean] => {
     if (v === undefined) return [[5], false];
     if (v === null || typeof v === "boolean") return [v, false];
     // (a parser makes \n of \r\n and drops a NUL; an empty text is no node)
@@ -906,6 +919,8 @@ export function describer(table: WeakMap<object, BoundaryRef>, React: DescriberR
       for (const name in rest) if (typeof rest[name] !== "string" || !FROM_NODES.test(name === "className" ? "class" : name) || name === "class") plain = false;
       const w: unknown[] = [type, key, crossed.wire ?? 0];
       if (children === undefined) {
+        // (children that are undefined are there, for a component that asks: <p>{undefined}</p>)
+        if ("children" in o.props) return w.push([5]), [w, false];
         if (!crossed.wire) w.pop();
         if (!crossed.wire && key === 0) w.pop();
         return [w, plain];
@@ -919,8 +934,6 @@ export function describer(table: WeakMap<object, BoundaryRef>, React: DescriberR
       const [inner, said] = beside(children, true);
       w.push(said ? [9] : inner);
       return [w, plain && said];
-        // (children that are undefined are there, for a component that asks: <p>{undefined}</p>)
-        if ("children" in o.props) return w.push([5]), [w, false];
     }
     if (type === FRAGMENT) return ["children" in o.props ? [1, key, beside(o.props.children, false)[0]] : [1, key], false];
     // a client component: its marker is among the nodes, and its record says the rest
@@ -1014,6 +1027,7 @@ export function describer(table: WeakMap<object, BoundaryRef>, React: DescriberR
       return { w, l: Object.create(Object.getPrototypeOf(made), { ...Object.getOwnPropertyDescriptors(made), props: { value: props, enumerable: true } }) };
     }
     if (type === FRAGMENT) {
+      if (!("children" in o.props)) return { w: [1, key], l: v };
       const c = describe(o.props.children, slot, d, calls, looking);
       return { w: [1, key, o.props.children === undefined ? [5] : c.w], l: c.l === o.props.children ? v : h(type, key === 0 ? null : keyed, c.l) };
     }
@@ -1027,7 +1041,6 @@ export function describer(table: WeakMap<object, BoundaryRef>, React: DescriberR
       const inner = crossProps(o.props, slot, componentName(type), (node, s) => describe(node, s, 0, 0, looking));
       const w: unknown[] = [3, key, table.get(type as object), inner.wire ?? 0, inner.slots.length ? inner.slots : 0, inner.els];
       if (!inner.els.length) {
-      if (!("children" in o.props)) return { w: [1, key], l: v };
         w.pop();
         if (!inner.slots.length) {
           w.pop();
