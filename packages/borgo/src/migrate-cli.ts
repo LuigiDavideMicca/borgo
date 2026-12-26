@@ -13,7 +13,7 @@ import { banner, c, g } from "./colors";
 import { GO_MISSING, goBuildEnv, hasGo } from "./go-build";
 
 export const MIGRATE_USAGE =
-  "borgo migrate status | borgo migrate up [--dry-run] [--fail-on <classes>] | borgo migrate check [--json] [--fail-on <classes>] [--try|--no-try] [--offline [--since <file>]] | borgo migrate backup <file> [--json]";
+  "borgo migrate status | borgo migrate up [--dry-run] [--fail-on <classes>] | borgo migrate check [--json] [--fail-on <classes>] [--try|--no-try] [--offline [--since <file>]] | borgo migrate backup <file> [--json] [--restore-into <url|env:NAME> [--source <url|env:NAME>] [--allow-not-empty]]";
 
 // what each subcommand takes: a flag alone, or a flag and its value. The app's
 // binary reads them again and says what a value may be
@@ -21,7 +21,7 @@ const FLAGS: Record<string, { alone: readonly string[]; valued: readonly string[
   status: { alone: [], valued: [], file: false },
   up: { alone: ["--dry-run"], valued: ["--fail-on"], file: false },
   check: { alone: ["--json", "--offline", "--try", "--no-try"], valued: ["--fail-on", "--since"], file: false },
-  backup: { alone: ["--json"], valued: [], file: true },
+  backup: { alone: ["--json", "--allow-not-empty"], valued: ["--restore-into", "--source"], file: true },
 };
 
 export type MigrateArgv = { ok: true; args: string[] } | { ok: false; reason: string };

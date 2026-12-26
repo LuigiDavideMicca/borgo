@@ -21,6 +21,7 @@ describe("borgo migrate", () => {
     [["check", "backup.db"], 'unexpected argument "backup.db"'],
     [["check", "--since"], "--since needs a value"],
     [["backup"], "backup needs the path of a file to write"],
+    [["backup", "a.dump", "--restore-into"], "--restore-into needs a value"],
     [["backup", "a.db", "b.db"], 'unexpected argument "b.db"'],
     [["backup", "--force", "a.db"], 'unknown option "--force"'],
     [["constructor"], 'unknown subcommand "constructor"'],
@@ -37,6 +38,8 @@ describe("borgo migrate", () => {
     expect(parseMigrateArgv(check)).toEqual({ ok: true, args: check });
     expect(parseMigrateArgv(["check", "--try"])).toEqual({ ok: true, args: ["check", "--try"] });
     expect(parseMigrateArgv(["backup", "backups/app.db", "--json"])).toEqual({ ok: true, args: ["backup", "backups/app.db", "--json"] });
+    const restore = ["backup", "app.dump", "--restore-into", "env:RESTORE_CHECK_URL", "--source", "env:DATABASE_URL", "--allow-not-empty"];
+    expect(parseMigrateArgv(restore)).toEqual({ ok: true, args: restore });
   });
 
   test("a machine without go is told so, for migrate and for build, with no stack", async () => {

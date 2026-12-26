@@ -229,10 +229,10 @@ func (m *Migrator) checkCommand(ctx context.Context, args []string, out io.Write
 				class = "could not tell"
 			}
 			if f.Acknowledged != "" {
-				fmt.Fprintf(out, "  %-14s line %d  %s\n    acknowledged in the file: %s\n", class, f.Line, f.Statement, f.Acknowledged)
+				fmt.Fprintf(out, "  %-15s line %d  %s\n    acknowledged in the file: %s\n", class, f.Line, f.Statement, f.Acknowledged)
 				continue
 			}
-			fmt.Fprintf(out, "  %-14s line %d  %s\n    %s\n", class, f.Line, f.Statement, f.Why)
+			fmt.Fprintf(out, "  %-15s line %d  %s\n    %s\n", class, f.Line, f.Statement, f.Why)
 		}
 	}
 	if !opts.Offline {

@@ -39,14 +39,15 @@ The rules, each with the page of the engine's documentation it was checked again
 | `DROP TABLE x` after `INSERT INTO y .. SELECT .. FROM x` and followed in the file by `ALTER TABLE y RENAME TO x` | unknown (the same) | unknown (a rebuild: what the new table keeps is not compared); with no such copy before it, a `DROP TABLE` like any other | sqlite `lang_altertable` §7, the twelve steps |
 | `ALTER TABLE .. DROP [COLUMN]` | destructive, incompatible | destructive, incompatible, blocking | pg `sql-altertable` ("makes it invisible to SQL operations"); sqlite `lang_altertable` §5 ("rewrites its content to purge the data") |
 | `TRUNCATE` | destructive | (no such statement: unknown) | pg `sql-truncate` |
-| `DELETE` with no `WHERE`, or `WHERE` that is `TRUE`/`1`/`1=1` | destructive | destructive | sqlite `lang_delete` ("all records in the table are deleted") |
+| `DELETE`/`UPDATE` with no `WHERE`, or a `WHERE` that names no column | destructive | destructive | sqlite `lang_delete` ("all records in the table are deleted"). Whether a `WHERE` that names a column ever leaves a row out is undecidable from the text, and is not decided |
 | `UPDATE` with no `WHERE` | destructive | destructive | every row is overwritten |
-| `DROP SCHEMA`, `DROP DATABASE`, `DROP MATERIALIZED VIEW` | destructive, incompatible | - | |
+| `DROP SCHEMA`, `DROP DATABASE`, `DROP MATERIALIZED VIEW` | destructive, incompatible | - | pg `sql-dropschema` ("removes schemas from the database"), `sql-dropdatabase` ("deletes the directory containing the data ... cannot be undone"), `sql-dropmaterializedview` |
 | `DROP VIEW` | incompatible | incompatible | |
 | `ALTER TABLE .. RENAME ..` (table, column, constraint), `ALTER .. RENAME` | incompatible | incompatible | pg `sql-altertable`; sqlite `lang_altertable` §2-3 |
 | `ADD COLUMN .. NOT NULL` with no `DEFAULT` | incompatible | incompatible (and SQLite refuses it) | sqlite `lang_altertable` §4 |
-| `ADD COLUMN` with a volatile default, `GENERATED .. STORED`, identity, `serial` | blocking (table rewritten under `ACCESS EXCLUSIVE`) | - | pg `sql-altertable`, Notes |
-| `ADD COLUMN` whose default calls a function the reader does not know | unknown | - | same |
+| `ADD COLUMN` with a default of `clock_timestamp()`, `random()`, `timeofday()`, `currval()`; `GENERATED .. STORED`; identity | blocking (table rewritten under `ACCESS EXCLUSIVE`) | - | pg `sql-altertable`, Notes (names `clock_timestamp()`); pg `xfunc-volatility` ("some examples are `random()`, `currval()`, `timeofday()`") |
+| `ADD COLUMN` with a default of `now()`, `transaction_timestamp()`, `CURRENT_TIMESTAMP` | no class | - | pg `xfunc-volatility` ("the `current_timestamp` family of functions qualify as `STABLE`"), `functions-datetime` (`now()` is `transaction_timestamp()`); `sql-altertable` rewrites only for a volatile default |
+| `ADD COLUMN` whose default calls any other function, or of a `serial` type | unknown | - | no page read says `gen_random_uuid()` or `nextval()` is volatile in so many words, so the reader does not |
 | `ALTER COLUMN .. TYPE` | blocking, unknown (may narrow) | - | pg `sql-altertable`, Notes ("will normally cause the entire table and its indexes to be rewritten") |
 | `ALTER COLUMN .. SET NOT NULL` | blocking, incompatible | - | pg `sql-altertable` ("scanning the entire table") |
 | `ADD [CONSTRAINT] CHECK / FOREIGN KEY` | incompatible; blocking unless `NOT VALID` | - | pg `sql-altertable` ("this potentially-lengthy scan is skipped") |
@@ -115,7 +116,9 @@ The smallest thing that is true. `./app migrate backup <file>`:
 
 It never restores over anything, and prints no connection string. It verifies one backup at one moment: not a schedule, not retention, not that the file is kept somewhere else.
 
-Rejected for now: restoring a Postgres dump into a scratch database the developer names and comparing there. It needs `pg_dump` on the machine of the same major as the server and the URL handed to a child process; it is left out rather than half done.
+As built, second round: with `--restore-into <url or env:NAME>` and `pg_dump`/`pg_restore` on `PATH`, the dump is taken of an exported snapshot, restored into the scratch database the developer names, and compared at that snapshot. The scratch is refused when the servers say it is the source, or when it is not empty. Passwords go to the tools in a 0600 password file (`PGPASSFILE`), which libpq documents as the alternative to `PGPASSWORD`, whose own page warns that an environment can be visible in `ps`.
+
+As built, second round, the gate: a gate on `destructive`, `blocking` or `incompatible` also stops on `unknown`. The first build let `SELECT drop_everything()` through a gate named "destructive" because it had not been read; a statement not read was not found free of anything. `PRAGMA integrity_check` answers "a single row with the value 'ok'" when it finds no errors (sqlite `pragma.html`), which is what the backup requires.
 
 ## Hostile input
 
