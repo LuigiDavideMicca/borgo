@@ -754,12 +754,20 @@ func progressTick(timeout time.Duration) time.Duration {
 // header may still be in net/http's buffer, and a deadline that ended
 // there leaves that writer broken - nothing is sent after it.
 //
-// And on Linux alone, where the late wake is and where sendfile says
-// exactly how many bytes it took before the deadline. On Windows a
-// TransmitFile that a deadline cancels does not: offered again, a download
-// came out short (seen in the test of the slow reader)
+// The file is put back to what really went before the piece is offered
+// again. A deadline already over when the piece is offered makes net's
+// writer leave sendfile for a plain copy, which reads from the file what it
+// then cannot write: the next offer started further on, and the download
+// came out with bytes missing in the middle and short at the end (seen 1
+// time in 50 under load on Linux, 29,696 bytes; and every time on Windows).
+//
+// On Linux alone, where the late wake was measured.
 func (p *progressWriter) sendPiece(below io.ReaderFrom, file *os.File, piece int64) (int64, error) {
 	if p.stream || !p.kernelPiece || !pieceIsOfferedAgain {
+		return below.ReadFrom(&io.LimitedReader{R: file, N: piece})
+	}
+	start, err := file.Seek(0, io.SeekCurrent)
+	if err != nil {
 		return below.ReadFrom(&io.LimitedReader{R: file, N: piece})
 	}
 	end := time.Now().Add(p.timeout)
@@ -772,6 +780,9 @@ func (p *progressWriter) sendPiece(below io.ReaderFrom, file *os.File, piece int
 		n, err := below.ReadFrom(&io.LimitedReader{R: file, N: piece - sent})
 		sent += n
 		if err == nil || sent >= piece || !errors.Is(err, os.ErrDeadlineExceeded) || !time.Now().Before(end) {
+			return sent, err
+		}
+		if _, seekErr := file.Seek(start+sent, io.SeekStart); seekErr != nil {
 			return sent, err
 		}
 	}

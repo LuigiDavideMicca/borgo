@@ -461,3 +461,73 @@ func TestAPieceThatWaitsIsOfferedAgainBetweenTenMillisecondsAndAQuarterSecond(t 
 		}
 	}
 }
+
+// tookAndFailed is a writer underneath that behaves as net's does when the
+// deadline is over before the piece is offered: it reads from the file what
+// it then does not write, and says the deadline ended
+type tookAndFailed struct {
+	out   bytes.Buffer
+	calls int
+}
+
+func (w *tookAndFailed) ReadFrom(src io.Reader) (int64, error) {
+	w.calls++
+	switch w.calls {
+	case 1: // everything read, nothing written
+		io.Copy(io.Discard, src)
+		return 0, os.ErrDeadlineExceeded
+	case 2: // a part written, the rest read and lost
+		n, _ := io.CopyN(&w.out, src, 1000)
+		io.Copy(io.Discard, src)
+		return n, os.ErrDeadlineExceeded
+	}
+	return io.Copy(&w.out, src)
+}
+
+// a piece offered again starts where the bytes that really went end: what
+// the writer underneath read from the file and did not send is not skipped
+func TestAPieceOfferedAgainSkipsNoByteOfTheFile(t *testing.T) {
+	defer func(was bool) { pieceIsOfferedAgain = was }(pieceIsOfferedAgain)
+	pieceIsOfferedAgain = true
+	content := make([]byte, 3*progressPiece)
+	for i := range content {
+		content[i] = byte(i*31 + i>>9)
+	}
+	name := filepath.Join(t.TempDir(), "piece.bin")
+	if err := os.WriteFile(name, content, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	file, err := os.Open(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	const from = progressPiece + 123
+	if _, err := file.Seek(from, io.SeekStart); err != nil {
+		t.Fatal(err)
+	}
+	p := &progressWriter{rc: http.NewResponseController(httptest.NewRecorder()), timeout: time.Minute, kernelPiece: true}
+	below := &tookAndFailed{}
+	n, err := p.sendPiece(below, file, progressPiece)
+	if err != nil || n != progressPiece {
+		t.Fatalf("the piece: %d bytes, %v", n, err)
+	}
+	if below.calls != 3 {
+		t.Errorf("offered %d times, want 3", below.calls)
+	}
+	if !bytes.Equal(below.out.Bytes(), content[from:from+progressPiece]) {
+		t.Errorf("the bytes that went are not the piece of the file: %d bytes, the first difference at %d", below.out.Len(), firstDifference(below.out.Bytes(), content[from:from+progressPiece]))
+	}
+	if at, _ := file.Seek(0, io.SeekCurrent); at != from+progressPiece {
+		t.Errorf("the file is left at %d, want %d", at, from+progressPiece)
+	}
+}
+
+func firstDifference(a, b []byte) int {
+	for i := 0; i < len(a) && i < len(b); i++ {
+		if a[i] != b[i] {
+			return i
+		}
+	}
+	return min(len(a), len(b))
+}
