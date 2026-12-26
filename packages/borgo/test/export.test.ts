@@ -1053,7 +1053,7 @@ describe("an export and a render that completed as a failure", () => {
       const dir = mkdtempSync(join(APP_HOST, "borgo-errored-"));
       const run = () => Bun.spawnSync([process.execPath, CLI, "export"], { cwd: dir, env: { ...process.env, BORGO_RELOAD: "1", BORGO_HOST: "127.0.0.1" }, stdout: "pipe", stderr: "pipe" });
       try {
-        mkdirSync(join(dir, "pages/board/@side"), { recursive: true });
+        mkdirSync(join(dir, "pages/board/(@side)"), { recursive: true });
         cpSync(join(APP_HOST, "index.html"), join(dir, "index.html"));
         writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "errored-scratch", private: true }));
         writeFileSync(join(dir, "style.scss"), "body { color: #3d2f24; }\n");
@@ -1088,7 +1088,7 @@ export default function Board({ children, side }: LayoutProps<() => {}, "side">)
 `);
         writeFileSync(join(dir, "pages/board/index.tsx"), "export const prerender = true;\nexport default () => <h1>board</h1>;\n");
         writeFileSync(
-          join(dir, "pages/board/@side/default.tsx"),
+          join(dir, "pages/board/(@side)/default.tsx"),
           `export async function loader() {
   throw new Error("the side service is down");
 }
@@ -1106,7 +1106,7 @@ export default () => <p>side</p>;
         const second = run();
         const then = second.stdout.toString() + second.stderr.toString();
         expect(second.exitCode).toBe(1);
-        expect(then).toContain("rendered with a failure (the slot @side failed to load): a page is not exported as it failed");
+        expect(then).toContain("rendered with a failure (the slot (@side) failed to load): a page is not exported as it failed");
         // and the export before it is still the one published
         expect(existsSync(join(dir, "dist/site/board/index.html"))).toBe(false);
         expect(readFileSync(join(dir, "dist/site/index.html"), "utf8")).toContain("loading the map");

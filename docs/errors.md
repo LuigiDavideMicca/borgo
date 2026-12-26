@@ -92,11 +92,11 @@ Two page files are the page of one address because a folder in parentheses is a 
 
 ## BORGO_E4005
 
-A folder of `pages/` whose name starts with `@` is a slot of the layout beside it, and this one is not what a slot can be: no `_layout.tsx` beside it, a name that is no prop name or is `children`, a slot, a layout or an error page inside it, no page for a route and no `default.tsx`, two files for one place, or a slot page that exports what only a page may. The message names the file and the case. For pages at the address 1.x gave the folder, rename it so that its name does not start with `@`. [Pages and routing](pages-and-routing.md).
+A folder of `pages/` named `(@name)` is a slot of the layout beside it, and this one is not what a slot can be: no `_layout.tsx` beside it, a name that is no prop name or is `children`, a slot, a layout or an error page inside it, no page for a route and no `default.tsx`, two files for one place, or a slot page that exports what only a page may. The message names the file and the case. A folder that is a segment of an address is spelled without the parentheses: `pages/@luigi/` is `/@luigi`. [Pages and routing](pages-and-routing.md).
 
 ## BORGO_E4006
 
-An interceptor - `(.)name` or `(..)name` in a slot - is not written where, or for what, one can stand: the marker is not the first thing in the slot, `(...)` is used, `(..)` goes above `pages/`, no page has the address it intercepts, two files intercept one page in one slot, or the page it intercepts says `hydrate = false`. The message names the file and the case. [Pages and routing](pages-and-routing.md).
+An interceptor - `(.)name` or `(..)name` in a slot - is not written where, or for what, one can stand: the marker is not the first thing in the slot, `(...)` is used, `(..)` goes above `pages/`, no page has the address it intercepts, two files intercept one page in one slot, the page it intercepts says `hydrate = false`, or it is in a folder `@name` - a slot written without its parentheses, which is a segment of an address: rename the folder to `(@name)`. The message names the file and the case. [Pages and routing](pages-and-routing.md).
 
 ## BORGO_E4007
 
@@ -264,7 +264,7 @@ A folder of `pages/` is in parentheses. A note: since 2.0 it is a route group, a
 
 ## BORGO_E6022
 
-A folder of `pages/` starts with `@`. A note: since 2.0 it is a slot of the layout beside it and no part of an address. `bunx borgo doctor` names the folders; rename one that was meant as a segment. [borgo doctor](dev-experience.md#borgo-doctor).
+A folder of `pages/` is named `(@name)`. A note: since 2.0 it is a slot of the layout beside it and no part of an address. `bunx borgo doctor` names the folders; rename one that was meant as a segment. [borgo doctor](dev-experience.md#borgo-doctor).
 
 ## BORGO_E6023
 

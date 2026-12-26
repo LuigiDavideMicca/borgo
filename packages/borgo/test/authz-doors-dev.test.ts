@@ -145,7 +145,7 @@ describe.skipIf(!able)("under borgo dev, no door opens and no source is shown to
           await closed(caller, area, "action, enhanced", path, behind(area), { method: "POST", body: form(), headers: { Accept: "application/json", "X-Borgo-Action": "1" } });
         }
         for (const path of [`/og/${area}/7.png`, `/og/${area}.png`]) await closed(caller, area, "card", path, behind(area));
-        for (const path of [`/${area}/none/such`, `${page}/more`, `/${area}/none/such?__borgo=props`, `/${area}/@side`, `/${area}/@modal/(..)open/1`]) {
+        for (const path of [`/${area}/none/such`, `${page}/more`, `/${area}/none/such?__borgo=props`, `/${area}/(@side)`, `/${area}/(@modal)/(..)open/1`]) {
           await closed(caller, area, "no page", path, behind(area));
         }
         for (const from of FROM_OUTSIDE(area)) {

@@ -135,7 +135,7 @@ test.describe("slots", () => {
     expect(html).toContain("<h1>Dashboard</h1>");
     expect(html).toMatch(/activity: (<!-- -->)?deploy, signup/);
     expect(html).toMatch(/team: (<!-- -->)?3(<!-- -->)? online/);
-    expect((await fetch(base + "/dashboard/@activity")).status).toBe(404);
+    expect((await fetch(base + "/dashboard/(@activity)")).status).toBe(404);
     expect((await fetch(base + "/dashboard/default")).status).toBe(404);
   });
 
@@ -216,9 +216,10 @@ test.describe("slots", () => {
     expect(bundles.length).toBeGreaterThan(0);
     for (const name of bundles) expect(readFileSync(join(assets, name), "utf8")).not.toContain("ACTIVITY_LOADER_ONLY_e2e");
     const table = run(["bun", cli, "routes"], dir);
-    expect(table).toMatch(/\/dashboard\s+pages\/dashboard\/index\.tsx.*pages\/dashboard\/_layout\.tsx \(@activity: index\.tsx, @team: default\.tsx\)/);
+    expect(table).toMatch(/\/dashboard\s+pages\/dashboard\/index\.tsx.*pages\/dashboard\/_layout\.tsx \[\(@activity\)\/index\.tsx, \(@team\)\/default\.tsx\]/);
     expect(table).toMatch(/\/cart\s+pages\/\(shop\)\/cart\.tsx/);
     expect(table).toMatch(/\/account\s.*pages\/account\/_layout\.tsx guard/);
+    expect(table).not.toContain("/dashboard/(@");
     expect(table).not.toContain("/dashboard/@");
   });
 });
@@ -365,7 +366,7 @@ test.describe("a page shown over the page one came from", () => {
   });
 
   test("borgo routes and the bundle: no address of its own", async () => {
-    expect((await fetch(base + "/photos/@modal/default")).status).toBe(404);
+    expect((await fetch(base + "/photos/(@modal)/default")).status).toBe(404);
     const table = run(["bun", cli, "routes"], dir);
     expect(table).not.toContain("(.)");
     expect(table).toMatch(/\/photos\/:id\s+pages\/photos\/\[id\]\.tsx/);

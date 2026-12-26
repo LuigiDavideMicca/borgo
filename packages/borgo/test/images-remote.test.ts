@@ -10,11 +10,16 @@ import { join } from "node:path";
 import { checkImagesConfig, defineImages, resolveRuntimeImages, runtimeImagesFile } from "../src/images-config";
 import { parseRemoteSrc, remotePatternMatches, remoteSourceRefusal, resolveRemoteImages, resolveRemotePattern, type ResolvedRemotePattern } from "../src/images-remote";
 import { Image, runtimeImageUrl, runtimeSourceRefusal } from "../src/images";
-import { registerCsrf, registerImageRuntime } from "../src/internal";
+import { registerCsrf, registerImageRemote, registerImageRuntime } from "../src/internal";
 import { ERRORS } from "../src/errors";
 
 registerCsrf({ createElement, createContext, useContext, useSyncExternalStore, Fragment, preload });
 afterEach(() => registerImageRuntime(null));
+// as the server registers what the build wrote: the widths and formats, then the other sites of the same value
+const register = (value: unknown) => {
+  registerImageRuntime(value);
+  registerImageRemote(value);
+};
 
 const vectors = JSON.parse(readFileSync(join(import.meta.dir, "../../../testdata/image-remote-src.json"), "utf8")) as {
   taken: string[];
@@ -137,10 +142,10 @@ describe("<Image src> of another site", () => {
     expect(remoteSourceRefusal("https://media.example.com/uploads/a.jpg", [])).toContain("BORGO_E4101");
   });
   test("runtimeSourceRefusal reads the list the build registered", () => {
-    registerImageRuntime({ widths: [64], formats: [] });
+    register({ widths: [64], formats: [] });
     expect(runtimeSourceRefusal("https://media.example.com/uploads/a.jpg")).toContain("lists none");
     expect(runtimeSourceRefusal("HTTPS://media.example.com/uploads/a.jpg")).not.toBeNull();
-    registerImageRuntime({ widths: [64], formats: [], remote: patterns });
+    register({ widths: [64], formats: [], remote: patterns });
     expect(runtimeSourceRefusal("https://media.example.com/uploads/a.jpg")).toBeNull();
     expect(runtimeSourceRefusal("https://evil.example/uploads/a.jpg")).toContain("does not list");
     expect(runtimeSourceRefusal("/photos/a.jpg")).toBeNull();
@@ -148,7 +153,7 @@ describe("<Image src> of another site", () => {
       expect(runtimeSourceRefusal(src), src).not.toBeNull();
     }
     // a list that is not one registers nothing
-    registerImageRuntime({ widths: [64], formats: [], remote: [{ hostname: 7 }, "https://x"] });
+    register({ widths: [64], formats: [], remote: [{ hostname: 7 }, "https://x"] });
     expect(runtimeSourceRefusal("https://media.example.com/uploads/a.jpg")).toContain("lists none");
     registerImageRuntime(null);
   });
@@ -157,7 +162,7 @@ describe("<Image src> of another site", () => {
 describe("<Image> renders a picture of another site through /_image", () => {
   const remote = [{ protocol: "https" as const, hostname: "media.example.com", port: 0, pathname: "/uploads/", query: false }];
   test("every address of the picture is the front's own: the other site is never in the page", () => {
-    registerImageRuntime({ widths: [320, 640], formats: ["webp"], remote });
+    register({ widths: [320, 640], formats: ["webp"], remote });
     const html = renderToString(createElement(Image, { src: "https://media.example.com/uploads/a.jpg", alt: "A", width: 600, height: 400, sizes: "100vw" }));
     expect(html).toContain("/_image?src=https%3A%2F%2Fmedia.example.com%2Fuploads%2Fa.jpg&amp;w=320&amp;f=webp 320w");
     expect(html).toContain("/_image?src=https%3A%2F%2Fmedia.example.com%2Fuploads%2Fa.jpg&amp;w=640 640w");
@@ -167,14 +172,14 @@ describe("<Image> renders a picture of another site through /_image", () => {
     expect(html).not.toContain('"https://media.example.com');
   });
   test("an address off the list fails the render, by its code", () => {
-    registerImageRuntime({ widths: [320], formats: [], remote });
+    register({ widths: [320], formats: [], remote });
     expect(() => renderToString(createElement(Image, { src: "https://evil.example/a.jpg", alt: "", width: 10, height: 10 }))).toThrow(/BORGO_E4101/);
     expect(() => renderToString(createElement(Image, { src: "https://media.example.com/uploads/../a.jpg", alt: "", width: 10, height: 10 }))).toThrow(/BORGO_E4101/);
-    registerImageRuntime({ widths: [320], formats: [] });
+    register({ widths: [320], formats: [] });
     expect(() => renderToString(createElement(Image, { src: "https://media.example.com/uploads/a.jpg", alt: "", width: 10, height: 10 }))).toThrow(/runtime\.remote/);
   });
   test("width and height are required, as for every picture the build never saw", () => {
-    registerImageRuntime({ widths: [320], formats: [], remote });
+    register({ widths: [320], formats: [], remote });
     expect(() => renderToString(createElement(Image, { src: "https://media.example.com/uploads/a.jpg", alt: "" }))).toThrow(/width and height/);
   });
 });

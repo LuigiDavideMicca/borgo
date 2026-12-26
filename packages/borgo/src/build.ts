@@ -43,7 +43,7 @@ import { checkImagesConfig, resolveRuntimeImages, runtimeImagesFile, type Images
 import { buildContent, contentImages, readContentFolders } from "./content-run";
 import { localizeRoutes, patternToKey, type LocalizedRoute } from "./localized";
 import { field } from "./forms";
-import { compareRoutes, filePathToPattern, isRouteGroup, isSlotFolder, patternRefusal, SLOT_FOLDER, routeGroups, slotFolder, slotFolderName, withoutGroups } from "./router";
+import { compareRoutes, filePathToPattern, isRouteGroup, isSlotFolder, patternRefusal, routeGroups, slotFolder, slotFolderName, unwrappedSlotName, withoutGroups } from "./router";
 import { exitOnSignals, type AssetNames } from "./util";
 import {
   ClientBundleFailed,
@@ -150,7 +150,7 @@ export function refuseUnroutable(pages: Array<{ pattern: string; file: string }>
 }
 
 // (2.0) The slots of the layouts, read from the files of pages/: a folder
-// @name/ beside a _layout.tsx is a slot of that layout, and its files are
+// (@name)/ beside a _layout.tsx is a slot of that layout, and its files are
 // slot pages, not pages. Which slot page a route shows is decided here, at
 // build, by one rule: the file at the page's own place under the layout,
 // route groups left out of both sides; else the slot's default.tsx; else the
@@ -196,6 +196,19 @@ export function planSlots(files: readonly string[]): SlotPlan {
     if (!isSlotFile(file) && !file.split("/").pop()!.startsWith("_")) pageAt.set(withoutGroups(file), file);
   }
   const problems: string[] = [];
+  // @modal/ without its parentheses is a folder of an address, whatever its
+  // name: /@luigi is a page. An interceptor is what no address has and only a
+  // slot holds, so one inside it says a slot was meant
+  for (const file of files.filter((f) => !isSlotFile(f)).sort()) {
+    const parts = file.split("/");
+    const at = parts.findIndex((part, i) => i < parts.length - 1 && unwrappedSlotName(part) !== null);
+    if (at < 0 || !parts.slice(at + 1).some((part) => /^\(\.+\)/.test(part) && !isRouteGroup(part))) continue;
+    const dir = parts.slice(0, at).join("/");
+    const beside = `pages/${dir ? dir + "/" : ""}`;
+    problems.push(
+      `pages/${file}: (.) and (..) are read in a slot, and ${beside}${parts[at]}/ is a folder of the address /${[...routeSegments(dir), parts[at]].join("/")} - a slot's folder is in parentheses: rename it to ${beside}${slotFolder(unwrappedSlotName(parts[at]!)!)}/ [BORGO_E4006]`,
+    );
+  }
   for (const file of files.filter(isSlotFile).sort()) {
     const parts = file.split("/");
     const at = parts.findIndex((part, i) => i < parts.length - 1 && isSlotFolder(part));
@@ -229,7 +242,7 @@ export function planSlots(files: readonly string[]): SlotPlan {
     }
     if (!layoutDirs.has(dir)) {
       problems.push(
-        `${where} is a slot of pages/${dir ? dir + "/" : ""}_layout.tsx, and there is no such file - since 2.0 a folder of pages/ whose name starts with ${SLOT_FOLDER.before} is a slot of the layout beside it, and no part of an address. For a slot, add the layout. For pages at /${[...routeSegments(dir), folder].join("/")}/... as 1.x routed them, rename the folder so that its name does not start with ${SLOT_FOLDER.before} and send the old addresses there from redirects.ts; one page keeps the address as a file, pages/${dir ? dir + "/" : ""}${folder}.tsx [BORGO_E4005]`,
+        `${where} is a slot of pages/${dir ? dir + "/" : ""}_layout.tsx, and there is no such file - a folder of pages/ named ${slotFolder("name")} is a slot of the layout beside it, and no part of an address. For a slot, add the layout. For pages at /${[...routeSegments(dir), `@${name}`].join("/")}/..., name the folder @${name}, without the parentheses [BORGO_E4005]`,
       );
       continue;
     }
@@ -315,13 +328,34 @@ export function planSlots(files: readonly string[]): SlotPlan {
             if (byPlace.has(placeIn(dir, file)) || byPlace.has("default.tsx")) continue;
             const where = `pages/${dir ? dir + "/" : ""}${slotFolder(name)}/`;
             throw new Error(
-              `${where} has no page for pages/${file} and no default.tsx - add one of the two: ${where}default.tsx is what the slot shows wherever it has no page of its own, and \`export default () => null\` is a slot that shows nothing. (Since 2.0 a folder of pages/ whose name starts with ${SLOT_FOLDER.before} is a slot of the layout beside it and no part of an address: for pages at /${slotFolder(name)}/... as 1.x routed them, rename the folder and send the old addresses there from redirects.ts.) [BORGO_E4005]`,
+              `${where} has no page for pages/${file} and no default.tsx - add one of the two: ${where}default.tsx is what the slot shows wherever it has no page of its own, and \`export default () => null\` is a slot that shows nothing. (A folder of pages/ named ${slotFolder("name")} is a slot of the layout beside it and no part of an address: for pages at an address, name the folder @${name}, without the parentheses.) [BORGO_E4005]`,
             );
           }
         }
       }
     },
   };
+}
+
+// A default.tsx is the one file a slot must have and a page seldom is: in a
+// folder @name beside a layout it is most likely a slot written without its
+// parentheses. It is a page - /@luigi/default may be meant - so the build says
+// it and goes on. One line for each such folder
+export function slotLookalikes(files: readonly string[]): string[] {
+  const said: string[] = [];
+  for (const file of [...files].sort()) {
+    const parts = file.split("/");
+    const folder = parts[parts.length - 2];
+    const name = folder === undefined ? null : unwrappedSlotName(folder);
+    if (name === null || parts[parts.length - 1] !== "default.tsx" || parts.slice(0, -2).some(isSlotFolder)) continue;
+    const dir = parts.slice(0, -2).join("/");
+    const beside = `pages/${dir ? dir + "/" : ""}`;
+    if (!files.includes(`${dir ? dir + "/" : ""}_layout.tsx`)) continue;
+    said.push(
+      `pages/${file} is the page of ${filePathToPattern(file)}: a folder that starts with @ is a segment of the address. If a slot of ${beside}_layout.tsx is meant, name the folder ${beside}${slotFolder(name)}/`,
+    );
+  }
+  return said;
 }
 
 // the segments a folder of pages/ adds to an address: its route groups left out
@@ -1265,7 +1299,7 @@ export async function generateManifest(dev = false, imagesConfig?: Promise<Image
 
   // a full basename: `endsWith("_layout.tsx")` made pages/post_layout.tsx a
   // phantom layout importing "../pages/post/_layout"
-  // (2.0) the folders @name/ are the layouts' slots: their files are no pages
+  // (2.0) the folders (@name)/ are the layouts' slots: their files are no pages
   const slotPlan = planSlots(files);
   const layoutDirs = files
     .filter((f) => !slotPlan.isSlotFile(f) && (f === "_layout.tsx" || f.endsWith("/_layout.tsx")))
@@ -1293,6 +1327,7 @@ export async function generateManifest(dev = false, imagesConfig?: Promise<Image
     .map((file) => ({ file, pattern: filePathToPattern(file) }))
     .sort((a, b) => compareRoutes(a.pattern, b.pattern));
   refuseUnroutable(pageFiles);
+  for (const note of slotLookalikes(files)) console.warn(`  ${c.terracotta(g.change)} ${note}`);
   refuseGroupAddresses(files, sources);
 
   // i18n.ts names the languages: every page under pages/[lang]/ becomes one
@@ -1569,26 +1604,39 @@ export async function generateManifest(dev = false, imagesConfig?: Promise<Image
   const themeImport = themeClient ? ['import { configureTheme } from "borgo-framework/internal";'] : [];
   const themeLines = themeClient ? [`configureTheme(${JSON.stringify(themeClient)});`] : [];
 
+  // (2.0) what only some apps use is asked for only by their entries, so that
+  // a page of an app without it downloads none of its code: the slots and the
+  // intercepted navigations (with slotsDefine, which folds them out of the
+  // runtime), and the list of other sites an <Image> may name
+  const slots = clientSlotFiles.size > 0;
+  const remoteImages = !!imagesForPages && "remote" in imagesForPages;
+  const remoteImport = remoteImages ? ['import { registerImageRemote } from "borgo-framework/internal";'] : [];
+  // nothing is registered where images.ts turns no runtime images on: what
+  // reads the registry finds none either way, and the import above the call
+  // is then one the bundler drops with what it names
+  const imageLines = [...(imagesForPages ? ["registerImageRuntime(imagesRuntime);"] : []), ...(remoteImages ? ["registerImageRemote(imagesRuntime);"] : [])];
+
   // react is imported from inside the app and handed to the runtime, so a
   // linked borgo checkout never brings a second copy into the bundle
   const entry = [
     "// generated by borgo - do not edit",
     ...(dev ? ['import "./refresh";'] : []),
-    'import { Component, Fragment, Suspense, createContext, createElement, useContext, useSyncExternalStore } from "react";',
+    `import { Component, Fragment, ${slots ? "Suspense, " : ""}createContext, createElement, useContext, useSyncExternalStore } from "react";`,
     'import { flushSync, preload } from "react-dom";',
     'import { hydrateRoot } from "react-dom/client";',
     'import { registerCsrf, registerImageRuntime, registerIslands } from "borgo-framework/internal";',
+    ...remoteImport,
     ...themeImport,
     'import { mount } from "borgo-framework/runtime";',
     'import { routes, notFound } from "./client-routes.gen";',
     'import { islands } from "./islands.gen";',
     'import { imagesRuntime } from "./images-runtime.gen";',
     "",
-    "registerImageRuntime(imagesRuntime);",
+    ...imageLines,
     "registerIslands(islands, createElement);",
     "registerCsrf({ createElement, createContext, useContext, useSyncExternalStore, Fragment, preload });",
     ...themeLines,
-    `mount({ createElement, hydrateRoot, Component, Suspense, routes, notFound, flushSync${trailingSlash === "always" ? ", trailingSlash: true" : ""} });`,
+    `mount({ createElement, hydrateRoot, Component, ${slots ? "Suspense, " : ""}routes, notFound, flushSync${trailingSlash === "always" ? ", trailingSlash: true" : ""} });`,
     "",
   ].join("\n");
   await writeIfChanged(`${genDir}/client.tsx`, entry);
@@ -1600,12 +1648,13 @@ export async function generateManifest(dev = false, imagesConfig?: Promise<Image
     'import { preload } from "react-dom";',
     'import { hydrateRoot } from "react-dom/client";',
     'import { registerCsrf, registerImageRuntime, registerIslands } from "borgo-framework/internal";',
+    ...remoteImport,
     ...themeImport,
     'import { mountIslands } from "borgo-framework/runtime";',
     'import { islands } from "./islands.gen";',
     'import { imagesRuntime } from "./images-runtime.gen";',
     "",
-    "registerImageRuntime(imagesRuntime);",
+    ...imageLines,
     "registerIslands(islands, createElement);",
     "registerCsrf({ createElement, createContext, useContext, useSyncExternalStore, Fragment, preload });",
     ...themeLines,
@@ -1614,7 +1663,7 @@ export async function generateManifest(dev = false, imagesConfig?: Promise<Image
   ].join("\n");
   await writeIfChanged(`${genDir}/islands-client.tsx`, islandsEntry);
 
-  return { hasIslands: islandFiles.length > 0, pwa, theme };
+  return { hasIslands: islandFiles.length > 0, pwa, theme, slots };
 }
 
 export type Asset = { path: string; kind: "entry-point" | "chunk" | string; size: number };
@@ -2224,6 +2273,15 @@ export function buildDefine(dev: boolean, env: NodeJS.ProcessEnv = process.env):
   };
 }
 
+// (2.0) The slots of the layouts and the navigations they intercept are the
+// browser's code only in an app that has them: for an app none of whose
+// hydrated pages is under a layout with a slot, the question the runtime asks
+// (mount.ts, __BORGO_SLOTS__) is answered here, and the bundler drops every
+// branch behind it. An app that has them is answered too, so that the question
+// itself is no code in its bundle; unanswered - a bundle made by hand - it is
+// asked in the browser, and is true
+export const slotsDefine = (slots: boolean): Record<string, string> => ({ "globalThis.__BORGO_SLOTS__": slots ? "true" : "false" });
+
 // bun reports file and position separately, and sometimes not at all
 export function formatBuildLog(log: unknown): string {
   const message = log instanceof Error ? log.message : String(log);
@@ -2495,7 +2553,7 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
   const imagesRead = ahead(readImagesConfig());
   const fontsRead = ahead(readFonts());
   const contentRead = ahead(readContentFolders());
-  const { hasIslands, pwa, theme } = await generateManifest(dev, imagesRead);
+  const { hasIslands, pwa, theme, slots } = await generateManifest(dev, imagesRead);
   const lastNames = readAssetNames();
   // sass starts a process and loads itself: beside the fonts, the images and
   // the content, which ask nothing of it
@@ -2543,6 +2601,7 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
       : null;
   const define = {
     ...buildDefine(dev),
+    ...slotsDefine(slots),
     ...clientEnvDefine(appEnv.metas),
     // theme.ts for the browser (settingsOf), in the pages' bundle and in client/'s
     ...(theme ? { "globalThis.__BORGO_THEME__": JSON.stringify({ default: theme.default, themes: theme.themes, axes: theme.axes }) } : {}),

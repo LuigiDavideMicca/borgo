@@ -14,7 +14,7 @@ import { createServer } from "node:net";
 import { dirname, join } from "node:path";
 import { banner, c, g } from "./colors";
 import { patternToKey } from "./localized";
-import { filePathToPattern, isSlotFolder, routeGroups, SLOT_FOLDER } from "./router";
+import { filePathToPattern, isRouteGroup, isSlotFolder, routeGroups, slotFolder } from "./router";
 
 // info: bad news worth printing that is not a broken environment; never counts
 // towards the exit code, never renders red
@@ -887,7 +887,7 @@ export function checkRouteGroups(d: DoctorEnv): Check | null {
   };
 }
 
-// 2.0 gave a folder of pages/ whose name starts with @ a meaning: a slot of
+// 2.0 gave a folder of pages/ named (@name) a meaning: a slot of
 // the layout beside it. The build refuses one beside no layout, and one that
 // has no page for a route; an app whose 1.x folder happens to pass both builds
 // with the address gone, so the folders are named here, as a note
@@ -901,12 +901,12 @@ export function checkSlots(d: DoctorEnv): Check | null {
   }
   if (!folders.size) return null;
   const all = [...folders].sort();
-  const old = "/" + all[0]!.split("/").filter((folder) => !/^\([^()]+\)$/.test(folder)).join("/");
+  const old = "/" + all[0]!.split("/").filter((folder) => !isRouteGroup(folder)).join("/");
   return {
     name: "slots",
     ok: true,
     info: true,
-    detail: `${all.map((folder) => `pages/${folder}/`).join(" and ")} ${all.length === 1 ? "is a slot" : "are slots"}: since 2.0 a folder of pages/ whose name starts with ${SLOT_FOLDER.before} is a prop of the layout beside it and no part of an address - ${old} is no page`,
+    detail: `${all.map((folder) => `pages/${folder}/`).join(" and ")} ${all.length === 1 ? "is a slot" : "are slots"}: since 2.0 a folder of pages/ named ${slotFolder("name")} is a prop of the layout beside it and no part of an address - ${old} is no page`,
   };
 }
 

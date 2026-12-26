@@ -12,37 +12,37 @@ Two things an app with a frame around its pages cannot say today.
 
 Next.js answers the two with parallel routes (`@slot`) and intercepting routes (`(.)segment`). SvelteKit, React Router and TanStack answer the first with named outlets or nothing, and the second with "shallow routing" (`pushState` with page state). The Next conventions are the ones people arrive knowing, so the names are kept where the meaning is the same, and the parts of Next's model that exist to serve its own router — `default.js` being consulted on some navigations and not others, the "soft navigation keeps the last matched slot" rule — are replaced by one rule that is the same on a full load and on a navigation.
 
-## Parallel slots: `@name/`
+## Parallel slots: `(@name)/`
 
 ### The convention
 
-A folder whose name starts with `@`, beside a `_layout.tsx`, is a **slot** of that layout. Like a route group it is no segment of any address. Inside, it mirrors the pages of the layout's folder:
+A folder named `(@name)`, beside a `_layout.tsx`, is a **slot** of that layout. Like a route group it is no segment of any address. Inside, it mirrors the pages of the layout's folder:
 
 ```
 pages/dashboard/
   _layout.tsx                 function Layout({ children, activity, team })
   index.tsx                   /dashboard
   reports.tsx                 /dashboard/reports
-  @activity/
+  (@activity)/
     index.tsx                 what `activity` is at /dashboard
     default.tsx               what `activity` is at every other address under the layout
-  @team/
+  (@team)/
     default.tsx               what `team` is everywhere under the layout
 ```
 
-A file in a slot is a **slot page**: a module with a default component, and optionally `loader`, `ErrorBoundary` and `Loading`. It is not a route: it has no address, no `head`, no `action`, no `hydrate`, `revalidate`, `prerender`, `guard`, `csp` or `scripts` export, and the build refuses each of those in a slot page by name (`pages/dashboard/@activity/index.tsx exports revalidate: a slot is part of the page it is shown with, and is kept, exported and guarded with it`).
+A file in a slot is a **slot page**: a module with a default component, and optionally `loader`, `ErrorBoundary` and `Loading`. It is not a route: it has no address, no `head`, no `action`, no `hydrate`, `revalidate`, `prerender`, `guard`, `csp` or `scripts` export, and the build refuses each of those in a slot page by name (`pages/dashboard/(@activity)/index.tsx exports revalidate: a slot is part of the page it is shown with, and is kept, exported and guarded with it`).
 
 ### Which slot page is shown: one rule
 
-For a route whose page file is `F`, under a layout in folder `D` with a slot `@name`:
+For a route whose page file is `F`, under a layout in folder `D` with a slot `(@name)`:
 
-1. the file of `D/@name/` at the same path `F` has under `D`, route groups left out of both sides (`pages/dashboard/reports.tsx` ↔ `pages/dashboard/@activity/reports.tsx`; a `[param]` or catch-all file matches the file of the same name);
-2. else `D/@name/default.tsx`;
-3. else the build stops: `pages/dashboard/@activity/ has no page for /dashboard/reports and no default.tsx - add one of the two (a default.tsx that renders nothing is export default () => null)`.
+1. the file of `D/(@name)/` at the same path `F` has under `D`, route groups left out of both sides (`pages/dashboard/reports.tsx` ↔ `pages/dashboard/(@activity)/reports.tsx`; a `[param]` or catch-all file matches the file of the same name);
+2. else `D/(@name)/default.tsx`;
+3. else the build stops: `pages/dashboard/(@activity)/ has no page for /dashboard/reports and no default.tsx - add one of the two (a default.tsx that renders nothing is export default () => null)`.
 
 The choice is made **at build**, per route, and written into the two route tables. There is no rule at run time, so there is no difference between a full load and a client navigation, which is the part of Next's model people trip on. A slot that should show nothing somewhere says so with a `default.tsx` that returns `null`.
 
-Slots nest the way layouts nest: a slot belongs to the layout of its folder, and a route has the slots of every layout in its chain. A slot folder may hold route groups. It may not hold a `_layout.tsx`, a `@slot` of its own, `_404.tsx` or `_500.tsx` (build errors, each naming the file): a slot page that needs a frame composes it as a component. This is the deliberate limit on "nested slots" — nesting is by layouts, each with its own slots, not slots inside slots.
+Slots nest the way layouts nest: a slot belongs to the layout of its folder, and a route has the slots of every layout in its chain. A slot folder may hold route groups. It may not hold a `_layout.tsx`, a `(@slot)` of its own, `_404.tsx` or `_500.tsx` (build errors, each naming the file): a slot page that needs a frame composes it as a component. This is the deliberate limit on "nested slots" — nesting is by layouts, each with its own slots, not slots inside slots.
 
 ### What the layout receives
 
@@ -61,7 +61,7 @@ export default function Layout({ children, activity, team }: LayoutProps<typeof 
 }
 ```
 
-`LayoutProps` takes the slot names as a second type parameter (`ReactNode` each). A slot named `children`, a name that is not an identifier (`@my-slot`), and a slot whose name is a key the layout's own loader returns at run time are refused — the first two at build, the third when the loader answers, by the same rule that keeps `borgo:layouts` out of a loader's reach.
+`LayoutProps` takes the slot names as a second type parameter (`ReactNode` each). A slot named `children`, a name that is not an identifier (`(@my-slot)`), and a slot whose name is a key the layout's own loader returns at run time are refused — the first two at build, the third when the loader answers, by the same rule that keeps `borgo:layouts` out of a loader's reach.
 
 ### Data, loading and error states
 
@@ -73,7 +73,7 @@ export default function Layout({ children, activity, team }: LayoutProps<typeof 
 ### How it maps onto what exists
 
 - **The Go front: unaware.** A slot adds no address. The patterns handed over at boot are unchanged; nothing in Go reads a slot.
-- **The route tables.** `routes.gen.tsx` and `client-routes.gen.ts` gain, per route, `slots: [{ activity: slot0, team: slot1 }, {}]`, one object per layout of the chain; slot modules are imported eagerly in both, as layouts are. `layoutFiles` gains a sibling `slotFiles` for `borgo routes`, which prints a SLOTS column (`@activity: pages/dashboard/@activity/default.tsx`).
+- **The route tables.** `routes.gen.tsx` and `client-routes.gen.ts` gain, per route, `slots: [{ activity: slot0, team: slot1 }, {}]`, one object per layout of the chain; slot modules are imported eagerly in both, as layouts are. `layoutFiles` gains a sibling `slotFiles` for `borgo routes`, which prints a SLOTS column (`(@activity): pages/dashboard/(@activity)/default.tsx`).
 - **The data endpoint.** `?__borgo=props` answers the slots' data with the page's, since it is in the props. A client navigation therefore replaces every slot with the target route's; a slot whose file is the same for both routes keeps its component mounted (same element type at the same place), with new props.
 - **Kept copies (ISR).** A slot is part of the page's document and of its props: one copy, the page's key, the page's `revalidate` and `tags`. A page under a layout with slots is kept only if it says `revalidate`, as now; a slot cannot ask to be kept on its own, and a slot's loader makes the page "framed" for `borgo export`'s rule (`prerender = true` on the page, or it is left out), as a layout's loader does.
 - **Guards.** The guards of the route cover its slots: a slot has no guard, because there is no request for a slot. A slot that only some visitors may see reads `guarded` in its loader and returns what they may see.
@@ -97,7 +97,7 @@ pages/photos/
   _layout.tsx                 function Layout({ children, modal })
   index.tsx                   /photos           the grid
   [id].tsx                    /photos/:id       the photo's own page
-  @modal/
+  (@modal)/
     default.tsx               export default () => null
     (.)[id].tsx               /photos/:id, when reached by a navigation from under this layout
 ```
@@ -151,7 +151,7 @@ pages/photos/
 ## What it costs, said before it is built
 
 - Every page under a layout with slots imports the slots' modules eagerly, as it imports the layout. A slot that is heavy and rare belongs behind an `<Island client="visible">` or a lazy import of its own.
-- Two more reserved names in `pages/`: a folder starting with `@`, and a folder or file starting with `(.)` or `(..)`. Both are **route-derivation changes**: in 1.x and in 2.0 as it stands, `pages/@luigi/index.tsx` is the page of `/@luigi`, which is a plausible address (profiles), and `pages/(.)x.tsx` is the page of `/(.)x`, which is not.
+- Two more reserved names in `pages/`: a folder named `(@name)`, and a folder or file starting with `(.)` or `(..)`. Both are **route-derivation changes**: in 1.x `pages/(@x)/index.tsx` is the page of `/(@x)` and `pages/(.)x.tsx` the page of `/(.)x`, and neither is a plausible address. A folder that only starts with `@` is not reserved: `pages/@luigi/index.tsx` is the page of `/@luigi` (profiles), as it always was.
 - The props endpoint gains a parameter, and the runtime's navigation gains a branch before the fetch. Both are on the path of every client navigation; the branch is a lookup in the current route's chain, nothing when the chain has no interceptor.
 
 ## Order of work
@@ -161,8 +161,8 @@ pages/photos/
 
 ## Open questions for the owner
 
-1. ~~Reserve the names in 2.0 even if the feature lands after it.~~ Settled by building both in 2.0: `@name/` is a break, written in [upgrading](../upgrading.md); `(.)x` has a meaning only inside a slot, which did not exist before, and breaks nothing.
-2. **`@` for profile addresses.** Next has the same collision and lives with it. The alternative spelling that collides with nothing plausible is `_@name/` or `(@name)/`; the cost is that nobody arrives knowing it.
+1. ~~Reserve the names in 2.0 even if the feature lands after it.~~ Settled by building both in 2.0: `(@name)/` is a break, written in [upgrading](../upgrading.md); `(.)x` has a meaning only inside a slot, which did not exist before, and breaks nothing.
+2. ~~**`@` for profile addresses.** Next has the same collision and lives with it. The alternative spelling that collides with nothing plausible is `_@name/` or `(@name)/`; the cost is that nobody arrives knowing it.~~ Settled before release: the folder is `(@name)/`. A bare `(@name)` is how an address of a handle is written (`/@luigi`), and parentheses already say "no part of the address" for route groups, so `(@name)` reads as that, and a slot. A group's name may not start with `@`; `(@)` and a name that is no prop are refused by the build as slots (BORGO_E4005), not routed as something else.
 3. **A slot's loader that throws: the slot's error state, or the route's `_500`?** The note says the slot's, because independent failure is the point of the feature; it means an app can show a page with a broken corner and a 200. The error is reported either way.
 4. **Eager slot modules.** The note imports them with the layout. Loading them lazily with the page's chunk is possible and makes the first navigation into a layout wait on more than one chunk.
 5. **The interceptor without a loader borrowing the target page's props** ties the modal to the page's loader shape. The stricter alternative — an interceptor always has its own loader — is simpler to explain and lifts the `hydrate = false` restriction; it costs a second loader for the common photo-modal case.

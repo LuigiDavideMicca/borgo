@@ -134,9 +134,9 @@ ${OWN.map((area) => `    <a id="to-${area}" href="/${area}/7">${area}</a>`).join
   </main>
 );
 `;
-    files[`${dir}/@modal/default.tsx`] = "export default () => null;\n";
+    files[`${dir}/(@modal)/default.tsx`] = "export default () => null;\n";
     for (const area of OWN) {
-      files[`${dir}/@modal/(..)${area}/[id].tsx`] =
+      files[`${dir}/(@modal)/(..)${area}/[id].tsx`] =
         origin === "pub"
           ? shown
           : `import { ran } from "${"../".repeat(dir.split("/").length + 2)}lib/doors";
@@ -184,7 +184,7 @@ export default function Frozen({ secret }: { secret: string }) {
   return <h1>{secret}</h1>;
 }
 `;
-    files[`${dir}/@side/default.tsx`] = `import { ran } from "../../../lib/doors";
+    files[`${dir}/(@side)/default.tsx`] = `import { ran } from "../../../lib/doors";
 export async function loader() {
   return { secret: ran("${area}.slot") };
 }
@@ -192,8 +192,8 @@ export default function Side({ secret }: { secret: string }) {
   return <p>{secret}</p>;
 }
 `;
-    files[`${dir}/@modal/default.tsx`] = "export default () => null;\n";
-    files[`${dir}/@modal/(..)open/[id].tsx`] = `import { ran } from "../../../../lib/doors";
+    files[`${dir}/(@modal)/default.tsx`] = "export default () => null;\n";
+    files[`${dir}/(@modal)/(..)open/[id].tsx`] = `import { ran } from "../../../../lib/doors";
 export async function loader() {
   return { secret: ran("${area}.interceptor") };
 }
@@ -217,10 +217,10 @@ export const FROM_OUTSIDE = (area: Area): string[] => [
   "/orgs/other",
   "/it/pub",
   "/en/shelf",
-  "/pub/@modal",
-  `/pub/@modal/(..)${area}/7`,
+  "/pub/(@modal)",
+  `/pub/(@modal)/(..)${area}/7`,
   "/(grp)/shelf",
-  "/@modal",
+  "/(@modal)",
   "/%70ub",
   "/%73helf",
   "%2Fpub",

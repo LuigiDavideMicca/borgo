@@ -6,7 +6,7 @@ import { generateManifest, groupAddressRefs, refuseUnroutable } from "../src/bui
 import { href } from "../src/href";
 import { defineI18n } from "../src/i18n";
 import { isLocalized, localizeRoutes } from "../src/localized";
-import { compareRoutes, filePathToPattern, matchRoute, routeGroups } from "../src/router";
+import { compareRoutes, filePathToPattern, isRouteGroup, matchRoute, routeGroups } from "../src/router";
 import { formatRoutes, routeTable } from "../src/routes";
 import { checkRouteGroups, isFailure, type DoctorEnv } from "../src/doctor";
 
@@ -41,6 +41,16 @@ describe("a folder in parentheses is no segment of the address", () => {
     expect(routeGroups("(a)/x/(b)/index.tsx")).toEqual(["(a)", "(b)"]);
     expect(routeGroups("about.tsx")).toEqual([]);
     expect(routeGroups("(x).tsx")).toEqual([]);
+  });
+
+  // (@name) is a slot of the layout beside it (slots.test.ts): in parentheses
+  // and no part of an address, as a group, but no group - it holds no pages
+  test("a group's name does not start with @: that folder is a slot", () => {
+    for (const folder of ["(@side)", "(@)", "(@ side)", "(@a-b)"]) expect([folder, isRouteGroup(folder)]).toEqual([folder, false]);
+    for (const folder of ["(a@b)", "(a)", "(a b)"]) expect([folder, isRouteGroup(folder)]).toEqual([folder, true]);
+    // an interceptor's folder is neither: its marker is followed by a name
+    for (const folder of ["(.)photo", "(..)cart", "(..)(..)x"]) expect([folder, isRouteGroup(folder)]).toEqual([folder, false]);
+    expect(routeGroups("(app)/(@side)/(wide)/index.tsx")).toEqual(["(app)", "(wide)"]);
   });
 
   test("the order requests try the routes in does not know the groups", () => {

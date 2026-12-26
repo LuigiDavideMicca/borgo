@@ -4,6 +4,22 @@ import { headHtml } from "../src/util";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
+// /@luigi is an address like any other: a folder or a param whose value
+// starts with @ is no slot (a slot's folder is (@name), slots.test.ts)
+describe("an address that starts with @", () => {
+  const routes = ["@luigi/index.tsx", "@luigi/posts/[id].tsx", "[handle]/index.tsx", "[handle]/posts/[id].tsx"].map((file) => ({ pattern: filePathToPattern(file) }));
+  test("a folder named for it is a segment of the address", () => {
+    expect(routes.map((r) => r.pattern)).toEqual(["/@luigi", "/@luigi/posts/:id", "/:handle", "/:handle/posts/:id"]);
+    expect(matchRoute("/@luigi", routes)).toEqual({ route: routes[0]!, params: {} });
+    expect(matchRoute("/@luigi/posts/7", routes)).toEqual({ route: routes[1]!, params: { id: "7" } });
+  });
+  test("a param takes a value that starts with @, whole", () => {
+    expect(matchRoute("/@ada", routes)).toEqual({ route: routes[2]!, params: { handle: "@ada" } });
+    expect(matchRoute("/@ada/posts/7", routes)).toEqual({ route: routes[3]!, params: { handle: "@ada", id: "7" } });
+    expect(matchRoute("/%40ada", routes)?.params).toEqual({ handle: "@ada" });
+  });
+});
+
 describe("filePathToPattern", () => {
   const cases: Array<[string, string]> = [
     ["index.tsx", "/"],

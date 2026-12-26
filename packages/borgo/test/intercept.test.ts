@@ -21,15 +21,15 @@ describe("which page an interceptor names: resolved at build", () => {
   const files = [
     "_layout.tsx",
     "index.tsx",
-    "@modal/default.tsx",
-    "@modal/(.)login.tsx",
+    "(@modal)/default.tsx",
+    "(@modal)/(.)login.tsx",
     "login.tsx",
     "(app)/photos/_layout.tsx",
     "(app)/photos/index.tsx",
     "(app)/photos/[id].tsx",
-    "(app)/photos/@modal/default.tsx",
-    "(app)/photos/@modal/(.)[id].tsx",
-    "(app)/photos/@modal/(..)cart/(deep)/index.tsx",
+    "(app)/photos/(@modal)/default.tsx",
+    "(app)/photos/(@modal)/(.)[id].tsx",
+    "(app)/photos/(@modal)/(..)cart/(deep)/index.tsx",
     "(shop)/cart/index.tsx",
   ];
   const plan = planSlots(files);
@@ -38,23 +38,23 @@ describe("which page an interceptor names: resolved at build", () => {
   test("(.) is the layout's own level, (..) one segment of the address up; route groups are no level", () => {
     plan.check(pages);
     expect(plan.intercepts("(app)/photos/index.tsx")).toEqual([
-      { layout: 0, slot: "modal", file: "@modal/(.)login.tsx", target: "login.tsx" },
-      { layout: 1, slot: "modal", file: "(app)/photos/@modal/(.)[id].tsx", target: "(app)/photos/[id].tsx" },
-      { layout: 1, slot: "modal", file: "(app)/photos/@modal/(..)cart/(deep)/index.tsx", target: "(shop)/cart/index.tsx" },
+      { layout: 0, slot: "modal", file: "(@modal)/(.)login.tsx", target: "login.tsx" },
+      { layout: 1, slot: "modal", file: "(app)/photos/(@modal)/(.)[id].tsx", target: "(app)/photos/[id].tsx" },
+      { layout: 1, slot: "modal", file: "(app)/photos/(@modal)/(..)cart/(deep)/index.tsx", target: "(shop)/cart/index.tsx" },
     ]);
-    expect(plan.intercepts("index.tsx")).toEqual([{ layout: 0, slot: "modal", file: "@modal/(.)login.tsx", target: "login.tsx" }]);
+    expect(plan.intercepts("index.tsx")).toEqual([{ layout: 0, slot: "modal", file: "(@modal)/(.)login.tsx", target: "login.tsx" }]);
   });
 
   test("an interceptor is no slot page of a place: the slot still shows its default there", () => {
-    expect(plan.of("(app)/photos/[id].tsx")[1]).toEqual({ modal: "(app)/photos/@modal/default.tsx" });
+    expect(plan.of("(app)/photos/[id].tsx")[1]).toEqual({ modal: "(app)/photos/(@modal)/default.tsx" });
   });
 
   const refused: Array<[string, string[], string]> = [
-    ["a target that is no page", ["_layout.tsx", "index.tsx", "@modal/default.tsx", "@modal/(.)nowhere.tsx"], "pages/@modal/(.)nowhere.tsx intercepts /nowhere, and no page of the app has that address"],
-    ["above the root", ["_layout.tsx", "index.tsx", "@modal/default.tsx", "@modal/(..)x.tsx"], "pages/@modal/(..)x.tsx: (..) goes above pages/"],
-    ["from the root", ["_layout.tsx", "index.tsx", "@modal/default.tsx", "@modal/(...)x.tsx"], "pages/@modal/(...)x.tsx: (...) is not supported - write (..) once per segment of the address to go up"],
-    ["a marker that is not first", ["_layout.tsx", "index.tsx", "x.tsx", "@modal/default.tsx", "@modal/a/(.)x.tsx"], "pages/@modal/a/(.)x.tsx: (.) and (..) are the first thing in a slot"],
-    ["two interceptors of one page in one slot", ["_layout.tsx", "index.tsx", "x.tsx", "@modal/default.tsx", "@modal/(.)x.tsx", "@modal/(.)(g)/x.tsx"], "are both shown in @modal for pages/x.tsx"],
+    ["a target that is no page", ["_layout.tsx", "index.tsx", "(@modal)/default.tsx", "(@modal)/(.)nowhere.tsx"], "pages/(@modal)/(.)nowhere.tsx intercepts /nowhere, and no page of the app has that address"],
+    ["above the root", ["_layout.tsx", "index.tsx", "(@modal)/default.tsx", "(@modal)/(..)x.tsx"], "pages/(@modal)/(..)x.tsx: (..) goes above pages/"],
+    ["from the root", ["_layout.tsx", "index.tsx", "(@modal)/default.tsx", "(@modal)/(...)x.tsx"], "pages/(@modal)/(...)x.tsx: (...) is not supported - write (..) once per segment of the address to go up"],
+    ["a marker that is not first", ["_layout.tsx", "index.tsx", "x.tsx", "(@modal)/default.tsx", "(@modal)/a/(.)x.tsx"], "pages/(@modal)/a/(.)x.tsx: (.) and (..) are the first thing in a slot"],
+    ["two interceptors of one page in one slot", ["_layout.tsx", "index.tsx", "x.tsx", "(@modal)/default.tsx", "(@modal)/(.)x.tsx", "(@modal)/(.)(g)/x.tsx"], "are both shown in (@modal) for pages/x.tsx"],
   ];
   for (const [name, given, message] of refused) {
     test(`refused: ${name}`, () => expect(() => planSlots(given).check(given.filter((f) => !f.includes("@") && !f.endsWith("_layout.tsx")))).toThrow(message));
@@ -200,8 +200,8 @@ describe("borgo build with an interceptor", () => {
     await write("pages/photos/_layout.tsx", "export default function L({ children, modal }) { return [children, modal]; }");
     await write("pages/photos/index.tsx", page);
     await write("pages/photos/[id].tsx", page);
-    await write("pages/photos/@modal/default.tsx", page);
-    await write("pages/photos/@modal/(.)[id].tsx", page);
+    await write("pages/photos/(@modal)/default.tsx", page);
+    await write("pages/photos/(@modal)/(.)[id].tsx", page);
     process.chdir(dir);
     await generateManifest();
   }, 30_000);
@@ -215,19 +215,19 @@ describe("borgo build with an interceptor", () => {
 
   test("both tables name it on the routes under the layout; no address is added", async () => {
     const manifest = await text(".borgo/routes.gen.tsx");
-    expect(manifest).toMatch(/import \* as slot0 from "\.\.\/pages\/photos\/@modal\/\(\.\)\[id\]";/);
+    expect(manifest).toMatch(/import \* as slot0 from "\.\.\/pages\/photos\/\(@modal\)\/\(\.\)\[id\]";/);
     expect(manifest).toMatch(/pattern: "\/photos", file: "photos\/index\.tsx", module: page\d+, layouts: \[layout0\], slots: \[\{ "modal": slot1 \}\], intercepts: \[\{ layout: 0, slot: "modal", target: "photos\/\[id\]\.tsx", module: slot0 \}\] \}/);
     expect(manifest).toMatch(/pattern: "\/", file: "index\.tsx", module: page\d+, layouts: \[\] \},/);
     expect(manifest).not.toContain('pattern: "/photos/(');
     const client = await text(".borgo/client-routes.gen.ts");
     expect(client).toMatch(/pattern: "\/photos", .*intercepts: \[\{ layout: 0, slot: "modal", target: "photos\/\[id\]\.tsx", module: slot0 \}\]/);
     expect(await text(".borgo/page-routes.d.ts")).not.toContain("(.)");
-    expect(manifest).toContain('export const interceptFiles: Record<string, Array<{ layout: number; slot: string; file: string; target: string }>> = {"photos/[id].tsx":[{"layout":0,"slot":"modal","file":"photos/@modal/(.)[id].tsx","target":"photos/[id].tsx"}],"photos/index.tsx":[{"layout":0,"slot":"modal","file":"photos/@modal/(.)[id].tsx","target":"photos/[id].tsx"}]};');
+    expect(manifest).toContain('export const interceptFiles: Record<string, Array<{ layout: number; slot: string; file: string; target: string }>> = {"photos/[id].tsx":[{"layout":0,"slot":"modal","file":"photos/(@modal)/(.)[id].tsx","target":"photos/[id].tsx"}],"photos/index.tsx":[{"layout":0,"slot":"modal","file":"photos/(@modal)/(.)[id].tsx","target":"photos/[id].tsx"}]};');
   });
 
   test("a page that ships no JavaScript is never reached by a client navigation: its interceptor is refused", async () => {
     await write("pages/photos/[id].tsx", `export const hydrate = false;\n${page}`);
-    await expect(generateManifest()).rejects.toThrow("pages/photos/@modal/(.)[id].tsx intercepts pages/photos/[id].tsx, which says hydrate = false");
+    await expect(generateManifest()).rejects.toThrow("pages/photos/(@modal)/(.)[id].tsx intercepts pages/photos/[id].tsx, which says hydrate = false");
     await write("pages/photos/[id].tsx", page);
     await generateManifest();
   }, 30_000);
@@ -240,8 +240,8 @@ describe("borgo routes", () => {
       notFound: null,
       pageMiddleware: null,
       layoutFiles: { "photos/index.tsx": ["photos/_layout.tsx"] },
-      slotFiles: { "photos/index.tsx": [{ modal: "photos/@modal/default.tsx" }] },
-      interceptFiles: { "photos/index.tsx": [{ layout: 0, slot: "modal", file: "photos/@modal/(.)[id].tsx", target: "photos/[id].tsx" }] },
+      slotFiles: { "photos/index.tsx": [{ modal: "photos/(@modal)/default.tsx" }] },
+      interceptFiles: { "photos/index.tsx": [{ layout: 0, slot: "modal", file: "photos/(@modal)/(.)[id].tsx", target: "photos/[id].tsx" }] },
       localePrefixNever: false,
       apiRoutes: null,
       goCover: null,
@@ -251,8 +251,8 @@ describe("borgo routes", () => {
       buildMode: null,
       size: () => null,
     });
-    expect(report.pages[0]!.intercepts).toEqual([{ layout: "pages/photos/_layout.tsx", slot: "modal", file: "pages/photos/@modal/(.)[id].tsx", target: "pages/photos/[id].tsx" }]);
-    expect(formatRoutes(report, (s) => s).find((l) => l.includes("pages/photos/index.tsx"))).toContain("pages/photos/_layout.tsx (@modal: default.tsx, over it: [id].tsx)");
+    expect(report.pages[0]!.intercepts).toEqual([{ layout: "pages/photos/_layout.tsx", slot: "modal", file: "pages/photos/(@modal)/(.)[id].tsx", target: "pages/photos/[id].tsx" }]);
+    expect(formatRoutes(report, (s) => s).find((l) => l.includes("pages/photos/index.tsx"))).toContain("pages/photos/_layout.tsx [(@modal)/default.tsx, over it: [id].tsx]");
   });
 });
 

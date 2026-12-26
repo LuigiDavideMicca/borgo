@@ -80,7 +80,7 @@ export const ERRORS: Record<string, ErrorEntry> = {
   BORGO_E6019: { where: "doctor", meaning: "A folder the build writes into is not writable." },
   BORGO_E6020: { where: "doctor", meaning: "The browsers of Playwright are not installed." },
   BORGO_E6021: { where: "doctor", meaning: "A folder of pages/ is in parentheses: a route group since 2.0." },
-  BORGO_E6022: { where: "doctor", meaning: "A folder of pages/ starts with @: a slot since 2.0." },
+  BORGO_E6022: { where: "doctor", meaning: "A folder of pages/ is named (@name): a slot since 2.0." },
   BORGO_E6023: { where: "doctor", meaning: "A page or a layout exports guard: run before its loaders since 2.0." },
   // 7xxx: a //borgo:route directive borgogen cannot read
   BORGO_E7001: { where: "codegen", meaning: "A //borgo:route directive writes one attribute twice." },

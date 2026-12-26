@@ -35,7 +35,7 @@ import {
   serveIndexed,
   type AssetInfo,
 } from "./compress";
-import { registerCsrf, registerImageRuntime, registerIslands, reportServerError } from "./internal";
+import { registerCsrf, registerImageRemote, registerImageRuntime, registerIslands, reportServerError } from "./internal";
 import { appEnvMetas, clientEnvDriftWarning, envRefusal } from "./env-app";
 import type { I18n, I18nPayload } from "./i18n";
 import type { CompiledHosts, CompiledRedirect, TrailingSlash } from "./redirects";
@@ -461,6 +461,7 @@ export async function serve({
     sites?: Sites;
   };
   registerImageRuntime(imagesRuntime ?? null);
+  registerImageRemote(imagesRuntime ?? null);
   // BORGO_ORIGIN: the origin of last resort for the sitemap, the feeds, the
   // cards, the alternates and llms.txt, for an app whose address is known only
   // where it runs. From the environment alone, never from a request's Host.
