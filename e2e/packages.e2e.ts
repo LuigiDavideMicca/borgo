@@ -11,8 +11,8 @@ import { join } from "node:path";
 // from where ../../analytics is the package; removed afterwards
 const repo = process.cwd();
 const cli = join(repo, "packages", "borgo", "src", "cli.ts");
-const port = process.env.BORGO_E2E_PACKAGES_PORT ?? "3489";
-const apiPort = process.env.BORGO_E2E_PACKAGES_API_PORT ?? "3990";
+const port = process.env.BORGO_E2E_PACKAGES_PORT ?? "3491";
+const apiPort = process.env.BORGO_E2E_PACKAGES_API_PORT ?? "3992";
 const base = `http://127.0.0.1:${port}`;
 let dir = "";
 let built = "";

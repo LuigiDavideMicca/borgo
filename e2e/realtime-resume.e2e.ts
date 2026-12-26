@@ -17,9 +17,9 @@ import { join } from "node:path";
 // leave out, and removed afterwards
 const repo = process.cwd();
 const cli = join(repo, "packages", "borgo", "src", "cli.ts");
-const port = process.env.BORGO_E2E_RESUME_PORT ?? "3489";
-const apiPort = process.env.BORGO_E2E_RESUME_API_PORT ?? "3990";
-const throughPort = process.env.BORGO_E2E_RESUME_RELAY_PORT ?? "3490";
+const port = process.env.BORGO_E2E_RESUME_PORT ?? "3497";
+const apiPort = process.env.BORGO_E2E_RESUME_API_PORT ?? "3998";
+const throughPort = process.env.BORGO_E2E_RESUME_RELAY_PORT ?? "3498";
 const app = `http://127.0.0.1:${port}`;
 const through = `http://127.0.0.1:${throughPort}`;
 let dir = "";
