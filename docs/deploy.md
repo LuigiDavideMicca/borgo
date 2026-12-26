@@ -659,8 +659,9 @@ healthcheck:
   # with BORGO_TLS_CERT and BORGO_TLS_KEY set in this container the
   # probe asks https by itself, without checking the certificate: it
   # asks 127.0.0.1, which no certificate names - never do that for an
-  # address a network is on the way to
-  test: ["CMD", "bun", "-e", "const s=process.env.BORGO_TLS_CERT&&process.env.BORGO_TLS_KEY;fetch((s?'https':'http')+'://127.0.0.1:3000/healthz',s?{tls:{rejectUnauthorized:false}}:{}).then(r=>r.text()).then(t=>process.exit(t.includes('\"status\":\"ok\"')?0:1)).catch(()=>process.exit(1))"]
+  # address a network is on the way to. A redirect is not followed: it is
+  # an error, so the answer is this container's or nobody's
+  test: ["CMD", "bun", "-e", "const s=process.env.BORGO_TLS_CERT&&process.env.BORGO_TLS_KEY;fetch((s?'https':'http')+'://127.0.0.1:3000/healthz',{redirect:'error',...(s?{tls:{rejectUnauthorized:false}}:{})}).then(r=>r.text()).then(t=>process.exit(t.includes('\"status\":\"ok\"')?0:1)).catch(()=>process.exit(1))"]
   interval: 30s
   timeout: 5s
   start_period: 20s

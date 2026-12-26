@@ -834,6 +834,27 @@ describe("the container artefacts have a healthcheck", () => {
     }
   }, EXTERNAL_TOOL_TIMEOUT);
 
+  // the certificate is not checked for 127.0.0.1 alone: a redirect would
+  // take the probe, with the check still off, wherever the answer says
+  test("a redirect from /healthz fails the probe: it is not followed", async () => {
+    const elsewhere = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => Response.json({ status: "ok" }) });
+    const redirecting = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => Response.redirect(`http://127.0.0.1:${elsewhere.port}/healthz`, 302) });
+    const { BORGO_TLS_CERT: _cert, BORGO_TLS_KEY: _key, ...plain } = process.env;
+    try {
+      for (const yml of [composeYml({ ...ctx, port: String(redirecting.port) }), splitComposeYml({ ...ctx, port: String(redirecting.port) })]) {
+        const argv = (Bun.YAML.parse(yml) as { services: Record<string, { healthcheck?: { test: string[] } }> }).services;
+        const test = (argv.app ?? argv.front)!.healthcheck!.test.slice(1);
+        test[0] = process.execPath;
+        expect(await Bun.spawn(test, { env: plain, stdout: "ignore", stderr: "ignore" }).exited).toBe(1);
+      }
+      // and the place it was sent to does answer ok: followed, it would pass
+      expect((await (await fetch(`http://127.0.0.1:${redirecting.port}/healthz`)).json()).status).toBe("ok");
+    } finally {
+      await redirecting.stop(true);
+      await elsewhere.stop(true);
+    }
+  }, EXTERNAL_TOOL_TIMEOUT);
+
   test("the file says why the probe does not check the certificate, and where alone that holds", () => {
     for (const yml of [composeYml(ctx), splitComposeYml(ctx)]) {
       expect(yml).toContain("rejectUnauthorized:false");

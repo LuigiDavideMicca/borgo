@@ -389,14 +389,15 @@ function composeSession(secret: DeployContext["secret"]): string[] {
 // only because of where the probe asks: 127.0.0.1, inside the container,
 // which no certificate names and no network is on the way to
 const composeProbe = (port: string): string =>
-  `      test: ["CMD", "bun", "-e", "const s=process.env.BORGO_TLS_CERT&&process.env.BORGO_TLS_KEY;fetch((s?'https':'http')+'://127.0.0.1:${port}/healthz',s?{tls:{rejectUnauthorized:false}}:{}).then(r=>r.text()).then(t=>process.exit(t.includes('\\"status\\":\\"ok\\"')?0:1)).catch(()=>process.exit(1))"]`;
+  `      test: ["CMD", "bun", "-e", "const s=process.env.BORGO_TLS_CERT&&process.env.BORGO_TLS_KEY;fetch((s?'https':'http')+'://127.0.0.1:${port}/healthz',{redirect:'error',...(s?{tls:{rejectUnauthorized:false}}:{})}).then(r=>r.text()).then(t=>process.exit(t.includes('\\"status\\":\\"ok\\"')?0:1)).catch(()=>process.exit(1))"]`;
 
 // said in the file, above the probe
 const composeProbeNote = [
   "      # with BORGO_TLS_CERT and BORGO_TLS_KEY set in this container the",
   "      # probe asks https by itself, without checking the certificate: it",
   "      # asks 127.0.0.1, which no certificate names - never do that for an",
-  "      # address a network is on the way to",
+  "      # address a network is on the way to. A redirect is not followed: it is",
+  "      # an error, so the answer is this container's or nobody's",
 ];
 
 export function composeYml({ port, secret, database }: DeployContext): string {
