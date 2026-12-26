@@ -335,8 +335,17 @@ func TestTheSocketOfTheLinkAtBoot(t *testing.T) {
 		second.Close()
 		t.Fatal("a second listener took the socket of a front that is serving")
 	}
-	if !strings.Contains(err.Error(), "BORGO_E3123") || !strings.Contains(err.Error(), "already") {
+	// where there is a flock the lock beside the socket refuses first, and
+	// the probe is never asked: both are the same refusal
+	if !strings.Contains(err.Error(), "BORGO_E3123") || !(strings.Contains(err.Error(), "already") || strings.Contains(err.Error(), "held by another process")) {
 		t.Errorf("the refusal: %v", err)
+	}
+	// and the probe on its own, as where there is no lock to take
+	if probed, err := l.bind(path); err == nil {
+		probed.Close()
+		t.Fatal("a bind took the socket of a front that is serving")
+	} else if !strings.Contains(err.Error(), "BORGO_E3123") || !strings.Contains(err.Error(), "already") {
+		t.Errorf("the probe's refusal: %v", err)
 	}
 	if res, err := socketClient(path).Get("http://front/"); err != nil {
 		t.Errorf("the first front stopped answering after the second was refused: %v", err)
@@ -585,7 +594,10 @@ func TestOnlyARefusedDialSaysTheSocketIsLeftBehind(t *testing.T) {
 	linkProbeDial = func(path string) error {
 		return &net.OpError{Op: "dial", Net: "unix", Err: os.ErrDeadlineExceeded}
 	}
-	second, err := l.listen(linkAPISocket)
+	// the bind and not listen: where there is a flock, listen is refused by
+	// the lock the first holds before the probe is asked, and the probe is
+	// what this is about - a holder with no lock, as the render service is
+	second, err := l.bind(l.socket(linkAPISocket))
 	if err == nil {
 		second.Close()
 		t.Fatal("a socket whose owner did not answer in time was taken from it")
