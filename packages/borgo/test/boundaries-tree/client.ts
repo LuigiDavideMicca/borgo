@@ -280,9 +280,17 @@ export function Again({ children }) {
   useLayoutEffect(() => void L(`again: n=${n} [${Children.toArray(children).map(kind).join(" ")}]`), [n]);
   return h("div", { "data-v": "again" }, h("button", { className: "again", onClick: () => set(n + 1) }, "again " + n), Children.map(children, (c) => (isValidElement(c) ? cloneElement(c, { "data-n": n }) : c)));
 }
+// looks inside its child only once its button was pressed: never while the server renders it
+export function PeekLate({ children }) {
+  const [looked, look] = useState(false);
+  const child = Children.only(children);
+  const inner = looked ? Children.toArray(child.props.children) : [];
+  useLayoutEffect(() => void (looked && L(`peeklate: the child's children: ${inner.length} [${inner.map(kind).join(" ")}]`)), [looked]);
+  return h("div", { "data-v": "peeklate" }, h("button", { className: "look", onClick: () => look(true) }, "look"), child);
+}
 // draws what it was handed in two places
 export function Twice({ children }) {
   return h("div", null, h("div", { "data-v": "first" }, children), h("div", { "data-v": "second" }, children));
 }
 
-export const table = [Counter, Driver, StoreView, Catch, Wait, Bomb, Sus, Provider, Themed, Deferred, Hider, IdBox, ClickCard, Btn, Popper, StrictShell, Probe, Toggle, Wrap, Inject, Tab, Tabs, Pick, Peek, Twice, Deep, CloneDeep, MapDeep, Census, Again];
+export const table = [Counter, Driver, StoreView, Catch, Wait, Bomb, Sus, Provider, Themed, Deferred, Hider, IdBox, ClickCard, Btn, Popper, StrictShell, Probe, Toggle, Wrap, Inject, Tab, Tabs, Pick, Peek, Twice, Deep, CloneDeep, MapDeep, Census, Again, PeekLate];

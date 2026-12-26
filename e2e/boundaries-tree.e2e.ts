@@ -51,7 +51,7 @@ async function visit(page: Page, id: string, r: "react" | "borgo", env: string, 
 }
 
 test("the comparison pages were read", () => {
-  expect(PAGES.length).toBe(49);
+  expect(PAGES.length).toBe(50);
 });
 
 // NOT EQUAL TO REACT, and listed so that it is seen: the pages that differ from plain react-dom when their document
@@ -68,6 +68,13 @@ const DRAWN_ANEW = new Set(["activity", "children-compound", "children-condition
   "siblings-order",
 ]);
 
+// NOT EQUAL TO REACT, on every path, and listed so that it is seen: what a server child holds is described for
+// the browser as far as the client component READ IT WHILE THE SERVER RENDERED IT (boundaries.ts, looked into). A
+// component that looks inside a child for the first time in the browser - after a click - finds one element that
+// stands for the markup, where React hands it the elements. Sending every level of every child would close it
+// and double the document; it is the owner's to weigh
+const READ_LATE = new Set(["children-peek-late"]);
+
 // via: who writes the document of the page under borgo - its own renderer ("engine"; a page it does not take, one
 // with a part still waited for after the first, is react-dom/server's as in server.ts), or react-dom/server for
 // every page, with the same records and markers ("react": borgo dev with BORGO_SSR=react)
@@ -77,6 +84,7 @@ for (const [env, via] of [["production", "engine"], ["development", "engine"], [
       test.setTimeout(60_000);
       // (expected to fail, by name: the day one of them is equal this says so, and its name leaves the list)
       test.fail(via === "react" && DRAWN_ANEW.has(one.id), "the react-dom/server path draws client components anew: see DRAWN_ANEW");
+      test.fail(READ_LATE.has(one.id), "read for the first time in the browser: see READ_LATE");
       const react = await visit(page, one.id, "react", env);
       const borgo = await visit(page, one.id, "borgo", env, via);
       // the steps did something: a page whose log is empty on both sides would be equal for nothing

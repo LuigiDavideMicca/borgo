@@ -3,7 +3,7 @@
 // the components log is compared between plain React and borgo, in a browser (e2e/boundaries-tree.e2e.ts).
 // @ts-nocheck
 import { Fragment, Suspense, StrictMode, createElement as h } from "react";
-import { Again, Census, CloneDeep, Deep, MapDeep, Inject, Peek, Pick, Tab, Tabs, Twice, Wrap, Toggle, Btn, Bomb, Catch, ClickCard, Counter, Deferred, Driver, Hider, IdBox, Popper, Probe, Provider, StoreView, StrictShell, Sus, T, Themed, Wait, effects, ids, release, snap } from "./client";
+import { Again, PeekLate, Census, CloneDeep, Deep, MapDeep, Inject, Peek, Pick, Tab, Tabs, Twice, Wrap, Toggle, Btn, Bomb, Catch, ClickCard, Counter, Deferred, Driver, Hider, IdBox, Popper, Probe, Provider, StoreView, StrictShell, Sus, T, Themed, Wait, effects, ids, release, snap } from "./client";
 
 const two = (kind, slow) => () => h("main", null, h("p", null, h(Counter, { name: "A" })), h("p", null, h(Counter, { name: "B", slow })), h(Driver, { kind, targets: ["A", "B"] }));
 
@@ -479,6 +479,15 @@ export const scenarios = [
     Page: () => h("main", null, ["A", "B", "C", "D", "E"].map((name) => h(Counter, { key: name, name })), h(IdBox, { name: "i1" }), h(Wrap, null, h(Counter, { name: "W1" }), h("p", null, h(Counter, { name: "W2" }), h(IdBox, { name: "i2" }))), h(Counter, { name: "F" }), h(IdBox, { name: "i3" }), h(Driver, { kind: "plain", targets: ["A", "E", "W2", "F"] })),
     async run({ click, log }) {
       await click(".go");
+      log("end [" + snap() + "]");
+    },
+  },
+  {
+    id: "children-peek-late",
+    title: "the children of a child read for the first time in the browser, after a click: never while the server rendered",
+    Page: () => h("main", null, h(PeekLate, null, h("ul", null, h("li", { key: "a" }, "1"), h("li", null, h("b", null, "2")), "three"))),
+    async run({ click, log }) {
+      await click(".look");
       log("end [" + snap() + "]");
     },
   },
