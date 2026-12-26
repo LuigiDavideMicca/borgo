@@ -1,1 +1,1 @@
-create table if not exists cms_drafts (id integer primary key);
+create table cms_drafts (id integer primary key);

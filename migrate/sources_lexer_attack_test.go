@@ -40,7 +40,7 @@ func TestTheReaderEndsAQuoteAndACommentWhereTheDatabaseDoes(t *testing.T) {
 		{SQLite, "-- a comment\rstill the comment; drop table users;\ncreate index analytics_i on analytics_t (a);"},
 	}
 	for _, c := range refused {
-		_, err := sourcedIn(c.dialect, map[string]string{"0001_x.sql": c.sql}).files()
+		_, err := oneFile(c.dialect, "analytics", c.sql).files()
 		// by the list of statements (E9050), or before it by the rule of
 		// what a package's file may hold (E9076)
 		if !errors.Is(err, ErrSource) || !(strings.Contains(err.Error(), "[BORGO_E9050]") || strings.Contains(err.Error(), "[BORGO_E9076]")) {
@@ -57,7 +57,7 @@ func TestTheReaderEndsAQuoteAndACommentWhereTheDatabaseDoes(t *testing.T) {
 		"create table analytics_t (v text default $$; drop table users; $$, w text default $a$;$a$ );",
 	} {
 		for _, dialect := range []Dialect{Postgres, SQLite} {
-			_, err := sourcedIn(dialect, map[string]string{"0001_x.sql": sql}).files()
+			_, err := oneFile(dialect, "analytics", sql).files()
 			if !errors.Is(err, ErrSource) || !strings.Contains(err.Error(), "[BORGO_E9076]") {
 				t.Errorf("%s %q: err = %v, want a refusal", dialect, sql, err)
 			}
@@ -72,7 +72,7 @@ func TestTheReaderEndsAQuoteAndACommentWhereTheDatabaseDoes(t *testing.T) {
 		{Postgres, "-- a comment; drop table users;\r\ncreate index analytics_i on analytics_t (a);\r\n"},
 	}
 	for _, c := range taken {
-		if _, err := sourcedIn(c.dialect, map[string]string{"0001_x.sql": c.sql}).files(); err != nil {
+		if _, err := oneFile(c.dialect, "analytics", c.sql).files(); err != nil {
 			t.Errorf("%s %q: %v", c.dialect, c.sql, err)
 		}
 	}
@@ -100,7 +100,7 @@ func TestAPackagesFileCallsOnlyAShortListOfFunctions(t *testing.T) {
 	// which the grammar refuses before it reaches the call
 	for _, q := range refused {
 		for _, dialect := range []Dialect{Postgres, SQLite} {
-			_, err := sourcedIn(dialect, map[string]string{"0001_x.sql": q}).files()
+			_, err := oneFile(dialect, "analytics", q).files()
 			if !errors.Is(err, ErrSource) || !strings.Contains(err.Error(), "analytics/0001_x.sql:1:") || !strings.Contains(err.Error(), "[BORGO_E9076]") {
 				t.Errorf("%s %q: err = %v, want a refusal", dialect, q, err)
 			}
@@ -125,7 +125,7 @@ func TestAPackagesFileCallsOnlyAShortListOfFunctions(t *testing.T) {
 			"alter table analytics_t add column v text default " + call + ";",
 		} {
 			for _, dialect := range []Dialect{Postgres, SQLite} {
-				_, err := sourcedIn(dialect, map[string]string{"0001_x.sql": q}).files()
+				_, err := oneFile(dialect, "analytics", q).files()
 				if !errors.Is(err, ErrSource) || !strings.Contains(err.Error(), "[BORGO_E9076]") || !strings.Contains(err.Error(), "calls "+name+", which is not a function") {
 					t.Errorf("%s %q: err = %v, want a refusal that names the function %s", dialect, q, err, name)
 				}
@@ -140,7 +140,7 @@ func TestAPackagesFileCallsOnlyAShortListOfFunctions(t *testing.T) {
 		"create index analytics_i on analytics_t (pg_catalog.lower(v));",
 	} {
 		for _, dialect := range []Dialect{Postgres, SQLite} {
-			_, err := sourcedIn(dialect, map[string]string{"0001_x.sql": q}).files()
+			_, err := oneFile(dialect, "analytics", q).files()
 			if !errors.Is(err, ErrSource) || !strings.Contains(err.Error(), "[BORGO_E9076]") {
 				t.Errorf("%s %q: err = %v, want a refusal", dialect, q, err)
 			}
@@ -157,7 +157,7 @@ func TestAPackagesFileCallsOnlyAShortListOfFunctions(t *testing.T) {
 		"alter table analytics_t add column code char(2) not null default 'xx', add constraint analytics_u unique (code);",
 	} {
 		for _, dialect := range []Dialect{Postgres, SQLite} {
-			_, err := sourcedIn(dialect, map[string]string{"0001_x.sql": q}).files()
+			_, err := oneFile(dialect, "analytics", q).files()
 			if !errors.Is(err, ErrSource) || !(strings.Contains(err.Error(), "[BORGO_E9050]") || strings.Contains(err.Error(), "[BORGO_E9076]")) {
 				t.Errorf("%s %q: err = %v, want a refusal", dialect, q, err)
 			}
@@ -173,7 +173,7 @@ func TestAPackagesFileCallsOnlyAShortListOfFunctions(t *testing.T) {
 			"create index analytics_j on analytics_t (name) where round(abs(n), 2) > 1 and trim(upper(name)) not in ('a', 'b');",
 			"alter table analytics_t add column code char(2) not null default 'xx';\nalter table analytics_t add constraint analytics_u unique (code);",
 		) {
-			if _, err := sourcedIn(dialect, map[string]string{"0001_x.sql": q}).files(); err != nil {
+			if _, err := oneFile(dialect, "analytics", q).files(); err != nil {
 				t.Errorf("%s %q: %v", dialect, q, err)
 			}
 		}

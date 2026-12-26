@@ -42,7 +42,7 @@ func TestAPackageTouchesOnlyItsOwnNames(t *testing.T) {
 		"create table scratch (id integer);":                     "scratch",
 	}
 	for sql, word := range refused {
-		_, err := sourced(nil, "analytics", map[string]string{"0001_x.sql": sql}).files()
+		_, err := oneFile(SQLite, "analytics", sql).files()
 		if !errors.Is(err, ErrSource) || !strings.Contains(err.Error(), word) || !strings.Contains(err.Error(), "analytics/0001_x.sql") || !strings.Contains(err.Error(), "[BORGO_E9050]") {
 			t.Errorf("%q: err = %v, want a refusal naming %s and the file", sql, err, word)
 		}
@@ -54,23 +54,23 @@ func TestAPackageTouchesOnlyItsOwnNames(t *testing.T) {
 		"drop table analytics_views, tasks;":                        "where the statement ends",
 		"-- a comment\ncreate temporary table scratch (id integer)": "create temporary",
 	} {
-		_, err := sourced(nil, "analytics", map[string]string{"0001_x.sql": sql}).files()
+		_, err := oneFile(SQLite, "analytics", sql).files()
 		if !errors.Is(err, ErrSource) || !strings.Contains(err.Error(), word) || !strings.Contains(err.Error(), "analytics/0001_x.sql") || !strings.Contains(err.Error(), "[BORGO_E9076]") {
 			t.Errorf("%q: err = %v, want a refusal of the form, with the file", sql, err)
 		}
 	}
 	taken := []string{
 		"create table analytics_views (id integer, note text default 'create table users');",
-		"create table if not exists analytics_views(id integer);",
-		"CREATE INDEX IF NOT EXISTS analytics_views_path ON analytics_views (id);",
-		"alter table analytics_views add column seen integer;\ndrop index analytics_views_path;\ndrop table analytics_views;",
+		"create table analytics_views(id integer);",
+		"CREATE INDEX analytics_views_path ON analytics_views (id);",
+		"create index analytics_views_path on analytics_views (id);\nalter table analytics_views add column seen integer;\ndrop index analytics_views_path;\ndrop table analytics_views;",
 	}
 	// a row is written by the package's Go code, never by its file
-	if _, err := sourced(nil, "analytics", map[string]string{"0001_x.sql": "insert into analytics_views (id) values (1);"}).files(); !errors.Is(err, ErrSource) || !strings.Contains(err.Error(), "[BORGO_E9076]") || !strings.Contains(err.Error(), "Go") {
+	if _, err := oneFile(SQLite, "analytics", "insert into analytics_views (id) values (1);").files(); !errors.Is(err, ErrSource) || !strings.Contains(err.Error(), "[BORGO_E9076]") || !strings.Contains(err.Error(), "Go") {
 		t.Errorf("an insert: err = %v, want a refusal that points to Go", err)
 	}
 	for _, sql := range taken {
-		if _, err := sourced(nil, "analytics", map[string]string{"0001_x.sql": sql}).files(); err != nil {
+		if _, err := oneFile(SQLite, "analytics", sql).files(); err != nil {
 			t.Errorf("%q: %v", sql, err)
 		}
 	}
@@ -124,7 +124,7 @@ func TestWhatAPackageNoLongerMountedLeftIsNotAhead(t *testing.T) {
 func TestTablesAreTheOnesTheFilesCreate(t *testing.T) {
 	got, err := Tables(files(map[string]string{
 		"0001_a.sql": "create table analytics_views (id integer);\ncreate index analytics_views_i on analytics_views (id);",
-		"0002_b.sql": "CREATE TABLE IF NOT EXISTS analytics_days (day text);\nalter table analytics_views add column x integer;",
+		"0002_b.sql": "CREATE TABLE analytics_days (day text);\nalter table analytics_views add column x integer;",
 	}), SQLite)
 	if err != nil {
 		t.Fatal(err)

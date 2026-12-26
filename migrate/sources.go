@@ -92,10 +92,13 @@ func (m *Migrator) files() ([]file, error) {
 		if got := digestOf(own); s.Digest != "" && got != s.Digest {
 			return nil, fmt.Errorf("%w: the migrations of the package %s (%s) are not the files the build read (%s): what packages.lock.json says of them - their number, their tables, their hash - describes other files, and none of these was run. A package hands m.Migrations the one directory of .sql files it embeds, as it is; if the files changed, build again [BORGO_E9077]", ErrSource, s.Name, got, s.Digest)
 		}
+		// in their order, which is the order they run in: what a file may
+		// alter and drop is what the files before it created
+		names := newCreated()
 		for i := range own {
 			// read once: the statements checked here are the ones Up sends
 			own[i].source = s.Name
-			statements, _, bad := parsePackage(own[i].body, TablePrefix(s.Name), m.Dialect, false)
+			statements, _, bad := parsePackage(own[i].body, TablePrefix(s.Name), m.Dialect, false, names)
 			if bad != nil {
 				return nil, refused(s.Name, own[i].name, own[i].body, bad)
 			}
@@ -170,10 +173,11 @@ func tablesOf(name string, fsys fs.FS, dialect Dialect) ([]string, error) {
 	}
 	var out []string
 	seen := map[string]bool{}
+	names := newCreated()
 	for _, f := range files {
 		// the functions of either database: a build lists the tables
 		// before it knows which database will run them
-		_, tables, bad := parsePackage(f.body, prefix, dialect, true)
+		_, tables, bad := parsePackage(f.body, prefix, dialect, true, names)
 		if bad != nil {
 			return nil, refused(name, f.name, f.body, bad)
 		}

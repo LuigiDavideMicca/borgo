@@ -286,6 +286,23 @@ func init() {
 	}
 }
 
+// created is the tables and indexes the files of one package have created,
+// read in their order, and still has: the files are the package's whole
+// history, so what they did not create was there before them and is not the
+// package's, whatever its name. The prefix alone made the app's audit_log a
+// table of the package audit, to drop, rename or alter (the fifth review,
+// P-2), and the tables a package that was taken out left behind the tables
+// of the next one whose name begins theirs.
+type created struct {
+	tables map[string]bool
+	// the table of each index: an index goes with its table, renamed or dropped
+	indexes map[string]string
+}
+
+func newCreated() *created {
+	return &created{tables: map[string]bool{}, indexes: map[string]string{}}
+}
+
 // parser reads the tokens of one file
 type parser struct {
 	t []token
@@ -298,8 +315,12 @@ type parser struct {
 	either bool
 	bad    *refusal
 	depth  int
-	// the tables the file creates, in lower case, in order
+	// the tables the file creates, or renames one to, in lower case, in order
 	tables []string
+	// what the package's files have created so far, this one included
+	names *created
+	// the table a create table is reading, which its own keys may reference
+	creating string
 	// where the file ends, for a refusal at its end
 	end int
 }
@@ -404,6 +425,44 @@ func (p *parser) own(what string) (string, bool) {
 		return "", false
 	}
 	p.i++
+	return name, true
+}
+
+// ownTable reads the name of a table the package's files created, and still
+// have: the one a statement alters, indexes, references or drops
+func (p *parser) ownTable(what string) (string, bool) {
+	at := p.at()
+	name, ok := p.own(what)
+	if !ok {
+		return "", false
+	}
+	if !p.names.tables[name] && name != p.creating {
+		if p.bad == nil {
+			p.bad = &refusal{at: at, notOwn: true, why: "touches " + name + ", a table no file of the package has created before this statement, or one it has dropped or renamed since: a package's files alter, index, reference and drop the tables they created themselves, and a table that was there before them is not the package's, whatever its name"}
+		}
+		return "", false
+	}
+	return name, true
+}
+
+// creates reads [IF NOT EXISTS] name after CREATE TABLE or CREATE INDEX, and
+// refuses the three words: a table or an index that is there already was made
+// by somebody else, and a file that went on past it would call the app's
+// table its own. The name is read first, so that one that is not the
+// package's is refused as that
+func (p *parser) creates(what string) (string, bool) {
+	at := p.at()
+	had := p.takes("IF", "NOT", "EXISTS")
+	name, ok := p.own(what)
+	if !ok {
+		return "", false
+	}
+	if had {
+		if p.bad == nil {
+			p.bad = &refusal{at: at, why: "has if not exists on " + name + ": a package's file creates " + what + " that is not there, and one that is there already is not the package's - when the create fails, the name is taken"}
+		}
+		return "", false
+	}
 	return name, true
 }
 
@@ -767,7 +826,7 @@ func (p *parser) references() bool {
 	if !p.need("REFERENCES") {
 		return false
 	}
-	if _, ok := p.own("the table a foreign key references"); !ok {
+	if _, ok := p.ownTable("the table a foreign key references"); !ok {
 		return false
 	}
 	if p.word("(") && !p.columns() {
@@ -852,11 +911,7 @@ func (p *parser) columnDefinition() bool {
 	}
 }
 
-func (p *parser) ifExists(not bool) {
-	if not {
-		p.takes("IF", "NOT", "EXISTS")
-		return
-	}
+func (p *parser) ifExists() {
 	p.takes("IF", "EXISTS")
 }
 
@@ -872,11 +927,12 @@ func (p *parser) where() bool {
 func (p *parser) statement() bool {
 	switch {
 	case p.takes("CREATE", "TABLE"):
-		p.ifExists(true)
-		name, ok := p.own("a table")
+		name, ok := p.creates("a table")
 		if !ok || !p.need("(") {
 			return false
 		}
+		p.creating = name
+		defer func() { p.creating = "" }()
 		for {
 			constraint := p.word("CONSTRAINT") || p.word("PRIMARY") || p.word("UNIQUE") || p.word("CHECK") || p.word("FOREIGN")
 			if constraint && !p.tableConstraint() || !constraint && !p.columnDefinition() {
@@ -890,13 +946,15 @@ func (p *parser) statement() bool {
 			return false
 		}
 		p.tables = append(p.tables, name)
+		p.names.tables[name] = true
 		return true
 	case p.takes("CREATE", "INDEX"), p.takes("CREATE", "UNIQUE", "INDEX"):
-		p.ifExists(true)
-		if _, ok := p.own("an index"); !ok || !p.need("ON") {
+		index, ok := p.creates("an index")
+		if !ok || !p.need("ON") {
 			return false
 		}
-		if _, ok := p.own("a table"); !ok || !p.need("(") {
+		table, ok := p.ownTable("a table")
+		if !ok || !p.need("(") {
 			return false
 		}
 		for {
@@ -910,9 +968,14 @@ func (p *parser) statement() bool {
 				break
 			}
 		}
-		return p.need(")") && p.where()
+		if !p.need(")") || !p.where() {
+			return false
+		}
+		p.names.indexes[index] = table
+		return true
 	case p.takes("ALTER", "TABLE"):
-		if _, ok := p.own("a table"); !ok {
+		table, ok := p.ownTable("a table")
+		if !ok {
 			return false
 		}
 		switch {
@@ -925,8 +988,20 @@ func (p *parser) statement() bool {
 		case p.takes("RENAME", "COLUMN"):
 			return p.column() && p.need("TO") && p.column()
 		case p.takes("RENAME", "TO"):
-			_, ok := p.own("a table")
-			return ok
+			to, ok := p.own("a table")
+			if !ok {
+				return false
+			}
+			// the table is the package's under its new name, its indexes with it
+			delete(p.names.tables, table)
+			p.names.tables[to] = true
+			for index, of := range p.names.indexes {
+				if of == table {
+					p.names.indexes[index] = to
+				}
+			}
+			p.tables = append(p.tables, to)
+			return true
 		case p.takes("DROP", "COLUMN"):
 			return p.column()
 		case p.takes("DROP", "CONSTRAINT"):
@@ -946,13 +1021,33 @@ func (p *parser) statement() bool {
 		}
 		return p.fail("has " + p.here() + " where add, rename column, rename to, drop column, drop constraint or alter column is expected")
 	case p.takes("DROP", "TABLE"):
-		p.ifExists(false)
-		_, ok := p.own("a table")
-		return ok
+		p.ifExists()
+		table, ok := p.ownTable("a table")
+		if !ok {
+			return false
+		}
+		delete(p.names.tables, table)
+		for index, of := range p.names.indexes {
+			if of == table {
+				delete(p.names.indexes, index)
+			}
+		}
+		return true
 	case p.takes("DROP", "INDEX"):
-		p.ifExists(false)
-		_, ok := p.own("an index")
-		return ok
+		p.ifExists()
+		at := p.at()
+		index, ok := p.own("an index")
+		if !ok {
+			return false
+		}
+		if _, made := p.names.indexes[index]; !made {
+			if p.bad == nil {
+				p.bad = &refusal{at: at, notOwn: true, why: "touches " + index + ", an index no file of the package has created before this statement, or one that went with its table since: a package's files drop the indexes they created themselves"}
+			}
+			return false
+		}
+		delete(p.names.indexes, index)
+		return true
 	}
 	for _, w := range []string{"INSERT", "UPDATE", "DELETE", "SELECT", "REPLACE", "WITH", "VALUES", "TRUNCATE", "COPY", "MERGE"} {
 		if p.word(w) {
@@ -970,8 +1065,10 @@ func (p *parser) statement() bool {
 // tokens of one accepted form written out with a space between two and
 // without its semicolon, and the tables it creates - or the first place
 // where the file is not of the grammar. prefix "" reads a file for any
-// package; either takes the functions of both databases.
-func parsePackage(body, prefix string, dialect Dialect, either bool) ([]statement, []string, *refusal) {
+// package; either takes the functions of both databases. names is what the
+// package's earlier files created, and is left as this file leaves it: the
+// files of a package are read in their order, with one of it between them.
+func parsePackage(body, prefix string, dialect Dialect, either bool, names *created) ([]statement, []string, *refusal) {
 	// a package's file always runs in the runner's transaction: the line
 	// that takes the app's own file out of it is not a comment like another
 	if strings.EqualFold(strings.TrimSpace(firstLine(body)), Outside) {
@@ -981,7 +1078,7 @@ func parsePackage(body, prefix string, dialect Dialect, either bool) ([]statemen
 	if bad != nil {
 		return nil, nil, bad
 	}
-	p := &parser{t: tokens, prefix: strings.ToLower(prefix), dialect: dialect, either: either, end: len(body)}
+	p := &parser{t: tokens, prefix: strings.ToLower(prefix), dialect: dialect, either: either, end: len(body), names: names}
 	var out []statement
 	for p.i < len(p.t) {
 		start := p.i

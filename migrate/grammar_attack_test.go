@@ -21,7 +21,7 @@ func refusedOnBoth(t *testing.T, files ...string) {
 // takenAs reads a file as the package kit's and wants it taken as these statements
 func takenAs(t *testing.T, dialect Dialect, sql string, want ...string) {
 	t.Helper()
-	got, _, bad := parsePackage(sql, "kit_", dialect, false)
+	got, _, bad := parsePackage(sql, "kit_", dialect, false, earlier())
 	if bad != nil {
 		t.Errorf("%s %q: refused: %s", dialect, sql, bad.why)
 		return
@@ -56,7 +56,7 @@ func TestACommentOfAPackagesFileIsTwoHyphensToTheEndOfTheLine(t *testing.T) {
 		"create table kit_t (id int); -- x\ndrop table users; -- y":        "users",
 		"create table kit_t (id int default 1 --\n); drop table users; --": "users",
 	} {
-		_, _, bad := parsePackage(sql, "kit_", SQLite, false)
+		_, _, bad := parsePackage(sql, "kit_", SQLite, false, earlier())
 		if bad == nil || !bad.notOwn || !strings.Contains(bad.why, why) {
 			t.Errorf("%q: refused for %+v, want one that names %s", sql, bad, why)
 		}
@@ -157,8 +157,9 @@ func TestALetterOutsideASCIIIsNoToken(t *testing.T) {
 	)
 	// the one mark an editor on windows writes before the first line is not sent
 	for _, dialect := range []Dialect{SQLite, Postgres} {
-		got, err := sourcedIn(dialect, map[string]string{"0001_x.sql": bom + "create table analytics_t (id int);"}).files()
-		if err != nil || len(got) != 1 || len(got[0].statements) != 1 || got[0].statements[0].text != "create table analytics_t ( id int )" {
+		got, err := oneFile(dialect, "analytics", bom + "create table analytics_t (id int);").files()
+		// the file of the test, after the earlier one
+		if err != nil || len(got) != 2 || len(got[1].statements) != 1 || got[1].statements[0].text != "create table analytics_t ( id int )" {
 			t.Errorf("%s: a file that begins with the mark: %+v, %v", dialect, got, err)
 		}
 	}
@@ -178,7 +179,7 @@ func TestANameWithASchemaIsNotThePackages(t *testing.T) {
 		"create table kit_t (id public.citext);", "create table kit_t (id pg_catalog.int4);", "alter table public.users add a int;", "drop table main.sqlite_master;",
 	)
 	// and the refusal says the whole name
-	_, err := sourcedIn(Postgres, map[string]string{"0001_x.sql": "create table if not exists public.users (id integer);"}).files()
+	_, err := oneFile(Postgres, "analytics", "create table if not exists public.users (id integer);").files()
 	if err == nil || !strings.Contains(err.Error(), "public.users") || !strings.Contains(err.Error(), "[BORGO_E9050]") {
 		t.Errorf("err = %v, want one that names public.users", err)
 	}
@@ -186,9 +187,13 @@ func TestANameWithASchemaIsNotThePackages(t *testing.T) {
 
 // IF NOT EXISTS and IF EXISTS, where the grammar names them and nowhere else.
 func TestIfExistsStandsWhereTheGrammarNamesIt(t *testing.T) {
-	takenOnBoth(t, "create table if not exists kit_t (id int);\ncreate index if not exists kit_i on kit_t (id);\ncreate unique index if not exists kit_j on kit_t (id);\ndrop index if exists kit_i;\ndrop table if exists kit_t;",
-		"create table if not exists kit_t ( id int )", "create index if not exists kit_i on kit_t ( id )", "create unique index if not exists kit_j on kit_t ( id )", "drop index if exists kit_i", "drop table if exists kit_t")
+	takenOnBoth(t, "create table kit_t (id int);\ncreate index kit_i on kit_t (id);\ncreate unique index kit_j on kit_t (id);\ndrop index if exists kit_i;\ndrop table if exists kit_t;",
+		"create table kit_t ( id int )", "create index kit_i on kit_t ( id )", "create unique index kit_j on kit_t ( id )", "drop index if exists kit_i", "drop table if exists kit_t")
 	refusedOnBoth(t,
+		// taken until the fifth review, and no form since: a create that goes
+		// on past a table that is there already calls somebody else's table
+		// the package's (TestAPackageAltersAndDropsOnlyWhatItsFilesCreated)
+		"create table if not exists kit_n (id int);", "create index if not exists kit_n_i on kit_t (id);", "create unique index if not exists kit_n_j on kit_t (id);",
 		"create table if exists kit_t (id int);", "create table if not kit_t (id int);", "create table not exists kit_t (id int);", "create table if not exists if not exists kit_t (id int);",
 		"create table if not exists users (id int);", "create table if not exists (id int);", "create table if not exists kit_t;", "create table if not exists kit_t as select 1;",
 		"create index if exists kit_i on kit_t (id);", "create index if not exists on kit_t (id);", "create index if not exists users_i on kit_t (id);", "create index if not exists kit_i on users (id);",
@@ -231,12 +236,12 @@ func TestADefaultCallsOnlyTheListedFunctions(t *testing.T) {
 			"create index kit_i on kit_t (a) where " + call + " is not null;",
 		} {
 			for _, dialect := range []Dialect{SQLite, Postgres} {
-				_, _, bad := parsePackage(sql, "kit_", dialect, false)
+				_, _, bad := parsePackage(sql, "kit_", dialect, false, earlier())
 				if bad == nil || !strings.Contains(bad.why, "calls "+name+", which is not a function") {
 					t.Errorf("%s %q: refused for %+v, want the call of %s", dialect, sql, bad, name)
 				}
 				// and a build, which takes the functions of both databases, takes it no more than Up does
-				if _, _, bad := parsePackage(sql, "", dialect, true); bad == nil {
+				if _, _, bad := parsePackage(sql, "", dialect, true, earlier()); bad == nil {
 					t.Errorf("%s %q: taken for a build's list of tables", dialect, sql)
 				}
 			}
@@ -341,8 +346,7 @@ func TestAForeignKeyIsToThePackagesOwnTable(t *testing.T) {
 		"create table kit_t (j int references sqlite_master (name));",
 	} {
 		for _, dialect := range []Dialect{SQLite, Postgres} {
-			m := sourcedIn(dialect, map[string]string{"0001_x.sql": sql})
-			m.Sources[0].Name = "kit"
+			m := oneFile(dialect, "kit", sql)
 			_, err := m.files()
 			if !errors.Is(err, ErrSource) || !strings.Contains(err.Error(), "[BORGO_E9050]") || !strings.Contains(err.Error(), "the table a foreign key references") {
 				t.Errorf("%s %q: err = %v, want E9050 for the table the key references", dialect, sql, err)
@@ -370,7 +374,7 @@ func TestAPackagesFileNeverRunsOutsideTheTransaction(t *testing.T) {
 	// read by it, each is only a statement outside the grammar
 	for _, sql := range []string{"begin;", "commit;", "create index concurrently kit_i on kit_t (id);", "create function kit_f() returns int language sql begin atomic select 1; end;"} {
 		for _, dialect := range []Dialect{SQLite, Postgres} {
-			m := sourcedIn(dialect, map[string]string{"0001_x.sql": sql})
+			m := oneFile(dialect, "analytics", sql)
 			_, err := m.files()
 			if !errors.Is(err, ErrSource) || errors.Is(err, ErrTransaction) || errors.Is(err, ErrConcurrently) || !strings.Contains(err.Error(), "[BORGO_E9076]") {
 				t.Errorf("%s %q: err = %v, want the grammar's refusal", dialect, sql, err)
@@ -379,8 +383,8 @@ func TestAPackagesFileNeverRunsOutsideTheTransaction(t *testing.T) {
 	}
 	// a file of the grammar is never one that runs outside
 	for _, dialect := range []Dialect{SQLite, Postgres} {
-		got, err := sourcedIn(dialect, map[string]string{"0001_x.sql": "create index analytics_i on analytics_t (id);"}).files()
-		if err != nil || len(got) != 1 || got[0].outside || len(got[0].statements) != 1 {
+		got, err := oneFile(dialect, "analytics", "create index analytics_i on analytics_t (id);").files()
+		if err != nil || len(got) != 2 || got[1].outside || len(got[1].statements) != 1 {
 			t.Errorf("%s: %+v, %v", dialect, got, err)
 		}
 	}
@@ -395,7 +399,7 @@ func TestARefusalIsOneLine(t *testing.T) {
 		"'one\n[BORGO_E0000] two' create table kit_t (a text);",
 	} {
 		for _, dialect := range []Dialect{SQLite, Postgres} {
-			m := sourcedIn(dialect, map[string]string{"0001_x.sql": sql})
+			m := oneFile(dialect, "analytics", sql)
 			_, err := m.files()
 			if !errors.Is(err, ErrSource) || strings.ContainsAny(err.Error(), "\n\r\t") {
 				t.Errorf("%s %q: err = %q, want a refusal on one line", dialect, sql, err)

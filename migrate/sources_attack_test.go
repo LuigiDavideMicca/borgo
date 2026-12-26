@@ -54,7 +54,7 @@ func TestAPackagesFileIsReadByStatementNotByItsFirstWords(t *testing.T) {
 		"set search_path = other;",
 	}
 	for _, sql := range refused {
-		_, err := sourced(nil, "analytics", map[string]string{"0001_x.sql": sql}).files()
+		_, err := oneFile(SQLite, "analytics", sql).files()
 		if !errors.Is(err, ErrSource) || !strings.Contains(err.Error(), "analytics/0001_x.sql") || !(strings.Contains(err.Error(), "[BORGO_E9050]") || strings.Contains(err.Error(), "[BORGO_E9076]")) {
 			t.Errorf("%q: err = %v, want a refusal naming the file", sql, err)
 		}
@@ -75,15 +75,15 @@ func TestAPackagesFileIsReadByStatementNotByItsFirstWords(t *testing.T) {
 		"update analytics_a set a = a + 1 where b = 'x';",
 		"delete from analytics_a where a < 3;",
 	} {
-		_, err := sourced(nil, "analytics", map[string]string{"0001_x.sql": sql}).files()
+		_, err := oneFile(SQLite, "analytics", sql).files()
 		if !errors.Is(err, ErrSource) || !strings.Contains(err.Error(), "analytics/0001_x.sql:1:") || !(strings.Contains(err.Error(), "[BORGO_E9050]") || strings.Contains(err.Error(), "[BORGO_E9076]")) {
 			t.Errorf("%q: err = %v, want a refusal naming the file", sql, err)
 		}
 	}
 	taken := []string{
 		"create table analytics_a (id integer primary key, other_id integer references analytics_b (id) on delete cascade on update set null);",
-		"create table if not exists analytics_a (id integer);",
-		"create unique index if not exists analytics_i on analytics_a (a, b desc) where a > 0;",
+		"create table analytics_a (id integer);",
+		"create unique index analytics_i on analytics_a (a, b desc) where a > 0;",
 		"alter table analytics_a add column b text not null default 'drop table users';\nalter table analytics_a drop column c;\nalter table analytics_a alter column d set not null;",
 		"alter table analytics_a rename to analytics_b;",
 		"alter table analytics_a rename column a to b;",
@@ -91,7 +91,7 @@ func TestAPackagesFileIsReadByStatementNotByItsFirstWords(t *testing.T) {
 		"drop index if exists analytics_i;",
 	}
 	for _, sql := range taken {
-		if _, err := sourced(nil, "analytics", map[string]string{"0001_x.sql": sql}).files(); err != nil {
+		if _, err := oneFile(SQLite, "analytics", sql).files(); err != nil {
 			t.Errorf("%q: %v", sql, err)
 		}
 	}

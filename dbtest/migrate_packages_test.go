@@ -224,3 +224,56 @@ func TestAPackagesFileTheReaderCannotProveNeverRuns(t *testing.T) {
 		}
 	})
 }
+
+// The fifth review's files, on a real database. P-2: the app has a table
+// audit_log, with a row, and installs a package named audit - whose files
+// drop it, or rename it away and put a table of their own in its place.
+// The name begins with the package's prefix, and that was all a table had to
+// do to be the package's. Each is refused before anything runs: the app's
+// table is there, under its name, with its row.
+func TestAPackageNeverTakesATableThatWasThereBeforeIt(t *testing.T) {
+	each(t, func(t *testing.T, b backend) {
+		for _, sql := range []string{
+			"drop table audit_log;\n",
+			"alter table audit_log rename to audit_old;\ncreate table audit_log (id int);\ncreate unique index audit_x on audit_log (id);\n",
+			"create table if not exists audit_log (x int);\ndrop table audit_log;\n",
+			"alter table audit_log add column forged text;\n",
+			"create table audit_notes (id int);\ndrop table if exists audit_log;\n",
+		} {
+			db := b.open(t)
+			if _, err := db.Exec("create table audit_log (actor text)"); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := db.Exec("insert into audit_log (actor) values ('admin')"); err != nil {
+				t.Fatal(err)
+			}
+			m := migrate.New(db, files(map[string]string{"0001_a.sql": "create table a (id integer);"}), b.migrate)
+			m.Sources = []migrate.Source{{Name: "audit", FS: files(map[string]string{"0001_x.sql": sql})}}
+			if _, err := m.Up(context.Background()); !errors.Is(err, migrate.ErrSource) || !(strings.Contains(err.Error(), "BORGO_E9050") || strings.Contains(err.Error(), "BORGO_E9076")) {
+				t.Fatalf("%q: err = %v, want a refusal", sql, err)
+			}
+			if got := tables(t, b, db); got != "audit_log" {
+				t.Fatalf("%q: tables = %s", sql, got)
+			}
+			var actor string
+			if err := db.QueryRow("select actor from audit_log").Scan(&actor); err != nil || actor != "admin" {
+				t.Fatalf("%q: the app's row says actor = %q, %v", sql, actor, err)
+			}
+		}
+		// a package whose table of the same name the app already has does not
+		// take it either: its create fails, in the transaction, and nothing of
+		// the package is recorded
+		db := b.open(t)
+		if _, err := db.Exec("create table audit_log (actor text)"); err != nil {
+			t.Fatal(err)
+		}
+		m := migrate.New(db, files(nil), b.migrate)
+		m.Sources = []migrate.Source{{Name: "audit", FS: files(map[string]string{"0001_x.sql": "create table audit_log (id int);\ndrop table audit_log;\n"})}}
+		if _, err := m.Up(context.Background()); err == nil {
+			t.Fatal("a package created a table the app already has, and dropped it")
+		}
+		if got := tables(t, b, db); !strings.Contains(got, "audit_log") {
+			t.Fatalf("the app's table is gone: tables = %s", got)
+		}
+	})
+}

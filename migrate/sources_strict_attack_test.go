@@ -27,7 +27,7 @@ func TestTheThirdReviewsFilesAreRefused(t *testing.T) {
 		{SQLite, tagOutsideASCII},
 		{SQLite, tagOutsideASCIITable},
 	} {
-		_, err := sourcedIn(c.dialect, map[string]string{"0001_x.sql": c.sql}).files()
+		_, err := oneFile(c.dialect, "analytics", c.sql).files()
 		if !errors.Is(err, ErrSource) {
 			t.Errorf("%s %q: err = %v, want a refusal", c.dialect, c.sql, err)
 		}
@@ -51,7 +51,7 @@ func TestOnlyPostgresReadsABackslashAsAnEscape(t *testing.T) {
 	// a package's file holds neither spelling: there is no letter before a
 	// quote and no backslash in a string in its grammar
 	for _, dialect := range []Dialect{SQLite, Postgres} {
-		if _, _, bad := parsePackage(sql, "kit_", dialect, false); bad == nil {
+		if _, _, bad := parsePackage(sql, "kit_", dialect, false, earlier()); bad == nil {
 			t.Fatalf("%s: a package's file with e'\\' was read", dialect)
 		}
 	}
@@ -112,7 +112,7 @@ func TestAPackagesFileHoldsOnlyWhatBothReadersReadAlike(t *testing.T) {
 			if c.dialects != "both" && c.dialects != string(dialect) {
 				continue
 			}
-			_, err := sourcedIn(dialect, map[string]string{"0001_x.sql": c.sql}).files()
+			_, err := oneFile(dialect, "analytics", c.sql).files()
 			if !errors.Is(err, ErrSource) || !strings.Contains(err.Error(), "[BORGO_E9076]") {
 				t.Errorf("%s %q: err = %v, want E9076", dialect, c.sql, err)
 				continue
@@ -134,7 +134,7 @@ func TestAPackagesFileHoldsOnlyWhatBothReadersReadAlike(t *testing.T) {
 			if c.dialects != "both" && c.dialects != string(dialect) {
 				continue
 			}
-			if _, err := sourcedIn(dialect, map[string]string{"0001_x.sql": c.sql}).files(); err != nil {
+			if _, err := oneFile(dialect, "analytics", c.sql).files(); err != nil {
 				t.Errorf("%s %q: %v", dialect, c.sql, err)
 			}
 		}
@@ -175,7 +175,7 @@ func TestAPackagesStatementReachesNoOtherTable(t *testing.T) {
 	}
 	for _, q := range refused {
 		for _, dialect := range []Dialect{Postgres, SQLite} {
-			_, err := sourcedIn(dialect, map[string]string{"0001_x.sql": q}).files()
+			_, err := oneFile(dialect, "analytics", q).files()
 			// for the name that is not the package's (E9050) where a form of
 			// the grammar holds one, and for the form itself (E9076) otherwise
 			if !errors.Is(err, ErrSource) || !strings.Contains(err.Error(), "analytics/0001_x.sql:1:") || !(strings.Contains(err.Error(), "[BORGO_E9050]") || strings.Contains(err.Error(), "[BORGO_E9076]")) {
@@ -190,10 +190,10 @@ func TestAPackagesStatementReachesNoOtherTable(t *testing.T) {
 	foreign := "create table analytics_t (id integer primary key, user_id integer references users (id) on delete cascade on update cascade, other integer, foreign key (other) references users (id) on delete set null);"
 	own := "create table analytics_t (id integer primary key, user_id integer references analytics_u (id) on delete cascade on update cascade, other integer, foreign key (other) references analytics_u (id) on delete set null);"
 	for _, dialect := range []Dialect{Postgres, SQLite} {
-		if _, err := sourcedIn(dialect, map[string]string{"0001_x.sql": foreign}).files(); !errors.Is(err, ErrSource) || !strings.Contains(err.Error(), "[BORGO_E9050]") || !strings.Contains(err.Error(), "users") {
+		if _, err := oneFile(dialect, "analytics", foreign).files(); !errors.Is(err, ErrSource) || !strings.Contains(err.Error(), "[BORGO_E9050]") || !strings.Contains(err.Error(), "users") {
 			t.Errorf("%s %q: err = %v, want E9050 naming users", dialect, foreign, err)
 		}
-		if _, err := sourcedIn(dialect, map[string]string{"0001_x.sql": own}).files(); err != nil {
+		if _, err := oneFile(dialect, "analytics", own).files(); err != nil {
 			t.Errorf("%s %q: %v", dialect, own, err)
 		}
 	}

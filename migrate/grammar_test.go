@@ -10,8 +10,7 @@ import (
 // what both databases must refuse of a package: code and file with its line
 func wantRefused(t *testing.T, dialect Dialect, pkg, sql string) {
 	t.Helper()
-	m := sourcedIn(dialect, map[string]string{"0001_x.sql": sql})
-	m.Sources[0].Name = pkg
+	m := oneFile(dialect, pkg, sql)
 	_, err := m.files()
 	if !errors.Is(err, ErrSource) || !strings.Contains(err.Error(), pkg+"/0001_x.sql:") || !(strings.Contains(err.Error(), "[BORGO_E9076]") || strings.Contains(err.Error(), "[BORGO_E9050]")) {
 		t.Errorf("%s %q: err = %v, want a refusal with the file and its line", dialect, sql, err)
@@ -53,7 +52,7 @@ func TestTheFourthReviewsFilesAreRefused(t *testing.T) {
 		"update users set role = 'admin';": "reads or writes no row",
 		"release do;":                      "begins a statement",
 	} {
-		_, _, bad := parsePackage(sql, "kit_", SQLite, false)
+		_, _, bad := parsePackage(sql, "kit_", SQLite, false, earlier())
 		if bad == nil || !strings.Contains(bad.why, where) {
 			t.Errorf("%q: refused for %+v, want %q", sql, bad, where)
 		}
@@ -113,11 +112,11 @@ func TestWhatIsNoTokenIsRefused(t *testing.T) {
 // the forms, each whole: what a package's file may hold
 var acceptedForms = []string{
 	"create table kit_notes (id integer primary key autoincrement, title text not null default 'untitled', body text, n int default -1, ratio numeric(10, 2) default 0.5, at timestamp not null default current_timestamp, ok boolean default true, check (n >= 0 and length(title) < 200));",
-	"create table if not exists kit_tags (note_id bigint not null references kit_notes (id) on delete cascade on update no action, tag varchar(40) not null, constraint kit_tags_pk primary key (note_id, tag), constraint kit_tags_tag check (tag <> ''), foreign key (note_id) references kit_notes (id) on delete set null);",
+	"create table kit_tags (note_id bigint not null references kit_notes (id) on delete cascade on update no action, tag varchar(40) not null, constraint kit_tags_pk primary key (note_id, tag), constraint kit_tags_tag check (tag <> ''), foreign key (note_id) references kit_notes (id) on delete set null);",
 	"create table kit_mixed (\"select\" text, \"order\" int, x double precision, y timestamp with time zone, z uuid, id bigint generated always as identity);",
 	"create table kit_d (a text default 'x; drop table users; --', b text default 'it''s \"quoted\"', c int default ((1 + 2) * 3), d text default (lower('A') || 'b'), e int check (e in (1, 2, -3) or e is null or not e between 4 and 5), f text check (f not like 'x%' and f != 'y'));",
 	"create index kit_notes_title on kit_notes (title);",
-	"create unique index if not exists kit_notes_lower on kit_notes (lower(title) desc, n) where n is not null and title not like 'x%';",
+	"create unique index kit_notes_lower on kit_notes (lower(title) desc, n) where n is not null and title not like 'x%';",
 	"alter table kit_notes add column kind text not null default 'note';",
 	"alter table kit_notes add note text;",
 	"alter table kit_notes rename column kind to sort;",
@@ -138,31 +137,31 @@ var acceptedForms = []string{
 func TestTheFormsOfThePackageGrammarAreAccepted(t *testing.T) {
 	for _, sql := range acceptedForms {
 		for _, dialect := range []Dialect{SQLite, Postgres} {
-			st, _, bad := parsePackage(sql, "kit_", dialect, false)
+			st, _, bad := parsePackage(sql, "kit_", dialect, false, earlier())
 			if bad != nil || len(st) != 1 {
 				t.Errorf("%s %q: %d statements, refused: %+v", dialect, sql, len(st), bad)
 			}
 		}
 	}
 	// the functions are each database's own
-	if _, _, bad := parsePackage("create table kit_t (at timestamp default now());", "kit_", SQLite, false); bad == nil {
+	if _, _, bad := parsePackage("create table kit_t (at timestamp default now());", "kit_", SQLite, false, earlier()); bad == nil {
 		t.Error("now() is postgres's, and was taken on sqlite")
 	}
-	if _, _, bad := parsePackage("create table kit_t (at timestamp default now(), id uuid default gen_random_uuid());", "kit_", Postgres, false); bad != nil {
+	if _, _, bad := parsePackage("create table kit_t (at timestamp default now(), id uuid default gen_random_uuid());", "kit_", Postgres, false, earlier()); bad != nil {
 		t.Errorf("now() on postgres: %+v", bad)
 	}
-	if _, _, bad := parsePackage("create table kit_t (at text default (datetime('now')));", "kit_", Postgres, false); bad == nil {
+	if _, _, bad := parsePackage("create table kit_t (at text default (datetime('now')));", "kit_", Postgres, false, earlier()); bad == nil {
 		t.Error("datetime() is sqlite's, and was taken on postgres")
 	}
-	if _, _, bad := parsePackage("create table kit_t (at text default (datetime('now')), n int default (unixepoch()));", "kit_", SQLite, false); bad != nil {
+	if _, _, bad := parsePackage("create table kit_t (at text default (datetime('now')), n int default (unixepoch()));", "kit_", SQLite, false, earlier()); bad != nil {
 		t.Errorf("datetime() on sqlite: %+v", bad)
 	}
 	// a build lists the tables before it knows the database: both lists
-	if _, tables, bad := parsePackage("create table kit_t (at timestamp default now(), b text default (datetime('now')));", "", SQLite, true); bad != nil || len(tables) != 1 {
+	if _, tables, bad := parsePackage("create table kit_t (at timestamp default now(), b text default (datetime('now')));", "", SQLite, true, earlier()); bad != nil || len(tables) != 1 {
 		t.Errorf("either database's functions for Tables: %v, %+v", tables, bad)
 	}
 	// comments, CRLF and several statements
-	st, tables, bad := parsePackage("-- a table\r\ncreate table kit_a (id int); -- and its index\r\ncreate index kit_a_id on kit_a (id);\r\n", "kit_", SQLite, false)
+	st, tables, bad := parsePackage("-- a table\r\ncreate table kit_a (id int); -- and its index\r\ncreate index kit_a_id on kit_a (id);\r\n", "kit_", SQLite, false, earlier())
 	if bad != nil || len(st) != 2 || len(tables) != 1 || tables[0] != "kit_a" {
 		t.Fatalf("statements %v, tables %v, refused %+v", st, tables, bad)
 	}
@@ -226,7 +225,7 @@ func TestWhatIsOutsideThePackageGrammarIsRefused(t *testing.T) {
 	}
 	// a bare name is compared as the databases compare it, without its case
 	for _, sql := range []string{"drop table KIT_T;", "DROP TABLE Kit_Notes;", "Create Table KIT_t (ID Integer);"} {
-		if _, _, bad := parsePackage(sql, "kit_", Postgres, false); bad != nil {
+		if _, _, bad := parsePackage(sql, "kit_", Postgres, false, earlier()); bad != nil {
 			t.Errorf("%q: %+v", sql, bad)
 		}
 	}
@@ -277,7 +276,7 @@ func TestWhateverTheGrammarAcceptsIsOneStatementPerSemicolon(t *testing.T) {
 	check := func(sql string) {
 		tried++
 		for _, dialect := range []Dialect{SQLite, Postgres} {
-			statements, _, bad := parsePackage(sql, "kit_", dialect, false)
+			statements, _, bad := parsePackage(sql, "kit_", dialect, false, earlier())
 			if bad != nil {
 				continue
 			}
@@ -328,7 +327,7 @@ func TestWhateverTheGrammarAcceptsIsOneStatementPerSemicolon(t *testing.T) {
 					t.Fatalf("%q: the statement %q names nothing of the package's", sql, s.text)
 				}
 				// and alone, with its semicolon, it is the one statement it was
-				once, _, bad := parsePackage(s.text+";", "kit_", dialect, false)
+				once, _, bad := parsePackage(s.text+";", "kit_", dialect, false, earlier())
 				if bad != nil || len(once) != 1 || once[0].text != s.text {
 					t.Fatalf("%q: the statement %q, read again, is %v (%+v)", sql, s.text, once, bad)
 				}
