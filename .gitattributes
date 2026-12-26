@@ -1,0 +1,10 @@
+# What a generator writes, it writes with LF on every system. Checked out
+# with CRLF - git for Windows does that where core.autocrlf is on - such a
+# file is no longer the bytes its generator writes: a build or a test run
+# writes it again, and git lists it as modified though no line changed.
+# These are checked out as they are written.
+*.gen.go text eol=lf
+*.gen.ts text eol=lf
+**/.borgo/*.d.ts text eol=lf
+**/_borgo/*.d.ts text eol=lf
+packages.lock.json text eol=lf

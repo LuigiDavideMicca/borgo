@@ -1256,7 +1256,10 @@ func borgoAlias(scope *types.Scope) string {
 }
 
 func writeIfChanged(path, content string) {
-	if current, err := os.ReadFile(path); err == nil && string(current) == content {
+	// the same lines with CRLF are the same file: a checkout on windows turns
+	// LF into CRLF where core.autocrlf is on, and a run that wrote every such
+	// file again left git listing each as modified with no line changed
+	if current, err := os.ReadFile(path); err == nil && (string(current) == content || strings.ReplaceAll(string(current), "\r\n", "\n") == content) {
 		// still mark the output as regenerated: mtime freshness (borgo doctor)
 		// must clear after a run even when the content is already right
 		now := time.Now()
