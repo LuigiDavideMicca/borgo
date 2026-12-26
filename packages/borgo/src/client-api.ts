@@ -31,10 +31,13 @@ const MAX_QUEUED = 100;
 // (borgo.Keep) every event has a number: the subscription remembers the last
 // one it read, says it when it dials again, and is sent the events after it,
 // in order, before anything new - or none of them. onOpen's recovered says
-// which: true, and every event since the last one read has just been
-// delivered; false - too long ago, the server restarted, a topic nothing
-// keeps, the first open - and the page asks for the state, as without resume.
-// Between two onOpens no event comes twice and none is skipped
+// which: true, and every event since the last one read comes next - onOpen
+// is called with the relay's first word on the socket, the events that were
+// missed follow it and the new ones follow those, all through the same
+// handler, which is told nothing of which is which; false - too long ago, the
+// server restarted, a topic nothing keeps, the first open - and the page asks
+// for the state, as without resume. Between two onOpens no event comes twice
+// and none is skipped
 export type SubscribeOptions = {
   onRefused?: (reason: string) => void;
   onOpen?: (info: { reconnected: boolean; recovered: boolean }) => void;
