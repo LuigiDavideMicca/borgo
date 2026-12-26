@@ -99,29 +99,41 @@ function adopt(m) {
   lead(m.l, m.n[last], inside);
 }
 
-// One holder's boundaries by number, as a heap whose root is 1: `s` is put where its number says, and every
-// place above it is there (1 where nothing else is)
+// One holder's boundaries by number. Where boundary n is drawn in React's tree is n's doing alone, whatever else
+// the document holds and in whatever order its parts were written - the server knows the place, and with it the
+// ids useId gives there - AND the boundaries are drawn in the order of their numbers, which is the order the
+// server came to them: React mounts them, and runs their effects, in the order it would in one tree. The numbers
+// are in rows - 1; 2 and 3; 4 to 7; each twice the one before - drawn one after the other (a Fragment of two:
+// the row, then the rows after it), and a row is halved (a Fragment of two) until one number is left.
+// `s` is put under its number, and every range it is in is marked: "lo/size" a part of its row, "/b" the rows from b
 function put(t, s) {
-  t[s.$k] = s;
-  for (let i = s.$k >> 1; i && !t[i]; i >>= 1) t[i] = 1;
+  const n = +s.$k;
+  t[n] = s;
+  let b = 1;
+  while (b * 2 <= n) b *= 2;
+  for (let size = 1; size <= b; size *= 2) t[b + ((n - b) & -size) + "/" + size] = 1;
+  for (; b > 1; b /= 2) t["/" + b] = 1;
 }
-// ...in the order React comes to them: one, then the heap of 2n, then the heap of 2n+1; a StrictMode the server
-// wrote is what it holds
-function order(t, i = 1, out = []) {
-  const s = t[i];
-  if (s) {
-    if (s.$t) order(s.$t, 1, out);
-    else if (s !== 1) out.push(s);
-    order(t, 2 * i, out);
-    order(t, 2 * i + 1, out);
+// (whether anything was put)
+function any(t) {
+  for (const k in t) return 1;
+}
+// ...in the order React comes to them, which is the order of their numbers (a name that is a number comes first,
+// and in order); a StrictMode the server wrote is what it holds
+function order(t, out = []) {
+  for (const k in t) {
+    const s = t[k];
+    if (s !== 1) s.$t ? order(s.$t, out) : out.push(s);
   }
   return out;
 }
-// ...and drawn: always a Fragment of three, so that the place of n in React's tree is n's alone
-// (engine.js, intoHeap, counts the same forks)
-function Heap({ t, i }) {
-  const s = t[i];
-  return h(Fragment, null, s !== 1 && (s.$t ? h(StrictMode, null, h(Heap, { t: s.$t, i: 1 })) : h(B, { s })), t[2 * i] && h(Heap, { t, i: 2 * i }), t[2 * i + 1] && h(Heap, { t, i: 2 * i + 1 }));
+// ...and drawn: always a Fragment of two, so that the place of n in React's tree is n's alone
+// (engine.js, intoHeap, counts the same forks). size 0: the rows from the one that starts at lo
+function Heap({ t, lo = 1, size = 0 }) {
+  if (!size) return h(Fragment, null, t[lo + "/" + lo] && h(Heap, { t, lo, size: lo }), t["/" + 2 * lo] && h(Heap, { t, lo: 2 * lo }));
+  if (size < 2) return t[lo].$t ? h(StrictMode, null, h(Heap, { t: t[lo].$t })) : h(B, { s: t[lo] });
+  size /= 2;
+  return h(Fragment, null, t[lo + "/" + size] && h(Heap, { t, lo, size }), t[lo + size + "/" + size] && h(Heap, { t, lo: lo + size, size }));
 }
 
 // The container of a boundary: the nodes between s and e. `hydrating`: they are the server's and React takes
@@ -250,7 +262,7 @@ function Slot({ k }) {
   // islands, is asked to look for its own again: self.__bi, which that entry leaves - boundaries.ts,
   // islandsShownLater. In a try: an element of the app's own HTML with that id is what a browser answers by that
   // name while no entry has set it, and a call that throws here would take the page's tree with it)
-  return h(Fragment, null, adopted || h("template", { ref: (t) => { if (t) { for (const n of m.n) n.$f = t.$f; t.before(...m.n); if (m.i) try { m.i = self.__bi?.(); } catch {} } else for (const n of m.n) n.remove(); } }), m.q[1] && h(Heap, { t: m.q, i: 1 }));
+  return h(Fragment, null, adopted || h("template", { ref: (t) => { if (t) { for (const n of m.n) n.$f = t.$f; t.before(...m.n); if (m.i) try { m.i = self.__bi?.(); } catch {} } else for (const n of m.n) n.remove(); } }), any(m.q) && h(Heap, { t: m.q }));
 }
 
 // <elements>
@@ -361,7 +373,7 @@ function scan(root, q) {
         s.$e = c;
         // (what cannot be drawn is in no heap, and stays the server's markup; neither is a Suspense that holds no
         // boundary and stands among nodes React is never told of)
-        if (x === "m" ? s.$t : x === "r" ? s.$s && (o || slots[s.$s].q[1]) : (s.$l = element(s))) put(o ? (o.$t ||= {}) : q, s);
+        if (x === "m" ? s.$t : x === "r" ? s.$s && (o || any(slots[s.$s].q)) : (s.$l = element(s))) put(o ? (o.$t ||= {}) : q, s);
       }
     }
   }
@@ -373,7 +385,7 @@ function Page() {
   // plain React that tree is the page, and the page is left empty; so it is here - what the server components
   // wrote goes with the client components, from the element a hydrated page of the app is the content of)
   useLayoutEffect(() => (unlead(led), () => void ((document.getElementById("root") || document.body).textContent = "")), []);
-  return h(Heap, { t: tops, i: 1 });
+  return h(Heap, { t: tops });
 }
 
 export function boot(components, wrapped = (element) => element) {
@@ -382,7 +394,7 @@ export function boot(components, wrapped = (element) => element) {
   tops = {};
   anew = 0;
   scan(document, tops);
-  if (!tops[1]) return;
+  if (!any(tops)) return;
   // the root's own container: nothing is in it but the way to the first boundary
   const first = document.createComment("");
   const nothing = () => {};

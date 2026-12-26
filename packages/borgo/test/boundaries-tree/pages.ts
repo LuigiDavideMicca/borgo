@@ -474,6 +474,15 @@ export const scenarios = [
     },
   },
   {
+    id: "siblings-order",
+    title: "nine client components side by side, and three more in a server child of one: mounted, and their effects run, in the order of the page",
+    Page: () => h("main", null, ["A", "B", "C", "D", "E"].map((name) => h(Counter, { key: name, name })), h(IdBox, { name: "i1" }), h(Wrap, null, h(Counter, { name: "W1" }), h("p", null, h(Counter, { name: "W2" }), h(IdBox, { name: "i2" }))), h(Counter, { name: "F" }), h(IdBox, { name: "i3" }), h(Driver, { kind: "plain", targets: ["A", "E", "W2", "F"] })),
+    async run({ click, log }) {
+      await click(".go");
+      log("end [" + snap() + "]");
+    },
+  },
+  {
     id: "stream-suspense",
     title: "a Suspense among the children whose content the server is still waiting for when the page's first part is sent",
     // (what the server renders: a component that waits. What plain React is given is the page it comes to)

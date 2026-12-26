@@ -4,10 +4,12 @@
 // figure, and whoever makes it either takes the bytes back or raises the budget to the measured figure with a
 // sentence of what the bytes bought.
 //
-//   26/12  2,574 B without the elements piece, 2,892 B with it (what `borgo build` writes: elements are on)
+//   26/12  2,635 B without the elements piece, 2,952 B with it (what `borgo build` writes: elements are on)
 //          of which, since the one-tree runtime (2,311 B): +32 an uncaught error empties the page as React does;
 //          +219 a server child drawn in two places is two trees; +12 an option's value; +318 the elements piece
-//          (server children as elements, undefined and iterables in a list, a stand-in's key)
+//          (server children as elements, undefined and iterables in a list, a stand-in's key); +61 the client
+//          components of a page are mounted in the order of the page, as React mounts them (they were not,
+//          from the fourth side by side on)
 import { afterAll, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -15,7 +17,7 @@ import { join } from "node:path";
 import { boundaryEntrySource } from "../src/boundaries";
 
 const MARGIN = 24;
-const BUDGET = { opaque: 2574 + MARGIN, elements: 2892 + MARGIN };
+const BUDGET = { opaque: 2635 + MARGIN, elements: 2952 + MARGIN };
 
 const dir = mkdtempSync(join(tmpdir(), "borgo-entry-budget-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));

@@ -409,16 +409,20 @@ function pushText(text) {
   lastText = layer !== 1;
 }
 
-// The browser draws the boundaries of one holder - the page, a slot, a StrictMode the server wrote - in a heap
-// whose root is 1: item n in a Fragment of three, itself first, then the heap of 2n and the heap of 2n+1
-// (boundary-runtime.js, Heap). So the place of boundary n in React's tree is known from n alone, whatever else
-// the document holds and in whatever order its parts were written: from the holder, one fork of three for each
-// bit of n below its first (1 or 2), and the first of three. Sets treeId to that place
+// The browser draws the boundaries of one holder - the page, a slot, a StrictMode the server wrote - in the order
+// of their numbers, each where its number says (boundary-runtime.js, Heap): the numbers in rows (1; 2 and 3; 4 to
+// 7; ...), the rows one after the other - a Fragment of two, the row and the rows after it - and a row halved, a
+// Fragment of two, until one number is left. So the place of boundary n in React's tree is known from n alone,
+// whatever else the document holds and in whatever order its parts were written: from the holder, the second of
+// two for each row before its own, the first of two for its row, and one of two for each bit of n below its
+// first. Sets treeId to that place
 function intoHeap(n) {
   treeId = holdId;
   treeOverflow = holdOv;
-  for (let bit = 30 - Math.clz32(n); bit >= 0; bit--) setTree(treeId, treeOverflow, 3, 1 + ((n >> bit) & 1));
-  setTree(treeId, treeOverflow, 3, 0);
+  const row = 31 - Math.clz32(n);
+  for (let i = 0; i < row; i++) setTree(treeId, treeOverflow, 2, 1);
+  setTree(treeId, treeOverflow, 2, 0);
+  for (let bit = row - 1; bit >= 0; bit--) setTree(treeId, treeOverflow, 2, (n >> bit) & 1);
 }
 function setTree(baseId, baseOverflow, total, index) {
   // pushTreeContext of ReactFizzTreeContext, without the object
