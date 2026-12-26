@@ -353,6 +353,52 @@ func (a *after) run(r *http.Request, what string, work func(ctx context.Context)
 	}()
 }
 
+// turns gives the letters of one account their turn. A letter is two steps -
+// its link is stored, which ends the link before it, and then it is sent -
+// and two letters for one account that took those steps at once could leave
+// in the other order: the one that arrives last would then carry a link that
+// is already over. One account's letters go one at a time, in this process;
+// the letters of different accounts do not wait for each other.
+type turns struct {
+	mu   sync.Mutex
+	held map[string]*turn
+}
+
+type turn struct {
+	slot    chan struct{}
+	waiting int
+}
+
+// take waits for the account's turn and returns what gives it back, or the
+// context's error when it ended first.
+func (t *turns) take(ctx context.Context, account string) (func(), error) {
+	t.mu.Lock()
+	if t.held == nil {
+		t.held = map[string]*turn{}
+	}
+	x := t.held[account]
+	if x == nil {
+		x = &turn{slot: make(chan struct{}, 1)}
+		t.held[account] = x
+	}
+	x.waiting++
+	t.mu.Unlock()
+	leave := func() {
+		t.mu.Lock()
+		if x.waiting--; x.waiting == 0 {
+			delete(t.held, account)
+		}
+		t.mu.Unlock()
+	}
+	select {
+	case x.slot <- struct{}{}:
+		return func() { <-x.slot; leave() }, nil
+	case <-ctx.Done():
+		leave()
+		return nil, ctx.Err()
+	}
+}
+
 // scrubbed is an error as it is logged: what failed is a mail server, a
 // provider or the app's own code, and any of them may name the mailbox. The
 // log of an app is not where the people who asked for a reset are listed
@@ -472,6 +518,7 @@ type Reset struct {
 
 	limits limits
 	after  after
+	turns  turns
 	now    func() time.Time
 }
 
@@ -575,6 +622,13 @@ func (x *Reset) Request(ctx context.Context, email string) error {
 	if err != nil {
 		return err
 	}
+	// stored and sent in one turn of the account's: the letter that leaves
+	// last is the one whose link works
+	done, err := x.turns.take(ctx, id)
+	if err != nil {
+		return err
+	}
+	defer done()
 	if err := x.Store.Put(ctx, Token{Purpose: purposeReset, Account: id, Email: email, Hash: hash, Expires: x.clock().Add(x.ttl())}); err != nil {
 		return fmt.Errorf("account: the store of links: %w", err)
 	}
@@ -844,6 +898,7 @@ type Verify struct {
 
 	limits limits
 	after  after
+	turns  turns
 	now    func() time.Time
 }
 
@@ -902,6 +957,13 @@ func (v *Verify) Send(ctx context.Context, id, email string) error {
 	if len(m.To) == 0 {
 		m.To = []string{email}
 	}
+	// stored and sent in one turn of the account's: the letter that leaves
+	// last is the one whose link works
+	done, err := v.turns.take(ctx, id)
+	if err != nil {
+		return err
+	}
+	defer done()
 	if err := v.Store.Put(ctx, Token{Purpose: purposeConfirm, Account: id, Email: email, Hash: hash, Expires: v.clock().Add(ttl)}); err != nil {
 		return fmt.Errorf("account: the store of links: %w", err)
 	}
