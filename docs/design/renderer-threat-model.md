@@ -854,6 +854,48 @@ not run). The sidecar is written through `crossProps` and `scriptJson`
 like any record; a visitor's list among children is wrapped as a list of
 texts there too (test: a list that looks like `[8]`, `[9]`, a tag).
 
+Three things were added after the third review (note 30). A node is never
+made into `script`, `style`, `iframe`, `object`, `embed`, `base`, `meta`,
+`link` or `form`: the server writes each of those beside the slot, so a
+page nobody changed reads as under React, and one that is only among the
+nodes makes the read give up. The read also gives up, and hands the
+component the slot as before there was a late read, wherever the nodes are
+not what the server wrote beside them - an element of another tag, one
+missing, one too many: a parser that moved them (`<p>` holding a `<div>`,
+a `<div>` in a `<table>`, an `<a>` in an `<a>`) or anything that changed
+them. So a prop from the script (an `href`) is never put on an element
+that holds another node's text. And a listed attribute whose value holds a
+CR or a NUL, which a parser does not leave as written, is in the script.
+
+**A control's `name` is data.** A `<form>` answers `form[name]` with its
+control of that name before anything of its own. The runtime keeps nothing
+of its own on an element (which boundary a node belongs to is in a
+`WeakMap`; its marks are on comments it matched with the token) and reads
+`parentNode`, `nextSibling`, `nodeType`, `localName`, `attributes`,
+`tagName`, `namespaceURI` and `contains` through the prototypes' getters.
+Thirteen such names are opened in Chromium (`form-named-*`). One is left:
+React's change-event plugin reads `nodeName` of the element it knows
+closest to a click, which for the server's markup in a slot is the slot's
+top node; a form there with a control named `nodeName` makes React's own
+listener throw, and that click is not heard. Nothing hangs.
+
+**One record, one boundary.** A record the runtime cannot read (which no
+data was found to produce since `<div>{null}</div>` was fixed) leaves its
+own boundary as the server's markup and is reported to the window; the
+other boundaries of the page are hydrated.
+
+**Bytes out per byte in.** Linear everywhere measured. A text that is in a
+description is in the document twice, once as markup and once in the
+script, where `<`, U+2028/9, control characters and lone surrogates are six
+bytes each: ten bytes out per byte in at worst (plain markup is four). A
+`dangerouslySetInnerHTML` string inside a described element is likewise
+there twice. Not reduced: the browser needs the prop to hand the component
+what React hands it.
+
+**Server time.** What is written beside a slot is remembered per element
+for the render: a component that looks into every level walks the tree
+once (it was once per level, the square of a deep tree).
+
 Held by: `boundaries.test.ts` (directive, graph, the re-export warning,
 references, every refusal with its path, the depth limit, `scriptJson`
 round trip of hostile strings and keys, the record filter, the tail, the

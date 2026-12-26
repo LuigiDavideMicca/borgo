@@ -613,6 +613,33 @@ export const scenarios = [
   },
 ];
 
+// Markup a parser does not leave as it was written - a <div> in a <p>, a <div> in a <table>, a <tr> under a
+// <div>, an <a> in an <a> - among server children that are read late. What the server wrote beside the slot (a
+// key, an href) is paired with the nodes in order, and the nodes are not in that order any more: the read gives up
+// and hands the component the slot, rather than an href on an element that holds another node's text. Plain React
+// cannot hydrate such a page at all (it draws it anew), so these pages are not compared with it: they say
+// themselves what the read may not be (e2e/boundaries-tree.e2e.ts, MOVED)
+const lateRead = () => T.log.map(([, line]) => line).filter((line) => line.startsWith("latedump")).join(" ");
+for (const [name, said, children] of [
+  ["p-div", "a <div> in a <p>", () => [h("p", { key: "k" }, h("div", null, "inner"), "tail"), h("a", { href: "/h" }, "after")]],
+  ["table-div", "a <div> in a <table>", () => [h("table", { key: "k" }, h("div", null, "inner")), h("a", { href: "/h" }, "after")]],
+  ["tr", "a <tr> under a <div>", () => [h("div", { key: "k" }, h("tr", null, h("td", null, h("u", null, "cell")))), h("a", { href: "/h" }, "after")]],
+  ["a-a", "an <a> in an <a>", () => [h("a", { key: "k", href: "/outer" }, "out", h("a", { href: "/h" }, "after")), h("i", { key: "z" }, "last")]],
+]) {
+  scenarios.push({
+    id: "moved-" + name,
+    title: `read late where a parser moved the nodes (${said}): never a prop the server wrote on an element that holds another node's text`,
+    Page: () => h("main", null, h(LateDump, null, h("section", null, ...children()))),
+    async run({ click, log }) {
+      await click(".look");
+      const read = lateRead();
+      log("the read: " + read);
+      log("an href on an element that holds another text: " + /<a href="\/h">(?!"after"<\/>)/.test(read));
+      log("a text under a tag it was not written under: " + (/<i key:z>(?!"last"<\/>)/.test(read) || (/<tr/.test(read) && !/<td><u>"cell"/.test(read))));
+    },
+  });
+}
+
 // A form answers form[name] with its control of that name, before anything of its own, and the name of a control
 // is data: the names the runtime kept on nodes once ($f, $e), the ones it follows from node to node, and the rest
 // of what it asks an element. A click in such a form reaches React - in a form a client component drew, in one a

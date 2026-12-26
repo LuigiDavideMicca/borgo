@@ -52,7 +52,7 @@ async function visit(page: Page, id: string, r: "react" | "borgo", env: string, 
 }
 
 test("the comparison pages were read", () => {
-  expect(PAGES.length).toBe(98);
+  expect(PAGES.length).toBe(102);
 });
 
 // via: who writes the document of the page under borgo - its own renderer ("engine"; a page it does not take, one
@@ -75,6 +75,14 @@ for (const [env, via] of [["production", "engine"], ["development", "engine"], [
       // the target is an element React made, and it asks that one; it throws the same way when the form itself is
       // clicked. Nothing hangs, and every other click of the page is heard
       test.fail(one.id === "form-named-nodeName", "React reads nodeName of the form, which answers with its control");
+      // MOVED: the pages whose markup a parser does not leave as it was written. Plain React cannot hydrate them
+      // (it says so and draws the page anew), so there is nothing of React's to be equal to: what is asked is that
+      // borgo's late read hands the component nothing misplaced
+      if (one.id.startsWith("moved-")) {
+        const alone = await visit(page, one.id, "borgo", env, via);
+        expect(alone.log.filter((line) => / (text|tag it was not written under): (true|false)$/.test(line))).toEqual(["an href on an element that holds another text: false", "a text under a tag it was not written under: false"]);
+        return;
+      }
       const react = await visit(page, one.id, "react", env);
       const borgo = await visit(page, one.id, "borgo", env, via);
       // the steps did something: a page whose log is empty on both sides would be equal for nothing

@@ -344,18 +344,18 @@ function build(d, s) {
   }
   // beside a slot: the next element among the nodes, or the next client component, is the one meant
   const n = s && comes(s.n, s.e);
-  if (s) s.n = n && past(n);
+  // (the node there is to be the one that was written: an element of that tag, or for [8] any one node. Where a
+  // parser moved the nodes, or something changed them since, it is not - and the read gives up: see late)
+  if (s && (!n || (t !== 8 && (kind.call(n) !== 1 || named.call(n) !== t)))) throw 0;
+  if (s) s.n = past(n);
   if (t === 8) {
-    const e = n ? ofNode(n) : null;
-    return a && e ? h(e.type, { ...e.props, key: a }) : e;
+    const e = ofNode(n);
+    return a ? h(e.type, { ...e.props, key: a }) : e;
   }
   if (typeof t !== "string") return null;
   Object.assign(p, b);
   if (d.length < 4) return h(t, p);
-  if (s) {
-    const inner = n && kind.call(n) === 1 ? head.call(n) : null;
-    return (c || 0)[0] === 9 ? holding(t, p, every(inner)) : h(t, p, build(c, { n: inner }));
-  }
+  if (s) return (c || 0)[0] === 9 ? holding(t, p, every(head.call(n))) : h(t, p, level(c, head.call(n)));
   // what it holds is a slot, and may be looked into
   return (c || 0)[0] === 2 && d[4] !== 0 && !c[2] ? late(h(t, p), aSlot(c[1], 0), c[1], d[4]) : h(t, p, build(c));
 }
@@ -371,7 +371,20 @@ function build(d, s) {
 // NOTHING OF THE NODES BECOMES MORE THAN A TEXT: a tag's name, the value of an attribute on the list, a text. A
 // node is never a component, a ref, a function or dangerouslySetInnerHTML - those come from the server's script
 // (a record, the sidecar) or from nowhere, whatever a script or an extension made of the document since.
+// NOR IS A NODE EVER MADE INTO one of the tags that do something by being there (NEVER): the server writes each
+// of those beside the slot, and one that is only among the nodes was put there by something else.
+// AND THE READ GIVES UP, and the component is handed the slot as before, where the nodes are not what the server
+// wrote beside them: an element of another tag, one missing, one too many (a parser moved them - a <div> in a <p> -
+// or something changed them). Never a prop the server wrote on an element that holds another node's text.
 const FROM = /^(class|id|title|lang|dir|role|(data|aria)-[a-z0-9-]+)$/;
+const NEVER = /^(script|style|iframe|object|embed|base|meta|link|form)$/;
+// one level of what was written beside a slot, with its nodes: all of them, and none left over
+const level = (w, n, e) => {
+  const s = { n, e };
+  const out = build(w, s);
+  if (comes(s.n, e)) throw 0;
+  return out;
+};
 const attributes = real("attributes", Element);
 const comes = (n, end) => {
   for (; n && n !== end; n = sib.call(n)) if (kind.call(n) === 1 || marked(n)) return n;
@@ -385,6 +398,7 @@ const holding = (t, p, c) => (c === void 0 ? h(t, p) : h(t, p, c));
 function ofNode(n) {
   if (kind.call(n) !== 1) return n.$l;
   const p = {};
+  if (NEVER.test(named.call(n))) throw 0;
   for (const a of attributes.call(n)) if (FROM.test(a.name)) p[a.name === "class" ? "className" : a.name] = a.value;
   return holding(named.call(n), p, every(head.call(n)));
 }
@@ -407,7 +421,12 @@ function late(e, stand, k, w) {
       if (!internals || !f || (internals.A && internals.H.useState === internals.H.useEffect)) return stand;
       const first = f.t ? f.t.content.firstChild : f.n[1];
       const end = f.t ? null : f.n[f.n.length - 1];
-      return (got = [w ? build(w[0], { n: first, e: end }) : every(first, end)])[0];
+      try {
+        got = [w ? level(w[0], first, end) : every(first, end)];
+      } catch {
+        got = [stand];
+      }
+      return got[0];
     },
   };
   // (React's production build leaves an element's props open, and the element is as it made it; its development

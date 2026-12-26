@@ -33,6 +33,9 @@
 //          marks on comments only), and what it follows from node to node - parentNode, nextSibling, nodeType,
 //          localName, attributes - is read through the getters every node has. A control named parentNode made
 //          the walk up from any click in its form endless
+//   27/12  4,338 B with elements: +90. The late read gives up where the nodes are not what the server wrote
+//          beside them (a parser moved them, something changed them), and never makes a script, a style, an
+//          iframe, an object, an embed, a base, a meta, a link or a form of a node
 import { afterAll, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -40,7 +43,7 @@ import { join } from "node:path";
 import { boundaryEntrySource } from "../src/boundaries";
 
 const MARGIN = 24;
-const BUDGET = { opaque: 3240 + MARGIN, elements: 4248 + MARGIN };
+const BUDGET = { opaque: 3240 + MARGIN, elements: 4338 + MARGIN };
 
 const dir = mkdtempSync(join(tmpdir(), "borgo-entry-budget-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));

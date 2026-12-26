@@ -839,6 +839,12 @@ describe("server children as elements", () => {
     expect(record(h("p", null, h("a", { href: "/x" }, "x")))).toBe('[[["p",0,0,[2,0],[["a",0,{"href":"/x"},[9]]]],"children"]]');
     // what the nodes are not as it was written: a first line break dropped, a tbody added
     expect(record(h("div", null, h("pre", null, "\nx")))).toBe('[[["div",0,0,[2,0],[["pre",0,0,"\\nx"]]],"children"]]');
+    // an attribute on the list whose value a parser changes (\r\n, a NUL): written, the node's would differ
+    expect(record(h("p", null, h("b", { title: "a\r\nb" }, "x")))).toBe('[[["p",0,0,[2,0],[["b",0,{"title":"a\\r\\nb"},[9]]]],"children"]]');
+    expect(record(h("p", null, h("b", { "data-x": "a\0b" }, "x")))).toContain('{"data-x":"a\\u0000b"}');
+    // a tag the browser never makes of a node is written, with what it holds left to the nodes
+    expect(record(h("div", null, h("form", null, h("b", null, "x"))))).toBe('[[["div",0,0,[2,0],[["form",0,0,[9]]]],"children"]]');
+    for (const tag of ["object", "embed", "base", "meta", "link"]) expect(record(h("div", null, h(tag)))).toBe(`[[["div",0,0,[2,0],[["${tag}"]]],"children"]]`);
     // a server component in it: not to be made of the nodes
     expect(record(h("p", null, h("b", null, "x"), h(Srv)))).toBe('[[["p",0,0,[2,0],0],"children"]]');
     // names every object has are props like any other, and never reach a prototype
@@ -861,7 +867,6 @@ describe("server children as elements", () => {
     const plain = document.querySelector("li.plain")!;
     for (const [name, value] of [["onclick", "alert(1)"], ["ref", "r"], ["key", "forged"], ["style", "color:red"], ["is", "x-evil"], ["dangerouslysetinnerhtml", "<img>"], ["children", "c"], ["__proto__", "p"], ["constructor", "c"], ["href", "javascript:alert(1)"], ["data-added", "seen"]] as const) plain.setAttribute(name, value);
     plain.querySelector("b")!.textContent = "changed";
-    plain.append(document.createComment(`~b1.${token}`), document.createElement("script"), document.createComment("~/"));
     document.querySelector("a")!.setAttribute("href", "javascript:alert(2)");
     document.querySelector("span")!.innerHTML = "<img src=x onerror=alert(3)>";
     const read = all(held!.props.children);
@@ -874,10 +879,35 @@ describe("server children as elements", () => {
     for (const [, value] of read.props) expect(typeof value).not.toBe("function");
     // what a changed document does change: the texts, the tags, the listed attributes - what it already showed
     expect(read.texts).toEqual(["changed", " text", "link"]);
-    expect(read.types).toContain("script");
     // ...and the same elements every time
     expect(held!.props.children).toBe(held!.props.children);
     void loaded;
+    void token;
+    // A tag that does something by being there is never made of a node; and where the nodes are not the ones the
+    // server wrote beside them - one more, one less, another tag - nothing is paired with anything: the component
+    // is handed the slot, as it was before there was a late read
+    const changes: [string, () => void][] = [
+      ["a script among the nodes", () => document.querySelector("li.plain")!.append(document.createElement("script"))],
+      ["a style", () => document.querySelector("li.plain b")!.append(document.createElement("style"))],
+      ["a form, an iframe, a base, a meta, a link, an object, an embed", () => document.querySelector("li.plain")!.insertAdjacentHTML("beforeend", "<form></form><iframe></iframe><base><meta><link><object></object><embed>")],
+      ["an element before the one a prop was written for", () => document.querySelector("a")!.before(document.createElement("a"))],
+      ["the element a prop was written for gone", () => document.querySelector("a")!.remove()],
+      ["another tag in its place", () => document.querySelector("a")!.replaceWith(document.createElement("b"))],
+      ["one element more at the end", () => document.querySelector("ul")!.lastElementChild!.after(document.createElement("li"))],
+    ];
+    for (const [said, change] of changes) {
+      asElements = 1;
+      try {
+        await load(Page);
+      } finally {
+        asElements = 0;
+      }
+      change();
+      const got = all(held!.props.children);
+      expect(got.types.filter((type) => typeof type === "string"), said).toEqual([]);
+      expect(got.types.length, said).toBe(1);
+      expect(got.props.map(([name]) => name), said).toEqual(["k"]);
+    }
   });
 
   test("an element whose one child is nothing - null, false, undefined, 0, an empty text, true - at the first level and below it, is that element in the browser, and every client component of the page is live", async () => {

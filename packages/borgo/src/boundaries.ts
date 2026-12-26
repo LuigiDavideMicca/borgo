@@ -751,6 +751,9 @@ const SUSPENSE = Symbol.for("react.suspense");
 // string is in both, under one name but for class
 export const FROM_NODES = /^(class|id|title|lang|dir|role|(data|aria)-[a-z0-9-]+)$/;
 // elements whose nodes are not what was written: raw text, a first line break dropped, content kept apart
+// Tags the browser never makes of a node, whatever the document holds by the time it is read (boundary-runtime.js,
+// NEVER): each is written beside its slot, so that a page nobody changed reads as it does under React
+const NEVER_OF_NODES = /^(script|style|iframe|object|embed|base|meta|link|form)$/;
 const NOT_AS_WRITTEN = /^(script|style|textarea|pre|listing|title|noscript|template|html|head|body|plaintext|xmp|iframe|noembed|noframes)$/;
 
 // Whether a client component drew what it was given is known of a slot: the renderer writes it, or does not. Of a
@@ -915,8 +918,9 @@ export function describer(table: WeakMap<object, BoundaryRef>, React: DescriberR
     if (typeof type === "string") {
       const { children, ...rest } = o.props;
       const crossed = crossProps(rest, () => { throw cannot; }, type);
-      let plain = key === 0 && !NOT_AS_WRITTEN.test(type);
-      for (const name in rest) if (typeof rest[name] !== "string" || !FROM_NODES.test(name === "className" ? "class" : name) || name === "class") plain = false;
+      let plain = key === 0 && !NOT_AS_WRITTEN.test(type) && !NEVER_OF_NODES.test(type);
+      // (a value a parser does not leave as it was written - \r\n, a NUL - is written: the node's would differ)
+      for (const name in rest) if (typeof rest[name] !== "string" || !FROM_NODES.test(name === "className" ? "class" : name) || name === "class" || /[\r\0]/.test(rest[name] as string)) plain = false;
       const w: unknown[] = [type, key, crossed.wire ?? 0];
       if (children === undefined) {
         // (children that are undefined are there, for a component that asks: <p>{undefined}</p>)
