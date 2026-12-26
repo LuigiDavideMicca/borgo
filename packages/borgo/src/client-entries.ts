@@ -423,10 +423,10 @@ export type ClientBuildOptions = {
 // server module added tomorrow is refused without being named here; a test
 // holds it to what those entry points actually reach
 export const BROWSER_MODULES = new Set([
-  "api", "asset-origin", "card", "client", "client-api", "client-config", "client-overlay", "content", "csp", "csrf-mask", "dev-client", "env", "feeds",
+  "api", "asset-origin", "card", "client", "client-api", "client-config", "client-overlay", "content", "csp", "csrf-mask", "dev-client", "dev-report", "env", "feeds",
   "fonts", "forms", "fragment", "go-call", "href", "i18n", "images", "images-config", "images-remote", "index", "internal", "islands-runtime",
   "isr", "llms", "localize-head", "messages", "mount", "page-middleware", "page-state", "pwa-app", "redirects", "refresh-runtime",
-  "robots", "router", "runtime", "shared-socket", "sitemap", "sites", "theme", "translator", "view-transition",
+  "robots", "route-boundary", "router", "runtime", "shared-socket", "sitemap", "sites", "theme", "translator", "view-transition",
 ]);
 
 // one file, whichever way each path spells it: the bundler hands a loader the

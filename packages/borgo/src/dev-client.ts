@@ -4,7 +4,9 @@
 import { asProps, type ClientPageModule, type ClientRoute } from "./mount";
 import { isSlotFolder } from "./router";
 
-export { attachDevOverlay, noteRecovered, reportDevError } from "./dev-report";
+import { attachDevOverlay, noteRecovered, reportDevError } from "./dev-report";
+
+export { attachDevOverlay, noteRecovered, reportDevError };
 
 // "reload" for what fast refresh cannot express, "apply" for a refreshable
 // change touching what is rendered, "skip" for other pages. decided on the

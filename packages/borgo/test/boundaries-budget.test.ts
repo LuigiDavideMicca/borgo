@@ -41,7 +41,7 @@ async function weigh(elements: boolean): Promise<{ minified: number; gzip: numbe
   const component = join(dir, "c.js").replaceAll("\\", "/");
   writeFileSync(component, "export const C = () => null;\n");
   const entry = join(dir, elements ? "with.js" : "without.js");
-  writeFileSync(entry, boundaryEntrySource({ modules: [{ file: component, names: ["C"] }], borgo: false }, runtime, (file) => file, { islands: true, elements, stopped: join(import.meta.dir, "../src/router.ts").replaceAll("\\", "/") }));
+  writeFileSync(entry, boundaryEntrySource({ modules: [{ file: component, names: ["C"] }], borgo: false }, runtime, (file) => file, { islands: true, elements, stopped: join(import.meta.dir, "../src/route-boundary.ts").replaceAll("\\", "/") }));
   const built = await Bun.build({ entrypoints: [entry], minify: true, target: "browser", external: ["react", "react-dom", "react-dom/client"], define: { "process.env.NODE_ENV": '"production"' } });
   if (!built.success) throw new Error("the entry did not build: " + built.logs.join("\n"));
   const out = await built.outputs[0]!.text();
