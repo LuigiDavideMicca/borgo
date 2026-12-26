@@ -194,12 +194,20 @@ describe("what a push uploads", () => {
       else process.env.GIT_CEILING_DIRECTORIES = before;
     }
   });
-  test.skipIf(!hasGit || process.platform === "win32")("a link that leads out of the app is refused", () => {
+  test.skipIf(!hasGit || process.platform === "win32")("a link that leads out of the app is refused, once it is one of the files that travel", () => {
     const b = makeBox();
     symlinkSync("/etc/passwd", join(b.app, "passwd"));
+    // git does not track it: it stays here, named, and a link that does not travel is not looked at
+    expect(readTree(b.app).untracked).toEqual(["passwd"]);
+    // asked to ride along, or tracked, it is refused
+    expect(() => readTree(b.app, { includeUntracked: true })).toThrow(/BORGO_E8010/);
+    git(b.app, "add", "passwd");
     expect(() => readTree(b.app)).toThrow(/BORGO_E8010/);
+    git(b.app, "rm", "-q", "-f", "--cached", "passwd");
     rmSync(join(b.app, "passwd"));
     symlinkSync("../../outside", join(b.app, "pages", "out"));
+    expect(readTree(b.app).untracked).toEqual(["pages/out"]);
+    git(b.app, "add", "pages/out");
     expect(() => readTree(b.app)).toThrow(/BORGO_E8010/);
   });
   test.skipIf(sh === null)("the archive is one tar reads back, long paths included", () => {
