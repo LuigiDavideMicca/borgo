@@ -171,6 +171,13 @@ func tablesOf(name string, fsys fs.FS, dialect Dialect) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	// a package's files, as Digest reads them: two of one number have no
+	// order, and the build hears it at its first question
+	if name != "" {
+		if err := sharedNumber(files); err != nil {
+			return nil, err
+		}
+	}
 	var out []string
 	seen := map[string]bool{}
 	names := newCreated()
