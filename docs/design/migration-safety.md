@@ -36,7 +36,7 @@ The rules, each with the page of the engine's documentation it was checked again
 | Statement | Postgres | SQLite | Source |
 | --- | --- | --- | --- |
 | `DROP TABLE` | destructive, incompatible | destructive, incompatible | pg `sql-droptable`; sqlite `lang_droptable` ("completely removed from the database schema and the disk file") |
-| `DROP TABLE x` followed in the file by `ALTER TABLE y RENAME TO x` | - | unknown (a rebuild: what the new table keeps is not compared) | sqlite `lang_altertable` §7, the twelve steps |
+| `DROP TABLE x` after `INSERT INTO y .. SELECT .. FROM x` and followed in the file by `ALTER TABLE y RENAME TO x` | unknown (the same) | unknown (a rebuild: what the new table keeps is not compared); with no such copy before it, a `DROP TABLE` like any other | sqlite `lang_altertable` §7, the twelve steps |
 | `ALTER TABLE .. DROP [COLUMN]` | destructive, incompatible | destructive, incompatible, blocking | pg `sql-altertable` ("makes it invisible to SQL operations"); sqlite `lang_altertable` §5 ("rewrites its content to purge the data") |
 | `TRUNCATE` | destructive | (no such statement: unknown) | pg `sql-truncate` |
 | `DELETE` with no `WHERE`, or `WHERE` that is `TRUE`/`1`/`1=1` | destructive | destructive | sqlite `lang_delete` ("all records in the table are deleted") |

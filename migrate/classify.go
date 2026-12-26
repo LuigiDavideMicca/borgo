@@ -76,11 +76,22 @@ func Classify(body []byte, dialect Dialect) Review {
 	tokens := make([][]string, len(statements))
 	// a table dropped and another renamed to its name later in the file is
 	// the rebuild sqlite documents, not a table lost
-	renamed := map[string]int{}
+	// - and only where the rows were copied across first: INSERT INTO the
+	// table that takes the name, SELECT .. FROM the one dropped
+	type rename struct {
+		at   int
+		from string
+	}
+	renamed := map[string]rename{}
+	copies := map[string][]int{}
 	for i, s := range statements {
 		tokens[i] = cut(s.words)
-		if to := renameTarget(tokens[i]); to != "" {
-			renamed[to] = i
+		if from, to := renameOf(tokens[i]); to != "" {
+			renamed[to] = rename{i, from}
+		}
+		if at(tokens[i], 0) == "INSERT" && at(tokens[i], 1) == "INTO" && contains(tokens[i], "SELECT") {
+			into, _ := tableName(tokens[i], 2)
+			copies[into] = append(copies[into], i)
 		}
 	}
 	dropped := map[string]bool{}
@@ -93,12 +104,17 @@ func Classify(body []byte, dialect Dialect) Review {
 		tok := tokens[i]
 		found := classifyStatement(tok, dialect)
 		if name := dropTarget(tok); name != "" && name != "Q" {
-			if later, ok := renamed[name]; ok && later > i {
+			later, ok := renamed[name]
+			copied := false
+			for _, j := range copies[later.from] {
+				copied = copied || (j < i && contains(tokens[j], name))
+			}
+			if ok && later.at > i && copied && later.from != "Q" {
 				dropped[name] = true
-				found = []finding{{Unknown, "rebuild", "a table is dropped and another renamed to its name: what the new table keeps of the old one is not compared (sqlite.org/lang_altertable.html, making other kinds of table schema changes)"}}
+				found = []finding{{Unknown, "rebuild", "a table's rows are copied to another, the table is dropped and the other renamed to its name: what the new table keeps of the old one is not compared (sqlite.org/lang_altertable.html, making other kinds of table schema changes)"}}
 			}
 		}
-		if to := renameTarget(tok); to != "" && dropped[to] {
+		if _, to := renameOf(tok); to != "" && dropped[to] {
 			found = nil
 		}
 		if len(found) == 0 {
@@ -274,16 +290,16 @@ func dropTarget(tok []string) string {
 	return name
 }
 
-// renameTarget is the new name of ALTER TABLE x RENAME TO y, or ""
-func renameTarget(tok []string) string {
+// renameOf is x and y of ALTER TABLE x RENAME TO y, or ""
+func renameOf(tok []string) (string, string) {
 	if at(tok, 0) != "ALTER" || at(tok, 1) != "TABLE" {
-		return ""
+		return "", ""
 	}
-	_, i := tableName(tok, 2)
+	from, i := tableName(tok, 2)
 	if at(tok, i) != "RENAME" || at(tok, i+1) != "TO" || i+3 != len(tok) {
-		return ""
+		return "", ""
 	}
-	return tok[i+2]
+	return from, tok[i+2]
 }
 
 const (

@@ -187,7 +187,7 @@ Each statement of a pending file is read - by the reader the runner already uses
 | Statement | Postgres | SQLite |
 | --- | --- | --- |
 | `DROP TABLE` | destructive, incompatible | destructive, incompatible |
-| `DROP TABLE x` with `ALTER TABLE y RENAME TO x` later in the file | unknown: a rebuild, and what the new table keeps is not compared | the same |
+| `DROP TABLE x` after `INSERT INTO y .. SELECT .. FROM x`, with `ALTER TABLE y RENAME TO x` later in the file | unknown: a rebuild, and what the new table keeps is not compared | the same |
 | `ALTER TABLE .. DROP [COLUMN]` | destructive, incompatible | destructive, incompatible, blocking: SQLite rewrites the table |
 | `TRUNCATE` | destructive | - |
 | `DELETE` or `UPDATE` with no `WHERE`, or one that is `TRUE`, `1` or `1=1` | destructive | destructive |

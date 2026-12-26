@@ -180,6 +180,17 @@ alter table new_a rename to a;`
 	if got := classes(rebuild, SQLite); got != "unknown" {
 		t.Errorf("a rebuild: %q", got)
 	}
+	// with nothing copied across it is a table lost, whatever takes its name
+	for _, lost := range []string{
+		"drop table a;\ncreate table new_a (id integer);\nalter table new_a rename to a;",
+		"create table new_a (id integer);\ninsert into new_a (id) values (1);\ndrop table a;\nalter table new_a rename to a;",
+		"create table new_a (id integer);\ninsert into other (id) select id from a;\ndrop table a;\nalter table new_a rename to a;",
+		"create table new_a (id integer);\ndrop table a;\ninsert into new_a (id) select id from a;\nalter table new_a rename to a;",
+	} {
+		if got := classes(lost, SQLite); !strings.Contains(got, "destructive") {
+			t.Errorf("no rebuild: %q is %q", lost, got)
+		}
+	}
 	// the name is what makes it one: another table's is a drop and a rename
 	other := strings.Replace(rebuild, "rename to a", "rename to b", 1)
 	if got := classes(other, SQLite); got != "destructive,incompatible" {
