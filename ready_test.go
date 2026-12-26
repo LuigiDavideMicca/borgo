@@ -1,7 +1,6 @@
 package borgo
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -185,7 +184,7 @@ func captureLog(t *testing.T, f func()) string {
 	t.Helper()
 	captureLogMu.Lock()
 	defer captureLogMu.Unlock()
-	var buf bytes.Buffer
+	var buf syncBuffer
 	before := log.Writer()
 	log.SetOutput(&buf)
 	defer log.SetOutput(before)
