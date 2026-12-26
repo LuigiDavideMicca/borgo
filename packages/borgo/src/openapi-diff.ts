@@ -15,10 +15,16 @@ import { isAbsolute, join } from "node:path";
 import { banner, c, g } from "./colors";
 import { BorgoError } from "./errors";
 import { openapiCommand } from "./openapi";
+import { terminalSafe } from "./packages-conventions";
 
 export type ChangeClass = "breaking" | "unknown" | "non-breaking" | "info";
-// rule: the stable name of the kind of change; where: the operation and the place in it
-export type Change = { class: ChangeClass; rule: string; where: string; message: string };
+// rule: the stable name of the kind of change; where: the operation and the
+// place in it - or, for a change inside a schema that operations share by
+// reference, the schema and the place in it, with the operations that use it
+export type Change = { class: ChangeClass; rule: string; where: string; message: string; operations?: string[] };
+
+// a path, a name or a value of a document, as a terminal and a log may be shown it
+const clean = (text: string, max = 600) => terminalSafe(text, max);
 
 type Dict = Record<string, unknown>;
 type Direction = "request" | "response";
@@ -181,6 +187,10 @@ class Comparison {
   // the pairs of referenced schemas already compared in this direction of
   // this operation: a schema that names itself, or is used twice, is read once
   private seen = new Set<string>();
+  // the referenced schema being compared, where both sides name the same one,
+  // and the place it was entered from
+  private inside: { pointer: string; base: string } | null = null;
+  readonly shared = new Map<Change, { pointer: string; rel: string; base: string }>();
 
   constructor(
     private before: Dict,
@@ -188,7 +198,34 @@ class Comparison {
   ) {}
 
   add(cls: ChangeClass, rule: string, where: string, message: string): void {
-    this.changes.push({ class: cls, rule, where, message });
+    const change: Change = { class: cls, rule, where: clean(where), message: clean(message) };
+    this.changes.push(change);
+    if (this.inside && where.startsWith(this.inside.base)) this.shared.set(change, { pointer: this.inside.pointer, rel: where.slice(this.inside.base.length), base: this.inside.base });
+  }
+
+  // A change inside a schema several operations share is one change: said
+  // once, at the schema, with the operations it reaches
+  grouped(): Change[] {
+    const out: Change[] = [];
+    const groups = new Map<string, Change>();
+    for (const change of this.changes) {
+      const s = this.shared.get(change);
+      if (!s) {
+        out.push(change);
+        continue;
+      }
+      const key = [change.class, change.rule, s.pointer, s.rel, change.message].join("\n");
+      const held = groups.get(key);
+      const base = clean(s.base);
+      if (held) {
+        if (!held.operations!.includes(base)) held.operations!.push(base);
+        continue;
+      }
+      const one: Change = { class: change.class, rule: change.rule, where: clean(`${s.pointer}${s.rel}`), message: change.message, operations: [base] };
+      groups.set(key, one);
+      out.push(one);
+    }
+    return out;
   }
 
   newScope(): void {
@@ -227,9 +264,16 @@ class Comparison {
       if (this.seen.has(pair)) return;
       this.seen.add(pair);
     }
-    const o = normal(a.node) as Dict;
-    const n = normal(b.node) as Dict;
+    const outer = this.inside;
+    if (a.pointer !== undefined && a.pointer === b.pointer) this.inside = { pointer: a.pointer, base: where };
+    try {
+      this.compare(normal(a.node) as Dict, normal(b.node) as Dict, dir, where, depth);
+    } finally {
+      this.inside = outer;
+    }
+  }
 
+  private compare(o: Dict, n: Dict, dir: Direction, where: string, depth: number): void {
     if (COMPOSITION.some((k) => Object.hasOwn(o, k) || Object.hasOwn(n, k))) {
       const before = canon(this.before, o);
       const after = canon(this.after, n);
@@ -406,9 +450,34 @@ const parameterSchema = (parameter: Dict): unknown => {
   return own(first, "schema");
 };
 
-function contentOf(node: unknown): Map<string, unknown> {
-  const out = new Map<string, unknown>();
-  for (const [type, value] of Object.entries(dictOf(node, "content"))) if (!out.has(mediaType(type))) out.set(mediaType(type), own(value, "schema"));
+// the parameters of a media type - charset, a profile, a version - in one order
+const mediaParameters = (text: string) =>
+  text
+    .split(";")
+    .slice(1)
+    .map((p) => p.trim().toLowerCase().replace(/\s*=\s*/, "="))
+    .filter(Boolean)
+    .sort()
+    .join("; ");
+
+type Content = Map<string, { schema: unknown; parameters: string }>;
+
+// by media type without its parameters; the first of a type written twice is the one read
+function contentOf(node: unknown): Content {
+  const out: Content = new Map();
+  for (const [type, value] of Object.entries(dictOf(node, "content"))) if (!out.has(mediaType(type))) out.set(mediaType(type), { schema: own(value, "schema"), parameters: mediaParameters(type) });
+  return out;
+}
+
+function headersOf(root: Dict, response: Dict, problems: (message: string) => void): Map<string, Dict> {
+  const out = new Map<string, Dict>();
+  for (const [name, raw] of Object.entries(dictOf(response, "headers"))) {
+    // OpenAPI: a header named Content-Type is ignored, the media types say it
+    if (name.toLowerCase() === "content-type") continue;
+    const r = resolve(root, raw);
+    if (r.external !== undefined || r.problem !== undefined) problems(r.problem ?? `a header outside the document (${r.external!.slice(0, 200)}) is not opened`);
+    else if (isObj(r.node)) out.set(name.toLowerCase(), r.node);
+  }
   return out;
 }
 
@@ -427,10 +496,12 @@ export function diffDocuments(before: unknown, after: unknown): Change[] {
   const oldDoc = isObj(before) ? before : {};
   const newDoc = isObj(after) ? after : {};
   const cmp = new Comparison(oldDoc, newDoc);
+  type Path = { path: string; item: unknown };
+  // by address: "/a/{id}" and "/a/{name}" are one, and a document that writes both has two paths there
   const pathsOf = (doc: Dict) => {
-    const out = new Map<string, { path: string; item: unknown }>();
+    const out = new Map<string, Path[]>();
     for (const [path, item] of Object.entries(dictOf(doc, "paths")).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
-      if (!out.has(pathKey(path))) out.set(pathKey(path), { path, item });
+      out.set(pathKey(path), [...(out.get(pathKey(path)) ?? []), { path, item }]);
     }
     return out;
   };
@@ -446,40 +517,65 @@ export function diffDocuments(before: unknown, after: unknown): Change[] {
   };
   const operationsOf = (item: Dict) => METHODS.filter((m) => isObj(own(item, m)));
 
-  for (const [key, old] of oldPaths) {
-    const now = newPaths.get(key);
-    const oldItem = itemOf(oldDoc, old.item, old.path);
-    if (!now) {
+  for (const key of new Set([...oldPaths.keys(), ...newPaths.keys()])) {
+    const olds = oldPaths.get(key) ?? [];
+    const news = newPaths.get(key) ?? [];
+    // two paths at one address: which of them answers is not something a document says
+    if (news.length > 1) {
+      const names = news.map((p) => p.path).join(" and ");
+      if (olds.length <= 1) cmp.add("breaking", "path-ambiguous", names, "these became one address under two names for its variable: which of them answers a request the document does not say");
+      else cmp.add("unknown", "path-ambiguous", names, "these are one address under more than one name, in both documents: each is compared with the path written the same way, and no further");
+    }
+    // the path written the same way; else, where one is left on each side, the one renamed
+    const pairs: [Path, Path][] = [];
+    const leftOld = olds.filter((old) => {
+      const same = news.find((now) => now.path === old.path);
+      if (same) pairs.push([old, same]);
+      return !same;
+    });
+    const leftNew = news.filter((now) => !olds.some((old) => old.path === now.path));
+    if (leftOld.length === 1 && leftNew.length === 1) pairs.push([leftOld.pop()!, leftNew.pop()!]);
+    for (const old of leftOld) {
+      const oldItem = itemOf(oldDoc, old.item, old.path);
       if (oldItem && operationsOf(oldItem).length) cmp.add("breaking", "path-removed", old.path, `the path is gone, with ${operationsOf(oldItem).map((m) => m.toUpperCase()).join(", ")}`);
       else if (oldItem) cmp.add("breaking", "path-removed", old.path, "the path is gone");
-      continue;
     }
-    const newItem = itemOf(newDoc, now.item, now.path);
-    if (!oldItem || !newItem) continue;
-    for (const method of METHODS) {
-      const a = own(oldItem, method);
-      const b = own(newItem, method);
-      const label = `${method.toUpperCase()} ${old.path}`;
-      if (isObj(a) && !isObj(b)) cmp.add("breaking", "operation-removed", label, "the operation is gone");
-      else if (!isObj(a) && isObj(b)) cmp.add("non-breaking", "operation-added", label, "the operation is new");
-      else if (isObj(a) && isObj(b)) operation(cmp, oldDoc, newDoc, label, { path: old.path, item: oldItem, op: a }, { path: now.path, item: newItem, op: b });
+    for (const now of leftNew) cmp.add("non-breaking", "path-added", now.path, "the path is new");
+    for (const [old, now] of pairs) {
+      const oldItem = itemOf(oldDoc, old.item, old.path);
+      const newItem = itemOf(newDoc, now.item, now.path);
+      if (!oldItem || !newItem) continue;
+      for (const method of METHODS) {
+        const a = own(oldItem, method);
+        const b = own(newItem, method);
+        const label = `${method.toUpperCase()} ${old.path}`;
+        if (isObj(a) && !isObj(b)) cmp.add("breaking", "operation-removed", label, "the operation is gone");
+        else if (!isObj(a) && isObj(b)) cmp.add("non-breaking", "operation-added", label, "the operation is new");
+        else if (isObj(a) && isObj(b)) operation(cmp, oldDoc, newDoc, label, { path: old.path, item: oldItem, op: a }, { path: now.path, item: newItem, op: b });
+      }
     }
   }
-  for (const [key, now] of newPaths) {
-    if (!oldPaths.has(key)) cmp.add("non-breaking", "path-added", now.path, "the path is new");
-  }
-  return cmp.changes;
+  // what the api sends of its own accord: said when it differs, and not judged
+  if (!sameText(oldDoc, own(oldDoc, "webhooks"), newDoc, own(newDoc, "webhooks"))) cmp.add("unknown", "webhooks-not-compared", "webhooks", "the webhooks differ: what the api sends of its own accord is not compared");
+  return cmp.grouped();
 }
+
+// the same once references are followed and descriptions left out; false also for what is too large to say
+const sameText = (oldDoc: Dict, a: unknown, newDoc: Dict, b: unknown): boolean => {
+  if (a === undefined && b === undefined) return true;
+  const before = canon(oldDoc, a);
+  return before !== null && before === canon(newDoc, b);
+};
 
 type Side = { path: string; item: Dict; op: Dict };
 
 function operation(cmp: Comparison, oldDoc: Dict, newDoc: Dict, label: string, old: Side, now: Side): void {
-  const unread = (what: string) => (message: string) => cmp.add("unknown", `${what}-reference`, label, message);
+  const notOpened = (what: string) => (message: string) => cmp.add("unknown", `${what}-reference`, label, message);
 
   // parameters
   cmp.newScope();
-  const oldParams = parametersOf(oldDoc, old.path, old.item, old.op, unread("parameter"));
-  const newParams = parametersOf(newDoc, now.path, now.item, now.op, unread("parameter"));
+  const oldParams = parametersOf(oldDoc, old.path, old.item, old.op, notOpened("parameter"));
+  const newParams = parametersOf(newDoc, now.path, now.item, now.op, notOpened("parameter"));
   const said = (p: Dict) => `${String(p.in)} parameter ${JSON.stringify(String(p.name).slice(0, 80))}`;
   for (const [key, p] of newParams) {
     if (oldParams.has(key) || key.startsWith("path:")) continue;
@@ -504,7 +600,7 @@ function operation(cmp: Comparison, oldDoc: Dict, newDoc: Dict, label: string, o
     if (own(op, "requestBody") === undefined) return null;
     const r = resolve(root, op.requestBody);
     if (r.external !== undefined || r.problem !== undefined) {
-      unread("request-body")(r.problem ?? `a request body outside the document (${r.external!.slice(0, 200)}) is not opened`);
+      notOpened("request-body")(r.problem ?? `a request body outside the document (${r.external!.slice(0, 200)}) is not opened`);
       return null;
     }
     return isObj(r.node) ? r.node : null;
@@ -521,9 +617,13 @@ function operation(cmp: Comparison, oldDoc: Dict, newDoc: Dict, label: string, o
     if (oldBody.required === true && newBody.required !== true) cmp.add("non-breaking", "request-body-became-optional", label, "the body was required and is optional");
     const before = contentOf(oldBody);
     const after = contentOf(newBody);
-    for (const [type, schema] of before) {
-      if (!after.has(type)) cmp.add("breaking", "request-media-type-removed", label, `a body of ${type.slice(0, 80)} is no longer read`);
-      else cmp.schema(schema, after.get(type), "request", `${label} request ${type.slice(0, 80)}`);
+    for (const [type, content] of before) {
+      const next = after.get(type);
+      if (!next) cmp.add("breaking", "request-media-type-removed", label, `a body of ${type.slice(0, 80)} is no longer read`);
+      else {
+        if (content.parameters !== next.parameters) cmp.add("unknown", "request-media-type-parameters-changed", label, `a body of ${type.slice(0, 80)} was read with "${content.parameters.slice(0, 80)}" and is read with "${next.parameters.slice(0, 80)}"`);
+        cmp.schema(content.schema, next.schema, "request", `${label} request ${type.slice(0, 80)}`);
+      }
     }
     for (const type of after.keys()) if (!before.has(type)) cmp.add("non-breaking", "request-media-type-added", label, `a body of ${type.slice(0, 80)} is read too`);
   }
@@ -535,7 +635,7 @@ function operation(cmp: Comparison, oldDoc: Dict, newDoc: Dict, label: string, o
     for (const [status, raw] of Object.entries(dictOf(op, "responses"))) {
       const r = resolve(root, raw);
       if (r.external !== undefined || r.problem !== undefined) {
-        unread("response")(r.problem ?? `a response outside the document (${r.external!.slice(0, 200)}) is not opened`);
+        notOpened("response")(r.problem ?? `a response outside the document (${r.external!.slice(0, 200)}) is not opened`);
         continue;
       }
       if (isObj(r.node)) out.set(status.toUpperCase(), r.node);
@@ -555,11 +655,31 @@ function operation(cmp: Comparison, oldDoc: Dict, newDoc: Dict, label: string, o
     }
     const oldContent = contentOf(response);
     const newContent = contentOf(next);
-    for (const [type, schema] of oldContent) {
-      if (!newContent.has(type)) cmp.add("breaking", "response-media-type-removed", `${label} response ${code}`, `the answer is no longer given as ${type.slice(0, 80)}`);
-      else cmp.schema(schema, newContent.get(type), "response", `${label} response ${code} ${type.slice(0, 80)}`);
+    for (const [type, content] of oldContent) {
+      const given = newContent.get(type);
+      if (!given) cmp.add("breaking", "response-media-type-removed", `${label} response ${code}`, `the answer is no longer given as ${type.slice(0, 80)}`);
+      else {
+        if (content.parameters !== given.parameters) cmp.add("unknown", "response-media-type-parameters-changed", `${label} response ${code}`, `the answer as ${type.slice(0, 80)} was given with "${content.parameters.slice(0, 80)}" and is given with "${given.parameters.slice(0, 80)}"`);
+        cmp.schema(content.schema, given.schema, "response", `${label} response ${code} ${type.slice(0, 80)}`);
+      }
     }
     for (const type of newContent.keys()) if (!oldContent.has(type)) cmp.add("non-breaking", "response-media-type-added", `${label} response ${code}`, `the answer is given as ${type.slice(0, 80)} too`);
+    // the headers of the answer: read by the client, so judged as its fields are
+    const oldHeaders = headersOf(oldDoc, response, notOpened("response-header"));
+    const newHeaders = headersOf(newDoc, next, notOpened("response-header"));
+    for (const [name, header] of oldHeaders) {
+      const at = `${label} response ${code} header ${name.slice(0, 80)}`;
+      const given = newHeaders.get(name);
+      if (!given) {
+        cmp.add("breaking", "response-header-removed", at, `the header is gone from the answer${header.required === true ? "" : " (it was optional)"}`);
+        continue;
+      }
+      if (header.required === true && given.required !== true) cmp.add("breaking", "response-header-became-optional", at, "the header was always sent and may now be left out");
+      if (header.required !== true && given.required === true) cmp.add("non-breaking", "response-header-became-required", at, "the header was optional and is always sent");
+      cmp.schema(parameterSchema(header), parameterSchema(given), "response", at);
+    }
+    for (const name of newHeaders.keys()) if (!oldHeaders.has(name)) cmp.add("non-breaking", "response-header-added", `${label} response ${code} header ${name.slice(0, 80)}`, "the header is new in the answer");
+    if (!sameText(oldDoc, own(response, "links"), newDoc, own(next, "links"))) cmp.add("unknown", "links-not-compared", `${label} response ${code}`, "the links of the answer differ: where an answer leads next is not compared");
   }
   for (const status of after.keys()) {
     if (before.has(status)) continue;
@@ -567,6 +687,8 @@ function operation(cmp: Comparison, oldDoc: Dict, newDoc: Dict, label: string, o
     if (success(status)) cmp.add("unknown", "response-success-added", label, `the answer ${code} is new: a client that reads only the old ones meets a success it does not know`);
     else cmp.add("non-breaking", "response-status-added", label, `the answer ${code} is new`);
   }
+
+  if (!sameText(oldDoc, own(old.op, "callbacks"), newDoc, own(now.op, "callbacks"))) cmp.add("unknown", "callbacks-not-compared", label, "the callbacks of the operation differ: what the api calls back with is not compared");
 
   // who may call, and how often: said, not judged
   if (securityOf(oldDoc, old.op) !== securityOf(newDoc, now.op)) cmp.add("info", "security-changed", label, "what the operation asks of the caller's credentials changed");
@@ -592,11 +714,13 @@ export function diffReport(changes: readonly Change[]): DiffReport {
     version: DIFF_REPORT_VERSION,
     ok: counts.breaking === 0,
     counts,
-    changes: [...changes].sort((a, b) => order.indexOf(a.class) - order.indexOf(b.class)).map(({ class: cls, rule, where, message }) => ({ class: cls, rule, where, message })),
+    changes: [...changes]
+      .sort((a, b) => order.indexOf(a.class) - order.indexOf(b.class))
+      .map(({ class: cls, rule, where, message, operations }) => ({ class: cls, rule, where, message, ...(operations ? { operations: [...operations] } : {}) })),
   };
 }
 
-const unread = (file: string, why: string) => new BorgoError("BORGO_E5004", `borgo openapi diff: ${file} ${why} [BORGO_E5004]`);
+const unread = (file: string, why: string) => new BorgoError("BORGO_E5004", `borgo openapi diff: ${clean(file, 200)} ${why} [BORGO_E5004]`);
 
 /** An OpenAPI 3.x document read from a file, JSON or YAML. Throws BORGO_E5004 for what is not one. */
 export function readDocument(root: string, file: string, maxBytes = DIFF_LIMITS.bytes): Dict {
@@ -653,7 +777,7 @@ export function diffCommand(argv: readonly string[], root = process.cwd(), io: I
       io.out(DIFF_USAGE);
       return 0;
     } else if (arg.startsWith("-")) {
-      io.err(`borgo openapi diff: unknown argument ${arg}\n\n${DIFF_USAGE}`);
+      io.err(`borgo openapi diff: unknown argument ${clean(arg, 80)}\n\n${DIFF_USAGE}`);
       return 2;
     } else files.push(arg);
   }
@@ -682,11 +806,15 @@ export function diffCommand(argv: readonly string[], root = process.cwd(), io: I
     io.out(JSON.stringify(report, null, 2));
     return failed ? 1 : 0;
   }
-  const lines = [`\n  ${banner("openapi diff")} ${c.dim(`${files[0]} ${g.arrow} ${files[1] ?? "this app"}`)}\n`];
+  const lines = [`\n  ${banner("openapi diff")} ${c.dim(`${clean(files[0]!, 200)} ${g.arrow} ${files[1] === undefined ? "this app" : clean(files[1], 200)}`)}\n`];
   const mark: Record<ChangeClass, string> = { breaking: c.red(g.err), unknown: c.yellow("?"), "non-breaking": c.sage(g.ok), info: c.blue(g.dot) };
   for (const change of report.changes) {
     lines.push(`  ${mark[change.class]} ${change.where}`);
     lines.push(`      ${change.class === "breaking" ? change.message : c.dim(change.message)} ${c.dim(`[${change.rule}]`)}`);
+    if (change.operations) {
+      const shown = change.operations.slice(0, 6);
+      lines.push(`      ${c.dim(`used by ${change.operations.length}: ${shown.join(", ")}${change.operations.length > shown.length ? ` and ${change.operations.length - shown.length} more` : ""}`)}`);
+    }
   }
   if (report.changes.length) lines.push("");
   const { breaking, unknown, info } = report.counts;

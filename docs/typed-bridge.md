@@ -841,7 +841,8 @@ Four classes: `breaking`, `unknown`, `non-breaking` and `info`. Each change carr
   version: 1,
   ok: boolean,               // no change is breaking
   counts: { breaking: number, unknown: number, "non-breaking": number, info: number },
-  changes: Array<{ class: "breaking" | "unknown" | "non-breaking" | "info", rule: string, where: string, message: string }>,
+  // operations: for a change inside a schema shared by reference, the places that use it
+  changes: Array<{ class: "breaking" | "unknown" | "non-breaking" | "info", rule: string, where: string, message: string, operations?: string[] }>,
 }
 ```
 
@@ -852,9 +853,13 @@ It says `unknown`, with the reason, rather than a verdict it cannot stand behind
 - **`allOf`, `oneOf`, `not`, `if`/`then`/`else`, `patternProperties`, `discriminator`.** Where the two sides are the same once their references are followed, nothing is said; where they differ, the change is `unknown`. `anyOf` alone is compared, as a set of alternatives: it is how borgo writes a union.
 - **A reference that leaves the document** - another file, an address - is never opened or fetched. The same text on both sides is unchanged; anything else is `unknown`. So is a reference that names nothing, or leads back to itself.
 - **A removed field and an added one are two changes**, never a rename.
-- **Response headers, examples, descriptions and defaults** are not compared; a narrower *enum* in a response is non-breaking by the rule above, though a client that switched on every value may have dead code.
+- **Examples, descriptions and defaults** are not compared; a narrower *enum* in a response is non-breaking by the rule above, though a client that switched on every value may have dead code.
+- **Response headers are compared as the fields of an answer are**: one removed, or one that may now be left out, is breaking; a new one is not; its schema is compared in the response's direction. A header named `Content-Type` is passed over, as OpenAPI says.
+- **A parameter of a media type** - `charset`, a profile, a version - that changes is `unknown`: the media type is matched without its parameters, and whether a client reads the new form is not in the document. Where one type is written twice with different parameters, the first is read.
+- **Callbacks, webhooks and links** are not compared. Where they differ between the two documents - a shared schema that changed is enough - one `unknown` says so for the operation, the answer or the document.
+- **Two paths at one address.** `/tasks/{id}` and `/tasks/{taskId}` are one address, and a variable renamed in its place is no change. A new document that writes both is `path-ambiguous`, breaking: which of them answers is not something a document says. Where the old document already had both, it is `unknown`, and each is compared with the path written the same way.
 - **Meaning.** A field that keeps its name and type and changes what it holds - cents to euros - is not in the document.
-- **A change behind a shared component is reported once per operation**, at the first place the operation reaches it.
+- **A change behind a shared schema is one change.** Where both documents reach it by the same reference, it is reported once, at the schema - `#/components/schemas/Task.done` - with the list of places that use it (`operations` in the JSON, `used by` in the text), and the request and the response sides stay two changes, because their verdicts differ. A parameter, a header or a response shared by reference is reported where it is used.
 - **A document made to be expensive** - nested past 64 levels, or needing more than 200,000 steps - is compared up to that point, and the rest is one `unknown` that says so. A file over 16 MiB is refused.
 
 ## Honest limits

@@ -344,8 +344,9 @@ describe("references", () => {
     const after = doc(null, { $ref: "#/components/schemas/Task" }, {}, { Task: obj({ id: str }, ["id"]) });
     const changes = diffDocuments(before, after);
     expect(rulesOf(changes)).toEqual(["breaking:response-property-removed"]);
-    expect(changes[0]!.where).toContain("POST /things");
-    expect(changes[0]!.where).toContain("200");
+    // said at the schema, with the place that uses it
+    expect(changes[0]!.where).toBe("#/components/schemas/Task.done");
+    expect(changes[0]!.operations).toEqual(["POST /things response 200 application/json"]);
     expect(changes[0]!.message).toContain("done");
   });
 
@@ -512,5 +513,339 @@ describe("borgo openapi diff", () => {
     } finally {
       rmSync(app, { recursive: true, force: true });
     }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// a real api: shared schemas, headers, media types, paths, and what is not judged
+
+describe("a schema many operations share", () => {
+  const api = (task: Json, user: Json): Json => ({
+    openapi: "3.0.3",
+    info: { title: "t", version: "1" },
+    paths: Object.fromEntries(
+      ["/tasks", "/tasks/{id}", "/projects/{id}/tasks", "/me/tasks"].map((path) => [
+        path,
+        {
+          get: { responses: { "200": { description: "OK", content: { "application/json": { schema: path === "/tasks/{id}" ? { $ref: "#/components/schemas/Task" } : { type: "array", items: { $ref: "#/components/schemas/Task" } } } } } } },
+          ...(path === "/tasks" ? { post: { requestBody: { content: { "application/json": { schema: { $ref: "#/components/schemas/Task" } } } }, responses: { "201": { description: "made" } } } } : {}),
+        },
+      ]),
+    ),
+    components: { schemas: { Task: task, User: user } },
+  });
+  const user = (more: Json = {}) => obj({ id: str, ...more }, ["id"]);
+  const task = (more: Json = {}) => obj({ id: str, owner: { $ref: "#/components/schemas/User" }, ...more }, ["id"]);
+
+  test("a change in it is one change, with the operations it reaches", () => {
+    const changes = diffDocuments(api(task({ done: { type: "boolean" } }), user()), api(task(), user()));
+    expect(changes.map((c) => `${c.class}:${c.rule} ${c.where}`).sort()).toEqual(["breaking:response-property-removed #/components/schemas/Task.done", "non-breaking:request-property-removed #/components/schemas/Task.done"]);
+    const response = changes.find((c) => c.class === "breaking")!;
+    expect(response.operations).toEqual(["GET /me/tasks response 200 application/json[]", "GET /projects/{id}/tasks response 200 application/json[]", "GET /tasks response 200 application/json[]", "GET /tasks/{id} response 200 application/json"]);
+    expect(changes.find((c) => c.class === "non-breaking")!.operations).toEqual(["POST /tasks request application/json"]);
+  });
+
+  test("a schema inside a schema is said at the innermost one", () => {
+    const changes = diffDocuments(api(task(), user({ email: str })), api(task(), user()));
+    expect(changes.map((c) => `${c.rule} ${c.where} ${c.operations!.length}`).sort()).toEqual(["request-property-removed #/components/schemas/User.email 1", "response-property-removed #/components/schemas/User.email 4"]);
+    expect(changes.find((c) => c.rule.startsWith("response"))!.operations![0]).toBe("GET /me/tasks response 200 application/json[].owner");
+  });
+
+  test("the report counts it once, and prints who uses it", () => {
+    const changes = diffDocuments(api(task({ done: { type: "boolean" } }), user()), api(task(), user()));
+    const report = diffReport(changes);
+    expect(report.counts).toEqual({ breaking: 1, unknown: 0, "non-breaking": 1, info: 0 });
+    expect(report.changes[0]!.operations!.length).toBe(4);
+    // a change that is not behind a reference has no list
+    expect(Object.keys(diffReport(diffDocuments(doc(null, obj({ a: str })), doc(null, obj({}))))!.changes[0]!)).toEqual(["class", "rule", "where", "message"]);
+  });
+
+  test("the same schema under two names is not shared: it is said where it is used", () => {
+    const before = doc(null, { $ref: "#/components/schemas/Old" }, {}, { Old: obj({ a: str, b: str }) });
+    const after = doc(null, { $ref: "#/components/schemas/New" }, {}, { New: obj({ a: str }) });
+    const changes = diffDocuments(before, after);
+    expect(changes.map((c) => c.where)).toEqual(["POST /things response 200 application/json.b"]);
+    expect(changes[0]!.operations).toBeUndefined();
+  });
+});
+
+describe("the headers and the media types of an answer", () => {
+  const withHeaders = (headers: Json, type = "application/json"): Json => {
+    const d = doc(null, null) as { paths: { "/things": { post: { responses: Record<string, Json> } } } };
+    d.paths["/things"].post.responses["200"] = { description: "OK", headers, content: { [type]: { schema: str } } };
+    return d as unknown as Json;
+  };
+  const HEADERS: Array<{ name: string; old: Json; new: Json; rules: string[] }> = [
+    { name: "a header removed", old: { "X-Total": { schema: num, required: true } }, new: {}, rules: ["breaking:response-header-removed"] },
+    { name: "an optional header removed", old: { "X-Total": { schema: num } }, new: {}, rules: ["breaking:response-header-removed"] },
+    { name: "a header added", old: {}, new: { "X-Total": { schema: num } }, rules: ["non-breaking:response-header-added"] },
+    { name: "a header's name in another case", old: { "X-Total": { schema: num } }, new: { "x-total": { schema: num } }, rules: [] },
+    { name: "a header that may now be left out", old: { "X-Total": { schema: num, required: true } }, new: { "X-Total": { schema: num } }, rules: ["breaking:response-header-became-optional"] },
+    { name: "a header that is now always sent", old: { "X-Total": { schema: num } }, new: { "X-Total": { schema: num, required: true } }, rules: ["non-breaking:response-header-became-required"] },
+    { name: "a header of another type", old: { "X-Total": { schema: { type: "integer" } } }, new: { "X-Total": { schema: { type: "string" } } }, rules: ["breaking:response-type-widened"] },
+    { name: "a header with one value fewer", old: { "X-Kind": { schema: { type: "string", enum: ["a", "b"] } } }, new: { "X-Kind": { schema: { type: "string", enum: ["a"] } } }, rules: ["non-breaking:response-enum-narrowed"] },
+    { name: "Content-Type as a header says nothing", old: { "Content-Type": { schema: str } }, new: {}, rules: [] },
+  ];
+  for (const row of HEADERS) {
+    test(row.name, () => {
+      expect(rulesOf(diffDocuments(withHeaders(row.old), withHeaders(row.new)))).toEqual(row.rules);
+    });
+  }
+
+  test("a header that is a reference is followed, and one outside the document is said", () => {
+    const withRef = (header: Json): Json => ({ ...withHeaders({ "X-Rate": { $ref: "#/components/headers/Rate" } }), components: { headers: { Rate: header } } });
+    expect(rulesOf(diffDocuments(withRef({ schema: { type: "integer" } }), withRef({ schema: { type: "string" } })))).toEqual(["breaking:response-type-widened"]);
+    expect(rulesOf(diffDocuments(withHeaders({ "X-Rate": { $ref: "other.yaml#/Rate" } }), withHeaders({ "X-Rate": { $ref: "other.yaml#/Rate" } })))).toEqual(["unknown:response-header-reference", "unknown:response-header-reference"]);
+  });
+
+  test("a parameter of the media type that changes is not judged, in the answer and in the body", () => {
+    expect(rulesOf(diffDocuments(withHeaders({}, "application/json; charset=utf-8"), withHeaders({}, "application/json; charset=iso-8859-1")))).toEqual(["unknown:response-media-type-parameters-changed"]);
+    expect(rulesOf(diffDocuments(withHeaders({}, "application/json"), withHeaders({}, "application/json;profile=v2")))).toEqual(["unknown:response-media-type-parameters-changed"]);
+    expect(rulesOf(diffDocuments(withHeaders({}, "application/json;charset=utf-8"), withHeaders({}, "Application/JSON; Charset = UTF-8")))).toEqual([]);
+    const body = (type: string): Json => {
+      const d = doc(str, null) as { paths: { "/things": { post: { requestBody: { content: Json } } } } };
+      d.paths["/things"].post.requestBody.content = { [type]: { schema: str } };
+      return d as unknown as Json;
+    };
+    expect(rulesOf(diffDocuments(body("text/csv; header=present"), body("text/csv; header=absent")))).toEqual(["unknown:request-media-type-parameters-changed"]);
+  });
+});
+
+describe("the paths", () => {
+  const at = (paths: Record<string, Json>): Json => ({ openapi: "3.1.0", info: { title: "t", version: "1" }, paths });
+  const get = (schema: Json = str): Json => ({ get: { responses: { "200": { description: "OK", content: { "application/json": { schema } } } } } });
+
+  test("a variable renamed in its place is no change", () => {
+    expect(diffDocuments(at({ "/tasks/{id}/notes/{n}": get() }), at({ "/tasks/{taskId}/notes/{noteId}": get() }))).toEqual([]);
+  });
+
+  test("two paths that become one address are a break", () => {
+    const changes = diffDocuments(at({ "/tasks/{id}": get() }), at({ "/tasks/{id}": get(), "/tasks/{slug}": get() }));
+    expect(changes.map((c) => `${c.class}:${c.rule} ${c.where}`)).toEqual(["breaking:path-ambiguous /tasks/{id} and /tasks/{slug}", "non-breaking:path-added /tasks/{slug}"]);
+    // also when the one there was is renamed into one of them
+    expect(rulesOf(diffDocuments(at({ "/tasks/{id}": get() }), at({ "/tasks/{a}": get(), "/tasks/{b}": get() })))).toEqual(["breaking:path-ambiguous", "breaking:path-removed", "non-breaking:path-added", "non-breaking:path-added"]);
+  });
+
+  test("an address that already had two names is said, and each is compared with itself", () => {
+    const before = at({ "/tasks/{id}": get(str), "/tasks/{slug}": get(str) });
+    const after = at({ "/tasks/{id}": get(str), "/tasks/{slug}": get(num) });
+    expect(diffDocuments(before, after).map((c) => `${c.class}:${c.rule} ${c.where}`)).toEqual(["unknown:path-ambiguous /tasks/{id} and /tasks/{slug}", "breaking:response-type-widened GET /tasks/{slug} response 200 application/json"]);
+    // two that become one name again
+    expect(rulesOf(diffDocuments(before, at({ "/tasks/{id}": get(str) })))).toEqual(["breaking:path-removed"]);
+  });
+});
+
+describe("a document of another api, 3.1, with what this does not judge", () => {
+  // the shape of a payments api: webhooks, callbacks, links, shared parameters and headers
+  const payments = (v: { amount?: Json; webhook?: Json; callback?: Json; link?: Json; rate?: Json } = {}): Json => ({
+    openapi: "3.1.0",
+    info: { title: "Payments", version: "2026-01-01" },
+    servers: [{ url: "https://api.payments.example/v1" }],
+    security: [{ bearer: [] }],
+    webhooks: {
+      "charge.succeeded": { post: { requestBody: { content: { "application/json": { schema: v.webhook ?? { $ref: "#/components/schemas/Charge" } } } }, responses: { "200": { description: "taken" } } } },
+    },
+    paths: {
+      "/charges": {
+        parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }],
+        post: {
+          operationId: "createCharge",
+          requestBody: { required: true, content: { "application/json": { schema: obj({ amount: v.amount ?? { type: "integer", minimum: 1 }, currency: { type: "string", enum: ["eur", "usd"] }, notify: { type: "string", format: "uri" } }, ["amount", "currency"]) } } },
+          callbacks: { settled: { "{$request.body#/notify}": { post: { requestBody: { content: { "application/json": { schema: v.callback ?? { $ref: "#/components/schemas/Charge" } } } }, responses: { "204": { description: "ok" } } } } } },
+          responses: {
+            "201": {
+              description: "created",
+              headers: { "X-RateLimit-Remaining": { $ref: "#/components/headers/Remaining" }, Location: { schema: { type: "string", format: "uri" }, required: true } },
+              content: { "application/json": { schema: { $ref: "#/components/schemas/Charge" } } },
+              links: { refund: v.link ?? { operationId: "refundCharge", parameters: { id: "$response.body#/id" } } },
+            },
+            "4XX": { $ref: "#/components/responses/Problem" },
+          },
+        },
+      },
+      "/charges/{id}/refunds": {
+        post: { operationId: "refundCharge", parameters: [{ name: "id", in: "path", required: true, schema: str }], responses: { "201": { description: "refunded", content: { "application/json": { schema: { $ref: "#/components/schemas/Charge" } } } }, default: { $ref: "#/components/responses/Problem" } } },
+      },
+    },
+    components: {
+      securitySchemes: { bearer: { type: "http", scheme: "bearer" } },
+      parameters: { IdempotencyKey: { name: "Idempotency-Key", in: "header", schema: { type: "string", maxLength: 255 } } },
+      headers: { Remaining: v.rate ?? { schema: { type: "integer" } } },
+      responses: { Problem: { description: "a problem", content: { "application/problem+json": { schema: { $ref: "#/components/schemas/Problem" } } } } },
+      schemas: {
+        Charge: { type: "object", required: ["id", "amount", "status"], properties: { id: str, amount: { type: "integer" }, status: { enum: ["pending", "succeeded", "failed"] }, refunded: { type: ["boolean", "null"] }, source: { oneOf: [{ $ref: "#/components/schemas/Card" }, { type: "null" }] } } },
+        Card: { type: "object", properties: { last4: { type: "string", pattern: "^[0-9]{4}$" }, parent: { allOf: [{ $ref: "#/components/schemas/Card" }] } } },
+        Problem: { type: "object", properties: { type: str, title: str, status: { type: "integer" } }, additionalProperties: true },
+      },
+    },
+  });
+
+  test("the same document is no change, with its cycles through allOf and oneOf", () => {
+    expect(diffDocuments(payments(), payments())).toEqual([]);
+  });
+
+  test("webhooks, callbacks and links that differ are said and not judged", () => {
+    expect(diffDocuments(payments(), payments({ webhook: obj({ id: num }) })).map((c) => `${c.class}:${c.rule} ${c.where}`)).toEqual(["unknown:webhooks-not-compared webhooks"]);
+    expect(diffDocuments(payments(), payments({ callback: obj({ id: num }) })).map((c) => `${c.class}:${c.rule} ${c.where}`)).toEqual(["unknown:callbacks-not-compared POST /charges"]);
+    expect(diffDocuments(payments(), payments({ link: { operationId: "createCharge" } })).map((c) => `${c.class}:${c.rule} ${c.where}`)).toEqual(["unknown:links-not-compared POST /charges response 201"]);
+    const gone = payments();
+    delete (gone as { webhooks?: unknown }).webhooks;
+    expect(rulesOf(diffDocuments(payments(), gone))).toEqual(["unknown:webhooks-not-compared"]);
+  });
+
+  test("what it does judge there: a bound of the body, a shared header", () => {
+    expect(diffDocuments(payments(), payments({ amount: { type: "integer", minimum: 50 } })).map((c) => `${c.class}:${c.rule} ${c.where}`)).toEqual(["breaking:request-constraint-tightened POST /charges request application/json.amount"]);
+    const header = diffDocuments(payments(), payments({ rate: { schema: { type: "string" } } }));
+    expect(header.map((c) => `${c.class}:${c.rule} ${c.where}`)).toEqual(["breaking:response-type-widened POST /charges response 201 header x-ratelimit-remaining"]);
+  });
+
+  test("a composition that changes inside a cycle is 'could not tell', and ends", () => {
+    const changed = payments();
+    ((changed.components as Json).schemas as Record<string, Json>).Card = { type: "object", properties: { last4: str, parent: { allOf: [{ $ref: "#/components/schemas/Card" }, { required: ["last4"] }] } } };
+    const started = performance.now();
+    const changes = diffDocuments(payments(), changed);
+    expect(performance.now() - started).toBeLessThan(2000);
+    // the callback and the webhook carry the same schema: they differ too, and are said
+    expect(rulesOf(changes)).toEqual(["unknown:callbacks-not-compared", "unknown:response-composition", "unknown:webhooks-not-compared"]);
+    expect(changes.find((c) => c.rule === "response-composition")!.operations).toEqual(["POST /charges response 201 application/json", "POST /charges/{id}/refunds response 201 application/json"]);
+  });
+});
+
+describe("documents made to be expensive, or to be read as something else", () => {
+  const tmp = mkdtempSync(join(tmpdir(), "borgo-diff-hostile-"));
+  afterAll(() => rmSync(tmp, { recursive: true, force: true }));
+  const run = (argv: string[]) => {
+    const out: string[] = [];
+    const err: string[] = [];
+    const started = performance.now();
+    const code = diffCommand(argv, tmp, { out: (t) => out.push(t), err: (t) => err.push(t) });
+    return { code, out: out.join("\n"), err: err.join("\n"), ms: performance.now() - started };
+  };
+  writeFileSync(join(tmp, "ok.json"), JSON.stringify(doc(str, str)));
+
+  test("JSON nested a hundred thousand deep is refused or bounded, and never a crash", () => {
+    writeFileSync(join(tmp, "deep.json"), `{"openapi":"3.1.0","paths":${'{"a":'.repeat(100_000)}1${"}".repeat(100_000)}}`);
+    const r = run(["deep.json", "ok.json"]);
+    expect([1, 2]).toContain(r.code);
+    expect(r.ms).toBeLessThan(5000);
+    // and one nested deep where schemas are read
+    const nest = (n: number): Json => (n === 0 ? str : { type: "array", items: nest(n - 1) });
+    writeFileSync(join(tmp, "nested.json"), JSON.stringify(doc(null, nest(3000))));
+    writeFileSync(join(tmp, "nested2.json"), JSON.stringify(doc(null, { ...nest(3000), maxItems: 2 })));
+    const n = run(["nested.json", "nested2.json", "--json"]);
+    expect(n.code).toBe(0);
+    expect(n.ms).toBeLessThan(5000);
+  }, 30_000);
+
+  test("a document of 16 MiB is read within its bound, and one byte more is refused before it is read", () => {
+    const pad = "x".repeat(1024 * 1024);
+    const big = { ...doc(str, str), "x-pad": Array(15).fill(pad) };
+    writeFileSync(join(tmp, "big.json"), JSON.stringify(big));
+    const r = run(["big.json", "ok.json"]);
+    expect(r.code).toBe(0);
+    expect(r.ms).toBeLessThan(10_000);
+    writeFileSync(join(tmp, "over.json"), JSON.stringify({ ...big, "x-more": [pad, pad] }));
+    const over = run(["over.json", "ok.json"]);
+    expect(over.code).toBe(2);
+    expect(over.err).toContain("BORGO_E5004");
+    expect(over.ms).toBeLessThan(1000);
+  }, 60_000);
+
+  test("YAML that grows when it is read is refused or bounded", () => {
+    const laughs = ["openapi: 3.1.0", "a: &a [x,x,x,x,x,x,x,x,x]", ...Array.from({ length: 9 }, (_, i) => `${String.fromCharCode(98 + i)}: &${String.fromCharCode(98 + i)} [${Array(9).fill(`*${String.fromCharCode(97 + i)}`).join(",")}]`), "paths: {}"].join("\n");
+    const merges = ["openapi: 3.1.0", "base: &m0 {type: object}", ...Array.from({ length: 3000 }, (_, i) => `m${i + 1}: &m${i + 1} {<<: *m${i}, properties: {p: *m${i}}}`), "paths:", "  /a:", "    get:", "      responses:", "        '200':", "          description: ok", "          content:", "            application/json:", "              schema: *m3000"].join("\n");
+    const self = ["openapi: 3.1.0", "paths:", "  /a: &a", "    get:", "      responses:", "        '200':", "          description: ok", "          content:", "            application/json:", "              schema: &s", "                type: object", "                properties:", "                  me: *s"].join("\n");
+    for (const [name, text] of Object.entries({ laughs, merges, self })) {
+      writeFileSync(join(tmp, `${name}.yaml`), text);
+      writeFileSync(join(tmp, `${name}2.yaml`), `${text}\nx-other: 1\n`);
+      const r = run([`${name}.yaml`, `${name}2.yaml`, "--json"]);
+      expect([name, [0, 1, 2].includes(r.code), r.ms < 8000]).toEqual([name, true, true]);
+      expect(() => JSON.parse(r.out)).not.toThrow();
+    }
+  }, 60_000);
+
+  test("references that go round through allOf end, and say so or say nothing", () => {
+    const round = (extra: Json): Json => doc(null, { $ref: "#/components/schemas/A" }, {}, { A: { allOf: [{ $ref: "#/components/schemas/B" }] }, B: { allOf: [{ $ref: "#/components/schemas/A" }, extra] } });
+    expect(diffDocuments(round({}), round({}))).toEqual([]);
+    const started = performance.now();
+    expect(rulesOf(diffDocuments(round({}), round({ type: "object" })))).toEqual(["unknown:response-composition"]);
+    expect(performance.now() - started).toBeLessThan(2000);
+  });
+
+  test("__proto__ and constructor are names of the document, and reach nothing else", () => {
+    const hostile = (type: string) =>
+      JSON.parse(
+        `{"openapi":"3.1.0","__proto__":{"paths":{"/ghost":{"get":{"responses":{}}}}},"paths":{"/things":{"__proto__":{"delete":{"responses":{}}},"get":{"responses":{"200":{"description":"ok","content":{"application/json":{"schema":{"type":"object","properties":{"__proto__":{"type":"${type}"},"constructor":{"type":"${type}"},"toString":{"type":"string"}},"required":["__proto__"]}}}}}}}},"components":{"schemas":{"__proto__":{"type":"string"},"constructor":{"type":"string"}}}}`,
+      ) as Json;
+    expect(diffDocuments(hostile("string"), hostile("string"))).toEqual([]);
+    const changes = diffDocuments(hostile("string"), hostile("number"));
+    expect(changes.map((c) => `${c.rule} ${c.where}`).sort()).toEqual(["response-type-widened GET /things response 200 application/json.__proto__", "response-type-widened GET /things response 200 application/json.constructor"]);
+    expect(({} as Record<string, unknown>).paths).toBeUndefined();
+    expect(({} as Record<string, unknown>).type).toBeUndefined();
+    // a reference to what every object inherits names nothing
+    const inherited = doc(null, { $ref: "#/components/schemas/constructor" }, {}, { A: str });
+    expect(rulesOf(diffDocuments(inherited, doc(null, str)))).toEqual(["unknown:response-reference"]);
+  });
+
+  test("a name of the document with an escape or a direction mark in it prints as plain text", () => {
+    const evil = (schema: Json): Json => ({ openapi: "3.1.0", info: { title: "t", version: "1" }, paths: { "/a\u001b[2J\u202Eb": { get: { responses: { "200": { description: "ok", content: { "application/json": { schema: obj({ "f\u001b]0;x\u0007\u202E": schema }) } } } } } } } });
+    writeFileSync(join(tmp, "evil1.json"), JSON.stringify(evil(str)));
+    writeFileSync(join(tmp, "evil2.json"), JSON.stringify(evil(num)));
+    for (const argv of [["evil1.json", "evil2.json"], ["evil1.json", "evil2.json", "--json"], ["evil1.json", "missing\u001b[2J\u202E.json"]]) {
+      const r = run(argv);
+      expect(`${r.out}${r.err}`).not.toMatch(/\u001b\[2J|\u001b\]0|\u202E|\\u202[eE]|\\u001b/);
+    }
+  });
+});
+
+// the rules a mutation pass found no test for: each is flipped or dropped by one of these
+describe("rules that had no test of their own", () => {
+  const op = (operation: Json, pathMore: Json = {}): Json => ({ openapi: "3.1.0", info: { title: "t", version: "1" }, paths: { "/things": { post: { responses: { "200": { description: "OK" } }, ...operation }, ...pathMore } } });
+  const body = (content: Json, required?: boolean): Json => ({ requestBody: { ...(required === undefined ? {} : { required }), content } });
+  const answer = (content: Json): Json => ({ responses: { "200": { description: "OK", content } } });
+  const json = { "application/json": { schema: str } };
+  const query = (required: boolean): Json => ({ parameters: [{ name: "q", in: "query", required, schema: str }] });
+  const ROWS: Array<{ name: string; old: Json; new: Json; rules: string[] }> = [
+    { name: "an object that opens to fields it does not name", old: doc(obj({ a: str }, [], { additionalProperties: false }), null), new: doc(obj({ a: str }, [], { additionalProperties: true }), null), rules: ["non-breaking:request-additional-properties-opened"] },
+    { name: "the same in an answer", old: doc(null, obj({ a: str }, [], { additionalProperties: false })), new: doc(null, obj({ a: str })), rules: ["non-breaking:response-additional-properties-opened"] },
+    { name: "a bound that is not a number", old: doc({ type: "integer", minimum: "1" }, null), new: doc({ type: "integer", minimum: 2 }, null), rules: ["unknown:request-constraint-changed"] },
+    { name: "two alternatives gone and two new", old: doc(null, { anyOf: [str, num, { type: "boolean" }] }), new: doc(null, { anyOf: [str, { type: "integer", minimum: 1 }, { type: "null" }] }), rules: ["unknown:response-composition"] },
+    { name: "a path that is a reference out of the document", old: { ...op({}), paths: { "/things": { $ref: "paths.yaml#/things" } } }, new: { ...op({}), paths: { "/things": { $ref: "other.yaml#/things" } } }, rules: ["unknown:path-reference", "unknown:path-reference"] },
+    { name: "a parameter that may now be left out", old: op(query(true)), new: op(query(false)), rules: ["non-breaking:parameter-became-optional"] },
+    { name: "a body that is no longer read", old: op(body(json)), new: op({}), rules: ["non-breaking:request-body-removed"] },
+    { name: "a body that may now be left out", old: op(body(json, true)), new: op(body(json, false)), rules: ["non-breaking:request-body-became-optional"] },
+    { name: "a body read in one more form", old: op(body(json)), new: op(body({ ...json, "text/csv": { schema: str } })), rules: ["non-breaking:request-media-type-added"] },
+    { name: "an answer given in one more form", old: op(answer(json)), new: op(answer({ ...json, "text/csv": { schema: str } })), rules: ["non-breaking:response-media-type-added"] },
+  ];
+  for (const row of ROWS) {
+    test(row.name, () => {
+      expect(rulesOf(diffDocuments(row.old, row.new))).toEqual(row.rules);
+    });
+  }
+
+  test("alternatives larger than it reads are 'could not tell'", () => {
+    const wide = (n: number) => obj(Object.fromEntries(Array.from({ length: 12_000 }, (_, i) => [`f${i}`, i === n ? num : str])));
+    expect(rulesOf(diffDocuments(doc(null, { anyOf: [wide(-1), num] }), doc(null, { anyOf: [wide(0), num] })))).toEqual(["unknown:response-composition"]);
+  });
+
+  test("the budget of steps ends the comparison with one 'could not tell', and what was found before it stays", () => {
+    const many = (type: Json): Json => ({
+      openapi: "3.1.0",
+      info: { title: "t", version: "1" },
+      paths: Object.fromEntries(Array.from({ length: 450 }, (_, i) => [`/p${String(i).padStart(4, "0")}`, { get: { responses: { "200": { description: "OK", content: { "application/json": { schema: obj(Object.fromEntries(Array.from({ length: 500 }, (_, j) => [`f${j}`, i === 0 && j === 0 ? type : str]))) } } } } } }])),
+    });
+    const changes = diffDocuments(many(str), many(num));
+    expect(rulesOf(changes)).toEqual(["breaking:response-type-widened", "unknown:response-too-large"]);
+    expect(diffReport(changes).ok).toBe(false);
+  });
+
+  test("the report puts a break first, then what it could not tell, then the rest", () => {
+    const report = diffReport([
+      { class: "info", rule: "a", where: "w", message: "m" },
+      { class: "non-breaking", rule: "b", where: "w", message: "m" },
+      { class: "unknown", rule: "c", where: "w", message: "m" },
+      { class: "breaking", rule: "d", where: "w", message: "m" },
+    ]);
+    expect(report.changes.map((c) => c.class)).toEqual(["breaking", "unknown", "non-breaking", "info"]);
   });
 });
