@@ -317,6 +317,13 @@ jobs:
       - name: install playwright chromium
         run: npx playwright install --with-deps chromium
 
+      # the comparison pages that need a real library (e2e/boundaries-tree.e2e.ts, Radix Slot). Not a workspace
+      # member, and without its peers: the page runs the workspace's react, one copy. The spec fails here, and
+      # does not skip, where this folder is missing
+      - name: the libraries of the boundary comparison pages
+        working-directory: packages/borgo/test/boundaries-tree/libraries
+        run: bun install --omit=peer
+
       - name: e2e tests
         run: npx playwright test
 

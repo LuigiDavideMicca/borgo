@@ -60,13 +60,15 @@ test("the comparison pages were read", () => {
 // every page, with the same records and markers ("react": borgo dev with BORGO_SSR=react)
 // The pages that need a real library (packages/borgo/test/boundaries-tree/libraries, not a workspace member:
 // `bun install --omit=peer` there, so that the page runs the workspace's React and no second copy). Where the
-// folder is not installed they are skipped by name, not left out
+// folder is not installed they are skipped by name, not left out - on a developer's machine. With CI set they fail
 const LIBRARIES = [{ id: "lib-radix-slot", title: "Radix Slot (asChild) and Slottable over a child a server component wrote" }];
 const installed = existsSync(fileURLToPath(new URL("../packages/borgo/test/boundaries-tree/libraries/node_modules/@radix-ui/react-slot/package.json", import.meta.url)));
 for (const [env, via] of [["production", "engine"], ["development", "engine"], ["production", "react"], ["development", "react"]] as const) {
   for (const one of [...PAGES, ...LIBRARIES]) {
     test(`${one.id} (${env} React${via === "react" ? ", the document by react-dom/server" : ""}): ${one.title}`, async ({ page }) => {
       test.setTimeout(60_000);
+      // (in CI the folder is installed by the job, .github/workflows/ci.yml: missing there is a failure, not a skip)
+      if (LIBRARIES.includes(one) && process.env.CI) expect(installed, "packages/borgo/test/boundaries-tree/libraries is not installed: bun install --omit=peer there").toBe(true);
       test.skip(LIBRARIES.includes(one) && !installed, "packages/borgo/test/boundaries-tree/libraries is not installed");
       // ONE PAGE DIFFERS, AND IS EXPECTED TO: a form a server component wrote among server children, with a control
       // named `nodeName`. A click on the server's markup inside it is not heard by the client component around it.
