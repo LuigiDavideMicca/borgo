@@ -801,34 +801,16 @@ the directive in the file the build read. Its exports' statics are walked
 one level by the server (`Object.keys`, property reads): a getter there runs
 at boot, in a process the package already runs in.
 
-**The file only nesting needs (`boundary-nest.js`).** What mounts a
-boundary among another's server children - the class component that reads
-the fiber, the inner root's providers, the `$`/`/$` comments around an inner
-boundary's nodes - is not in a page's entry. It is one file, built apart,
-which imports nothing (the runtime hands it the React it has) and is named
-after its own bytes (`b--nest-<8 of 0-9a-z>.js`: the bundler's hash differs
-with the folder a build runs in, and no page's entry can be named `b--`).
-The runtime decides alone whether to ask for it: its scan of the document,
-which now reads the templates of undrawn server children too, sets a flag
-when a marker of this render's token opens a boundary inside a slot or
-inside such a template, and only then runs `import("./b--nest-....js")` - a
-literal the build wrote, resolved by the browser beside the entry, never
-made from anything in the document - and mounts every root when it has
-come. A forged marker cannot set the flag (no token); if it could, the cost
-would be one request for a static file. If the file does not come, the roots
-are mounted without it: the boundaries among server children stay the
-server's markup, inert, and the rest of the page lives. The server says the
-same thing independently, to save a round trip and for nothing else: the
-engine keeps `inSlot` (true while it walks server children, drawn or in a
-template; saved and restored with every task, as `layer` is) and passes it to
-`layers.bound`; under `react-dom/server` a context does the same. When a
-boundary was recorded there, the document's tail names the file in a
-`modulepreload`. A wrong answer either way costs a request or a few
-milliseconds, never a boundary: `boundaries-react.test.ts` holds that the
-two renderers and the browser's own scan agree on nine page shapes, and
-`boundaries-dom.test.ts` that the flag survives a server component that
-waits. (A Suspense that failed after a nested boundary was recorded leaves
-the hint in: one request for nothing.)
+**No file of its own for nesting.** Until the one-tree runtime, what mounted
+a boundary among another's server children was a file built apart
+(`boundary-nest.js`, served as `b--nest-<hash>.js`), which the runtime asked
+for with an `import()` when its scan of the document found such a boundary,
+and which the server named in a `modulepreload`. Neither exists now: every
+boundary of a page is a portal of one React tree, the code for it is in the
+page's entry, and the runtime imports nothing while it runs - there is no
+address it could be made to fetch, from the document or from anywhere. The
+engine still keeps `inSlot` (true while it walks server children, drawn or in
+a template) and passes it to `layers.bound`, which no longer reads it.
 
 **A Suspense of the server's among server children.** The engine writes
 `<!--$-->...<!--/$-->` around a completed Suspense in every layer, so a
