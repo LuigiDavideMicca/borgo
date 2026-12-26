@@ -263,6 +263,12 @@ func appModule() string {
 	return ""
 }
 
+// ofApp is whether pkg is the app's own code, app being the app's module:
+// its main package, a package of its module, or borgo's
+func ofApp(pkg, app string) bool {
+	return pkg == "main" || within(pkg, app) || borgoOwn(pkg)
+}
+
 // checkRegistrations is the refusal of a boot whose registries hold what
 // the app did not put there. app is the app's module.
 func checkRegistrations(app string) error {
@@ -319,7 +325,7 @@ func checkRegistrations(app string) error {
 	routesMu.Unlock()
 
 	if app != "" {
-		isApp := func(pkg string) bool { return pkg == "main" || within(pkg, app) || borgoOwn(pkg) }
+		isApp := func(pkg string) bool { return ofApp(pkg, app) }
 		trusted := func(pkg string) bool {
 			if isApp(pkg) {
 				return true

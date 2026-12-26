@@ -512,16 +512,30 @@ func MountedPackages() []MountedPackage {
 // after the fact or not at all. With a generated list that does not name
 // the package, or names it with no digest, nothing of the package runs. A
 // binary with no generated list - a test's - is not held.
+//
+// The list is the app's to write, and who wrote it is asked here as it is at
+// Serve, for the same reason: this is as far as `migrate up` gets. One call
+// of ExpectMounted from outside the app's module - a package vouching for
+// files of its own - or for another module than the binary's, and no
+// package's migrations run [BORGO_E9077].
 func PackageMigrations() []migrate.Source {
+	app := appModule()
 	owners.mu.Lock()
 	listed := owners.expected != nil
 	read := map[string]string{}
+	stranger := ""
 	if listed {
-		for _, p := range owners.expected.packages {
-			read[p.Name] = p.MigrationsHash
-		}
-		for _, more := range owners.alsoExpected {
-			for _, p := range more.packages {
+		lists := append([]expectedMounts{{app: owners.expected.app, packages: owners.expected.packages, by: owners.expectedBy}}, owners.alsoExpected...)
+		for _, list := range lists {
+			if app != "" && stranger == "" {
+				switch {
+				case !ofApp(list.by, app):
+					stranger = "none: borgo.ExpectMounted was called by the package " + list.by + ", which is not of the app's module " + app + " - the list of what the app mounts, and of the migrations the build read, is the generated file's to say, and no package's migrations run while somebody else says it"
+				case list.app != "" && list.app != app:
+					stranger = "none: borgo.ExpectMounted names " + list.app + " as the app's module, and this binary was built from " + app + " - build again"
+				}
+			}
+			for _, p := range list.packages {
 				if read[p.Name] == "" {
 					read[p.Name] = p.MigrationsHash
 				}
@@ -540,6 +554,9 @@ func PackageMigrations() []migrate.Source {
 				// not read are refused, whatever they are
 				if s.Digest = read[m.name]; s.Digest == "" {
 					s.Digest = "none: the generated list of what the app mounts names no migrations of this package - build again"
+				}
+				if stranger != "" {
+					s.Digest = stranger
 				}
 			}
 			out = append(out, s)
