@@ -70,7 +70,9 @@ export const COMMAND_FLAGS: Record<string, readonly string[]> = {
   // production source maps, kept out of what is served: build.ts
   // --json: the report in place of the table, build-report.ts
   build: ["--sourcemap", "--json"],
-  start: [],
+  // one half alone, of two containers joined by BORGO_LINK_DIR: link.ts
+  // linkStartMode reads them, and refuses the two together
+  start: ["--front", "--render"],
   export: [],
   doctor: ["--json"],
   mirror: [],

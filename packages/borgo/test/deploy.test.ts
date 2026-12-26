@@ -499,6 +499,28 @@ describe("argument refusals", () => {
       }
     });
 
+    // the halves of the split are started by these two, and docker-compose.split.yml
+    // writes one of them: refused here, the render container never started
+    test("borgo start takes --front and --render, each one half", () => {
+      expect(unknownArg("start", ["--render"])).toBeNull();
+      expect(unknownArg("start", ["--front"])).toBeNull();
+      expect(unknownArg("build", ["--render"])).toBe('unknown option "--render"');
+    });
+
+    test("the cli hands --render to the link, which asks for its directory", () => {
+      const { BORGO_LINK_DIR: _dir, ...env } = process.env;
+      const run = Bun.spawnSync([process.execPath, join(import.meta.dir, "..", "src", "cli.ts"), "start", "--render"], {
+        cwd: tmpdir(),
+        env: { ...env, NODE_ENV: "production", BUN_CONFIG_MAX_HTTP_REQUESTS: "16384" },
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      const said = run.stdout.toString() + run.stderr.toString();
+      expect(run.exitCode).toBe(1);
+      expect(said).not.toContain("unknown option");
+      expect(said).toContain("borgo start --render");
+    });
+
     // 2.0 removed the flag 0.30 had retired. What it is told is not "unknown
     // option": the line says the flag is gone and what to run instead
     test("--front-only is gone, and the refusal names what to use", () => {

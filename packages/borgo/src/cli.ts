@@ -39,7 +39,7 @@ const badArg = exportArgs?.ok === false ? exportArgs.reason : unknownArg(command
 if (badArg) {
   console.log(`\n  ${banner(command)}\n`);
   console.log(`  ${c.red(g.err)} ${badArg}`);
-  console.log(`  usage: borgo ${command}${command === "build" || command === "doctor" ? " [--json]" : ""} [--tailwind]\n`);
+  console.log(`  usage: borgo ${command}${command === "build" || command === "doctor" ? " [--json]" : command === "start" ? " [--front|--render]" : ""} [--tailwind]\n`);
   process.exit(1);
 }
 
