@@ -56,7 +56,7 @@ It wraps what was already documented and puts nothing new on the server: the box
 | `--accept-new-host-key` | Takes the key a box presents for the first time. See [the key of the box](#the-key-of-the-box). | off |
 | `--unlock` | Removes the lock of a push that [ended without finishing](#when-the-connection-dies), whoever left it. | |
 
-The exit code is `0` when the box runs the release, and `1` for every refusal and failure, each with a [code](errors.md#borgo_e8001) from `BORGO_E8001` to `BORGO_E8018`.
+The exit code is `0` when the box runs the release, and `1` for every refusal and failure, each with a [code](errors.md#borgo_e8001) from `BORGO_E8001` to `BORGO_E8019`.
 
 ### What is uploaded
 

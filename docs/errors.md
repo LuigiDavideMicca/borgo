@@ -377,3 +377,7 @@ The folder of the push already holds a deployment this command did not make - a 
 ## BORGO_E8018
 
 The lock of a running push was removed under it - an `--unlock` from elsewhere - and the push stopped at its next step without touching anything more: nothing was deleted or switched. `--list` shows what the box holds. [Deploy](deploy.md#a-push-step-by-step).
+
+## BORGO_E8019
+
+A push runs two programs of this machine, `ssh` to reach the box and `git` to list the files, and one of them could not be started; nothing was pushed. Either the name is not in `PATH` - install the OpenSSH client, or git - or, on Windows, `ssh` leads to a `.cmd` or `.bat` script put there by a package manager: the commands of a push hold characters `cmd.exe` reads as its own, so they are never handed to one, and the message names the file that was found. Put a real `ssh.exe` ahead of it in `PATH` - Windows has one in `C:\Windows\System32\OpenSSH` - and push again. [Deploy](deploy.md#a-push-step-by-step).

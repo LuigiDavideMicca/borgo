@@ -290,7 +290,68 @@ describe("ssh that will not connect", () => {
     expect(sshFailure("box.test", { code: 1, stdout: "", stderr: "x" })).toBeNull();
   });
   test("every code is in the registry", () => {
-    for (const n of ["8001", "8002", "8003", "8004", "8005", "8006", "8007", "8008", "8009", "8010", "8011", "8012", "8013", "8014", "8015", "8016", "8017", "8018"]) expect(ERRORS[`BORGO_E${n}`], n).toBeDefined();
+    for (const n of ["8001", "8002", "8003", "8004", "8005", "8006", "8007", "8008", "8009", "8010", "8011", "8012", "8013", "8014", "8015", "8016", "8017", "8018", "8019"]) expect(ERRORS[`BORGO_E${n}`], n).toBeDefined();
+  });
+});
+
+describe("a program of this machine that cannot be started", () => {
+  // this process's environment with another PATH, under whatever spelling the system gives the name
+  const withPath = (path: string) => ({ ...Object.fromEntries(Object.entries(process.env).filter(([name]) => name.toUpperCase() !== "PATH")), PATH: path });
+  const folder = () => {
+    const dir = mkdtempSync(join(tmpdir(), "borgo-push-path-"));
+    roots.push(dir);
+    return dir;
+  };
+  const host = { host: "deploy@box.test", acceptNewHostKey: false };
+  const refusal = async (run: () => Promise<unknown>): Promise<unknown> => {
+    try {
+      await run();
+      return null;
+    } catch (error) {
+      return error;
+    }
+  };
+
+  test("no ssh in PATH is a refusal by its code, not an error of the runtime", async () => {
+    const error = await refusal(() => sshTransport(host, ["ssh"], 10_000, withPath(folder()))("echo one"));
+    expect(error).toBeInstanceOf(PushError);
+    expect((error as PushError).code).toBe("BORGO_E8019");
+    expect((error as PushError).message).toContain("nothing was pushed");
+    expect((error as PushError).message).toContain("ssh");
+  });
+
+  test.skipIf(process.platform !== "win32")("an ssh that is a .cmd is named by its path and refused: no script is handed to cmd.exe", async () => {
+    const dir = folder();
+    const ran = join(dir, "ran");
+    writeFileSync(join(dir, "ssh.cmd"), `@echo off\r\necho ran> "${ran}"\r\n`);
+    // a script as a push sends them: more than one line, quotes, && and a pipe
+    const error = await refusal(() => sshTransport(host, ["ssh"], 10_000, withPath(dir))('set -e\nP="/srv/my-app"\ntest -d "$P" && ls "$P" | head -1'));
+    expect(error).toBeInstanceOf(PushError);
+    expect((error as PushError).code).toBe("BORGO_E8019");
+    expect((error as PushError).message).toContain(join(dir, "ssh.cmd"));
+    expect((error as PushError).message).toContain("ssh.exe");
+    expect((error as PushError).message).toContain("nothing was pushed");
+    expect(existsSync(ran)).toBe(false);
+  });
+
+  test("what the start of ssh refuses for another reason is not given this code", async () => {
+    // a byte no argument can hold: the runtime's own error, as it is
+    const error = await refusal(() => sshTransport(host, [process.execPath, "a\0b"], 10_000)("echo one"));
+    expect(error).not.toBeNull();
+    expect(error).not.toBeInstanceOf(PushError);
+  });
+
+  test("no git in PATH is the same refusal, before anything is read", () => {
+    const script = `
+      const { readTree } = await import(${JSON.stringify(join(import.meta.dir, "../src/deploy-push.ts"))});
+      try { readTree(process.cwd()); console.log("read"); } catch (error) { console.log(JSON.stringify([error.name, error.code, error.message])); }
+    `;
+    const run = Bun.spawnSync([process.execPath, "-e", script], { cwd: folder(), env: withPath(folder()), stdout: "pipe", stderr: "pipe" });
+    const [name, code, message] = JSON.parse(run.stdout.toString()) as string[];
+    expect(name).toBe("PushError");
+    expect(code).toBe("BORGO_E8019");
+    expect(message).toContain("git");
+    expect(message).toContain("nothing was pushed");
   });
 });
 

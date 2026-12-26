@@ -249,6 +249,41 @@ export function remoteCommand(script: string): string {
   return `sh -c '${script}'`;
 }
 
+// The two ways a program of this machine does not start at all, as refusals
+// that name the fix: it is not in PATH, or - on Windows - the name leads to a
+// .cmd or .bat, which the runtime will not hand an argument cmd.exe would
+// read as its own (every script of a push has some). Told by the error's
+// code and by what the name resolves to, both; anything else is thrown as it
+// came. Nothing is tried again another way: a command line for
+// cmd.exe is never written here.
+function started<T>(program: "ssh" | "git", name: string, env: Record<string, string | undefined>, start: () => T): T {
+  try {
+    return start();
+  } catch (error) {
+    const code = (error as { code?: unknown } | null)?.code;
+    // asked of the PATH the program was started with, under whatever spelling the system gives the name
+    const path = Object.entries(env).find(([key]) => key.toUpperCase() === "PATH")?.[1];
+    const found = Bun.which(name, path === undefined ? undefined : { PATH: path });
+    if (code === "ENOENT" && found === null) {
+      throw new PushError(
+        "BORGO_E8019",
+        `${name} is not a program this machine finds in PATH, and nothing was pushed: ` +
+          (program === "ssh"
+            ? "a push reaches the box with this machine's own ssh. Install the OpenSSH client - on Windows it is an optional feature of the system, elsewhere the package openssh-client - and push again"
+            : "a push uploads the files git lists. Install git, and push again"),
+      );
+    }
+    if (code === "ERR_INVALID_ARG_VALUE" && process.platform === "win32" && found !== null && /\.(?:cmd|bat)$/i.test(found)) {
+      throw new PushError(
+        "BORGO_E8019",
+        `${program} on this machine is ${found}, a script cmd.exe runs, and nothing was pushed: what a push says to ${program} cannot be handed to one safely, since cmd.exe reads characters in it as its own. ` +
+          `Put a real ${program}.exe ahead of it in PATH${program === "ssh" ? " - Windows has one in C:\\Windows\\System32\\OpenSSH" : ""} - and push again`,
+      );
+    }
+    throw error;
+  }
+}
+
 export function sshTransport(
   o: Pick<PushOptions, "host" | "port" | "identity" | "acceptNewHostKey">,
   ssh: readonly string[] = ["ssh"],
@@ -257,12 +292,15 @@ export function sshTransport(
   env: Record<string, string | undefined> = process.env,
 ): Transport {
   return async (script, stdin, onLine) => {
-    const proc = Bun.spawn([...ssh, ...sshArgv(o, remoteCommand(script))], {
-      stdin: stdin ? new Blob([stdin as BlobPart]) : "ignore",
-      stdout: "pipe",
-      stderr: "pipe",
-      env,
-    });
+    const argv = [...ssh, ...sshArgv(o, remoteCommand(script))];
+    const proc = started("ssh", ssh[0]!, env, () =>
+      Bun.spawn(argv, {
+        stdin: stdin ? new Blob([stdin as BlobPart]) : "ignore",
+        stdout: "pipe",
+        stderr: "pipe",
+        env,
+      }),
+    );
     let killed = false;
     const timer = setTimeout(() => {
       killed = true;
@@ -326,7 +364,7 @@ export type PackedFile = { path: string; mode: number; bytes: Uint8Array; link?:
 export type Manifest = { version: 1; id: string; commit: string; dirty: boolean; created: string; files: Record<string, string> };
 
 function git(dir: string, args: string[]): { ok: boolean; out: string } {
-  const run = Bun.spawnSync(["git", ...args], { cwd: dir, stdout: "pipe", stderr: "pipe", timeout: 60_000 });
+  const run = started("git", "git", process.env, () => Bun.spawnSync(["git", ...args], { cwd: dir, stdout: "pipe", stderr: "pipe", timeout: 60_000 }));
   return { ok: run.exitCode === 0, out: run.stdout.toString() };
 }
 

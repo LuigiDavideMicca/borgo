@@ -111,6 +111,7 @@ export const ERRORS: Record<string, ErrorEntry> = {
   BORGO_E8016: { where: "cli", meaning: "The compose file mounts a folder beside itself for writing, which a release folder would lose." },
   BORGO_E8017: { where: "cli", meaning: "The folder of a push already holds a deployment this command did not make." },
   BORGO_E8018: { where: "cli", meaning: "The lock of a running push was removed under it." },
+  BORGO_E8019: { where: "cli", meaning: "The ssh or the git of this machine, which a push runs, could not be started." },
 };
 
 export const ERROR_DOCS = "errors.md";
