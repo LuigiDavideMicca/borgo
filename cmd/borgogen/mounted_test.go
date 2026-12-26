@@ -63,9 +63,9 @@ func TestAMountedPackagesRoutesAreTypedUnderTheirFullPatterns(t *testing.T) {
 		Jobs:           []string{"cms.publish"},
 		Crons:          []string{"cms.sweep"},
 		// and when each runs: a nightly job moved to every minute is a difference
-		CronSpecs: map[string]string{"cms.sweep": "0 3 * * *"},
-		Commands:       []string{"reindex"},
-		Middleware:     true, Ready: true,
+		CronSpecs:  map[string]string{"cms.sweep": "0 3 * * *"},
+		Commands:   []string{"reindex"},
+		Middleware: true, Ready: true,
 		// what the app said where it mounted it
 		Over: []string{"GET /api/{section}/entries/{id}"}, ReadyAdvisory: true,
 	}}

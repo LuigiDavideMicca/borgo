@@ -157,7 +157,7 @@ func TestALetterOutsideASCIIIsNoToken(t *testing.T) {
 	)
 	// the one mark an editor on windows writes before the first line is not sent
 	for _, dialect := range []Dialect{SQLite, Postgres} {
-		got, err := oneFile(dialect, "analytics", bom + "create table analytics_t (id int);").files()
+		got, err := oneFile(dialect, "analytics", bom+"create table analytics_t (id int);").files()
 		// the file of the test, after the earlier one
 		if err != nil || len(got) != 2 || len(got[1].statements) != 1 || got[1].statements[0].text != "create table analytics_t ( id int )" {
 			t.Errorf("%s: a file that begins with the mark: %+v, %v", dialect, got, err)

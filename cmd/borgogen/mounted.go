@@ -70,10 +70,10 @@ type packageRecord struct {
 	// the schedule of each, by its name, as written in the call: in the lock
 	// with the names, so that an update that moves a nightly job to every
 	// minute is a difference. One that is not a constant is computedSchedule
-	CronSpecs map[string]string `json:"cronSpecs,omitempty"`
-	Commands       []string `json:"commands"`
-	Middleware     bool     `json:"middleware"`
-	Ready          bool     `json:"ready"`
+	CronSpecs  map[string]string `json:"cronSpecs,omitempty"`
+	Commands   []string          `json:"commands"`
+	Middleware bool              `json:"middleware"`
+	Ready      bool              `json:"ready"`
 	// what the app said where it mounted the package: the patterns of
 	// others its routes may share requests with (borgo.Over), and that its
 	// readiness check only reports (borgo.ReadyAdvisory)
