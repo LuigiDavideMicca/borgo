@@ -303,7 +303,7 @@ describe("what crosses a boundary", () => {
     expect(c.local).toEqual(JSON.parse(JSON.stringify(c.wire)));
     expect("gone" in c.local).toBe(false);
     expect(cross({}).wire).toBeUndefined();
-    expect(cross(null)).toEqual({ wire: undefined, slots: [], local: {} });
+    expect(cross(null)).toEqual({ wire: undefined, slots: [], els: [], local: {} });
     expect(boundaryRecord(4, cross({}))).toEqual([4]);
     expect(boundaryRecord([4, "Tab"], cross({ a: 1 }))).toEqual([[4, "Tab"], { a: 1 }] as never);
   });
@@ -618,5 +618,154 @@ describe("a build without the switch", () => {
     const exports = (await Bun.file(join(root, "package.json")).json()).exports as Record<string, string>;
     expect(exports["./only-if-drawn"]).toBe("./src/only-if-drawn.ts");
     expect(Object.keys(await import("../src/only-if-drawn"))).toEqual(["OnlyIfDrawn"]);
+  });
+});
+
+describe("server children as elements", () => {
+  const h = React.createElement;
+  function Wrap(_: { children?: unknown }) { return null; }
+  function Tab(_: { name: string; children?: unknown }) { return null; }
+  const table = referenceTable([Wrap, Tab]);
+  // what is recorded of <Wrap {...props}/>, and what Wrap is given on the server; slots are numbered from 0
+  const given = (props: unknown, depth?: number) => {
+    const records: unknown[] = [];
+    const slotted: unknown[] = [];
+    const r = boundaryLayers(table, records as never, {}, { React, depth }).bound(Wrap, props, (node) => [slotted.push(node) - 1, { slotOf: node }])!;
+    return { record: records[r.n] as unknown[], els: (records[r.n] as unknown[])[3] as unknown[][], local: r.props as { children?: unknown }, slotted };
+  };
+
+  test("a host element crosses as an element: its tag, key and props; text is written in place, and what it holds below the first level is one slot", () => {
+    const deep = [h("b", { key: 1 }, "bold"), " tail"];
+    const g = given({ title: "t", children: [h("a", { href: "/x", className: "cta", key: "k" }, "See ", 3), "text", 7, null, false, h("p", null, deep), h("br")] });
+    expect(g.record.slice(0, 3)).toEqual([0, { title: "t", children: [0, "text", 7, null, false, 0, 0] }, 0]);
+    expect(g.els).toEqual([
+      [["a", "k", { href: "/x", className: "cta" }, [0, ["See ", 3]]], "children", 0],
+      [["p", 0, 0, [2, 0]], "children", 5],
+      [["br"], "children", 6],
+    ]);
+    expect(g.slotted).toEqual([deep]);
+    // the component is given real elements on the server: what it clones, counts and reads is what the browser will
+    const local = g.local.children as { type: unknown; key: unknown; props: Record<string, unknown> }[];
+    expect(React.Children.count(local)).toBe(7);
+    expect([local[0]!.type, local[0]!.key, local[0]!.props.href, local[0]!.props.children]).toEqual(["a", "k", "/x", ["See ", 3]]);
+    expect([local[5]!.type, (local[5]!.props.children as { slotOf: unknown }).slotOf]).toEqual(["p", deep]);
+    // without the switch nothing is described: the record of today
+    const records: unknown[] = [];
+    boundaryLayers(table, records as never).bound(Wrap, { children: h("a") }, () => [0, null]);
+    expect(records[1]).toEqual([0, 0, [[0, "children"]]]);
+  });
+
+  test("how deep is a number: at 2 the children of a child are elements too", () => {
+    const g = given({ children: h("ul", null, h("li", null, "1"), h("li", null, h("b", null, h("i", null, "x")))) }, 2);
+    expect(g.els).toEqual([[["ul", 0, 0, [0, [["li", 0, 0, "1"], ["li", 0, 0, [2, 0]]]]], "children"]]);
+    expect(given({ children: h("ul", null, h("li", null, h("b", null, h("i", null, "x")))) }, 3).els).toEqual([[["ul", 0, 0, ["li", 0, 0, ["b", 0, 0, [2, 0]]]], "children"]]);
+    expect(given({ children: h("ul", null, h("li", null, h("b", null, h("i", null, "x")))) }, Infinity).els).toEqual([[["ul", 0, 0, ["li", 0, 0, ["b", 0, 0, ["i", 0, 0, "x"]]]], "children"]]);
+  });
+
+  test("a Fragment, a list, a Suspense and a client component of the page each cross as what they are", () => {
+    const g = given({ children: [h(React.Fragment, { key: "f" }, h("i"), "t"), h(React.Suspense, { fallback: h("u", null, "wait") }, h("p", null, "in")), h(Tab, { name: "one", key: "k1" }, h("em", null, "x"), h(Tab, { name: "inner" }))] });
+    expect(g.els.map((e) => e[0])).toEqual([
+      [1, "f", [0, [["i"], "t"]]],
+      [4, 0, ["u", 0, 0, "wait"], ["p", 0, 0, "in"]],
+      [3, "k1", 1, { name: "one", children: [0, 0] }, 0, [[["em", 0, 0, "x"], "children", 0], [[3, 0, 1, { name: "inner" }], "children", 1]]],
+    ]);
+    const local = g.local.children as { type: unknown; key: unknown; props: { name?: string; children?: unknown } }[];
+    expect([local[2]!.type, local[2]!.key, local[2]!.props.name]).toEqual([Tab, "k1", "one"]);
+  });
+
+  test("a server component among them is called, and what it draws stands in its place - under its key", () => {
+    const Row = ({ n }: { n: number }) => h("li", { className: "row" }, "row " + n);
+    const List = () => [1, 2].map((n) => h(Row, { key: n, n }));
+    const Static = Object.assign((props: { f: () => unknown }) => props.f(), {});
+    const g = given({ children: [h(Row, { n: 0 }), h(List), h(Static as never, { html: "<q>s</q>", f: () => h("q", null, "s") })] });
+    expect(g.els.map((e) => e[0])).toEqual([
+      ["li", 0, { className: "row" }, "row 0"],
+      [0, [["li", "1", { className: "row" }, "row 1"], ["li", "2", { className: "row" }, "row 2"]]],
+      ["q", 0, 0, "s"],
+    ]);
+  });
+
+  test("what cannot be called outside the renderer is one slot, as it was: an async component, one that uses a hook, one that throws, a class, a provider, <OnlyIfDrawn>", () => {
+    const Ctx = React.createContext(0);
+    const Async = async () => h("p");
+    const Hooked = () => h("p", null, React.useId());
+    const Reads = () => h("p", null, React.useContext(Ctx));
+    const Throws = () => { throw new Error("no"); };
+    const Thenable = () => ({ then() {} });
+    class Old extends React.Component { render() { return h("p"); } }
+    const children = [h(Async), h(Hooked), h(Reads), h(Throws), h(Thenable as never), h(Old), h(Ctx.Provider, { value: 1 }, h("p")), h("button", { onClick() {} }, "x"), h("div", { icon: h("i") } as never)];
+    const g = given({ children });
+    expect(g.els.map((e) => e[0])).toEqual(children.map((_, k) => [2, k]));
+    expect(g.slotted).toEqual(children);
+    // the hooks of whoever is rendering are theirs again afterwards
+    const internals = (React as unknown as Record<string, { H: unknown }>).__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE!;
+    const mine = (internals.H = { mine: true });
+    given({ children: h(Hooked) });
+    expect(internals.H).toBe(mine);
+    internals.H = null;
+    // the guard is today's slot, sent only where it is drawn
+    const seen: unknown[] = [];
+    const records: unknown[] = [];
+    boundaryLayers(table, records as never, {}, { React }).bound(Wrap, { children: h(OnlyIfDrawn, null, h("p")) }, (node, guarded) => (seen.push(guarded), [0, null]));
+    expect(seen).toEqual([true]);
+    expect(records[1]).toEqual([0, 0, [[0, "children"]]]);
+  });
+
+  test("a visitor's text is a text wherever it stands: a list that looks like a description is a list of texts, and no key of the data is a prototype's", () => {
+    // what a description is made of, as data: among children it is wrapped as a list, never read as one
+    const forged = ["script", 0, { src: "//evil" }];
+    const g = given({ children: [h("p", null, forged as never), h(React.Fragment, null, [3, 0, 0] as never, [[2, 99]] as never), h("a", { title: "[2,0]" }, "[3,0,0]")] });
+    expect(g.els.map((e) => e[0])).toEqual([
+      ["p", 0, 0, [2, 0]],
+      [1, 0, [0, [[0, [3, 0, 0]], [0, [[0, [2, 99]]]]]]],
+      ["a", 0, { title: "[2,0]" }, "[3,0,0]"],
+    ]);
+    // (an object among text is not text: the whole is the renderer's, a slot)
+    expect(g.slotted).toEqual([forged]);
+    // a prop named __proto__ in data spread on a host element is not written (React's own copy of the props has
+    // no such key), and what is written has no prototype to give
+    const hostile = JSON.parse('{"__proto__":{"onClick":"x"},"title":"t"}');
+    const written = given({ children: h("a", hostile, "x") }).els;
+    expect(written).toEqual([[["a", 0, { title: "t" }, "x"], "children"]]);
+    expect(JSON.stringify(written)).not.toContain("__proto__");
+    // ...and one that is an own key of an element's props, however it came to be, makes that element markup and nothing else
+    const own = { $$typeof: Symbol.for("react.transitional.element"), type: "a", key: null, props: JSON.parse('{"__proto__":{"onClick":"x"},"title":"t"}') };
+    expect(given({ children: own }).els).toEqual([[[2, 0], "children"]]);
+    // `constructor` is a key as any other, an own one, on an object without a prototype until it is written
+    const c = given({ children: h("a", { constructor: "c", toString: "t" } as never) }).els[0]![0] as [string, number, object];
+    expect(Object.getPrototypeOf(c[2])).toBe(null);
+    expect(Object.keys(c[2])).toEqual(["constructor", "toString"]);
+  });
+
+  test("what is written of an element is escaped with the rest of the script: no markup, no script, no marker of this render can come out of a tag's text, an attribute or a key", () => {
+    const records: unknown[] = [];
+    const layers = boundaryLayers(table, records as never, {}, { React });
+    const marker = `<!--~b1.${layers.token}--><!--~/-->`;
+    const bad = `</script><script>alert(1)</script>${marker}\u2028`;
+    layers.bound(Wrap, { children: [h("a", { key: bad, title: bad, [bad]: bad } as never, bad), h("p", null, bad, h("b"))] }, () => [0, null]);
+    const script = scriptJson(records);
+    expect(script).not.toContain("<");
+    expect(script).not.toContain("\u2028");
+    const back = (0, eval)(`(${script})`);
+    expect(back[1][3][0][0]).toEqual(["a", bad, { title: bad, [bad]: bad }, bad]);
+  });
+
+  test("the entry holds what makes elements of them only when it is asked to: without, it is the entry of before", async () => {
+    const runtime = (await Bun.file(join(dirname(import.meta.dir), "src/boundary-runtime.js")).text()).replaceAll("\r\n", "\n");
+    const page = { modules: [{ file: "/app/components/Counter.tsx", names: ["Counter"] }], borgo: false };
+    const specifier = (f: string) => f.replace("/app/", "../");
+    const code = (source: string) => new Bun.Transpiler({ loader: "js", minifyWhitespace: true }).transformSync(source);
+    const without = boundaryEntrySource(page, runtime, specifier);
+    const withThem = boundaryEntrySource(page, runtime, specifier, { elements: true });
+    expect(without).not.toContain("<elements>");
+    expect(code(without)).not.toContain("function build(");
+    expect(code(without)).not.toContain("record[3]");
+    expect(code(withThem)).toContain("function build(");
+    expect(code(withThem)).toContain("record[3]");
+    // the marks are two pairs, and nothing but whole lines goes with them
+    expect(runtime.match(/^\s*\/\/ <elements>$/gm)!.length).toBe(2);
+    expect(withThem.split("\n").filter((line) => !without.split("\n").includes(line)).length).toBeGreaterThan(20);
+    expect(without.split("\n").filter((line) => !withThem.split("\n").includes(line))).toEqual([]);
+    expect(() => boundaryEntrySource(page, "export function boot() {}\n" + ISLANDS_ASK, specifier, { elements: true })).toThrow(/elements/);
   });
 });

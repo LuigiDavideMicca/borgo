@@ -228,6 +228,43 @@ function Slot({ k }) {
   return h(Fragment, null, adopted || h("template", { ref: (t) => { if (t) { for (const n of m.n) n.$f = t.$f; t.before(...m.n); if (m.i) try { m.i = self.__bi?.(); } catch {} } else for (const n of m.n) n.remove(); } }), m.q[1] && h(Heap, { t: m.q, i: 1 }));
 }
 
+// <elements>
+// A server child that crossed as an element (boundaries.ts, describer): what the server wrote of it, as the React
+// element the component is given - a host element with its own props, a client component of the page's table, a
+// Fragment, a Suspense, a list - and where the description stops, a slot. The component reads it as it reads any
+// child: Children, cloneElement, its type, its key, its props. A text is a text and nothing else: only a list the
+// server made is read as a description, and of it only a tag that is a string is a host element.
+// (`made`: what the server wrote is no list a component made while rendering, and React's development build is
+// not to ask it for keys)
+const made = (e) => {
+  if (e && e._store) e._store.validated = 1;
+  return e;
+};
+const aSlot = (k) => h(Slot, { key: k, k });
+function fill(props, places, make) {
+  for (const [v, ...path] of places || []) {
+    let o = props;
+    while (path.length > 1) o = o[path.shift()];
+    o[path[0]] = made(make(v));
+  }
+  return props;
+}
+function build(d) {
+  if (!d || !d.pop) return d;
+  const [t, a, b, c] = d;
+  if (!t) return a.map((x) => made(build(x)));
+  if (t === 2) return aSlot(a);
+  const p = typeof a === "string" ? { key: a } : {};
+  if (t === 1) return h(Fragment, p, build(b));
+  if (t === 4) return h(Suspense, Object.assign(p, { fallback: build(b) }), build(c));
+  if (t === 3) {
+    const type = b.pop ? (table[b[0]] || 0)[b[1]] : table[b];
+    return type ? h(type, Object.assign(fill(fill(c || {}, d[4], aSlot), d[5], build), p)) : null;
+  }
+  return typeof t !== "string" ? null : d.length > 3 ? h(t, Object.assign(p, b), build(c)) : h(t, Object.assign(p, b));
+}
+// </elements>
+
 // What a marker opens, as an element: a Suspense the server wrote, around its content and with its fallback; or
 // what the server recorded of a boundary - nothing for a marker without a record, or with a component the page's
 // entry does not have
@@ -246,6 +283,9 @@ function element(s) {
     while (path.length > 1) o = o[path.shift()];
     o[path[0]] = h(Slot, { key: k, k });
   }
+  // <elements>
+  fill(props, record[3], build);
+  // </elements>
   return wrap(h(type, props));
 }
 

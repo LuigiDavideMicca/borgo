@@ -3,7 +3,7 @@
 // renderToString, one hydrateRoot of the whole page): what the two write into the log must be the same lines.
 // Loosely typed on purpose: it is read by both halves of e2e/boundaries-tree.e2e.ts and by nothing else.
 // @ts-nocheck
-import { Activity, Component, StrictMode, Suspense, createContext, createElement as h, startTransition, use, useDeferredValue, useEffect, useId, useLayoutEffect, useState, useSyncExternalStore, useTransition } from "react";
+import { Activity, Children, Component, StrictMode, Suspense, cloneElement, createContext, createElement as h, isValidElement, startTransition, useRef, use, useDeferredValue, useEffect, useId, useLayoutEffect, useState, useSyncExternalStore, useTransition } from "react";
 import { createPortal, flushSync } from "react-dom";
 
 // ---- what the harness reads
@@ -199,4 +199,50 @@ export function Probe({ name }) {
   return h("u", null, name);
 }
 
-export const table = [Counter, Driver, StoreView, Catch, Wait, Bomb, Sus, Provider, Themed, Deferred, Hider, IdBox, ClickCard, Btn, Popper, StrictShell, Probe, Toggle];
+// ---- components that READ the children a server component handed them, as React lets them
+const kind = (c) => (isValidElement(c) ? (typeof c.type === "string" ? c.type : typeof c.type === "function" ? c.type.name : String(c.type)) + "#" + c.key : typeof c + ":" + String(c));
+// Children.count / toArray / map: counts them, names each with its key, wraps each in a <li>
+export function Wrap({ name = "wrap", children }) {
+  const list = Children.toArray(children);
+  useLayoutEffect(() => void L(`${name}: count=${Children.count(children)} array=${list.length} [${list.map(kind).join(" ")}]`), []);
+  return h("ul", { "data-v": name }, Children.map(children, (c, i) => h("li", { "data-i": i }, c)));
+}
+// Children.only + cloneElement: a class, a handler and a ref on the one child, whose own props it reads
+export function Inject({ children }) {
+  const [n, set] = useState(0);
+  const ref = useRef(null);
+  const child = Children.only(children);
+  useLayoutEffect(() => void L(`inject: n=${n} type=${kind(child)} href=${child.props.href} class=${child.props.className} ref=${ref.current && ref.current.tagName} ref.class=${ref.current && ref.current.className} text=${ref.current && ref.current.textContent}`), [n]);
+  return cloneElement(child, { ref, className: child.props.className + " injected", "data-v": "inject", "data-n": n, onClick: (e) => { e.preventDefault(); L("inject: click"); set(n + 1); } });
+}
+// a compound component: finds its <Tab>s by type, reads each one's props, draws the chosen one only
+export function Tab({ name, children }) {
+  return h("section", { "data-v": "tab-" + name }, children);
+}
+export function Tabs({ children }) {
+  const tabs = Children.toArray(children).filter((c) => isValidElement(c) && c.type === Tab);
+  const [at, set] = useState(0);
+  useLayoutEffect(() => void L(`tabs: ${tabs.length} tabs [${tabs.map((t) => t.props.name + "#" + t.key).join(" ")}] at=${at} sees [${snap()}]`), [at]);
+  return h("div", null, tabs.map((t, i) => h("button", { key: t.key, className: "tab-" + t.props.name, onClick: () => set(i) }, t.props.name)), tabs[at]);
+}
+// conditional: draws the children whose data-kind is the chosen one, read from each child's own props
+export function Pick({ children }) {
+  const [want, set] = useState("a");
+  const all = Children.toArray(children);
+  const shown = all.filter((c) => isValidElement(c) && c.props["data-kind"] === want);
+  useLayoutEffect(() => void L(`pick: want=${want} shown=${shown.length} of ${all.length} sees [${snap()}]`), [want]);
+  return h("div", null, h("button", { className: "pick", onClick: () => set(want === "a" ? "b" : "a") }, "pick"), shown);
+}
+// reads one level further down: the children of its child
+export function Peek({ children }) {
+  const child = Children.only(children);
+  const inner = Children.toArray(child.props.children);
+  useLayoutEffect(() => void L(`peek: the child's children: ${inner.length} [${inner.map(kind).join(" ")}]`), []);
+  return h("div", { "data-v": "peek", "data-inner": inner.length }, child);
+}
+// draws what it was handed in two places
+export function Twice({ children }) {
+  return h("div", null, h("div", { "data-v": "first" }, children), h("div", { "data-v": "second" }, children));
+}
+
+export const table = [Counter, Driver, StoreView, Catch, Wait, Bomb, Sus, Provider, Themed, Deferred, Hider, IdBox, ClickCard, Btn, Popper, StrictShell, Probe, Toggle, Wrap, Inject, Tab, Tabs, Pick, Peek, Twice];

@@ -48,7 +48,10 @@ const server = Bun.serve({
     if (mode === "react") body = `<div id="root">${renderToString(h(scenario.Page))}</div>`;
     else {
       const records: (string | BoundaryRecord | 0)[] = [];
-      const html = engine.renderToHtml(h(scenario.Page), { onError(e: unknown) { throw e; }, noClient: true, layers: { plain: true, ...boundaryLayers(refs, records) } });
+      // server children as elements: on the pages that say so, at the depth they say (1 when they only say yes);
+      // BOUNDARY_ELEMENTS=1 for every page
+      const elements: boolean | number = (scenario as { elements?: boolean | number }).elements || process.env.BOUNDARY_ELEMENTS === "1";
+      const html = engine.renderToHtml(h(scenario.Page), { onError(e: unknown) { throw e; }, noClient: true, layers: { plain: true, ...boundaryLayers(refs, records, {}, elements ? { React, depth: elements === true ? 1 : elements } : undefined) } });
       if (typeof html !== "string") return new Response("the page streamed", { status: 500 });
       body = `${html}<script>self.__b=${scriptJson(records)}</script>`;
     }

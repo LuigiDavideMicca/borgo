@@ -317,15 +317,21 @@ export function serverManifestSource(pages: Record<string, PageBoundaries>, spec
 // (islandsShownLater, below): the statement an app without islands is not sent
 export const ISLANDS_ASK = "if (m.i) try { m.i = self.__bi?.(); } catch {}";
 
+// what boundary-runtime.js holds only for server children that cross as elements: whole lines, between two marks
+export const ELEMENTS = /^[ \t]*\/\/ <elements>\n[^]*?^[ \t]*\/\/ <\/elements>\n/m;
+
 // .borgo/b-<page>.tsx: the entry of one server page. The runtime is written INTO it (it is small, and a module of
 // its own would be one more request on every such page), then the page's client modules by the names of its
 // table, then the call. `runtime` is the text of boundary-runtime.js
 // `islands: false`: the app has no island, so nothing answers the runtime's question about the islands shown later
 // (ISLANDS_ASK), and the entry is written without it
-export function boundaryEntrySource(page: PageBoundaries, runtime: string, specifier: (file: string) => string, options: { theme?: string | null; islands?: boolean } = {}): string {
+// `elements: true`: the server of this app sends server children as elements (boundaryLayers, elements), and the
+// entry holds what makes elements of them (ELEMENTS). Without it that part of the runtime is not written
+export function boundaryEntrySource(page: PageBoundaries, runtime: string, specifier: (file: string) => string, options: { theme?: string | null; islands?: boolean; elements?: boolean } = {}): string {
   if (options.islands === false && !runtime.includes(ISLANDS_ASK)) throw new Error(`boundary-runtime.js no longer asks for the islands shown later as boundaries.ts names it (${ISLANDS_ASK})`);
   const asked = options.islands === false ? runtime.replace(ISLANDS_ASK, () => "") : runtime;
-  const body = asked.replace(/^export /gm, "");
+  if (options.elements && !ELEMENTS.test(asked)) throw new Error("boundary-runtime.js no longer marks what makes elements of server children as boundaries.ts reads it (// <elements> ... // </elements>)");
+  const body = (options.elements ? asked : asked.replace(new RegExp(ELEMENTS, "gm"), "")).replace(/^export /gm, "");
   const imports: string[] = [];
   const table: string[] = [];
   page.modules.forEach((m, i) => {
@@ -432,6 +438,10 @@ export class BoundaryPropError extends BorgoError {
 // how deep below props a list or an object may stand
 const MAX_DEPTH = 64;
 
+type SlotFn = (node: unknown, guarded?: boolean) => [number, unknown];
+// an element that crosses as one: what is written of it (JSON), and what the component is given on the server
+type Described = { w: unknown; l: unknown };
+
 const at = (path: string, key: string | number) => (typeof key === "number" ? `${path}[${key}]` : /^[A-Za-z_$][\w$]*$/.test(key) ? `${path}.${key}` : `${path}[${JSON.stringify(key)}]`);
 
 export type Crossed = {
@@ -440,6 +450,9 @@ export type Crossed = {
   // where in `wire` a server child stands: [its number, ...the keys down to it]. The browser puts the slot
   // there: under a key `wire` has nothing at that place, in a list it has 0
   slots: (string | number)[][];
+  // where in `wire` a server child that crosses as an element stands: [its description, ...the keys down to it]
+  // (describer, below). Empty unless crossProps was given a describer
+  els: unknown[][];
   // what the component is given on the server: the same values the browser reads back, each server child the
   // element `slot` made for it
   local: Record<string, unknown>;
@@ -451,8 +464,10 @@ export type Crossed = {
 // write, an instance of a class (a Date, a Map, a promise), undefined in a list, an object that holds itself.
 // `slot(node, guarded)` registers a server child and answers [its number, the element that stands for it on the
 // server]. guarded: the child was wrapped in <OnlyIfDrawn>, and is what that held: sent only where it is drawn.
-export function crossProps(props: unknown, slot: (node: unknown, guarded?: boolean) => [number, unknown], component = "Component"): Crossed {
+// `describe`: an element crosses as an element (describer, below) and not as one slot.
+export function crossProps(props: unknown, slot: SlotFn, component = "Component", describe?: (node: unknown, slot: SlotFn) => Described): Crossed {
   const slots: (string | number)[][] = [];
+  const els: unknown[][] = [];
   const open = new Set<object>();
   const refuse = (what: string, path: string): never => {
     throw new BoundaryPropError(what, path, component);
@@ -485,6 +500,14 @@ export function crossProps(props: unknown, slot: (node: unknown, guarded?: boole
       return 1;
     }
     const o = v as Record<string, unknown>;
+    if (o.$$typeof === ELEMENT && describe && o.type !== OnlyIfDrawn) {
+      // the element itself crosses: the browser makes an element of what is written of it
+      const d = describe(v, slot);
+      els.push([d.w, ...keys]);
+      out.w = 0;
+      out.l = d.l;
+      return 2;
+    }
     if (o.$$typeof === ELEMENT) {
       const [k, element] = o.type === OnlyIfDrawn ? slot((o.props as { children?: unknown } | null)?.children, true) : slot(v);
       slots.push([k, ...keys]);
@@ -533,10 +556,10 @@ export function crossProps(props: unknown, slot: (node: unknown, guarded?: boole
     out.l = l;
     return 1;
   };
-  if (props === null || typeof props !== "object") return { wire: undefined, slots, local: {} };
+  if (props === null || typeof props !== "object") return { wire: undefined, slots, els, local: {} };
   walk(props, "props", [], false);
   const wire = out.w as Record<string, unknown>;
-  return { wire: Object.keys(wire).length ? wire : undefined, slots, local: out.l as Record<string, unknown> };
+  return { wire: Object.keys(wire).length ? wire : undefined, slots, els, local: out.l as Record<string, unknown> };
 }
 
 // What a document's markers carry after their number, and its script first: 8 characters of 0-9a-z drawn for one
@@ -583,7 +606,11 @@ export function boundaryLayers(
   table: WeakMap<object, BoundaryRef>,
   records: (string | BoundaryRecord | 0)[],
   on: { undrawn?: (component: string) => void } = {},
+  // server children cross as elements (describer): `React` is the page's own, `depth` how many levels of host
+  // elements are described before what they hold is one slot (1 when not said)
+  elements?: { React: DescriberReact; depth?: number },
 ) {
+  const describe = elements ? describer(table, elements.React, elements.depth ?? 1) : undefined;
   const token = boundaryToken();
   records.length = 0;
   records.push(token);
@@ -599,7 +626,7 @@ export function boundaryLayers(
       if (type === null || (typeof type !== "function" && typeof type !== "object")) return null;
       const ref = table.get(type);
       if (ref === undefined) return null;
-      const crossed = crossProps(props, slot, componentName(type));
+      const crossed = crossProps(props, slot, componentName(type), describe);
       return { n: records.push(boundaryRecord(ref, crossed)) - 1, props: crossed.local };
     },
     // a number among the boundaries for what is no boundary and is in the browser's tree all the same - a Suspense
@@ -618,9 +645,144 @@ export function boundaryLayers(
 }
 
 // One boundary of a document, as the page's script carries it: [reference, props?, slots?], shortest first
-export type BoundaryRecord = [BoundaryRef] | [BoundaryRef, Record<string, unknown>] | [BoundaryRef, Record<string, unknown> | 0, (string | number)[][]];
+export type BoundaryRecord =
+  | [BoundaryRef]
+  | [BoundaryRef, Record<string, unknown>]
+  | [BoundaryRef, Record<string, unknown> | 0, (string | number)[][]]
+  | [BoundaryRef, Record<string, unknown> | 0, (string | number)[][] | 0, unknown[][]];
 
-export function boundaryRecord(ref: BoundaryRef, crossed: Pick<Crossed, "wire" | "slots">): BoundaryRecord {
+export function boundaryRecord(ref: BoundaryRef, crossed: Pick<Crossed, "wire" | "slots"> & { els?: unknown[][] }): BoundaryRecord {
+  if (crossed.els && crossed.els.length) return [ref, crossed.wire ?? 0, crossed.slots.length ? crossed.slots : 0, crossed.els];
   if (crossed.slots.length) return [ref, crossed.wire ?? 0, crossed.slots];
   return crossed.wire ? [ref, crossed.wire] : [ref];
+}
+
+// ---------------------------------------------------------------- server children as elements
+//
+// A client component that is handed server-rendered children reads them as React has them: Children.count/map/
+// toArray, cloneElement, a child's type, key and props, drawing some and not others. So an element in a prop does
+// not cross as one opaque slot: it is DESCRIBED, and the browser makes a React element of the description
+// (boundary-runtime.js, build). What a description is, in JSON - the first place says which:
+//   "text" | 12 | null | true | false       a text, a number, an empty child, as they are (an empty one keeps its place)
+//   [0, [d, ...]]                           a list of children
+//   [1, key|0, d]                           a Fragment
+//   [2, k]                                  a slot: server markup the browser places and does not read
+//   [3, key|0, ref, props|0, slots|0, els]  a client component of the page's table, with what crosses to it
+//   [4, key|0, d, d]                        a Suspense: its fallback, its children
+//   ["a", key|0, props|0, d]                a host element
+// (the last places are left out when they are empty). A host element's tag is a string and every other kind a
+// number, so a text - the one thing here a visitor's data can be - is never read as anything but a text.
+// A server component among the described part is called here, before the client component is rendered, and what
+// it draws stands in its place, as it would in what React's own server components send. One that cannot be called
+// outside the renderer - it is async, it uses a hook, it throws - is one slot, and the renderer renders it as it
+// always did; one that throws a promise is waited for. A static segment of the server build (static-runtime.js)
+// is a component that can be called: it gives its JSX back, once the module that holds it is loaded.
+// `depth` levels of host elements are described; below that what a host element holds is one slot, unless it is
+// only text, which is written in place. What is none of these (a context provider, memo, lazy, a class) is a slot.
+const FRAGMENT = Symbol.for("react.fragment");
+const SUSPENSE = Symbol.for("react.suspense");
+const INTERNALS = "__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE";
+export type DescriberReact = { createElement: (type: never, props: never, ...children: never[]) => unknown };
+
+export function describer(table: WeakMap<object, BoundaryRef>, React: DescriberReact, depth: number): (node: unknown, slot: SlotFn) => Described {
+  const h = React.createElement as (type: unknown, props: unknown, ...children: unknown[]) => unknown;
+  const internals = (React as unknown as Record<string, { H: unknown } | undefined>)[INTERNALS];
+  const text = (v: unknown) => typeof v === "string" || typeof v === "number";
+  const empty = (v: unknown) => v === null || v === undefined || typeof v === "boolean";
+  const onlyText = (v: unknown): boolean => text(v) || empty(v) || (Array.isArray(v) && v.every(onlyText));
+  const opaque = (v: unknown, slot: SlotFn): Described => {
+    const [k, element] = slot(v);
+    return { w: [2, k], l: element };
+  };
+  // what a server component draws, or `opaque` (the function itself, never something a component returns) when
+  // it is the renderer's to render. No hook answers here: one that is called throws, and the component is a slot
+  // (a dispatcher whose every hook throws, and not none at all: React's development build writes to the console
+  // of a hook called with none)
+  const noHooks = new Proxy({}, { get() { throw opaque; } });
+  const call = (type: (props: unknown) => unknown, props: unknown): unknown => {
+    if (type.constructor !== Function || !internals) return opaque;
+    const was = internals.H;
+    internals.H = noHooks;
+    try {
+      const out = type(props);
+      return out !== null && typeof out === "object" && typeof (out as { then?: unknown }).then === "function" ? opaque : out;
+    } catch (thrown) {
+      // what it waits for is waited for: the promise goes to the renderer, which takes the boundary up again when
+      // it has settled, and the component is called anew. A static segment of the server build whose JSX is not
+      // loaded yet is the case: it is the same children on the first request of a process and on every other
+      if (thrown !== null && typeof thrown === "object" && typeof (thrown as { then?: unknown }).then === "function") throw thrown;
+      return opaque;
+    } finally {
+      internals.H = was;
+    }
+  };
+  // d: host elements above this one; calls: server components called on the way to it
+  const describe = (v: unknown, slot: SlotFn, d: number, calls: number): Described => {
+    if (empty(v)) return { w: v ?? null, l: v };
+    if (text(v)) {
+      if (typeof v === "number" && !Number.isFinite(v)) return opaque(v, slot);
+      return { w: v, l: v };
+    }
+    if (Array.isArray(v)) {
+      const items = v.map((one) => describe(one, slot, d, calls));
+      return { w: [0, items.map((i) => i.w)], l: items.map((i) => i.l) };
+    }
+    const o = v as { $$typeof?: unknown; type: unknown; key: unknown; props: Record<string, unknown> };
+    // (an object that is no element, an iterator, a promise: the renderer's to render, or to refuse by name)
+    if (o.$$typeof !== ELEMENT) return opaque(v, slot);
+    const key = o.key == null ? 0 : String(o.key);
+    const keyed = key === 0 ? {} : { key };
+    const type = o.type;
+    if (typeof type === "string") {
+      const { children, ...rest } = o.props;
+      // what a host element is given: JSON, as any prop that crosses (a handler, a ref, an element in a prop
+      // cannot be written). One that holds what cannot cross is one slot, markup and nothing else, as it was
+      let crossed: Crossed;
+      try {
+        crossed = crossProps(rest, () => { throw opaque; }, type);
+      } catch {
+        return opaque(v, slot);
+      }
+      if (children === undefined) return { w: crossed.wire ? [type, key, crossed.wire] : key !== 0 ? [type, key] : [type], l: v };
+      // (dangerouslySetInnerHTML beside children is React's error to say, where it renders the element)
+      const c = d + 1 < depth || onlyText(children) ? describe(children, slot, d + 1, calls) : opaque(children, slot);
+      return { w: [type, key, crossed.wire ?? 0, c.w], l: c.l === children ? v : h(type, { ...rest, ...keyed }, c.l) };
+    }
+    if (type === FRAGMENT) {
+      const c = describe(o.props.children, slot, d, calls);
+      return { w: [1, key, c.w], l: h(type, key === 0 ? null : keyed, c.l) };
+    }
+    if (type === SUSPENSE) {
+      const f = describe(o.props.fallback, slot, d, calls);
+      const c = describe(o.props.children, slot, d, calls);
+      return { w: [4, key, f.w, c.w], l: h(type, { ...keyed, fallback: f.l }, c.l) };
+    }
+    if (type !== null && (typeof type === "function" || typeof type === "object") && table.has(type as object)) {
+      // a client component among the children: an element of its parent's own tree in the browser, as under React
+      const inner = crossProps(o.props, slot, componentName(type), (node, s) => describe(node, s, 0, 0));
+      const w: unknown[] = [3, key, table.get(type as object), inner.wire ?? 0, inner.slots.length ? inner.slots : 0, inner.els];
+      if (!inner.els.length) {
+        w.pop();
+        if (!inner.slots.length) {
+          w.pop();
+          if (!inner.wire) w.pop();
+        }
+      }
+      return { w, l: h(type, { ...inner.local, ...keyed }) };
+    }
+    if (typeof type === "function" && type !== OnlyIfDrawn && calls < MAX_DEPTH && !(type.prototype && (type.prototype as { isReactComponent?: unknown }).isReactComponent)) {
+      const out = call(type as (props: unknown) => unknown, o.props);
+      if (out !== opaque) {
+        if (key === 0) return describe(out, slot, d, calls + 1);
+        // its key is the key of the one element it draws, as in what React's server components send; anything
+        // else it draws stands under that key
+        const one = out as { $$typeof?: unknown; type: unknown; key: unknown; props: Record<string, unknown> } | null;
+        if (one !== null && typeof one === "object" && one.$$typeof === ELEMENT && one.key == null) return describe(h(one.type, { ...one.props, ...keyed }), slot, d, calls + 1);
+        const c = describe(out, slot, d, calls + 1);
+        return { w: [1, key, c.w], l: h(FRAGMENT, keyed, c.l) };
+      }
+    }
+    return opaque(v, slot);
+  };
+  return (node, slot) => describe(node, slot, 0, 0);
 }

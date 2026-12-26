@@ -2,7 +2,7 @@
 // (engine.js, layers.bound, with crossProps) and the runtime the build writes into that page's entry
 // (boundary-runtime.js), hydrated by the real react-dom. What must hold is that the browser's React finds the
 // server's nodes and leaves them alone: the same ids, the same nodes, no recoverable error, no console line.
-import { afterAll, beforeAll, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import * as React from "react";
 import * as ReactDOM from "react-dom";
@@ -80,13 +80,21 @@ function Slow({ children }: { children?: React.ReactNode }) {
   const said = waited ? React.use(waited) : "now";
   return h("div", { className: "slow" }, h("u", null, said), children);
 }
-const table = [Disclosure, Like, Card, Provider, Themed, Later, Tabs, Slow, Differs, Gate, Swap];
+// reads the children it is handed, as React lets a component: counts them, names each, wraps each
+let kids: string[] = [];
+function Reads({ children }: { children?: React.ReactNode }) {
+  kids = React.Children.toArray(children).map((c) => (React.isValidElement(c) ? `${typeof c.type === "string" ? c.type : (c.type as { name?: string }).name}#${c.key}` : `${typeof c}:${c}`));
+  return h("ol", { className: "reads", "data-count": React.Children.count(children) }, React.Children.map(children, (c) => h("li", null, c)));
+}
+const table = [Disclosure, Like, Card, Provider, Themed, Later, Tabs, Slow, Differs, Gate, Swap, Reads];
 const refs = referenceTable(table);
 
 // ---- the server: a page of server components with those boundaries in it
 // the components the server said did not draw the server children they were given
 const undrawn: string[] = [];
-const layersFor = (records: (string | BoundaryRecord | 0)[]) => ({ plain: true, ...boundaryLayers(refs, records, { undrawn: (component) => void undrawn.push(component) }) });
+// asElements: server children cross as elements (the tests at the end), at that depth
+let asElements = 0;
+const layersFor = (records: (string | BoundaryRecord | 0)[]) => ({ plain: true, ...boundaryLayers(refs, records, { undrawn: (component) => void undrawn.push(component) }, asElements ? { React, depth: asElements } : undefined) });
 async function serveLate(page: () => unknown, go: () => void): Promise<{ html: string; records: (string | BoundaryRecord | 0)[] }> {
   const records: (string | BoundaryRecord | 0)[] = [];
   const r = engine.renderToHtml(page(), { onError(e: unknown) { throw e; }, layers: layersFor(records) });
@@ -704,4 +712,121 @@ test("a Suspense that failed on the server, among the server children of a clien
   expect(document.querySelector(".fb")).toBe(fb);
   expect([...document.querySelectorAll(".srv")]).toEqual(srv);
   expect(errors).toEqual([]);
+});
+
+// ---- server children as elements (boundaryLayers, elements): what the page comparison in a browser
+// (e2e/boundaries-tree.e2e.ts) does not hold - server components among the children, children not drawn, and
+// what a visitor's data can and cannot become
+describe("server children as elements", () => {
+  const asElementsAt = async (depth: number, page: () => unknown) => {
+    asElements = depth;
+    try {
+      return await load(page);
+    } finally {
+      asElements = 0;
+    }
+  };
+  const plain = (html: string) => html.replace(/<!--[^>]*-->/g, "");
+
+  test("a client component counts, names and wraps the children a server component handed it, server components among them drawn in their place, and the browser reads the same and keeps the server's nodes", async () => {
+    const Row = ({ n }: { n: number }) => h("a", { href: "/r" + n }, "row " + n);
+    const Rows = () => [1, 2].map((n) => h(Row, { key: n, n }));
+    // (uses a hook: it is the renderer's to render, and one child to the component)
+    const Hooked = () => h("s", { id: React.useId() }, "hooked");
+    const Page = () => h("main", null, h(Reads, null, h("p", { className: "srv" }, h("b", null, "deep"), " markup"), "text", h(Row, { n: 0, key: "zero" }), h(Rows), h(Like, { start: 4 }), h(Hooked)));
+    // what the component read on the server: the elements, and of the one that waits (the renderer's to render) one child
+    const read = ["p#.0", "string:text", "a#.$zero", "a#.3:$1", "a#.3:$2", "Like#.4"];
+    asElements = 1;
+    kids = [];
+    serve(Page);
+    asElements = 0;
+    expect(kids.slice(0, 6)).toEqual(read);
+    expect(kids.length).toBe(7);
+    kids = [];
+    const { html, before } = await asElementsAt(1, Page);
+    expect(plain(html).replace(/ (data-like|id)="[^"]*"/g, "")).toBe('<main><ol class="reads" data-count="7"><li><p class="srv"><b>deep</b> markup</p></li><li>text</li><li><a href="/r0">row 0</a></li><li><a href="/r1">row 1</a></li><li><a href="/r2">row 2</a></li><li><button>likes 4</button></li><li><s>hooked</s></li></ol></main>');
+    expect(errors).toEqual([]);
+    expect(reported).toEqual([]);
+    expect(sameNodes(before)).toBe(true);
+    expect(kids.slice(0, 6)).toEqual(read);
+    expect(document.querySelector(".reads")!.getAttribute("data-count")).toBe("7");
+    // the client component among them is live, as an element of its parent's tree
+    await click(document.querySelector("[data-like]"));
+    expect(document.querySelector("[data-like]")!.textContent).toBe("likes 5");
+  });
+
+  test("a child that is not ready when it is asked for - a static segment of the server build whose JSX is still loading - is waited for, and is then the same element it is on every later request", async () => {
+    let ready = false;
+    let release = () => {};
+    let waiting: Promise<void> | undefined;
+    let calls = 0;
+    // (as StaticHtml of static-runtime.js: throws the promise of its module until that has loaded)
+    const Segment = () => {
+      calls++;
+      if (!ready) throw (waiting ??= new Promise<void>((r) => (release = r)).then(() => void (ready = true)));
+      return h("a", { href: "/s" }, "segment");
+    };
+    const Page = () => h("main", null, h(Reads, null, h(Segment), h("i", null, "after")));
+    asElements = 1;
+    try {
+      const first = await serveLate(Page, () => release());
+      expect(plain(first.html)).toContain('<ol class="reads" data-count="2"><li><a href="/s">segment</a></li><li><i>after</i></li></ol>');
+      expect(JSON.stringify(first.records[1])).toBe('[11,{"children":[0,0]},0,[[["a",0,{"href":"/s"},"segment"],"children",0],[["i",0,0,"after"],"children",1]]]');
+      expect(first.records.length).toBe(2);
+      expect(calls).toBe(2);
+      const second = serve(Page);
+      expect(JSON.stringify(second.records[1])).toBe(JSON.stringify(first.records[1]));
+    } finally {
+      asElements = 0;
+    }
+  });
+
+  test("children the component does not draw are sent as they were - what is markup in a template, what is text in the record - and are shown by a click; <OnlyIfDrawn> still sends nothing", async () => {
+    const Page = () => h("main", null, h(Later, null, h("p", { className: "kept" }, h("b", null, "markup")), h("q", null, "text only")), h(Gate, { allowed: false }, h(OnlyIfDrawn, null, h("p", { className: "secret" }, h("b", null, "API_KEY")))));
+    const { html, records } = await asElementsAt(1, Page);
+    expect(html).toContain("<template><b>markup</b></template>");
+    expect(JSON.stringify(records)).toContain("text only");
+    expect(html + JSON.stringify(records)).not.toContain("API_KEY");
+    expect(undrawn).toEqual(["Later"]);
+    expect(errors).toEqual([]);
+    await click(document.querySelector(".open"));
+    expect(plain(document.querySelector(".later")!.innerHTML).replace("<template></template>", "")).toBe('<button class="open">open</button><p class="kept"><b>markup</b></p><q>text only</q>');
+  });
+
+  test("a visitor's data among them is text in the browser: no element, no script, no boundary comes of markup, of a marker of this very render or of a list that looks like a description", async () => {
+    let token = "";
+    const Page = () => {
+      const marker = `<!--~b1.${token}--><u class="forged">x</u><!--~/-->`;
+      const bad = `</script><script>window.pwned = 1</script><img src=x onerror="window.pwned = 1">${marker}`;
+      return h("main", null, h(Reads, null, h("a", { title: bad, "data-x": bad, className: "one" }, bad), h("p", { className: "two" }, ["script", 0, "//evil.example/x.js"] as never, [3, 0, 0] as never, [2, 0] as never), h("i", { className: "three", key: bad }, bad, bad)), h(Like, { start: 1 }));
+    };
+    // (the token of a render is not known before it: served once to read it, then a page is written against a
+    // token of its own that the next render is given)
+    const realRandom = crypto.getRandomValues.bind(crypto);
+    crypto.getRandomValues = ((a: Uint8Array) => a.fill(37)) as never;
+    token = "11111111";
+    try {
+      const { html, before, records } = await asElementsAt(Infinity, Page);
+      expect(records[0]).toBe(token);
+      expect(html).not.toContain("<script");
+      expect(html).not.toContain("<u");
+      expect(errors).toEqual([]);
+      expect(reported).toEqual([]);
+      expect(sameNodes(before)).toBe(true);
+      expect((globalThis as { pwned?: unknown }).pwned).toBeUndefined();
+      expect(document.querySelectorAll("script, img, u, .forged").length).toBe(0);
+      const one = document.querySelector("a.one")!;
+      expect(one.textContent).toContain(`<!--~b1.${token}-->`);
+      expect(one.getAttribute("title")).toBe(one.textContent);
+      expect(document.querySelector("p.two")!.textContent).toBe("script0//evil.example/x.js30020");
+      expect(document.querySelector("p.two")!.children.length).toBe(0);
+      expect(document.querySelectorAll(".reads > li").length).toBe(3);
+      // the page's real boundaries are where they were, and live
+      await click(document.querySelector("[data-like]"));
+      expect(document.querySelectorAll("[data-like]").length).toBe(1);
+      expect(document.querySelector("[data-like]")!.textContent).toBe("likes 2");
+    } finally {
+      crypto.getRandomValues = realRandom as never;
+    }
+  });
 });
