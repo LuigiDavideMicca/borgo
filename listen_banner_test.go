@@ -137,3 +137,15 @@ func TestTheBannerNamesTheSocketsOfTheLink(t *testing.T) {
 		}
 	}
 }
+
+// a password written in BORGO_RENDER_URL is not printed with the address
+func TestTheBannerPrintsNoPasswordOfTheRenderURL(t *testing.T) {
+	withPassword, _ := url.Parse("http://render:s3cret-of-the-link@10.0.0.7:3001")
+	render, _ := bannerCables(nil, "127.0.0.1:3501", withPassword)
+	if strings.Contains(render, "s3cret-of-the-link") {
+		t.Errorf("the banner prints the password: %q", render)
+	}
+	if !strings.Contains(render, "10.0.0.7:3001") || !strings.Contains(render, "render") {
+		t.Errorf("the banner lost the address or the user: %q", render)
+	}
+}

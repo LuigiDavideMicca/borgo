@@ -1385,14 +1385,15 @@ func trustNotice(dev bool) string {
 		"Behind a proxy in another container or on another host, name it - an address, a cidr, or \"private\" for the old rule - or every visitor is counted as the proxy"
 }
 
-// printFrontStartup is printStartup for front mode: the public port first,
 // bannerCables is what the banner says of the two inner ends: an address
 // where one listens, and the socket file where the halves are joined by
 // BORGO_LINK_DIR or the render service is named by unix: - there the api's
 // server still carries 127.0.0.1:$API_PORT as its Addr and the render
 // service a name that never resolves, and neither is what listens
 func bannerCables(link *frontLink, internalAddr string, renderer *url.URL) (render, api string) {
-	render, api = renderer.String(), internalAddr
+	// Redacted: a password written in BORGO_RENDER_URL is not the banner's
+	// to print, nor the log's that keeps it
+	render, api = renderer.Redacted(), internalAddr
 	if socket := linkSocketOf(renderer.Host); socket != "" {
 		render = socket + " (a socket, no port)"
 	}
@@ -1402,6 +1403,7 @@ func bannerCables(link *frontLink, internalAddr string, renderer *url.URL) (rend
 	return render, api
 }
 
+// printFrontStartup is printStartup for front mode: the public port first,
 // then where the two halves meet, so an operator reading the banner sees
 // which address is theirs and which is the cable.
 func printFrontStartup(patterns []string, publicAddr, internalAddr, renderer string, processes int) {
