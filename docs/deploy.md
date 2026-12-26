@@ -134,7 +134,7 @@ In every row the release that runs, the one `current` names, the one `previous` 
 
 If the new container is not healthy within `--wait` seconds, the push stops it and starts the release that was current again, with the same wait, and ends with [`BORGO_E8009`](errors.md#borgo_e8009) saying which of the two things happened: the site runs what it ran before, or - if the old release did not start either - it may be down, and the message says where to look. The failed release is removed; `current` was never moved. A first release with nothing before it is stopped.
 
-What this does not undo: a database migration the new release applied at boot before it failed. A migration that the old code cannot live with is not made safe by any deploy tool; write them [so that the release before still runs](migrate.md).
+What this does not undo: a database migration the new release applied at boot before it failed. A migration that the old code cannot live with is not made safe by any deploy tool; write them [so that the release before still runs](migrate.md#deploys-in-steps). The push runs no migration and no check of one: [`borgo migrate check`](migrate.md#checking-before-a-deploy) reads the pending files before you push - what they destroy, what they lock, what the release still running cannot live with - and an app that sets `migrate.Migrator.Gate` refuses such a file at boot before applying anything, which the push sees as a release that did not come up. Before a migration that removes something, [`migrate backup`](migrate.md#a-backup-proved-to-restore) takes a SQLite backup and proves it restores.
 
 ### Going back
 
@@ -190,7 +190,7 @@ The user that signs in needs to write the app's folder and run `docker`. Members
 - **Built on the box.** The build uses the box's CPU and memory while the site runs; a small box that cannot afford it builds the image elsewhere and pulls it, by hand.
 - **A dropped connection** leaves the lock and whatever the step had done, on purpose: [the table](#when-the-connection-dies) says what, for each point, and `--list`, `--unlock` and a new push or `--rollback` put the box in a known state.
 - **The compose file is read here, not on the box.** `docker compose config` there would also resolve `include:`, `extends:` and variables; this command reads the file as written and refuses a preview it cannot read through.
-- **Database migrations are not rolled back**, and secrets are not managed: `.env` on the box is yours.
+- **Database migrations are not rolled back** - [check them before](migrate.md#checking-before-a-deploy) - and secrets are not managed: `.env` on the box is yours.
 - **Not for `systemd`, Fly or Cloud Run**: those have their own deploy, in the sections below.
 
 ## Docker, one container (recommended)

@@ -175,6 +175,8 @@ New in 2.0, and provisional: [packages](packages.md) - a `packages.ts` at the ap
 
 What to check after adding a package: the diff of `packages.lock.json`, the block `borgo build` prints for it, and `borgo doctor`, which fails on a package built for another borgo.
 
+**Migrations can be checked before they run**, provisional. Nothing changes for an app that asks for nothing: `Up`, `status` and `up` behave as in 1.x, and no migration is refused that was not refused before. New: `borgo migrate check` reads the pending files and says which statements are destructive, which lock a large table and which the release still running cannot live with, and tries them on a copy of a SQLite database; `migrate.Migrator.Gate` and `migrate up --fail-on` make the runner refuse such a file unless it acknowledges the class in a first-line comment ([BORGO_E9078](errors.md#borgo_e9078)) - only when set; `borgo migrate backup <file>` writes a SQLite backup and proves it restores. `borgo deploy push` is unchanged and runs none of this. [Checking before a deploy](migrate.md#checking-before-a-deploy) has it all. One thing to know if you wrap `borgo migrate`: it now accepts the subcommands `check` and `backup` where it refused them, and `migrate.Command` answers them where it printed the usage with exit `2`.
+
 Also new, for an app that mounts a package in Go: `migrate.Migrator.Sources`, and the `package` field of a route in `.borgo/api-routes.json`. `borgo mcp` has a seventh tool, `packages`.
 ### Assets and content
 
