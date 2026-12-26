@@ -213,6 +213,10 @@ describe("the tls drop-in", () => {
       "Environment=PORT=443",
       "AmbientCapabilities=CAP_NET_BIND_SERVICE",
       "CapabilityBoundingSet=CAP_NET_BIND_SERVICE",
+      // the capability reaches the render process too: of the ports below
+      // 1024 the unit may bind 443 and no other (tried on systemd 259)
+      "SocketBindAllow=tcp:443",
+      "SocketBindDeny=1-1023",
     ]);
   });
 
