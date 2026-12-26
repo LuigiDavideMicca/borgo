@@ -338,7 +338,10 @@ function scan(root, q) {
 
 const led = [];
 function Page() {
-  useLayoutEffect(() => unlead(led), []);
+  // (what it returns: React takes this tree away for one reason only, an error no error boundary caught. Under
+  // plain React that tree is the page, and the page is left empty; so it is here - what the server components
+  // wrote goes with the client components, from the element a hydrated page of the app is the content of)
+  useLayoutEffect(() => (unlead(led), () => void ((document.getElementById("root") || document.body).textContent = "")), []);
   return h(Heap, { t: tops, i: 1 });
 }
 

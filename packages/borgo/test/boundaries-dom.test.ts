@@ -86,7 +86,18 @@ function Reads({ children }: { children?: React.ReactNode }) {
   kids = React.Children.toArray(children).map((c) => (React.isValidElement(c) ? `${typeof c.type === "string" ? c.type : (c.type as { name?: string }).name}#${c.key}` : `${typeof c}:${c}`));
   return h("ol", { className: "reads", "data-count": React.Children.count(children) }, React.Children.map(children, (c) => h("li", null, c)));
 }
-const table = [Disclosure, Like, Card, Provider, Themed, Later, Tabs, Slow, Differs, Gate, Swap, Reads];
+// throws while it renders, after a click
+function Boom() {
+  const [armed, arm] = React.useState(false);
+  if (armed) throw new Error("boom");
+  return h("button", { className: "boom", onClick: () => arm(true) }, "safe");
+}
+class Catches extends React.Component<{ children?: React.ReactNode }, { failed: boolean }> {
+  state = { failed: false };
+  static getDerivedStateFromError() { return { failed: true }; }
+  render() { return this.state.failed ? h("p", { className: "caught" }, "caught") : this.props.children; }
+}
+const table = [Disclosure, Like, Card, Provider, Themed, Later, Tabs, Slow, Differs, Gate, Swap, Reads, Boom, Catches];
 const refs = referenceTable(table);
 
 // ---- the server: a page of server components with those boundaries in it
@@ -712,6 +723,34 @@ test("a Suspense that failed on the server, among the server children of a clien
   expect(document.querySelector(".fb")).toBe(fb);
   expect([...document.querySelectorAll(".srv")]).toEqual(srv);
   expect(errors).toEqual([]);
+});
+
+test("an error no error boundary catches leaves the page empty, as under plain React - the element a hydrated page is the content of, what the server components wrote included - and one an error boundary catches costs what that boundary holds and nothing else", async () => {
+  const Page = () => h("div", { id: "root" }, h("main", null, h("em", null, "server text"), h(Catches, null, h("p", null, h(Boom, null))), h(Like, { start: 1 })));
+  await load(Page);
+  expect(errors).toEqual([]);
+  await click(document.querySelector(".boom"));
+  // caught: the fallback where the boundary stood, the rest of the page as it was and live
+  expect(document.querySelector(".caught")!.textContent).toBe("caught");
+  expect(document.querySelector("em")!.textContent).toBe("server text");
+  await click(document.querySelector("[data-like]"));
+  expect(document.querySelector("[data-like]")!.textContent).toBe("likes 2");
+  // not caught
+  const Bare = () => h("div", { id: "root" }, h("main", null, h("em", null, "server text"), h("p", null, h(Boom, null)), h(Like, { start: 1 })));
+  await load(Bare);
+  document.body.append(Object.assign(document.createElement("aside"), { id: "outside" }));
+  // (under act React hands the error to whoever is acting; in a browser it reports it - e2e/boundaries-tree.e2e.ts)
+  let said = "";
+  try {
+    await click(document.querySelector(".boom"));
+  } catch (error) {
+    said = String(error);
+  }
+  await React.act(async () => void (await Bun.sleep(5)));
+  expect(document.getElementById("root")!.innerHTML).toBe("");
+  // what is not the page's - an overlay borgo dev hangs on the body - stays, and React said the error
+  expect(document.getElementById("outside")).not.toBeNull();
+  expect([...errors, ...reported, said].join(" ")).toContain("boom");
 });
 
 // ---- server children as elements (boundaryLayers, elements): what the page comparison in a browser

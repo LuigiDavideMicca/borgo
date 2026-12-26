@@ -16,13 +16,6 @@ const PAGES = JSON.parse(
   spawnSync("bun", ["-e", `import { scenarios } from ${JSON.stringify(fileURLToPath(new URL("../packages/borgo/test/boundaries-tree/pages.ts", import.meta.url)).replace(/\\/g, "/"))}; console.log(JSON.stringify(scenarios.map((s) => ({ id: s.id, title: s.title }))));`], { encoding: "utf8", timeout: 60_000 }).stdout || "[]",
 ) as { id: string; title: string }[];
 
-// Where borgo is not plain React, by design. An error no error boundary catches unmounts React's root: under
-// react-dom that is the whole page, which is left empty. Under borgo React's tree is the client components, and
-// every one of them is unmounted in the same way - same effects cleaned up, same line in the console - while what
-// the server components wrote is not React's to take away, and stays
-const DIFFERS: Record<string, { react: string; borgo: string }> = {
-  "error-uncaught": { react: "end []", borgo: "end [srvtext=server text]" },
-};
 
 let server: ChildProcess | undefined;
 let base = "";
@@ -69,13 +62,13 @@ for (const env of ["production", "development"]) {
       const borgo = await visit(page, one.id, "borgo", env);
       // the steps did something: a page whose log is empty on both sides would be equal for nothing
       expect(react.log.length).toBeGreaterThan(1);
-      const differs = DIFFERS[one.id];
-      if (differs) {
-        // the one page that is not React's line for line, and exactly how
-        expect(react.log.at(-1)).toBe(differs.react);
-        expect(borgo.log.at(-1)).toBe(differs.borgo);
-        expect(borgo.log.slice(0, -1), "what was logged after the page was hydrated, but the last line").toEqual(react.log.slice(0, -1));
-      } else expect(borgo.log, "what was logged after the page was hydrated").toEqual(react.log);
+      // no page is an exception: an error no error boundary catches leaves the page empty under borgo as under
+      // react-dom, and is said in the console (where borgo dev's overlay hears it) by React itself, once
+      expect(borgo.log, "what was logged after the page was hydrated").toEqual(react.log);
+      if (one.id === "error-uncaught") {
+        expect(borgo.log.at(-1)).toBe("end []");
+        expect(borgo.said.filter((line) => line.includes("boom in render")).length).toBe(1);
+      }
       expect(borgo.mount, "the order of the first effects").toEqual(react.mount);
       // what React itself says of the page (an error nobody catches, a mismatch) is the same, and nothing else is said
       expect(borgo.said.map((line) => line.slice(0, 60)), "what the console heard").toEqual(react.said.map((line) => line.slice(0, 60)));
