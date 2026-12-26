@@ -578,12 +578,16 @@ export function definePackage(record: PackageRecord): PackageRecord {
   if (r.content !== undefined) {
     if (!isPlain(r.content)) throw refused("BORGO_E9008", `${at}: content is an object of collections by name, as content.ts writes them: { "${name}-notes": { dir: new URL("./content/notes", import.meta.url) } }`);
     for (const [collection, loader] of Object.entries(r.content)) {
-      const col = loader as { dir?: unknown; file?: unknown } | null;
+      const col = loader as { dir?: unknown; file?: unknown; url?: unknown } | null;
       const where = (value: unknown) => value instanceof URL || (typeof value === "string" && value !== "");
       if (!/^[a-z][a-z0-9-]*$/.test(collection) || !isPlain(col) || (col.dir === undefined) === (col.file === undefined) || !where(col.dir ?? col.file)) {
         throw refused("BORGO_E9008", `${at}: content.${collection} is a collection as content.ts writes one, named in lower-case letters, digits and -, with its folder (or its one file) inside the package: { dir: new URL("./content/notes", import.meta.url) }`);
       }
       if (collection !== name && !collection.startsWith(`${name}-`)) throw refused("BORGO_E9008", `${at}: content.${collection} is not a name of this package - its collections are "${name}" or start with "${name}-": "${name}-${collection}"`);
+      // the lock writes a pattern as it is and says of a function that it is one: nothing else has a text of its own
+      if (col.url !== undefined && typeof col.url !== "string" && typeof col.url !== "function") {
+        throw refused("BORGO_E9008", `${at}: content.${collection}.url is a pattern, "/notes/:slug", or a function of an entry - not ${typeof col.url === "object" ? "an object" : `a ${typeof col.url}`}: what packages.lock.json says of an address is its text`);
+      }
     }
   }
   if (r.admin !== undefined) {
@@ -695,10 +699,22 @@ function snapshot(record: object): Record<string, unknown> {
         plugins.push(copy);
       }
       r[key] = plugins;
-    } else if ((key === "commands" || key === "content") && isPlain(value)) {
+    } else if (key === "commands" && isPlain(value)) {
+      // a command is a function, kept as it is, under a name read once
+      r[key] = ownFields(value, `definePackage: ${key}`);
+    } else if (key === "content" && isPlain(value)) {
       const fields = ownFields(value, `definePackage: ${key}`);
-      // a command is a function and a collection holds a schema, an object of
-      // a class: each is kept as it is, under a name read once
+      // a collection holds a schema, an object of a class, and that alone is
+      // kept as it is. The rest is what the lock pins and the build reads -
+      // the folder, the address - and is copied here, once: a getter is
+      // refused, and a URL is its text, which nobody can change afterwards
+      for (const name of Object.keys(fields)) {
+        const said = fields[name];
+        if (!isPlain(said) || said instanceof URL) continue;
+        const col = ownFields(said, `definePackage: content.${name}`);
+        for (const field of Object.keys(col)) if (field !== "schema") col[field] = dataCopy(col[field], `definePackage: content.${name}.${field}`);
+        fields[name] = col;
+      }
       r[key] = fields;
     } else {
       r[key] = dataCopy(value, `definePackage: ${key}`);
