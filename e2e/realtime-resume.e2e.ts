@@ -88,7 +88,8 @@ test.afterAll(async () => {
     else server.kill("SIGINT");
     if (server.exitCode === null) await new Promise<void>((resolve) => (setTimeout(resolve, 15_000), server!.once("exit", () => resolve())));
   }
-  if (dir) rmSync(dir, { recursive: true, force: true });
+  // tried again: on Windows a file of a process just killed stays held for a moment
+  if (dir) rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });
 });
 
 test.beforeEach(() => mendTheLine());
@@ -100,7 +101,8 @@ const ask = async (path: string) => {
   return answer.json();
 };
 const push = (n: number) => ask(`/api/push?n=${n}`) as Promise<{ from: number; to: number }>;
-const said = (page: Page) => page.evaluate(() => (window as unknown as { __said: string[] }).__said.slice());
+// nothing yet on a page the browser has not hydrated: asked right after a goto
+const said = (page: Page) => page.evaluate(() => ((window as unknown as { __said?: string[] }).__said ?? []).slice());
 const messages = (lines: string[]) => lines.filter((line) => line.startsWith("message:"));
 const opens = (lines: string[]) => lines.filter((line) => line.startsWith("open:"));
 const numbered = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, at) => `message:${from + at}`);
@@ -112,7 +114,7 @@ const enter = async (page: Page, user: string) => {
   await expect.poll(() => said(page), { timeout: 15_000 }).toEqual(["open:false:false"]);
 };
 
-test("a browser that was cut off is sent what it missed, once and in order, before anything new", async ({ page }) => {
+test("a browser that was cut off is sent what it missed, once and in order, after the open that says so and before anything new", async ({ page }) => {
   await enter(page, "ada");
   const first = await push(3);
   await expect.poll(async () => messages(await said(page))).toEqual(numbered(first.from, first.to));
@@ -127,12 +129,14 @@ test("a browser that was cut off is sent what it missed, once and in order, befo
   await expect.poll(async () => opens(await said(page)), { timeout: 30_000 }).toEqual(["open:false:false", "open:true:true"]);
   const after = await push(2);
   await expect.poll(async () => messages(await said(page))).toEqual(numbered(first.from, after.to));
-  // the gap whole and in order before the open that says so, the new after it
+  // the open that says recovered comes with the relay's word, which is its
+  // first on the socket: the gap follows it, whole and in order, and the new
+  // follows the gap
   expect(await said(page)).toEqual([
     "open:false:false",
     ...numbered(first.from, first.to),
-    ...numbered(missed.from, missed.to),
     "open:true:true",
+    ...numbered(missed.from, missed.to),
     ...numbered(after.from, after.to),
   ]);
 
@@ -146,20 +150,45 @@ test("a browser that was cut off is sent what it missed, once and in order, befo
   expect(opens(await said(page))).toEqual(["open:false:false", "open:true:true", "open:true:true"]);
 });
 
-test("an account taken out of the room is sent nothing more, and let back in starts from the present", async ({ page }) => {
+test("an account taken out of the room with its socket open is refused for good, and sent nothing more", async ({ page }) => {
   await enter(page, "cy");
   const first = await push(2);
   await expect.poll(async () => messages(await said(page))).toEqual(numbered(first.from, first.to));
 
-  // ForgetReaders closes its socket; the page dials again and is refused
+  // ForgetReaders closes its socket; the page dials again, CanSubscribe says
+  // no and the subscription is over: onRefused, once
   await ask("/api/remove?user=cy");
-  const unseen = await push(3);
-  await page.waitForTimeout(6_000);
-  expect(await said(page)).toEqual(["open:false:false", ...numbered(first.from, first.to)]);
+  const heard = ["open:false:false", ...numbered(first.from, first.to), "refused"];
+  await expect.poll(() => said(page), { timeout: 15_000 }).toEqual(heard);
+  await push(3);
 
-  // a member again: what was pushed while it was out is not replayed
+  // a member again: a refusal is final, the page does not dial by itself
   await ask("/api/admit?user=cy");
-  await expect.poll(async () => opens(await said(page)), { timeout: 45_000 }).toEqual(["open:false:false", "open:true:false"]);
+  await push(1);
+  await page.waitForTimeout(3_000);
+  expect(await said(page)).toEqual(heard);
+
+  // the page loaded again starts from the present
+  await page.goto(through + "/");
+  await expect.poll(() => said(page), { timeout: 15_000 }).toEqual(["open:false:false"]);
+  const after = await push(2);
+  await expect.poll(() => said(page)).toEqual(["open:false:false", ...numbered(after.from, after.to)]);
+});
+
+test("an account taken out while it was cut off, and let back in, is replayed nothing of what was said while it was out", async ({ page }) => {
+  await enter(page, "bea");
+  const first = await push(2);
+  await expect.poll(async () => messages(await said(page))).toEqual(numbered(first.from, first.to));
+
+  // no socket for the relay to close and no handshake to refuse: what the
+  // page holds is its position and a token, which ForgetReaders ends
+  cutTheLine();
+  await ask("/api/remove?user=bea");
+  const unseen = await push(3);
+  await ask("/api/admit?user=bea");
+  mendTheLine();
+
+  await expect.poll(async () => opens(await said(page)), { timeout: 30_000 }).toEqual(["open:false:false", "open:true:false"]);
   const after = await push(2);
   await expect.poll(async () => messages(await said(page))).toEqual([...numbered(first.from, first.to), ...numbered(after.from, after.to)]);
   const all = await said(page);
