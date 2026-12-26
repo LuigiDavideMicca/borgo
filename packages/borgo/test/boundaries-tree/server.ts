@@ -2,6 +2,7 @@
 // pages.ts per request, rendered by react-dom/server as one tree (r=react) or by borgo's renderer with the page's
 // client components as boundaries (r=borgo), exactly as server.ts hands a server page to it. The browser bundle
 // is built twice, with React's production and development builds. Prints its port and serves until it is killed.
+import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import * as React from "react";
 import * as ReactDOM from "react-dom";
@@ -17,10 +18,17 @@ import { RC_FN, RX_FN } from "../../src/ssr-string/instructions.generated.js";
 import { table } from "./client";
 import { scenarios } from "./pages";
 
+// the pages that need a real library (libraries/): there where that folder is installed, with React the
+// workspace's own - one copy on the page
+const libraries = existsSync(fileURLToPath(new URL("./libraries/node_modules/@radix-ui/react-slot/package.json", import.meta.url)));
+if (libraries) {
+  if (existsSync(fileURLToPath(new URL("./libraries/node_modules/react/package.json", import.meta.url)))) throw new Error("libraries/ was installed with a react of its own: install it with bun install --omit=peer");
+  await import("./libraries/radix");
+}
 const bundles: Record<string, string> = {};
 for (const env of ["production", "development"]) {
   const build = await Bun.build({
-    entrypoints: [fileURLToPath(new URL("./browser.ts", import.meta.url))],
+    entrypoints: [fileURLToPath(new URL(libraries ? "./libraries/entry.ts" : "./browser.ts", import.meta.url))],
     define: { "process.env.NODE_ENV": JSON.stringify(env) },
     // (minified where an app's bundle is: what the runtime reads of an element by name must outlive it)
     minify: env === "production",

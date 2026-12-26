@@ -77,3 +77,6 @@ w.__RESULT = {
   effects: { ...effects },
 };
 void resetGates;
+
+// (read by libraries/entry.ts, which is this page with more pages in it)
+export const ran = true;

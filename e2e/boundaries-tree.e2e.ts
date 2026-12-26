@@ -7,6 +7,7 @@
 // With React's production build, and with its development build (where StrictMode acts).
 // The server is packages/borgo/test/boundaries-tree/server.ts, a process of its own.
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { expect, test, type Page } from "@playwright/test";
 
@@ -57,11 +58,16 @@ test("the comparison pages were read", () => {
 // via: who writes the document of the page under borgo - its own renderer ("engine"; a page it does not take, one
 // with a part still waited for after the first, is react-dom/server's as in server.ts), or react-dom/server for
 // every page, with the same records and markers ("react": borgo dev with BORGO_SSR=react)
+// The pages that need a real library (packages/borgo/test/boundaries-tree/libraries, not a workspace member:
+// `bun install --omit=peer` there, so that the page runs the workspace's React and no second copy). Where the
+// folder is not installed they are skipped by name, not left out
+const LIBRARIES = [{ id: "lib-radix-slot", title: "Radix Slot (asChild) and Slottable over a child a server component wrote" }];
+const installed = existsSync(fileURLToPath(new URL("../packages/borgo/test/boundaries-tree/libraries/node_modules/@radix-ui/react-slot/package.json", import.meta.url)));
 for (const [env, via] of [["production", "engine"], ["development", "engine"], ["production", "react"], ["development", "react"]] as const) {
-  for (const one of PAGES) {
+  for (const one of [...PAGES, ...LIBRARIES]) {
     test(`${one.id} (${env} React${via === "react" ? ", the document by react-dom/server" : ""}): ${one.title}`, async ({ page }) => {
       test.setTimeout(60_000);
-      // (expected to fail, by name: the day one of them is equal this says so, and its name leaves the list)
+      test.skip(LIBRARIES.includes(one) && !installed, "packages/borgo/test/boundaries-tree/libraries is not installed");
       const react = await visit(page, one.id, "react", env);
       const borgo = await visit(page, one.id, "borgo", env, via);
       // the steps did something: a page whose log is empty on both sides would be equal for nothing
