@@ -58,7 +58,7 @@ The command is `packages/borgo/src/upgrade.ts`, and each row below is one file o
 | `2.0/tailwind-flag` | `2.0-20-tailwind-flag.ts` |
 | `2.0/stylesheet` | `2.0-30-stylesheet.ts` |
 | `2.0/front-only` | `2.0-40-front-only.ts` |
-| `2.0/compose-port` | `2.0-45-compose-port.ts`: each published port with no address of a compose file, by line; writes nothing, closed with `--confirm` |
+| `2.0/compose-port` | `2.0-45-compose-port.ts`: each published port with no address of a compose file, by line; a line ends at every break YAML knows (a carriage return alone, U+0085, U+2028, U+2029), a key written with escapes is read as the key it spells, `0.0.0.0` inside an IPv6 address is every interface, and a complex key (`? ports`) or an escape it cannot undo is listed as not read; writes nothing, closed with `--confirm` |
 | `2.0/csrf-dev` | `2.0-50-csrf-dev.ts` |
 | `2.0/session-secret` | `2.0-60-session-secret.ts` |
 | `2.0/react-floor` | `2.0-70-react-floor.ts` |

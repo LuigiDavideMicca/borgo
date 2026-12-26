@@ -19,8 +19,9 @@ const unquote = (text: string): string => text.trim().replace(/^(["'])(.*)\1$/, 
 // the address of all, however it is spelled: 0.0.0.0, ::, [::0],
 // 0:0:0:0:0:0:0:0 - an IPv6 address of zeros alone
 const isAll = (address: string): boolean => {
-  const bare = address.replace(/^\[(.*)\]$/, "$1");
-  return bare === "" || bare === "*" || bare === "0.0.0.0" || (bare.includes(":") && /^[0:]+$/.test(bare));
+  const bare = address.replace(/^\[(.*)\]$/, "$1").toLowerCase();
+  // the last pattern: 0.0.0.0 written inside an IPv6 address, mapped (::ffff:0.0.0.0, ::ffff:0:0) or compatible (::0.0.0.0)
+  return bare === "" || bare === "*" || bare === "0.0.0.0" || (bare.includes(":") && /^[0:]+$/.test(bare)) || /^[0:]*:(ffff:)?(0\.0\.0\.0|0+:0+)$/.test(bare);
 };
 
 // a line longer than this is not read: nobody writes one, and what reads a
@@ -30,7 +31,8 @@ const MAX_LINE = 2000;
 // what is printed of the file: no control or escape character reaches the
 // terminal of whoever runs the upgrade, and no more than a line of it
 const shown = (text: string): string => {
-  const clean = text.replace(/[\u0000-\u001f\u007f-\u009f]/g, "").trim();
+  // and the controls that reorder or hide text on a terminal
+  const clean = text.replace(/[\u0000-\u001f\u007f-\u009f\u061c\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]/g, "").trim();
   return clean.length > 120 ? clean.slice(0, 117) + "..." : clean;
 };
 
@@ -101,13 +103,27 @@ export function portsOnEveryInterface(text: string): PublishedPort[] {
   };
   const short = (line: number, raw: string) => {
     const entry = unquote(raw);
-    if (/^[{[*&!]/.test(raw.trim()) && !/^\[[0-9a-f:]*\]:/i.test(entry)) return add(line, raw.trim(), null);
+    if (/^[{[*&!]/.test(raw.trim()) && !/^\[[0-9a-f:.]*\]:/i.test(entry)) return add(line, raw.trim(), null);
     add(line, entry, shortForm(entry));
   };
   const TOO_LONG = "\u0000";
-  const lines = text.split(/\r?\n/).map((line) => {
+  // a key YAML reads after undoing its escapes ("p\u006frts") is read as the
+  // key it spells; one this command cannot undo is said, not passed over
+  const ESCAPED = "\u0001";
+  const plainKey = (line: string): string => {
+    const quoted = /^(\s*(?:-\s+)?)"((?:[^"\\]|\\.)*)"(\s*:.*)$/.exec(line);
+    if (!quoted || !quoted[2]!.includes("\\")) return line;
+    try {
+      return quoted[1]! + JSON.parse(`"${quoted[2]!.replace(/\\x([0-9a-fA-F]{2})/g, "\\u00$1")}"`) + quoted[3]!;
+    } catch {
+      return ESCAPED;
+    }
+  };
+  // every break YAML 1.1 or 1.2 knows: a line this command does not see as
+  // one is a ports entry it does not read
+  const lines = text.split(/\r\n|[\n\r\u0085\u2028\u2029]/).map((line) => {
     if (line.length > MAX_LINE) return /^\s*(#|$)/.test(line.slice(0, 200)) && !line.trim().replace(/^#.*/, "") ? "" : TOO_LONG + line.length;
-    return line.trimStart().startsWith("#") ? "" : line.replace(/\s#.*$/, "");
+    return line.trimStart().startsWith("#") ? "" : plainKey(line.replace(/\s#.*$/, ""));
   });
   const tooLong = (i: number) => add(i + 1, `a line of ${lines[i]!.slice(1)} characters, which this command does not read`, null);
   for (let i = 0; i < lines.length; i++) {
@@ -118,7 +134,18 @@ export function portsOnEveryInterface(text: string): PublishedPort[] {
     }
     // the container on the host's own network: no port is published, every
     // port the app opens is the host's
-    if (/^\s*(["']?)network_mode\1\s*:\s*(["']?)host\2\s*$/.test(line) || /\{.*network_mode["']?\s*:\s*["']?host\b/.test(line)) {
+    if (line === ESCAPED) {
+      add(i + 1, "a key with an escape, which this command does not read", null);
+      continue;
+    }
+    // a complex key (? ports) has its value on another line
+    if (/^\s*(-\s+)?\?(\s|$)/.test(line) && (line.includes("ports") || line.includes("network_mode") || line.includes("\\"))) {
+      add(i + 1, line, null);
+      continue;
+    }
+    // the two flow patterns start at the line's first brace and are tried
+    // only where the word is: from every brace they cost the square of the line
+    if (/^\s*(["']?)network_mode\1\s*:\s*(["']?)host\2\s*$/.test(line) || (line.includes("network_mode") && /^[^{]*\{.*network_mode["']?\s*:\s*["']?host\b/.test(line))) {
       add(i + 1, "network_mode: host", true);
       continue;
     }
@@ -126,7 +153,7 @@ export function portsOnEveryInterface(text: string): PublishedPort[] {
     if (!key) {
       // ports inside a flow mapping - app: { image: x, ports: [...] } - is
       // compose all the same, and not read here
-      if (/\{.*\bports["']?\s*:/.test(line)) add(i + 1, line, null);
+      if (line.includes("ports") && /^[^{]*\{.*\bports["']?\s*:/.test(line)) add(i + 1, line, null);
       continue;
     }
     const indent = key[1]!.length;

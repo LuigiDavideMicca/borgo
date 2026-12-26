@@ -173,3 +173,52 @@ describe("2.0/compose-port", () => {
     }
   });
 });
+
+describe("2.0/compose-port: what YAML reads and this command did not", () => {
+  const body = (sep: string) => ["services:", "  app:", "    ports:", '      - "3000:3000"', ""].join(sep);
+  test.each([
+    ["a carriage return alone", "\r"],
+    ["U+2028", "\u2028"],
+    ["U+2029", "\u2029"],
+    ["U+0085", "\u0085"],
+  ])("%s ends a line", (_name, sep) => {
+    expect(portsOnEveryInterface(body(sep)).map((p) => [p.mapping, p.every])).toEqual([["3000:3000", true]]);
+  });
+  test("an escaped key is read as the key it spells", () => {
+    const found = portsOnEveryInterface(["services:", "  app:", '    "p\\u006frts":', '      - "3000:3000"', ""].join("\n"));
+    expect(found.map((p) => [p.mapping, p.every])).toEqual([["3000:3000", true]]);
+    expect(portsOnEveryInterface('    "network\\x5fmode": host\n').map((p) => p.every)).toEqual([true]);
+    expect(portsOnEveryInterface('    "p\\qrts": 1\n').map((p) => p.every)).toEqual([false]);
+  });
+  test("a complex key is never passed in silence", () => {
+    const found = portsOnEveryInterface(["services:", "  app:", "    ? ports", '    : - "3000:3000"', ""].join("\n"));
+    expect(found.length).toBe(1);
+    expect(found[0]!.every).toBe(false);
+    expect(found[0]!.line).toBe(3);
+  });
+  test("an IPv4 any-address written inside an IPv6 one is every interface", () => {
+    for (const address of ["[::ffff:0.0.0.0]", "[::FFFF:0:0]", "[0:0:0:0:0:ffff:0.0.0.0]", "[::0.0.0.0]"]) {
+      expect(portsOnEveryInterface(`ports:\n  - "${address}:3000:3000"\n`).map((p) => p.every)).toEqual([true]);
+    }
+    expect(portsOnEveryInterface('ports:\n  - "[::ffff:127.0.0.1]:3000:3000"\n')).toEqual([]);
+    expect(portsOnEveryInterface("ports:\n  - target: 3000\n    published: 3000\n    host_ip: '::ffff:0.0.0.0'\n").map((p) => p.every)).toEqual([true]);
+  });
+  test("a control that reorders the text on a terminal is not printed", () => {
+    const [found] = portsOnEveryInterface('ports:\n  - "\u202e3000:3000\u2066"\n');
+    expect(found!.mapping).not.toMatch(/[\u202a-\u202e\u2066-\u2069\u200e\u200f\u061c]/);
+  });
+  test("a file made to be slow is read in time", () => {
+    const line = (text: string) => Array(2000).fill(text).join("\n");
+    const hostile = [
+      line("{".repeat(900) + " network_mode".repeat(80)),
+      line("  a: " + "{".repeat(1900) + " ports: x"),
+      line("ports: [" + "${".repeat(990)),
+      line("  x: " + " #".repeat(950)),
+    ];
+    for (const text of hostile) {
+      const started = performance.now();
+      portsOnEveryInterface(text);
+      expect(performance.now() - started).toBeLessThan(1000);
+    }
+  });
+});
