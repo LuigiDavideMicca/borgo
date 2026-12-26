@@ -422,8 +422,6 @@ func TestTakenConnectionsAreCapped(t *testing.T) {
 	if line != "held\n" {
 		t.Errorf("after the places came back: %q", line)
 	}
-	release = make(chan struct{})
-	close(release)
 }
 
 func TestClosingATakenConnectionTwiceGivesOnePlaceBack(t *testing.T) {
