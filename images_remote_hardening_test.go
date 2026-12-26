@@ -559,13 +559,13 @@ func TestRemoteStaleIsForASiteThatIsDownAndForAWhile(t *testing.T) {
 			// kept, asked about again and again, and not for ever
 			for range 30 {
 				now = now.Add(remoteStaleFor + time.Second)
-				if now.Sub(time.Now()) > 2*time.Hour+remoteStaleMax {
+				if time.Until(now) > 2*time.Hour+remoteStaleMax {
 					break
 				}
 			}
 			now = time.Now().Add(2*time.Hour + remoteStaleMax + time.Hour)
 			if rec := getImage(f.ri, remoteQuery(src, 64)); rec.Code == 200 {
-				t.Fatalf("%v after the site last vouched for it, the picture is still shown", now.Sub(time.Now()).Round(time.Hour))
+				t.Fatalf("%v after the site last vouched for it, the picture is still shown", time.Until(now).Round(time.Hour))
 			}
 		})
 	}

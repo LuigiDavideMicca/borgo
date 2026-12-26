@@ -55,7 +55,9 @@ func refuseRemoved(root string) {
 		if err != nil || !mentionsRemoved(src) {
 			return nil
 		}
-		file, err := parser.ParseFile(fset, path, src, parser.SkipObjectResolution)
+		// a file that does not parse still gives the tree of what did: read
+		// as far as it goes, and the compiler is the one to say the rest
+		file, _ := parser.ParseFile(fset, path, src, parser.SkipObjectResolution)
 		if file == nil {
 			return nil
 		}
