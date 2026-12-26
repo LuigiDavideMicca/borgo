@@ -101,6 +101,7 @@ func TestLimitAnswers429PastTheCountAndLetsTheNextWindowIn(t *testing.T) {
 // a panic is logged and answered 500 as before; the hook is told as well,
 // and a hook that panics is not a second panic
 func TestOnPanicIsToldAndCannotBreakTheAnswer(t *testing.T) {
+	openRegistries(t)
 	t.Cleanup(func() { OnPanic(nil) })
 	var got any
 	var stack string

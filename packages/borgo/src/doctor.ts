@@ -12,8 +12,12 @@ import {
 } from "node:fs";
 import { createServer } from "node:net";
 import { dirname, join } from "node:path";
-import { banner, c, g } from "./colors";
+import { banner, c, g, version as BORGO_VERSION } from "./colors";
 import { patternToKey } from "./localized";
+import { inRange } from "./packages";
+import { contractVersion } from "./packages-build";
+import { terminalSafe } from "./packages-conventions";
+import { PACKAGE_TYPES_INCLUDE, coversPackageTypes, tsconfigInclude } from "./packages-types";
 import { filePathToPattern, isRouteGroup, isSlotFolder, routeGroups, slotFolder } from "./router";
 
 // info: bad news worth printing that is not a broken environment; never counts
@@ -40,6 +44,11 @@ export type DoctorEnv = {
   // the bun this process runs on: the one borgo dev and borgo start run the
   // render service on, since both spawn process.execPath or are it
   self: { version: string; path: string };
+  // packages.ts as it is now, read in a process of its own: each package's
+  // name, range and version. Absent, the build's record is read in its place
+  packages?: () => Promise<Array<{ name: string; borgo: string; version?: string }> | null>;
+  // the borgo this is, for the ranges of packages; this package's own when absent
+  borgoVersion?: string;
 };
 
 // the nearest existing ancestor, since borgo creates these directories on
@@ -105,6 +114,11 @@ export function sweepProbes(
 }
 
 export const realEnv = (): DoctorEnv => ({
+  packages: async () => {
+    const { readAppModule } = await import("./app-module");
+    const read = await readAppModule(process.cwd(), "packages.ts", "(Array.isArray(m.default) ? m.default : []).map((p) => ({ name: p.name, borgo: p.borgo, version: p.version }))");
+    return (read?.value ?? null) as Array<{ name: string; borgo: string; version?: string }> | null;
+  },
   platform: process.platform,
   env: process.env,
   self: { version: Bun.version, path: process.execPath },
@@ -933,6 +947,77 @@ export function checkGuardExports(d: DoctorEnv): Check | null {
   };
 }
 
+// (packages) packages.ts lists third-party code built against a borgo: one
+// whose range this borgo is outside of fails here, by name, before a build
+// is asked to say it. Read from packages.ts itself where that can be done,
+// from the record the last build left otherwise
+export async function checkPackages(d: DoctorEnv): Promise<Check | null> {
+  if (!d.exists("packages.ts")) return null;
+  let list: Array<{ name: string; borgo: string; version?: string }> | null = null;
+  let unread = "";
+  try {
+    list = (await d.packages?.()) ?? null;
+  } catch (error) {
+    unread = error instanceof Error ? error.message.split("\n")[0]! : String(error);
+  }
+  if (!list) {
+    try {
+      const record = JSON.parse(d.readFile(".borgo/packages.json") ?? "null") as { packages?: Array<{ name: string; borgo: string; version?: string }> } | null;
+      list = record?.packages ?? null;
+    } catch {}
+  }
+  if (!list) {
+    return {
+      name: "packages",
+      ok: false,
+      detail: `packages.ts cannot be read${unread ? `: ${unread}` : ""}`,
+      fix: "run `borgo build`, which names what is wrong in it",
+      code: "BORGO_E9001",
+    };
+  }
+  if (!list.length) return null;
+  const borgo = d.borgoVersion ?? BORGO_VERSION;
+  // closed: a range or a version that cannot be read is outside
+  const outside = list.filter((pkg) => inRange(contractVersion(borgo), pkg.borgo) !== true);
+  const said = list.map((pkg) => `${pkg.name}${pkg.version ? ` ${pkg.version}` : ""} (borgo ${pkg.borgo})`).join(", ");
+  if (outside.length) {
+    return {
+      name: "packages",
+      ok: false,
+      detail: `${outside.map((pkg) => `${pkg.name}${pkg.version ? ` ${pkg.version}` : ""} is built for borgo ${pkg.borgo}`).join(", ")}, and this is borgo ${borgo}`,
+      fix: `install a version of ${outside.map((pkg) => pkg.name).join(", ")} made for borgo ${borgo}, or take the line out of packages.ts until there is one`,
+      code: "BORGO_E9011",
+    };
+  }
+  return { name: "packages", ok: true, detail: `${said} ${g.dot} \`borgo build\` prints what each one adds` };
+}
+
+// (packages) the types packages write are in .borgo/packages/, which no
+// "**/*" of a tsconfig reaches: an app that has some and does not name the
+// folder checks its pages without them, and says nothing
+export function checkPackageTypes(d: DoctorEnv): Check | null {
+  if (!d.exists(".borgo/packages")) return null;
+  const written = d
+    .listTree(".borgo/packages")
+    .map((p) => p.replaceAll("\\", "/"))
+    .filter((p) => p.endsWith(".d.ts"))
+    // a folder and a file a package named: shown as a terminal may be shown them
+    .map((p) => terminalSafe(p, 120))
+    .sort();
+  if (!written.length) return null;
+  const text = d.readFile("tsconfig.json");
+  if (text === null) return null;
+  const include = tsconfigInclude(text);
+  if (include && coversPackageTypes(include)) return { name: "package types", ok: true, detail: `tsconfig.json includes the ${written.length} file${written.length === 1 ? "" : "s"} of types the packages write` };
+  return {
+    name: "package types",
+    ok: false,
+    detail: `the packages write ${written.map((p) => `.borgo/packages/${p}`).slice(0, 3).join(", ")}${written.length > 3 ? ` and ${written.length - 3} more` : ""}, and tsconfig.json does not include them: the types are not read`,
+    fix: `run \`bunx borgo upgrade --write\`, or add "${PACKAGE_TYPES_INCLUDE}" to the include of tsconfig.json`,
+    code: "BORGO_E6025",
+  };
+}
+
 export async function runChecks(env: DoctorEnv): Promise<Check[]> {
   // four checks ask bun its version, each a process: one answer serves them
   const answers = new Map<string, { code: number; out: string }>();
@@ -972,6 +1057,8 @@ export async function runChecks(env: DoctorEnv): Promise<Check[]> {
     coded("BORGO_E6021", checkRouteGroups(d)),
     coded("BORGO_E6022", checkSlots(d)),
     coded("BORGO_E6023", checkGuardExports(d)),
+    coded("BORGO_E6024", await checkPackages(d)),
+    coded("BORGO_E6025", checkPackageTypes(d)),
     coded("BORGO_E6019", checkWritable(d)),
     coded("BORGO_E6020", checkPlaywright(d)),
   ];

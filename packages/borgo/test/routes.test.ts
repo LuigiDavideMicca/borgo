@@ -253,7 +253,7 @@ describe("borgo routes: what is printed", () => {
   test("the json is the report, and nothing else is on stdout with it", () => {
     const again = JSON.parse(JSON.stringify(report));
     expect(again.version).toBe(1);
-    expect(Object.keys(again).sort()).toEqual(["api", "build", "clientEntries", "middleware", "notFound", "pages", "version"]);
+    expect(Object.keys(again).sort()).toEqual(["api", "build", "clientEntries", "middleware", "notFound", "packages", "pages", "version"]);
     expect(Object.keys(again.pages[0]).sort()).toEqual(["file", "guards", "hydrate", "layouts", "mode", "notes", "path", "revalidate", "ships", "static", "tags"]);
   });
 });

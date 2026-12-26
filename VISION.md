@@ -89,8 +89,8 @@ The following will not be added to borgo's core:
 - **A Prisma wrapper**, or any other adapter for a specific data tool.
 - **Cloud provider SDKs.**
 - **A CMS.**
-- **A large plugin system.** The framework is small enough that the extension mechanism is reading the source and changing it. A plugin API is a second public API surface with all the stability obligations of the first and none of the test coverage.
-- **Magic configuration.** No config file that changes framework behaviour, no auto-detection of tooling (Tailwind is opt-in in the app's own stylesheet, whose first import says so, never sniffed from `node_modules`), no implicit middleware ordering.
+- **A plugin system that changes the app.** No hooks around the app's pages, loaders, handlers or HTML, no auto-discovery, nothing loaded while the app runs, no registry. What 2.0 has instead is a narrow contract for code with several consumers, [packages](docs/packages.md): a package *adds* - pages under a mount the app chooses and behind the app's guards, routes under a prefix, tables with its own prefix, jobs, settings, origins - through the conventions the app already has, only when two files the app owns name it (`packages.ts` and `main.go`), in the order written there. What each one adds is accepted by the app in a third file, `packages.lock.json`, compared exactly by every build, and a Go dependency that registers anything without being mounted stops the boot; `borgo build` prints what each one adds. It can transform three things: the stylesheet, the head as data, and client modules through bundler plugins. That contract is a second public surface, with the stability obligations of the first, which is why it is this small and why it will not grow hooks. It is not a sandbox: a package is a dependency that runs with the app's privileges, and the docs say so.
+- **Magic configuration.** No config file that changes framework behaviour, no auto-detection of tooling (Tailwind is a package the app lists in `packages.ts`, never sniffed from `node_modules`), no behaviour that depends on which files happen to exist beyond the documented conventions.
 
 ### The rule behind the list
 

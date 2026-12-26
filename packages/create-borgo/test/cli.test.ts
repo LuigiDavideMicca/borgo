@@ -299,6 +299,7 @@ describe("tailwind", () => {
     expect(existsSync(join(cwd, "app", "tailwind.css"))).toBe(false);
     expect(pkg("app").scripts.dev).toBe("borgo dev");
     expect(pkg("app").devDependencies.tailwindcss).toBeUndefined();
+    expect(existsSync(join(cwd, "app", "packages.ts"))).toBe(false);
   });
 
   for (const template of ["minimal", "base", "full"] as const) {
@@ -323,6 +324,12 @@ describe("tailwind", () => {
       expect(p.devDependencies.tailwindcss).toBeTruthy();
       expect(p.devDependencies["@tailwindcss/postcss"]).toBeTruthy();
       expect(p.devDependencies.postcss).toBeTruthy();
+      // Tailwind is a package the app lists (borgo 2.0): the line that compiles style.css
+      const listed = readFileSync(join(app, "packages.ts"), "utf8");
+      expect(listed).toContain('import tailwind from "borgo-framework/tailwind";');
+      expect(listed).toContain("definePackages([tailwind()])");
+      // and accepted, so the first build needs no other command
+      expect(JSON.parse(readFileSync(join(app, "packages.lock.json"), "utf8"))).toEqual({ version: 2, packages: { tailwind: { adds: ["style"] } } });
     });
   }
 
@@ -1466,6 +1473,8 @@ describe("the scaffolded tree", () => {
     expect(tsconfig).toContain(".borgo/api-types.d.ts");
     // 1.4: the routes href() is typed by, which the build writes
     expect(tsconfig).toContain(".borgo/page-routes.d.ts");
+    // 2.0: the types a package of packages.ts writes, in a folder "**/*" does not reach
+    expect(tsconfig).toContain(".borgo/packages/**/*.d.ts");
     // and kept, like the api's types, so a clone that was never built checks its links
     expect(readFileSync(join(cwd, "app", ".gitignore"), "utf8").split(/\r?\n/)).toContain("!.borgo/page-routes.d.ts");
   });

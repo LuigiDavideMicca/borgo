@@ -1,4 +1,5 @@
 import { errorCodeOf } from "./errors";
+import type { PackageReport } from "./packages-report";
 // What `borgo build --json` prints: one object on stdout, in place of the
 // table. A build that fails prints one too, and exits 1 as it always did.
 // The shape is documented in docs/dev-experience.md and carries a version:
@@ -25,6 +26,9 @@ export type BuildReport = {
   assets: BuiltAsset[];
   // the Go front
   binary: { file: string; bytes: number };
+  // (2.0) what each package adds to this build: the block the table prints,
+  // as data. [] in an app without packages
+  packages: PackageReport[];
 };
 
 // the step that stopped the build: "toolchain" (no go on PATH), "codegen"
@@ -46,6 +50,7 @@ export type BuildReportInput = {
   preloaded: readonly string[];
   binary: { file: string; bytes: number };
   durationMs: number;
+  packages?: readonly PackageReport[];
   // a file from the app's root: its bytes, and gzipped; null when it is not there
   size: (file: string) => { bytes: number; gzip: number } | null;
 };
@@ -70,7 +75,7 @@ export function builtAssets(input: Omit<BuildReportInput, "binary" | "durationMs
 }
 
 export function buildReport(input: BuildReportInput): BuildReport {
-  return { version: BUILD_REPORT_VERSION, ok: true, durationMs: Math.round(input.durationMs), assets: builtAssets(input), binary: input.binary };
+  return { version: BUILD_REPORT_VERSION, ok: true, durationMs: Math.round(input.durationMs), assets: builtAssets(input), binary: input.binary, packages: [...(input.packages ?? [])] };
 }
 
 export function buildFailure(step: BuildStep, error: unknown): BuildFailure {

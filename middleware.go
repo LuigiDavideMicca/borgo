@@ -70,6 +70,7 @@ func UseMiddleware(mw func(http.Handler) http.Handler, matcher []string) {
 		panic("borgo.UseMiddleware: a middleware is already registered; compose them inside api/middleware.go, where their order is visible")
 	}
 	registered = &appMiddleware{wrap: mw, matcher: append([]string(nil), matcher...)}
+	recordOwner("middleware", "of every route (borgo.UseMiddleware)", "")
 }
 
 func matcherRefusal(m string) string {

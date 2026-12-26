@@ -118,7 +118,18 @@ const ISO_DAY_OR_TIME = /^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(:\d{2}(\.\d{1,9})?)?(Z|
 function checkedDate(value: unknown): Date | null {
   // a Date, a day or an ISO time, and nothing Date would read in the server's zone or roll over
   if (typeof value === "string" && !ISO_DAY_OR_TIME.test(value)) return null;
-  const d = value instanceof Date ? value : typeof value === "string" ? new Date(value) : null;
+  // a Date that was handed over is read once, for its instant, by Date's own
+  // method, and what is kept is a Date made here: one whose toISOString or
+  // toUTCString is somebody else's would write that text into a feed as it is
+  let d: Date | null = null;
+  if (typeof value === "string") d = new Date(value);
+  else if (value instanceof Date) {
+    try {
+      d = new Date(Date.prototype.getTime.call(value));
+    } catch {
+      d = null;
+    }
+  }
   if (!d || Number.isNaN(d.getTime()) || d.getUTCFullYear() < 1 || d.getUTCFullYear() > 9999) return null;
   const day = typeof value === "string" ? /^(\d{4})-(\d{2})-(\d{2})/.exec(value) : null;
   if (day) {

@@ -13,6 +13,7 @@
     "./internal": "./src/internal.ts",
     "./refresh-runtime": "./src/refresh-runtime.ts",
     "./router": "./src/router.ts",
+    "./tailwind": "./src/tailwind.ts",
     "./runtime": "./src/runtime.ts",
     "./testing": "./src/testing.ts",
     "./package.json": "./package.json"

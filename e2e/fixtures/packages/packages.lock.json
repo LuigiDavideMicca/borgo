@@ -1,0 +1,97 @@
+{
+  "version": 2,
+  "packages": {
+    "analytics": {
+      "adds": [
+        "style",
+        "sitemap",
+        "llms",
+        "types",
+        "agents"
+      ],
+      "admin": [
+        {
+          "href": "/analytics",
+          "label": "Analytics",
+          "role": "admin"
+        }
+      ],
+      "agents": "sha256:48fca9d19fece2a1a78537bb4191c425c3432588810ee6315421336f447a344c",
+      "behind": [
+        "pages/_layout.tsx"
+      ],
+      "commands": [
+        "where"
+      ],
+      "content": [
+        {
+          "dir": "content/notes",
+          "name": "analytics-notes"
+        }
+      ],
+      "csp": {
+        "connect-src": [
+          "https://stats.example.com"
+        ],
+        "script-src": [
+          "https://stats.example.com"
+        ]
+      },
+      "go": {
+        "commands": [
+          "prune"
+        ],
+        "cronSpecs": {
+          "analytics.nightly": "0 3 * * *"
+        },
+        "crons": [
+          "analytics.nightly"
+        ],
+        "exports": [
+          "analytics.Total"
+        ],
+        "jobs": [
+          "analytics.rollup"
+        ],
+        "middleware": true,
+        "migrations": 1,
+        "migrationsHash": "sha256:1166bb38407546ed6878d67d8db965b0d322b69e8e33ef9c8a25623ced1905c2",
+        "prefix": "/api/analytics",
+        "ready": true,
+        "routes": [
+          "GET /api/analytics/stats",
+          "POST /api/analytics/collect"
+        ],
+        "tables": [
+          "analytics_views"
+        ]
+      },
+      "head": [
+        "<meta name=\"analytics:collect\" content=\"/api/analytics/collect\" data-borgo-package=\"analytics\">",
+        "<script src=\"https://stats.example.com/s.js\" defer data-site=\"example\" data-borgo-package=\"analytics\"></script>"
+      ],
+      "layout": "app",
+      "mount": "/analytics",
+      "pages": [
+        "/analytics"
+      ],
+      "panels": [
+        "analytics"
+      ],
+      "root": "../../analytics",
+      "rootPackage": "borgo-example-analytics",
+      "settings": [
+        {
+          "default": 90,
+          "name": "ANALYTICS_KEEP_DAYS",
+          "type": "number"
+        },
+        {
+          "default": "example",
+          "name": "ANALYTICS_SITE",
+          "type": "string"
+        }
+      ]
+    }
+  }
+}

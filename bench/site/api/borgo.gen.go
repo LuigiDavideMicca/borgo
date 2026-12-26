@@ -4,5 +4,6 @@ package api
 import "github.com/LuigiDavideMicca/borgo"
 
 func init() {
+	borgo.ExpectMounted("benchsite")
 	borgo.Handle("GET /api/ping", Ping)
 }

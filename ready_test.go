@@ -18,6 +18,7 @@ import (
 // the registry and the drain flag are process state: each test starts clean
 func cleanReadiness(t *testing.T) {
 	t.Helper()
+	openRegistries(t)
 	reset := func() {
 		readiness.mu.Lock()
 		readiness.checks, readiness.failing = nil, nil

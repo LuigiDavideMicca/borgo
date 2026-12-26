@@ -1,4 +1,4 @@
-import type { Csp } from "./csp";
+import { cspOf, type Csp } from "./csp";
 import type { Theme } from "./theme";
 import type { Site } from "./sites";
 import type { ComponentType, ReactNode } from "react";
@@ -615,6 +615,36 @@ function dropped(running: Promise<unknown> | null) {
     },
     () => {},
   );
+}
+
+// (packages) A layout as a gate alone: what a page a package mounts with its
+// own layout has in place of each layout of the app above its mount. The
+// layout's guard and loader run before the page's, and can answer for it, as
+// they do for the app's own pages under that layout; nothing of the layout
+// is rendered, and what its loader returns is dropped. In the browser, where
+// neither export exists, it is the frame that renders its children
+const passThrough = ({ children }: { children?: unknown }) => children ?? null;
+export function gateLayout(layout: LayoutModule, _file?: string): LayoutModule {
+  // the guard as a guard and the loader as a loader, each where the router
+  // runs the app's own: every guard of the chain, outermost first, before
+  // any loader - an outer layout's loader never starts ahead of an inner guard
+  const gate: { default: typeof passThrough; guard?: unknown; csp?: unknown; loader?: (ctx: LoaderContext<RouteParamValues>) => Promise<Loaded> } = { default: passThrough };
+  // each read once: what is asked about is what is kept
+  const guard: unknown = layout.guard;
+  if (guard !== undefined && guard !== null) gate.guard = guard;
+  // and its policy: what the app's layout says of the documents below it - a
+  // subtree with "frame-src": ["'none'"] - holds for a package mounted there
+  // with its own layouts, as its guard does
+  const csp = cspOf(layout, "a _layout.tsx above a package's mount: csp");
+  if (csp !== undefined) gate.csp = csp;
+  const loader = layout.loader as ((ctx: LoaderContext<RouteParamValues>) => unknown) | undefined;
+  if (loader) {
+    gate.loader = async (ctx) => {
+      const loaded = await loader(ctx);
+      return loaded instanceof Response ? loaded : {};
+    };
+  }
+  return gate as unknown as LayoutModule;
 }
 
 // The guards of a route, in the order they run: each layout's, outermost

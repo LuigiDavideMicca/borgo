@@ -40,6 +40,7 @@ import { appEnvMetas, clientEnvDriftWarning, envRefusal } from "./env-app";
 import type { I18n, I18nPayload } from "./i18n";
 import type { CompiledHosts, CompiledRedirect, TrailingSlash } from "./redirects";
 import { routeCsp } from "./csp";
+import { checkPackagePageCsp, packagesRuntime } from "./packages-runtime";
 import { feedLinks, ORIGIN_ENV, policyRoutes, runtimeOrigin, siteFileRoutes, siteOrigin, weakOrigin } from "./metadata-routes";
 import type { Sitemap } from "./sitemap";
 import type { Robots } from "./robots";
@@ -68,6 +69,7 @@ import {
   prepareShell,
   escapeHtml,
   renderPage as renderDocument,
+  createSecurity,
   resolveSwitches,
   apiHopHeaders,
   internalKeyRejects,
@@ -433,7 +435,7 @@ export async function serve({
   // content.ts's entries, read from what the build wrote when a loader first asks
   installContent();
   const manifest = pathToFileURL(join(process.cwd(), ".borgo/routes.gen.tsx")).href;
-  const { routes, notFound, serverError, pageMiddleware, i18n, redirects, hosts, trailingSlash, sitemap, robots, feeds, llms, theme: themeSettings, pwaHead, imagesRuntime, sites } = (await import(manifest)) as {
+  const { routes, notFound, serverError, pageMiddleware, i18n, redirects, hosts, trailingSlash, sitemap: appSitemap, robots, feeds: appFeeds, llms: appLlms, theme: themeSettings, pwaHead, imagesRuntime, sites, packages: packagesList, packagesChecked, packageFiles, layoutFiles } = (await import(manifest)) as {
     routes: Route[];
     notFound: Route | null;
     serverError: Route | null;
@@ -459,7 +461,32 @@ export async function serve({
     imagesRuntime?: unknown;
     // sites.ts: the sites this process serves, each under its own origin
     sites?: Sites;
+    // packages.ts: the app's packages, in list order
+    packages?: unknown;
+    // what the build checked of each record, as text: the boot is held to it.
+    // Read from the module - `manifest` is its address, a string, and a
+    // field read off that is undefined whatever the build wrote
+    packagesChecked?: Record<string, string>;
+    // a page a package mounts: its package and its own file
+    packageFiles?: Record<string, { package: string; file: string }>;
+    // each page's layout files, outermost first
+    layoutFiles?: Record<string, string[]>;
   };
+  // packages.ts, read once: the tags its packages add to the head, their
+  // additions to the policy, their settings - a missing one refuses the boot
+  // as a variable of env.ts does - and what they add to the site's files
+  // (a file of sitemap.ts, feeds.ts or llms.ts the app has not written is made
+  // of the packages' entries where an origin is known to write them under)
+  const packaged = packagesRuntime(packagesList, { dev, origin: sites ? null : runtimeOrigin(), canCreate: Boolean(sites || runtimeOrigin() || i18n?.origin), checked: packagesChecked });
+  const settingsRefusal = envRefusal(packaged.envMetas);
+  if (settingsRefusal) throw new Error(`borgo: ${settingsRefusal}`);
+  if (Object.keys(packaged.csp).length) {
+    switches = { ...switches, security: createSecurity(dev, { headers: process.env.BORGO_SECURITY_HEADERS, csp: process.env.BORGO_CSP, assetOrigin: switches.assetOrigin, additions: packaged.csp }) };
+  }
+  const sitemap = packaged.sitemap(appSitemap);
+  const feeds = packaged.feeds(appFeeds);
+  const llms = packaged.llms(appLlms);
+  for (const note of packaged.notes) console.error(`  ${c.yellow("!")} ${note}`);
   registerImageRuntime(imagesRuntime ?? null);
   registerImageRemote(imagesRuntime ?? null);
   // BORGO_ORIGIN: the origin of last resort for the sitemap, the feeds, the
@@ -567,6 +594,8 @@ export async function serve({
   if (cards.any && !rendererPaths(process.cwd())) throw new Error(`borgo: ${RENDERER_MISSING}`);
   // each page's additions to the policy, with its layouts': a mistake
   // refuses the boot naming the file, before a port is bound
+  // (packages) and a page of a package adds only what its record declares
+  checkPackagePageCsp(routes, { packageFiles, layoutFiles }, packaged.declared);
   for (const route of [...routes, notFound, serverError]) if (route) routeCsp(route, { dev, policy: switches.security?.policyFor?.("probe") });
   // what a head is told as its origin in an app without sites.ts: i18n.ts's,
   // else BORGO_ORIGIN's - the chain the alternates are written under
@@ -597,7 +626,7 @@ export async function serve({
   // one shell per site: its feeds and its analytics script in the head, which
   // the shell's own scripts' nonce reaches like every other
   const shellOf = (entry: SiteEntry | null, devMark = "1") => {
-    const withFonts = withFontHead(source, fontHead + (pwaHead ?? "") + feedHeadBy.get(entry?.id ?? "")!.shell + analyticsTag(entry?.analytics, escapeHtml));
+    const withFonts = withFontHead(source, fontHead + (pwaHead ?? "") + feedHeadBy.get(entry?.id ?? "")!.shell + analyticsTag(entry?.analytics, escapeHtml) + packaged.headHtml);
     return { withFonts, shell: prepareShell(withFonts ?? source, dev, assetNames, switches.assetOrigin, devMark) };
   };
   const first = shellOf(siteEntries[0] ?? null);
@@ -1200,6 +1229,10 @@ export async function serve({
         }
         // the errors of this session, a browser's report of one, and "open
         // in editor": dev-errors.ts, which only this branch ever imports
+        // the bar of the dev tools and the panels of packages in it (dev-panels.ts)
+        const { devPanels } = await import("./dev-panels");
+        const panel = devPanels(req, url, { behindFront: render });
+        if (panel) return secure(panel);
         const { devTools } = await import("./dev-errors");
         const { overlayPanel } = await import("./overlay");
         const tool = await devTools(req, url, { panel: overlayPanel, behindFront: render });
@@ -1316,7 +1349,9 @@ export async function serve({
     return;
   }
 
-  const table: Array<[string, string]> = routes.map((r) => [r.pattern, `pages/${r.file}`]);
+  // (packages) a page a package mounts is named by its package and its own file
+  const mountedBy = packageFiles ?? {};
+  const table: Array<[string, string]> = routes.map((r) => [r.pattern, mountedBy[r.file] ? `${mountedBy[r.file]!.package}: ${mountedBy[r.file]!.file}` : `pages/${r.file}`]);
   if (notFound) table.push(["404", `pages/${notFound.file}`]);
   if (serverError) table.push(["500", `pages/${serverError.file}`]);
   const width = Math.max(...table.map(([pattern]) => pattern.length));

@@ -175,6 +175,28 @@ export async function checkTarget(value: string, ctx: McpContext): Promise<strin
   return url.href;
 }
 
+// what the build recorded of the app's packages: two files, read and never run
+function packagesOf(ctx: McpContext): Outcome {
+  const read = (name: string): unknown => {
+    try {
+      return JSON.parse(readFileSync(join(ctx.cwd, ".borgo", name), "utf8"));
+    } catch {
+      return null;
+    }
+  };
+  const ts = read("packages.json") as { packages?: unknown } | null;
+  const go = read("api-packages.json");
+  if (!ts && !go) {
+    return {
+      text: existsSync(join(ctx.cwd, "packages.ts"))
+        ? "packages.ts is here and no build has recorded it yet: run `borgo build`, or `borgo dev`, which writes .borgo/packages.json"
+        : JSON.stringify({ version: 1, packages: [], go: [] }),
+      isError: existsSync(join(ctx.cwd, "packages.ts")),
+    };
+  }
+  return { text: JSON.stringify({ version: 1, packages: ts?.packages ?? [], go: go ?? [] }).slice(0, MAX_OUTPUT), isError: false };
+}
+
 type Tool = {
   name: string;
   description: string;
@@ -188,6 +210,12 @@ export const MCP_TOOLS: Tool[] = [
     description: "Every address the app answers - pages with their file and how each is rendered, api routes with their Go source line, method, guard and limit - as `borgo routes --json` prints them.",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
     run: (_args, ctx) => command(ctx, ["routes", "--json"]),
+  },
+  {
+    name: "packages",
+    description: "The packages this app lists in packages.ts and mounts in Go, each with what it adds - pages and their mount, routes, tables, additions to the content security policy and whether the app accepted them, head tags, settings, commands - as the last `borgo build` or `borgo dev` recorded it in .borgo/packages.json and .borgo/api-packages.json. Read from those files: no code of a package runs.",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+    run: async (_args, ctx) => packagesOf(ctx),
   },
   {
     name: "errors",

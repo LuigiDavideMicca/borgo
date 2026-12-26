@@ -10,6 +10,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
+import { pathToFileURL } from "node:url";
 import { basename, dirname, join } from "node:path";
 import { buildAssetIndex, findAsset, serveAsset, serveIndexed } from "../src/compress";
 import { serviceWorker } from "../src/pwa";
@@ -1961,13 +1962,47 @@ describe("compileCss", () => {
     }
   };
 
-  test("a style.css whose first import is tailwindcss is compiled by Tailwind, with no flag", async () => {
-    await inApp({ "style.css": '@import "tailwindcss";\n' }, async () => {
+  // (packages) Tailwind is the first package: packages.ts lists it, and its
+  // `style` is what compiles the stylesheet
+  const src = (name: string) => JSON.stringify(pathToFileURL(join(import.meta.dir, "..", "src", name)).href);
+  const packagesTs = (list: string) =>
+    `import { definePackage, definePackages } from ${src("index.ts")};\nimport tailwind from ${src("tailwind.ts")};\nexport default definePackages([${list}]);\n`;
+
+  test("a style.css whose first import is tailwindcss is compiled by the tailwind package, with no flag", async () => {
+    await inApp({ "style.css": '@import "tailwindcss";\n', "packages.ts": packagesTs("tailwind()") }, async () => {
       // nothing is installed in this folder, so the Tailwind path is known to
       // have been taken by what it asks for - and not by "re-run with --tailwind"
       await expect(compileCss(false)).rejects.toThrow("@tailwindcss/postcss");
-      await expect(compileCss(false)).rejects.toThrow('style.css imports "tailwindcss"');
+      await expect(compileCss(false)).rejects.toThrow("package tailwind: style failed on style.css");
+      await expect(compileCss(false)).rejects.toThrow("BORGO_E9007");
       await expect(compileCss(false)).rejects.not.toThrow("--tailwind");
+    });
+  });
+
+  test("a Tailwind stylesheet with no tailwind package in packages.ts is refused, with the file to write", async () => {
+    await inApp({ "style.css": '@import "tailwindcss";\n' }, async () => {
+      await expect(compileCss(false)).rejects.toThrow("BORGO_E9015");
+      await expect(compileCss(false)).rejects.toThrow('import tailwind from "borgo-framework/tailwind"');
+    });
+    await inApp({ "style.css": '@import "tailwindcss";\n', "packages.ts": packagesTs("") }, async () => {
+      await expect(compileCss(false)).rejects.toThrow("BORGO_E9015");
+    });
+  });
+
+  test("the stylesheet goes through every package's style, in list order", async () => {
+    const upper = `definePackage({ name: "first", borgo: "*", style: (css, ctx) => css + "/* first " + ctx.file + " " + ctx.dev + " */" })`;
+    const second = `definePackage({ name: "second", borgo: "*", style: async (css) => css + "/* second */" })`;
+    await inApp({ "style.scss": "body{color:red}", "packages.ts": packagesTs(`${upper}, ${second}`) }, async () => {
+      expect(await compileCss(false)).toBe(true);
+      expect(readFileSync("public/assets/style.css", "utf8")).toBe("body{color:red}/* first style.scss false *//* second */");
+    });
+    // a plain style.css is another package's to compile, once one is listed
+    await inApp({ "style.css": "a{b:c}", "packages.ts": packagesTs(second) }, async () => {
+      expect(await compileCss(true)).toBe(true);
+      expect(readFileSync("public/assets/style.css", "utf8")).toBe("a{b:c}/* second */");
+    });
+    await inApp({ "style.css": "a{b:c}", "packages.ts": packagesTs(`definePackage({ name: "bad", borgo: "*", style: () => 1 })`) }, async () => {
+      await expect(compileCss(true)).rejects.toThrow("style returns the stylesheet, as a string");
     });
   });
 

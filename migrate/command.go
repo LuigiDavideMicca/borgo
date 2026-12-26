@@ -61,6 +61,8 @@ func (m *Migrator) Command(ctx context.Context, args []string, out io.Writer) in
 			case Changed:
 				note = "changed after it was applied: undo it in a new file"
 				code = 1
+			case Removed:
+				note = strings.TrimSpace(note + " of a package this build does not mount: left as it is")
 			case Missing:
 				note = "recorded, and not in this build: a newer build migrated this database"
 				code = 1
@@ -79,6 +81,9 @@ func (m *Migrator) Command(ctx context.Context, args []string, out io.Writer) in
 			fmt.Fprintf(out, "%d pending\n", pending)
 		default:
 			fmt.Fprintln(out, "up to date")
+		}
+		if len(m.Sources) > 0 {
+			fmt.Fprintln(out, "packages: "+Advisory)
 		}
 		return code
 	case "up":

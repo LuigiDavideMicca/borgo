@@ -106,6 +106,8 @@ describe("borgo build --json", () => {
         { file: "public/assets/inter-eeee.woff2", kind: "font", bytes: 9000, gzip: 9001, preloaded: true },
       ],
       binary: { file: "dist/api", bytes: 123456 },
+      // (2.0) a key added: the version does not move
+      packages: [],
     });
     expect(BUILD_REPORT_VERSION).toBe(1);
   });

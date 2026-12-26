@@ -39,7 +39,7 @@ export default defineConfig({
     {
       name: "app",
       dependencies: ["served-app"],
-      testIgnore: /fastrefresh|export|clear-all|isr|borgo-check|i18n-never|i18n-detect|sites|site-template|client-polish|(?:pwa|theme|overlay|routes|i18n-as-needed|authz-doors|realtime-resume)\.e2e\.ts$/,
+      testIgnore: /fastrefresh|export|clear-all|isr|borgo-check|i18n-never|i18n-detect|sites|site-template|client-polish|(?:pwa|theme|overlay|routes|i18n-as-needed|packages|authz-doors|realtime-resume)\.e2e\.ts$/,
       use: { baseURL: appURL },
     },
     // an app of its own, built from e2e/fixtures/i18n-never and served on
@@ -84,6 +84,12 @@ export default defineConfig({
     {
       name: "realtime-resume",
       testMatch: /realtime-resume\.e2e\.ts$/,
+    },
+    // e2e/fixtures/packages, an app of its own: the example package of
+    // examples/analytics listed in packages.ts and mounted in main.go
+    {
+      name: "packages",
+      testMatch: /packages\.e2e\.ts$/,
     },
     // e2e/fixtures/authz-doors and packages/borgo/test/fixtures/doors-app.ts,
     // an app of its own: every door of a closed page, through the go front

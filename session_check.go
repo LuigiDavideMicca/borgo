@@ -53,6 +53,10 @@ func CheckSession(check func(r *http.Request, s SessionInfo) bool) {
 	if !sessionCheck.CompareAndSwap(nil, &f) {
 		panic("borgo.CheckSession: a check is already registered; compose the conditions inside one")
 	}
+	// it is handed the request and the session of every signed-in request,
+	// and the first to register is the only one: whose it is is held to the
+	// rule of routes at Serve (owners.go)
+	recordOwner("session check", "CheckSession", "")
 }
 
 // A check that panics is a check that did not say yes: failing open would

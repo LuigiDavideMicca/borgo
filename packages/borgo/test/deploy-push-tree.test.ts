@@ -29,6 +29,20 @@ const compose = (b: Box, text: string) => {
 const BASE = ["services:", "  app:", "    build: .", "    ports:", '      - "3000:3000"'];
 
 describe("a file that holds secrets by its name", () => {
+  // (packages) the list of the app's packages and what the app accepts of them are
+  // files of the tree: a box that builds without packages.lock.json refuses the build
+  test("packages.ts and packages.lock.json travel with the tree, and the lock is no secret", () => {
+    const b = makeBox();
+    writeFileSync(join(b.app, "packages.ts"), 'import { definePackages } from "borgo-framework";\nexport default definePackages([]);\n');
+    writeFileSync(join(b.app, "packages.lock.json"), readFileSync(join(import.meta.dir, "../../../e2e/fixtures/packages/packages.lock.json")));
+    commitAll(b, "packages");
+    const tree = readTree(b.app);
+    expect(tree.files.map((f) => f.path)).toContain("packages.ts");
+    expect(tree.files.map((f) => f.path)).toContain("packages.lock.json");
+    expect(tree.skipped.map((f) => f.path).filter((path) => path.startsWith("packages"))).toEqual([]);
+    expect(tree.secrets).toEqual([]);
+  });
+
   test("the names tools keep sign-ins, keys and data under are never uploaded", () => {
     for (const p of [
       ".env", ".env.production", "config/.env", "prod.env", ".envrc", ".npmrc", "packages/x/.npmrc", ".netrc", "_netrc", ".git-credentials", ".pgpass", ".htpasswd",

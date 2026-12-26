@@ -203,6 +203,9 @@ func OnPublish(stamp PublishStamp) {
 	if !publishStamp.CompareAndSwap(nil, &stamp) {
 		panic("borgo.OnPublish: a stamp is already registered; decide every event inside one")
 	}
+	// the one stamp of the process vouches for every event a browser
+	// publishes: who took it is held to the rule of routes at Serve
+	recordOwner("publish stamp", "OnPublish", "")
 }
 
 // stamped is the message to relay for a browser's publish, and whether to
@@ -259,6 +262,9 @@ func registerTopicCheck(name string, slot *atomic.Pointer[TopicCheck], check Top
 	if !slot.CompareAndSwap(nil, &check) {
 		panic("borgo." + name + ": a check is already registered; compose the conditions inside one")
 	}
+	// who may hold or write a topic is the app's to say: a dependency that
+	// took the one place first would answer for it (owners.go)
+	recordOwner("topic check", name, "")
 }
 
 // wsTopicPolicy is what the relay consults: the checks as registered, and

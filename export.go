@@ -67,6 +67,7 @@ func Export(name string, h ExportHandler) {
 		panic("borgo.Export: " + name + " registered twice")
 	}
 	exports[name] = h
+	recordOwner("export", name, "")
 }
 
 // exportCallError is a call that could not be made: the arguments do not fit

@@ -1,7 +1,22 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { AREAS, CLOSED_BY, FROM_OUTSIDE, OWN, SECRET, SPELLED, appFiles, type Area } from "./fixtures/doors-app";
+import { pathToFileURL } from "node:url";
+import {
+  AREAS,
+  CLOSED_BY,
+  FROM_OUTSIDE,
+  OWN,
+  PACKAGE_CLOSED_BY,
+  PACKAGE_DOORS,
+  PACKAGE_OWN,
+  SECRET,
+  SPELLED,
+  appFiles,
+  appFilesWithPackages,
+  type Area,
+  type PackageDoor,
+} from "./fixtures/doors-app";
 
 // Every door of the render service, asked by a visitor who may not come in.
 //
@@ -46,6 +61,15 @@ async function launch(files: Record<string, string>, goCover?: { covers: string[
     writeFileSync(join(dir, file), text);
   }
   const env = { ...process.env, BORGO_RELOAD: "1", BORGO_HOST: "127.0.0.1", DOORS_LOG: log };
+  // an app with packages: what it takes of them, as `borgo packages accept` writes it
+  if (files["packages.ts"]) {
+    const lock = pathToFileURL(join(import.meta.dir, "../src/packages-lock.ts")).href;
+    const accepted = Bun.spawnSync([process.execPath, "-e", `const { acceptPackages } = await import(${JSON.stringify(lock)}); await acceptPackages();`], { cwd: dir, env, stdout: "pipe", stderr: "pipe", timeout: 120_000 });
+    if (accepted.exitCode !== 0) {
+      rmSync(dir, { recursive: true, force: true });
+      throw new Error(`the packages of the doors app were not accepted:\n${accepted.stdout.toString()}\n${accepted.stderr.toString()}`);
+    }
+  }
   // what borgogen writes of api/middleware.go's matcher, for an app whose
   // Go half is not built here: the render service, which builds the pages
   // as it starts, reads it at boot
@@ -315,6 +339,177 @@ describe.skipIf(!able)("no door of the render service opens for a visitor who ma
     }
     expect(said).not.toContain(SECRET);
   }, 420_000);
+});
+
+// --- packages behind the doors ----------------------------------------------------------
+//
+// The same app with a package mounted inside each closed subtree - under a
+// layout's guard that redirects, one that throws, a layout's loader that
+// redirects, a matcher of middleware.ts, one of api/middleware.go, and a
+// guard of a layout in a route group - once inside the app's layout and once
+// with a layout of its own. A package's page, its layout, its action, its
+// card, its kept page and its exported page are behind the door the
+// subtree's own pages are behind.
+//
+// Under pages/[lang] there is no door to ask: a mount an app's [lang] layout
+// stands above does not build (BORGO_E9018, test/packages-security.test.ts).
+
+describe.skipIf(!able)("a package mounted inside a closed subtree is behind the same door", () => {
+  let app: Launched | null = null;
+  let asked = 0;
+  const lines = () => (app && existsSync(app.log) ? readFileSync(app.log, "utf8").split("\n").filter(Boolean) : []);
+
+  async function ask(path: string, init: { method?: string; cookie?: boolean; headers?: Record<string, string>; body?: URLSearchParams } = {}) {
+    const before = lines().length;
+    const res = await fetch(`${app!.base}${path}`, {
+      method: init.method ?? "GET",
+      redirect: "manual",
+      headers: { "X-Borgo-Internal": app!.key, ...(init.cookie ? { Cookie: "user=ada" } : {}), ...(init.headers ?? {}) },
+      ...(init.body ? { body: init.body } : {}),
+      signal: AbortSignal.timeout(20_000),
+    });
+    const body = Buffer.from(await res.arrayBuffer()).toString("latin1");
+    const head = [...res.headers].map(([name, value]) => `${name}: ${value}`).join("\n");
+    asked++;
+    return { status: res.status, body, head, type: res.headers.get("content-type") ?? "", ran: lines().slice(before) };
+  }
+  // what may run behind a layout's loader that redirects is what runs there
+  // for the app's own pages: the loaders of the same route have started
+  // ("No waterfall"), and what they return is answered to nobody. Never an action
+  const behind = (door: PackageDoor) => (line: string) => {
+    if (!line.startsWith(`${door.id}.`)) return false;
+    if (door.area === "kl" && line !== `${door.id}.action`) return false;
+    return true;
+  };
+  async function closed(what: string, door: PackageDoor, path: string, init: Parameters<typeof ask>[1] = {}) {
+    const answer = await ask(path, init);
+    expect({ door: what, path, ran: answer.ran.filter(behind(door)) }).toEqual({ door: what, path, ran: [] });
+    expect({ door: what, path, leaked: answer.body.includes(SECRET) || answer.head.includes(SECRET) }).toEqual({ door: what, path, leaked: false });
+    return answer;
+  }
+
+  beforeAll(async () => {
+    if (able) app = await launch(appFilesWithPackages(), { covers: ["/w/*", "/kw/*"] });
+  }, 300_000);
+  afterAll(async () => {
+    app?.proc.kill();
+    await app?.proc.exited;
+    if (app) rmSync(app.dir, { recursive: true, force: true });
+  });
+
+  test("what the app accepted says which of its layouts each package is behind", () => {
+    const lock = JSON.parse(readFileSync(join(app!.dir, "packages.lock.json"), "utf8")) as { packages: Record<string, { behind: string[]; layout: string; mount: string }> };
+    for (const door of PACKAGE_DOORS) {
+      const dir = door.area === "kq" ? "(priv)/kq" : door.area;
+      expect([door.id, lock.packages[`door-${door.id}`]!.behind, lock.packages[`door-${door.id}`]!.layout]).toEqual([door.id, [`pages/${dir}/_layout.tsx`], door.mode === "a" ? "app" : "own"]);
+    }
+  });
+
+  test("the doors are doors: with the cookie the package's page is shown, its layout runs, its action runs", async () => {
+    for (const door of PACKAGE_DOORS.filter((one) => PACKAGE_OWN.includes(one.area))) {
+      const document = await ask(`${door.mount}/7`, { cookie: true });
+      expect([door.id, document.status, document.body.includes(`${SECRET} of ${door.id}.page`), [...document.ran].sort()]).toEqual([door.id, 200, true, [`${door.id}.layout`, `${door.id}.page`]]);
+      const props = await ask(`${door.mount}/7?__borgo=props`, { cookie: true });
+      expect([door.id, props.status, props.ran.includes(`${door.id}.page`)]).toEqual([door.id, 200, true]);
+      const action = await ask(`${door.mount}/7`, { cookie: true, method: "POST", body: new URLSearchParams({ name: "x" }) });
+      expect([door.id, action.ran.includes(`${door.id}.action`)]).toEqual([door.id, true]);
+      const index = await ask(door.mount, { cookie: true });
+      expect([door.id, index.status, index.body.includes(`${SECRET} of ${door.id}.index`)]).toEqual([door.id, 200, true]);
+    }
+  });
+
+  for (const door of PACKAGE_DOORS.filter((one) => PACKAGE_OWN.includes(one.area))) {
+    test(`a package ${door.mode === "a" ? "inside the app's layout" : "with a layout of its own"}, behind ${PACKAGE_CLOSED_BY[door.area]}: every door`, async () => {
+      const page = `${door.mount}/7`;
+      for (const path of [page, door.mount, `${door.mount}/`, `${page}/`, `${door.mount}/%37`, `${page}?x=1`, `${door.mount}/kept`, `${door.mount}/frozen`]) {
+        const document = await closed("document", door, path);
+        expect([path, document.status === 200 && document.body.includes("<h1>")]).toEqual([path, false]);
+        await closed("HEAD", door, path, { method: "HEAD" });
+        const sep = path.includes("?") ? "&" : "?";
+        await closed("props", door, `${path}${sep}__borgo=props`);
+        await closed("props, with another __borgo first", door, `${path}${sep}__borgo=props&__borgo=x`);
+        await closed("props ahead", door, `${path}${sep}__borgo=props`, { headers: { "X-Borgo-Prefetch": "1" } });
+        await closed("props as json", door, `${path}${sep}__borgo=props`, { headers: { Accept: "application/json" } });
+      }
+      const form = () => new URLSearchParams({ name: "x" });
+      for (const path of [page, `${page}?/default`, `${page}?/save`, `${page}?__borgo=props`, `${page}/`]) {
+        await closed("action", door, path, { method: "POST", body: form() });
+        await closed("action, enhanced", door, path, { method: "POST", body: form(), headers: { Accept: "application/json", "X-Borgo-Action": "1" } });
+      }
+      for (const method of ["PUT", "PATCH", "DELETE"]) await closed(`action by ${method}`, door, page, { method, body: form() });
+      for (const path of [`/og${door.mount}/7.png`, `/og${door.mount}.png`, `/og${door.mount}/%37.png`, `/og${door.mount}/7.png?x=1`]) {
+        const card = await closed("card", door, path);
+        expect([path, card.status === 200 && card.type === "image/png"]).toEqual([path, false]);
+      }
+      for (const path of [`${door.mount}/none/such`, `${page}/more`, `${door.mount}/none/such?__borgo=props`, `${door.mount}/_layout`, `${door.mount}/../${door.mode}/7`]) await closed("no page", door, path);
+      // a navigation that says it comes from a page with interceptors, from the subtree, from the package itself
+      for (const from of ["/pub", "/shelf", `/${door.area}`, door.mount, page, "/", "//evil.test/pub", `/pub/../${door.area}`]) {
+        const into = await closed("intercepted into", door, `${page}?__borgo=props&__borgo_from=${encodeURIComponent(from)}`);
+        expect([from, into.body.includes('"slot"')]).toEqual([from, false]);
+        await closed("intercepted document", door, `${page}?__borgo_from=${encodeURIComponent(from)}`);
+      }
+      for (const from of [door.mount, page, `${door.mount}/`]) await closed("intercepted out of", door, `/open/1?__borgo=props&__borgo_from=${encodeURIComponent(from)}`);
+    });
+  }
+
+  test("a kept page of a package, shown once to who may see it, is not then shown to who may not", async () => {
+    for (const door of PACKAGE_DOORS.filter((one) => PACKAGE_OWN.includes(one.area))) {
+      for (let i = 0; i < 2; i++) {
+        const shown = await ask(`${door.mount}/kept`, { cookie: true });
+        expect([door.id, shown.status, shown.body.includes(`${SECRET} of ${door.id}.kept`)]).toEqual([door.id, 200, true]);
+      }
+      await closed("kept page", door, `${door.mount}/kept`);
+      await closed("kept page, props", door, `${door.mount}/kept?__borgo=props`);
+    }
+  });
+
+  test("the packages api/middleware.go closes have no card here", async () => {
+    for (const door of PACKAGE_DOORS.filter((one) => one.area === "kw")) {
+      for (const path of [`/og${door.mount}/7.png`, `/og${door.mount}.png`]) {
+        const card = await closed("card", door, path);
+        expect([path, card.status === 200 && card.type === "image/png"]).toEqual([path, false]);
+      }
+    }
+  });
+
+  test("the matrix was asked whole", () => {
+    const own = PACKAGE_DOORS.filter((one) => PACKAGE_OWN.includes(one.area)).length;
+    // counted, so that a door taken out of the matrix is a line of a diff
+    expect(own).toBe(10);
+    expect(asked).toBe(own * 4 + own * (8 * 6 + 5 * 2 + 3 + 4 + 5 + 8 * 2 + 3) + own * 4 + 2 * 2);
+  });
+
+  test("borgo export writes no file of a package's page behind a door", async () => {
+    app!.proc.kill();
+    await app!.proc.exited;
+    const { dir, log } = app!;
+    const repo = join(import.meta.dir, "../../..");
+    cpSync(join(repo, "e2e/fixtures/authz-doors/api"), join(dir, "api"), { recursive: true });
+    for (const file of ["go.mod", "main.go"]) cpSync(join(repo, "e2e/fixtures/authz-doors", file), join(dir, file));
+    cpSync(join(repo, "go.sum"), join(dir, "go.sum"));
+    const env = { ...process.env, BORGO_RELOAD: "1", BORGO_HOST: "127.0.0.1", DOORS_LOG: log };
+    const tidy = Bun.spawnSync(["go", "mod", "tidy"], { cwd: dir, env, stdout: "pipe", stderr: "pipe", timeout: 120_000 });
+    expect([tidy.exitCode, tidy.stderr.toString()]).toEqual([0, expect.any(String)]);
+    writeFileSync(log, "");
+    const run = Bun.spawnSync([process.execPath, CLI, "export"], { cwd: dir, env, stdout: "pipe", stderr: "pipe", timeout: 300_000 });
+    const said = run.stdout.toString() + run.stderr.toString();
+    for (const door of PACKAGE_DOORS) {
+      if (door.area === "kl") {
+        // a layout's loader that redirects is asked, and its answer is no page: the export fails on it, by name
+        expect(said).toMatch(new RegExp(`${door.mount}/frozen\\s+responded 30\\d`));
+        continue;
+      }
+      expect([door.id, lines().filter((line) => line.startsWith(`${door.id}.`))]).toEqual([door.id, []]);
+      expect(said).toMatch(new RegExp(`${door.mount}/frozen\\s[^\\n]*skipped`));
+    }
+    expect(run.exitCode).toBe(1);
+    expect(existsSync(join(dir, "dist/site"))).toBe(false);
+    for (const file of new Bun.Glob("**/*.html").scanSync({ cwd: dir, onlyFiles: true, dot: true })) {
+      if (file.replaceAll("\\", "/").startsWith("node_modules/")) continue;
+      expect([file, readFileSync(join(dir, file), "utf8").includes(SECRET)]).toEqual([file, false]);
+    }
+    expect(said).not.toContain(SECRET);
+  }, 480_000);
 });
 
 // --- under pages/[lang] ----------------------------------------------------------------

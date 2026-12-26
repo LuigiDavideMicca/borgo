@@ -483,6 +483,29 @@ New in 1.4. See [scheduled jobs](cron.md).
 | `cron.SchemaPostgres`, `cron.SchemaSQLite` | The `borgo_cron` table, for a migration of the app's own. | stable |
 | `/metrics`: `borgo_cron_runs_total{name,result}`, `borgo_cron_skipped_total{name,reason}`, `borgo_cron_running`, `borgo_cron_last_success_timestamp_seconds`, `borgo_cron_last_duration_seconds`, `borgo_cron_next_run_timestamp_seconds` | Written when a job has been started in the process. | stable |
 
+### Packages: `Under` and the `Mounter`
+
+New in 2.0, provisional. See [packages](packages.md#the-go-half).
+
+| Symbol | What it is for | Stability |
+| --- | --- | --- |
+| `Under(prefix string) *Mounter` | The place an app gives a package: a plain path under `/api`. Called in `main`, before `Serve`, and handed straight to the package's `Mount`. Panics on a prefix that is not one, or that is inside another package's. | provisional |
+| `(*Mounter).Package(name)` | The package says its name, first. | provisional |
+| `(*Mounter).Handle(pattern, h)` | A route under the prefix: `"GET /stats"`. Typed through the bridge and listed with the package's name. | provisional |
+| `(*Mounter).HandleExport(name, h)` | A Go function the package's own pages call, under `<package>.<name>`. | provisional |
+| `Export0(fn)`, `Export1(fn)`, `Export2(fn)`, `Export3(fn)` | An `ExportHandler` from a function of zero to three arguments, `func(ctx, ...) (R, error)`: handed to `HandleExport`, it is typed in `.borgo/go.ts` as `go.<package>.<name>`. | provisional |
+| `(*Mounter).Middleware(mw)` | Middleware in front of the package's own routes and nothing else. | provisional |
+| `(*Mounter).Migrations(fsys)` | The package's `.sql` files, handed to the app through `PackageMigrations`. | provisional |
+| `(*Mounter).Kind(kind) string`, `(*Mounter).Jobs(q, kinds...)` | Job kinds registered as `<package>.<kind>` on the queue the app gave. | provisional |
+| `(*Mounter).Cron(spec, name, run) *cron.Job` | `Cron` for a package: the job is `<package>.<name>`. | provisional |
+| `(*Mounter).Command(name, run PackageCommandFunc)` | A command: `borgo <package> <name>`. | provisional |
+| `(*Mounter).Ready(check)` | `Ready` under the package's name. | provisional |
+| `MountedPackages() []MountedPackage` | Every package the app mounted and what each added. | provisional |
+| `PackageMigrations() []migrate.Source` | The migrations the mounted packages handed over, for `migrate.Migrator.Sources`, each with the hash of the files the build read. | provisional |
+| `PackageCommand(ctx, args, out) (code int, ran bool)` | Runs `package <name> <command>` when `args` ask for it; `main` calls it before `Serve`. | provisional |
+| `PackageCommandFunc`, `MountedPackage`, `Mounter` | The types of the above. | provisional |
+| `migrate.Source{Name, FS, Digest}`, `migrate.Migrator.Sources`, `migrate.ErrSource`, `migrate.Removed`, `migrate.TablePrefix(name)`, `migrate.Tables(fsys, dialect)`, `migrate.Digest(fsys)` | In package `migrate`: the migrations of mounted packages, run after the app's and recorded as `<name>/<file>`. A file is taken only when it is of the [grammar of a package's migrations](packages.md#migrations) - definitions of tables and indexes named `<name>_...` - and, when `Digest` is set, only when the files read are the ones the build hashed. | provisional |
+
 ### Migrations: package `migrate`
 
 `github.com/LuigiDavideMicca/borgo/migrate`, new in 1.4. See [migrations](migrate.md).
@@ -508,13 +531,14 @@ New in 1.4. See [scheduled jobs](cron.md).
 
 ## TypeScript: `borgo-framework`
 
-`packages/borgo/package.json` declares six importable entry points — the root, `/internal`, `/router`, `/runtime`, `/refresh-runtime` and `/testing` — plus `./package.json`. Only the root is intended for application code, and `/testing` for an app's tests ([testing your app](testing.md)); the others exist because generated code has to import from somewhere, and their names say so.
+`packages/borgo/package.json` declares seven importable entry points — the root, `/internal`, `/router`, `/runtime`, `/refresh-runtime`, `/testing` and `/tailwind` — plus `./package.json`. Only the root is intended for application code, and `/testing` for an app's tests ([testing your app](testing.md)); the others exist because generated code has to import from somewhere, and their names say so.
 
 ### `borgo-framework` — values
 
 | Export | What it is for | Stability |
 | --- | --- | --- |
 | `redirect(to: string, status = 303)` | Builds a redirect `Response` for a loader, an action or `middleware.ts`. | stable |
+| `definePackages(list, choices?)`, `definePackage(record)` | New in 2.0. [Packages](packages.md): the list `packages.ts` exports by default, in the order it applies, with what the app says of each (`under`, `over`); and the record of one package, copied, checked field by field and frozen. What the app accepts of its packages is a file, [`packages.lock.json`](packages.md#what-the-app-accepts), written by `borgo packages accept`. | provisional |
 | `revalidate` (an export of `pages/_404.tsx`) | New in 1.4.1. The 404 page says its answer is the same for everybody: the front keeps one copy per site, language and theme and answers every address no route claims with it, status 404, without a render. Absent, the page is rendered for each request ([a 404 page kept for everybody](pages-and-routing.md#a-404-page-kept-for-everybody)). | stable |
 | `cacheQuery` (a page export) | New in 1.4.1. With `revalidate`: the names of the query the page reads, `["page", "sort"]`, or `[]` for none. The shared copy is keyed on those and rendered with those alone; any other parameter a client appends is ignored. Absent, the query as sent is the key, and a page keeps 16 copies of its queries ([cached pages](pages-and-routing.md#cached-pages)). | stable |
 | `languages` (a page export) | New in 1.2. With `revalidate`: the language tags a cached page is written in. One shared copy is kept for each, chosen from the visitor's `Accept-Language` and rendered with that header set to that copy's tag. | stable |
@@ -571,6 +595,7 @@ New in 1.4. See [scheduled jobs](cron.md).
 | `defineSites(config)` | New in 1.4. Declares, in `sites.ts`, [the sites one process serves](sites.md): `{ default?, sites: { [id]: { origin, hosts?, data?, analytics? } } }`. Refuses a name of two sites, an origin of two, hosts without the origin's own, data JSON does not carry as it is and an analytics attribute that is not `data-*`, `crossorigin`, `referrerpolicy` or `integrity`, where it is written; the build checks it again. Returns the table, browser-safe, with `get(id)`. | stable |
 | `useSite<D>(): Site<D>` | New in 1.4. A React hook, in an app with `sites.ts`: `{ id, origin, data }` of the site the page is served for, on the server and in the browser, in a page, a layout and an island. Throws in an app without `sites.ts`. | stable |
 | `ThemeToggle` | New in 1.4. A React component, in an app with `theme.ts`: a form of three buttons, `light`, `dark` and `system`, and one for each of `theme.ts`'s `themes`, the one in use `aria-pressed`. Without JavaScript it posts to `/_theme`; hydrated, it calls `setTheme` and posts nothing. Props: `labels?`, `label?`, `back?`, `className?` ([changing it](theme.md#changing-it)). | stable |
+| `PackagesAdmin` | New in 2.0. A React component: the entries [packages](packages.md#entries-in-the-apps-conventions) add to an admin, as a `<nav>` of links - `<PackagesAdmin entries={admin} roles={user.roles} />`, with `admin` imported from `.borgo/admin.gen`, the list the build writes from `packages.ts`. An entry that asks for a `role` is drawn for a visitor whose `roles` (a name or a list) hold it; without `roles`, only the entries that ask for none. An `href` that is not a path of the app is never drawn, and nothing is drawn when no entry is left. Leaving an entry out hides a link and closes nothing: the page behind it is closed by the guard above its address. `className`, and `label` for the accessible name (`"Packages"`). |
 | `defineEnv(schema, runtimeEnv?)` | Declares the app's [typed environment](environment.md) in `env.ts`: validated before the server binds, typed at the call site, client values allowlisted into the bundle by the `BORGO_PUBLIC_` prefix. | stable |
 | `onClientError(handler: (error: unknown, info: unknown) => void)` | Registers the handler that is told of a failure React meets in the browser on a hydrated page: a page that threw while rendering and was caught by its boundary, an error nothing caught, an error React recovered from. One handler; a second call replaces the first. A handler that throws is ignored. | stable |
 | `defineClient(config)` | New in 1.4. Declares, in `client.config.ts`, how the build bundles the [client entries](client-entries.md) of `client/`: `{ plugins?, define?, shared?, islands? }`, Bun bundler plugins run on `client/` and what it imports and never on a page, identifiers replaced by the code each value spells, and since 1.4.1 `shared`, the packages and the modules of the app (`"./widgets/store.ts"`) the entries and the pages' bundle load as [one module](client-entries.md#one-module-for-the-islands-and-the-entries-shared), and `islands: true`, which runs the plugins on [what the islands import](client-entries.md#a-component-of-another-framework-in-an-island-islands) too. Refuses another key, a plugin without a `name` and a `setup`, a value that is not a string, a name starting with `__BORGO_`, and any value of the environment - `process.env.*`, `Bun.env.*`, `import.meta.env.*` - which a define would freeze into a public file, where it is written. | stable |
@@ -581,6 +606,7 @@ New in 1.4. See [scheduled jobs](cron.md).
 
 | Export | What it is for | Stability |
 | --- | --- | --- |
+| `PackageRecord`, `Packages`, `PackagePages`, `PackageHeadTag`, `PackageAcceptance`, `PackageCollection`, `PackageAdminEntry`, `PackageDevPanel`, `PackageCommand` | New in 2.0. The shapes of [a package's record](packages.md#writing-a-package). | provisional |
 | `ApiRoutes` | Empty interface the generated `.borgo/api-types.d.ts` augments with one entry per Go route. The seam of the typed bridge. | stable |
 | `PageRoutes` | New in 1.4. Empty interface the generated `.borgo/page-routes.d.ts` augments with one key per address the router answers, `"/blog/[slug]": true`. What `href` is typed by. | stable |
 | `AppTheme` | New in 1.6. Empty interface the generated `.borgo/page-routes.d.ts` augments with the names of `theme.ts`'s `themes` and the values of its `axes`. What `Theme`, `useTheme` and `setTheme` are typed by. | stable |
@@ -620,6 +646,7 @@ New in 1.4. See [scheduled jobs](cron.md).
 | `HeadContext` | `{ layouts }`, the second argument of a `head` function: what the layouts around the page loaded, outermost first, `null` for a layout without a loader. New in 1.3: `t`, over the messages the page ships, and in an app with `i18n.ts` `lang`, and `alternates` for a page under `pages/[lang]/`. New in 1.4: `site`, in an app with `sites.ts`, and `origin`, the origin the app's addresses are written under - the site's, else `i18n.ts`'s, else `BORGO_ORIGIN`'s; left out when none names one, and never read from a request ([the origin of a page](pages-and-routing.md#the-origin-of-a-page)). | stable |
 | `PwaConfig`, `InstallWay` | New in 1.6. What `definePwa` takes and returns, and the `way` of `useInstall`. | stable |
 | `Theme`, `ThemeConfig`, `ThemeSettings`, `ThemeToggleProps` | New in 1.4. `"light" \| "dark" \| "system"`, what `defineTheme` takes and returns, and the props of `ThemeToggle`. | stable |
+| `PackagesAdminProps`, `PackagesAdminEntry` | New in 2.0. The props of `PackagesAdmin`, and one entry of the generated list: `{ package, label, href, role? }`. |
 | `I18n`, `I18nConfig`, `Pathnames` | New in 1.3. What `defineI18n` takes and returns. | stable |
 | `Translate`, `Messages`, `TranslationValues`, `RichValues` | New in 1.3. The type of `t`, of a language's file, and of the values `t` and `t.rich` fill a message with. | stable |
 | `ClientConfig`, `ClientPlugin` | New in 1.4. What `defineClient` takes, and a plugin of it: `{ name, setup(build) }`, the shape of a Bun bundler plugin. | stable |
@@ -709,6 +736,12 @@ Everything the generated client entries need and nothing an application should w
 | Export | What it is for | Stability |
 | --- | --- | --- |
 | `default` | Re-export of `react-refresh/runtime`, so the generated dev entry resolves it through borgo wherever the package manager put it. | internal |
+
+### `borgo-framework/tailwind`
+
+| Export | What it is for | Stability |
+| --- | --- | --- |
+| `default tailwind(options?: { sources?: string[] })` | New in 2.0. [Tailwind as a package](packages.md#tailwind): the record to list in `packages.ts`. Compiles `style.css` with the app's own `@tailwindcss/postcss`. | provisional |
 
 ### `borgo-framework/package.json`
 
@@ -870,7 +903,8 @@ Run from an app root — the directory holding `pages/`.
 | `borgo docs [words]` | New in 2.0. Prints the folder the package carries its docs in, `node_modules/borgo-framework/docs/`, and lists the pages; with words, the headings that hold all of them, by file and line. Exits `1` when no heading matches. | stable |
 | `borgo routes` | New in 2.0. Prints the pages, the Go routes and the entries of `client/` from what the last build wrote: file, how each is served, layouts, guards and the client JavaScript a visit downloads. Builds nothing; exits `1` without a route table. `--json` prints [the report](dev-experience.md#the-json-report). | stable |
 | `borgo upgrade` | New in 2.0. Prints what a release asks of the app, by file and line; `--write` makes the edits that are mechanical, `--check` exits `1` while anything is pending, `--json` prints [the report](dev-experience.md#borgo-upgrade), `--to <version>` names the release, `--confirm <step>` records what no file can show. Installs and migrates nothing. | stable |
-| `borgo mcp` | New in 2.0. A Model Context Protocol server over stdio with six read-only tools: `routes`, `errors`, `doctor`, `check`, `docs_search`, `upgrade_plan`. No listener, no dependency. See [dev experience](dev-experience.md#borgo-mcp). | stable: the tools' names and arguments; each answer is its command's JSON |
+| `borgo mcp` | New in 2.0. A Model Context Protocol server over stdio with seven read-only tools: `routes`, `packages`, `errors`, `doctor`, `check`, `docs_search`, `upgrade_plan`. No listener, no dependency. See [dev experience](dev-experience.md#borgo-mcp). | stable: the tools' names and arguments; each answer is its command's JSON |
+| `borgo <package> <command>` | New in 2.0. Runs a command of a package the app lists in `packages.ts` or mounts in `main.go`: a TypeScript one in this process, a Go one in the app's binary. An unknown command exits `2` with the list. See [packages](packages.md#commands). | provisional |
 | `borgo` / `borgo --help` / `-h` / `--version` / `-v` | Banner and usage; exits 0. An unknown command exits 1. | stable |
 
 | Flag | Applies to | What it does | Stability |
@@ -923,6 +957,8 @@ These are as much a public API as any function: an app depends on them, and chan
 | `pages/**/[...name].tsx`, `pages/**/[[...name]].tsx` | New in 1.3. Catch-all routes, the last segment only: one segment or more, and any number, as a `string[]`. Tried after every route without one ([catch-all routes](pages-and-routing.md#catch-all-routes)). | stable |
 | `i18n.ts`, `pages/[lang]/**` | New in 1.3. With `i18n.ts` exporting `i18n = defineI18n(...)`, every page under `pages/[lang]/` is routed once per language at its translated address, fixed to that language. Without `i18n.ts`, `[lang]` is a param like any other. New in 1.4: with `localePrefix: "never"`, `pages/[lang]/` is refused and every page is in the language chosen for its request; with `detect`, an address no page answers and no language names is answered `307` to the same page in the visitor's language. | stable |
 | `redirects.ts` | New in 1.3. Exports `redirects = defineRedirects([...])`, run at build from the app root and checked against the pages: the go front answers each entry before the page cache and the render service; `borgo export` writes it as `dist/site/_redirects` ([redirects](pages-and-routing.md#redirects)). New in 1.4: may export `hosts = defineHosts(...)`, the names the front sends to another origin ([hosts](pages-and-routing.md#hosts)), and `trailingSlash`, `"never"` (the default) or `"always"` ([the trailing slash](pages-and-routing.md#the-trailing-slash)); a file must export at least one of the three. | stable |
+| `packages.ts` | New in 2.0. Its default export, made by `definePackages`, is the list of the app's [packages](packages.md) in the order they apply: read at build and by `borgo dev`, `doctor`, `routes`. Writes `.borgo/packages.json`, `.borgo/admin.gen.ts`, `.borgo/packages/<name>/*.d.ts` and a marked block of `AGENTS.md`. | provisional |
+| `packages.lock.json` | New in 2.0. Written by `borgo packages accept`, at the app root, and committed: what the app accepts of each [package](packages.md#what-the-app-accepts) it lists - mount, layout, pages, the layouts they are behind, policy, head tags, settings, commands and the Go half. Every build compares it exactly with what the packages add. | provisional |
 | `fonts.ts` | New in 1.3. Each export made by `defineFont` is a family: run at build from the app root, its files copied to `public/assets` under content-hashed names and served immutable, its `@font-face` rules and a fallback face fitted to its metrics written to `fonts-<hash>.css`, and that stylesheet and the preloads linked before the `</head>` of every document, `borgo export`'s included ([fonts](fonts.md)). Since 2.0 a `.ttf`, `.otf` or `.woff` is written as a woff2 and a file with a `subset` is cut to it, both kept in `.borgo/cache/fonts`, and a family of several weights or styles has a fallback face for each. | stable |
 | `fonts.lock.json` | New in 2.0. Written by `borgo font add --url`, at the app root, and committed: `{ version: 1, files: { "<path>": { url, sha256, size } } }`, the bytes of each file downloaded from an address. Every build checks a file it names against its sum and stops on another ([a font from an address](fonts.md#a-font-from-an-address)). | stable |
 | `images/` | New in 1.3. The app's images, imported where they are shown (`import hero from "@/images/hero.jpg"`): every `.jpg`, `.jpeg`, `.png`, `.webp` and `.avif` under it is made by the build, with the app's `sharp` dev dependency or, without it, by Bun (1.7, no AVIF), at the widths of `images.ts`, 64 to 2560 by default, in AVIF, WebP and its own kind, turned by its EXIF orientation and stripped of its metadata, into `public/assets` under content-hashed names, served immutable; the sizes are kept in `.borgo/cache/images`. An image imported from anywhere else stops the build ([images](images.md)). Since 2.0 a `.gif` under it is made too, and an animated GIF or WebP as an animated WebP and a GIF with its first frame still ([an image that moves](images.md#an-image-that-moves)); a `.gif` the build cannot make is a warning, not a failure. | stable |
@@ -983,6 +1019,7 @@ These are as much a public API as any function: an app depends on them, and chan
 | `//borgo:route METHOD /path` | Mounts the following package-level handler. Must be the function's doc comment, no space after `//`, and the handler must be `func(http.ResponseWriter, *http.Request)` with no type parameters. | stable |
 | `//borgo:route POST /path cross-site` | New in 1.6. The same, mounted with `borgo.HandleCrossSite`. | stable |
 | `//borgo:type <GoType> <TSType>` | Overrides the TypeScript type generated for a named Go type. May sit anywhere in the `api` package. | stable |
+| `//borgo:package name` | New in 2.0. In the doc comment of the function a [package](packages.md#writing-a-package) is mounted by: the package's name, which borgogen reads through `pkg.Mount(borgo.Under("/api/name"), options)` in `main.go` to type and list the package's routes. Writes `.borgo/api-packages.json`. | provisional |
 | `//borgo:type <GoType>@<file.go>:<line> <TSType>` | The same, aimed at one specific declaration — for when a bare name is ambiguous. | stable |
 | `//borgo:export` | Makes the following package-level function callable from the render service as `go.<name>` in `.borgo/go.ts`. It must be exported, not generic, not variadic, take a `context.Context` first, return `(T, error)` or `error`, and use types that cross as JSON; borgogen refuses anything else with the file and line. | stable |
 | `//borgo:topic <pattern>` | Names the shape of a computed topic on the `borgo.Push` or `borgo.PushEach` call below it, or on the line the call starts on, one call per directive: literal text and `{name}` placeholders, no `/`, `,` or whitespace, at most 128 characters of literal text. The event lands in `WsEvents` as a template-literal key the client narrows on. On a literal topic, on no call, claimed twice, with a computed event, malformed, or colliding with another key of the same event on a different payload: the run fails naming the line. | stable |

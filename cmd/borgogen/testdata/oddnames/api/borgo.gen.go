@@ -8,6 +8,7 @@ import (
 )
 
 func init() {
+	borgo.ExpectMounted("github.com/LuigiDavideMicca/borgo")
 	borgo.Handle("GET /api/first", first)
 	borgo.Handle("GET /api/holder", holder)
 	borgo.Handle("GET /api/second", second)

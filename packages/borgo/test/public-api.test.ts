@@ -113,6 +113,11 @@ const ROOT_VALUES = [
   // 2.0: a list walked a page at a time, as the api writes a borgo.Page
   "pageItems",
   "pages",
+  // 2.0: packages.ts, the list of the app's packages, and a package's record
+  // (what the app accepts of one is a file, packages.lock.json: no export)
+  "PackagesAdmin",
+  "definePackage",
+  "definePackages",
 ].sort();
 
 const INTERNAL_VALUES = [
