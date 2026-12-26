@@ -103,6 +103,7 @@ type progressWriter struct {
 	// decided at the first commit: an event stream keeps its own deadlines
 	decided, stream bool
 	taken           bool // the connection was taken: hijack.go
+	kernelPiece     bool // a whole piece of a file went to the kernel: hijack.go sendPiece
 }
 
 func (p *progressWriter) progress() {

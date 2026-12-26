@@ -719,10 +719,63 @@ func (p *progressWriter) take(t *taking) (net.Conn, *bufio.ReadWriter, error) {
 }
 
 // progressPiece is how much of a file goes to the kernel between two moves
-// of the write deadline: what one Write of a copied download carried, so the
-// reader that was slow enough to be cut and the one that was not are the
-// same two as before the kernel's copy
+// of the write deadline: what one Write of a copied download carried. The
+// reader that is cut is the one that leaves a piece waiting for a whole
+// write timeout, and sendPiece is what makes that true on Linux
 const progressPiece = proxyBufferSize
+
+// progressTick is how often a piece that waits is offered to the kernel
+// again: a sixteenth of the write timeout, between these two
+const (
+	progressTickMin = 10 * time.Millisecond
+	progressTickMax = 250 * time.Millisecond
+)
+
+// where a piece that waits is offered again: sendPiece
+var pieceIsOfferedAgain = runtime.GOOS == "linux"
+
+func progressTick(timeout time.Duration) time.Duration {
+	return min(max(timeout/16, progressTickMin), progressTickMax)
+}
+
+// sendPiece hands one piece to the kernel and gives it the write timeout to
+// be taken whole, as progress() gives one Write. What differs is the wait:
+// Linux wakes a writer that waits on a full send queue only when a third of
+// the queue has gone (measured: at 66-70% of SO_SNDBUF, which was 2.6 MB on
+// loopback), while it takes more bytes as soon as anything has. A reader
+// that kept reading, slower than a third of the queue a timeout, had its
+// piece wait for a wake that came too late and was cut as if it had
+// stopped. So the piece is offered again every tick, on a deadline of a
+// tick, until it is in or its timeout is over: no option is set on the
+// socket, and the reader that takes less than a piece in a timeout is cut
+// as before.
+//
+// Only once a whole piece of this response went down: until then the
+// header may still be in net/http's buffer, and a deadline that ended
+// there leaves that writer broken - nothing is sent after it.
+//
+// And on Linux alone, where the late wake is and where sendfile says
+// exactly how many bytes it took before the deadline. On Windows a
+// TransmitFile that a deadline cancels does not: offered again, a download
+// came out short (seen in the test of the slow reader)
+func (p *progressWriter) sendPiece(below io.ReaderFrom, file *os.File, piece int64) (int64, error) {
+	if p.stream || !p.kernelPiece || !pieceIsOfferedAgain {
+		return below.ReadFrom(&io.LimitedReader{R: file, N: piece})
+	}
+	end := time.Now().Add(p.timeout)
+	tick := progressTick(p.timeout)
+	var sent int64
+	for {
+		p.rc.SetWriteDeadline(time.Now().Add(min(tick, time.Until(end))))
+		// a limit of its own each time: the writer underneath recognises a
+		// file, or one limit over a file, and nothing deeper
+		n, err := below.ReadFrom(&io.LimitedReader{R: file, N: piece - sent})
+		sent += n
+		if err == nil || sent >= piece || !errors.Is(err, os.ErrDeadlineExceeded) || !time.Now().Before(end) {
+			return sent, err
+		}
+	}
+}
 
 // ReadFrom sends a file in pieces, moving the write deadline before each as
 // Write does before every write. Anything that is not a file is copied
@@ -746,16 +799,18 @@ func (p *progressWriter) ReadFrom(src io.Reader) (int64, error) {
 			piece = min(piece, limit.N)
 		}
 		p.progress()
-		// a limit of its own each time: the writer underneath recognises a
-		// file, or one limit over a file, and nothing deeper
-		n, err := below.ReadFrom(&io.LimitedReader{R: file, N: piece})
+		n, err := p.sendPiece(below, file, piece)
 		sent += n
 		if limit != nil {
 			limit.N -= n
 		}
 		if err != nil || n < piece {
+			// what follows the file - the end of the response - has a
+			// whole timeout, not what was left of a tick
+			p.progress()
 			return sent, err
 		}
+		p.kernelPiece = true
 	}
 }
 

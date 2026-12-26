@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -392,5 +393,71 @@ func TestAnEmptyCopyLeavesTheResponseUncommitted(t *testing.T) {
 	})
 	if rec.Code != http.StatusInternalServerError {
 		t.Errorf("answered %d, want the recovery's 500", rec.Code)
+	}
+}
+
+// a reader that takes a little in every window is not one that keeps
+// reading: a piece that waits is offered to the kernel again every tick, and
+// it is still cut when a write timeout ends with the piece not taken. A KiB
+// every 50 ms is an eighth of a piece a timeout
+func TestAReaderThatTricklesIsCutOnTheKernelPath(t *testing.T) {
+	big := filepath.Join(t.TempDir(), "big.bin")
+	f, err := os.Create(big)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Truncate(64 << 20); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	ended := make(chan time.Duration, 1)
+	srv := httptest.NewUnstartedServer(observeRequests(nil, false, observation{}, progressDeadlines(Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		began := time.Now()
+		http.ServeFile(w, r, big)
+		ended <- time.Since(began)
+	})))))
+	srv.Config.WriteTimeout = 400 * time.Millisecond
+	srv.Start()
+	defer srv.Close()
+	conn, err := net.Dial("tcp", strings.TrimPrefix(srv.URL, "http://"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	io.WriteString(conn, "GET /big.bin HTTP/1.1\r\nHost: app.test\r\n\r\n")
+	var total atomic.Int64
+	go func() {
+		piece := make([]byte, 1024)
+		for {
+			n, err := conn.Read(piece)
+			total.Add(int64(n))
+			if err != nil {
+				return
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+	}()
+	select {
+	case took := <-ended:
+		if took > 5*time.Second {
+			t.Errorf("the trickling download was held %s", took)
+		}
+		if took < srv.Config.WriteTimeout {
+			t.Errorf("the download ended after %s, before one write timeout: the reader was not waited for", took)
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatalf("a reader that takes a KiB every 50 ms holds its download: %d bytes so far", total.Load())
+	}
+}
+
+func TestAPieceThatWaitsIsOfferedAgainBetweenTenMillisecondsAndAQuarterSecond(t *testing.T) {
+	for timeout, want := range map[time.Duration]time.Duration{
+		time.Minute:            250 * time.Millisecond,
+		400 * time.Millisecond: 25 * time.Millisecond,
+		20 * time.Millisecond:  10 * time.Millisecond,
+	} {
+		if got := progressTick(timeout); got != want {
+			t.Errorf("a write timeout of %s: a tick of %s, want %s", timeout, got, want)
+		}
 	}
 }
