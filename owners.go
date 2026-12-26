@@ -249,7 +249,8 @@ var buildMain = func() (module string, test bool) {
 
 // appModule is the module of the app: the main module the binary was built
 // from. ExpectMounted's argument is taken only by a binary that does not say
-// which module that is - it is the word of whoever called first.
+// which module that is - it is the word of whoever called first, and
+// PackageMigrations takes it only from a list that names a module.
 func appModule() string {
 	if module, _ := buildMain(); module != "" {
 		return module

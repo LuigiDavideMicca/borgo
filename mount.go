@@ -517,9 +517,12 @@ func MountedPackages() []MountedPackage {
 // Serve, for the same reason: this is as far as `migrate up` gets. One call
 // of ExpectMounted from outside the app's module - a package vouching for
 // files of its own - or for another module than the binary's, and no
-// package's migrations run [BORGO_E9077].
+// package's migrations run [BORGO_E9077]. In a binary that carries no build
+// information the module is the lists' own word, and one list that names
+// none stops them the same way.
 func PackageMigrations() []migrate.Source {
 	app := appModule()
+	built, test := buildMain()
 	owners.mu.Lock()
 	listed := owners.expected != nil
 	read := map[string]string{}
@@ -527,6 +530,15 @@ func PackageMigrations() []migrate.Source {
 	if listed {
 		lists := append([]expectedMounts{{app: owners.expected.app, packages: owners.expected.packages, by: owners.expectedBy}}, owners.alsoExpected...)
 		for _, list := range lists {
+			// a binary that does not say which module it was built from - one
+			// built outside module mode - has only the lists' word for who
+			// the app is, and a list that names no module is nobody's: a
+			// package's init runs before the app's generated one. Closed,
+			// then; what borgogen writes names the module in every app, and
+			// a test's binary is not held
+			if built == "" && !test && list.app == "" && stranger == "" {
+				stranger = "none: this binary does not say which module it was built from, and borgo.ExpectMounted was called by " + list.by + " with no module named - nobody's word says which files the build read, and no package's migrations run: build the app with go build in its module, after borgo build has written api/borgo.gen.go"
+			}
 			if app != "" && stranger == "" {
 				switch {
 				case !ofApp(list.by, app):

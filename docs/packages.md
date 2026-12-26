@@ -300,7 +300,7 @@ Importing a Go package runs its `init()`, and an `init()` can call `borgo.Handle
 - **The app is the module the binary was built from.** Go writes it into every binary; nobody says it at run time. borgogen writes `borgo.ExpectMounted("<module>", ...)` into `api/borgo.gen.go` of every app, one that mounts nothing included, and a call that names another module, or comes from another module, stops `Serve` ([BORGO_E9069](errors.md#borgo_e9069)) - a dependency cannot introduce itself as the app.
 - `borgo routes` shows the owner of every Go route: `app`, or the import path of the package.
 
-What this does not cover: a package that registers job kinds straight on the queue it was handed instead of through `m.Jobs`; a registration made through a helper inside borgo's own module (it counts as borgo's); and a test binary with neither the generated file nor build information, where the owner check is skipped. And it is a check on *registrations*: Go code of a dependency can still do anything a Go program can.
+What this does not cover: a package that registers job kinds straight on the queue it was handed instead of through `m.Jobs`; a registration made through a helper inside borgo's own module (it counts as borgo's); and a test binary with neither the generated file nor build information, where the owner check is skipped. A binary that is not a test's and carries no build information - one built outside module mode, which `borgo build` never makes - runs no package's migrations when a call of `ExpectMounted` names no module ([BORGO_E9077](errors.md#borgo_e9077)). And it is a check on *registrations*: Go code of a dependency can still do anything a Go program can.
 
 ### Migrations
 
