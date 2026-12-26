@@ -220,6 +220,46 @@ describe("the tls drop-in", () => {
     ]);
   });
 
+  // the unit reads .env after the drop-in and its PORT wins: a port below
+  // 1024 named there is one the front will really open, and a drop-in that
+  // allowed 443 alone made that bind fail with EPERM
+  test("a port below 1024 named in .env is allowed beside 443", () => {
+    expect(set(tlsDropIn({ ...ctx, envPort: "444" }))).toEqual([
+      "[Service]",
+      "Environment=BORGO_TLS_CERT=/etc/borgo/fullchain.pem",
+      "Environment=BORGO_TLS_KEY=/etc/borgo/privkey.pem",
+      "Environment=PORT=443",
+      "AmbientCapabilities=CAP_NET_BIND_SERVICE",
+      "CapabilityBoundingSet=CAP_NET_BIND_SERVICE",
+      "SocketBindAllow=tcp:443",
+      "SocketBindAllow=tcp:444",
+      "SocketBindDeny=1-1023",
+    ]);
+  });
+
+  test("a port from 1024 up, or 443 itself, in .env adds nothing: it was never refused", () => {
+    for (const envPort of ["8443", "3000", "443"]) expect(set(tlsDropIn({ ...ctx, envPort }))).toEqual(set(tlsDropIn(ctx)));
+  });
+
+  test("the command reads the port of .env, and says what the limit does where the drop-in's comment is not read", () => {
+    const dir = app();
+    writeFileSync(join(dir, ".env"), "PORT=444\n");
+    const { out } = quietly(() => deployInit("tls", false, dir));
+    expect(readFileSync(join(dir, "borgo-tls.conf"), "utf8")).toContain("SocketBindAllow=tcp:443\nSocketBindAllow=tcp:444\nSocketBindDeny=1-1023");
+    expect(out).toContain("444");
+    // another port below 1024 is refused until the drop-in names it
+    expect(out).toContain("EPERM");
+    expect(out).toContain("SocketBindAllow");
+    // and where systemd cannot load the limit the unit starts without it
+    expect(out).toContain("without the limit");
+    expect(out).toContain("systemctl show");
+    const plain = app();
+    const said = quietly(() => deployInit("tls", false, plain)).out;
+    expect(readFileSync(join(plain, "borgo-tls.conf"), "utf8")).toContain("SocketBindAllow=tcp:443\nSocketBindDeny=1-1023");
+    expect(said).toContain("EPERM");
+    expect(said).toContain("without the limit");
+  });
+
   // systemd opens the port, PORT is not read, and the service needs nothing
   test("beside a socket unit: the two files and nothing else", () => {
     expect(set(tlsDropIn({ ...ctx, socket: true }))).toEqual([
