@@ -867,6 +867,48 @@ by side, the reload after a save), the full `review`/`layers-fuzz`
 suites after the engine changes, and any fuzzing of `crossProps`, of
 `swapMarkers` or of the runtime's marker scan.
 
+**Server children that cross as elements.** A client component is handed its
+server children as React elements (`boundaries.ts`, `describer`; in the
+browser `build` of `boundary-runtime.js`). What is written of a child is a
+fourth place of the boundary's record, in the same script as its props and
+through the same escaping (`scriptJson`): a tag, a key, the child's props and
+its text. It is a second way for a server component's output to reach
+`createElement` in the browser, so it is held to what the first allows:
+
+- A description is a list the server made, and its first place says what it
+  is: a string is a host tag, a number one of five kinds. Data is never a
+  description: a text is a string or a number, and a list among children -
+  whatever it holds, a list shaped like a description too - is written as
+  `[0, [...]]`, a list of children. The browser reads a description only
+  where the server said one stands, and anything that is not a list is a
+  text. Test: "a visitor's text is a text wherever it stands", and in a
+  document "a visitor's data among them is text in the browser", both seen
+  failing with the wrapping of lists taken out.
+- A child's props are crossed by `crossProps`, the function that crosses a
+  boundary's own: JSON and nothing else, on objects without a prototype, a
+  key named `__proto__` refused. A child whose props cannot cross so - a
+  handler, a ref, an element in a prop, that key - is not described at all:
+  it stays one slot, markup the browser places and does not read.
+- The tag is the string the server component wrote, as in the markup; the
+  renderer refuses a tag it would not write before the document exists. A
+  client component among the children is named by its place in the page's
+  table, found by identity as every boundary is.
+- No part of a description is written into markup or into a comment, so
+  none of it can open a marker. A marker's text carrying this render's token
+  inside a child's text or attribute is text on both sides.
+- A server component among the children is called outside the renderer,
+  with no hook answering; one that needs the renderer (a hook, `async`, a
+  throw) is left to it, as one slot. What it was called with is what the
+  page passed it; nothing of a request chooses which function is called.
+- Whether a child was drawn is told of markup by the renderer, and of a child
+  that crossed whole by whether its props were read (`watching`): a component
+  that reads a child and does not draw it is not said. The rule the notice
+  stands for is unchanged, and so is `<OnlyIfDrawn>`, which is never
+  described: what it holds is not in the document unless it is drawn.
+
+Not covered: what a described child's `dangerouslySetInnerHTML` holds is in
+the document twice, markup and script, and is the app's raw HTML in both.
+
 ## What is not covered
 
 - **The claim is relative to React, not absolute.** Every test compares with

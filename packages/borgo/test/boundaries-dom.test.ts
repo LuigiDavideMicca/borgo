@@ -886,3 +886,20 @@ describe("server children as elements", () => {
     }
   });
 });
+
+test("a tag the renderer would not write is no document at all: a child that crossed as an element with such a tag is the page's error, before anything of it is sent", () => {
+  asElements = 1;
+  try {
+    for (const tag of ["img src=x onerror=alert(1)", "a><script", "p/", ""]) {
+      let failed: unknown;
+      try {
+        serve(() => h("main", null, h(Reads, null, h(tag, null, "x"))));
+      } catch (error) {
+        failed = error;
+      }
+      expect([tag, failed instanceof Error]).toEqual([tag, true]);
+    }
+  } finally {
+    asElements = 0;
+  }
+});

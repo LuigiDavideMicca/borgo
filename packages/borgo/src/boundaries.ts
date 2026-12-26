@@ -592,7 +592,7 @@ export class BoundaryGuardError extends BorgoError {
 
 // what borgo dev says, once per component and page, when a client component left server children undrawn
 export const undrawnNotice = (component: string, file: string) =>
-  `borgo: <${component}> in pages/${file} did not draw the server children it was given. They were rendered and sent all the same, hidden in a <template>, for when it shows them: if a visitor must not receive them, decide on the server what to pass, or wrap them in <OnlyIfDrawn> [BORGO_E4153]`;
+  `borgo: <${component}> in pages/${file} did not draw the server children it was given. They were rendered and sent all the same, hidden in a <template> or in the page's script, for when it shows them: if a visitor must not receive them, decide on the server what to pass, or wrap them in <OnlyIfDrawn> [BORGO_E4153]`;
 
 // what a server says, once per page and reason, when react-dom/server rendered a page with boundaries in place
 // of borgo's renderer
