@@ -4,7 +4,7 @@
 // @ts-nocheck
 import { Component, Fragment, Suspense, StrictMode, createElement as h, useId } from "react";
 import { grammar } from "./grammar";
-import { KlassPeek, LateWays, SlowPeek, FormBtn, FormCard, FormIn, Kinds, LateDump, LateDraw, Theme, Again, PeekLate, Census, CloneDeep, Deep, MapDeep, Inject, Peek, Pick, Tab, Tabs, Twice, Wrap, Toggle, Btn, Bomb, Catch, ClickCard, Counter, Deferred, Driver, Hider, IdBox, Popper, Probe, Provider, StoreView, StrictShell, Sus, T, Themed, Wait, effects, ids, release, snap } from "./client";
+import { Redraw, KlassPeek, LateWays, SlowPeek, FormBtn, FormCard, FormIn, Kinds, LateDump, LateDraw, Theme, Again, PeekLate, Census, CloneDeep, Deep, MapDeep, Inject, Peek, Pick, Tab, Tabs, Twice, Wrap, Toggle, Btn, Bomb, Catch, ClickCard, Counter, Deferred, Driver, Hider, IdBox, Popper, Probe, Provider, StoreView, StrictShell, Sus, T, Themed, Wait, effects, ids, release, snap } from "./client";
 
 const two = (kind, slow) => () => h("main", null, h("p", null, h(Counter, { name: "A" })), h("p", null, h(Counter, { name: "B", slow })), h(Driver, { kind, targets: ["A", "B"] }));
 
@@ -613,6 +613,8 @@ export const scenarios = [
   },
 ];
 
+// (a server component that calls no hook: where it is read on the server it is called, and what it draws stands there)
+const Below = ({ children }) => h("p", { className: "below" }, children);
 // What the third review of the engine left unexamined, as pages
 let slow = 0;
 const afterShell = (wait) => h("main", null, h("p", null, "shell"), h(Suspense, { fallback: h("p", null, "waiting") }, h(SlowPeek, { name: "s" + slow++, wait }, h("ul", null, h("li", { key: "a", title: "t" }, h("b", null, "one")), h("li", null, 2, null, h(Counter, { name: "S" }))))), h(Driver, { kind: "plain", targets: ["S"] }));
@@ -633,6 +635,29 @@ scenarios.push(
     async run({ click, log }) {
       await click(".klass-late");
       await click(".klass-early");
+      log("end [" + snap() + "]");
+    },
+  },
+  ...[true, false].map((early) => ({
+    id: early ? "redraw-early" : "redraw-late",
+    title: `a counter among server children is pressed, and then the component draws its child again around what it ${early ? "has read inside it since its first render" : "reads inside it for the first time"}: the counter keeps its state`,
+    Page: () => h("main", null, h(Redraw, { early }, h("ul", null, h("li", null, h(Counter, { name: "R" })), h("li", { className: "plain" }, "text"))), h(Driver, { kind: "plain", targets: ["R"] })),
+    async run({ click, log }) {
+      const li = document.querySelector("li.plain");
+      await click(".go");
+      await click(".redraw");
+      log("after the redraw [" + snap() + "], the server's <li> is still the one in the document: " + (document.querySelector("li.plain") === li));
+      await click(".go");
+      await click(".redraw");
+      log("end [" + snap() + "]");
+    },
+  })),
+  {
+    id: "late-below",
+    title: "read late: a server component, a Suspense and a provider below the first level of a child nobody read on the server",
+    Page: () => h("main", null, h(LateDump, null, h("div", null, h("section", null, h(Below, null, h("b", null, "x"))), h(Suspense, { fallback: h("i", null, "wait") }, h("u", null, "ready")), h(Theme.Provider, { value: "dark" }, h("s", null, "provided"))))),
+    async run({ click, log }) {
+      await click(".look");
       log("end [" + snap() + "]");
     },
   },

@@ -325,6 +325,16 @@ export function Kinds({ name, children }) {
   useLayoutEffect(() => void L(said), []);
   return h("div", { "data-v": "kinds-" + name }, name);
 }
+// draws its child, and from the first press on draws it again around what it finds inside it: the same tags at the
+// same places, so that under React whatever is inside keeps its state. `early`: it looks inside from its first
+// render, on the server too; otherwise for the first time when it is pressed
+export function Redraw({ early, children }) {
+  const [n, set] = useState(0);
+  const child = Children.only(children);
+  if (early) Children.toArray(child.props.children);
+  useLayoutEffect(() => void (n && L(`redraw: n=${n} sees [${snap()}]`)), [n]);
+  return h("div", { "data-v-redraw": n }, h("button", { className: "redraw", onClick: () => set(n + 1) }, "redraw"), n ? cloneElement(child, { "data-n": n }, child.props.children) : child);
+}
 // a class that looks into its child in its render: from the first render on (`early`: on the server too), or only
 // once its button was pressed
 export class KlassPeek extends Component {
@@ -401,4 +411,4 @@ export function Twice({ children }) {
   return h("div", null, h("div", { "data-v": "first" }, children), h("div", { "data-v": "second" }, children));
 }
 
-export const table = [KlassPeek, LateWays, SlowPeek, FormIn, FormCard, FormBtn, Gram, GBox, Kinds, LateDump, LateDraw, Counter, Driver, StoreView, Catch, Wait, Bomb, Sus, Provider, Themed, Deferred, Hider, IdBox, ClickCard, Btn, Popper, StrictShell, Probe, Toggle, Wrap, Inject, Tab, Tabs, Pick, Peek, Twice, Deep, CloneDeep, MapDeep, Census, Again, PeekLate];
+export const table = [Redraw, KlassPeek, LateWays, SlowPeek, FormIn, FormCard, FormBtn, Gram, GBox, Kinds, LateDump, LateDraw, Counter, Driver, StoreView, Catch, Wait, Bomb, Sus, Provider, Themed, Deferred, Hider, IdBox, ClickCard, Btn, Popper, StrictShell, Probe, Toggle, Wrap, Inject, Tab, Tabs, Pick, Peek, Twice, Deep, CloneDeep, MapDeep, Census, Again, PeekLate];

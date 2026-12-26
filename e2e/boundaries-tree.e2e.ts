@@ -52,7 +52,7 @@ async function visit(page: Page, id: string, r: "react" | "borgo", env: string, 
 }
 
 test("the comparison pages were read", () => {
-  expect(PAGES.length).toBe(107);
+  expect(PAGES.length).toBe(110);
 });
 
 // via: who writes the document of the page under borgo - its own renderer ("engine"; a page it does not take, one
@@ -77,6 +77,17 @@ for (const [env, via] of [["production", "engine"], ["development", "engine"], [
       // the target is an element React made, and it asks that one; it throws the same way when the form itself is
       // clicked. Nothing hangs, and every other click of the page is heard
       test.fail(one.id === "form-named-nodeName", "React reads nodeName of the form, which answers with its control");
+      // TWO MORE DIFFER, AND ARE EXPECTED TO - both where a component looks into a child for the first time in the
+      // browser, and both for one reason: until that look, React was told of the child's inside as a slot (the
+      // server's nodes, never described to it), not as elements.
+      // late-below: a server component, a Suspense or a provider stands below the first level. The server wrote
+      //   nothing of them beside the slot (a server component would have to be called a second time to know what
+      //   it draws, and a provider cannot be written at all), so the read is the slot, whole.
+      // redraw-late: the component then DRAWS what it found. They are new elements at the place of the slot: React
+      //   takes the slot away, the server's nodes with it, and a client component inside is mounted anew - its
+      //   state is lost, where under React (and under borgo when the component looked from its first render:
+      //   redraw-early, equal) it is kept. A second redraw keeps it.
+      test.fail(one.id === "late-below" || one.id === "redraw-late", "a late read is made of a slot React was never told the inside of");
       // MOVED: the pages whose markup a parser does not leave as it was written. Plain React cannot hydrate them
       // (it says so and draws the page anew), so there is nothing of React's to be equal to: what is asked is that
       // borgo's late read hands the component nothing misplaced
