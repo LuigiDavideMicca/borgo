@@ -362,8 +362,9 @@ func TestADownloadIsCutForAReaderThatStoppedAndNotForASlowOne(t *testing.T) {
 }
 
 // readSlowly reads a response to its end, a few bytes and a pause at a
-// time for the time given, and says how many bytes came, the longest time between
-// two of its reads, and how long it all took
+// time for the time given, and says how many bytes came, the longest pause
+// of its own - a read that returned to the next one asked, the sleep and
+// whatever the machine added to it - and how long it all took
 func readSlowly(conn net.Conn, size int64, few int, pause, slowFor time.Duration) (total int64, longest, took time.Duration) {
 	defer conn.Close()
 	began := time.Now()
@@ -376,9 +377,12 @@ func readSlowly(conn net.Conn, size int64, few int, pause, slowFor time.Duration
 		if slow {
 			into = piece[:few]
 		}
+		// the reader's own pause: from a read that returned to the next
+		// one asked. What it then waits for is the server's time
+		longest = max(longest, time.Since(last))
 		n, err := io.ReadAtLeast(conn, into, 1)
 		now := time.Now()
-		longest, last = max(longest, now.Sub(last)), now
+		last = now
 		total += int64(n)
 		if err != nil {
 			break
@@ -511,8 +515,9 @@ type tookAndFailed struct {
 func (w *tookAndFailed) ReadFrom(src io.Reader) (int64, error) {
 	w.calls++
 	switch w.calls {
-	case 1: // everything read, nothing written
+	case 1: // everything read, nothing written, after the wait of a tick
 		io.Copy(io.Discard, src)
+		time.Sleep(progressTick(time.Minute) + 10*time.Millisecond)
 		return 0, os.ErrDeadlineExceeded
 	case 2: // a part written, the rest read and lost
 		n, _ := io.CopyN(&w.out, src, 1000)
@@ -544,7 +549,7 @@ func TestAPieceOfferedAgainSkipsNoByteOfTheFile(t *testing.T) {
 	if _, err := file.Seek(from, io.SeekStart); err != nil {
 		t.Fatal(err)
 	}
-	p := &progressWriter{rc: http.NewResponseController(httptest.NewRecorder()), timeout: time.Minute, kernelPiece: true, sendfile: true}
+	p := &progressWriter{rc: http.NewResponseController(httptest.NewRecorder()), timeout: time.Minute, kernelPiece: true, sendfile: true, length: true}
 	below := &tookAndFailed{}
 	n, err := p.sendPiece(below, file, progressPiece)
 	if err != nil || n != progressPiece {
@@ -631,7 +636,7 @@ func TestAPieceIsNotCutByTheClockAlone(t *testing.T) {
 	file, content := pieceOfAFile(t)
 	// a stall longer than the whole window, between the deadline and the offer
 	clock := &pieceClock{ResponseRecorder: httptest.NewRecorder(), stall: 100 * time.Millisecond}
-	p := &progressWriter{rc: http.NewResponseController(clock), timeout: 40 * time.Millisecond, kernelPiece: true, sendfile: true}
+	p := &progressWriter{rc: http.NewResponseController(clock), timeout: 40 * time.Millisecond, kernelPiece: true, sendfile: true, length: true}
 	below := &lateWriter{clock: clock}
 	n, err := p.sendPiece(below, file, progressPiece)
 	if err != nil || n != progressPiece {
@@ -650,7 +655,7 @@ func TestAPieceGivenUpLeavesTheFileWhereTheBytesEnd(t *testing.T) {
 	const from = 777
 	file.Seek(from, io.SeekStart)
 	clock := &pieceClock{ResponseRecorder: httptest.NewRecorder()}
-	p := &progressWriter{rc: http.NewResponseController(clock), timeout: 30 * time.Millisecond, kernelPiece: true, sendfile: true}
+	p := &progressWriter{rc: http.NewResponseController(clock), timeout: 30 * time.Millisecond, kernelPiece: true, sendfile: true, length: true}
 	n, err := p.sendPiece(&lateWriter{clock: clock, never: true}, file, progressPiece)
 	if n != 0 || !errors.Is(err, os.ErrDeadlineExceeded) {
 		t.Fatalf("the piece: %d bytes, %v", n, err)
@@ -837,9 +842,155 @@ func TestSendfileIsUnderneathPlainHTTP1OverTCPAlone(t *testing.T) {
 		{"HTTP/2 in clear text", request(tcp, 2, false), false},
 		{"a unix socket", request(unix, 1, false), false},
 		{"an address nobody gave", request(nil, 1, false), false},
+		{"a HEAD, which has no body to send", func() *http.Request { r := request(tcp, 1, false); r.Method = http.MethodHead; return r }(), false},
 	} {
 		if got := sendfileUnderneath(c.r); got != c.want {
 			t.Errorf("%s: %v, want %v", c.name, got, c.want)
 		}
+	}
+}
+
+// keptError is a writer underneath whose buffers keep the first error: it
+// answers every offer at once with the deadline that ended long ago, as
+// net/http's do when it copies a file instead of handing it to the kernel
+type keptError struct{ offers int }
+
+func (w *keptError) ReadFrom(src io.Reader) (int64, error) {
+	w.offers++
+	io.Copy(io.Discard, src)
+	return 0, os.ErrDeadlineExceeded
+}
+
+// an offer that comes back with a deadline error before its own deadline,
+// and nothing sent, did not wait in the kernel: asking again would be a
+// loop with no wait in it, a core for a whole write timeout (seen: 3.89 s
+// of CPU in 4.02 s). Whatever is underneath, the piece is given up there
+func TestAnOfferThatDidNotWaitIsNotMadeAgain(t *testing.T) {
+	defer func(was bool) { pieceIsOfferedAgain = was }(pieceIsOfferedAgain)
+	pieceIsOfferedAgain = true
+	file, _ := pieceOfAFile(t)
+	clock := &pieceClock{ResponseRecorder: httptest.NewRecorder()}
+	p := &progressWriter{rc: http.NewResponseController(clock), timeout: 2 * time.Second, kernelPiece: true, sendfile: true, length: true}
+	below := &keptError{}
+	began := time.Now()
+	n, err := p.sendPiece(below, file, progressPiece)
+	if n != 0 || !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("the piece: %d bytes, %v", n, err)
+	}
+	if below.offers > 2 {
+		t.Errorf("the piece was offered %d times in %s to a writer that never waited: the loop spins", below.offers, time.Since(began))
+	}
+	if at, _ := file.Seek(0, io.SeekCurrent); at != 0 {
+		t.Errorf("the file is left at %d", at)
+	}
+}
+
+// net/http hands a file to the kernel only for a response with a declared
+// length: without one it is chunked and copied through buffers that keep
+// their first error. Which responses those are
+func TestALengthIsDeclared(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		header http.Header
+		want   bool
+	}{
+		{"a length", http.Header{"Content-Length": {"67108864"}}, true},
+		{"zero", http.Header{"Content-Length": {"0"}}, true},
+		{"none: chunked", http.Header{"Content-Encoding": {"br"}}, false},
+		{"one that is no number, which net/http drops", http.Header{"Content-Length": {"many"}}, false},
+		{"a negative one", http.Header{"Content-Length": {"-1"}}, false},
+		{"a length beside Transfer-Encoding, which net/http drops", http.Header{"Content-Length": {"10"}, "Transfer-Encoding": {"chunked"}}, false},
+		{"two lengths", http.Header{"Content-Length": {"10", "10"}}, false},
+	} {
+		if got := lengthDeclared(c.header); got != c.want {
+			t.Errorf("%s: %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+// a file with no declared length on plain HTTP/1.1 - Content-Encoding set
+// by the handler, the file sent with http.ServeContent - is not sent by the
+// kernel: a reader that pauses for more than a tick gets the whole of it
+func TestAReaderThatPausesOnAFileWithNoLengthGetsTheWholeFile(t *testing.T) {
+	defer func(was bool) { pieceIsOfferedAgain = was }(pieceIsOfferedAgain)
+	pieceIsOfferedAgain = true
+	content := make([]byte, pausingSize)
+	for i := range content {
+		content[i] = byte(i*31 + i>>11)
+	}
+	name := filepath.Join(t.TempDir(), "big.br")
+	if err := os.WriteFile(name, content, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	took := make(chan time.Duration, 1)
+	srv := httptest.NewUnstartedServer(progressDeadlines(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		began := time.Now()
+		defer func() { took <- time.Since(began) }()
+		file, err := os.Open(name)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		defer file.Close()
+		w.Header().Set("Content-Encoding", "br")
+		w.Header().Set("Content-Type", "application/octet-stream")
+		http.ServeContent(w, r, "", time.Time{}, file)
+	})))
+	srv.Config.WriteTimeout = 4 * time.Second
+	srv.Start()
+	defer srv.Close()
+	res, err := srv.Client().Get(srv.URL + "/big")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	if res.ContentLength != -1 {
+		t.Fatalf("the response declares a length of %d: this is not the chunked case", res.ContentLength)
+	}
+	got, err := readWithOnePause(res.Body, nil)
+	wholeFile(t, got, err, content)
+	if d := <-took; d > 3*time.Second {
+		t.Errorf("the handler took %s for a reader that paused 600 ms", d)
+	}
+}
+
+// bytes written between two files wait in net/http's buffer and go out
+// with the next piece: that piece has the whole timeout, not a tick
+func TestAPieceAfterAWriteHasTheWholeTimeout(t *testing.T) {
+	p := &progressWriter{ResponseWriter: httptest.NewRecorder(), rc: http.NewResponseController(httptest.NewRecorder()), timeout: time.Second, kernelPiece: true, sendfile: true, length: true, decided: true}
+	p.Write([]byte("between two files"))
+	if p.kernelPiece {
+		t.Error("after a Write the next piece is still offered on a tick")
+	}
+}
+
+// the reader's own pause is the time between a read that returned and the
+// next one asked - not the time it waited for a server that sent nothing
+func TestTheSlowReaderDoesNotCountTheServersSilenceAsItsOwnPause(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		conn.Write(make([]byte, 1000))
+		time.Sleep(700 * time.Millisecond) // the server goes silent
+		conn.Write(make([]byte, 1000))
+	}()
+	conn, err := net.Dial("tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	total, longest, took := readSlowly(conn, 1<<20, 512, 10*time.Millisecond, time.Minute)
+	if total != 2000 || took < 700*time.Millisecond {
+		t.Fatalf("read %d bytes in %s", total, took)
+	}
+	if longest > 350*time.Millisecond {
+		t.Errorf("the reader is said to have paused %s: that was the server's silence", longest)
 	}
 }

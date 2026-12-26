@@ -105,12 +105,14 @@ type progressWriter struct {
 	taken           bool // the connection was taken: hijack.go
 	kernelPiece     bool // a whole piece of a file went to the kernel: hijack.go sendPiece
 	sendfile        bool // sendfile is underneath this response: hijack.go sendfileUnderneath
+	length          bool // a Content-Length is declared: hijack.go lengthDeclared
 }
 
 func (p *progressWriter) progress() {
 	if !p.decided {
 		p.decided = true
 		p.stream = isEventStream(p.Header().Get("Content-Type"))
+		p.length = lengthDeclared(p.Header())
 		if p.stream {
 			p.rc.SetWriteDeadline(time.Time{})
 		}
@@ -130,6 +132,9 @@ func (p *progressWriter) WriteHeader(code int) {
 
 func (p *progressWriter) Write(b []byte) (int, error) {
 	p.progress()
+	// these bytes may wait in net/http's buffer and go out with the next
+	// piece of a file: that piece has the whole timeout (hijack.go sendPiece)
+	p.kernelPiece = false
 	return p.ResponseWriter.Write(b)
 }
 

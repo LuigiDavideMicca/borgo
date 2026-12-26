@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"runtime"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -734,6 +735,21 @@ const (
 // where a piece that waits is offered again: sendPiece
 var pieceIsOfferedAgain = runtime.GOOS == "linux"
 
+// lengthDeclared reports a response net/http will not chunk: one length,
+// a number, and no Transfer-Encoding beside it (net/http drops the length
+// then, as it drops one it cannot read). Without it the response is chunked
+// on HTTP/1.1 and a file is copied through net/http's buffers, which keep
+// the first error they meet - http.ServeContent declares none when the
+// handler set Content-Encoding. Read once, when the header is committed.
+func lengthDeclared(h http.Header) bool {
+	lengths := h.Values("Content-Length")
+	if len(lengths) != 1 || len(h.Values("Transfer-Encoding")) != 0 {
+		return false
+	}
+	_, err := strconv.ParseUint(lengths[0], 10, 63)
+	return err == nil
+}
+
 // sendfileUnderneath reports a response net/http sends a file of with
 // sendfile: HTTP/1.1, in clear text, on a TCP connection - the one case in
 // which the connection it writes to is a *net.TCPConn. Everywhere else the
@@ -743,12 +759,18 @@ var pieceIsOfferedAgain = runtime.GOOS == "linux"
 // net. There a deadline of a tick would cut the reader that pauses for a
 // tick, so sendPiece gives the piece the whole timeout, as before 2.0.
 //
+// The request does not say it all: a response with no declared length is
+// copied too (lengthDeclared, asked when the header is committed), and
+// bytes a handler wrote between two files go out with the next piece
+// (progressWriter.Write puts that piece back on the whole timeout).
+//
 // Read from the request, because a handler cannot see the connection: the
 // protocol and TLS say what sits between it and the socket, and the local
 // address what kind of socket it is. borgo's listeners hand the connection
 // on as accepted (inherit.go, link.go). An address nobody gave is "no".
 func sendfileUnderneath(r *http.Request) bool {
-	if r.ProtoMajor != 1 || r.TLS != nil {
+	// a HEAD has no body: net/http copies the file to nowhere
+	if r.ProtoMajor != 1 || r.TLS != nil || r.Method == http.MethodHead {
 		return false
 	}
 	_, tcp := r.Context().Value(http.LocalAddrContextKey).(*net.TCPAddr)
@@ -788,10 +810,18 @@ func progressTick(timeout time.Duration) time.Duration {
 // its own, and is the last. So a piece is given up a tick after its
 // timeout at the latest, and never without one offer the kernel could take.
 //
-// Only where sendfile is underneath (sendfileUnderneath), and on Linux
-// alone, where the late wake was measured.
+// And no offer is made again after one that did not wait: a deadline
+// error that comes back with nothing sent, in less than half the wait it
+// was given, is not the kernel's - it is an error something underneath
+// keeps (a buffer, a wrapper nobody thought of), and asking again would be
+// a loop with no wait in it, a core for a whole write timeout. Whatever is
+// underneath, the piece is given up there.
+//
+// Only where sendfile is underneath (sendfileUnderneath) for a response
+// of a declared length (lengthDeclared), and on Linux alone, where the
+// late wake was measured.
 func (p *progressWriter) sendPiece(below io.ReaderFrom, file *os.File, piece int64) (int64, error) {
-	if p.stream || !p.kernelPiece || !p.sendfile || !pieceIsOfferedAgain {
+	if p.stream || !p.kernelPiece || !p.sendfile || !p.length || !pieceIsOfferedAgain {
 		return below.ReadFrom(&io.LimitedReader{R: file, N: piece})
 	}
 	start, err := file.Seek(0, io.SeekCurrent)
@@ -817,6 +847,9 @@ func (p *progressWriter) sendPiece(below io.ReaderFrom, file *os.File, piece int
 			return sent, err
 		}
 		if _, seekErr := file.Seek(start+sent, io.SeekStart); seekErr != nil || last || !errors.Is(err, os.ErrDeadlineExceeded) {
+			return sent, err
+		}
+		if n == 0 && time.Since(now) < wait/2 {
 			return sent, err
 		}
 	}
