@@ -1028,9 +1028,8 @@ func TestAPositionOfBeforeARestartIsNotRecovered(t *testing.T) {
 // event is forgotten, numbering included; born again it is another history
 func TestATopicAgedOutAndBornAgainIsAnotherHistory(t *testing.T) {
 	keepWith(t, "room:*", KeepOptions{Events: 8, For: 60 * time.Millisecond})
-	prevSweep := keepSweepEvery
-	keepSweepEvery = 20 * time.Millisecond
-	t.Cleanup(func() { keepSweepEvery = prevSweep })
+	prevSweep := keepSweepEvery.Swap(int64(20 * time.Millisecond))
+	t.Cleanup(func() { keepSweepEvery.Store(prevSweep) })
 	relay, base := startRelay(t, nil)
 	born(relay, "room:1")
 	p := joinRelay(t, base, "topics=room:1&resume=0")
@@ -2033,9 +2032,12 @@ func TestThePlacesOfARingAreCountedAndLetGo(t *testing.T) {
 // position the socket has just read to
 func TestAnOpenSocketIsGivenAFreshTokenBeforeItsOwnEnds(t *testing.T) {
 	keepOnly(t, "room:*")
-	prevRenew, prevSweep := resumeRenewAfter, keepSweepEvery
-	resumeRenewAfter, keepSweepEvery = 150*time.Millisecond, 20*time.Millisecond
-	t.Cleanup(func() { resumeRenewAfter, keepSweepEvery = prevRenew, prevSweep })
+	prevRenew, prevSweep := resumeRenewAfter, keepSweepEvery.Swap(int64(20*time.Millisecond))
+	resumeRenewAfter = 150 * time.Millisecond
+	t.Cleanup(func() {
+		resumeRenewAfter = prevRenew
+		keepSweepEvery.Store(prevSweep)
+	})
 	relay, base := startRelay(t, nil)
 	pushN(t, relay, "room:1", 2)
 	p := joinRelay(t, base, "topics=room:1,room:quiet,plain&resume=0,0,0")
@@ -2382,9 +2384,11 @@ func TestAFreshFatTopicDoesNotPushOutAnEstablishedOne(t *testing.T) {
 // stands does not lose it its place
 func TestASweepLooksAtSoManyHistoriesInOneHold(t *testing.T) {
 	keepWith(t, "room:*", KeepOptions{Events: 8, For: 30 * time.Millisecond})
-	prevSweep, prevAtOnce := keepSweepEvery, sweepAtOnce
-	keepSweepEvery, sweepAtOnce = time.Hour, 3
-	t.Cleanup(func() { keepSweepEvery, sweepAtOnce = prevSweep, prevAtOnce })
+	prevSweep, prevAtOnce := keepSweepEvery.Swap(int64(time.Hour)), sweepAtOnce.Swap(3)
+	t.Cleanup(func() {
+		keepSweepEvery.Store(prevSweep)
+		sweepAtOnce.Store(prevAtOnce)
+	})
 	relay, _ := startRelay(t, nil)
 	for i := 0; i < 10; i++ {
 		pushN(t, relay, fmt.Sprintf("room:%d", i), 1)

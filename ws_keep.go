@@ -925,19 +925,25 @@ func (h *wsRelay) renew(owed []renewalOwed) {
 	}
 }
 
-// how often the histories are looked over for what has aged out
-var keepSweepEvery = 5 * time.Second
+// how often the histories are looked over for what has aged out, and how
+// many of them the sweep reads in one hold of the relay's lock. Read by the
+// sweep of every relay there is and written by nothing but a test, which may
+// run while the sweep of an earlier test's relay is still going: atomic, for
+// the race detector's sake
+var keepSweepEvery, sweepAtOnce atomic.Int64
+
+func init() {
+	keepSweepEvery.Store(int64(5 * time.Second))
+	sweepAtOnce.Store(1024)
+}
 
 func (h *wsRelay) sweepSoon() {
 	if h.keeper.sweeping || len(h.keeper.kept) == 0 {
 		return
 	}
 	h.keeper.sweeping = true
-	time.AfterFunc(keepSweepEvery, h.sweep)
+	time.AfterFunc(time.Duration(keepSweepEvery.Load()), h.sweep)
 }
-
-// how many histories the sweep reads in one hold of the relay's lock
-var sweepAtOnce = 1024
 
 // sweep lets go of the events that aged out, and of the topics nobody holds
 // that have been quiet for as long as their rule keeps an event. One pass
@@ -962,7 +968,7 @@ func (h *wsRelay) sweepSome() (done bool) {
 		k.passAt, k.passLeft = k.all.Front(), k.all.Len()
 	}
 	now := time.Now().UnixNano()
-	for n := 0; n < sweepAtOnce && k.passAt != nil && k.passLeft > 0; n++ {
+	for n, atOnce := int64(0), sweepAtOnce.Load(); n < atOnce && k.passAt != nil && k.passLeft > 0; n++ {
 		t := k.passAt.Value.(*topicHistory)
 		k.passAt, k.passLeft = k.passAt.Next(), k.passLeft-1
 		h.expire(t, now)
