@@ -83,15 +83,16 @@ func Classify(body []byte, dialect Dialect) Review {
 		from string
 	}
 	renamed := map[string]rename{}
-	copies := map[string][]int{}
+	copies := map[string]int{}
 	for i, s := range statements {
 		tokens[i] = cut(s.words)
 		if from, to := renameOf(tokens[i]); to != "" {
 			renamed[to] = rename{i, from}
 		}
-		if at(tokens[i], 0) == "INSERT" && at(tokens[i], 1) == "INTO" && contains(tokens[i], "SELECT") {
-			into, _ := tableName(tokens[i], 2)
-			copies[into] = append(copies[into], i)
+		if into, from := wholeCopy(tokens[i]); into != "" {
+			if _, seen := copies[into+"\x00"+from]; !seen {
+				copies[into+"\x00"+from] = i
+			}
 		}
 	}
 	dropped := map[string]bool{}
@@ -105,11 +106,8 @@ func Classify(body []byte, dialect Dialect) Review {
 		found := classifyStatement(tok, dialect)
 		if name := dropTarget(tok); name != "" && name != "Q" {
 			later, ok := renamed[name]
-			copied := false
-			for _, j := range copies[later.from] {
-				copied = copied || (j < i && contains(tokens[j], name))
-			}
-			if ok && later.at > i && copied && later.from != "Q" {
+			first, copied := copies[later.from+"\x00"+name]
+			if ok && later.at > i && copied && first < i && later.from != "Q" {
 				dropped[name] = true
 				found = []finding{{Unknown, "rebuild", "a table's rows are copied to another, the table is dropped and the other renamed to its name: what the new table keeps of the old one is not compared (sqlite.org/lang_altertable.html, making other kinds of table schema changes)"}}
 			}
@@ -290,6 +288,55 @@ func dropTarget(tok []string) string {
 	return name
 }
 
+// wholeCopy is y and x of INSERT INTO y [(..)] SELECT .. FROM x [ORDER BY ..]:
+// every row of one table, with nothing that could leave one out - no WHERE,
+// no LIMIT, no join, no DISTINCT, no grouping, no second query. "" otherwise
+func wholeCopy(tok []string) (into, from string) {
+	if at(tok, 0) != "INSERT" || at(tok, 1) != "INTO" {
+		return "", ""
+	}
+	into, i := tableName(tok, 2)
+	if at(tok, i) == "(" {
+		for i < len(tok) && tok[i] != ")" {
+			i++
+		}
+		i++
+	}
+	if at(tok, i) != "SELECT" || at(tok, i+1) == "DISTINCT" {
+		return "", ""
+	}
+	depth, k := 0, -1
+	for j := i + 1; j < len(tok) && k < 0; j++ {
+		switch tok[j] {
+		case "(":
+			depth++
+		case ")":
+			depth--
+		case "FROM":
+			if depth == 0 {
+				k = j
+			}
+		}
+	}
+	if k < 0 {
+		return "", ""
+	}
+	from, n := tableName(tok, k+1)
+	if n < len(tok) && tok[n] != "ORDER" {
+		return "", ""
+	}
+	for _, t := range tok[min(n, len(tok)):] {
+		switch t {
+		case "LIMIT", "OFFSET", "FETCH", "UNION", "EXCEPT", "INTERSECT", "WHERE", "(":
+			return "", ""
+		}
+	}
+	if into == "Q" || from == "Q" || into == "" || from == "" {
+		return "", ""
+	}
+	return into, from
+}
+
 // renameOf is x and y of ALTER TABLE x RENAME TO y, or ""
 func renameOf(tok []string) (string, string) {
 	if at(tok, 0) != "ALTER" || at(tok, 1) != "TABLE" {
@@ -459,20 +506,17 @@ func unfiltered(tok []string) []finding {
 		if end < 0 {
 			end = at
 		}
-		open := f.where < 0
-		if !open && end-f.where-1 <= 5 {
-			switch strings.Trim(strings.Join(tok[f.where+1:end], ""), "()") {
-			case "TRUE", "1", "1=1", "":
-				open = true
-			}
-		}
-		if !open {
+		if f.where >= 0 && namesColumn(tok[f.where+1:end]) {
 			return
 		}
+		how := "no WHERE"
+		if f.where >= 0 {
+			how = "a WHERE that names no column, and so filters nothing or everything"
+		}
 		if f.verb == "DELETE" {
-			found = append(found, finding{Destructive, "delete-all", "a DELETE with no WHERE removes every row of the table (sqlite.org/lang_delete.html)"})
+			found = append(found, finding{Destructive, "delete-all", "a DELETE with " + how + " removes every row of the table (sqlite.org/lang_delete.html)"})
 		} else {
-			found = append(found, finding{Destructive, "update-all", "an UPDATE with no WHERE overwrites the column in every row of the table"})
+			found = append(found, finding{Destructive, "update-all", "an UPDATE with " + how + " overwrites the column in every row of the table"})
 		}
 	}
 	for i, t := range tok {
@@ -515,6 +559,48 @@ func unfiltered(tok []string) []finding {
 	return found
 }
 
+// the words of a condition that are no column's name
+var notColumns = map[string]bool{"TRUE": true, "FALSE": true, "NULL": true, "NOT": true, "AND": true, "OR": true, "IS": true, "IN": true, "BETWEEN": true, "LIKE": true, "ILIKE": true, "GLOB": true, "EXISTS": true, "SELECT": true, "ANY": true, "ALL": true, "SOME": true, "CASE": true, "WHEN": true, "THEN": true, "ELSE": true, "END": true, "DISTINCT": true, "UNKNOWN": true, "CAST": true, "AS": true, "INT": true, "INTEGER": true, "BIGINT": true, "SMALLINT": true, "TEXT": true, "BOOLEAN": true, "BOOL": true, "NUMERIC": true, "REAL": true, "CURRENT_DATE": true, "CURRENT_TIME": true, "CURRENT_TIMESTAMP": true, "ISNULL": true, "NOTNULL": true}
+
+// namesColumn says whether a condition may name a column: a word that is no
+// keyword, no number and no function called, or quoted text - which the
+// splitter folds to one word whether it was a name or a string. A condition
+// that names none is the same for every row. Whether one that names a column
+// is ever false is not decided: WHERE id > 0 is taken as a filter.
+//
+// Read up to a few hundred words: a condition longer than that is taken as
+// a filter, so that a file cannot be made to cost its length squared
+func namesColumn(cond []string) bool {
+	if len(cond) > 256 {
+		return true
+	}
+	for j, t := range cond {
+		if t == "Q" {
+			return true
+		}
+		for i := 0; i < len(t); i++ {
+			c := t[i]
+			if c >= 0x80 {
+				return true
+			}
+			if !identStart(c) || (i > 0 && identByte(t[i-1])) {
+				continue
+			}
+			end := i
+			for end < len(t) && (identByte(t[end]) || t[end] == '.' || t[end] == '$') {
+				end++
+			}
+			word := t[i:end]
+			i = end - 1
+			if notColumns[word] || (end == len(t) && at(cond, j+1) == "(") {
+				continue
+			}
+			return true
+		}
+	}
+	return false
+}
+
 func classifyAlterTable(tok []string, d Dialect) []finding {
 	_, i := tableName(tok, 2)
 	if i >= len(tok) {
@@ -541,10 +627,17 @@ func classifyAlterTable(tok []string, d Dialect) []finding {
 
 // the functions of a column's default postgres evaluates once, at the
 // statement: no row is rewritten for them
-var steadyDefaults = map[string]bool{"NOW": true, "TRANSACTION_TIMESTAMP": true, "STATEMENT_TIMESTAMP": true, "CURRENT_SETTING": true, "LOWER": true, "UPPER": true, "COALESCE": true, "NULLIF": true, "CAST": true, "ARRAY": true, "ROW": true, "TO_TIMESTAMP": true, "MAKE_DATE": true, "MAKE_INTERVAL": true, "INTERVAL": true, "NUMERIC": true, "DECIMAL": true, "VARCHAR": true, "CHAR": true, "CHARACTER": true, "TIMESTAMP": true, "TIME": true, "BIT": true, "FLOAT": true}
+// - the ones its documentation names stable ("the current_timestamp family
+// of functions qualify as STABLE", xfunc-volatility; now() is
+// transaction_timestamp(), functions-datetime) - and the constructs and type
+// names that are written like a call and are none
+var steadyDefaults = map[string]bool{"NOW": true, "TRANSACTION_TIMESTAMP": true, "COALESCE": true, "NULLIF": true, "CAST": true, "ARRAY": true, "ROW": true, "INTERVAL": true, "NUMERIC": true, "DECIMAL": true, "VARCHAR": true, "CHAR": true, "CHARACTER": true, "TIMESTAMP": true, "TIME": true, "BIT": true, "FLOAT": true}
 
 // and the ones it evaluates for every row, rewriting the table
-var volatileDefaults = map[string]bool{"RANDOM": true, "CLOCK_TIMESTAMP": true, "TIMEOFDAY": true, "GEN_RANDOM_UUID": true, "UUID_GENERATE_V4": true, "UUID_GENERATE_V1": true, "UUIDV4": true, "UUIDV7": true, "NEXTVAL": true, "SETVAL": true, "RANDOM_NORMAL": true, "GEN_RANDOM_BYTES": true}
+// - the ones its documentation names volatile: clock_timestamp() (sql-altertable,
+// notes), random(), currval(), timeofday() (xfunc-volatility). Any other
+// function is not guessed at: the finding is Unknown
+var volatileDefaults = map[string]bool{"RANDOM": true, "CLOCK_TIMESTAMP": true, "TIMEOFDAY": true, "CURRVAL": true}
 
 func classifyAction(a []string, d Dialect) []finding {
 	if len(a) == 0 {
@@ -680,7 +773,7 @@ func classifyAdd(a []string, d Dialect) []finding {
 	rewrite := "the entire table and its indexes are rewritten under ACCESS EXCLUSIVE (" + pgAlter + ", notes)"
 	switch {
 	case serial:
-		found = append(found, finding{Blocking, "add-serial", "a serial column's default is nextval(), which is volatile: " + rewrite})
+		found = append(found, finding{Unknown, "add-serial", "a serial column's default is nextval(): if postgres takes it as volatile, as it does a function that changes within a statement, " + rewrite})
 	case generated && (contains(col, "STORED") || contains(col, "IDENTITY")):
 		found = append(found, finding{Blocking, "add-generated", "a stored generated column or an identity column: " + rewrite})
 	}

@@ -1,0 +1,129 @@
+package migrate
+
+import (
+	"errors"
+	"strings"
+	"testing"
+)
+
+func pendingFile(name, body string) file {
+	return file{name: name, body: body, sum: Checksum([]byte(body))}
+}
+
+// a gate judges what it could read: what it could not is not let through
+// under the name of a class it was never held to
+func TestAGateStopsOnWhatCouldNotBeRead(t *testing.T) {
+	for _, sql := range []string{
+		`select drop_everything();`,
+		`do $$ begin execute 'drop table a'; end $$;`,
+		`create or replace function f() returns void language sql as $$ delete from a $$;`,
+		`call archive();`,
+	} {
+		for _, gate := range [][]Class{{Destructive}, {Blocking}, {Incompatible}} {
+			err := gated(gate, Postgres, []file{pendingFile("0002_x.sql", sql)}, nil, nil)
+			if !errors.Is(err, ErrGate) || !strings.Contains(err.Error(), "could not be read") {
+				t.Errorf("%v lets %q through: %v", gate, sql, err)
+			}
+		}
+		// said in the file, on purpose, it passes
+		acknowledged := "-- borgo: unknown, calls a function that only archives\n" + sql
+		if err := gated([]Class{Destructive}, Postgres, []file{pendingFile("0002_x.sql", acknowledged)}, nil, nil); err != nil {
+			t.Errorf("acknowledged: %v", err)
+		}
+	}
+	// what was read and is of another class is not the gate's
+	if err := gated([]Class{Destructive}, Postgres, []file{pendingFile("0002_x.sql", `create index a_n on a (n);`)}, nil, nil); err != nil {
+		t.Errorf("a blocking statement under a gate on destructive: %v", err)
+	}
+	// no gate, no refusal
+	if err := gated(nil, Postgres, []file{pendingFile("0002_x.sql", `select drop_everything();`)}, nil, nil); err != nil {
+		t.Errorf("no gate: %v", err)
+	}
+	// a symbolic link is refused by any gate, and no line in what it points at vouches for it
+	linked := pendingFile("0002_x.sql", "-- borgo: unknown, it is fine\ncreate table b (id integer);")
+	err := gated([]Class{Destructive}, Postgres, []file{linked}, nil, map[string]bool{"0002_x.sql": true})
+	if !errors.Is(err, ErrGate) || !strings.Contains(err.Error(), "symbolic link") {
+		t.Errorf("a symbolic link: %v", err)
+	}
+	// the report's own gate says the same
+	report := CheckReport{Migrations: []Checked{{Name: "0002_x.sql", Review: Classify([]byte(`select drop_everything();`), Postgres)}}}
+	if got := strings.Join(report.failed([]Class{Destructive}, false), ","); got != "unknown" {
+		t.Errorf("check --fail-on destructive: %q", got)
+	}
+	if got := strings.Join(report.failed(nil, true), ","); got != "" {
+		t.Errorf("check --fail-on order: %q", got)
+	}
+}
+
+func TestAWhereThatNamesNoColumnFiltersNothing(t *testing.T) {
+	for _, sql := range []string{
+		`delete from a where 2 > 1`,
+		`delete from a where not false`,
+		`delete from a where 1 = 1 and true`,
+		`delete from a where (1=1)`,
+		`delete from a where now() is not null`,
+		`update a set n = 0 where 1::int = 1`,
+		`update a set n = 0 where true returning id`,
+		`with gone as (delete from a where 0 = 0 returning id) select count(*) from gone`,
+	} {
+		for _, d := range []Dialect{Postgres, SQLite} {
+			if got := classes(sql, d); !strings.Contains(got, "destructive") {
+				t.Errorf("%s: %q is %q", d, sql, got)
+			}
+		}
+	}
+	// a column makes it a filter the reader does not evaluate: said in the docs
+	for _, sql := range []string{`delete from a where id > 0`, `delete from a where a.id=1`, `update a set n = 0 where "n" is null`, `delete from a where exists (select 1 from b where b.a = a.id)`} {
+		if got := classes(sql, Postgres); got != "" {
+			t.Errorf("%q is %q", sql, got)
+		}
+	}
+}
+
+func TestARebuildCopiesEveryRow(t *testing.T) {
+	rebuild := func(copy string) string {
+		return "create table new_a (id integer primary key);\n" + copy + ";\ndrop table a;\nalter table new_a rename to a;"
+	}
+	for _, whole := range []string{`insert into new_a (id) select id from a`, `insert into new_a select * from a order by id`, `INSERT INTO new_a(id) SELECT id FROM a`} {
+		if got := classes(rebuild(whole), SQLite); got != "unknown" {
+			t.Errorf("%q: %q", whole, got)
+		}
+	}
+	for _, part := range []string{
+		`insert into new_a (id) select id from a where false`,
+		`insert into new_a (id) select id from a limit 0`,
+		`insert into new_a (id) select a.id from a join b on b.id = a.id`,
+		`insert into new_a (id) select id from a, b`,
+		`insert into new_a (id) select distinct id from a`,
+		`insert into new_a (id) select id from a group by id`,
+		`insert into new_a (id) select id from b where id in (select id from a)`,
+		`insert into new_a (id) select id from a union select id from b where false`,
+	} {
+		if got := classes(rebuild(part), SQLite); !strings.Contains(got, "destructive") {
+			t.Errorf("%q: %q", part, got)
+		}
+	}
+}
+
+// what the documentation names volatile rewrites the table; what it names
+// stable does not; anything else is not guessed at
+func TestADefaultIsJudgedByWhatTheDocumentationSays(t *testing.T) {
+	for sql, want := range map[string]string{
+		`alter table a add column at timestamptz default now()`:                   "",
+		`alter table a add column at timestamptz default transaction_timestamp()`: "",
+		`alter table a add column at timestamptz default current_timestamp`:       "",
+		`alter table a add column n numeric(10,2) default 0`:                      "",
+		`alter table a add column at timestamptz default clock_timestamp()`:       "blocking",
+		`alter table a add column r float8 default random()`:                      "blocking",
+		`alter table a add column t text default timeofday()`:                     "blocking",
+		`alter table a add column id2 uuid default gen_random_uuid()`:             "unknown",
+		`alter table a add column n bigint default nextval('s')`:                  "unknown",
+		`alter table a add column n bigserial`:                                    "unknown",
+		`alter table a add column t text default lower('X')`:                      "unknown",
+		`alter table a add column n bigint generated always as identity`:          "blocking",
+	} {
+		if got := classes(sql, Postgres); got != want {
+			t.Errorf("%q is %q, want %q", sql, got, want)
+		}
+	}
+}

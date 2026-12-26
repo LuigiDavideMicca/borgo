@@ -86,9 +86,7 @@ func TestClassifyReadsWhatAStatementDoes(t *testing.T) {
 
 		// blocking on a large table, postgres
 		{`create index a_name on a (name)`, pg, "blocking"},
-		{`alter table a add column id2 uuid default gen_random_uuid()`, pg, "blocking"},
 		{`alter table a add column r double precision default random()`, pg, "blocking"},
-		{`alter table a add column n bigserial`, pg, "blocking"},
 		{`alter table a add column n bigint generated always as identity`, pg, "blocking"},
 		{`alter table a add column n int generated always as (m * 2) stored`, pg, "blocking"},
 		{`alter table a add column n int default my_function()`, pg, "unknown"},

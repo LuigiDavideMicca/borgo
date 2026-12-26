@@ -198,10 +198,7 @@ func (m *Migrator) Check(ctx context.Context, opts CheckOptions) (CheckReport, e
 	}
 	links := symlinks(m.FS)
 	for _, f := range pending {
-		c := Checked{Name: f.name, Outside: f.outside, Review: Classify([]byte(f.body), m.Dialect)}
-		if f.source == "" && links[f.name] {
-			c.Findings = append([]Finding{{Class: Unknown, Rule: "symlink", Line: 1, Why: "the file is a symbolic link: what runs is whatever it points at when the app is built", Acknowledged: c.Acknowledged[Unknown]}}, c.Findings...)
-		}
+		c := Checked{Name: f.name, Outside: f.outside, Review: review(f, m.Dialect, links)}
 		if c.Findings == nil {
 			c.Findings = []Finding{}
 		}
@@ -367,12 +364,42 @@ func (m *Migrator) tryPostgres(ctx context.Context, pending []file) Trial {
 	return Trial{State: TrialPassed, Reason: fmt.Sprintf("%d applied in a transaction that was rolled back; a sequence it advanced stays advanced", len(pending))}
 }
 
-// gate is the refusal of the pending files the app's Gate names
-func (m *Migrator) gate(files []file, applied map[string]record) error {
-	return gated(m.Gate, m.Dialect, files, applied)
+// review is Classify of a file, and whether the file is one at all: a
+// symbolic link is whatever it points at when the app is built, and no line
+// in what it points at acknowledges that
+func review(f file, dialect Dialect, links map[string]bool) Review {
+	r := Classify([]byte(f.body), dialect)
+	if f.source == "" && links[f.name] {
+		r.Findings = append([]Finding{{Class: Unknown, Rule: "symlink", Line: 1, Why: "the file is a symbolic link: what runs is whatever it points at when the app is built. No comment acknowledges this one: make it a file"}}, r.Findings...)
+	}
+	return r
 }
 
-func gated(gate []Class, dialect Dialect, files []file, applied map[string]record) error {
+// gate is the refusal of the pending files the app's Gate names
+func (m *Migrator) gate(files []file, applied map[string]record) error {
+	if len(m.Gate) == 0 {
+		return nil
+	}
+	return gated(m.Gate, m.Dialect, files, applied, symlinks(m.FS))
+}
+
+// judged is the classes a gate stops on: its own, and - for a gate on what a
+// statement does - Unknown, since a statement that could not be read was not
+// found free of anything
+func judged(gate []Class) []Class {
+	out := append([]Class{}, gate...)
+	for _, c := range gate {
+		if c == Unknown {
+			return out
+		}
+	}
+	if len(gate) > 0 {
+		out = append(out, Unknown)
+	}
+	return out
+}
+
+func gated(gate []Class, dialect Dialect, files []file, applied map[string]record, links map[string]bool) error {
 	if len(gate) == 0 {
 		return nil
 	}
@@ -381,20 +408,28 @@ func gated(gate []Class, dialect Dialect, files []file, applied map[string]recor
 		if _, ok := applied[f.name]; ok {
 			continue
 		}
-		review := Classify([]byte(f.body), dialect)
-		for _, class := range gate {
+		review := review(f, dialect, links)
+		for _, class := range judged(gate) {
 			for _, found := range review.Findings {
-				if found.Class == class && found.Acknowledged == "" {
-					said = append(said, fmt.Sprintf("%s, line %d, is %s (%s)", f.name, found.Line, class, found.Statement))
-					break
+				if found.Class != class || found.Acknowledged != "" {
+					continue
 				}
+				switch {
+				case found.Rule == "symlink":
+					said = append(said, fmt.Sprintf("%s is a symbolic link", f.name))
+				case class == Unknown:
+					said = append(said, fmt.Sprintf("%s, line %d, could not be read, so the gate did not judge it (%s)", f.name, found.Line, found.Statement))
+				default:
+					said = append(said, fmt.Sprintf("%s, line %d, is %s (%s)", f.name, found.Line, class, found.Statement))
+				}
+				break
 			}
 		}
 	}
 	if len(said) == 0 {
 		return nil
 	}
-	return fmt.Errorf("%w: %s - nothing was applied. Acknowledge each in its file with a first line `-- borgo: <class>, <reason>`, or see what `migrate check` says [BORGO_E9078]", ErrGate, strings.Join(said, "; "))
+	return fmt.Errorf("%w: %s - nothing was applied. Acknowledge each in its file with a first line `-- borgo: <class>, <reason>` - `-- borgo: unknown, <what it does>` for one that could not be read -, or see what `migrate check` says [BORGO_E9078]", ErrGate, strings.Join(said, "; "))
 }
 
 // classesOf reads a --fail-on list
@@ -417,7 +452,7 @@ func classesOf(list string, order bool) ([]Class, bool, error) {
 // failed is the classes of gate the report holds unacknowledged, and order
 func (r CheckReport) failed(gate []Class, order bool) []string {
 	out := []string{}
-	for _, class := range gate {
+	for _, class := range judged(gate) {
 		for _, c := range r.Migrations {
 			if c.Has(class) {
 				out = append(out, string(class))
