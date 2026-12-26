@@ -36,6 +36,7 @@ The command is `packages/borgo/src/upgrade.ts`, and each row below is one file o
 | Break | Detection | Rewrite | Left for a person |
 |---|---|---|---|
 | `borgo start --front-only` is removed | `--front-only` in a script of `package.json`, a `Dockerfile`, a compose file, a CI workflow, a unit or a shell script | Remove the flag from `package.json` scripts | The flag in any other file, by file and line |
+| The compose file borgo writes publishes the app on `127.0.0.1` alone (`deploy init compose`, the `base`, `full` and `minimal` templates) | A compose file of the app (`(docker-)compose*.y(a)ml`, at any depth) with an entry of a `ports:` list, block or inline, of the shape `host:container` with no address before it | None: the file is the app's, and who reaches its port is not the upgrade's to change | Each such line, pending until `--confirm 2.0/compose-port`: `127.0.0.1:` before it with a proxy on the same machine, left as it is with none |
 | The React floor is 19.3.1 | `react` or `react-dom` in `package.json` with a range whose lowest version is below it | Rewrite the range to `^19.3.1`; print `bun install` | A range with no version in it (a tag, a URL); `babel-preset-solid` with no `overrides.parse5` |
 | The `borgo_jobs` table gains a column | A Go file of the app imports `…/borgo/jobs` | None: a migration is the app's to write and to run | The statement, until a `.sql` or `.go` file of the app has `add column history` or `jobs.SchemaUpgrade`; after that, a reminder to run it before the deploy, closed with `--confirm 2.0/jobs-history` |
 | The manifests name 2.0 | `borgo-framework` in `package.json` and the `require` of the Go module in `go.mod`, below the target | Rewrite both; print `bun install`, `go mod tidy`, `bun run typecheck`, `bun run build` | Nothing |
@@ -57,6 +58,7 @@ The command is `packages/borgo/src/upgrade.ts`, and each row below is one file o
 | `2.0/tailwind-flag` | `2.0-20-tailwind-flag.ts` |
 | `2.0/stylesheet` | `2.0-30-stylesheet.ts` |
 | `2.0/front-only` | `2.0-40-front-only.ts` |
+| `2.0/compose-port` | `2.0-45-compose-port.ts`: each published port with no address of a compose file, by line; writes nothing, closed with `--confirm` |
 | `2.0/csrf-dev` | `2.0-50-csrf-dev.ts` |
 | `2.0/session-secret` | `2.0-60-session-secret.ts` |
 | `2.0/react-floor` | `2.0-70-react-floor.ts` |

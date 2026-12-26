@@ -109,6 +109,10 @@ A new app from `create-borgo` starts with these ranges. An app scaffolded earlie
 
 What to do: `grep -rn -- "--front-only" Dockerfile docker-compose.yml package.json deploy/ *.service` and delete the flag where it is found. `borgo start` on one host is the whole command; [deploy](deploy.md) has the shapes it is run in.
 
+**The compose file borgo writes publishes the app on this machine alone.** `"127.0.0.1:3000:3000"` where 1.x wrote `"3000:3000"`: in `borgo deploy init compose` and in the `docker-compose.yml` of the `base`, `full` and `minimal` templates, as the `site` template already did. Published on every interface, the port was reachable from outside past the host's firewall (docker's rule comes before `ufw`'s), around the proxy that adds TLS. An app that exists keeps its file: an upgrade edits no compose file and changes nothing of who reaches the port. It breaks one thing - a file written anew (`borgo deploy init compose --force`, or a new app) on a host that was reached at `http://host:3000` with no proxy on the machine no longer answers there.
+
+What to do: `bunx borgo upgrade` names each line of a compose file that publishes a port on every interface (`2.0/compose-port`). With a proxy on the same machine, make it `"127.0.0.1:3000:3000"`; with none, or one on another machine, leave it, and in a newly written file take the address out as its comment says. Then `bunx borgo upgrade --confirm 2.0/compose-port`. [Deploy](deploy.md#docker-one-container-recommended) has the reasons.
+
 Not breaks, and nothing to do for them:
 
 - **`borgo dev` says what each rebuild took.** The line `ready in` now counts from the command to an app that answers, with its steps - a line of the shape `ready in 9.8s (codegen 410ms, go build 7.9s, api start 520ms, bundle 610ms, render start 380ms)` - where it was the render service's own start alone, and every save ends in a line of the same shape: `api rebuilt in 2.1s (codegen 300ms, go build 1.3s, api restart 480ms)`. [Performance](performance.md#the-dev-loop) names the steps. A script that waits for `ready in` in the output of `borgo dev` still finds it, once, when the app answers.

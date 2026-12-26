@@ -27,7 +27,7 @@ The image is built from the root of the repository, because the pages are made f
 
 ```bash
 docker build -f site/Dockerfile -t borgo-site .
-docker run --rm -p 3000:3000 -e BORGO_ORIGIN=http://localhost:3000 borgo-site
+docker run --rm -p 127.0.0.1:3000:3000 -e BORGO_ORIGIN=http://localhost:3000 borgo-site
 ```
 
 `deploy/` holds what runs it in production: a compose file with one container, which sets the origin and turns on `/metrics` and the Web Vitals, and the block its reverse proxy needs, which keeps `/metrics` off the internet and answers Umami's counter at `/_u/`. The `site` workflow builds the image, starts it, asks it for its pages, and only then pushes it.

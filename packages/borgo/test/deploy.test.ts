@@ -212,7 +212,12 @@ describe("templates", () => {
     const parsed = Bun.YAML.parse(composeYml({ ...ctx, port: "8080" })) as {
       services: { app: { ports: string[]; environment: Record<string, string>; restart: string } };
     };
-    expect(parsed.services.app.ports).toEqual(["8080:8080"]);
+    // on this machine alone since 2.0, as the split file and the site
+    // template: published on every address the port is past the host's
+    // firewall, and it speaks plain http
+    expect(parsed.services.app.ports).toEqual(["127.0.0.1:8080:8080"]);
+    // and the file says how to have it on every interface, in one line
+    expect(composeYml({ ...ctx, port: "8080" })).toContain('as it was before 2.0: "8080:8080"');
     expect(parsed.services.app.environment.PORT).toBe("8080");
     expect(parsed.services.app.restart).toBe("unless-stopped");
   });
@@ -221,7 +226,7 @@ describe("templates", () => {
   // the same string quoted or not, so the quotes have to be asserted as text
   test("the port mapping is quoted, whatever the port", () => {
     for (const port of ["22", "8080"]) {
-      expect(composeYml({ ...ctx, port })).toContain(`      - "${port}:${port}"`);
+      expect(composeYml({ ...ctx, port })).toContain(`      - "127.0.0.1:${port}:${port}"`);
     }
   });
 
