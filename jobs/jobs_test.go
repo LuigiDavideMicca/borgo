@@ -438,6 +438,16 @@ func (c flakyConn) ExecContext(context.Context, string, []driver.NamedValue) (dr
 	return driver.RowsAffected(1), nil
 }
 
+// the statement that ends a run answers a row, whether a job waits for this
+// one: it is a write all the same, and counted as one
+func (c flakyConn) QueryContext(context.Context, string, []driver.NamedValue) (driver.Rows, error) {
+	c.d.execs++
+	if c.d.execs <= c.d.fail {
+		return nil, errors.New("the database is restarting")
+	}
+	return &awaitedRow{}, nil
+}
+
 // the read of the due kinds cut short by the database: the tick says so, and
 // still works the kinds it did read
 func TestADueReadCutShortIsSaid(t *testing.T) {

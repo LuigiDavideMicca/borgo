@@ -16,6 +16,11 @@
 // A job is run at least once, not exactly once: a process that dies in the
 // middle of a run leaves it to be run again. Write Run so that a second run
 // of a job that already did its work does no harm.
+//
+// A job can wait for other jobs: EnqueueAfter and EnqueueGraph write one that
+// no process runs before every job it waits for is done. It is not a workflow
+// engine: the graph is fixed when it is written, and nothing is passed from a
+// job to the next.
 package jobs
 
 import (
@@ -330,6 +335,14 @@ func (q *Queue) Start(ctx context.Context) error {
 		upgrade := strings.Replace(schema, "Schema", "SchemaUpgrade", 1)
 		return fmt.Errorf("jobs: the borgo_jobs table is borgo 1.x's, without the history column - apply %s in a migration first, then start this version: %w", upgrade, err)
 	}
+	// the table is 2.0's of before jobs could wait for others, or 1.x's
+	// upgraded by hand with the one statement of history
+	for _, probe := range []string{sq.probe3, sq.probe4} {
+		if _, err := q.db.ExecContext(ctx, probe); err != nil {
+			upgrade := strings.Replace(schema, "Schema", "SchemaUpgrade", 1)
+			return fmt.Errorf("jobs: the borgo_jobs table lacks what a job that waits for others needs, two columns and the borgo_job_deps table - apply the statements of %s that follow the first in a migration, then start this version: %w", upgrade, err)
+		}
+	}
 	if q.Backend == SQLite {
 		// without a wait, a write that meets another process's - or another
 		// connection's of this pool - fails at once with "database is
@@ -610,16 +623,49 @@ func (q *Queue) write(query string, args ...any) {
 	}
 }
 
+// end is write for the statement that ends a run for good, and says whether
+// another job waits for this one: the statement returns it, so a queue no job
+// of which waits for another sends nothing more. A write that was made and
+// not heard of is not made twice, the claim being gone; what waited is then
+// the reaper's to settle
+func (q *Queue) end(query string, args ...any) bool {
+	for try := 0; ; try++ {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		var awaited int
+		err := q.db.QueryRowContext(ctx, query, args...).Scan(&awaited)
+		cancel()
+		if err == nil {
+			return awaited == 1
+		}
+		// the job is no longer this run's: taken back, and another's by now
+		if errors.Is(err, sql.ErrNoRows) {
+			return false
+		}
+		if try >= len(writeAgain) || q.runs.Err() != nil {
+			q.Logf("borgo jobs: %v", err)
+			return false
+		}
+		select {
+		case <-time.After(writeAgain[try]):
+		case <-q.runs.Done():
+		}
+	}
+}
+
 func (q *Queue) finish(id int64, claim string) {
 	// what it carried is not kept once it is done
-	q.write(q.sq.finish, id, claim)
+	if q.end(q.sq.finish, id, claim) {
+		q.ended(id)
+	}
 }
 
 func (q *Queue) failed(w *worker, j Job, claim string, err error) {
 	said := Scrub(err.Error())
 	if j.Final || IsPermanent(err) {
 		q.Logf("borgo jobs: %s %d given up at attempt %d: %s", j.Kind, j.ID, j.Attempt, said)
-		q.write(q.sq.die, j.ID, claim, said, attemptLine(j.Attempt, time.Now(), said))
+		if q.end(q.sq.die, j.ID, claim, said, attemptLine(j.Attempt, time.Now(), said)) {
+			q.ended(j.ID)
+		}
 		return
 	}
 	wait := Backoff(w.Backoff, w.MaxBackoff, j.Attempt)
@@ -631,7 +677,8 @@ func (q *Queue) release(id int64, claim string) {
 }
 
 // reap gives back what a process that died was running, counting the run it
-// did not finish, and sweeps what is old enough to go
+// did not finish, settles the jobs that wait for others, and sweeps what is
+// old enough to go
 func (q *Queue) reap(ctx context.Context) {
 	q.mu.Lock()
 	kinds := make([]Kind, 0, len(q.kinds))
@@ -644,6 +691,9 @@ func (q *Queue) reap(ctx context.Context) {
 			q.Logf("borgo jobs: reap %s: %v", k.Name, err)
 		}
 	}
+	// before the sweep: what waits for a job that is done is let go while the
+	// job is still there to be read
+	q.settleWaiting(ctx)
 	if _, err := q.db.ExecContext(ctx, q.sq.sweep, q.sq.dur(q.KeepDone), q.sq.dur(q.KeepDead)); err != nil && ctx.Err() == nil {
 		q.Logf("borgo jobs: sweep: %v", err)
 	}

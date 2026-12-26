@@ -85,7 +85,7 @@ func (a *Admin) Counts(w http.ResponseWriter, r *http.Request) {
 	answer(w, http.StatusOK, map[string][]Count{"counts": counts})
 }
 
-// List answers a Page: ?state= one of the six or none, ?kind=, ?limit= (50,
+// List answers a Page: ?state= one of the seven or none, ?kind=, ?limit= (50,
 // at most 500) and ?before= the next of the page before. 200; 400 with
 // {"error":"bad_request"} for a state, a limit or a before it cannot read;
 // 403.
@@ -185,14 +185,15 @@ func (a *Admin) Discard(w http.ResponseWriter, r *http.Request) {
 	a.change(w, r, "discard", func(id int64) (bool, error) { return a.Queue.Discard(r.Context(), id) })
 }
 
-// Cancel deletes a job that is ready, scheduled or retrying: 204, 404 when
-// no such job has that id, 403.
+// Cancel deletes a job that is ready, scheduled, retrying or waiting, and
+// settles the jobs that wait for it: 204, 404 when no such job has that id,
+// 403.
 func (a *Admin) Cancel(w http.ResponseWriter, r *http.Request) {
 	a.change(w, r, "cancel", func(id int64) (bool, error) { return a.Queue.Cancel(r.Context(), id) })
 }
 
 // RunNow makes a scheduled or retrying job due at once: 204, 404 when no
-// waiting job has that id, 403.
+// such job has that id - a job that waits for other jobs included - 403.
 func (a *Admin) RunNow(w http.ResponseWriter, r *http.Request) {
 	a.change(w, r, "run-now", func(id int64) (bool, error) { return a.Queue.RunNow(r.Context(), id) })
 }

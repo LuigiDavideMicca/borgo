@@ -2,6 +2,8 @@ package jobs
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"regexp"
 	"strings"
 	"time"
@@ -9,8 +11,8 @@ import (
 )
 
 // Count is how many jobs of a kind are in a state: ready, scheduled,
-// retrying, running, done or dead. Until 2.0 a job that waited for its time
-// was counted as ready.
+// retrying, waiting, running, done or dead. Until 2.0 a job that waited for
+// its time was counted as ready.
 type Count struct {
 	Kind  string `json:"kind"`
 	State string `json:"state"`
@@ -77,41 +79,60 @@ func (q *Queue) Dead(ctx context.Context, limit int) ([]Dead, error) {
 
 // Retry gives a dead job all its attempts again, from now. False when no
 // dead job has that id.
+//
+// A job that waits for others still - one that was cancelled because a job
+// it waited for failed - waits again, and is looked at before Retry returns:
+// it is cancelled anew when that job is still dead or gone, so the job that
+// failed is retried first. Retry of a job brings back none of those that
+// were cancelled for it.
 func (q *Queue) Retry(ctx context.Context, id int64) (bool, error) {
 	sq, err := q.queries()
 	if err != nil {
 		return false, err
 	}
-	res, err := q.db.ExecContext(ctx, sq.retry, id)
+	var waiting int
+	err = q.db.QueryRowContext(ctx, sq.retry, id).Scan(&waiting)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
 	if err != nil {
 		return false, err
 	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return false, err
+	if waiting == 1 {
+		s, err := q.settle(ctx, sq, id)
+		if err != nil {
+			return true, err
+		}
+		if s.died && s.awaited {
+			q.settleAfter(ctx, sq, id)
+		}
+		return true, nil
 	}
-	if n == 1 {
-		q.Wake()
-	}
-	return n == 1, nil
+	q.Wake()
+	return true, nil
 }
 
 // Discard deletes a dead job, its key with it: the same key can be enqueued
-// again. False when no dead job has that id.
+// again. False when no dead job has that id. What waited for it was settled
+// when it died; a job that has been retried since and waits for it again is
+// settled before Discard returns.
 func (q *Queue) Discard(ctx context.Context, id int64) (bool, error) {
 	sq, err := q.queries()
 	if err != nil {
 		return false, err
 	}
-	res, err := q.db.ExecContext(ctx, sq.discard, id)
+	var awaited int
+	err = q.db.QueryRowContext(ctx, sq.discard, id).Scan(&awaited)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
 	if err != nil {
 		return false, err
 	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return false, err
+	if awaited == 1 {
+		q.settleAfter(ctx, sq, id)
 	}
-	return n == 1, nil
+	return true, nil
 }
 
 var (
