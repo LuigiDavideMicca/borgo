@@ -1,6 +1,9 @@
 // The box of the deploy push tests: a folder of this machine, an ssh that is
 // a script running the command here (fake-ssh.ts) and a docker that writes
 // down what it was asked. No socket is opened and no real host is named.
+// The script is run by the bun that runs the tests (process.execPath), not by
+// the name "bun": where that name is a .cmd of npm, Bun.spawn refuses to hand
+// it a script, as it should.
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -103,7 +106,7 @@ export function makeBox(): Box {
       try {
         // every push a second later than the one before: the ids are in order
         const now = new Date(Date.UTC(2026, 11, 24, 10, 0, tick++));
-        const code = await deployPush(o, { dir: app, log: (l) => lines.push(l), now: () => now, transport: sshTransport(o, ["bun", join(import.meta.dir, "fake-ssh.ts")], 60_000, { ...process.env, ...env, ...more }) });
+        const code = await deployPush(o, { dir: app, log: (l) => lines.push(l), now: () => now, transport: sshTransport(o, [process.execPath, join(import.meta.dir, "fake-ssh.ts")], 60_000, { ...process.env, ...env, ...more }) });
         return { code, out: lines.join("\n") };
       } catch (error) {
         if (!(error instanceof PushError)) throw error;
@@ -116,7 +119,7 @@ export function makeBox(): Box {
         .filter(Boolean)
         .map((l) => JSON.parse(l) as string[]),
     env,
-    run: (script, more = {}) => sshTransport(options(), ["bun", join(import.meta.dir, "fake-ssh.ts")], 60_000, { ...process.env, ...env, ...more })(script),
+    run: (script, more = {}) => sshTransport(options(), [process.execPath, join(import.meta.dir, "fake-ssh.ts")], 60_000, { ...process.env, ...env, ...more })(script),
     dockerLog: () =>
       readFileSync(join(root, "docker.log"), "utf8")
         .split("\n")
