@@ -1,0 +1,127 @@
+# Design note: `borgo audit` and `borgo openapi diff`
+
+Status: **built**, for 2.0, both provisional (`packages/borgo/src/audit.ts`, `packages/borgo/src/openapi-diff.ts`; documented in [security](../security.md#borgo-audit) and [the typed bridge](../typed-bridge.md#comparing-two-documents-borgo-openapi-diff)). It covers two lines of the 2.0 plan: "`borgo audit`: vulnerable dependencies, insecure configuration, exposed secrets, a wide CSP, remote images, unsupported versions" and "API contracts: a comparison between two OpenAPI documents that reports the breaks".
+
+## Part one: `borgo audit`
+
+### What it is, and what it is not
+
+A linter for the mistakes borgo knows by name. It reads the app's files and says, for each known mistake it finds, where it is and what to write in its place. It is not a scanner: it runs no code of the app, opens no connection, and knows nothing of a vulnerability nobody has written a rule for. A clean run says "none of the mistakes on the list", and the docs carry the list of what is not on it.
+
+### The line between doctor and audit
+
+`borgo doctor` answers **will it run**: this machine's bun, go, ports, disk, installed dependencies, generated types. Every one of its checks is about the place the command is run in.
+
+`borgo audit` answers **is it safe to expose**: what the app declares, commits and ships. Every one of its checks reads a file that travels with the app, and none asks the machine anything.
+
+Where the two touch, the split is by what is read:
+
+| Subject | doctor | audit |
+| --- | --- | --- |
+| bun, go | the ones on this machine's `PATH`, by running them | the floors the app declares and the images it ships on: `engines.bun`, the `go` line of `go.mod`, `FROM` of the Dockerfile |
+| react, borgo | what is installed in `node_modules` | the ranges `package.json` asks for, and the two halves of borgo named by `package.json` and `go.mod` |
+| `SESSION_SECRET` | nothing | a value written in a file that is short or a placeholder. An absent one is the boot's own refusal ([BORGO_E2001](../errors.md#borgo_e2001)) and is not said twice |
+| packages | a range this borgo is outside of | the origins a package adds to the policy, from the lock |
+
+Audit imports doctor's `parseVersion`, `versionAtLeast` and `declaredFloor`, and the floors themselves (`FLOORS`, exported from `doctor.ts` for this): there is one copy of each number.
+
+### What is read
+
+Everything is a file under the app's root, read as text, through an injectable `AuditEnv` as doctor's checks read through `DoctorEnv`:
+
+- **The environment a production server is started from**, as far as files say it: `.env`, `.env.production`, `.env.local`, `.env.production.local`, the `environment:` of the compose file's services, and a file named with `--env <file>` (an environment file kept outside the tree). The process environment of whoever runs the command is **not** read: a CI job's environment is not the server's, and the same tree must give the same report.
+- `docker-compose.yml` / `compose.yaml` (parsed with `Bun.YAML`, as `deploy-compose.ts` does), `Dockerfile`, `package.json`, `go.mod`, `packages.lock.json`.
+- **What the last build wrote**: `.borgo/images.json` (the resolved `runtime.remote`) and `public/assets/` (the client bundle). `images.ts` is code, and audit runs none: without a build the group says "not checked", it does not guess from the source text.
+- **git**, for two questions only: which files are tracked (`git ls-files`), and whether an environment file is ignored (`git check-ignore`). Both are local.
+
+### The groups
+
+Six, the names `--only` and `--skip` take: `config`, `secrets`, `csp`, `images`, `versions`, `deps`. The checks, with their ids and severities, are the table of [the docs](../security.md#what-it-checks); the reasoning that is not obvious:
+
+- **config.** Each rule is one variable with one dangerous value: `BORGO_DEV` on, `BORGO_CSRF` off, `SESSION_SECURE` off, a `BORGO_TRUSTED_PROXIES` that holds `0.0.0.0/0` or `::/0`. The compose check reads published ports: a service that is not the app (a database) published on every interface is high, the app's own port is low - with nothing in front of it that is the design, behind a proxy it is a way round the proxy.
+- **secrets.** Three questions. *Did a server value reach the browser?* Every value of an environment file whose name is not `BORGO_PUBLIC_*` and that is long enough to be one (12 characters) is searched for in `public/assets/`, and so are the names of the secrets borgo itself reads. It is CI's sentinel check, run with the app's real values. *Is a secret committed?* Tracked files are held to `secretFileReason` and `sniffSecret` of `deploy-secrets.ts`, the same lists `borgo deploy push` refuses by. *Is one about to be?* An environment file git neither tracks nor ignores. Beyond the known shapes there is one rule by name: `NAME=value` in a tracked configuration file where the name says secret (`SECRET`, `TOKEN`, `PASSWORD`, `API_KEY`, `PRIVATE_KEY`) and the value is long, mixed, and not a placeholder or a reference. No file is judged by entropy alone.
+- **csp.** The policy audited is `BORGO_CSP` where a file sets it. Unset, the policy is borgo's own, which is not audited against itself: its `style-src 'unsafe-inline'` and `img-src data: blob:` are decisions [the security page](../security.md#content-security-policy) explains. A page's own `csp` export cannot widen anything this group looks for - `defineCsp` refuses those at build - so pages are not read.
+- **images.** `runtime.remote` as resolved: `http`, `*.` patterns, and hosts that are a private or loopback address or a name no public resolver answers. The front refuses a private address at fetch time whatever the pattern says, so these are medium: a pattern that cannot work, or one somebody expects to.
+- **versions.** Only declarations, see the table above.
+- **deps.** Audit has no vulnerability database and does not grow one. By default the group says `not checked: run with --deps`. With `--deps` it runs `bun audit --json` and `govulncheck -json ./...` where they are installed and folds what they answer into the report; a tool that is missing, fails or answers something unread is said, by name, under `notChecked`. Those tools talk to their registries on their own terms (package names and versions); audit itself sends nothing anywhere.
+
+### A secret is never printed
+
+No finding carries a value. A finding about a value shows the file, the line, the variable's name where it has one, and a mask: the length, and the first two characters only of a value of sixteen or more. `sniffSecret` already returns the kind and the line and never the bytes. A test puts known secrets in a fixture and searches every output - text, JSON, the acceptance file - for them and for their first eight characters.
+
+### The report
+
+Text in doctor's style; `--json` prints one object, version `1`:
+
+```text
+{
+  version: 1,
+  ok: boolean,                 // nothing at or above --fail-on that is not accepted
+  failOn: "high" | "medium" | "low",
+  counts: { high, medium, low, info, accepted },
+  findings: Array<{
+    id: string,                // "config/dev-switch": stable, the name --accept takes
+    group: string,
+    severity: "high" | "medium" | "low" | "info",
+    file?: string, line?: number,
+    message: string,
+    fix: string,
+    accepted?: { reason: string, date: string },
+  }>,
+  notChecked: Array<{ group: string, what: string, why: string }>,
+}
+```
+
+Four severities: `high` (exposed now, or will be), `medium` (a protection off or weakened), `low` (worth a look), `info` (listed, never counted). Exit `0`, or `1` when a finding that is not accepted is at or above `--fail-on` (default `high`), or when the command cannot run.
+
+**Finding ids are not `BORGO_E` codes.** A code names a refusal: something borgo would not do. A finding is an observation about the app, there are forty of them, and `--only`, `--accept` and a person read `csp/script-unsafe-inline` better than a number; `borgo upgrade` names its steps the same way (`2.0/session-secret`). The command's own refusals have codes: `BORGO_E5002` and `BORGO_E5003`.
+
+### Accepting a finding
+
+`borgo audit --accept <id>[@<file>] --reason "<text>"` writes `borgo-audit.json` in the app root, a file to commit, as `borgo upgrade --confirm` writes `borgo-upgrade.json` (and through the same `containedPath`, so nothing is written through a link):
+
+```json
+{ "version": 1, "accepted": { "config/compose-port-public@docker-compose.yml": { "reason": "no proxy: the front is the public port", "date": "2026-12-27" } } }
+```
+
+A finding with a file is accepted for that file only - `id@file`, never the id alone - so the acceptance of one place does not hide the next. A reason is required. An accepted finding stays in the report, marked, and out of the exit code.
+
+### Rejected
+
+- **Reading the process environment.** It is what a server reads, and on a server it is the truth; but the report would change with the shell it is run from, and in CI it would audit CI. `--env <file>` is the explicit form.
+- **Importing `images.ts`, `env.ts` or the pages.** `borgo routes` does; a security command that runs the tree it judges is a worse trade, and the build's records say the same things.
+- **`SESSION_SECRET` missing as a finding.** No file can show it: the key is set on the host. The boot refuses, by its code.
+- **TLS key file permissions.** borgo reads no key: TLS ends in the proxy in front ([front-http2-tls-split](front-http2-tls-split.md)). A key *committed* is found by the secrets group.
+- **An entropy scan of the tree.** Every lockfile, hash and minified bundle is high-entropy; the false positives train people to ignore the command.
+- **A vulnerability list of borgo's own**, or calling an advisory API directly: a second copy of what `bun audit` and `govulncheck` maintain, stale the day after a release.
+- **`borgo doctor --security`.** Doctor's exit code gates "can I work here"; a missing `frame-ancestors` should not fail that.
+
+The compose port check is written as one function over the parsed file, `publishedPorts(text)`, so that the reader of branch `2.0/compose-port` and this one can become one when both are merged; that branch was not present where this was built.
+
+## Part two: `borgo openapi diff`
+
+`borgo openapi diff <old> [<new>]` compares two OpenAPI 3.x documents - JSON or YAML, borgo's own or anybody's - and classifies each change for **a client written against the old one**. Without `<new>`, the new document is the app's own as `borgo openapi` would print it now, which makes the CI line one command against the file kept in git. A subcommand, as `borgo packages accept` and `borgo migrate status` are.
+
+### The rule
+
+A request travels from the client: the new api must take everything the old one took. A response travels to it: the new api must answer nothing the old one could not. So the same change has opposite verdicts on the two sides, and every schema is compared with its direction.
+
+Four classes: `breaking`, `non-breaking`, `unknown` (the comparison could not tell, and says why), `info` (authentication and limits: a change a client should hear of, which the document alone cannot call a break). The table of rules is in [the docs](../typed-bridge.md#the-rules).
+
+### What it will not pretend
+
+- **`allOf`, `oneOf`, `not`, `if`/`then`/`else`, `patternProperties`, `discriminator`**: where the two sides are the same after their references are followed, nothing is said; where they differ, the verdict is `unknown`. `anyOf` alone is compared as a set of alternatives, since it is how borgo writes a union.
+- **A `$ref` that is not local** (`other.yaml#/…`, a URL) is never opened: the same text on both sides is "unchanged", anything else `unknown`. No file but the two named is read, and nothing is fetched.
+- **Cycles**: a pair of schemas already being compared is not compared again.
+- **Bounds and patterns** tightened in a request are a break; loosened in a response, or a `pattern` or `format` changed anywhere, are `unknown`.
+- **Meaning.** A field that keeps its name and type and changes what it means is not in the document.
+
+A document is refused over 16 MiB, and a comparison stops, saying so as an `unknown`, after 200,000 schema steps or 64 levels: a hostile file costs a bounded time.
+
+Exit `0` for no break, `1` for a break (or an `unknown` with `--strict`), `2` when a document cannot be read or the arguments are wrong - so CI can tell "the api broke" from "the check did not run".
+
+### Rejected
+
+- **`borgo openapi --against <file>`**: one flag on a command that prints a document makes a command with two outputs.
+- **Renaming detection** (a removed field and an added one of the same type): a guess.
+- **Flattening `allOf`** to compare it as an object: right for the simple cases and wrong, without a word, for the rest.
