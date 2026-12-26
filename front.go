@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"path"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -119,7 +120,7 @@ func renderURL() (*url.URL, error) {
 	}
 	if link != nil {
 		if v != "" && !strings.HasPrefix(v, "unix:") {
-			return nil, fmt.Errorf("borgo: BORGO_RENDER_URL=%s beside BORGO_LINK_DIR: the directory says the render service is on %s, and the two cannot both be where it is. Unset one [BORGO_E3120]", v, link.socket(linkRenderSocket))
+			return nil, fmt.Errorf("borgo: BORGO_RENDER_URL=%s beside BORGO_LINK_DIR: the directory says the render service is on %s, and the two cannot both be where it is. Unset one [BORGO_E3120]", renderValueShown(v), link.socket(linkRenderSocket))
 		}
 		if v == "" {
 			return unixRenderURL(link.socket(linkRenderSocket)), nil
@@ -135,16 +136,28 @@ func renderURL() (*url.URL, error) {
 	return all[0], nil
 }
 
+// renderValueShown is a value of BORGO_RENDER_URL as a refusal may print
+// it: without the password somebody wrote into it. The error goes to the
+// journal, and the value is refused because of those very credentials
+var renderUserinfo = regexp.MustCompile(`//[^/?#]*@`)
+
+func renderValueShown(v string) string {
+	if u, err := url.Parse(v); err == nil {
+		return u.Redacted()
+	}
+	return renderUserinfo.ReplaceAllString(v, "//xxxxx@")
+}
+
 func oneRenderURL(v string) (*url.URL, error) {
 	if strings.HasPrefix(v, "unix:") {
 		return renderSocketURL(v)
 	}
 	u, err := url.Parse(v)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return nil, fmt.Errorf("borgo: BORGO_RENDER_URL: invalid url %q (want http://host:port)", v)
+		return nil, fmt.Errorf("borgo: BORGO_RENDER_URL: invalid url %q (want http://host:port)", renderValueShown(v))
 	}
 	if u.Path != "" && u.Path != "/" || u.RawQuery != "" || u.Fragment != "" || u.User != nil {
-		return nil, fmt.Errorf("borgo: BORGO_RENDER_URL: %q must name a host only, no path, query or credentials", v)
+		return nil, fmt.Errorf("borgo: BORGO_RENDER_URL: %q must name a host only, no path, query or credentials", renderValueShown(v))
 	}
 	u.Path = ""
 	return u, nil

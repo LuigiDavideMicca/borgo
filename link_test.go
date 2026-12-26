@@ -676,3 +676,32 @@ func TestANameOfTheLinkIsNeverLookedUp(t *testing.T) {
 		t.Errorf("the name went to a resolver %d times", asked.Load())
 	}
 }
+
+// a password written in BORGO_RENDER_URL by mistake is not printed by the
+// refusal that tells its owner so: the error goes to the journal
+func TestARefusedRenderURLIsPrintedWithoutItsPassword(t *testing.T) {
+	for _, v := range []string{
+		"http://render:s3cret-of-the-link@10.0.0.7:3001",      // credentials: refused
+		"ftp://render:s3cret-of-the-link@10.0.0.7:3001",       // not http: refused
+		"http://render:s3cret-of-the-link@10.0.0.7:3001/path", // a path: refused
+		"http://render:s3cret-of-the-link@10.0.0 .7:3001",     // not a url at all
+	} {
+		_, err := oneRenderURL(v)
+		if err == nil {
+			t.Errorf("%q was taken", v)
+			continue
+		}
+		if strings.Contains(err.Error(), "s3cret-of-the-link") {
+			t.Errorf("the refusal prints the password: %v", err)
+		}
+		if !strings.Contains(err.Error(), "10.0.0") {
+			t.Errorf("the refusal lost the address: %v", err)
+		}
+	}
+	if shown := renderValueShown("http://render:s3cret-of-the-link@10.0.0.7:3001"); strings.Contains(shown, "s3cret") || !strings.Contains(shown, "10.0.0.7:3001") {
+		t.Errorf("shown as %q", shown)
+	}
+	if shown := renderValueShown("http://10.0.0.7:3001"); shown != "http://10.0.0.7:3001" {
+		t.Errorf("a value with no password is shown as %q", shown)
+	}
+}
