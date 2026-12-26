@@ -277,7 +277,7 @@ const made = (e) => {
   if (e && e._store) e._store.validated = 1;
   return e;
 };
-// (key: of the element it stands for - a string, or none; where it stands for no one element, its number)
+// (key: of the element it stands for - a string, or none; one that is named in a record's list of slots, its number)
 const aSlot = (k, key) => h(Slot, key === void 0 ? { key: k, k } : typeof key === "string" ? { key, k } : { k });
 function fill(props, places, make) {
   for (const [v, ...path] of places || []) {
@@ -293,7 +293,7 @@ function build(d) {
   if (!t) return a.map((x) => made(build(x)));
   // nothing there, in a list (5); a Set (6); what is gone through once (7)
   if (t > 4) return t > 5 ? (t > 6 ? a.map(build).values() : new Set(a.map(build))) : void 0;
-  if (t === 2) return aSlot(a, b);
+  if (t === 2) return aSlot(a, b || 0);
   const p = typeof a === "string" ? { key: a } : {};
   if (t === 1) return h(Fragment, p, build(b));
   if (t === 4) return h(Suspense, Object.assign(p, { fallback: build(b) }), build(c));
