@@ -896,6 +896,16 @@ what React hands it.
 for the render: a component that looks into every level walks the tree
 once (it was once per level, the square of a deep tree).
 
+**A kept copy.** The token says one thing: this comment was written by the
+render that wrote the script, after the data was in. A page the front's
+cache keeps (`revalidate`) is one document served to many, so its token is
+known to whoever was served it - and is worth nothing to them, because the
+copy is whole and no data enters it afterwards: a later render has another
+token. It would be weakened only by something that adds a visitor's text
+to the document after it was kept and before the entry runs (an include at
+an edge, a script of the app that writes HTML from the URL), which borgo
+does not do.
+
 Held by: `boundaries.test.ts` (directive, graph, the re-export warning,
 references, every refusal with its path, the depth limit, `scriptJson`
 round trip of hostile strings and keys, the record filter, the tail, the

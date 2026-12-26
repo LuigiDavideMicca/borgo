@@ -36,6 +36,8 @@
 //   27/12  4,338 B with elements: +90. The late read gives up where the nodes are not what the server wrote
 //          beside them (a parser moved them, something changed them), and never makes a script, a style, an
 //          iframe, an object, an embed, a base, a meta, a link or a form of a node
+//   27/12  4,356 B with elements: +18. A title, a meta or a link that react-dom/server lifted out of a slot is
+//          read late from what was written of it, with no node taken for it
 import { afterAll, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -43,7 +45,7 @@ import { join } from "node:path";
 import { boundaryEntrySource } from "../src/boundaries";
 
 const MARGIN = 24;
-const BUDGET = { opaque: 3240 + MARGIN, elements: 4338 + MARGIN };
+const BUDGET = { opaque: 3240 + MARGIN, elements: 4356 + MARGIN };
 
 const dir = mkdtempSync(join(tmpdir(), "borgo-entry-budget-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));

@@ -346,8 +346,11 @@ function build(d, s) {
   const n = s && comes(s.n, s.e);
   // (the node there is to be the one that was written: an element of that tag, or for [8] any one node. Where a
   // parser moved the nodes, or something changed them since, it is not - and the read gives up: see late)
-  if (s && (!n || (t !== 8 && (kind.call(n) !== 1 || named.call(n) !== t)))) throw 0;
-  if (s) s.n = past(n);
+  // (but a title, a meta or a link may be gone from there: react-dom/server lifts them into the head. What was
+  // written of one is all of it, and no node is taken for it)
+  const is = n && (t === 8 || (kind.call(n) === 1 && named.call(n) === t));
+  if (s && !is && !/^(title|meta|link)$/.test(t)) throw 0;
+  if (is) s.n = past(n);
   if (t === 8) {
     const e = ofNode(n);
     return a ? h(e.type, { ...e.props, key: a }) : e;
@@ -355,7 +358,7 @@ function build(d, s) {
   if (typeof t !== "string") return null;
   Object.assign(p, b);
   if (d.length < 4) return h(t, p);
-  if (s) return (c || 0)[0] === 9 ? holding(t, p, every(head.call(n))) : h(t, p, level(c, head.call(n)));
+  if (s) return (c || 0)[0] === 9 ? holding(t, p, every(is && head.call(n))) : h(t, p, level(c, is && head.call(n)));
   // what it holds is a slot, and may be looked into
   return (c || 0)[0] === 2 && d[4] !== 0 && !c[2] ? late(h(t, p), aSlot(c[1], 0), c[1], d[4]) : h(t, p, build(c));
 }

@@ -3,7 +3,7 @@
 // renderToString, one hydrateRoot of the whole page): what the two write into the log must be the same lines.
 // Loosely typed on purpose: it is read by both halves of e2e/boundaries-tree.e2e.ts and by nothing else.
 // @ts-nocheck
-import { Activity, Children, Component, StrictMode, Suspense, cloneElement, createContext, createElement as h, isValidElement, startTransition, useRef, use, useDeferredValue, useEffect, useId, useLayoutEffect, useState, useSyncExternalStore, useTransition } from "react";
+import { Activity, Children, Component, StrictMode, Suspense, cloneElement, createContext, createElement as h, isValidElement, startTransition, useRef, use, useDeferredValue, useEffect, useId, useLayoutEffect, useMemo, useState, useSyncExternalStore, useTransition } from "react";
 import { createPortal, flushSync } from "react-dom";
 
 // ---- what the harness reads
@@ -325,6 +325,29 @@ export function Kinds({ name, children }) {
   useLayoutEffect(() => void L(said), []);
   return h("div", { "data-v": "kinds-" + name }, name);
 }
+// looks into its child late in every way a component can: in a transition's render, in a memo, in an effect, in a
+// layout effect, in the handler itself
+export function LateWays({ children }) {
+  const [looked, look] = useState(false);
+  const [pending, start] = useTransition();
+  const child = Children.only(children);
+  const inRender = looked ? dump(child.props.children) : "";
+  const inMemo = useMemo(() => (looked ? dump(child.props.children) : ""), [looked]);
+  useLayoutEffect(() => void (looked && L(`lateways: render ${inRender} | memo ${inMemo} | layout ${dump(child.props.children)}`)), [looked]);
+  useEffect(() => void (looked && L(`lateways: effect ${dump(child.props.children)}`)), [looked]);
+  return h("div", { "data-v": "lateways" }, h("button", { className: "ways", onClick: () => (L("lateways: handler " + dump(child.props.children)), start(() => look(true))) }, pending ? "..." : "look"), child);
+}
+// waits on the server until after the first part of the page was sent, and then looks into its child while it renders
+const waits = new Map();
+const waited = (name) => waits.get(name) || (waits.set(name, new Promise((r) => setTimeout(r, 25))), waits.get(name));
+export function SlowPeek({ name, wait, children }) {
+  // (on the server only, and only where the page says so: plain React is given the page with nothing to wait for)
+  if (wait && typeof document === "undefined") use(waited(name));
+  const child = Children.only(children);
+  const inner = Children.toArray(child.props.children);
+  useLayoutEffect(() => void L(`slowpeek: the child's children: ${inner.length} [${inner.map(kind).join(" ")}] ${dump(child.props.children)}`), []);
+  return h("div", { "data-v": "slowpeek", "data-inner": inner.length }, child);
+}
 // One case of the grammar pages (grammar.ts): reads everything it was handed, at every level - while it renders
 // ("early": on the server too), only once the page's steps ask it to, outside any render and then in the render
 // after ("late": never while the server renders it), or never ("unread") - and draws it as it was handed
@@ -361,4 +384,4 @@ export function Twice({ children }) {
   return h("div", null, h("div", { "data-v": "first" }, children), h("div", { "data-v": "second" }, children));
 }
 
-export const table = [FormIn, FormCard, FormBtn, Gram, GBox, Kinds, LateDump, LateDraw, Counter, Driver, StoreView, Catch, Wait, Bomb, Sus, Provider, Themed, Deferred, Hider, IdBox, ClickCard, Btn, Popper, StrictShell, Probe, Toggle, Wrap, Inject, Tab, Tabs, Pick, Peek, Twice, Deep, CloneDeep, MapDeep, Census, Again, PeekLate];
+export const table = [LateWays, SlowPeek, FormIn, FormCard, FormBtn, Gram, GBox, Kinds, LateDump, LateDraw, Counter, Driver, StoreView, Catch, Wait, Bomb, Sus, Provider, Themed, Deferred, Hider, IdBox, ClickCard, Btn, Popper, StrictShell, Probe, Toggle, Wrap, Inject, Tab, Tabs, Pick, Peek, Twice, Deep, CloneDeep, MapDeep, Census, Again, PeekLate];

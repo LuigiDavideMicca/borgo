@@ -4,7 +4,7 @@
 // @ts-nocheck
 import { Component, Fragment, Suspense, StrictMode, createElement as h, useId } from "react";
 import { grammar } from "./grammar";
-import { FormBtn, FormCard, FormIn, Kinds, LateDump, LateDraw, Theme, Again, PeekLate, Census, CloneDeep, Deep, MapDeep, Inject, Peek, Pick, Tab, Tabs, Twice, Wrap, Toggle, Btn, Bomb, Catch, ClickCard, Counter, Deferred, Driver, Hider, IdBox, Popper, Probe, Provider, StoreView, StrictShell, Sus, T, Themed, Wait, effects, ids, release, snap } from "./client";
+import { LateWays, SlowPeek, FormBtn, FormCard, FormIn, Kinds, LateDump, LateDraw, Theme, Again, PeekLate, Census, CloneDeep, Deep, MapDeep, Inject, Peek, Pick, Tab, Tabs, Twice, Wrap, Toggle, Btn, Bomb, Catch, ClickCard, Counter, Deferred, Driver, Hider, IdBox, Popper, Probe, Provider, StoreView, StrictShell, Sus, T, Themed, Wait, effects, ids, release, snap } from "./client";
 
 const two = (kind, slow) => () => h("main", null, h("p", null, h(Counter, { name: "A" })), h("p", null, h(Counter, { name: "B", slow })), h(Driver, { kind, targets: ["A", "B"] }));
 
@@ -612,6 +612,53 @@ export const scenarios = [
     },
   },
 ];
+
+// What the third review of the engine left unexamined, as pages
+let slow = 0;
+const afterShell = (wait) => h("main", null, h("p", null, "shell"), h(Suspense, { fallback: h("p", null, "waiting") }, h(SlowPeek, { name: "s" + slow++, wait }, h("ul", null, h("li", { key: "a", title: "t" }, h("b", null, "one")), h("li", null, 2, null, h(Counter, { name: "S" }))))), h(Driver, { kind: "plain", targets: ["S"] }));
+scenarios.push(
+  {
+    id: "late-lifted",
+    title: "read late: a title, a meta and a link among server children, which react-dom/server lifts out of where they were written",
+    Page: () => h("main", null, h(LateDump, null, h("div", null, h("title", null, "Lifted"), h("meta", { name: "x", content: "y" }), h("link", { rel: "author", href: "/a" }), h("b", null, "after"), h("i", { key: "k" }, "keyed")))),
+    async run({ click, log }) {
+      await click(".look");
+      log("end " + document.querySelectorAll("title").length + " titles");
+    },
+  },
+  {
+    id: "late-after-shell",
+    title: "a client component that waits until after the first part of the page was sent, and then looks into its child",
+    Server: () => afterShell(true),
+    Page: () => afterShell(false),
+    async run({ click, log, settle }) {
+      await settle(120);
+      await click(".go");
+      log("end [" + snap() + "]");
+    },
+  },
+  {
+    id: "late-strict",
+    title: "read late under a StrictMode a server component wrote, and under one a client component draws: in a handler, a transition's render, a memo, an effect",
+    Page: () => h("main", null, h(StrictMode, null, h(LateWays, null, h("ul", null, h("li", { key: "a" }, h("b", { title: "t" }, "one")), h("li", null, 2, h(Counter, { name: "S" }))))), h(StrictShell, null, h(LateDump, null, h("p", null, h("a", { href: "/x" }, "link"), " and ", h("i", null, "more"))))),
+    async run({ click, log, settle }) {
+      await click(".ways");
+      await settle(120);
+      await click(".look");
+      log("end [" + snap() + "]");
+    },
+  },
+  {
+    id: "late-transition",
+    title: "read late in a transition: the handler, the render the transition asked for, a memo, a layout effect, an effect",
+    Page: () => h("main", null, h(LateWays, null, h("ul", null, h("li", { key: "a" }, h("b", { title: "t" }, "one")), h("li", null, 2, h(Counter, { name: "S" }))))),
+    async run({ click, log, settle }) {
+      await click(".ways");
+      await settle(120);
+      log("end [" + snap() + "]");
+    },
+  },
+);
 
 // Markup a parser does not leave as it was written - a <div> in a <p>, a <div> in a <table>, a <tr> under a
 // <div>, an <a> in an <a> - among server children that are read late. What the server wrote beside the slot (a
