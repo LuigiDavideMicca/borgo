@@ -340,7 +340,7 @@ function build(d, s) {
   if (t === 4) return h(Suspense, Object.assign(p, { fallback: build(b) }), build(c));
   if (t === 3) {
     const type = b.pop ? (table[b[0]] || 0)[b[1]] : table[b];
-    return type ? h(type, Object.assign(fill(fill(c || {}, d[4], aSlot), d[5], build), p)) : null;
+    return type ? h(reads(type), Object.assign(fill(fill(c || {}, d[4], aSlot), d[5], build), p)) : null;
   }
   // beside a slot: the next element among the nodes, or the next client component, is the one meant
   const n = s && comes(s.n, s.e);
@@ -370,7 +370,9 @@ function build(d, s) {
 // is no such attribute, a number, a place that holds nothing). React's own reading, while it renders the element,
 // is given the slot, and places the server's nodes as it always did: it is told apart by React being at work on
 // a render (A) and having out the hooks it has between components, which are all one function that throws.
-// (A class's render reads as React's own, here as on the server.)
+// A class has no hooks out while it renders: a client component of the page that is a class says so itself, its
+// render wrapped once (reads). One that is not a client component of the page - a class one of them draws, and
+// hands its children on to - is not known, and what it reads late in its render is the slot.
 // NOTHING OF THE NODES BECOMES MORE THAN A TEXT: a tag's name, the value of an attribute on the list, a text. A
 // node is never a component, a ref, a function or dangerouslySetInnerHTML - those come from the server's script
 // (a record, the sidecar) or from nowhere, whatever a script or an extension made of the document since.
@@ -379,6 +381,21 @@ function build(d, s) {
 // AND THE READ GIVES UP, and the component is handed the slot as before, where the nodes are not what the server
 // wrote beside them: an element of another tag, one missing, one too many (a parser moved them - a <div> in a <p> -
 // or something changed them). Never a prop the server wrote on an element that holds another node's text.
+let inClass = 0;
+const reads = (type) => {
+  const p = type && type.prototype;
+  const render = p && p.isReactComponent && p.render;
+  if (render && !render.$)
+    (p.render = function () {
+      inClass++;
+      try {
+        return render.call(this);
+      } finally {
+        inClass--;
+      }
+    }).$ = 1;
+  return type;
+};
 const FROM = /^(class|id|title|lang|dir|role|(data|aria)-[a-z0-9-]+)$/;
 const NEVER = /^(script|style|iframe|object|embed|base|meta|link|form)$/;
 // one level of what was written beside a slot, with its nodes: all of them, and none left over
@@ -421,7 +438,7 @@ function late(e, stand, k, w) {
     get() {
       if (got) return got[0];
       const f = slots[k];
-      if (!internals || !f || (internals.A && internals.H.useState === internals.H.useEffect)) return stand;
+      if (!internals || !f || (!inClass && internals.A && internals.H.useState === internals.H.useEffect)) return stand;
       const first = f.t ? f.t.content.firstChild : f.n[1];
       const end = f.t ? null : f.n[f.n.length - 1];
       try {
@@ -459,6 +476,7 @@ function element(s) {
   }
   // <elements>
   fill(props, record[3], build);
+  reads(type);
   // </elements>
   return wrap(h(type, props));
 }

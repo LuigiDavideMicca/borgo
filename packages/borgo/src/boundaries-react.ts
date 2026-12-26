@@ -214,11 +214,44 @@ export function reactBoundaries(
     // steps are counted anew, and the ones since the root are not known: a client component's own are between)
     return h(React.Fragment, null, mark("s" + s.k + token), h(At, { value: APART }, rewrite(s.node, APART, APART)), mark("/" + token));
   }
-  // Whether a function component is being rendered by react-dom/server right now: a hook that keeps nothing
-  // answers inside one and throws anywhere else. (A class's render reads as "not": what it reads of a child's
-  // children is then taken for the renderer's own read)
+  // Whether a component is being rendered by react-dom/server right now: a hook that keeps nothing answers
+  // inside a function component and throws anywhere else. A class has no hooks: a client component that is one is
+  // rendered as a class of its own around it (reader), whose constructor and render say that they are under way
+  let inClass = 0;
+  const readers = new WeakMap<object, unknown>();
+  const reader = (type: unknown): unknown => {
+    if (typeof type !== "function" || !(type as { prototype?: { isReactComponent?: unknown } }).prototype?.isReactComponent) return type;
+    let made = readers.get(type);
+    if (!made) {
+      const Base = type as new (...a: unknown[]) => { render(): unknown };
+      made = named(
+        class extends Base {
+          constructor(...a: unknown[]) {
+            inClass++;
+            try {
+              super(...a);
+            } finally {
+              inClass--;
+            }
+          }
+          render() {
+            inClass++;
+            try {
+              return super.render();
+            } finally {
+              inClass--;
+            }
+          }
+        },
+        type,
+      );
+      readers.set(type, made);
+    }
+    return made;
+  };
   const Asked = React.createContext(0);
   const inComponent = (): boolean => {
+    if (inClass) return true;
     try {
       React.useContext(Asked);
       return true;
@@ -250,7 +283,7 @@ export function reactBoundaries(
     }
     // the third of four: where the browser is told it stands. (The second asks React what it gave there)
     placed(r.n, w, 4, 2);
-    return h(React.Fragment, null, mark("c" + r.n + token), w.a ? h(Probe, { a: [...w.a, 4, 1] }) : null, h(type, r.props), mark("/" + token));
+    return h(React.Fragment, null, mark("c" + r.n + token), w.a ? h(Probe, { a: [...w.a, 4, 1] }) : null, h(reader(type) as never, r.props), mark("/" + token));
   };
 
   // What stands in for a component: itself for what is not one. A client component of the page becomes the

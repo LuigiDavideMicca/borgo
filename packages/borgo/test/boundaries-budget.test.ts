@@ -38,6 +38,9 @@
 //          iframe, an object, an embed, a base, a meta, a link or a form of a node
 //   27/12  4,356 B with elements: +18. A title, a meta or a link that react-dom/server lifted out of a slot is
 //          read late from what was written of it, with no node taken for it
+//   27/12  4,439 B with elements: +83. A client component that is a class looks into a child in its render and
+//          is handed elements, as a function is: a class has no hooks out, so its render is wrapped once and
+//          says itself that it is under way
 import { afterAll, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -45,7 +48,7 @@ import { join } from "node:path";
 import { boundaryEntrySource } from "../src/boundaries";
 
 const MARGIN = 24;
-const BUDGET = { opaque: 3240 + MARGIN, elements: 4356 + MARGIN };
+const BUDGET = { opaque: 3240 + MARGIN, elements: 4439 + MARGIN };
 
 const dir = mkdtempSync(join(tmpdir(), "borgo-entry-budget-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));

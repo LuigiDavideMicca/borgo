@@ -325,6 +325,23 @@ export function Kinds({ name, children }) {
   useLayoutEffect(() => void L(said), []);
   return h("div", { "data-v": "kinds-" + name }, name);
 }
+// a class that looks into its child in its render: from the first render on (`early`: on the server too), or only
+// once its button was pressed
+export class KlassPeek extends Component {
+  state = { looked: false };
+  said = "";
+  componentDidMount() {
+    if (this.said) L(`klass ${this.props.name}, first render: ${this.said}`);
+  }
+  componentDidUpdate() {
+    L(`klass ${this.props.name}, after the click: ${this.said}`);
+  }
+  render() {
+    const child = Children.only(this.props.children);
+    this.said = this.props.early || this.state.looked ? dump(child.props.children) : "";
+    return h("div", { "data-v": "klass-" + this.props.name }, h("button", { className: "klass-" + this.props.name, onClick: () => this.setState({ looked: true }) }, "look"), child);
+  }
+}
 // looks into its child late in every way a component can: in a transition's render, in a memo, in an effect, in a
 // layout effect, in the handler itself
 export function LateWays({ children }) {
@@ -384,4 +401,4 @@ export function Twice({ children }) {
   return h("div", null, h("div", { "data-v": "first" }, children), h("div", { "data-v": "second" }, children));
 }
 
-export const table = [LateWays, SlowPeek, FormIn, FormCard, FormBtn, Gram, GBox, Kinds, LateDump, LateDraw, Counter, Driver, StoreView, Catch, Wait, Bomb, Sus, Provider, Themed, Deferred, Hider, IdBox, ClickCard, Btn, Popper, StrictShell, Probe, Toggle, Wrap, Inject, Tab, Tabs, Pick, Peek, Twice, Deep, CloneDeep, MapDeep, Census, Again, PeekLate];
+export const table = [KlassPeek, LateWays, SlowPeek, FormIn, FormCard, FormBtn, Gram, GBox, Kinds, LateDump, LateDraw, Counter, Driver, StoreView, Catch, Wait, Bomb, Sus, Provider, Themed, Deferred, Hider, IdBox, ClickCard, Btn, Popper, StrictShell, Probe, Toggle, Wrap, Inject, Tab, Tabs, Pick, Peek, Twice, Deep, CloneDeep, MapDeep, Census, Again, PeekLate];

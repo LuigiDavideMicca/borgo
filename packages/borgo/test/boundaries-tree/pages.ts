@@ -4,7 +4,7 @@
 // @ts-nocheck
 import { Component, Fragment, Suspense, StrictMode, createElement as h, useId } from "react";
 import { grammar } from "./grammar";
-import { LateWays, SlowPeek, FormBtn, FormCard, FormIn, Kinds, LateDump, LateDraw, Theme, Again, PeekLate, Census, CloneDeep, Deep, MapDeep, Inject, Peek, Pick, Tab, Tabs, Twice, Wrap, Toggle, Btn, Bomb, Catch, ClickCard, Counter, Deferred, Driver, Hider, IdBox, Popper, Probe, Provider, StoreView, StrictShell, Sus, T, Themed, Wait, effects, ids, release, snap } from "./client";
+import { KlassPeek, LateWays, SlowPeek, FormBtn, FormCard, FormIn, Kinds, LateDump, LateDraw, Theme, Again, PeekLate, Census, CloneDeep, Deep, MapDeep, Inject, Peek, Pick, Tab, Tabs, Twice, Wrap, Toggle, Btn, Bomb, Catch, ClickCard, Counter, Deferred, Driver, Hider, IdBox, Popper, Probe, Provider, StoreView, StrictShell, Sus, T, Themed, Wait, effects, ids, release, snap } from "./client";
 
 const two = (kind, slow) => () => h("main", null, h("p", null, h(Counter, { name: "A" })), h("p", null, h(Counter, { name: "B", slow })), h(Driver, { kind, targets: ["A", "B"] }));
 
@@ -624,6 +624,16 @@ scenarios.push(
     async run({ click, log }) {
       await click(".look");
       log("end " + document.querySelectorAll("title").length + " titles");
+    },
+  },
+  {
+    id: "late-class",
+    title: "a class component looks into its child in its render: from the first render, and for the first time after a click",
+    Page: () => h("main", null, h(KlassPeek, { name: "early", early: true }, h("ul", null, h("li", { key: "a", title: "t" }, h("b", null, "one")), h("li", null, 2, h(Counter, { name: "E" })))), h(KlassPeek, { name: "late" }, h("ol", null, h("li", { key: "k" }, h("a", { href: "/x" }, "link")), h("li", null, "two", h(Counter, { name: "K" }))))),
+    async run({ click, log }) {
+      await click(".klass-late");
+      await click(".klass-early");
+      log("end [" + snap() + "]");
     },
   },
   {

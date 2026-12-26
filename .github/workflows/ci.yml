@@ -581,6 +581,13 @@ jobs:
           BORGO_HOST: 127.0.0.1
           BORGO_SSR_FULL: "1"
 
+      # a server page's client components read two things of react it does not document (boundary-runtime.js,
+      # late; boundaries-dom.test.ts says which): a release that changes them is red here, by name
+      - name: what the boundaries read of that react
+        run: bun test packages/borgo/test/boundaries-dom.test.ts packages/borgo/test/boundaries-react.test.ts
+        env:
+          BORGO_HOST: 127.0.0.1
+
       - name: real libraries on that react
         working-directory: packages/borgo/test/ssr-string/libraries
         run: |

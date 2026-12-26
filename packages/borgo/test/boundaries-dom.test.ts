@@ -769,6 +769,55 @@ test("an error no error boundary catches leaves the page empty, as under plain R
 // ---- server children as elements (boundaryLayers, elements): what the page comparison in a browser
 // (e2e/boundaries-tree.e2e.ts) does not hold - server components among the children, children not drawn, and
 // what a visitor's data can and cannot become
+// The runtime tells a component's reading of `child.props.children` from React's own by two things React does
+// not document (boundary-runtime.js, late), and boundaries.ts and boundaries-react.ts swap the same `H` on the
+// server. A React that renames them, or stops setting them as it does, would bring the slot back in silence where
+// a component looks late: this is where it is said instead, by name. (Supported: react and react-dom 19.3.x, the
+// range the package asks for; the weekly react-release job runs this file on latest, next and canary.)
+test("React's internals are what the late read takes them to be: A is set while React is at work, H is the hooks inside a function component and one function that throws between components, and A is not set in an effect or a handler", async () => {
+  expect(React.version).toMatch(/^19\./);
+  const internals = (React as unknown as Record<string, { H: null | Record<string, unknown>; A: unknown } | undefined>).__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE;
+  expect(internals, "React.__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE").toBeDefined();
+  expect("H" in internals! && "A" in internals!, "its H (the hooks) and its A (set while React works)").toBe(true);
+  const state = () => `${internals!.A ? "at work" : "idle"}, ${!internals!.H ? "no hooks" : internals!.H.useState === internals!.H.useEffect ? "hooks that throw" : "hooks"}`;
+  expect(state()).toMatch(/^idle, /);
+  const seen: Record<string, string> = {};
+  // an element whose children React itself reads, as it reads the ones the runtime makes
+  const made = h("p", null) as unknown as object;
+  const child = Object.create(Object.getPrototypeOf(made), { ...Object.getOwnPropertyDescriptors(made), props: { enumerable: true, value: Object.defineProperty({}, "children", { enumerable: true, get: () => ((seen.react ??= state()), "text") }) } });
+  class Klass extends React.Component<{ children?: React.ReactNode }> {
+    render() {
+      seen.klass = state();
+      return this.props.children;
+    }
+  }
+  function Fn() {
+    seen.fn = state();
+    seen.memo = React.useMemo(state, []);
+    React.useLayoutEffect(() => void (seen.layout = state()), []);
+    React.useEffect(() => void (seen.effect = state()), []);
+    return h("div", { onClick: () => void (seen.handler = state()) }, h(Klass, null, child));
+  }
+  const { createRoot } = await import("react-dom/client");
+  document.body.innerHTML = "<div id=at></div>";
+  const root = createRoot(document.getElementById("at")!);
+  await React.act(async () => root.render(h(Fn)));
+  await click(document.querySelector("#at div"));
+  await React.act(async () => root.unmount());
+  expect(seen).toEqual({
+    fn: "at work, hooks",
+    memo: "at work, hooks",
+    // (a class's render is not told from React's own reading by these two: the runtime wraps the render of a
+    // client component that is a class, and a class it does not know reads the slot)
+    klass: "at work, hooks that throw",
+    react: "at work, hooks that throw",
+    // (once React has rendered, H stays the hooks that throw: what says a handler or an effect is A)
+    layout: "idle, hooks that throw",
+    effect: "idle, hooks that throw",
+    handler: "idle, hooks that throw",
+  });
+});
+
 describe("server children as elements", () => {
   const asElementsAt = async (depth: number, page: () => unknown) => {
     asElements = depth;
