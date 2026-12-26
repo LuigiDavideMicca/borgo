@@ -1196,6 +1196,9 @@ func CheckEnv() error {
 	if _, err := connCapFromEnv(sseStreams.name, defaultMaxStreams); err != nil {
 		return err
 	}
+	if err := keepEnvRefusal(); err != nil {
+		return err
+	}
 	if err := retiredPushEnv(); err != nil {
 		return err
 	}

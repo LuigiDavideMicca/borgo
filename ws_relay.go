@@ -8,6 +8,7 @@ package borgo
 
 import (
 	"bytes"
+	"container/list"
 	"context"
 	"encoding/json"
 	"errors"
@@ -51,6 +52,8 @@ type wsRelayOptions struct {
 type wsRelay struct {
 	opts   wsRelayOptions
 	window time.Duration
+	// this instance among the others, in a revocation handed to a bus
+	id string
 
 	// mu also orders the fan-out: every subscriber of a topic sees its events
 	// in one order, as bun's single thread gave them. Held through a publish,
@@ -63,6 +66,14 @@ type wsRelay struct {
 	members map[*wsConn]wsMember
 	// the topics whose window is running: ws_coalesce.go
 	windows map[string]*wsWindow
+	// the histories of the topics borgo.Keep names: ws_keep.go
+	keeper keeper
+	// how many Forgets there were, and what the latest named: ws_forget.go.
+	// The count is written with mu held and read anywhere
+	forgets   atomic.Uint64
+	forgotten [forgetsRemembered][]string
+	// how many marks of readers there were: written with mu held
+	marks atomic.Uint64
 }
 
 // wsJudged counts the Disconnect calls, so a handshake that was checked
@@ -86,15 +97,27 @@ type wsMember struct {
 	// the session as the handshake read it; nil for a socket with none
 	session json.RawMessage
 	topics  []string
+	// the reader a resume token of this socket is given to: resumeIdentity.
+	// Empty in an app that keeps no topic
+	who string
+	// the name its reader's marks are filed under: who, or the account's
+	// where borgo.ReaderKey names one
+	name string
+	// the topics it asked to resume
+	asks []string
+	// its place in line for a fresh token, when it asked for any
+	renew *list.Element
 }
 
 func newWSRelay(opts wsRelayOptions) *wsRelay {
 	return &wsRelay{
 		opts:    opts,
 		window:  wsCountWindow,
+		id:      newEpoch(),
 		topics:  map[string]map[*wsConn]struct{}{},
 		changed: map[string]struct{}{},
 		members: map[*wsConn]wsMember{},
+		keeper:  newKeeper(),
 	}
 }
 
@@ -112,7 +135,14 @@ func jsonText(s string) json.RawMessage {
 // buffer the socket's frame is then cut from: the envelope was a second pass
 // over the data and the frame a copy of both. The first bytes are kept for
 // the longest header a frame can have
-type wsEventWriter struct{ bytes.Buffer }
+type wsEventWriter struct {
+	bytes.Buffer
+	// for an event of a topic borgo.Keep names: the rule that keeps it, and
+	// where in the buffer its number is written once the relay gives it one.
+	// Neither is set for any other event, whose bytes are what they were
+	rule  *keepRule
+	seqAt int
+}
 
 const wsHeadRoom = 10
 
@@ -125,6 +155,26 @@ func (b *wsEventWriter) begin(topic string, event json.RawMessage, size int) {
 	b.topic(topic)
 	b.WriteString(`,"event":`)
 	b.Write(event)
+}
+
+// beginKept is begin for an event the rule keeps: the envelope has a "seq",
+// blank until the relay numbers the event. The number is written in place
+// and the room it does not take stays as spaces, which json allows there, so
+// numbering moves nothing and allocates nothing
+func (b *wsEventWriter) beginKept(topic string, event json.RawMessage, size int, rule *keepRule) {
+	if rule == nil {
+		b.begin(topic, event, size)
+		return
+	}
+	b.begin(topic, event, size+len(`,"seq":`)+wsSeqDigits)
+	b.WriteString(`,"seq":`)
+	b.rule, b.seqAt = rule, b.Len()
+	b.WriteString(wsSeqRoom)
+}
+
+// number writes the event's number where beginKept left room for it
+func (b *wsEventWriter) number(seq uint64) {
+	strconv.AppendUint(b.Bytes()[b.seqAt:b.seqAt:b.seqAt+wsSeqDigits], seq, 10)
 }
 
 // topic is the topic as encoding/json writes it with no html escaping; most
@@ -167,8 +217,14 @@ func (b *wsEventWriter) frame() []byte {
 
 // wsEvent is an event from its parts, the data any json and none when nil
 func wsEvent(topic string, event, data json.RawMessage) (*wsEventWriter, error) {
+	return wsEventKept(topic, event, data, nil)
+}
+
+// wsEventKept is wsEvent for what somebody published: numbered when rule
+// keeps the topic
+func wsEventKept(topic string, event, data json.RawMessage, rule *keepRule) (*wsEventWriter, error) {
 	b := &wsEventWriter{}
-	b.begin(topic, event, len(data))
+	b.beginKept(topic, event, len(data), rule)
 	if len(data) > 0 {
 		b.WriteString(`,"data":`)
 		if err := json.Compact(&b.Buffer, data); err != nil {
@@ -202,7 +258,7 @@ func (h *wsRelay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// relay: Serve's chain puts this on every request, an embedder's need
 	// not, and 32 topics were 32 reads of the store behind CheckSession
 	// (found by the verifier of the phase)
-	judged := wsJudged.Load()
+	judged, forgets, marks := wsJudged.Load(), h.forgets.Load(), h.marks.Load()
 	r = ensureSessionOnce(r)
 	handshake := wsHandshakeRefusal(r)
 	if why := wsOriginRefusal(r, h.opts.trusted, h.opts.allowNoOrigin); why != "" {
@@ -329,16 +385,58 @@ func (h *wsRelay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	r = r.WithContext(ctx)
 	c.onEnd = cancel
 	c.batches = wsTakesBatches(r.URL.RawQuery)
+	// what the socket says of where it stopped, read and checked here, before
+	// the relay's lock is taken: the session behind a token is the one the
+	// checks above read, and the app's CheckSession is never run under mu
+	var who string
+	claims := wsResumes(r.URL.RawQuery, topics, func() string {
+		if who == "" {
+			who = wsResumeIdentity(r)
+		}
+		return who
+	})
+	// and what ForgetFor ended for this session: asked here, since it is the
+	// app's function that answers
+	// Only for a handshake that presents a token: a first join has nothing
+	// to end
+	if slices.ContainsFunc(claims, func(c resumeClaim) bool { return c.claimed }) {
+		data, has := sessionData(r)
+		if mark := forgottenFor(data, has); mark > 0 {
+			for i := range claims {
+				claims[i].revoked = claims[i].claimed && claims[i].issued <= mark
+			}
+		}
+	}
+	// every socket of an app that keeps a topic is remembered by its reader:
+	// a Disconnect ends that reader's tokens, whichever socket was given them
+	if who == "" && (claims != nil || keepRules.Load() != nil || readerKey.Load() != nil) {
+		who = wsResumeIdentity(r)
+	}
+	// and by the name its marks are filed under: the session, or the account
+	// it says it is of. A key that cannot be asked ends what is presented
+	name := who
+	if who != "" {
+		data, has := sessionData(r)
+		broken := false
+		if name, broken = readerName(data, has, who); broken {
+			for i := range claims {
+				claims[i].revoked = claims[i].claimed
+			}
+		}
+	}
 	// joined before the socket is served: one that ends at once must still
 	// find itself there to leave. Unless a Disconnect ran since the handshake
 	// began: its checks may have read the side of a change that call was
 	// made to revoke, so it is sent back to dial again and be judged afresh.
 	// One pass of checks per handshake, however many Disconnects there are
-	if !h.joinIfJudged(c, r, topics, judged) {
+	owed, judgedStill := h.joinIfJudged(c, r, topics, judged, forgets, marks, claims, who, name)
+	if !judgedStill {
 		c.close(wsCloseTryAgainLater, wsDialAgain)
 		c.serve(nil, nil)
 		return
 	}
+	// the tokens of the words queued for it, before anything is written
+	signOwed(owed, who)
 	// a refused publish is said once for the socket: a page publishing where
 	// it may only read is a bug in the page, and must not flood the log
 	var refusedOnce atomic.Bool
@@ -373,16 +471,40 @@ func (h *wsRelay) upgrade(w http.ResponseWriter, r *http.Request) *wsConn {
 
 // joinIfJudged joins the socket unless a Disconnect ran since judged was
 // read, or since the session was: the answer may be one a middleware in
-// front of the relay took before the handshake began
-func (h *wsRelay) joinIfJudged(c *wsConn, r *http.Request, topics []string, judged uint64) bool {
+// front of the relay took before the handshake began. Or unless a Forget
+// since named one of its topics
+func (h *wsRelay) joinIfJudged(c *wsConn, r *http.Request, topics []string, judged, forgets, marks uint64, claims []resumeClaim, who, name string) (owed []tokenOwed, joined bool) {
 	session, _ := sessionData(r)
+	payer := ""
+	if claims != nil {
+		payer = replayPayer(name, r)
+	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	now := wsJudged.Load()
 	if read, shared := sessionReadAt(r); now != judged || (shared && read != now) {
-		return false
+		return nil, false
 	}
-	h.members[c] = wsMember{session: session, topics: topics}
+	if h.forgets.Load() != forgets && h.forgottenSince(forgets, topics) {
+		return nil, false
+	}
+	// or its reader was marked since: by a Disconnect of another instance,
+	// which moves no count of this one. The answer it holds may be of
+	// before the change that mark was made for
+	if h.marks.Load() != marks && max(h.keeper.revoked[name].serial, h.keeper.floorSerial) > marks {
+		return nil, false
+	}
+	var asks []string
+	for i := range claims {
+		if claims[i].asked {
+			asks = append(asks, topics[i])
+		}
+	}
+	m := wsMember{session: session, topics: topics, who: who, name: name, asks: asks}
+	if len(asks) > 0 {
+		m.renew = h.renewLater(c)
+	}
+	h.members[c] = m
 	for _, topic := range topics {
 		subs := h.topics[topic]
 		if subs == nil {
@@ -391,9 +513,13 @@ func (h *wsRelay) joinIfJudged(c *wsConn, r *http.Request, topics []string, judg
 		}
 		subs[c] = struct{}{}
 		h.changed[topic] = struct{}{}
+		h.keptHeld(topic)
+	}
+	if claims != nil {
+		owed = h.joinKept(c, topics, claims, name, payer)
 	}
 	h.countSoon()
-	return true
+	return owed, true
 }
 
 // sessionsOn is the session of every socket holding the topic, as each
@@ -421,6 +547,10 @@ func (h *wsRelay) disconnect(match func(session json.RawMessage, topics []string
 	}
 	h.mu.Unlock()
 	n := 0
+	// the readers of the sockets closed, each once, with the topics its
+	// sockets held
+	closed := map[string][]string{}
+	var order []string
 	for c, m := range members {
 		if match(m.session, m.topics) {
 			c.close(wsCloseTryAgainLater, wsDialAgain)
@@ -428,8 +558,33 @@ func (h *wsRelay) disconnect(match func(session json.RawMessage, topics []string
 			// peer that never answers used to hold its topics, and its place
 			// in Subscribers, for the whole grace of a close
 			h.leave(c)
+			if _, seen := closed[m.name]; !seen {
+				order = append(order, m.name)
+			}
+			closed[m.name] = append(closed[m.name], m.topics...)
 			n++
 		}
+	}
+	// and each reader resumes across this moment on no topic: whoever is let
+	// back in starts from the present. The others on its topics are not
+	// touched. One mark for a reader, whatever it had open: after its
+	// sockets are out, so that none is given a token of after the mark
+	var told revoked
+	h.mu.Lock()
+	for _, who := range order {
+		if h.revoke(who, closed[who]) {
+			told.topics = append(told.topics, closed[who]...)
+		} else if named(who) {
+			told.readers = append(told.readers, who)
+		}
+	}
+	h.mu.Unlock()
+	told.held = closed
+	// the other instances revoke what this one did, when there is a bus
+	slices.Sort(told.topics)
+	told.topics = slices.Compact(told.topics)
+	if err := h.tell(told); err != nil {
+		sayForgetNotTold(err)
 	}
 	return n
 }
@@ -443,6 +598,9 @@ func (h *wsRelay) leave(c *wsConn) {
 		return
 	}
 	delete(h.members, c)
+	if m.renew != nil {
+		h.keeper.renewals.Remove(m.renew)
+	}
 	for _, topic := range m.topics {
 		h.letGo(c, topic)
 	}
@@ -457,6 +615,7 @@ func (h *wsRelay) letGo(c *wsConn, topic string) {
 		delete(h.topics, topic)
 	}
 	h.changed[topic] = struct{}{}
+	h.keptLetGo(topic)
 }
 
 // leaveTopic takes the socket off one of its topics and keeps it on the
@@ -525,6 +684,14 @@ func (h *wsRelay) publish(topic, event string, message *wsEventWriter) {
 	window := windowOf(topic, event)
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if message.rule != nil {
+		// numbered and kept in the hold that queues it: the order of the
+		// numbers is the order of the sockets. Never held for a window. The
+		// words of a first event are made before that hold, which bornAhead
+		// lets go of the lock for
+		h.keep(topic, message, h.bornAhead(topic))
+		window = 0
+	}
 	h.sendOrHold(topic, message, window)
 }
 
@@ -534,9 +701,22 @@ func (h *wsRelay) publish(topic, event string, message *wsEventWriter) {
 // end only after its last message was handled
 func (h *wsRelay) publishFrom(c *wsConn, topic, event string, message *wsEventWriter) {
 	window := windowOf(topic, event)
+	if message.rule != nil && window > 0 {
+		sayKeepCoalesce(topic, event)
+		return
+	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if _, joined := h.members[c]; joined {
+		if message.rule != nil {
+			words := h.bornAhead(topic)
+			// the lock may have been let go of: a Disconnect that took c out
+			// meanwhile is one this message is not sent past
+			if _, still := h.members[c]; !still {
+				return
+			}
+			h.keep(topic, message, words)
+		}
 		h.sendOrHold(topic, message, window)
 	}
 }
@@ -582,8 +762,9 @@ func (h *wsRelay) fromClient(c *wsConn, r *http.Request, topics []string, refuse
 	}
 	event, ok := jsonString(fields["event"])
 	// "__count" is the relay's own: a browser sending one would set every
-	// other subscriber's count. bun relayed it; this does not
-	if !ok || event == wsCountEvent {
+	// other subscriber's count. bun relayed it; this does not. Nor "__joined",
+	// which tells a resuming subscriber whether it recovered
+	if !ok || event == wsCountEvent || event == wsJoinedEvent {
 		return topics
 	}
 	// the topic passed CanSubscribe at the handshake; CanPublish, if any,
@@ -734,6 +915,9 @@ func (h *wsRelay) encodeForEach(topics []string, event string, data any) (json.R
 		if why := wsPublishTopicRefusal(topic); why != "" {
 			return nil, fmt.Errorf("borgo.PushEach: %s", why)
 		}
+		if keepRuleOf(topic) != nil && windowOf(topic, event) > 0 {
+			return nil, fmt.Errorf("borgo.PushEach: %s", keepCoalesceRefusal(topic, event))
+		}
 		if len(topic) > len(longest) {
 			longest = topic
 		}
@@ -747,11 +931,14 @@ func (h *wsRelay) encodeForEach(topics []string, event string, data any) (json.R
 func (h *wsRelay) publishEach(topics []string, event string, raw json.RawMessage) {
 	eventJSON := jsonText(event)
 	for _, topic := range topics {
-		if h.holds(topic) == 0 {
+		// a kept topic nobody holds is still told: whoever comes back to it
+		// is owed the event
+		rule := keepRuleOf(topic)
+		if rule == nil && h.holds(topic) == 0 {
 			continue
 		}
 		b := &wsEventWriter{}
-		b.begin(topic, eventJSON, len(raw))
+		b.beginKept(topic, eventJSON, len(raw), rule)
 		b.WriteString(`,"data":`)
 		b.Write(raw)
 		b.WriteByte('}')
@@ -771,6 +958,13 @@ func (h *wsRelay) encodeEvent(topic, event string, data any) (raw json.RawMessag
 	if event == wsCountEvent {
 		return nil, nil, fmt.Errorf("borgo.Push: %s is the relay's own event, sent when a topic's subscribers change", wsCountEvent)
 	}
+	if event == wsJoinedEvent {
+		return nil, nil, fmt.Errorf("borgo.Push: %s is the relay's own event since 2.0, sent to a subscriber that resumes to say where its topic stands - name the app's event otherwise", wsJoinedEvent)
+	}
+	rule := keepRuleOf(topic)
+	if rule != nil && windowOf(topic, event) > 0 {
+		return nil, nil, fmt.Errorf("borgo.Push: %s", keepCoalesceRefusal(topic, event))
+	}
 	given, isJSON := data.(json.RawMessage)
 	isJSON = isJSON && given != nil
 	size := 256
@@ -778,7 +972,7 @@ func (h *wsRelay) encodeEvent(topic, event string, data any) (raw json.RawMessag
 		size = len(given)
 	}
 	b := &wsEventWriter{}
-	b.begin(topic, jsonText(event), size)
+	b.beginKept(topic, jsonText(event), size, rule)
 	b.WriteString(`,"data":`)
 	start := b.Len()
 	if isJSON {
@@ -826,4 +1020,18 @@ func wsPublishTopicRefusal(topic string) string {
 		return fmt.Sprintf("topic %s... is %d characters, over the %d a subscriber may ask for", jsQuote(utf16Prefix(topic, 40)), n, wsMaxTopicLength)
 	}
 	return ""
+}
+
+// wsResumeIdentity is who a resume token of this handshake is given to and
+// taken from: resumeIdentity, of the session the handshake's checks read
+func wsResumeIdentity(r *http.Request) string {
+	data, ok := sessionData(r)
+	if !ok {
+		return resumeIdentity(nil, false, "", false)
+	}
+	if _, as := sessionAs(r); as {
+		return resumeIdentity(data, true, "", false)
+	}
+	payload, signed := sessionPayload(r)
+	return resumeIdentity(data, true, payload, signed)
 }

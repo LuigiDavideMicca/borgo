@@ -78,6 +78,22 @@ func CanPublish(check TopicCheck) {
 // whoever it belongs to: after a change that touches many people, one call
 // whose match accepts them all, not a call for each.
 //
+// CanSubscribe has to read the change: one that answers from a replica that
+// lags, or from a cache, lets the socket back in a second later, and nothing
+// closes it again.
+//
+// In an app that keeps topics (Keep) it also ends the resume tokens of the
+// session of each socket it closes - of its account, where a ReaderKey
+// names one - on every kept topic: let back in, that reader starts from
+// the present, and no other reader is touched. A socket
+// with no session cannot be told from another, and closing one cuts the
+// history of its topics for everybody. It does not reach a session that
+// has no socket open - the same person on another device - so a revocation
+// calls ForgetReaders in its place where a ReaderKey is declared, and
+// otherwise also Forget for the topics it touches, or ForgetFor in place of
+// Disconnect when the account lost access everywhere. The revocation is of
+// this process; FanOutForget hands it to the others.
+//
 //	borgo.Disconnect(func(me Me, _ []string) bool { return me.UserID == removed })
 func Disconnect[T any](match func(session T, topics []string) bool) int {
 	relay := processRelay.Load()
@@ -194,8 +210,10 @@ func OnPublish(stamp PublishStamp) {
 // data. said is the socket's "already logged" flag
 func stamped(r *http.Request, topic, event string, eventJSON, data json.RawMessage, said *atomic.Bool) (message *wsEventWriter, ok bool) {
 	stamp := publishStamp.Load()
+	// numbered like any other event of a topic borgo.Keep names
+	rule := keepRuleOf(topic)
 	if stamp == nil {
-		message, err := wsEvent(topic, eventJSON, data)
+		message, err := wsEventKept(topic, eventJSON, data, rule)
 		return message, err == nil
 	}
 	refuse := func(why string) (*wsEventWriter, bool) {
@@ -217,7 +235,7 @@ func stamped(r *http.Request, topic, event string, eventJSON, data json.RawMessa
 	// json's grammar passes a string holding bytes that are not utf-8, and a
 	// text frame that is not utf-8 closes every browser it reaches: one
 	// stamp's mistake taking a topic down
-	message, err := wsEvent(topic, eventJSON, out)
+	message, err := wsEventKept(topic, eventJSON, out, rule)
 	if err != nil || !utf8.Valid(out) {
 		return refuse("borgo.OnPublish returned data that is not json")
 	}

@@ -4,7 +4,7 @@ A failure borgo names carries a code, `BORGO_E####`. The code is stable: it mean
 
 `bunx borgo docs BORGO_E1001` finds a section from a terminal. Where a code is printed: at the end of the message, in square brackets, or on the line under it; as `code` in what `borgo build --json`, `borgo doctor --json` and `borgo upgrade --json` print and in [`/__borgo/dev/errors.json`](dev-experience.md#the-errors-as-json); and in the overlay, beside the kind of error.
 
-The first digit says where a failure belongs: `1` what 2.0 removed or left without effect, `2` a boot refused for its environment, `3` a request the CSRF check refused, `4` a build refused or warned for what the app declares, `5` a command run where it cannot run, `6` a check of `borgo doctor`, `7` a `//borgo:route` directive borgogen cannot read, `8` a `borgo deploy push` that was refused or did not go through. A code is never given to another failure.
+The first digit says where a failure belongs: `1` what 2.0 removed or left without effect, `2` a boot refused, for its environment or for what the app's Go asks of it, `3` a request the CSRF check refused, `4` a build refused or warned for what the app declares, `5` a command run where it cannot run, `6` a check of `borgo doctor`, `7` a `//borgo:route` directive borgogen cannot read, `8` a `borgo deploy push` that was refused or did not go through. A code is never given to another failure.
 
 ## BORGO_E1001
 
@@ -37,6 +37,30 @@ A variable that `env.ts` declares is missing or not valid; the message lists eac
 ## BORGO_E2003
 
 `env.ts` declares a variable in a way it cannot be declared: a client variable without the `BORGO_PUBLIC_` prefix or a server one with it, a name that is borgo's own, one declared on both sides, a default its own validator refuses. The message names the variable. [Environment](environment.md).
+
+## BORGO_E2101
+
+`borgo.Keep` was given a pattern that names no topic a history can be kept for: empty, `*` alone - every topic of the app, the ones written for one person among them - a star that is not the last character, or a start no topic can have (a comma, padding, more than 128 characters, bytes that are not UTF-8). A pattern is a topic, or the start of one followed by one star: `"feed"`, `"room:*"`. The process stops where `Keep` is called. [Realtime](realtime.md#a-topic-that-can-be-resumed).
+
+## BORGO_E2102
+
+`borgo.Keep`, or `Keep` of an `SSEHub`, was given options outside what can be kept: `Events` from 1 to 8192, `For` longer than nothing, `Bytes` from 0 (which is 1 MiB) to 2 MiB. The bounds are those of one socket's queue: a whole history is replayed to one subscriber. [Realtime](realtime.md#a-topic-that-can-be-resumed).
+
+## BORGO_E2103
+
+`borgo.Keep` was called twice with one pattern, or after `borgo.Serve` - events were already going out without a number; or `Keep` of an `SSEHub` was called twice, or after the hub published or served a stream. Call it once, in `init()` or where the hub is made. [Realtime](realtime.md#a-topic-that-can-be-resumed).
+
+## BORGO_E2104
+
+`BORGO_REALTIME_KEEP_BYTES`, `BORGO_REALTIME_KEEP_TOPICS` or `BORGO_REALTIME_KEEP_READERS` is not a whole number, zero or more. They bound what every kept topic of the process holds together, and the readers whose tokens were ended that it remembers - 64 MiB, 10,000 topics and 65,536 readers unset, `0` for no bound - and the boot refuses a value it cannot read rather than run with a bound nobody chose. [Realtime](realtime.md#what-bounds-a-history).
+
+## BORGO_E2105
+
+`BORGO_REALTIME_BUS_KEY` is set and shorter than 32 bytes. It signs the revocations instances hand each other over the app's bus, and a short key is a searchable one. Set the same value of 32 bytes or more in every instance - `openssl rand -base64 48` - or leave it unset in all. [More than one instance](more-than-one-instance.md#revocations-fanoutforget-and-deliverforget).
+
+## BORGO_E2106
+
+`borgo.ReaderKey` was called twice, or after `borgo.Serve`. An account has one key, and sockets joined before it was declared are remembered by their session alone, which a revocation by key would not find. Declare it once, in `init()` or before calling `Serve`. [Realtime](realtime.md#when-someone-loses-access).
 
 ## BORGO_E3001
 

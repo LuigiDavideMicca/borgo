@@ -218,6 +218,7 @@ const stop = onTheme(({ theme, resolved }) => console.log(theme, resolved));
 | `setTheme(choice)` | Repaints the page and keeps the choice. | `useTheme().setTheme` |
 | `onTheme(listener)` | Calls back when what the page is painted in changes; returns what stops it. | `useTheme()` |
 | `subscribe(topic, onEvent, options?)` | A websocket topic, typed against the generated events. | the same `subscribe` |
+| `resubscribe()` | New in 2.0. Every subscription forgets where it stood and dials again, judged with the session the browser holds now: for a page that changes who is signed in without a reload. | the same `resubscribe` |
 | `navigate(to, options?)` | Goes to a page as a link would. | the same `navigate` |
 | `href(route, params?, options?)` | The address of a page, checked against the pages there are. | the same `href` |
 

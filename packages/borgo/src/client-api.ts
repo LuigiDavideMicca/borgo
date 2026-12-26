@@ -26,11 +26,68 @@ const MAX_QUEUED = 100;
 // instead of a socket of its own. Asked for and not the default, because it
 // shows: the page counts once in a topic's "__count" however many components
 // hold it, and the socket is dialled after the code that is running
+//
+// resume asks the relay for what was missed. On a topic the app keeps
+// (borgo.Keep) every event has a number: the subscription remembers the last
+// one it read, says it when it dials again, and is sent the events after it,
+// in order, before anything new - or none of them. onOpen's recovered says
+// which: true, and every event since the last one read comes next - onOpen
+// is called with the relay's first word on the socket, the events that were
+// missed follow it and the new ones follow those, all through the same
+// handler, which is told nothing of which is which; false - too long ago, the
+// server restarted, a topic nothing keeps, the first open - and the page asks
+// for the state, as without resume. Between two onOpens no event comes twice
+// and none is skipped
 export type SubscribeOptions = {
   onRefused?: (reason: string) => void;
-  onOpen?: (info: { reconnected: boolean }) => void;
+  onOpen?: (info: { reconnected: boolean; recovered: boolean }) => void;
   shared?: boolean;
+  resume?: boolean;
 };
+
+// wsJoinedEvent in ws_keep.go: the relay's first word on a topic to a socket
+// that asked to resume - where the topic stands, the token to come back with,
+// and whether what was missed follows. Never an event of the page.
+//
+// The relay's word is the one that carries "relay": 1 beside its name. The
+// name is not enough: a relay of 1.x relays an event called "__joined" like
+// any other, and in a fleet half upgraded a member that published one told
+// a subscription it had recovered. Whatever a browser publishes is written
+// again by the relay from its topic, event and data, by 1.x and 2.0 alike,
+// so nothing published carries the mark; a word without it is dropped
+export const JOINED = "__joined";
+
+// the longest token that is given back to the relay: with the number before
+// it, resumeEntryMost in ws_keep.go, pinned by subscribe-resume.test.ts
+const MAX_RESUME_TOKEN = 111;
+
+// where a subscription stands in a topic's history: the last number it read,
+// of which history, and the relay's token for it. Held in memory, for the
+// page's life: a token is the relay's word to this session and is written
+// nowhere
+export type Position = { epoch: string; seq: number; token: string };
+
+// readJoined is the relay's word as far as it can be believed: a position
+// only when every part is what the relay writes - the token goes into an
+// address as it is, so it is letters, digits, ".", "-" and "_" or it is not
+// kept - and recovered only as the relay says it
+export function readJoined(data: unknown): { position: Position | null; recovered: boolean } {
+  const word = (data ?? {}) as { epoch?: unknown; seq?: unknown; resume?: unknown; recovered?: unknown };
+  const position =
+    typeof word.epoch === "string" &&
+    /^[\w-]{1,64}$/.test(word.epoch) &&
+    Number.isSafeInteger(word.seq) &&
+    (word.seq as number) >= 0 &&
+    typeof word.resume === "string" &&
+    word.resume.length <= MAX_RESUME_TOKEN &&
+    /^[\w.-]+$/.test(word.resume)
+      ? { epoch: word.epoch, seq: word.seq as number, token: word.resume }
+      : null;
+  return { position, recovered: position !== null && word.recovered === true };
+}
+
+// what a handshake says of one topic: "0" asks with no position
+export const resumeEntry = (position: Position | null | undefined) => (position ? `${position.seq}.${position.token}` : "0");
 
 // wsCloseOriginRefused in websocket.go, pinned by subscribe.test.ts. The one
 // close that may be treated as final: the only refusal whose code and reason
@@ -81,48 +138,121 @@ export function subscribe(
   let opened = false;
   let retry: ReturnType<typeof setTimeout> | undefined;
   const queue: string[] = [];
+  // with resume: where this subscription stands, and whether the relay's
+  // word on the socket just opened is still awaited
+  const resume = options.resume === true;
+  let position: Position | null = null;
+  let awaiting = false;
+
+  const said = (recovered: boolean) => {
+    const reconnected = opened;
+    opened = true;
+    options.onOpen?.({ reconnected, recovered });
+  };
+  // between half the step and the whole of it: a server that restarts
+  // drops every socket at one instant, and clients that all wait exactly
+  // one second come back as one wave, and again at two, and at four
+  const later = () => {
+    const step = Math.min(30_000, 1_000 * 2 ** attempts++);
+    retry = setTimeout(connect, Math.round(step * (0.5 + Math.random() / 2)));
+  };
 
   const connect = () => {
     // a close() racing the reconnect timer must win, or onEvent outlives the channel
     if (closed) return;
     const scheme = location.protocol === "https:" ? "wss" : "ws";
-    ws = new WebSocket(`${scheme}://${location.host}/ws?topics=${encodeURIComponent(topic)}`);
-    ws.onopen = () => {
+    const socket = new WebSocket(
+      `${scheme}://${location.host}/ws?topics=${encodeURIComponent(topic)}${resume ? `&resume=${resumeEntry(position)}` : ""}`,
+    );
+    ws = socket;
+    socket.onopen = () => {
       attempts = 0;
-      for (const pending of queue.splice(0)) ws!.send(pending);
-      const reconnected = opened;
-      opened = true;
-      options.onOpen?.({ reconnected });
+      for (const pending of queue.splice(0)) socket.send(pending);
+      // a subscription that resumes is open when the relay has said where
+      // the topic stands: what follows the word is what was missed
+      if (resume) awaiting = true;
+      else said(false);
     };
-    ws.onmessage = (event) => {
+    socket.onmessage = (event) => {
+      // a channel that was closed, or a socket given up for a gap, may still
+      // be heard from
+      if (closed || ws !== socket) return;
       // only the frame is guarded: an exception in the page's own handler is
       // the page's bug, and swallowing it here hid it from the console
-      let msg: { topic?: unknown; event?: unknown; data?: unknown };
+      let msg: { topic?: unknown; event?: unknown; relay?: unknown; seq?: unknown; data?: unknown };
       try {
         msg = JSON.parse(event.data);
       } catch {
         return;
       }
-      if (msg && msg.topic === topic) onEvent(msg.event, msg.data);
+      if (!msg || msg.topic !== topic) return;
+      if (!resume) return onEvent(msg.event, msg.data);
+      if (msg.event === JOINED) {
+        // somebody's publish, relayed by a server of a release before
+        if (msg.relay !== 1) return;
+        const word = readJoined(msg.data);
+        if (!awaiting) {
+          // a word after the first. The topic had no history when this
+          // socket joined, and its first event has just made one; or the
+          // token held is half spent, and this is another for the same place
+          if (word.recovered || !word.position) return;
+          if (!position) position = word.position;
+          else if (word.position.epoch === position.epoch && word.position.seq === position.seq) position.token = word.position.token;
+          return;
+        }
+        awaiting = false;
+        // recovered is of the history the position was of, or of none
+        const recovered = word.recovered && position !== null && word.position!.epoch === position.epoch;
+        position = recovered ? { ...position!, token: word.position!.token } : word.position;
+        return said(recovered);
+      }
+      if (awaiting) {
+        // a server that says no word: a release before this one
+        awaiting = false;
+        position = null;
+        said(false);
+      }
+      if (position && typeof msg.seq === "number") {
+        // read already: sent again by a replay
+        if (msg.seq <= position.seq) return;
+        if (msg.seq > position.seq + 1) {
+          // a number was skipped. The socket is given up and dialled again
+          // with the position, which is answered whole or not at all
+          ws = null;
+          socket.close();
+          return later();
+        }
+        position.seq = msg.seq;
+      }
+      onEvent(msg.event, msg.data);
     };
-    ws.onclose = (event) => {
-      if (closed) return;
+    socket.onclose = (event) => {
+      if (closed || ws !== socket) return;
       // reported once; a page with no handler still sees it
       if (event.code === CLOSE_ORIGIN_REFUSED) {
         closed = true;
+        live.delete(again);
         const reason = event.reason || "the relay refused this page's origin";
         if (options.onRefused) options.onRefused(reason);
         else console.error(`subscribe(${JSON.stringify(topic)}): ${reason}`);
         return;
       }
-      // between half the step and the whole of it: a server that restarts
-      // drops every socket at one instant, and clients that all wait exactly
-      // one second come back as one wave, and again at two, and at four
-      const step = Math.min(30_000, 1_000 * 2 ** attempts++);
-      retry = setTimeout(connect, Math.round(step * (0.5 + Math.random() / 2)));
+      later();
     };
   };
   connect();
+  // resubscribe(): where it stood was said to the reader before
+  const again = () => {
+    position = null;
+    awaiting = false;
+    attempts = 0;
+    clearTimeout(retry);
+    const before = ws;
+    ws = null;
+    before?.close();
+    connect();
+  };
+  live.add(again);
 
   return {
     publish(event, data) {
@@ -139,10 +269,30 @@ export function subscribe(
     },
     close() {
       closed = true;
+      live.delete(again);
       clearTimeout(retry);
       ws?.close();
     },
   };
+}
+
+// the subscriptions on a socket of their own, each by how it dials again
+const live = new Set<() => void>();
+
+/**
+ * Makes every subscription of the page forget where it stood and dial again:
+ * each is judged by `CanSubscribe` with the session the browser holds now,
+ * and is told `onOpen({ reconnected: true, recovered: false })`. For a page
+ * that changes who is signed in without a reload. A position and its token
+ * are the relay's word to one reader; with borgo's session the relay refuses
+ * them from another, and an app whose `CanSubscribe` reads something else -
+ * a header, a token of its own - has to call this at its sign-in and
+ * sign-out, since there a token cannot tell one reader from the next.
+ * Browser-only.
+ */
+export function resubscribe(): void {
+  for (const again of [...live]) again();
+  shared?.resubscribeShared();
 }
 
 // loaded by the first subscription that asks to share: a page that never does

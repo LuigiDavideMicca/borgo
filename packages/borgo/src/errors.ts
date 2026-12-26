@@ -16,10 +16,16 @@ export const ERRORS: Record<string, ErrorEntry> = {
   BORGO_E1003: { where: "build", meaning: "The app has both style.scss and a style.css that imports Tailwind." },
   BORGO_E1004: { where: "build", meaning: "style.css is the app's only stylesheet and its first import is not Tailwind's." },
   BORGO_E1005: { where: "cli", meaning: "A command was given --tailwind, which decides nothing since 2.0." },
-  // 2xxx: a boot refused for the environment
+  // 2xxx: a boot refused, for the environment or for what the app's Go asks of it
   BORGO_E2001: { where: "boot", meaning: "The app uses sessions and SESSION_SECRET is not set." },
   BORGO_E2002: { where: "boot", meaning: "A variable env.ts declares is missing or not valid." },
   BORGO_E2003: { where: "boot", meaning: "env.ts declares a variable in a way it cannot be declared." },
+  BORGO_E2101: { where: "boot", meaning: "borgo.Keep was given a pattern that names no topic a history can be kept for." },
+  BORGO_E2102: { where: "boot", meaning: "borgo.Keep, or a hub's Keep, was given options outside what can be kept." },
+  BORGO_E2103: { where: "boot", meaning: "borgo.Keep, or a hub's Keep, was called twice for the same thing, or after serving began." },
+  BORGO_E2104: { where: "boot", meaning: "BORGO_REALTIME_KEEP_BYTES, BORGO_REALTIME_KEEP_TOPICS or BORGO_REALTIME_KEEP_READERS is not a whole number." },
+  BORGO_E2105: { where: "boot", meaning: "BORGO_REALTIME_BUS_KEY is set and shorter than 32 bytes." },
+  BORGO_E2106: { where: "boot", meaning: "borgo.ReaderKey was called twice, or after serving began." },
   // 3xxx: a request the CSRF check refused, explained under borgo dev
   BORGO_E3001: { where: "dev", meaning: "A form was posted to an /api route by a page of another origin." },
   BORGO_E3002: { where: "dev", meaning: "A request with a session carries no borgo_csrf cookie." },
