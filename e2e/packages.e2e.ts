@@ -36,7 +36,7 @@ test.beforeAll(async () => {
   server = spawn("bun", [cli, "start"], {
     cwd: dir,
     stdio: ["ignore", log, log],
-    env: { ...env(), NODE_ENV: "production", PORT: port, API_PORT: apiPort, SESSION_SECRET: "packages-e2e-secret-0123456789abcdef" },
+    env: { ...env(), NODE_ENV: "production", PORT: port, API_PORT: apiPort, BORGO_METRICS: "1", SESSION_SECRET: "packages-e2e-secret-0123456789abcdef" },
   });
   const deadline = Date.now() + 120_000;
   for (;;) {
@@ -128,6 +128,27 @@ test("the middleware of the package stands in front of its own routes alone", as
   const apps = await request.get(base + "/api/hello");
   expect(await apps.json()).toEqual({ greeting: "hello" });
   expect(apps.headers()["x-analytics"]).toBeUndefined();
+});
+
+// the whole of a package's Go half, from its files to an answer: the app ran
+// the package's migration with its own, under the package's name; the table
+// it made holds what the package's route wrote; and the package's readiness
+// check is the app's, by name, in /readyz and in /metrics
+test("the package's migration ran under its name, its table answers, and its readiness is in /metrics", async ({ request }) => {
+  const status = run([join(dir, "dist", process.platform === "win32" ? "api.exe" : "api"), "migrate", "status"], dir);
+  expect(status.code).toBe(0);
+  expect(status.out).toMatch(/applied\s+analytics\/0001_views\.sql/);
+  expect(status.out).not.toContain("pending");
+
+  const path = "/from-the-table";
+  expect((await request.post(base + "/api/analytics/collect", { data: { path }, headers: { Origin: base } })).status()).toBe(204);
+  const stats = (await (await request.get(base + "/api/analytics/stats")).json()) as { path: string; views: number }[];
+  expect(stats.find((s) => s.path === path)?.views).toBe(1);
+
+  const ready = await request.get(base + "/readyz");
+  expect(ready.status()).toBe(200);
+  const metrics = await (await request.get(base + "/metrics")).text();
+  expect(metrics).toContain('borgo_package_ready{package="analytics",advisory="false"} 1');
 });
 
 test("llms.txt has the package's section after the app's", async ({ request }) => {
