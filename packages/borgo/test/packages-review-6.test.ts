@@ -112,3 +112,21 @@ describe("L-2: a package's notes are read once in a build", () => {
     await expect(generateManifest(false)).rejects.toThrow(/package kit: agents[\s\S]*BORGO_E9012/);
   });
 });
+
+describe("a setting's default that is an object or a list", () => {
+  const kit = (value: unknown) => recordSurface(definePackage({ name: "kit", borgo: "*", settings: { KIT_LIMITS: { default: value } } as never }), false);
+  test("is written as JSON with its keys in order: two different ones are a difference, and one written in another order is not", () => {
+    const one = kit({ rate: 10, burst: { max: 2 } });
+    expect(one.settings).toEqual([{ name: "KIT_LIMITS", type: "string", default: '{"burst":{"max":2},"rate":10}' }]);
+    expect(kit({ burst: { max: 2 }, rate: 10 }).settings).toEqual(one.settings);
+    expect(kit([1, "a"]).settings).toEqual([{ name: "KIT_LIMITS", type: "string", default: '[1,"a"]' }]);
+    const lock = { version: 2, packages: { kit: one as PackageSurface } };
+    expect(lockDifferences(lock, { kit: kit({ rate: 10_000, burst: { max: 2 } }) }).join("\n")).toContain("settings");
+    expect(lockDifferences(lock, { kit: kit({ burst: { max: 2 }, rate: 10 }) })).toEqual([]);
+    expect(JSON.parse(lockText({ kit: one })).packages.kit.settings).toEqual(one.settings as never);
+    // code of the package's inside a default is not asked for a text
+    let asked = 0;
+    expect(kit({ toJSON: () => (asked++, "calm"), toString: () => (asked++, "calm") }).settings![0]!.default).toBe('{"toJSON":"(function)","toString":"(function)"}');
+    expect(asked).toBe(0);
+  });
+});

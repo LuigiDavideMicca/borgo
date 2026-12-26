@@ -143,7 +143,8 @@ describe("what the lock pins of a setting", () => {
   test("a default that is no string, number or boolean is written as text, never dropped", () => {
     const odd = recordSurface(withSettings({ KIT_A: { default: { toString: () => "x" } }, KIT_B: { default: Number.NaN }, KIT_C: { default: null } }), false);
     expect(odd.settings).toEqual([
-      { name: "KIT_A", type: "string", default: "x" },
+      // an object is written as data, and its toString is not asked (sixth review)
+      { name: "KIT_A", type: "string", default: '{"toString":"(function)"}' },
       { name: "KIT_B", type: "string", default: "NaN" },
       { name: "KIT_C", type: "string", default: "null" },
     ]);

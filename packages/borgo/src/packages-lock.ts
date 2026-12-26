@@ -76,11 +76,34 @@ function settingSurface(name: string, declared: unknown): SettingSurface {
   if (spec.optional) out.optional = true;
   if (spec.default !== undefined) {
     const value = spec.default;
-    // as JSON writes it, or as text: a value JSON has no word for - NaN, an
-    // object - is never a default that is silently not there
-    out.default = typeof value === "string" || typeof value === "boolean" || (typeof value === "number" && Number.isFinite(value)) ? value : String(value);
+    // as JSON writes it, or as text: a value JSON has no word for - NaN -
+    // is never a default that is silently not there. An object or a list is
+    // its JSON with the keys in order, so that two different ones are two
+    // texts: String() said "[object Object]" of every object. Written here
+    // and not asked of the value: a toString or a toJSON of the package's
+    // is code, and is said as "(function)"
+    out.default =
+      typeof value === "string" || typeof value === "boolean" || (typeof value === "number" && Number.isFinite(value))
+        ? value
+        : value !== null && typeof value === "object"
+          ? dataText(value)
+          : String(value);
   }
   return out;
+}
+
+// plain data as one text: JSON, the keys of an object in order, and a
+// function - which JSON leaves out, or calls when it is named toJSON - as a word
+function dataText(value: unknown): string {
+  if (typeof value === "function") return '"(function)"';
+  if (Array.isArray(value)) return `[${value.map(dataText).join(",")}]`;
+  if (value !== null && typeof value === "object") {
+    return `{${Object.keys(value)
+      .sort()
+      .map((key) => `${JSON.stringify(key)}:${dataText((value as Record<string, unknown>)[key])}`)
+      .join(",")}}`;
+  }
+  return typeof value === "number" && !Number.isFinite(value) ? JSON.stringify(String(value)) : (JSON.stringify(value) ?? "null");
 }
 
 function collectionSurface(pkg: PackageRecord, name: string, declared: unknown): CollectionSurface {
