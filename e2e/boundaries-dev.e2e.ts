@@ -133,19 +133,28 @@ for (const [name, clicks] of PAGES) {
   });
 }
 
-test("an error no error boundary catches, in borgo dev: the page is emptied as React empties a root, and the error is said by name in the console", async ({ page }, info) => {
+test("an error no error boundary of the app catches, in borgo dev: the page shows the notice a hydrated page shows, the overlay shows the error over it - its message, the component, the line of the app's own source - and the console has it once", async ({ page }, info) => {
   test.setTimeout(120_000);
+  const hydrated = await visit(page, "/r-error", [".arm"]);
   const seen = await visit(page, "/s-error", [".arm"]);
-  expect(seen.page).toBe("(no main: 0 nodes in #root)");
-  expect(seen.errors.join(" ")).toContain("boom in render");
-  // what a developer is shown: kept beside the report, and said here as it is - whether an overlay of borgo's
-  // stands on the page after an error of the browser's (it is drawn for errors of the server's render)
+  // the notice, as on the page that hydrates whole
+  expect(seen.page).toContain("This page stopped working");
+  expect(seen.page).not.toContain("boom");
+  expect(seen.page).toBe(hydrated.page);
+  // said once in the console, by React, as there
+  expect(seen.console.filter((line) => line.includes("boom in render")).length).toBe(1);
+  expect(seen.console.filter((line) => line.includes("boom in render")).length).toBe(hydrated.console.filter((line) => line.includes("boom in render")).length);
+  // the overlay of borgo dev, with borgo dev's answer in it: the frame in the app's own file
+  await page.waitForFunction(() => /kit\.tsx/.test(document.getElementById("borgo-overlay")?.textContent ?? ""), null, { timeout: 20_000 }).catch(() => {});
   await page.screenshot({ path: info.outputPath("uncaught-in-dev.png"), fullPage: true });
-  const overlay = await page.evaluate(() => ({ panel: document.querySelectorAll(".borgo-ov, #borgo-overlay").length, body: document.body.innerText.slice(0, 300), nodes: document.body.querySelectorAll("*").length }));
-  // AS IT IS TODAY, held so that a change is seen: nothing is drawn on the page - no overlay of borgo dev, no
-  // screen as a page that hydrates whole has (mount.ts) - and the error is in the browser's console only
-  expect(overlay.panel).toBe(0);
-  expect(overlay.body.trim()).toBe("");
-  info.annotations.push({ type: "the page after the error", description: JSON.stringify({ overlay, console: seen.console }) });
-  console.log("UNCAUGHT-IN-DEV " + JSON.stringify({ overlay, console: seen.console, errors: seen.errors, shot: info.outputPath("uncaught-in-dev.png") }));
+  const overlay = await page.evaluate(() => {
+    const panel = document.getElementById("borgo-overlay");
+    return { panels: document.querySelectorAll("#borgo-overlay").length, text: (panel?.textContent ?? "").replace(/\s+/g, " ").slice(0, 6000) };
+  });
+  console.log("UNCAUGHT-IN-DEV " + JSON.stringify({ overlay: { ...overlay, text: overlay.text.slice(0, 900) }, console: seen.console, errors: seen.errors, shot: info.outputPath("uncaught-in-dev.png") }));
+  expect(overlay.panels).toBe(1);
+  expect(overlay.text).toContain("boom in render");
+  // the place in the source, through the dev source map: the file the component is written in, and its name
+  expect(overlay.text).toMatch(/components\/kit\.tsx/);
+  expect(overlay.text).toContain("Bomb");
 });

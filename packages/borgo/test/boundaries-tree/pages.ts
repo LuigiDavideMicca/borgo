@@ -155,7 +155,8 @@ export const scenarios = [
     Page: () => h("main", null, h("em", { "data-v": "srvtext" }, "server text"), h("p", null, h(Bomb, { when: "render" })), h(Counter, { name: "other" })),
     async run({ click, log }) {
       await click(".bomb");
-      log("end [" + snap() + "]");
+      const root = document.getElementById("root");
+      log("end [" + snap() + "] the notice: " + (root.querySelector(":scope > main[data-borgo-error]")?.outerHTML ?? "none") + ", alone in #root: " + (root.childNodes.length === 1));
     },
   },
   {

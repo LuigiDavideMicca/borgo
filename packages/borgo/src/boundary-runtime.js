@@ -34,7 +34,7 @@
 //     is already there): answered by doing nothing;
 //  4. that an event is handled by the listener of the innermost container around its target, from which React
 //     walks its own tree, portals included, to the root.
-import { Fragment, StrictMode, Suspense, createElement as h, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { Component, Fragment, StrictMode, Suspense, createElement as h, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import { createRoot, hydrateRoot } from "react-dom/client";
 
@@ -463,14 +463,18 @@ function scan(root, q) {
 
 const led = [];
 function Page() {
-  // (what it returns: React takes this tree away for one reason only, an error no error boundary caught. Under
-  // plain React that tree is the page, and the page is left empty; so it is here - what the server components
-  // wrote goes with the client components, from the element a hydrated page of the app is the content of)
+  // (what it returns: React takes this tree away for one reason only, an error no error boundary of the app
+  // caught. What the server components wrote goes with the client components, from the element a hydrated page
+  // of the app is the content of - and in its place is the notice a hydrated page shows there, see boot)
   useLayoutEffect(() => (unlead(led), () => void ((document.getElementById("root") || document.body).textContent = "")), []);
   return h(Heap, { t: tops });
 }
 
-export function boot(components, wrapped = (element) => element) {
+// `stopped`: makeRouteBoundary of router.ts, the boundary a hydrated page of the app is rendered in - an error no
+// error boundary of the app caught is caught by it here too, and its notice ("This page stopped working", the
+// button that loads the page again) is drawn where the page was. `report`: told of that error (borgo dev: the
+// overlay). Without `stopped` the page is left empty, as under bare React
+export function boot(components, wrapped = (element) => element, stopped, report) {
   table = components;
   wrap = wrapped;
   tops = {};
@@ -482,12 +486,13 @@ export function boot(components, wrapped = (element) => element) {
   const nothing = () => {};
   const container = { nodeType: 1, tagName: "DIV", nodeName: "DIV", namespaceURI: document.body.namespaceURI, ownerDocument: document, parentNode: null, firstChild: first, addEventListener: nothing, removeEventListener: nothing };
   const options = { identifierPrefix: "b" };
-  if (anew) createRoot(container, options).render(h(Page));
+  const page = stopped ? h(stopped(Component, h, (notice) => createPortal(notice, document.getElementById("root") || document.body)), { report }, h(Page)) : h(Page);
+  if (anew) createRoot(container, options).render(page);
   else {
     lead(led, first, order(tops));
     // (a slot in a template, or in one, is not in the document: it is never hydrated)
     for (const k in slots) for (const p of [slots[k], ...(slots[k].x || [])]) if (p.n && p.n[0].isConnected) adopt(p);
-    hydrateRoot(container, h(Page), options);
+    hydrateRoot(container, page, options);
   }
 }
 

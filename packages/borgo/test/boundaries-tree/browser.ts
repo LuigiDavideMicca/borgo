@@ -5,7 +5,8 @@
 //                 runtime the build writes into a page's entry (src/boundary-runtime.js) takes it from there.
 // What the components and the page's steps log is left in window.__RESULT.
 // @ts-nocheck
-import { createElement as h } from "react";
+import { Component, createElement as h } from "react";
+import { makeRouteBoundary } from "../../src/router";
 import { hydrateRoot } from "react-dom/client";
 import { boot } from "../../src/boundary-runtime.js";
 import { L, T, effects, resetGates, table } from "./client";
@@ -34,8 +35,10 @@ channel.port1.onmessage = () => {
 channel.port2.postMessage(0);
 
 const started = performance.now();
-if (w.__MODE === "react") hydrateRoot(document.getElementById("root")!, h(scenario.Page), { onRecoverableError: (e) => void said.push("recoverable: " + short(e)) });
-else boot(table);
+// (plain React is given the page as a page hydrated whole by borgo is: in the boundary whose notice stands for an
+// error nothing else caught - mount.ts, compose. A server page has the same one, by boot)
+if (w.__MODE === "react") hydrateRoot(document.getElementById("root")!, h(makeRouteBoundary(Component as never, h), null, h(scenario.Page)), { onRecoverableError: (e) => void said.push("recoverable: " + short(e)) });
+else boot(table, undefined, makeRouteBoundary);
 await settle(200);
 const mounted = T.log.length;
 L("-- hydrated, the server's nodes are kept: " + before.every((el) => el.isConnected));

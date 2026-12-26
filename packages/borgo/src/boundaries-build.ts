@@ -70,14 +70,15 @@ export async function planBoundaries(root: string, genDir: string, pages: readon
     const rel = slashes(relative(genAbs, file));
     return isAbsolute(rel) || /^[A-Za-z]:/.test(rel) ? slashes(file) : rel.startsWith(".") ? rel : `./${rel}`;
   };
-  const runtime = readFileSync(fileURLToPath(new URL("./boundary-runtime.js", import.meta.url)), "utf8").replaceAll("\r\n", "\n");
+  const own = (file: string) => fileURLToPath(new URL(file, import.meta.url));
+  const runtime = readFileSync(own("./boundary-runtime.js"), "utf8").replaceAll("\r\n", "\n");
   mkdirSync(genAbs, { recursive: true });
   writeFileSync(join(genAbs, MANIFEST), serverManifestSource(classified.pages, specifier));
   const entries = new Map<string, string>();
   const taken = new Set<string>();
   for (const file of Object.keys(classified.pages).sort()) {
     const name = boundaryEntryName(file, taken);
-    writeFileSync(join(genAbs, `${name}.tsx`), boundaryEntrySource(classified.pages[file]!, runtime, specifier, { theme: options.theme, islands: options.islands, elements: true }));
+    writeFileSync(join(genAbs, `${name}.tsx`), boundaryEntrySource(classified.pages[file]!, runtime, specifier, { theme: options.theme, islands: options.islands, elements: true, stopped: own("./router.ts"), ...(options.dev ? { devReport: own("./dev-report.ts") } : {}) }));
     entries.set(file, `${genDir}/${name}.tsx`);
   }
   return { classified, entries };

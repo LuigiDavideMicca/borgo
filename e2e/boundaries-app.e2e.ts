@@ -139,13 +139,15 @@ for (const [name, clicks] of PAGES) {
     expect(react.log.length + react.page.length).toBeGreaterThan(20);
     expect(borgo.log, "what the components said they were handed").toEqual(react.log);
     if (name === "error") {
-      // An error no error boundary catches. A page of borgo that hydrates whole is not plain React here: mount.ts
-      // has an error boundary of its own around it, and shows its screen. A server page has none, and is left
-      // empty as react-dom leaves a root (what boundaries-tree.e2e.ts holds against plain React). Both are held
-      // as they are: which of the two a server page should be is the owner's to say
-      expect(react.page).toContain("data-borgo-error");
-      expect(borgo.page).toBe("(no main: 0 nodes in #root)");
-      expect(borgo.errors.join(" ")).toContain("boom in render");
+      // An error no error boundary of the app catches: a page that hydrates whole shows the notice of the
+      // boundary mount.ts renders it in, and a server page shows the same one (boundary-runtime.js, boot) - the
+      // same words and markup, nothing of the error in it, and a button that loads the page again
+      expect(react.page).toBe('<main data-borgo-error="" role="alert"><h1>This page stopped working</h1><p>Something on it failed while it was being shown. What you had typed elsewhere is untouched.</p><button type="button">Reload the page</button></main>');
+      expect(borgo.page).not.toContain("boom");
+      expect(borgo.page, "the notice").toBe(react.page);
+      expect(borgo.errors, "the errors the page heard").toEqual(react.errors);
+      await Promise.all([page.waitForEvent("load"), page.locator("main[data-borgo-error] button").click()]);
+      await page.waitForFunction(() => document.querySelector(".arm") !== null && document.querySelector("[data-borgo-error]") === null, null, { timeout: 15_000 });
       return;
     }
     expect(borgo.page, "the page after the clicks").toBe(react.page);

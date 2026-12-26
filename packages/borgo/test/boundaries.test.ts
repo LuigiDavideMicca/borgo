@@ -846,3 +846,20 @@ describe("server children as elements", () => {
     expect(() => boundaryEntrySource(page, "export function boot() {}\n" + ISLANDS_ASK, specifier, { elements: true })).toThrow(/elements/);
   });
 });
+
+test("the entry a build writes renders the page in the boundary of a hydrated page, reached by its file, and tells the overlay only under borgo dev", () => {
+  const page = { modules: [], borgo: false };
+  const bare = boundaryEntrySource(page, "export function boot() {}", (f) => f);
+  expect(bare).toContain("boot([]);");
+  expect(bare).not.toContain("makeRouteBoundary");
+  const built = boundaryEntrySource(page, "export function boot() {}", (f) => f, { stopped: "/x/router.ts" });
+  expect(built).toContain('import { makeRouteBoundary } from "/x/router.ts";');
+  expect(built).toContain("boot([], undefined, makeRouteBoundary);");
+  expect(built).not.toContain("reportBoundaryError");
+  expect(built).not.toContain("attachDevOverlay");
+  const dev = boundaryEntrySource(page, "export function boot() {}", (f) => f, { stopped: "/x/router.ts", devReport: "/x/dev-report.ts" });
+  expect(dev).toContain('import { attachDevOverlay, reportBoundaryError } from "/x/dev-report.ts";');
+  expect(dev).toContain("if (window.__BORGO_DEV__) attachDevOverlay();");
+  expect(dev).toContain("boot([], undefined, makeRouteBoundary, window.__BORGO_DEV__ ? reportBoundaryError : undefined);");
+  expect(boundaryEntrySource({ modules: [], borgo: true }, "export function boot() {}", (f) => f, { stopped: "/x/router.ts" })).toContain("boot([], wrapBoundary, makeRouteBoundary);");
+});

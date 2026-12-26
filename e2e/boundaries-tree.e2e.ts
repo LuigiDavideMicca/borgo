@@ -54,13 +54,6 @@ test("the comparison pages were read", () => {
   expect(PAGES.length).toBe(57);
 });
 
-// NOT EQUAL TO REACT, on every path, and listed so that it is seen: what a server child holds is described for
-// the browser as far as the client component READ IT WHILE THE SERVER RENDERED IT (boundaries.ts, looked into). A
-// component that looks inside a child for the first time in the browser - after a click - finds one element that
-// stands for the markup, where React hands it the elements. Sending every level of every child would close it
-// and double the document; it is the owner's to weigh
-const READ_LATE = new Set<string>([]);
-
 // via: who writes the document of the page under borgo - its own renderer ("engine"; a page it does not take, one
 // with a part still waited for after the first, is react-dom/server's as in server.ts), or react-dom/server for
 // every page, with the same records and markers ("react": borgo dev with BORGO_SSR=react)
@@ -69,18 +62,23 @@ for (const [env, via] of [["production", "engine"], ["development", "engine"], [
     test(`${one.id} (${env} React${via === "react" ? ", the document by react-dom/server" : ""}): ${one.title}`, async ({ page }) => {
       test.setTimeout(60_000);
       // (expected to fail, by name: the day one of them is equal this says so, and its name leaves the list)
-      test.fail(READ_LATE.has(one.id), "read for the first time in the browser: see READ_LATE");
       const react = await visit(page, one.id, "react", env);
       const borgo = await visit(page, one.id, "borgo", env, via);
       // the steps did something: a page whose log is empty on both sides would be equal for nothing
       expect(react.log.length).toBeGreaterThan(1);
-      // no page is an exception: an error no error boundary catches leaves the page empty under borgo as under
-      // react-dom, and is said in the console (where borgo dev's overlay hears it) by React itself, once
+      // no page is an exception. ONE THING IS NOT BARE REACT'S, on both sides of the comparison: the page plain
+      // React is given stands in the boundary a page hydrated whole by borgo stands in (router.ts,
+      // makeRouteBoundary; browser.ts), so an error no error boundary of the app catches is compared with what
+      // such a page shows - the notice "This page stopped working" in place of the page - and not with the
+      // empty page bare React leaves. A server page has the same boundary and the same notice (the owner's
+      // decision), and React says the error in the console itself, once
       // (the first line of the log says whether the server's nodes were kept: a document react-dom/server wrote is
       // hydrated as one of borgo's renderer is, and a page drawn anew would differ there)
       expect(borgo.log, "what was logged after the page was hydrated").toEqual(react.log);
       if (one.id === "error-uncaught") {
-        expect(borgo.log.at(-1)).toBe("end []");
+        expect(borgo.log.at(-1)).toBe('end [] the notice: <main role="alert" data-borgo-error=""><h1>This page stopped working</h1><p>Something on it failed while it was being shown. What you had typed elsewhere is untouched.</p><button type="button">Reload the page</button></main>, alone in #root: true');
+        // (nothing of the error is in the notice)
+        expect(borgo.log.at(-1)).not.toContain("boom");
         expect(borgo.said.filter((line) => line.includes("boom in render")).length).toBe(1);
       }
       expect(borgo.mount, "the order of the first effects").toEqual(react.mount);

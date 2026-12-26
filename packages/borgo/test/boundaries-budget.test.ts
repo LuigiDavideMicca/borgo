@@ -16,6 +16,10 @@
 //   26/12  3,621 B with elements: +612. A component that looks into a child's children for the first time in
 //          the browser is handed elements, made of the slot's nodes and of what the server wrote beside it
 //          (it was handed one element that stood for the markup). Without elements nothing: 2,702 B
+//   26/12  3,132 B and 4,050 B: +430 and +429. An error no error boundary of the app caught leaves the notice a
+//          hydrated page shows ("This page stopped working", a button that loads the page again) and not an
+//          empty page: the entry holds the boundary a hydrated page is rendered in (router.ts,
+//          makeRouteBoundary) - the one implementation, its words included
 import { afterAll, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -23,7 +27,7 @@ import { join } from "node:path";
 import { boundaryEntrySource } from "../src/boundaries";
 
 const MARGIN = 24;
-const BUDGET = { opaque: 2702 + MARGIN, elements: 3621 + MARGIN };
+const BUDGET = { opaque: 3132 + MARGIN, elements: 4050 + MARGIN };
 
 const dir = mkdtempSync(join(tmpdir(), "borgo-entry-budget-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
@@ -33,7 +37,7 @@ async function weigh(elements: boolean): Promise<{ minified: number; gzip: numbe
   const component = join(dir, "c.js").replaceAll("\\", "/");
   writeFileSync(component, "export const C = () => null;\n");
   const entry = join(dir, elements ? "with.js" : "without.js");
-  writeFileSync(entry, boundaryEntrySource({ modules: [{ file: component, names: ["C"] }], borgo: false }, runtime, (file) => file, { islands: true, elements }));
+  writeFileSync(entry, boundaryEntrySource({ modules: [{ file: component, names: ["C"] }], borgo: false }, runtime, (file) => file, { islands: true, elements, stopped: join(import.meta.dir, "../src/router.ts").replaceAll("\\", "/") }));
   const built = await Bun.build({ entrypoints: [entry], minify: true, target: "browser", external: ["react", "react-dom", "react-dom/client"], define: { "process.env.NODE_ENV": '"production"' } });
   if (!built.success) throw new Error("the entry did not build: " + built.logs.join("\n"));
   const out = await built.outputs[0]!.text();

@@ -7,6 +7,7 @@ import * as React from "react";
 import * as ReactDOM from "react-dom";
 import { renderToReadableStream, renderToString } from "react-dom/server";
 import { reactBoundaries } from "../../src/boundaries-react";
+import { makeRouteBoundary } from "../../src/router";
 import { boundaryLayers, referenceTable, type BoundaryRecord } from "../../src/boundaries";
 import { scriptJson } from "../../src/util";
 // @ts-ignore javascript
@@ -47,7 +48,7 @@ const server = Bun.serve({
     const mode = u.searchParams.get("r") === "react" ? "react" : "borgo";
     const env = u.searchParams.get("env") === "development" ? "development" : "production";
     let body: string;
-    if (mode === "react") body = `<div id="root">${renderToString(h(scenario.Page))}</div>`;
+    if (mode === "react") body = `<div id="root">${renderToString(h(makeRouteBoundary(React.Component as never, h), null, h(scenario.Page)))}</div>`;
     else {
       const records: (string | BoundaryRecord | 0)[] = [];
       // server children cross as elements, as server.ts has it: one level deep, or as deep as the page says
@@ -90,7 +91,8 @@ const server = Bun.serve({
         }
       }
       if (typeof html !== "string") return new Response("the page streamed", { status: 500 });
-      body = `${html}<script>self.__b=${scriptJson(records)}</script>`;
+      // (in the element a page of the app is the content of, as index.html has it)
+      body = `<div id="root">${html}</div><script>self.__b=${scriptJson(records)}</script>`;
     }
     const start = `<script>window.__PAGE=${JSON.stringify(scenario.id)};window.__MODE=${JSON.stringify(mode)}</script><script type="module" src="/bundle-${env}.js"></script>`;
     return new Response(`<!doctype html><html><head><meta charset="utf-8"><title>${scenario.id}</title></head><body>${body}${start}</body></html>`, { headers: { "content-type": "text/html; charset=utf-8" } });
