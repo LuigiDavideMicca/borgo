@@ -67,6 +67,10 @@ type packageRecord struct {
 	MigrationsHash string   `json:"migrationsHash,omitempty"`
 	Jobs           []string `json:"jobs"`
 	Crons          []string `json:"crons"`
+	// the schedule of each, by its name, as written in the call: in the lock
+	// with the names, so that an update that moves a nightly job to every
+	// minute is a difference. One that is not a constant is computedSchedule
+	CronSpecs map[string]string `json:"cronSpecs,omitempty"`
 	Commands       []string `json:"commands"`
 	Middleware     bool     `json:"middleware"`
 	Ready          bool     `json:"ready"`
@@ -76,6 +80,9 @@ type packageRecord struct {
 	Over          []string `json:"over,omitempty"`
 	ReadyAdvisory bool     `json:"readyAdvisory,omitempty"`
 }
+
+// what the lock says of a schedule that is not written as a constant
+const computedSchedule = "(computed in Go)"
 
 // mountedPackage is a package the app mounts, read
 type mountedPackage struct {
@@ -477,6 +484,18 @@ func (mp *mountedPackage) read(mountAt token.Position) {
 				}
 				word(call.Pos(), "a scheduled job", name, mountedWordRe, wordShape)
 				rec.Crons = append(rec.Crons, rec.Name+"."+name)
+				spec, written := constArg(info, call, 0)
+				if !written {
+					// not refused: a schedule read from an option is a thing a
+					// package does. It is said, so that the lock does not
+					// read as if the schedule were held
+					spec = computedSchedule
+					fmt.Fprintf(os.Stderr, "borgogen: note: %s: package %s: the schedule of the job %s is not a constant, so packages.lock.json says %q and a change of it is no difference\n", pos, rec.Name, name, computedSchedule)
+				}
+				if rec.CronSpecs == nil {
+					rec.CronSpecs = map[string]string{}
+				}
+				rec.CronSpecs[rec.Name+"."+name] = spec
 			case "Command":
 				name, ok := constArg(info, call, 0)
 				if !ok {

@@ -62,6 +62,8 @@ func TestAMountedPackagesRoutesAreTypedUnderTheirFullPatterns(t *testing.T) {
 		MigrationsHash: digestOf(t, filepath.Join(root, "cms", "migrations"), "0001_entries.sql", "0002_drafts.sql"),
 		Jobs:           []string{"cms.publish"},
 		Crons:          []string{"cms.sweep"},
+		// and when each runs: a nightly job moved to every minute is a difference
+		CronSpecs: map[string]string{"cms.sweep": "0 3 * * *"},
 		Commands:       []string{"reindex"},
 		Middleware:     true, Ready: true,
 		// what the app said where it mounted it
