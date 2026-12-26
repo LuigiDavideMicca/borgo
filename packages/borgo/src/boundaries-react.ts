@@ -5,12 +5,16 @@
 // through the same crossProps and the same records as the renderer, and writes the same markers around it.
 //
 // What comes out is the document the renderer writes, with two differences the browser is told about:
-//   - a boundary's marker is <!--~c<n>.<token>--> and not ~b: React rendered the page as one tree, so the ids
-//     useId gave inside a boundary are that tree's and not the boundary's own. The browser's runtime renders such
-//     a boundary anew, in the same commit that takes the server's nodes away, and does not hydrate it;
+//   - a boundary's marker is <!--~c<n>.<token>--> and not ~b: React rendered the page as a tree of its own, so
+//     the ids useId gave inside a boundary are not the ones the browser's tree gives there. The browser's runtime
+//     renders the boundaries of such a document anew, each in the commit that takes the server's nodes away, and
+//     hydrates none;
 //   - server children no client component drew stand at the end of the page and not after their boundary: only
 //     when everything else is rendered is it known which were not drawn.
 // The records are the same values, numbered in the order React met the boundaries.
+// A Suspense and a StrictMode a server component wrote are marked as the renderer marks them (<!--~r<n>-->,
+// <!--~m<n>-->), and the fallback of a Suspense that holds a boundary is rendered apart, into <!--~f<n>--><template>
+// at the end of the page: the browser has them in its one tree under either renderer.
 //
 // A marker is a comment, which React cannot write: it writes <template data-borgo-m="...">, and the bytes are
 // exchanged on their way out (swapMarkers). A <template> may stand wherever a comment may. Every such template,
@@ -25,11 +29,14 @@ const FORWARD_REF = Symbol.for("react.forward_ref");
 const LAZY = Symbol.for("react.lazy");
 const CONTEXT = Symbol.for("react.context");
 const CONSUMER = Symbol.for("react.consumer");
+const SUSPENSE = Symbol.for("react.suspense");
+const STRICT_MODE = Symbol.for("react.strict_mode");
 
 const OPEN = '<template data-borgo-m="';
 const CLOSE = '"></template>';
-// what a marker says before the token: it closes, or it opens a boundary, a slot or a template with a number
-const SAYS = /^(?:\/|([csl])(\d+))$/;
+// what a marker says before the token: it closes, or it opens with a number - a boundary, a slot, a template, a
+// Suspense or a StrictMode of the server's
+const SAYS = /^(?:\/|([cslrm])(\d+))$/;
 // no marker says more than this between OPEN and CLOSE, its token included
 const LONGEST = 48;
 
@@ -98,6 +105,9 @@ export function swapMarkers(token: string, met: (kind: string, n: number) => voi
 
 type Layers = ReturnType<typeof boundaryLayers>;
 type Slot = { k: number; node: unknown; g: boolean; r: boolean };
+// a Suspense a server component wrote: its number, the number of the slot that is what it holds, its fallback,
+// whether a boundary stands in it, the one around it, and the contexts' values at its place
+type Region = { n: number; k: number; fallback: unknown; has: boolean; up: Region | null; cs: unknown[] | null; vs: unknown[] };
 type Element = { $$typeof: symbol; type: unknown; key: string | null; props: Record<string, unknown>; _store?: { validated?: number } };
 
 export type ReactBoundaries = {
@@ -129,27 +139,35 @@ export function reactBoundaries(
   // every boundary that was given server children, with them and with those contexts' values at its place
   const given: { type: unknown; slots: Slot[]; cs: unknown[]; vs: unknown[] }[] = [];
   const use = React.use as (context: unknown) => unknown;
-  // whether a place of the tree is among the server children of a boundary
-  const Inside = React.createContext(false);
+  // the Suspense of the server's a place of the tree stands in, the nearest
+  const Regions = React.createContext<Region | null>(null);
+  const regions: Region[] = [];
+  const regionOf = new WeakMap<object, Region>();
+  const strictOf = new WeakMap<object, number>();
+  function Held({ r, children }: { r: Region; children?: unknown }) {
+    r.up = use(Regions) as Region | null;
+    if (!r.cs) {
+      r.cs = [...provided];
+      r.vs = r.cs.map(use);
+    }
+    return h(Regions, { value: r }, children);
+  }
 
   // a server child, where the client component draws it
   function SlotOut({ s }: { s: Slot }) {
     s.r = true;
-    return h(React.Fragment, null, mark("s" + s.k + token), h(Inside, { value: true }, rewrite(s.node)), mark("/" + token));
+    return h(React.Fragment, null, mark("s" + s.k + token), rewrite(s.node), mark("/" + token));
   }
   const bound = (type: unknown, props: unknown) => {
     const slots: Slot[] = [];
-    const r = layers.bound(
-      type,
-      props,
-      (node, guarded) => {
-        const s: Slot = { k: slotNumber++, node, g: guarded === true, r: false };
-        slots.push(s);
-        // (under a key: several server children are a list, and React's development build asks one of each)
-        return [s.k, h(SlotOut, { key: s.k, s })];
-      },
-      use(Inside) === true,
-    )!;
+    const r = layers.bound(type, props, (node, guarded) => {
+      const s: Slot = { k: slotNumber++, node, g: guarded === true, r: false };
+      slots.push(s);
+      // (under a key: several server children are a list, and React's development build asks one of each)
+      return [s.k, h(SlotOut, { key: s.k, s })];
+    })!;
+    // every Suspense of the server's around it holds a boundary now: its fallback is sent
+    for (let region = use(Regions) as Region | null; region; region = region.up) region.has = true;
     if (slots.length) {
       const cs = [...provided];
       given.push({ type, slots, cs, vs: cs.map(use) });
@@ -238,7 +256,26 @@ export function reactBoundaries(
     const type = el.type;
     let next: Element;
     const kind = typeof type === "object" && type !== null ? (type as { $$typeof?: symbol }).$$typeof : undefined;
-    if (typeof type === "string" || typeof type === "symbol" || kind === CONTEXT || kind === CONSUMER) {
+    if (type === SUSPENSE) {
+      // in the browser's tree too: its number before it, what it holds a slot of that tree, its fallback kept
+      let region = regionOf.get(el);
+      if (!region) {
+        regionOf.set(el, (region = { n: layers.place(), k: slotNumber++, fallback: el.props.fallback, has: false, up: null, cs: null, vs: [] }));
+        regions.push(region);
+      }
+      const fallback = el.props.fallback === undefined ? undefined : rewrite(el.props.fallback);
+      next = h(
+        React.Fragment,
+        el.key === null ? null : { key: el.key },
+        mark("r" + region.n + token),
+        h(React.Suspense, fallback === undefined ? null : { fallback }, mark("s" + region.k + token), h(Held, { r: region }, rewrite(el.props.children)), mark("/" + token)),
+        mark("/" + token),
+      ) as Element;
+    } else if (type === STRICT_MODE) {
+      let n = strictOf.get(el);
+      if (n === undefined) strictOf.set(el, (n = layers.place()));
+      next = h(React.Fragment, el.key === null ? null : { key: el.key }, mark("m" + n + token), h(React.StrictMode, null, rewrite(el.props.children)), mark("/" + token)) as Element;
+    } else if (typeof type === "string" || typeof type === "symbol" || kind === CONTEXT || kind === CONSUMER) {
       // an element, a fragment, a Suspense, a provider: what it holds
       if (kind === CONTEXT) provided.add(type);
       const props = el.props;
@@ -265,23 +302,37 @@ export function reactBoundaries(
 
   const body = <T extends ReadableStream<Uint8Array>>(rendered: T): T => {
     const written = new Set<number>();
-    const swap = () => swapMarkers(layers.token, (kind, n) => void (kind === "c" && written.add(n)));
-    // the server children nothing drew, each rendered apart and whole; rendering one may give more
+    // ...and the slots that are in what was written: what a Suspense of the server's held, where it did not fail
+    const held = new Set<number>();
+    const swap = () => swapMarkers(layers.token, (kind, n) => void (kind === "c" ? written.add(n) : kind === "s" && held.add(n)));
+    // the server children nothing drew, and the fallbacks of the server's Suspenses that hold a boundary, each
+    // rendered apart and whole; rendering one may give more of either
     const undrawn = async (): Promise<string> => {
       let html = "";
-      for (let i = 0; i < given.length; i++) {
-        const { type, slots, cs, vs } = given[i]!;
-        let sent = false;
-        for (const s of slots) {
-          if (s.r) continue;
-          s.r = true;
-          // sent only where it is drawn (<OnlyIfDrawn>): not rendered at all
-          if (s.g) continue;
-          sent = true;
-          const part = swap();
-          html += `<!--~l${s.k}${token}--><template>${part.push(await render(cs.reduce((inside, context, at) => h(context, { value: vs[at] }, inside), h(Inside, { value: true }, rewrite(s.node))), `u${s.k}`))}${part.end()}</template>`;
+      const apart = async (node: unknown, cs: unknown[], vs: unknown[], prefix: string) => {
+        const part = swap();
+        return part.push(await render(cs.reduce((inside, context, at) => h(context, { value: vs[at] }, inside), rewrite(node)), prefix)) + part.end();
+      };
+      for (let i = 0, j = 0; i < given.length || j < regions.length; ) {
+        for (; i < given.length; i++) {
+          const { type, slots, cs, vs } = given[i]!;
+          let sent = false;
+          for (const s of slots) {
+            if (s.r) continue;
+            s.r = true;
+            // sent only where it is drawn (<OnlyIfDrawn>): not rendered at all
+            if (s.g) continue;
+            sent = true;
+            html += `<!--~l${s.k}${token}--><template>${await apart(s.node, cs, vs, `u${s.k}`)}</template>`;
+          }
+          if (sent) layers.undrawn(type);
         }
-        if (sent) layers.undrawn(type);
+        for (; j < regions.length; j++) {
+          const region = regions[j]!;
+          if (!region.has || region.fallback == null || !held.has(region.k)) continue;
+          const fallback = await apart(region.fallback, region.cs ?? [], region.vs, `f${region.n}`);
+          if (fallback) html += `<!--~f${region.n}${token}--><template>${fallback}</template>`;
+        }
       }
       return html;
     };

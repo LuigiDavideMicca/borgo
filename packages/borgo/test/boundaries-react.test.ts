@@ -142,13 +142,12 @@ const pages: Record<string, () => unknown> = {
   failed: () => h(Layout, null, h(Counter, { start: 1 }), h(React.Suspense, { fallback: h("i", null, "unavailable") }, h(Counter, { start: 41, label: "IT60X0542811101000000123456" }), h(Throws)), h(Counter, { start: 3 })),
 };
 
-type Served = { html: string; records: (string | BoundaryRecord | 0)[]; undrawn: string[]; errors: unknown[]; nested?: boolean };
+type Served = { html: string; records: (string | BoundaryRecord | 0)[]; undrawn: string[]; errors: unknown[] };
 async function byEngine(page: () => unknown): Promise<Served> {
   const records: (string | BoundaryRecord | 0)[] = [];
   const undrawn: string[] = [];
   const errors: unknown[] = [];
-  let nested = false;
-  const r = engine.renderToHtml(page(), { onError: (e: unknown) => void errors.push(e), noClient: true, layers: { plain: true, ...boundaryLayers(refs, records, { undrawn: (c) => void undrawn.push(c), nested: () => void (nested = true) }) } });
+  const r = engine.renderToHtml(page(), { onError: (e: unknown) => void errors.push(e), noClient: true, layers: { plain: true, ...boundaryLayers(refs, records, { undrawn: (c) => void undrawn.push(c) }) } });
   let html: string;
   if (typeof r === "string") html = r;
   else {
@@ -156,7 +155,7 @@ async function byEngine(page: () => unknown): Promise<Served> {
     html = shell;
     for await (const chunk of rest) html += chunk;
   }
-  return { html, records, undrawn, errors, nested };
+  return { html, records, undrawn, errors };
 }
 async function byReact(page: () => unknown): Promise<Served> {
   const records: (string | BoundaryRecord | 0)[] = [];
@@ -168,17 +167,15 @@ async function byReact(page: () => unknown): Promise<Served> {
     await stream.allReady;
     return new native.Response(stream).text();
   };
-  let nested = false;
-  const made = reactBoundaries(React, page(), boundaryLayers(refs, records, { undrawn: (c) => void undrawn.push(c), nested: () => void (nested = true) }), records, apart);
+  const made = reactBoundaries(React, page(), boundaryLayers(refs, records, { undrawn: (c) => void undrawn.push(c) }), records, apart);
   const stream = await renderToReadableStream(made.element as React.ReactNode, { onError });
   await stream.allReady;
   const html = await new native.Response(made.body(stream)).text();
-  return { html, records, undrawn, errors, nested };
+  return { html, records, undrawn, errors };
 }
 
 let boot: (components: unknown[]) => void;
 let forget: () => void;
-let asked: () => boolean;
 const said: string[] = [];
 const reported: string[] = [];
 const realError = console.error;
@@ -190,10 +187,7 @@ beforeAll(async () => {
   console.error = (...args: unknown[]) => void (String(args[0]).includes("multiple renderers concurrently rendering the same context provider") || said.push(args.map(String).join(" ")));
   (globalThis as { reportError?: unknown }).reportError = (error: unknown) => void reported.push(String(error));
   // @ts-ignore javascript
-  ({ boot, forget, asked } = await import("../src/boundary-runtime.js"));
-  // as a document that needs it names it in a modulepreload: there when the runtime asks for it
-  // @ts-ignore javascript
-  await import("../src/boundary-nest.js");
+  ({ boot, forget } = await import("../src/boundary-runtime.js"));
 });
 afterAll(async () => {
   console.error = realError;
@@ -292,7 +286,8 @@ test("a page with a part that arrives later is react-dom/server's (borgo's rende
   expect(refused).toBeInstanceOf(engine.Unsupported);
   const served = await byReact(page);
   expect(served.errors).toEqual([]);
-  expect(served.records.slice(1).map((r) => (r as BoundaryRecord)[1])).toEqual([{ label: "in a lazy" }, { label: "in an async" }, { title: "late" }, { label: "deeper" }]);
+  // (a record that is no list is the place of a Suspense of the server's: it has a number and nothing else)
+  expect(served.records.slice(1).filter(Array.isArray).map((r) => (r as BoundaryRecord)[1])).toEqual([{ label: "in a lazy" }, { label: "in an async" }, { title: "late" }, { label: "deeper" }]);
   said.length = reported.length = 0;
   await open(served);
   idsHold();
@@ -329,7 +324,9 @@ test("the props of a boundary inside a Suspense that failed are not in the docum
   const served = await byReact(pages.failed!);
   expect(served.html).toContain("unavailable");
   expect(scriptJson(served.records)).not.toContain("IT60X0542811101000000123456");
-  expect(served.records.slice(1)).toEqual([[0, { start: 1 }], 0, [0, { start: 3 }]]);
+  // (the first blank is the Suspense's own place, the second the boundary that went with it)
+  expect(served.records.slice(1).filter(Array.isArray)).toEqual([[0, { start: 1 }], [0, { start: 3 }]]);
+  expect(served.records.length).toBe(5);
 });
 
 test("a provider's new value reaches the boundaries among its server children on a page react-dom/server rendered", async () => {
@@ -361,7 +358,7 @@ test("through the renderer in front of react-dom/server: while it loads, when it
   expect(r.lines[0]).toContain("[BORGO_E4202]");
 });
 
-test("whether a boundary stands among the server children of another is said the same by both renderers, and is what the browser finds: the one case in which it asks for boundary-nest.js", async () => {
+test("both renderers mark the same things for the browser's one tree: boundaries, server children, and the Suspense and the StrictMode a server component wrote, with the fallback of a Suspense only where a boundary stands in it", async () => {
   const more: Record<string, () => unknown> = {
     // server children with no boundary among them, drawn and not drawn; and boundaries side by side
     flat: () => h(Layout, null, h(Disclosure, { title: "d" }, h(Members)), h(Gate, { allowed: false }, h(Members)), h(Counter, { start: 1 }), h(Frame, null, h(Counter, { start: 2 }))),
@@ -369,15 +366,43 @@ test("whether a boundary stands among the server children of another is said the
     through: () => h(Layout, null, h(Disclosure, { title: "d" }, h(Frame, null, h(MemoServer, null, h(Counter, { start: 1 }))))),
     // ...and one among server children nothing drew
     hidden: () => h(Layout, null, h(Gate, { allowed: false }, h(Frame, null, h(Counter, { start: 1 })))),
+    // a Suspense of the server's around a boundary, one around none, one inside server children; and a StrictMode
+    waits: () =>
+      h(Layout, null,
+        h(React.Suspense, { fallback: h("i", null, "one") }, h("p", null, "text"), h(Counter, { start: 1 })),
+        h(React.Suspense, { fallback: h("i", null, "two") }, h("p", null, "no boundary")),
+        h(Disclosure, { title: "d" }, h(React.Suspense, { fallback: h("i", null, "three") }, h(Frame, null, h(Counter, { start: 2 })))),
+        h(React.StrictMode, null, h(Counter, { start: 3 }), h("p", null, "strict"))),
   };
-  const expected: Record<string, boolean> = { index: true, shapes: true, provider: true, gate: true, provided: false, failed: false, flat: false, through: true, hidden: true };
+  // every marker by its letter and number, in the order of the document; a fallback apart (react-dom/server's
+  // path writes it at the end of the page, the renderer after its Suspense)
+  // (how many of each: react-dom/server's path writes what is not drawn at the end of the page, and numbers what
+  // stands in it last)
+  const marks = (html: string) => {
+    const all = [...html.matchAll(/<!--~(?:([bcslrfm])(\d+)\.\w+|\/)-->/g)].map((m) => (m[1] ? (m[1] === "c" ? "b" : m[1]) : "/"));
+    return { order: [...all].sort().join(""), fallbacks: all.filter((mark) => mark === "f") };
+  };
   for (const [name, page] of Object.entries({ ...pages, ...more })) {
     const ours = await byEngine(page);
     const theirs = await byReact(page);
-    expect([name, ours.nested, theirs.nested]).toEqual([name, expected[name], expected[name]]);
+    expect([name, marks(theirs.html)]).toEqual([name, marks(ours.html)]);
+    expect([name, theirs.records.length, theirs.records.filter(Array.isArray).length]).toEqual([name, ours.records.length, ours.records.filter(Array.isArray).length]);
+    if (name !== "waits") continue;
+    expect(marks(ours.html).order).toContain("r");
+    expect(marks(ours.html).order).toContain("m");
+    expect(marks(ours.html).fallbacks.length).toBe(2);
     for (const served of [ours, theirs]) {
+      expect(served.html).toMatch(/<!--~f\d+\.\w+--><template><i>one<\/i><\/template>/);
+      expect(served.html).toMatch(/<!--~f\d+\.\w+--><template><i>three<\/i><\/template>/);
+      expect(served.html).not.toContain("<template><i>two</i>");
+      said.length = 0;
+      reported.length = 0;
       await open(served);
-      expect([name, asked()]).toEqual([name, expected[name]!]);
+      expect([name, said, reported]).toEqual([name, [], []]);
+      const counts = () => [...document.querySelectorAll(".counter output")].map((output) => output.textContent);
+      expect(counts()).toEqual(["1", "2", "3"]);
+      await press(".counter button");
+      expect(counts()).toEqual(["2", "3", "4"]);
     }
   }
 });
@@ -491,9 +516,11 @@ describe("a page with an island and a boundary", () => {
       await press(".disclose");
       expect(Object.keys(counts())).toEqual(["island", "boundary"]);
       await press(".disclose");
-      expect(counts()).toEqual({ island: "1", boundary: "1", "island inside": "1", "boundary inside": "1" });
+      // (the boundary among the server children was unmounted with them, as a child is in React, and is mounted
+      // anew; the island among them is a root of its own, and the same nodes)
+      expect(counts()).toEqual({ island: "1", boundary: "1", "island inside": "1", "boundary inside": "0" });
       await press(".counter button");
-      expect(counts()).toEqual({ island: "2", boundary: "2", "island inside": "2", "boundary inside": "2" });
+      expect(counts()).toEqual({ island: "2", boundary: "2", "island inside": "2", "boundary inside": "1" });
       states[i]!.push(withoutScopes(shown()));
       idsHold();
       // shown again, nothing was hydrated a second time

@@ -2664,8 +2664,6 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
     metafile: !dev,
     // dev keeps the entry name fixed: the shell is resolved once at boot
     naming: { entry: dev ? "[name].[ext]" : "[name]-[hash].[ext]", chunk: "[name]-[hash].[ext]" },
-    // (the one import a boundary entry leaves for the browser: boundary-nest.js, written beside it below)
-    ...(joined && boundaries!.nest ? { external: [`./${boundaries!.nest.name}`] } : {}),
     define,
     plugins: [...(shared ? [shared.plugin] : []), ...forIslands, appTranspile(define, dev, envSwap), imageImportPlugin(imagePlan?.images ?? null)],
     // bun's own fast-refresh transform, in place of the babel plugin this
@@ -2743,13 +2741,6 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
   // BORGO_ENGINE=2: the entries of the server pages' "use client" boundaries. Built above with the pages' bundle
   // (joined), or here as a bundle of their own, with a React of its own
   let boundaryOutputs: ClientBuild["outputs"] = [];
-  // ...and the one file every entry may ask for (boundary-nest.js), which the bundler was not shown
-  const writeNest = async () => {
-    if (!boundaries?.nest) return;
-    const path = join(outDir, boundaries.nest.name);
-    await Bun.write(path, boundaries.nest.text);
-    boundaryOutputs.push({ path, kind: "chunk", hash: boundaries.nest.hash, size: Buffer.byteLength(boundaries.nest.text) });
-  };
   if (joined) {
     try {
       writeBoundaryIndex(genDir, indexBoundaries(boundaries!, result.metafile, (name) => named(outPath(result.outputs.find((o) => named(o.path) === name)?.path ?? name))));
@@ -2757,7 +2748,6 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
       takeBack([...result.outputs.map((o) => outPath(o.path)), ...(clientBuild?.outputs ?? []).map((o) => o.path)]);
       throw error;
     }
-    await writeNest();
   } else if (boundaries?.entries.size) {
     const bundle = await Bun.build({
       entrypoints: [...boundaries.entries.values()],
@@ -2769,8 +2759,6 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
       minify: !dev,
       metafile: true,
       naming: { entry: "[name]-[hash].[ext]", chunk: "b-[hash].[ext]" },
-      // (the one import an entry leaves for the browser: boundary-nest.js, written beside it below)
-      ...(boundaries.nest ? { external: [`./${boundaries.nest.name}`] } : {}),
       define,
       plugins: [appTranspile(define, dev, envSwap), imageImportPlugin(imagePlan?.images ?? null)],
       ...boundarySourceMaps(dev, sourceMaps),
@@ -2784,7 +2772,6 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
     // its names need no making safe: an entry is b-<letters, digits, dashes>, a chunk b-<hash>. A map is never
     // left where it is served: beside the pages' maps, when maps were asked for and under borgo dev
     boundaryOutputs = keepBoundaryMaps(bundle.outputs, join(process.cwd(), dev ? DEV_SOURCEMAPS : join("dist", "sourcemaps"))).map((o) => ({ path: o.path, kind: o.kind, hash: o.hash, size: o.size }));
-    await writeNest();
     try {
       writeBoundaryIndex(genDir, indexBoundaries(boundaries, bundle.metafile));
     } catch (error) {

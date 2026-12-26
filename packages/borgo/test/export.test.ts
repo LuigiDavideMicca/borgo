@@ -308,7 +308,7 @@ describe("what an export says of a hydrate = false page", () => {
     expect(shipsNoScript(page('<script type="module" src="/assets/widgets-1.js" data-borgo-entry="widgets"></script>'))).toBe(false);
     // the end of a server page with boundaries, as the server writes it: built apart, with the pages' bundle, from another origin
     for (const entry of ["/assets/b-index-aaaa1111.js", "https://cdn.example/assets/b-blog-slug-bbbb2222.js"]) {
-      expect(shipsNoScript(page(boundaryTail({ records: ["k3x9k3x9", [0]], entry, preload: ["/assets/client-react222.js"], nest: null }, "")))).toBe(false);
+      expect(shipsNoScript(page(boundaryTail({ records: ["k3x9k3x9", [0]], entry, preload: ["/assets/client-react222.js"] }, "")))).toBe(false);
     }
   });
 });

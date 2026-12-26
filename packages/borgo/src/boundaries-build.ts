@@ -3,15 +3,14 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { BoundaryBuildError, NEST_IMPORT, boundaryEntryName, boundaryEntrySource, classifyPages, serverManifestSource, type Classified, type ParseSync } from "./boundaries";
+import { BoundaryBuildError, boundaryEntryName, boundaryEntrySource, classifyPages, serverManifestSource, type Classified, type ParseSync } from "./boundaries";
 
 const MANIFEST = "boundaries.gen.ts";
 const INDEX = "boundaries.json";
 const ENTRY = /^b-[A-Za-z0-9-]+\.tsx$/;
 
-// what the server reads of a build's boundaries: per page file, its entry, the chunks that entry imports, and the
-// file it asks for when a boundary stands among server children (boundary-nest.js, one for every page)
-export type BoundaryIndex = Record<string, { entry: string; preload: string[]; nest?: string }>;
+// what the server reads of a build's boundaries: per page file, its entry and the chunks that entry imports
+export type BoundaryIndex = Record<string, { entry: string; preload: string[] }>;
 
 // a build without the switch leaves nothing of an earlier one that had it
 export function forgetBoundaries(genDir: string) {
@@ -24,8 +23,6 @@ const slashes = (path: string) => path.replaceAll("\\", "/");
 
 export type BoundaryPlan = {
   classified: Classified;
-  // boundary-nest.js as the browser is sent it, named after its bytes; null when no page has an entry
-  nest: { name: string; text: string; hash: string } | null;
   // the entry file of each page that has one, as the bundler is given it: page file -> ".borgo/b-<page>.tsx"
   entries: Map<string, string>;
 };
@@ -74,17 +71,16 @@ export async function planBoundaries(root: string, genDir: string, pages: readon
     return isAbsolute(rel) || /^[A-Za-z]:/.test(rel) ? slashes(file) : rel.startsWith(".") ? rel : `./${rel}`;
   };
   const runtime = readFileSync(fileURLToPath(new URL("./boundary-runtime.js", import.meta.url)), "utf8").replaceAll("\r\n", "\n");
-  const nest = Object.keys(classified.pages).length ? await nestFile(options.dev === true) : null;
   mkdirSync(genAbs, { recursive: true });
   writeFileSync(join(genAbs, MANIFEST), serverManifestSource(classified.pages, specifier));
   const entries = new Map<string, string>();
   const taken = new Set<string>();
   for (const file of Object.keys(classified.pages).sort()) {
     const name = boundaryEntryName(file, taken);
-    writeFileSync(join(genAbs, `${name}.tsx`), boundaryEntrySource(classified.pages[file]!, runtime, specifier, { theme: options.theme, islands: options.islands, ...(nest ? { nest: nest.name } : {}) }));
+    writeFileSync(join(genAbs, `${name}.tsx`), boundaryEntrySource(classified.pages[file]!, runtime, specifier, { theme: options.theme, islands: options.islands }));
     entries.set(file, `${genDir}/${name}.tsx`);
   }
-  return { classified, entries, nest };
+  return { classified, entries };
 }
 
 // Whether the entries of the server pages' boundaries are built WITH the pages' bundle, so that there is one React
@@ -98,9 +94,6 @@ export async function planBoundaries(root: string, genDir: string, pages: readon
 export const boundariesJoinPages = (app: { dev: boolean; entries: number; islands: boolean; hydratedPages: boolean; shared: boolean; islandPlugins: boolean }): boolean =>
   !app.dev && app.entries > 0 && (app.islands || app.hydratedPages) && !app.shared && !app.islandPlugins;
 
-// boundary-nest.js, which imports nothing, as one file of its own: every entry names it, so it is made before them.
-// Named after what it holds and nothing else (the bundler's own hash differs with the folder a build runs in): no
-// page's entry is b--<anything>
 // the source maps of the entries' own bundle, as the pages' bundle has them: asked for in production, always under
 // `borgo dev` - where the error overlay reads one to name the line of the app's own source - and "external", so
 // nothing in a served file names a map
@@ -118,17 +111,8 @@ export function keepBoundaryMaps<T extends { path: string; kind: string }>(outpu
   return outputs.filter((output) => !isMap(output));
 }
 
-export async function nestFile(dev: boolean): Promise<{ name: string; text: string; hash: string }> {
-  const built = await Bun.build({ entrypoints: [fileURLToPath(new URL(NEST_IMPORT, import.meta.url))], minify: !dev, target: "browser", throw: false });
-  const output = built.outputs.find((o) => o.kind === "entry-point");
-  if (!built.success || !output) throw new BoundaryBuildError(`boundary-nest.js could not be built: ${built.logs.map(String).join("; ") || "no output"}`);
-  const text = await output.text();
-  const hash = Bun.hash(text).toString(36).padStart(8, "0").slice(0, 8);
-  return { name: `b--nest-${hash}.js`, text, hash };
-}
-
 // After the bundle: which file each page's entry became, and what it imports statically, from the bundler's graph
-export function indexBoundaries(plan: Pick<BoundaryPlan, "entries" | "nest">, metafile: unknown, renamed: (name: string) => string = (name) => name): BoundaryIndex {
+export function indexBoundaries(plan: Pick<BoundaryPlan, "entries">, metafile: unknown, renamed: (name: string) => string = (name) => name): BoundaryIndex {
   const parsed = (typeof metafile === "string" ? JSON.parse(metafile) : metafile) as { outputs?: Record<string, { imports?: { path: string; kind: string }[]; entryPoint?: string }> } | null;
   const base = (p: string) => slashes(p).split("/").pop()!;
   const graph = new Map<string, { imports: string[]; entryPoint: string }>();
@@ -148,7 +132,7 @@ export function indexBoundaries(plan: Pick<BoundaryPlan, "entries" | "nest">, me
     };
     reach(output);
     reached.delete(output);
-    index[file] = { entry: renamed(output), preload: [...reached].map(renamed).filter(plain), ...(plan.nest && plain(plan.nest.name) ? { nest: plan.nest.name } : {}) };
+    index[file] = { entry: renamed(output), preload: [...reached].map(renamed).filter(plain) };
   }
   return index;
 }
@@ -159,10 +143,10 @@ export const writeBoundaryIndex = (genDir: string, index: BoundaryIndex) => writ
 export function readBoundaryIndex(genDir: string): BoundaryIndex {
   const index: BoundaryIndex = {};
   try {
-    const parsed = JSON.parse(readFileSync(join(genDir, INDEX), "utf8")) as Record<string, { entry?: unknown; preload?: unknown; nest?: unknown }>;
+    const parsed = JSON.parse(readFileSync(join(genDir, INDEX), "utf8")) as Record<string, { entry?: unknown; preload?: unknown }>;
     const plain = (name: unknown): name is string => typeof name === "string" && /^[A-Za-z0-9._-]+\.js$/.test(name);
     for (const [file, one] of Object.entries(parsed)) {
-      if (one && plain(one.entry)) index[file] = { entry: one.entry, preload: Array.isArray(one.preload) ? one.preload.filter(plain) : [], ...(plain(one.nest) ? { nest: one.nest } : {}) };
+      if (one && plain(one.entry)) index[file] = { entry: one.entry, preload: Array.isArray(one.preload) ? one.preload.filter(plain) : [] };
     }
   } catch {}
   return index;

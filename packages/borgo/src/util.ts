@@ -264,16 +264,14 @@ export function createSecurity(
 
 // What a server page's "use client" boundaries add to the end of its document (BORGO_ENGINE=2): their props, in
 // a script written and escaped as the page's own props are (scriptJson, then the redaction of local paths), then
-// the chunks the page's entry imports, then the entry. `entry`, `preload` and `nest` are addresses of the build's
-// files; `nest`, the file the entry asks for when a boundary stands among server children, is named only by a
-// document in which one does - there the browser fetches it beside the entry and not after it
+// the chunks the page's entry imports, then the entry. `entry` and `preload` are addresses of the build's files
 export const boundaryTail = (
-  bound: { records: readonly unknown[]; entry: string; preload: readonly string[]; nest?: string | null },
+  bound: { records: readonly unknown[]; entry: string; preload: readonly string[] },
   nonceAttr: string,
   redactText: (text: string) => string = (text) => text,
 ): string =>
   `<script${nonceAttr}>self.__b=${redactText(scriptJson(bound.records))}</script>` +
-  [...bound.preload, ...(bound.nest ? [bound.nest] : [])].map((href) => `<link rel="modulepreload" href="${escapeHtml(href)}"${nonceAttr}>`).join("") +
+  bound.preload.map((href) => `<link rel="modulepreload" href="${escapeHtml(href)}"${nonceAttr}>`).join("") +
   `<script type="module" src="${escapeHtml(bound.entry)}"${nonceAttr}></script>`;
 
 // for an inline <script>: "<" neutralizes </script> and <!--, u+2028/u+2029
@@ -1413,7 +1411,7 @@ export type RenderPageOptions = {
   // BORGO_ENGINE=2, a page that says hydrate = false: the "use client" boundaries the renderer wrote into the
   // body, asked for once the body is rendered - what the page's script carries, and the entry that hydrates them
   // (server.ts). Absent, or null for a page that drew none: the document ends as it always did
-  boundaries?: () => { records: readonly unknown[]; entry: string; preload: readonly string[]; nest?: string | null } | null;
+  boundaries?: () => { records: readonly unknown[]; entry: string; preload: readonly string[] } | null;
   shell: ShellParts;
   security: Security | null;
   // attributes minted onto a fresh csrf cookie (path, samesite, secure)

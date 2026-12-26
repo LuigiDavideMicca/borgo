@@ -136,17 +136,13 @@ describe("borgo dev with \"use client\" boundaries", () => {
       const files = boundaryFiles(index.html);
       expect(files.filter((name) => /^b-index-[a-z0-9]+\.js$/.test(name)).length).toBe(1);
       for (const name of named(index.html)) expect([name, assets().includes(name)]).toEqual([name, true]);
-      // a boundary among server children: the document names the file that mounts it, built as written
-      const nest = files.find((name) => /^b--nest-[0-9a-z]{8}\.js$/.test(name))!;
-      expect(nest).toBeDefined();
-      expect(asset(nest)).toContain("class Nest extends Component");
-      expect(asset(nest)).not.toMatch(/^import /m);
+      // a boundary among server children is the entry's own doing: no file is asked for later, by this page or by
+      // one whose boundary holds no other
       const entry = asset(files.find((name) => name.startsWith("b-index-"))!);
-      expect(entry).toContain(`import("./${nest}")`);
-      // a page whose boundary holds no other never names it
+      expect(entry).not.toMatch(/\bimport\(/);
+      expect(assets().filter((name) => /^b--/.test(name))).toEqual([]);
       const flat = await dev.get("/flat");
       expect(markers(flat.html)).toBe("c");
-      expect(boundaryFiles(flat.html)).not.toContain(nest);
       // an island and a boundary on one page: the islands' entry and the page's own, and the islands' entry leaves the
       // page's boundaries a way to ask for an island shown later
       const both = await dev.get("/both");
@@ -259,7 +255,6 @@ describe("borgo dev with \"use client\" boundaries", () => {
       expect((await dev.get("/plain")).status).toBe(200);
       // six builds later the folder holds this build's files of the boundaries and none of an earlier one
       expect(assets().filter((name) => /^b-index-/.test(name)).length).toBe(1);
-      expect(assets().filter((name) => /^b--nest-/.test(name)).length).toBe(1);
     } finally {
       await dev.stop();
     }

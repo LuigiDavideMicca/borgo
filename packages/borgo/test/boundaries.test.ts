@@ -7,7 +7,6 @@ import { dirname, posix } from "node:path";
 import {
   BoundaryBuildError,
   BoundaryPropError,
-  NEST_IMPORT,
   boundaryEntryName,
   boundaryEntrySource,
   ISLANDS_ASK,
@@ -28,7 +27,7 @@ import {
 } from "../src/boundaries";
 import { boundaryTail, scriptJson } from "../src/util";
 import { OnlyIfDrawn } from "../src/only-if-drawn";
-import { boundariesJoinPages, boundarySourceMaps, forgetBoundaries, indexBoundaries, keepBoundaryMaps, nestFile, readBoundaryIndex } from "../src/boundaries-build";
+import { boundariesJoinPages, boundarySourceMaps, forgetBoundaries, indexBoundaries, keepBoundaryMaps, readBoundaryIndex } from "../src/boundaries-build";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -420,7 +419,7 @@ describe("the token of a document's markers", () => {
 });
 
 describe("what the build records and the document says", () => {
-  const plan = { classified: { pages: {}, server: [], client: [], warnings: [] }, nest: { name: "b--nest-6666abcd.js", text: "", hash: "6666abcd" }, entries: new Map([["index.tsx", ".borgo/b-index.tsx"], ["blog/[slug].tsx", ".borgo/b-blog-slug.tsx"]]) };
+  const plan = { classified: { pages: {}, server: [], client: [], warnings: [] }, entries: new Map([["index.tsx", ".borgo/b-index.tsx"], ["blog/[slug].tsx", ".borgo/b-blog-slug.tsx"]]) };
   const metafile = {
     outputs: {
       "./b-index-aaaa1111.js": { entryPoint: ".borgo/b-index.tsx", imports: [{ path: "./b-cccc3333.js", kind: "import-statement" }, { path: "./b-lazy4444.js", kind: "dynamic-import" }] },
@@ -432,11 +431,9 @@ describe("what the build records and the document says", () => {
   };
   test("each page's entry and the chunks it imports statically, through other chunks too, and none it only may ask for later", () => {
     expect(indexBoundaries(plan, metafile)).toEqual({
-      // (and which file is boundary-nest.js: named in a document only when a boundary of it stands among server children)
-      "index.tsx": { entry: "b-index-aaaa1111.js", preload: ["b-cccc3333.js", "b-dddd5555.js"], nest: "b--nest-6666abcd.js" },
-      "blog/[slug].tsx": { entry: "b-blog-slug-bbbb2222.js", preload: ["b-cccc3333.js", "b-dddd5555.js"], nest: "b--nest-6666abcd.js" },
+      "index.tsx": { entry: "b-index-aaaa1111.js", preload: ["b-cccc3333.js", "b-dddd5555.js"] },
+      "blog/[slug].tsx": { entry: "b-blog-slug-bbbb2222.js", preload: ["b-cccc3333.js", "b-dddd5555.js"] },
     });
-    expect(indexBoundaries({ ...plan, nest: null }, metafile)["index.tsx"]).toEqual({ entry: "b-index-aaaa1111.js", preload: ["b-cccc3333.js", "b-dddd5555.js"] });
     // built with the pages' bundle (an app that has hydrated pages or islands too): the chunk that holds React is
     // the one the pages' entry imports, under whatever name the bundler gave it, and what only the pages use is
     // not a boundary page's to fetch
@@ -449,7 +446,7 @@ describe("what the build records and the document says", () => {
         "./[shared]-5555aaaa.js": { imports: [{ path: "./client-react222.js", kind: "import-statement" }] },
       },
     };
-    expect(indexBoundaries({ entries: new Map([["index.tsx", ".borgo/b-index.tsx"]]), nest: null }, joined, (name) => name.replace(/[[\]]/g, ""))).toEqual({
+    expect(indexBoundaries({ entries: new Map([["index.tsx", ".borgo/b-index.tsx"]]) }, joined, (name) => name.replace(/[[\]]/g, ""))).toEqual({
       "index.tsx": { entry: "b-index-aaaa1111.js", preload: ["client-react222.js", "shared-5555aaaa.js"] },
     });
     expect(() => indexBoundaries({ ...plan, entries: new Map([["x.tsx", ".borgo/b-x.tsx"]]) }, metafile)).toThrow(/no file for \.borgo\/b-x\.tsx.*BORGO_E4150/);
@@ -459,7 +456,7 @@ describe("what the build records and the document says", () => {
     try {
       expect(readBoundaryIndex(dir)).toEqual({});
       writeFileSync(join(dir, "boundaries.json"), JSON.stringify({ "a.tsx": { entry: "b-a-1234.js", preload: ["b-5678.js", '"><script>', "../x.js", 7], nest: "//evil.test/n.js" }, "b.tsx": { entry: "//evil.test/x.js" }, "c.tsx": { entry: 'x" onload="y.js' }, "d.tsx": null, "e.tsx": { entry: "b-e-1234.js", nest: "b-9abc.js" } }));
-      expect(readBoundaryIndex(dir)).toEqual({ "a.tsx": { entry: "b-a-1234.js", preload: ["b-5678.js"] }, "e.tsx": { entry: "b-e-1234.js", preload: [], nest: "b-9abc.js" } });
+      expect(readBoundaryIndex(dir)).toEqual({ "a.tsx": { entry: "b-a-1234.js", preload: ["b-5678.js"] }, "e.tsx": { entry: "b-e-1234.js", preload: [] } });
       writeFileSync(join(dir, "boundaries.json"), "{");
       expect(readBoundaryIndex(dir)).toEqual({});
       // and a build without the switch leaves nothing of one that had it
@@ -481,58 +478,28 @@ describe("what the build records and the document says", () => {
         '<script type="module" src="/assets/b-index-aaaa1111.js" nonce="n1"></script>',
     );
     expect(boundaryTail({ records: [[0, { at: "/home/me/app" }]], entry: "e.js", preload: [] }, "", (text) => text.replaceAll("/home/me", "[path]"))).toContain('"at":"[path]/app"');
-    // a document in which a boundary stands among server children names one file more, beside the entry
-    expect(boundaryTail({ records: ["t"], entry: "/assets/e.js", preload: ["/assets/c.js"], nest: "/assets/b-nest.js" }, "")).toBe(
-      '<script>self.__b=["t"]</script><link rel="modulepreload" href="/assets/c.js"><link rel="modulepreload" href="/assets/b-nest.js"><script type="module" src="/assets/e.js"></script>',
-    );
-    expect(boundaryTail({ records: ["t"], entry: "/assets/e.js", preload: [], nest: null }, "")).not.toContain("modulepreload");
+    expect(boundaryTail({ records: ["t"], entry: "/assets/e.js", preload: [] }, "")).not.toContain("modulepreload");
   });
 });
 
-describe("the part of the runtime only a boundary among server children needs", () => {
+describe("a page's entry is everything the browser runs for its boundaries", () => {
   const src = join(dirname(import.meta.dir), "src");
-  // what only that part reads of React: the fiber of a class component, to find the providers above a slot
-  const BRIDGE = "_reactInternals";
-  test("is in no page's entry: the entry asks for it by its address, and a document without such a boundary never does", async () => {
-    const runtime = await Bun.file(join(src, "boundary-runtime.js")).text();
-    const nest = await Bun.file(join(src, "boundary-nest.js")).text();
-    expect(nest).toContain(BRIDGE);
-    expect(nest).not.toMatch(/^import /m);
-    const entry = boundaryEntrySource({ modules: [{ file: "/app/components/Counter.tsx", names: ["Counter"] }], borgo: false }, runtime, (f) => f.replace("/app/", "../"), { nest: "b--nest-1a2b3c4d.js" });
-    expect(entry).not.toContain(BRIDGE);
-    // by its name beside the entry, and not as an import a bundler follows
-    expect(entry).toContain(`if (nested) import("./b--nest-1a2b3c4d.js")`);
-    expect(entry).not.toContain(NEST_IMPORT);
-    // the file as a browser is sent it: one module that imports nothing, named after its bytes, and no page's name
-    const built = await nestFile(false);
-    expect(built.name).toBe(`b--nest-${built.hash}.js`);
-    expect(built.hash).toMatch(/^[0-9a-z]{8}$/);
-    expect(built.text).toContain(BRIDGE);
-    expect(built.text).not.toMatch(/\bimport\b/);
-    expect(built.text).toMatch(/export\s*\{\s*\w+ as nest\s*\}/);
-    expect((await nestFile(false)).name).toBe(built.name);
-    expect(boundaryEntryName("-nest.tsx", new Set())).toBe("b-nest");
-  });
-  test("under borgo dev too: the file is built as written, under a name of its own, and a page's entry bundled for development still leaves the one import to the browser", async () => {
-    const [dev, production] = [await nestFile(true), await nestFile(false)];
-    expect(dev.name).not.toBe(production.name);
-    expect(dev.name).toBe(`b--nest-${dev.hash}.js`);
-    expect(dev.text.length).toBeGreaterThan(production.text.length);
-    expect(dev.text).toContain(BRIDGE);
-    expect(dev.text).not.toMatch(/^import /m);
-    expect(dev.text).toMatch(/export\s*\{\s*nest\s*\}/);
+  test("one file: the runtime is one tree and reads nothing of React's own records, and the entry asks for no file later, in a development bundle or a production one", async () => {
+    const runtime = (await Bun.file(join(src, "boundary-runtime.js")).text()).replaceAll("\r\n", "\n");
+    // (what bridged contexts between roots, when each boundary was a root, read a class component's fiber)
+    expect(runtime).not.toContain("_reactInternals");
+    expect(runtime).not.toMatch(/\bimport\(/);
+    expect(existsSync(join(src, "boundary-nest.js"))).toBe(false);
     const dir = mkdtempSync(join(tmpdir(), "borgo-boundaries-dev-"));
     try {
       writeFileSync(join(dir, "Counter.tsx"), `"use client";\nimport { useState } from "react";\nexport function Counter() { const [n] = useState(0); return n; }\n`);
-      const runtime = (await Bun.file(join(src, "boundary-runtime.js")).text()).replaceAll("\r\n", "\n");
-      writeFileSync(join(dir, "b-index.tsx"), boundaryEntrySource({ modules: [{ file: join(dir, "Counter.tsx"), names: ["Counter"] }], borgo: false }, runtime, () => "./Counter.tsx", { nest: dev.name }));
+      writeFileSync(join(dir, "b-index.tsx"), boundaryEntrySource({ modules: [{ file: join(dir, "Counter.tsx"), names: ["Counter"] }], borgo: false }, runtime, () => "./Counter.tsx"));
       for (const development of [true, false]) {
-        const built = await Bun.build({ entrypoints: [join(dir, "b-index.tsx")], splitting: true, development, minify: !development, target: "browser", external: ["react", "react-dom/client", `./${dev.name}`], throw: false });
+        const built = await Bun.build({ entrypoints: [join(dir, "b-index.tsx")], splitting: true, development, minify: !development, target: "browser", external: ["react", "react-dom", "react-dom/client"], throw: false });
         expect(built.logs.map(String)).toEqual([]);
         expect(built.outputs.length).toBe(1);
         const text = await built.outputs[0]!.text();
-        expect(text).toContain(`import("./${dev.name}")`);
-        expect(text).not.toContain(BRIDGE);
+        expect(text).not.toMatch(/\bimport\(/);
         // nothing of the bundler's own loader for imports it follows
         expect(text).not.toContain("modulepreload");
         expect(text).toMatch(/from\s*"react-dom\/client"/);
@@ -542,12 +509,11 @@ describe("the part of the runtime only a boundary among server children needs", 
     }
   });
   test("under borgo dev an entry's bundle is written with its source map, as the pages' bundle is: external, kept out of what is served, naming the client component's own file - and in production, unasked, there is none", async () => {
-    const dev = await nestFile(true);
     const dir = mkdtempSync(join(tmpdir(), "borgo-boundaries-maps-"));
     try {
       writeFileSync(join(dir, "Counter.tsx"), `"use client";\nimport { useState } from "react";\nexport function Counter() { const [n] = useState(0); return n; }\n`);
       const runtime = (await Bun.file(join(src, "boundary-runtime.js")).text()).replaceAll("\r\n", "\n");
-      writeFileSync(join(dir, "b-index.tsx"), boundaryEntrySource({ modules: [{ file: join(dir, "Counter.tsx"), names: ["Counter"] }], borgo: false }, runtime, () => "./Counter.tsx", { nest: dev.name }));
+      writeFileSync(join(dir, "b-index.tsx"), boundaryEntrySource({ modules: [{ file: join(dir, "Counter.tsx"), names: ["Counter"] }], borgo: false }, runtime, () => "./Counter.tsx"));
       expect(boundarySourceMaps(true, false)).toEqual({ sourcemap: "external" });
       expect(boundarySourceMaps(false, true)).toEqual({ sourcemap: "external" });
       expect(boundarySourceMaps(false, false)).toEqual({});
@@ -555,7 +521,7 @@ describe("the part of the runtime only a boundary among server children needs", 
         const outdir = join(dir, development ? "dev" : "production");
         const kept = join(outdir, "kept");
         mkdirSync(outdir, { recursive: true });
-        const built = await Bun.build({ entrypoints: [join(dir, "b-index.tsx")], outdir, splitting: true, development, minify: !development, target: "browser", external: ["react", "react-dom/client", `./${dev.name}`], ...boundarySourceMaps(development, false), throw: false });
+        const built = await Bun.build({ entrypoints: [join(dir, "b-index.tsx")], outdir, splitting: true, development, minify: !development, target: "browser", external: ["react", "react-dom", "react-dom/client"], ...boundarySourceMaps(development, false), throw: false });
         expect(built.logs.map(String)).toEqual([]);
         const served = keepBoundaryMaps(built.outputs, kept);
         expect(served.map((o) => o.path.replaceAll("\\", "/").split("/").pop())).toEqual(["b-index.js"]);
@@ -574,20 +540,18 @@ describe("the part of the runtime only a boundary among server children needs", 
       rmSync(dir, { recursive: true, force: true });
     }
   });
-  test("the server says whether a boundary stood among the server children of another, drawn or not, and only then", () => {
+  test("a Suspense or a StrictMode of the server's takes a number among the boundaries, and its record is blank", () => {
     const A = () => null;
-    const B = () => null;
-    const said: string[] = [];
-    const layers = boundaryLayers(referenceTable([A, B]), [], { nested: () => void said.push("nested") });
+    const records: (string | [unknown, unknown, unknown] | 0)[] = [];
+    const layers = boundaryLayers(referenceTable([A]), records as never);
     const slot = (): [number, unknown] => [0, null];
-    layers.bound(A, { children: React.createElement("p") }, slot);
-    layers.bound(B, {}, slot, false);
-    expect(said).toEqual([]);
-    layers.bound(B, {}, slot, true);
-    expect(said).toEqual(["nested"]);
+    expect(layers.bound(A, {}, slot)!.n).toBe(1);
+    expect(layers.place()).toBe(2);
+    expect(layers.bound(A, {}, slot)!.n).toBe(3);
+    expect(records.length).toBe(4);
+    expect([Array.isArray(records[1]), records[2], Array.isArray(records[3])]).toEqual([true, 0, true]);
     // a server component among server children is no boundary
-    expect(layers.bound(() => null, {}, slot, true)).toBeNull();
-    expect(said).toEqual(["nested"]);
+    expect(layers.bound(() => null, {}, slot)).toBeNull();
   });
 });
 

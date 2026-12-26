@@ -2,92 +2,199 @@
 // entry of each such page by the build (boundaries.ts, boundaryEntrySource), followed by that page's client
 // modules and one call of boot(): no module of its own, no request of its own.
 //
-// The server wrote, around each client component it rendered, <!--~b<n>.<token>--> ... <!--~/--> (<!--~c when the
-// boundary is to be rendered anew and not hydrated: mount), and in one script
+// The server wrote, around each client component it rendered, <!--~b<n>.<token>--> ... <!--~/--> (<!--~c when
+// react-dom/server rendered the page and its boundaries are to be rendered anew), and in one script
 // self.__b = [token, [reference, props, slots] ...], the n-th for boundary n. The token is of this render and on
-// every marker that opens (b, s, l): a comment the app's own HTML holds does not have it, and is no marker.
-// Each boundary is hydrated as a React root of its own, on an object that stands for "the nodes between its two
-// comments"; the HTML between boundaries is never described to React. A server child the component was given (a
-// slot) is where the server wrote it, <!--~s<k>--> ... <!--~/-->, or, when the component did not draw it, after
-// the boundary in <!--~l<k>--><template>: React is told of its nodes one by one and never looks inside them.
+// every marker that opens: a comment the app's own HTML holds does not have it, and is no marker.
 //
-// A boundary inside a slot is a root of its own too, and the root around it mounts it, with the contexts provided
-// above its place. That part is boundary-nest.js, a file of its own that every page's entry shares and that is
-// asked for only by a document in which a boundary stands among server children: scan finds that out before any
-// root is mounted, and the roots of such a document are mounted when the file has come (the server, which knows it
-// too, names the file in a modulepreload, so the two are fetched side by side). A document without one pays for
-// the question and not for the answer.
+// The page is ONE React tree: one root, hydrated on an object that holds nothing, and each boundary a portal of
+// that root into "the nodes between its two comments", hydrated where they stand. The HTML between boundaries is
+// never described to React. A server child the component was given (a slot) is where the server wrote it,
+// <!--~s<k>--> ... <!--~/-->, or, when the component did not draw it, after the boundary in
+// <!--~l<k>--><template>: React is told of its top nodes one by one and never looks inside them. A boundary among
+// those nodes is a portal drawn by that slot, so it is a child of the component around it in React's tree:
+// context, Suspense, error boundaries, Activity, StrictMode, transitions and events are React's own, with nothing
+// bridged. A Suspense a server component wrote is in the tree as well (<!--~r<n>--> around React's own two
+// comments, its content a slot, its fallback in <!--~f<n>--><template>), and so is a StrictMode (<!--~m<n>-->).
 //
-// What it reads of React beyond its documented surface: what a root reads of its container (nodeType, tagName,
-// nodeName, namespaceURI, ownerDocument, parentNode, firstChild, textContent, appendChild, insertBefore,
-// removeChild, addEventListener): react-dom 19.3.1, held by test/boundaries-dom.test.ts. (boundary-nest.js reads
-// more, and says what.)
-import { Component, Suspense, createElement as h, use, useLayoutEffect, useState, useSyncExternalStore } from "react";
+// Where each is drawn is its number's doing (Heap), so that the server knows the place of a boundary in the tree,
+// and with it the ids useId gives there, while it writes it.
+//
+// React hydrates the nodes of one boundary after another: it finds the next node by reading `nextSibling` of the
+// last, comments skipped - and it reads ahead, before the component that draws the next node has run. So from
+// the start, and until what they lead to is committed, the comments borgo wrote - never a node of the app's -
+// answer that with the node React is to come to next (lead).
+//
+// What it reads of React beyond its documented surface (react-dom 19.3.1, held by test/boundaries-dom.test.ts
+// and, in a browser, by e2e/boundaries-tree.e2e.ts):
+//  1. what a root or a portal reads of its container: nodeType, tagName, nodeName, namespaceURI, ownerDocument,
+//     parentNode, firstChild, appendChild, insertBefore, removeChild, addEventListener;
+//  2. that hydration walks on through a portal, and takes the next node from `nextSibling` of the last;
+//  3. that the children of a portal made while hydrating are placed in the commit (insertBefore of a node that
+//     is already there): answered by doing nothing;
+//  4. that an event is handled by the listener of the innermost container around its target, from which React
+//     walks its own tree, portals included, to the root.
+import { Fragment, StrictMode, Suspense, createElement as h, useLayoutEffect, useState, useSyncExternalStore } from "react";
+import { createPortal } from "react-dom";
 import { createRoot, hydrateRoot } from "react-dom/client";
 
 const EMPTY = { __html: "" };
 const heard = {};
 const slots = {};
-// tops: the boundaries that stand in no slot. nested: one stands in a slot. nest: boundary-nest.js, once it has come
-let table, wrap, tops, nested, nest;
+// tops: the heap of what stands in no slot. anew: react-dom/server rendered the page, nothing of it is hydrated
+let table, wrap, tops, anew;
+// what really comes after a node, and before it
+const real = (name) => Object.getOwnPropertyDescriptor(Node.prototype, name).get;
+const sib = real("nextSibling");
+const before = real("previousSibling");
+// The comment `c` answers `nextSibling` with `to`, for as long as `hops` keeps it (unlead) - and only while what
+// stood before it stands there still: React asks the same of a comment when it takes away a Suspense it gave up
+// hydrating, node by node from the first, and is then told the truth
+const hop = (hops, c, to) => {
+  const was = before.call(c);
+  Object.defineProperty(c, "nextSibling", { configurable: true, get: () => (before.call(c) === was ? to : sib.call(c)) });
+  hops.push(c);
+};
+function unlead(hops) {
+  for (const c of hops.splice(0)) delete c.nextSibling;
+}
+// While React hydrates: after the comment `from` it comes to each of `list` in turn - to the first node inside
+// its two comments - and then to what really came after `from`
+function lead(hops, from, list) {
+  const last = sib.call(from);
+  for (const s of list) {
+    hop(hops, from, sib.call(s));
+    from = s.$e;
+  }
+  if (list[0]) hop(hops, from, last);
+}
+// The server's nodes of a slot, as React is told of them when it hydrates: each top node by its name and nothing
+// of what it holds. The boundaries that stand directly among them are drawn after them (Heap), so React is led
+// past each here, and from the slot's last comment to every boundary of the slot in turn
+function adopt(m) {
+  const out = (m.a = []);
+  const inside = order(m.q);
+  const last = m.n.length - 1;
+  for (let i = 1; i < last; i++) {
+    const n = m.n[i];
+    if (n.nodeType === 8) {
+      if (inside.includes(n)) {
+        hop(m.l, n, sib.call(n.$e));
+        i = m.n.indexOf(n.$e);
+      }
+    } else if (n.nodeType !== 1) out.push(n.data);
+    else {
+      const tag = n.localName;
+      const p = { key: i, suppressHydrationWarning: true };
+      if (tag === "input") { p.defaultValue = n.getAttribute("value") ?? undefined; p.defaultChecked = n.defaultChecked; }
+      else if (tag === "textarea") p.defaultValue = n.defaultValue;
+      else if (n.firstChild) p.dangerouslySetInnerHTML = EMPTY;
+      // where it stands, never lifted into the head
+      if (tag === "title" || tag === "meta") p.itemProp = "";
+      out.push(h(tag, p));
+    }
+  }
+  lead(m.l, m.n[last], inside);
+}
 
-// the container of a root: the nodes between s and e
-function box(s, e) {
+// One holder's boundaries by number, as a heap whose root is 1: `s` is put where its number says, and every
+// place above it is there (1 where nothing else is)
+function put(t, s) {
+  t[s.$k] = s;
+  for (let i = s.$k >> 1; i && !t[i]; i >>= 1) t[i] = 1;
+}
+// ...in the order React comes to them: one, then the heap of 2n, then the heap of 2n+1; a StrictMode the server
+// wrote is what it holds
+function order(t, i = 1, out = []) {
+  const s = t[i];
+  if (s) {
+    if (s.$t) order(s.$t, 1, out);
+    else if (s !== 1) out.push(s);
+    order(t, 2 * i, out);
+    order(t, 2 * i + 1, out);
+  }
+  return out;
+}
+// ...and drawn: always a Fragment of three, so that the place of n in React's tree is n's alone
+// (engine.js, intoHeap, counts the same forks)
+function Heap({ t, i }) {
+  const s = t[i];
+  return h(Fragment, null, s !== 1 && (s.$t ? h(StrictMode, null, h(Heap, { t: s.$t, i: 1 })) : h(B, { s })), t[2 * i] && h(Heap, { t, i: 2 * i }), t[2 * i + 1] && h(Heap, { t, i: 2 * i + 1 }));
+}
+
+// The container of a boundary: the nodes between s and e. `hydrating`: they are the server's and React takes
+// them as they are; otherwise React makes its own, which wait in a fragment until the layout of the commit
+// (placed) - by then the two comments are where they belong, and what stood between them goes
+function box(s, e, hydrating) {
+  let made = hydrating ? 0 : document.createDocumentFragment();
   const f = {
     nodeType: 1,
     ownerDocument: document,
     L: {},
     get parentNode() { return e.parentNode; },
     // (never a name whose element React clears by walking its siblings to the end)
-    get tagName() { const name = e.parentNode.nodeName; return /^(HTML|HEAD|BODY)$/.test(name) ? "DIV" : name; },
+    get tagName() { const name = e.parentNode ? e.parentNode.nodeName : "DIV"; return /^(HTML|HEAD|BODY)$/.test(name) ? "DIV" : name; },
     get nodeName() { return f.tagName; },
-    get namespaceURI() { return e.parentNode.namespaceURI; },
-    get firstChild() { const n = s.nextSibling; return n === e ? null : n; },
-    // what React does to a container before it renders the root from nothing
-    set textContent(_) { for (let n; (n = f.firstChild); ) n.remove(); },
-    appendChild(n) { n.$f = f; return e.parentNode.insertBefore(n, e); },
-    insertBefore(n, before) { n.$f = f; return e.parentNode.insertBefore(n, before); },
-    removeChild(n) { return n.parentNode.removeChild(n); },
-    // every root asks for the same listeners: one real listener per event, on the document, finds the roots
-    // an event is inside by its nodes - the innermost first as it bubbles, the outermost first as it is captured
+    get namespaceURI() { return (e.parentNode || document.body).namespaceURI; },
+    appendChild(n) { return f.insertBefore(n); },
+    insertBefore(n, before) {
+      // (a node the boundary hydrated is where it belongs: moving it would cost it its focus)
+      if (hydrating && n.parentNode === e.parentNode) return n;
+      n.$f = f;
+      return before ? before.parentNode.insertBefore(n, before) : made ? made.appendChild(n) : e.parentNode.insertBefore(n, e);
+    },
+    // (a node that went with the server children it stood among is gone already)
+    removeChild(n) { n.remove(); },
+    // every container asks for the same listeners: one real listener per event, on the document. The innermost
+    // boundary around the target hears it, and React takes it from there to every component above, in this
+    // boundary or around it. (Twice where hearing it made React hydrate, there and then, the Suspense the target
+    // waited in: the boundary the target is in was not there before, and React leaves the event to it)
     addEventListener(type, listener, options) {
-      const capture = options === true || !!(options && options.capture);
-      const key = type + (capture ? 1 : 0);
+      const key = type + (options === true || (options && options.capture) ? 1 : 0);
       f.L[key] = listener;
       heard[key] ||= (document.addEventListener(type, (event) => {
-        const roots = [];
-        for (let n = event.target; n; n = n.parentNode) if (n.$f && !roots.includes(n.$f)) roots.push(n.$f);
-        if (capture) roots.reverse();
-        for (const root of roots) {
-          if (event.cancelBubble) break;
-          root.L[key]?.(event);
-        }
+        const first = around(event.target);
+        const then = first && (first.L[key]?.(event), around(event.target));
+        if (then !== first) then.L[key]?.(event);
       }, options), 1);
     },
     removeEventListener() {},
+    // the boundary's first commit: its nodes are its own from here on (not before: a render may be thrown away).
+    // Not a node of a boundary that stands directly among them and was committed first: what is this one's is what
+    // was nobody's, or of the boundary this one stands directly in (its comment says which). React hands an event
+    // to the innermost container, and lets go of one that comes to a container further out
+    placed() {
+      if (made) {
+        for (let n; (n = sib.call(s)) && n !== e; ) n.remove();
+        e.before(made);
+      } else for (let n = sib.call(s); n && n !== e; n = sib.call(n)) if (!n.$f || n.$f === s.$f) n.$f = f;
+      made = hydrating = 0;
+    },
   };
-  for (let n = s.nextSibling; n !== e; n = n.nextSibling) n.$f = f;
   return f;
 }
 
-const never = { then() {} };
-function Never() {
-  throw never;
+// the innermost boundary a node stands in
+function around(n) {
+  for (; n; n = n.parentNode) if (n.$f) return n.$f;
 }
-// What a root is shown in place of nodes that are not its own to describe - a Suspense a server component drew
-// among its server children, or a root inside it: a boundary that never finishes hydrating. React keeps the nodes
-// of such a boundary as they are and makes nothing for them
-// (one element, the same at every render: a new one would have React render the boundary, from nothing)
-const kept = h(Suspense, null, h(Never));
-const Kept = () => kept;
+
 const idle = () => () => {};
+// 1 while React takes the server's nodes as they are, 0 when it makes the nodes itself
+const useHydrating = () => useSyncExternalStore(idle, () => 0, () => 1);
+
+// A boundary, where it stands in React's tree
+function B({ s }) {
+  const hydrating = useHydrating();
+  const [b] = useState(() => box(s, s.$e, hydrating));
+  useLayoutEffect(b.placed, []);
+  return createPortal((s.$l ||= element(s)), b);
+}
 
 // a server child, where the client component draws it
 function Slot({ k }) {
-  const m = slots[k] || (slots[k] = { n: [], b: [] });
-  // 1 while React takes the server's nodes as they are, 0 when it makes the nodes itself: a root or a Suspense
-  // whose hydration failed is rendered again from nothing, and the server's nodes are then moved, not described
-  const hydrating = useSyncExternalStore(idle, () => 0, () => 1);
+  const m = slots[k] || (slots[k] = { n: [], q: {}, l: [] });
+  const hydrating = useHydrating();
   const [adopted] = useState(() => {
     if (m.t) {
       // not drawn by the server: its nodes wait in a template, and are put in place when it is shown
@@ -96,83 +203,58 @@ function Slot({ k }) {
       m.t = 0;
       m.i = 1;
     }
-    // shown later, or again, or by a render that is not a hydration
-    if (m.h || !hydrating || !m.n[0]?.isConnected) { m.h = 1; return; }
-    m.h = 1;
-    const out = [];
-    for (let i = 0, deep = 0; i < m.n.length; i++) {
-      const n = m.n[i];
-      if (n.nodeType === 8) {
-        // from "$" to its "/$": a boundary of its own (boundary-nest.js wrote the two comments, after its marker),
-        // mounted from here, or a Suspense of the server's. Not this root's nodes either way
-        if (n.data[0] === "$" && !deep++) {
-          const s = n.previousSibling;
-          out.push(s && s.$d ? ((s.$p = 1), h(nest.N, { key: i, s, d: 1 })) : h(Kept, { key: i }));
-        } else if (n.data === "/$") deep--;
-      } else if (!deep) {
-        if (n.nodeType !== 1) out.push(n.data);
-        else {
-          const tag = n.localName;
-          const p = { key: i, suppressHydrationWarning: true };
-          if (tag === "input") { p.defaultValue = n.getAttribute("value") ?? undefined; p.defaultChecked = n.defaultChecked; }
-          else if (tag === "textarea") p.defaultValue = n.defaultValue;
-          else if (n.firstChild) p.dangerouslySetInnerHTML = EMPTY;
-          // where it stands, never lifted into the head
-          if (tag === "title" || tag === "meta") p.itemProp = "";
-          out.push(h(tag, p));
-        }
-      }
-    }
-    return out;
+    // hydrated: the server's nodes are described (adopt). Shown later, or again, or by a render that is not a
+    // hydration: they are moved, not described, and lead nowhere
+    if (!m.h && hydrating && m.a) return m.a;
+    unlead(m.l);
   });
-  // when it is taken away, what stands between its two comments now is what is shown the next time (a root inside
-  // it may have put other nodes in place of the server's)
-  useLayoutEffect(() => () => nest && nest.left(m), []);
-  // the same nodes, in front of one marker React owns; then the boundaries among them that have no place of
-  // their own above, each mounted from here
+  useLayoutEffect(() => {
+    unlead(m.l);
+    m.h = 1;
+    // when it is taken away, what stands between its two comments now is what is shown the next time
+    return () => {
+      const n = [];
+      for (let x = m.n[0]; x; x = x === m.n[m.n.length - 1] ? 0 : sib.call(x)) n.push(x);
+      m.n = n;
+    };
+  }, []);
+  // the same nodes, in front of one marker React owns; then the boundaries among them, each a portal drawn from
+  // here. Always two, so that the place of those boundaries in React's tree is the same whatever the nodes are.
+  // Nodes that stand directly in the boundary around - where the template does - answer events as its own do
   // (the first time what waited in a template is in the document, the islands' entry of the page, where an app has
   // islands, is asked to look for its own again: self.__bi, which that entry leaves - boundaries.ts,
   // islandsShownLater. In a try: an element of the app's own HTML with that id is what a browser answers by that
-  // name while no entry has set it, and a call that throws here would take the root with it)
-  return [adopted || h("template", { key: 0, ref: (t) => { if (t) { t.before(...m.n); if (m.i) try { m.i = self.__bi?.(); } catch {} } else for (const n of m.n) n.remove(); } }), nest ? m.b.map((s) => (adopted && s.$p ? null : h(nest.N, { key: s.$k, s }))) : null];
+  // name while no entry has set it, and a call that throws here would take the page's tree with it)
+  return h(Fragment, null, adopted || h("template", { ref: (t) => { if (t) { for (const n of m.n) n.$f = t.$f; t.before(...m.n); if (m.i) try { m.i = self.__bi?.(); } catch {} } else for (const n of m.n) n.remove(); } }), m.q[1] && h(Heap, { t: m.q, i: 1 }));
 }
 
-// The root of a boundary. Two kinds are rendered and not hydrated - React takes the server's nodes away in the
-// commit that puts its own in, so nothing is seen of it: one that waited in a template (what the server drew of
-// it was drawn under the values its providers had then, and they may be others by the time it is shown), and
-// one react-dom/server rendered as part of the whole page (<!--~c: its ids are that render's, not its own)
-function mount(s, el, from = s, to = s.$e) {
-  const b = box(from, to);
-  const o = { identifierPrefix: s.$k };
-  if (!s.$c) return hydrateRoot(b, el, o);
-  const root = createRoot(b, o);
-  root.render(el);
-  return root;
-}
-
-// what the server recorded of the boundary a marker opens, as an element; nothing for a marker without a record
+// What a marker opens, as an element: a Suspense the server wrote, around its content and with its fallback; or
+// what the server recorded of a boundary - nothing for a marker without a record, or with a component the page's
+// entry does not have
 function element(s) {
-  const n = s.$k;
-  // a number and nothing else, whatever wrote the marker: never a property of the list
-  const record = /^\d+$/.test(n) && self.__b[n];
+  const k = s.$k;
+  if (s.data[1] === "r") return h(Suspense, { fallback: h(Slot, { k: "f" + k }) }, h(Slot, { k: s.$s }));
+  // (k is a number and nothing else, whatever wrote the marker: never a property of the list)
+  const record = self.__b[k];
   if (!Array.isArray(record)) return;
   const ref = record[0];
+  const type = ref.pop ? (table[ref[0]] || 0)[ref[1]] : table[ref];
+  if (!type) return;
   const props = record[1] || {};
   for (const [k, ...path] of record[2] || []) {
     let o = props;
     while (path.length > 1) o = o[path.shift()];
     o[path[0]] = h(Slot, { key: k, k });
   }
-  return wrap(h(ref.pop ? table[ref[0]][ref[1]] : table[ref], props));
+  return wrap(h(type, props));
 }
 
 // The markers under `root`, in the order of the document, and under the template of every slot the server did not
-// see drawn (`m`: that slot). Every slot is remembered, with the boundaries that stand in it; a boundary in no slot
-// is one of `tops`
-function scan(root, m) {
+// see drawn. Every slot is remembered, and what stands in each holder - a slot, a StrictMode, the page (`q`, or
+// that template's slot) - is put in its heap
+function scan(root, q) {
   const walker = document.createTreeWalker(root, 128);
   const open = [];
-  if (m) m.b = [];
   for (let c; (c = walker.nextNode()); ) {
     const d = c.data;
     if (d[0] !== "~") continue;
@@ -181,59 +263,72 @@ function scan(root, m) {
     if (d[1] !== "/") {
       // a marker is a letter the server writes, a number, the render's token and nothing else: any other comment
       // is the app's own (the number is all digits, so never a name every object has: slots[k])
-      const [, k, t] = /^~[bcsl](\d+)\.(.+)$/.exec(d) || "";
+      const [, x, k, t] = /^~([bcslrfm])(\d+)\.(.+)$/.exec(d) || "";
       if (!t || t !== (self.__b || 0)[0]) continue;
       c.$k = k;
-      c.$c = m || d[1] === "c";
-      if (d[1] === "l") {
+      if (x === "c") anew = 1;
+      if (x === "l" || x === "f") {
         const t = c.nextSibling;
-        if (!slots[k] && t && t.content) scan(t.content, (slots[k] = { t }));
+        const key = x === "f" ? x + k : k;
+        if (!slots[key] && t && t.content) scan(t.content, (slots[key] = { t, q: {}, l: [] }).q);
       } else open.push(c);
     } else {
       // the server writes the two comments of a pair under one parent: any other closing comment closes nothing
       const s = open[open.length - 1];
       if (!s || s.parentNode !== c.parentNode) continue;
       open.pop();
-      if (s.data[1] === "s") {
+      const o = open[open.length - 1];
+      const x = s.data[1];
+      if (x === "s") {
         const n = [];
-        for (let x = s; x !== c; x = x.nextSibling) n.push(x);
+        for (let y = s; y !== c; y = y.nextSibling) n.push(y);
         n.push(c);
-        slots[s.$k] ||= { n, b: s.$b || [] };
+        slots[s.$k] ||= { n, q: s.$t || {}, l: [] };
+        // the content of a Suspense the server wrote
+        if (o && o.data[1] === "r") o.$s ??= s.$k;
       } else if (!s.$e) {
         s.$e = c;
-        // in a slot: that slot's to mount, with what boundary-nest.js brings
-        const o = open[open.length - 1];
-        (o ? (o.$b ||= []) : m ? m.b : tops).push(s);
-        if (o || m) nested = 1;
+        // (what cannot be drawn is in no heap, and stays the server's markup; neither is a Suspense that holds no
+        // boundary and stands among nodes React is never told of)
+        if (x === "m" ? s.$t : x === "r" ? s.$s && (o || slots[s.$s].q[1]) : (s.$l = element(s))) put(o ? (o.$t ||= {}) : q, s);
       }
     }
   }
 }
 
+const led = [];
+function Page() {
+  useLayoutEffect(() => unlead(led), []);
+  return h(Heap, { t: tops, i: 1 });
+}
+
 export function boot(components, wrapped = (element) => element) {
   table = components;
   wrap = wrapped;
-  tops = [];
-  nested = 0;
-  scan(document);
-  const go = () => {
-    for (const s of tops) {
-      // one boundary that cannot be mounted costs that boundary
-      try {
-        const el = element(s);
-        if (el) mount(s, el);
-      } catch (x) { console.error(x); }
-    }
-  };
-  // a file that did not come costs the boundaries among server children, which stay the server's markup
-  if (nested) import("./boundary-nest.js").then((m) => { nest = m.nest(h, Component, use, useLayoutEffect, kept, mount, element, slots); }).catch(console.error).then(go);
-  else go();
+  tops = {};
+  anew = 0;
+  scan(document, tops);
+  if (!tops[1]) return;
+  // the root's own container: nothing is in it but the way to the first boundary
+  const first = document.createComment("");
+  const nothing = () => {};
+  const container = { nodeType: 1, tagName: "DIV", nodeName: "DIV", namespaceURI: document.body.namespaceURI, ownerDocument: document, parentNode: null, firstChild: first, addEventListener: nothing, removeEventListener: nothing };
+  const options = { identifierPrefix: "b" };
+  if (anew) createRoot(container, options).render(h(Page));
+  else {
+    lead(led, first, order(tops));
+    // (a slot in a template, or in one, is not in the document: it is never hydrated)
+    for (const k in slots) if (slots[k].n && slots[k].n[0].isConnected) adopt(slots[k]);
+    hydrateRoot(container, h(Page), options);
+  }
 }
 
 // for a test that loads one document after another into one runtime; an entry has one document and never calls it
+let heardBy;
 export function forget() {
   for (const k in slots) delete slots[k];
-  nest = undefined;
+  // (the listeners are the document's: a new document has none)
+  if (heardBy !== document) for (const k in heard) delete heard[k];
+  heardBy = document;
+  unlead(led);
 }
-// ...and whether the last document asked for boundary-nest.js
-export const asked = () => !!nested;

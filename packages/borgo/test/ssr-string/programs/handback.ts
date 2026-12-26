@@ -37,7 +37,7 @@ const serve = async (page: () => unknown, key: string) => {
   };
   const init = { onError: () => {}, noClient: true, layers: { plain: true as const, ref: () => undefined, ...layers() }, handBack: (reason: string) => (why.push(reason), reactBoundaries(React, page(), layers(), records, apart)) };
   const html = await new Response(await ssr(page(), init as never, key)).text();
-  return { markers: [...html.matchAll(/<!--~([bc])\d+\.[0-9a-z]{8}-->/g)].map((m) => m[1]).join(""), props: records.slice(1).map((r) => (r as BoundaryRecord)[1]), why };
+  return { markers: [...html.matchAll(/<!--~([bc])\d+\.[0-9a-z]{8}-->/g)].map((m) => m[1]).join(""), props: records.slice(1).filter(Array.isArray).map((r) => (r as BoundaryRecord)[1]), why };
 };
 // the first page of a process, while the renderer loads; then the renderer's own; then a page it does not take,
 // when it refuses it and while the route is denied

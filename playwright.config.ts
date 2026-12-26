@@ -39,7 +39,7 @@ export default defineConfig({
     {
       name: "app",
       dependencies: ["served-app"],
-      testIgnore: /fastrefresh|ssr-string|export|clear-all|isr|borgo-check|i18n-never|i18n-detect|sites|site-template|client-polish|(?:pwa|theme|overlay|routes|i18n-as-needed|authz-doors|server-pages)\.e2e\.ts$/,
+      testIgnore: /fastrefresh|ssr-string|boundaries-|export|clear-all|isr|borgo-check|i18n-never|i18n-detect|sites|site-template|client-polish|(?:pwa|theme|overlay|routes|i18n-as-needed|authz-doors|server-pages)\.e2e\.ts$/,
       use: { baseURL: appURL },
     },
     // an app of its own, built from e2e/fixtures/i18n-never and served on
@@ -61,6 +61,13 @@ export default defineConfig({
     {
       name: "renderer",
       testMatch: /ssr-string-hydrate\.e2e\.ts$/,
+    },
+    // a server page's "use client" boundaries against one React tree: every page of
+    // packages/borgo/test/boundaries-tree/pages.ts as plain React has it and as borgo has it, and what each logs.
+    // A server of its own, on a port the system picks
+    {
+      name: "boundaries",
+      testMatch: /boundaries-[a-z]+\.e2e\.ts$/,
     },
     // e2e/fixtures/server-pages, built and served with BORGO_ENGINE=2: pages
     // that are never hydrated rendered as server components, their islands

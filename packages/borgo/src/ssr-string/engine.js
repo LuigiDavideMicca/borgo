@@ -352,6 +352,11 @@ let curNode = null;
 let layer = 0;
 // true while the walk is among the server children of a client boundary (a slot, drawn or not): layers.bound is told
 let inSlot = false;
+// Where the walk is in the ONE tree React has in the browser for a page whose client boundaries it hydrates as
+// portals of one root (layers.bound; boundary-runtime.js): the tree id of the heap the next boundary is drawn in.
+// The root's heap at the start; inside the server children of a client component, the heap its slot draws.
+let holdId = 1;
+let holdOv = "";
 let idScope = null; // "<ordinal>-" inside a boundary that may call useId: ids are relative to the boundary
 let localId = 0;
 let thenIdx = 0;
@@ -404,6 +409,17 @@ function pushText(text) {
   lastText = layer !== 1;
 }
 
+// The browser draws the boundaries of one holder - the page, a slot, a StrictMode the server wrote - in a heap
+// whose root is 1: item n in a Fragment of three, itself first, then the heap of 2n and the heap of 2n+1
+// (boundary-runtime.js, Heap). So the place of boundary n in React's tree is known from n alone, whatever else
+// the document holds and in whatever order its parts were written: from the holder, one fork of three for each
+// bit of n below its first (1 or 2), and the first of three. Sets treeId to that place
+function intoHeap(n) {
+  treeId = holdId;
+  treeOverflow = holdOv;
+  for (let bit = 30 - Math.clz32(n); bit >= 0; bit--) setTree(treeId, treeOverflow, 3, 1 + ((n >> bit) & 1));
+  setTree(treeId, treeOverflow, 3, 0);
+}
 function setTree(baseId, baseOverflow, total, index) {
   // pushTreeContext of ReactFizzTreeContext, without the object
   let baseLength = 31 - Math.clz32(baseId);
@@ -701,7 +717,7 @@ function spawn(thenable, ts) {
   seg.chunks.push(out, child);
   out = "";
   lastText = false;
-  const task = { node: curNode, seg: child, boundary: curBoundary, fmt, ctx: ctxTop, treeId, treeOverflow, ts, req, layer, idScope, inSlot };
+  const task = { node: curNode, seg: child, boundary: curBoundary, fmt, ctx: ctxTop, treeId, treeOverflow, ts, req, layer, idScope, inSlot, holdId, holdOv };
   if (curBoundary !== null) curBoundary.pending++;
   else req.pendingRoot++;
   req.pendingAll++;
@@ -1219,16 +1235,19 @@ function renderBoundary(type, props, id) {
 function renderSlot(sl) {
   // server content inside a client component: back to the server layer; context provided by client ancestors stays
   sl.r = true;
-  const pLayer = layer, pScope = idScope, pId = treeId, pOv = treeOverflow, pIn = inSlot;
+  const pLayer = layer, pScope = idScope, pId = treeId, pOv = treeOverflow, pIn = inSlot, pHold = holdId, pHoldOv = holdOv;
   out += "<!--~s" + sl.k + (sl.t || "") + "-->";
   lastText = false;
+  // (layers.bound: a boundary inside these children is a child of this one in the browser's one tree, drawn by
+  // the slot after the children themselves - the second of the two it returns - in a heap of its own)
+  setTree(pId, pOv, 2, 1);
+  holdId = treeId; holdOv = treeOverflow;
+  treeId = pId; treeOverflow = pOv;
   layer = 1; idScope = null; inSlot = true;
-  // (where the boundary is a root of its own in the browser, layers.bound, a boundary inside these children is
-  // another root, and the browser's runtime hands it the providers that are open here: one tree on both sides)
   try {
     renderNode(sl.node);
   } finally {
-    layer = pLayer; idScope = pScope; treeId = pId; treeOverflow = pOv; inSlot = pIn;
+    layer = pLayer; idScope = pScope; treeId = pId; treeOverflow = pOv; inSlot = pIn; holdId = pHold; holdOv = pHoldOv;
   }
   out += "<!--~/-->";
   lastText = false;
@@ -1238,7 +1257,9 @@ function renderSlot(sl) {
 // with the ordinal it recorded them under and the props the component is given here - the same values the
 // browser will read back, each server child a slot. Written: <!--~b<n>--> the component, in the client layer
 // <!--~/-->, and after it each server child the component did not draw, <!--~l<k>--><template>. No props in a
-// comment. useId counts from the boundary as hydrateRoot will, under identifierPrefix "<n>": "_<n>R_<tree>_".
+// comment. In the browser every boundary of the page is a part of ONE React tree, a portal of one root hydrated
+// under identifierPrefix "b" where its number puts it (intoHeap): useId counts from there on both sides,
+// "_bR_<tree>_".
 let boundSlots = null;
 const boundSlot = (node, guarded) => {
   // g: sent only where the component draws it (the framework's <OnlyIfDrawn>)
@@ -1249,7 +1270,8 @@ const boundSlot = (node, guarded) => {
 function renderBound(type, r, slots) {
   out += "<!--~b" + r.n + req.tk + "-->";
   const pLayer = layer, pScope = idScope, pId = treeId, pOv = treeOverflow, spawned = req.spawns;
-  layer = 2; idScope = r.n + "R_"; treeId = 1; treeOverflow = ""; lastText = false;
+  layer = 2; idScope = "bR_"; lastText = false;
+  intoHeap(r.n);
   try {
     renderNode(React.createElement(type, r.props));
   } finally {
@@ -1265,7 +1287,7 @@ function renderBound(type, r, slots) {
     const child = newSeg(false, true);
     seg.chunks.push(out, child);
     out = "";
-    req.late.push({ node: React.createElement(Undrawn, { s: slots, c: type }), seg: child, boundary: curBoundary, fmt, ctx: ctxTop, treeId, treeOverflow, ts: null, req, layer, idScope, inSlot });
+    req.late.push({ node: React.createElement(Undrawn, { s: slots, c: type }), seg: child, boundary: curBoundary, fmt, ctx: ctxTop, treeId, treeOverflow, ts: null, req, layer, idScope, inSlot, holdId, holdOv });
     if (curBoundary !== null) curBoundary.pending++;
     else req.pendingRoot++;
     req.pendingAll++;
@@ -1341,8 +1363,13 @@ function renderComponent(node, type, props) {
     return;
   }
   switch (type) {
-    case REACT_FRAGMENT_TYPE:
     case REACT_STRICT_MODE_TYPE:
+      if (layer === 1 && req.place !== null) {
+        renderStrict(props);
+        return;
+      }
+    // falls through
+    case REACT_FRAGMENT_TYPE:
     case REACT_PROFILER_TYPE:
     case REACT_LEGACY_HIDDEN_TYPE:
       renderDestructive(props.children);
@@ -1416,27 +1443,62 @@ function renderComponent(node, type, props) {
   );
 }
 
+// A StrictMode a server component wrote, on a page whose boundaries are one tree in the browser (layers.place):
+// it is in that tree too, around the boundaries that stand in it - what React's development build does twice, it
+// does twice there. It takes a number among the boundaries, which says where the browser draws it, and its two
+// comments say what it holds: <!--~m<n>--> ... <!--~/-->
+function renderStrict(props) {
+  const n = req.place();
+  const pId = treeId, pOv = treeOverflow, pHold = holdId, pHoldOv = holdOv;
+  intoHeap(n);
+  holdId = treeId; holdOv = treeOverflow;
+  treeId = pId; treeOverflow = pOv;
+  out += "<!--~m" + n + req.tk + "-->";
+  lastText = false;
+  try {
+    renderDestructive(props.children);
+  } finally {
+    holdId = pHold; holdOv = pHoldOv;
+  }
+  out += "<!--~/-->";
+  lastText = false;
+}
+
 const B_PENDING = 0, B_COMPLETED = 1, B_ERRORED = 4;
 function logError(error) {
   const d = req.onError(error, { componentStack: "" });
   return d != null && typeof d === "string" ? d : undefined;
 }
 function renderSuspense(props) {
-  const pSeg = seg, pFmt = fmt, pCtx = ctxTop, pId = treeId, pOv = treeOverflow, pBoundary = curBoundary;
-  const b = { b: true, status: B_PENDING, pending: 0, content: null, fallback: null, id: -1, digest: undefined, mode: pFmt.mode, flushed: false, blocking: false, req: null, nav: req.nav, up: pBoundary, bn: null };
+  const pSeg = seg, pFmt = fmt, pCtx = ctxTop, pId = treeId, pOv = treeOverflow, pBoundary = curBoundary, pHold = holdId, pHoldOv = holdOv;
+  // A Suspense a server component wrote, on a page whose boundaries are one tree in the browser (layers.place):
+  // it is in that tree too, so that a client component under it that waits later shows this fallback and hides
+  // this content, as React does. It takes a number among the boundaries, <!--~r<n>--> before it and <!--~/-->
+  // after it; what it holds is a slot of that tree, <!--~s<k>--> ... <!--~/--> inside React's own two comments;
+  // and when a boundary stands in it, its fallback follows in <!--~f<n>--><template> (flushBoundary)
+  const rn = layer === 1 && req.place !== null && !req.nav ? req.place() : 0;
+  const b = { b: true, status: B_PENDING, pending: 0, content: null, fallback: null, id: -1, digest: undefined, mode: pFmt.mode, flushed: false, blocking: false, req: null, nav: req.nav, up: pBoundary, bn: null, rn, rt: req.tk, fbs: null };
   const content = newSeg(false, false);
-  pSeg.chunks.push(out, b);
+  pSeg.chunks.push(rn !== 0 ? out + "<!--~r" + rn + req.tk + "-->" : out, b);
   seg = content;
   out = "";
+  if (rn !== 0) {
+    // the place of that slot in the browser's tree: item rn of the heap around, then the second of the two a slot returns
+    intoHeap(rn);
+    setTree(treeId, treeOverflow, 2, 1);
+    holdId = treeId; holdOv = treeOverflow;
+    treeId = pId; treeOverflow = pOv;
+    out = "<!--~s" + req.n++ + req.tk + "-->";
+  }
   lastText = false;
   curBoundary = b;
   fmt = pFmt.sel === null ? fmtOf(pFmt.mode, pFmt.scope | 16) : { mode: pFmt.mode, sel: pFmt.sel, scope: pFmt.scope | 16 };
   let errored = false;
   try {
     renderNode(props.children);
-    content.chunks.push(out);
+    content.chunks.push(rn !== 0 ? out + "<!--~/-->" : out);
   } catch (x) {
-    seg = pSeg; curBoundary = pBoundary; fmt = pFmt; treeId = pId; treeOverflow = pOv;
+    seg = pSeg; curBoundary = pBoundary; fmt = pFmt; treeId = pId; treeOverflow = pOv; holdId = pHold; holdOv = pHoldOv;
     switchTo(pCtx);
     thenState = null; pendingThenState = null; rendering = false;
     if (x instanceof Unsupported) throw x;
@@ -1448,17 +1510,18 @@ function renderSuspense(props) {
     if (b.bn !== null && req.unbound !== null) req.unbound(b.bn);
   }
   b.content = content;
-  seg = pSeg; curBoundary = pBoundary; fmt = pFmt; treeId = pId; treeOverflow = pOv;
+  seg = pSeg; curBoundary = pBoundary; fmt = pFmt; treeId = pId; treeOverflow = pOv; holdId = pHold; holdOv = pHoldOv;
   out = "";
   lastText = false;
   if (!errored && b.pending === 0) {
     b.status = B_COMPLETED;
-    return;
+    // (the fallback of one that holds a boundary is rendered all the same: the browser may show it later)
+    if (rn === 0 || b.bn === null) return;
   }
   // a pending boundary outside every host element could still render the
   // document preamble: Fizz holds the shell until it settles, so do we
   // (a navigation fragment waits for everything and carries no boundary markers: the browser creates, it does not hydrate)
-  if (!errored && (pFmt.mode < 2 || req.nav)) {
+  if (!errored && b.status !== B_COMPLETED && (pFmt.mode < 2 || req.nav)) {
     b.blocking = true;
     req.blockers++;
   }
@@ -1997,14 +2060,23 @@ function flushSeg(s) {
   return r;
 }
 function flushBoundary(b) {
+  // (rn: a Suspense of the server layer that the browser's one tree holds too, renderSuspense: its closing comment)
+  const end = b.rn !== 0 ? "<!--/$--><!--~/-->" : "<!--/$-->";
   if (b.status === B_ERRORED)
-    return "<!--$!--><template" + (b.digest != null ? ' data-dgst="' + esc(b.digest) + '"' : "") + "></template>" + (b.nav ? "" : flushSeg(b.fallback)) + "<!--/$-->";
-  if (b.status === B_COMPLETED) return b.nav ? flushSeg(b.content) : "<!--$-->" + flushSeg(b.content) + "<!--/$-->";
+    return "<!--$!--><template" + (b.digest != null ? ' data-dgst="' + esc(b.digest) + '"' : "") + "></template>" + (b.nav ? "" : flushSeg(b.fallback)) + end;
+  if (b.status === B_COMPLETED) return b.nav ? flushSeg(b.content) : "<!--$-->" + flushSeg(b.content) + end + fallbackKept(b);
   const r = b.req;
   b.id = r.nextId++;
   b.flushed = true;
   r.flushedPending++;
-  return '<!--$?--><template id="' + r.idPrefix + "B:" + b.id.toString(16) + '"></template>' + flushSeg(b.fallback) + "<!--/$-->";
+  return '<!--$?--><template id="' + r.idPrefix + "B:" + b.id.toString(16) + '"></template>' + (b.fbs = flushSeg(b.fallback)) + end;
+}
+// The fallback of a Suspense of the server layer in which a boundary stands, for the browser's tree to show when a
+// client component under it waits: in a template, after the Suspense
+function fallbackKept(b) {
+  if (b.rn === 0 || b.bn === null || b.fallback === null) return "";
+  if (b.fbs === null) b.fbs = flushSeg(b.fallback);
+  return b.fbs === "" ? "" : "<!--~f" + b.rn + b.rt + "--><template>" + b.fbs + "</template>";
 }
 function flushPreloads(r) {
   let s = "";
@@ -2055,7 +2127,7 @@ function flushLate(r) {
     const id = b.id.toString(16);
     const content = flushSeg(b.content);
     body += segOpen(b.mode, r.idPrefix + "S:" + id) + content + segClose(b.mode);
-    body += r.script + ">" + (r.sentRC ? '$RC("' : RC_FN) + r.idPrefix + "B:" + id + '","' + r.idPrefix + "S:" + id + '")</script>';
+    body += r.script + ">" + (r.sentRC ? '$RC("' : RC_FN) + r.idPrefix + "B:" + id + '","' + r.idPrefix + "S:" + id + '")</script>' + fallbackKept(b);
     r.sentRC = true;
   }
   r.completedQueue.length = 0;
@@ -2071,7 +2143,7 @@ function withState(r, fn) {
   if (als && als.getStore() !== r) return als.run(r, withState, r, fn);
   // enter the renderer: save what the outer world had, install ours
   const prevH = Internals.H, prevD = DOMInternals.d;
-  const sReq = req, sSeg = seg, sOut = out, sLast = lastText, sFmt = fmt, sCtx = ctxTop, sId = treeId, sOv = treeOverflow, sB = curBoundary, sNode = curNode, sLayer = layer, sScope = idScope, sIn = inSlot;
+  const sReq = req, sSeg = seg, sOut = out, sLast = lastText, sFmt = fmt, sCtx = ctxTop, sId = treeId, sOv = treeOverflow, sB = curBoundary, sNode = curNode, sLayer = layer, sScope = idScope, sIn = inSlot, sHold = holdId, sHoldOv = holdOv;
   Internals.H = Dispatcher;
   HintDispatcher.f = prevD.f;
   HintDispatcher.r = prevD.r;
@@ -2084,7 +2156,7 @@ function withState(r, fn) {
     Internals.H = prevH;
     DOMInternals.d = prevD;
     rendering = false; tracked = null; thenState = null; pendingThenState = null;
-    req = sReq; seg = sSeg; out = sOut; lastText = sLast; fmt = sFmt; ctxTop = sCtx; treeId = sId; treeOverflow = sOv; curBoundary = sB; curNode = sNode; layer = sLayer; idScope = sScope; inSlot = sIn;
+    req = sReq; seg = sSeg; out = sOut; lastText = sLast; fmt = sFmt; ctxTop = sCtx; treeId = sId; treeOverflow = sOv; curBoundary = sB; curNode = sNode; layer = sLayer; idScope = sScope; inSlot = sIn; holdId = sHold; holdOv = sHoldOv;
   }
 }
 
@@ -2121,6 +2193,7 @@ function runTask(r, task) {
   layer = task.layer;
   idScope = task.idScope;
   inSlot = task.inSlot === true;
+  holdId = task.holdId; holdOv = task.holdOv;
   curBoundary = b;
   pendingThenState = task.ts;
   pendingThenNode = task.node;
@@ -2155,7 +2228,7 @@ function runTask(r, task) {
       // threw and what surrounded it - as React does, whose task carries the last node it entered. The node it
       // was first suspended on may be several steps back (a promise that resolved to <A />, an async A that
       // returned a promise of its own): retried from there, A would be called again at every ping, for ever.
-      task.node = curNode; task.fmt = fmt; task.ctx = ctxTop; task.treeId = treeId; task.treeOverflow = treeOverflow; task.layer = layer; task.idScope = idScope; task.inSlot = inSlot;
+      task.node = curNode; task.fmt = fmt; task.ctx = ctxTop; task.treeId = treeId; task.treeOverflow = treeOverflow; task.layer = layer; task.idScope = idScope; task.inSlot = inSlot; task.holdId = holdId; task.holdOv = holdOv;
     }
     switchTo(null);
     if (again) {
@@ -2239,6 +2312,9 @@ function createRequest(options) {
     // layers.bound(type, props, slot, inside) -> null | { n, props }: a client boundary that is a root of its own
     // (renderBound). inside: it stands among the server children of another
     bound: (options && options.layers && options.layers.bound) || null,
+    // layers.place() -> a number among the boundaries for what is no boundary and is in the browser's tree all the
+    // same: a Suspense or a StrictMode of the server layer (renderSuspense, renderStrict)
+    place: (options && options.layers && options.layers.bound && options.layers.place) || null,
     // layers.unbound(numbers): the boundaries of those numbers were inside a Suspense that failed; their markup is gone
     unbound: (options && options.layers && options.layers.unbound) || null,
     // layers.undrawn(type): a boundary of that component left server children undrawn, and they were sent hidden
@@ -2330,6 +2406,8 @@ function renderToHtml(element, options) {
     layer = options && options.layers ? 1 : 0;
     idScope = null;
     inSlot = false;
+    holdId = 1;
+    holdOv = "";
     curBoundary = null;
     curNode = null;
     renderNode(element);
