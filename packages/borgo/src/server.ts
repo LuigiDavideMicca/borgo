@@ -1,5 +1,5 @@
 import { BUNDLE_MS_HEADER, DEV_TIMED_ENV } from "./dev-timings";
-import { LINK_API_ORIGIN, claimSocket, frontServesTLS, installLink, keepSocket, keyFingerprint, ownerOnly, secureCookieAttrs } from "./link";
+import { LINK_API_ORIGIN, claimSocket, frontServesTLS, installLink, keepSocket, keyFingerprint, ownerOnly, renderBanner, secureCookieAttrs } from "./link";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join } from "node:path";
@@ -1358,8 +1358,8 @@ export async function serve({
   else console.log(`\n  ${c.sage(g.ok)} ready in ${c.bold(fmtMs(ready))}`);
   if (render) {
     // the public address is the go front's to print; this one is the cable
-    console.log(`  ${c.terracotta(g.arrow)} render  ${c.blue(`http://127.0.0.1:${port}`)} ${c.dim("loopback, behind the go front")}`);
-    console.log(`  ${c.terracotta(g.arrow)} api     ${c.blue(api)} ${c.dim("the front's internal listener")}\n`);
+    for (const line of renderBanner(link, port, api)) console.log(`  ${c.terracotta(g.arrow)} ${line.what}  ${c.blue(line.where)} ${c.dim(line.note)}`);
+    console.log("");
     return;
   }
   console.log(`  ${c.terracotta(g.arrow)} app  ${c.blue(`http://localhost:${port}`)}`);

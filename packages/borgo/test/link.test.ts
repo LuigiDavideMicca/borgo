@@ -6,7 +6,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, writ
 import { tmpdir } from "node:os";
 import { callExport } from "../src/go-call";
 import { join } from "node:path";
-import { LINK_API_ORIGIN, installLink, linkInstalled, linkOff, frontServesTLS, secureCookieAttrs, linkOwnerAllowed, claimSocket, keepSocket, frontDownExit, handOn, handedSocket, keptFromOthers, watchFront, internalKeyFromEnv, keyFingerprint, linkFetch, linkFromEnv, linkStartMode } from "../src/link";
+import { LINK_API_ORIGIN, installLink, linkInstalled, linkOff, frontServesTLS, secureCookieAttrs, linkOwnerAllowed, claimSocket, keepSocket, frontDownExit, handOn, handedSocket, keptFromOthers, watchFront, internalKeyFromEnv, keyFingerprint, linkFetch, linkFromEnv, linkStartMode, renderBanner } from "../src/link";
 
 const KEY = "0123456789abcdef0123456789abcdef";
 const made: string[] = [];
@@ -361,5 +361,23 @@ describe("the two sockets", () => {
     } finally {
       clearInterval(watch);
     }
+  });
+});
+
+describe("the render service's banner", () => {
+  test("names the two sockets of the link, and no address nothing listens on", () => {
+    const link = { dir: "/run/borgo", render: "/run/borgo/render.sock", api: "/run/borgo/api.sock" };
+    const lines = renderBanner(link, 1, "http://api.sock.borgo.invalid");
+    expect(lines.map((line) => line.where)).toEqual(["/run/borgo/render.sock", "/run/borgo/api.sock"]);
+    expect(JSON.stringify(lines)).not.toContain("127.0.0.1");
+    expect(JSON.stringify(lines)).not.toContain("invalid");
+    for (const line of lines) expect(line.note).toContain("socket");
+  });
+
+  test("without a link it is the two loopback addresses, as before", () => {
+    expect(renderBanner(null, 3001, "http://127.0.0.1:3501")).toEqual([
+      { what: "render ", where: "http://127.0.0.1:3001", note: "loopback, behind the go front" },
+      { what: "api    ", where: "http://127.0.0.1:3501", note: "the front's internal listener" },
+    ]);
   });
 });

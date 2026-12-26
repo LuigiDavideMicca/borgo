@@ -4,7 +4,9 @@ import (
 	"context"
 	"io"
 	"net"
+	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -109,6 +111,29 @@ func TestBorgoHostListensOnThatAddressAlone(t *testing.T) {
 		if err == nil {
 			c.Close()
 			t.Errorf("BORGO_HOST=127.0.0.1 answers on %s", ip)
+		}
+	}
+}
+
+// the banner of a front joined to its render service by a directory names
+// the two sockets, where it printed 127.0.0.1:3501 and a name that never
+// resolves - neither of which listened (seen in the two containers)
+func TestTheBannerNamesTheSocketsOfTheLink(t *testing.T) {
+	loopback, _ := url.Parse("http://127.0.0.1:3001")
+	if render, api := bannerCables(nil, "127.0.0.1:3501", loopback); render != "http://127.0.0.1:3001" || api != "127.0.0.1:3501" {
+		t.Errorf("without a link: render %q, api %q", render, api)
+	}
+	l := &frontLink{dir: filepath.FromSlash("/run/borgo")}
+	render, api := bannerCables(l, "127.0.0.1:3501", unixRenderURL(l.socket(linkRenderSocket)))
+	if !strings.HasPrefix(render, l.socket(linkRenderSocket)) || strings.Contains(render, "invalid") {
+		t.Errorf("the render service of a link is shown as %q", render)
+	}
+	if !strings.HasPrefix(api, l.socket(linkAPISocket)) || strings.Contains(api, "3501") {
+		t.Errorf("the api of a link is shown as %q", api)
+	}
+	for _, shown := range []string{render, api} {
+		if !strings.Contains(shown, "a socket, no port") {
+			t.Errorf("%q does not say it is a socket", shown)
 		}
 	}
 }

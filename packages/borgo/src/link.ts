@@ -370,3 +370,19 @@ export function watchFront(link: Link, after: number, down: (why: string) => voi
     if (Date.now() - since >= after) down(`the front has not answered on ${link.api} for ${Math.round((Date.now() - since) / 1000)} s`);
   }, every);
 }
+
+// what the render service prints of its two ends. Joined by BORGO_LINK_DIR
+// it listens on no port and the api is a socket file: the banner printed
+// http://127.0.0.1:1 and a name that never resolves, and neither is there
+export function renderBanner(link: Link | null, port: number | string, api: string): { what: string; where: string; note: string }[] {
+  if (link) {
+    return [
+      { what: "render ", where: link.render, note: "a socket, no port, behind the go front" },
+      { what: "api    ", where: link.api, note: "the front's internal listener, a socket" },
+    ];
+  }
+  return [
+    { what: "render ", where: `http://127.0.0.1:${port}`, note: "loopback, behind the go front" },
+    { what: "api    ", where: api, note: "the front's internal listener" },
+  ];
+}
