@@ -158,17 +158,36 @@ export function reactBoundaries(
     s.r = true;
     return h(React.Fragment, null, mark("s" + s.k + token), rewrite(s.node), mark("/" + token));
   }
+  // Whether a function component is being rendered by react-dom/server right now: a hook that keeps nothing
+  // answers inside one and throws anywhere else. (A class's render reads as "not": what it reads of a child's
+  // children is then taken for the renderer's own read)
+  const Asked = React.createContext(0);
+  const inComponent = (): boolean => {
+    try {
+      React.useContext(Asked);
+      return true;
+    } catch {
+      return false;
+    }
+  };
   const bound = (type: unknown, props: unknown) => {
     const slots: Slot[] = [];
-    const r = layers.bound(type, props, (node, guarded) => {
-      const s: Slot = { k: slotNumber++, node, g: guarded === true, r: false };
-      slots.push(s);
-      // (under a key: several server children are a list, and React's development build asks one of each)
-      return [s.k, h(SlotOut, { key: s.k, s })];
-    })!;
+    const r = layers.bound(
+      type,
+      props,
+      (node, guarded) => {
+        const s: Slot = { k: slotNumber++, node, g: guarded === true, r: false };
+        slots.push(s);
+        // (under a key: several server children are a list, and React's development build asks one of each)
+        return [s.k, h(SlotOut, { key: s.k, s })];
+      },
+      false,
+      inComponent,
+    )!;
     // every Suspense of the server's around it holds a boundary now: its fallback is sent
     for (let region = use(Regions) as Region | null; region; region = region.up) region.has = true;
-    if (slots.length) {
+    // (r.own: it may be given server children later, while it renders - when it looks inside a child)
+    if (slots.length || r.own) {
       const cs = [...provided];
       given.push({ type, slots, cs, vs: cs.map(use) });
     }

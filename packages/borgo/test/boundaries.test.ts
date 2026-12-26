@@ -627,11 +627,13 @@ describe("server children as elements", () => {
   function Tab(_: { name: string; children?: unknown }) { return null; }
   const table = referenceTable([Wrap, Tab]);
   // what is recorded of <Wrap {...props}/>, and what Wrap is given on the server; slots are numbered from 0
+  // (who.component: whether a component's own code is what reads an element now, as a renderer would say)
   const given = (props: unknown, depth?: number) => {
     const records: unknown[] = [];
     const slotted: unknown[] = [];
-    const r = boundaryLayers(table, records as never, {}, { React, depth }).bound(Wrap, props, (node) => [slotted.push(node) - 1, { slotOf: node }])!;
-    return { record: records[r.n] as unknown[], els: (records[r.n] as unknown[])[3] as unknown[][], local: r.props as { children?: unknown }, slotted };
+    const who = { component: false };
+    const r = boundaryLayers(table, records as never, {}, { React, depth }).bound(Wrap, props, (node) => [slotted.push(node) - 1, { slotOf: node }], false, () => who.component)!;
+    return { record: records[r.n] as unknown[], els: (records[r.n] as unknown[])[3] as unknown[][], local: r.props as { children?: unknown }, slotted, who, own: r.own };
   };
 
   test("a host element crosses as an element: its tag, key and props; text is written in place, and what it holds below the first level is one slot", () => {
@@ -654,6 +656,41 @@ describe("server children as elements", () => {
     const records: unknown[] = [];
     boundaryLayers(table, records as never).bound(Wrap, { children: h("a") }, () => [0, null]);
     expect(records[1]).toEqual([0, 0, [[0, "children"]]]);
+  });
+
+  test("what a child holds is looked into when the component reads it, and only then: the renderer's read is handed the slot and nothing more is written; the component's is handed the elements, to any depth, and they are in the record for the browser", () => {
+    const tree = () => h("ul", { className: "l" }, h("li", { key: "a" }, h("b", null, h("i", null, "x"), "y")), "t", null, h(Tab, { name: "deep" }, h("em", null, h("u", null, "z"))));
+    const g = given({ children: tree() });
+    const child = g.local.children as { props: { className: string; children: unknown } };
+    expect(typeof g.own).toBe("function");
+    // the renderer reads: the slot, and the record of before
+    expect(child.props.children).toEqual({ slotOf: (tree() as unknown as { props: { children: unknown } }).props.children });
+    expect(child.props.className).toBe("l");
+    expect(Object.keys(child.props)).toEqual(["className", "children"]);
+    expect(g.els).toEqual([[["ul", 0, { className: "l" }, [2, 0]], "children"]]);
+    // the component reads: what React would hand it there
+    g.who.component = true;
+    const kids = child.props.children as [{ type: string; key: string; props: { children: unknown } }, string, null, { type: unknown; props: { name: string; children: { type: string; props: { children: unknown } } } }];
+    expect(React.Children.count(kids)).toBe(4);
+    expect([kids[0].type, kids[0].key, kids[1], kids[2], kids[3].type, kids[3].props.name]).toEqual(["li", "a", "t", null, Tab, "deep"]);
+    expect(g.els).toEqual([[["ul", 0, { className: "l" }, [0, [["li", "a", 0, [2, 1]], "t", null, [3, 0, 1, { name: "deep" }, 0, [[["em", 0, 0, [2, 2]], "children"]]]]]], "children"]]);
+    // the same list every time it is read, by whoever reads
+    g.who.component = false;
+    expect(child.props.children).toBe(kids);
+    // ...and each of those in the same way, as far down as the component goes
+    expect((kids[0].props.children as { slotOf?: unknown }).slotOf).toBeDefined();
+    g.who.component = true;
+    const b = kids[0].props.children as { type: string; props: { children: unknown } };
+    expect(b.type).toBe("b");
+    expect((b.props.children as unknown[]).length).toBe(2);
+    const u = kids[3].props.children.props.children as { type: string; props: { children: unknown } };
+    expect([u.type, u.props.children]).toEqual(["u", "z"]);
+    expect(g.els).toEqual([[["ul", 0, { className: "l" }, [0, [["li", "a", 0, ["b", 0, 0, [0, [["i", 0, 0, "x"], "y"]]]], "t", null, [3, 0, 1, { name: "deep" }, 0, [[["em", 0, 0, ["u", 0, 0, "z"]], "children"]]]]]], "children"]]);
+    // a renderer that does not say who reads: every read is the component's
+    const records: unknown[] = [];
+    const r = boundaryLayers(table, records as never, {}, { React }).bound(Wrap, { children: h("p", null, h("b", null, "x")) }, (node) => [0, { slotOf: node }])!;
+    expect(((r.props.children as { props: { children: { type: string } } }).props.children).type).toBe("b");
+    expect((records[1] as unknown[])[3]).toEqual([[["p", 0, 0, ["b", 0, 0, "x"]], "children"]]);
   });
 
   test("how deep is a number: at 2 the children of a child are elements too", () => {

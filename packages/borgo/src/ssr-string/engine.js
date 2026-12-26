@@ -1261,6 +1261,8 @@ function renderSlot(sl) {
 // under identifierPrefix "b" where its number puts it (intoHeap): useId counts from there on both sides,
 // "_bR_<tree>_".
 let boundSlots = null;
+// whether a component's own function (or a class's render) is running: what reads an element then is the component
+const inComponent = () => rendering;
 const boundSlot = (node, guarded) => {
   // g: sent only where the component draws it (the framework's <OnlyIfDrawn>)
   const sl = { k: req.n++, node, r: false, t: req.tk, g: guarded === true };
@@ -1315,8 +1317,18 @@ const EMPTY_PROPS = {};
 function renderComponent(node, type, props) {
   if (layer === 1 && req.bound !== null) {
     boundSlots = null;
-    const r = req.bound(type, props, boundSlot, inSlot);
+    const r = req.bound(type, props, boundSlot, inSlot, inComponent);
     if (r != null) {
+      // (r.own: a server child of this boundary may be registered later, while its component renders - when it
+      // looks inside a child, boundaries.ts - and is then this boundary's, whatever is being collected by then)
+      if (r.own !== undefined) {
+        const mine = (boundSlots ??= []);
+        r.own((node, guarded) => {
+          const sl = { k: req.n++, node, r: false, t: req.tk, g: guarded === true };
+          mine.push(sl);
+          return [sl.k, React.createElement(SlotOut, { s: sl })];
+        });
+      }
       // what is written of it elsewhere (its props, in the document's script) is taken back with its markup, should
       // a Suspense around it fail: each one it stands in remembers its number
       for (let b = curBoundary; b !== null; b = b.up) (b.bn ??= []).push(r.n);

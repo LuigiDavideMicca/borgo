@@ -97,7 +97,14 @@ function Gate({ allowed, children }: { allowed: boolean; children?: React.ReactN
 }
 const Tabs = Object.assign(function Tabs({ children }: { children?: React.ReactNode }) { return h("nav", null, children); }, { Tab: function Tab({ name }: { name: string }) { const [on, set] = React.useState(false); return h("a", { className: on ? "on" : "off", onClick: () => set(true) }, name); } });
 const Memoed = React.memo(function Memoed({ text }: { text: string }) { const [n, setN] = React.useState(0); return h("button", { className: "memoed", onClick: () => setN(n + 1) }, text, " ", n); });
-const table = [Counter, Disclosure, Provider, Themed, Gate, Tabs, Memoed];
+// looks inside its one child: counts what that holds
+let looked = "";
+function Looks({ children }: { children?: React.ReactNode }) {
+  const child = React.Children.only(children) as React.ReactElement<{ children?: React.ReactNode }>;
+  looked = React.Children.toArray(child.props.children).map((c) => (React.isValidElement(c) ? String(c.type) : String(c))).join(",");
+  return h("div", { className: "looks", "data-n": React.Children.count(child.props.children) }, children);
+}
+const table = [Counter, Disclosure, Provider, Themed, Gate, Tabs, Memoed, Looks];
 const refs = referenceTable(table);
 
 // ---- the server components of a page, in the shapes a tree can take
@@ -414,6 +421,32 @@ test("both renderers mark the same things for the browser's one tree: boundaries
       await press(".counter button");
       expect(counts()).toEqual(["2", "3", "4"]);
     }
+  }
+});
+
+test("a component that looks inside a child is handed what the child holds by either renderer, with the same record, and one that only draws its children is handed a slot by either: react-dom/server too says who is reading", async () => {
+  const page = () => h(Layout, null, h(Looks, null, h("ul", null, h("li", null, h("b", null, "x")), "t", h("li", null, h(Counter, { label: "deep" })))), h(Disclosure, { title: "plain" }, h("ul", null, h("li", null, h("b", null, "y")))));
+  const shape = (records: unknown[]) => JSON.stringify(records.slice(1).filter(Array.isArray).map((r) => (r as unknown[])[3] ?? 0)).replace(/\[2,\d+\]/g, "[2,k]");
+  const served: Served[] = [];
+  for (const by of [byEngine, byReact]) {
+    looked = "";
+    said.length = 0;
+    const one = await by(page);
+    served.push(one);
+    expect(one.errors).toEqual([]);
+    expect(said).toEqual([]);
+    expect(looked).toBe("li,t,li");
+    // the list was looked into, one level; the rows were not, and neither was what the disclosure only draws
+    // (the records in between and after: the counter in a row that was not looked into, a boundary of its own)
+    expect(shape(one.records)).toContain('[[["ul",0,0,[0,[["li",0,0,[2,k]],"t",["li",0,0,[2,k]]]]],"children"]]');
+    expect(shape(one.records)).toContain('[[["ul",0,0,[2,k]],"children"]]');
+    expect(one.undrawn).toEqual([]);
+    reported.length = 0;
+    await open(one);
+    expect([said, reported]).toEqual([[], []]);
+    expect(document.querySelector(".looks")!.getAttribute("data-n")).toBe("3");
+    await press(".counter button");
+    expect(document.querySelector(".looks .counter output")!.textContent).toBe("1");
   }
 });
 

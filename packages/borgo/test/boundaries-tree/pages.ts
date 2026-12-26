@@ -3,7 +3,7 @@
 // the components log is compared between plain React and borgo, in a browser (e2e/boundaries-tree.e2e.ts).
 // @ts-nocheck
 import { Fragment, Suspense, StrictMode, createElement as h } from "react";
-import { Inject, Peek, Pick, Tab, Tabs, Twice, Wrap, Toggle, Btn, Bomb, Catch, ClickCard, Counter, Deferred, Driver, Hider, IdBox, Popper, Probe, Provider, StoreView, StrictShell, Sus, T, Themed, Wait, effects, ids, release, snap } from "./client";
+import { CloneDeep, Deep, MapDeep, Inject, Peek, Pick, Tab, Tabs, Twice, Wrap, Toggle, Btn, Bomb, Catch, ClickCard, Counter, Deferred, Driver, Hider, IdBox, Popper, Probe, Provider, StoreView, StrictShell, Sus, T, Themed, Wait, effects, ids, release, snap } from "./client";
 
 const two = (kind, slow) => () => h("main", null, h("p", null, h(Counter, { name: "A" })), h("p", null, h(Counter, { name: "B", slow })), h(Driver, { kind, targets: ["A", "B"] }));
 
@@ -325,10 +325,46 @@ export const scenarios = [
   {
     id: "children-peek",
     title: "the children of a child, read one level further down",
-    elements: 2,
     Page: () => h("main", null, h(Peek, null, h("ul", null, h("li", null, "1"), h("li", null, h("b", null, "2")), h("li", null, "3")))),
     async run({ log }) {
       log("end [" + snap() + "] " + document.querySelector("[data-v=peek]").getAttribute("data-inner"));
+    },
+  },
+  {
+    id: "children-peek-3",
+    title: "three levels read below a child: what each holds is what React hands a component there",
+    Page: () => h("main", null, h(Deep, { levels: 3 }, h("section", null, h("ul", { key: "list", className: "l" }, h("li", null, h("b", null, "1"), " one"), h("li", { key: "two" }, "2")), "between", null, h("p", null, "tail")))),
+    async run({ log }) {
+      log("end [" + snap() + "] " + document.querySelectorAll("section > ul > li").length + " li, " + document.querySelector("li > b").textContent);
+    },
+  },
+  {
+    id: "children-clone-deep",
+    title: "cloneElement of a grandchild: a class, a handler and a count on each item of a list a server component wrote",
+    Page: () => h("main", null, h(CloneDeep, null, h("ul", { className: "list" }, h("li", null, h("b", null, "a"), " item"), "text", h("li", { className: "second" }, "b")))),
+    async run({ click, log }) {
+      await click(".item0");
+      await click(".item0");
+      await click(".item2");
+      log("end [" + snap() + "]");
+    },
+  },
+  {
+    id: "children-map-deep",
+    title: "Children.map over the children of a child: markup, a text, null, a list and a client component, each wrapped",
+    Page: () => h("main", null, h(MapDeep, null, h("div", null, h("p", null, h("em", null, "one")), "two", null, [h("u", { key: "k" }, "three")], h(Counter, { name: "M" }))), h(Driver, { kind: "plain", targets: ["M"] })),
+    async run({ click, log }) {
+      await click(".go");
+      log("end [" + snap() + "] " + document.querySelectorAll("span.m").length + " spans, n=" + document.querySelector("i.n").textContent + ", " + document.querySelector("span.m > p > em").textContent);
+    },
+  },
+  {
+    id: "children-deep-client",
+    title: "a client component, one that uses useId and a Suspense two levels down, read by the component around",
+    Page: () => h("main", null, h(Deep, { levels: 2 }, h("div", null, h(Counter, { name: "D" }), h(IdBox, { name: "inline" }), h(Suspense, { fallback: h("i", null, "wait") }, h("p", null, h("b", null, "in"))), h("p", null, h(IdBox, { name: "below" })))), h(Driver, { kind: "plain", targets: ["D"] })),
+    async run({ click, log }) {
+      await click(".go");
+      log("end [" + snap() + "]");
     },
   },
 ];

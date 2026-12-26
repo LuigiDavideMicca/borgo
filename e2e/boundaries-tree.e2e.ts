@@ -51,7 +51,7 @@ async function visit(page: Page, id: string, r: "react" | "borgo", env: string):
 }
 
 test("the comparison pages were read", () => {
-  expect(PAGES.length).toBe(32);
+  expect(PAGES.length).toBe(36);
 });
 
 for (const env of ["production", "development"]) {

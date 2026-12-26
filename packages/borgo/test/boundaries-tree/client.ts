@@ -240,9 +240,34 @@ export function Peek({ children }) {
   useLayoutEffect(() => void L(`peek: the child's children: ${inner.length} [${inner.map(kind).join(" ")}]`), []);
   return h("div", { "data-v": "peek", "data-inner": inner.length }, child);
 }
+// reads level after level below its one child: what each holds, following the first element down
+export function Deep({ levels = 2, children }) {
+  const lines = [];
+  let at = Children.only(children);
+  for (let i = 1; i <= levels && isValidElement(at); i++) {
+    const kids = Children.toArray(at.props.children);
+    lines.push(`level ${i}: count=${Children.count(at.props.children)} [${kids.map(kind).join(" ")}]`);
+    at = kids.find((c) => isValidElement(c));
+  }
+  useLayoutEffect(() => void L("deep: " + lines.join(" | ")), []);
+  return h("div", { "data-v": "deep" }, children);
+}
+// cloneElement of a grandchild: a class, a handler and a counter on each item of the list it was handed
+export function CloneDeep({ children }) {
+  const [n, set] = useState(0);
+  const list = Children.only(children);
+  const items = Children.map(list.props.children, (item, i) => (isValidElement(item) ? cloneElement(item, { className: (item.props.className || "") + " item" + i, "data-n": n, onClick: () => { L("clonedeep: click " + i); set(n + 1); } }) : item));
+  useLayoutEffect(() => void L(`clonedeep: n=${n} [${snap()}] ${[...document.querySelectorAll("[data-v=clonedeep] > li")].map((li) => li.className + "/" + li.getAttribute("data-n")).join(" ")}`), [n]);
+  return cloneElement(list, { "data-v": "clonedeep" }, items);
+}
+// Children.map over the children of its child: the child itself is not drawn, each of what it holds is, wrapped
+export function MapDeep({ children }) {
+  const box = Children.only(children);
+  return h("div", { "data-v": "mapdeep" }, Children.map(box.props.children, (c, i) => h("span", { "data-i": i, className: "m" }, c)), h("i", { className: "n" }, Children.count(box.props.children)));
+}
 // draws what it was handed in two places
 export function Twice({ children }) {
   return h("div", null, h("div", { "data-v": "first" }, children), h("div", { "data-v": "second" }, children));
 }
 
-export const table = [Counter, Driver, StoreView, Catch, Wait, Bomb, Sus, Provider, Themed, Deferred, Hider, IdBox, ClickCard, Btn, Popper, StrictShell, Probe, Toggle, Wrap, Inject, Tab, Tabs, Pick, Peek, Twice];
+export const table = [Counter, Driver, StoreView, Catch, Wait, Bomb, Sus, Provider, Themed, Deferred, Hider, IdBox, ClickCard, Btn, Popper, StrictShell, Probe, Toggle, Wrap, Inject, Tab, Tabs, Pick, Peek, Twice, Deep, CloneDeep, MapDeep];
