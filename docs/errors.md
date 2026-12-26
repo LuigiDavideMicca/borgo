@@ -202,6 +202,10 @@ The animations of `images/` that this build would have to make are, together, mo
 
 `borgo upgrade` was run outside the root of a borgo app: no `borgo-framework` in `package.json` and no borgo module in `go.mod`. Run it where `package.json` is. [borgo upgrade](dev-experience.md#borgo-upgrade).
 
+## BORGO_E5004
+
+A file given to `borgo openapi diff` is not a document it can compare: it is not there, is over 16 MiB, parses neither as JSON nor as YAML, or is not OpenAPI 3.x - a Swagger 2.0 document is converted first, by the tool of your choice. The command exits `2`, apart from the `1` of a breaking change. [borgo openapi diff](typed-bridge.md#comparing-two-documents-borgo-openapi-diff).
+
 ## BORGO_E6001
 
 `react` or `react-dom` is older than the floor `borgo-framework` asks for. `borgo doctor` prints the command: `bun add react@^19.3.1 react-dom@^19.3.1`. [Upgrading](upgrading.md#floors-and-dependencies).

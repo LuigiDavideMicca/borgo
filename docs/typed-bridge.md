@@ -774,6 +774,89 @@ borgo openapi --out openapi.json --title "Tasks API" --version 2.1.0 --server ht
 - **What it cannot read says so.** The text of a `//borgo:type` override is any TypeScript; where it is more than names, arrays, records, unions and literals, the schema is `{}` with a `description` that quotes it, never a guess.
 - **`unknown` is no body.** A route whose response borgogen could not type has its status and no content.
 
+## Comparing two documents: borgo openapi diff
+
+New in 2.0, [provisional](api-stability.md). `borgo openapi diff <old> [<new>]` compares two OpenAPI documents and says which changes break a client written against the first. It reads any OpenAPI 3.0 or 3.1 document, JSON or YAML, not only borgo's own. Without `<new>`, the second document is this app's, as `borgo openapi` would write it now.
+
+```bash
+borgo openapi diff openapi.json               # the document in git against the api as it is now
+borgo openapi diff v1.yaml v2.yaml            # any two documents
+borgo openapi diff openapi.json --json        # the report as one JSON object
+borgo openapi diff openapi.json --strict      # exit 1 also for a change it could not judge
+```
+
+The exit code is `0` with no breaking change, `1` with one, and `2` when a document cannot be read or is not OpenAPI 3.x ([BORGO_E5004](errors.md#borgo_e5004)) - so a CI job tells "the api broke" from "the check did not run".
+
+**The recipe.** Keep the document of the last release in git, and compare in CI:
+
+```bash
+go tool borgogen                         # or bun run build
+bunx borgo openapi diff openapi.json     # fails the job on a break
+```
+
+and when a release is cut, or a break is meant, write the file again and commit it with the change: `bunx borgo openapi --out openapi.json`. The diff of that commit is the review of the contract.
+
+### The rules
+
+A request travels from the client, so the new api must take everything the old one took. A response travels to it, so the new api must answer nothing the old one could not. The same change has opposite verdicts on the two sides:
+
+| Change | In a request | In a response |
+| --- | --- | --- |
+| a field added, required | breaking | non-breaking |
+| a field added, optional | non-breaking | non-breaking |
+| a field removed | non-breaking (breaking where the object takes no field it does not name) | breaking |
+| a field becomes required | breaking | non-breaking |
+| a field becomes optional | non-breaking | breaking |
+| a type narrowed (`string \| null` to `string`, `number` to `integer`, an alternative taken out of an `anyOf`) | breaking | non-breaking |
+| a type widened, or changed to another | non-breaking when widened, breaking when changed | breaking |
+| an enum loses a value, or appears where any value was taken | breaking | non-breaking |
+| an enum gains a value, or goes | non-breaking | breaking |
+| a bound tightened (`maxLength` down, `minimum` up) | breaking | non-breaking |
+| a bound loosened | non-breaking | unknown |
+| `pattern` or `format` changed | unknown | unknown |
+| `additionalProperties` closed | breaking | non-breaking |
+
+And for an operation:
+
+| Change | Verdict |
+| --- | --- |
+| a path or a method removed | breaking |
+| a path or a method added | non-breaking |
+| a path parameter renamed (`/tasks/{id}` to `/tasks/{taskId}`) | no change |
+| a parameter added: required / optional | breaking / non-breaking |
+| a parameter removed | non-breaking |
+| a parameter becomes required / optional | breaking / non-breaking |
+| a request body added: required / optional; becomes required | breaking / non-breaking; breaking |
+| a media type removed, from a request or a response | breaking |
+| a media type added | non-breaking |
+| a 2xx status removed | breaking |
+| a 2xx status added | unknown: a client that reads only the old ones meets a success it does not know |
+| another status added or removed | non-breaking |
+| `security` changed, `x-borgo-limit` changed | info: said, and not judged |
+
+Four classes: `breaking`, `unknown`, `non-breaking` and `info`. Each change carries the name of its rule (`response-property-removed`), the operation and the place in it, and a sentence. `--json` prints, version `1`:
+
+```text
+{
+  version: 1,
+  ok: boolean,               // no change is breaking
+  counts: { breaking: number, unknown: number, "non-breaking": number, info: number },
+  changes: Array<{ class: "breaking" | "unknown" | "non-breaking" | "info", rule: string, where: string, message: string }>,
+}
+```
+
+### What it cannot judge
+
+It says `unknown`, with the reason, rather than a verdict it cannot stand behind:
+
+- **`allOf`, `oneOf`, `not`, `if`/`then`/`else`, `patternProperties`, `discriminator`.** Where the two sides are the same once their references are followed, nothing is said; where they differ, the change is `unknown`. `anyOf` alone is compared, as a set of alternatives: it is how borgo writes a union.
+- **A reference that leaves the document** - another file, an address - is never opened or fetched. The same text on both sides is unchanged; anything else is `unknown`. So is a reference that names nothing, or leads back to itself.
+- **A removed field and an added one are two changes**, never a rename.
+- **Response headers, examples, descriptions and defaults** are not compared; a narrower *enum* in a response is non-breaking by the rule above, though a client that switched on every value may have dead code.
+- **Meaning.** A field that keeps its name and type and changes what it holds - cents to euros - is not in the document.
+- **A change behind a shared component is reported once per operation**, at the first place the operation reaches it.
+- **A document made to be expensive** - nested past 64 levels, or needing more than 200,000 steps - is compared up to that point, and the rest is one `unknown` that says so. A file over 16 MiB is refused.
+
 ## Honest limits
 
 The bridge is static analysis, and it says `unknown` rather than guessing. From 2.0 it also says *where* it stopped: no blind spot is silent. Each place the walk does not follow is a **note** naming the route, the file and line, and the reason - printed as `borgogen: note: …` wherever the generator runs (`borgo dev`, `bun run build`, `go tool borgogen`), written to the route's `notes` in `.borgo/api-routes.json`, and listed by `borgo check` under `typed bridge`. A note is not a warning: it fails nothing, `--strict` included.

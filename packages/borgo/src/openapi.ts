@@ -11,6 +11,7 @@
 // no other time.
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { diffCommand } from "./openapi-diff";
 
 // one route of api-routes.json, as borgogen writes it (cmd/borgogen/routefacts.go)
 export type RouteRecord = {
@@ -584,10 +585,18 @@ const USAGE = `usage: borgo openapi [--out <file>] [--title <text>] [--version <
 
   Writes the OpenAPI 3.1 document of the app's api, from .borgo/api-routes.json
   and .borgo/api-types.d.ts as borgogen last wrote them (bun run build, borgo dev
-  and go tool borgogen all do). To standard output unless --out names a file.`;
+  and go tool borgogen all do). To standard output unless --out names a file.
+
+       borgo openapi diff <old> [<new>] [--json] [--strict]
+
+  Compares two OpenAPI documents for a client of the first: borgo openapi diff --help.`;
 
 /** `borgo openapi`: the exit code. Reads the two files under `root`, writes the document. */
 export function openapiCommand(argv: string[], root = process.cwd(), write: (text: string) => void = (text) => process.stdout.write(text)): number {
+  // `borgo openapi diff <old> [<new>]`: two documents compared (openapi-diff.ts)
+  if (argv[0] === "diff") {
+    return diffCommand(argv.slice(1), root, { out: (text) => write(`${text}\n`), err: (text) => console.error(text) });
+  }
   const options: OpenApiOptions = {};
   let out = "";
   for (let i = 0; i < argv.length; i++) {
