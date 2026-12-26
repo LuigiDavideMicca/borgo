@@ -204,11 +204,11 @@ The animations of `images/` that this build would have to make are, together, mo
 
 ## BORGO_E5002
 
-`borgo audit` was run where it cannot read an app: no `package.json` that names `borgo-framework`, or a file given with `--env` that is not there. Run it in the app's root. [borgo audit](security.md#borgo-audit).
+`borgo audit` was run where it cannot read an app: no `package.json` that names `borgo-framework`, or a file given with `--env` that is not there. Run it in the app's root. The command exits `2`, apart from the `1` of a finding. [borgo audit](security.md#borgo-audit).
 
 ## BORGO_E5003
 
-`borgo audit --accept` was refused, or `borgo-audit.json` cannot be read. An acceptance names a finding the app has now, as the report prints it - `config/compose-port-public@docker-compose.yml`, the id and the file - and says why with `--reason "<text>"`. The file is `{ "version": 1, "accepted": { "<id>@<file>": { "reason": "...", "date": "..." } } }`; one that does not parse is refused rather than read as "nothing accepted". [Accepting a finding](security.md#accepting-a-finding).
+`borgo audit --accept` was refused, or `borgo-audit.json` cannot be read. An acceptance names a finding the app has now, as the report prints it - `config/compose-port-public@docker-compose.yml`, the id and the file - and says why with `--reason "<text>"`. The file is `{ "version": 2, "salt": "<32 hex>", "accepted": { "<id>@<file>": { "reason": "...", "date": "...", "pins": ["<16 hex>"] } } }`, as `--accept` writes it, and the command exits `2`; one that does not parse is refused rather than read as "nothing accepted". [Accepting a finding](security.md#accepting-a-finding).
 
 ## BORGO_E5004
 

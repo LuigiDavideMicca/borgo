@@ -40,14 +40,14 @@ Six, the names `--only` and `--skip` take: `config`, `secrets`, `csp`, `images`,
 
 - **config.** Each rule is one variable with one dangerous value: `BORGO_DEV` on, `BORGO_CSRF` off, `SESSION_SECURE` off, a `BORGO_TRUSTED_PROXIES` that holds `0.0.0.0/0` or `::/0`. The compose check reads published ports: a service that is not the app (a database) published on every interface is high, the app's own port is low - with nothing in front of it that is the design, behind a proxy it is a way round the proxy.
 - **secrets.** Three questions. *Did a server value reach the browser?* Every value of an environment file whose name is not `BORGO_PUBLIC_*` and that is long enough to be one (12 characters) is searched for in `public/assets/`, and so are the names of the secrets borgo itself reads. It is CI's sentinel check, run with the app's real values. *Is a secret committed?* Tracked files are held to `secretFileReason` and `sniffSecret` of `deploy-secrets.ts`, the same lists `borgo deploy push` refuses by. *Is one about to be?* An environment file git neither tracks nor ignores. Beyond the known shapes there is one rule by name: `NAME=value` in a tracked configuration file where the name says secret (`SECRET`, `TOKEN`, `PASSWORD`, `API_KEY`, `PRIVATE_KEY`) and the value is long, mixed, and not a placeholder or a reference. No file is judged by entropy alone.
-- **csp.** The policy audited is `BORGO_CSP` where a file sets it. Unset, the policy is borgo's own, which is not audited against itself: its `style-src 'unsafe-inline'` and `img-src data: blob:` are decisions [the security page](../security.md#content-security-policy) explains. A page's own `csp` export cannot widen anything this group looks for - `defineCsp` refuses those at build - so pages are not read.
+- **csp.** The policy audited is the one the app would send: `BORGO_CSP` where a file sets it, read through `cspSetting` (the function the render service reads it with), and `CSP_DEFAULT` where none does - audited too, so that the default cannot drift past its own linter. Its `style-src 'unsafe-inline'` and `img-src data: blob:` are decisions [the security page](../security.md#content-security-policy) explains. A page's `csp` export is read as text and never run: the origins written out are listed, one in clear text is a finding, and an export with no source written in it is said under `notChecked`. Importing the page to evaluate it was rejected: it runs the app's code.
 - **images.** `runtime.remote` as resolved: `http`, `*.` patterns, and hosts that are a private or loopback address or a name no public resolver answers. The front refuses a private address at fetch time whatever the pattern says, so these are medium: a pattern that cannot work, or one somebody expects to.
 - **versions.** Only declarations, see the table above.
 - **deps.** Audit has no vulnerability database and does not grow one. By default the group says `not checked: run with --deps`. With `--deps` it runs `bun audit --json` and `govulncheck -json ./...` where they are installed and folds what they answer into the report; a tool that is missing, fails or answers something unread is said, by name, under `notChecked`. Those tools talk to their registries on their own terms (package names and versions); audit itself sends nothing anywhere.
 
 ### A secret is never printed
 
-No finding carries a value. A finding about a value shows the file, the line, the variable's name where it has one, and a mask: the length, and the first two characters only of a value of sixteen or more. `sniffSecret` already returns the kind and the line and never the bytes. A test puts known secrets in a fixture and searches every output - text, JSON, the acceptance file - for them and for their first eight characters.
+No finding carries a value. A finding about a value shows the file, the line, the variable's name where it has one, and a mask: the class its length is in, and no character of the value (the first version showed two; a token's prefix is a guess's first step). `sniffSecret` already returns the kind and the line and never the bytes. A test puts known secrets in a fixture and searches every output - text, JSON, the acceptance file - for them and for their first eight characters.
 
 ### The report
 
@@ -72,7 +72,7 @@ Text in doctor's style; `--json` prints one object, version `1`:
 }
 ```
 
-Four severities: `high` (exposed now, or will be), `medium` (a protection off or weakened), `low` (worth a look), `info` (listed, never counted). Exit `0`, or `1` when a finding that is not accepted is at or above `--fail-on` (default `high`), or when the command cannot run.
+Four severities: `high` (exposed now, or will be), `medium` (a protection off or weakened), `low` (worth a look), `info` (listed, never counted). Exit `0`; `1` when a finding that is not accepted is at or above `--fail-on` (default `high`); `2` when the command could not run - the codes of `borgo openapi diff` and `borgo check`, so that CI can tell "unsafe" from "did not run" (the first version answered `1` for both).
 
 **Finding ids are not `BORGO_E` codes.** A code names a refusal: something borgo would not do. A finding is an observation about the app, there are forty of them, and `--only`, `--accept` and a person read `csp/script-unsafe-inline` better than a number; `borgo upgrade` names its steps the same way (`2.0/session-secret`). The command's own refusals have codes: `BORGO_E5002` and `BORGO_E5003`.
 
@@ -81,10 +81,10 @@ Four severities: `high` (exposed now, or will be), `medium` (a protection off or
 `borgo audit --accept <id>[@<file>] --reason "<text>"` writes `borgo-audit.json` in the app root, a file to commit, as `borgo upgrade --confirm` writes `borgo-upgrade.json` (and through the same `containedPath`, so nothing is written through a link):
 
 ```json
-{ "version": 1, "accepted": { "config/compose-port-public@docker-compose.yml": { "reason": "no proxy: the front is the public port", "date": "2026-12-27" } } }
+{ "version": 2, "salt": "<32 hex, random, the file's own>", "accepted": { "config/compose-port-public@docker-compose.yml": { "reason": "no proxy: the front is the public port", "date": "2026-12-27", "pins": ["<16 hex>"] } } }
 ```
 
-A finding with a file is accepted for that file only - `id@file`, never the id alone - so the acceptance of one place does not hide the next. A reason is required. An accepted finding stays in the report, marked, and out of the exit code.
+A finding with a file is accepted for that file only - `id@file`, never the id alone - so the acceptance of one place does not hide the next. And it is of what was found: each acceptance holds a pin per finding, `sha256(salt, id, file, evidence)` cut to 16 hex, where the evidence is text with no secret in it (the policy, the name, the image, the kind of token) and never a line number. A finding whose pin is not there is open again and says an acceptance was there. Where the evidence is a secret value, the pin takes one byte of `scrypt(value, salt)` and nothing else of it: enough to see 255 replaced secrets of 256, too little to confirm a guess - a committed file must not be an oracle for a short secret. Rejected: a full hash of the value (an offline oracle), and no binding to the value at all (a real key in place of an accepted test key would stay accepted). A reason is required. An accepted finding stays in the report, marked, and out of the exit code.
 
 ### Rejected
 

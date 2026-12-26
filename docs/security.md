@@ -515,10 +515,10 @@ A country is a fact about the visitor that the visitor must not be able to choos
 New in 2.0, [provisional](api-stability.md). `bunx borgo audit`, run in the app, reads what the app declares, commits and ships, and lists the mistakes it knows by name: a protection switched off in a file a production server reads, a secret committed or shipped to the browser, a policy written wide, a version below a floor. It is a linter for known mistakes, not a scanner - [what it does not find](#what-it-does-not-find) is as much a part of it as the list.
 
 ```bash
-bunx borgo audit                    # the findings, the worst first; exit 1 on a high one
+bunx borgo audit                    # the findings, the worst first; exit 1 on a high one, 2 when it cannot run
 bunx borgo audit --fail-on medium   # where the exit code's line is: high (default), medium or low
 bunx borgo audit --only csp,secrets # or --skip: the groups are config, secrets, csp, images, versions, deps
-bunx borgo audit --deps             # also asks bun audit and govulncheck for known vulnerabilities
+bunx borgo audit --deps             # also asks bun audit and govulncheck, which ask the network
 bunx borgo audit --env /etc/app/production.env   # an environment file kept outside the tree
 bunx borgo audit --json             # the report as one JSON object
 ```
@@ -540,7 +540,9 @@ Where [`borgo doctor`](dev-experience.md#borgo-doctor) asks the machine whether 
 | `config/origin-not-https` | medium | BORGO_ORIGIN is an http:// address that is not this machine |
 | `config/security-headers-off` | medium | BORGO_SECURITY_HEADERS drops the security headers and the policy |
 | `config/ws-no-origin` | medium | BORGO_WS_ALLOW_NO_ORIGIN admits every WebSocket caller that sends no Origin |
-| `config/metrics-open` | medium | BORGO_METRICS is on with no BORGO_METRICS_TOKEN |
+| `config/metrics-open` | medium | BORGO_METRICS is on and the same server is given no BORGO_METRICS_TOKEN |
+| `config/metrics-token-weak` | medium | BORGO_METRICS_TOKEN is shorter than 16 bytes, or a placeholder |
+| `config/trusted-proxies-wide` | medium | BORGO_TRUSTED_PROXIES trusts a range of more than 65,536 addresses in IPv4 (wider than /16), or more than 65,536 networks in IPv6 (wider than /48) |
 | `config/trusted-proxies-private` | low | BORGO_TRUSTED_PROXIES trusts every private address |
 | `config/compose-port-public` | low | the compose file publishes the app's port on every interface |
 | `secrets/client-bundle-value` | high | the value of a server variable is in a file of public/assets |
@@ -564,6 +566,7 @@ Where [`borgo doctor`](dev-experience.md#borgo-doctor) asks the machine whether 
 | `csp/script-host-wildcard` | low | scripts are allowed from every name under a domain |
 | `csp/wildcard-passive` | low | images, media or fonts are allowed from * or a whole scheme |
 | `csp/package-origins` | info | the origins a package adds to the policy, from packages.lock.json |
+| `csp/page-origins` | info | the origins a page or a layout adds to the policy of its pages, as far as its csp export is written out |
 | `images/remote-http` | medium | runtime.remote fetches pictures in clear text |
 | `images/remote-wildcard` | medium | runtime.remote allows every name under a domain |
 | `images/remote-private-host` | medium | runtime.remote names a host of a private network or this machine |
@@ -573,6 +576,7 @@ Where [`borgo doctor`](dev-experience.md#borgo-doctor) asks the machine whether 
 | `versions/borgo-major-behind` | medium | the app asks for a major of borgo-framework that no longer gets fixes |
 | `versions/borgo-halves-differ` | medium | package.json and go.mod name two different releases of borgo |
 | `versions/go-directive` | low | the go line of go.mod is below borgo's floor |
+| `versions/image-unpinned` | low | the Dockerfile builds from an image with no tag, with latest, or with a tag only a build argument says |
 | `deps/npm` | as the tool says | a known vulnerability of an npm dependency, as bun audit reports it (--deps) |
 | `deps/go` | as the tool says | a known vulnerability of a Go module, as govulncheck reports it (--deps) |
 
@@ -581,14 +585,17 @@ Four severities: **high** is exposed now or will be at the next deploy, **medium
 A few of the rules, where the line is not obvious:
 
 - **`SESSION_SECRET` absent is not a finding.** No file can show it - the key belongs on the host - and an app that uses sessions [refuses to start without it](#cookies-and-sessions). What is found is a key *written in a file* that is short or a placeholder.
-- **The policy audited is `BORGO_CSP`**, where a file sets it. Unset, the policy is [borgo's own](#content-security-policy), whose `style-src 'unsafe-inline'` and `img-src data: blob:` are explained above and are not findings. `'unsafe-inline'` in `script-src` beside a `{nonce}` or a hash is not one either: browsers ignore it there. [A page's own sources](#a-pages-own-sources) cannot hold what this group looks for - the build refuses them - so pages are not read.
-- **A server value in the bundle.** Every value of an environment file that reads as a secret - by its name, as a URL with a password, or as a long mixed string - is searched for in `public/assets/`, with the names of the secret variables: [the sentinel check](environment.md) CI runs on borgo, with your values. Run it after `borgo build`.
-- **Secrets in tracked files** are found by name and by shape: an environment file, a key file, a private key block, an AWS, GitHub, Slack or Stripe token - the lists [`borgo deploy push`](deploy.md#borgo-deploy-push) refuses by - and a variable named as a secret (`…SECRET`, `…TOKEN`, `…PASSWORD`, `…API_KEY`) given a long literal value in a configuration file. No file is judged by how random it looks.
-- **Ports of the compose file.** A service that is not the app, published on every interface, is high: a database answering the internet. The app's own port is low: with no proxy in front it is the design.
-- **Versions** are the ones the app declares and ships on - the Dockerfile's `golang:` and `oven/bun:` tags, the `go` line, the react `bun.lock` holds, the two halves of borgo - against the floors `borgo doctor` holds this machine to.
-- **`--deps` delegates.** borgo keeps no list of vulnerabilities. With the flag, `bun audit --json` and `govulncheck -json ./...` are run where installed and their findings folded in, with the severity each tool gives (for Go: high when the app calls the vulnerable code, medium when it only requires the module). Those tools send package names and versions to their registries; `borgo audit` itself sends nothing. A tool that is missing or does not answer is named under *not checked*.
+- **The policy audited is the one the app would send.** A value of `BORGO_CSP` in a file is read with the function the server reads it with: a switch word is the switch, a bare word the server refuses at start is said under *not checked*, anything else is the policy. With no file setting it, the policy is [borgo's own](#content-security-policy), and that one is audited too; its `style-src 'unsafe-inline'` and `img-src data: blob:` are explained above and are not findings. `'unsafe-inline'` in `script-src` beside a `{nonce}` or a hash is not one either: browsers ignore it there. [A page's own sources](#a-pages-own-sources) are read from the text of its `csp` export, never run: the origins written out there are listed (`csp/page-origins`), one fetched in clear text is a finding, and an export that is code with no source written in it is named under *not checked* - the build is what refuses `'unsafe-*'` and a bare wildcard there.
+- **A value given by reference** - `${NAME}`, `$NAME`, `${NAME:-default}` - is resolved from the same files where they set the name, and a default is read as the value a host that sets nothing runs on. Only a reference no file resolves is passed over, and each is listed under *not checked* with the variable it waits for. A `$` in single quotes, or one that names nothing, is a character.
+- **`/metrics`.** The token that counts is the one the same server is started with: the app's own environment files together, or one compose service with its `env_file`. A token given to another service guards nothing here, an empty one is unset, a short one is `config/metrics-token-weak`.
+- **Trusted proxies** are measured: `0.0.0.0/0`, `::/0` and the IPv4 range written in IPv6 are high; an IPv4 range wider than a /16 or an IPv6 one wider than a /48 is a finding that says how many addresses it is.
+- **A server value in the bundle.** Every value of an environment file that reads as a secret - by its name, as a URL with a password, or as a long mixed string - is searched for in `public/assets/`, with the names of the secret variables: [the sentinel check](environment.md) CI runs on borgo, with your values. Each value is looked for as it is and as base64, base64url, hex, URL-encoded and JSON-escaped text. A value cut in two, reversed, encrypted, or encoded inside a longer text is none of those, and passes. Run it after `borgo build`.
+- **Secrets in tracked files** are found by name and by shape: an environment file, a key file, a private key block, an AWS, GitHub, Slack or Stripe token - the lists [`borgo deploy push`](deploy.md#borgo-deploy-push) refuses by - and a variable named as a secret (`…SECRET`, `…TOKEN`, `…PASSWORD`, `…API_KEY`) given a long literal value in a configuration file. No file is judged by how random it looks. Every line of a file that holds a token is a finding, up to five a file, with the count of the rest. The first MiB of a file is read, the first 20,000 tracked files, for 20 seconds at most, and a link is never followed: each of those limits, when it cuts something, says what under *not checked*.
+- **Ports of the compose file.** A service that is not the app, published on every interface, is high: a database answering the internet. The app's own port is low: with no proxy in front it is the design. The files a compose file names - `include`, `extends.file`, `env_file` - are read too when they are inside the app's folder; one outside it, or one only the host can name, is listed under *not checked*.
+- **Versions** are the ones the app declares and ships on - the Dockerfile's `golang:` and `oven/bun:` tags, the `go` line, the react `bun.lock` holds, the two halves of borgo - against the floors `borgo doctor` holds this machine to. An image with no tag, with `latest`, or with a tag only a build argument gives is `versions/image-unpinned`: nothing below it can be read.
+- **`--deps` delegates.** borgo keeps no list of vulnerabilities. With the flag, `bun audit --json` and `govulncheck -json ./...` are run where installed and their findings folded in, with the severity each tool gives (for Go: high when the app calls the vulnerable code, medium when it only requires the module). **What leaves the machine, said before it does:** `bun audit` sends the names and versions of the installed npm packages to the npm registry (or the one `bunfig.toml` names); `govulncheck` asks `vuln.go.dev` for the entries of the Go modules the app requires, by module path. `borgo audit` itself sends nothing - no source, no path, no name of the app - and prints this notice on stderr before it starts them. A tool that is missing, that ends with an error, or whose answer is not the shape this reads is named under *not checked*, and is never a clean answer.
 
-**A secret is never printed.** A finding shows the file, the line, the variable's name and a mask - the length, and the first two characters of a value of sixteen or more - in the text and in the JSON alike.
+**A secret is never printed.** A finding shows the file, the line, the variable's name and the class its length is in (`(16 to 31 characters)`) - no character of the value - in the text and in the JSON alike. A name, a path or a tool's answer is printed as printable ASCII: a control character, an escape or a mark that turns the direction of the line is a `?`. A path given with `--env` is printed as it was typed.
 
 ### The report as JSON
 
@@ -614,7 +621,7 @@ A few of the rules, where the line is not obvious:
 }
 ```
 
-The exit code is `0`, or `1` when a finding that is not accepted is at or above `--fail-on`, and `1` when the command cannot run: outside an app ([BORGO_E5002](errors.md#borgo_e5002)), or with a `borgo-audit.json` it cannot read ([BORGO_E5003](errors.md#borgo_e5003)) - then the object is `{ version, ok: false, error, code }`.
+The exit code is `0`; `1` when a finding that is not accepted is at or above `--fail-on`; and `2` when the command could not run - a flag it does not know, a folder that is not an app or an `--env` file it cannot read ([BORGO_E5002](errors.md#borgo_e5002)), a `borgo-audit.json` it cannot read ([BORGO_E5003](errors.md#borgo_e5003)) - then the object is `{ version, ok: false, error, code }`. CI can tell "unsafe" from "did not run", as with [`borgo openapi diff`](typed-bridge.md#comparing-two-documents-borgo-openapi-diff). A finding may carry `changed: true`: an acceptance is written for its id and file, and it is of something else.
 
 ### Accepting a finding
 
@@ -628,24 +635,30 @@ That writes `borgo-audit.json` in the app's root, a file to commit, as `borgo up
 
 ```json
 {
-  "version": 1,
+  "version": 2,
+  "salt": "9f2c61d0a4b7e3185c0d2e6f7a8b9c01",
   "accepted": {
-    "config/compose-port-public@docker-compose.yml": { "reason": "no proxy: the front is the public port", "date": "2026-12-27" }
+    "config/compose-port-public@docker-compose.yml": {"reason":"no proxy: the front is the public port","date":"2026-12-27","pins":["5d0c9a1b7e3f2a64"]}
   }
 }
 ```
 
-A finding with a file is accepted for that file - `id@file`, as the report prints them - so accepting one place does not hide the next. The reason is required, and an entry without one accepts nothing. An accepted finding stays in the report, marked with its reason, and out of the exit code. In CI: `bunx borgo audit --fail-on medium` after the build.
+A finding with a file is accepted for that file - `id@file`, as the report prints them - so accepting one place does not hide the next. The reason is required. An accepted finding stays in the report, marked with its reason, and out of the exit code. In CI: `bunx borgo audit --fail-on medium` after the build.
+
+**An acceptance is of what was found, not of the id.** Each carries a pin for every finding it accepted: a short hash of the finding's evidence - the policy as written, the variable's name, the image, the kind of token, never a line number - under the file's own random salt. A policy that changes after it was accepted, a second token in the same file, another weak secret in place of the accepted one: each is open again, with a message that says an acceptance was there, and `--accept` once more accepts it as it now is. A line that only moves stays accepted.
+
+**The file holds nothing of a secret, and cannot be used to test guesses of one.** Where the evidence is a secret value, the pin takes one byte of a salted scrypt of it and nothing else: whoever reads the committed file can rule out 255 guesses of 256 and can confirm none. The cost is that one replaced secret in 256 goes unseen. A file of another shape - an older one, a hand-edited one - is refused whole ([BORGO_E5003](errors.md#borgo_e5003), exit 2).
 
 ### What it does not find
 
 - **Anything in your code.** An injection, a missing authorization check, a loader that returns too much: nothing reads `pages/` or `api/`. [`borgo routes`](dev-experience.md#borgo-routes) shows which routes are guarded; the rest is review and tests.
 - **The environment of the running server.** Only files are read. A variable set in a unit file, a platform's dashboard or a shell is invisible unless it is in a file given with `--env`.
-- **A secret of a shape it does not know**, in a file whose name says nothing: a password in a source file, a token with no known prefix under an innocent name, a value that contains a `$`. And nothing of git's history: a secret removed in a later commit is still published.
+- **A secret of a shape it does not know**, in a file whose name says nothing: a password in a source file, a token with no known prefix under an innocent name, a value the host gives by reference. And nothing of git's history: a secret removed in a later commit is still published.
 - **Vulnerable dependencies, without `--deps`**; with it, what `bun audit` and `govulncheck` know, and nothing about the base image.
 - **Whether a version is still supported upstream.** The floors are borgo's; Go's and Bun's own end-of-life dates need the network.
 - **The proxy in front**: TLS, its headers, its limits. borgo reads no TLS key, so there is no key file to check.
-- **A page's or a package's additions to the policy** beyond listing a package's origins from the lock.
+- **A page's or a package's additions to the policy** beyond listing the origins: a package's from the lock, a page's from the text of its `csp` export. A policy a page builds in code is not read, and neither is one a proxy adds or replaces.
+- **A server value in the bundle that was transformed**: split across strings, reversed, encrypted, compressed, or encoded as part of a longer text.
 
 A clean run is "none of the mistakes on this list", and no more.
 

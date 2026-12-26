@@ -439,12 +439,12 @@ Run these through Bun (`bun run dev`) or directly (`bunx borgo dev`).
 | `borgo migrate status`, `borgo migrate up` | asks the app's own binary about its migrations, and applies them — see [migrations](migrate.md) |
 | `borgo check` | reads a production build as a crawler and a phone read it; exit 1 on what a release should not ship — see [testing](testing.md) |
 | `borgo doctor` | environment diagnosis, exit 1 on any failing check that is not informational |
-| `borgo audit` | new in 2.0, provisional: reads what the app declares, commits and ships for the mistakes it knows by name - a protection off, a secret committed or in the bundle, a wide policy, a version below a floor; exit 1 on a high finding, `--fail-on`, `--only`, `--deps`, `--accept` — see [borgo audit](security.md#borgo-audit) |
+| `borgo audit` | new in 2.0, provisional: reads what the app declares, commits and ships for the mistakes it knows by name - a protection off, a secret committed or in the bundle, a wide policy, a version below a floor; exit 1 on a high finding and 2 when it could not run, `--fail-on`, `--only`, `--deps`, `--accept` — see [borgo audit](security.md#borgo-audit) |
 | `borgo docs [words]` | prints where the docs of the installed version are and lists the pages; with words, the headings that hold them, by file and line — see [the docs on disk](#the-docs-on-disk) |
 | `borgo routes` | prints the pages, the Go routes and the client entries with how each is served, guarded and what it ships; `--json` for the report — see [borgo routes](#borgo-routes) |
 | `borgo packages`, `borgo packages accept` | says what the listed packages add that `packages.lock.json` has not accepted; `accept` writes the file — see [packages](packages.md#what-the-app-accepts) |
 | `borgo openapi` | prints an OpenAPI 3.1 document of the Go routes, from what borgogen recorded; `--out <file>` to write it — see [borgo openapi](typed-bridge.md#an-openapi-document-borgo-openapi) |
-| `borgo openapi diff <old> [<new>]` | new in 2.0, provisional: compares two OpenAPI documents for a client of the first, each change breaking, non-breaking or not judged; exit 1 on a break — see [borgo openapi diff](typed-bridge.md#comparing-two-documents-borgo-openapi-diff) |
+| `borgo openapi diff <old> [<new>]` | new in 2.0, provisional: compares two OpenAPI documents for a client of the first, each change breaking, non-breaking or not judged; exit 1 on a break and 2 when a document cannot be read — see [borgo openapi diff](typed-bridge.md#comparing-two-documents-borgo-openapi-diff) |
 | `borgo upgrade` | prints what a release asks of this app, by file and line; `--write` makes the mechanical edits, `--check` exits 1 while anything is pending — see [borgo upgrade](#borgo-upgrade) |
 | `borgo mcp` | the app answering an editor or an agent over stdio: routes, the dev errors, doctor, check, the docs, the upgrade plan — see [borgo mcp](#borgo-mcp) |
 
@@ -458,6 +458,8 @@ Flags:
 | `--debug` | `dev`, `build`, `start`, `export`, `doctor` | print the stack and the cause chain behind a build failure instead of the one-line report |
 | `--force` | `deploy init`, `pwa init` | overwrite an existing generated file |
 | `-h`, `--help`, `-v`, `--version` | — | print the banner and exit 0 |
+
+**Exit codes of the commands a pipeline gates on.** `borgo audit`, `borgo openapi diff` and [`borgo check`](testing.md) keep two failures apart: `1` is the answer "no" - a finding from `--fail-on` up, a breaking change, a page a release should not ship - and `2` is "the command could not run": a flag it does not know, a folder that is not an app, a file it was told to read and cannot. A job that treats both as red is right; one that wants to tell "unsafe" from "did not run" can. `borgo migrate` exits `2` for a usage it does not know in the same way. `borgo doctor`, `borgo upgrade --check` and `borgo i18n check` have the one code, `1`.
 
 `borgo build --json`, new in 2.0, prints one JSON object on stdout in place of the table; the banner, the table and every warning go to stderr, and the exit code is what it always was - `0` for a build that finished, `1` for one that did not:
 

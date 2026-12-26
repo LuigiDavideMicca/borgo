@@ -9,7 +9,11 @@ import {
   AUDIT_REPORT_VERSION,
   auditCommand,
   auditCsp,
+  encodedForms,
+  expandReferences,
   maskSecret,
+  prefixBits,
+  safe,
   parseEnvFile,
   publishedPorts,
   realAuditEnv,
@@ -20,6 +24,7 @@ import {
 import { version as BORGO_VERSION } from "../src/colors";
 import { unknownArg } from "../src/deploy";
 import { FLOORS } from "../src/doctor";
+import { CSP_DEFAULT } from "../src/util";
 
 const dirs: string[] = [];
 afterAll(() => {
@@ -67,7 +72,7 @@ function badApp(): Fixture {
   const files: Record<string, string> = {
     "package.json": JSON.stringify({ name: "bad", dependencies: { "borgo-framework": "^0.30.0", react: "^18.2.0", "react-dom": "^18.2.0" } }),
     "go.mod": "module bad\n\ngo 1.21\n\nrequire github.com/LuigiDavideMicca/borgo v0.29.0\n",
-    Dockerfile: "FROM golang:1.21 AS build\nCOPY --from=oven/bun:1.1 /usr/local/bin/bun /usr/local/bin/bun\nFROM oven/bun:1.1-slim\n",
+    Dockerfile: "FROM alpine AS tools\nFROM golang:1.21 AS build\nCOPY --from=oven/bun:1.1 /usr/local/bin/bun /usr/local/bin/bun\nFROM oven/bun:1.1-slim\n",
     ".env": `API_TOKEN=${SECRETS.github}\n`,
     ".env.production": [
       `SESSION_SECRET=${SECRETS.weakSession}`,
@@ -84,7 +89,8 @@ function badApp(): Fixture {
       `DATABASE_URL=postgres://app:${SECRETS.dbPassword}@db.internal/app`,
       "",
     ].join("\n"),
-    ".env.local": "BORGO_CSP=0\n",
+    ".env.local": "BORGO_CSP=0\nBORGO_TRUSTED_PROXIES=10.0.0.0/8\n",
+    "pages/index.tsx": 'import { defineCsp } from "borgo-framework";\n\nexport const csp = defineCsp({ "img-src": ["http://img.example.org"] });\n\nexport default () => null;\n',
     "docker-compose.yml": [
       "services:",
       "  app:",
@@ -95,6 +101,7 @@ function badApp(): Fixture {
       "      BORGO_TRUSTED_PROXIES: private",
       `      SESSION_SECRET: ${SECRETS.shortSession}`,
       "      BORGO_CSP: \"img-src 'self'\"",
+      "      BORGO_METRICS_TOKEN: abc123",
       "  db:",
       "    image: postgres:17",
       "    ports:",
@@ -125,7 +132,7 @@ function cleanApp(): Fixture {
   const files: Record<string, string> = {
     "package.json": JSON.stringify({ name: "clean", engines: { bun: `>=${FLOORS.bun}` }, dependencies: { "borgo-framework": `^${BORGO_VERSION}`, react: `^${FLOORS.react}`, "react-dom": `^${FLOORS.react}` } }),
     "go.mod": `module clean\n\ngo ${FLOORS.go}\n\nrequire github.com/LuigiDavideMicca/borgo v${major}.${minor}.0\n`,
-    Dockerfile: `FROM golang:${FLOORS.go.split(".").slice(0, 2).join(".")} AS build\nCOPY --from=oven/bun:${FLOORS.bun.split(".").slice(0, 2).join(".")} /usr/local/bin/bun /usr/local/bin/bun\nFROM gcr.io/distroless/base\n`,
+    Dockerfile: `FROM golang:${FLOORS.go.split(".").slice(0, 2).join(".")} AS build\nCOPY --from=oven/bun:${FLOORS.bun.split(".").slice(0, 2).join(".")} /usr/local/bin/bun /usr/local/bin/bun\nFROM gcr.io/distroless/base-debian12:nonroot\n`,
     ".gitignore": ".env\n.env.*\n!.env.example\nnode_modules\n",
     ".env": `SESSION_SECRET=${strong}\nDB_PATH=app.db\n`,
     ".env.example": "PORT=3000\n# SESSION_SECRET=use-a-long-random-string\nSESSION_SECRET=use-a-long-random-string-of-48-bytes\nAPI_TOKEN=<your token>\n",
@@ -191,7 +198,13 @@ describe("an app with every mistake", () => {
     const at = (id: string) => findings.filter((f) => f.id === id).map((f) => `${f.file}:${f.line}`);
     expect(at("config/dev-switch")).toEqual([".env.production:2"]);
     expect(at("config/session-secret-weak")).toEqual([".env.production:1", "docker-compose.yml:8"]);
-    expect(at("config/compose-service-public")).toEqual(["docker-compose.yml:13"]);
+    expect(at("config/compose-service-public")).toEqual(["docker-compose.yml:14"]);
+    expect(at("config/metrics-open")).toEqual([".env.production:8"]);
+    expect(at("config/metrics-token-weak")).toEqual(["docker-compose.yml:10"]);
+    expect(at("config/trusted-proxies-all")).toEqual([".env.production:6"]);
+    expect(at("config/trusted-proxies-wide")).toEqual([".env.local:2"]);
+    expect(at("csp/page-origins")).toEqual(["pages/index.tsx:3"]);
+    expect(at("versions/image-unpinned")).toEqual(["Dockerfile:1"]);
     expect(at("config/compose-port-public")).toEqual(["docker-compose.yml:5"]);
     expect(at("secrets/token-in-file")).toContain("notes.md:3");
     expect(at("secrets/token-in-file")).toContain("deploy/keys.txt:2");
@@ -218,8 +231,9 @@ describe("an app with every mistake", () => {
     for (const [name, secret] of Object.entries(SECRETS)) {
       const body = name === "key" ? secret.split("\n")[1]! : secret;
       expect(all.includes(body)).toBe(false);
-      // nor its beginning, past the two characters a mask shows
+      // nor its beginning: a mask shows none of it
       if (body.length >= 12) expect(all.includes(body.slice(0, 8))).toBe(false);
+      if (body.length >= 16) expect(all.includes(body.slice(0, 5))).toBe(false);
       expect(all.includes(body.slice(-6))).toBe(false);
     }
   });
@@ -247,7 +261,7 @@ describe("an app with every mistake", () => {
     expect([...new Set(only.findings.map((f) => f.group))].sort()).toEqual(["csp", "images"]);
     const skip = JSON.parse((await command(fixture, ["--skip", "csp", "--skip", "secrets", "--json"])).out) as AuditReport;
     expect([...new Set(skip.findings.map((f) => f.group))].sort()).toEqual(["config", "images", "versions"]);
-    expect((await command(fixture, ["--only", "nope"])).code).toBe(1);
+    expect((await command(fixture, ["--only", "nope"])).code).toBe(2);
   });
 
   test("--fail-on moves the line: the low findings of one group alone", async () => {
@@ -257,7 +271,7 @@ describe("an app with every mistake", () => {
     // medium findings, and the line is at high
     expect(images.code).toBe(0);
     expect((await command(fixture, ["--only", "images", "--fail-on", "medium"])).code).toBe(1);
-    expect((await command(fixture, ["--fail-on", "terrible"])).code).toBe(1);
+    expect((await command(fixture, ["--fail-on", "terrible"])).code).toBe(2);
   });
 });
 
@@ -267,7 +281,13 @@ describe("an app with none", () => {
   test("zero findings, exit 0, and what was not checked is said", async () => {
     const { findings, notChecked } = await runAudit(envOf(fixture), {});
     expect(findings).toEqual([]);
-    expect(notChecked).toEqual([{ group: "deps", what: "known vulnerabilities of the dependencies", why: "not checked: run with --deps, which asks bun audit and govulncheck" }]);
+    // what the host gives by reference is said, and is not a finding
+    expect(notChecked.map((n) => `${n.group}: ${n.what}`)).toEqual([
+      "config: BORGO_METRICS_TOKEN in .env.production",
+      "config: POSTGRES_PASSWORD in docker-compose.yml",
+      "deps: known vulnerabilities of the dependencies",
+    ]);
+    expect(notChecked[0]!.why).toContain("METRICS_TOKEN");
     const text = await command(fixture, []);
     expect(text.code).toBe(0);
     expect(text.out).toContain("not checked: run with --deps");
@@ -291,7 +311,7 @@ describe("an app with none", () => {
   test("outside an app the command refuses, with its code", async () => {
     const nowhere = app({ "readme.txt": "x" }, []);
     const r = await command(nowhere, []);
-    expect(r.code).toBe(1);
+    expect(r.code).toBe(2);
     expect(r.err).toContain("BORGO_E5002");
     const json = await command(nowhere, ["--json"]);
     expect(JSON.parse(json.out)).toMatchObject({ version: 1, ok: false, code: "BORGO_E5002" });
@@ -304,9 +324,11 @@ describe("accepting a finding", () => {
     expect((await command(fixture, [])).code).toBe(1);
     const accept = await command(fixture, ["--accept", "config/csrf-off@.env.production", "--reason", "an api for machines only, no cookie", "--json"]);
     expect(accept.code).toBe(0);
-    expect(JSON.parse(readFileSync(join(fixture.root, AUDIT_FILE), "utf8"))).toEqual({
-      version: 1,
-      accepted: { "config/csrf-off@.env.production": { reason: "an api for machines only, no cookie", date: "2026-12-27" } },
+    const written = JSON.parse(readFileSync(join(fixture.root, AUDIT_FILE), "utf8"));
+    expect(written).toEqual({
+      version: 2,
+      salt: expect.stringMatching(/^[0-9a-f]{32}$/),
+      accepted: { "config/csrf-off@.env.production": { reason: "an api for machines only, no cookie", date: "2026-12-27", pins: [expect.stringMatching(/^[0-9a-f]{16}$/)] } },
     });
     const report = JSON.parse(accept.out) as AuditReport;
     expect(report.ok).toBe(true);
@@ -327,7 +349,7 @@ describe("accepting a finding", () => {
     expect((await command(fixture, ["--accept", "config/csrf-off@.env.production", "--reason", "known"])).code).toBe(1);
     // the id alone does not name a finding that has a file
     const bare = await command(fixture, ["--accept", "config/csrf-off", "--reason", "known"]);
-    expect(bare.code).toBe(1);
+    expect(bare.code).toBe(2);
     expect(bare.err).toContain("BORGO_E5003");
   });
 
@@ -340,17 +362,14 @@ describe("accepting a finding", () => {
       ["--accept", "config/csrf-off@../outside", "--reason", "x"],
     ]) {
       const r = await command(fixture, argv);
-      expect(r.code).toBe(1);
+      expect(r.code).toBe(2);
       expect(r.err).toContain("BORGO_E5003");
       expect(existsSync(join(fixture.root, AUDIT_FILE))).toBe(false);
     }
     writeFileSync(join(fixture.root, AUDIT_FILE), "{ not json");
     const broken = await command(fixture, []);
-    expect(broken.code).toBe(1);
+    expect(broken.code).toBe(2);
     expect(broken.err).toContain("BORGO_E5003");
-    // an entry without a reason accepts nothing
-    writeFileSync(join(fixture.root, AUDIT_FILE), JSON.stringify({ version: 1, accepted: { "config/csrf-off@.env.production": { reason: "" } } }));
-    expect((await command(fixture, [])).code).toBe(1);
   });
 });
 
@@ -362,6 +381,7 @@ describe("--deps", () => {
   });
   const goAnswer = [
     { config: { protocol_version: "v1.0.0" } },
+    { SBOM: { go_version: "go1.27.5", modules: [] } },
     { osv: { id: "GO-2025-0001", summary: "Request smuggling in net/http" } },
     { finding: { osv: "GO-2025-0001", fixed_version: "v1.27.6", trace: [{ module: "stdlib", version: "v1.27.5", package: "net/http", function: "ReadRequest" }] } },
     { finding: { osv: "GO-2025-0001", fixed_version: "v1.27.6", trace: [{ module: "stdlib", version: "v1.27.5", package: "net/http" }] } },
@@ -376,7 +396,7 @@ describe("--deps", () => {
       which: (cmd) => `/usr/bin/${cmd}`,
       exec: (cmd) => {
         calls.push(cmd);
-        return cmd[0] === "bun" ? { code: 1, out: bunAnswer } : { code: 3, out: goAnswer };
+        return cmd[0] === "bun" ? { code: 1, out: bunAnswer } : { code: 0, out: goAnswer };
       },
     };
     const { findings, notChecked } = await runAudit(envOf(fixture, env), { deps: true });
@@ -384,7 +404,7 @@ describe("--deps", () => {
       ["bun", "audit", "--json"],
       ["govulncheck", "-json", "./..."],
     ]);
-    expect(notChecked).toEqual([]);
+    expect(notChecked.filter((n) => n.group === "deps")).toEqual([]);
     expect(findings.map((f) => `${f.id} ${f.severity} ${f.message}`)).toEqual([
       "deps/npm high lodash <4.17.21: Prototype Pollution in lodash (https://github.com/advisories/GHSA-xxxx)",
       "deps/go high GO-2025-0001 in stdlib v1.27.5, in code the app calls (net/http.ReadRequest): Request smuggling in net/http",
@@ -397,11 +417,12 @@ describe("--deps", () => {
   test("a tool that is missing, or answers what is not read, is said by name and nothing is found for it", async () => {
     const missing = await runAudit(envOf(fixture), { deps: true });
     expect(missing.findings).toEqual([]);
-    expect(missing.notChecked.map((n) => n.what)).toEqual(["npm dependencies (bun audit)", "Go modules (govulncheck)"]);
-    expect(missing.notChecked[1]!.why).toContain("govulncheck is not installed");
+    const deps = (r: { notChecked: { group: string; what: string; why: string }[] }) => r.notChecked.filter((n) => n.group === "deps");
+    expect(deps(missing).map((n) => n.what)).toEqual(["npm dependencies (bun audit)", "Go modules (govulncheck)"]);
+    expect(deps(missing)[1]!.why).toContain("govulncheck is not installed");
     const odd = await runAudit(envOf(fixture, { which: (cmd) => cmd, exec: () => ({ code: 1, out: "error: could not reach the registry" }) }), { deps: true });
     expect(odd.findings).toEqual([]);
-    expect(odd.notChecked.map((n) => n.what)).toEqual(["npm dependencies (bun audit)", "Go modules (govulncheck)"]);
+    expect(deps(odd).map((n) => n.what)).toEqual(["npm dependencies (bun audit)", "Go modules (govulncheck)"]);
   });
 
   test("without go.mod, govulncheck is not asked", async () => {
@@ -413,10 +434,13 @@ describe("--deps", () => {
 });
 
 describe("the pieces", () => {
-  test("a mask shows a length, and two characters of a long value only", () => {
-    expect(maskSecret("abc")).toBe("(3 characters)");
-    expect(maskSecret("abcdefghijklmno")).toBe("(15 characters)");
-    expect(maskSecret("abcdefghijklmnop")).toBe("ab… (16 characters)");
+  test("a mask is the class of a length, and no character of the value", () => {
+    expect(maskSecret("abc")).toBe("(under 16 characters)");
+    expect(maskSecret("abcdefghijklmno")).toBe("(under 16 characters)");
+    expect(maskSecret("abcdefghijklmnop")).toBe("(16 to 31 characters)");
+    expect(maskSecret("q".repeat(32))).toBe("(32 to 63 characters)");
+    expect(maskSecret("q".repeat(64))).toBe("(64 characters or more)");
+    for (const value of ["Zq", "Zq7!xK2mW9pL4vB8", "Zq".repeat(40)]) expect(maskSecret(value)).not.toMatch(/[Zq]/);
   });
 
   test("an environment file: quotes, export, comments, and the line of each", () => {
@@ -470,8 +494,8 @@ describe("the pieces", () => {
 
   test("the flags are ones the command knows", async () => {
     const fixture = cleanApp();
-    expect((await command(fixture, ["--nope"])).code).toBe(1);
-    expect((await command(fixture, ["extra"])).code).toBe(1);
+    expect((await command(fixture, ["--nope"])).code).toBe(2);
+    expect((await command(fixture, ["extra"])).code).toBe(2);
     expect((await command(fixture, ["--help"])).code).toBe(0);
     // cli.ts hands every argument to the command itself
     expect(unknownArg("audit", ["--fail-on", "low"])).toBeNull();
@@ -482,7 +506,596 @@ describe("the pieces", () => {
     const outside = app({ "prod.env": "BORGO_DEV=true\n" }, []);
     const r = await command(fixture, ["--env", join(outside.root, "prod.env"), "--json"]);
     expect(r.code).toBe(1);
-    expect((JSON.parse(r.out) as AuditReport).findings.map((f) => f.id)).toEqual(["config/dev-switch"]);
-    expect((await command(fixture, ["--env", join(outside.root, "missing.env")])).code).toBe(1);
+    const found = (JSON.parse(r.out) as AuditReport).findings;
+    expect(found.map((f) => f.id)).toEqual(["config/dev-switch"]);
+    // the path is the one typed, with nothing put in front of it
+    expect(found[0]!.file).toBe(join(outside.root, "prod.env").replaceAll("\\", "/"));
+    const missing = await command(fixture, ["--env", "elsewhere/missing.env"]);
+    expect(missing.code).toBe(2);
+    expect(missing.err).toContain("--env elsewhere/missing.env cannot be read");
+    expect(missing.err).not.toContain(fixture.root);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// what a clean run must not be wrong about
+
+const pkg = JSON.stringify({ name: "a", dependencies: { "borgo-framework": `^${BORGO_VERSION}` } });
+const small = (files: Record<string, string>, tracked: string[] = ["package.json"]) => app({ "package.json": pkg, ...files }, tracked, [".env", ".env.production", ".env.local"]);
+const ids = async (fixture: Fixture, more: Partial<AuditEnv> = {}, options: Parameters<typeof runAudit>[1] = {}) => {
+  const r = await runAudit(envOf(fixture, more), options);
+  return { ids: r.findings.map((f) => f.id).sort(), findings: r.findings, notChecked: r.notChecked.filter((n) => n.group !== "deps") };
+};
+
+describe("a value given by reference", () => {
+  test("a reference the files resolve is read as what it resolves to", async () => {
+    const r = await ids(small({ ".env": `WEAK=${SECRETS.weakSession}\n`, ".env.production": "SESSION_SECRET=${WEAK}\n" }));
+    expect(r.ids).toEqual(["config/session-secret-weak"]);
+    expect(r.notChecked.filter((n) => n.group === "config")).toEqual([]);
+  });
+
+  test("a default is what a host that sets nothing runs on", async () => {
+    const r = await ids(small({ ".env.production": `SESSION_SECRET=\${HOST_SECRET:-${SECRETS.weakSession}}\n` }));
+    expect(r.ids).toEqual(["config/session-secret-weak"]);
+  });
+
+  test("only a reference no file resolves is passed over, and it is said by name", async () => {
+    const r = await ids(small({ ".env.production": "SESSION_SECRET=${HOST_SECRET}\nBORGO_CSP=$HOST_CSP\nPLAIN=${OTHER}\n" }));
+    expect(r.ids).toEqual([]);
+    expect(r.notChecked.filter((n) => n.group === "config")).toEqual([
+      { group: "config", what: "SESSION_SECRET, BORGO_CSP in .env.production", why: "given by a reference (HOST_SECRET, HOST_CSP) that no file here sets: what the host gives is not read" },
+    ]);
+  });
+
+  test("a $ in single quotes, or one that names nothing, is a character of the value", async () => {
+    // weak, and with a $ in it: read, where a value with a $ used to be skipped whole
+    expect((await ids(small({ ".env.production": "SESSION_SECRET='pa$$word'\n" }))).ids).toEqual(["config/session-secret-weak"]);
+    expect((await ids(small({ ".env.production": "SESSION_SECRET=short$\n" }))).ids).toEqual(["config/session-secret-weak"]);
+    expect((await ids(small({ ".env.production": "SESSION_SECRET=a$$b\n" }))).ids).toEqual(["config/session-secret-weak"]);
+  });
+
+  test("the grammar: braces, bare names, defaults, $$, and what stays unknown", () => {
+    const known: Record<string, string> = { A: "one", B: "${A}-two", EMPTY: "" };
+    const lookup = (name: string) => known[name];
+    expect(expandReferences("x-${A}-$A", lookup)).toEqual({ value: "x-one-one", unresolved: [] });
+    expect(expandReferences("${B}", lookup)).toEqual({ value: "one-two", unresolved: [] });
+    expect(expandReferences("${NONE:-fallback} ${EMPTY:-f2} ${EMPTY-f3} ${A:-f4}", lookup)).toEqual({ value: "fallback f2  one", unresolved: [] });
+    expect(expandReferences("cost: $$5 and ${NONE}", lookup)).toEqual({ value: "cost: $5 and ${NONE}", unresolved: ["NONE"] });
+    expect(expandReferences("${A:?must} ${NONE:?must} ${A:+other}", lookup).unresolved).toEqual(["NONE", "A"]);
+    // a variable that names itself ends
+    expect(expandReferences("${LOOP}", (name) => (name === "LOOP" ? "${LOOP}" : undefined)).unresolved).toEqual(["LOOP"]);
+  });
+});
+
+describe("secrets in tracked files and in the bundle", () => {
+  const token = (n: number) => "gh" + "p_" + String(n).repeat(36).slice(0, 36);
+
+  test("every line that holds a token is a finding, up to five, and the rest is counted", async () => {
+    const text = [1, 2, 3, 4, 5, 6, 7].map((n) => `token ${n}: ${token(n)}`).join("\n");
+    const r = await ids(small({ "notes.txt": `${text}\n`, "one.txt": `x\n${token(8)}\n` }, ["package.json", "notes.txt", "one.txt"]), {}, { only: ["secrets"] });
+    const hits = r.findings.filter((f) => f.id === "secrets/token-in-file");
+    expect(hits.map((f) => `${f.file}:${f.line}`)).toEqual(["notes.txt:1", "notes.txt:2", "notes.txt:3", "notes.txt:4", "notes.txt:5", "one.txt:2"]);
+    expect(hits[4]!.message).toContain("and 2 more in this file");
+    expect(hits[5]!.message).not.toContain("more in this file");
+  });
+
+  test("a file past the first MiB is named as cut", async () => {
+    const r = await ids(small({ "big.txt": "a line\n".repeat(160_000), "small.txt": "x\n" }, ["package.json", "big.txt", "small.txt"]), {}, { only: ["secrets"] });
+    expect(r.notChecked.map((n) => n.what)).toContain("1 tracked file past the first MiB: big.txt");
+  });
+
+  test("a server value is found in the bundle as base64, base64url, hex, URL-encoded and JSON-escaped text", async () => {
+    const value = '~~~Kp7?"x/Yw+3\\nR9~zQ4&vT1=mE8';
+    const forms = encodedForms(value);
+    expect(forms.map((f) => f.form)).toEqual(["", "base64", "base64url", "hex", "hex", "URL-encoded", "JSON-escaped"]);
+    expect(new Set(forms.map((f) => f.text)).size).toBe(7);
+    for (const { form, text } of forms) {
+      const fixture = small({ ".env": `API_SECRET='${value}'\n`, "public/assets/app.js": `var a="${form === "" || form === "JSON-escaped" ? "x" : ""}";\nvar b=\`${text.replaceAll("\\", "\\\\")}\`;` });
+      if (form === "") continue;
+      // the JSON-escaped form is what a bundler writes into a string
+      if (form === "JSON-escaped") writeFileSync(join(fixture.root, "public/assets/app.js"), `var a="x";\nvar b="${text}";`);
+      const r = await ids(fixture, {}, { only: ["secrets"] });
+      expect(r.findings.map((f) => `${f.id} ${f.file}:${f.line}`)).toEqual(["secrets/client-bundle-value public/assets/app.js:2"]);
+      expect(r.findings[0]!.message).toContain(`written as ${form}`);
+      expect(r.findings[0]!.message).not.toContain(text.slice(0, 6));
+    }
+    // and the value cut in two is not found: the docs say so
+    const split = small({ ".env": `API_SECRET='${value}'\n`, "public/assets/app.js": `var b="${value.slice(0, 10)}"+"x"` });
+    expect((await ids(split, {}, { only: ["secrets"] })).ids).toEqual([]);
+  });
+});
+
+describe("the policy the app would send", () => {
+  test("with no BORGO_CSP it is borgo's own, read by the function the server reads it with, and it has no finding", async () => {
+    expect(auditCsp(CSP_DEFAULT)).toEqual([]);
+    expect((await ids(small({}), {}, { only: ["csp"] })).ids).toEqual([]);
+    expect((await ids(small({ ".env.production": "BORGO_CSP=true\n" }), {}, { only: ["csp"] })).ids).toEqual([]);
+    expect((await ids(small({ ".env.production": "BORGO_CSP=false\n" }), {}, { only: ["csp"] })).ids).toEqual(["csp/off"]);
+  });
+
+  test("a value the server refuses at start is said, not read as a policy", async () => {
+    const r = await ids(small({ ".env.production": "BORGO_CSP=flase\n" }), {}, { only: ["csp"] });
+    expect(r.ids).toEqual([]);
+    expect(r.notChecked.map((n) => n.what)).toEqual(["BORGO_CSP in .env.production"]);
+  });
+
+  test("a page's csp export: its origins are listed, clear text is a finding, and code is said to be unread", async () => {
+    const r = await ids(
+      small({
+        "pages/shop/index.tsx": 'export const csp = defineCsp({\n  "connect-src": ["https://api.example.com", "ws://live.example.com"],\n  "img-src": ["http://localhost:9000"],\n});\nexport default () => null;\n',
+        "pages/_layout.tsx": "import { origins } from '../origins';\nexport const csp = defineCsp(origins)\nexport default () => null;\n",
+        "pages/plain.tsx": "// export const csp is not here\nexport default () => null;\n",
+      }),
+      {},
+      { only: ["csp"] },
+    );
+    expect(r.findings.map((f) => `${f.id} ${f.file}:${f.line}`).sort()).toEqual(["csp/http-source pages/shop/index.tsx:1", "csp/page-origins pages/shop/index.tsx:1"]);
+    expect(r.findings.find((f) => f.id === "csp/page-origins")!.message).toContain("https://api.example.com ws://live.example.com http://localhost:9000");
+    expect(r.findings.find((f) => f.id === "csp/http-source")!.message).toContain("ws://live.example.com,");
+    expect(r.notChecked.map((n) => n.what)).toEqual(["the csp export of pages/_layout.tsx"]);
+  });
+});
+
+describe("/metrics and the token that guards it", () => {
+  const compose = (app: string[], other: string[] = []) => ["services:", "  app:", "    build: .", "    environment:", ...app.map((l) => `      ${l}`), "  worker:", "    image: worker:1", "    environment:", "      A: b", ...other.map((l) => `      ${l}`), ""].join("\n");
+
+  test("a token given to another service does not guard this one", async () => {
+    const r = await ids(small({ "docker-compose.yml": compose(["BORGO_METRICS: 1"], ["BORGO_METRICS_TOKEN: w8Kq2mZx7Lp4Vb9Tn3Rc6Yh1"]) }), {}, { only: ["config"] });
+    expect(r.ids).toEqual(["config/metrics-open"]);
+    expect(r.findings[0]!.message).toContain("docker-compose.yml sets one, for another server");
+  });
+
+  test("a token of the same server guards it, from its environment or its env_file", async () => {
+    expect((await ids(small({ "docker-compose.yml": compose(["BORGO_METRICS: 1", "BORGO_METRICS_TOKEN: w8Kq2mZx7Lp4Vb9Tn3Rc6Yh1"]) }), {}, { only: ["config"] })).ids).toEqual([]);
+    const viaFile = ["services:", "  app:", "    build: .", "    env_file: [ops/app.env]", "    environment:", "      BORGO_METRICS: 1", ""].join("\n");
+    expect((await ids(small({ "docker-compose.yml": viaFile, "ops/app.env": "BORGO_METRICS_TOKEN=w8Kq2mZx7Lp4Vb9Tn3Rc6Yh1\n" }), {}, { only: ["config"] })).ids).toEqual([]);
+    expect((await ids(small({ ".env": "BORGO_METRICS_TOKEN=w8Kq2mZx7Lp4Vb9Tn3Rc6Yh1\n", ".env.production": "BORGO_METRICS=true\n" }), {}, { only: ["config"] })).ids).toEqual([]);
+  });
+
+  test("an empty token is no token, a short one is weak, and one the host gives is said", async () => {
+    expect((await ids(small({ ".env.production": "BORGO_METRICS=1\nBORGO_METRICS_TOKEN=\n" }), {}, { only: ["config"] })).ids).toEqual(["config/metrics-open"]);
+    expect((await ids(small({ ".env.production": "BORGO_METRICS=1\nBORGO_METRICS_TOKEN=letmein\n" }), {}, { only: ["config"] })).ids).toEqual(["config/metrics-token-weak"]);
+    const host = await ids(small({ ".env.production": "BORGO_METRICS=1\nBORGO_METRICS_TOKEN=${TOKEN}\n" }), {}, { only: ["config"] });
+    expect(host.ids).toEqual([]);
+    expect(host.notChecked.map((n) => n.what)).toEqual(["BORGO_METRICS_TOKEN in .env.production"]);
+  });
+});
+
+describe("the proxies that are trusted", () => {
+  test("a prefix is a number of addresses", () => {
+    const table: [string, unknown][] = [
+      ["0.0.0.0/0", { family: 4, bits: 32 }],
+      ["10.0.0.0/8", { family: 4, bits: 24 }],
+      ["192.168.1.0/24", { family: 4, bits: 8 }],
+      ["203.0.113.7", { family: 4, bits: 0 }],
+      ["::/0", { family: 6, bits: 128 }],
+      ["2001:db8::/32", { family: 6, bits: 96 }],
+      ["2001:db8::1", { family: 6, bits: 0 }],
+      ["::ffff:0.0.0.0/96", { family: 4, bits: 32 }],
+      ["::ffff:10.0.0.0/104", { family: 4, bits: 24 }],
+      ["10.0.0.0/33", null],
+      ["::/129", null],
+      ["private", null],
+      ["proxy.internal", null],
+    ];
+    for (const [entry, bits] of table) expect([entry, prefixBits(entry)]).toEqual([entry, bits as ReturnType<typeof prefixBits>]);
+  });
+
+  test("everything is high, more than a /16 or a /48 is a finding with its count, and a proxy's own network is none", async () => {
+    const of = async (value: string) => (await ids(small({ ".env.production": `BORGO_TRUSTED_PROXIES=${value}\n` }), {}, { only: ["config"] })).findings.map((f) => `${f.id} ${f.severity}`);
+    expect(await of("0.0.0.0/0")).toEqual(["config/trusted-proxies-all high"]);
+    expect(await of("203.0.113.7, ::/0")).toEqual(["config/trusted-proxies-all high"]);
+    expect(await of("::ffff:0.0.0.0/96")).toEqual(["config/trusted-proxies-all high"]);
+    expect(await of("0.0.0.0/1")).toEqual(["config/trusted-proxies-wide medium"]);
+    expect(await of("10.0.0.0/8")).toEqual(["config/trusted-proxies-wide medium"]);
+    expect(await of("172.16.0.0/15")).toEqual(["config/trusted-proxies-wide medium"]);
+    expect(await of("172.16.0.0/16")).toEqual([]);
+    expect(await of("2001:db8::/47")).toEqual(["config/trusted-proxies-wide medium"]);
+    expect(await of("2001:db8::/48,192.168.1.0/24,203.0.113.7,none")).toEqual([]);
+    expect(await of("proxy.internal/99")).toEqual(["config/trusted-proxies-wide low"]);
+    const wide = await ids(small({ ".env.production": "BORGO_TRUSTED_PROXIES=10.0.0.0/8,2001:db8::/32\n" }), {}, { only: ["config"] });
+    expect(wide.findings[0]!.message).toContain("10.0.0.0/8 (16,777,216 addresses), 2001:db8::/32 (2^96 addresses)");
+  });
+});
+
+describe("what a compose file names", () => {
+  test("include, extends and env_file are followed inside the app", async () => {
+    const r = await ids(
+      small({
+        "docker-compose.yml": ["include:", "  - ops/db.yml", "  - path: ops/cache.yml", "services:", "  app:", "    build: .", "    extends:", "      file: ops/base.yml", "      service: base", "    env_file:", "      - ops/app.env", "      - path: ops/more.env", "        required: false", ""].join("\n"),
+        "ops/db.yml": ["services:", "  db:", "    image: postgres:17", "    ports:", '      - "5432:5432"', ""].join("\n"),
+        "ops/cache.yml": ["services:", "  cache:", "    image: redis:8", "    ports: ['6379:6379']", ""].join("\n"),
+        "ops/base.yml": ["services:", "  base:", "    environment:", "      BORGO_CSRF: 'false'", ""].join("\n"),
+        "ops/app.env": "BORGO_DEV=1\n",
+        "ops/more.env": "SESSION_SECURE=0\n",
+      }),
+      {},
+      { only: ["config"] },
+    );
+    expect(r.findings.map((f) => `${f.id} ${f.file}:${f.line}`).sort()).toEqual([
+      "config/compose-service-public ops/cache.yml:4",
+      "config/compose-service-public ops/db.yml:5",
+      "config/cookie-not-secure ops/more.env:1",
+      "config/csrf-off ops/base.yml:4",
+      "config/dev-switch ops/app.env:1",
+    ]);
+    expect(r.notChecked).toEqual([]);
+  });
+
+  test("what leads outside the app, or is not there, is not read and is said by name", async () => {
+    const outside = app({ "other.yml": ["services:", "  db:", "    image: x:1", "    ports: ['1:1']", ""].join("\n"), "prod.env": "BORGO_DEV=1\n" }, []);
+    const r = await ids(
+      small({
+        "docker-compose.yml": ["include:", "  - ../other.yml", `  - ${join(outside.root, "other.yml").replaceAll("\\", "/")}`, "  - ops/gone.yml", "services:", "  app:", "    build: .", "    extends:", "      file: ${BASE_FILE}", "      service: base", "    env_file:", "      - ../prod.env", `      - ${join(outside.root, "prod.env").replaceAll("\\", "/")}`, "      - ops/gone.env", ""].join("\n"),
+      }),
+      {},
+      { only: ["config"] },
+    );
+    expect(r.ids).toEqual([]);
+    expect(r.notChecked.map((n) => n.what.replace(outside.root.replaceAll("\\", "/"), "<abs>"))).toEqual([
+      "include of docker-compose.yml: ../other.yml",
+      "include of docker-compose.yml: <abs>/other.yml",
+      "services.app.extends of docker-compose.yml: ${BASE_FILE}",
+      "services.app.env_file of docker-compose.yml: ../prod.env",
+      "services.app.env_file of docker-compose.yml: <abs>/prod.env",
+      "services.app.env_file of docker-compose.yml: ops/gone.env",
+      "the compose file ops/gone.yml",
+    ]);
+  });
+
+  test("compose files that include one another end", async () => {
+    const r = await ids(small({ "docker-compose.yml": "include: [a.yml]\nservices: {}\n", "a.yml": "include: [docker-compose.yml, a.yml]\nservices: {}\n" }), {}, { only: ["config"] });
+    expect(r.ids).toEqual([]);
+    expect(r.notChecked).toEqual([]);
+  });
+});
+
+describe("the images of a Dockerfile", () => {
+  const of = async (dockerfile: string) => (await ids(small({ Dockerfile: dockerfile }), {}, { only: ["versions"] })).findings.map((f) => `${f.id}:${f.line}`);
+
+  test("no tag, latest, and a tag only a build argument says are findings", async () => {
+    expect(await of("FROM node\nFROM node:latest\nFROM registry.example.com:5000/team/app\nARG TAG\nFROM oven/bun:${TAG}\nFROM $BASE\n")).toEqual([
+      "versions/image-unpinned:1",
+      "versions/image-unpinned:2",
+      "versions/image-unpinned:3",
+      "versions/image-unpinned:5",
+      "versions/image-unpinned:6",
+    ]);
+  });
+
+  test("a version, a digest, a stage and scratch are none; an argument with a default is its default", async () => {
+    const digest = `sha256:${"ab".repeat(32)}`;
+    expect(await of(`ARG GO=${FLOORS.go}\nFROM golang:\${GO} AS build\nFROM registry.example.com:5000/team/app:3.2 AS base\nFROM node@${digest}\nFROM build AS again\nCOPY --from=build /a /a\nCOPY --from=0 /a /a\nFROM scratch\n`)).toEqual([]);
+    expect(await of("ARG BUN=1.1\nFROM oven/bun:$BUN\n")).toEqual(["versions/bun-image:2"]);
+  });
+});
+
+describe("an acceptance is of what was found", () => {
+  const SALT = "0123456789abcdef0123456789abcdef";
+  const salted = (fixture: Fixture) => writeFileSync(join(fixture.root, AUDIT_FILE), JSON.stringify({ version: 2, salt: SALT, accepted: {} }));
+  const fileOf = (fixture: Fixture) => readFileSync(join(fixture.root, AUDIT_FILE), "utf8");
+
+  test("a policy accepted and then changed is open again, and says an acceptance was there", async () => {
+    const fixture = small({ ".env.production": "BORGO_CSP=\"default-src 'self'; base-uri 'none'; frame-ancestors 'none'; script-src 'self' 'unsafe-eval'\"\n" });
+    expect((await command(fixture, ["--accept", "csp/script-unsafe-eval@.env.production", "--reason", "the report viewer compiles templates"])).code).toBe(0);
+    expect((await command(fixture, [])).code).toBe(0);
+    writeFileSync(join(fixture.root, ".env.production"), "BORGO_CSP=\"default-src 'self'; base-uri 'none'; frame-ancestors 'none'; script-src 'self' 'unsafe-eval' https://cdn.example.com\"\n");
+    const later = await command(fixture, ["--json"]);
+    expect(later.code).toBe(1);
+    const report = JSON.parse(later.out) as AuditReport;
+    expect(report.counts).toMatchObject({ high: 1, accepted: 0 });
+    expect(report.findings[0]).toMatchObject({ id: "csp/script-unsafe-eval", changed: true });
+    expect(report.findings[0]!.message).toContain("what was accepted changed");
+    expect(report.findings[0]!.accepted).toBeUndefined();
+    // put back, it is the accepted one again
+    writeFileSync(join(fixture.root, ".env.production"), "BORGO_CSP=\"default-src 'self'; base-uri 'none'; frame-ancestors 'none'; script-src 'self' 'unsafe-eval'\"\n");
+    expect((await command(fixture, [])).code).toBe(0);
+  });
+
+  test("a line that moves is the same finding: the pin has no line number in it", async () => {
+    const fixture = small({ ".env.production": "BORGO_CSRF=0\n" });
+    expect((await command(fixture, ["--accept", "config/csrf-off@.env.production", "--reason", "machines only"])).code).toBe(0);
+    writeFileSync(join(fixture.root, ".env.production"), "# moved\n\nA=1\nBORGO_CSRF=0\n");
+    expect((await command(fixture, [])).code).toBe(0);
+  });
+
+  test("a second finding of the same id in the same file is not accepted with the first", async () => {
+    const one = "gh" + "p_" + "a".repeat(36);
+    const two = "gh" + "p_" + "b".repeat(36);
+    const fixture = small({ "notes.txt": `old, revoked: ${one}\n` }, ["package.json", "notes.txt"]);
+    salted(fixture);
+    expect((await command(fixture, ["--accept", "secrets/token-in-file@notes.txt", "--reason", "revoked in March, kept for the test"])).code).toBe(0);
+    writeFileSync(join(fixture.root, "notes.txt"), `old, revoked: ${one}\nnew: ${two}\n`);
+    const later = await command(fixture, ["--json"]);
+    expect(later.code).toBe(1);
+    const report = JSON.parse(later.out) as AuditReport;
+    expect(report.findings.map((f) => `${f.line} ${f.accepted ? "accepted" : f.changed ? "changed" : "open"}`)).toEqual(["1 accepted", "2 changed"]);
+    // accepted again, both are: one entry, two pins
+    expect((await command(fixture, ["--accept", "secrets/token-in-file@notes.txt", "--reason", "both revoked"])).code).toBe(0);
+    const written = JSON.parse(fileOf(fixture));
+    expect(written.accepted["secrets/token-in-file@notes.txt"].pins.length).toBe(2);
+    expect(written.salt).toBe(SALT);
+  });
+
+  test("a secret that is replaced is a new finding, and the file holds nothing of either", async () => {
+    const fixture = small({ ".env.production": `SESSION_SECRET=${SECRETS.weakSession}\n` });
+    salted(fixture);
+    expect((await command(fixture, ["--accept", "config/session-secret-weak@.env.production", "--reason", "a preview box, wiped nightly"])).code).toBe(0);
+    const first = fileOf(fixture);
+    writeFileSync(join(fixture.root, ".env.production"), `SESSION_SECRET=${SECRETS.shortSession}\n`);
+    expect((await command(fixture, [])).code).toBe(1);
+    expect((await command(fixture, ["--accept", "config/session-secret-weak@.env.production", "--reason", "still the preview box"])).code).toBe(0);
+    for (const text of [first, fileOf(fixture)]) {
+      for (const secret of [SECRETS.weakSession, SECRETS.shortSession]) {
+        expect(text.includes(secret)).toBe(false);
+        expect(text.includes(secret.slice(0, 4))).toBe(false);
+        expect(text).not.toContain("characters");
+      }
+      // the keys of the file, and no other
+      expect(Object.keys(JSON.parse(text)).sort()).toEqual(["accepted", "salt", "version"]);
+      expect(Object.keys(JSON.parse(text).accepted["config/session-secret-weak@.env.production"]).sort()).toEqual(["date", "pins", "reason"]);
+    }
+  });
+
+  test("of a secret the pin keeps one byte: under another salt the same acceptance is another pin", async () => {
+    const pins: string[] = [];
+    for (const salt of [SALT, "f".repeat(32)]) {
+      const fixture = small({ ".env.production": `SESSION_SECRET=${SECRETS.weakSession}\n` });
+      writeFileSync(join(fixture.root, AUDIT_FILE), JSON.stringify({ version: 2, salt, accepted: {} }));
+      await command(fixture, ["--accept", "config/session-secret-weak@.env.production", "--reason", "x"]);
+      pins.push(JSON.parse(fileOf(fixture)).accepted["config/session-secret-weak@.env.production"].pins[0]);
+    }
+    expect(pins[0]).not.toBe(pins[1]);
+  });
+
+  test("a file of the wrong shape is refused whole, with exit 2", async () => {
+    const fixture = small({ ".env.production": "BORGO_CSRF=0\n" });
+    const good = { reason: "r", date: "2026-12-27", pins: ["0123456789abcdef"] };
+    const shapes: unknown[] = [
+      [],
+      "accepted",
+      null,
+      { version: 1, accepted: {} },
+      { version: 2, accepted: {} },
+      { version: 2, salt: "short", accepted: {} },
+      { version: 2, salt: SALT },
+      { version: 2, salt: SALT, accepted: [] },
+      { version: 2, salt: SALT, accepted: { "config/csrf-off@.env.production": "yes" } },
+      { version: 2, salt: SALT, accepted: { "config/csrf-off@.env.production": { ...good, reason: "" } } },
+      { version: 2, salt: SALT, accepted: { "config/csrf-off@.env.production": { ...good, pins: "all" } } },
+      { version: 2, salt: SALT, accepted: { "config/csrf-off@.env.production": { ...good, pins: [1] } } },
+      { version: 2, salt: SALT, accepted: { "config/csrf-off@.env.production": { reason: "r" } } },
+    ];
+    for (const shape of shapes) {
+      writeFileSync(join(fixture.root, AUDIT_FILE), JSON.stringify(shape));
+      const r = await command(fixture, ["--json"]);
+      expect([JSON.stringify(shape), r.code]).toEqual([JSON.stringify(shape), 2]);
+      expect(JSON.parse(r.out)).toMatchObject({ ok: false, code: "BORGO_E5003" });
+    }
+    // an acceptance nobody wrote: a key that is a property of every object accepts nothing
+    writeFileSync(join(fixture.root, AUDIT_FILE), `{"version":2,"salt":"${SALT}","accepted":{"__proto__":{"reason":"r","date":"","pins":[]},"constructor":{"reason":"r","date":"","pins":[]}}}`);
+    const proto = await command(fixture, ["--json"]);
+    expect(proto.code).toBe(1);
+    expect((JSON.parse(proto.out) as AuditReport).counts.accepted).toBe(0);
+    expect(({} as Record<string, unknown>).reason).toBeUndefined();
+  });
+});
+
+describe("what is printed", () => {
+  test("safe leaves no control, escape or direction character", () => {
+    const hostile = "a\u001b[31mred\u001b[0m\u0007\r\n\t\u202Egnp.exe\u2066\u200F\u0000\u009b";
+    const out = safe(hostile);
+    expect(out).toMatch(/^[\x20-\x7e]*$/);
+    expect(out).toBe("a?[31mred?[0m?????gnp.exe????");
+    expect(safe("x".repeat(500)).length).toBe(160);
+  });
+
+  test("a tracked file with an escape and a direction mark in its name, and a reason with one, print as plain text", async () => {
+    const name = "docs/\u001b[2Jkey\u202Etxt.pem";
+    const fixture = small({ ".env.production": "BORGO_CSRF=0\n" }, ["package.json", name]);
+    await command(fixture, ["--accept", "config/csrf-off@.env.production", "--reason", "fine \u001b[31m\u202Enow"]);
+    for (const argv of [[], ["--json"]]) {
+      const r = await command(fixture, argv);
+      expect(r.out).toContain("secrets/file-tracked");
+      expect(r.out).not.toMatch(/\u001b\[2J|\u202E|\\u202[eE]|\\u001b\[2J/);
+      expect(r.out).toContain("fine now");
+    }
+  });
+
+  test("what a tool answers is printed the same way", async () => {
+    const fixture = small({});
+    const bun = JSON.stringify({ "evil\u001b[2J\u202Epkg": [{ title: "bad \u001b]0;title\u0007 thing\u202E", severity: "high", vulnerable_versions: "<1\u001b[0m", url: "https://x.example/\u202Ea" }] });
+    const r = await ids(fixture, { which: (cmd) => (cmd === "bun" ? "bun" : null), exec: () => ({ code: 1, out: bun }) }, { deps: true, only: ["deps"] });
+    expect(r.ids).toEqual(["deps/npm"]);
+    expect(`${r.findings[0]!.message}${r.findings[0]!.fix}`).toMatch(/^[\x20-\x7e]*$/);
+  });
+});
+
+describe("--deps, on what the tools really answer", () => {
+  const fixtures = join(import.meta.dir, "fixtures/audit");
+  const bunReal = readFileSync(join(fixtures, "bun-audit.json"), "utf8");
+  const goReal = readFileSync(join(fixtures, "govulncheck.json"), "utf8");
+  const fixture = small({ "go.mod": `module a\n\ngo ${FLOORS.go}\n` });
+  const run = (bun: { code: number; out: string } | null, go: { code: number; out: string } | null) =>
+    ids(fixture, { which: (cmd) => cmd, exec: (cmd) => (cmd[0] === "bun" ? bun : go) }, { deps: true, only: ["deps"] }).then(async (r) => ({ ...r, notChecked: (await runAudit(envOf(fixture, { which: (cmd) => cmd, exec: (cmd) => (cmd[0] === "bun" ? bun : go) }), { deps: true, only: ["deps"] })).notChecked }));
+
+  test("the captured answers hold nothing of the machine they were captured on", () => {
+    for (const text of [bunReal, goReal]) expect(text).not.toMatch(/\b[A-Z]:[\\/](?!AV|AC|PR|UI|S:|C:|I:|A:)[A-Za-z]|\/Users\/|\/home\/|\\Users|AppData/);
+  });
+
+  test("bun audit --json of bun 1.5 and govulncheck -json of 1.10 are read", async () => {
+    const r = await run({ code: 1, out: bunReal }, { code: 0, out: goReal });
+    expect(r.notChecked).toEqual([]);
+    const npm = r.findings.filter((f) => f.id === "deps/npm");
+    expect(npm.map((f) => `${f.severity} ${f.message.split(":")[0]}`).sort()).toEqual(["high lodash <4.17.21", "high lodash >=4.0.0 <=4.17.23", "high minimist >=1.0.0 <1.2.6", "medium lodash >=4.0.0 <4.17.21", "medium lodash >=4.0.0 <=4.17.22"]);
+    const go = r.findings.filter((f) => f.id === "deps/go");
+    // one finding an entry of the list, however many of its lines name it
+    expect(new Set(go.map((f) => f.message.split(" ")[0])).size).toBe(go.length);
+    expect(go.length).toBeGreaterThan(3);
+    const called = go.filter((f) => f.severity === "high");
+    expect(called.length).toBeGreaterThan(0);
+    expect(called[0]!.message).toContain("in code the app calls (golang.org/x/text/language.Parse");
+    expect(go.some((f) => f.severity === "medium" && f.message.includes("a module the app requires"))).toBe(true);
+    for (const f of go) expect(f.fix).toMatch(/^update (go|golang\.org\/x\/text) to v[0-9.]+ or later$/);
+  });
+
+  test("a tool that failed, was cut short, or answered something else is 'not checked', never a clean answer", async () => {
+    const cases: [string, { code: number; out: string } | null, { code: number; out: string } | null][] = [
+      ["could not start", null, null],
+      ["failed with an empty object", { code: 2, out: "{}" }, { code: 1, out: goReal }],
+      ["says 1 and lists nothing", { code: 1, out: "{}" }, { code: 0, out: "" }],
+      ["an error object", { code: 1, out: '{"error":"ENOTFOUND registry.npmjs.org"}' }, { code: 0, out: '{"config":{"protocol_version":"v1.0.0"}}' }],
+      ["a list", { code: 0, out: "[]" }, { code: 0, out: goReal.slice(0, 200) }],
+      ["cut in the middle", { code: 1, out: bunReal.slice(0, 300) }, { code: 0, out: '{"progress":{"message":"Fetching"}}' }],
+      ["0 with advisories", { code: 0, out: bunReal }, { code: 3, out: goReal }],
+    ];
+    for (const [name, bun, go] of cases) {
+      const r = await run(bun, go);
+      expect([name, r.findings.length, r.notChecked.map((n) => n.what)]).toEqual([name, 0, ["npm dependencies (bun audit)", "Go modules (govulncheck)"]]);
+    }
+    const clean = await run({ code: 0, out: "{}\n" }, { code: 0, out: goReal.slice(0, goReal.indexOf('"finding"') - 4) });
+    expect([clean.findings.length, clean.notChecked]).toEqual([0, []]);
+  });
+
+  test("the command says what --deps sends before it runs them, and the usage says it too", async () => {
+    const order: string[] = [];
+    const code = await auditCommand(["--deps", "--only", "deps", "--json"], fixture.root, envOf(fixture, { which: (cmd) => cmd, exec: (cmd) => (order.push(`run ${cmd[0]}`), cmd[0] === "bun" ? { code: 0, out: "{}" } : { code: 0, out: goReal }) }), {
+      out: () => order.push("report"),
+      err: (text) => order.push(text.includes("names and versions of the installed npm packages") && text.includes("vuln.go.dev") ? "notice" : "other"),
+    });
+    expect(code).toBe(1);
+    expect(order).toEqual(["notice", "run bun", "run govulncheck", "report"]);
+    const help = await command(fixture, ["--help"]);
+    expect(help.out).toContain("vuln.go.dev");
+    expect(help.out).toContain("npm registry");
+    expect(help.out).toContain("exit 0");
+  });
+});
+
+describe("files made to be expensive, or to be read as something else", () => {
+  test("a tracked link is not followed, and is named", async () => {
+    const fixture = small({ "real.txt": "x\n" }, ["package.json", "real.txt", "link-to-home", "deep/link2"]);
+    const read: string[] = [];
+    const real = realAuditEnv(fixture.root);
+    const r = await ids(fixture, { isLink: (path) => path.includes("link"), readBytes: (path, max) => (read.push(path), real.readBytes(path, max)) }, { only: ["secrets"] });
+    expect(read.sort()).toEqual(["package.json", "real.txt"]);
+    expect(r.notChecked.map((n) => n.what)).toContain("2 tracked links: link-to-home, deep/link2");
+  });
+
+  test("the real reader tells a link from a file", () => {
+    const fixture = small({ "real.txt": "x\n" });
+    const env = realAuditEnv(fixture.root);
+    expect(env.isLink!("real.txt")).toBe(false);
+    expect(env.isLink!("missing.txt")).toBe(false);
+    expect(env.isLink!("../outside")).toBe(false);
+  });
+
+  test("20,000 tracked files are read in bounded time, and past them the rest is said", async () => {
+    const tracked = Array.from({ length: 20_500 }, (_, i) => `src/f${i}.ts`);
+    const fixture = small({}, tracked);
+    const bytes = new TextEncoder().encode("export const a = 1;\n".repeat(40));
+    let reads = 0;
+    const started = performance.now();
+    const r = await ids(fixture, { readBytes: () => (reads++, bytes), isLink: () => false }, { only: ["secrets"] });
+    expect(performance.now() - started).toBeLessThan(15_000);
+    expect(reads).toBe(20_000);
+    expect(r.notChecked.map((n) => n.why)).toContain("20500 files are tracked: the first 20000 were read, and the other 500 were not");
+  }, 30_000);
+
+  test("a run that takes too long stops at its bound and says how far it got", async () => {
+    const tracked = Array.from({ length: 300 }, (_, i) => `src/f${i}.ts`);
+    let clock = 0;
+    let reads = 0;
+    const r = await ids(small({}, tracked), { now: () => (clock += 250), readBytes: () => (reads++, new Uint8Array([120])), isLink: () => false }, { only: ["secrets"] });
+    expect(reads).toBeLessThan(100);
+    expect(r.notChecked.map((n) => n.why).join("\n")).toMatch(/stopped at the bound of 20 seconds: \d+ of 300 files were read/);
+  });
+
+  test("YAML that grows when it is read costs no more than a moment", () => {
+    const laughs = ["a: &a [x,x,x,x,x,x,x,x,x]", ...Array.from({ length: 9 }, (_, i) => `${String.fromCharCode(98 + i)}: &${String.fromCharCode(98 + i)} [${Array(9).fill(`*${String.fromCharCode(97 + i)}`).join(",")}]`)].join("\n");
+    const merges = ["base: &base {a: 1, b: 2}", ...Array.from({ length: 2000 }, (_, i) => `m${i}: &m${i} {<<: *${i ? `m${i - 1}` : "base"}, k${i}: ${i}}`), "services:", "  app:", "    <<: *m1999", "    build: .", "    ports: ['80:80']"].join("\n");
+    const wideMerge = `base: &b {${Array.from({ length: 500 }, (_, i) => `k${i}: ${i}`).join(", ")}}\nservices:\n${Array.from({ length: 500 }, (_, i) => `  s${i}: {<<: [*b, *b, *b, *b], image: x}`).join("\n")}\n`;
+    const deep = `${"[".repeat(50_000)}${"]".repeat(50_000)}`;
+    const selfish = "a: &a\n  b: *a\nservices:\n  app:\n    build: .\n    ports: ['80:80']\n";
+    for (const [name, text] of Object.entries({ laughs, merges, wideMerge, deep, selfish })) {
+      const started = performance.now();
+      const ports = publishedPorts(text);
+      expect([name, performance.now() - started < 5_000]).toEqual([name, true]);
+      expect(Array.isArray(ports)).toBe(true);
+    }
+  }, 30_000);
+
+  test("__proto__ and constructor are names like any other, in every file that is read", async () => {
+    const fixture = small({
+      "package.json": `{"name":"a","__proto__":{"dependencies":{"x":"1"}},"constructor":{"prototype":{"polluted":1}},"dependencies":{"borgo-framework":"^${BORGO_VERSION}","__proto__":{"polluted":2}}}`,
+      "packages.lock.json": '{"version":2,"packages":{"__proto__":{"csp":{"script-src":["https://proto.example"]}},"constructor":{"csp":{"__proto__":["https://c.example"],"img-src":["https://i.example"]}}}}',
+      ".borgo/images.json": '{"remote":{"patterns":[{"__proto__":{"hostname":"10.0.0.1"}},{"protocol":"http","hostname":"a.example.com","constructor":1}]},"__proto__":{"remote":{}}}',
+      "docker-compose.yml": "services:\n  __proto__:\n    image: x:1\n    ports: ['1:1']\n    environment:\n      __proto__: x\n      constructor: y\n      BORGO_DEV: 1\n  constructor:\n    build: .\n    ports: ['2:2']\n",
+      ".env.production": "__proto__=1\nconstructor=2\nBORGO_CSRF=0\n",
+    });
+    const r = await ids(fixture);
+    expect(r.ids).toEqual(["config/compose-port-public", "config/compose-service-public", "config/csrf-off", "config/dev-switch", "csp/package-origins", "csp/package-origins", "images/remote-http"]);
+    expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+    expect(({} as Record<string, unknown>).hostname).toBeUndefined();
+    const text = await command(fixture, []);
+    expect(text.code).toBe(1);
+    expect(text.out).toContain("services.__proto__ publishes");
+  });
+});
+
+// what a mutation pass found no test for: each of these fails when its line is taken out
+describe("limits and failures that are said", () => {
+  test("a source in clear text in BORGO_CSP itself is a finding", async () => {
+    const r = await ids(small({ ".env.production": "BORGO_CSP=\"default-src 'self'; base-uri 'none'; frame-ancestors 'none'; img-src 'self' http://img.example.com http://localhost:9000\"\n" }), {}, { only: ["csp"] });
+    expect(r.findings.map((f) => `${f.id} ${f.file}:${f.line}`)).toEqual(["csp/http-source .env.production:1"]);
+    expect(r.findings[0]!.message).toContain("img-src allows http://img.example.com,");
+  });
+
+  test("a policy given by a reference the host fills is not read as a policy, nor as one the server refuses", async () => {
+    const r = await runAudit(envOf(small({ ".env.production": "BORGO_CSP=$HOST_CSP\n" })), { only: ["csp"] });
+    expect(r.findings).toEqual([]);
+    expect(r.notChecked.map((n) => `${n.group}: ${n.what}`)).toEqual(["config: BORGO_CSP in .env.production"]);
+  });
+
+  test("more compose files than it follows, pages than it reads, assets than it reads: each is said", async () => {
+    const chain: Record<string, string> = { "docker-compose.yml": "include: [c0.yml]\nservices: {}\n" };
+    for (let i = 0; i < 20; i++) chain[`c${i}.yml`] = `include: [c${i + 1}.yml]\nservices: {}\n`;
+    const composes = await ids(small(chain), {}, { only: ["config"] });
+    expect(composes.notChecked.map((n) => n.why)).toContain("not read: more than 16 compose files lead to one another");
+
+    const fixture = small({ "public/assets/a.js": "x" });
+    const real = realAuditEnv(fixture.root);
+    const many = (dir: string, max: number) => (dir === "pages" ? Array.from({ length: 2001 }, (_, i) => `p${i}.txt`).slice(0, max) : dir === "public/assets" ? Array.from({ length: 2001 }, (_, i) => `a${i}.bin`).slice(0, max) : real.listTree(dir, max));
+    const r = await ids(fixture, { listTree: many });
+    expect(r.notChecked.map((n) => `${n.what}: ${n.why}`)).toEqual(["the client bundle: public/assets holds more than 2000 files: the first 2000 were read", "the csp exports of pages/: pages/ holds more than 2000 files: the first 2000 were read"]);
+  });
+
+  test("a lock or a record of images that does not parse is said, not read as empty", async () => {
+    const r = await ids(small({ "packages.lock.json": "{ not json", ".borgo/images.json": "{ nor this", "images.ts": "export default {}\n" }));
+    expect(r.ids).toEqual([]);
+    expect(r.notChecked.map((n) => n.what)).toEqual(["the client bundle", "the origins packages add (packages.lock.json)", "runtime.remote of images.ts"]);
+  });
+
+  test("a weak token says which way it is weak", async () => {
+    const short = await ids(small({ ".env.production": "BORGO_METRICS_TOKEN=k9Qz\n" }), {}, { only: ["config"] });
+    expect(short.findings[0]!.message).toContain("shorter than 16 bytes");
+    const word = await ids(small({ ".env.production": "BORGO_METRICS_TOKEN=changeme-changeme-changeme\n" }), {}, { only: ["config"] });
+    expect(word.findings[0]!.message).toContain("a placeholder");
+  });
+
+  test("the pin of a finding with no secret in it is salted too", async () => {
+    const pins: string[] = [];
+    for (const salt of ["0".repeat(32), "1".repeat(32)]) {
+      const fixture = small({ ".env.production": "BORGO_CSRF=0\n" });
+      writeFileSync(join(fixture.root, AUDIT_FILE), JSON.stringify({ version: 2, salt, accepted: {} }));
+      await command(fixture, ["--accept", "config/csrf-off@.env.production", "--reason", "x"]);
+      pins.push(JSON.parse(readFileSync(join(fixture.root, AUDIT_FILE), "utf8")).accepted["config/csrf-off@.env.production"].pins[0]);
+    }
+    expect(pins[0]).not.toBe(pins[1]);
+  });
+
+  test("a variable of a compose file whose line is not found has no line, not a wrong one", async () => {
+    const r = await ids(small({ "docker-compose.yml": "services:\n  app:\n    build: .\n    environment: {BORGO_DEV: 1,\n      BORGO_CSRF: 'false'}\n" }), {}, { only: ["config"] });
+    expect(r.findings.map((f) => `${f.id}:${f.line}`).sort()).toEqual(["config/csrf-off:5", "config/dev-switch:undefined"]);
   });
 });
