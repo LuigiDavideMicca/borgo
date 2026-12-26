@@ -16,6 +16,14 @@ describe("borgo migrate", () => {
     [["status", "--dry-run"], 'unknown option "--dry-run"'],
     [["up", "--force"], 'unknown option "--force"'],
     [["up", "0003_x.sql"], 'unexpected argument "0003_x.sql"'],
+    [["up", "--fail-on"], "--fail-on needs a value"],
+    [["check", "--dry-run"], 'unknown option "--dry-run"'],
+    [["check", "backup.db"], 'unexpected argument "backup.db"'],
+    [["check", "--since"], "--since needs a value"],
+    [["backup"], "backup needs the path of a file to write"],
+    [["backup", "a.db", "b.db"], 'unexpected argument "b.db"'],
+    [["backup", "--force", "a.db"], 'unknown option "--force"'],
+    [["constructor"], 'unknown subcommand "constructor"'],
   ])("%p is refused before the app is run", (argv, reason) => {
     expect(parseMigrateArgv(argv)).toEqual({ ok: false, reason });
   });
@@ -23,6 +31,12 @@ describe("borgo migrate", () => {
   test("what it takes is handed on as it is, the global flags aside", () => {
     expect(parseMigrateArgv(["status"])).toEqual({ ok: true, args: ["status"] });
     expect(parseMigrateArgv(["up", "--dry-run", "--debug"])).toEqual({ ok: true, args: ["up", "--dry-run"] });
+    expect(parseMigrateArgv(["up", "--fail-on", "destructive,incompatible"])).toEqual({ ok: true, args: ["up", "--fail-on", "destructive,incompatible"] });
+    expect(parseMigrateArgv(["check"])).toEqual({ ok: true, args: ["check"] });
+    const check = ["check", "--json", "--fail-on", "destructive", "--offline", "--since", "0007_x.sql"];
+    expect(parseMigrateArgv(check)).toEqual({ ok: true, args: check });
+    expect(parseMigrateArgv(["check", "--try"])).toEqual({ ok: true, args: ["check", "--try"] });
+    expect(parseMigrateArgv(["backup", "backups/app.db", "--json"])).toEqual({ ok: true, args: ["backup", "backups/app.db", "--json"] });
   });
 
   test("a machine without go is told so, for migrate and for build, with no stack", async () => {

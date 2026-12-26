@@ -174,6 +174,7 @@ export const ERRORS: Record<string, ErrorEntry> = {
   BORGO_E9075: { where: "codegen", meaning: "A mounted package hands its Mounter migrations the build cannot read, or ones migrate would refuse." },
   BORGO_E9076: { where: "boot", meaning: "A migration of a package holds something that is not of the grammar of a package's migrations." },
   BORGO_E9077: { where: "boot", meaning: "The migrations a package hands over at run time are not the files the build read." },
+  BORGO_E9078: { where: "boot", meaning: "A pending migration is of a class the app's gate refuses, and its file does not acknowledge it." },
 };
 
 export const ERROR_DOCS = "errors.md";

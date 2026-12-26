@@ -1,4 +1,4 @@
-// `borgo migrate status|up`: the app's own binary asked about its database.
+// `borgo migrate status|up|check|backup`: the app's own binary asked about its database.
 // The migrations and the driver are compiled into it, so borgo builds it and
 // runs it with `migrate ...` and its main hands the arguments to
 // migrate.Command (github.com/LuigiDavideMicca/borgo/migrate). Nothing here
@@ -12,7 +12,17 @@ import { join } from "node:path";
 import { banner, c, g } from "./colors";
 import { GO_MISSING, goBuildEnv, hasGo } from "./go-build";
 
-export const MIGRATE_USAGE = "borgo migrate status | borgo migrate up [--dry-run]";
+export const MIGRATE_USAGE =
+  "borgo migrate status | borgo migrate up [--dry-run] [--fail-on <classes>] | borgo migrate check [--json] [--fail-on <classes>] [--try|--no-try] [--offline [--since <file>]] | borgo migrate backup <file> [--json]";
+
+// what each subcommand takes: a flag alone, or a flag and its value. The app's
+// binary reads them again and says what a value may be
+const FLAGS: Record<string, { alone: readonly string[]; valued: readonly string[]; file: boolean }> = {
+  status: { alone: [], valued: [], file: false },
+  up: { alone: ["--dry-run"], valued: ["--fail-on"], file: false },
+  check: { alone: ["--json", "--offline", "--try", "--no-try"], valued: ["--fail-on", "--since"], file: false },
+  backup: { alone: ["--json"], valued: [], file: true },
+};
 
 export type MigrateArgv = { ok: true; args: string[] } | { ok: false; reason: string };
 
@@ -20,13 +30,27 @@ export function parseMigrateArgv(argv: readonly string[]): MigrateArgv {
   // read off the whole argv by cli.ts, legal after any command
   const rest = argv.filter((arg) => arg !== "--tailwind" && arg !== "--debug");
   const [sub, ...flags] = rest;
-  if (sub !== "status" && sub !== "up") {
+  const takes = sub === undefined || !Object.hasOwn(FLAGS, sub) ? undefined : FLAGS[sub];
+  if (sub === undefined || takes === undefined) {
     return { ok: false, reason: sub ? `unknown subcommand "${sub}"` : "missing subcommand" };
   }
-  for (const flag of flags) {
-    if (sub === "up" && flag === "--dry-run") continue;
+  let file = false;
+  for (let i = 0; i < flags.length; i++) {
+    const flag = flags[i]!;
+    if (takes.alone.includes(flag)) continue;
+    if (takes.valued.includes(flag)) {
+      if (flags[i + 1] === undefined) return { ok: false, reason: `${flag} needs a value` };
+      i++;
+      continue;
+    }
+    // the one path a person gives: the file a backup is written to
+    if (takes.file && !file && !flag.startsWith("-")) {
+      file = true;
+      continue;
+    }
     return { ok: false, reason: flag.startsWith("-") ? `unknown option "${flag}"` : `unexpected argument "${flag}"` };
   }
+  if (takes.file && !file) return { ok: false, reason: `${sub} needs the path of a file to write` };
   return { ok: true, args: [sub, ...flags] };
 }
 
