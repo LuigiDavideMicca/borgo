@@ -53,7 +53,7 @@ func progressDeadlines(next http.Handler) http.Handler {
 			r.Body = &progressBody{ReadCloser: r.Body, rc: rc, timeout: srv.ReadTimeout}
 		}
 		if srv.WriteTimeout > 0 {
-			w = &progressWriter{ResponseWriter: w, rc: rc, timeout: srv.WriteTimeout}
+			w = &progressWriter{ResponseWriter: w, rc: rc, timeout: srv.WriteTimeout, sendfile: sendfileUnderneath(r)}
 		}
 		next.ServeHTTP(w, r)
 	})
@@ -104,6 +104,7 @@ type progressWriter struct {
 	decided, stream bool
 	taken           bool // the connection was taken: hijack.go
 	kernelPiece     bool // a whole piece of a file went to the kernel: hijack.go sendPiece
+	sendfile        bool // sendfile is underneath this response: hijack.go sendfileUnderneath
 }
 
 func (p *progressWriter) progress() {

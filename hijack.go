@@ -734,6 +734,27 @@ const (
 // where a piece that waits is offered again: sendPiece
 var pieceIsOfferedAgain = runtime.GOOS == "linux"
 
+// sendfileUnderneath reports a response net/http sends a file of with
+// sendfile: HTTP/1.1, in clear text, on a TCP connection - the one case in
+// which the connection it writes to is a *net.TCPConn. Everywhere else the
+// file is copied through buffers that keep the first error they meet: a
+// *tls.Conn whose write deadline ended sends nothing more, a stream of
+// HTTP/2 whose deadline ended is reset, a unix socket has no sendfile in
+// net. There a deadline of a tick would cut the reader that pauses for a
+// tick, so sendPiece gives the piece the whole timeout, as before 2.0.
+//
+// Read from the request, because a handler cannot see the connection: the
+// protocol and TLS say what sits between it and the socket, and the local
+// address what kind of socket it is. borgo's listeners hand the connection
+// on as accepted (inherit.go, link.go). An address nobody gave is "no".
+func sendfileUnderneath(r *http.Request) bool {
+	if r.ProtoMajor != 1 || r.TLS != nil {
+		return false
+	}
+	_, tcp := r.Context().Value(http.LocalAddrContextKey).(*net.TCPAddr)
+	return tcp
+}
+
 func progressTick(timeout time.Duration) time.Duration {
 	return min(max(timeout/16, progressTickMin), progressTickMax)
 }
@@ -755,15 +776,22 @@ func progressTick(timeout time.Duration) time.Duration {
 // there leaves that writer broken - nothing is sent after it.
 //
 // The file is put back to what really went before the piece is offered
-// again. A deadline already over when the piece is offered makes net's
-// writer leave sendfile for a plain copy, which reads from the file what it
-// then cannot write: the next offer started further on, and the download
-// came out with bytes missing in the middle and short at the end (seen 1
-// time in 50 under load on Linux, 29,696 bytes; and every time on Windows).
+// again, and before it is given up. A deadline already over when the piece
+// is offered makes net's writer leave sendfile for a plain copy, which
+// reads from the file what it then cannot write: the next offer started
+// further on, and the download came out with bytes missing in the middle
+// and short at the end (seen 1 time in 50 under load on Linux, 29,696
+// bytes; and every time on Windows).
 //
-// On Linux alone, where the late wake was measured.
+// The clock alone cuts nobody: an offer made when the window is already
+// over - this process did not run for what was left of it - has a tick of
+// its own, and is the last. So a piece is given up a tick after its
+// timeout at the latest, and never without one offer the kernel could take.
+//
+// Only where sendfile is underneath (sendfileUnderneath), and on Linux
+// alone, where the late wake was measured.
 func (p *progressWriter) sendPiece(below io.ReaderFrom, file *os.File, piece int64) (int64, error) {
-	if p.stream || !p.kernelPiece || !pieceIsOfferedAgain {
+	if p.stream || !p.kernelPiece || !p.sendfile || !pieceIsOfferedAgain {
 		return below.ReadFrom(&io.LimitedReader{R: file, N: piece})
 	}
 	start, err := file.Seek(0, io.SeekCurrent)
@@ -774,15 +802,21 @@ func (p *progressWriter) sendPiece(below io.ReaderFrom, file *os.File, piece int
 	tick := progressTick(p.timeout)
 	var sent int64
 	for {
-		p.rc.SetWriteDeadline(time.Now().Add(min(tick, time.Until(end))))
+		now := time.Now()
+		last := !now.Before(end)
+		wait := tick
+		if !last {
+			wait = min(tick, end.Sub(now))
+		}
+		p.rc.SetWriteDeadline(now.Add(wait))
 		// a limit of its own each time: the writer underneath recognises a
 		// file, or one limit over a file, and nothing deeper
 		n, err := below.ReadFrom(&io.LimitedReader{R: file, N: piece - sent})
 		sent += n
-		if err == nil || sent >= piece || !errors.Is(err, os.ErrDeadlineExceeded) || !time.Now().Before(end) {
+		if err == nil || sent >= piece {
 			return sent, err
 		}
-		if _, seekErr := file.Seek(start+sent, io.SeekStart); seekErr != nil {
+		if _, seekErr := file.Seek(start+sent, io.SeekStart); seekErr != nil || last || !errors.Is(err, os.ErrDeadlineExceeded) {
 			return sent, err
 		}
 	}

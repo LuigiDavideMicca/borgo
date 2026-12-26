@@ -1,14 +1,18 @@
 package borgo
 
 import (
+	"bufio"
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/tls"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
 	"os"
 	"path/filepath"
 	"strings"
@@ -285,7 +289,12 @@ func TestAFileTruncatedWhileItIsSent(t *testing.T) {
 }
 
 // a reader that stops is cut a write timeout after it stopped; one that
-// keeps reading, however long the whole download takes, is not
+// keeps reading, however long the whole download takes, is not.
+//
+// The reader is in this process: a machine that does not run the test for
+// longer than the write timeout makes it a reader that stopped, and the cut
+// is then the server keeping its word. So the reader times its own reads,
+// and a cut after a pause of its own is said as that and tried again.
 func TestADownloadIsCutForAReaderThatStoppedAndNotForASlowOne(t *testing.T) {
 	big := filepath.Join(t.TempDir(), "big.bin")
 	f, err := os.Create(big)
@@ -297,13 +306,16 @@ func TestADownloadIsCutForAReaderThatStoppedAndNotForASlowOne(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.Close()
-	ended := make(chan time.Duration, 4)
+	ended := make(chan time.Duration, 8)
 	srv := httptest.NewUnstartedServer(observeRequests(nil, false, observation{}, progressDeadlines(Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		began := time.Now()
 		http.ServeFile(w, r, big)
 		ended <- time.Since(began)
 	})))))
-	srv.Config.WriteTimeout = 400 * time.Millisecond
+	// twenty of the reader's pauses: a factor of four was not enough on a
+	// busy machine
+	const timeout, pause = 2 * time.Second, 100 * time.Millisecond
+	srv.Config.WriteTimeout = timeout
 	srv.Start()
 	defer srv.Close()
 	dial := func() net.Conn {
@@ -320,36 +332,62 @@ func TestADownloadIsCutForAReaderThatStoppedAndNotForASlowOne(t *testing.T) {
 	io.ReadFull(stalled, make([]byte, 4096))
 	select {
 	case took := <-ended:
-		if took > 5*time.Second {
+		if took > timeout+5*time.Second {
 			t.Errorf("the stalled download was held %s", took)
 		}
-	case <-time.After(15 * time.Second):
+	case <-time.After(timeout + 15*time.Second):
 		t.Fatal("a reader that stopped holds its download past the write timeout")
 	}
-	// slow: a megabyte, a pause shorter than the timeout, and so on - the
-	// whole takes several timeouts
-	slow := dial()
-	defer slow.Close()
+	// slow: 32 KiB and a pause far shorter than the timeout, for three
+	// timeouts, then the rest. That is 640 KiB a timeout: less than the
+	// third of the send queue Linux waits for before it wakes a writer
+	// (870 KiB of the 2.6 MB measured), so a piece that is not offered again
+	// waits past its timeout there - and more than a piece by twenty times
+	for attempt := 1; ; attempt++ {
+		total, longest, took := readSlowly(dial(), size, 32<<10, pause, 3*timeout)
+		if total >= size {
+			if took < 2*timeout {
+				t.Errorf("the slow download took %s, less than two timeouts: the pause did not bite", took)
+			}
+			return
+		}
+		if longest < timeout/2 {
+			t.Fatalf("the slow download was cut at %d of %d bytes after %s, and the reader never paused longer than %s", total, size, took, longest)
+		}
+		if attempt == 3 {
+			t.Fatalf("the reader paused %s against a write timeout of %s, three times: this machine starves the test, and the cut says nothing of the server", longest, timeout)
+		}
+		t.Logf("the reader paused %s against a write timeout of %s (the machine did not run the test): cut at %d bytes, trying again", longest, timeout, total)
+	}
+}
+
+// readSlowly reads a response to its end, a few bytes and a pause at a
+// time for the time given, and says how many bytes came, the longest time between
+// two of its reads, and how long it all took
+func readSlowly(conn net.Conn, size int64, few int, pause, slowFor time.Duration) (total int64, longest, took time.Duration) {
+	defer conn.Close()
 	began := time.Now()
-	var total int64
 	piece := make([]byte, 1<<20)
-	slow.SetReadDeadline(time.Now().Add(60 * time.Second))
+	conn.SetReadDeadline(began.Add(2 * time.Minute))
+	last := began
+	slow := true
 	for total < size {
-		n, err := io.ReadAtLeast(slow, piece, 1)
+		into := piece
+		if slow {
+			into = piece[:few]
+		}
+		n, err := io.ReadAtLeast(conn, into, 1)
+		now := time.Now()
+		longest, last = max(longest, now.Sub(last)), now
 		total += int64(n)
 		if err != nil {
 			break
 		}
-		if total < 16<<20 {
-			time.Sleep(100 * time.Millisecond)
+		if slow = now.Sub(began) < slowFor; slow {
+			time.Sleep(pause)
 		}
 	}
-	if total < size {
-		t.Errorf("the slow download was cut at %d of %d bytes after %s", total, size, time.Since(began))
-	}
-	if time.Since(began) < 2*srv.Config.WriteTimeout {
-		t.Logf("the slow download took %s, less than two timeouts: the pause did not bite on this machine", time.Since(began))
-	}
+	return total, longest, time.Since(began)
 }
 
 // the gzip writer's decision is not changed by the ReadFrom it gained: an
@@ -506,7 +544,7 @@ func TestAPieceOfferedAgainSkipsNoByteOfTheFile(t *testing.T) {
 	if _, err := file.Seek(from, io.SeekStart); err != nil {
 		t.Fatal(err)
 	}
-	p := &progressWriter{rc: http.NewResponseController(httptest.NewRecorder()), timeout: time.Minute, kernelPiece: true}
+	p := &progressWriter{rc: http.NewResponseController(httptest.NewRecorder()), timeout: time.Minute, kernelPiece: true, sendfile: true}
 	below := &tookAndFailed{}
 	n, err := p.sendPiece(below, file, progressPiece)
 	if err != nil || n != progressPiece {
@@ -530,4 +568,278 @@ func firstDifference(a, b []byte) int {
 		}
 	}
 	return min(len(a), len(b))
+}
+
+// pieceClock is a response writer that keeps the write deadline it is
+// given, for a writer underneath that behaves as net's does with it
+type pieceClock struct {
+	*httptest.ResponseRecorder
+	deadline time.Time
+	stall    time.Duration // the process does not run for this long, once, after the deadline is set
+}
+
+func (d *pieceClock) SetWriteDeadline(at time.Time) error {
+	d.deadline = at
+	if d.stall > 0 {
+		time.Sleep(d.stall)
+		d.stall = 0
+	}
+	return nil
+}
+
+// lateWriter reads from the file and writes nothing when the deadline is
+// already over as the piece is offered, which is what net does, and sends
+// the piece otherwise
+type lateWriter struct {
+	clock *pieceClock
+	out   bytes.Buffer
+	never bool
+}
+
+func (w *lateWriter) ReadFrom(src io.Reader) (int64, error) {
+	if w.never || !time.Now().Before(w.clock.deadline) {
+		io.Copy(io.Discard, src)
+		return 0, os.ErrDeadlineExceeded
+	}
+	return io.Copy(&w.out, src)
+}
+
+func pieceOfAFile(t *testing.T) (*os.File, []byte) {
+	t.Helper()
+	content := make([]byte, 3*progressPiece)
+	for i := range content {
+		content[i] = byte(i*31 + i>>9)
+	}
+	name := filepath.Join(t.TempDir(), "piece.bin")
+	if err := os.WriteFile(name, content, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	file, err := os.Open(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { file.Close() })
+	return file, content
+}
+
+// a server that did not run for longer than what was left of a piece's
+// window still offers the piece once, on a deadline of its own: the clock
+// alone cuts nobody
+func TestAPieceIsNotCutByTheClockAlone(t *testing.T) {
+	defer func(was bool) { pieceIsOfferedAgain = was }(pieceIsOfferedAgain)
+	pieceIsOfferedAgain = true
+	file, content := pieceOfAFile(t)
+	// a stall longer than the whole window, between the deadline and the offer
+	clock := &pieceClock{ResponseRecorder: httptest.NewRecorder(), stall: 100 * time.Millisecond}
+	p := &progressWriter{rc: http.NewResponseController(clock), timeout: 40 * time.Millisecond, kernelPiece: true, sendfile: true}
+	below := &lateWriter{clock: clock}
+	n, err := p.sendPiece(below, file, progressPiece)
+	if err != nil || n != progressPiece {
+		t.Fatalf("the piece: %d bytes, %v - cut with no offer the kernel could take", n, err)
+	}
+	if !bytes.Equal(below.out.Bytes(), content[:progressPiece]) {
+		t.Error("the bytes that went are not the piece of the file")
+	}
+}
+
+// and when the piece is given up, the file is where the bytes that went end
+func TestAPieceGivenUpLeavesTheFileWhereTheBytesEnd(t *testing.T) {
+	defer func(was bool) { pieceIsOfferedAgain = was }(pieceIsOfferedAgain)
+	pieceIsOfferedAgain = true
+	file, _ := pieceOfAFile(t)
+	const from = 777
+	file.Seek(from, io.SeekStart)
+	clock := &pieceClock{ResponseRecorder: httptest.NewRecorder()}
+	p := &progressWriter{rc: http.NewResponseController(clock), timeout: 30 * time.Millisecond, kernelPiece: true, sendfile: true}
+	n, err := p.sendPiece(&lateWriter{clock: clock, never: true}, file, progressPiece)
+	if n != 0 || !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("the piece: %d bytes, %v", n, err)
+	}
+	if at, _ := file.Seek(0, io.SeekCurrent); at != from {
+		t.Errorf("the file is left at %d, want %d: the writer underneath read ahead and nothing put it back", at, from)
+	}
+}
+
+// pausingDownload serves a file of 64 MiB through the deadlines of a
+// server whose tick is a quarter second, and reads it with one pause longer
+// than the tick and far shorter than the write timeout
+const pausingSize = 64 << 20
+
+func pausingServer(t *testing.T) (*httptest.Server, []byte) {
+	t.Helper()
+	content := make([]byte, pausingSize)
+	for i := range content {
+		content[i] = byte(i*31 + i>>11)
+	}
+	name := filepath.Join(t.TempDir(), "big.bin")
+	if err := os.WriteFile(name, content, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewUnstartedServer(observeRequests(nil, false, observation{}, progressDeadlines(Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/small" {
+			io.WriteString(w, "small")
+			return
+		}
+		http.ServeFile(w, r, name)
+	})))))
+	srv.Config.WriteTimeout = 4 * time.Second
+	return srv, content
+}
+
+// readWithOnePause reads everything, stopping once for 600 ms after 4 MiB
+func readWithOnePause(r io.Reader, during func()) ([]byte, error) {
+	got := make([]byte, 0, pausingSize)
+	head := make([]byte, 4<<20)
+	n, err := io.ReadFull(r, head)
+	got = append(got, head[:n]...)
+	if err != nil {
+		return got, err
+	}
+	time.Sleep(300 * time.Millisecond)
+	if during != nil {
+		during()
+	}
+	time.Sleep(300 * time.Millisecond)
+	rest, err := io.ReadAll(r)
+	return append(got, rest...), err
+}
+
+func wholeFile(t *testing.T, got []byte, err error, content []byte) {
+	t.Helper()
+	if err != nil || len(got) != len(content) {
+		t.Fatalf("the download was cut at %d of %d bytes: %v", len(got), len(content), err)
+	}
+	if !bytes.Equal(got, content) {
+		t.Fatalf("the bytes are not the file's: the first difference at %d", firstDifference(got, content))
+	}
+}
+
+// Where no sendfile is underneath a write deadline that ends is the end of
+// the response: over TLS the connection keeps the error, over HTTP/2 the
+// stream is reset. A piece is offered again on plain HTTP/1.1 over TCP and
+// nowhere else; everywhere else a reader has the whole write timeout, as it
+// had - here it pauses for more than a tick and gets the whole file
+func TestAReaderThatPausesOverTLSGetsTheWholeFile(t *testing.T) {
+	defer func(was bool) { pieceIsOfferedAgain = was }(pieceIsOfferedAgain)
+	pieceIsOfferedAgain = true
+	srv, content := pausingServer(t)
+	srv.TLS = &tls.Config{NextProtos: []string{"http/1.1"}}
+	srv.StartTLS()
+	defer srv.Close()
+	res, err := srv.Client().Get(srv.URL + "/big.bin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	if res.ProtoMajor != 1 {
+		t.Fatalf("spoken %s, want HTTP/1.1", res.Proto)
+	}
+	got, err := readWithOnePause(res.Body, nil)
+	wholeFile(t, got, err, content)
+}
+
+func TestAReaderThatPausesOverHTTP2GetsTheWholeFile(t *testing.T) {
+	defer func(was bool) { pieceIsOfferedAgain = was }(pieceIsOfferedAgain)
+	pieceIsOfferedAgain = true
+	srv, content := pausingServer(t)
+	srv.EnableHTTP2 = true
+	srv.StartTLS()
+	defer srv.Close()
+	client := srv.Client()
+	res, err := client.Get(srv.URL + "/big.bin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	if res.ProtoMajor != 2 {
+		t.Fatalf("spoken %s, want HTTP/2", res.Proto)
+	}
+	// another stream of the same connection, while the first waits
+	small := func(when string) {
+		reused := false
+		ctx := httptrace.WithClientTrace(context.Background(), &httptrace.ClientTrace{GotConn: func(info httptrace.GotConnInfo) { reused = info.Reused }})
+		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+"/small", nil)
+		other, err := client.Do(req)
+		if err != nil {
+			t.Errorf("another stream %s: %v", when, err)
+			return
+		}
+		defer other.Body.Close()
+		body, _ := io.ReadAll(other.Body)
+		if string(body) != "small" || !reused {
+			t.Errorf("another stream %s: %q, on the same connection: %v", when, body, reused)
+		}
+	}
+	got, err := readWithOnePause(res.Body, func() { small("while the download waits") })
+	wholeFile(t, got, err, content)
+	small("after the download")
+}
+
+// a public listener on a unix socket - one handed by systemd - has no
+// sendfile underneath either: net/http copies through its buffers there
+func TestAReaderThatPausesOnAUnixSocketGetsTheWholeFile(t *testing.T) {
+	defer func(was bool) { pieceIsOfferedAgain = was }(pieceIsOfferedAgain)
+	pieceIsOfferedAgain = true
+	dir, err := os.MkdirTemp("", "bg")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	ln, err := net.Listen("unix", filepath.Join(dir, "s"))
+	if err != nil {
+		t.Skipf("no unix socket here: %v", err)
+	}
+	srv, content := pausingServer(t)
+	srv.Listener.Close()
+	srv.Listener = ln
+	srv.Start()
+	defer srv.Close()
+	conn, err := net.Dial("unix", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	io.WriteString(conn, "GET /big.bin HTTP/1.1\r\nHost: app.test\r\nConnection: close\r\n\r\n")
+	reader := bufio.NewReader(conn)
+	res, err := http.ReadResponse(reader, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	got, err := readWithOnePause(res.Body, nil)
+	wholeFile(t, got, err, content)
+}
+
+// which requests have sendfile underneath
+func TestSendfileIsUnderneathPlainHTTP1OverTCPAlone(t *testing.T) {
+	request := func(local net.Addr, major int, secure bool) *http.Request {
+		r := httptest.NewRequest(http.MethodGet, "/", nil)
+		r.ProtoMajor = major
+		if secure {
+			r.TLS = &tls.ConnectionState{}
+		} else {
+			r.TLS = nil
+		}
+		if local != nil {
+			r = r.WithContext(context.WithValue(r.Context(), http.LocalAddrContextKey, local))
+		}
+		return r
+	}
+	tcp, unix := &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 3000}, &net.UnixAddr{Name: "/run/borgo/public.sock", Net: "unix"}
+	for _, c := range []struct {
+		name string
+		r    *http.Request
+		want bool
+	}{
+		{"plain HTTP/1.1 over TCP", request(tcp, 1, false), true},
+		{"HTTP/1.1 over TLS", request(tcp, 1, true), false},
+		{"HTTP/2 over TLS", request(tcp, 2, true), false},
+		{"HTTP/2 in clear text", request(tcp, 2, false), false},
+		{"a unix socket", request(unix, 1, false), false},
+		{"an address nobody gave", request(nil, 1, false), false},
+	} {
+		if got := sendfileUnderneath(c.r); got != c.want {
+			t.Errorf("%s: %v, want %v", c.name, got, c.want)
+		}
+	}
 }
