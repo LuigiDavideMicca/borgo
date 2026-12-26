@@ -165,6 +165,12 @@ func tokenize(sql string) ([]token, *refusal) {
 				if sql[j] == '\\' {
 					return no(j, "holds a backslash in a string, which postgres reads as an escape under standard_conforming_strings = off")
 				}
+				// white space between tokens, and a byte of the value here:
+				// the digest reads CRLF as LF, so a string that held one
+				// would be two values under one digest
+				if sql[j] == carriageReturn {
+					return no(j, "holds a carriage return in a string")
+				}
 				if ok, why := space(j); !ok && why != "" {
 					return no(j, why+" in a string")
 				}
