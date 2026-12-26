@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"strings"
 	"time"
 )
@@ -147,7 +148,7 @@ func (m *Migrator) Command(ctx context.Context, args []string, out io.Writer) in
 	}
 }
 
-const usageLine = "migrate status | migrate up [--dry-run] [--fail-on <classes>] | migrate check [--json] [--fail-on <classes>] [--try|--no-try] [--offline [--since <file>]] | migrate backup <file> [--json]"
+const usageLine = "migrate status | migrate up [--dry-run] [--fail-on <classes>] | migrate check [--json] [--fail-on <classes>] [--try|--no-try] [--offline [--since <file>]] | migrate backup <file> [--json] [--restore-into <url|env:NAME> [--source <url|env:NAME>] [--allow-not-empty]]"
 
 func (m *Migrator) checkCommand(ctx context.Context, args []string, out io.Writer, usage func(string) int) int {
 	var opts CheckOptions
@@ -258,10 +259,24 @@ func (m *Migrator) checkCommand(ctx context.Context, args []string, out io.Write
 
 func (m *Migrator) backupCommand(ctx context.Context, args []string, out io.Writer, usage func(string) int) int {
 	path, asJSON := "", false
-	for _, a := range args {
+	source, into, allow := "env:DATABASE_URL", "", false
+	for i := 0; i < len(args); i++ {
+		a := args[i]
 		switch {
 		case a == "--json":
 			asJSON = true
+		case a == "--allow-not-empty":
+			allow = true
+		case a == "--source" || a == "--restore-into":
+			if i+1 >= len(args) {
+				return usage(a + " needs an address, or env:NAME for the variable that holds it")
+			}
+			i++
+			if a == "--source" {
+				source = args[i]
+			} else {
+				into = args[i]
+			}
 		case strings.HasPrefix(a, "--"):
 			return usage(fmt.Sprintf("unknown option %q", a))
 		case path != "":
@@ -273,7 +288,24 @@ func (m *Migrator) backupCommand(ctx context.Context, args []string, out io.Writ
 	if path == "" {
 		return usage("backup needs the path of a file to write")
 	}
-	report, err := m.Backup(ctx, path)
+	if m.Dialect != Postgres && (into != "" || allow || source != "env:DATABASE_URL") {
+		return usage("--source, --restore-into and --allow-not-empty are for postgres: a sqlite backup is verified where it is written")
+	}
+	var report BackupReport
+	var err error
+	if m.Dialect == Postgres && into != "" {
+		// an address may be given as the name of the variable that holds it,
+		// which keeps it out of the shell's history and the process list
+		fromEnv := func(v string) string {
+			if name, ok := strings.CutPrefix(v, "env:"); ok {
+				return os.Getenv(name)
+			}
+			return v
+		}
+		report, err = m.BackupPostgres(ctx, path, PostgresBackup{Source: fromEnv(source), RestoreInto: fromEnv(into), AllowNotEmpty: allow})
+	} else {
+		report, err = m.Backup(ctx, path)
+	}
 	if asJSON {
 		said := struct {
 			Version int `json:"version"`
@@ -289,6 +321,9 @@ func (m *Migrator) backupCommand(ctx context.Context, args []string, out io.Writ
 	switch {
 	case errors.Is(err, ErrNotVerified):
 		if !asJSON {
+			if into != "" {
+				fmt.Fprintln(out, err)
+			}
 			fmt.Fprintln(out, "not verified: "+PostgresByHand)
 		}
 		return 1
@@ -300,7 +335,11 @@ func (m *Migrator) backupCommand(ctx context.Context, args []string, out io.Writ
 		return 1
 	}
 	if !asJSON {
-		fmt.Fprintf(out, "verified %s: %d bytes, sqlite's integrity check passed, and the schema, the rows of %d tables (%d) and %d migrations are the source's\n", report.Path, report.Bytes, report.Tables, report.Rows, report.Migrations)
+		how := "sqlite's integrity check passed"
+		if m.Dialect == Postgres {
+			how = "pg_restore took it into the scratch database, which is left as restored"
+		}
+		fmt.Fprintf(out, "verified %s: %d bytes, %s, and the schema, the rows of %d tables (%d) and %d migrations are the source's\n", report.Path, report.Bytes, how, report.Tables, report.Rows, report.Migrations)
 		if !report.Held {
 			fmt.Fprintln(out, "the pool has one connection, so the source was not held still while it was compared")
 		}

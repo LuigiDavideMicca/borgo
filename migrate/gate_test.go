@@ -127,3 +127,30 @@ func TestADefaultIsJudgedByWhatTheDocumentationSays(t *testing.T) {
 		}
 	}
 }
+
+func TestNoAddressAndNoPasswordIsShown(t *testing.T) {
+	a, err := parseAddress("postgres://app:p%40ss:w0rd-Xy@db.example.com/app?sslmode=require", "the source")
+	if err != nil || a.password != "p@ss:w0rd-Xy" || a.port != "5432" || a.database != "app" {
+		t.Fatalf("%+v %v", a, err)
+	}
+	said := mask(`connection to "postgres://app:p%40ss:w0rd-Xy@db.example.com/app?sslmode=require" failed: password "p@ss:w0rd-Xy" (p%40ss%3Aw0rd-Xy)`, []pgAddress{a})
+	if strings.Contains(said, "w0rd") || strings.Contains(said, "postgres://") {
+		t.Error(said)
+	}
+	// an address that cannot be read is refused without being quoted
+	for _, bad := range []string{"postgres://app:S3cr3tWord@", "mysql://app:S3cr3tWord@h/db", "app:S3cr3tWord@h/db", "postgres://app:S3cr3tWord@h/", "postgres://app:S3cr3tWord@h/-d", "postgres://app:S3cr3tWord@h:port/db"} {
+		_, err := parseAddress(bad, "the scratch database")
+		if err == nil || strings.Contains(err.Error(), "S3cr3tWord") {
+			t.Errorf("%q: %v", bad, err)
+		}
+	}
+	if !a.same(a) {
+		t.Error("an address is not itself")
+	}
+	local, _ := parseAddress("postgres://u@localhost:5433/x", "a")
+	loop, _ := parseAddress("postgresql://v:pw@127.0.0.1:5433/x?sslmode=disable", "b")
+	other, _ := parseAddress("postgres://u@localhost:5433/y", "c")
+	if !local.same(loop) || local.same(other) {
+		t.Error("localhost and 127.0.0.1 are one host; x and y are two databases")
+	}
+}

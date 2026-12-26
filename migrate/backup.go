@@ -15,7 +15,7 @@ var ErrNotVerified = errors.New("migrate: not verified")
 // PostgresByHand is what Backup says on Postgres: the commands that take a
 // backup and prove it restores, to be run by a person, with the addresses
 // in variables and never in the text.
-const PostgresByHand = `on postgres this command takes no backup: it has the app's connection, not the server's tools. By hand, with the addresses in variables:
+const PostgresByHand = `on postgres a backup is taken and proved only with pg_dump and pg_restore on PATH and a scratch database to restore into: migrate backup <file> --restore-into env:RESTORE_CHECK_URL (the source's address is read from $DATABASE_URL, or --source env:NAME). By hand, with the addresses in variables:
   pg_dump --format=custom --no-owner --file=backup.dump "$DATABASE_URL"
   createdb restore_check        # an empty database, on a server that is not the one that serves
   pg_restore --no-owner --exit-on-error --dbname="$RESTORE_CHECK_URL" backup.dump
