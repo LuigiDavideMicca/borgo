@@ -24,8 +24,8 @@ const step: Step = {
         manual: true,
         confirm: migrated,
         message: migrated
-          ? "this app uses package jobs: run the migration that adds borgo_jobs.history on every database BEFORE 2.0 is deployed there"
-          : "this app uses package jobs: add a migration with `alter table borgo_jobs add column history text not null default '';` (jobs.SchemaUpgrade) and run it BEFORE 2.0 is deployed - 2.0 refuses a table without the column",
+          ? "this app uses package jobs: run the migration with every statement of jobs.SchemaUpgrade (borgo_jobs.history, waiting, awaited, and the borgo_job_deps table: docs/upgrading.md) on every database BEFORE 2.0 is deployed there"
+          : "this app uses package jobs: add a migration with the statements of jobs.SchemaUpgrade - `alter table borgo_jobs add column history text not null default '';` and the five that follow it in docs/upgrading.md - and run it BEFORE 2.0 is deployed - 2.0 refuses a table without them",
       },
     ];
   },
