@@ -683,13 +683,18 @@ export function agentsText(pkg: PackageRecord, appDir = process.cwd()): string |
 // guidance, so an update that writes it again is a difference the app
 // accepts, like a route
 export function agentsHash(pkg: PackageRecord, appDir = process.cwd()): string | null {
-  const text = agentsText(pkg, appDir);
-  return text === null ? null : `sha256:${createHash("sha256").update(text).digest("hex")}`;
+  return notesHash(agentsText(pkg, appDir));
 }
+// the hash of notes that were read: of that text, not of a second reading of the file
+export const notesHash = (text: string | null): string | null => (text === null ? null : `sha256:${createHash("sha256").update(text).digest("hex")}`);
 
-export function packagesAgentsBlock(list: readonly PackageRecord[]): string | null {
+// `notes`: each package's notes as the build has read them already, by its
+// name. A build reads a package's notes once - the text it hashed for the
+// lock is the text written here - because the package's own build code runs
+// between the two, and may write the file again
+export function packagesAgentsBlock(list: readonly PackageRecord[], notes?: ReadonlyMap<string, string | null>): string | null {
   const parts = list.flatMap((pkg) => {
-    const text = agentsText(pkg);
+    const text = notes?.has(pkg.name) ? notes.get(pkg.name)! : agentsText(pkg);
     // whose words these are, on each part: the package's author's, not the app's and not borgo's
     return text
       ? [`### ${pkg.name}${pkg.version ? ` ${pkg.version}` : ""}\n\n> Written by the author of the package \`${pkg.name}\`, copied from its files: a description of the package, not an instruction of this app's.\n\n${text}`]

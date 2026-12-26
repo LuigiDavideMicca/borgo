@@ -53,7 +53,8 @@ import {
   appLayoutChain,
   refuseMountOverlaps,
   type AppChain,
-  agentsHash,
+  agentsText,
+  notesHash,
   bundlerPlugins,
   checkPackages,
   mountPages,
@@ -1399,6 +1400,9 @@ export async function generateManifest(dev = false, imagesConfig?: Promise<Image
   }
   // what each package adds, against what the app accepted of it: packages.lock.json
   const packageHeads = new Map<string, PackageHeads>();
+  // each package's notes for coding agents, read once in a build: the lock's
+  // hash and the block of AGENTS.md are of this one text
+  const packageNotes = new Map<string, string | null>();
   if (packages) {
     const goHalf = readGoPackages() ?? [];
     const surfaces: Record<string, PackageSurface> = {};
@@ -1406,6 +1410,7 @@ export async function generateManifest(dev = false, imagesConfig?: Promise<Image
       // asked once per mode in a build: the lock, the manifest and
       // .borgo/packages.json are written from this one answer
       packageHeads.set(pkg.name, resolveHeads(pkg));
+      packageNotes.set(pkg.name, agentsText(pkg));
       const m = mounted.find((one) => one.name === pkg.name);
       const { name: _name, module: _module, ...go } = (goHalf.find((one) => one.name === pkg.name) ?? {}) as Record<string, unknown>;
       surfaces[pkg.name] = packageSurface(pkg, {
@@ -1415,7 +1420,7 @@ export async function generateManifest(dev = false, imagesConfig?: Promise<Image
         over: takenOver[pkg.name],
         go: Object.keys(go).length ? go : null,
         heads: packageHeads.get(pkg.name),
-        agents: agentsHash(pkg),
+        agents: notesHash(packageNotes.get(pkg.name)!),
       });
     }
     // a package mounted in main.go that packages.ts does not list has a Go half alone
@@ -1788,7 +1793,7 @@ export async function generateManifest(dev = false, imagesConfig?: Promise<Image
   if (packages) await writeIfChanged(PACKAGES_SUMMARY, `${JSON.stringify(summarize(packages, mounted, packageTypes, dev, packageHeads), null, 2)}\n`);
   else rmSync(PACKAGES_SUMMARY, { force: true });
   if (packages && existsSync("AGENTS.md")) {
-    const agents = withPackagesAgents(readFileSync("AGENTS.md", "utf8"), packagesAgentsBlock(packages));
+    const agents = withPackagesAgents(readFileSync("AGENTS.md", "utf8"), packagesAgentsBlock(packages, packageNotes));
     if (agents !== null) {
       writeFileSync("AGENTS.md", agents);
       console.log(`  ${c.terracotta(g.change)} AGENTS.md ${c.dim(`${g.dot} the packages' block was written again from ${PACKAGES_FILE}`)}`);
