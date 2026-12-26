@@ -2,7 +2,7 @@
 // (engine.js, layers.bound, with crossProps) and the runtime the build writes into that page's entry
 // (boundary-runtime.js), hydrated by the real react-dom. What must hold is that the browser's React finds the
 // server's nodes and leaves them alone: the same ids, the same nodes, no recoverable error, no console line.
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import * as React from "react";
 import * as ReactDOM from "react-dom";
@@ -902,4 +902,54 @@ test("a tag the renderer would not write is no document at all: a child that cro
   } finally {
     asElements = 0;
   }
+});
+
+// A server component among the children is called by what describes it, and - where it is the renderer's to render
+// after all - would be called by the renderer again. React calls a component once in a render: what a call did
+// (a query started, a counter, a log line) must not happen twice
+describe("a server component among the children is called as often as React would call it", () => {
+  beforeEach(() => void (asElements = 1));
+  afterEach(() => void (asElements = 0));
+
+  test("once where it draws; once where it returns a promise, whose value the renderer waits for; once where it throws, and the error is its own; and one that calls a hook is known after its first render, and called once from then on", async () => {
+    const calls = { plain: 0, hook: 0, beforeHook: 0, promised: 0, fails: 0 };
+    function Plain() {
+      calls.plain++;
+      return h("b", null, "plain");
+    }
+    function Hook() {
+      calls.beforeHook++;
+      const id = React.useId();
+      calls.hook++;
+      return h("i", { id }, "hook");
+    }
+    function Promised() {
+      calls.promised++;
+      return Promise.resolve(h("u", null, "promised"));
+    }
+    function Fails(): never {
+      calls.fails++;
+      throw new Error("fails once");
+    }
+    const page = () => h("main", null, h(Reads, null, h(Plain), h(Hook), h(Promised as never)));
+    const first = await serveLate(page, () => {});
+    expect(first.html).toContain("<b>plain</b>");
+    expect(first.html).toContain("promised</u>");
+    expect(first.html).toContain("hook</i>");
+    // (the first render of a process meets the hook to know of it: what stands before the hook ran twice, once)
+    expect(calls).toEqual({ plain: 1, hook: 1, beforeHook: 2, promised: 1, fails: 0 });
+    await serveLate(page, () => {});
+    expect(calls).toEqual({ plain: 2, hook: 2, beforeHook: 3, promised: 2, fails: 0 });
+
+    const seen: unknown[] = [];
+    let thrown: unknown;
+    try {
+      const r = engine.renderToHtml(h("main", null, h(Reads, null, h(Fails))), { onError: (e: unknown) => void seen.push(e), noClient: true, layers: layersFor([]) });
+      if (typeof r !== "string") await r;
+    } catch (e) {
+      thrown = e;
+    }
+    expect(calls.fails).toBe(1);
+    expect(String((seen[0] ?? thrown) as Error)).toContain("fails once");
+  });
 });

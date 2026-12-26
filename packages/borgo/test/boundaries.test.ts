@@ -761,7 +761,14 @@ describe("server children as elements", () => {
     const children = [h(Async), h(Hooked), h(Reads), h(Throws), h(Thenable as never), h(Old), h(Ctx.Provider, { value: 1 }, h("p")), h("button", { onClick() {} }, "x"), h("div", { icon: h("i") } as never)];
     const g = given({ children });
     expect(g.els.map((e) => e[0])).toEqual(children.map((_, k) => [2, k]));
-    expect(g.slotted).toEqual(children);
+    // each is the renderer's as it was written - but for the two that were called before they were known: what the
+    // call left stands in their place under their name (the error to throw, the promise to wait for), and the
+    // renderer does not call them again
+    expect(g.slotted.map((s, i) => s === children[i])).toEqual([true, true, true, false, false, true, true, true, true]);
+    const left = g.slotted as { type: (() => unknown) & { name: string } }[];
+    expect([left[3]!.type.name, left[4]!.type.name]).toEqual(["Throws", "Thenable"]);
+    expect(() => left[3]!.type()).toThrow("no");
+    expect(typeof (left[4]!.type() as { then: unknown }).then).toBe("function");
     // the hooks of whoever is rendering are theirs again afterwards
     const internals = (React as unknown as Record<string, { H: unknown }>).__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE!;
     const mine = (internals.H = { mine: true });

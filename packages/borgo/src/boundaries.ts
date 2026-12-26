@@ -777,6 +777,9 @@ type Looking = { reading: () => boolean; slot: SlotFn; lazy: boolean };
 // the bytes it was. Who reads is the renderer's to say (`reading`); where it cannot, the read is the component's.
 // What is read for the first time in the browser, after the server rendered - by a component that looks only
 // after a click - finds the slot's one element: the record holds no more than the server's render read.
+// the server components seen to call a hook, for as long as the process has them (describer, ONCE)
+const HOOKED = new WeakSet<object>();
+
 export function describer(table: WeakMap<object, BoundaryRef>, React: DescriberReact, depth: number): (node: unknown, slot: SlotFn, looking?: Looking) => Described {
   const h = React.createElement as (type: unknown, props: unknown, ...children: unknown[]) => unknown;
   const internals = (React as unknown as Record<string, { H: unknown } | undefined>)[INTERNALS];
@@ -785,8 +788,8 @@ export function describer(table: WeakMap<object, BoundaryRef>, React: DescriberR
   const onlyText = (v: unknown): boolean => text(v) || empty(v) || (Array.isArray(v) && v.every(onlyText));
   // One slot: markup the browser places and does not read. What stands for an element - a server component that
   // is the renderer's to render - has that element's key and no other, on both sides: [2, k, key or 0]
-  const opaque = (v: unknown, slot: SlotFn): Described => {
-    const [k, element] = slot(v);
+  const opaque = (v: unknown, slot: SlotFn, given: unknown = v): Described => {
+    const [k, element] = slot(given);
     const of = v as { $$typeof?: unknown; key?: unknown } | null;
     const stands = element as { $$typeof?: unknown; type: unknown; props: object } | null;
     if (of === null || typeof of !== "object" || of.$$typeof !== ELEMENT || stands === null || typeof stands !== "object" || stands.$$typeof !== ELEMENT) return { w: [2, k], l: element };
@@ -797,18 +800,39 @@ export function describer(table: WeakMap<object, BoundaryRef>, React: DescriberR
   // (a dispatcher whose every hook throws, and not none at all: React's development build writes to the console
   // of a hook called with none)
   const noHooks = new Proxy({}, { get() { throw opaque; } });
+  // ONCE. A component called here that turns out to be the renderer's to render would be called by the renderer
+  // again, and React calls a component once in a render: what a call did must not happen twice. So what the call
+  // left is what the renderer is handed in the component's place (`instead`) - the promise it returned, to wait
+  // for; the error it threw, to throw - under the component's name. One that called a hook was stopped at the
+  // hook and has nothing to hand on: it is known from then on (HOOKED), and never called here again - what it
+  // does before its first hook ran twice in the first render of a process that met it, and once in every other
+  let instead: unknown;
+  const named = (type: (props: unknown) => unknown, fn: () => unknown): (() => unknown) => Object.defineProperty(fn, "name", { value: type.name || "Component" });
   const call = (type: (props: unknown) => unknown, props: unknown): unknown => {
-    if (type.constructor !== Function || !internals) return opaque;
+    instead = undefined;
+    if (type.constructor !== Function || !internals || HOOKED.has(type)) return opaque;
     const was = internals.H;
     internals.H = noHooks;
     try {
       const out = type(props);
-      return out !== null && typeof out === "object" && typeof (out as { then?: unknown }).then === "function" ? opaque : out;
+      if (out === null || typeof out !== "object" || typeof (out as { then?: unknown }).then !== "function") return out;
+      instead = h(named(type, () => out), null);
+      return opaque;
     } catch (thrown) {
+      if (thrown === opaque) {
+        HOOKED.add(type);
+        return opaque;
+      }
       // what it waits for is waited for: the promise goes to the renderer, which takes the boundary up again when
       // it has settled, and the component is called anew. A static segment of the server build whose JSX is not
       // loaded yet is the case: it is the same children on the first request of a process and on every other
       if (thrown !== null && typeof thrown === "object" && typeof (thrown as { then?: unknown }).then === "function") throw thrown;
+      instead = h(
+        named(type, () => {
+          throw thrown;
+        }),
+        null,
+      );
       return opaque;
     } finally {
       internals.H = was;
@@ -920,6 +944,8 @@ export function describer(table: WeakMap<object, BoundaryRef>, React: DescriberR
         const c = describe(out, slot, d, calls + 1, looking);
         return { w: [1, key, c.w], l: h(FRAGMENT, keyed, c.l) };
       }
+      // (what the call left, where it left something: the renderer does not call the component again)
+      if (instead !== undefined) return opaque(v, slot, instead);
     }
     return opaque(v, slot);
   };
