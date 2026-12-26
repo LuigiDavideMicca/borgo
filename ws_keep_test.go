@@ -823,7 +823,15 @@ func TestATopicThatNeverHadAnEventIsDroppedBeforeOneThatHas(t *testing.T) {
 
 // The slow subscriber of the design: a socket that reads nothing is closed
 // when 4 MiB wait for it, as before - and comes back with the last number it
-// read and is sent the rest, whole, when the history still holds it
+// read and is sent the rest, whole, when the history still holds it.
+//
+// "Reads nothing" is not enough to make it slow: what the relay writes goes
+// to the kernel first, which holds it for a socket that does not read - 0.2
+// MiB on Windows' loopback and 4 MiB on Linux's, measured. Pushed first, the
+// 1.4 MiB that are kept were all in the kernel on Linux, and the test read
+// every one of them before the close and had nothing left to resume. So the
+// kernel is filled first, with a topic nothing keeps, until a frame stays in
+// the relay; what is kept is pushed after it and cannot leave before the close
 func TestASlowSubscriberIsClosedAndResumesWhole(t *testing.T) {
 	keepWith(t, "room:*", KeepOptions{Events: 4096, For: time.Minute, Bytes: keepMostBytes})
 	relay, base := startRelay(t, nil)
@@ -835,8 +843,41 @@ func TestASlowSubscriberIsClosedAndResumesWhole(t *testing.T) {
 	for i := 0; i < 3; i++ {
 		last = readKept(t, slow.nextEvent(2*time.Second)).Seq
 	}
-	// 1.5 MiB that it does not read fit the history; what fills its queue is
-	// another of its topics, which nothing keeps
+	// from here it reads nothing until it looks for the close
+	var socket *wsConn
+	relay.mu.Lock()
+	for c := range relay.topics["room:1"] {
+		socket = c
+	}
+	relay.mu.Unlock()
+	if socket == nil {
+		t.Fatal("the relay holds no socket for room:1")
+	}
+	waiting := func() int {
+		socket.queueMu.Lock()
+		defer socket.queueMu.Unlock()
+		return socket.queued
+	}
+	// a frame at a time of the topic nothing keeps, each given the time to
+	// leave: the one that does not is the one the kernel had no room for
+	plain := json.RawMessage(`"` + strings.Repeat("y", 64<<10) + `"`)
+	stuck := false
+	for sent := 0; sent < 64<<20 && !stuck; sent += len(plain) {
+		publishRaw(relay, "other", jsonText("fill"), plain)
+		left, since := waiting(), time.Now()
+		for left > 0 && time.Since(since) < time.Second {
+			time.Sleep(2 * time.Millisecond)
+			if now := waiting(); now != left {
+				left, since = now, time.Now()
+			}
+		}
+		stuck = left > 0
+	}
+	if !stuck {
+		t.Fatal("64 MiB were written to a socket that reads nothing and none of it waited in the relay")
+	}
+	before := waiting()
+	// 1.4 MiB that fit the history, behind a frame that cannot be written
 	body := strings.Repeat("z", 1<<10)
 	const kept = 1400
 	for i := 0; i < kept; i++ {
@@ -844,12 +885,17 @@ func TestASlowSubscriberIsClosedAndResumesWhole(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	plain := json.RawMessage(`"` + strings.Repeat("y", 64<<10) + `"`)
-	for i := 0; i < 400; i++ {
+	if now := waiting(); now < before+kept*len(body) {
+		t.Fatalf("%d bytes waited before the %d kept events and %d after: the kernel was still taking", before, kept, now)
+	}
+	// and what takes it over the 4 MiB is the other topic again
+	for i := 0; i < 2*wsQueueBytes/len(plain) && !socket.ended(); i++ {
 		publishRaw(relay, "other", jsonText("fill"), plain)
 	}
+	if !socket.ended() {
+		t.Fatalf("%d bytes wait for a socket that reads nothing, and it is not closed", waiting())
+	}
 	closed := false
-	read := uint64(0)
 	for !closed {
 		f, err := slow.next(10 * time.Second)
 		if err != nil {
@@ -863,17 +909,11 @@ func TestASlowSubscriberIsClosedAndResumesWhole(t *testing.T) {
 			break
 		}
 		if f.opcode == wsOpText && strings.Contains(string(f.payload[:min(len(f.payload), 60)]), `"seq"`) {
-			read = readKept(t, string(f.payload)).Seq
+			t.Fatalf("event %d was read before the close: it was pushed behind a frame the kernel had no room for", readKept(t, string(f.payload)).Seq)
 		}
 	}
 	if !closed {
-		t.Fatal("the subscriber that read nothing was never closed")
-	}
-	if read > last {
-		last = read
-	}
-	if last == 3+kept {
-		t.Fatal("everything was read before the close: the test proves nothing")
+		t.Fatal("the subscriber that read nothing was never sent the close")
 	}
 	q := joinRelay(t, base, "topics=room:1&resume="+at(last, first))
 	word := q.joined("room:1")
