@@ -1,0 +1,211 @@
+package migrate
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"strings"
+)
+
+// ErrNotVerified is Backup's answer where it takes no backup it could prove:
+// on Postgres.
+var ErrNotVerified = errors.New("migrate: not verified")
+
+// PostgresByHand is what Backup says on Postgres: the commands that take a
+// backup and prove it restores, to be run by a person, with the addresses
+// in variables and never in the text.
+const PostgresByHand = `on postgres this command takes no backup: it has the app's connection, not the server's tools. By hand, with the addresses in variables:
+  pg_dump --format=custom --no-owner --file=backup.dump "$DATABASE_URL"
+  createdb restore_check        # an empty database, on a server that is not the one that serves
+  pg_restore --no-owner --exit-on-error --dbname="$RESTORE_CHECK_URL" backup.dump
+  psql "$RESTORE_CHECK_URL" -c 'select count(*) from schema_migrations'
+then compare the tables and their rows with the source, and drop restore_check.`
+
+// BackupReport is what Backup proved of the file it wrote. Provisional in
+// 2.0.
+type BackupReport struct {
+	Path string `json:"path"`
+	// the backup was opened, passed the engine's integrity check, and holds
+	// the schema, the rows of every table and the migrations the source held
+	Verified bool `json:"verified"`
+	// the source was held still - its write lock taken - from before the
+	// backup to after the comparison. False for a pool of one connection:
+	// there a write that came between reads as a difference
+	Held bool `json:"held"`
+	// tables compared, the rows in them, and the migrations recorded
+	Tables     int   `json:"tables"`
+	Rows       int64 `json:"rows"`
+	Migrations int   `json:"migrations"`
+	Bytes      int64 `json:"bytes"`
+}
+
+// Backup writes a backup of a SQLite database to path and proves that it
+// restores: the file is made by the engine (VACUUM INTO, its snapshot of a
+// live database), opened, checked with PRAGMA integrity_check, and compared
+// with the source - the schema, the number of rows of every table and the
+// table of migrations. path must not exist; the file is created with mode
+// 0600, and removed again when a check fails. While it runs, writers to the
+// source wait.
+//
+// It verifies one backup at one moment. It is not a schedule, nor a copy
+// kept somewhere else.
+//
+// On Postgres it writes nothing and returns ErrNotVerified: PostgresByHand
+// is how.
+func (m *Migrator) Backup(ctx context.Context, path string) (BackupReport, error) {
+	report := BackupReport{Path: path}
+	if err := m.check(); err != nil {
+		return report, err
+	}
+	if m.Dialect != SQLite {
+		return report, ErrNotVerified
+	}
+	if path == "" || strings.IndexByte(path, 0) >= 0 {
+		return report, errors.New("migrate: a backup needs the path of a file to write")
+	}
+	// made here, so that it is this process's and nobody else's to read, and
+	// so that a file that is there is never written over: sqlite takes an
+	// empty file as it would none
+	made, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return report, fmt.Errorf("migrate: backup: %w", err)
+	}
+	made.Close()
+	if err := m.backupSQLite(ctx, path, &report); err != nil {
+		os.Remove(path)
+		report.Verified = false
+		return report, err
+	}
+	if info, err := os.Stat(path); err == nil {
+		report.Bytes = info.Size()
+	}
+	report.Verified = true
+	return report, nil
+}
+
+func (m *Migrator) backupSQLite(ctx context.Context, path string, report *BackupReport) error {
+	// with a second connection the source is held still by the first. A pool
+	// of one has none to spare
+	if m.DB.Stats().MaxOpenConnections != 1 {
+		holder, err := m.DB.Conn(ctx)
+		if err != nil {
+			return fmt.Errorf("migrate: backup: %w", err)
+		}
+		defer holder.Close()
+		if _, err := holder.ExecContext(ctx, `BEGIN IMMEDIATE`); err != nil {
+			return fmt.Errorf("migrate: backup: take the write lock: %w", err)
+		}
+		defer holder.ExecContext(context.Background(), `ROLLBACK`)
+		report.Held = true
+	}
+	conn, err := m.DB.Conn(ctx)
+	if err != nil {
+		return fmt.Errorf("migrate: backup: %w", err)
+	}
+	defer conn.Close()
+	if _, err := conn.ExecContext(ctx, `VACUUM INTO ?1`, path); err != nil {
+		return fmt.Errorf("migrate: backup: %w", err)
+	}
+	if _, err := conn.ExecContext(ctx, `ATTACH DATABASE ?1 AS borgo_backup`, path); err != nil {
+		return fmt.Errorf("migrate: backup: open what was written: %w", err)
+	}
+	// the connection goes back to the app's pool as it came
+	defer conn.ExecContext(context.Background(), `DETACH DATABASE borgo_backup`)
+
+	rows, err := conn.QueryContext(ctx, `PRAGMA borgo_backup.integrity_check`)
+	if err != nil {
+		return fmt.Errorf("migrate: backup: integrity check: %w", err)
+	}
+	var said []string
+	for rows.Next() {
+		var line string
+		if err := rows.Scan(&line); err != nil {
+			rows.Close()
+			return fmt.Errorf("migrate: backup: integrity check: %w", err)
+		}
+		said = append(said, line)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("migrate: backup: integrity check: %w", err)
+	}
+	if len(said) != 1 || said[0] != "ok" {
+		return fmt.Errorf("migrate: backup: the file written fails sqlite's integrity check: %s", shorten(strings.Join(said, "; ")))
+	}
+
+	// the schema, as each database states it
+	const schema = `select coalesce(group_concat(type || char(31) || name || char(31) || tbl_name || char(31) || coalesce(sql, ''), char(30)), '') from (select * from %s.sqlite_master order by type, name)`
+	var here, there string
+	if err := conn.QueryRowContext(ctx, fmt.Sprintf(schema, "main")).Scan(&here); err != nil {
+		return fmt.Errorf("migrate: backup: read the schema: %w", err)
+	}
+	if err := conn.QueryRowContext(ctx, fmt.Sprintf(schema, "borgo_backup")).Scan(&there); err != nil {
+		return fmt.Errorf("migrate: backup: read the backup's schema: %w", err)
+	}
+	if here != there {
+		return errors.New("migrate: backup: the schema of the file written is not the source's")
+	}
+
+	names, err := conn.QueryContext(ctx, `select name from main.sqlite_master where type = 'table' order by name`)
+	if err != nil {
+		return fmt.Errorf("migrate: backup: %w", err)
+	}
+	var tables []string
+	for names.Next() {
+		var name string
+		if err := names.Scan(&name); err != nil {
+			names.Close()
+			return fmt.Errorf("migrate: backup: %w", err)
+		}
+		tables = append(tables, name)
+	}
+	names.Close()
+	if err := names.Err(); err != nil {
+		return fmt.Errorf("migrate: backup: %w", err)
+	}
+	for _, name := range tables {
+		quoted := `"` + strings.ReplaceAll(name, `"`, `""`) + `"`
+		var a, b int64
+		if err := conn.QueryRowContext(ctx, `select count(*) from main.`+quoted).Scan(&a); err != nil {
+			return fmt.Errorf("migrate: backup: count %s: %w", name, err)
+		}
+		if err := conn.QueryRowContext(ctx, `select count(*) from borgo_backup.`+quoted).Scan(&b); err != nil {
+			return fmt.Errorf("migrate: backup: count %s in the backup: %w", name, err)
+		}
+		if a != b {
+			return fmt.Errorf("migrate: backup: %s has %d rows in the source and %d in the file written", name, a, b)
+		}
+		report.Tables++
+		report.Rows += a
+	}
+
+	// the migrations recorded: names and checksums, row for row
+	if strings.Contains(m.Table, ".") {
+		return nil
+	}
+	layout, err := m.layout(ctx, conn)
+	if err != nil {
+		return err
+	}
+	if !layout.exists {
+		return nil
+	}
+	sum := "''"
+	if layout.hasChecksum {
+		sum = "coalesce(checksum, '')"
+	}
+	const records = `select count(*), coalesce(group_concat(line, char(30)), '') from (select %s || char(31) || %s as line from %s.%s order by 1)`
+	var count, backed int
+	if err := conn.QueryRowContext(ctx, fmt.Sprintf(records, layout.name, sum, "main", m.Table)).Scan(&count, &here); err != nil {
+		return fmt.Errorf("migrate: backup: read %s: %w", m.Table, err)
+	}
+	if err := conn.QueryRowContext(ctx, fmt.Sprintf(records, layout.name, sum, "borgo_backup", m.Table)).Scan(&backed, &there); err != nil {
+		return fmt.Errorf("migrate: backup: read %s in the backup: %w", m.Table, err)
+	}
+	if count != backed || here != there {
+		return fmt.Errorf("migrate: backup: the migrations recorded in the file written are not the source's")
+	}
+	report.Migrations = count
+	return nil
+}

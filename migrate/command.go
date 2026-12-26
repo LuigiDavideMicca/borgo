@@ -2,6 +2,8 @@ package migrate
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -22,9 +24,15 @@ import (
 // database records and this build does not have. up applies what is
 // pending; up --dry-run says what it would apply. 2 is a misuse. `borgo
 // migrate` runs the app with these arguments.
+//
+// Provisional in 2.0: check says what the pending files do and whether they
+// apply (Check), and exits 1 when up would refuse the database or the trial
+// failed, 3 when --fail-on names a class that was found unacknowledged; up
+// --fail-on refuses as a Gate does; backup <file> is Backup, 0 only for a
+// backup that was proved to restore.
 func (m *Migrator) Command(ctx context.Context, args []string, out io.Writer) int {
 	usage := func(problem string) int {
-		fmt.Fprintf(out, "migrate: %s\nusage: migrate status | migrate up [--dry-run]\n", problem)
+		fmt.Fprintf(out, "migrate: %s\nusage: %s\n", problem, usageLine)
 		return 2
 	}
 	if len(args) == 0 {
@@ -86,13 +94,31 @@ func (m *Migrator) Command(ctx context.Context, args []string, out io.Writer) in
 			fmt.Fprintln(out, "packages: "+Advisory)
 		}
 		return code
+	case "check":
+		return m.checkCommand(ctx, args[1:], out, usage)
+	case "backup":
+		return m.backupCommand(ctx, args[1:], out, usage)
 	case "up":
 		dry := false
-		for _, a := range args[1:] {
-			if a != "--dry-run" {
+		for i := 1; i < len(args); i++ {
+			switch a := args[i]; a {
+			case "--dry-run":
+				dry = true
+			case "--fail-on":
+				if i+1 >= len(args) {
+					return usage("--fail-on needs a list of classes")
+				}
+				i++
+				gate, _, err := classesOf(args[i], false)
+				if err != nil {
+					return usage(err.Error())
+				}
+				gated := *m
+				gated.Gate = append(append([]Class{}, m.Gate...), gate...)
+				m = &gated
+			default:
 				return usage(fmt.Sprintf("unknown option %q", a))
 			}
-			dry = true
 		}
 		var names []string
 		var err error
@@ -119,4 +145,166 @@ func (m *Migrator) Command(ctx context.Context, args []string, out io.Writer) in
 	default:
 		return usage(fmt.Sprintf("unknown subcommand %q", args[0]))
 	}
+}
+
+const usageLine = "migrate status | migrate up [--dry-run] [--fail-on <classes>] | migrate check [--json] [--fail-on <classes>] [--try|--no-try] [--offline [--since <file>]] | migrate backup <file> [--json]"
+
+func (m *Migrator) checkCommand(ctx context.Context, args []string, out io.Writer, usage func(string) int) int {
+	var opts CheckOptions
+	var gate []Class
+	asJSON, order, since := false, false, false
+	for i := 0; i < len(args); i++ {
+		switch a := args[i]; a {
+		case "--json":
+			asJSON = true
+		case "--offline":
+			opts.Offline = true
+		case "--try", "--no-try":
+			if opts.Try != TryAuto {
+				return usage("--try and --no-try are said once, and not together")
+			}
+			opts.Try = map[string]string{"--try": TryAlways, "--no-try": TryNever}[a]
+		case "--since", "--fail-on":
+			if i+1 >= len(args) {
+				return usage(a + " needs a value")
+			}
+			i++
+			if a == "--since" {
+				opts.Since, since = args[i], true
+				continue
+			}
+			more, late, err := classesOf(args[i], true)
+			if err != nil {
+				return usage(err.Error())
+			}
+			gate, order = append(gate, more...), order || late
+		default:
+			return usage(fmt.Sprintf("unknown option %q", a))
+		}
+	}
+	if since && !opts.Offline {
+		return usage("--since is for --offline: with a database, what is pending is read from it")
+	}
+	if opts.Offline && opts.Try != TryAuto {
+		return usage("--offline reads no database, so there is nothing to try on")
+	}
+	report, err := m.Check(ctx, opts)
+	if err != nil {
+		if since && strings.Contains(err.Error(), "--since") {
+			return usage(err.Error())
+		}
+		fmt.Fprintln(out, err)
+		return 1
+	}
+	report.Failed = report.failed(gate, order)
+	code := 0
+	switch {
+	case report.Refused() || report.Trial.State == TrialFailed:
+		code = 1
+	case len(report.Failed) > 0:
+		code = 3
+	}
+	if asJSON {
+		body, err := json.MarshalIndent(report, "", "  ")
+		if err != nil {
+			fmt.Fprintln(out, err)
+			return 1
+		}
+		fmt.Fprintln(out, string(body))
+		return code
+	}
+	for _, p := range report.Problems {
+		fmt.Fprintln(out, strings.TrimSpace(p.Kind+" "+p.Name+"  "+p.Message))
+	}
+	for _, c := range report.Migrations {
+		note := ""
+		if c.Outside {
+			note = "  (outside a transaction)"
+		}
+		fmt.Fprintf(out, "pending %s%s\n", c.Name, note)
+		for _, f := range c.Findings {
+			class := string(f.Class)
+			if f.Class == Unknown {
+				class = "could not tell"
+			}
+			if f.Acknowledged != "" {
+				fmt.Fprintf(out, "  %-14s line %d  %s\n    acknowledged in the file: %s\n", class, f.Line, f.Statement, f.Acknowledged)
+				continue
+			}
+			fmt.Fprintf(out, "  %-14s line %d  %s\n    %s\n", class, f.Line, f.Statement, f.Why)
+		}
+	}
+	if !opts.Offline {
+		fmt.Fprintf(out, "trial: %s", report.Trial.State)
+		if report.Trial.Failed != "" {
+			fmt.Fprintf(out, " at %s", report.Trial.Failed)
+		}
+		fmt.Fprintf(out, " - %s\n", report.Trial.Reason)
+	}
+	switch {
+	case report.Refused():
+		fmt.Fprintln(out, "up refuses this database")
+	case report.Trial.State == TrialFailed:
+		fmt.Fprintln(out, "the pending migrations do not apply")
+	case len(report.Failed) > 0:
+		fmt.Fprintf(out, "found, and not acknowledged: %s\n", strings.Join(report.Failed, ", "))
+	case len(report.Migrations) == 0:
+		fmt.Fprintln(out, "nothing is pending")
+	default:
+		fmt.Fprintf(out, "%d pending\n", len(report.Migrations))
+	}
+	return code
+}
+
+func (m *Migrator) backupCommand(ctx context.Context, args []string, out io.Writer, usage func(string) int) int {
+	path, asJSON := "", false
+	for _, a := range args {
+		switch {
+		case a == "--json":
+			asJSON = true
+		case strings.HasPrefix(a, "--"):
+			return usage(fmt.Sprintf("unknown option %q", a))
+		case path != "":
+			return usage(fmt.Sprintf("unexpected argument %q", a))
+		default:
+			path = a
+		}
+	}
+	if path == "" {
+		return usage("backup needs the path of a file to write")
+	}
+	report, err := m.Backup(ctx, path)
+	if asJSON {
+		said := struct {
+			Version int `json:"version"`
+			BackupReport
+			Error string `json:"error,omitempty"`
+		}{Version: CheckVersion, BackupReport: report}
+		if err != nil {
+			said.Error = err.Error()
+		}
+		body, _ := json.MarshalIndent(said, "", "  ")
+		fmt.Fprintln(out, string(body))
+	}
+	switch {
+	case errors.Is(err, ErrNotVerified):
+		if !asJSON {
+			fmt.Fprintln(out, "not verified: "+PostgresByHand)
+		}
+		return 1
+	case err != nil:
+		if !asJSON {
+			fmt.Fprintln(out, err)
+			fmt.Fprintln(out, "not verified: nothing was kept")
+		}
+		return 1
+	}
+	if !asJSON {
+		fmt.Fprintf(out, "verified %s: %d bytes, sqlite's integrity check passed, and the schema, the rows of %d tables (%d) and %d migrations are the source's\n", report.Path, report.Bytes, report.Tables, report.Rows, report.Migrations)
+		if !report.Held {
+			fmt.Fprintln(out, "the pool has one connection, so the source was not held still while it was compared")
+		}
+		fmt.Fprintln(out, "this is one backup, at one moment: not a schedule, and not a copy kept elsewhere")
+	}
+	return 0
 }

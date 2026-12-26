@@ -92,6 +92,10 @@ type Migrator struct {
 	// the migrations of the packages the app mounts, applied after the
 	// app's own and recorded as <name>/<file>: borgo.PackageMigrations()
 	Sources []Source
+	// the classes of finding (Classify) Up refuses a pending file for,
+	// before anything is applied, unless the file acknowledges them:
+	// ErrGate. Nothing when empty, which is how 1.x ran. Provisional in 2.0
+	Gate []Class
 }
 
 // New is a Migrator of the files at the root of fsys, for db.
@@ -416,6 +420,9 @@ func (m *Migrator) up(ctx context.Context, dry bool) ([]string, error) {
 		if err := refuse(files, applied, m.mounted); err != nil {
 			return nil, err
 		}
+		if err := m.gate(files, applied); err != nil {
+			return nil, err
+		}
 		var pending []string
 		for _, f := range files {
 			if _, ok := applied[f.name]; !ok {
@@ -531,6 +538,9 @@ func (m *Migrator) upPostgres(ctx context.Context, conn *sql.Conn, files []file)
 		return nil, err
 	}
 	if err := refuse(files, applied, m.mounted); err != nil {
+		return nil, err
+	}
+	if err := m.gate(files, applied); err != nil {
 		return nil, err
 	}
 	var done []string
@@ -713,7 +723,10 @@ func (m *Migrator) upSQLite(ctx context.Context, conn *sql.Conn, files []file) (
 		if err != nil {
 			return err
 		}
-		return refuse(files, applied, m.mounted)
+		if err := refuse(files, applied, m.mounted); err != nil {
+			return err
+		}
+		return m.gate(files, applied)
 	})
 	if err != nil {
 		return nil, err

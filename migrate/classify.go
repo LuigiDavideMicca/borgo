@@ -23,24 +23,24 @@ const (
 
 // Finding is one thing Classify read in one statement.
 type Finding struct {
-	Class Class
+	Class Class `json:"class"`
 	// a short, stable name of the rule: drop-table, add-not-null
-	Rule string
+	Rule string `json:"rule"`
 	// the line of the file the statement begins on, from 1
-	Line int
+	Line int `json:"line"`
 	// the statement, shortened to one line
-	Statement string
+	Statement string `json:"statement"`
 	// what the engine does, and where its documentation says so
-	Why string
+	Why string `json:"why"`
 	// the reason the file gives for it, when the file acknowledges its class
-	Acknowledged string
+	Acknowledged string `json:"acknowledged,omitempty"`
 }
 
 // Review is what Classify read in one file.
 type Review struct {
-	Findings []Finding
+	Findings []Finding `json:"findings"`
 	// the classes the file acknowledges, each with its reason
-	Acknowledged map[Class]string
+	Acknowledged map[Class]string `json:"acknowledged"`
 }
 
 // Has says whether the review holds a finding of class that the file does
