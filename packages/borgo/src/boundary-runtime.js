@@ -89,6 +89,8 @@ function adopt(m) {
       if (tag === "input") { p.defaultValue = n.getAttribute("value") ?? undefined; p.defaultChecked = n.defaultChecked; }
       else if (tag === "textarea") p.defaultValue = n.defaultValue;
       else if (n.firstChild) p.dangerouslySetInnerHTML = EMPTY;
+      // (an option is asked for its value where its text is not React's to read: the one it has)
+      if (tag === "option") p.value = n.value;
       // where it stands, never lifted into the head
       if (tag === "title" || tag === "meta") p.itemProp = "";
       out.push(h(tag, p));

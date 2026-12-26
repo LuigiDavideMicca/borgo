@@ -51,7 +51,7 @@ async function visit(page: Page, id: string, r: "react" | "borgo", env: string, 
 }
 
 test("the comparison pages were read", () => {
-  expect(PAGES.length).toBe(43);
+  expect(PAGES.length).toBe(45);
 });
 
 // NOT EQUAL TO REACT, and listed so that it is seen: the pages that differ from plain react-dom when their document
@@ -61,7 +61,10 @@ test("the comparison pages were read", () => {
 // before the server children are in it, what was typed and focused before the script ran is lost, what a
 // Suspense or an Activity kept hidden is not there, and the text nodes are not the server's. With borgo's own
 // renderer every one of these pages is equal
-const DRAWN_ANEW = new Set(["activity", "children-compound", "children-conditional", "children-iterable", "children-map-deep", "children-nested", "children-twice-client", "children-values", "client-suspense", "context", "context-transition", "deferred", "error-effect", "error-handler", "error-render", "server-suspense", "stream-async-child", "typed"]);
+const DRAWN_ANEW = new Set(["activity", "children-compound", "children-conditional", "children-iterable", "children-map-deep", "children-nested", "children-twice-client", "children-values", "client-suspense", "context", "context-transition", "deferred", "error-effect", "error-handler", "error-render", "server-suspense", "stream-async-child", "typed",
+  // (on this one the option a select shows first is not the server's either: seen, not looked into)
+  "lib-typed-rerender",
+]);
 
 // via: who writes the document of the page under borgo - its own renderer ("engine"; a page it does not take, one
 // with a part still waited for after the first, is react-dom/server's as in server.ts), or react-dom/server for

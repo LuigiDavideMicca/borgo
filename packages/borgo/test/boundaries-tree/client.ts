@@ -273,9 +273,15 @@ export function Census({ children }) {
   useLayoutEffect(() => void L(`census: count=${Children.count(children)} toArray=${all.length} [${all.map((c) => (isValidElement(c) ? kind(c) + "#" + c.key : typeof c + ":" + c)).join(" ")}] forEach=[${seen.join(" ")}] array=${Array.isArray(children)} length=${Array.isArray(children) ? children.length : "-"} holes=[${Array.isArray(children) ? children.map((c) => (c === undefined ? "u" : c === null ? "n" : typeof c === "boolean" ? String(c)[0] : Array.isArray(c) ? "a" + c.length : ".")).join("") : ""}]`), []);
   return h("div", { "data-v": "census" }, children);
 }
+// renders again at each press, and hands each child a new prop each time: what is inside a child stays the nodes it was
+export function Again({ children }) {
+  const [n, set] = useState(0);
+  useLayoutEffect(() => void L(`again: n=${n} [${Children.toArray(children).map(kind).join(" ")}]`), [n]);
+  return h("div", { "data-v": "again" }, h("button", { className: "again", onClick: () => set(n + 1) }, "again " + n), Children.map(children, (c) => (isValidElement(c) ? cloneElement(c, { "data-n": n }) : c)));
+}
 // draws what it was handed in two places
 export function Twice({ children }) {
   return h("div", null, h("div", { "data-v": "first" }, children), h("div", { "data-v": "second" }, children));
 }
 
-export const table = [Counter, Driver, StoreView, Catch, Wait, Bomb, Sus, Provider, Themed, Deferred, Hider, IdBox, ClickCard, Btn, Popper, StrictShell, Probe, Toggle, Wrap, Inject, Tab, Tabs, Pick, Peek, Twice, Deep, CloneDeep, MapDeep, Census];
+export const table = [Counter, Driver, StoreView, Catch, Wait, Bomb, Sus, Provider, Themed, Deferred, Hider, IdBox, ClickCard, Btn, Popper, StrictShell, Probe, Toggle, Wrap, Inject, Tab, Tabs, Pick, Peek, Twice, Deep, CloneDeep, MapDeep, Census, Again];

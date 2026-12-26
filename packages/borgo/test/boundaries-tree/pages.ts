@@ -3,7 +3,7 @@
 // the components log is compared between plain React and borgo, in a browser (e2e/boundaries-tree.e2e.ts).
 // @ts-nocheck
 import { Fragment, Suspense, StrictMode, createElement as h } from "react";
-import { Census, CloneDeep, Deep, MapDeep, Inject, Peek, Pick, Tab, Tabs, Twice, Wrap, Toggle, Btn, Bomb, Catch, ClickCard, Counter, Deferred, Driver, Hider, IdBox, Popper, Probe, Provider, StoreView, StrictShell, Sus, T, Themed, Wait, effects, ids, release, snap } from "./client";
+import { Again, Census, CloneDeep, Deep, MapDeep, Inject, Peek, Pick, Tab, Tabs, Twice, Wrap, Toggle, Btn, Bomb, Catch, ClickCard, Counter, Deferred, Driver, Hider, IdBox, Popper, Probe, Provider, StoreView, StrictShell, Sus, T, Themed, Wait, effects, ids, release, snap } from "./client";
 
 const two = (kind, slow) => () => h("main", null, h("p", null, h(Counter, { name: "A" })), h("p", null, h(Counter, { name: "B", slow })), h(Driver, { kind, targets: ["A", "B"] }));
 
@@ -416,6 +416,36 @@ export const scenarios = [
     },
     async run({ log }) {
       log("end [" + snap() + "] " + [...document.querySelectorAll("[data-v=census]")].map((el) => el.childNodes.length + ":" + el.textContent).join(" | "));
+    },
+  },
+  {
+    id: "lib-inner-html",
+    title: "a child with dangerouslySetInnerHTML among the children: read by the component, kept by the browser, there after a render",
+    Page: () => h("main", null, h(Again, null, h("div", { className: "raw", dangerouslySetInnerHTML: { __html: "<b>raw</b> &amp; <i title=\"t\">html</i><!-- a comment -->" } }), h("p", null, "after")), h(Peek, null, h("section", { dangerouslySetInnerHTML: { __html: "<em>inner</em>" } }))),
+    async run({ click, log }) {
+      const b = document.querySelector(".raw > b");
+      await click(".again");
+      await click(".again");
+      log("end [" + snap() + "] " + document.querySelector(".raw").innerHTML + " | the same node: " + (document.querySelector(".raw > b") === b) + " | n=" + document.querySelector(".raw").getAttribute("data-n") + " | " + document.querySelector("section").innerHTML);
+    },
+  },
+  {
+    id: "lib-typed-rerender",
+    title: "text typed in an uncontrolled input and the focus, inside a child a server component wrote, across renders of the client component around it",
+    Page: () => h("main", null, h(Again, null, h("form", { className: "f" }, h("label", null, "name ", h("input", { className: "field", name: "who", defaultValue: "start" })), h("textarea", { className: "area", defaultValue: "note" }), h("select", { className: "sel", defaultValue: "b" }, h("option", { value: "a" }, "A"), h("option", { value: "b" }, "B"), h("option", { value: "c" }, "C")), h("input", { type: "checkbox", className: "box", defaultChecked: true })))),
+    async run({ click, log }) {
+      const q = (s) => document.querySelector(s);
+      const before = [q(".field"), q(".area"), q(".sel"), q(".box")];
+      log("first: " + [q(".field").value, q(".area").value, q(".sel").value, q(".box").checked].join("/"));
+      await click(".field", "focus");
+      q(".field").value = "typed by hand";
+      q(".area").value = "a longer note";
+      q(".sel").value = "c";
+      q(".box").checked = false;
+      await click(".again");
+      await click(".again");
+      log("after two renders: " + [q(".field").value, q(".area").value, q(".sel").value, q(".box").checked].join("/") + " | the same nodes: " + before.every((el, i) => el === [q(".field"), q(".area"), q(".sel"), q(".box")][i]) + " | focus: " + (document.activeElement && document.activeElement.className) + " | n=" + q(".f").getAttribute("data-n"));
+      log("end [" + snap() + "]");
     },
   },
   {
