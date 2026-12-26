@@ -15,10 +15,6 @@ import (
 	"testing"
 )
 
-func sourcedIn(dialect Dialect, own map[string]string) *Migrator {
-	return &Migrator{FS: files(nil), Dialect: dialect, Sources: []Source{{Name: "analytics", FS: files(own)}}}
-}
-
 // the reader and the database must end a quote and a comment at the same
 // byte: each of these was one allowed statement to the reader and three to
 // the database

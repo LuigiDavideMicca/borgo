@@ -133,14 +133,8 @@ func flyCheck(c readyCheck) *readyFlight {
 	return f
 }
 
-// failedChecks runs every registered check side by side and names the ones
-// that failed, sorted
-func failedChecks(ctx context.Context) []string {
-	failed, _, _ := readyChecks(ctx)
-	return failed
-}
-
-// readyChecks is failedChecks with whose each failure is: packages are the
+// readyChecks runs every registered check side by side and names the ones
+// that failed, sorted, with whose each failure is: packages are the
 // failed checks that are a mounted package's, advisory the packages' that
 // failed and were mounted to report only - those are not among failed
 func readyChecks(ctx context.Context) (failed, packages, advisory []string) {
