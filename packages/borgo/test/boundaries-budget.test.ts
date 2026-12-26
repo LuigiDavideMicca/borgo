@@ -1,0 +1,51 @@
+// What the entry of a server page weighs: the runtime of src/boundary-runtime.js as an app's entry holds it, with
+// one client component that is nothing, minified as the build minifies and gzipped, React outside. Every page with
+// a client component sends it, so it has a budget: a change that grows it past the budget fails here with the
+// figure, and whoever makes it either takes the bytes back or raises the budget to the measured figure with a
+// sentence of what the bytes bought.
+//
+//   26/12  2,574 B without the elements piece, 2,892 B with it (what `borgo build` writes: elements are on)
+//          of which, since the one-tree runtime (2,311 B): +32 an uncaught error empties the page as React does;
+//          +219 a server child drawn in two places is two trees; +12 an option's value; +318 the elements piece
+//          (server children as elements, undefined and iterables in a list, a stand-in's key)
+import { afterAll, expect, test } from "bun:test";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { boundaryEntrySource } from "../src/boundaries";
+
+const MARGIN = 24;
+const BUDGET = { opaque: 2574 + MARGIN, elements: 2892 + MARGIN };
+
+const dir = mkdtempSync(join(tmpdir(), "borgo-entry-budget-"));
+afterAll(() => rmSync(dir, { recursive: true, force: true }));
+const runtime = readFileSync(join(import.meta.dir, "../src/boundary-runtime.js"), "utf8").replaceAll("\r\n", "\n");
+
+async function weigh(elements: boolean): Promise<{ minified: number; gzip: number }> {
+  const component = join(dir, "c.js").replaceAll("\\", "/");
+  writeFileSync(component, "export const C = () => null;\n");
+  const entry = join(dir, elements ? "with.js" : "without.js");
+  writeFileSync(entry, boundaryEntrySource({ modules: [{ file: component, names: ["C"] }], borgo: false }, runtime, (file) => file, { islands: true, elements }));
+  const built = await Bun.build({ entrypoints: [entry], minify: true, target: "browser", external: ["react", "react-dom", "react-dom/client"], define: { "process.env.NODE_ENV": '"production"' } });
+  if (!built.success) throw new Error("the entry did not build: " + built.logs.join("\n"));
+  const out = await built.outputs[0]!.text();
+  return { minified: out.length, gzip: Bun.gzipSync(Buffer.from(out), { level: 9 }).length };
+}
+
+for (const [name, elements] of [["opaque", false], ["elements", true]] as const) {
+  test(`the entry of a server page ${elements ? "with" : "without"} the elements piece is within its budget of ${BUDGET[name]} B gzip`, async () => {
+    const { minified, gzip } = await weigh(elements);
+    const said = `the entry ${elements ? "with" : "without"} elements is ${gzip} B gzip (${minified} B minified); its budget is ${BUDGET[name]} B`;
+    if (gzip > BUDGET[name]) throw new Error(`${said}: ${gzip - BUDGET[name]} B over. Take the bytes back, or raise the budget in this file to the measured figure and say what they bought`);
+    // (a budget far above what is measured holds nothing: lower it when the entry shrinks)
+    if (gzip < BUDGET[name] - 120) throw new Error(`${said}: more than 120 B under. Lower the budget in this file to the measured figure`);
+    expect(gzip).toBeLessThanOrEqual(BUDGET[name]);
+  });
+}
+
+test("the elements piece is what the difference is: an entry built without it holds none of it", async () => {
+  const without = boundaryEntrySource({ modules: [], borgo: false }, runtime, (file) => file, { islands: true, elements: false });
+  expect(without).not.toContain("<elements>");
+  expect(without).not.toContain("function build(");
+  expect(boundaryEntrySource({ modules: [], borgo: false }, runtime, (file) => file, { islands: true, elements: true })).toContain("function build(");
+});
