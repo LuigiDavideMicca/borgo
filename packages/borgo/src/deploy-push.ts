@@ -448,21 +448,27 @@ export function checkLink(root: string, path: string, target: string): void {
     if (segment === "" || segment === ".") continue;
     at = resolve(at, segment);
     if (segment === "..") continue;
+    // only the look is tried: the refusal is thrown outside it, or the catch
+    // that is for "nothing there" would take the refusal too
+    let found;
     try {
-      if (lstatSync(at).isSymbolicLink()) out();
+      found = lstatSync(at);
     } catch {
       break; // nothing there: a link to nothing names nothing on the box either
     }
+    if (found.isSymbolicLink()) out();
   }
   // and the folders the link itself sits in, from the root down
   let dirAt = root;
   for (const segment of path.split("/").slice(0, -1)) {
     dirAt = join(dirAt, segment);
+    let found;
     try {
-      if (lstatSync(dirAt).isSymbolicLink()) out();
+      found = lstatSync(dirAt);
     } catch {
       break;
     }
+    if (found.isSymbolicLink()) out();
   }
 }
 

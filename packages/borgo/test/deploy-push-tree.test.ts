@@ -139,6 +139,22 @@ describe.skipIf(!hasGit)("what travels", () => {
     expect(() => readTree(b.app)).toThrow(/BORGO_E8010/);
   });
 
+  // the test above cannot make its links on Windows; a junction can be made
+  // there without a privilege and is a link to lstat, so this one runs on
+  // every system (elsewhere "junction" is ignored and the link is a plain one)
+  test("a link reached through a folder that is itself a link is refused, on every system", () => {
+    const b = makeBox();
+    const root = resolve(b.app);
+    symlinkSync(join(root, "pages"), join(root, "alias"), "junction");
+    // the folder on the way to the target, the target itself, and the folder the link sits in
+    expect(() => checkLink(root, "via", "alias/index.tsx")).toThrow(/BORGO_E8010/);
+    expect(() => checkLink(root, "again", "alias")).toThrow(/BORGO_E8010/);
+    expect(() => checkLink(root, "alias/inner", "index.tsx")).toThrow(/BORGO_E8010/);
+    // and what is not there is still no refusal: a link to nothing names nothing
+    checkLink(root, "pages/gone.tsx", "nowhere/at-all.tsx");
+    checkLink(root, "nofolder/deep/link.tsx", "../../pages/index.tsx");
+  });
+
   test("the containment is the folder with its separator, on every system", () => {
     const b = makeBox();
     const root = resolve(b.app);
