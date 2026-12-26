@@ -169,3 +169,25 @@ What was decided where the note left a choice, each the more cautious of the two
 - **The link.** Refused on Windows (a mode means nothing there) and under `borgo dev`. The directory may be readable by others and not writable (`0755` passes, `0775` does not). The sockets are bound under a umask of `0177`, so there is no moment in which they are open to others. A unix connection has no peer address, so the internal listener reports `127.0.0.1` for it, which is what every handler behind it has always seen. The render service is a host name to the rest of the front (`<hash>.sock.borgo.invalid`) and the api is one to the render service (`api.sock.borgo.invalid`), resolved by the dialer and by a wrapped `fetch` and never by DNS; the front's transport is exempted from `HTTP_PROXY` for it. The key file's mode is not checked (a container secret is world-readable inside its container). The same key in `BORGO_INTERNAL_KEY` and in the file is accepted; two different ones are refused. `BORGO_RENDER_PROCESSES` above 1 is refused beside the directory. The render half's exit for a front that is down has a variable the note did not name, `BORGO_FRONT_DOWN_EXIT`, off unless set, as `BORGO_RENDER_DOWN_EXIT` is.
 - **The handed socket.** `LISTEN_PID` must name this process or an ancestor of it (read from `/proc`), because under `ExecStart=borgo start` systemd names the Bun process and the Go front is its child; `borgo start` passes descriptor 3 on. A mismatch refuses the startup, where `sd_listen_fds` would ignore the socket and a port would be opened beside it. Exactly one socket, tcp only. The close-then-wait order is applied on a handed socket only: on a socket of the process's own, closing the listener early refuses the connections that would otherwise have been accepted.
 - **Found on the way, and changed:** on the plain port the HTTP/2 preface (`PRI * HTTP/2.0`) is read by `net/http` as an HTTP/1 request with the method `PRI`, as in 1.x, where it was routed as any request is - to the render service, as the path `*`. Since 2.0 the front answers it `400` itself, with `Connection: close`, and no HTTP/2 frame is ever sent; `CONNECT` and a request-target of `*` get the same answer on every port.
+
+## Owed runs
+
+Two tests of the block cannot run under a plain `go test`, and say so when they are skipped or cut short. Both were run on Linux (WSL 2, kernel 6.18, Go 1.27.5) on 26 December 2026 and passed. Nothing runs them again by itself: a change to `inherit*.go` or `link*.go` owes them again.
+
+**A socket on descriptor 3.** `TestServeTakesTheSocketItWasHanded` needs a listening socket where systemd would put one, and descriptor 3 of a test process is the test runner's. The test binary is started by a wrapper that binds a loopback socket, puts it on 3 and execs:
+
+```sh
+go test -c -race -o borgo.test .
+BORGO_TEST_FD3=1 python3 -c 'import os,socket,sys
+s=socket.socket(); s.bind(("127.0.0.1",0)); s.listen(128); s.set_inheritable(True)
+s.fileno()==3 or os.dup2(s.fileno(),3)
+os.execv(sys.argv[1],sys.argv[1:])' ./borgo.test -test.v -test.run '^(TestServeTakesTheSocketItWasHanded|TestARestartOnAHandedSocketRefusesNobody|TestADescriptorThatIsNoListeningSocketIsRefused)$'
+```
+
+**A directory of another user's.** `TestASocketInADirectoryOpenToOthersIsRefusedByURL` gives its directory to uid 12345, which only root can: as anybody else it logs `not root` and stops before that half. The same binary, as root:
+
+```sh
+sudo ./borgo.test -test.v -test.run '^TestASocketInADirectoryOpenToOthersIsRefusedByURL$'
+```
+
+Beside the two, what no test runs and was done by hand the same day: the units of `deploy init socket` and `deploy init tls` under a real systemd (h2 negotiated, plain http on the TLS port answered `400`, `PRI *`, `GET *` and `CONNECT` answered `400`, a key of mode `0640` refused, port 443 opened by `www-data` through the one capability), and the two containers of `deploy init split` under Docker (no TCP listener in the render container, the sockets `0600` in a directory `0700`, a socket file left by a killed half replaced, either half started first, https at the front).
