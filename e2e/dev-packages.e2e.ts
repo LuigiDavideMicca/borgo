@@ -101,7 +101,7 @@ test.describe("built and started", () => {
     expect(built).toContain("package notes 0.1.0");
     expect(built).toMatch(/pages\s+\/team\/notes \(its own layout\)/);
     expect(built).toMatch(/pages\s+\/kept\/about, \/kept \(inside the app's layout\)/);
-    expect(built).toMatch(/bundler\s+notes-motto \(client modules only\)/);
+    expect(built).toMatch(/bundler\s+notes-motto \(\.motto\) \(client modules only\)/);
   });
 
   test("a page in a layout of the package's own: the app's guard runs, the app's frames are not drawn", async ({ page, request }) => {
