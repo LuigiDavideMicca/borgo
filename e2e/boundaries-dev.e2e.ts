@@ -1,0 +1,138 @@
+import { expect, test, type Page } from "@playwright/test";
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { copyFileSync, cpSync, mkdtempSync, rmSync } from "node:fs";
+import { join } from "node:path";
+
+// The pages of e2e/fixtures/boundaries-pages under `borgo dev` with BORGO_SSR=react: the document of a server page
+// is react-dom/server's, with the same records and markers (boundaries-react.ts), and the bundles are React's
+// development build. What the client components say they were handed is compared with the same tree as a page
+// that hydrates whole, as boundaries-app.e2e.ts does for the production build; and an error no error boundary
+// catches is looked at as a developer meets it.
+const repo = process.cwd();
+const cli = join(repo, "packages", "borgo", "src", "cli.ts");
+const port = Number(process.env.BORGO_E2E_BOUNDARIES_DEV_PORT ?? "3495");
+const base = `http://127.0.0.1:${port}`;
+let dir = "";
+let server: ChildProcess | undefined;
+
+test.beforeAll(async () => {
+  test.setTimeout(420_000);
+  try {
+    await fetch(base + "/", { signal: AbortSignal.timeout(1_000) });
+    throw new Error(`something already answers ${base}: stop it, or set BORGO_E2E_BOUNDARIES_DEV_PORT`);
+  } catch (error) {
+    if (String(error).includes("already answers")) throw error;
+  }
+  dir = mkdtempSync(join(repo, "examples", "tasks", "borgo-boundaries-dev-"));
+  cpSync(join(repo, "e2e", "fixtures", "boundaries-pages"), dir, { recursive: true });
+  copyFileSync(join(repo, "go.sum"), join(dir, "go.sum"));
+  const tidy = spawnSync("go", ["mod", "tidy"], { cwd: dir, encoding: "utf8" });
+  if (tidy.status !== 0) throw new Error("go mod tidy failed:\n" + tidy.stderr);
+  server = spawn("bun", [cli, "dev"], {
+    cwd: dir,
+    shell: process.platform === "win32",
+    stdio: "ignore",
+    env: { ...process.env, NODE_ENV: "development", BORGO_HOST: "127.0.0.1", PORT: String(port), API_PORT: String(port + 1), BORGO_RENDER_PORT: String(port + 500), BORGO_ENGINE: "2", BORGO_SSR: "react" },
+  });
+  const deadline = Date.now() + 240_000;
+  for (;;) {
+    try {
+      if ((await fetch(base + "/s-count", { signal: AbortSignal.timeout(5_000) })).ok) break;
+    } catch {}
+    if (Date.now() > deadline) throw new Error("borgo dev never answered on the boundaries fixture");
+    await new Promise((r) => setTimeout(r, 500));
+  }
+});
+
+test.afterAll(() => {
+  // the process first, its files after: a watcher still alive would rebuild what is being removed
+  if (server?.pid) {
+    if (process.platform === "win32") spawnSync("taskkill", ["/pid", String(server.pid), "/T", "/F"]);
+    else server.kill("SIGINT");
+  }
+  if (dir) {
+    for (let attempt = 0; attempt < 20; attempt++) {
+      try {
+        rmSync(dir, { recursive: true, force: true });
+        break;
+      } catch {
+        spawnSync(process.execPath, ["-e", "setTimeout(() => {}, 500)"]);
+      }
+    }
+  }
+});
+
+type Seen = { log: string[]; page: string; errors: string[]; console: string[] };
+async function visit(page: Page, path: string, clicks: string[]): Promise<Seen> {
+  const errors: string[] = [];
+  const said: string[] = [];
+  const heard = (e: Error) => void errors.push(e.message);
+  const told = (m: { type(): string; text(): string }) => void (m.type() === "error" && said.push(m.text().slice(0, 200)));
+  page.on("pageerror", heard);
+  page.on("console", told);
+  await page.goto(base + path, { waitUntil: "load" });
+  await page.waitForFunction(() => (window as unknown as { __LOG?: string[] }).__LOG !== undefined || document.querySelector("button") !== null, null, { timeout: 30_000 });
+  await page.waitForTimeout(500);
+  for (const selector of clicks) {
+    await page.locator(selector).first().click({ timeout: 5_000 });
+    await page.waitForTimeout(80);
+  }
+  await page.waitForTimeout(300);
+  const seen = await page.evaluate(() => {
+    const write = (node: Node): string => {
+      if (node.nodeType === 3) return node.nodeValue || "";
+      if (node.nodeType !== 1) return "";
+      const el = node as Element;
+      if (el.tagName === "TEMPLATE" || el.tagName === "SCRIPT") return "";
+      const attrs = [...el.attributes].filter((a) => a.name !== "id").map((a) => ` ${a.name}="${a.value}"`).sort().join("");
+      return `<${el.tagName.toLowerCase()}${attrs}>${[...el.childNodes].map(write).join("")}</${el.tagName.toLowerCase()}>`;
+    };
+    const main = document.querySelector("main");
+    return { log: (window as unknown as { __LOG?: string[] }).__LOG || [], page: main ? write(main) : "(no main: " + (document.getElementById("root")?.childNodes.length ?? "no root") + " nodes in #root)" };
+  });
+  page.off("pageerror", heard);
+  page.off("console", told);
+  return { ...seen, errors, console: said };
+}
+
+const PAGES: [name: string, clicks: string[]][] = [
+  ["count", [".counter.A", ".counter.A"]],
+  ["clone", [".item0", ".item0", ".item2"]],
+  ["twice", [".first .counter.T", ".second .counter.T", ".second .counter.T"]],
+  ["values", []],
+  ["deep", []],
+];
+
+for (const [name, clicks] of PAGES) {
+  test(`${name}, borgo dev with BORGO_SSR=react: the server page is what the same tree is as one React tree`, async ({ page }) => {
+    test.setTimeout(120_000);
+    const html = await (await fetch(`${base}/s-${name}`)).text();
+    // the document is react-dom/server's: its client components are drawn anew in the browser (c)
+    expect(html).toMatch(/<!--~c\d+\.[0-9a-z]+-->/);
+    expect(html).toContain("self.__b=");
+    const react = await visit(page, `/r-${name}`, clicks);
+    const borgo = await visit(page, `/s-${name}`, clicks);
+    expect(react.log.length + react.page.length).toBeGreaterThan(20);
+    expect(borgo.log, "what the components said they were handed").toEqual(react.log);
+    expect(borgo.page, "the page after the clicks").toBe(react.page);
+    expect(borgo.errors, "the errors the page heard").toEqual(react.errors);
+    expect(borgo.console, "what React's development build said in the console").toEqual(react.console);
+  });
+}
+
+test("an error no error boundary catches, in borgo dev: the page is emptied as React empties a root, and the error is said by name in the console", async ({ page }, info) => {
+  test.setTimeout(120_000);
+  const seen = await visit(page, "/s-error", [".arm"]);
+  expect(seen.page).toBe("(no main: 0 nodes in #root)");
+  expect(seen.errors.join(" ")).toContain("boom in render");
+  // what a developer is shown: kept beside the report, and said here as it is - whether an overlay of borgo's
+  // stands on the page after an error of the browser's (it is drawn for errors of the server's render)
+  await page.screenshot({ path: info.outputPath("uncaught-in-dev.png"), fullPage: true });
+  const overlay = await page.evaluate(() => ({ panel: document.querySelectorAll(".borgo-ov, #borgo-overlay").length, body: document.body.innerText.slice(0, 300), nodes: document.body.querySelectorAll("*").length }));
+  // AS IT IS TODAY, held so that a change is seen: nothing is drawn on the page - no overlay of borgo dev, no
+  // screen as a page that hydrates whole has (mount.ts) - and the error is in the browser's console only
+  expect(overlay.panel).toBe(0);
+  expect(overlay.body.trim()).toBe("");
+  info.annotations.push({ type: "the page after the error", description: JSON.stringify({ overlay, console: seen.console }) });
+  console.log("UNCAUGHT-IN-DEV " + JSON.stringify({ overlay, console: seen.console, errors: seen.errors, shot: info.outputPath("uncaught-in-dev.png") }));
+});
