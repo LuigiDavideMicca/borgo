@@ -127,8 +127,9 @@ describe("borgo dev with \"use client\" boundaries", () => {
       const index = await dev.get("/");
       expect(index.status).toBe(200);
       // react-dom/server renders the page under borgo dev: each boundary is marked to be rendered anew (c), with its
-      // server children - a list and a boundary among them - where the component drew them (s)
-      expect(markers(index.html)).toBe("ccssc");
+      // server children where the component drew them: a list, an element whose rows are a slot (s), and a client
+      // component, which is an element of the one around it and has no marker of its own
+      expect(markers(index.html)).toBe("ccs");
       expect(index.html).toContain("self.__b=");
       // what loads the page again when a file is saved: the dev channel of a page without a bundle of its own
       expect(index.html).toContain('new EventSource("/__borgo/dev")');
@@ -250,7 +251,7 @@ describe("borgo dev with \"use client\" boundaries", () => {
       expect(dev.fallback).toBe(false);
       const index = await dev.get("/");
       expect(index.status).toBe(200);
-      expect(markers(index.html)).toBe("ccssc");
+      expect(markers(index.html)).toBe("ccs");
       for (const name of named(index.html)) expect([name, assets().includes(name)]).toEqual([name, true]);
       expect((await dev.get("/plain")).status).toBe(200);
       // six builds later the folder holds this build's files of the boundaries and none of an earlier one

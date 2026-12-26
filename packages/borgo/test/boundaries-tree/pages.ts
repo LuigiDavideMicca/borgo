@@ -239,11 +239,11 @@ export const scenarios = [
       for (const name of ["under-server-strict", "nested-under-client-strict", "plain"]) log(`${name}: effects ran ${effects[name]} time(s), double render: ${T.renders[name] > 1}`);
     },
   },
-  // ---- server children as elements (`elements`: the server sends them as boundaryLayers' `elements` has it)
+  // ---- server children read as elements by the component they are handed to (every page here is served with
+  // them crossing so, one level deep as server.ts has it; `elements`: as deep as that number)
   {
     id: "children-count",
     title: "Children.count/toArray/map over host elements, a text, a number, null, false, a keyed list and a Fragment",
-    elements: true,
     Page: () => h("main", null, h(Wrap, null, h("a", { href: "/one" }, "one"), "text", 7, null, false, [h("b", { key: "x" }, "x"), h("b", { key: "y" }, "y")], h(Fragment, null, h("i", null, "f1"), h("i", null, "f2")), h("p", { className: "deep" }, h("em", null, "deep"), " markup"))),
     async run({ log }) {
       log("end [" + snap() + "] " + document.querySelectorAll("ul > li").length + " li, deep: " + document.querySelector("li > p.deep > em").textContent);
@@ -252,7 +252,6 @@ export const scenarios = [
   {
     id: "children-keys",
     title: "the keys of a list of fifty rows, and a keyed Fragment, as the component reads them",
-    elements: true,
     Page: () => h("main", null, h(Wrap, null, Array.from({ length: 50 }, (_, i) => h("a", { key: "row" + i, href: "/r/" + i, className: "row" }, h("strong", null, "row " + i), h("span", null, " of fifty"))), h(Fragment, { key: "frag" }, h("u", null, "u")))),
     async run({ log }) {
       log("end " + document.querySelectorAll("ul > li").length + " li, " + document.querySelectorAll("li > a.row > strong").length + " rows, last: " + document.querySelector("li:nth-child(50)").textContent);
@@ -261,7 +260,6 @@ export const scenarios = [
   {
     id: "children-clone",
     title: "cloneElement: a class, a handler and a ref on a child a server component wrote, its own props read",
-    elements: true,
     Page: () => h("main", null, h(Inject, null, h("a", { href: "/pricing", className: "cta", id: "cta" }, h("strong", null, "See"), " pricing")), h(Inject, null, h("button", { className: "plain", type: "button" }, "text only"))),
     async run({ click, log }) {
       await click("#cta");
@@ -275,7 +273,6 @@ export const scenarios = [
   {
     id: "children-compound",
     title: "a compound component finds its <Tab>s by type, reads their props, draws one: the other is shown by a click",
-    elements: true,
     Page: () => h("main", null, h(Tabs, null, h(Tab, { name: "one", key: "k1" }, h("p", null, h("b", null, "first"), " tab")), h("hr", null), h(Tab, { name: "two", key: "k2" }, h("p", null, h("b", null, "second"), " tab"), h(Counter, { name: "intab" })))),
     async run({ click, log }) {
       await click(".tab-two");
@@ -288,7 +285,6 @@ export const scenarios = [
   {
     id: "children-conditional",
     title: "conditional rendering by a child's own props: some children drawn, the others shown by a click",
-    elements: true,
     Page: () => h("main", null, h(Pick, null, h("p", { "data-kind": "a", "data-v": "a1" }, h("b", null, "a"), " one"), h("p", { "data-kind": "b", "data-v": "b1" }, h("b", null, "b"), " one"), h("p", { "data-kind": "a", "data-v": "a2" }, "a two"), h("p", { "data-kind": "b", "data-v": "b2" }, h(Counter, { name: "inb" })))),
     async run({ click, log }) {
       await click(".pick");
@@ -301,7 +297,6 @@ export const scenarios = [
   {
     id: "children-nested",
     title: "a client component among the children, and one inside a server child: counted, wrapped, and each updates",
-    elements: true,
     Page: () => h("main", null, h(Wrap, null, h(Counter, { name: "A" }), h("p", null, "in a server child: ", h(Counter, { name: "B" })), h(IdBox, { name: "id1" }), h("div", null, h(IdBox, { name: "id2" }))), h(Driver, { kind: "plain", targets: ["A", "B"] })),
     async run({ click, log }) {
       await click(".go");
@@ -311,7 +306,6 @@ export const scenarios = [
   {
     id: "children-nested-wrap",
     title: "a client component that reads its children, among the children of another that does",
-    elements: true,
     Page: () => h("main", null, h(Wrap, { name: "outer" }, h(Wrap, { name: "inner" }, h("a", { href: "/x" }, "x"), h("a", { href: "/y" }, "y")), h(Toggle, null, h("p", { "data-v": "toggled" }, h("b", null, "shown"))))),
     async run({ click, log }) {
       await click(".toggle");
@@ -323,7 +317,6 @@ export const scenarios = [
   {
     id: "children-suspense",
     title: "a Suspense and a text-only child among the children, drawn twice where they are only text",
-    elements: true,
     Page: () => h("main", null, h(Wrap, null, h(Suspense, { fallback: h("i", null, "wait") }, h("p", null, h("b", null, "inside"))), h("span", null, "tail")), h(Twice, null, h("q", null, "said twice"))),
     async run({ log }) {
       log("end [" + snap() + "]");

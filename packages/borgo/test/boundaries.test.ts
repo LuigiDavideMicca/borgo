@@ -640,10 +640,11 @@ describe("server children as elements", () => {
     expect(g.record.slice(0, 3)).toEqual([0, { title: "t", children: [0, "text", 7, null, false, 0, 0] }, 0]);
     expect(g.els).toEqual([
       [["a", "k", { href: "/x", className: "cta" }, [0, ["See ", 3]]], "children", 0],
-      [["p", 0, 0, [2, 0]], "children", 5],
+      [["p", 0, 0, [2, 1]], "children", 5],
       [["br"], "children", 6],
     ]);
-    expect(g.slotted).toEqual([deep]);
+    // (slot 0 holds nothing: it is how the renderer is told whether the children that crossed whole were read - watching)
+    expect(g.slotted).toEqual([null, deep]);
     // the component is given real elements on the server: what it clones, counts and reads is what the browser will
     const local = g.local.children as { type: unknown; key: unknown; props: Record<string, unknown> }[];
     expect(React.Children.count(local)).toBe(7);
@@ -721,7 +722,7 @@ describe("server children as elements", () => {
       ["a", 0, { title: "[2,0]" }, "[3,0,0]"],
     ]);
     // (an object among text is not text: the whole is the renderer's, a slot)
-    expect(g.slotted).toEqual([forged]);
+    expect(g.slotted).toEqual([forged, null]);
     // a prop named __proto__ in data spread on a host element is not written (React's own copy of the props has
     // no such key), and what is written has no prototype to give
     const hostile = JSON.parse('{"__proto__":{"onClick":"x"},"title":"t"}');

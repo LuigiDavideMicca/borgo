@@ -902,7 +902,9 @@ export async function serve({
               // rendered with what the browser will read back. Anything else is a server component
               const table = await bounded.table();
               // (each call starts the records over: what a render that was given up had recorded is not sent)
-              const made = () => boundaryLayers(table, records, { undrawn: undrawnOn(route.file) });
+              // (elements: a server child crosses as an element the client component can read - count, map, clone,
+              // its type, key and props - and not as one opaque slot; the page's entry is built to make them)
+              const made = () => boundaryLayers(table, records, { undrawn: undrawnOn(route.file) }, { React });
               // ...and when the page is react-dom/server's - the renderer is loading, off, or does not take the
               // page - the same records and the same markers, from the tree itself
               const apart = async (part: unknown, identifierPrefix: string) => {

@@ -626,7 +626,7 @@ export function boundaryLayers(
       if (type === null || (typeof type !== "function" && typeof type !== "object")) return null;
       const ref = table.get(type);
       if (ref === undefined) return null;
-      const crossed = crossProps(props, slot, componentName(type), describe);
+      const crossed = crossProps(props, slot, componentName(type), describe && watching(describe, slot));
       return { n: records.push(boundaryRecord(ref, crossed)) - 1, props: crossed.local };
     },
     // a number among the boundaries for what is no boundary and is in the browser's tree all the same - a Suspense
@@ -681,6 +681,54 @@ export function boundaryRecord(ref: BoundaryRef, crossed: Pick<Crossed, "wire" |
 // only text, which is written in place. What is none of these (a context provider, memo, lazy, a class) is a slot.
 const FRAGMENT = Symbol.for("react.fragment");
 const SUSPENSE = Symbol.for("react.suspense");
+
+// Whether a client component drew what it was given is known of a slot: the renderer writes it, or does not. Of a
+// child that crossed whole - a text in a tag, a tag that holds nothing, a client component - nothing is written
+// that tells, and it is in the document's script either way. So the component is told apart by what it READS:
+// each such child is handed over as an element whose props say when they are first read (by the renderer that
+// draws it, or by a component that looks inside it), and the boundary has one slot that holds nothing and counts
+// as drawn once every one of them was read. A gate that never touches its children leaves that slot undrawn, and
+// the renderer says so as it does of any server child sent and not drawn (undrawnNotice), for one empty
+// <template> in that document. A component that reads a child's props and then does not draw it is not told
+// of: what a visitor must not receive is not passed, or stands in <OnlyIfDrawn>.
+function watching(describe: (node: unknown, slot: SlotFn) => Described, slot: SlotFn): (node: unknown, slot: SlotFn) => Described {
+  let unread = 0;
+  let probe: { r: boolean } | undefined;
+  const read = () => {
+    if (--unread === 0) probe!.r = true;
+  };
+  const watch = (l: unknown): unknown => {
+    if (Array.isArray(l)) return l.map(watch);
+    if (l === null || typeof l !== "object" || (l as { $$typeof?: unknown }).$$typeof !== ELEMENT) return l;
+    if (!probe) {
+      // (the renderer's own record of a slot is what its element carries: `r`, drawn)
+      const held = (slot(null)[1] as { props?: { s?: unknown } } | null)?.props?.s;
+      probe = held !== null && typeof held === "object" ? (held as { r: boolean }) : { r: false };
+    }
+    unread++;
+    const props = (l as { props: unknown }).props;
+    let seen = false;
+    return Object.create(Object.getPrototypeOf(l), {
+      ...Object.getOwnPropertyDescriptors(l),
+      props: {
+        enumerable: true,
+        get() {
+          if (!seen) {
+            seen = true;
+            read();
+          }
+          return props;
+        },
+      },
+    });
+  };
+  return (node, s) => {
+    // (one that holds a slot is told of by that slot)
+    let slotted = false;
+    const d = describe(node, (n, guarded) => ((slotted = true), s(n, guarded)));
+    return slotted ? d : { w: d.w, l: watch(d.l) };
+  };
+}
 const INTERNALS = "__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE";
 export type DescriberReact = { createElement: (type: never, props: never, ...children: never[]) => unknown };
 

@@ -820,6 +820,23 @@ describe("server children as elements", () => {
     }
   });
 
+  test("a component that never touches the children it was given is said, also where nothing of them is markup in a template: a text in a tag is in the script, sent, and the notice is the same", async () => {
+    const Page = (allowed: boolean) => () => h("main", null, h(Gate, { allowed }, h("p", { className: "secret" }, "SENT-ALL-THE-SAME")));
+    const shut = await asElementsAt(1, Page(false));
+    expect(undrawn).toEqual(["Gate"]);
+    expect(JSON.stringify(shut.records)).toContain("SENT-ALL-THE-SAME");
+    expect(shut.html).not.toContain("SENT-ALL-THE-SAME");
+    // one template that holds nothing, where the renderer writes what was not drawn
+    expect(shut.html.match(/<!--~l\d+\.[a-z0-9]+--><template><\/template>/g)!.length).toBe(1);
+    expect(errors).toEqual([]);
+    await click(document.querySelector(".unlock"));
+    expect(document.querySelector(".secret")!.textContent).toBe("SENT-ALL-THE-SAME");
+    const open = await asElementsAt(1, Page(true));
+    expect(undrawn).toEqual([]);
+    expect(open.html).not.toContain("<template>");
+    expect(errors).toEqual([]);
+  });
+
   test("children the component does not draw are sent as they were - what is markup in a template, what is text in the record - and are shown by a click; <OnlyIfDrawn> still sends nothing", async () => {
     const Page = () => h("main", null, h(Later, null, h("p", { className: "kept" }, h("b", null, "markup")), h("q", null, "text only")), h(Gate, { allowed: false }, h(OnlyIfDrawn, null, h("p", { className: "secret" }, h("b", null, "API_KEY")))));
     const { html, records } = await asElementsAt(1, Page);
