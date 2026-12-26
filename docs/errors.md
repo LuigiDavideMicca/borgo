@@ -202,6 +202,14 @@ The animations of `images/` that this build would have to make are, together, mo
 
 `borgo upgrade` was run outside the root of a borgo app: no `borgo-framework` in `package.json` and no borgo module in `go.mod`. Run it where `package.json` is. [borgo upgrade](dev-experience.md#borgo-upgrade).
 
+## BORGO_E5002
+
+`borgo audit` was run where it cannot read an app: no `package.json` that names `borgo-framework`, or a file given with `--env` that is not there. Run it in the app's root. [borgo audit](security.md#borgo-audit).
+
+## BORGO_E5003
+
+`borgo audit --accept` was refused, or `borgo-audit.json` cannot be read. An acceptance names a finding the app has now, as the report prints it - `config/compose-port-public@docker-compose.yml`, the id and the file - and says why with `--reason "<text>"`. The file is `{ "version": 1, "accepted": { "<id>@<file>": { "reason": "...", "date": "..." } } }`; one that does not parse is refused rather than read as "nothing accepted". [Accepting a finding](security.md#accepting-a-finding).
+
 ## BORGO_E5004
 
 A file given to `borgo openapi diff` is not a document it can compare: it is not there, is over 16 MiB, parses neither as JSON nor as YAML, or is not OpenAPI 3.x - a Swagger 2.0 document is converted first, by the tool of your choice. The command exits `2`, apart from the `1` of a breaking change. [borgo openapi diff](typed-bridge.md#comparing-two-documents-borgo-openapi-diff).

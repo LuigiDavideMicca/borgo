@@ -584,6 +584,13 @@ switch (command) {
     }
   }
 
+  // is it safe to expose: what the app declares, commits and ships, read as
+  // files. `borgo doctor` asks the machine whether it will run (audit.ts)
+  case "audit": {
+    const { auditCommand } = await import("./audit");
+    process.exit(await auditCommand(process.argv.slice(3)));
+  }
+
   case "check": {
     const { check } = await import("./check");
     process.exit(await check(process.argv.slice(3)));
@@ -605,7 +612,7 @@ switch (command) {
         console.error(`\n  ${c.dim(`${g.dot} a command of a package (borgo <package> <command>) is known once \`borgo build\` or \`borgo dev\` has run: no build of this app is on record`)}`);
       }
     }
-    console.log(`\n  ${banner()}\n\n  usage: borgo <dev|build|start|mirror|export|deploy|pwa|doctor|i18n|font|indexnow|migrate|check|routes|packages|openapi|docs|upgrade|mcp>\n`);
+    console.log(`\n  ${banner()}\n\n  usage: borgo <dev|build|start|mirror|export|deploy|pwa|doctor|audit|i18n|font|indexnow|migrate|check|routes|packages|openapi|docs|upgrade|mcp>\n`);
     // the banner answers --help and --version, which must not exit 1
     process.exit(!command || /^(-h|--help|-v|--version)$/.test(command) ? 0 : 1);
   }

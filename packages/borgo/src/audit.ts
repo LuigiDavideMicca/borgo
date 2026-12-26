@@ -1,0 +1,1049 @@
+// borgo audit: is this app safe to expose. A linter for the mistakes borgo
+// knows by name - a protection switched off in a file a production server
+// reads, a secret committed or shipped to the browser, a policy written wide,
+// a version below a floor - and not a scanner: it runs no code of the app,
+// opens no connection, and a clean run says "none of the mistakes on the
+// list". Where borgo doctor asks the machine (will it run), this reads the
+// files that travel with the app. Every check is a function over an
+// injectable AuditEnv, as doctor's are over a DoctorEnv.
+//
+// No finding carries a secret's value: a file, a line, a name and a mask.
+// (docs/design/audit.md, docs/security.md)
+import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, statSync, writeFileSync } from "node:fs";
+import { isAbsolute, join } from "node:path";
+import { banner, c, g, version as BORGO_VERSION } from "./colors";
+import { secretFileReason, sniffSecret } from "./deploy-secrets";
+import { declaredFloor, FLOORS, parseVersion, versionAtLeast } from "./doctor";
+import { BorgoError } from "./errors";
+import { containedPath } from "./upgrade";
+
+export const AUDIT_GROUPS = ["config", "secrets", "csp", "images", "versions", "deps"] as const;
+export type AuditGroup = (typeof AUDIT_GROUPS)[number];
+export type Severity = "high" | "medium" | "low" | "info";
+const SEVERITIES: Severity[] = ["high", "medium", "low", "info"];
+
+// The checks, by the id a finding carries, --accept takes and the docs list.
+// An id keeps its meaning; a release may add one.
+export const AUDIT_CHECKS: Record<string, { severity: Severity | "as the tool says"; what: string }> = {
+  "config/session-secret-weak": { severity: "high", what: "SESSION_SECRET is written in a file and is shorter than 32 bytes, or a placeholder" },
+  "config/dev-switch": { severity: "high", what: "BORGO_DEV is on in a file a production server reads" },
+  "config/csrf-off": { severity: "high", what: "BORGO_CSRF switches both CSRF checks off" },
+  "config/cookie-not-secure": { severity: "high", what: "SESSION_SECURE is off: the session cookie travels over plain http" },
+  "config/trusted-proxies-all": { severity: "high", what: "BORGO_TRUSTED_PROXIES trusts every address" },
+  "config/compose-service-public": { severity: "high", what: "the compose file publishes a service that is not the app on every interface" },
+  "config/origin-not-https": { severity: "medium", what: "BORGO_ORIGIN is an http:// address that is not this machine" },
+  "config/security-headers-off": { severity: "medium", what: "BORGO_SECURITY_HEADERS drops the security headers and the policy" },
+  "config/ws-no-origin": { severity: "medium", what: "BORGO_WS_ALLOW_NO_ORIGIN admits every WebSocket caller that sends no Origin" },
+  "config/metrics-open": { severity: "medium", what: "BORGO_METRICS is on with no BORGO_METRICS_TOKEN" },
+  "config/trusted-proxies-private": { severity: "low", what: "BORGO_TRUSTED_PROXIES trusts every private address" },
+  "config/compose-port-public": { severity: "low", what: "the compose file publishes the app's port on every interface" },
+  "secrets/client-bundle-value": { severity: "high", what: "the value of a server variable is in a file of public/assets" },
+  "secrets/env-tracked": { severity: "high", what: "an environment file is tracked by git" },
+  "secrets/file-tracked": { severity: "high", what: "a file that holds keys or sign-ins by its name is tracked by git" },
+  "secrets/token-in-file": { severity: "high", what: "a tracked file holds a private key or a token of a known shape" },
+  "secrets/client-bundle-name": { severity: "medium", what: "the name of a secret variable is in a file of public/assets" },
+  "secrets/named-value": { severity: "medium", what: "a tracked configuration file gives a variable named as a secret a literal value" },
+  "secrets/env-not-ignored": { severity: "medium", what: "an environment file is neither tracked nor ignored by git" },
+  "csp/script-unrestricted": { severity: "high", what: "BORGO_CSP has neither script-src nor default-src" },
+  "csp/script-unsafe-inline": { severity: "high", what: "scripts are allowed 'unsafe-inline' with no nonce or hash beside it" },
+  "csp/script-unsafe-eval": { severity: "high", what: "scripts are allowed 'unsafe-eval'" },
+  "csp/script-wildcard": { severity: "high", what: "scripts are allowed from * or from a whole scheme" },
+  "csp/script-data": { severity: "high", what: "scripts are allowed from data: or blob:" },
+  "csp/off": { severity: "medium", what: "BORGO_CSP switches the policy off" },
+  "csp/wildcard": { severity: "medium", what: "a directive allows * or a whole scheme" },
+  "csp/http-source": { severity: "medium", what: "a source is fetched in clear text" },
+  "csp/missing-object-src": { severity: "medium", what: "the policy has no object-src and no default-src" },
+  "csp/missing-base-uri": { severity: "medium", what: "the policy has no base-uri" },
+  "csp/missing-frame-ancestors": { severity: "low", what: "the policy has no frame-ancestors" },
+  "csp/script-host-wildcard": { severity: "low", what: "scripts are allowed from every name under a domain" },
+  "csp/wildcard-passive": { severity: "low", what: "images, media or fonts are allowed from * or a whole scheme" },
+  "csp/package-origins": { severity: "info", what: "the origins a package adds to the policy, from packages.lock.json" },
+  "images/remote-http": { severity: "medium", what: "runtime.remote fetches pictures in clear text" },
+  "images/remote-wildcard": { severity: "medium", what: "runtime.remote allows every name under a domain" },
+  "images/remote-private-host": { severity: "medium", what: "runtime.remote names a host of a private network or this machine" },
+  "versions/bun-image": { severity: "medium", what: "the Dockerfile builds or runs on a bun below borgo's floor" },
+  "versions/go-image": { severity: "medium", what: "the Dockerfile builds on a go below borgo's floor" },
+  "versions/react-floor": { severity: "medium", what: "the app asks for a react below borgo's floor" },
+  "versions/borgo-major-behind": { severity: "medium", what: "the app asks for a major of borgo-framework that no longer gets fixes" },
+  "versions/borgo-halves-differ": { severity: "medium", what: "package.json and go.mod name two different releases of borgo" },
+  "versions/go-directive": { severity: "low", what: "the go line of go.mod is below borgo's floor" },
+  "deps/npm": { severity: "as the tool says", what: "a known vulnerability of an npm dependency, as bun audit reports it (--deps)" },
+  "deps/go": { severity: "as the tool says", what: "a known vulnerability of a Go module, as govulncheck reports it (--deps)" },
+};
+
+export type Finding = {
+  id: string;
+  group: AuditGroup;
+  severity: Severity;
+  file?: string;
+  line?: number;
+  message: string;
+  fix: string;
+  accepted?: { reason: string; date: string };
+};
+export type NotChecked = { group: AuditGroup; what: string; why: string };
+
+export type AuditEnv = {
+  root: string;
+  // a file of the app as text, by its path from the root; null when it is not
+  // there, is larger than this reads, or a link takes it outside the app. An
+  // absolute path is the one of --env, and is read as it is given
+  readFile: (path: string) => string | null;
+  // the first bytes of a file of the app
+  readBytes: (path: string, max: number) => Uint8Array | null;
+  exists: (path: string) => boolean;
+  // every file under dir, as paths from dir, up to max of them
+  listTree: (dir: string, max: number) => string[];
+  // null for both where the app is not in a git work tree
+  git: { tracked: () => string[] | null; ignored: (paths: string[]) => string[] | null };
+  which: (cmd: string) => string | null;
+  // run in the app's root; null when it could not be started
+  exec: (cmd: string[], timeoutMs: number) => { code: number; out: string } | null;
+  today: () => string;
+};
+
+const MAX_TEXT = 2 * 1024 * 1024;
+const MAX_ASSET = 8 * 1024 * 1024;
+const MAX_TRACKED = 20_000;
+const MAX_ASSETS = 2_000;
+const SNIFFED = 1024 * 1024;
+
+export const realAuditEnv = (root: string = process.cwd()): AuditEnv => {
+  const inside = (path: string) => (isAbsolute(path) ? path : containedPath(root, path));
+  const git = (args: string[]): { code: number; out: string } | null => {
+    try {
+      const proc = Bun.spawnSync({ cmd: ["git", ...args], cwd: root, stdout: "pipe", stderr: "ignore", timeout: 20_000 });
+      return { code: proc.exitCode ?? 1, out: proc.stdout.toString() };
+    } catch {
+      return null;
+    }
+  };
+  return {
+    root,
+    readFile: (path) => {
+      const full = inside(path);
+      if (full === null) return null;
+      try {
+        const stat = statSync(full);
+        if (!stat.isFile() || stat.size > MAX_ASSET) return null;
+        return readFileSync(full, "utf8");
+      } catch {
+        return null;
+      }
+    },
+    readBytes: (path, max) => {
+      const full = inside(path);
+      if (full === null) return null;
+      let fd: number | undefined;
+      try {
+        if (!statSync(full).isFile()) return null;
+        fd = openSync(full, "r");
+        const buffer = Buffer.alloc(max);
+        const read = readSync(fd, buffer, 0, max, 0);
+        return buffer.subarray(0, read);
+      } catch {
+        return null;
+      } finally {
+        if (fd !== undefined) closeSync(fd);
+      }
+    },
+    exists: (path) => {
+      const full = inside(path);
+      return full !== null && existsSync(full);
+    },
+    listTree: (dir, max) => {
+      const full = inside(dir);
+      if (full === null) return [];
+      const out: string[] = [];
+      const walk = (at: string, prefix: string) => {
+        let entries: import("node:fs").Dirent[];
+        try {
+          entries = readdirSync(at, { withFileTypes: true });
+        } catch {
+          return;
+        }
+        for (const entry of entries.sort((a, b) => (a.name < b.name ? -1 : 1))) {
+          if (out.length >= max) return;
+          // a link is not followed: what it names is not of this folder
+          if (entry.isDirectory()) walk(join(at, entry.name), `${prefix}${entry.name}/`);
+          else if (entry.isFile()) out.push(`${prefix}${entry.name}`);
+        }
+      };
+      walk(full, "");
+      return out;
+    },
+    git: {
+      tracked: () => {
+        const answer = git(["ls-files", "-z"]);
+        if (!answer || answer.code !== 0) return null;
+        return answer.out.split("\0").filter(Boolean);
+      },
+      ignored: (paths) => {
+        if (!paths.length) return [];
+        const answer = git(["check-ignore", "--", ...paths]);
+        // 0: some are ignored, 1: none is, anything else: no answer
+        if (!answer || answer.code > 1) return null;
+        return answer.out.split(/\r?\n/).filter(Boolean);
+      },
+    },
+    which: (cmd) => Bun.which(cmd),
+    exec: (cmd, timeoutMs) => {
+      try {
+        const proc = Bun.spawnSync({ cmd, cwd: root, stdout: "pipe", stderr: "ignore", timeout: timeoutMs, maxBuffer: 32 * 1024 * 1024 });
+        return { code: proc.exitCode ?? 1, out: proc.stdout.toString() };
+      } catch {
+        return null;
+      }
+    },
+    today: () => new Date().toISOString().slice(0, 10),
+  };
+};
+
+// ---------------------------------------------------------------------------
+// what is shown of a value: never the value
+
+export function maskSecret(value: string): string {
+  return value.length >= 16 ? `${value.slice(0, 2)}… (${value.length} characters)` : `(${value.length} characters)`;
+}
+
+// a name, a path or a word of a file, as a terminal may be shown it
+const safe = (text: string, max = 160) => text.replace(/[^\x20-\x7e]/g, "?").slice(0, max);
+
+const finding = (id: string, message: string, fix: string, at: { file?: string; line?: number } = {}, severity?: Severity): Finding => ({
+  id,
+  group: id.split("/")[0] as AuditGroup,
+  severity: severity ?? (AUDIT_CHECKS[id]!.severity as Severity),
+  ...(at.file !== undefined ? { file: at.file } : {}),
+  ...(at.line !== undefined ? { line: at.line } : {}),
+  message,
+  fix,
+});
+
+// ---------------------------------------------------------------------------
+// the environment a production server is started from, as far as files say it
+
+export type EnvVars = Map<string, { value: string; line: number }>;
+type Source = { file: string; vars: EnvVars; production: boolean };
+
+/** KEY=value lines, as bun and docker read them: export, quotes, a comment after an unquoted value. */
+export function parseEnvFile(text: string): EnvVars {
+  const out: EnvVars = new Map();
+  const lines = text.split(/\r?\n/);
+  for (let i = 0; i < lines.length; i++) {
+    const m = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_.]*)\s*=\s*(.*)$/.exec(lines[i]!);
+    if (!m) continue;
+    let value = m[2]!.trim();
+    const quote = value[0];
+    if ((quote === '"' || quote === "'" || quote === "`") && value.indexOf(quote, 1) > 0) value = value.slice(1, value.indexOf(quote, 1));
+    else value = value.replace(/\s+#.*$/, "").trim();
+    out.set(m[1]!, { value, line: i + 1 });
+  }
+  return out;
+}
+
+const PRODUCTION_ENV_FILES = [".env", ".env.production", ".env.local", ".env.production.local"];
+const OTHER_ENV_FILES = [".env.development", ".env.development.local", ".env.test", ".env.test.local"];
+const COMPOSE_FILES = ["docker-compose.yml", "docker-compose.yaml", "compose.yml", "compose.yaml"];
+
+type Dict = Record<string, unknown>;
+const dict = (v: unknown): Dict | null => (v !== null && typeof v === "object" && !Array.isArray(v) ? (v as Dict) : null);
+const list = (v: unknown): unknown[] => (Array.isArray(v) ? v : v === undefined || v === null ? [] : [v]);
+
+function composeDoc(text: string): Dict | null {
+  try {
+    return dict(Bun.YAML.parse(text));
+  } catch {
+    return null;
+  }
+}
+
+// the first line at or after `from` (0-based) that matches; 0 when none does
+const lineAfter = (lines: string[], from: number, match: (line: string) => boolean): number => {
+  for (let i = Math.max(0, from); i < lines.length; i++) if (match(lines[i]!)) return i + 1;
+  return 0;
+};
+const escapeRe = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+export type PublishedPort = { service: string; app: boolean; target: number | null; everyInterface: boolean; line: number; text: string };
+
+/**
+ * The ports a compose file publishes on the box, each with whether it is on
+ * every interface. One function over the file's text, for whoever else reads
+ * the same thing of it.
+ */
+export function publishedPorts(text: string): PublishedPort[] {
+  const doc = composeDoc(text);
+  if (!doc) return [];
+  const lines = text.split(/\r?\n/);
+  const out: PublishedPort[] = [];
+  const open = (ip: string) => ip === "" || ip === "0.0.0.0" || ip === "::" || ip === "[::]" || ip === "*";
+  for (const [service, raw] of Object.entries(dict(doc.services) ?? {})) {
+    const s = dict(raw);
+    if (!s) continue;
+    const start = Math.max(0, lineAfter(lines, 0, (l) => new RegExp(`^\\s+["']?${escapeRe(service)}["']?\\s*:`).test(l)) - 1);
+    let cursor = start;
+    for (const entry of list(s.ports)) {
+      let target: number | null = null;
+      let ip = "";
+      let shown: string;
+      const d = dict(entry);
+      if (d) {
+        target = /^[0-9]{1,5}$/.test(String(d.target)) ? Number(d.target) : null;
+        ip = typeof d.host_ip === "string" ? d.host_ip : "";
+        shown = `target: ${String(d.target ?? "?")}`;
+      } else {
+        shown = String(entry);
+        // [ip:]published:target[/protocol], or the container's port alone
+        const m = /^(?:(.*):)?([^:]*):([0-9]{1,5})(?:-[0-9]{1,5})?(?:\/\w+)?$/.exec(shown.trim());
+        if (m) {
+          ip = m[1] ?? "";
+          target = Number(m[3]);
+        } else {
+          const alone = /^([0-9]{1,5})(?:-[0-9]{1,5})?(?:\/\w+)?$/.exec(shown.trim());
+          target = alone ? Number(alone[1]) : null;
+        }
+      }
+      const needle = d ? `target: ${String(d.target ?? "")}` : shown;
+      const line = lineAfter(lines, cursor, (l) => l.includes(needle));
+      if (line) cursor = line;
+      out.push({ service, app: s.build !== undefined, target, everyInterface: open(ip), line, text: safe(shown, 80) });
+    }
+  }
+  return out;
+}
+
+// the literal values a compose file gives its services' environments
+function composeEnv(text: string): EnvVars {
+  const out: EnvVars = new Map();
+  const doc = composeDoc(text);
+  if (!doc) return out;
+  const lines = text.split(/\r?\n/);
+  for (const [service, raw] of Object.entries(dict(doc.services) ?? {})) {
+    const s = dict(raw);
+    if (!s) continue;
+    const start = Math.max(0, lineAfter(lines, 0, (l) => new RegExp(`^\\s+["']?${escapeRe(service)}["']?\\s*:`).test(l)) - 1);
+    const environment = s.environment;
+    const pairs: [string, unknown][] = Array.isArray(environment)
+      ? environment.filter((e): e is string => typeof e === "string" && e.includes("=")).map((e) => [e.slice(0, e.indexOf("=")), e.slice(e.indexOf("=") + 1)])
+      : Object.entries(dict(environment) ?? {});
+    for (const [name, value] of pairs) {
+      if (value === null || typeof value === "object" || out.has(name)) continue;
+      const line = lineAfter(lines, start, (l) => new RegExp(`^\\s*(?:-\\s*)?["']?${escapeRe(name)}["']?\\s*[:=]`).test(l));
+      out.set(name, { value: String(value), line });
+    }
+  }
+  return out;
+}
+
+function sources(env: AuditEnv, extra: string[]): { all: Source[]; compose: { file: string; text: string } | null } {
+  const all: Source[] = [];
+  for (const file of [...PRODUCTION_ENV_FILES, ...OTHER_ENV_FILES]) {
+    const text = env.readFile(file);
+    if (text !== null && text.length <= MAX_TEXT) all.push({ file, vars: parseEnvFile(text), production: PRODUCTION_ENV_FILES.includes(file) });
+  }
+  let compose: { file: string; text: string } | null = null;
+  for (const file of COMPOSE_FILES) {
+    const text = env.readFile(file);
+    if (text === null || text.length > MAX_TEXT) continue;
+    compose = { file, text };
+    all.push({ file, vars: composeEnv(text), production: true });
+    break;
+  }
+  for (const file of extra) {
+    const text = env.readFile(file);
+    if (text !== null && text.length <= MAX_TEXT) all.push({ file: file.replaceAll("\\", "/"), vars: parseEnvFile(text), production: true });
+  }
+  return { all, compose };
+}
+
+// Go's strconv.ParseBool, which is how both halves read a switch
+const TRUE = ["1", "t", "T", "true", "TRUE", "True"];
+const FALSE = ["0", "f", "F", "false", "FALSE", "False"];
+
+// a value that names another: nothing is known of what it will be
+const isReference = (value: string) => value.includes("$");
+
+const PLACEHOLDERS = ["changeme", "change-me", "change_me", "secret", "password", "example", "placeholder", "use-a-long", "your-", "your_", "replace", "xxxxxxxx", "12345678", "abcdefgh", "random-string", "todo", "dummy", "insert"];
+const isPlaceholder = (value: string) => {
+  const lower = value.toLowerCase();
+  return PLACEHOLDERS.some((word) => lower.includes(word)) || new Set(value).size < 6;
+};
+
+const LOOPBACK_HOST = /^(localhost|127(?:\.\d{1,3}){3}|\[::1\])$/;
+
+function configChecks(all: Source[], compose: { file: string; text: string } | null): Finding[] {
+  const out: Finding[] = [];
+  const production = all.filter((s) => s.production);
+  // the last file that says a variable is the one a server hears
+  const merged = new Map<string, string>();
+  for (const source of production) for (const [name, v] of source.vars) merged.set(name, v.value);
+  for (const { file, vars } of production) {
+    const at = (name: string) => ({ file, line: vars.get(name)!.line || undefined });
+    const value = (name: string) => {
+      const v = vars.get(name)?.value;
+      return v === undefined || isReference(v) ? undefined : v;
+    };
+    let v: string | undefined;
+    if ((v = value("SESSION_SECRET")) !== undefined) {
+      const short = Buffer.byteLength(v) < 32;
+      if (short || isPlaceholder(v)) {
+        out.push(
+          finding(
+            "config/session-secret-weak",
+            `SESSION_SECRET ${maskSecret(v)} is ${short ? `${Buffer.byteLength(v)} bytes, and a key is at least 32` : "a placeholder, not a key"}: a session cookie signed with it can be forged`,
+            "generate one - openssl rand -base64 48 - and set it on the host, not in a file of the repository",
+            at("SESSION_SECRET"),
+          ),
+        );
+      }
+    }
+    if ((v = value("BORGO_DEV")) !== undefined && TRUE.includes(v)) {
+      out.push(finding("config/dev-switch", `BORGO_DEV=${v} is set in a file a production server reads: it is borgo dev's own switch, and a front that hears it serves as dev's - no Secure cookie, every realtime topic open`, "take the line out", at("BORGO_DEV")));
+    }
+    if ((v = value("BORGO_CSRF")) !== undefined && FALSE.includes(v)) {
+      out.push(finding("config/csrf-off", `BORGO_CSRF=${v} switches off both CSRF checks, for every form and every /api route`, "take the line out: unset is on", at("BORGO_CSRF")));
+    }
+    if ((v = value("SESSION_SECURE")) !== undefined && FALSE.includes(v)) {
+      out.push(finding("config/cookie-not-secure", `SESSION_SECURE=${v}: the session cookie has no Secure attribute, and a browser sends it back over plain http`, "SESSION_SECURE=1, with TLS in front of the app", at("SESSION_SECURE")));
+    }
+    if ((v = value("BORGO_ORIGIN")) !== undefined) {
+      const m = /^http:\/\/([^/:?#]+|\[[^\]]+\])/i.exec(v);
+      if (m && !LOOPBACK_HOST.test(m[1]!.toLowerCase())) {
+        out.push(finding("config/origin-not-https", `BORGO_ORIGIN is http://${safe(m[1]!, 80)}: the site declares itself served in clear text, and with SESSION_SECURE unset its cookies follow`, "serve it over https and write the https:// origin", at("BORGO_ORIGIN")));
+      }
+    }
+    if ((v = value("BORGO_SECURITY_HEADERS")) !== undefined && FALSE.includes(v)) {
+      out.push(finding("config/security-headers-off", `BORGO_SECURITY_HEADERS=${v} drops the content security policy and every security header`, "take the line out, and change BORGO_CSP alone if a header must change", at("BORGO_SECURITY_HEADERS")));
+    }
+    if ((v = value("BORGO_WS_ALLOW_NO_ORIGIN")) !== undefined && TRUE.includes(v)) {
+      out.push(finding("config/ws-no-origin", `BORGO_WS_ALLOW_NO_ORIGIN=${v} admits every WebSocket caller that sends no Origin header, not only the client it was set for`, "take the line out, or have the client send an Origin", at("BORGO_WS_ALLOW_NO_ORIGIN")));
+    }
+    if ((v = value("BORGO_METRICS")) !== undefined && TRUE.includes(v) && !merged.get("BORGO_METRICS_TOKEN")) {
+      out.push(finding("config/metrics-open", "BORGO_METRICS is on and no file sets BORGO_METRICS_TOKEN: /metrics answers whoever reaches the port", "set BORGO_METRICS_TOKEN, unless the port is reachable from your own network alone", at("BORGO_METRICS")));
+    }
+    if ((v = value("BORGO_TRUSTED_PROXIES")) !== undefined) {
+      const entries = v.split(",").map((e) => e.trim().toLowerCase());
+      const everyone = entries.find((e) => {
+        const m = /^(.*)\/(\d{1,3})$/.exec(e);
+        return m !== null && (e.includes(":") ? Number(m[2]) === 0 : Number(m[2]) < 8);
+      });
+      if (everyone) {
+        out.push(finding("config/trusted-proxies-all", `BORGO_TRUSTED_PROXIES holds ${safe(everyone, 40)}: every visitor is believed about its own address, which is what limits and logs count by`, "name the proxies in front of the app, by address", at("BORGO_TRUSTED_PROXIES")));
+      } else if (entries.includes("private")) {
+        out.push(finding("config/trusted-proxies-private", "BORGO_TRUSTED_PROXIES holds private: every private address is believed about X-Forwarded-For, and Docker hands every visitor over from one", "name the proxies in front of the app, by address, if they can be named", at("BORGO_TRUSTED_PROXIES")));
+      }
+    }
+  }
+  if (compose) {
+    for (const port of publishedPorts(compose.text)) {
+      if (!port.everyInterface) continue;
+      const at = { file: compose.file, line: port.line || undefined };
+      if (port.app) {
+        out.push(finding("config/compose-port-public", `services.${safe(port.service, 60)} publishes ${port.text} on every interface: right when nothing stands in front of the app, a way round the proxy when one does`, `behind a proxy on the same box, write "127.0.0.1:${port.target ?? "<port>"}:${port.target ?? "<port>"}"`, at));
+      } else {
+        out.push(finding("config/compose-service-public", `services.${safe(port.service, 60)} publishes ${port.text} on every interface: a service beside the app, a database or a cache, answers the internet`, `take the ports: out - the app reaches it by its service name - or write "127.0.0.1:${port.target ?? "<port>"}:${port.target ?? "<port>"}"`, at));
+      }
+    }
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------------------
+// the policy
+
+export type CspFinding = { id: string; message: string; fix: string };
+
+/** What a policy of the operator's - BORGO_CSP - allows that it should not, or leaves out. */
+export function auditCsp(policy: string): CspFinding[] {
+  const out: CspFinding[] = [];
+  const directives = new Map<string, string[]>();
+  for (const part of policy.split(";")) {
+    const [name, ...srcs] = part.trim().split(/\s+/).filter(Boolean);
+    if (name && !directives.has(name.toLowerCase())) directives.set(name.toLowerCase(), srcs);
+  }
+  const lower = (s: string) => s.toLowerCase();
+  const wholeScheme = (s: string) => /^[a-z][a-z0-9+.-]*:$/i.test(s);
+  const add = (id: string, message: string, fix: string) => out.push({ id, message, fix });
+
+  const scriptFrom = directives.has("script-src") ? "script-src" : directives.has("default-src") ? "default-src" : null;
+  if (scriptFrom === null) {
+    add("csp/script-unrestricted", "the policy has neither script-src nor default-src: a script from anywhere runs", "add default-src 'self' and script-src 'self' {nonce}");
+  } else {
+    const srcs = directives.get(scriptFrom)!.map(lower);
+    const vouched = srcs.some((s) => s === "{nonce}" || s.startsWith("'nonce-") || /^'sha(256|384|512)-/.test(s));
+    const strict = srcs.includes("'strict-dynamic'");
+    if (srcs.includes("'unsafe-inline'") && !vouched) add("csp/script-unsafe-inline", `${scriptFrom} has 'unsafe-inline' with no nonce or hash beside it: any script written into a page runs`, "write {nonce} in its place - borgo fills it for each response");
+    if (srcs.includes("'unsafe-eval'")) add("csp/script-unsafe-eval", `${scriptFrom} has 'unsafe-eval': text becomes code`, "take it out; 'wasm-unsafe-eval' if it was for WebAssembly");
+    if (!strict) {
+      const wide = srcs.filter((s) => s === "*" || (wholeScheme(s) && s !== "data:" && s !== "blob:"));
+      if (wide.length) add("csp/script-wildcard", `${scriptFrom} allows ${safe(wide.join(" "), 60)}: a script from any host there runs`, "write each origin out");
+      const under = srcs.filter((s) => /^(?:[a-z]+:\/\/)?\*\./.test(s));
+      if (under.length) add("csp/script-host-wildcard", `${scriptFrom} allows ${safe(under.join(" "), 80)}: every name under it, the ones other people can register included`, "write each origin out");
+    }
+    const data = srcs.filter((s) => s === "data:" || s === "blob:");
+    if (data.length) add("csp/script-data", `${scriptFrom} allows ${data.join(" ")}: a way to run any text as a script`, "take it out; a worker made from a blob is worker-src's to allow");
+  }
+  const passive = ["img-src", "media-src", "font-src"];
+  for (const [name, raw] of directives) {
+    const srcs = raw.map(lower);
+    const clear = srcs.filter((s) => /^(http|ws):\/\//.test(s) && !LOOPBACK_HOST.test(/^[a-z]+:\/\/([^/:]+|\[[^\]]+\])/.exec(s)?.[1] ?? ""));
+    if (clear.length) add("csp/http-source", `${name} allows ${safe(clear.join(" "), 80)}, fetched in clear text: whoever stands between can change what it serves`, "use the https:// (or wss://) origin");
+    if (name === scriptFrom && name === "script-src") continue;
+    const wide = srcs.filter((s) => s === "*" || (wholeScheme(s) && !["data:", "blob:"].includes(s)));
+    if (!wide.length) continue;
+    if (passive.includes(name)) add("csp/wildcard-passive", `${name} allows ${safe(wide.join(" "), 60)}`, "write each origin out, if the list is one you know");
+    else if (!(name === scriptFrom && out.some((f) => f.id === "csp/script-wildcard"))) add("csp/wildcard", `${name} allows ${safe(wide.join(" "), 60)}: every host${name === "default-src" ? ", for every kind of fetch the policy does not name" : ""}`, "write each origin out");
+  }
+  if (!directives.has("object-src") && !directives.has("default-src")) add("csp/missing-object-src", "the policy has no object-src and no default-src: a plugin from anywhere is embedded", "add object-src 'none'");
+  if (!directives.has("base-uri")) add("csp/missing-base-uri", "the policy has no base-uri: an injected <base> moves every relative script of the page to another host", "add base-uri 'none'");
+  if (!directives.has("frame-ancestors")) add("csp/missing-frame-ancestors", "the policy has no frame-ancestors: X-Frame-Options alone says who may frame the site", "add frame-ancestors 'none', or the origins that may");
+  return out;
+}
+
+function cspChecks(env: AuditEnv, all: Source[]): Finding[] {
+  const out: Finding[] = [];
+  for (const { file, vars } of all.filter((s) => s.production)) {
+    const set = vars.get("BORGO_CSP");
+    if (!set || isReference(set.value) || set.value.trim() === "" || TRUE.includes(set.value)) continue;
+    const at = { file, line: set.line || undefined };
+    if (FALSE.includes(set.value)) {
+      out.push(finding("csp/off", `BORGO_CSP=${set.value} switches the content security policy off: an injected script has nothing between it and the page`, "take the line out: unset is borgo's own policy", at));
+      continue;
+    }
+    for (const f of auditCsp(set.value)) out.push(finding(f.id, f.message, f.fix, at));
+  }
+  const lock = env.readFile("packages.lock.json");
+  if (lock !== null && lock.length <= MAX_TEXT) {
+    try {
+      const packages = dict(dict(JSON.parse(lock))?.packages) ?? {};
+      for (const [name, surface] of Object.entries(packages)) {
+        const csp = dict(dict(surface)?.csp);
+        if (!csp) continue;
+        const said = Object.entries(csp)
+          .filter(([, srcs]) => Array.isArray(srcs) && srcs.length)
+          .map(([directive, srcs]) => `${safe(directive, 30)} ${safe((srcs as unknown[]).map(String).join(" "), 200)}`);
+        if (said.length) out.push(finding("csp/package-origins", `the package ${safe(name, 60)} adds to the policy of its pages: ${said.join("; ")}`, "nothing to fix if these are the origins you accepted: borgo packages says when they change", { file: "packages.lock.json" }));
+      }
+    } catch {}
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------------------
+// secrets
+
+const SECRET_NAME = /(SECRET|TOKEN|PASSWORD|PASSWD|PASSPHRASE|API_?KEY|PRIVATE_?KEY|ACCESS_?KEY|CREDENTIAL)/i;
+const CREDENTIALS_URL = /:\/\/[^/\s:@]+:[^/\s@]+@/;
+const BORGO_SECRET_NAMES = ["SESSION_SECRET", "SESSION_SECRET_PREVIOUS", "BORGO_INTERNAL_KEY", "BORGO_METRICS_TOKEN", "BORGO_REALTIME_BUS_KEY", "BORGO_DEV_SECRET"];
+
+const classes = (value: string) => Number(/[a-z]/.test(value)) + Number(/[A-Z]/.test(value)) + Number(/[0-9]/.test(value)) + Number(/[^A-Za-z0-9]/.test(value));
+
+// a literal that reads as a secret and not as a word, a path, an address or a reference
+function literalSecret(value: string, min = 16): boolean {
+  if (value.length < min || /\s/.test(value) || /[$<>{}]/.test(value) || isPlaceholder(value)) return false;
+  if (CREDENTIALS_URL.test(value)) return true;
+  if (value.includes("://") || /^[.~]?\//.test(value)) return false;
+  return classes(value) >= 3 || (value.length >= 32 && classes(value) >= 2);
+}
+
+const CONFIG_FILE = /(^|\/)(\.env\.(example|sample|template|dist)|[^/]+\.(ya?ml|toml|ini|conf|cfg|service|sh|properties)|Dockerfile[^/]*)$/i;
+const ASSET_TEXT = /\.(m?js|css|html?|json|map|txt|xml|svg|webmanifest)$/i;
+const ENV_FILE = /(^|\/)(\.env(\..+)?|\.envrc|[^/]+\.env)$/i;
+
+function secretChecks(env: AuditEnv, all: Source[], notChecked: NotChecked[]): Finding[] {
+  const out: Finding[] = [];
+
+  // 1. a server value, or a secret's name, in what the browser downloads
+  if (!env.exists("public/assets")) {
+    notChecked.push({ group: "secrets", what: "the client bundle", why: "public/assets is not there: run borgo build, then borgo audit" });
+  } else {
+    const values: { name: string; value: string; file: string; line: number }[] = [];
+    const names = new Set(BORGO_SECRET_NAMES);
+    for (const { file, vars } of all) {
+      for (const [name, v] of vars) {
+        if (/^BORGO_PUBLIC_/.test(name)) continue;
+        if (SECRET_NAME.test(name) && name.length >= 8) names.add(name);
+        if (v.value.length < 12 || isReference(v.value)) continue;
+        if ((SECRET_NAME.test(name) && !isPlaceholder(v.value)) || CREDENTIALS_URL.test(v.value) || literalSecret(v.value, 24)) values.push({ name, value: v.value, file, line: v.line });
+      }
+    }
+    const word = [...names].map((name) => ({ name, re: new RegExp(`(?<![A-Za-z0-9_])${escapeRe(name)}(?![A-Za-z0-9_])`) }));
+    const assets = env.listTree("public/assets", MAX_ASSETS + 1);
+    if (assets.length > MAX_ASSETS) notChecked.push({ group: "secrets", what: "the client bundle", why: `public/assets holds more than ${MAX_ASSETS} files: the first ${MAX_ASSETS} were read` });
+    for (const asset of assets.slice(0, MAX_ASSETS)) {
+      if (!ASSET_TEXT.test(asset)) continue;
+      const file = `public/assets/${asset}`;
+      const text = env.readFile(file);
+      if (text === null) continue;
+      const lineOf = (index: number) => text.slice(0, index).split("\n").length;
+      for (const v of values) {
+        const index = text.indexOf(v.value);
+        if (index < 0) continue;
+        out.push(finding("secrets/client-bundle-value", `the value of ${safe(v.name, 60)} (${safe(v.file)}:${v.line}), ${maskSecret(v.value)}, is in this file, which every visitor downloads`, `rotate it now - it is published - and read it in a loader or in api/, never in code a page ships; a value the browser needs is a BORGO_PUBLIC_ variable`, { file: safe(file), line: lineOf(index) }));
+      }
+      for (const { name, re } of word) {
+        const m = re.exec(text);
+        if (m) out.push(finding("secrets/client-bundle-name", `the name ${safe(name, 60)} is in this file: code that reads a secret variable reached the client bundle`, "read it in a loader, an action or api/ - they are taken out of what the browser gets", { file: safe(file), line: lineOf(m.index) }));
+      }
+    }
+  }
+
+  // 2. what git holds
+  const tracked = env.git.tracked();
+  if (tracked === null) {
+    notChecked.push({ group: "secrets", what: "the files git tracks", why: "this folder is not in a git work tree, or git did not answer" });
+    return out;
+  }
+  if (tracked.length > MAX_TRACKED) notChecked.push({ group: "secrets", what: "the files git tracks", why: `more than ${MAX_TRACKED} files are tracked: the first ${MAX_TRACKED} were read` });
+  for (const raw of tracked.slice(0, MAX_TRACKED)) {
+    const path = raw.replaceAll("\\", "/");
+    const shown = safe(path);
+    const reason = secretFileReason(path);
+    if (reason === "an environment file") {
+      out.push(finding("secrets/env-tracked", "an environment file is tracked by git: what it holds is in every clone and stays in the history", `git rm --cached ${shown}, add it to .gitignore, and rotate what it held`, { file: shown }));
+    } else if (reason !== null && !/git's own|the build's/.test(reason) && reason !== "a database file") {
+      out.push(finding("secrets/file-tracked", `tracked by git, and by its name ${reason}`, `git rm --cached ${shown} and rotate what it held, or accept it with a reason if it is not what its name says`, { file: shown }));
+    }
+    const bytes = env.readBytes(path, SNIFFED);
+    if (bytes === null || bytes.length === 0) continue;
+    const hit = sniffSecret(path, bytes);
+    if (hit) out.push(finding("secrets/token-in-file", `holds what reads as ${hit.kind}`, "take it out of the file and out of the history, and rotate it: a secret that was pushed is published", { file: shown, line: hit.line }));
+    if (!CONFIG_FILE.test(path) || bytes.length >= SNIFFED) continue;
+    const lines = Buffer.from(bytes).toString("utf8").split(/\r?\n/);
+    for (let i = 0; i < lines.length; i++) {
+      // a line of a minified file is not a setting
+      if (lines[i]!.length > 1000) continue;
+      const m = /^\s*(?:-\s*)?(?:export\s+|ENV\s+|Environment=)?["']?([A-Za-z_][A-Za-z0-9_]*)["']?\s*[:=]\s*["']?([^"'\s#]+)["']?\s*(?:#.*)?$/.exec(lines[i]!);
+      if (!m || !SECRET_NAME.test(m[1]!) || /PUBLIC/i.test(m[1]!) || !literalSecret(m[2]!)) continue;
+      out.push(finding("secrets/named-value", `${safe(m[1]!, 60)} is given a literal value, ${maskSecret(m[2]!)}, in a tracked file`, "set it on the host and name it here by reference (${NAME}), and rotate it if it was real", { file: shown, line: i + 1 }));
+    }
+  }
+
+  // 3. an environment file one `git add .` away from the history
+  const here = [...PRODUCTION_ENV_FILES, ...OTHER_ENV_FILES].filter((file) => ENV_FILE.test(file) && env.exists(file) && !tracked.includes(file));
+  const ignored = env.git.ignored(here);
+  if (ignored !== null) {
+    for (const file of here.filter((f) => !ignored.map((p) => p.replaceAll("\\", "/")).includes(f)).sort()) {
+      out.push(finding("secrets/env-not-ignored", "an environment file that git neither tracks nor ignores: the next `git add .` commits it", `add ${file} to .gitignore`, { file }));
+    }
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------------------
+// pictures of other sites
+
+function privateHost(host: string): string | null {
+  const name = host.replace(/^\*\./, "").toLowerCase();
+  const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(name);
+  if (v4) {
+    const [a, b] = [Number(v4[1]), Number(v4[2])];
+    if (a === 127 || a === 0) return "this machine";
+    if (a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127)) return "an address of a private network";
+    if (a === 169 && b === 254) return "a link-local address, where a cloud keeps its credentials";
+    return null;
+  }
+  if (name.includes(":")) return name === "::1" || /^f[cd]/.test(name) || /^fe[89ab]/.test(name) ? "a private or local address" : null;
+  if (name === "localhost" || name.endsWith(".localhost")) return "this machine";
+  if (!name.includes(".") || /\.(local|internal|lan|intranet|corp|home\.arpa)$/.test(name)) return "a name only a private network answers";
+  return null;
+}
+
+function imageChecks(env: AuditEnv, notChecked: NotChecked[]): Finding[] {
+  const out: Finding[] = [];
+  const record = env.readFile(".borgo/images.json");
+  if (record === null) {
+    if (env.exists("images.ts")) notChecked.push({ group: "images", what: "runtime.remote of images.ts", why: ".borgo/images.json is not there: images.ts is code, and this command runs none - run borgo build, then borgo audit" });
+    return out;
+  }
+  let patterns: unknown[] = [];
+  try {
+    patterns = list(dict(dict(JSON.parse(record))?.remote)?.patterns);
+  } catch {
+    notChecked.push({ group: "images", what: "runtime.remote of images.ts", why: ".borgo/images.json does not parse: run borgo build" });
+    return out;
+  }
+  const at = { file: env.exists("images.ts") ? "images.ts" : ".borgo/images.json" };
+  for (const raw of patterns.slice(0, 256)) {
+    const p = dict(raw);
+    if (!p || typeof p.hostname !== "string") continue;
+    const host = safe(p.hostname, 80);
+    if (p.protocol === "http") out.push(finding("images/remote-http", `runtime.remote fetches pictures from http://${host} in clear text: whoever stands between chooses the picture`, "name the https:// address", at));
+    if (p.hostname.startsWith("*.")) out.push(finding("images/remote-wildcard", `runtime.remote allows ${host}: every name under it, the ones other people can make included, is a picture this server fetches and serves as its own`, "name each host pictures come from", at));
+    const why = privateHost(p.hostname);
+    if (why) out.push(finding("images/remote-private-host", `runtime.remote names ${host}, ${why}: the front refuses a private address at fetch time, so the pattern serves nothing - or names something that was not meant to be reachable from /_image`, "take the pattern out, or name the public host", at));
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------------------
+// versions the app declares and ships on
+
+// a tag says as many numbers as it says: "1.27" is not below 1.27.5
+function tagBelow(tag: string, floor: string): boolean {
+  const said = tag.split(".").map(Number);
+  const min = parseVersion(floor);
+  if (!min || said.some((n) => !Number.isInteger(n))) return false;
+  for (let i = 0; i < Math.min(said.length, 3); i++) if (said[i] !== min[i]) return said[i]! < min[i]!;
+  return false;
+}
+
+function versionChecks(env: AuditEnv): Finding[] {
+  const out: Finding[] = [];
+  const lineOf = (text: string, re: RegExp) => {
+    const m = re.exec(text);
+    return m ? text.slice(0, m.index).split("\n").length : undefined;
+  };
+  const pkgText = env.readFile("package.json") ?? "";
+  let deps: Record<string, unknown> = {};
+  try {
+    const pkg = dict(JSON.parse(pkgText));
+    deps = { ...(dict(pkg?.devDependencies) ?? {}), ...(dict(pkg?.dependencies) ?? {}) };
+  } catch {}
+  const floorOf = (name: string) => (typeof deps[name] === "string" ? declaredFloor(deps[name] as string) : null);
+
+  const lock = env.readFile("bun.lock") ?? "";
+  const locked = /"react":\s*\["react@(\d+\.\d+\.\d+)/.exec(lock)?.[1];
+  const react = locked ?? floorOf("react");
+  if (react && !versionAtLeast(react, FLOORS.react)) {
+    out.push(finding("versions/react-floor", `${locked ? `bun.lock holds react ${react}` : `package.json asks for react from ${react}`}, below the ${FLOORS.react} borgo-framework is built and tested against`, `bun add react@^${FLOORS.react} react-dom@^${FLOORS.react}`, { file: "package.json", line: lineOf(pkgText, /"react"\s*:/) }));
+  }
+
+  const own = parseVersion(BORGO_VERSION);
+  const asked = floorOf("borgo-framework");
+  const askedParts = asked ? parseVersion(asked) : null;
+  if (own && askedParts && askedParts[0]! < own[0]!) {
+    out.push(finding("versions/borgo-major-behind", `package.json asks for borgo-framework from ${asked}, and this is borgo ${BORGO_VERSION}: fixes are made in the latest release and are not carried back`, "move to the current major: bunx borgo upgrade prints the plan", { file: "package.json", line: lineOf(pkgText, /"borgo-framework"\s*:/) }));
+  }
+
+  const goMod = env.readFile("go.mod");
+  if (goMod !== null) {
+    const half = /github\.com\/LuigiDavideMicca\/borgo(?:\/v\d+)?\s+v(\d+\.\d+\.\d+)/.exec(goMod);
+    const goHalf = half ? parseVersion(half[1]!) : null;
+    if (goHalf && askedParts && (goHalf[0] !== askedParts[0] || goHalf[1] !== askedParts[1])) {
+      out.push(finding("versions/borgo-halves-differ", `go.mod requires borgo v${half![1]} and package.json asks for borgo-framework from ${asked}: the two halves are released, and fixed, together`, "bring both to the same release: go get github.com/LuigiDavideMicca/borgo@latest and bun add borgo-framework@latest", { file: "go.mod", line: lineOf(goMod, /github\.com\/LuigiDavideMicca\/borgo(?:\/v\d+)?\s+v/) }));
+    }
+    const directive = /^go\s+(\d+(?:\.\d+){0,2})\s*$/m.exec(goMod);
+    if (directive && !versionAtLeast(directive[1]!, FLOORS.go)) {
+      out.push(finding("versions/go-directive", `go.mod says go ${directive[1]}, below the ${FLOORS.go} borgo's own module asks for`, `go mod edit -go=${FLOORS.go}`, { file: "go.mod", line: lineOf(goMod, /^go\s+\d/m) }));
+    }
+  }
+
+  const dockerfile = env.readFile("Dockerfile");
+  if (dockerfile !== null) {
+    const lines = dockerfile.split(/\r?\n/);
+    for (let i = 0; i < lines.length && i < 2000; i++) {
+      const image = /^\s*(?:FROM\s+(?:--platform=\S+\s+)?|COPY\s+(?:--\S+\s+)*--from=)(\S+)/i.exec(lines[i]!)?.[1];
+      if (!image) continue;
+      const bun = /(?:^|\/)oven\/bun:(\d+(?:\.\d+){0,2})/.exec(image)?.[1];
+      const go = /(?:^|\/)golang:(\d+(?:\.\d+){0,2})/.exec(image)?.[1];
+      if (bun && tagBelow(bun, FLOORS.bun)) out.push(finding("versions/bun-image", `the image ${safe(image, 80)} is bun ${bun}, below borgo's floor ${FLOORS.bun}: the render service of production would run on it`, `oven/bun:${FLOORS.bun.split(".").slice(0, 2).join(".")} or later`, { file: "Dockerfile", line: i + 1 }));
+      if (go && tagBelow(go, FLOORS.go)) out.push(finding("versions/go-image", `the image ${safe(image, 80)} is go ${go}, below borgo's floor ${FLOORS.go}: the front would be built with a go that no longer gets its fixes`, `golang:${FLOORS.go.split(".").slice(0, 2).join(".")} or later`, { file: "Dockerfile", line: i + 1 }));
+    }
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------------------
+// known vulnerabilities: asked of the tools that keep the lists
+
+// the JSON values written one after another on a stream, as govulncheck -json writes them
+function jsonStream(text: string): unknown[] {
+  const out: unknown[] = [];
+  let depth = 0;
+  let start = -1;
+  let inString = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]!;
+    if (inString) {
+      if (ch === "\\") i++;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') inString = true;
+    else if (ch === "{") {
+      if (depth++ === 0) start = i;
+    } else if (ch === "}" && depth > 0 && --depth === 0 && start >= 0) {
+      try {
+        out.push(JSON.parse(text.slice(start, i + 1)));
+      } catch {}
+      start = -1;
+    }
+  }
+  return out;
+}
+
+const TOOL_TIMEOUT = 120_000;
+
+function depChecks(env: AuditEnv, notChecked: NotChecked[]): Finding[] {
+  const out: Finding[] = [];
+  const npm = "npm dependencies (bun audit)";
+  if (!env.which("bun")) notChecked.push({ group: "deps", what: npm, why: "bun is not on PATH" });
+  else {
+    const answer = env.exec(["bun", "audit", "--json"], TOOL_TIMEOUT);
+    let advisories: Dict | null = null;
+    try {
+      advisories = answer ? dict(JSON.parse(answer.out)) : null;
+    } catch {}
+    if (!advisories) notChecked.push({ group: "deps", what: npm, why: "bun audit did not answer what this reads: run it by hand - it needs the registry, and a bun that has the command" });
+    else {
+      for (const [name, entries] of Object.entries(advisories)) {
+        for (const raw of list(entries).slice(0, 50)) {
+          const a = dict(raw);
+          if (!a) continue;
+          const said = String(a.severity ?? "").toLowerCase();
+          const severity: Severity = said === "critical" || said === "high" ? "high" : said === "moderate" || said === "medium" ? "medium" : "low";
+          const range = typeof a.vulnerable_versions === "string" ? ` ${safe(a.vulnerable_versions, 60)}` : "";
+          const url = typeof a.url === "string" ? ` (${safe(a.url, 120)})` : "";
+          out.push(finding("deps/npm", `${safe(name, 80)}${range}: ${safe(String(a.title ?? "a known vulnerability"), 160)}${url}`, `bun update ${safe(name, 80)}, to a version outside the range`, { file: "bun.lock" }, severity));
+        }
+      }
+    }
+  }
+  if (!env.exists("go.mod")) return out;
+  const go = "Go modules (govulncheck)";
+  if (!env.which("govulncheck")) {
+    notChecked.push({ group: "deps", what: go, why: "govulncheck is not installed: go install golang.org/x/vuln/cmd/govulncheck@latest" });
+    return out;
+  }
+  const answer = env.exec(["govulncheck", "-json", "./..."], TOOL_TIMEOUT);
+  const messages = answer ? jsonStream(answer.out).map(dict) : [];
+  if (!messages.some((m) => m && (m.config !== undefined || m.finding !== undefined || m.progress !== undefined))) {
+    notChecked.push({ group: "deps", what: go, why: "govulncheck did not answer what this reads: run govulncheck ./... by hand" });
+    return out;
+  }
+  const summaries = new Map<string, string>();
+  const found = new Map<string, { module: string; version: string; fixed: string; called: string }>();
+  for (const m of messages) {
+    const osv = dict(m?.osv);
+    if (osv && typeof osv.id === "string" && typeof osv.summary === "string") summaries.set(osv.id, osv.summary);
+    const f = dict(m?.finding);
+    if (!f || typeof f.osv !== "string") continue;
+    const frame = dict(list(f.trace)[0]) ?? {};
+    const held = found.get(f.osv) ?? { module: String(frame.module ?? "?"), version: String(frame.version ?? ""), fixed: "", called: "" };
+    if (typeof f.fixed_version === "string") held.fixed = f.fixed_version;
+    if (typeof frame.function === "string" && !held.called) held.called = `${String(frame.package ?? "")}.${[frame.receiver, frame.function].filter((x) => typeof x === "string" && x).join(".")}`;
+    found.set(f.osv, held);
+  }
+  for (const [id, v] of found) {
+    const summary = summaries.get(id);
+    const where = v.called ? `in code the app calls (${safe(v.called, 120)})` : "a module the app requires";
+    const what = v.module === "stdlib" ? "go" : safe(v.module, 120);
+    out.push(
+      finding(
+        "deps/go",
+        `${safe(id, 40)} in ${safe(v.module, 120)}${v.version ? ` ${safe(v.version, 40)}` : ""}, ${where}${summary ? `: ${safe(summary, 160)}` : ""}`,
+        v.fixed ? `update ${what} to ${safe(v.fixed, 40)} or later` : `no fixed version is on record: read https://pkg.go.dev/vuln/${safe(id, 40)}`,
+        { file: "go.mod" },
+        v.called ? "high" : "medium",
+      ),
+    );
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------------------
+// the run, the report, the command
+
+export type AuditOptions = { only?: AuditGroup[]; skip?: AuditGroup[]; deps?: boolean; envFiles?: string[] };
+
+export async function runAudit(env: AuditEnv, options: AuditOptions = {}): Promise<{ findings: Finding[]; notChecked: NotChecked[] }> {
+  const wanted = (group: AuditGroup) => (options.only?.length ? options.only.includes(group) : true) && !options.skip?.includes(group);
+  const findings: Finding[] = [];
+  const notChecked: NotChecked[] = [];
+  const { all, compose } = sources(env, options.envFiles ?? []);
+  if (wanted("config")) findings.push(...configChecks(all, compose));
+  if (wanted("secrets")) findings.push(...secretChecks(env, all, notChecked));
+  if (wanted("csp")) findings.push(...cspChecks(env, all));
+  if (wanted("images")) findings.push(...imageChecks(env, notChecked));
+  if (wanted("versions")) findings.push(...versionChecks(env));
+  if (wanted("deps")) {
+    if (options.deps) findings.push(...depChecks(env, notChecked));
+    else notChecked.push({ group: "deps", what: "known vulnerabilities of the dependencies", why: "not checked: run with --deps, which asks bun audit and govulncheck" });
+  }
+  // the worst first; within a severity, the order found
+  const sorted = findings.map((f, i) => ({ f, i })).sort((a, b) => SEVERITIES.indexOf(a.f.severity) - SEVERITIES.indexOf(b.f.severity) || a.i - b.i);
+  return { findings: sorted.map(({ f }) => f), notChecked };
+}
+
+// What `borgo audit --json` prints: one object, with a version
+export const AUDIT_REPORT_VERSION = 1;
+
+export type AuditReport = {
+  version: typeof AUDIT_REPORT_VERSION;
+  // no finding at or above failOn that is not accepted
+  ok: boolean;
+  failOn: Exclude<Severity, "info">;
+  counts: { high: number; medium: number; low: number; info: number; accepted: number };
+  findings: Finding[];
+  notChecked: NotChecked[];
+};
+
+// the file acceptances are written in, beside package.json: committed
+export const AUDIT_FILE = "borgo-audit.json";
+export type Accepted = Record<string, { reason: string; date: string }>;
+
+// what a finding is accepted by: its id, and its file where it has one
+export const findingKey = (f: Pick<Finding, "id" | "file">): string => (f.file === undefined ? f.id : `${f.id}@${f.file}`);
+
+const refusal = (code: string, message: string) => new BorgoError(code, `borgo audit: ${message} [${code}]`);
+
+function readAccepted(env: AuditEnv): Accepted {
+  if (!env.exists(AUDIT_FILE)) return {};
+  const text = env.readFile(AUDIT_FILE);
+  let value: Dict | null = null;
+  try {
+    value = text === null ? null : dict(JSON.parse(text));
+  } catch {}
+  const accepted = dict(value?.accepted);
+  if (!value || value.version !== 1 || !accepted) throw refusal("BORGO_E5003", `${AUDIT_FILE} cannot be read: it is { "version": 1, "accepted": { "<id>@<file>": { "reason": "...", "date": "..." } } }`);
+  const out: Accepted = {};
+  for (const [key, raw] of Object.entries(accepted)) {
+    const entry = dict(raw);
+    // an acceptance says why, or it is not one
+    if (!entry || typeof entry.reason !== "string" || entry.reason.trim() === "") continue;
+    out[key] = { reason: entry.reason, date: typeof entry.date === "string" ? entry.date : "" };
+  }
+  return out;
+}
+
+export function auditReport(findings: readonly Finding[], notChecked: readonly NotChecked[], failOn: Exclude<Severity, "info">, accepted: Accepted = {}): AuditReport {
+  const marked = findings.map((f) => (Object.hasOwn(accepted, findingKey(f)) ? { ...f, accepted: accepted[findingKey(f)]! } : { ...f }));
+  const open = marked.filter((f) => !f.accepted);
+  const count = (severity: Severity) => open.filter((f) => f.severity === severity).length;
+  return {
+    version: AUDIT_REPORT_VERSION,
+    ok: !open.some((f) => f.severity !== "info" && SEVERITIES.indexOf(f.severity) <= SEVERITIES.indexOf(failOn)),
+    failOn,
+    counts: { high: count("high"), medium: count("medium"), low: count("low"), info: count("info"), accepted: marked.length - open.length },
+    findings: marked,
+    notChecked: [...notChecked],
+  };
+}
+
+export const AUDIT_USAGE = `borgo audit [--json] [--deps] [--fail-on high|medium|low] [--only <groups>] [--skip <groups>] [--env <file>]...
+       borgo audit --accept <id>[@<file>] --reason "<why>"
+
+  groups: ${AUDIT_GROUPS.join(", ")}`;
+
+type AuditArgs = { json: boolean; deps: boolean; failOn: Exclude<Severity, "info">; only: AuditGroup[]; skip: AuditGroup[]; env: string[]; accept: string[]; reason?: string; help: boolean };
+
+function parseAuditArgv(argv: readonly string[]): AuditArgs | string {
+  const args: AuditArgs = { json: false, deps: false, failOn: "high", only: [], skip: [], env: [], accept: [], help: false };
+  const groups = (value: string): AuditGroup[] | string => {
+    const names = value.split(",").map((n) => n.trim()).filter(Boolean);
+    const unknown = names.find((n) => !(AUDIT_GROUPS as readonly string[]).includes(n));
+    return unknown !== undefined || !names.length ? `"${safe(unknown ?? value, 40)}" is not a group: ${AUDIT_GROUPS.join(", ")}` : (names as AuditGroup[]);
+  };
+  for (let i = 0; i < argv.length; i++) {
+    let arg = argv[i]!;
+    let inline: string | undefined;
+    if (arg.startsWith("--") && arg.includes("=")) {
+      inline = arg.slice(arg.indexOf("=") + 1);
+      arg = arg.slice(0, arg.indexOf("="));
+    }
+    const value = (): string | null => {
+      const v = inline ?? argv[++i];
+      return v === undefined || (inline === undefined && v.startsWith("--")) ? null : v;
+    };
+    if (arg === "--tailwind" || arg === "--debug") continue;
+    if (arg === "--help" || arg === "-h") args.help = true;
+    else if (arg === "--json") args.json = true;
+    else if (arg === "--deps") args.deps = true;
+    else if (["--fail-on", "--only", "--skip", "--env", "--accept", "--reason"].includes(arg)) {
+      const v = value();
+      if (v === null) return `${arg} needs a value`;
+      if (arg === "--fail-on") {
+        if (v !== "high" && v !== "medium" && v !== "low") return `--fail-on is high, medium or low, not "${safe(v, 40)}"`;
+        args.failOn = v;
+      } else if (arg === "--only" || arg === "--skip") {
+        const parsed = groups(v);
+        if (typeof parsed === "string") return parsed;
+        args[arg === "--only" ? "only" : "skip"].push(...parsed);
+      } else if (arg === "--env") args.env.push(v);
+      else if (arg === "--accept") args.accept.push(v);
+      else args.reason = v;
+    } else return arg.startsWith("-") ? `unknown option "${safe(arg, 40)}"` : `unexpected argument "${safe(arg, 40)}"`;
+  }
+  if (args.reason !== undefined && !args.accept.length) return "--reason goes with --accept";
+  return args;
+}
+
+type Io = { out: (text: string) => void; err: (text: string) => void };
+
+/** `borgo audit`: the exit code. 0, or 1 when a finding that is not accepted is at or above --fail-on, or the command cannot run. */
+export async function auditCommand(argv: readonly string[], root: string = process.cwd(), env: AuditEnv = realAuditEnv(root), io: Io = { out: (text) => console.log(text), err: (text) => console.error(text) }): Promise<number> {
+  const args = parseAuditArgv(argv);
+  if (typeof args === "string") {
+    io.err(`\n  ${banner("audit")}\n\n  ${c.red(g.err)} ${args}\n  usage: ${AUDIT_USAGE}\n`);
+    return 1;
+  }
+  if (args.help) {
+    io.out(`usage: ${AUDIT_USAGE}`);
+    return 0;
+  }
+  let report: AuditReport;
+  try {
+    let named = false;
+    try {
+      const pkg = dict(JSON.parse(env.readFile("package.json") ?? "null"));
+      named = pkg !== null && ("borgo-framework" in (dict(pkg.dependencies) ?? {}) || "borgo-framework" in (dict(pkg.devDependencies) ?? {}));
+    } catch {}
+    if (!named) throw refusal("BORGO_E5002", "no package.json here that names borgo-framework - run it in the root of the app");
+    for (const file of args.env) if (env.readFile(file) === null) throw refusal("BORGO_E5002", `--env ${safe(file)} cannot be read`);
+
+    const accepted = readAccepted(env);
+    const { findings, notChecked } = await runAudit(env, { only: args.only, skip: args.skip, deps: args.deps, envFiles: args.env });
+    if (args.accept.length) {
+      const reason = (args.reason ?? "").replace(/[^\x20-\x7e\u00a0-\uffff]/g, " ").trim();
+      if (!reason) throw refusal("BORGO_E5003", '--accept needs --reason "<why>": an acceptance says why, for whoever reads it next');
+      const keys = new Set(findings.map(findingKey));
+      for (const key of args.accept) {
+        const id = key.split("@")[0]!;
+        if (!Object.hasOwn(AUDIT_CHECKS, id)) throw refusal("BORGO_E5003", `--accept: "${safe(id, 80)}" is not the id of a check - the ids are the ones the report prints`);
+        if (!keys.has(key)) {
+          const near = [...keys].filter((k) => k.split("@")[0] === id);
+          throw refusal("BORGO_E5003", `--accept: this app has no finding ${safe(key)}${near.length ? ` - a finding is accepted where it is: ${near.map((k) => safe(k)).join(", ")}` : ""}`);
+        }
+        accepted[key] ??= { reason, date: env.today() };
+      }
+      const path = containedPath(root, AUDIT_FILE);
+      if (path === null) throw refusal("BORGO_E5003", `${AUDIT_FILE} is a link that leads outside the app, and nothing is written through it`);
+      const sorted = Object.fromEntries(Object.entries(accepted).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
+      writeFileSync(path, `${JSON.stringify({ version: 1, accepted: sorted }, null, 2)}\n`);
+    }
+    report = auditReport(findings, notChecked, args.failOn, accepted);
+  } catch (error) {
+    if (!(error instanceof BorgoError)) throw error;
+    if (args.json) io.out(JSON.stringify({ version: AUDIT_REPORT_VERSION, ok: false, error: error.message, code: error.code }, null, 2));
+    io.err(`\n  ${banner("audit")}\n\n  ${c.red(g.err)} ${error.message}\n`);
+    return 1;
+  }
+  if (args.json) {
+    io.out(JSON.stringify(report, null, 2));
+    return report.ok ? 0 : 1;
+  }
+  const lines = [`\n  ${banner("audit")}\n`];
+  const mark: Record<Severity, string> = { high: c.red(g.err), medium: c.yellow("!"), low: c.blue(g.dot), info: c.dim(g.dot) };
+  for (const f of report.findings) {
+    const where = f.file === undefined ? "" : `  ${f.file}${f.line === undefined ? "" : `:${f.line}`}`;
+    if (f.accepted) {
+      lines.push(`  ${c.dim(`${g.ok} accepted ${f.id}${where}`)}`);
+      lines.push(`      ${c.dim(`${f.accepted.date ? `${safe(f.accepted.date, 20)}: ` : ""}${f.accepted.reason.replace(/[^\x20-\x7e\u00a0-\uffff]/g, " ").slice(0, 300)}`)}`);
+      continue;
+    }
+    lines.push(`  ${mark[f.severity]} ${f.severity.padEnd(6)} ${c.bold(f.id)}${c.dim(where)}`);
+    lines.push(`      ${f.severity === "info" ? c.dim(f.message) : f.message}`);
+    lines.push(`    ${f.severity === "high" ? c.terracotta(g.arrow) : c.blue(g.arrow)} ${f.fix}`);
+  }
+  if (report.findings.length) lines.push("");
+  for (const n of report.notChecked) lines.push(`  ${c.blue(g.dot)} ${c.dim(`${n.group}: ${n.what} - ${n.why}`)}`);
+  if (report.notChecked.length) lines.push("");
+  const { high, medium, low, info, accepted } = report.counts;
+  const tail = [info ? `${info} listed` : "", accepted ? `${accepted} accepted` : ""].filter(Boolean).join(", ");
+  const summary = `${high} high, ${medium} medium, ${low} low${tail ? c.dim(` (${tail})`) : ""}`;
+  if (high + medium + low === 0) lines.push(`  ${c.sage(g.ok)} none of the mistakes this command knows${tail ? c.dim(` (${tail})`) : ""} ${c.dim(`${g.dot} it is a list, not a proof: docs/security.md says what is not on it`)}\n`);
+  else lines.push(`  ${report.ok ? c.sage(g.ok) : c.red(g.err)} ${summary} ${c.dim(`${g.dot} a finding from ${report.failOn} up fails the command`)}\n`);
+  io.out(lines.join("\n"));
+  return report.ok ? 0 : 1;
+}

@@ -101,7 +101,7 @@ Breaking:
 - Changing the exported names or types of `.borgo/routes.gen.tsx`, `.borgo/client-routes.gen.ts`, `.borgo/api-types.d.ts` or, since 1.4, `.borgo/page-routes.d.ts` — `routes`, `notFound`, `serverError`, the `ApiRoutes`, `WsEvents` and `PageRoutes` augmentations, and how a page's address is spelled as a key of `PageRoutes`.
 - Changing how a Go type maps to a TypeScript type, where the new mapping fails to compile against existing app code.
 - Since 1.5.0, removing a field of `.borgo/api-routes.json`, or changing what one means, without raising its `version`. Adding a field is not breaking; neither is a fact the analysis learns to see that it left out before.
-- Since 2.0, removing a key of what `borgo routes --json`, `borgo doctor --json`, `borgo build --json` or `borgo upgrade --json` print, or changing what one means, without raising the `version` the report carries. Adding a key is not breaking, and neither is a check `borgo doctor` gains.
+- Since 2.0, removing a key of what `borgo routes --json`, `borgo doctor --json`, `borgo build --json` or `borgo upgrade --json` print, or changing what one means, without raising the `version` the report carries. Adding a key is not breaking, and neither is a check `borgo doctor` gains. `borgo audit` and `borgo openapi diff`, new in 2.0, are provisional: their reports carry a `version` too, and their flags, ids and rules may still change in a minor, with a note in upgrading.
 - Changing the generated file *paths*, which apps commit, `.gitignore` and diff in CI.
 
 Not breaking:

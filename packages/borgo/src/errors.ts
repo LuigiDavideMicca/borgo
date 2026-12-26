@@ -64,6 +64,8 @@ export const ERRORS: Record<string, ErrorEntry> = {
   BORGO_E4143: { where: "build", meaning: "The animations of one build are more pixels, over all their frames, than a build makes." },
   // 5xxx: a command that cannot run where it was run
   BORGO_E5001: { where: "cli", meaning: "`borgo upgrade` was run outside the root of a borgo app." },
+  BORGO_E5002: { where: "cli", meaning: "`borgo audit` was run outside the root of a borgo app, or was given an environment file it cannot read." },
+  BORGO_E5003: { where: "cli", meaning: "`borgo audit --accept` names no finding of the app or gives no reason, or borgo-audit.json cannot be read." },
   BORGO_E5004: { where: "cli", meaning: "A file given to `borgo openapi diff` is not an OpenAPI 3.x document it can read." },
   // 6xxx: the checks of borgo doctor: a failing check carries its own
   BORGO_E6001: { where: "doctor", meaning: "react or react-dom is older than the floor borgo-framework asks for." },
