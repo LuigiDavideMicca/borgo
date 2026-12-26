@@ -59,7 +59,7 @@ describe("2.0/compose-port", () => {
       "      - '9000:9000/tcp'", // 6
       '      - "127.0.0.1:3001:3001"',
       '      - "[::1]:3002:3002"',
-      '      - "3003"',
+      '      - "3003"', // 9: a port docker picks, on every address
       "    expose:",
       '      - "4000:4000"',
       "  db:",
@@ -70,10 +70,60 @@ describe("2.0/compose-port", () => {
       '    #   - "7000:7000"',
     ].join("\r\n");
     expect(portsOnEveryInterface(text)).toEqual([
-      { line: 4, mapping: "3000:3000" },
-      { line: 5, mapping: "8080:3000" },
-      { line: 6, mapping: "9000:9000/tcp" },
-      { line: 13, mapping: "5432:5432" },
+      { line: 4, mapping: "3000:3000", every: true },
+      { line: 5, mapping: "8080:3000", every: true },
+      { line: 6, mapping: "9000:9000/tcp", every: true },
+      { line: 9, mapping: "3003", every: true },
+      { line: 13, mapping: "5432:5432", every: true },
     ]);
+  });
+
+  // every way compose has to publish on every address, not the one 1.x
+  // wrote alone; and a form that cannot be judged is said, never passed
+  const judged = (entries: string[]) => portsOnEveryInterface(["services:", "  app:", "    ports:", ...entries.map((e) => `      ${e}`)].join("\n"));
+  test.each([
+    ['- "0.0.0.0:3000:3000"', "0.0.0.0:3000:3000"],
+    ['- "[::]:3000:3000"', "[::]:3000:3000"],
+    ["- 3000", "3000"],
+    ['- "3000-3005:3000-3005"', "3000-3005:3000-3005"],
+    ['- "3000-3005"', "3000-3005"],
+    ['- "${PORT}:3000"', "${PORT}:3000"],
+    ['- "${PORT:-3000}:3000"', "${PORT:-3000}:3000"],
+    ['- "0.0.0.0:${PORT}:3000/udp"', "0.0.0.0:${PORT}:3000/udp"],
+  ])("%s is on every interface", (entry, mapping) => {
+    expect(judged([entry])).toEqual([{ line: 4, mapping, every: true }]);
+  });
+
+  test.each([['- "127.0.0.1:3000:3000"'], ['- "127.0.0.1:${PORT}:3000"'], ['- "[::1]:3000:3000"'], ['- "192.168.1.5:3000-3005:3000-3005"'], ['- "127.0.0.1::3000"']])("%s names an address and is left alone", (entry) => {
+    expect(judged([entry])).toEqual([]);
+  });
+
+  test("the long form: on every interface without host_ip, or with the address of all", () => {
+    expect(judged(["- target: 3000", "  published: 8080", "  protocol: tcp"])).toEqual([{ line: 4, mapping: "published 8080, target 3000", every: true }]);
+    expect(judged(["- target: 3000", '  published: "8080"', "  host_ip: 0.0.0.0"])).toEqual([{ line: 4, mapping: "published 8080, target 3000", every: true }]);
+    expect(judged(["- target: 3000"])).toEqual([{ line: 4, mapping: "target 3000", every: true }]);
+    expect(judged(["- target: 3000", "  published: 8080", "  host_ip: 127.0.0.1"])).toEqual([]);
+    expect(judged(["- target: 3000", "  published: 8080", "  host_ip: 127.0.0.1", '- "9000:9000"'])).toEqual([{ line: 7, mapping: "9000:9000", every: true }]);
+  });
+
+  test("what cannot be judged is named as that", () => {
+    expect(judged(['- "${BIND}:3000:3000"'])).toEqual([{ line: 4, mapping: "${BIND}:3000:3000", every: false }]);
+    expect(judged(['- "${PORTS}"'])).toEqual([{ line: 4, mapping: "${PORTS}", every: false }]);
+    expect(judged(["- target: 3000", "  published: 8080", "  host_ip: ${BIND}"])).toEqual([{ line: 4, mapping: "published 8080, target 3000", every: false }]);
+    expect(judged(["- { target: 3000, published: 8080 }"])).toEqual([{ line: 4, mapping: "{ target: 3000, published: 8080 }", every: false }]);
+    expect(portsOnEveryInterface("services:\n  app:\n    ports: *shared\n")).toEqual([{ line: 3, mapping: "*shared", every: false }]);
+    expect(portsOnEveryInterface("services:\n  app:\n    ports: [{ target: 3000 }]\n")).toEqual([{ line: 3, mapping: "{ target: 3000 }", every: false }]);
+  });
+
+  test("a form that cannot be judged reaches the person as could not tell", async () => {
+    const root = app({ "compose.yaml": ONE.replace('"3000:3000"', '"${BIND}:3000:3000"') });
+    try {
+      const report = await upgrade(root, { to: "2.0.0" });
+      const step = report.steps.find((s) => s.id === "2.0/compose-port")!;
+      expect(step.findings.map((f) => [f.file, f.line, f.kind])).toEqual([["compose.yaml", 5, "confirm"]]);
+      expect(step.findings[0]!.message).toContain("could not tell");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });
