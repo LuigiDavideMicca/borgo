@@ -200,7 +200,7 @@ export function Probe({ name }) {
 }
 
 // ---- components that READ the children a server component handed them, as React lets them
-const kind = (c) => (isValidElement(c) ? (typeof c.type === "string" ? c.type : typeof c.type === "function" ? c.type.name : String(c.type)) + "#" + c.key : typeof c + ":" + String(c));
+const kind = (c) => (isValidElement(c) ? (typeof c.type === "string" ? c.type : typeof c.type === "function" ? (table.includes(c.type) ? c.type.name : "component") : String(c.type)) + "#" + c.key : typeof c + ":" + String(c));
 // Children.count / toArray / map: counts them, names each with its key, wraps each in a <li>
 export function Wrap({ name = "wrap", children }) {
   const list = Children.toArray(children);

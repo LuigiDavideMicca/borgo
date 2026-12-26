@@ -5,7 +5,8 @@
 import { fileURLToPath } from "node:url";
 import * as React from "react";
 import * as ReactDOM from "react-dom";
-import { renderToString } from "react-dom/server";
+import { renderToReadableStream, renderToString } from "react-dom/server";
+import { reactBoundaries } from "../../src/boundaries-react";
 import { boundaryLayers, referenceTable, type BoundaryRecord } from "../../src/boundaries";
 import { scriptJson } from "../../src/util";
 // @ts-ignore javascript
@@ -35,7 +36,7 @@ const server = Bun.serve({
   hostname: "127.0.0.1",
   port: 0,
   idleTimeout: 30,
-  fetch(req) {
+  async fetch(req) {
     const u = new URL(req.url);
     const bundle = /^\/bundle-(production|development)\.js$/.exec(u.pathname);
     if (bundle) return new Response(bundles[bundle[1]!], { headers: { "content-type": "text/javascript" } });
@@ -53,7 +54,41 @@ const server = Bun.serve({
       // (BOUNDARY_ELEMENTS=0: as one slot each, which is what a page was before)
       const said = (scenario as { elements?: boolean | number }).elements;
       const elements: boolean | number = process.env.BOUNDARY_ELEMENTS === "0" ? false : typeof said === "number" ? said : true;
-      const html = engine.renderToHtml(h(scenario.Page), { onError(e: unknown) { throw e; }, noClient: true, layers: { plain: true, ...boundaryLayers(refs, records, {}, elements ? { React, depth: elements === true ? 1 : elements } : undefined) } });
+      // what the server renders, where it is not what plain React is given (a component that waits)
+      const tree = (scenario as { Server?: () => unknown }).Server ?? scenario.Page;
+      const layers = () => boundaryLayers(refs, records, {}, elements ? { React, depth: elements === true ? 1 : elements } : undefined);
+      // the page as react-dom/server writes it, with the same records and markers (boundaries-react.ts): what
+      // server.ts hands a page to when the renderer does not take it - a part still waited for after the first -
+      // and every page of `borgo dev` with BORGO_SSR=react (via=react asks for it)
+      const byReact = async () => {
+        records.length = 0;
+        const quiet = { onError() {} };
+        const apart = async (element: unknown, identifierPrefix: string) => {
+          const stream = await renderToReadableStream(element as React.ReactNode, { identifierPrefix, ...quiet });
+          await stream.allReady;
+          return new Response(stream).text();
+        };
+        const made = reactBoundaries(React, h(tree as never), layers() as never, records, apart);
+        const stream = await renderToReadableStream(made.element as React.ReactNode, quiet);
+        await stream.allReady;
+        return new Response(made.body(stream)).text();
+      };
+      let html: unknown;
+      if (u.searchParams.get("via") === "react") html = await byReact();
+      else {
+        try {
+          html = await engine.renderToHtml(h(tree as never), { onError(e: unknown) { throw e; }, noClient: true, layers: { plain: true, ...layers() } });
+          // (a page whose first part waited - a server component that waits under no Suspense - is whole by then)
+          if (html !== null && typeof html === "object") {
+            const { shell, rest } = html as { shell: string; rest: AsyncIterable<string> };
+            html = shell;
+            for await (const chunk of rest) html += chunk;
+          }
+        } catch (e) {
+          if (!(e instanceof engine.Unsupported)) throw e;
+          html = await byReact();
+        }
+      }
       if (typeof html !== "string") return new Response("the page streamed", { status: 500 });
       body = `${html}<script>self.__b=${scriptJson(records)}</script>`;
     }

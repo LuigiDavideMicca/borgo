@@ -783,9 +783,14 @@ export function describer(table: WeakMap<object, BoundaryRef>, React: DescriberR
   const text = (v: unknown) => typeof v === "string" || typeof v === "number";
   const empty = (v: unknown) => v === null || v === undefined || typeof v === "boolean";
   const onlyText = (v: unknown): boolean => text(v) || empty(v) || (Array.isArray(v) && v.every(onlyText));
+  // One slot: markup the browser places and does not read. What stands for an element - a server component that
+  // is the renderer's to render - has that element's key and no other, on both sides: [2, k, key or 0]
   const opaque = (v: unknown, slot: SlotFn): Described => {
     const [k, element] = slot(v);
-    return { w: [2, k], l: element };
+    const of = v as { $$typeof?: unknown; key?: unknown } | null;
+    const stands = element as { $$typeof?: unknown; type: unknown; props: object } | null;
+    if (of === null || typeof of !== "object" || of.$$typeof !== ELEMENT || stands === null || typeof stands !== "object" || stands.$$typeof !== ELEMENT) return { w: [2, k], l: element };
+    return of.key == null ? { w: [2, k, 0], l: h(stands.type, stands.props) } : { w: [2, k, String(of.key)], l: h(stands.type, { ...stands.props, key: String(of.key) }) };
   };
   // what a server component draws, or `opaque` (the function itself, never something a component returns) when
   // it is the renderer's to render. No hook answers here: one that is called throws, and the component is a slot

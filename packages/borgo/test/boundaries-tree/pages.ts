@@ -418,7 +418,39 @@ export const scenarios = [
       log("end [" + snap() + "] " + [...document.querySelectorAll("[data-v=census]")].map((el) => el.childNodes.length + ":" + el.textContent).join(" | "));
     },
   },
+  {
+    id: "stream-suspense",
+    title: "a Suspense among the children whose content the server is still waiting for when the page's first part is sent",
+    // (what the server renders: a component that waits. What plain React is given is the page it comes to)
+    Server: () => h("main", null, h(Wrap, null, h("b", null, "first"), h(Suspense, { fallback: h("i", null, "wait") }, h(Late, { ms: 40 }, h("p", { className: "late" }, h("u", null, "late"), " content"))), h("span", null, "tail")), h(Counter, { name: "S" }), h(Driver, { kind: "plain", targets: ["S"] })),
+    Page: () => h("main", null, h(Wrap, null, h("b", null, "first"), h(Suspense, { fallback: h("i", null, "wait") }, h("p", { className: "late" }, h("u", null, "late"), " content")), h("span", null, "tail")), h(Counter, { name: "S" }), h(Driver, { kind: "plain", targets: ["S"] })),
+    async run({ click, log }) {
+      await click(".go");
+      log("end [" + snap() + "] " + document.querySelectorAll("p.late > u").length + " late");
+    },
+  },
+  {
+    id: "stream-async-child",
+    title: "a server component that waits, among the children of a client component: one child, drawn where it stands",
+    Server: () => h("main", null, h(Census, null, h("b", { key: "a" }, "a"), h(Late, { key: "l", ms: 30 }, h("p", { className: "late" }, h("u", null, "late"))), "text", h(Late, { ms: 5 }, h(Counter, { name: "L" }))), h(Driver, { kind: "plain", targets: ["L"] })),
+    Page: () => h("main", null, h(Census, null, h("b", { key: "a" }, "a"), h(Stands, { key: "l" }, h("p", { className: "late" }, h("u", null, "late"))), "text", h(Stands, null, h(Counter, { name: "L" }))), h(Driver, { kind: "plain", targets: ["L"] })),
+    async run({ click, log }) {
+      await click(".go");
+      log("end [" + snap() + "] " + document.querySelectorAll("[data-v=census] > p.late > u").length + " late");
+    },
+  },
 ];
+
+// a server component that waits before it draws what it holds
+async function Late({ ms, children }) {
+  await new Promise((r) => setTimeout(r, ms));
+  return children;
+}
+// ...and what plain React has in its place: a component that draws what it holds. (Under plain React a client
+// component reads this component's own element there; under borgo, as under React's server components, an
+// element that stands for what the server will draw. Neither is the markup's, and the pages' components name a
+// child that is a component "component")
+const Stands = ({ children }) => children;
 
 // the values useId gave in the browser, by name
 export const hookIds = () => ({ ...ids });
