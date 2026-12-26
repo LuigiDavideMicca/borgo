@@ -295,10 +295,12 @@ const made = (e) => {
 // (key: of the element it stands for - a string, or none; one that is named in a record's list of slots, its number)
 const aSlot = (k, key) => h(Slot, key === void 0 ? { key: k, k } : typeof key === "string" ? { key, k } : { k });
 function fill(props, places, make) {
-  for (const [v, ...path] of places || []) {
+  // (each: what stands there, then the way to it)
+  for (const e of places || []) {
     let o = props;
-    while (path.length > 1) o = o[path.shift()];
-    o[path[0]] = made(make(v));
+    let i = 1;
+    for (; i < e.length - 1; i++) o = o[e[i]];
+    o[e[i]] = made(make(e[0]));
   }
   return props;
 }
@@ -376,7 +378,7 @@ function every(n, end) {
 }
 function late(e, stand, k, w) {
   let got;
-  const props = Object.defineProperty({ ...e.props }, "children", {
+  const children = {
     enumerable: true,
     get() {
       if (got) return got[0];
@@ -386,8 +388,11 @@ function late(e, stand, k, w) {
       const end = f.t ? null : f.n[f.n.length - 1];
       return (got = [w ? build(w[0], { n: first, e: end }) : every(first, end)])[0];
     },
-  });
-  return Object.create(Object.getPrototypeOf(e), { ...Object.getOwnPropertyDescriptors(e), props: { value: props, enumerable: true } });
+  };
+  // (React's production build leaves an element's props open, and the element is as it made it; its development
+  // build freezes both, and the element is made again around props of its own)
+  if (!Object.isFrozen(e.props)) return Object.defineProperty(e.props, "children", children), e;
+  return Object.create(Object.getPrototypeOf(e), { ...Object.getOwnPropertyDescriptors(e), props: { value: Object.defineProperty({ ...e.props }, "children", children), enumerable: true } });
 }
 // </elements>
 

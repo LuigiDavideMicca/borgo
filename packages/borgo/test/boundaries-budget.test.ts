@@ -22,6 +22,8 @@
 //          makeRouteBoundary) - the one implementation, its words included
 //   26/12  4,087 B with elements: +37. A Map among the children is a Map, and a thing of the app's own that is
 //          gone through is one, not a list
+//   26/12  4,115 B with elements: +28. An element whose children may be looked into is made without a copy
+//          where React leaves its props open (production): about a millisecond less on a page of 500 rows
 import { afterAll, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -29,7 +31,7 @@ import { join } from "node:path";
 import { boundaryEntrySource } from "../src/boundaries";
 
 const MARGIN = 24;
-const BUDGET = { opaque: 3132 + MARGIN, elements: 4087 + MARGIN };
+const BUDGET = { opaque: 3132 + MARGIN, elements: 4115 + MARGIN };
 
 const dir = mkdtempSync(join(tmpdir(), "borgo-entry-budget-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
