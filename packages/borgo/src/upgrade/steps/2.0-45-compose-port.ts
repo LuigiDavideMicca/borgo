@@ -16,7 +16,38 @@ import type { Finding, Step } from "../../upgrade";
 export type PublishedPort = { line: number; mapping: string; every: boolean };
 
 const unquote = (text: string): string => text.trim().replace(/^(["'])(.*)\1$/, "$2");
-const ALL = new Set(["", "0.0.0.0", "::", "[::]", "*"]);
+// the address of all, however it is spelled: 0.0.0.0, ::, [::0],
+// 0:0:0:0:0:0:0:0 - an IPv6 address of zeros alone
+const isAll = (address: string): boolean => {
+  const bare = address.replace(/^\[(.*)\]$/, "$1");
+  return bare === "" || bare === "*" || bare === "0.0.0.0" || (bare.includes(":") && /^[0:]+$/.test(bare));
+};
+
+// a line longer than this is not read: nobody writes one, and what reads a
+// line here must not cost more than its length on a file made to hurt
+const MAX_LINE = 2000;
+
+// what is printed of the file: no control or escape character reaches the
+// terminal of whoever runs the upgrade, and no more than a line of it
+const shown = (text: string): string => {
+  const clean = text.replace(/[\u0000-\u001f\u007f-\u009f]/g, "").trim();
+  return clean.length > 120 ? clean.slice(0, 117) + "..." : clean;
+};
+
+// a { or } that is not of a ${VAR}: a flow mapping, which is not read. By
+// hand, one pass: a pattern over ${...} was quadratic on "${${${..."
+function hasBrace(text: string): boolean {
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (ch === "}") return true;
+    if (ch !== "{") continue;
+    if (i === 0 || text[i - 1] !== "$") return true;
+    const close = text.indexOf("}", i);
+    if (close < 0) return true;
+    i = close;
+  }
+  return false;
+}
 
 // the parts of a short entry between its colons, a ${VAR:-x} and an [ipv6]
 // each kept whole
@@ -51,7 +82,7 @@ function shortForm(entry: string): boolean | null {
   if (!port.test(p[p.length - 2]!) && p[p.length - 2] !== "") return null;
   if (p.length === 2) return true;
   const address = p[0]!;
-  if (ALL.has(address)) return true;
+  if (isAll(address)) return true;
   if (address.includes("$")) return null;
   return false;
 }
@@ -59,30 +90,51 @@ function shortForm(entry: string): boolean | null {
 function longForm(fields: Record<string, string>): { mapping: string; every: boolean | null } {
   const mapping = [fields.published !== undefined ? `published ${fields.published}` : "", fields.target !== undefined ? `target ${fields.target}` : ""].filter(Boolean).join(", ");
   const address = fields.host_ip;
-  if (address === undefined || ALL.has(address)) return { mapping, every: true };
+  if (address === undefined || isAll(address)) return { mapping, every: true };
   return { mapping, every: address.includes("$") ? null : false };
 }
 
 export function portsOnEveryInterface(text: string): PublishedPort[] {
   const found: PublishedPort[] = [];
   const add = (line: number, mapping: string, every: boolean | null) => {
-    if (every !== false) found.push({ line, mapping, every: every === true });
+    if (every !== false) found.push({ line, mapping: shown(mapping), every: every === true });
   };
   const short = (line: number, raw: string) => {
     const entry = unquote(raw);
     if (/^[{[*&!]/.test(raw.trim()) && !/^\[[0-9a-f:]*\]:/i.test(entry)) return add(line, raw.trim(), null);
     add(line, entry, shortForm(entry));
   };
-  const lines = text.split(/\r?\n/).map((line) => (line.trimStart().startsWith("#") ? "" : line.replace(/\s#.*$/, "")));
+  const TOO_LONG = "\u0000";
+  const lines = text.split(/\r?\n/).map((line) => {
+    if (line.length > MAX_LINE) return /^\s*(#|$)/.test(line.slice(0, 200)) && !line.trim().replace(/^#.*/, "") ? "" : TOO_LONG + line.length;
+    return line.trimStart().startsWith("#") ? "" : line.replace(/\s#.*$/, "");
+  });
+  const tooLong = (i: number) => add(i + 1, `a line of ${lines[i]!.slice(1)} characters, which this command does not read`, null);
   for (let i = 0; i < lines.length; i++) {
-    const key = /^(\s*)ports:\s*(.*)$/.exec(lines[i]!);
-    if (!key) continue;
+    const line = lines[i]!;
+    if (line.startsWith(TOO_LONG)) {
+      tooLong(i);
+      continue;
+    }
+    // the container on the host's own network: no port is published, every
+    // port the app opens is the host's
+    if (/^\s*(["']?)network_mode\1\s*:\s*(["']?)host\2\s*$/.test(line) || /\{.*network_mode["']?\s*:\s*["']?host\b/.test(line)) {
+      add(i + 1, "network_mode: host", true);
+      continue;
+    }
+    const key = /^(\s*)(["']?)ports\2\s*:\s*(.*)$/.exec(line);
+    if (!key) {
+      // ports inside a flow mapping - app: { image: x, ports: [...] } - is
+      // compose all the same, and not read here
+      if (/\{.*\bports["']?\s*:/.test(line)) add(i + 1, line, null);
+      continue;
+    }
     const indent = key[1]!.length;
-    const value = key[2]!.trim();
+    const value = key[3]!.trim();
     if (value) {
       // on the line itself: a flow list of short entries, or what is not read
       const list = /^\[(.*)\]$/.exec(value);
-      if (!list || /[{}]/.test(list[1]!.replace(/\$\{[^}]*\}/g, ""))) add(i + 1, list ? list[1]!.trim() : value, null);
+      if (!list || hasBrace(list[1]!)) add(i + 1, list ? list[1]! : value, null);
       else for (const entry of list[1]!.split(",")) if (entry.trim()) short(i + 1, entry);
       continue;
     }
@@ -90,12 +142,17 @@ export function portsOnEveryInterface(text: string): PublishedPort[] {
     // than `ports:` and no entry
     let j = i + 1;
     while (j < lines.length) {
-      const line = lines[j]!;
-      if (!line.trim()) {
+      const below = lines[j]!;
+      if (!below.trim()) {
         j++;
         continue;
       }
-      const entry = /^(\s*)-\s*(.*)$/.exec(line);
+      if (below.startsWith(TOO_LONG)) {
+        tooLong(j);
+        j++;
+        continue;
+      }
+      const entry = /^(\s*)-\s*(.*)$/.exec(below);
       if (!entry || entry[1]!.length < indent) break;
       const at = j + 1;
       const first = entry[2]!.trim();
@@ -141,7 +198,10 @@ const step: Step = {
           line,
           manual: true,
           confirm: true,
-          message: every
+          message: mapping === "network_mode: host"
+            ? `${file} runs the container on the host's own network (network_mode: host): docker publishes nothing and stands in front of nothing, so every port the app opens is on every interface the app binds - the public port on all of them unless BORGO_HOST names one. ` +
+              `The upgrade does not edit this file. With a proxy on the same machine: BORGO_HOST=127.0.0.1, or a published port on 127.0.0.1 in place of the host's network. Then: borgo upgrade --confirm 2.0/compose-port`
+            : every
             ? `${file} publishes "${mapping}" on every interface of the host, as borgo 1.x wrote it; a port docker publishes that way is reachable past the host's firewall, around the proxy in front. ` +
               `The upgrade does not edit this file and nothing changes until you do. With a proxy on the same machine: ${loopback}, which is what borgo writes since 2.0. With no proxy, or one on another machine, the line is right as it is. Then: borgo upgrade --confirm 2.0/compose-port`
             : `${file}: could not tell from "${mapping}" which address this port is published on - a variable, an alias or a form this command does not read decides it. ` +

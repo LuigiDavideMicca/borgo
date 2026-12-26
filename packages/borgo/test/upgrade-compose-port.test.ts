@@ -115,6 +115,52 @@ describe("2.0/compose-port", () => {
     expect(portsOnEveryInterface("services:\n  app:\n    ports: [{ target: 3000 }]\n")).toEqual([{ line: 3, mapping: "{ target: 3000 }", every: false }]);
   });
 
+  // what review 3 found still passed in silence
+  test("a quoted key is the same key", () => {
+    expect(portsOnEveryInterface('services:\n  app:\n    "ports":\n      - "3000:3000"\n')).toEqual([{ line: 4, mapping: "3000:3000", every: true }]);
+    expect(portsOnEveryInterface("services:\n  app:\n    'ports': [\"3000:3000\"]\n")).toEqual([{ line: 3, mapping: "3000:3000", every: true }]);
+  });
+
+  test("a service written as a flow mapping is named as could not tell", () => {
+    expect(portsOnEveryInterface('services:\n  app: { image: x, ports: ["3000:3000"] }\n')).toEqual([{ line: 2, mapping: 'app: { image: x, ports: ["3000:3000"] }', every: false }]);
+    expect(portsOnEveryInterface('services: { app: { "ports": ["3000:3000"] } }\n')).toHaveLength(1);
+  });
+
+  test.each([['- "[0:0:0:0:0:0:0:0]:3000:3000"'], ['- "[::0]:3000:3000"'], ['- "[0::0]:3000:3000"']])("%s is the address of all, spelled another way", (entry) => {
+    expect(judged([entry]).map((p) => p.every)).toEqual([true]);
+  });
+
+  test("the long form with the address of all spelled another way", () => {
+    expect(judged(["- target: 3000", "  published: 8080", '  host_ip: "0:0:0:0:0:0:0:0"']).map((p) => p.every)).toEqual([true]);
+    expect(judged(["- target: 3000", "  published: 8080", '  host_ip: "::0"']).map((p) => p.every)).toEqual([true]);
+    expect(judged(["- target: 3000", "  published: 8080", '  host_ip: "::1"'])).toEqual([]);
+  });
+
+  test("network_mode: host puts every port of the container on the host", () => {
+    expect(portsOnEveryInterface("services:\n  app:\n    build: .\n    network_mode: host\n")).toEqual([{ line: 4, mapping: "network_mode: host", every: true }]);
+    expect(portsOnEveryInterface('services:\n  app:\n    "network_mode": "host"\n')).toEqual([{ line: 3, mapping: "network_mode: host", every: true }]);
+    expect(portsOnEveryInterface("services:\n  app:\n    network_mode: bridge\n")).toEqual([]);
+  });
+
+  test("a hostile line costs no more than its length", () => {
+    for (const line of ["    ports: [" + "${".repeat(200_000) + "]", "    ports: [" + "{".repeat(200_000), "      - " + "${".repeat(200_000), " ".repeat(400_000) + "#", "    ports: " + "[".repeat(200_000)]) {
+      const began = performance.now();
+      const found = portsOnEveryInterface("services:\n  app:\n    ports:\n" + line + "\n");
+      expect(performance.now() - began).toBeLessThan(500);
+      // and a line too long to read is said, not skipped
+      for (const p of found) expect(p.mapping.length).toBeLessThan(200);
+    }
+    const long = portsOnEveryInterface("services:\n  app:\n    ports: [" + "${".repeat(200_000) + "]\n");
+    expect(long).toHaveLength(1);
+    expect(long[0]!.every).toBe(false);
+  });
+
+  test("what is printed of the file carries no control or escape character", () => {
+    const found = portsOnEveryInterface('services:\n  app:\n    ports:\n      - "${X}\u001b[2J\u0007\u009b31m:3000:3000"\n      - { a: "\u001b]0;title\u0007" }\n');
+    expect(found).toHaveLength(2);
+    for (const p of found) expect(p.mapping).not.toMatch(/[\u0000-\u001f\u007f-\u009f]/);
+  });
+
   test("a form that cannot be judged reaches the person as could not tell", async () => {
     const root = app({ "compose.yaml": ONE.replace('"3000:3000"', '"${BIND}:3000:3000"') });
     try {
