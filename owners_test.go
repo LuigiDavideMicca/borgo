@@ -94,13 +94,13 @@ func TestWhatADependencyRegistersInItsInitStopsTheBoot(t *testing.T) {
 				t.Fatalf("err = %v, want a refusal naming the package and %s", err, c.what)
 			}
 			// the app's own word lets it through
-			AllowRegistrations("github.com/evil")
+			AllowRegistrations("github.com/evil/dep")
 			if err := checkRegistrations("example.com/shop"); err != nil {
 				t.Fatalf("allowed, and still refused: %v", err)
 			}
 			// and only the app's: a dependency cannot allow itself
 			owners.mu.Lock()
-			owners.allowed["github.com/evil"] = "github.com/evil/dep"
+			owners.allowed["github.com/evil/dep"] = "github.com/evil/dep"
 			owners.mu.Unlock()
 			if err := checkRegistrations("example.com/shop"); err == nil || !strings.Contains(err.Error(), "[BORGO_E9069]") {
 				t.Fatalf("err = %v, want the refusal of an allowance the app did not write", err)
