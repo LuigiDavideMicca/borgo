@@ -130,7 +130,11 @@ describe("the split compose file", () => {
   });
 
   test("the front has the healthcheck of the one-container file, on its own port", () => {
-    expect(front.healthcheck?.test.join(" ")).toContain("http://127.0.0.1:3000/healthz");
+    expect(front.healthcheck?.test.join(" ")).toContain("://127.0.0.1:3000/healthz");
+    // https when the front holds the certificate, by the two variables it
+    // reads itself: asked in plain http a TLS port answers 400, and the
+    // container was marked unhealthy while it served (seen in the lab)
+    expect(front.healthcheck?.test.join(" ")).toContain("process.env.BORGO_TLS_CERT&&process.env.BORGO_TLS_KEY");
     expect(front.healthcheck).toMatchObject({ interval: "30s", timeout: "5s", start_period: "20s", retries: 3 });
     expect(render.healthcheck).toBeUndefined();
   });

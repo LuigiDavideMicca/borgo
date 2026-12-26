@@ -257,7 +257,7 @@ secrets:
 
 **One image, started twice.** Both services build the scaffolded `Dockerfile`, whose image holds both halves, and each starts its own: the front is `dist/api` and nothing else, the render service is `borgo start --render` by the path the image has it at (`borgo` is not on the image's `PATH`). `1000` is the `bun` user of the `oven/bun` image the `Dockerfile` ends on (`docker compose -f docker-compose.split.yml run --rm render id` says so, or says what to write instead), and it is written three times - on each half and in the volume's options - because it has to be the same in all three. Two smaller images - a front with the Go binary and what it reads beside it (`public/`, `.borgo/`, the app's own files) and no Bun in it, a render image with Bun and the build and no Go - are yours to write, with `image:` in place of `build:`; borgo generates neither.
 
-**The port is published on this machine alone.** `127.0.0.1:3000:3000`, for the proxy in front of it: a port docker publishes on every address is reachable past the host's firewall (the rule docker writes comes before `ufw`'s), and as written this one speaks plain http. When the front holds the certificate itself ([TLS and HTTP/2 at the front](#tls-and-http2-at-the-front)) and there is no proxy, drop the address and publish it as `443:3000` - and change the healthcheck with it: as written it asks plain http, which a TLS port answers `400`, and the front is marked `unhealthy` while it serves. `fetch('https://127.0.0.1:3000/healthz', { tls: { rejectUnauthorized: false } })` in its place asks the port as it is, without checking a certificate that names the domain and not `127.0.0.1`.
+**The port is published on this machine alone.** `127.0.0.1:3000:3000`, for the proxy in front of it: a port docker publishes on every address is reachable past the host's firewall (the rule docker writes comes before `ufw`'s), and as written this one speaks plain http. When the front holds the certificate itself ([TLS and HTTP/2 at the front](#tls-and-http2-at-the-front)) and there is no proxy, drop the address and publish it as `443:3000`. The healthcheck follows by itself: it reads the same two variables as the front, and with both set it asks `https://127.0.0.1` - without checking the certificate, which names the domain and not `127.0.0.1`; that is acceptable for a probe that never leaves the container, and for nothing else. A front image of your own with another probe has to make the same choice: asked in plain http a TLS port answers `400`, and the container is marked `unhealthy` while it serves.
 
 **What the generated file adds for the app.** The front also gets the `/healthz` check of the one-container file (it runs `bun`, which the shared image has and a front image of your own would not), and whatever the app keeps is the front's alone, since the Go half signs the sessions and opens the database: the required `SESSION_SECRET` line when the `.env` holds a key, and `DB_PATH` with the `/data` volume when the app has `db/migrations/`. The render service gets neither. The command writes no key: `borgo_key` is made on the box with the line above, and `deploy init split` adds it to `.gitignore` and `.dockerignore`, because it stands beside a `Dockerfile` that copies the directory. Compose mounts a secret file as it is on the host, owner and mode, so user `1000` has to be able to read it.
 
@@ -652,7 +652,11 @@ healthcheck:
   # /healthz answers 200 even when the render service is down - the
   # state is in the body. bun is the runtime image's own binary, so no
   # curl needed.
-  test: ["CMD", "bun", "-e", "fetch('http://127.0.0.1:3000/healthz').then(r=>r.text()).then(t=>process.exit(t.includes('\"status\":\"ok\"')?0:1)).catch(()=>process.exit(1))"]
+  # with BORGO_TLS_CERT and BORGO_TLS_KEY set in this container the
+  # probe asks https by itself, without checking the certificate: it
+  # asks 127.0.0.1, which no certificate names - never do that for an
+  # address a network is on the way to
+  test: ["CMD", "bun", "-e", "const s=process.env.BORGO_TLS_CERT&&process.env.BORGO_TLS_KEY;fetch((s?'https':'http')+'://127.0.0.1:3000/healthz',s?{tls:{rejectUnauthorized:false}}:{}).then(r=>r.text()).then(t=>process.exit(t.includes('\"status\":\"ok\"')?0:1)).catch(()=>process.exit(1))"]
   interval: 30s
   timeout: 5s
   start_period: 20s

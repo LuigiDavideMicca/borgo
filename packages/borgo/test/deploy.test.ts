@@ -17,6 +17,7 @@ import {
   SESSION_SECRET_MIN,
   systemdUnit,
   targets,
+  splitComposeYml,
   unknownArg,
   flyToml,
 } from "../src/deploy";
@@ -779,6 +780,61 @@ describe("the container artefacts have a healthcheck", () => {
     await server.stop(true);
     expect(await probe()).toBe(1);
   }, EXTERNAL_TOOL_TIMEOUT);
+
+  // the front that holds the certificate (BORGO_TLS_CERT, BORGO_TLS_KEY)
+  // answers plain http with a 400: the probe reads the same two variables
+  // and asks https by itself. The certificate is one openssl makes here
+  test("with the certificate in the front the probe asks https, and plain http otherwise", async () => {
+    const openssl = Bun.which("openssl");
+    if (!openssl) return void console.log("skipped: openssl not found - the probe over https is not run");
+    const dir = mkdtempSync(join(tmpdir(), "borgo-probe-tls-"));
+    const made = Bun.spawnSync(
+      [openssl, "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-days", "2", "-subj", "/CN=example.com", "-keyout", "key.pem", "-out", "cert.pem"],
+      { cwd: dir, stdout: "pipe", stderr: "pipe", env: { ...process.env, MSYS_NO_PATHCONV: "1" } },
+    );
+    expect(made.exitCode).toBe(0);
+    const state = { status: "ok", uptime: 3, render: "reachable" };
+    const secure = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      tls: { cert: readFileSync(join(dir, "cert.pem"), "utf8"), key: readFileSync(join(dir, "key.pem"), "utf8") },
+      fetch: () => Response.json(state),
+    });
+    const argv = health(composeYml({ ...ctx, port: String(secure.port) }))!.test!.slice(1);
+    argv[0] = process.execPath;
+    const { BORGO_TLS_CERT: _cert, BORGO_TLS_KEY: _key, ...plain } = process.env;
+    // awaited, never spawnSync: the server it asks is in this process
+    const ask = (cmd: string[], env: Record<string, string | undefined>) => Bun.spawn(cmd, { env, stdout: "ignore", stderr: "ignore" }).exited;
+    const probe = (env: Record<string, string | undefined>) => ask(argv, env);
+    try {
+      // both variables, as the front has them: https, and it passes
+      expect(await probe({ ...plain, BORGO_TLS_CERT: "/run/tls/fullchain.pem", BORGO_TLS_KEY: "/run/tls/privkey.pem" })).toBe(0);
+      // neither, or one alone (which the front refuses to start with): plain
+      // http, which a TLS port does not answer
+      expect(await probe(plain)).toBe(1);
+      expect(await probe({ ...plain, BORGO_TLS_CERT: "/run/tls/fullchain.pem" })).toBe(1);
+    } finally {
+      await secure.stop(true);
+    }
+    // and against a plain port the two variables make it fail, as they
+    // would make the front itself speak TLS there
+    const open = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => Response.json(state) });
+    const plainArgv = health(composeYml({ ...ctx, port: String(open.port) }))!.test!.slice(1);
+    plainArgv[0] = process.execPath;
+    try {
+      expect(await ask(plainArgv, plain)).toBe(0);
+      expect(await ask(plainArgv, { ...plain, BORGO_TLS_CERT: "a", BORGO_TLS_KEY: "b" })).toBe(1);
+    } finally {
+      await open.stop(true);
+    }
+  }, EXTERNAL_TOOL_TIMEOUT);
+
+  test("the file says why the probe does not check the certificate, and where alone that holds", () => {
+    for (const yml of [composeYml(ctx), splitComposeYml(ctx)]) {
+      expect(yml).toContain("rejectUnauthorized:false");
+      expect(yml).toContain("asks 127.0.0.1, which no certificate names");
+    }
+  });
 
   test("docker compose parses the file, healthcheck included", async () => {
     const docker = validator("BORGO_TEST_DOCKER", "docker");

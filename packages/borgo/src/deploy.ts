@@ -382,9 +382,22 @@ function composeSession(secret: DeployContext["secret"]): string[] {
 }
 
 // /healthz answers 200 with the render service down - the state is in the
-// body, so a status-code probe never fires. docker marks unhealthy, never restarts
+// body, so a status-code probe never fires. docker marks unhealthy, never restarts.
+// The scheme is decided when the probe runs, by the two variables the front
+// itself reads (tls.go tlsFromEnv): with both set the port speaks TLS alone
+// and plain http is answered 400. The certificate is not checked then, and
+// only because of where the probe asks: 127.0.0.1, inside the container,
+// which no certificate names and no network is on the way to
 const composeProbe = (port: string): string =>
-  `      test: ["CMD", "bun", "-e", "fetch('http://127.0.0.1:${port}/healthz').then(r=>r.text()).then(t=>process.exit(t.includes('\\"status\\":\\"ok\\"')?0:1)).catch(()=>process.exit(1))"]`;
+  `      test: ["CMD", "bun", "-e", "const s=process.env.BORGO_TLS_CERT&&process.env.BORGO_TLS_KEY;fetch((s?'https':'http')+'://127.0.0.1:${port}/healthz',s?{tls:{rejectUnauthorized:false}}:{}).then(r=>r.text()).then(t=>process.exit(t.includes('\\"status\\":\\"ok\\"')?0:1)).catch(()=>process.exit(1))"]`;
+
+// said in the file, above the probe
+const composeProbeNote = [
+  "      # with BORGO_TLS_CERT and BORGO_TLS_KEY set in this container the",
+  "      # probe asks https by itself, without checking the certificate: it",
+  "      # asks 127.0.0.1, which no certificate names - never do that for an",
+  "      # address a network is on the way to",
+];
 
 export function composeYml({ port, secret, database }: DeployContext): string {
   const session = composeSession(secret);
@@ -416,6 +429,7 @@ export function composeYml({ port, secret, database }: DeployContext): string {
     "      # /healthz answers 200 even when the render service is down - the",
     "      # state is in the body. bun is the runtime image's own binary, so no",
     "      # curl needed.",
+    ...composeProbeNote,
     composeProbe(port),
     "      interval: 30s",
     "      timeout: 5s",
@@ -517,6 +531,7 @@ export function splitComposeYml({ name, port, secret, database }: DeployContext)
     "    healthcheck:",
     "      # /healthz answers 200 even when the render service is down - the",
     "      # state is in the body. bun is in this image; the front does not use it",
+    ...composeProbeNote,
     composeProbe(port),
     "      interval: 30s",
     "      timeout: 5s",
