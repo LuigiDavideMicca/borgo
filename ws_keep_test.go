@@ -1666,6 +1666,10 @@ func TestTheHistoriesAreOnMetrics(t *testing.T) {
 // refuses the topic, not when the handshake itself is refused
 func TestNoLogLineCarriesAToken(t *testing.T) {
 	resetTopicChecks(t)
+	// a refusal log of its own: the process's writes one line a client in ten
+	// seconds, and every test here is 127.0.0.1 - after another test's refusal
+	// this one's were counted and not written, and there was nothing to look at
+	freshWsRefusals(t)
 	t.Setenv("SESSION_SECRET", checkSecret)
 	keepOnly(t, "room:*")
 	refuse := false
