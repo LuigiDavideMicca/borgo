@@ -200,7 +200,7 @@ A warning of `borgo build` and `borgo dev` with `BORGO_ENGINE=2`, not a failure.
 
 ## BORGO_E4156
 
-With `BORGO_ENGINE=2`, a client component of a server page — a module that begins with `"use client"`, or a module it imports — imports `Island` from `borgo-framework`. An `<Island>` is a component hydrated alone on a page that is otherwise not hydrated; what a client component draws is hydrated with it already, and the entry of a server page registers no islands for its boundaries, so in the browser the island would fail or be hydrated twice. The build stops and names the file. Inside a client component, import the component and render it directly, without `<Island>`; an `<Island>` stays where a server component draws it. An import written `import * as borgo from "borgo-framework"` is not read for it. [Client navigation](client-navigation.md#use-client-in-a-server-page).
+With `BORGO_ENGINE=2`, a client component of a server page â€” a module that begins with `"use client"`, or a module it imports â€” imports `Island` from `borgo-framework`. An `<Island>` is a component hydrated alone on a page that is otherwise not hydrated; what a client component draws is hydrated with it already, and the entry of a server page registers no islands for its boundaries, so in the browser the island would fail or be hydrated twice. The build stops and names the file. Inside a client component, import the component and render it directly, without `<Island>`; an `<Island>` stays where a server component draws it. An import written `import * as borgo from "borgo-framework"` is not read for it. [Client navigation](client-navigation.md#use-client-in-a-server-page).
 
 ## BORGO_E4201
 
