@@ -367,6 +367,26 @@ export const scenarios = [
       log("end [" + snap() + "]");
     },
   },
+  {
+    id: "children-twice",
+    title: "children that hold markup drawn in two places, hidden and shown again",
+    Page: () => h("main", null, h(Toggle, null, h(Twice, null, h("p", { className: "tw" }, h("b", null, "said"), " twice"), h("em", null, h("u", null, "and"), " again")))),
+    async run({ click, log }) {
+      log("drawn [" + snap() + "] " + document.querySelectorAll("p.tw > b").length + " b, " + document.querySelectorAll("em > u").length + " u");
+      await click(".toggle");
+      await click(".toggle");
+      log("end [" + snap() + "] " + document.querySelectorAll("p.tw > b").length + " b, " + document.querySelectorAll("em > u").length + " u");
+    },
+  },
+  {
+    id: "children-twice-client",
+    title: "children drawn in two places with a client component in their markup: each copy is a component of its own",
+    Page: () => h("main", null, h(Twice, null, h("p", null, h("b", null, "copy "), h(Counter, { name: "T" }), h(IdBox, { name: "tw" }))), h(Driver, { kind: "plain", targets: ["T"] })),
+    async run({ click, log }) {
+      await click(".go");
+      log("end [" + snap() + "] ids differ: " + (new Set([...document.querySelectorAll("[data-id=tw]")].map((el) => el.id)).size === 2));
+    },
+  },
 ];
 
 // the values useId gave in the browser, by name

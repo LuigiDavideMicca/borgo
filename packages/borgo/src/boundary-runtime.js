@@ -34,7 +34,7 @@
 //     is already there): answered by doing nothing;
 //  4. that an event is handled by the listener of the innermost container around its target, from which React
 //     walks its own tree, portals included, to the root.
-import { Fragment, StrictMode, Suspense, createElement as h, useLayoutEffect, useState, useSyncExternalStore } from "react";
+import { Fragment, StrictMode, Suspense, createElement as h, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import { createRoot, hydrateRoot } from "react-dom/client";
 
@@ -191,9 +191,31 @@ function B({ s }) {
   return createPortal((s.$l ||= element(s)), b);
 }
 
+// A server child may be drawn in more than one place ({children}{children}, a trigger and its popup): each place
+// has nodes of its own and boundaries of its own, as each is a tree of its own under React. The server wrote the
+// child once per place it saw drawn, and scan kept them in that order (`x`, after the first); the places take them
+// in the order React comes to them, one that left gives its nodes to the next that comes (c: a place holds it),
+// and a place the server wrote nothing for is given a copy of the first one's nodes, the client components in it
+// new ones. (u: taken in this run of React's - a render that was thrown away took nothing, and is known by its
+// run being over; the two a component draws in one render are known apart by being in one run)
+let run = 0;
+let running;
+function place(k) {
+  const f = slots[k] || (slots[k] = { n: [], q: {}, l: [] });
+  running ||= (queueMicrotask(() => void (run++, (running = 0))), 1);
+  for (const p of [f, ...(f.x || [])]) if (!p.c && p.u !== run) return (p.u = run), p;
+  const p = { n: [document.createComment(""), ...(f.t ? [...f.t.content.childNodes] : f.n.slice(1, -1)).map((n) => n.cloneNode(true)), document.createComment("")], q: {}, l: [], h: 1, u: run };
+  const all = document.createDocumentFragment();
+  all.append(...p.n);
+  scan(all, p.q);
+  (f.x ||= []).push(p);
+  return p;
+}
+
 // a server child, where the client component draws it
 function Slot({ k }) {
-  const m = slots[k] || (slots[k] = { n: [], q: {}, l: [] });
+  const at = useRef();
+  const m = (at.current ||= place(k));
   const hydrating = useHydrating();
   const [adopted] = useState(() => {
     if (m.t) {
@@ -210,9 +232,10 @@ function Slot({ k }) {
   });
   useLayoutEffect(() => {
     unlead(m.l);
-    m.h = 1;
+    m.h = m.c = 1;
     // when it is taken away, what stands between its two comments now is what is shown the next time
     return () => {
+      m.c = 0;
       const n = [];
       for (let x = m.n[0]; x; x = x === m.n[m.n.length - 1] ? 0 : sib.call(x)) n.push(x);
       m.n = n;
@@ -323,7 +346,10 @@ function scan(root, q) {
         const n = [];
         for (let y = s; y !== c; y = y.nextSibling) n.push(y);
         n.push(c);
-        slots[s.$k] ||= { n, q: s.$t || {}, l: [] };
+        const p = { n, q: s.$t || {}, l: [] };
+        // (the first place it is drawn in, or one more)
+        if (slots[s.$k]) (slots[s.$k].x ||= []).push(p);
+        else slots[s.$k] = p;
         // the content of a Suspense the server wrote
         if (o && o.data[1] === "r") o.$s ??= s.$k;
       } else if (!s.$e) {
@@ -361,7 +387,7 @@ export function boot(components, wrapped = (element) => element) {
   else {
     lead(led, first, order(tops));
     // (a slot in a template, or in one, is not in the document: it is never hydrated)
-    for (const k in slots) if (slots[k].n && slots[k].n[0].isConnected) adopt(slots[k]);
+    for (const k in slots) for (const p of [slots[k], ...(slots[k].x || [])]) if (p.n && p.n[0].isConnected) adopt(p);
     hydrateRoot(container, h(Page), options);
   }
 }
