@@ -195,7 +195,7 @@ func TestARestartOnAHandedSocketRefusesNobody(t *testing.T) {
 // the whole path: the variables, descriptor 3 by its number, ServeContext
 func TestServeTakesTheSocketItWasHanded(t *testing.T) {
 	if os.Getenv("BORGO_TEST_FD3") == "" {
-		t.Skip("descriptor 3 of the test process is the test runner's: run with BORGO_TEST_FD3=1 from the wrapper that puts a listening socket there (docs/design/front-http2-tls-split.md, "Owed runs")")
+		t.Skip("descriptor 3 of the test process is the test runner's: run with BORGO_TEST_FD3=1 from the wrapper that puts a listening socket there (docs/design/front-http2-tls-split.md, section Owed runs)")
 	}
 	restoreRegistry(t)
 	quietLog(t)
