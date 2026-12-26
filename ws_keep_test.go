@@ -169,6 +169,10 @@ func TestATopicThatIsNotKeptIsByteForByteWhatItWas(t *testing.T) {
 // the bench's event, BenchmarkPush) - the only new work is the look at the
 // rules
 func TestAnUnkeptPushCostsWhatItDid(t *testing.T) {
+	if raceEnabled {
+		// measured on Linux under -race: 23 with rules and 22 without
+		t.Skip("the race detector allocates on its own account, and not the same in the two measures")
+	}
 	relay := newWSRelay(wsRelayOptions{dev: true})
 	prev := keepRules.Swap(nil)
 	t.Cleanup(func() { keepRules.Store(prev) })
