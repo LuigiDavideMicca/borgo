@@ -705,3 +705,33 @@ func TestARefusedRenderURLIsPrintedWithoutItsPassword(t *testing.T) {
 		t.Errorf("a value with no password is shown as %q", shown)
 	}
 }
+
+// Whatever was written into BORGO_RENDER_URL, a refusal prints where it
+// points and nothing that may be a secret: no user, no password, no query
+func TestARefusedRenderValueNeverShowsASecret(t *testing.T) {
+	for value, want := range map[string]string{
+		"http://render:s3cret@10.0.0.7:3001":       "http://10.0.0.7:3001",
+		"http://render:s3cret@10.0.0.7:3001/base":  "http://10.0.0.7:3001/base",
+		"http://render:s3cret@10.0.0 .7:3001":      "http://10.0.0",
+		"//render:s3cret@10.0.0.7:3001":            "10.0.0.7:3001",
+		"render:s3cret@10.0.0.7:3001":              "10.0.0.7:3001",
+		"http:/render:s3cret@10.0.0.7:3001":        "http://10.0.0.7:3001",
+		"http://s3cret-token@10.0.0.7:3001":        "http://10.0.0.7:3001",
+		"http://10.0.0.7:3001/?key=s3cret":         "http://10.0.0.7:3001/",
+		"http://10.0.0.7:3001/#s3cret":             "http://10.0.0.7:3001/",
+		"https://u:s3cret@[::1]:3001?x=s3cret":     "https://[::1]:3001",
+		"s3cret@":                                  "(not shown)",
+		"http://s3cret@":                           "http://(not shown)",
+		"render:s3cret":                            "render",
+		"unix:/run/borgo/render.sock":              "unix:/run/borgo/render.sock",
+		"unix:/run/borgo/render.sock?token=s3cret": "unix:/run/borgo/render.sock",
+		"http://10.0.0.7:3001":                     "http://10.0.0.7:3001",
+	} {
+		got := renderValueShown(value)
+		if strings.Contains(got, "s3cret") {
+			t.Errorf("%q is printed as %q: the secret is in it", value, got)
+		} else if got != want {
+			t.Errorf("%q is printed as %q, want %q", value, got, want)
+		}
+	}
+}

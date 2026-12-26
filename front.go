@@ -137,15 +137,41 @@ func renderURL() (*url.URL, error) {
 }
 
 // renderValueShown is a value of BORGO_RENDER_URL as a refusal may print
-// it: without the password somebody wrote into it. The error goes to the
-// journal, and the value is refused because of those very credentials
-var renderUserinfo = regexp.MustCompile(`//[^/?#]*@`)
+// it: where it points, and nothing that may be a secret. The error goes to
+// the journal, and the value is refused often because of the credentials
+// in it. A clean URL keeps its scheme, host and path; the user, the
+// password, the query and the fragment are never printed. Of anything else
+// - the scheme forgotten, one slash, a space - only the scheme, if one is
+// written, and what reads as a host and a port after the last @.
+var (
+	renderScheme   = regexp.MustCompile(`^([A-Za-z][A-Za-z0-9+.-]*):/+`)
+	renderHostPort = regexp.MustCompile(`^(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9.-]+)(:[0-9]{1,5})?`)
+)
 
 func renderValueShown(v string) string {
-	if u, err := url.Parse(v); err == nil {
-		return u.Redacted()
+	if strings.HasPrefix(v, "unix:") {
+		path, _, _ := strings.Cut(v, "?")
+		path, _, _ = strings.Cut(path, "#")
+		return path
 	}
-	return renderUserinfo.ReplaceAllString(v, "//xxxxx@")
+	if u, err := url.Parse(v); err == nil && u.Scheme != "" && u.Host != "" && u.Opaque == "" {
+		return (&url.URL{Scheme: u.Scheme, Host: u.Host, Path: u.Path}).String()
+	}
+	scheme := ""
+	if m := renderScheme.FindStringSubmatch(v); m != nil {
+		scheme, v = m[1]+"://", v[len(m[0]):]
+	}
+	v = strings.TrimLeft(v, "/")
+	if i := strings.IndexAny(v, "/?#"); i >= 0 {
+		v = v[:i]
+	}
+	if i := strings.LastIndex(v, "@"); i >= 0 {
+		v = v[i+1:]
+	}
+	if host := renderHostPort.FindString(v); host != "" {
+		return scheme + host
+	}
+	return scheme + "(not shown)"
 }
 
 func oneRenderURL(v string) (*url.URL, error) {
