@@ -20,7 +20,8 @@ for (const env of ["production", "development"]) {
   const build = await Bun.build({
     entrypoints: [fileURLToPath(new URL("./browser.ts", import.meta.url))],
     define: { "process.env.NODE_ENV": JSON.stringify(env) },
-    minify: false,
+    // (minified where an app's bundle is: what the runtime reads of an element by name must outlive it)
+    minify: env === "production",
     target: "browser",
   });
   if (!build.success) throw new Error("the browser bundle did not build: " + build.logs.join("\n"));

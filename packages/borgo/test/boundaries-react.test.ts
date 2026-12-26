@@ -142,12 +142,14 @@ const pages: Record<string, () => unknown> = {
   failed: () => h(Layout, null, h(Counter, { start: 1 }), h(React.Suspense, { fallback: h("i", null, "unavailable") }, h(Counter, { start: 41, label: "IT60X0542811101000000123456" }), h(Throws)), h(Counter, { start: 3 })),
 };
 
+// as server.ts hands it: server children cross as elements
+const elements = { React };
 type Served = { html: string; records: (string | BoundaryRecord | 0)[]; undrawn: string[]; errors: unknown[] };
 async function byEngine(page: () => unknown): Promise<Served> {
   const records: (string | BoundaryRecord | 0)[] = [];
   const undrawn: string[] = [];
   const errors: unknown[] = [];
-  const r = engine.renderToHtml(page(), { onError: (e: unknown) => void errors.push(e), noClient: true, layers: { plain: true, ...boundaryLayers(refs, records, { undrawn: (c) => void undrawn.push(c) }) } });
+  const r = engine.renderToHtml(page(), { onError: (e: unknown) => void errors.push(e), noClient: true, layers: { plain: true, ...boundaryLayers(refs, records, { undrawn: (c) => void undrawn.push(c) }, elements) } });
   let html: string;
   if (typeof r === "string") html = r;
   else {
@@ -167,7 +169,7 @@ async function byReact(page: () => unknown): Promise<Served> {
     await stream.allReady;
     return new native.Response(stream).text();
   };
-  const made = reactBoundaries(React, page(), boundaryLayers(refs, records, { undrawn: (c) => void undrawn.push(c) }), records, apart);
+  const made = reactBoundaries(React, page(), boundaryLayers(refs, records, { undrawn: (c) => void undrawn.push(c) }, elements), records, apart);
   const stream = await renderToReadableStream(made.element as React.ReactNode, { onError });
   await stream.allReady;
   const html = await new native.Response(made.body(stream)).text();
@@ -287,7 +289,9 @@ test("a page with a part that arrives later is react-dom/server's (borgo's rende
   const served = await byReact(page);
   expect(served.errors).toEqual([]);
   // (a record that is no list is the place of a Suspense of the server's: it has a number and nothing else)
-  expect(served.records.slice(1).filter(Array.isArray).map((r) => (r as BoundaryRecord)[1])).toEqual([{ label: "in a lazy" }, { label: "in an async" }, { title: "late" }, { label: "deeper" }]);
+  expect(served.records.slice(1).filter(Array.isArray).map((r) => (r as BoundaryRecord)[1])).toEqual([{ label: "in a lazy" }, { label: "in an async" }, { title: "late" }]);
+  // (the counter among the disclosure's children is an element of the disclosure, written in its record)
+  expect(JSON.stringify(served.records)).toContain('[[[3,0,0,{"label":"deeper"}],"children"]]');
   said.length = reported.length = 0;
   await open(served);
   idsHold();
@@ -314,8 +318,9 @@ test("what the pages above hold: the secrets a gate does not draw are sent unles
     secretsRan = 0;
     const served = await by(pages.gate!);
     expect(secretsRan).toBe(1);
-    expect(served.html.match(/sk_live_123/g)!.length).toBe(1);
-    expect(served.html).toMatch(/<template><pre class="secret">API_KEY=sk_live_123<\/pre><\/template>/);
+    // (a tag that holds only text crosses whole, in the page's script: sent, once, and not as markup)
+    expect((served.html + scriptJson(served.records)).match(/sk_live_123/g)!.length).toBe(1);
+    expect(JSON.stringify(served.records)).toContain('["pre",0,{"className":"secret"},"API_KEY=sk_live_123"]');
     expect(served.undrawn).toEqual(["Gate"]);
   }
 });
@@ -392,11 +397,13 @@ test("both renderers mark the same things for the browser's one tree: boundaries
     expect([name, theirs.records.filter(Array.isArray).length]).toEqual([name, ours.records.filter(Array.isArray).length]);
     if (name !== "waits") continue;
     // the one that holds no boundary and stands among no nodes React is told of is as it always was
-    expect([o.r, t.r, o.m, o.f]).toEqual([2, 3, 1, 2]);
+    // (and the one among a client component's children is that component's to draw: an element in its record, its
+    // fallback with it, and of the server's own only what cannot be written as data - the class component - a slot)
+    expect([o.r, t.r, o.m, o.f]).toEqual([1, 2, 1, 1]);
+    expect(JSON.stringify(ours.records)).toContain('[4,0,["i",0,0,"three"],[2,');
     expect(ours.html).toContain("<!--$--><p>no boundary</p><!--/$-->");
     for (const served of [ours, theirs]) {
       expect(served.html).toMatch(/<!--~f\d+\.\w+--><template><i>one<\/i><\/template>/);
-      expect(served.html).toMatch(/<!--~f\d+\.\w+--><template><i>three<\/i><\/template>/);
       expect(served.html).not.toContain("<template><i>two</i>");
       said.length = 0;
       reported.length = 0;

@@ -503,6 +503,11 @@ export function crossProps(props: unknown, slot: SlotFn, component = "Component"
     if (o.$$typeof === ELEMENT && describe && o.type !== OnlyIfDrawn) {
       // the element itself crosses: the browser makes an element of what is written of it
       const d = describe(v, slot);
+      // (React's development build asks the elements of a list for keys unless the list was written out, child by
+      // child, which it notes on each: what stands here for such a child was written out as it was)
+      const noted = (o as { _store?: { validated?: unknown } })._store;
+      const stands = (d.l as { _store?: { validated?: unknown } } | null)?._store;
+      if (noted && stands && stands !== noted) stands.validated = noted.validated;
       els.push([d.w, ...keys]);
       out.w = 0;
       out.l = d.l;
