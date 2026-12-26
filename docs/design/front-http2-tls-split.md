@@ -43,7 +43,7 @@ services:
     command: borgo-front
     environment: { BORGO_LINK_DIR: /run/borgo, BORGO_INTERNAL_KEY_FILE: /run/secrets/borgo_key }
     volumes: [link:/run/borgo]
-    ports: ["3000:3000"]
+    ports: ["127.0.0.1:3000:3000"]
   render:
     image: app-render         # Bun and the build, no Go in it
     command: borgo start --render

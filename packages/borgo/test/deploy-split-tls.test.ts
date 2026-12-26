@@ -113,7 +113,9 @@ describe("the split compose file", () => {
   });
 
   test("the public port is the front's, and the render service publishes none", () => {
-    expect(front.ports).toEqual(["3000:3000"]);
+    // on this machine alone: a port docker publishes on every address is
+    // past the host's firewall, and this one speaks plain http
+    expect(front.ports).toEqual(["127.0.0.1:3000:3000"]);
     expect(front.environment.PORT).toBe("3000");
     expect(render.ports).toBeUndefined();
     expect(render.environment.PORT).toBeUndefined();
@@ -145,7 +147,7 @@ describe("the split compose file", () => {
   test("the port is the app's own, from its .env, and not the shell's", () => {
     const dir = app("PORT=8443\n");
     const made = shell({ PORT: "5173" }, () => parse(splitComposeYml(projectContext(dir))));
-    expect(made.services.front.ports).toEqual(["8443:8443"]);
+    expect(made.services.front.ports).toEqual(["127.0.0.1:8443:8443"]);
     expect(made.services.front.environment.PORT).toBe("8443");
     expect(made.services.front.healthcheck?.test.join(" ")).toContain("127.0.0.1:8443");
     expect(JSON.stringify(made)).not.toContain("5173");
