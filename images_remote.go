@@ -366,37 +366,37 @@ func (p remotePattern) matches(u remoteURL) bool {
 var remoteBlocked = func() []netip.Prefix {
 	var out []netip.Prefix
 	for _, p := range []string{
-		"0.0.0.0/8",          // this network
-		"10.0.0.0/8",         // private
-		"100.64.0.0/10",      // carrier-grade nat
-		"127.0.0.0/8",        // loopback
-		"168.63.129.16/32",   // the wire server of a cloud, a public number that answers from inside
-		"169.254.0.0/16",     // link-local, the metadata service of a cloud among them
-		"172.16.0.0/12",      // private
-		"192.0.0.0/24",       // protocol assignments
-		"192.0.2.0/24",       // documentation
-		"192.88.99.0/24",     // 6to4 relays
-		"192.168.0.0/16",     // private
-		"198.18.0.0/15",      // benchmarking
-		"198.51.100.0/24",    // documentation
-		"203.0.113.0/24",     // documentation
-		"224.0.0.0/4",        // multicast
-		"240.0.0.0/4",        // reserved, broadcast
-		"::/96",              // unspecified, loopback, and ipv4-compatible: any ipv4 address in other clothes
-		"::ffff:0:0/96",      // ipv4-mapped: unmapped before it is looked up, refused if it is not
-		"::ffff:0:0:0/96",    // ipv4-translated: an ipv4 address in other clothes
-		"64:ff9b::/96",       // nat64: an ipv4 address in other clothes
-		"64:ff9b:1::/48",     // local nat64
-		"100::/64",           // discard
-		"2001::/23",          // protocol assignments, teredo among them
-		"2001:db8::/32",      // documentation
-		"2002::/16",          // 6to4: an ipv4 address in other clothes
-		"3fff::/20",          // documentation
-		"5f00::/16",          // segment routing
-		"fc00::/7",           // unique local, the metadata service of a cloud among them
-		"fe80::/10",          // link-local
-		"fec0::/10",          // site-local
-		"ff00::/8",           // multicast
+		"0.0.0.0/8",        // this network
+		"10.0.0.0/8",       // private
+		"100.64.0.0/10",    // carrier-grade nat
+		"127.0.0.0/8",      // loopback
+		"168.63.129.16/32", // the wire server of a cloud, a public number that answers from inside
+		"169.254.0.0/16",   // link-local, the metadata service of a cloud among them
+		"172.16.0.0/12",    // private
+		"192.0.0.0/24",     // protocol assignments
+		"192.0.2.0/24",     // documentation
+		"192.88.99.0/24",   // 6to4 relays
+		"192.168.0.0/16",   // private
+		"198.18.0.0/15",    // benchmarking
+		"198.51.100.0/24",  // documentation
+		"203.0.113.0/24",   // documentation
+		"224.0.0.0/4",      // multicast
+		"240.0.0.0/4",      // reserved, broadcast
+		"::/96",            // unspecified, loopback, and ipv4-compatible: any ipv4 address in other clothes
+		"::ffff:0:0/96",    // ipv4-mapped: unmapped before it is looked up, refused if it is not
+		"::ffff:0:0:0/96",  // ipv4-translated: an ipv4 address in other clothes
+		"64:ff9b::/96",     // nat64: an ipv4 address in other clothes
+		"64:ff9b:1::/48",   // local nat64
+		"100::/64",         // discard
+		"2001::/23",        // protocol assignments, teredo among them
+		"2001:db8::/32",    // documentation
+		"2002::/16",        // 6to4: an ipv4 address in other clothes
+		"3fff::/20",        // documentation
+		"5f00::/16",        // segment routing
+		"fc00::/7",         // unique local, the metadata service of a cloud among them
+		"fe80::/10",        // link-local
+		"fec0::/10",        // site-local
+		"ff00::/8",         // multicast
 	} {
 		out = append(out, netip.MustParsePrefix(p))
 	}
@@ -495,7 +495,7 @@ type remoteGate struct {
 
 // remoteImages fetches the pictures of the addresses images.ts lists
 type remoteImages struct {
-	settings imageRemoteSettings
+	settings  imageRemoteSettings
 	maxPixels int64
 	cache     *imageCache
 	client    *http.Client

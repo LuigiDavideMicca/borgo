@@ -196,13 +196,13 @@ func TestRemotePatternIsNoWiderThanItIsWritten(t *testing.T) {
 	}
 	wild := remotePattern{Protocol: "https", Hostname: "*.example.com", Pathname: "/", Query: true}
 	for src, want := range map[string]bool{
-		"https://a.example.com/a.jpg":           true,
-		"https://a.b.example.com/a.jpg?x=1":     true,
-		"https://example.com/a.jpg":             false,
-		"https://evilexample.com/a.jpg":         false,
-		"https://example.com.evil.example/a":    false,
-		"https://a.example.com.evil.example/a":  false,
-		"https://93.184.216.34/a.jpg":           false,
+		"https://a.example.com/a.jpg":          true,
+		"https://a.b.example.com/a.jpg?x=1":    true,
+		"https://example.com/a.jpg":            false,
+		"https://evilexample.com/a.jpg":        false,
+		"https://example.com.evil.example/a":   false,
+		"https://a.example.com.evil.example/a": false,
+		"https://93.184.216.34/a.jpg":          false,
 	} {
 		if got := wild.matches(must(src)); got != want {
 			t.Errorf("%s: allowed %v, want %v", src, got, want)

@@ -699,8 +699,8 @@ func TestRemoteAddressesOfTheReviewAreNeverFetchedFrom(t *testing.T) {
 		"::5db8:d822",     // any ipv4-compatible address at all
 		"::ffff:0:7f00:1", // ipv4-translated
 		"::ffff:0:a9fe:a9fe",
-		"5f00::1",       // segment routing
-		"3fff::1",       // documentation
+		"5f00::1", // segment routing
+		"3fff::1", // documentation
 		"3fff:fff::1",
 		"::ffff:168.63.129.16",
 	} {
