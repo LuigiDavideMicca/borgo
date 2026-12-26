@@ -166,7 +166,10 @@ async function byEngine(page: () => unknown): Promise<Served> {
   }
   return { html, records, undrawn, errors };
 }
-async function byReact(page: () => unknown): Promise<Served> {
+// prefix "b": as server.ts renders it, under the prefix the browser hydrates with - the records then say where each
+// boundary stands in React's tree, and the browser hydrates it. Without, React's ids are not the ones computed:
+// no record says a place, and the browser renders the boundaries anew
+async function byReact(page: () => unknown, prefix = ""): Promise<Served> {
   const records: (string | BoundaryRecord | 0)[] = [];
   const undrawn: string[] = [];
   const errors: unknown[] = [];
@@ -177,7 +180,7 @@ async function byReact(page: () => unknown): Promise<Served> {
     return new native.Response(stream).text();
   };
   const made = reactBoundaries(React, page(), boundaryLayers(refs, records, { undrawn: (c) => void undrawn.push(c) }, elements), records, apart);
-  const stream = await renderToReadableStream(made.element as React.ReactNode, { onError });
+  const stream = await renderToReadableStream(made.element as React.ReactNode, { onError, identifierPrefix: prefix });
   await stream.allReady;
   const html = await new native.Response(made.body(stream)).text();
   return { html, records, undrawn, errors };
@@ -266,8 +269,17 @@ for (const name of Object.keys(pages)) {
     expect(count(theirs.html, "s")).toBe(count(ours.html, "s"));
     expect(count(theirs.html, "l")).toBe(count(ours.html, "l"));
 
-    const states: string[][] = [[], []];
-    for (const [i, served] of [ours, theirs].entries()) {
+    // ...and under the browser's prefix every record says a place, which is all that differs
+    const placed = await byReact(pages[name]!, "b");
+    const places = placed.records.slice(1).filter(Array.isArray).map((r) => (r as unknown[])[4]);
+    expect(places.length).toBeGreaterThan(0);
+    for (const place of places) expect(place).toMatch(/^\d+(\.\d+)+$/);
+    for (const r of theirs.records.slice(1)) if (Array.isArray(r)) expect(r.length).toBeLessThan(5);
+    const bare = (r: Served) => r.records.slice(1).filter(Array.isArray).map((x) => JSON.stringify((x as unknown[]).slice(0, 4).filter((v, i, all) => all.slice(i).some(Boolean)))).sort();
+    expect(bare(placed)).toEqual(bare(theirs));
+
+    const states: string[][] = [[], [], []];
+    for (const [i, served] of [ours, theirs, placed].entries()) {
       said.length = reported.length = 0;
       await open(served);
       expect(said).toEqual([]);
@@ -283,6 +295,7 @@ for (const name of Object.keys(pages)) {
       expect(reported).toEqual([]);
     }
     expect(states[1]).toEqual(states[0]!);
+    expect(states[2]).toEqual(states[0]!);
     // and the clicks did something
     expect(new Set(states[0]).size).toBeGreaterThan(1);
   });

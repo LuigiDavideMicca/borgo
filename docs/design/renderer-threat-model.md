@@ -735,8 +735,17 @@ there and not markup (a form, a link, an image request). A test holds each
 forged shape inside a comment, cut at every byte. The end of a marker is
 also looked for within a marker's length of its beginning: before, a long
 piece of raw HTML made of beginnings cost its length squared (measured: 0.4 s
-of the server's time for 480 kB in one piece). Boundaries are marked `~c`: the browser renders them anew
-(`createRoot`) instead of hydrating, since their ids are the whole page's.
+of the server's time for 480 kB in one piece). Boundaries are marked `~c`: their ids are those of their place in the
+whole page's tree, so each record carries that place as its fifth value -
+a string of numbers and dots the server computes from the lengths of the
+lists of children on the way (nothing of the request's is in it but those
+lengths) - and the browser hydrates the boundary at the same place. The
+browser reads it as numbers only (`+a[i]`): a place that is not numbers
+puts the boundary nowhere React draws, and a list as long as the number
+says is built per boundary, so a forged record could cost the browser
+time and nothing else - and whoever can forge a record owns its props
+already. A document whose places are not all known carries none, and its
+boundaries are rendered anew (`createRoot`).
 Undrawn server children are rendered at the end of the page, apart, under
 the contexts their boundary stood in; a guarded one is not rendered. A
 record whose marker is not in the bytes written (a failed Suspense) is

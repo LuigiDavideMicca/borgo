@@ -51,22 +51,8 @@ async function visit(page: Page, id: string, r: "react" | "borgo", env: string, 
 }
 
 test("the comparison pages were read", () => {
-  expect(PAGES.length).toBe(50);
+  expect(PAGES.length).toBe(51);
 });
-
-// NOT EQUAL TO REACT, and listed so that it is seen: the pages that differ from plain react-dom when their document
-// is react-dom/server's (borgo dev with BORGO_SSR=react; in production, a page the renderer hands over). One cause,
-// older than server children as elements: on that path the browser does not hydrate the client components, it
-// draws them anew, and a server child is put in place after the commit. So a layout effect reads the page
-// before the server children are in it, what was typed and focused before the script ran is lost, what a
-// Suspense or an Activity kept hidden is not there, and the text nodes are not the server's. With borgo's own
-// renderer every one of these pages is equal
-const DRAWN_ANEW = new Set(["activity", "children-compound", "children-conditional", "children-iterable", "children-map-deep", "children-nested", "children-twice-client", "children-values", "client-suspense", "context", "context-transition", "deferred", "error-effect", "error-handler", "error-render", "server-suspense", "stream-async-child", "typed",
-  // (on this one the option a select shows first is not the server's either: seen, not looked into)
-  "lib-typed-rerender",
-  "time-provider",
-  "siblings-order",
-]);
 
 // NOT EQUAL TO REACT, on every path, and listed so that it is seen: what a server child holds is described for
 // the browser as far as the client component READ IT WHILE THE SERVER RENDERED IT (boundaries.ts, looked into). A
@@ -83,7 +69,6 @@ for (const [env, via] of [["production", "engine"], ["development", "engine"], [
     test(`${one.id} (${env} React${via === "react" ? ", the document by react-dom/server" : ""}): ${one.title}`, async ({ page }) => {
       test.setTimeout(60_000);
       // (expected to fail, by name: the day one of them is equal this says so, and its name leaves the list)
-      test.fail(via === "react" && DRAWN_ANEW.has(one.id), "the react-dom/server path draws client components anew: see DRAWN_ANEW");
       test.fail(READ_LATE.has(one.id), "read for the first time in the browser: see READ_LATE");
       const react = await visit(page, one.id, "react", env);
       const borgo = await visit(page, one.id, "borgo", env, via);
@@ -91,17 +76,8 @@ for (const [env, via] of [["production", "engine"], ["development", "engine"], [
       expect(react.log.length).toBeGreaterThan(1);
       // no page is an exception: an error no error boundary catches leaves the page empty under borgo as under
       // react-dom, and is said in the console (where borgo dev's overlay hears it) by React itself, once
-      // ONE DIFFERENCE FROM REACT IS KNOWN AND HELD HERE, not hidden: a document react-dom/server wrote for borgo
-      // (via "react", and a page handed to it because a part was still waited for after the first - stream-suspense) is not
-      // hydrated: the browser draws its client components anew ("c" markers, boundaries-react.ts), so the nodes the
-      // server sent are replaced where React keeps them. Everything after that line is compared as on any page.
-      // When that path hydrates, this expectation fails and the branch goes
-      const anew = via === "react" || one.id === "stream-suspense";
-      if (anew) {
-        const kept = "-- hydrated, the server's nodes are kept: ";
-        expect(borgo.log.filter((line) => line.startsWith(kept))).toEqual([kept + "false"]);
-        borgo.log = borgo.log.map((line) => (line.startsWith(kept) ? kept + "true" : line));
-      }
+      // (the first line of the log says whether the server's nodes were kept: a document react-dom/server wrote is
+      // hydrated as one of borgo's renderer is, and a page drawn anew would differ there)
       expect(borgo.log, "what was logged after the page was hydrated").toEqual(react.log);
       if (one.id === "error-uncaught") {
         expect(borgo.log.at(-1)).toBe("end []");

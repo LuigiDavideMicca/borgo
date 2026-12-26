@@ -2,12 +2,44 @@
 // hooks) with the client components of client.ts in it. `run` is given the helpers of browser.ts; whatever it and
 // the components log is compared between plain React and borgo, in a browser (e2e/boundaries-tree.e2e.ts).
 // @ts-nocheck
-import { Fragment, Suspense, StrictMode, createElement as h } from "react";
-import { Again, PeekLate, Census, CloneDeep, Deep, MapDeep, Inject, Peek, Pick, Tab, Tabs, Twice, Wrap, Toggle, Btn, Bomb, Catch, ClickCard, Counter, Deferred, Driver, Hider, IdBox, Popper, Probe, Provider, StoreView, StrictShell, Sus, T, Themed, Wait, effects, ids, release, snap } from "./client";
+import { Component, Fragment, Suspense, StrictMode, createElement as h, useId } from "react";
+import { Theme, Again, PeekLate, Census, CloneDeep, Deep, MapDeep, Inject, Peek, Pick, Tab, Tabs, Twice, Wrap, Toggle, Btn, Bomb, Catch, ClickCard, Counter, Deferred, Driver, Hider, IdBox, Popper, Probe, Provider, StoreView, StrictShell, Sus, T, Themed, Wait, effects, ids, release, snap } from "./client";
 
 const two = (kind, slow) => () => h("main", null, h("p", null, h(Counter, { name: "A" })), h("p", null, h(Counter, { name: "B", slow })), h(Driver, { kind, targets: ["A", "B"] }));
 
+// server components that make the place of what they draw in React's tree another one: one that calls useId, a
+// class, the function of a Consumer, and lists so long and so deep that the place does not fit thirty bits
+function WithId({ children }) {
+  return h("section", { "data-own": useId().length > 0 }, children);
+}
+class Klass extends Component {
+  render() {
+    return h("section", null, this.props.children);
+  }
+}
+const far = (n, leaf) => (n ? h("div", null, Array.from({ length: 33 }, (_, i) => (i === 32 ? h(Fragment, { key: i }, far(n - 1, leaf)) : null))) : leaf);
+
 export const scenarios = [
+  {
+    id: "useId-places",
+    title: "useId below a server component that calls useId, a class, a Consumer, and seven lists of thirty-three deep",
+    Page: () =>
+      h(
+        "main",
+        null,
+        h(WithId, null, h(IdBox, { name: "a" }), h(WithId, null, h(IdBox, { name: "b" }))),
+        h(Klass, null, h("p", null, h(IdBox, { name: "c" })), h(IdBox, { name: "d" })),
+        h(Theme.Consumer, null, (theme) => [h(IdBox, { key: 1, name: "e" }), h("i", { key: 2 }, theme), h(ClickCard, { key: 3, name: "card" }, h(Klass, null, h(IdBox, { name: "f" })))]),
+        far(7, h(IdBox, { name: "g" })),
+      ),
+    async run({ log }) {
+      const names = ["a", "b", "c", "d", "e", "f", "g"];
+      const dom = [...document.querySelectorAll("[data-id]")].map((el) => el.id);
+      log("ids in the document are unique: " + (new Set(dom).size === dom.length && dom.length === names.length));
+      log("the hook's values are unique: " + (new Set(Object.values(ids)).size === names.length));
+      for (const name of names) log(`${name}: the hook's value is the id the server wrote: ${document.querySelector(`[data-id="${name}"]`).id === ids[name]}`);
+    },
+  },
   {
     id: "batch",
     title: "two setState on two boundaries in one click: one commit? order of effects",

@@ -52,6 +52,7 @@ type Init = {
   onError: (error: unknown) => void;
   layers?: { ref: (type: unknown) => string | undefined; plain: true };
   noClient?: boolean;
+  identifierPrefix?: string;
   onRefused?: (reason: string) => void;
   handBack?: (why: HandBack) => { element: unknown; body: (rendered: Rendered) => Rendered } | undefined;
 };
@@ -267,7 +268,8 @@ export function createStringSsr(
     const made = init.handBack?.(why);
     if (!made) return renderToReadableStream(element, init);
     note(routeKey ?? "(no route)", "handedBack");
-    return made.body(await renderToReadableStream(made.element, init));
+    // (identifierPrefix "b": the prefix the browser hydrates a page with boundaries under, boundary-runtime.js)
+    return made.body(await renderToReadableStream(made.element, { ...init, identifierPrefix: "b" }));
   };
   async function render(element: unknown, init: Init, routeKey?: string): Promise<Rendered> {
     if (!decided) {

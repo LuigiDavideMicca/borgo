@@ -69,7 +69,7 @@ const server = Bun.serve({
           return new Response(stream).text();
         };
         const made = reactBoundaries(React, h(tree as never), layers() as never, records, apart);
-        const stream = await renderToReadableStream(made.element as React.ReactNode, quiet);
+        const stream = await renderToReadableStream(made.element as React.ReactNode, { ...quiet, identifierPrefix: "b" });
         await stream.allReady;
         return new Response(made.body(stream)).text();
       };

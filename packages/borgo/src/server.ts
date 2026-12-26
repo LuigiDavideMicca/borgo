@@ -921,7 +921,7 @@ export async function serve({
               if (!layers) {
                 // no renderer of borgo's in this process (borgo dev, BORGO_SSR=react)
                 const page = handBack("BORGO_SSR=react");
-                return pageStream(page.body(await renderToReadableStream(page.element as React.ReactNode, init)), pathNeedles, rendered(route.file));
+                return pageStream(page.body(await renderToReadableStream(page.element as React.ReactNode, { ...init, identifierPrefix: "b" })), pathNeedles, rendered(route.file));
               }
               // the first pages of a process are react-dom/server's while the renderer loads; a page with
               // boundaries waits for it instead, once: it would be the same page, but with boundaries the browser

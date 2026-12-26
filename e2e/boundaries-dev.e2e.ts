@@ -107,9 +107,22 @@ for (const [name, clicks] of PAGES) {
   test(`${name}, borgo dev with BORGO_SSR=react: the server page is what the same tree is as one React tree`, async ({ page }) => {
     test.setTimeout(120_000);
     const html = await (await fetch(`${base}/s-${name}`)).text();
-    // the document is react-dom/server's: its client components are drawn anew in the browser (c)
+    // the document is react-dom/server's (c), and its records say where each client component stands in React's
+    // tree: the browser hydrates it
     expect(html).toMatch(/<!--~c\d+\.[0-9a-z]+-->/);
     expect(html).toContain("self.__b=");
+    expect(html).toMatch(/"\d+(\.\d+)+"\]/);
+    // ...which is seen: no element the server sent leaves the document while the page loads
+    await page.addInitScript(() => {
+      const gone: Element[] = ((window as unknown as { __GONE: Element[] }).__GONE = []);
+      new MutationObserver((list) => {
+        for (const m of list) for (const n of m.removedNodes) if (n.nodeType === 1) gone.push(n as Element);
+      }).observe(document, { childList: true, subtree: true });
+    });
+    await page.goto(`${base}/s-${name}`, { waitUntil: "load" });
+    await page.waitForTimeout(1_500);
+    const left = await page.evaluate(() => (window as unknown as { __GONE: Element[] }).__GONE.filter((n) => !n.isConnected && !/^(SCRIPT|TEMPLATE|STYLE|LINK)$/.test(n.nodeName)).map((n) => n.outerHTML.slice(0, 80)));
+    expect(left, "elements of the server's that were taken out of the document").toEqual([]);
     const react = await visit(page, `/r-${name}`, clicks);
     const borgo = await visit(page, `/s-${name}`, clicks);
     expect(react.log.length + react.page.length).toBeGreaterThan(20);

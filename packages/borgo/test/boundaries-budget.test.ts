@@ -10,6 +10,9 @@
 //          (server children as elements, undefined and iterables in a list, a stand-in's key); +61 the client
 //          components of a page are mounted in the order of the page, as React mounts them (they were not,
 //          from the fourth side by side on)
+//   26/12  2,702 B and 3,009 B: +67 and +55. A page react-dom/server wrote is hydrated and no longer drawn anew:
+//          a boundary is placed by the lists of children on the way to it, which its record says, and the
+//          boundaries of borgo's renderer by the same lists, counted from their numbers (one way for both)
 import { afterAll, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -17,7 +20,7 @@ import { join } from "node:path";
 import { boundaryEntrySource } from "../src/boundaries";
 
 const MARGIN = 24;
-const BUDGET = { opaque: 2635 + MARGIN, elements: 2954 + MARGIN };
+const BUDGET = { opaque: 2702 + MARGIN, elements: 3009 + MARGIN };
 
 const dir = mkdtempSync(join(tmpdir(), "borgo-entry-budget-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
