@@ -307,8 +307,13 @@ function build(d, s) {
   if (!d || !d.pop) return d;
   const [t, a, b, c] = d;
   if (!t) return a.map((x) => made(build(x, s)));
-  // nothing there, in a list (5); a Set (6); what is gone through once (7)
-  if (t > 4 && t < 8) return t > 5 ? (t > 6 ? a.map((x) => build(x)).values() : new Set(a.map((x) => build(x)))) : void 0;
+  // nothing there, in a list (5); a Set (6); what is gone through once (7); a Map (10); any other that is gone
+  // through, as often as it is asked (11)
+  if (t === 5) return;
+  if (t > 5 && t !== 8 && t !== 9) {
+    const l = a.map((x) => build(x));
+    return t < 7 ? new Set(l) : t < 8 ? l.values() : t < 11 ? new Map(l) : { [Symbol.iterator]: () => l.values() };
+  }
   if (t === 2) return aSlot(a, b || 0);
   const p = typeof a === "string" ? { key: a } : {};
   if (t === 1) return h(Fragment, p, build(b, s));

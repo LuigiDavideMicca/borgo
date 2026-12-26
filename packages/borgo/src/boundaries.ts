@@ -709,7 +709,8 @@ export function boundaryRecord(ref: BoundaryRef, crossed: Pick<Crossed, "wire" |
 // not cross as one opaque slot: it is DESCRIBED, and the browser makes a React element of the description
 // (boundary-runtime.js, build). What a description is, in JSON - the first place says which:
 //   "text" | 12 | null | true | false       a text, a number, an empty child, as they are (an empty one keeps its place)
-//   [0, [d, ...]]                           a list of children
+//   [0, [d, ...]]                           a list of children ([6, ...] a Set, [10, ...] a Map, [7, ...] what is
+//                                           gone through once, [11, ...] any other that is gone through; [5] nothing)
 //   [1, key|0, d]                           a Fragment
 //   [2, k]                                  a slot: server markup the browser places and does not read
 //   [3, key|0, ref, props|0, slots|0, els]  a client component of the page's table, with what crosses to it
@@ -946,12 +947,13 @@ export function describer(table: WeakMap<object, BoundaryRef>, React: DescriberR
     if (o.$$typeof !== ELEMENT) {
       const iterator = (v as { [Symbol.iterator]?: () => unknown })[Symbol.iterator];
       if (typeof iterator !== "function" || typeof v === "string") return opaque(v, slot);
-      // [6, list]: a Set; [7, list]: what is gone through once, as it is on this side from here on (what the
-      // component counted the renderer cannot draw after it, under React either); any other, a list
-      const once = v instanceof Set ? 6 : iterator.call(v) === v ? 7 : 0;
+      // [6, list]: a Set; [10, list]: a Map, each of the list a key and its value; [7, list]: what is gone through
+      // once, as it is on this side from here on (what the component counted the renderer cannot draw after it,
+      // under React either); [11, list]: any other, which is gone through as often as it is asked and is no list
+      const once = v instanceof Set ? 6 : v instanceof Map ? 10 : iterator.call(v) === v ? 7 : 11;
       const items = Array.from(v as Iterable<unknown>, (one): Described => (one === undefined ? { w: [5], l: one } : describe(one, slot, d, calls, looking)));
       const local = items.map((i) => i.l);
-      return { w: [once, items.map((i) => i.w)], l: once === 6 ? new Set(local) : once ? local.values() : local };
+      return { w: [once, items.map((i) => i.w)], l: once === 6 ? new Set(local) : once === 10 ? new Map(local as [unknown, unknown][]) : once === 7 ? local.values() : { [Symbol.iterator]: () => local.values() } };
     }
     const key = o.key == null ? 0 : String(o.key);
     const keyed = key === 0 ? {} : { key };

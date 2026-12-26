@@ -717,6 +717,21 @@ describe("server children as elements", () => {
     expect(local.rows).toEqual([1, undefined, { deep: [undefined] }]);
     // a Set that is no child is data, and data is JSON: refused by name as before
     expect(() => given({ tags: new Set(["a"]) })).toThrow("an instance of Set");
+    // a Map is a Map on both sides, each of its list a key and its value; a thing of the app's own that is gone
+    // through is one still, and no list
+    const own = { *[Symbol.iterator]() { yield "</script>"; yield h("b", { key: "o" }); } };
+    const kinds = given({ children: [new Map<unknown, unknown>([["__proto__", h("u", { key: "m" }, "v")], [2, "-->"]]), own] });
+    expect(kinds.els).toEqual([
+      [[10, [[0, ["__proto__", ["u", "m", 0, "v"]]], [0, [2, "-->"]]]], "children", 0],
+      [[11, ["</script>", ["b", "o"]]], "children", 1],
+    ]);
+    const handed = (kinds.local.children as unknown[]) as [Map<unknown, unknown>, Iterable<unknown>];
+    expect(handed[0]).toBeInstanceOf(Map);
+    expect([...handed[0].keys()]).toEqual(["__proto__", 2]);
+    expect(Array.isArray(handed[1])).toBe(false);
+    expect([...handed[1]].length).toBe(2);
+    expect([...handed[1]].length).toBe(2);
+    expect(() => given({ tags: new Map([["a", 1]]) })).toThrow("an instance of Map");
     // ...and where no element crosses as one, undefined in a list has no word
     expect(() => boundaryLayers(table, [] as never, {}).bound(Wrap, { rows: [undefined] }, () => [0, null])).toThrow("undefined in a list");
   });

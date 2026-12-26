@@ -3,7 +3,7 @@
 // the components log is compared between plain React and borgo, in a browser (e2e/boundaries-tree.e2e.ts).
 // @ts-nocheck
 import { Component, Fragment, Suspense, StrictMode, createElement as h, useId } from "react";
-import { LateDump, LateDraw, Theme, Again, PeekLate, Census, CloneDeep, Deep, MapDeep, Inject, Peek, Pick, Tab, Tabs, Twice, Wrap, Toggle, Btn, Bomb, Catch, ClickCard, Counter, Deferred, Driver, Hider, IdBox, Popper, Probe, Provider, StoreView, StrictShell, Sus, T, Themed, Wait, effects, ids, release, snap } from "./client";
+import { Kinds, LateDump, LateDraw, Theme, Again, PeekLate, Census, CloneDeep, Deep, MapDeep, Inject, Peek, Pick, Tab, Tabs, Twice, Wrap, Toggle, Btn, Bomb, Catch, ClickCard, Counter, Deferred, Driver, Hider, IdBox, Popper, Probe, Provider, StoreView, StrictShell, Sus, T, Themed, Wait, effects, ids, release, snap } from "./client";
 
 const two = (kind, slow) => () => h("main", null, h("p", null, h(Counter, { name: "A" })), h("p", null, h(Counter, { name: "B", slow })), h(Driver, { kind, targets: ["A", "B"] }));
 
@@ -575,6 +575,17 @@ export const scenarios = [
     Page: () => h("main", null, h(LateDraw, null, h("ul", null, h("li", { key: "a", className: "one" }, h("b", null, "1"), " and ", h("i", { style: { color: "blue" } }, "2")), h("li", null, "two")))),
     async run({ click, log }) {
       await click(".look");
+      log("end [" + snap() + "]");
+    },
+  },
+  {
+    id: "children-map",
+    title: "a Map, and a thing of the app's own that is gone through, handed as children: each is what it was, not a list",
+    Page: () => {
+      const own = { *[Symbol.iterator]() { yield h("b", { key: "o1" }, "o1"); yield "o2"; } };
+      return h("main", null, h(Kinds, { name: "map" }, new Map([["k1", h("u", { key: "m1" }, "v1")], ["k2", "v2"], [3, null]])), h(Kinds, { name: "own" }, own), h(Kinds, { name: "set" }, new Set(["s1", h("i", { key: "s2" }, "s2")])), h(Kinds, { name: "list" }, ["l1", h("i", { key: "l2" }, "l2")]));
+    },
+    async run({ log }) {
       log("end [" + snap() + "]");
     },
   },

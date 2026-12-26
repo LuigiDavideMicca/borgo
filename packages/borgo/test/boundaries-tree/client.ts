@@ -314,9 +314,20 @@ export function LateDraw({ children }) {
   const child = Children.only(children);
   return h("div", { "data-v": "latedraw" }, h("button", { className: "look", onClick: () => look(true) }, "look"), looked ? h("section", null, child.props.children) : child);
 }
+// what kind of thing it was handed as children, and what going through it twice gives
+export function Kinds({ name, children }) {
+  const through = () => {
+    const out = [];
+    if (children && typeof children[Symbol.iterator] === "function" && typeof children !== "string") for (const one of children) out.push(Array.isArray(one) ? "[" + one.map((x) => (isValidElement(x) ? kind(x) + "#" + x.key : typeof x + ":" + x)).join(",") + "]" : isValidElement(one) ? kind(one) + "#" + one.key : typeof one + ":" + one);
+    return out.join(" ");
+  };
+  const said = `kinds ${name}: array=${Array.isArray(children)} map=${children instanceof Map} set=${children instanceof Set} size=${children && children.size} once=[${through()}] again=[${through()}] count=${Children.count(children)}`;
+  useLayoutEffect(() => void L(said), []);
+  return h("div", { "data-v": "kinds-" + name }, name);
+}
 // draws what it was handed in two places
 export function Twice({ children }) {
   return h("div", null, h("div", { "data-v": "first" }, children), h("div", { "data-v": "second" }, children));
 }
 
-export const table = [LateDump, LateDraw, Counter, Driver, StoreView, Catch, Wait, Bomb, Sus, Provider, Themed, Deferred, Hider, IdBox, ClickCard, Btn, Popper, StrictShell, Probe, Toggle, Wrap, Inject, Tab, Tabs, Pick, Peek, Twice, Deep, CloneDeep, MapDeep, Census, Again, PeekLate];
+export const table = [Kinds, LateDump, LateDraw, Counter, Driver, StoreView, Catch, Wait, Bomb, Sus, Provider, Themed, Deferred, Hider, IdBox, ClickCard, Btn, Popper, StrictShell, Probe, Toggle, Wrap, Inject, Tab, Tabs, Pick, Peek, Twice, Deep, CloneDeep, MapDeep, Census, Again, PeekLate];

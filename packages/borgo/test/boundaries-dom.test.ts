@@ -1031,4 +1031,48 @@ describe("a server component among the children is called as often as React woul
     expect(calls.fails).toBe(1);
     expect(String((seen[0] ?? thrown) as Error)).toContain("fails once");
   });
+
+  test("where the client component suspends before it draws them and is rendered again: as often as react-dom/server calls it, once", async () => {
+    const calls = { plain: 0 };
+    function Plain() {
+      calls.plain++;
+      return h("b", null, "plain");
+    }
+    const page = () => h("main", null, h(Slow, null, h(Plain), h("i", null, "x")));
+    const { renderToReadableStream } = await import("react-dom/server");
+    // react-dom/server, the page as one tree
+    let release = (_: string) => {};
+    waited = new Promise<string>((r) => (release = r));
+    const stream = renderToReadableStream(page() as React.ReactNode);
+    await Bun.sleep(5);
+    release("late");
+    const theirs = await new native.Response(await stream).text();
+    expect(theirs).toContain("<u>late</u>");
+    const react = calls.plain;
+    expect(react).toBe(1);
+    // borgo's renderer
+    calls.plain = 0;
+    waited = new Promise<string>((r) => (release = r));
+    const ours = await serveLate(page, () => release("late"));
+    waited = null;
+    expect(ours.html).toContain("<u>late</u>");
+    expect(ours.html).toContain("<b>plain</b>");
+    expect(calls.plain).toBe(react);
+
+    // ...and under a Suspense, where the first part of the page leaves without it
+    const held = () => h("main", null, h(React.Suspense, { fallback: h("em", null, "wait") }, h(Slow, null, h(Plain), h("i", null, "x"))));
+    calls.plain = 0;
+    waited = new Promise<string>((r) => (release = r));
+    const late = renderToReadableStream(held() as React.ReactNode);
+    await Bun.sleep(5);
+    release("late");
+    expect(await new native.Response(await late).text()).toContain("<u>late</u>");
+    const reactHeld = calls.plain;
+    calls.plain = 0;
+    waited = new Promise<string>((r) => (release = r));
+    const oursHeld = await serveLate(held, () => release("late"));
+    waited = null;
+    expect(oursHeld.html).toContain("<b>plain</b>");
+    expect({ react: reactHeld, borgo: calls.plain }).toEqual({ react: 1, borgo: 1 });
+  });
 });
