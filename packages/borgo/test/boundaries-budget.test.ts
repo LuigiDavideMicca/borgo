@@ -28,6 +28,11 @@
 //          and 33 B back and the figures here had stayed): +25 and +39. A record the runtime cannot read costs its
 //          own boundary and is said, not the page; among children NaN and the infinities are numbers, and
 //          children that are undefined, or not there at all, are that for a component that asks
+//   27/12  3,240 B without, 4,248 B with elements: +118 and +127. A form answers form[name] with its control of
+//          that name, and a name is data: nothing of the runtime is kept on an element any more (a WeakMap, and
+//          marks on comments only), and what it follows from node to node - parentNode, nextSibling, nodeType,
+//          localName, attributes - is read through the getters every node has. A control named parentNode made
+//          the walk up from any click in its form endless
 import { afterAll, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -35,7 +40,7 @@ import { join } from "node:path";
 import { boundaryEntrySource } from "../src/boundaries";
 
 const MARGIN = 24;
-const BUDGET = { opaque: 3122 + MARGIN, elements: 4121 + MARGIN };
+const BUDGET = { opaque: 3240 + MARGIN, elements: 4248 + MARGIN };
 
 const dir = mkdtempSync(join(tmpdir(), "borgo-entry-budget-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));

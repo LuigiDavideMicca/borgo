@@ -340,9 +340,25 @@ export function Gram({ name, mode, children }) {
 export function GBox({ children }) {
   return h("span", { className: "box" }, children);
 }
+// The pages of forms whose controls are named after what a node answers (pages.ts, FORM_NAMES): a form the client
+// component draws itself, a card that hears a click among the server children it was handed, a button among them.
+// (They say what they hold themselves: snap() walks up from a node by `parentNode`, which such a form answers
+// with its control)
+export function FormIn({ field }) {
+  const [n, set] = useState(0);
+  return h("form", { className: "cf" }, h("input", { name: field, defaultValue: "" }), h("button", { type: "button", className: "cf-go", onClick: () => (L(`client form: click heard, n=${n + 1}`), set(n + 1)) }, n));
+}
+export function FormCard({ children }) {
+  const [n, set] = useState(0);
+  return h("article", { className: "fcard", onClick: (e) => (L(`card: click heard from <${e.target.localName}>, n=${n + 1}`), set(n + 1)) }, h("u", null, n), children);
+}
+export function FormBtn({ name }) {
+  const [n, set] = useState(0);
+  return h("button", { type: "button", className: "fb-" + name, onClick: () => (L(`button ${name}: click heard, n=${n + 1}`), set(n + 1)) }, n);
+}
 // draws what it was handed in two places
 export function Twice({ children }) {
   return h("div", null, h("div", { "data-v": "first" }, children), h("div", { "data-v": "second" }, children));
 }
 
-export const table = [Gram, GBox, Kinds, LateDump, LateDraw, Counter, Driver, StoreView, Catch, Wait, Bomb, Sus, Provider, Themed, Deferred, Hider, IdBox, ClickCard, Btn, Popper, StrictShell, Probe, Toggle, Wrap, Inject, Tab, Tabs, Pick, Peek, Twice, Deep, CloneDeep, MapDeep, Census, Again, PeekLate];
+export const table = [FormIn, FormCard, FormBtn, Gram, GBox, Kinds, LateDump, LateDraw, Counter, Driver, StoreView, Catch, Wait, Bomb, Sus, Provider, Themed, Deferred, Hider, IdBox, ClickCard, Btn, Popper, StrictShell, Probe, Toggle, Wrap, Inject, Tab, Tabs, Pick, Peek, Twice, Deep, CloneDeep, MapDeep, Census, Again, PeekLate];

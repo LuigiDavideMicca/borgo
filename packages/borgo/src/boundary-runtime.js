@@ -43,10 +43,22 @@ const heard = {};
 const slots = {};
 // tops: what stands in no slot. anew: react-dom/server rendered the page and did not say where its boundaries stand
 let table, wrap, tops, anew;
-// what really comes after a node, and before it
-const real = (name) => Object.getOwnPropertyDescriptor(Node.prototype, name).get;
+// What really comes after a node, and before it, what it is in, what kind it is, what it holds first, its name:
+// read through the getters every node has, never as a property of the node. A <form> answers form[name] with its
+// control of that name, before anything of its own - and the name of a control is data (name="parentNode",
+// name="nextSibling"). For the same reason nothing of the runtime's is kept on an element: its marks are on the
+// comments it reads, and which boundary a node belongs to is in `owns`
+const real = (name, of = Node) => Object.getOwnPropertyDescriptor(of.prototype, name).get;
 const sib = real("nextSibling");
 const before = real("previousSibling");
+const up = real("parentNode");
+const kind = real("nodeType");
+const head = real("firstChild");
+const named = real("localName", Element);
+const tagName = real("tagName", Element);
+const space = real("namespaceURI", Element);
+const holds = Node.prototype.contains;
+const owns = new WeakMap();
 // The comment `c` answers `nextSibling` with `to`, for as long as `hops` keeps it (unlead) - and only while what
 // stood before it stands there still: React asks the same of a comment when it takes away a Suspense it gave up
 // hydrating, node by node from the first, and is then told the truth
@@ -77,17 +89,19 @@ function adopt(m) {
   const last = m.n.length - 1;
   for (let i = 1; i < last; i++) {
     const n = m.n[i];
-    if (n.nodeType === 8) {
+    const is = kind.call(n);
+    if (is === 8) {
       if (inside.includes(n)) {
         hop(m.l, n, sib.call(n.$e));
         i = m.n.indexOf(n.$e);
       }
-    } else if (n.nodeType !== 1) out.push(n.data);
+    } else if (is !== 1) out.push(n.data);
     else {
-      const tag = n.localName;
+      const tag = named.call(n);
       const p = { key: i, suppressHydrationWarning: true };
       if (tag === "input") { p.defaultValue = n.getAttribute("value") ?? undefined; p.defaultChecked = n.defaultChecked; }
       else if (tag === "textarea") p.defaultValue = n.defaultValue;
+      // (asked of the node itself: a form that answers with a control of that name holds that control)
       else if (n.firstChild) p.dangerouslySetInnerHTML = EMPTY;
       // (an option is asked for its value where its text is not React's to read: the one it has)
       if (tag === "option") p.value = n.value;
@@ -155,21 +169,23 @@ function Heap({ t, x = t.p }) {
 // (placed) - by then the two comments are where they belong, and what stood between them goes
 function box(s, e, hydrating) {
   let made = hydrating ? 0 : document.createDocumentFragment();
+  // (what the element the boundary stands in says of itself; a template's content, where it waits in one, nothing)
+  const of = (get, none) => e.parentNode && (kind.call(e.parentNode) === 1 ? get.call(e.parentNode) : none);
   const f = {
     nodeType: 1,
     ownerDocument: document,
     L: {},
     get parentNode() { return e.parentNode; },
     // (never a name whose element React clears by walking its siblings to the end)
-    get tagName() { const name = e.parentNode ? e.parentNode.nodeName : "DIV"; return /^(HTML|HEAD|BODY)$/.test(name) ? "DIV" : name; },
+    get tagName() { const name = of(tagName, "#") || "DIV"; return /^(HTML|HEAD|BODY)$/.test(name) ? "DIV" : name; },
     get nodeName() { return f.tagName; },
-    get namespaceURI() { return (e.parentNode || document.body).namespaceURI; },
+    get namespaceURI() { return of(space) || document.body.namespaceURI; },
     appendChild(n) { return f.insertBefore(n); },
     insertBefore(n, before) {
       // (a node the boundary hydrated is where it belongs: moving it would cost it its focus)
-      if (hydrating && n.parentNode === e.parentNode) return n;
-      n.$f = f;
-      return before ? before.parentNode.insertBefore(n, before) : made ? made.appendChild(n) : e.parentNode.insertBefore(n, e);
+      if (hydrating && up.call(n) === e.parentNode) return n;
+      owns.set(n, f);
+      return before ? up.call(before).insertBefore(n, before) : made ? made.appendChild(n) : e.parentNode.insertBefore(n, e);
     },
     // (a node that went with the server children it stood among is gone already)
     removeChild(n) { n.remove(); },
@@ -195,7 +211,7 @@ function box(s, e, hydrating) {
       if (made) {
         for (let n; (n = sib.call(s)) && n !== e; ) n.remove();
         e.before(made);
-      } else for (let n = sib.call(s); n && n !== e; n = sib.call(n)) if (!n.$f || n.$f === s.$f) n.$f = f;
+      } else for (let n = sib.call(s); n && n !== e; n = sib.call(n)) if (!owns.get(n) || owns.get(n) === owns.get(s)) owns.set(n, f);
       made = hydrating = 0;
     },
   };
@@ -204,7 +220,7 @@ function box(s, e, hydrating) {
 
 // the innermost boundary a node stands in
 function around(n) {
-  for (; n; n = n.parentNode) if (n.$f) return n.$f;
+  for (; n; n = up.call(n)) if (owns.get(n)) return owns.get(n);
 }
 
 const idle = () => () => {};
@@ -276,7 +292,7 @@ function Slot({ k }) {
   // islands, is asked to look for its own again: self.__bi, which that entry leaves - boundaries.ts,
   // islandsShownLater. In a try: an element of the app's own HTML with that id is what a browser answers by that
   // name while no entry has set it, and a call that throws here would take the page's tree with it)
-  return h(Fragment, null, adopted || h("template", { ref: (t) => { if (t) { for (const n of m.n) n.$f = t.$f; t.before(...m.n); if (m.i) try { m.i = self.__bi?.(); } catch {} } else for (const n of m.n) n.remove(); } }), m.q.p && h(Heap, { t: m.q }));
+  return h(Fragment, null, adopted || h("template", { ref: (t) => { if (t) { for (const n of m.n) owns.set(n, owns.get(t)); t.before(...m.n); if (m.i) try { m.i = self.__bi?.(); } catch {} } else for (const n of m.n) n.remove(); } }), m.q.p && h(Heap, { t: m.q }));
 }
 
 // <elements>
@@ -337,7 +353,7 @@ function build(d, s) {
   Object.assign(p, b);
   if (d.length < 4) return h(t, p);
   if (s) {
-    const inner = n && n.nodeType === 1 ? n.firstChild : null;
+    const inner = n && kind.call(n) === 1 ? head.call(n) : null;
     return (c || 0)[0] === 9 ? holding(t, p, every(inner)) : h(t, p, build(c, { n: inner }));
   }
   // what it holds is a slot, and may be looked into
@@ -356,25 +372,28 @@ function build(d, s) {
 // node is never a component, a ref, a function or dangerouslySetInnerHTML - those come from the server's script
 // (a record, the sidecar) or from nowhere, whatever a script or an extension made of the document since.
 const FROM = /^(class|id|title|lang|dir|role|(data|aria)-[a-z0-9-]+)$/;
+const attributes = real("attributes", Element);
 const comes = (n, end) => {
-  for (; n && n !== end; n = n.nextSibling) if (n.nodeType === 1 || n.$l) return n;
+  for (; n && n !== end; n = sib.call(n)) if (kind.call(n) === 1 || marked(n)) return n;
 };
-const past = (n) => (n.$e || n).nextSibling;
+// (a mark is a comment's: never what an element answers by that name)
+const marked = (n) => kind.call(n) === 8 && n.$l;
+const past = (n) => sib.call((kind.call(n) === 8 && n.$e) || n);
 // (an element that holds nothing has no `children` at all)
 const holding = (t, p, c) => (c === void 0 ? h(t, p) : h(t, p, c));
 // one node: an element, or the client component a marker opens
 function ofNode(n) {
-  if (n.nodeType !== 1) return n.$l;
+  if (kind.call(n) !== 1) return n.$l;
   const p = {};
-  for (const a of n.attributes) if (FROM.test(a.name)) p[a.name === "class" ? "className" : a.name] = a.value;
-  return holding(n.localName, p, every(n.firstChild));
+  for (const a of attributes.call(n)) if (FROM.test(a.name)) p[a.name === "class" ? "className" : a.name] = a.value;
+  return holding(named.call(n), p, every(head.call(n)));
 }
 // all of them, from n: one, a list, or nothing (a text a parser cut in two is one text)
 function every(n, end) {
   const out = [];
   for (let text = 0; n && n !== end; n = past(n)) {
-    if (n.nodeType === 3) text ? (out[out.length - 1] += n.data) : n.data && (text = out.push(n.data));
-    else if (n.nodeType === 1 || n.$l) text = void out.push(made(ofNode(n)));
+    if (kind.call(n) === 3) text ? (out[out.length - 1] += n.data) : n.data && (text = out.push(n.data));
+    else if (kind.call(n) === 1 || marked(n)) text = void out.push(made(ofNode(n)));
   }
   return out.length > 1 ? out : out[0];
 }
@@ -442,7 +461,7 @@ function scan(root, q) {
     const d = c.data;
     if (d[0] !== "~") continue;
     // what was opened under a parent this comment is not in is over (its closing comment was moved by a parser)
-    while (open.length && !open[open.length - 1].parentNode.contains(c)) open.pop();
+    while (open.length && !holds.call(up.call(open[open.length - 1]), c)) open.pop();
     if (d[1] !== "/") {
       // a marker is a letter the server writes, a number, the render's token and nothing else: any other comment
       // is the app's own (the number is all digits, so never a name every object has: slots[k])
@@ -465,7 +484,7 @@ function scan(root, q) {
       const x = s.data[1];
       if (x === "s") {
         const n = [];
-        for (let y = s; y !== c; y = y.nextSibling) n.push(y);
+        for (let y = s; y !== c; y = sib.call(y)) n.push(y);
         n.push(c);
         const p = { n, q: s.$t || {}, l: [] };
         // (the first place it is drawn in, or one more)

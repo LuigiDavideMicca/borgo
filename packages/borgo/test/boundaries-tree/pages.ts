@@ -4,7 +4,7 @@
 // @ts-nocheck
 import { Component, Fragment, Suspense, StrictMode, createElement as h, useId } from "react";
 import { grammar } from "./grammar";
-import { Kinds, LateDump, LateDraw, Theme, Again, PeekLate, Census, CloneDeep, Deep, MapDeep, Inject, Peek, Pick, Tab, Tabs, Twice, Wrap, Toggle, Btn, Bomb, Catch, ClickCard, Counter, Deferred, Driver, Hider, IdBox, Popper, Probe, Provider, StoreView, StrictShell, Sus, T, Themed, Wait, effects, ids, release, snap } from "./client";
+import { FormBtn, FormCard, FormIn, Kinds, LateDump, LateDraw, Theme, Again, PeekLate, Census, CloneDeep, Deep, MapDeep, Inject, Peek, Pick, Tab, Tabs, Twice, Wrap, Toggle, Btn, Bomb, Catch, ClickCard, Counter, Deferred, Driver, Hider, IdBox, Popper, Probe, Provider, StoreView, StrictShell, Sus, T, Themed, Wait, effects, ids, release, snap } from "./client";
 
 const two = (kind, slow) => () => h("main", null, h("p", null, h(Counter, { name: "A" })), h("p", null, h(Counter, { name: "B", slow })), h(Driver, { kind, targets: ["A", "B"] }));
 
@@ -612,6 +612,35 @@ export const scenarios = [
     },
   },
 ];
+
+// A form answers form[name] with its control of that name, before anything of its own, and the name of a control
+// is data: the names the runtime kept on nodes once ($f, $e), the ones it follows from node to node, and the rest
+// of what it asks an element. A click in such a form reaches React - in a form a client component drew, in one a
+// server component wrote among server children, on a client component inside that one - nothing hangs (a control
+// named parentNode made the walk up from a click endless), and a late read finds what stands after the form
+export const FORM_NAMES = ["$f", "$e", "$l", "parentNode", "nextSibling", "nodeType", "localName", "attributes", "firstChild", "contains", "tagName", "nodeName", "namespaceURI"];
+for (const field of FORM_NAMES) {
+  scenarios.push({
+    id: "form-named-" + field,
+    title: `a form whose control is named ${field}: clicks in it reach React, nothing hangs, and what stands after it is read late`,
+    Page: () =>
+      h(
+        "main",
+        null,
+        h(FormIn, { field }),
+        h(FormCard, null, h("form", { className: "sf" }, h("input", { name: field, defaultValue: "" }), h("span", { className: "srv" }, "server"), h(FormBtn, { name: "inner" }))),
+        h(LateDump, null, h("div", null, h("form", null, h("input", { name: field }), h("b", null, "in-form")), h("i", null, "after"), h(FormBtn, { name: "late" }))),
+      ),
+    async run({ click, log }) {
+      await click(".cf-go");
+      await click(".srv");
+      await click(".fb-inner");
+      await click(".look");
+      await click(".fb-late");
+      log("end " + [".cf-go", ".fcard > u", ".fb-inner", ".fb-late"].map((q) => q + "=" + document.querySelector(q).textContent).join(" "));
+    },
+  });
+}
 
 // the generated pages: every value that draws nothing, everywhere a child can stand (grammar.ts)
 scenarios.push(...grammar);

@@ -37,7 +37,8 @@ channel.port2.postMessage(0);
 const started = performance.now();
 // (plain React is given the page as a page hydrated whole by borgo is: in the boundary whose notice stands for an
 // error nothing else caught - mount.ts, compose. A server page has the same one, by boot)
-if (w.__MODE === "react") hydrateRoot(document.getElementById("root")!, h(makeRouteBoundary(Component as never, h), null, h(scenario.Page)), { onRecoverableError: (e) => void said.push("recoverable: " + short(e)) });
+// (an error React recovered from is said as React says it when nobody asks to be told: to the window, on both sides)
+if (w.__MODE === "react") hydrateRoot(document.getElementById("root")!, h(makeRouteBoundary(Component as never, h), null, h(scenario.Page)));
 else boot(table, undefined, makeRouteBoundary);
 await settle(200);
 const mounted = T.log.length;
