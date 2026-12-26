@@ -51,7 +51,7 @@ async function visit(page: Page, id: string, r: "react" | "borgo", env: string, 
 }
 
 test("the comparison pages were read", () => {
-  expect(PAGES.length).toBe(45);
+  expect(PAGES.length).toBe(48);
 });
 
 // NOT EQUAL TO REACT, and listed so that it is seen: the pages that differ from plain react-dom when their document
@@ -64,6 +64,7 @@ test("the comparison pages were read", () => {
 const DRAWN_ANEW = new Set(["activity", "children-compound", "children-conditional", "children-iterable", "children-map-deep", "children-nested", "children-twice-client", "children-values", "client-suspense", "context", "context-transition", "deferred", "error-effect", "error-handler", "error-render", "server-suspense", "stream-async-child", "typed",
   // (on this one the option a select shows first is not the server's either: seen, not looked into)
   "lib-typed-rerender",
+  "time-provider",
 ]);
 
 // via: who writes the document of the page under borgo - its own renderer ("engine"; a page it does not take, one

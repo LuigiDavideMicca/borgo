@@ -8,7 +8,8 @@ import { createPortal, flushSync } from "react-dom";
 
 // ---- what the harness reads
 export const T = { log: [], epoch: 0, renders: {} };
-export const L = (line) => void T.log.push([T.epoch, line]);
+// (first: when the first line was said - the first layout effect of the page, for the pages that are timed)
+export const L = (line) => void ((T.first ??= performance.now()), T.log.push([T.epoch, line]));
 // every element that carries data-v, as name=text, with ! in front when it or a parent is display:none
 export function snap() {
   const out = [];

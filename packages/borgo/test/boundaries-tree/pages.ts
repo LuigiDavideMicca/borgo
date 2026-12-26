@@ -449,6 +449,31 @@ export const scenarios = [
     },
   },
   {
+    id: "time-flat",
+    title: "three children, read and wrapped (one of the three pages that are timed)",
+    Page: () => h("main", null, h(Wrap, null, h("p", null, "one"), h("p", null, h("b", null, "two")), "three")),
+    async run({ log }) {
+      log("end [" + snap() + "]");
+    },
+  },
+  {
+    id: "time-provider",
+    title: "a provider around the page, its children markup with readers in it (timed)",
+    Page: () => h(Provider, null, h("main", null, h("h1", null, "title"), h("section", null, h("p", null, "text ", h(Themed, { name: "t1" })), h("ul", null, h("li", null, "a"), h("li", null, h(Themed, { name: "t2" })))), h("footer", null, "end"))),
+    async run({ click, log }) {
+      await click(".flip");
+      log("end [" + snap() + "]");
+    },
+  },
+  {
+    id: "time-list-500",
+    title: "five hundred keyed rows with markup in each, counted and wrapped (timed)",
+    Page: () => h("main", null, h(Wrap, null, Array.from({ length: 500 }, (_, i) => h("p", { key: "r" + i, className: "row" }, h("b", null, i), " row ", h("i", null, "of five hundred"))))),
+    async run({ log }) {
+      log("end " + document.querySelectorAll("[data-v=wrap] > li > p.row > b").length + " rows, last: " + document.querySelector("[data-v=wrap] > li:last-child").textContent);
+    },
+  },
+  {
     id: "stream-suspense",
     title: "a Suspense among the children whose content the server is still waiting for when the page's first part is sent",
     // (what the server renders: a component that waits. What plain React is given is the page it comes to)

@@ -33,6 +33,7 @@ channel.port1.onmessage = () => {
 };
 channel.port2.postMessage(0);
 
+const started = performance.now();
 if (w.__MODE === "react") hydrateRoot(document.getElementById("root")!, h(scenario.Page), { onRecoverableError: (e) => void said.push("recoverable: " + short(e)) });
 else boot(table);
 await settle(200);
@@ -66,6 +67,8 @@ w.__RESULT = {
   log: lines.map(([, line]) => line),
   // in how many tasks the layout effects after the first click ran
   layoutTasks: new Set(after.map(([e]) => e)).size,
+  // from the call that hydrates the page to its first layout effect (read by no comparison: a measurement)
+  hydrateMs: T.first === undefined ? null : T.first - started,
   said,
   hookIds: hookIds(),
   effects: { ...effects },
