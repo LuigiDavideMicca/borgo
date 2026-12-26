@@ -8,10 +8,12 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // ErrGate is the refusal of a pending migration with a finding of a class
@@ -269,13 +271,13 @@ func (m *Migrator) trySQLite(ctx context.Context, whateverItsSize bool) Trial {
 		conn.Close()
 		return not("the database is %d MiB, and a trial copies it: --try does it all the same", pages*size>>20)
 	}
-	dir, err := os.MkdirTemp("", "borgo-migrate-check-")
+	dir, path, err := newScratch()
 	if err != nil {
 		conn.Close()
 		return not("%v", err)
 	}
 	defer os.RemoveAll(dir)
-	path := filepath.Join(dir, "copy.db")
+	defer removeOnSignal(dir)()
 	_, err = conn.ExecContext(ctx, `VACUUM INTO ?1`, path)
 	conn.Close()
 	if err != nil {
@@ -470,4 +472,55 @@ func (r CheckReport) failed(gate []Class, order bool) []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+// newScratch is a folder of this user's own for the copy a trial is made on,
+// and the empty file sqlite is to write the copy into
+//
+// The folder is made 0700 and the file 0600 before anything is copied into
+// it: the copy is the whole database. Folders an earlier run left behind - a
+// process killed where no signal could be answered - are removed here once
+// they are a day old, those this user may remove
+func newScratch() (dir, path string, err error) {
+	if left, err := filepath.Glob(filepath.Join(os.TempDir(), scratchPrefix+"*")); err == nil {
+		for _, old := range left {
+			if info, err := os.Lstat(old); err == nil && info.IsDir() && time.Since(info.ModTime()) > 24*time.Hour {
+				os.RemoveAll(old)
+			}
+		}
+	}
+	if dir, err = os.MkdirTemp("", scratchPrefix); err != nil {
+		return "", "", err
+	}
+	path = filepath.Join(dir, "copy.db")
+	made, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		os.RemoveAll(dir)
+		return "", "", err
+	}
+	made.Close()
+	return dir, path, nil
+}
+
+const scratchPrefix = "borgo-migrate-check-"
+
+// removeOnSignal removes dir when the process is interrupted or told to end
+// while a trial runs, and then ends it: the copy does not outlive a Ctrl-C.
+// The function returned puts the signals back as they were
+func removeOnSignal(dir string) func() {
+	told := make(chan os.Signal, 1)
+	done := make(chan struct{})
+	signal.Notify(told, endSignals...)
+	go func() {
+		select {
+		case <-told:
+			os.RemoveAll(dir)
+			os.Exit(1)
+		case <-done:
+		}
+	}()
+	return func() {
+		signal.Stop(told)
+		close(done)
+	}
 }

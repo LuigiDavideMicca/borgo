@@ -2,8 +2,12 @@ package migrate
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 func pendingFile(name, body string) file {
@@ -152,5 +156,46 @@ func TestNoAddressAndNoPasswordIsShown(t *testing.T) {
 	other, _ := parseAddress("postgres://u@localhost:5433/y", "c")
 	if !local.same(loop) || local.same(other) {
 		t.Error("localhost and 127.0.0.1 are one host; x and y are two databases")
+	}
+}
+
+// the copy a trial is made on is this user's alone, and what an earlier run
+// could not remove is removed by the next one, a day later
+func TestTheScratchFolderOfATrial(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir())
+	t.Setenv("TMP", os.Getenv("TMPDIR"))
+	t.Setenv("TEMP", os.Getenv("TMPDIR"))
+	stale := filepath.Join(os.TempDir(), "borgo-migrate-check-stale")
+	fresh := filepath.Join(os.TempDir(), "borgo-migrate-check-fresh")
+	other := filepath.Join(os.TempDir(), "something-else")
+	for _, d := range []string{stale, fresh, other} {
+		if err := os.MkdirAll(filepath.Join(d, "sub"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	old := time.Now().Add(-25 * time.Hour)
+	os.Chtimes(stale, old, old)
+	os.Chtimes(other, old, old)
+	dir, path, err := newScratch()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	if _, err := os.Stat(stale); err == nil {
+		t.Error("a folder a day old was left")
+	}
+	for _, kept := range []string{fresh, other} {
+		if _, err := os.Stat(kept); err != nil {
+			t.Errorf("%s was removed", kept)
+		}
+	}
+	info, err := os.Stat(path)
+	if err != nil || info.Size() != 0 {
+		t.Fatalf("the file sqlite is to write into: %v", err)
+	}
+	if runtime.GOOS != "windows" {
+		if dirInfo, _ := os.Stat(dir); dirInfo.Mode().Perm() != 0o700 || info.Mode().Perm() != 0o600 {
+			t.Errorf("the folder is %o and the file %o", dirInfo.Mode().Perm(), info.Mode().Perm())
+		}
 	}
 }
