@@ -56,12 +56,18 @@ func progressDeadlines(next http.Handler) http.Handler {
 			r.Body = &progressBody{ReadCloser: r.Body, rc: rc, timeout: srv.ReadTimeout}
 		}
 		if srv.WriteTimeout > 0 {
-			conn, _ := r.Context().Value(publicConnKey{}).(net.Conn)
+			// the connection is this response's alone on HTTP/1 only: on
+			// HTTP/2 it carries other streams, and fail must not close it
+			var conn net.Conn
+			if r.ProtoMajor == 1 {
+				conn, _ = r.Context().Value(publicConnKey{}).(net.Conn)
+			}
 			p := &progressWriter{ResponseWriter: w, rc: rc, timeout: srv.WriteTimeout, sendfile: sendfileUnderneath(r), conn: conn, closeEnds: !r.ProtoAtLeast(1, 1)}
-			// what net/http still holds goes out here, where a failure
-			// can still reset the connection: resetIfCut
-			defer p.flushAtTheEnd()
-			w = p
+			next.ServeHTTP(p, r)
+			// what net/http still holds goes out here, where a failure can
+			// still reset the connection (resetIfCut); not after a panic
+			p.flushAtTheEnd()
+			return
 		}
 		next.ServeHTTP(w, r)
 	})
@@ -184,10 +190,17 @@ func (p *progressWriter) resetIfCut(write func() error) error {
 	}
 	tcp.SetLinger(0)
 	err := write()
-	if err == nil {
+	if err == nil || notOfTheConnection(err) {
 		tcp.SetLinger(-1)
 	}
 	return err
+}
+
+// notOfTheConnection reports an error a write returns for what the handler
+// did - a body on a 304, more than the declared length - with the
+// connection as sound as before
+func notOfTheConnection(err error) bool {
+	return errors.Is(err, http.ErrBodyNotAllowed) || errors.Is(err, http.ErrContentLength) || errors.Is(err, http.ErrHijacked) || errors.Is(err, http.ErrNotSupported)
 }
 
 func (p *progressWriter) flushAtTheEnd() {
@@ -205,7 +218,7 @@ func (p *progressWriter) flushAtTheEnd() {
 // fails too; and a plain TCP connection is closed at once with a reset, the
 // one signal a body that ends at the close can give.
 func (p *progressWriter) fail(err error) {
-	if p.failed != nil || err == nil || errors.Is(err, http.ErrBodyNotAllowed) || errors.Is(err, http.ErrContentLength) || errors.Is(err, http.ErrHijacked) {
+	if p.failed != nil || err == nil || notOfTheConnection(err) {
 		return
 	}
 	p.failed = err
@@ -232,7 +245,7 @@ func (p *progressWriter) FlushError() error {
 	}
 	p.progress()
 	err := p.resetIfCut(http.NewResponseController(p.ResponseWriter).Flush)
-	if err != nil && !errors.Is(err, http.ErrNotSupported) {
+	if err != nil {
 		p.fail(err)
 	}
 	return err

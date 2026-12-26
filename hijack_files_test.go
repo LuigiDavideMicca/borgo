@@ -1107,3 +1107,49 @@ func TestAfterAPieceIsGivenUpNothingMoreIsSent(t *testing.T) {
 		})
 	}
 }
+
+// The reset is for a body that was cut. An HTTP/1.0 response with no length
+// that ends well is closed in order and arrives whole - its last bytes too,
+// which net/http still held when the handler returned - and a write the
+// handler had no right to (a body on a 304) leaves the connection as it was
+func TestAnHTTP10ResponseThatEndsWellIsNotReset(t *testing.T) {
+	body := bytes.Repeat([]byte("0123456789abcdef"), 5000) // 80 kB, not a multiple of a buffer
+	srv := httptest.NewUnstartedServer(progressDeadlines(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/unchanged" {
+			w.WriteHeader(http.StatusNotModified)
+			w.Write([]byte("no body here"))
+			return
+		}
+		w.Header().Set("Content-Type", "application/octet-stream")
+		w.Write(body[:70000])
+		w.Write(body[70000:])
+	})))
+	srv.Config.WriteTimeout = 2 * time.Second
+	srv.Config.ConnContext = keepPublicConn
+	srv.Start()
+	defer srv.Close()
+	for i := 0; i < 20; i++ {
+		for _, path := range []string{"/file", "/unchanged"} {
+			conn, err := net.Dial("tcp", strings.TrimPrefix(srv.URL, "http://"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			io.WriteString(conn, "GET "+path+" HTTP/1.0\r\nHost: app.test\r\n\r\n")
+			time.Sleep(20 * time.Millisecond) // the server has closed before the client reads
+			conn.SetReadDeadline(time.Now().Add(10 * time.Second))
+			res, err := http.ReadResponse(bufio.NewReader(conn), nil)
+			if err != nil {
+				conn.Close()
+				t.Fatalf("%s: %v", path, err)
+			}
+			got, err := io.ReadAll(res.Body)
+			conn.Close()
+			if path == "/file" && (err != nil || !bytes.Equal(got, body)) {
+				t.Fatalf("%d of %d bytes, %v", len(got), len(body), err)
+			}
+			if path == "/unchanged" && (err != nil || res.StatusCode != http.StatusNotModified) {
+				t.Fatalf("the 304 came as %d, %v", res.StatusCode, err)
+			}
+		}
+	}
+}
