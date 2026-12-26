@@ -10,7 +10,16 @@ const native = { Response: globalThis.Response, Request: globalThis.Request, Hea
 GlobalRegistrator.register({ url: "https://app.test/a" });
 Object.assign(globalThis, native);
 const React = await import("react");
-const { hydrateRoot } = await import("react-dom/client");
+const dom = await import("react-dom/client");
+// every root is kept, and taken down with the document it was drawn in: one
+// left mounted is drawn again, in the document of a file after this one, when
+// something the files share changes
+const mounted: Array<{ unmount(): void }> = [];
+const hydrateRoot = ((...args: Parameters<typeof dom.hydrateRoot>) => {
+  const root = dom.hydrateRoot(...args);
+  mounted.push(root);
+  return root;
+}) as typeof dom.hydrateRoot;
 const { mount } = await import("../src/runtime");
 const { navigate } = await import("../src/index");
 
@@ -35,6 +44,7 @@ beforeAll(async () => {
   await settle();
 });
 afterAll(async () => {
+  for (const root of mounted.splice(0)) root.unmount();
   await Bun.sleep(20);
   await GlobalRegistrator.unregister();
 });
