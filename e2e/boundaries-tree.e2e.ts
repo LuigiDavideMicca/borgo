@@ -52,7 +52,7 @@ async function visit(page: Page, id: string, r: "react" | "borgo", env: string, 
 }
 
 test("the comparison pages were read", () => {
-  expect(PAGES.length).toBe(147);
+  expect(PAGES.length).toBe(183);
 });
 
 // The ids themselves, printed: what the server wrote on the element and what useId gave in the browser, for a
@@ -89,34 +89,24 @@ for (const [env, via] of [["production", "engine"], ["development", "engine"], [
       // that element is the form, which answers with its control: React's own listener throws. Under plain React
       // the target is an element React made, and it asks that one; it throws the same way when the form itself is
       // clicked. Nothing hangs, and every other click of the page is heard
-      test.fail(one.id === "form-named-nodeName", "React reads nodeName of the form, which answers with its control");
-      // TWO MORE DIFFER, AND ARE EXPECTED TO - both where a component looks into a child for the first time in the
-      // browser, and both for one reason: until that look, React was told of the child's inside as a slot (the
-      // server's nodes, never described to it), not as elements.
-      // late-below: a server component, a Suspense or a provider stands below the first level. The server wrote
-      //   nothing of them beside the slot (a server component would have to be called a second time to know what
-      //   it draws, and a provider cannot be written at all), so the read is the slot, whole.
-      // redraw-late: the component then DRAWS what it found. They are new elements at the place of the slot: React
-      //   takes the slot away, the server's nodes with it, and a client component inside is mounted anew - its
-      //   state is lost, where under React (and under borgo when the component looked from its first render:
-      //   redraw-early, equal) it is kept. A second redraw keeps it.
-      // (PROTOTYPE: BOUNDARY_NO_EXPECT=1 runs them as any other page, to see what differs)
-      if (!process.env.BOUNDARY_NO_EXPECT) test.fail(one.id === "late-below" || one.id === "redraw-late", "a late read is made of a slot React was never told the inside of");
-      // FOUR MORE, FOUND IN ROUND 10 AND NOT FIXED: what a server component the renderer had to render itself drew
-      // (it waits, it calls a hook), and what stands below a Suspense inside a child. The server writes nothing
-      // beside such a slot, so:
-      // - by the engine as it is (slots React places and never reads) the component that reads the child is handed
-      //   a slot, not what was drawn (drew-attrs-read). Drawn, hidden and drawn again they are the server's nodes,
-      //   whole: drew-attrs-redraw, drew-form-redraw and suspense-in-child-redraw are EQUAL (drew-form-redraw since
-      //   a boundary among nodes that are put back places its own in the commit's mutation: its layout effect ran
-      //   before its nodes were in the document);
-      // - under BOUNDARY_EAGER the children are elements made of the nodes, and a node says its tag, class and text
-      //   only: read, a link has no href (drew-attrs-read); drawn again, the link has lost its href, target and
-      //   style and the image its src (drew-attrs-redraw); a form is never made of a node, so it falls back to the
-      //   slot (drew-form-redraw, as above); and what a Suspense inside a child holds is not in the page at all
-      //   after hydration (suspense-in-child-redraw).
+      // WHAT DIFFERS: after the click on the server's <b> inside the form the client component's count is 0 where
+      // plain React's is 1, and the console has React's own TypeError. Nothing of the page's content or attributes
+      // is lost. Only without BOUNDARY_EAGER: under it the form's inside is elements React made, and it is equal
+      test.fail(process.env.BOUNDARY_EAGER !== "1" && one.id === "form-named-nodeName", "React reads nodeName of the form, which answers with its control");
+      // ONE MORE, AND ONLY WITHOUT BOUNDARY_EAGER (the path that is being replaced; under the flag it is equal).
+      // redraw-late: a component looks into its child for the first time in the browser and then DRAWS what it
+      //   found. WHAT DIFFERS: the counter inside the child is back at 0 and the server's <li> is no longer the
+      //   node in the document - without the flag React was told of the child's inside as a slot, the elements
+      //   handed at the read are new ones at the slot's place, so React takes the slot away and mounts the client
+      //   component anew. It is a LOSS (state), not an accepted difference: it is the reason the default path
+      //   goes, and the mark goes with the flag.
+      // (BOUNDARY_NO_EXPECT=1 runs every page unmarked, to see what differs)
       const eager = process.env.BOUNDARY_EAGER === "1";
-      if (!process.env.BOUNDARY_NO_EXPECT) test.fail(one.id === "drew-attrs-read" || false, "what a server component drew, or a Suspense holds, has nothing written beside its slot: read, it is a kept slot");
+      if (!process.env.BOUNDARY_NO_EXPECT) test.fail(!eager && one.id === "redraw-late", "without BOUNDARY_EAGER a late read that is drawn mounts the client component inside anew: its state is lost");
+      // (no other page is marked. late-below - a server component below the first level - is what it drew, equal.
+      // What is left of it is a page of its own, kept-below: a child that holds a Suspense or a provider of the
+      // server's is kept, and a component that reads into it is handed what stands for the markup - compared
+      // with a plain React page that has a component standing there, which is what the docs say it is given)
       // MOVED: the pages whose markup a parser does not leave as it was written. Plain React cannot hydrate them
       // (it says so and draws the page anew), so there is nothing of React's to be equal to: what is asked is that
       // borgo's late read hands the component nothing misplaced

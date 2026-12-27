@@ -4,7 +4,7 @@
 // @ts-nocheck
 import { Component, Fragment, Suspense, StrictMode, createElement as h, useId } from "react";
 import { grammar } from "./grammar";
-import { FormGone, PassShell, PageFailed, Redraw, KlassPeek, LateWays, SlowPeek, FormBtn, FormCard, FormIn, Kinds, LateDump, LateDraw, Theme, Again, PeekLate, Census, CloneDeep, Deep, MapDeep, Inject, Peek, Pick, Tab, Tabs, Twice, Wrap, Toggle, Btn, Bomb, Catch, ClickCard, Counter, Deferred, Driver, Hider, IdBox, Popper, Probe, Provider, StoreView, StrictShell, Sus, T, Themed, Wait, effects, ids, release, snap } from "./client";
+import { FormGone, PassShell, PageFailed, Redraw, KlassPeek, LateWays, SlowPeek, FormBtn, FormCard, FormIn, Kinds, LateDump, LateRead, Around, LateDraw, Theme, Again, PeekLate, Census, CloneDeep, Deep, MapDeep, Inject, Peek, Pick, Tab, Tabs, Twice, Wrap, Toggle, Btn, Bomb, Catch, ClickCard, Counter, Deferred, Driver, Hider, IdBox, Popper, Probe, Provider, StoreView, StrictShell, Sus, T, Themed, Wait, effects, ids, release, snap } from "./client";
 
 const two = (kind, slow) => () => h("main", null, h("p", null, h(Counter, { name: "A" })), h("p", null, h(Counter, { name: "B", slow })), h(Driver, { kind, targets: ["A", "B"] }));
 
@@ -728,8 +728,22 @@ scenarios.push(
   })),
   {
     id: "late-below",
-    title: "read late: a server component, a Suspense and a provider below the first level of a child nobody read on the server",
-    Page: () => h("main", null, h(LateDump, null, h("div", null, h("section", null, h(Below, null, h("b", null, "x"))), h(Suspense, { fallback: h("i", null, "wait") }, h("u", null, "ready")), h(Theme.Provider, { value: "dark" }, h("s", null, "provided"))))),
+    title: "read late: a server component below the first level of a child nobody read on the server is what it drew",
+    Server: () => h("main", null, h(LateDump, null, h("div", null, h("section", null, h(Below, null, h("b", null, "x")))))),
+    Page: () => h("main", null, h(LateDump, null, h("div", null, h("section", null, h("p", { className: "below" }, h("b", null, "x")))))),
+    async run({ click, log }) {
+      await click(".look");
+      log("end [" + snap() + "]");
+    },
+  },
+  {
+    // THE ONE DIFFERENCE FROM REACT that is left, and it is chosen (docs/client-navigation.md): a child that holds
+    // a Suspense or a provider of the server's is KEPT - the server's markup, which React places and never reads,
+    // whole when it is drawn. A component that reads into it is handed what stands for it, not the elements
+    id: "kept-below",
+    title: "read late: a child that holds a Suspense and a provider of the server's is kept - what the component reads there is what stands for the markup, and drawn it is whole",
+    Server: () => h("main", null, h(LateRead, null, h("div", null, h(Suspense, { fallback: h("i", null, "wait") }, h("u", null, "ready")), h(Theme.Provider, { value: "dark" }, h("s", null, "provided"))))),
+    Page: () => h("main", null, h(LateRead, null, h("div", null, h(Stands, null, h(Suspense, { fallback: h("i", null, "wait") }, h("u", null, "ready")), h(Theme.Provider, { value: "dark" }, h("s", null, "provided")))))),
     async run({ click, log }) {
       await click(".look");
       log("end [" + snap() + "]");
@@ -977,3 +991,112 @@ const Stands = ({ children }) => children;
 
 // the values useId gave in the browser, by name
 export const hookIds = () => ({ ...ids });
+
+// ---------------------------------------------------------------- GENERATED: no attribute is lost, in any shape
+//
+// Every shape a server child comes in x content that carries one attribute of every kind x what a client
+// component does with it: draws it, hides it and draws it again, reads it after a click. Each page is equal to
+// plain React given what the server drew - or, where the table says `kept`, the child is server markup the
+// browser was told nothing of (THE RULE: built only where the server wrote all of it): drawn and drawn again it
+// is equal all the same, and READ it is what stands for the markup (Stands, in the page React is given).
+const everyAttr = () => [
+  h("a", { key: "a", className: "g-a", href: "/x?a=1&b=2", title: "a title", tabIndex: 3, "data-k": "d", "aria-label": "l" }, "link"),
+  h("img", { key: "i", className: "g-i", src: "/i.png", srcSet: "/i.png 1x, /j.png 2x", alt: "", hidden: true }),
+  h("span", { key: "s", className: "g-s", style: { color: "red", marginTop: 2 } }, "styled"),
+  h("input", { key: "v", className: "g-v", value: "val", readOnly: true }),
+  h("input", { key: "c", className: "g-c", type: "checkbox", checked: true, readOnly: true }),
+  h("select", { key: "o", className: "g-o", defaultValue: "b" }, h("option", { value: "a" }, "A"), h("option", { value: "b" }, "B")),
+  h("x-card", { key: "x", id: "g-x", title: "c", "data-on": "1", flag: "f" }, "custom"),
+  h("div", { key: "h", className: "g-h", dangerouslySetInnerHTML: { __html: "<em>raw</em> &amp; text" } }),
+];
+const sec = (c) => h("section", { className: "sh" }, c);
+const wait = h("i", null, "wait");
+class GenClass extends Component {
+  render() {
+    return sec(this.props.children);
+  }
+}
+const GenHook = ({ children }) => h("section", { className: "sh", "data-hook": useId().length > 0 }, children);
+const inTable = (c) => h("table", { className: "sh" }, h("tbody", null, h("tr", null, h("td", { colSpan: 2 }, c))));
+const inSvg = (c) => h("svg", { className: "sh", viewBox: "0 0 4 4", width: 4, height: 4 }, h("a", { href: "/s" }, h("circle", { cx: 2, cy: 2, r: 1, strokeWidth: 2, fillOpacity: 0.5 })), h("foreignObject", { width: 4, height: 4 }, c));
+const inList = (c) => h("ul", { className: "sh" }, ["a", "b", "c"].map((k) => h("li", { key: k }, k === "b" ? c : "row " + k)));
+const inForm = (c) => h("form", { className: "sh", action: "/go", method: "post" }, c);
+// shape: [what the server renders, what it drew, the uses in which the client component READS a kept child and is
+// handed what stands for the markup: Wrap (drawn) counts and names its children, the first level; LateRead
+// (read) reads what a child holds, below it; Toggle (redraw) reads nothing]
+export const GEN_SHAPES = {
+  host: [sec, sec, ""],
+  waiting: [(c) => h(Late, { ms: 5 }, sec(c)), sec, ""],
+  class: [(c) => h(GenClass, null, c), sec, "drawn read"],
+  hook: [(c) => h(GenHook, null, c), (c) => h("section", { className: "sh", "data-hook": true }, c), "drawn read"],
+  suspense: [(c) => h(Suspense, { fallback: wait }, sec(c)), (c) => h(Suspense, { fallback: wait }, sec(c)), "read"],
+  "suspense-late": [(c) => h(Suspense, { fallback: wait }, h(Late, { ms: 30 }, sec(c))), (c) => h(Suspense, { fallback: wait }, sec(c)), "read"],
+  provider: [(c) => h(Theme.Provider, { value: "dark" }, sec(c)), (c) => h(Theme.Provider, { value: "dark" }, sec(c)), "drawn read"],
+  form: [inForm, inForm, ""],
+  table: [inTable, inTable, ""],
+  svg: [inSvg, inSvg, ""],
+  list: [inList, inList, ""],
+};
+const genState = () =>
+  [...document.querySelectorAll(".sh, .sh *")]
+    .map((e) => e.localName + "{" + [...e.attributes].map((a) => a.name + "=" + (a.name === "style" ? e.style.cssText : a.value)).sort().join(" ") + "}" + (/^(input|select)$/.test(e.localName) ? " value=" + e.value : "") + (e.localName === "input" ? " checked=" + e.checked : "") + (e.localName === "option" ? " selected=" + e.selected : "") + (e.matches(".g-h") ? " html=" + e.innerHTML : ""))
+    .join(" | ") +
+  // (...and every element around it: nothing stands in the page that plain React would not have put there)
+  " || main: " +
+  [...document.querySelectorAll("main *")].map((e) => e.localName).join(" ");
+export const GEN_USES = {
+  drawn: [(shape) => h(Wrap, null, shape), async ({ log }) => log(genState())],
+  redraw: [
+    (shape) => h(Toggle, null, shape),
+    async ({ click, log }) => {
+      await click(".toggle");
+      log("hidden: " + document.querySelectorAll(".sh").length + " left");
+      await click(".toggle");
+      log(genState());
+    },
+  ],
+  read: [
+    (shape) => h(LateRead, null, h("div", null, shape)),
+    async ({ click, log }) => {
+      await click(".look");
+      log(genState());
+    },
+  ],
+};
+for (const [shape, [server, drew, kept]] of Object.entries(GEN_SHAPES))
+  for (const [use, [around, run]] of Object.entries(GEN_USES)) {
+    const stands = kept.split(" ").includes(use);
+    scenarios.push({
+      id: `gen-${shape}-${use}`,
+      title: `every kind of attribute, ${shape}, ${use}${stands ? " (kept: what is read is what stands for the markup)" : ""}`,
+      expects: stands ? "kept" : "equal",
+      Server: () => h("main", null, around(server(everyAttr()))),
+      Page: () => h("main", null, around(stands ? h(Stands, null, drew(everyAttr())) : drew(everyAttr()))),
+      run,
+    });
+  }
+// (kept children that are drawn again, then an element put before them, then their order turned around - and the
+// same on children the browser built: where every node stands after each, and that nothing else is in the page)
+const aroundRun = async ({ click, log }) => {
+  const order = () => [...document.querySelectorAll("[data-v=around] > *")].map((e) => e.localName + (e.className ? "." + e.className : "") + ":" + e.textContent).join(" ");
+  log("first: " + order());
+  for (const step of ["turned", "extra", "shown", "shown", "extra", "extra", "turned", "turned"]) {
+    await click("." + step);
+    log(step + ": " + order() + " [" + snap() + "]");
+  }
+};
+scenarios.push(
+  {
+    id: "around-kept",
+    title: "kept children - each what a server component that calls a hook drew - hidden, drawn again, an element put before them, their order turned: every node is where React has it, and no other",
+    Server: () => h("main", null, h(Around, null, h(GenHook, { key: "a" }, "A", h(Counter, { name: "A" })), h(GenHook, { key: "b" }, "B"), h(GenHook, { key: "c" }, "C"))),
+    Page: () => h("main", null, h(Around, null, ...["A", "B", "C"].map((t) => h("section", { key: t.toLowerCase(), className: "sh", "data-hook": true }, t, t === "A" ? h(Counter, { name: "A" }) : null)))),
+    run: aroundRun,
+  },
+  {
+    id: "around-built",
+    title: "built children hidden, drawn again, an element put before them, their order turned: every node is where React has it",
+    Page: () => h("main", null, h(Around, null, ...["A", "B", "C"].map((t) => h("section", { key: t.toLowerCase(), className: "sh" }, h("u", null, t), t === "A" ? h(Counter, { name: "A" }) : null)))),
+    run: aroundRun,
+  },
+);

@@ -293,17 +293,38 @@ export function PeekLate({ children }) {
   return h("div", { "data-v": "peeklate" }, h("button", { className: "look", onClick: () => look(true) }, "look"), child);
 }
 // everything a component can read of what it was handed, written out
-export const dump = (node) => {
+// (kept: a component standing among them is written KEPT and nothing more - what stands for server markup the
+// browser places and is never told the inside of, whose name and props are borgo's own and are not compared)
+const dumper = (kept) => function dump(node) {
   if (typeof node === "string") return JSON.stringify(node);
   if (typeof node === "number") return "#" + node;
   if (node === null || node === undefined || typeof node === "boolean") return String(node);
   if (Array.isArray(node)) return "[" + node.map(dump).join(" ") + "]";
   if (!isValidElement(node)) return "?" + typeof node;
+  if (kept && typeof node.type === "function") return "KEPT";
   const { children, ...rest } = node.props;
   const type = typeof node.type === "string" ? node.type : typeof node.type === "function" ? "component " + node.type.name : String(node.type);
   const props = Object.keys(rest).sort().map((name) => ` ${name}=${JSON.stringify(rest[name])}`).join("");
   return `<${type}${node.key === null ? "" : " key:" + node.key}${props}${"ref" in rest ? " REF" : ""}>${"children" in node.props ? dump(children) : ""}</>`;
 };
+export const dump = dumper(false);
+const dumpKept = dumper(true);
+// draws its children under a button that hides them, one that puts an element before them, and one that turns
+// their order around: what React does with the nodes of children that are drawn again
+export function Around({ children }) {
+  const [state, set] = useState({ shown: true, extra: false, turned: false });
+  const list = Children.toArray(children);
+  const button = (name) => h("button", { key: name, className: name, onClick: () => set({ ...state, [name]: !state[name] }) }, name);
+  return h("section", { "data-v": "around" }, button("shown"), button("extra"), button("turned"), state.extra ? h("b", { key: "x" }, "extra") : null, state.shown ? (state.turned ? list.reverse() : list) : null, h("i", { key: "z" }, "end"));
+}
+// LateDump, where a part of what is read may be kept
+export function LateRead({ children }) {
+  const [looked, look] = useState(false);
+  const child = Children.only(children);
+  const read = looked ? dumpKept(child.props.children) : "";
+  useLayoutEffect(() => void (looked && L("lateread, in the render: " + read)), [looked]);
+  return h("div", { "data-v": "lateread" }, h("button", { className: "look", onClick: () => (L("lateread, in the handler: " + dumpKept(child.props.children)), look(true)) }, "look"), child);
+}
 // looks into its child for the first time in the browser: in the handler of a click, and in the render after it
 export function LateDump({ children }) {
   const [looked, look] = useState(false);
@@ -430,4 +451,4 @@ export function Twice({ children }) {
   return h("div", null, h("div", { "data-v": "first" }, children), h("div", { "data-v": "second" }, children));
 }
 
-export const table = [FormGone, PassShell, PageFailed, Redraw, KlassPeek, LateWays, SlowPeek, FormIn, FormCard, FormBtn, Gram, GBox, Kinds, LateDump, LateDraw, Counter, Driver, StoreView, Catch, Wait, Bomb, Sus, Provider, Themed, Deferred, Hider, IdBox, ClickCard, Btn, Popper, StrictShell, Probe, Toggle, Wrap, Inject, Tab, Tabs, Pick, Peek, Twice, Deep, CloneDeep, MapDeep, Census, Again, PeekLate];
+export const table = [LateRead, Around, FormGone, PassShell, PageFailed, Redraw, KlassPeek, LateWays, SlowPeek, FormIn, FormCard, FormBtn, Gram, GBox, Kinds, LateDump, LateDraw, Counter, Driver, StoreView, Catch, Wait, Bomb, Sus, Provider, Themed, Deferred, Hider, IdBox, ClickCard, Btn, Popper, StrictShell, Probe, Toggle, Wrap, Inject, Tab, Tabs, Pick, Peek, Twice, Deep, CloneDeep, MapDeep, Census, Again, PeekLate];
