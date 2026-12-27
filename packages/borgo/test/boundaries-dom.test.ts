@@ -1311,8 +1311,9 @@ describe("what is not written because the place says it", () => {
     // has its number and the ones after it none - nothing but tags stands between them)
     expect(html.match(/<!--~[se]\d*\./g)!.map((c) => (/\d/.test(c) ? "n" : "-")).join("")).toMatch(/^n-----/);
     const written = scriptJson(records);
-    // six rows: the first slot said, five that follow it
-    expect((written.match(/,\[2\]/g) ?? []).length).toBeGreaterThanOrEqual(5);
+    // six rows: the first slot said, five that follow it - the second written with [2], the four after it as the
+    // row before them ([13]: what follows is the same again)
+    expect((written.match(/,\[2\]/g) ?? []).length + (written.match(/\[13[,\]]/g) ?? []).length).toBeGreaterThanOrEqual(5);
     expect(errors).toEqual([]);
     const all = [...document.querySelectorAll("[data-like]")];
     expect(all.length).toBe(9);
@@ -1345,5 +1346,60 @@ describe("what is not written because the place says it", () => {
     // where they stand. Every one shows its own number: none was given another row's
     expect(all.map((b) => b.textContent)).toEqual(["likes 0", "likes 11", "likes 21"]);
     expect(likes).toBe(2);
+  });
+});
+
+// A list of rows of one shape repeats, row after row, what the server knows is the same: the tag, the props, what
+// stands beside the slot - and often the row's own key again, in a link. The record says a row is the one before
+// it with this key in place of that one's ([13, key]; [13]: the same). The value is the record's, never the node's
+describe("a row that is the row before it under another key is written as that", () => {
+  const Row = ({ k, i }: { k: string; i: number }) => h("p", { className: "row" }, h("b", null, i), " row ", h("a", { href: "/r/" + k + "?from=" + k, target: "_blank", rel: "noopener" }, "open ", k));
+  const keys = ["751764", "166333", "465938", "201571", "888640"];
+  for (const [said, page] of [
+    ["rows directly among the children", () => h("main", null, h(Holds, null, h(React.Fragment, null, keys.map((k, i) => h(Row, { key: k, k, i })))))],
+    ["rows inside an element", () => h("main", null, h(Holds, null, h("div", null, keys.map((k, i) => h(Row, { key: k, k, i })))))],
+  ] as const)
+    test(`${said}: the key and the link are written once per row, and every row has its own in the browser`, async () => {
+      asElements = 1;
+      let loaded;
+      try {
+        loaded = await load(page);
+      } finally {
+        asElements = 0;
+      }
+      expect(errors).toEqual([]);
+      const script = JSON.stringify(loaded.records);
+      // (the first row is written out, and the second where its slot is said by [2]: from the third on, the key once)
+      for (const k of keys.slice(2)) expect(script.split(k).length - 1, k).toBe(1);
+      expect(script).toContain("[13,");
+      const links = [...document.querySelectorAll("a")].map((a) => a.getAttribute("href"));
+      expect(links).toEqual(keys.map((k) => "/r/" + k + "?from=" + k));
+      // what the component is handed: every row its key, every link its own href, from the record
+      const seen: string[] = [];
+      const walk = (v: unknown): void => {
+        if (Array.isArray(v)) return v.forEach(walk);
+        const e = v as React.ReactElement<{ href?: string; children?: unknown }> | null;
+        if (!e || typeof e !== "object" || !("props" in e)) return;
+        if (e.type === "a") seen.push(e.key + "|" + e.props.href);
+        if (e.type === "p") seen.push("p:" + e.key);
+        walk(e.props.children);
+      };
+      walk(held!.props.children);
+      expect(seen.filter((x) => x.startsWith("p:"))).toEqual(keys.map((k) => "p:" + k));
+      expect(seen.filter((x) => !x.startsWith("p:"))).toEqual(keys.map((k) => "null|/r/" + k + "?from=" + k));
+    });
+
+  test("a key that is part of another text of the row, or of the row before, is replaced only where the server saw that it gives this row", async () => {
+    // keys "1" and "11": "1" is in the class, in the number and in the other key - what is written must read back as written
+    const Odd = ({ k }: { k: string }) => h("p", { className: "c1" }, h("a", { href: "/1/" + k, title: "t" + k }, "x"));
+    asElements = 1;
+    try {
+      await load(() => h("main", null, h(Holds, null, h(React.Fragment, null, ["1", "11", "1x", "2"].map((k) => h(Odd, { key: k, k }))))));
+    } finally {
+      asElements = 0;
+    }
+    expect(errors).toEqual([]);
+    const rows = held!.props.children as unknown as React.ReactElement<{ className: string; children: React.ReactElement<{ href: string; title: string }> }>[];
+    expect(rows.map((r) => [r.key, r.props.className, r.props.children.props.href, r.props.children.props.title].join(" "))).toEqual(["1 c1 /1/1 t1", "11 c1 /1/11 t11", "1x c1 /1/1x t1x", "2 c1 /1/2 t2"]);
   });
 });

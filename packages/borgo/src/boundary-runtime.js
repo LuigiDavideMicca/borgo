@@ -411,6 +411,7 @@ function fill(props, places, make) {
 // replace as the server's, boundaries.ts keyMark)
 const KEYS = ["id", "data-key", "data-id"];
 const next = (k) => k.replace(/\d+$/, (n) => +n + 1);
+const again = (v, from, to) => (typeof v === "string" ? (to === void 0 ? v : v.split(from).join(to)) : v && typeof v === "object" ? (v.pop ? v.map((x) => again(x, from, to)) : Object.fromEntries(Object.entries(v).map(([n, x]) => [n, again(x, from, to)]))) : v);
 function build(d, s) {
   // beside a slot: 1, the next node as it stands - a text, an element, a client component; 2, the next text, which
   // is a number; a text or a number by its name that is written: its node, where it has one, is passed
@@ -433,6 +434,9 @@ function build(d, s) {
   if (!t) {
     let before;
     let after;
+    // ([13, key]: the element before it as it is written, its key replaced by this one in every text of it; [13]:
+    // the same. Of the record, before anything of the list is read: boundaries.ts, repeats)
+    a.forEach((x, i) => (x || 0)[0] === 13 && (a[i] = again(a[i - 1], (a[i - 1] || 0)[1], x[1])));
     return a.map((x) => {
       // (the key of an element of the list, where a mark stands for it: the key before it and one more, or what
       // the element's own props say - beside a slot its node, see below)

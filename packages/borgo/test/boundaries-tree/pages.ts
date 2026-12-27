@@ -1127,3 +1127,26 @@ scenarios.push(
     },
   },
 );
+// (rows of one shape, each with a link to itself: the record says each as the row before it under another key.
+// What the component reads of every row, and what the page shows after the rows were turned around and back)
+const linkRow = (k, i, key = k) => h("p", key === null ? { className: "row" } : { key, className: "row" }, h("b", null, i), " row ", h("a", { href: "/r/" + k + "?k=" + k, target: "_blank", rel: "noopener" }, "open ", k));
+const linkKeys = ["751764", "166333", "465938", "201571", "888640", "88", "8"];
+const LinkRow = ({ k, i }) => linkRow(k, i, null);
+scenarios.push(
+  {
+    id: "rows-links",
+    title: "rows of one shape, each with a link that holds its key, drawn by a server component: counted, read and turned around they are each their own",
+    Server: () => h("main", null, h(Census, null, linkKeys.map((k, i) => h(LinkRow, { key: k, k, i }))), h(Around, null, linkKeys.map((k, i) => h(LinkRow, { key: k, k, i }))), h(LateDump, null, h("div", null, linkKeys.map((k, i) => h(LinkRow, { key: k, k, i }))))),
+    Page: () => h("main", null, h(Census, null, linkKeys.map((k, i) => linkRow(k, i))), h(Around, null, linkKeys.map((k, i) => linkRow(k, i))), h(LateDump, null, h("div", null, linkKeys.map((k, i) => linkRow(k, i))))),
+    async run({ click, log }) {
+      const links = () => [...document.querySelectorAll("a")].map((a) => a.getAttribute("href") + ">" + a.textContent).join(" ");
+      log("first: " + links());
+      await click(".look");
+      await click(".turned");
+      log("turned: " + links());
+      await click(".shown");
+      await click(".shown");
+      log("again: " + links() + " [" + snap() + "]");
+    },
+  },
+);

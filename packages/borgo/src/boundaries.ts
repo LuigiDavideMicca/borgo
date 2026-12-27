@@ -794,14 +794,48 @@ export function boundaryRecord(ref: BoundaryRef, crossed: Pick<Crossed, "wire" |
 //                                           provider stands in it): the slot stays what the browser is given What is none of these (a context provider, memo, lazy, a class) is a slot.
 // The list of a description as it is written out: an element that holds a slot whose number is the one after the
 // slot of the element before it is written with [2] for [2, k] (boundary-runtime.js, build)
+// ...and, in any list that is written, an element that is the element before it under another key - the same tag,
+// the same props, the same things beside its slot, and its own key wherever that one's stood in a text (a link
+// to the row) - is written as that: [13, key]; [13] where nothing differs at all. The browser makes it of the
+// element before it AS IT IS WRITTEN IN THE RECORD, never of a node (boundary-runtime.js, again). It is written
+// only where doing exactly what the browser will do gives back this element, text for text
+export const again = (v: unknown, from: string, to: string | undefined): unknown =>
+  typeof v === "string"
+    ? to === undefined
+      ? v
+      : v.split(from).join(to)
+    : Array.isArray(v)
+      ? v.map((x) => again(x, from, to))
+      : v !== null && typeof v === "object"
+        ? Object.fromEntries(Object.entries(v).map(([name, x]) => [name, again(x, from, to)]))
+        : v;
+function repeats(list: unknown[]): unknown[] {
+  let before: string | undefined;
+  return list.map((w) => {
+    let written = w;
+    const text = Array.isArray(w) && (typeof w[0] === "string" || w[0] === 8) ? JSON.stringify(w) : undefined;
+    if (text !== undefined && before !== undefined) {
+      const prev = JSON.parse(before) as unknown[];
+      const from = prev[1];
+      const to = (w as unknown[])[1];
+      if (text === before) written = [13];
+      else if (typeof from === "string" && from !== "" && typeof to === "string" && prev[0] === (w as unknown[])[0] && JSON.stringify(again(prev, from, to)) === text) written = [13, to];
+    }
+    before = text;
+    return written;
+  });
+}
+function repeatsInList(this: unknown[]): unknown[] {
+  return repeats(this);
+}
 function slotsInSequence(this: unknown[]): unknown[] {
   let before = NaN;
-  return this.map((w) => {
+  return repeats(this.map((w) => {
     const slot = Array.isArray(w) && typeof w[0] === "string" && Array.isArray(w[3]) && w[3][0] === 2 && w[3].length === 2 && typeof w[3][1] === "number" ? (w[3][1] as number) : NaN;
     const out = slot === before + 1 ? [...(w as unknown[]).slice(0, 3), [2], ...(w as unknown[]).slice(4)] : w;
     before = slot;
     return out;
-  });
+  }));
 }
 const FRAGMENT = Symbol.for("react.fragment");
 const SUSPENSE = Symbol.for("react.suspense");
@@ -1038,6 +1072,7 @@ export function describer(table: WeakMap<object, BoundaryRef>, React: DescriberR
         }
         return w;
       });
+      Object.defineProperty(list, "toJSON", { value: repeatsInList });
       return [[0, list], false];
     }
     const o = v as { $$typeof?: unknown; type: unknown; key: unknown; props: Record<string, unknown> };

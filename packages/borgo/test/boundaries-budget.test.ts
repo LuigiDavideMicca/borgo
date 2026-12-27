@@ -78,7 +78,10 @@ const MARGIN = 24;
 // (round 11, one path: with elements 5,325 measured, -363 B. The late read, its guess of who is reading (React's
 // internals), the wrap of a class's render and the prototype's switch are gone: server children are built from
 // their nodes at the start, or kept. Without elements nothing changed: 4,009)
-const BUDGET = { opaque: 4009 + MARGIN, elements: 5325 + MARGIN };
+// (round 12: with elements 5,434 measured, +109 B for reading [13, key] - a row that is the row before it under
+// another key. It took 1,900 B gzip out of a 500-row page whose rows each hold a link to themselves (8,679 to
+// 6,777; a classic page is 7,427) and 150 to 200 B out of the plain row pages)
+const BUDGET = { opaque: 4009 + MARGIN, elements: 5434 + MARGIN };
 
 const dir = mkdtempSync(join(tmpdir(), "borgo-entry-budget-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
