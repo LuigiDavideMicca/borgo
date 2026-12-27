@@ -4,7 +4,7 @@
 // @ts-nocheck
 import { Component, Fragment, Suspense, StrictMode, createElement as h, useId } from "react";
 import { grammar } from "./grammar";
-import { FormGone, PassShell, PageFailed, Redraw, KlassPeek, LateWays, SlowPeek, FormBtn, FormCard, FormIn, Kinds, LateDump, LateRead, Around, LateDraw, Theme, Again, PeekLate, Census, CloneDeep, Deep, MapDeep, Inject, Peek, Pick, Tab, Tabs, Twice, Wrap, Toggle, Btn, Bomb, Catch, ClickCard, Counter, Deferred, Driver, Hider, IdBox, Popper, Probe, Provider, StoreView, StrictShell, Sus, T, Themed, Wait, effects, ids, release, snap } from "./client";
+import { FormGone, PassShell, PageFailed, Redraw, KlassPeek, LateWays, SlowPeek, FormBtn, FormCard, FormIn, Kinds, LateDump, LateRead, Around, Framed, LateDraw, Theme, Again, PeekLate, Census, CloneDeep, Deep, MapDeep, Inject, Peek, Pick, Tab, Tabs, Twice, Wrap, Toggle, Btn, Bomb, Catch, ClickCard, Counter, Deferred, Driver, Hider, IdBox, Popper, Probe, Provider, StoreView, StrictShell, Sus, T, Themed, Wait, effects, ids, release, snap } from "./client";
 
 const two = (kind, slow) => () => h("main", null, h("p", null, h(Counter, { name: "A" })), h("p", null, h(Counter, { name: "B", slow })), h(Driver, { kind, targets: ["A", "B"] }));
 
@@ -1098,5 +1098,32 @@ scenarios.push(
     title: "built children hidden, drawn again, an element put before them, their order turned: every node is where React has it",
     Page: () => h("main", null, h(Around, null, ...["A", "B", "C"].map((t) => h("section", { key: t.toLowerCase(), className: "sh" }, h("u", null, t), t === "A" ? h(Counter, { name: "A" }) : null)))),
     run: aroundRun,
+  },
+);
+// (server elements in props that are not `children` are built as children are; and a kept child under a key,
+// inside an element the component looks into while the server renders it, is one child under that key)
+const framedInside = (kept) => h("div", { key: "d", className: "in" }, [kept("a", "A"), h("u", { key: "b", title: "t" }, "B"), kept("c", "C")]);
+const rowOf = (i) => h("li", { key: "r" + i, className: "row" }, h("b", null, i), " row ", h("a", { href: "/r/" + i }, "open"));
+scenarios.push(
+  {
+    id: "props-header-footer",
+    title: "server elements in a header and a footer prop - one of them what a waiting server component drew - are read and drawn as children are, and a kept child under a key inside an element is one child under that key",
+    Server: () => h("main", null, h(Framed, { header: h("header", { className: "hd" }, h("a", { href: "/h", title: "t" }, "head")), footer: h(Late, { ms: 5 }, h("footer", null, h("b", null, 1), " foot")) }, framedInside((key, text) => h(GenHook, { key }, text)), h("p", { key: "k2" }, h("i", null, "two")))),
+    Page: () => h("main", null, h(Framed, { header: h("header", { className: "hd" }, h("a", { href: "/h", title: "t" }, "head")), footer: h("footer", null, h("b", null, 1), " foot") }, framedInside((key, text) => h(Stands, { key }, h("section", { className: "sh", "data-hook": true }, text))), h("p", { key: "k2" }, h("i", null, "two")))),
+    async run({ log }) {
+      log("end [" + snap() + "] " + attrs("header a") + " " + [...document.querySelectorAll("[data-v=framed] *")].map((e) => e.localName).join(" "));
+    },
+  },
+  {
+    // (the comment of a slot has no number where it follows the slot before it: here four rows are in the first
+    // part of the page and four boundaries, each with a slot, in a part react-dom/server and borgo's renderer
+    // send later, after other markers)
+    id: "rows-across-late",
+    title: "a list whose rows are slots, half of them in the first part of the page and half inside a part that comes later: every row is its own, with its link",
+    Server: () => h("main", null, h(Wrap, null, ...[0, 1, 2, 3].map(rowOf), h(Suspense, { fallback: h("i", null, "wait") }, h(Late, { ms: 30 }, h("ul", null, ...[4, 5, 6, 7].map((i) => h(Wrap, { key: i }, rowOf(i)))))))),
+    Page: () => h("main", null, h(Wrap, null, ...[0, 1, 2, 3].map(rowOf), h(Suspense, { fallback: h("i", null, "wait") }, h("ul", null, ...[4, 5, 6, 7].map((i) => h(Wrap, { key: i }, rowOf(i))))))),
+    async run({ log }) {
+      log("rows: " + [...document.querySelectorAll("li.row")].map((e) => e.textContent + "@" + e.querySelector("a").getAttribute("href")).join(" | "));
+    },
   },
 );

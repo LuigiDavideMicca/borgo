@@ -317,6 +317,14 @@ export function Around({ children }) {
   const button = (name) => h("button", { key: name, className: name, onClick: () => set({ ...state, [name]: !state[name] }) }, name);
   return h("section", { "data-v": "around" }, button("shown"), button("extra"), button("turned"), state.extra ? h("b", { key: "x" }, "extra") : null, state.shown ? (state.turned ? list.reverse() : list) : null, h("i", { key: "z" }, "end"));
 }
+// is given server elements in two props beside its children, reads all three as it renders - also what a child
+// that is an element holds, by key - and draws them
+export function Framed({ header, footer, children }) {
+  const inside = Children.toArray(children).map((c) => (isValidElement(c) && typeof c.type === "string" ? c.type + "[" + Children.toArray(c.props.children).map((x) => (isValidElement(x) ? x.key + ":" + (typeof x.type === "function" ? "KEPT" : x.type) : typeof x)).join(",") + "]" : typeof c));
+  const read = `header=${dumpKept(header)} footer=${dumpKept(footer)} children=${Children.count(children)} ${inside.join(" ")}`;
+  useLayoutEffect(() => void L("framed: " + read), []);
+  return h("section", { "data-v": "framed" }, header, children, footer);
+}
 // LateDump, where a part of what is read may be kept
 export function LateRead({ children }) {
   const [looked, look] = useState(false);
@@ -451,4 +459,4 @@ export function Twice({ children }) {
   return h("div", null, h("div", { "data-v": "first" }, children), h("div", { "data-v": "second" }, children));
 }
 
-export const table = [LateRead, Around, FormGone, PassShell, PageFailed, Redraw, KlassPeek, LateWays, SlowPeek, FormIn, FormCard, FormBtn, Gram, GBox, Kinds, LateDump, LateDraw, Counter, Driver, StoreView, Catch, Wait, Bomb, Sus, Provider, Themed, Deferred, Hider, IdBox, ClickCard, Btn, Popper, StrictShell, Probe, Toggle, Wrap, Inject, Tab, Tabs, Pick, Peek, Twice, Deep, CloneDeep, MapDeep, Census, Again, PeekLate];
+export const table = [LateRead, Around, Framed, FormGone, PassShell, PageFailed, Redraw, KlassPeek, LateWays, SlowPeek, FormIn, FormCard, FormBtn, Gram, GBox, Kinds, LateDump, LateDraw, Counter, Driver, StoreView, Catch, Wait, Bomb, Sus, Provider, Themed, Deferred, Hider, IdBox, ClickCard, Btn, Popper, StrictShell, Probe, Toggle, Wrap, Inject, Tab, Tabs, Pick, Peek, Twice, Deep, CloneDeep, MapDeep, Census, Again, PeekLate];
