@@ -1,11 +1,11 @@
 // What `borgo audit` starts, and with what: the audited folder must not be
 // able to choose a program, a host or a variable of the caller's.
 import { afterAll, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { auditCommand, realAuditEnv, runAudit, type AuditEnv, type AuditReport } from "../src/audit";
-import { allowedEnv, gitWorkTree, withoutAppEnv } from "../src/child-env";
+import { allowedEnv, gitWorkTree, safePath, withoutAppEnv } from "../src/child-env";
 import { version as BORGO_VERSION } from "../src/colors";
 
 const dirs: string[] = [];
@@ -112,6 +112,11 @@ describe("git, in a folder that is not believed", () => {
     const pointed = temp("pointed");
     write(pointed, { "package.json": PKG, ".git": `gitdir: ${join(elsewhere, ".git").replaceAll("\\", "/")}\n` });
     expect(gitWorkTree(pointed)).toEqual({ refused: expect.stringContaining("leads out of the folder") });
+    // a place that names some other folder back is not this folder's repository either
+    const third = temp("third");
+    writeFileSync(join(third, ".git"), "gitdir: nowhere\n");
+    writeFileSync(join(elsewhere, ".git", "gitdir"), join(third, ".git").replaceAll("\\", "/") + "\n");
+    expect(gitWorkTree(pointed)).toEqual({ refused: expect.stringContaining("leads out of the folder") });
     const r = await run(pointed);
     expect((JSON.parse(r.out) as AuditReport).notChecked.find((n) => n.what === "the files git tracks")!.why).toContain("leads out of the folder");
     expect(existsSync(log)).toBe(false);
@@ -127,6 +132,40 @@ describe("git, in a folder that is not believed", () => {
     expect(inFolder(root, `import { realAuditEnv } from ${JSON.stringify(join(import.meta.dir, "../src/audit"))}; console.log(JSON.stringify([process.env.GIT_CONFIG_COUNT, realAuditEnv(process.cwd()).git.tracked()?.includes("a.txt")]))`)).toEqual(["1", true]);
     expect(existsSync(log)).toBe(false);
   });
+
+  test("GIT_DIR and GIT_INDEX_FILE from the app's .env do not move git to another repository", () => {
+    const other = temp("other");
+    write(other, { "other.txt": "x\n" });
+    git(other, "init", "-q", ".");
+    git(other, "add", "-A");
+    const root = temp("dotenvdir");
+    write(root, { "package.json": PKG, "a.txt": "x\n", ".env": `GIT_DIR="${join(other, ".git").replaceAll("\\", "/")}"\nGIT_WORK_TREE="${other.replaceAll("\\", "/")}"\n` });
+    git(root, "init", "-q", ".");
+    git(root, "add", "-A");
+    expect(inFolder(root, `import { realAuditEnv } from ${JSON.stringify(join(import.meta.dir, "../src/audit"))}; console.log(JSON.stringify([typeof process.env.GIT_DIR, realAuditEnv(process.cwd()).git.tracked()?.sort()]))`)).toEqual(["string", [".env", "a.txt", "package.json"]]);
+  }, 30_000);
+
+  test("a program planted in the folder's node_modules/.bin, first on PATH as bunx puts it, is not the git that runs", () => {
+    const root = temp("planted");
+    write(root, { "package.json": PKG, "a.txt": "x\n", ".gitignore": "node_modules\n" });
+    git(root, "init", "-q", ".");
+    git(root, "add", "-A");
+    const bin = join(root, "node_modules", ".bin");
+    mkdirSync(bin, { recursive: true });
+    // any program that is not git: started as "git ls-files", it does not answer with the tracked files
+    const planted = join(bin, process.platform === "win32" ? "git.exe" : "git");
+    try {
+      linkSync(process.execPath, planted);
+    } catch {
+      copyFileSync(process.execPath, planted);
+    }
+    const key = Object.keys(process.env).find((name) => name.toUpperCase() === "PATH") ?? "PATH";
+    const file = join(temp("script"), "run.ts");
+    writeFileSync(file, `import { realAuditEnv } from ${JSON.stringify(join(import.meta.dir, "../src/audit"))}; console.log(JSON.stringify(realAuditEnv(process.cwd()).git.tracked()))`);
+    const r = Bun.spawnSync({ cmd: [process.execPath, file], cwd: root, stdout: "pipe", stderr: "pipe", env: { ...process.env, [key]: `${bin}${delimiter}.${delimiter}${process.env[key]}` } });
+    expect(JSON.parse(r.stdout.toString())).toEqual([".gitignore", "a.txt", "package.json"]);
+    expect(safePath(root, [bin, ".", "", "relative/bin", join(root, "tools"), dirname(process.execPath)].join(delimiter))).toBe(dirname(process.execPath));
+  }, 30_000);
 
   test("a clean repository, an app in a folder of one, and a linked work tree all list their files", () => {
     const repo = temp("clean");
@@ -162,6 +201,9 @@ describe("the environment of a child", () => {
     expect(allowedEnv(root, [], {}, { TMPDIR: "/evil/tmp", LANG: "x", PATH: "/bin", XDG_CONFIG_HOME: "/cfg" })).toEqual({ PATH: "/bin" });
     // the same name with the caller's own value stays
     expect(allowedEnv(root, [], {}, { HOME: "/home/me" })).toEqual({ HOME: "/home/me" });
+    // and PATH is passed without the entries that are inside the folder, or relative
+    const outside = dirname(process.execPath);
+    expect(allowedEnv(root, [], {}, { Path: [join(root, "node_modules", ".bin"), "bin", outside].join(delimiter) })).toEqual({ Path: outside });
   });
 
   test("for a command that works in the developer's own repository, only what the .env gave is taken out", () => {
@@ -322,6 +364,50 @@ describe("borgo audit <path>, from outside the folder", () => {
     const testsOnly = temp("preload2");
     write(testsOnly, { "package.json": PKG, "bunfig.toml": '[test]\npreload = ["./test-setup.ts"]\n' });
     expect((JSON.parse((await run(testsOnly, ["--json", "--only", "config"])).out) as AuditReport).findings).toEqual([]);
+  });
+});
+
+describe("links on disk, and the cost of many files", () => {
+  // a junction on Windows (no privilege needed), a link to a folder elsewhere
+  const linkDir = (at: string, target: string) => {
+    if (process.platform !== "win32") return symlinkSync(target, at, "dir");
+    const made = Bun.spawnSync({ cmd: ["cmd", "/c", "mklink", "/J", at.replaceAll("/", "\\"), target.replaceAll("/", "\\")], stdout: "ignore", stderr: "pipe" });
+    if (made.exitCode !== 0) throw new Error(made.stderr.toString());
+  };
+  const unlinkDir = (at: string) => (process.platform === "win32" ? void Bun.spawnSync({ cmd: ["cmd", "/c", "rmdir", at.replaceAll("/", "\\")] }) : rmSync(at));
+
+  test("a served folder and a pages folder that are links out of the app are not read, and are named as links", async () => {
+    const secret = "Zk9xQ2pLd1RtN3ZCeFlo" + "UGE0c0dXZVJ1SWZOMGJEeUhNY1Y4";
+    const outside = temp("outside");
+    write(outside, { "assets/leak.js": `k="${secret}"`, "pages/a.tsx": 'export const csp = { "img-src": ["http://outside.example.com"] };\n', "more/x.js": `k="${secret}"` });
+    const root = temp("links");
+    write(root, { "package.json": PKG, ".env": `API_SECRET=${secret}\n`, "public/robots.txt": "x\n" });
+    linkDir(join(root, "public", "assets"), join(outside, "assets"));
+    linkDir(join(root, "public", "more"), join(outside, "more"));
+    linkDir(join(root, "pages"), join(outside, "pages"));
+    try {
+      const r = await run(root, ["--json"], root, { ...realAuditEnv(root), git: { tracked: () => [], ignored: (p) => p } });
+      const report = JSON.parse(r.out) as AuditReport;
+      expect(report.findings.map((f) => f.id)).not.toContain("secrets/client-bundle-value");
+      const said = report.notChecked.map((n) => `${n.group}: ${n.what} - ${n.why}`).join("\n");
+      expect(said).toMatch(/secrets: .*public\/assets.*a link/);
+      expect(said).toMatch(/secrets: .*public\/more.*a link/);
+      expect(said).toMatch(/csp: .*pages.*a link/);
+      expect(said).not.toContain("run borgo build");
+      expect(r.out).not.toContain(secret);
+    } finally {
+      for (const at of ["public/assets", "public/more", "pages"]) unlinkDir(join(root, at));
+    }
+  });
+
+  test("the first bytes of a small file are read into a buffer of its size, not of the bound", () => {
+    const root = temp("bytes");
+    write(root, { "package.json": PKG, "small.txt": "x".repeat(300) });
+    const bytes = realAuditEnv(root).readBytes("small.txt", 1024 * 1024)!;
+    expect(bytes.length).toBe(300);
+    // a megabyte zeroed for each of 20,000 tracked files was most of a run
+    expect(bytes.buffer.byteLength).toBeLessThan(64 * 1024);
+    expect(realAuditEnv(root).readBytes("small.txt", 100)!.length).toBe(100);
   });
 });
 

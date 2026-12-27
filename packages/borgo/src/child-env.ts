@@ -8,7 +8,8 @@
 // here hands process.env on.
 // (docs/design/audit.md, "What audit executes")
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { dirname, isAbsolute, join, resolve, sep } from "node:path";
+import { tmpdir } from "node:os";
+import { delimiter, dirname, isAbsolute, join, resolve, sep } from "node:path";
 
 export const NULL_DEVICE = process.platform === "win32" ? "NUL" : "/dev/null";
 
@@ -93,7 +94,7 @@ export function allowedEnv(root: string, more: readonly string[] = [], set: Reco
   for (const [name, value] of Object.entries(from)) {
     if (value === undefined || !wanted.has(name.toUpperCase())) continue;
     if (cameFromApp(fromApp, name, value)) continue;
-    out[name] = value;
+    out[name] = name.toUpperCase() === "PATH" ? safePath(root, value) : value;
   }
   return { ...out, ...set };
 }
@@ -124,6 +125,30 @@ const isDir = (path: string) => {
     return false;
   }
 };
+
+/**
+ * A PATH with the folder taken out of it: an entry inside the folder - its
+ * node_modules/.bin, which bun puts first for a command started through bunx
+ * or a script - an empty one and a relative one are dropped, so a program
+ * planted in the project under the name of git or bun is not the one found.
+ */
+export function safePath(root: string, path: string): string {
+  const top = real(root) ?? resolve(root);
+  return path
+    .split(delimiter)
+    .filter((entry) => {
+      if (entry === "" || !isAbsolute(entry)) return false;
+      const place = real(entry) ?? resolve(entry);
+      return !inside(top.toLowerCase(), place.toLowerCase()) && !inside(resolve(root).toLowerCase(), resolve(entry).toLowerCase());
+    })
+    .join(delimiter);
+}
+
+/** Where a program is, on the PATH without the folder: null when it is not there. */
+export function programOutside(root: string, name: string, from: Record<string, string | undefined> = process.env): string | null {
+  const path = Object.entries(from).find(([key]) => key.toUpperCase() === "PATH")?.[1] ?? "";
+  return Bun.which(name, { PATH: safePath(root, path), cwd: tmpdir() });
+}
 
 export type WorkTree = { top: string } | { refused: string } | null;
 
@@ -205,9 +230,11 @@ export const GIT_HARDENING = [
 
 /** git, read-only, in a folder that is not believed: null when it could not be started or is not to be. */
 export function hardenedGit(root: string, args: readonly string[], timeoutMs = 20_000): { code: number; out: string } | null {
+  const program = programOutside(root, "git");
+  if (program === null) return null;
   try {
     const proc = Bun.spawnSync({
-      cmd: ["git", ...GIT_HARDENING, ...args],
+      cmd: [program, ...GIT_HARDENING, ...args],
       cwd: root,
       stdout: "pipe",
       stderr: "ignore",

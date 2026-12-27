@@ -13,7 +13,7 @@ import { createHash, randomBytes, scryptSync } from "node:crypto";
 import { closeSync, existsSync, lstatSync, openSync, readdirSync, readFileSync, readSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
-import { allowedEnv, dotenvValues, gitWorkTree, hardenedGit } from "./child-env";
+import { allowedEnv, dotenvValues, gitWorkTree, hardenedGit, programOutside } from "./child-env";
 import { banner, c, g, version as BORGO_VERSION } from "./colors";
 import { secretFileReason, sniffSecret } from "./deploy-secrets";
 import { declaredFloor, FLOORS, parseVersion, versionAtLeast } from "./doctor";
@@ -119,6 +119,10 @@ export type AuditEnv = {
   isLink?: (path: string) => boolean;
   // the names of the files of one folder of the app, and not of the ones below it
   listDir?: (dir: string) => string[];
+  // the salt of a new acceptance, 32 hex: random where this is not given
+  salt?: () => string;
+  // the links met under a folder when it was listed, or the folder itself when it is one: not followed, and to be said
+  linksUnder?: (dir: string) => string[];
   // milliseconds, for the bound on how long the tracked files are read
   now?: () => number;
 };
@@ -165,6 +169,17 @@ export const realAuditEnv = (root: string = process.cwd()): AuditEnv => {
   const inside = (path: string) => (isAbsolute(path) ? path : containedPath(root, path));
   // git is started only in a work tree found by reading, and then with every
   // setting that names a program off and an environment of allowed names
+  const linksSeen = new Map<string, string[]>();
+  // a symbolic link, or a junction of Windows: a name whose real place is another
+  const isLinkAt = (full: string): boolean => {
+    try {
+      if (lstatSync(full).isSymbolicLink()) return true;
+      // a junction that lstat does not call a link: its real place is not its name under its parent's real place
+      return process.platform === "win32" && lstatSync(full).isDirectory() && resolve(realpathSync(dirname(full)), full.split(/[\\/]/).pop()!).toLowerCase() !== resolve(realpathSync(full)).toLowerCase();
+    } catch {
+      return false;
+    }
+  };
   let trackedFiles: string[] | null | undefined;
   let tree: ReturnType<typeof gitWorkTree> | undefined;
   const workTree = () => (tree === undefined ? (tree = gitWorkTree(root)) : tree);
@@ -190,10 +205,13 @@ export const realAuditEnv = (root: string = process.cwd()): AuditEnv => {
       if (full === null) return null;
       let fd: number | undefined;
       try {
-        if (!statSync(full).isFile()) return null;
+        const stat = statSync(full);
+        if (!stat.isFile()) return null;
         fd = openSync(full, "r");
-        const buffer = Buffer.alloc(max);
-        const read = readSync(fd, buffer, 0, max, 0);
+        // of the file's size where it is smaller: a megabyte zeroed for each tracked file was most of a run
+        const size = Math.min(max, stat.size);
+        const buffer = Buffer.allocUnsafe(size);
+        const read = readSync(fd, buffer, 0, size, 0);
         return buffer.subarray(0, read);
       } catch {
         return null;
@@ -209,6 +227,8 @@ export const realAuditEnv = (root: string = process.cwd()): AuditEnv => {
       const full = inside(dir);
       if (full === null) return [];
       const out: string[] = [];
+      const links: string[] = [];
+      linksSeen.set(dir.replaceAll("\\", "/"), links);
       const walk = (at: string, prefix: string) => {
         let entries: import("node:fs").Dirent[];
         try {
@@ -218,13 +238,21 @@ export const realAuditEnv = (root: string = process.cwd()): AuditEnv => {
         }
         for (const entry of entries.sort((a, b) => (a.name < b.name ? -1 : 1))) {
           if (out.length >= max) return;
-          // a link is not followed: what it names is not of this folder
-          if (entry.isDirectory()) walk(join(at, entry.name), `${prefix}${entry.name}/`);
+          // a link - a junction too - is not followed: what it names is not of this folder. It is kept, to be said
+          if (entry.isSymbolicLink() || isLinkAt(join(at, entry.name))) links.push(`${prefix}${entry.name}`);
+          else if (entry.isDirectory()) walk(join(at, entry.name), `${prefix}${entry.name}/`);
           else if (entry.isFile()) out.push(`${prefix}${entry.name}`);
         }
       };
       walk(full, "");
       return out;
+    },
+    linksUnder: (dir) => {
+      const key = dir.replaceAll("\\", "/");
+      // the folder itself, or one above it inside the app, may be the link
+      const parts = key.split("/");
+      for (let i = 1; i <= parts.length; i++) if (isLinkAt(join(root, ...parts.slice(0, i)))) return [parts.slice(0, i).join("/")];
+      return (linksSeen.get(key) ?? []).map((name) => `${key}/${name}`);
     },
     listDir: (dir) => {
       const full = inside(dir);
@@ -254,10 +282,13 @@ export const realAuditEnv = (root: string = process.cwd()): AuditEnv => {
         return found !== null && "refused" in found ? found.refused : null;
       },
     },
-    which: (cmd) => Bun.which(cmd),
+    // found on a PATH with the audited folder taken out of it
+    which: (cmd) => programOutside(root, cmd),
     exec: (cmd, timeoutMs, pinned = {}, pass = []) => {
+      const program = programOutside(root, cmd[0]!);
+      if (program === null) return null;
       try {
-        const proc = Bun.spawnSync({ cmd, cwd: root, stdout: "pipe", stderr: "ignore", timeout: timeoutMs, maxBuffer: 32 * 1024 * 1024, env: allowedEnv(root, pass, pinned) });
+        const proc = Bun.spawnSync({ cmd: [program, ...cmd.slice(1)], cwd: root, stdout: "pipe", stderr: "ignore", timeout: timeoutMs, maxBuffer: 32 * 1024 * 1024, env: allowedEnv(root, pass, pinned) });
         return { code: proc.exitCode ?? 1, out: proc.stdout.toString() };
       } catch {
         return null;
@@ -594,8 +625,9 @@ function inlineSources(env: AuditEnv, composes: Compose[], notChecked: NotChecke
         if (!pairs.length && spaced && !spaced[1]!.includes("=")) pairs.push([spaced[1]!, spaced[2]!.trim().replace(/^(["'])(.*)\1$/, "$2")]);
         for (const [name, written] of pairs) {
           const value = expandReferences(written, (n) => vars.get(n)?.value ?? args.get(n)).value;
+          // a build argument is not in the environment of the container: it only gives a later ENV its value
           if (word === "ARG") args.set(name, value);
-          if (WATCHED.includes(name)) vars.set(name, { value, line: first + 1 });
+          else if (WATCHED.includes(name)) vars.set(name, { value, line: first + 1 });
         }
       }
     } else assignments(text, 1, vars, unreadable);
@@ -633,11 +665,11 @@ function inlineSources(env: AuditEnv, composes: Compose[], notChecked: NotChecke
       if (unreadable.size) notChecked.push({ group: "config", what: `${[...unreadable].join(", ")} in the command of ${safe(file)}`, why: "given by a program when the command runs: what the server is given is not checked" });
     }
   }
-  // kubernetes: - name: X / value: Y, in a file that says apiVersion and kind
+  // kubernetes, whole or in pieces: - name: X / value: Y, for the watched names
   for (const file of manifests) {
     if (env.isLink?.(file)) continue;
     const text = env.readFile(file);
-    if (text === null || text.length > MAX_TEXT || !/^apiVersion:/m.test(text) || !/^kind:/m.test(text)) continue;
+    if (text === null || text.length > MAX_TEXT) continue;
     const vars: EnvVars = new Map();
     for (const m of text.matchAll(/-\s*name:\s*["']?([A-Z][A-Z0-9_]*)["']?[ \t]*\r?\n\s*value:[ \t]*(.*)/g)) {
       if (!WATCHED.includes(m[1]!)) continue;
@@ -987,6 +1019,8 @@ function cspChecks(env: AuditEnv, all: Source[], notChecked: NotChecked[]): Find
 
   // what a page or a layout adds for its own pages: read as text, never run
   const pages = env.listTree("pages", MAX_PAGES + 1);
+  const pageLinks = env.linksUnder?.("pages") ?? [];
+  if (pageLinks.length) notChecked.push({ group: "csp", what: `the csp exports under ${pageLinks.slice(0, 5).map((name) => safe(name)).join(", ")}${pageLinks.length > 5 ? ` and ${pageLinks.length - 5} more` : ""}`, why: "a link that is not followed: the pages it names were not read" });
   if (pages.length > MAX_PAGES) notChecked.push({ group: "csp", what: "the csp exports of pages/", why: `pages/ holds more than ${MAX_PAGES} files: the first ${MAX_PAGES} were read` });
   for (const page of pages.slice(0, MAX_PAGES)) {
     if (!/\.(tsx?|jsx?|mdx)$/.test(page)) continue;
@@ -1092,11 +1126,11 @@ const TOKEN_SHAPES: [string, RegExp, ((m: RegExpExecArray) => boolean)?][] = [
   ["an sk- API key", /(?<![A-Za-z0-9_-])sk-(?:[a-z]+-)?(?:[a-z0-9]+-)?([A-Za-z0-9_-]{40,})/, (m) => classes(m[1]!.replace(/[-_]/g, "")) >= 3],
   ["a JSON web token", /(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{16,}/],
   ["a database address with its password", DB_URL, (m) => m[2]!.length >= 8 && m[2] !== m[1] && !/[$<>{}*%]/.test(m[2]!) && !isPlaceholder(m[2]!)],
-  ["a Docker access token", /(?<![A-Za-z0-9_])dckr_pat_[A-Za-z0-9_-]{27}(?![A-Za-z0-9_-])/],
+  ["a Docker access token", /(?<![A-Za-z0-9_])dckr_pat_[A-Za-z0-9_-]{27,}/],
   ["a DigitalOcean token", /(?<![A-Za-z0-9_])do[pors]_v1_[a-f0-9]{64}(?![a-f0-9])/],
-  ["an age secret key", /AGE-SECRET-KEY-1[QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L]{58}/],
+  ["an age secret key", /AGE-SECRET-KEY-1[QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L]{50,}/],
   ["a Telegram bot token", /(?<![0-9])\d{8,10}:AA[A-Za-z0-9_-]{33}(?![A-Za-z0-9_-])/],
-  ["an Azure storage account key", /AccountKey=[A-Za-z0-9+/]{86}==/],
+  ["an Azure storage account key", /AccountKey=[A-Za-z0-9+/]{86,88}={0,2}/],
 ];
 
 function tokenShape(bytes: Uint8Array): { kind: string; line: number } | null {
@@ -1112,9 +1146,9 @@ function secretChecks(env: AuditEnv, all: Source[], notChecked: NotChecked[]): F
   const out: Finding[] = [];
 
   // 1. a server value, or a secret's name, in what the browser downloads
-  if (!env.exists("public/assets")) {
-    notChecked.push({ group: "secrets", what: "the client bundle", why: "public/assets is not there: run borgo build, then borgo audit" });
-  } else {
+  const servedLinks = () => [...new Set([...(env.linksUnder?.("public/assets") ?? []), ...(env.linksUnder?.("public") ?? [])])];
+  if (!env.exists("public/assets") && !servedLinks().length) notChecked.push({ group: "secrets", what: "the client bundle", why: "public/assets is not there: run borgo build, then borgo audit" });
+  if (env.exists("public") || servedLinks().length) {
     const values: { name: string; value: string; file: string; line: number }[] = [];
     const names = new Set(BORGO_SECRET_NAMES);
     for (const { file, vars } of all) {
@@ -1165,6 +1199,8 @@ function secretChecks(env: AuditEnv, all: Source[], notChecked: NotChecked[]): F
         if (m) out.push(finding("secrets/client-bundle-name", `the name ${safe(name, 60)} is in this file: code that reads a secret variable reached the client bundle`, "read it in a loader, an action or api/ - they are taken out of what the browser gets", { file: safe(file), line: lineOf(m.index) }));
       }
     }
+    const links = servedLinks();
+    if (links.length) notChecked.push({ group: "secrets", what: `${links.slice(0, 5).map((name) => safe(name)).join(", ")}${links.length > 5 ? ` and ${links.length - 5} more` : ""} in what is served`, why: "a link that is not followed: the server serves what it names, and this command did not read it - a value there is not found" });
     if (unread.length) notChecked.push({ group: "secrets", what: `${unread.length} served ${unread.length === 1 ? "file" : "files"}: ${unread.slice(0, 5).join(", ")}${unread.length > 5 ? ` and ${unread.length - 5} more` : ""}`, why: `not read: larger than ${MAX_ASSET / 1024 / 1024} MiB, or not a file this can open - a value in it is not found` });
   }
 
@@ -1926,7 +1962,7 @@ export async function auditCommand(argv: readonly string[], cwd: string = proces
         const found = findings.filter((f) => findingKey(f) === key);
         const held = accepted.entries.get(key);
         if (held && found.every((f) => held.pins.includes(pinOf(f, held.salt)))) continue;
-        const salt = randomBytes(16).toString("hex");
+        const salt = env.salt?.() ?? randomBytes(16).toString("hex");
         accepted.entries.set(key, { reason, date: env.today(), salt, pins: [...new Set(found.map((f) => pinOf(f, salt)))].sort() });
       }
       const path = containedPath(env.root, AUDIT_FILE);

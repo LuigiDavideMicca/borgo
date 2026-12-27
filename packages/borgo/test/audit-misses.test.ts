@@ -55,6 +55,8 @@ describe("the production environment, wherever a file says it", () => {
     ["Dockerfile ENV, both forms", { Dockerfile: "FROM oven/bun:1.5\nENV SESSION_SECRET=changeme\nENV BORGO_DEV=1\nENV BORGO_CSRF 0\n" }, ["config/session-secret-weak@Dockerfile", "config/dev-switch@Dockerfile", "config/csrf-off@Dockerfile"]],
     ["Dockerfile ENV with two on a line", { Dockerfile: 'FROM oven/bun:1.5\nENV NODE_ENV=production BORGO_DEV="1"\n' }, ["config/dev-switch@Dockerfile"]],
     ["Dockerfile ARG default carried into ENV", { Dockerfile: "FROM oven/bun:1.5\nARG SESSION_SECRET=changeme\nENV SESSION_SECRET=$SESSION_SECRET\n" }, ["config/session-secret-weak@Dockerfile"]],
+    ["Dockerfile ARG of another name carried into ENV", { Dockerfile: "FROM oven/bun:1.5\nARG SECRET_DEFAULT=changeme\nENV SESSION_SECRET=${SECRET_DEFAULT}\n" }, ["config/session-secret-weak@Dockerfile"]],
+    ["the switch in the compose file that sorts last", { "compose.yaml": compose(""), "docker-compose.yml": compose("    environment:\n      BORGO_DEV: '1'\n") }, ["config/dev-switch@docker-compose.yml"]],
     ["Dockerfile CMD", { Dockerfile: 'FROM oven/bun:1.5\nCMD ["sh","-c","BORGO_CSRF=0 ./app"]\n' }, ["config/csrf-off@Dockerfile"]],
     ["Dockerfile ENTRYPOINT, shell form", { Dockerfile: "FROM oven/bun:1.5\nENTRYPOINT BORGO_DEV=1 ./app\n" }, ["config/dev-switch@Dockerfile"]],
     ["Dockerfile.prod", { "Dockerfile.prod": "FROM oven/bun:1.5\nENV BORGO_DEV=1\n" }, ["config/dev-switch@Dockerfile.prod"]],
@@ -63,6 +65,7 @@ describe("the production environment, wherever a file says it", () => {
     ["package.json start script", { "package.json": PKG({ scripts: { start: "BORGO_DEV=1 BORGO_CSRF=0 borgo start" } }) }, ["config/dev-switch@package.json", "config/csrf-off@package.json"]],
     ["a systemd unit", { "deploy/app.service": "[Service]\nEnvironment=SESSION_SECRET=changeme\nEnvironment=\"BORGO_DEV=1\" BORGO_CSRF=0\n" }, ["config/session-secret-weak@deploy/app.service", "config/dev-switch@deploy/app.service", "config/csrf-off@deploy/app.service"], { git: true }],
     ["a kubernetes manifest", { "k8s/deploy.yaml": "apiVersion: apps/v1\nkind: Deployment\nspec:\n  containers:\n  - env:\n    - name: SESSION_SECRET\n      value: changeme\n    - name: BORGO_DEV\n      value: '1'\n" }, ["config/session-secret-weak@k8s/deploy.yaml", "config/dev-switch@k8s/deploy.yaml"], { git: true }],
+    ["a manifest fragment with no apiVersion", { "deploy/env.yaml": "spec:\n  containers:\n  - env:\n    - name: SESSION_SECRET\n      value: changeme\n    - name: BORGO_DEV\n      value: '1'\n" }, ["config/session-secret-weak@deploy/env.yaml", "config/dev-switch@deploy/env.yaml"], { git: true }],
     ["a start script", { "scripts/start.sh": "#!/bin/sh\nexport BORGO_CSRF=0\nBORGO_DEV=1 exec ./app\n" }, ["config/csrf-off@scripts/start.sh", "config/dev-switch@scripts/start.sh"], { git: true }],
     ["a Procfile", { Procfile: "web: BORGO_DEV=1 ./app\n" }, ["config/dev-switch@Procfile"], { git: true }],
     ["UTF-16 .env.production with a byte order mark", { ".env.production": utf16("BORGO_DEV=1\nSESSION_SECRET=changeme\n") }, ["config/dev-switch@.env.production", "config/session-secret-weak@.env.production"]],
@@ -79,7 +82,21 @@ describe("the production environment, wherever a file says it", () => {
   }
 
   test("a dev script, a dev compose file's name and a test Dockerfile stage are not a production server", async () => {
-    const r = await audit({ "package.json": PKG({ scripts: { dev: "BORGO_DEV=1 borgo dev", test: "BORGO_CSRF=0 bun test" } }), "scripts/dev.sh": "BORGO_DEV=1 bun dev\n", "docs/notes.sh": "BORGO_DEV=1\n" }, { git: true });
+    const r = await audit(
+      {
+        "package.json": PKG({ scripts: { dev: "BORGO_DEV=1 borgo dev", test: "BORGO_CSRF=0 bun test" } }),
+        "scripts/dev.sh": "BORGO_DEV=1 bun dev\n",
+        "scripts/start-dev.sh": "BORGO_DEV=1 bun dev\n",
+        "test/start.sh": "BORGO_CSRF=0 ./app\n",
+        "docs/notes.sh": "BORGO_DEV=1\n",
+        "docker-compose.dev.yml": compose("    environment:\n      BORGO_DEV: '1'\n"),
+        "compose.test.yaml": compose("    environment:\n      BORGO_CSRF: '0'\n"),
+        "Dockerfile.dev": "FROM oven/bun:1.5\nENV BORGO_DEV=1\n",
+        // a build argument is not in the environment of the container that runs
+        Dockerfile: "FROM oven/bun:1.5\nARG BORGO_DEV=1\nRUN BORGO_CSRF=0 bun test\n",
+      },
+      { git: true },
+    );
     expect(r.ids.filter((id) => id.startsWith("config/"))).toEqual([]);
   });
 
@@ -138,6 +155,7 @@ describe("a policy written wide, in the forms that passed", () => {
     ["default-src 'self'; script-src https://*:*", ["csp/script-wildcard"]],
     ["default-src 'self'; script-src http://*", ["csp/script-wildcard", "csp/http-source"]],
     ["default-src 'self'; script-src 'self'; script-src-attr 'unsafe-inline'", ["csp/script-unsafe-inline"]],
+    ["default-src 'self'; script-src 'self'; script-src-attr 'unsafe-inline' 'sha256-abc='", ["csp/script-unsafe-inline"]],
     ["default-src 'self'; script-src 'self' 'unsafe-hashes' 'sha256-abc='", ["csp/script-unsafe-inline"]],
     ["default-src 'self'; script-src 'self'; script-src-elem * 'unsafe-inline'", ["csp/script-unsafe-inline", "csp/script-wildcard"]],
     ["default-src 'self'; script-src 'self'; script-src-elem 'self' data:", ["csp/script-data"]],
@@ -182,6 +200,12 @@ describe("a server value in what the browser downloads", () => {
     expect(r.text).not.toContain(STRONG);
   });
 
+  test("public/ is searched where there is no build yet, and the missing build is still said", async () => {
+    const r = await audit({ ...ENV, "public/config.js": `k="${STRONG}"` });
+    expect(r.at).toContain("secrets/client-bundle-value@public/config.js");
+    expect(r.notChecked.join("\n")).toContain("public/assets is not there");
+  });
+
   test("a file larger than what is read is named under not checked", async () => {
     const r = await audit({ ...ENV, "public/assets/app.js": `k="${STRONG}";/*${"x".repeat(9 * 1024 * 1024)}*/` });
     expect(r.ids).not.toContain("secrets/client-bundle-value");
@@ -211,6 +235,9 @@ const TOKENS: [string, string][] = [
   ["a database address with its password", "postgres://app:" + "s3cretPassw0rd" + "@db.example.com:5432/app"],
   ["a database address with its password", "mongodb+srv://app:" + "s3cretPassw0rd" + "@cluster0.example.net/app"],
   ["a Docker access token", "dckr_pat_" + "a1B2".repeat(6) + "a1B"],
+  ["a Docker access token", "dckr_pat_" + "a1B2".repeat(7)],
+  ["an age secret key", "AGE-SECRET-KEY-1" + "QQQQ".repeat(14)],
+  ["an Azure storage account key", "AccountKey=" + "a1B2".repeat(22) + "=="],
   ["a DigitalOcean token", "dop_v1_" + "0123456789abcdef".repeat(4)],
   ["an age secret key", "AGE-SECRET-KEY-1" + "QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L".repeat(2).slice(0, 58)],
   ["a Telegram bot token", "123456789:AAH" + "a1B2".repeat(8)],
@@ -260,7 +287,7 @@ describe("where pictures may come from, in every spelling of a host", () => {
 });
 
 describe("versions, as they are written", () => {
-  for (const range of [">=18", "18", "^18", "<19", "19.x", "npm:react@18.2.0", "~18.2", ">=18.0.0", "^18.2.0 || ^19.3.1", "18.x || 19.x"]) {
+  for (const range of ["<20", "<=19.3.0", "^99.0.0 || ^18.2.0", ">=18", "18", "^18", "<19", "19.x", "npm:react@18.2.0", "~18.2", ">=18.0.0", "^18.2.0 || ^19.3.1", "18.x || 19.x"]) {
     test(`react ${range} is below the floor`, async () => {
       const r = await audit({ "package.json": PKG({}, { react: range }) });
       expect(r.ids).toContain("versions/react-floor");
@@ -303,10 +330,11 @@ describe("what is printed of an address", () => {
     const r = await audit({
       ".env.production": `BORGO_ORIGIN=http://${token}@example.com\nBORGO_CSP=default-src 'self' http://u:${token}@cdn.example.com\n`,
       "pages/a.tsx": `export const csp = { "img-src": ["http://user:${token}@img.example.com"] };\n`,
-      "docker-compose.yml": `services:\n  "db://x:${token}@h":\n    image: postgres:16\n    ports:\n      - "5432:5432"\n`,
+      "docker-compose.yml": `services:\n  "db://x:${token}@h":\n    image: postgres:16\n    env_file: "https://u:${token}@files.example.com/prod.env"\n    ports:\n      - "5432:5432"\n`,
     });
     expect(r.ids).toContain("config/origin-not-https");
     expect(r.ids).toContain("config/compose-service-public");
+    expect(r.notChecked.join("\n")).toContain("https://***@files.example.com/prod.env");
     expect(r.text).not.toContain(token);
     const text = await (async () => {
       let out = "";

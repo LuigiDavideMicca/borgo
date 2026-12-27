@@ -774,7 +774,6 @@ describe("the images of a Dockerfile", () => {
 
 describe("an acceptance is of what was found", () => {
   const SALT = "0123456789abcdef0123456789abcdef";
-  const salted = (fixture: Fixture) => writeFileSync(join(fixture.root, AUDIT_FILE), JSON.stringify({ version: 2, salt: SALT, accepted: {} }));
   const fileOf = (fixture: Fixture) => readFileSync(join(fixture.root, AUDIT_FILE), "utf8");
 
   test("a policy accepted and then changed is open again, and says an acceptance was there", async () => {
@@ -805,15 +804,16 @@ describe("an acceptance is of what was found", () => {
     const one = "gh" + "p_" + "a".repeat(36);
     const two = "gh" + "p_" + "b".repeat(36);
     const fixture = small({ "notes.txt": `old, revoked: ${one}\n` }, ["package.json", "notes.txt"]);
-    salted(fixture);
-    expect((await command(fixture, ["--accept", "secrets/token-in-file@notes.txt", "--reason", "revoked in March, kept for the test"])).code).toBe(0);
+    // of a secret the pin keeps one byte, so under a random salt two tokens share a pin one time in 256: the salt is fixed here
+    const fixed = { salt: () => SALT };
+    expect((await command(fixture, ["--accept", "secrets/token-in-file@notes.txt", "--reason", "revoked in March, kept for the test"], fixed)).code).toBe(0);
     writeFileSync(join(fixture.root, "notes.txt"), `old, revoked: ${one}\nnew: ${two}\n`);
-    const later = await command(fixture, ["--json"]);
+    const later = await command(fixture, ["--json"], fixed);
     expect(later.code).toBe(1);
     const report = JSON.parse(later.out) as AuditReport;
     expect(report.findings.map((f) => `${f.line} ${f.accepted ? "accepted" : f.changed ? "changed" : "open"}`)).toEqual(["1 accepted", "2 changed"]);
     // accepted again, both are: one entry, two pins
-    expect((await command(fixture, ["--accept", "secrets/token-in-file@notes.txt", "--reason", "both revoked"])).code).toBe(0);
+    expect((await command(fixture, ["--accept", "secrets/token-in-file@notes.txt", "--reason", "both revoked"], fixed)).code).toBe(0);
     const written = JSON.parse(fileOf(fixture));
     expect(written.accepted["secrets/token-in-file@notes.txt"].pins.length).toBe(2);
     // written back in the shape of now: no salt of the file, one of each acceptance
@@ -822,11 +822,11 @@ describe("an acceptance is of what was found", () => {
 
   test("a secret that is replaced is a new finding, and the file holds nothing of either", async () => {
     const fixture = small({ ".env.production": `SESSION_SECRET=${SECRETS.weakSession}\n` });
-    salted(fixture);
-    expect((await command(fixture, ["--accept", "config/session-secret-weak@.env.production", "--reason", "a preview box, wiped nightly"])).code).toBe(0);
+    const fixed = { salt: () => SALT };
+    expect((await command(fixture, ["--accept", "config/session-secret-weak@.env.production", "--reason", "a preview box, wiped nightly"], fixed)).code).toBe(0);
     const first = fileOf(fixture);
     writeFileSync(join(fixture.root, ".env.production"), `SESSION_SECRET=${SECRETS.shortSession}\n`);
-    expect((await command(fixture, [])).code).toBe(1);
+    expect((await command(fixture, [], fixed)).code).toBe(1);
     expect((await command(fixture, ["--accept", "config/session-secret-weak@.env.production", "--reason", "still the preview box"])).code).toBe(0);
     for (const text of [first, fileOf(fixture)]) {
       for (const secret of [SECRETS.weakSession, SECRETS.shortSession]) {
