@@ -208,7 +208,7 @@ The animations of `images/` that this build would have to make are, together, mo
 
 ## BORGO_E5003
 
-`borgo audit --accept` was refused, or `borgo-audit.json` cannot be read. An acceptance names a finding the app has now, as the report prints it - `config/compose-port-public@docker-compose.yml`, the id and the file - and says why with `--reason "<text>"`. The file is `{ "version": 2, "salt": "<32 hex>", "accepted": { "<id>@<file>": { "reason": "...", "date": "...", "pins": ["<16 hex>"] } } }`, as `--accept` writes it, and the command exits `2`; one that does not parse is refused rather than read as "nothing accepted". [Accepting a finding](security.md#accepting-a-finding).
+`borgo audit --accept` was refused, or `borgo-audit.json` cannot be read. An acceptance names a finding the app has now, as the report prints it - `config/compose-port-public@docker-compose.yml`, the id and the file - and says why with `--reason "<text>"`. The file is `{ "version": 3, "accepted": { "<id>@<file>": { "reason": "...", "date": "...", "salt": "<32 hex>", "count": 1, "pins": ["<16 hex>"] } } }`, as `--accept` writes it, and the command exits `2`; one that does not parse, or an entry with no count, more pins than its count or a field `--accept` does not write, is refused rather than read as "nothing accepted". `--accept` is also refused for a folder audited from outside: an acceptance is written in the project itself. [Accepting a finding](security.md#accepting-a-finding).
 
 ## BORGO_E5004
 

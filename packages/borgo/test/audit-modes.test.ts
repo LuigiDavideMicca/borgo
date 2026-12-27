@@ -7,7 +7,7 @@
 import { afterAll, afterEach, describe, expect, spyOn, test } from "bun:test";
 import * as fs from "node:fs";
 import { userInfo } from "node:os";
-import { dirname, join, resolve, sep } from "node:path";
+import { basename, dirname, join, resolve, sep } from "node:path";
 import { AUDIT_FILE, auditCommand, realAuditEnv, type AuditEnv, type AuditReport, type FsLayer } from "../src/audit";
 import { gitEnv, gitWorkTree, pathRefused } from "../src/child-env";
 import { version as BORGO_VERSION } from "../src/colors";
@@ -34,29 +34,46 @@ const write = (root: string, files: Record<string, string | Uint8Array>) => {
 function guard(root: string) {
   const top = fs.realpathSync(root).toLowerCase();
   const outside: string[] = [];
-  const check = (path: unknown) => {
+  // resolving a name asks the place it leads to: in this mode only the folder itself is resolved
+  const resolved: string[] = [];
+  // noFollow: a call that reads the name itself (lstat, readlink) - then it is the folder the name is in that must be the folder's
+  const check = (path: unknown, noFollow = false) => {
     const text = String(path);
     const full = resolve(text).toLowerCase();
     if (/^[\\/]{2}/.test(text) || !(full === top || full.startsWith(top + sep))) {
       outside.push(text);
       throw new Error(`opened outside the folder: ${text}`);
     }
+    // and where the name really leads, asked by the test itself (its fixtures lead nowhere but this disk):
+    // a path through a link that leaves the folder is outside, however it is spelled
+    let led = full;
+    try {
+      led = (noFollow ? join(fs.realpathSync(dirname(resolve(text))), basename(text)) : fs.realpathSync(text)).toLowerCase();
+    } catch {}
+    if (!(led === top || led.startsWith(top + sep))) {
+      outside.push(`${text} -> ${led}`);
+      throw new Error(`opened through a link that leaves the folder: ${text}`);
+    }
   };
-  const on = <A extends unknown[], R>(fn: (...args: A) => R) =>
+  const on = <A extends unknown[], R>(fn: (...args: A) => R, noFollow = false) =>
     ((...args: A) => {
-      check(args[0]);
+      check(args[0], noFollow);
       return fn(...args);
     }) as (...args: A) => R;
   const layer: FsLayer = {
     statSync: on(fs.statSync as (path: string) => fs.Stats),
-    lstatSync: on(fs.lstatSync as (path: string) => fs.Stats),
+    lstatSync: on(fs.lstatSync as (path: string) => fs.Stats, true),
     readFileSync: on(fs.readFileSync as (path: string) => Buffer),
     readdirSync: on((path: string) => fs.readdirSync(path, { withFileTypes: true })),
-    realpathSync: on(fs.realpathSync as (path: string) => string),
+    realpathSync: on((path: string) => {
+      if (resolve(path).toLowerCase() !== resolve(root).toLowerCase() && resolve(path).toLowerCase() !== top) resolved.push(path);
+      return fs.realpathSync(path);
+    }),
+    readlinkSync: on((path: string) => fs.readlinkSync(path), true),
     openSync: on((path: string) => fs.openSync(path, "r")),
     existsSync: on(fs.existsSync as (path: string) => boolean),
   };
-  return { layer, outside };
+  return { layer, outside, resolved };
 }
 
 // every start of a program in this file goes through here: refused and noted, but for the
@@ -82,7 +99,7 @@ afterEach(() => {
 // from another folder, as the docs say to look at a folder that is not trusted
 const neutral = TEMP.dir("neutral");
 async function fromOutside(root: string, argv: string[] = []) {
-  const { layer, outside } = guard(root);
+  const { layer, outside, resolved } = guard(root);
   const out: string[] = [];
   const err: string[] = [];
   const code = await auditCommand([root, "--json", ...argv], neutral, undefined, { out: (t) => out.push(t), err: (t) => err.push(t) }, { fs: layer });
@@ -90,7 +107,8 @@ async function fromOutside(root: string, argv: string[] = []) {
   try {
     report = JSON.parse(out.join("\n")) as AuditReport;
   } catch {}
-  return { code, report, text: out.join("\n") + err.join("\n"), outside, spawned: [...spawned] };
+  // a name that was resolved counts as a path opened outside: where it leads is not known before it is asked
+  return { code, report, text: out.join("\n") + err.join("\n"), outside: [...outside, ...resolved.map((path) => `resolved: ${path}`)], spawned: [...spawned] };
 }
 
 // what a hostile folder writes where a path is read
@@ -372,6 +390,12 @@ describe("what a run ends on", () => {
     expect(large.map((n) => n.what).join(" ")).toContain("Dockerfile");
     expect(large[0]!.why).toContain("too large");
     expect([code, report.ok]).toEqual([1, false]);
+    // the smaller size the parsers stop at is the same switch: between the two a file was skipped and not said
+    const mid = write(TEMP.dir("pad3"), { "package.json": PKG, ".env.production": `BORGO_DEV=1\n${"# pad\n".repeat(500_000)}` });
+    const midOut: string[] = [];
+    const midCode = await auditCommand(["--json"], mid, { ...realAuditEnv(mid), git: { tracked: () => ["package.json"], ignored: () => [] } }, { out: (t) => midOut.push(t), err: () => {} });
+    const midReport = JSON.parse(midOut.join("\n")) as AuditReport;
+    expect([midCode, midReport.notChecked.filter((n) => n.asked).map((n) => n.what).join(" ").includes(".env.production")]).toEqual([1, true]);
   }, 60_000);
 });
 

@@ -10,9 +10,8 @@
 // No finding carries a secret's value: a file, a line, a name and a mask.
 // (docs/design/audit.md, docs/security.md)
 import { createHash, randomBytes, scryptSync } from "node:crypto";
-import { closeSync, existsSync, lstatSync, openSync, readdirSync, readFileSync, readSync, realpathSync, statSync, writeFileSync, type Dirent, type Stats } from "node:fs";
-import { homedir } from "node:os";
-import { dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
+import { closeSync, existsSync, lstatSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, realpathSync, statSync, writeFileSync, type Dirent, type Stats } from "node:fs";
+import { isAbsolute, join, posix, relative, resolve, sep } from "node:path";
 import { gitWorkTree, hardenedGit, pathRefused, programOutside } from "./child-env";
 import { banner, c, g, version as BORGO_VERSION } from "./colors";
 import { secretFileReason, SNIFFS } from "./deploy-secrets";
@@ -187,6 +186,7 @@ export type FsLayer = {
   readFileSync: (path: string) => Buffer;
   readdirSync: (path: string) => Dirent[];
   realpathSync: (path: string) => string;
+  readlinkSync: (path: string) => string;
   openSync: (path: string) => number;
   existsSync: (path: string) => boolean;
 };
@@ -196,6 +196,7 @@ const NODE_FS: FsLayer = {
   readFileSync: (path) => readFileSync(path),
   readdirSync: (path) => readdirSync(path, { withFileTypes: true }),
   realpathSync: (path) => realpathSync(path),
+  readlinkSync: (path) => readlinkSync(path),
   openSync: (path) => openSync(path, "r"),
   existsSync: (path) => existsSync(path),
 };
@@ -224,12 +225,20 @@ export const realAuditEnv = (root: string = process.cwd(), options: { trust?: Tr
   const escaped = new Set<string>();
   const large = new Set<string>();
   const linksSeen = new Map<string, string[]>();
-  // a symbolic link, or a junction of Windows: a name whose real place is another
+  // A symbolic link, or a junction of Windows: a name whose real place is another. It is
+  // known by reading the name itself - lstat, and readlink, which answers for anything that
+  // leads elsewhere - and never by resolving it: to resolve a name is to ask the place it
+  // leads to, and on Windows that place may be a share on a host the folder chose
   const isLinkAt = (full: string): boolean => {
     try {
       if (fs.lstatSync(full).isSymbolicLink()) return true;
-      // a junction that lstat does not call a link: its real place is not its name under its parent's real place
-      return windows && fs.lstatSync(full).isDirectory() && resolve(fs.realpathSync(dirname(full)), full.split(/[\\/]/).pop()!).toLowerCase() !== resolve(fs.realpathSync(full)).toLowerCase();
+    } catch {
+      return false;
+    }
+    if (!windows) return false;
+    try {
+      fs.readlinkSync(full);
+      return true;
     } catch {
       return false;
     }
@@ -300,7 +309,9 @@ export const realAuditEnv = (root: string = process.cwd(), options: { trust?: Tr
       try {
         const stat = fs.statSync(full);
         if (!stat.isFile()) return null;
-        if (stat.size > MAX_ASSET) {
+        // what is served may be large; a file of configuration over the size its readers stop at
+        // is not read at all, and is said: read and then skipped, it was a check switched off in silence
+        if (stat.size > (/^public[\\/]/.test(path) ? MAX_ASSET : MAX_TEXT)) {
           large.add(path.replaceAll("\\", "/"));
           return null;
         }
@@ -1882,7 +1893,7 @@ function depChecks(env: AuditEnv, notChecked: NotChecked[], options: AuditOption
 // ---------------------------------------------------------------------------
 // the run, the report, the command
 
-// mode: "outside" when the command was started in another folder and given
+// trust: "untrusted" when the command was started in another folder and given
 // this one as a path - then nothing of the folder is believed. preloaded:
 // the working directory is the folder itself, so bun read its bunfig.toml
 export type AuditOptions = { only?: AuditGroup[]; skip?: AuditGroup[]; deps?: boolean; envFiles?: string[]; trust?: Trust; preloaded?: boolean };
@@ -1945,7 +1956,7 @@ export async function runAudit(env: AuditEnv, options: AuditOptions = {}): Promi
   const large = (env.tooLarge?.() ?? []).filter((path) => !path.startsWith("public/"));
   if (large.length) {
     const group = AUDIT_GROUPS.find((g) => g === "config" && wanted(g)) ?? AUDIT_GROUPS.find(wanted) ?? "config";
-    notChecked.push({ group, asked: true, what: `${large.length} ${large.length === 1 ? "file" : "files"} too large to read: ${large.slice(0, 8).map((path) => safe(path, 120)).join(", ")}${large.length > 8 ? ` and ${large.length - 8} more` : ""}`, why: `too large: over ${MAX_ASSET / 1024 / 1024} MiB, so what it says was not read and the checks of it were not made - a file padded past the size is one way to hide a line` });
+    notChecked.push({ group, asked: true, what: `${large.length} ${large.length === 1 ? "file" : "files"} too large to read: ${large.slice(0, 8).map((path) => safe(path, 120)).join(", ")}${large.length > 8 ? ` and ${large.length - 8} more` : ""}`, why: `too large: over ${MAX_TEXT / 1024 / 1024} MiB, so what it says was not read and the checks of it were not made - a file padded past the size is one way to hide a line` });
   }
   // the worst first; within a severity, the order found
   const sorted = findings.map((f, i) => ({ f, i })).sort((a, b) => SEVERITIES.indexOf(a.f.severity) - SEVERITIES.indexOf(b.f.severity) || a.i - b.i);
