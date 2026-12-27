@@ -109,6 +109,16 @@ func TestTheUpgradeAddsWhatTheSchemaHasMore(t *testing.T) {
 		if !strings.Contains(pair[0], "history ") || !strings.Contains(pair[1], "add column history ") {
 			t.Errorf("%s: the schema and its upgrade do not agree on history", name)
 		}
+		// what a job that waits for others needs is in both, to the letter
+		for _, column := range []string{"waiting"} {
+			if !strings.Contains(pair[0], "    "+column+"      integer not null default 0,\n") || !strings.Contains(pair[1], "add column "+column+" integer not null default 0;\n") {
+				t.Errorf("%s: the schema and its upgrade do not agree on %s", name, column)
+			}
+		}
+		rest := pair[0][strings.Index(pair[0], "create index borgo_jobs_waiting"):]
+		if !strings.HasSuffix(pair[1], rest) || !strings.Contains(rest, "create table borgo_job_deps") {
+			t.Errorf("%s: the upgrade does not end as the schema does:\n%s", name, rest)
+		}
 	}
 }
 

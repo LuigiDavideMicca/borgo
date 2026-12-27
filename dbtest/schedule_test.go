@@ -204,9 +204,14 @@ func TestARunWhoseProcessDiedIsInTheHistory(t *testing.T) {
 func TestATableOf1xIsRefusedByNameThenUpgradedAndItsJobsRun(t *testing.T) {
 	each(t, func(t *testing.T, b backend) {
 		db := b.open(t)
-		old := strings.Replace(b.jobsSchema, "    history      text not null default '',\n", "", 1)
+		old := strings.Replace(b.jobsSchema, "    history      text not null default '',\n    waiting      integer not null default 0,\n", "", 1)
 		if old == b.jobsSchema {
 			t.Fatal("the schema has no history line to take out: this test no longer builds a 1.x table")
+		}
+		// nor the index of the waiting and the table of what is waited for
+		old = old[:strings.Index(old, "create index borgo_jobs_waiting")]
+		if strings.Contains(old, "wait") || strings.Contains(old, "borgo_job_deps") || !strings.HasSuffix(old, "where state in ('done', 'dead');\n") {
+			t.Fatalf("this is not 1.x's table:\n%s", old)
 		}
 		if _, err := db.Exec(old); err != nil {
 			t.Fatal(err)
@@ -271,6 +276,27 @@ func TestATableOf1xIsRefusedByNameThenUpgradedAndItsJobsRun(t *testing.T) {
 			t.Fatalf("retry of 1.x's dead job: %v %v", ok, err)
 		}
 		eventually(t, "1.x's dead job is done", func() bool { return read(t, b, db, "mail", "dead").state == "done" })
+		// and on the upgraded table a job waits for another, which a 1.x
+		// process sharing the table would not take: its claim, as 1.7 sent it
+		// on each backend, finds nothing while the job waits
+		ctx := context.Background()
+		first, _, err := q.EnqueueAfter(ctx, nil, "mail", "first", "", jobs.After{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		db.Exec(b.q(`update borgo_jobs set state = 'running', claim = 'theirs', locked_until = `+b.ago(-time.Hour)+` where id = $1`), first)
+		if _, _, err := q.EnqueueAfter(ctx, nil, "mail", "second", "", jobs.After{Jobs: []int64{first}}); err != nil {
+			t.Fatal(err)
+		}
+		claim17 := `update borgo_jobs set state = 'running', attempts = attempts + 1, claim = 'old' where id in
+		    (select id from borgo_jobs where state = 'ready' and kind = 'mail' and run_at <= ` + b.ago(0) + ` order by run_at, id limit 5)`
+		res, err := db.Exec(claim17)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n, _ := res.RowsAffected(); n != 0 {
+			t.Fatalf("1.x's claim took %d jobs, and the only one ready waits for another", n)
+		}
 	})
 }
 

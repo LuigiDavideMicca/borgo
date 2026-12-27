@@ -119,6 +119,9 @@ var postgresBackend = backend{
 		if err != nil {
 			t.Fatal(err)
 		}
+		// the server is shared and has a hundred connections: a test takes
+		// twenty of them at most
+		pool.SetMaxOpenConns(20)
 		t.Cleanup(func() {
 			pool.Close()
 			if again, err := sql.Open("pgx", raw); err == nil {

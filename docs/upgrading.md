@@ -149,17 +149,27 @@ Not breaks, and nothing to do for them:
 
 ### Data to migrate
 
-**The `borgo_jobs` table gains a column.** An app that uses [package `jobs`](jobs.md) runs one statement, in a migration of its own, **before** it deploys 2.0:
+**The `borgo_jobs` table gains two columns and a table beside it.** An app that uses [package `jobs`](jobs.md) runs these statements, in a migration of its own, **before** it deploys 2.0:
 
 ```sql
 alter table borgo_jobs add column history text not null default '';
+alter table borgo_jobs add column waiting integer not null default 0;
+create index borgo_jobs_waiting on borgo_jobs (id) where waiting = 1;
+create table borgo_job_deps (
+    job_id     bigint not null,
+    after_id   bigint not null,
+    run_anyway integer not null default 0,
+    primary key (job_id, after_id)
+);
+create index borgo_job_deps_after on borgo_job_deps (after_id);
 ```
 
-It is `jobs.SchemaUpgrade` on Postgres and `jobs.SchemaUpgradeSQLite` on SQLite, the same text. Why: the runs of a job that failed are kept in it, one line each, for [a jobs page](jobs.md#an-admin-page) to show; 1.x kept the last error alone.
+It is `jobs.SchemaUpgrade` on Postgres and `jobs.SchemaUpgradeSQLite` on SQLite, which says `integer` for the two `bigint`. Why: the runs of a job that failed are kept in `history`, one line each, for [a jobs page](jobs.md#an-admin-page) to show - 1.x kept the last error alone - and the rest is what [a job that waits for others](jobs.md#a-job-that-waits-for-others) is kept in. An app that enqueues no such job runs them all the same: `Start` asks for them. They are one migration, run once: a second run stops at the first statement. A table that has `history` already, from a 2.0 built before jobs could wait for others, takes the four statements that follow the first; `Start` says which a table lacks - `history`, the rest, or `borgo_job_deps` alone when a run stopped half way - and `borgo upgrade` does not take a migration that adds `history` alone for the whole of it.
 
-- **The order is the migration first, the deploy after.** A 1.x process works on the upgraded table as it did - it never names the column, and the default fills it - so the two versions can share the table for as long as a rolling deploy takes. The reverse order does not work: 2.0's `Start` refuses a table without the column, naming the statement, and runs nothing.
-- **Nothing in the table is lost or run twice for it.** The jobs waiting, the ones 1.x had begun and the dead ones are run, retried and swept as they would have been; a test of borgo's builds a 1.x table, fills it as 1.7 does, and holds 2.0 to this. On Postgres 11 or later, and on SQLite, the statement rewrites no row.
-- **A new app** copies `jobs.Schema` or `jobs.SchemaSQLite` as before: they have the column.
+- **Enqueue no job after another until no 1.x process shares the table.** `EnqueueAfter` and `EnqueueGraph` are for when the deploy is over. A 1.x process never claims a job that waits, but it knows nothing of one: its `Retry` makes a job that was cancelled for another ready to run, and its sweep can delete a finished job that another still waits for. 2.0 refuses to run the first and puts it back; a second 1.x process would not.
+- **The order is the migration first, the deploy after.** A 1.x process works on the upgraded table as it did - it never names the columns, and the defaults fill them - so the two versions can share the table for as long as a rolling deploy takes. The reverse order does not work: 2.0's `Start` refuses a table without them, naming the statements, and runs nothing.
+- **Nothing in the table is lost or run twice for it.** The jobs waiting, the ones 1.x had begun and the dead ones are run, retried and swept as they would have been; a test of borgo's builds a 1.x table, fills it as 1.7 does, and holds 2.0 to this. On Postgres 11 or later, and on SQLite, the statements rewrite no row, and the new index has no row in it.
+- **A new app** copies `jobs.Schema` or `jobs.SchemaSQLite` as before: they have all of it.
 
 **`Counts` tells a job that waits from one that is due.** A job whose `run_at` is in the future was counted as `ready`; it is now `scheduled`, if it never ran, or `retrying`, if a run of it failed and the next one waits. A dashboard or an alert that reads `ready` as "everything not yet run" adds the two; one that reads it as "the backlog a worker could take now" has become right. The rows did not change: both are `state = 'ready'` in the table, and a query of yours on `state` reads what it read.
 
