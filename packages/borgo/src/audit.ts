@@ -211,7 +211,7 @@ const NODE_FS: FsLayer = {
 // folders that hold what was installed or built, not what was written: left out of the walk of a folder audited from outside
 const NOT_WRITTEN = /^(node_modules|\.git|\.hg|\.svn|dist|build|out|coverage|target|\.borgo|\.cache|\.turbo|\.next)$/;
 const NEEDS_GIT = ["secrets/token-in-file", "secrets/env-tracked", "secrets/file-tracked", "secrets/named-value", "secrets/env-not-ignored"];
-const UNTRUSTED_GIT = `no program is started in a folder audited from outside, git included, so which files are tracked and which are ignored is not known. Not done here: ${NEEDS_GIT.join(", ")}, and the start scripts, units and manifests found through git's list. Run borgo audit inside the project for these - which trusts the project as running git in it does`;
+const UNTRUSTED_GIT = `no program is started in a folder audited from outside, git included, so which files are tracked and which are ignored is not known. Not done here: ${NEEDS_GIT.join(", ")}. Run borgo audit inside the project for these - which trusts the project as running git in it does`;
 
 // cwd: where --env paths are read from. maxWalk: how many files of a folder audited from outside are listed
 export const realAuditEnv = (root: string = process.cwd(), options: { trust?: Trust; fs?: FsLayer; cwd?: string; maxWalk?: number } = {}): AuditEnv => {
@@ -2290,7 +2290,7 @@ export const DEPS_NOTICE =
 
 export const AUDIT_USAGE = `borgo audit [--json] [--deps] [--fail-on high|medium|low] [--only <groups>] [--skip <groups>] [--env <file>]...
        borgo audit --accept <id>[@<file>] --reason "<why>"
-       borgo audit <path> [--json] [--fail-on ...] [--only ...] [--skip ...] [--env <file>]...
+       borgo audit <path> [--json] [--trust-cwd] [--fail-on ...] [--only ...] [--skip ...] [--env <file>]...
 
   groups: ${AUDIT_GROUPS.join(", ")}
 
@@ -2302,15 +2302,23 @@ export const AUDIT_USAGE = `borgo audit [--json] [--deps] [--fail-on high|medium
   no connection unless it is given --deps:
   ${DEPS_NOTICE}.
 
-  A folder you do not trust - borgo audit <path>, started somewhere else: the
-  folder is read as text. No program is started (no git, so the checks of
-  tracked files are named as not done; no tool of --deps), no file is opened
-  outside it, and its own ${"borgo-audit.json"} is not applied.
+  A folder you do not trust - borgo audit <path>, for any path that is not
+  the folder you are in or one above it: the folder is read as text. No
+  program is started (no git: the files that are there are read in place of
+  the tracked ones; no tool of --deps), no file is opened outside it, and its
+  own ${"borgo-audit.json"} is not applied. A link on the typed path is
+  refused, exit 2: audit the folder it points to by its own path. Started in
+  a folder above the audited one that holds a bunfig.toml, a .env or a
+  package.json, bun has loaded that folder's configuration: the run says so
+  and exits 1, unless --trust-cwd says the folder you started in is yours.
+
+  --env <file> is read from the folder the command was started in.
 
   exit 0: no finding from --fail-on up (default high) that is not accepted,
           and nothing the run was asked to do that it could not
-       1: there is one - a finding, a file too large to read, a tool of
-          --deps that did not answer
+       1: there is one - a finding, a file too large to read or with a
+          second name, more files than are read, a tool of --deps that did
+          not answer
        2: the command could not run - a flag it does not know, a folder that
           is not an app, a file it was told to read and cannot`;
 
