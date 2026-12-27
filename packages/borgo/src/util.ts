@@ -268,11 +268,13 @@ export function createSecurity(
 // a script written and escaped as the page's own props are (scriptJson, then the redaction of local paths), then
 // the chunks the page's entry imports, then the entry. `entry` and `preload` are addresses of the build's files
 export const boundaryTail = (
-  bound: { records: readonly unknown[]; entry: string; preload: readonly string[] },
+  // `said`: what a development server said of the page while it wrote it (nesting.ts), for the browser's half
+  // to show; a production server says nothing
+  bound: { records: readonly unknown[]; entry: string; preload: readonly string[]; said?: readonly string[] },
   nonceAttr: string,
   redactText: (text: string) => string = (text) => text,
 ): string =>
-  `<script${nonceAttr}>self.__b=${recordsLiteral(bound.records, redactText)}</script>` +
+  `<script${nonceAttr}>self.__b=${recordsLiteral(bound.records, redactText)}${bound.said && bound.said.length ? ";self.__bn=" + redactText(scriptJson(bound.said)) : ""}</script>` +
   bound.preload.map((href) => `<link rel="modulepreload" href="${escapeHtml(href)}"${nonceAttr}>`).join("") +
   `<script type="module" src="${escapeHtml(bound.entry)}"${nonceAttr}></script>`;
 

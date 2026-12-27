@@ -13,7 +13,7 @@
 // Nothing here runs without the switch: build.ts and server.ts ask for it behind islandScopeBuild.
 import { BorgoError } from "./errors";
 import { Kept } from "./kept";
-import { rawProps } from "./nesting";
+import { nestingWatch } from "./nesting";
 import { OnlyIfDrawn } from "./only-if-drawn";
 
 // ---------------------------------------------------------------- one module
@@ -516,10 +516,13 @@ export function crossProps(props: unknown, slot: SlotFn, component = "Component"
         out.w = out.l = v;
         return 1;
       case "number":
-        if (!Number.isFinite(v)) {
+        // (-0, among the children: JSON writes it 0, and a component is handed -0 - [12, "-0"]. In a prop of a
+        // client component it is written 0, as before)
+        const minus = Object.is(v, -0) && describe !== undefined && keys[0] === "children";
+        if (!Number.isFinite(v) || minus) {
           // among the children React draws it as its name, and a component is handed the number: [12, its name]
           if (!describe || keys[0] !== "children") refuse(`${v} (a number JSON cannot write)`);
-          els.push([[12, String(v)], ...keys]);
+          els.push([[12, minus ? "-0" : String(v)], ...keys]);
           out.w = 0;
           out.l = v;
           return 2;
@@ -698,8 +701,8 @@ export const isPageHolder = (record: unknown): boolean => Array.isArray(record) 
 export function boundaryLayers(
   table: WeakMap<object, BoundaryRef>,
   records: (string | BoundaryRecord | 0)[],
-  // `raws`: the raw HTML the page's markup holds, for what reads the markup as it leaves (nesting.ts, survivor)
-  on: { undrawn?: (component: string) => void; page?: { fallback?: unknown }; raws?: Set<string> } = {},
+  // `nest`: told, in development, of markup a parser will move, as the renderer writes it (nesting.ts)
+  on: { undrawn?: (component: string) => void; page?: { fallback?: unknown }; nest?: (message: string) => void } = {},
   // server children cross as elements (describer): `React` is the page's own, `depth` how many levels of host
   // elements are described before what they hold is one slot (1 when not said)
   // `why`: beside a kept child, what it is and why it is kept - for the line a development entry says when a
@@ -711,14 +714,11 @@ export function boundaryLayers(
   records.length = 0;
   records.push(token);
   const reserved = new WeakMap<object, { n: number; drew: WeakMap<object, unknown> }>();
-  const raws = on.raws ?? new Set<string>();
   return {
     token,
-    raws,
-    // the props an element is written with, where it is given raw HTML (dangerouslySetInnerHTML): its own where
-    // the HTML is whole, and where it is not - an end tag too many, something left open - the HTML in an attribute
-    // and nothing in the element, so that it closes and takes in nothing of the page (nesting.ts)
-    raw: (type: string, props: Record<string, unknown>): Record<string, unknown> => rawProps(type, props, raws, token),
+    // called by the renderer for every element it writes, as it opens it and when what it holds is written: a
+    // development server is told of a nesting a parser will move. Absent on a production server
+    nest: on.nest ? nestingWatch(on.nest) : undefined,
     // is it the guard: what it holds is rendered only where a client component draws it
     guard: (type: unknown): boolean => type === OnlyIfDrawn,
     // is it a client component of the page
@@ -1119,11 +1119,8 @@ export function describer(table: WeakMap<object, BoundaryRef>, React: DescriberR
     if (typeof v === "string") return v !== "" && asWritten(v) ? [1, true] : [v, false];
     if (typeof v === "number") {
       // its text is in the document: the mark says it is a number (2), and nothing of it is written twice
-      if (Number.isFinite(v)) {
-        if (Object.is(v, -0)) throw cannot;
-        return [2, false];
-      }
-      return [[12, String(v)], false];
+      if (Number.isFinite(v) && !Object.is(v, -0)) return [2, false];
+      return [[12, Object.is(v, -0) ? "-0" : String(v)], false];
     }
     if (Array.isArray(v)) {
       // (the mark of a key that follows is the list's to write, on a copy: what is remembered of the element
@@ -1265,7 +1262,7 @@ export function describer(table: WeakMap<object, BoundaryRef>, React: DescriberR
   const describeIn = (v: unknown, slot: SlotFn, d: number, calls: number, looking?: Looking, under?: boolean): Described => {
     if (empty(v)) return { w: v ?? null, l: v };
     if (text(v)) {
-      if (typeof v === "number" && !Number.isFinite(v)) return { w: [12, String(v)], l: v };
+      if (typeof v === "number" && (!Number.isFinite(v) || Object.is(v, -0))) return { w: [12, Object.is(v, -0) ? "-0" : String(v)], l: v };
       return { w: v, l: v };
     }
     if (Array.isArray(v)) {

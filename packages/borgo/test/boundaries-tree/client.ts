@@ -459,7 +459,7 @@ export function Twice({ children }) {
   return h("div", null, h("div", { "data-v": "first" }, children), h("div", { "data-v": "second" }, children));
 }
 
-export const table = [TurnInside, Bare, GateBox, LateRead, Around, Framed, FormGone, PassShell, PageFailed, Redraw, KlassPeek, LateWays, SlowPeek, FormIn, FormCard, FormBtn, Gram, GBox, Kinds, LateDump, LateDraw, Counter, Driver, StoreView, Catch, Wait, Bomb, Sus, Provider, Themed, Deferred, Hider, IdBox, ClickCard, Btn, Popper, StrictShell, Probe, Toggle, Wrap, Inject, Tab, Tabs, Pick, Peek, Twice, Deep, CloneDeep, MapDeep, Census, Again, PeekLate];
+export const table = [Zeros, TurnInside, Bare, GateBox, LateRead, Around, Framed, FormGone, PassShell, PageFailed, Redraw, KlassPeek, LateWays, SlowPeek, FormIn, FormCard, FormBtn, Gram, GBox, Kinds, LateDump, LateDraw, Counter, Driver, StoreView, Catch, Wait, Bomb, Sus, Provider, Themed, Deferred, Hider, IdBox, ClickCard, Btn, Popper, StrictShell, Probe, Toggle, Wrap, Inject, Tab, Tabs, Pick, Peek, Twice, Deep, CloneDeep, MapDeep, Census, Again, PeekLate];
 // returns its children bare: no element of its own stands around them
 export function Bare({ children }) {
   return children;
@@ -477,4 +477,12 @@ export function TurnInside({ children, swap }) {
   const child = Children.only(children);
   const list = Children.toArray(child.props.children);
   return h("section", { "data-v": "turninside" }, h("button", { className: "turn", onClick: () => turn(!turned) }, "turn"), cloneElement(child, null, !turned ? list : swap ? [list[1], list[0], ...list.slice(2)] : list.reverse()));
+}
+// says every number it is handed, at any depth, telling -0 from 0 (Object.is), and draws what it was given
+export function Zeros({ children }) {
+  const seen = [];
+  const look = (c) => Children.forEach(c, (x) => (typeof x === "number" ? seen.push(Object.is(x, -0) ? "-0" : String(x)) : isValidElement(x) ? look(x.props.children) : seen.push(typeof x)));
+  look(children);
+  useLayoutEffect(() => L("zeros: " + seen.join(" ")), []);
+  return h("section", { "data-v": "zeros" }, children);
 }

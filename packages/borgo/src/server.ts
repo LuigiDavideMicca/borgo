@@ -59,7 +59,6 @@ import { pageRenderer } from "./ssr-string/index";
 import { rendererSwitches } from "./ssr-string/switches";
 import { PageHolder, boundariesByReactNotice, boundaryLayers, isPageHolder, onceLoaded, referenceTable, undrawnNotice, type BoundaryRecord, type BoundaryRef } from "./boundaries";
 import { reactBoundaries, type ReactBoundaries } from "./boundaries-react";
-import { surviving } from "./nesting";
 import { readBoundaryIndex } from "./boundaries-build";
 import { answerThemePost } from "./theme-server";
 import { overlayHtml } from "./overlay";
@@ -909,6 +908,7 @@ export async function serve({
     // the n-th is <!--~b<n>.<token>-->, from 1
     const bounded = route.module.hydrate === false ? boundaryPages.get(route.file) : undefined;
     const records: (string | BoundaryRecord | 0)[] = [];
+    const said: string[] = [];
     return renderDocument(
       req,
       route,
@@ -920,7 +920,7 @@ export async function serve({
         // (a number alone is the place of a Suspense or a StrictMode of the server's: a page that drew no client
         // component is sent no script and no entry)
         // (nor is one whose only record is the one that says where the page stands)
-        ...(bounded ? { compose: (r: Route, p: Record<string, unknown>) => composeElement(r, p, r.module.hydrate === false), boundaries: () => (records.some((record) => Array.isArray(record) && !isPageHolder(record)) ? { records, entry: bounded.entry, preload: bounded.preload } : null) } : {}),
+        ...(bounded ? { compose: (r: Route, p: Record<string, unknown>) => composeElement(r, p, r.module.hydrate === false), boundaries: () => (records.some((record) => Array.isArray(record) && !isPageHolder(record)) ? { records, entry: bounded.entry, preload: bounded.preload, said } : null) } : {}),
         ...(failed
           ? {
               onError: (error: unknown) => {
@@ -936,28 +936,23 @@ export async function serve({
           if (route.module.hydrate === false) {
             let layers: Record<string, unknown> | undefined = islandLayers;
             let handBack: ((why: string) => ReactBoundaries) | undefined;
-            // markup a parser would move - a <div> in a <p>, a row without its <tbody> - leaves with what puts it
-            // back as it was written, and raw HTML that is not whole is kept out of the markup: a page with
-            // boundaries loses no child and no client component to it (nesting.ts). Every other page is not read
-            let survives = <T extends ReadableStream<Uint8Array>>(stream: T): T => stream;
             if (bounded) {
-              const raws = new Set<string>();
-              const nonce = (init as { nonce?: string } | undefined)?.nonce;
-              survives = (stream) =>
-                surviving(stream, {
-                  raws,
-                  token: () => String(records[0] ?? ""),
-                  nonceAttr: nonce ? ` nonce="${nonce}"` : "",
-                  dev,
-                  say: dev ? (message) => console.error(`  ${c.red(g.err)} pages/${route.file}: ${message.replace(/^borgo: /, "")}`) : undefined,
-                });
+              // (a development server says, as the page is written, what a parser will move: in the terminal,
+              // and in the document's last script for the browser's half to show - nesting.ts)
+              said.length = 0;
+              const nest = dev
+                ? (message: string) => {
+                    said.push(`pages/${route.file}: ${message}`);
+                    console.error(`  ${c.red(g.err)} pages/${route.file}: ${message}`);
+                  }
+                : undefined;
               // a client component of this page's table, met in the server layer: recorded with what crosses, and
               // rendered with what the browser will read back. Anything else is a server component
               const table = await bounded.table();
               // (each call starts the records over: what a render that was given up had recorded is not sent)
               // (elements: a server child crosses as an element the client component can read - count, map, clone,
               // its type, key and props - and not as one opaque slot; the page's entry is built to make them)
-              const made = () => boundaryLayers(table, records, { undrawn: undrawnOn(route.file), page: { fallback: route.module.ErrorBoundary }, raws }, { React, why: dev });
+              const made = () => boundaryLayers(table, records, { undrawn: undrawnOn(route.file), page: { fallback: route.module.ErrorBoundary }, nest }, { React, why: dev });
               // ...and when the page is react-dom/server's - the renderer is loading, off, or does not take the
               // page - the same records and the same markers, from the tree itself
               const apart = async (part: unknown, identifierPrefix: string) => {
@@ -975,7 +970,7 @@ export async function serve({
                 // no renderer of borgo's for server pages in this process (borgo dev, BORGO_SSR=react, a start
                 // without BORGO_ENGINE=2 of a build made with it)
                 const page = handBack("BORGO_SSR=react");
-                return pageStream(survives(page.body(await renderToReadableStream(page.element as React.ReactNode, { ...init, identifierPrefix: "b" }))), pathNeedles, rendered(route.file));
+                return pageStream(page.body(await renderToReadableStream(page.element as React.ReactNode, { ...init, identifierPrefix: "b" })), pathNeedles, rendered(route.file));
               }
               // the first pages of a process are react-dom/server's while the renderer loads; a page with
               // boundaries waits for it instead, once: it would be the same page, but with boundaries the browser
@@ -984,7 +979,7 @@ export async function serve({
               layers = { ...layers, ...made() };
             }
             init = { ...init, noClient: true, ...(layers ? { layers } : {}), ...(handBack ? { handBack } : {}) } as typeof init;
-            return pageStream(survives((await renderPageStream(element, init, route.file)) as unknown as ReadableStream<Uint8Array>) as never, pathNeedles, rendered(route.file));
+            return pageStream((await renderPageStream(element, init, route.file)) as never, pathNeedles, rendered(route.file));
           }
           return pageStream(await renderHydratedStream(element, init, route.file), pathNeedles, rendered(route.file));
         },

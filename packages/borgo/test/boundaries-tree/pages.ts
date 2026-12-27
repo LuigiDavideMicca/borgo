@@ -6,7 +6,7 @@ import { Component, Fragment, Suspense, StrictMode, createElement as h, useId } 
 import { Kept } from "../../src/kept";
 import { grammar } from "./grammar";
 import { OnlyIfDrawn as GUARD } from "../../src/only-if-drawn";
-import { TurnInside, Bare, GateBox, FormGone, PassShell, PageFailed, Redraw, KlassPeek, LateWays, SlowPeek, FormBtn, FormCard, FormIn, Kinds, LateDump, LateRead, Around, Framed, LateDraw, Theme, Again, PeekLate, Census, CloneDeep, Deep, MapDeep, Inject, Peek, Pick, Tab, Tabs, Twice, Wrap, Toggle, Btn, Bomb, Catch, ClickCard, Counter, Deferred, Driver, Hider, IdBox, Popper, Probe, Provider, StoreView, StrictShell, Sus, T, Themed, Wait, effects, ids, release, snap } from "./client";
+import { Zeros, TurnInside, Bare, GateBox, FormGone, PassShell, PageFailed, Redraw, KlassPeek, LateWays, SlowPeek, FormBtn, FormCard, FormIn, Kinds, LateDump, LateRead, Around, Framed, LateDraw, Theme, Again, PeekLate, Census, CloneDeep, Deep, MapDeep, Inject, Peek, Pick, Tab, Tabs, Twice, Wrap, Toggle, Btn, Bomb, Catch, ClickCard, Counter, Deferred, Driver, Hider, IdBox, Popper, Probe, Provider, StoreView, StrictShell, Sus, T, Themed, Wait, effects, ids, release, snap } from "./client";
 
 const two = (kind, slow) => () => h("main", null, h("p", null, h(Counter, { name: "A" })), h("p", null, h(Counter, { name: "B", slow })), h(Driver, { kind, targets: ["A", "B"] }));
 
@@ -1282,10 +1282,10 @@ for (const [shape, [server, drew, kept]] of Object.entries(GEN_SHAPES))
       run: nestRun(run),
     });
   }
-// Raw HTML with an end tag too many, among server children, and client components after it. In a document it
-// closes the elements around it and what follows stands somewhere else: plain React draws the page anew, and sets
-// the raw HTML by innerHTML, which takes the end tag for nothing. borgo does not write such raw HTML into the
-// markup at all, and sets it the same way before the page runs: no client component after it is lost
+// Raw HTML with an end tag too many, among server children, and client components after it. It is written as the
+// app gave it, and in a document it closes the elements around it: what follows stands somewhere else. Plain
+// React draws the page anew. borgo leaves the client component it stands in as the parser left it - every node
+// the server sent is in the document, none is moved or taken away - and the client components after it work
 const BROKEN_RAW = "<b>bold</b></div></section></div><i>after the end tags</i><p>left open";
 scenarios.push({
   id: "raw-unbalanced",
@@ -1298,16 +1298,10 @@ scenarios.push({
       h("div", { className: "tail" }, h(ClickCard, { name: "later" })),
     ),
   async run({ click, log }) {
-    // (in the page's own element: what the end tags threw out of it while the document was parsed is outside,
-    // and plain React, which draws the page anew in its element, leaves that where it fell - borgo's document
-    // never held it. The spec says what is outside on each side)
-    const root = document.getElementById("root");
-    await click("#root .card-among");
-    await click("#root .card-later");
-    log("raw: " + root.querySelector(".raw").innerHTML + " | attributes: " + [...root.querySelector(".raw").attributes].map((a) => a.name).join(","));
-    log("page: " + [...root.querySelectorAll("main *")].map((e) => e.localName + "<" + e.parentNode.localName).join(" "));
-    log("counters: " + [...root.querySelectorAll("i[data-v]")].map((e) => e.getAttribute("data-v") + "=" + e.textContent).join(" "));
-    log("driver outside the page's element: " + [...document.body.children].filter((e) => e !== root && e.localName !== "script").length);
+    // (asked of the whole document: what the end tags threw out of the page's element is outside it)
+    await click(".card-among");
+    await click(".card-later");
+    log("counters: " + [...document.querySelectorAll("i[data-v]")].map((e) => e.getAttribute("data-v") + "=" + e.textContent).join(" "));
   },
 });
 
@@ -1474,3 +1468,15 @@ for (const name of ["q", "insertBefore", "appendChild"]) {
     });
   }
 }
+
+// THE NUMBER -0 AMONG SERVER CHILDREN: a component is handed -0, not 0, wherever it stands - beside the others,
+// in an element, three elements down, in a list (JSON has no word for it: security review, note 52, A-2)
+scenarios.push({
+  id: "minus-zero",
+  title: "-0 among server children, at every depth: the component is handed -0, as under React",
+  Page: () => h("main", null, h(Zeros, null, -0, h("b", null, -0), h("i", null, h("u", null, h("s", null, -0), 0)), [-0, 0, 1].map((n, i) => h("em", { key: i }, n))), h(ClickCard, { name: "later" })),
+  async run({ click, log }) {
+    log("drawn: " + document.querySelector("[data-v=zeros]").textContent);
+    await click(".card-later");
+  },
+});

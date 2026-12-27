@@ -536,9 +536,9 @@ function build(d, s) {
   // nothing there, in a list (5); a Set (6); what is gone through once (7); a Map (10); any other that is gone
   // through, as often as it is asked (11)
   if (t === 5) return;
-  // a number JSON has no word for, by its name: one of three, and nothing else is made a number of
+  // a number JSON has no word for, by its name: one of four, and nothing else is made a number of
   if (t === 12) {
-    if (!/^(NaN|-?Infinity)$/.test(a)) throw 0;
+    if (!/^(NaN|-?Infinity|-0)$/.test(a)) throw 0;
     return +a;
   }
   // (a kind nobody writes is refused, and costs its boundary: never read as something that can be gone through)
@@ -734,6 +734,7 @@ function scan(root, q) {
     const o = open[open.length - 1];
     const x = s.data[1];
     z = -1;
+    s.$o = o;
     if (x === "s" || x === "e") {
       z = +s.$k;
       const n = [];
@@ -747,6 +748,8 @@ function scan(root, q) {
       if (o && o.data[1] === "r") o.$s ??= s.$k;
     } else if (!s.$e) {
       s.$e = c;
+      // (a boundary whose nodes a parser moved is left as it stands: see left)
+      if (s.$x) return;
       // (what cannot be drawn is in no heap, and stays the server's markup; neither is a Suspense that holds no
       // boundary and stands among nodes React is never told of)
       if (x === "m" || x === "p" ? s.$t : x === "r" ? s.$s && (o || slots[s.$s].q.p) : (s.$l = tried(s))) put(o ? (o.$t ||= {}) : q, s);
@@ -757,6 +760,29 @@ function scan(root, q) {
   const over = () => {
     const s = open.pop();
     if (s.data[1] === "e") closed(s, call(up.call(s), "insertBefore", comment(), null));
+    else left(s);
+  };
+  // THE BROWSER'S PARSER MOVED NODES: the comment that closes `s` is not where the server wrote it, under the
+  // parent of the one that opens (a <div> in a <p>, raw HTML with an end tag too many). What the server sent is
+  // all in the document, where the parser put it, and nothing here knows any more which node is whose: so the
+  // client component around it is LEFT AS IT STANDS - not drawn, not hydrated, no node of it moved or taken away,
+  // which is the page a visitor without scripts has - and it is said once. Everything after it is found and
+  // drawn as on any page. (No code of borgo's puts such markup back: it would have to read HTML as a browser
+  // does, and what it read differently would be the page's data made into elements - security review, note 52.)
+  const left = (s) => {
+    let b = s.data[1];
+    // (the page's holder and a StrictMode are no nodes of their own: what they hold is drawn all the same)
+    if (b === "m" || b === "p") return closed(s, s);
+    // the client component it is, or stands in (a slot, a Suspense of the server's)
+    b = (/[bc]/.test(b) ? 0 : open.findLast((o) => /[bc]/.test(o.data[1]))) || s;
+    if (b.$x) return;
+    b.$x = 1;
+    const r = (self.__b || 0)[b.$k];
+    const name = "<" + (Array.isArray(r) ? (named$(r[0]) || 0).name || r[0] : "Suspense") + ">";
+    if (process.env.NODE_ENV !== "production") {
+      const said = "borgo: the browser moved nodes out of " + name + "'s children: the HTML is not valid where it stands (often raw HTML with an unclosed or extra tag, or an element where HTML does not allow it - a <div> in a <p>, a <tr> without its <tbody>). " + name + " is left as the server wrote it, without its code: a production page does the same, and says only that.";
+      told ? told(new Error(said), {}) : console.error(said);
+    } else console.error("borgo: the browser moved nodes of " + name + ", left as the server wrote it");
   };
   for (let c; (c = walker.nextNode()); ) {
     const d = c.data;
@@ -833,6 +859,10 @@ function Fallen({ s, children }) {
   return createPortal(children, b);
 }
 
+// is the marker inside a boundary that is left as it stands
+const gone = (s) => {
+  for (; s; s = s.$o) if (s.$x) return 1;
+};
 const led = [];
 let root;
 function Page() {
@@ -855,6 +885,8 @@ export function boot(components, wrapped = (element) => element, stopped, report
   tops = {};
   anew = 0;
   told = report;
+  // (what a development server said of the page while it wrote it: nesting.ts)
+  if (process.env.NODE_ENV !== "production") for (const said of Array.isArray(self.__bn) ? self.__bn : []) told ? told(new Error("borgo: " + said), {}) : console.error("borgo: " + said);
   scan(document, tops);
   if (!tops.p) return;
   // The element the page is the content of: the outermost one with that id AROUND the first client component the
@@ -873,7 +905,8 @@ export function boot(components, wrapped = (element) => element, stopped, report
   else {
     lead(led, first, order(tops));
     // (a slot in a template, or in one, is not in the document: it is never hydrated)
-    for (const k in slots) for (const p of [slots[k], ...(slots[k].x || [])]) if (!slots[k].E && p.n && p.n[0].isConnected) adopt(p);
+    // (nor is one inside a boundary that is left as it stands: see left)
+    for (const k in slots) for (const p of [slots[k], ...(slots[k].x || [])]) if (!slots[k].E && p.n && p.n[0].isConnected && !gone(p.n[0])) adopt(p);
     hydrateRoot(container, all, options);
   }
 }

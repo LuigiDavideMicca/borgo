@@ -24,6 +24,17 @@ const settle = (ms = 60) => new Promise((r) => setTimeout(r, ms));
 
 if (scenario.prepare) scenario.prepare();
 const before = [...document.body.querySelectorAll("*")].filter((el) => el.tagName !== "SCRIPT");
+// the document as a visitor has it: every element with its attributes and every text, in their order, comments
+// and scripts left out - before any of the page's code ran (what a visitor without scripts has), and after it
+const shot = (node: Node = document.body): string => {
+  if (node.nodeType === 3) return node.nodeValue || "";
+  if (node.nodeType !== 1) return "";
+  const el = node as Element;
+  if (el.tagName === "SCRIPT") return "";
+  const inside = el.tagName === "TEMPLATE" ? (el as HTMLTemplateElement).content : el;
+  return `<${el.localName}${[...el.attributes].map((a) => ` ${a.name}="${a.value}"`).sort().join("")}>${[...inside.childNodes].map(shot).join("")}</${el.localName}>`;
+};
+const sent = shot();
 // a clock that ticks once per task: two layout effects with different ticks ran in different tasks, and the
 // browser may have painted between them
 let running = true;
@@ -48,6 +59,7 @@ if (w.__MODE === "react") {
 await settle(200);
 const mounted = T.log.length;
 L("-- hydrated, the server's nodes are kept: " + before.every((el) => el.isConnected));
+const hydrated = shot();
 
 const click = async (selector: string, what = "click") => {
   const el = document.querySelector(selector) as HTMLElement | null;
@@ -79,6 +91,9 @@ w.__RESULT = {
   // from the call that hydrates the page to its first layout effect (read by no comparison: a measurement)
   hydrateMs: T.first === undefined ? null : T.first - started,
   said,
+  // the document before the page's code ran, and whether it was the same once the page was hydrated
+  sent,
+  untouched: hydrated === sent,
   hookIds: hookIds(),
   effects: { ...effects },
 };

@@ -522,12 +522,16 @@ export function reactBoundaries(
         if (w !== w0) next = h(At, el.key === null ? { value: w } : { value: w, key: el.key }, next) as Element;
         return next;
       }
-      // (raw HTML that is not whole is not written into the markup: nesting.ts)
-      if (typeof type === "string" && props.dangerouslySetInnerHTML != null) {
-        const written = layers.raw(type, props);
-        return written === props ? node : h(type, el.key === null ? written : { ...written, key: el.key });
+      // (a development server is told of a nesting a parser will move, of the elements one component wrote:
+      // nesting.ts. React's own check is its browser build's, which never draws what a server component wrote)
+      const nest = typeof type === "string" ? layers.nest : undefined;
+      if (nest) nest(type as string, props, true);
+      let children;
+      try {
+        children = rewrite(props.children, w, w0);
+      } finally {
+        if (nest) nest(type as string, props, false);
       }
-      const children = rewrite(props.children, w, w0);
       const fallback = props.fallback === undefined ? undefined : rewrite(props.fallback, { r: null, a: null }, w0);
       if (children === props.children && fallback === props.fallback) return node;
       next = h(type, { ...props, ...(el.key === null ? {} : { key: el.key }), children, ...(fallback === undefined ? {} : { fallback }) }) as Element;

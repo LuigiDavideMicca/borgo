@@ -122,7 +122,13 @@ const MARGIN = 24;
 //   27/12  4,080 B and 5,596 B: +16 and +13. The comment that closes a marker is taken only with the render's
 //          token (security review B-1), and the two methods a slot's element answers React with are each set on
 //          their own, a refusal left (E-1: a form with a control named insertBefore)
-const BUDGET = { opaque: 4080 + MARGIN, elements: 5596 + MARGIN };
+// 27/12, after the second security review (note 52): 4,289 and 5,800 (+209 and +205). What they bought: the
+//          floor for markup a parser moved, in the browser's half and nowhere else - a client component whose
+//          pair of comments the parser parted is left as it stands (not hydrated, no node moved or taken away),
+//          said once, and nothing inside it is led or adopted (left, gone: about 190 B); and -0 among described
+//          children read back as -0. The server no longer reads the page's HTML or sends a script that rebuilds
+//          it: that was 1.3 kB of script per offending part in the DOCUMENT, never in this entry
+const BUDGET = { opaque: 4289 + MARGIN, elements: 5800 + MARGIN };
 
 const dir = mkdtempSync(join(tmpdir(), "borgo-entry-budget-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
@@ -170,6 +176,18 @@ test("the line a development entry says of a boundary handed thousands of elemen
   }
   // (nor the set of names already told: the only Set of the entry is not that one - same count with and without)
   expect(prod.split("new Set").length).toBeLessThan(dev.split("new Set").length);
+});
+
+// ...and what it says when a parser moved nodes out of a client component's children, or when the server said a
+// nesting while it wrote the page: a production entry holds one short line for the first, nothing of the second
+test("the words a development entry has for markup a parser moved are not in a production entry", async () => {
+  const dev = (await weigh(true, "development")).out;
+  const prod = (await weigh(true)).out;
+  for (const piece of ["the HTML is not valid where it stands", "often raw HTML with an unclosed or extra tag", "__bn"]) {
+    expect(dev, piece).toContain(piece);
+    expect(prod, piece).not.toContain(piece);
+  }
+  expect(prod).toContain("left as the server wrote it");
 });
 
 for (const [name, elements] of [["opaque", false], ["elements", true]] as const) {

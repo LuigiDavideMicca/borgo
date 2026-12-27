@@ -377,7 +377,7 @@ test("a lone closing comment in raw HTML among server children closes nothing: i
   expect(document.querySelector(".cms")).toBeNull();
 });
 
-test("a boundary whose closing comment a browser moved out of its parent (<p><Client/></p> drawing a <div>) is lost alone", async () => {
+test("a boundary whose closing comment a browser moved out of its parent (<p><Client/></p> drawing a <div>) is left as it stands, alone, and said once", async () => {
   const { html, records } = serve(() => h("main", null, h(Like, { start: 1 }), h(Like, { start: 2 })));
   errors.length = 0;
   // what a parser makes of <p><!--~b0--><div>..</div><!--~/--></p>: the <p> ends at the <div>
@@ -388,11 +388,18 @@ test("a boundary whose closing comment a browser moved out of its parent (<p><Cl
   document.body.innerHTML = `<main><p>${open}</p><div>${first!.slice(open.length).replace(closing, "")}</div>${closing}<p></p>${second}</main>`;
   (globalThis as { __b?: unknown }).__b = (0, eval)(`(${scriptJson(records)})`);
   forget();
+  const before = document.body.innerHTML;
   await React.act(async () => boot(table));
-  const [, live] = [...document.querySelectorAll("[data-like]")];
+  const [inert, live] = [...document.querySelectorAll("[data-like]")];
   await click(live!);
   expect(live!.textContent).toBe("likes 3");
-  expect(errors).toEqual([]);
+  // the one the parser parted: every node of it where it was, none added, and it answers nothing
+  await click(inert!);
+  expect(inert!.textContent).toBe("likes 1");
+  expect(document.body.innerHTML.replace("-->3<", "-->2<")).toBe(before);
+  expect(errors.length).toBe(1);
+  expect(errors[0]).toContain("the browser moved nodes");
+  expect(errors[0]).toContain("Like");
 });
 
 test("a closing comment without this render's token, standing where a parser may move one - beside a boundary's own nodes - closes nothing", async () => {

@@ -44,24 +44,145 @@ const HOSTILE: string[] = [
 ];
 const BUDGET_MS = 60;
 
-const found: { file: string; source: string; flags: string }[] = [];
-for (const file of FILES) {
-  const text = readFileSync(join(import.meta.dir, "..", "src", file), "utf8");
-  // a regular expression where a value may stand: after = ( , : ! & | ? [ or `return`, never after a name or a )
-  const literal = /(?:[=(,:!&|?[]|return)\s*\/((?:[^/\\\n[*]|\\.|\[(?:[^\]\\\n]|\\.)*\])(?:[^/\\\n[]|\\.|\[(?:[^\]\\\n]|\\.)*\])*)\/([dgimsuvy]*)/g;
-  for (const line of text.split("\n")) {
-    if (/^\s*(\/\/|\*)/.test(line)) continue;
-    for (const m of line.matchAll(literal)) found.push({ file, source: m[1]!, flags: m[2]! });
+// READ TOKEN BY TOKEN, not by an expression of this file's: every regular expression literal of each file,
+// wherever it stands (the first form of this test looked after "=", "(", "," and a few more, and saw none after
+// "=>", "{", ";" or "+": security review, note 52, O-2). Comments, strings and templates (with what they hold in
+// ${}) are stepped over as what they are; a "/" opens an expression where a value may stand - after an operator,
+// an opening bracket, "}" or a keyword - and divides after a name, a number, ")" or "]".
+// AND EVERY `RegExp` BUILT WHILE RUNNING is refused unless it is listed here with its reason and the expression
+// it comes to, which is then timed like the others: one made of a value is one no test can have run.
+const BUILT: Record<string, { why: string; source: string; flags: string }> = {
+  'boundaries.ts|const body = (options.elements ? asked : asked.replace(new RegExp(ELEMENTS, "gm"), "")).replace(/^export /gm, "");': {
+    why: "ELEMENTS is a constant of the file, and it is run over the runtime's own source at build",
+    source: "^// <elements>$[\\s\\S]*?^// </elements>$\\n?",
+    flags: "gm",
+  },
+  'boundaries-react.ts|const tags = new RegExp(`<borgo-${token} m="([cs])(\\\\d+)">|</borgo-${token}>`, "g");': {
+    why: "the render's own token (eight of 0-9a-z, boundaryToken) and nothing else is put in it; it runs over markup",
+    source: '<borgo-0000aaaa m="([cs])(\\d+)">|</borgo-0000aaaa>',
+    flags: "g",
+  },
+  "ssr-string/engine.js|const VALID_ATTRIBUTE_NAME_REGEX = RegExp(": {
+    why: "React's own expression for an attribute's name, of texts written there",
+    source: "^[:A-Z_a-z\\u00C0-\\u00D6\\u00D8-\\u00F6\\u00F8-\\u02FF\\u0370-\\u037D\\u037F-\\u1FFF\\u200C-\\u200D\\u2070-\\u218F\\u2C00-\\u2FEF\\u3001-\\uD7FF\\uF900-\\uFDCF\\uFDF0-\\uFFFD][:A-Z_a-z\\u00C0-\\u00D6\\u00D8-\\u00F6\\u00F8-\\u02FF\\u0370-\\u037D\\u037F-\\u1FFF\\u200C-\\u200D\\u2070-\\u218F\\u2C00-\\u2FEF\\u3001-\\uD7FF\\uF900-\\uFDCF\\uFDF0-\\uFFFD\\-.0-9\\u00B7\\u0300-\\u036F\\u203F-\\u2040]*$",
+    flags: "",
+  },
+};
+const KEYWORDS = new Set(["return", "typeof", "instanceof", "in", "of", "new", "delete", "void", "throw", "case", "do", "else", "yield", "await"]);
+export function expressions(text: string): { literals: { source: string; flags: string }[]; built: string[]; odd: string[] } {
+  const literals: { source: string; flags: string }[] = [];
+  const built: string[] = [];
+  const odd: string[] = [];
+  const lineAt = (i: number) => text.slice(text.lastIndexOf("\n", i - 1) + 1, (text.indexOf("\n", i) + 1 || text.length + 1) - 1).trim();
+  // what stood before: "v" a value (a "/" divides), "o" anything else (a "/" opens an expression)
+  let before = "o";
+  // the braces open: true for the ${ of a template, which its } goes back into
+  const braces: boolean[] = [];
+  const name = /[A-Za-z0-9_$\u0080-\uffff]/;
+  const template = (i: number): number => {
+    // from after a ` or a }: to the closing ` (returns after it) or into a ${ (pushes, returns after it)
+    for (; i < text.length; i++) {
+      const c = text[i];
+      if (c === "\\") i++;
+      else if (c === "`") return (before = "v"), i + 1;
+      else if (c === "$" && text[i + 1] === "{") return braces.push(true), (before = "o"), i + 2;
+    }
+    odd.push("a template that does not end");
+    return i;
+  };
+  for (let i = 0; i < text.length; ) {
+    const c = text[i]!;
+    if (c === " " || c === "\t" || c === "\n" || c === "\r") i++;
+    else if (c === "/" && text[i + 1] === "/") i = (text.indexOf("\n", i) + 1 || text.length + 1) - 1;
+    else if (c === "/" && text[i + 1] === "*") i = (text.indexOf("*/", i + 2) + 2 || text.length + 2) - 0;
+    else if (c === '"' || c === "'") {
+      let j = i + 1;
+      for (; j < text.length && text[j] !== c; j++) {
+        if (text[j] === "\\") j++;
+        else if (text[j] === "\n") { odd.push("a string that does not end: " + lineAt(i)); break; }
+      }
+      i = j + 1;
+      before = "v";
+    } else if (c === "`") i = template(i + 1);
+    else if (c === "{") braces.push(false), (before = "o"), i++;
+    else if (c === "}") {
+      if (braces.pop()) i = template(i + 1);
+      else (before = "o"), i++;
+    } else if (c === "/" && before === "o") {
+      let j = i + 1;
+      let inClass = false;
+      for (; j < text.length; j++) {
+        const d = text[j];
+        if (d === "\n") break;
+        if (d === "\\") j++;
+        else if (d === "[") inClass = true;
+        else if (d === "]") inClass = false;
+        else if (d === "/" && !inClass) break;
+      }
+      if (text[j] !== "/") { odd.push("an expression that does not end: " + lineAt(i)); i++; continue; }
+      let k = j + 1;
+      while (k < text.length && /[a-z]/.test(text[k]!)) k++;
+      literals.push({ source: text.slice(i + 1, j), flags: text.slice(j + 1, k) });
+      i = k;
+      before = "v";
+    } else if (name.test(c)) {
+      let j = i + 1;
+      while (j < text.length && name.test(text[j]!)) j++;
+      const word = text.slice(i, j);
+      if (word === "RegExp") built.push(lineAt(i));
+      before = KEYWORDS.has(word) ? "o" : "v";
+      i = j;
+    } else {
+      before = c === ")" || c === "]" ? "v" : "o";
+      // (x++ / y: a value)
+      if ((c === "+" || c === "-") && text[i + 1] === c) (before = "v"), i++;
+      i++;
+    }
   }
+  return { literals, built, odd };
 }
 
+const found: { file: string; source: string; flags: string }[] = [];
+const unlisted: string[] = [];
+const odd: string[] = [];
+for (const file of FILES) {
+  const read = expressions(readFileSync(join(import.meta.dir, "..", "src", file), "utf8").replaceAll("\r\n", "\n"));
+  for (const literal of read.literals) found.push({ file, ...literal });
+  for (const line of read.built) {
+    const listed = BUILT[file + "|" + line];
+    if (listed) found.push({ file, source: listed.source, flags: listed.flags });
+    else unlisted.push(file + ": " + line);
+  }
+  odd.push(...read.odd.map((o) => file + ": " + o));
+}
+
+test("the reader of expressions: after =>, {, ; and +, in a template's ${}, never in a comment, a string or a division", () => {
+  const read = (text: string) => expressions(text).literals.map((l) => `/${l.source}/${l.flags}`);
+  expect(read("const f = (s) => /a+$/.test(s);")).toEqual(["/a+$/"]);
+  expect(read("if (x) { /b[/]c/g.test(s) }; /d/.test(s)")).toEqual(["/b[/]c/g", "/d/"]);
+  expect(read('x = "a" + /e/.source + `t${/f\\}/u.test(s) ? `u${1 / 2}` : 3}v / w /`')).toEqual(["/e/", "/f\\}/u"]);
+  expect(read("a = b / c / d; e = (f) / g; h = i[0] / 2 / k; l = m++ / n / o")).toEqual([]);
+  expect(read("// /x/ in a comment\n/* /y/ */ 'a /z/ b' \"/q/\"")).toEqual([]);
+  expect(read("return /r/.test(a) ? typeof /s/ : void /t/")).toEqual(["/r/", "/s/", "/t/"]);
+  expect(expressions("a = new RegExp(b); c = RegExp('d')").built.length).toBe(2);
+});
+
+test("no expression of the five files is built while running, but the ones listed with their reason; and the files read whole", () => {
+  expect(unlisted).toEqual([]);
+  expect(odd).toEqual([]);
+});
+
 test("the expressions of the five files were read out of them", () => {
+  if (process.env.BORGO_REGEX_TABLE) console.log("READ " + FILES.map((f) => f + " " + found.filter((x) => x.file === f).length).join(", "));
   const per = (file: string) => found.filter((f) => f.file === file).length;
   expect(per("boundaries.ts")).toBeGreaterThanOrEqual(12);
   expect(per("boundaries-react.ts")).toBeGreaterThanOrEqual(2);
   expect(per("ssr-string/engine.js")).toBeGreaterThanOrEqual(10);
   expect(per("boundary-runtime.js")).toBeGreaterThanOrEqual(7);
-  expect(per("nesting.ts")).toBeGreaterThanOrEqual(9);
+  expect(per("nesting.ts")).toBeGreaterThanOrEqual(6);
+  // (the ones the first reader did not see: after "=>", after "{", after ";" - each is in a file today)
+  const sources = found.map((f) => f.source);
+  for (const missed of ["[bc]"]) expect(sources).toContain(missed);
   // (ones known to meet data are among them)
   for (const known of ["^(class|id|title|lang|dir|role|(data|aria)-[a-z0-9-]+)$", "^~([bcselrfmp])(\\d*)\\.(.+)$", "[\\r\\0]"]) expect(found.map((f) => f.source)).toContain(known);
 });

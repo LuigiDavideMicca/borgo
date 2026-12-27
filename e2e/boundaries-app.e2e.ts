@@ -187,32 +187,37 @@ test("a server page kept by the page cache is served again byte for byte, marker
   expect(kept.errors).toEqual(react.errors);
 });
 
-// MARKUP A PARSER MOVES, from the real server (src/nesting.ts): the part leaves with what puts it back, under the
-// page's nonce where there is one, raw HTML that is not whole is not in the markup, and the page ends as the same
-// tree ends under plain React - which cannot hydrate such a document, and draws it anew
-test("nested: a <div> in a <p>, a row without its <tbody> and raw HTML with end tags too many - nothing is lost, and the page is what React ends with", async ({ page }) => {
+// MARKUP A PARSER MOVES, from the real server: it is written as the app wrote it - no script puts anything back,
+// raw HTML is in the markup as given - and the page is the document as the browser parsed it, with its client
+// components alive. Its oracle is not plain React, which cannot hydrate such a document and draws it anew
+// (security review, note 52: nothing of borgo's reads the page's HTML back)
+test("nested: a <div> in a <p>, a row without its <tbody> and raw HTML with end tags too many - written as given, nothing put back by a script, nothing lost, the client component after it alive", async ({ page }) => {
   test.setTimeout(90_000);
   const html = await (await fetch(`${base}/s-nested`)).text();
-  const token = /<!--~b\d+\.([0-9a-z]+)-->/.exec(html)![1]!;
-  // the part begins with the comment and ends with the script; the raw HTML crossed in the attribute of this render
-  expect(html).toContain(`<div id="root"><!--~n.${token}-->`);
-  expect(html).toMatch(/<!--~\/\.\w+--><script nonce="[0-9a-f]+">\(function\(t,K,m\)\{/);
-  expect(html).toContain(`]],"${token}")</script>`);
-  expect(html).toContain(`data-borgo-raw-${token}="&lt;b&gt;bold&lt;/b&gt;&lt;/div&gt;&lt;/section&gt;&lt;i&gt;after the end tags&lt;/i&gt;"`);
-  expect(html).not.toContain("<b>bold</b></div></section>");
+  expect(html).not.toContain("(function(t,K,m)");
+  expect(html).not.toContain("data-borgo-raw");
+  expect(html).not.toMatch(/<!--~n\./);
+  expect(html).toContain('<div class="raw"><b>bold</b></div></section><i>after the end tags</i></div>');
+  // (the only scripts of the page are its records and its entry, each under the answer's nonce)
+  expect(html.match(/<script\b/g)!.length).toBe(html.match(/<script nonce="[0-9a-f]+"/g)!.length + html.match(/<script type="module"[^>]* nonce="[0-9a-f]+"/g)!.length);
   // (a production server says nothing in the browser)
   expect(html).not.toContain("In HTML, ");
   const clicks = [".counter.N", ".counter.N", ".counter.L"];
+  const said: string[] = [];
+  const hear = (m: { type(): string; text(): string }) => void (m.type() === "error" && said.push(m.text()));
+  page.on("console", hear);
   const server = await visit(page, "/s-nested", clicks);
-  const react = await visit(page, "/r-nested", clicks);
+  page.off("console", hear);
   expect(server.errors).toEqual([]);
-  expect(server.page).toBe(react.page);
-  // as it was written: the div in its p with its counter, the row in its table, the raw HTML set, both counters alive
-  expect(server.page).toMatch(/<p class="outer">in a p <div class="inner">a div in it <button[^>]*>[^<]*2<\/button><\/div> tail<\/p>/);
-  expect(server.page).toContain('<table class="t"><tr><td>a row without its tbody</td></tr></table>');
-  expect(server.page).toContain('<div class="raw"><b>bold</b><i>after the end tags</i></div>');
-  expect(server.page).toContain('<p class="stamp" data-hooked="true">kept <b>markup</b></p>');
-  expect(server.log).toEqual(react.log);
+  // The raw HTML's "</div>" too many closed the element the page stands in: what follows it in the page stands
+  // after that element. So the client component around it (Wrap) is left as the browser parsed it, without its
+  // code - its counter does not count - and that is said once; every text the server sent is in the document;
+  // and the client component after it works where it stands
+  const seen = await page.evaluate(() => ({ text: document.body.textContent ?? "", stamp: document.querySelector("p.stamp")?.outerHTML, templates: [...document.querySelectorAll("template")].filter((t) => t.getClientRects().length > 0).length }));
+  for (const text of ["in a p ", "a div in it ", "N=0", " tail", "a row without its tbody", "bold", "after the end tags", "kept ", "markup", "L=1"]) expect(seen.text, text).toContain(text);
+  expect(seen.stamp).toBe('<p class="stamp" data-hooked="true">kept <b>markup</b></p>');
+  expect(seen.templates).toBe(0);
+  expect(said.filter((line) => line.includes("the browser moved nodes"))).toEqual([expect.stringMatching(/^borgo: the browser moved nodes of <\w+>, left as the server wrote it$/)]);
 });
 
 // A KEPT COPY THAT HOLDS EVERYTHING A COPY CAN GET WRONG: markup a parser moves (the script that puts it back is
@@ -225,11 +230,12 @@ const butToken = (html: string) => sameBut(html).replaceAll(tokenOf(html), "TOKE
 const heavyClicks = [".counter.N", ".counter.N", ".deepest", ".counter.L"];
 const holdsBoth = (html: string) => {
   const token = tokenOf(html);
-  expect(html).toContain(`<!--~n.${token}-->`);
-  expect(html).toContain(`]],"${token}")</script>`);
+  // (written as the app wrote it: nothing reads it back, no script puts anything back)
+  expect(html).not.toContain("(function(t,K,m)");
+  expect(html).toMatch(/<p class="outer">(?:(?!<\/p>).)*<div class="inner">/s);
   expect(html).toMatch(/self\.__b=JSON\.parse\("/);
 };
-test("heavy: a page with markup a parser moves and records 500 levels deep, kept by the page cache and written again after its time - each copy whole, under the nonce of its own answer", async ({ page }) => {
+test("heavy: a page with markup a parser moves and records past 400 levels, kept by the page cache and written again after its time - each copy whole, under the nonce of its own answer", async ({ page }) => {
   test.setTimeout(120_000);
   const get = async () => {
     const r = await fetch(`${base}/s-heavy`);
@@ -260,13 +266,11 @@ test("heavy: a page with markup a parser moves and records 500 levels deep, kept
   expect(butToken(fresh.html)).toBe(butToken(first.html));
   expect(sameBut(again.html)).toBe(sameBut(fresh.html));
   expect(new Set([first, hit, stale, fresh, again].map((x) => x.state)).has("hit")).toBe(true);
-  const react = await visit(page, "/r-heavy", heavyClicks);
+  // (the page as the browser parsed it, its client components alive: plain React draws such a page anew, and is
+  // not what it is held against)
   const kept = await visit(page, "/s-heavy", heavyClicks);
   expect(kept.errors).toEqual([]);
-  expect(kept.log).toEqual(react.log);
-  expect(kept.page).toBe(react.page);
-  expect(kept.page).toMatch(/<p class="outer">in a p <div class="inner">a div in it <button[^>]*>[^<]*2<\/button><\/div> tail<\/p>/);
-  expect(kept.page).toContain("120 deep, the innermost value, 1");
+  for (const text of ["in a p ", "a div in it ", "N=2", " tail", "120 deep, the innermost value, 1", "L=1"]) expect(kept.page, text).toContain(text);
 });
 
 // (the last test of the file: `borgo export` writes its build of the scripts into the folder the server runs from)
@@ -305,9 +309,12 @@ test("heavy and cached, exported: the files `borgo export` writes, from a server
       const react = await visit(page, `${still}/r-${name}`, [...clicks]);
       const file = await visit(page, `${still}/s-${name}-still`, [...clicks]);
       expect(file.errors, name).toEqual([]);
-      expect(file.log, name).toEqual(react.log);
-      expect(file.page, name).toBe(react.page);
-      expect(file.log.length, name).toBeGreaterThan(0);
+      // (the page with moved markup is held against itself - see the heavy test; the other against React's)
+      if (name === "heavy") for (const text of ["in a p ", "a div in it ", "N=2", " tail", "120 deep, the innermost value, 1", "L=1"]) expect(file.page, text).toContain(text);
+      else {
+        expect(file.log, name).toEqual(react.log);
+        expect(file.page, name).toBe(react.page);
+      }
     }
   } finally {
     await new Promise((done) => files.close(done));

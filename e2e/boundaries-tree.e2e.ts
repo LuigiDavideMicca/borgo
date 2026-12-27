@@ -44,7 +44,7 @@ test.afterAll(() => {
   server?.kill();
 });
 
-type Result = { mount: string[]; log: string[]; layoutTasks: number; said: string[]; hookIds: Record<string, string>; effects: Record<string, number> };
+type Result = { mount: string[]; log: string[]; layoutTasks: number; said: string[]; sent: string; untouched: boolean; hookIds: Record<string, string>; effects: Record<string, number> };
 async function visit(page: Page, id: string, r: "react" | "borgo", env: string, via = "engine"): Promise<Result> {
   await page.goto(`${base}/page?page=${encodeURIComponent(id)}&r=${r}&env=${env}&via=${via}`, { waitUntil: "load" });
   await page.waitForFunction("window.__RESULT !== undefined", null, { timeout: 20_000 });
@@ -52,7 +52,7 @@ async function visit(page: Page, id: string, r: "react" | "borgo", env: string, 
 }
 
 test("the comparison pages were read", () => {
-  expect(PAGES.length).toBe(286);
+  expect(PAGES.length).toBe(287);
 });
 
 // The ids themselves, printed: what the server wrote on the element and what useId gave in the browser, for a
@@ -123,44 +123,53 @@ for (const [env, via] of [["production", "engine"], ["development", "engine"], [
       // decision), and React says the error in the console itself, once
       // (the first line of the log says whether the server's nodes were kept: a document react-dom/server wrote is
       // hydrated as one of borgo's renderer is, and a page drawn anew would differ there)
-      // MARKUP A PARSER MOVES, and raw HTML that is not whole (nest-*, raw-unbalanced): plain React cannot hydrate
-      // such a document - it says so, and draws the page anew - where borgo put the part back as it was written
-      // before the page ran, and hydrates it (src/nesting.ts). What stands in the page, what works and what the
-      // components are handed are compared as on every page; two things are each side's own: the line that says
-      // whether the server's nodes were kept (React's were not), and what the console heard (React's mismatch,
-      // and in development its words for the nesting; borgo's one line, in development, with the same words)
-      const moved = one.id.startsWith("nest-") || one.id === "raw-unbalanced" || one.id === "closer-hoisted-closer" || one.id === "closer-hoisted-closers";
-      const kept = "-- hydrated, the server's nodes are kept: ";
-      if (process.env.BOUNDARY_TOLD) console.log(`LOG ${one.id} ${env} ${via}:\n  borgo: ${borgo.log.join("\n  borgo: ")}\n  react: ${react.log.join("\n  react: ")}\n  said: ${borgo.said.join(" | ").slice(0, 300)}\n  react said: ${react.said.join(" | ").slice(0, 300)}`);
-      if (moved) {
-        expect(react.log[0]).toBe(kept + "false");
-        expect(borgo.log[0]).toBe(kept + "true");
-        react.log[0] = borgo.log[0]!;
-        // (...and, of the raw HTML: what its end tags threw out of the page's element while the document was
-        // parsed. Plain React draws the page anew inside that element and leaves the rest where it fell, a second
-        // copy of part of the page; borgo's document never held it, and nothing is outside)
-        if (one.id === "raw-unbalanced") {
-          const outside = (log: string[]) => Number(/outside the page's element: (\d+)/.exec(log.at(-1)!)![1]);
-          expect(outside(borgo.log)).toBe(0);
-          expect(outside(react.log)).toBeGreaterThan(0);
-          react.log[react.log.length - 1] = borgo.log.at(-1)!;
-          // (what a layout effect "sees" is read of the whole document, React's second copy included)
-          for (const log of [react.log, borgo.log]) log.forEach((line, i) => (log[i] = line.replace(/ sees \[.*\]$/, "")));
-        }
-        // (borgo's line is said by the script that puts the part back, before anything of the page listens: read
-        // in the document, where a development server wrote it and a production server wrote nothing)
+      if (process.env.BOUNDARY_TOLD) console.log(`LOG ${one.id} ${env} ${via}: untouched ${borgo.untouched}\n  mount: ${borgo.mount.filter((line) => line.includes("borgo: ")).join("\n  mount: ")}\n  borgo: ${borgo.log.join("\n  borgo: ")}\n  react: ${react.log.join("\n  react: ")}\n  said: ${borgo.said.join(" | ").slice(0, 900)}\n  react said: ${react.said.join(" | ").slice(0, 300)}`);
+      // MARKUP A PARSER MOVES, and raw HTML that is not whole (nest-*, raw-unbalanced, closer-hoisted-closer*).
+      // THE ORACLE OF THESE PAGES IS NOT PLAIN REACT - which cannot hydrate such a document, says so, and draws the
+      // page anew from components a server page does not have in the browser. It is the document itself, as a
+      // visitor without scripts has it: nothing of borgo's reads the page's HTML back or puts a moved node where
+      // it was written (that was a second HTML reader, and a script injection: security review, note 52, N-1).
+      // What is asked: every element and every text the server sent stands in the document after the page ran
+      // exactly where the browser's parser put it (`untouched`: the document before any code and after it are
+      // the same, element for element, comments and scripts aside - so nothing of borgo's is added either); no
+      // node was replaced; the client components AFTER the moved markup work; a client component whose own pair
+      // of comments the parser parted is left without its code and said once; and in development it is said
+      // while the page is written, in React's words
+      if (one.id.startsWith("nest-") || one.id === "raw-unbalanced" || one.id === "closer-hoisted-closer" || one.id === "closer-hoisted-closers") {
         const sent = await (await fetch(`${base}/page?page=${encodeURIComponent(one.id)}&r=borgo&env=${env}&via=${via}`)).text();
-        const words = /\)\((?:0|\[.*\]),"\w+",("(?:In HTML, |borgo: raw HTML).*?")\)<\/script>/.exec(sent);
-        expect(words !== null, "said in development, never in production").toBe(env === "development");
-        expect(sent).toContain("<script>(function(t,K,m){");
-        // ...and they are the words React says of the same page
-        // (React's development build says them as a format and what goes in it: "In HTML, %s cannot be a
-        // descendant of <%s>." with "<div>" and "p")
-        if (words && one.id.startsWith("nest-")) {
-          const [, tag, how, under] = /In HTML, (<[\w-]+>) cannot be a (child|descendant) of <([\w-]+)>/.exec(JSON.parse(words[1]!) as string)!;
-          expect(react.said.some((line) => line.includes(`In HTML, %s cannot be a ${how} of <%s>.`) && line.includes(`${tag} ${under}`)), `React says ${tag} cannot be a ${how} of <${under}>`).toBe(true);
-        }
-        borgo.said = react.said = [];
+        expect(sent).not.toContain("(function(t,K,m)");
+        expect(sent).not.toContain("data-borgo-raw");
+        expect(borgo.log[0]).toBe("-- hydrated, the server's nodes are kept: true");
+        expect(borgo.untouched, "the document is what the server sent, as the parser left it").toBe(true);
+        const left = borgo.said.filter((line) => line.includes("the browser moved nodes"));
+        const written = borgo.mount.filter((line) => line.includes("In HTML, "));
+        if (one.id.startsWith("nest-")) {
+          // (the parser moved nodes inside the children, between their two comments: they are kept as markup,
+          // and both client components - the one inside the moved markup and the one after it - work)
+          // KNOWN GAP, on a document react-dom/server wrote: the client component INSIDE the moved markup is left
+          // without its code there, and nothing says so (its record says "drawn where it stands among the
+          // elements", and the children are kept after all: boundary-runtime.js, put). Its nodes are all there
+          expect(borgo.log.at(-1)).toMatch(via === "react" && ["nest-host-drawn", "nest-host-redraw", "nest-host-read", "nest-form-drawn", "nest-list-drawn", "nest-suspense-drawn", "nest-svg-drawn", "nest-table-drawn", "nest-waiting-drawn"].includes(one.id) ? /^counters: nested=0 later=1 \|/ : /^counters: nested=1 later=1 \|/);
+          // (one shape parts a pair as well, on a document react-dom/server wrote: a <form> in a <form>, whose
+          // inner form the parser drops. That client component is left as it stands, and said)
+          expect(left.length).toBe(one.id === "nest-form-drawn" && via === "react" && env === "production" ? 1 : 0);
+          // said while written, by a development server only, and they are the words React says of the same page
+          // (React's development build says them as a format and what goes in it: "In HTML, %s cannot be a
+          // descendant of <%s>." with "<div>" and "p")
+          expect(written.length > 0, "said in development, never in production").toBe(env === "development");
+          for (const line of written) {
+            const [, tag, how, under] = /In HTML, (<[\w-]+>|text nodes) cannot be a (child|descendant) of <([\w-]+)>/.exec(line)!;
+            if (tag !== "text nodes") expect(react.said.some((said) => said.includes(`In HTML, %s cannot be a ${how} of <%s>.`) && said.includes(`${tag} ${under}`)), `React says ${tag} cannot be a ${how} of <${under}>`).toBe(true);
+          }
+        } else if (one.id === "raw-unbalanced") {
+          // (the raw HTML's end tags closed the elements around it: the client component it stands in is parted,
+          // left as it stands with the client component among its children, and said once; the one after works)
+          expect(borgo.log.at(-1)).toBe("counters: among=0 later=1");
+          expect(left.length + borgo.mount.filter((line) => line.includes("the browser moved nodes")).length).toBe(1);
+          if (env === "production") expect(left[0]).toMatch(/^console\.error: borgo: the browser moved nodes of <\w+>, left as the server wrote it$/);
+          else expect(borgo.mount.find((line) => line.includes("the browser moved nodes"))).toContain("often raw HTML with an unclosed or extra tag");
+        } else expect(borgo.log.at(-1)).toBe("later: 1");
+        return;
       }
       // (<OnlyIfDrawn> among children that were not drawn: what it holds is nowhere in the document)
       if (/^guard-.*-undrawn$/.test(one.id)) {
