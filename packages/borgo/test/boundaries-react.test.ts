@@ -664,3 +664,27 @@ test("a marker that stands around what it marks is the same two comments, only u
     expect(swap.push(whole.slice(0, cut)) + swap.push(whole.slice(cut)) + swap.end()).toBe(wanted);
   }
 });
+
+// The element around a slot or a boundary must never reach a browser as an element (a parser moves an unknown
+// element out of a table): whatever the pieces of the stream are, and wherever the stream stops
+test("no piece of a stream leaves a marker's element unexchanged: three pieces cut anywhere, and a stream that stops midway", () => {
+  const whole = '<table><tbody><borgo-ab12cd34 m="s12"><tr><borgo-ab12cd34 m="c3"><td a="<">x</td></borgo-ab12cd34></tr></borgo-ab12cd34></tbody></table>';
+  const wanted = '<table><tbody><!--~s12.ab12cd34--><tr><!--~c3.ab12cd34--><td a="<">x</td><!--~/--></tr><!--~/--></tbody></table>';
+  for (let a = 1; a < whole.length - 1; a++) {
+    for (let b = a + 1; b < whole.length; b++) {
+      const swap = swapMarkers("ab12cd34");
+      expect(swap.push(whole.slice(0, a)) + swap.push(whole.slice(a, b)) + swap.push(whole.slice(b)) + swap.end()).toBe(wanted);
+    }
+  }
+  // stopped after any number of bytes: what was written is what the whole would have begun with, exchanged, and
+  // never a whole tag of the element - at most the beginning of one, at the very end, which no parser makes an
+  // element of
+  for (let cut = 0; cut <= whole.length; cut++) {
+    const swap = swapMarkers("ab12cd34");
+    const sent = swap.push(whole.slice(0, cut));
+    expect(wanted.startsWith(sent)).toBe(true);
+    expect(sent).not.toMatch(/<\/?borgo-/);
+    const all = sent + swap.end();
+    expect(all).not.toMatch(/<borgo-ab12cd34 m="[^"]*">|<\/borgo-ab12cd34>/);
+  }
+});
