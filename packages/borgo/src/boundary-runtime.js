@@ -210,7 +210,8 @@ function box(s, e, hydrating) {
       // (a node the boundary hydrated is where it belongs: moving it would cost it its focus)
       if (hydrating && up.call(n) === e.parentNode) return n;
       owns.set(n, f);
-      if (before) return call(up.call(before), "insertBefore", n, before);
+      before = stead(before);
+      if (before) return into(up.call(before), n, before);
       // Among the nodes of a slot that are not in the document now and are about to be put back (Slot gathers
       // them in a fragment): the first node React makes here goes between the boundary's two comments there, in
       // the commit's own mutation, and what stood between them goes - the boundary comes into the document with the
@@ -218,7 +219,7 @@ function box(s, e, hydrating) {
       // document the nodes wait until the layout of the commit, as ever: what stands around the two comments may
       // be put back by a slot from a list made before, and is first then where it belongs)
       if (made && e.parentNode && !e.isConnected) f.placed();
-      return made ? made.appendChild(n) : call(e.parentNode, "insertBefore", n, e);
+      return into(made || e.parentNode, n, made ? null : e);
     },
     // (a node that went with the server children it stood among is gone already)
     removeChild(n) { drop(n); },
@@ -289,13 +290,54 @@ function place(k) {
   return p;
 }
 
-// what stands between a slot's two comments now, where they are somewhere (in the document, in a fragment): a
-// boundary among them may have put its nodes there since the list was made
+// NO ELEMENT OF OURS STAYS IN THE PAGE. A slot that is drawn when React is not hydrating is given its place by
+// a <template> React makes; once the slot's nodes stand there the template is taken out of the document (an
+// element more among them would be counted by :last-child, :empty and every selector of the page). React still
+// names it: as the node to put another before, and as the node to move. So where React is told to put a node
+// before such a template it is put before the slot's first node, and where it is told to move the template the
+// slot's nodes are moved - in a boundary (box) and in the element the template stood in, whose two methods
+// are answered here from then on
+const outs = new WeakMap();
+const stead = (x, m = x && outs.get(x)) => (m ? m.n[0] && up.call(m.n[0]) && m.n[0] : x);
+const into = (p, n, before) => {
+  const m = outs.get(n);
+  if (!m) return call(p, "insertBefore", n, before);
+  now(m);
+  for (const x of m.n) call(p, "insertBefore", x, before);
+  return n;
+};
+const out = (t, m) => {
+  const p = up.call(t);
+  outs.set(t, m);
+  // (in a boundary the methods React calls are the box's)
+  if (!owns.get(t) && !outs.has(p)) {
+    outs.set(p, 0);
+    p.insertBefore = (n, before) => into(p, n, stead(before) || null);
+    p.appendChild = (n) => into(p, n, null);
+  }
+  drop(t);
+};
+// The nodes of a slot, now: the ones it had, and what a boundary that stands directly among them has put between
+// its own two comments since (it draws there after the list was made). Read between the slot's two comments,
+// where they are somewhere (in the document, in a fragment) - and nothing else that stands there is the slot's:
+// where the slot was hydrated its nodes are React's, which puts the nodes of the component around between them
+// too (an element drawn before the first of them), and moves them away and leaves the two comments (a list
+// whose order a component turned around: those are the slot's still)
 const now = (m) => {
-  if (!m.n[0] || !up.call(m.n[0])) return;
+  const last = m.n[m.n.length - 1];
+  const p = last && up.call(last);
+  if (!p) return;
+  const old = new Set(m.n);
   const n = [];
-  for (let x = m.n[0]; x; x = x === m.n[m.n.length - 1] ? 0 : sib.call(x)) n.push(x);
-  m.n = n;
+  for (let x = m.n[0], end; x; x = x === last ? 0 : sib.call(x)) {
+    if (old.has(x) || end) n.push(x);
+    end = x === end ? 0 : end || (old.has(x) && x.$e);
+  }
+  // (a node of the list that is no longer between the two comments: one React moved stands under the same
+  // parent still, and is the slot's; one that is gone - a slot's inside this one, taken away - is not)
+  const all = new Set(n);
+  const kept = m.n.filter((x) => all.has(x) || up.call(x) === p);
+  m.n = kept.some((x) => !all.has(x)) ? kept : n;
 };
 // a server child, where the client component draws it
 function Slot({ k }) {
@@ -337,7 +379,7 @@ function Slot({ k }) {
   // islands, is asked to look for its own again: self.__bi, which that entry leaves - boundaries.ts,
   // islandsShownLater. In a try: an element of the app's own HTML with that id is what a browser answers by that
   // name while no entry has set it, and a call that throws here would take the page's tree with it)
-  return h(Fragment, null, adopted || h("template", { ref: (t) => { if (t) { now(m); m.f = 0; for (const n of m.n) owns.set(n, owns.get(t)); t.before(...m.n); if (m.i) try { m.i = self.__bi?.(); } catch {} } else for (const n of m.n) drop(n); } }), m.q.p && h(Heap, { t: m.q }));
+  return h(Fragment, null, adopted || h("template", { ref: (t) => { if (t) { now(m); m.f = 0; for (const n of m.n) owns.set(n, owns.get(t)); t.before(...m.n); if (m.i) try { m.i = self.__bi?.(); } catch {} out((m.e = t), m); } else { const t = m.e, first = m.n[0]; if (outs.delete(t) && first && up.call(first)) call(up.call(first), "insertBefore", t, first); for (const n of m.n) drop(n); } } }), m.q.p && h(Heap, { t: m.q }));
 }
 
 // <elements>

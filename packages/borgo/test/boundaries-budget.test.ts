@@ -70,7 +70,12 @@ const MARGIN = 24;
 // kept child drawn again - places its nodes in the commit's mutation, among the nodes gathered in a fragment, so
 // that a layout effect of its component finds them in the document, as under React)
 // (round 11, later: with elements 5,450: a slot that is itself a child is no longer built of its nodes)
-const BUDGET = { opaque: 3769 + MARGIN, elements: 5450 + MARGIN };
+// (round 11, the slot path: 4,009 and 5,688 measured, +240 and +238 B. What they bought: a slot drawn again left
+// a <template> of ours in the page, an element put before it by the component around landed after its nodes, a
+// list of such slots turned around did not move them, and two of three were lost when the list was hidden and
+// shown - pages around-kept and gen-*-redraw. The template leaves the document, React's two calls that name it
+// are answered for the slot's nodes, and a slot's nodes are read soundly where React moved them)
+const BUDGET = { opaque: 4009 + MARGIN, elements: 5688 + MARGIN };
 
 const dir = mkdtempSync(join(tmpdir(), "borgo-entry-budget-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
