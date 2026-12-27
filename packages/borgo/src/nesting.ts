@@ -162,8 +162,15 @@ export function nestingMessage(o: Offence): string {
 
 // <name attributes>, the attributes with their quotes: a ">" in a value does not end the tag
 const ATTR = /([^\s"'<>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
-const closers = new Map<string, RegExp>();
-const closer = (tag: string): RegExp => closers.get(tag) ?? (closers.set(tag, new RegExp("</" + tag + "[\\s/>]", "ig")), closers.get(tag)!);
+// where the end tag of an element whose content is a text begins, from `from`: "</" + the name in any capitals,
+// then a space, a "/" or the ">". Walked by hand (no expression is made of a name)
+const closerAt = (html: string, tag: string, from: number): number => {
+  for (let at = html.indexOf("</", from); at >= 0; at = html.indexOf("</", at + 2)) {
+    const after = html.charCodeAt(at + 2 + tag.length);
+    if ((after === 62 || after === 47 || after === 32 || (after >= 9 && after <= 13)) && html.slice(at + 2, at + 2 + tag.length).toLowerCase() === tag) return at;
+  }
+  return -1;
+};
 
 type Step =
   | { is: "text"; from: number; to: number }
@@ -228,13 +235,11 @@ function token(html: string, pos: number, foreign: boolean): [Step, number] | nu
   // (in an <svg> a tag closes itself; in HTML only the ones that hold nothing do, whatever is written)
   if (VOID.test(tag) || (slash && foreign)) return [{ is: "open", name, tag, attrs, closed: true }, next];
   if (!foreign && RAWTEXT.test(tag)) {
-    const ends = closer(tag);
-    ends.lastIndex = next;
-    const found = ends.exec(html);
-    if (!found) return null;
-    const end = html.indexOf(">", found.index);
+    const found = closerAt(html, tag, next);
+    if (found < 0) return null;
+    const end = html.indexOf(">", found);
     if (end < 0) return null;
-    const text = html.slice(next, found.index);
+    const text = html.slice(next, found);
     next = end + 1;
     return [{ is: "open", name, tag, attrs, closed: true, text }, next];
   }
