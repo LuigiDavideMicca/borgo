@@ -285,6 +285,14 @@ describe("R3-4: from outside, the files that are there are read without git", ()
     for (const secret of [TOKEN, "Zq7vN2xLm9Kd4", "k9Xw3mQ7vT2pLs8Z", "4eC39HqLyjWDarjtT1zdp7dc"]) expect(r.text).not.toContain(secret);
   });
 
+  test("the walk follows no link: a folder under another name is not read as this one's", async () => {
+    const outside = write(TEMP.dir("walkout"), { "notes.txt": `k=${TOKEN}\n` });
+    const app = write(TEMP.dir("walk"), { "package.json": PKG, "src/ok.txt": "x\n" });
+    link(outside, join(app, "src", "shared"));
+    const r = await run(TEMP.dir("n7"), [app, "--json"]);
+    expect([r.code, r.report!.findings.filter((f) => f.group === "secrets").map((f) => f.file)]).toEqual([0, []]);
+  });
+
   test("more files than are read is something asked and not done: exit 1", async () => {
     const many: Record<string, string> = { "package.json": PKG };
     for (let i = 0; i < 40; i++) many[`src/f${i}.txt`] = "x\n";
