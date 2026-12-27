@@ -531,7 +531,7 @@ New in 2.0, provisional. See [packages](packages.md#the-go-half).
 
 ## TypeScript: `borgo-framework`
 
-`packages/borgo/package.json` declares seven importable entry points — the root, `/internal`, `/router`, `/runtime`, `/refresh-runtime`, `/testing` and `/tailwind` — plus `./package.json`. Only the root is intended for application code, and `/testing` for an app's tests ([testing your app](testing.md)); the others exist because generated code has to import from somewhere, and their names say so.
+`packages/borgo/package.json` declares eleven importable entry points — the root, `/boundary`, `/cache`, `/client`, `/internal`, `/only-if-drawn`, `/refresh-runtime`, `/router`, `/runtime`, `/tailwind` and `/testing` — plus `./package.json`. Only the root is intended for application code, with `/only-if-drawn` for [`<OnlyIfDrawn>`](client-navigation.md#server-children-are-sent-whether-or-not-they-are-drawn) (new in 2.0, with `BORGO_ENGINE=2`: what stands in it is rendered and sent only if the client component it was given to draws it on the server), `/cache` for [`cache()`](client-navigation.md#server-pages-borgo_engine2) (new in 2.0, experimental: one answer per request where borgo's renderer renders the page, a plain call elsewhere) and `/testing` for an app's tests ([testing your app](testing.md)); the others exist because generated code has to import from somewhere, and their names say so.
 
 ### `borgo-framework` — values
 

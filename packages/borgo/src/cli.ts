@@ -1,5 +1,6 @@
 #!/usr/bin/env bun
 import { existsSync, readFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
@@ -15,6 +16,7 @@ import {
 import { banner, c, fmtMs, g } from "./colors";
 import { exportArgv, parseInitArgv, unknownArg } from "./deploy";
 import { registerImageImports } from "./images-build";
+import { ssrMistake } from "./ssr-string/switches";
 import { goBinName, runBorgogen, startEnv, startNeedsReexec } from "./util";
 import { GO_MISSING, goBuildBeside, goBuildWasRefused, hasGo } from "./go-build";
 
@@ -41,6 +43,16 @@ if (badArg) {
   console.log(`  ${c.red(g.err)} ${badArg}`);
   console.log(`  usage: borgo ${command}${command === "build" || command === "doctor" ? " [--json]" : ""} [--tailwind]\n`);
   process.exit(1);
+}
+
+// BORGO_SSR names a renderer or is a mistake: a build or a start that guessed would run with another renderer
+// than the one somebody wrote down
+if (command === "build" || command === "start") {
+  const mistake = ssrMistake(process.env);
+  if (mistake) {
+    console.error(`\n  ${banner(command)}\n\n  ${c.red(g.err)} ${mistake}\n`);
+    process.exit(1);
+  }
 }
 
 const kb = (bytes: number) => `${(bytes / 1024).toFixed(1)} kB`;
@@ -119,6 +131,8 @@ switch (command) {
       reportBuildFailure(error, debug);
       built = failed("bundle", error);
     }
+    // what the page renderer's transform makes of the app's files, kept for the first boot
+    await (await import("./ssr-string/index")).prewarmStaticSegments(createRequire(join(process.cwd(), "package.json")));
     const { assets, names, fonts, preloaded, clientAssets } = built;
     const sizes = new Map<string, { bytes: number; gzip: number } | null>();
     const size = (file: string) => {
@@ -370,6 +384,10 @@ switch (command) {
 
     // before any page is imported: a module is loaded once, and an image loaded without it is a path
     registerImageImports(readBuildImages);
+    // and, where the switches of ssr-string ask for it, a page's static markup
+    // is made strings as its module is loaded: before the manifest, for the
+    // same reason
+    (await import("./ssr-string/index")).installRendererBeforePages(createRequire(join(process.cwd(), "package.json")));
     // `borgo build` printed these on a machine this operator may never have seen
     try {
       const manifest = pathToFileURL(join(process.cwd(), ".borgo/routes.gen.tsx")).href;

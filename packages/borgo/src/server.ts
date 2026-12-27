@@ -16,6 +16,7 @@ import {
   readAssetNames,
   readBuildClientEntries,
   readBuildClientEnv,
+  readBuildIslandScope,
   readBuildFonts,
   readBuildImages,
   readBuildOutputs,
@@ -54,6 +55,11 @@ import { detectedAddress, detectLanguage, i18nRuntime, pageLanguage, pagePayload
 import { analyticsTag, compileSites, SITE_HEADER, SITE_TAG_PREFIX, sitePayload, type Site, type SiteEntry, type Sites } from "./sites";
 import { NOT_FOUND_SHARED_PATH, RENDER_ERRORED_HEADER, isrPolicyTable, notFoundPolicy, themedPolicies } from "./isr";
 import { THEME_PATH, holdSettings, lookFromCookie, themeFromCookie, themeRules, themeScript, type ThemeSettings } from "./theme";
+import { pageRenderer } from "./ssr-string/index";
+import { rendererSwitches } from "./ssr-string/switches";
+import { PageHolder, boundariesByReactNotice, boundaryLayers, isPageHolder, onceLoaded, referenceTable, undrawnNotice, type BoundaryRecord, type BoundaryRef } from "./boundaries";
+import { reactBoundaries, type ReactBoundaries } from "./boundaries-react";
+import { readBoundaryIndex } from "./boundaries-build";
 import { answerThemePost } from "./theme-server";
 import { overlayHtml } from "./overlay";
 import { devCaller, devToken } from "./dev-errors";
@@ -109,6 +115,43 @@ const appRequire = createRequire(join(process.cwd(), "package.json"));
 const React = appRequire("react") as typeof import("react");
 const { renderToReadableStream } = appRequire("react-dom/server") as typeof import("react-dom/server");
 const { preload } = appRequire("react-dom") as typeof import("react-dom");
+// what a page is rendered with: react-dom/server, or borgo's own renderer in
+// front of it where the switches ask for it (ssr-string/switches.ts). The
+// route's file is the key under which a page that renderer cannot take is
+// remembered, and rendered by react-dom/server from then on
+const renderPageStream = pageRenderer(React, appRequire("react-dom"), renderToReadableStream as never) as (
+  element: React.ReactNode,
+  init: Parameters<typeof renderToReadableStream>[1],
+  routeFile?: string,
+) => ReturnType<typeof renderToReadableStream>;
+// ...and what a page that hydrates is rendered with. The renderer is opt-in: BORGO_SSR=borgo gives it every page,
+// and BORGO_ENGINE=2 alone only the pages that export `hydrate = false`, which are its to render as server pages.
+// With neither, both names are react-dom/server itself
+const renderHydratedStream = rendererSwitches().hydrated ? renderPageStream : (renderToReadableStream as unknown as typeof renderPageStream);
+
+// set by serve() when BORGO_ENGINE=2 and the build agree: what the renderer is handed with a page that exports
+// `hydrate = false` (ssr-string/engine.js, layers)
+let islandLayers: { ref: (type: unknown) => string | undefined; plain: true } | undefined;
+
+// Around an island's component, inside its marker element. It draws nothing: it is where the renderer starts the
+// island's own id scope. `prefix` is the marker's data-borgo-iid, which the browser hands to hydrateRoot as
+// identifierPrefix, so useId in an island is the same on both sides and no two islands share an id
+function IslandScope({ children }: { prefix: string; children?: unknown }) {
+  return children as never;
+}
+
+// The createElement <Island> is given on the server, with BORGO_ENGINE=2. <Island> itself is in every bundle and
+// is not touched: it calls this once for its marker (a div with data-borgo-island) while it renders, which is
+// where a hook may be called, and useId there is unique in the document. Only while the renderer is in the
+// server layer of a page whose islands are roots of their own (`scoping`); anywhere else it is createElement
+function scopedIslandElement(React: typeof import("react"), scoping: () => boolean): typeof import("react").createElement {
+  const h = React.createElement as (...args: unknown[]) => unknown;
+  return ((type: unknown, props: Record<string, unknown> | null, ...children: unknown[]) => {
+    if (type !== "div" || props == null || typeof props["data-borgo-island"] !== "string" || !scoping()) return h(type, props, ...children);
+    const iid = React.useId().replace(/[^A-Za-z0-9]/g, "");
+    return h("div", { ...props, "data-borgo-iid": iid }, h(IslandScope, { prefix: iid }, ...children));
+  }) as never;
+}
 
 const RouteBoundary = makeRouteBoundary(React.Component as never, React.createElement);
 
@@ -122,7 +165,9 @@ function leftPath(from: string): string {
   }
 }
 
-function composeElement(route: Route, props: Record<string, unknown>) {
+// `held`: a server page with client components - where it stands between its layouts is written for the browser
+// (boundaries.ts, PageHolder)
+function composeElement(route: Route, props: Record<string, unknown>, held = false) {
   if (typeof route.module.default !== "function") {
     throw new Error(`pages/${route.file} must default-export a react component`);
   }
@@ -130,7 +175,8 @@ function composeElement(route: Route, props: Record<string, unknown>) {
   // the boundary the browser renders the page in, here too: one tree shape
   // on both sides. On the server it catches nothing - a page that throws
   // here is _500.tsx's
-  let element = React.createElement(RouteBoundary, { fallback: route.module.ErrorBoundary, resetOn: 0 }, React.createElement(route.module.default, page));
+  const drawn = React.createElement(route.module.default, page);
+  let element = React.createElement(RouteBoundary, { fallback: route.module.ErrorBoundary, resetOn: 0 }, held ? React.createElement(PageHolder, null, drawn) : drawn);
   for (let i = bare ? -1 : route.layouts.length - 1; i >= 0; i--) {
     const layout = route.layouts[i];
     if (typeof layout.default !== "function") {
@@ -610,7 +656,60 @@ export async function serve({
   const { islands } = (await import(islandsManifest)) as {
     islands: Record<string, import("react").ComponentType<any>>;
   };
-  registerIslands(islands, React.createElement);
+  // BORGO_ENGINE=2, and a build made with it (its islands read the scope the server writes): a page that is never
+  // hydrated as a whole is rendered as server components, each <Island> a root with an id scope of its own
+  if (rendererSwitches().islandScope && typeof (renderPageStream as { scoping?: unknown }).scoping === "function") {
+    if (readBuildIslandScope()) {
+      islandLayers = { ref: (type) => (type === IslandScope ? "island" : undefined), plain: true };
+    } else {
+      console.error("borgo: BORGO_ENGINE=2 needs a build made with it (its islands would hydrate under other ids); pages render as without it");
+    }
+  }
+  // ...and the "use client" modules its server components import are boundaries: what the build recorded of them
+  // (boundaries.ts). A page's table - which values are its client components - is made the first time the page is
+  // rendered, from the modules the page itself imported.
+  // By the build and by nothing else: a build made with BORGO_ENGINE=2 wrote the entries of these pages, and the
+  // pages have their boundaries whatever renders them - borgo's renderer, or react-dom/server under borgo dev,
+  // with BORGO_SSR=react, and for a page that renderer hands back (boundaries-react.ts). A build made without the
+  // variable left no index, and nothing below is reached
+  const boundaryPages = new Map<string, { entry: string; preload: string[]; table: () => Promise<WeakMap<object, BoundaryRef>> }>();
+  {
+    const index = readBoundaryIndex(".borgo");
+    if (Object.keys(index).length) {
+      const { boundaries } = (await import(pathToFileURL(join(process.cwd(), ".borgo/boundaries.gen.ts")).href)) as { boundaries: Record<string, () => Promise<unknown[]>> };
+      for (const [file, one] of Object.entries(index)) {
+        const load = boundaries[file];
+        if (!load) continue;
+        boundaryPages.set(file, {
+          entry: `${switches.assetOrigin}/assets/${one.entry}`,
+          preload: one.preload.map((name) => `${switches.assetOrigin}/assets/${name}`),
+          table: onceLoaded(() => load().then(referenceTable)),
+        });
+      }
+    }
+  }
+  // A client component that did not draw server children it was given: they were sent all the same. Counted for
+  // BORGO_SSR_STATS, and under borgo dev said once per component and page - the developer who wrote a gate as a
+  // client component reads it at the first request
+  const saidUndrawn = new Set<string>();
+  const undrawnOn = (file: string) => (component: string) => {
+    (renderPageStream as { note?: (key: string, what: string) => void }).note?.(file, "undrawn");
+    const key = `${file}\n${component}`;
+    if (!dev || saidUndrawn.has(key) || saidUndrawn.size >= 2048) return;
+    saidUndrawn.add(key);
+    console.error(undrawnNotice(component, file));
+  };
+  // A page with boundaries that react-dom/server rendered where borgo's renderer was asked for: the same page,
+  // whose boundaries the browser renders anew instead of hydrating. Said once per page and reason - not while
+  // the renderer loads, which is the first pages of every process - and not under borgo dev, where it is the rule
+  const saidHandedBack = new Set<string>();
+  const handedBack = (file: string, why: string) => {
+    const key = `${file}\n${why}`;
+    if (dev || why === "loading" || saidHandedBack.has(key) || saidHandedBack.size >= 2048) return;
+    saidHandedBack.add(key);
+    console.error(boundariesByReactNotice(file, why));
+  };
+  registerIslands(islands, islandLayers ? scopedIslandElement(React, () => (renderPageStream as unknown as { scoping: () => boolean }).scoping()) : React.createElement);
   registerCsrf({
     createElement: React.createElement,
     createContext: React.createContext,
@@ -791,7 +890,7 @@ export async function serve({
       : {}),
     // replaced per render below, the only place the page being rendered is known
     renderToStream: (element, init) =>
-      renderToReadableStream(element, init) as unknown as Promise<AsyncIterable<Uint8Array>>,
+      renderHydratedStream(element, init) as unknown as Promise<AsyncIterable<Uint8Array>>,
   };
   const renderPage = (
     req: Request,
@@ -804,8 +903,12 @@ export async function serve({
     // set when react's streaming onError fires: the caller that stores
     // shared copies must know the 200 it drained completed as a fallback
     failed?: { errored: boolean },
-  ) =>
-    renderDocument(
+  ) => {
+    // the boundaries of this document, in the order the renderer met them, after the token its markers carry:
+    // the n-th is <!--~b<n>.<token>-->, from 1
+    const bounded = route.module.hydrate === false ? boundaryPages.get(route.file) : undefined;
+    const records: (string | BoundaryRecord | 0)[] = [];
+    return renderDocument(
       req,
       route,
       params,
@@ -813,6 +916,10 @@ export async function serve({
       {
         ...renderOptions,
         sharedRender: shared,
+        // (a number alone is the place of a Suspense or a StrictMode of the server's: a page that drew no client
+        // component is sent no script and no entry)
+        // (nor is one whose only record is the one that says where the page stands)
+        ...(bounded ? { compose: (r: Route, p: Record<string, unknown>) => composeElement(r, p, r.module.hydrate === false), boundaries: () => (records.some((record) => Array.isArray(record) && !isPageHolder(record)) ? { records, entry: bounded.entry, preload: bounded.preload } : null) } : {}),
         ...(failed
           ? {
               onError: (error: unknown) => {
@@ -822,13 +929,55 @@ export async function serve({
               },
             }
           : {}),
-        renderToStream: async (element, init) =>
-          pageStream(await renderToReadableStream(element, init), pathNeedles, rendered(route.file)),
+        renderToStream: async (element, init) => {
+          // a page that is never hydrated, with BORGO_ENGINE=2: server components, its islands roots of their own
+          // (noClient: nothing in the browser could render a part the renderer refuses after the shell)
+          if (route.module.hydrate === false) {
+            let layers: Record<string, unknown> | undefined = islandLayers;
+            let handBack: ((why: string) => ReactBoundaries) | undefined;
+            if (bounded) {
+              // a client component of this page's table, met in the server layer: recorded with what crosses, and
+              // rendered with what the browser will read back. Anything else is a server component
+              const table = await bounded.table();
+              // (each call starts the records over: what a render that was given up had recorded is not sent)
+              // (elements: a server child crosses as an element the client component can read - count, map, clone,
+              // its type, key and props - and not as one opaque slot; the page's entry is built to make them)
+              const made = () => boundaryLayers(table, records, { undrawn: undrawnOn(route.file), page: { fallback: route.module.ErrorBoundary } }, { React });
+              // ...and when the page is react-dom/server's - the renderer is loading, off, or does not take the
+              // page - the same records and the same markers, from the tree itself
+              const apart = async (part: unknown, identifierPrefix: string) => {
+                const stream = await renderToReadableStream(part as React.ReactNode, { ...init, identifierPrefix, bootstrapScripts: undefined, bootstrapModules: undefined, bootstrapScriptContent: undefined });
+                await stream.allReady;
+                return new Response(stream).text();
+              };
+              // (<Island> as the app's own modules have it: the same module, which is how its registry is one)
+              const { Island } = await import("./index");
+              handBack = (why) => {
+                handedBack(route.file, why);
+                return reactBoundaries(React, element, made(), records, apart, (type) => type === Island);
+              };
+              if (!layers) {
+                // no renderer of borgo's for server pages in this process (borgo dev, BORGO_SSR=react, a start
+                // without BORGO_ENGINE=2 of a build made with it)
+                const page = handBack("BORGO_SSR=react");
+                return pageStream(page.body(await renderToReadableStream(page.element as React.ReactNode, { ...init, identifierPrefix: "b" })), pathNeedles, rendered(route.file));
+              }
+              // the first pages of a process are react-dom/server's while the renderer loads; a page with
+              // boundaries waits for it instead, once: it would be the same page, but with boundaries the browser
+              // renders anew, and a copy of it may be kept for long (page cache, export)
+              await (renderPageStream as unknown as { state: () => Promise<unknown> }).state();
+              layers = { ...layers, ...made() };
+            }
+            init = { ...init, noClient: true, ...(layers ? { layers } : {}), ...(handBack ? { handBack } : {}) } as typeof init;
+          }
+          return pageStream(await (route.module.hydrate === false ? renderPageStream : renderHydratedStream)(element, init, route.file), pathNeedles, rendered(route.file));
+        },
         redactText: (text) => redactLocalPathText(text, pathNeedles, rendered(route.file)),
       },
       extraProps,
       extraCookies,
     );
+  };
 
   // production only, like the asset index: dev rebuilds under stable names
   // and a cached page would fight the reload the dev channel just asked for.

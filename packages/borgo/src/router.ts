@@ -326,47 +326,9 @@ export type SlotModule = {
 // and useId agrees - that catches it, shows the page's ErrorBoundary export
 // or a plain notice, and leaves the layouts standing.
 
-type BoundaryProps = {
-  fallback?: ComponentType<{ error: unknown; reset: () => void }>;
-  // changes with each navigation: a page that failed is tried again when
-  // somebody goes somewhere, not kept failed for the life of the tab
-  resetOn: unknown;
-  report?: (error: unknown, info: unknown) => void;
-  children?: ReactNode;
-};
-
-export function makeRouteBoundary(
-  Component: new (props: BoundaryProps) => any,
-  createElement: (type: any, props?: any, ...children: any[]) => any,
-): ComponentType<BoundaryProps> {
-  return class RouteBoundary extends (Component as any) {
-    state: { error: unknown; failed: boolean } = { error: null, failed: false };
-    static getDerivedStateFromError(error: unknown) {
-      return { error, failed: true };
-    }
-    componentDidCatch(error: unknown, info: unknown) {
-      (this as any).props.report?.(error, info);
-    }
-    componentDidUpdate(previous: BoundaryProps) {
-      if (this.state.failed && previous.resetOn !== (this as any).props.resetOn) {
-        (this as any).setState({ error: null, failed: false });
-      }
-    }
-    render() {
-      const props = (this as any).props as BoundaryProps;
-      if (!this.state.failed) return props.children ?? null;
-      const reset = () => (this as any).setState({ error: null, failed: false });
-      if (props.fallback) return createElement(props.fallback, { error: this.state.error, reset });
-      return createElement(
-        "main",
-        { role: "alert", "data-borgo-error": "" },
-        createElement("h1", null, "This page stopped working"),
-        createElement("p", null, "Something on it failed while it was being shown. What you had typed elsewhere is untouched."),
-        createElement("button", { type: "button", onClick: () => location.reload() }, "Reload the page"),
-      );
-    }
-  } as unknown as ComponentType<BoundaryProps>;
-}
+// (in a module of its own, route-boundary.ts: the entry of a server page holds this boundary too, and is not to be
+// handed the rest of this file in a chunk it shares with the hydrated pages)
+export { makeRouteBoundary } from "./route-boundary";
 
 // Where the layouts' data rides: inside the page's props, under a key no
 // loader returns by accident. Everything that carries props already carries

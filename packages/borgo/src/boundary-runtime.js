@@ -1,0 +1,623 @@
+// The browser half of a server page's "use client" boundaries (BORGO_ENGINE=2). Its text is written into the
+// entry of each such page by the build (boundaries.ts, boundaryEntrySource), followed by that page's client
+// modules and one call of boot(): no module of its own, no request of its own.
+//
+// The server wrote, around each client component it rendered, <!--~b<n>.<token>--> ... <!--~/--> (<!--~c when
+// react-dom/server rendered the page: its record then says where it stands in the tree, see put), and in one script
+// self.__b = [token, [reference, props, slots] ...], the n-th for boundary n. The token is of this render and on
+// every marker that opens: a comment the app's own HTML holds does not have it, and is no marker.
+//
+// The page is ONE React tree: one root, hydrated on an object that holds nothing, and each boundary a portal of
+// that root into "the nodes between its two comments", hydrated where they stand. The HTML between boundaries is
+// never described to React. A server child the component was given (a slot) is where the server wrote it,
+// <!--~s<k>--> ... <!--~/-->, or, when the component did not draw it, after the boundary in
+// <!--~l<k>--><template>: React is told of its top nodes one by one and never looks inside them. A boundary among
+// those nodes is a portal drawn by that slot, so it is a child of the component around it in React's tree:
+// context, Suspense, error boundaries, Activity, StrictMode, transitions and events are React's own, with nothing
+// bridged. A Suspense a server component wrote is in the tree as well (<!--~r<n>--> around React's own two
+// comments, its content a slot, its fallback in <!--~f<n>--><template>), and so is a StrictMode (<!--~m<n>-->).
+//
+// Where each is drawn is its number's doing (Heap), so that the server knows the place of a boundary in the tree,
+// and with it the ids useId gives there, while it writes it.
+//
+// React hydrates the nodes of one boundary after another: it finds the next node by reading `nextSibling` of the
+// last, comments skipped - and it reads ahead, before the component that draws the next node has run. So from
+// the start, and until what they lead to is committed, the comments borgo wrote - never a node of the app's -
+// answer that with the node React is to come to next (lead).
+//
+// What it reads of React beyond its documented surface (react-dom 19.3.1, held by test/boundaries-dom.test.ts
+// and, in a browser, by e2e/boundaries-tree.e2e.ts):
+//  1. what a root or a portal reads of its container: nodeType, tagName, nodeName, namespaceURI, ownerDocument,
+//     parentNode, firstChild, appendChild, insertBefore, removeChild, addEventListener;
+//  2. that hydration walks on through a portal, and takes the next node from `nextSibling` of the last;
+//  3. that the children of a portal made while hydrating are placed in the commit (insertBefore of a node that
+//     is already there): answered by doing nothing;
+//  4. that an event is handled by the listener of the innermost container around its target, from which React
+//     walks its own tree, portals included, to the root.
+import { Component, Fragment, StrictMode, Suspense, createElement as h, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { createPortal } from "react-dom";
+import { createRoot, hydrateRoot } from "react-dom/client";
+
+const EMPTY = { __html: "" };
+const heard = {};
+const slots = {};
+// tops: what stands in no slot. anew: react-dom/server rendered the page and did not say where its boundaries stand
+let table, wrap, tops, anew, Stopped, told;
+// What really comes after a node, and before it, what it is in, what kind it is, what it holds first, its name:
+// read through the getters every node has, never as a property of the node. A <form> answers form[name] with its
+// control of that name, before anything of its own - and the name of a control is data (name="parentNode",
+// name="nextSibling"). For the same reason nothing of the runtime's is kept on an element: its marks are on the
+// comments it reads, and which boundary a node belongs to is in `owns`
+const real = (name, of = Node) => Object.getOwnPropertyDescriptor(of.prototype, name).get;
+const sib = real("nextSibling");
+const before = real("previousSibling");
+const up = real("parentNode");
+const kind = real("nodeType");
+const attr = Element.prototype.getAttribute;
+const head = real("firstChild");
+const named = real("localName", Element);
+const tagName = real("tagName", Element);
+const space = real("namespaceURI", Element);
+const holds = Node.prototype.contains;
+const owns = new WeakMap();
+// The comment `c` answers `nextSibling` with `to`, for as long as `hops` keeps it (unlead) - and only while what
+// stood before it stands there still: React asks the same of a comment when it takes away a Suspense it gave up
+// hydrating, node by node from the first, and is then told the truth
+const hop = (hops, c, to) => {
+  const was = before.call(c);
+  Object.defineProperty(c, "nextSibling", { configurable: true, get: () => (before.call(c) === was ? to : sib.call(c)) });
+  hops.push(c);
+};
+function unlead(hops) {
+  for (const c of hops.splice(0)) delete c.nextSibling;
+}
+// While React hydrates: after the comment `from` it comes to each of `list` in turn - to the first node inside
+// its two comments - and then to what really came after `from`
+function lead(hops, from, list) {
+  const last = sib.call(from);
+  for (const s of list) {
+    hop(hops, from, sib.call(s));
+    from = s.$e;
+  }
+  if (list[0]) hop(hops, from, last);
+}
+// The server's nodes of a slot, as React is told of them when it hydrates: each top node by its name and nothing
+// of what it holds. The boundaries that stand directly among them are drawn after them (Heap), so React is led
+// past each here, and from the slot's last comment to every boundary of the slot in turn
+function adopt(m) {
+  const out = (m.a = []);
+  const inside = order(m.q);
+  const last = m.n.length - 1;
+  for (let i = 1; i < last; i++) {
+    const n = m.n[i];
+    const is = kind.call(n);
+    if (is === 8) {
+      if (inside.includes(n)) {
+        hop(m.l, n, sib.call(n.$e));
+        i = m.n.indexOf(n.$e);
+      }
+    } else if (is !== 1) out.push(n.data);
+    else {
+      const tag = named.call(n);
+      const p = { key: i, suppressHydrationWarning: true };
+      if (tag === "input") { p.defaultValue = n.getAttribute("value") ?? undefined; p.defaultChecked = n.defaultChecked; }
+      else if (tag === "textarea") p.defaultValue = n.defaultValue;
+      // (asked of the node itself: a form that answers with a control of that name holds that control)
+      else if (n.firstChild) p.dangerouslySetInnerHTML = EMPTY;
+      // (an option is asked for its value where its text is not React's to read: the one it has)
+      if (tag === "option") p.value = n.value;
+      // where it stands, never lifted into the head
+      if (tag === "title" || tag === "meta") p.itemProp = "";
+      out.push(h(tag, p));
+    }
+  }
+  lead(m.l, m.n[last], inside);
+}
+
+// Where a boundary is drawn in React's tree: under the lists of children React passed on its way to it, each as
+// long as it was and the boundary's branch at its place in it (`p`: {n: how long, [i]: the branch there, s: the
+// boundary itself}) - which is all that useId reads of a place, on the server and here.
+//
+// Under borgo's renderer the place of boundary n is n's doing alone, whatever else the document holds and in
+// whatever order its parts were written - the server knows the place, and with it the ids useId gives there -
+// AND the boundaries are drawn in the order of their numbers, which is the order the server came to them: React
+// mounts them, and runs their effects, in the order it would in one tree. The numbers are in rows - 1; 2 and 3;
+// 4 to 7; each twice the one before - one after the other (a list of two: the row, then the rows after it), and a
+// row is halved (a list of two) until one number is left (engine.js, intoHeap, counts the same lists).
+//
+// A document react-dom/server wrote says the place itself: React rendered the page as one tree, and the ids it
+// gave are those of each boundary's place in it (boundaries-react.ts, WHERE). The record carries the lists
+// ("4.2.3.1": the third of four, then the second of three), and they are in the order of the document.
+const where = (k) => {
+  const r = (self.__b || 0)[k];
+  return typeof r === "string" ? r : r && r[4];
+};
+function put(t, s) {
+  let a = where(s.$k);
+  const n = +s.$k;
+  if (a) a = a.split(".");
+  else {
+    a = [];
+    let b = 1;
+    for (; b * 2 <= n; b *= 2) a.push(2, 1);
+    for (a.push(2, 0); b > 1; ) a.push(2, n & (b /= 2) ? 1 : 0);
+  }
+  let x = (t.p ||= {});
+  for (let i = 0; i < a.length; i += 2) {
+    x.n = +a[i];
+    x = x[+a[i + 1]] ||= {};
+  }
+  x.s = s;
+}
+// ...in the order React comes to them; a StrictMode the server wrote is what it holds
+function order(t, out = [], x = t.p) {
+  if (!x) return out;
+  if (x.s) x.s.$t ? order(x.s.$t, out) : out.push(x.s);
+  else for (let i = 0; i < x.n; i++) x[i] && order(t, out, x[i]);
+  return out;
+}
+// ...and drawn: nothing where nothing of ours stands
+function Heap({ t, x = t.p }) {
+  if (!x) return null;
+  if (x.s) return x.s.$t ? (x.s.data[1] === "m" ? h(StrictMode, null, h(Heap, { t: x.s.$t })) : h(InPage, { s: x.s })) : h(B, { s: x.s });
+  const list = [];
+  for (let i = 0; i < x.n; i++) list.push(x[i] ? h(Heap, { key: i, t, x: x[i] }) : false);
+  return h(Fragment, null, list);
+}
+
+// The container of a boundary: the nodes between s and e. `hydrating`: they are the server's and React takes
+// them as they are; otherwise React makes its own, which wait in a fragment until the layout of the commit
+// (placed) - by then the two comments are where they belong, and what stood between them goes
+function box(s, e, hydrating) {
+  let made = hydrating ? 0 : document.createDocumentFragment();
+  // (what the element the boundary stands in says of itself; a template's content, where it waits in one, nothing)
+  const of = (get, none) => e.parentNode && (kind.call(e.parentNode) === 1 ? get.call(e.parentNode) : none);
+  const f = {
+    nodeType: 1,
+    ownerDocument: document,
+    L: {},
+    get parentNode() { return e.parentNode; },
+    // (never a name whose element React clears by walking its siblings to the end)
+    get tagName() { const name = of(tagName, "#") || "DIV"; return /^(HTML|HEAD|BODY)$/.test(name) ? "DIV" : name; },
+    get nodeName() { return f.tagName; },
+    get namespaceURI() { return of(space) || document.body.namespaceURI; },
+    appendChild(n) { return f.insertBefore(n); },
+    insertBefore(n, before) {
+      // (a node the boundary hydrated is where it belongs: moving it would cost it its focus)
+      if (hydrating && up.call(n) === e.parentNode) return n;
+      owns.set(n, f);
+      return before ? up.call(before).insertBefore(n, before) : made ? made.appendChild(n) : e.parentNode.insertBefore(n, e);
+    },
+    // (a node that went with the server children it stood among is gone already)
+    removeChild(n) { n.remove(); },
+    // every container asks for the same listeners: one real listener per event, on the document. The innermost
+    // boundary around the target hears it, and React takes it from there to every component above, in this
+    // boundary or around it. (Twice where hearing it made React hydrate, there and then, the Suspense the target
+    // waited in: the boundary the target is in was not there before, and React leaves the event to it)
+    addEventListener(type, listener, options) {
+      const key = type + (options === true || (options && options.capture) ? 1 : 0);
+      f.L[key] = listener;
+      heard[key] ||= (document.addEventListener(type, (event) => {
+        const first = around(event.target);
+        const then = first && (first.L[key]?.(event), around(event.target));
+        if (then !== first) then.L[key]?.(event);
+      }, options), 1);
+    },
+    removeEventListener() {},
+    // the boundary's first commit: its nodes are its own from here on (not before: a render may be thrown away).
+    // Not a node of a boundary that stands directly among them and was committed first: what is this one's is what
+    // was nobody's, or of the boundary this one stands directly in (its comment says which). React hands an event
+    // to the innermost container, and lets go of one that comes to a container further out
+    placed() {
+      if (made) {
+        for (let n; (n = sib.call(s)) && n !== e; ) n.remove();
+        e.before(made);
+      } else for (let n = sib.call(s); n && n !== e; n = sib.call(n)) if (!owns.get(n) || owns.get(n) === owns.get(s)) owns.set(n, f);
+      made = hydrating = 0;
+    },
+  };
+  return f;
+}
+
+// the innermost boundary a node stands in
+function around(n) {
+  for (; n; n = up.call(n)) if (owns.get(n)) return owns.get(n);
+}
+
+const idle = () => () => {};
+// 1 while React takes the server's nodes as they are, 0 when it makes the nodes itself
+const useHydrating = () => useSyncExternalStore(idle, () => 0, () => 1);
+
+// A boundary, where it stands in React's tree
+function B({ s }) {
+  const hydrating = useHydrating();
+  const [b] = useState(() => box(s, s.$e, hydrating));
+  useLayoutEffect(b.placed, []);
+  return createPortal((s.$l ||= element(s)), b);
+}
+
+// A server child may be drawn in more than one place ({children}{children}, a trigger and its popup): each place
+// has nodes of its own and boundaries of its own, as each is a tree of its own under React. The server wrote the
+// child once per place it saw drawn, and scan kept them in that order (`x`, after the first); the places take them
+// in the order React comes to them, one that left gives its nodes to the next that comes (c: a place holds it),
+// and a place the server wrote nothing for is given a copy of the first one's nodes, the client components in it
+// new ones. (u: taken in this run of React's - a render that was thrown away took nothing, and is known by its
+// run being over; the two a component draws in one render are known apart by being in one run)
+let run = 0;
+let running;
+function place(k) {
+  const f = slots[k] || (slots[k] = { n: [], q: {}, l: [] });
+  running ||= (queueMicrotask(() => void (run++, (running = 0))), 1);
+  for (const p of [f, ...(f.x || [])]) if (!p.c && p.u !== run) return (p.u = run), p;
+  const p = { n: [document.createComment(""), ...(f.t ? [...f.t.content.childNodes] : f.n.slice(1, -1)).map((n) => n.cloneNode(true)), document.createComment("")], q: {}, l: [], h: 1, u: run };
+  const all = document.createDocumentFragment();
+  all.append(...p.n);
+  scan(all, p.q);
+  (f.x ||= []).push(p);
+  return p;
+}
+
+// a server child, where the client component draws it
+function Slot({ k }) {
+  const at = useRef();
+  const m = (at.current ||= place(k));
+  const hydrating = useHydrating();
+  const [adopted] = useState(() => {
+    if (m.t) {
+      // not drawn by the server: its nodes wait in a template, and are put in place when it is shown
+      m.n = [document.createComment(""), ...m.t.content.childNodes, document.createComment("")];
+      // (i: an island among them was not in the document when the islands' entry looked for its own)
+      m.t = 0;
+      m.i = 1;
+    }
+    // hydrated: the server's nodes are described (adopt). Shown later, or again, or by a render that is not a
+    // hydration: they are moved, not described, and lead nowhere
+    if (!m.h && hydrating && m.a) return m.a;
+    unlead(m.l);
+  });
+  useLayoutEffect(() => {
+    unlead(m.l);
+    m.h = m.c = 1;
+    // when it is taken away, what stands between its two comments now is what is shown the next time
+    return () => {
+      m.c = 0;
+      const n = [];
+      for (let x = m.n[0]; x; x = x === m.n[m.n.length - 1] ? 0 : sib.call(x)) n.push(x);
+      m.n = n;
+    };
+  }, []);
+  // the same nodes, in front of one marker React owns; then the boundaries among them, each a portal drawn from
+  // here. Always two, so that the place of those boundaries in React's tree is the same whatever the nodes are.
+  // Nodes that stand directly in the boundary around - where the template does - answer events as its own do
+  // (the first time what waited in a template is in the document, the islands' entry of the page, where an app has
+  // islands, is asked to look for its own again: self.__bi, which that entry leaves - boundaries.ts,
+  // islandsShownLater. In a try: an element of the app's own HTML with that id is what a browser answers by that
+  // name while no entry has set it, and a call that throws here would take the page's tree with it)
+  return h(Fragment, null, adopted || h("template", { ref: (t) => { if (t) { for (const n of m.n) owns.set(n, owns.get(t)); t.before(...m.n); if (m.i) try { m.i = self.__bi?.(); } catch {} } else for (const n of m.n) n.remove(); } }), m.q.p && h(Heap, { t: m.q }));
+}
+
+// <elements>
+import { __CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE as internals } from "react";
+// A server child that crossed as an element (boundaries.ts, describer): what the server wrote of it, as the React
+// element the component is given - a host element with its own props, a client component of the page's table, a
+// Fragment, a Suspense, a list - and where the description stops, a slot. The component reads it as it reads any
+// child: Children, cloneElement, its type, its key, its props. A text is a text and nothing else: only a list the
+// server made is read as a description, and of it only a tag that is a string is a host element.
+// (`made`: what the server wrote is no list a component made while rendering, and React's development build is
+// not to ask it for keys)
+const made = (e) => {
+  if (e && e._store) e._store.validated = 1;
+  return e;
+};
+// (key: of the element it stands for - a string, or none; one that is named in a record's list of slots, its number)
+const aSlot = (k, key) => h(Slot, key === void 0 ? { key: k, k } : typeof key === "string" ? { key, k } : { k });
+function fill(props, places, make) {
+  // (each: what stands there, then the way to it)
+  for (const e of places || []) {
+    let o = props;
+    let i = 1;
+    for (; i < e.length - 1; i++) o = o[e[i]];
+    o[e[i]] = made(make(e[0]));
+  }
+  return props;
+}
+// (`s`: what the server wrote beside a slot, read with the slot's nodes - see late)
+function build(d, s) {
+  if (!d || !d.pop) return d;
+  const [t, a, b, c] = d;
+  if (!t) return a.map((x) => made(build(x, s)));
+  // nothing there, in a list (5); a Set (6); what is gone through once (7); a Map (10); any other that is gone
+  // through, as often as it is asked (11)
+  if (t === 5) return;
+  // a number JSON has no word for, by its name
+  if (t === 12) return +a;
+  if (t > 5 && t !== 8 && t !== 9) {
+    const l = a.map((x) => build(x));
+    return t < 7 ? new Set(l) : t < 8 ? l.values() : t < 11 ? new Map(l) : { [Symbol.iterator]: () => l.values() };
+  }
+  if (t === 2) return aSlot(a, b || 0);
+  const p = typeof a === "string" ? { key: a } : {};
+  if (t === 1) return d.length < 3 ? h(Fragment, p) : h(Fragment, p, build(b, s));
+  if (t === 4) return h(Suspense, Object.assign(p, { fallback: build(b) }), build(c));
+  if (t === 3) {
+    const type = b.pop ? (table[b[0]] || 0)[b[1]] : table[b];
+    return type ? h(reads(type), Object.assign(fill(fill(c || {}, d[4], aSlot), d[5], build), p)) : null;
+  }
+  // beside a slot: the next element among the nodes, or the next client component, is the one meant
+  const n = s && comes(s.n, s.e);
+  // (the node there is to be the one that was written: an element of that tag, or for [8] any one node. Where a
+  // parser moved the nodes, or something changed them since, it is not - and the read gives up: see late)
+  // (but a title, a meta or a link may be gone from there: react-dom/server lifts them into the head. What was
+  // written of one is all of it, and no node is taken for it)
+  const is = n && (t === 8 || (kind.call(n) === 1 && named.call(n) === t));
+  if (s && !is && !/^(title|meta|link)$/.test(t)) throw 0;
+  if (is) s.n = past(n);
+  if (t === 8) {
+    const e = ofNode(n);
+    return a ? h(e.type, { ...e.props, key: a }) : e;
+  }
+  if (typeof t !== "string") return null;
+  Object.assign(p, b);
+  if (d.length < 4) return h(t, p);
+  if (s) return (c || 0)[0] === 9 ? holding(t, p, every(is && head.call(n))) : h(t, p, level(c, is && head.call(n)));
+  // what it holds is a slot, and may be looked into
+  return (c || 0)[0] === 2 && d[4] !== 0 && !c[2] ? late(h(t, p), aSlot(c[1], 0), c[1], d[4]) : h(t, p, build(c));
+}
+
+// A component that looks into a slot for the first time here, and not while the server rendered it (after a
+// click: `child.props.children`), is given what React would hand it: elements, made now of the slot's own nodes -
+// a tag, the attributes that are a string in both (FROM), its texts, a client component by its record - and of
+// what the server wrote beside the slot for what the nodes do not say (boundaries.ts, sidecar: a key, a prop that
+// is no such attribute, a number, a place that holds nothing). React's own reading, while it renders the element,
+// is given the slot, and places the server's nodes as it always did: it is told apart by React being at work on
+// a render (A) and having out the hooks it has between components, which are all one function that throws.
+// A class has no hooks out while it renders: a client component of the page that is a class says so itself, its
+// render wrapped once (reads). One that is not a client component of the page - a class one of them draws, and
+// hands its children on to - is not known, and what it reads late in its render is the slot.
+// NOTHING OF THE NODES BECOMES MORE THAN A TEXT: a tag's name, the value of an attribute on the list, a text. A
+// node is never a component, a ref, a function or dangerouslySetInnerHTML - those come from the server's script
+// (a record, the sidecar) or from nowhere, whatever a script or an extension made of the document since.
+// NOR IS A NODE EVER MADE INTO one of the tags that do something by being there (NEVER): the server writes each
+// of those beside the slot, and one that is only among the nodes was put there by something else.
+// AND THE READ GIVES UP, and the component is handed the slot as before, where the nodes are not what the server
+// wrote beside them: an element of another tag, one missing, one too many (a parser moved them - a <div> in a <p> -
+// or something changed them). Never a prop the server wrote on an element that holds another node's text.
+let inClass = 0;
+const reads = (type) => {
+  const p = type && type.prototype;
+  const render = p && p.isReactComponent && p.render;
+  if (render && !render.$)
+    (p.render = function () {
+      inClass++;
+      try {
+        return render.call(this);
+      } finally {
+        inClass--;
+      }
+    }).$ = 1;
+  return type;
+};
+const FROM = /^(class|id|title|lang|dir|role|(data|aria)-[a-z0-9-]+)$/;
+const NEVER = /^(script|style|iframe|object|embed|base|meta|link|form)$/;
+// one level of what was written beside a slot, with its nodes: all of them, and none left over
+const level = (w, n, e) => {
+  const s = { n, e };
+  const out = build(w, s);
+  if (comes(s.n, e)) throw 0;
+  return out;
+};
+const attributes = real("attributes", Element);
+const comes = (n, end) => {
+  for (; n && n !== end; n = sib.call(n)) if (kind.call(n) === 1 || marked(n)) return n;
+};
+// (a mark is a comment's: never what an element answers by that name)
+const marked = (n) => kind.call(n) === 8 && n.$l;
+const past = (n) => sib.call((kind.call(n) === 8 && n.$e) || n);
+// (an element that holds nothing has no `children` at all)
+const holding = (t, p, c) => (c === void 0 ? h(t, p) : h(t, p, c));
+// one node: an element, or the client component a marker opens
+function ofNode(n) {
+  if (kind.call(n) !== 1) return n.$l;
+  const p = {};
+  if (NEVER.test(named.call(n))) throw 0;
+  for (const a of attributes.call(n)) if (FROM.test(a.name)) p[a.name === "class" ? "className" : a.name] = a.value;
+  return holding(named.call(n), p, every(head.call(n)));
+}
+// all of them, from n: one, a list, or nothing (a text a parser cut in two is one text)
+function every(n, end) {
+  const out = [];
+  for (let text = 0; n && n !== end; n = past(n)) {
+    if (kind.call(n) === 3) text ? (out[out.length - 1] += n.data) : n.data && (text = out.push(n.data));
+    else if (kind.call(n) === 1 || marked(n)) text = void out.push(made(ofNode(n)));
+  }
+  return out.length > 1 ? out : out[0];
+}
+function late(e, stand, k, w) {
+  let got;
+  const children = {
+    enumerable: true,
+    get() {
+      if (got) return got[0];
+      const f = slots[k];
+      if (!internals || !f || (!inClass && internals.A && internals.H.useState === internals.H.useEffect)) return stand;
+      const first = f.t ? f.t.content.firstChild : f.n[1];
+      const end = f.t ? null : f.n[f.n.length - 1];
+      try {
+        got = [w ? level(w[0], first, end) : every(first, end)];
+      } catch {
+        got = [stand];
+      }
+      return got[0];
+    },
+  };
+  // (React's production build leaves an element's props open, and the element is as it made it; its development
+  // build freezes both, and the element is made again around props of its own)
+  if (!Object.isFrozen(e.props)) return Object.defineProperty(e.props, "children", children), e;
+  return Object.create(Object.getPrototypeOf(e), { ...Object.getOwnPropertyDescriptors(e), props: { value: Object.defineProperty({ ...e.props }, "children", children), enumerable: true } });
+}
+// </elements>
+
+// What a marker opens, as an element: a Suspense the server wrote, around its content and with its fallback; or
+// what the server recorded of a boundary - nothing for a marker without a record, or with a component the page's
+// entry does not have
+function element(s) {
+  const k = s.$k;
+  if (s.data[1] === "r") return h(Suspense, { fallback: h(Slot, { k: "f" + k }) }, h(Slot, { k: s.$s }));
+  // (k is a number and nothing else, whatever wrote the marker: never a property of the list)
+  const record = self.__b[k];
+  if (!Array.isArray(record)) return;
+  const ref = record[0];
+  const type = ref.pop ? (table[ref[0]] || 0)[ref[1]] : table[ref];
+  if (!type) return;
+  const props = record[1] || {};
+  for (const [k, ...path] of record[2] || []) {
+    let o = props;
+    while (path.length > 1) o = o[path.shift()];
+    o[path[0]] = h(Slot, { key: k, k });
+  }
+  // <elements>
+  fill(props, record[3], build);
+  reads(type);
+  // </elements>
+  return wrap(h(type, props));
+}
+
+// (a record that cannot be read costs its own boundary, which stays the server's markup, and not the page: the
+// error is the window's, as one thrown by any script is - the console says it, and whatever listens there hears it)
+function tried(s) {
+  try {
+    return element(s);
+  } catch (e) {
+    reportError(e);
+  }
+}
+
+// The markers under `root`, in the order of the document, and under the template of every slot the server did not
+// see drawn. Every slot is remembered, and what stands in each holder - a slot, a StrictMode, the page (`q`, or
+// that template's slot) - is put in its heap
+function scan(root, q) {
+  const walker = document.createTreeWalker(root, 128);
+  const open = [];
+  for (let c; (c = walker.nextNode()); ) {
+    const d = c.data;
+    if (d[0] !== "~") continue;
+    // what was opened under a parent this comment is not in is over (its closing comment was moved by a parser)
+    while (open.length && !holds.call(up.call(open[open.length - 1]), c)) open.pop();
+    if (d[1] !== "/") {
+      // a marker is a letter the server writes, a number, the render's token and nothing else: any other comment
+      // is the app's own (the number is all digits, so never a name every object has: slots[k])
+      const [, x, k, t] = /^~([bcslrfmp])(\d+)\.(.+)$/.exec(d) || "";
+      if (!t || t !== (self.__b || 0)[0]) continue;
+      c.$k = k;
+      // (a boundary react-dom/server wrote, and no word of where it stands: nothing of the document is hydrated)
+      if (x === "c" && !where(k)) anew = 1;
+      if (x === "l" || x === "f") {
+        const t = c.nextSibling;
+        const key = x === "f" ? x + k : k;
+        if (!slots[key] && t && t.content) scan(t.content, (slots[key] = { t, q: {}, l: [] }).q);
+      } else open.push(c);
+    } else {
+      // the server writes the two comments of a pair under one parent: any other closing comment closes nothing
+      const s = open[open.length - 1];
+      if (!s || s.parentNode !== c.parentNode) continue;
+      open.pop();
+      const o = open[open.length - 1];
+      const x = s.data[1];
+      if (x === "s") {
+        const n = [];
+        for (let y = s; y !== c; y = sib.call(y)) n.push(y);
+        n.push(c);
+        const p = { n, q: s.$t || {}, l: [] };
+        // (the first place it is drawn in, or one more)
+        if (slots[s.$k]) (slots[s.$k].x ||= []).push(p);
+        else slots[s.$k] = p;
+        // the content of a Suspense the server wrote
+        if (o && o.data[1] === "r") o.$s ??= s.$k;
+      } else if (!s.$e) {
+        s.$e = c;
+        // (what cannot be drawn is in no heap, and stays the server's markup; neither is a Suspense that holds no
+        // boundary and stands among nodes React is never told of)
+        if (x === "m" || x === "p" ? s.$t : x === "r" ? s.$s && (o || slots[s.$s].q.p) : (s.$l = tried(s))) put(o ? (o.$t ||= {}) : q, s);
+      }
+    }
+  }
+}
+
+// The page between its layouts (boundaries.ts, PageHolder: `s`, the first of its two comments). The client
+// components of the page are drawn in the boundary a hydrated page is rendered in (Stopped: makeRouteBoundary), so
+// an error no error boundary of the app caught, thrown by one of them, is caught as it is on a hydrated page: the
+// page's ErrorBoundary export, or the plain notice, is drawn where the page stood (Fallen), the layouts and their
+// client components stay as they are, and the app's onClientError is told.
+function InPage({ s }) {
+  // (its record: [-1, [the reference of the page's ErrorBoundary export]], the reference read as a component's is)
+  const f = (self.__b[s.$k] || 0)[1];
+  const b = f && f[0];
+  return h(Stopped || Fragment, Stopped && { s, fallback: (f && (b.pop ? (table[b[0]] || 0)[b[1]] : table[b])) || void 0, report: told }, h(Heap, { t: s.$t }));
+}
+// What is shown in the page's stead, between the page's two comments. What stood there - the server's markup, and
+// what the page's client components drew - goes when the first node of it is put there: in the commit that takes
+// the page's components away and before any effect of that commit, as React replaces a hydrated page
+function Fallen({ s, children }) {
+  const [b] = useState(() => {
+    const b = box(s, s.$e);
+    const put = b.insertBefore;
+    b.insertBefore = (n, before) => (b.placed(), put(n, before));
+    return b;
+  });
+  return createPortal(children, b);
+}
+
+const led = [];
+let root;
+function Page() {
+  // (what it returns: React takes this tree away for one reason only, an error nothing caught - not an error
+  // boundary of the app, not the page's own boundary above: one thrown by a client component of a layout. What
+  // the server components wrote goes with the client components, from the element the page is the content of,
+  // and in its place is the plain notice, see boot)
+  useLayoutEffect(() => (unlead(led), () => void (root.textContent = "")), []);
+  return h(Heap, { t: tops });
+}
+
+// `stopped`: makeRouteBoundary of router.ts, the boundary a hydrated page of the app is rendered in - an error no
+// error boundary of the app caught is caught by it here too, and what a hydrated page shows then (the page's
+// ErrorBoundary export, or the notice "This page stopped working" with the button that loads the page again) is
+// drawn where the page was. `report`: told of that error (the app's onClientError; borgo dev: the overlay).
+// Without `stopped` the page is left empty, as under bare React
+export function boot(components, wrapped = (element) => element, stopped, report) {
+  table = components;
+  wrap = wrapped;
+  tops = {};
+  anew = 0;
+  told = report;
+  scan(document, tops);
+  if (!tops.p) return;
+  // The element the page is the content of: the outermost one with that id AROUND the first client component the
+  // runtime found by its own marker - never whatever element of the document answers to the id, which data may be
+  root = document.body;
+  // (asked of the element's attributes, not of the element: a form answers `id` with its control of that name)
+  for (let n = up.call(order(tops)[0]); n && kind.call(n) === 1; n = up.call(n)) if (attr.call(n, "id") === "root") root = n;
+  Stopped = stopped && stopped(Component, h, (shown, me) => h(Fallen, { s: me.props.s }, shown), () => location.reload());
+  // the root's own container: nothing is in it but the way to the first boundary
+  const first = document.createComment("");
+  const nothing = () => {};
+  const container = { nodeType: 1, tagName: "DIV", nodeName: "DIV", namespaceURI: document.body.namespaceURI, ownerDocument: document, parentNode: null, firstChild: first, addEventListener: nothing, removeEventListener: nothing };
+  const options = { identifierPrefix: "b" };
+  const all = stopped ? h(stopped(Component, h, (notice) => createPortal(notice, root)), { report: told }, h(Page)) : h(Page);
+  if (anew) createRoot(container, options).render(all);
+  else {
+    lead(led, first, order(tops));
+    // (a slot in a template, or in one, is not in the document: it is never hydrated)
+    for (const k in slots) for (const p of [slots[k], ...(slots[k].x || [])]) if (p.n && p.n[0].isConnected) adopt(p);
+    hydrateRoot(container, all, options);
+  }
+}
+
+// for a test that loads one document after another into one runtime; an entry has one document and never calls it
+let heardBy;
+export function forget() {
+  for (const k in slots) delete slots[k];
+  // (the listeners are the document's: a new document has none)
+  if (heardBy !== document) for (const k in heard) delete heard[k];
+  heardBy = document;
+  unlead(led);
+}

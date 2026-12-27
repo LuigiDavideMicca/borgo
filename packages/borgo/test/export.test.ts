@@ -30,6 +30,7 @@ import {
   removeScratchBin,
   requestResidue,
   sameButCase,
+  shipsNoScript,
   unsafeParamReason,
   writeSiteFiles,
 } from "../src/export";
@@ -294,6 +295,21 @@ describe("requestResidue", () => {
   // of hydration produces a document with no inline script at all
   test("a zero-js document has nothing to strip", () => {
     expect(requestResidue(doc("<p>static</p>", ""))).toEqual([]);
+  });
+});
+
+describe("what an export says of a hydrate = false page", () => {
+  const page = (tail: string) => `<!doctype html><html><head><link rel="stylesheet" href="/assets/style-1.css"></head><body><div id="root"><main>x</main></div>${tail}</body></html>`;
+  test("zero js only when the document names no script of the build: not with islands, an entry of client/, or \"use client\" boundaries", async () => {
+    const { boundaryTail } = await import("../src/util");
+    expect(shipsNoScript(page(""))).toBe(true);
+    expect(shipsNoScript(page('<script type="module" src="/assets/islands-client-p5d0n9ga.js"></script>'))).toBe(false);
+    expect(shipsNoScript(page('<script type="module" src="https://cdn.example/assets/islands-client-p5d0n9ga.js"></script>'))).toBe(false);
+    expect(shipsNoScript(page('<script type="module" src="/assets/widgets-1.js" data-borgo-entry="widgets"></script>'))).toBe(false);
+    // the end of a server page with boundaries, as the server writes it: built apart, with the pages' bundle, from another origin
+    for (const entry of ["/assets/b-index-aaaa1111.js", "https://cdn.example/assets/b-blog-slug-bbbb2222.js"]) {
+      expect(shipsNoScript(page(boundaryTail({ records: ["k3x9k3x9", [0]], entry, preload: ["/assets/client-react222.js"] }, "")))).toBe(false);
+    }
   });
 });
 

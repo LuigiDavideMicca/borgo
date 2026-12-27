@@ -758,3 +758,52 @@ describe.skipIf(!hasGo)("an app in the shape of 1.7", () => {
     await expect(upgrade(root, { to: "2.0.0" })).rejects.toThrow("not the root of a borgo app");
   });
 });
+
+describe("2.0/renderer", () => {
+  const CLEAN = PACKAGE_17.replace('"dev": "BORGO_CSRF=1 borgo dev --tailwind"', '"dev": "borgo dev"').replace("borgo build --tailwind", "borgo build").replace(" --tailwind --front-only", "");
+  test("BORGO_SSR=string is respelled borgo where a command can; an install without optional dependencies, a render that writes to its module and a test of a page's chunks are a person's", async () => {
+    const root = app("renderer", {
+      "package.json": CLEAN.replace('"start": "borgo start"', '"start": "BORGO_SSR=string borgo start"'),
+      "go.mod": GOMOD_17,
+      ".env": "PORT=3000\nBORGO_SSR=string\n",
+      ".env.production": 'export BORGO_SSR="string"\r\nA=1\r\n',
+      "Dockerfile": "FROM oven/bun:1.5\nENV BORGO_SSR=string\nRUN bun install --production --omit=optional\nRUN bun install --production\n",
+      "compose.yml": "services:\n  web:\n    environment:\n      BORGO_SSR: string\n      BORGO_SSR_STATS: /tmp/r\n      - BORGO_SSR=react\n",
+      "pages/index.tsx": "let renders = 0;\nlet label = \"a\";\nconst fixed = 1;\nexport default function Page() {\n  renders++;\n  return <p>{renders}{label}{fixed}</p>;\n}\n",
+      "pages/about.tsx": "let cached: string | null = null;\nexport async function loader() {\n  cached ??= \"x\";\n  return { cached };\n}\nexport default function About() {\n  const same = cached === null;\n  return <p>{String(same)}</p>;\n}\n",
+      "e2e/stream.e2e.ts": 'const res = await fetch("/");\n// text/html\nconst reader = res.body!.getReader();\n',
+      "e2e/sse.e2e.ts": 'const reader = (await fetch("/api/events")).body!.getReader();\n',
+    });
+    expect(read(root, "package.json")).toContain("BORGO_SSR=string borgo start");
+    const dry = await upgrade(root, { to: "2.0.0" });
+    const mine = (report: typeof dry) => report.steps.filter((s) => s.id === "2.0/renderer").flatMap((s) => s.findings.map((f) => `${f.kind} ${f.file}:${f.line}`));
+    expect(mine(dry)).toEqual([
+      "rewrite .env:2",
+      "rewrite .env.production:1",
+      "manual Dockerfile:2",
+      "manual Dockerfile:3",
+      "manual compose.yml:4",
+      "confirm e2e/stream.e2e.ts:3",
+      "rewrite package.json:8",
+      "confirm pages/about.tsx:3",
+      "confirm pages/index.tsx:5",
+    ]);
+    const wrote = await upgrade(root, { to: "2.0.0", write: true });
+    expect(read(root, "package.json")).toContain('"start": "BORGO_SSR=borgo borgo start"');
+    expect(read(root, ".env")).toBe("PORT=3000\nBORGO_SSR=borgo\n");
+    expect(read(root, ".env.production")).toBe('export BORGO_SSR="borgo"\r\nA=1\r\n');
+    // a person's files are not touched, and stay pending
+    expect(read(root, "Dockerfile")).toContain("ENV BORGO_SSR=string");
+    expect(mine(wrote)).toEqual(["manual Dockerfile:2", "manual Dockerfile:3", "manual compose.yml:4", "confirm e2e/stream.e2e.ts:3", "confirm pages/about.tsx:3", "confirm pages/index.tsx:5"]);
+    // what no file can show is closed by --confirm; the lines of the Dockerfile are not
+    writeFileSync(join(root, "borgo-upgrade.json"), JSON.stringify({ version: 1, confirmed: { "2.0/renderer": "2026-12-24" } }));
+    const confirmed = await upgrade(root, { to: "2.0.0" });
+    expect(mine(confirmed)).toEqual(["manual Dockerfile:2", "manual Dockerfile:3", "manual compose.yml:4"]);
+  }, 120_000);
+
+  test("an app with none of it has nothing from the step", async () => {
+    const root = app("renderer-clean", { "package.json": CLEAN, "go.mod": GOMOD_17, "pages/index.tsx": "const a = 1;\nexport default function Page() {\n  let n = 0;\n  n++;\n  return <p>{n + a}</p>;\n}\n" });
+    const report = await upgrade(root, { to: "2.0.0" });
+    expect(report.steps.filter((s) => s.id === "2.0/renderer")).toEqual([]);
+  }, 120_000);
+});

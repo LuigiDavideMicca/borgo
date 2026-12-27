@@ -1,0 +1,653 @@
+// "use client" boundaries when react-dom/server renders the page (src/boundaries-react.ts): borgo dev, BORGO_SSR=react,
+// a route borgo's renderer handed back. What must hold is that the page is the same page: the same records as the
+// renderer writes, and - once the browser's runtime has run - the same document, answering the same clicks.
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { GlobalRegistrator } from "@happy-dom/global-registrator";
+import * as React from "react";
+import * as ReactDOM from "react-dom";
+import { renderToReadableStream } from "react-dom/server";
+import { boundaryLayers, referenceTable, type BoundaryRecord } from "../src/boundaries";
+import { reactBoundaries, swapMarkers } from "../src/boundaries-react";
+import { OnlyIfDrawn } from "../src/only-if-drawn";
+import { scriptJson } from "../src/util";
+// @ts-ignore javascript
+import { createEngine } from "../src/ssr-string/engine.js";
+// @ts-ignore javascript
+import { RC_FN, RX_FN } from "../src/ssr-string/instructions.generated.js";
+
+const native = { Response: globalThis.Response, Request: globalThis.Request, Headers: globalThis.Headers, queueMicrotask: globalThis.queueMicrotask, ReadableStream: globalThis.ReadableStream, TextEncoder: globalThis.TextEncoder, TextDecoder: globalThis.TextDecoder };
+const h = React.createElement;
+const engine = createEngine(React, ReactDOM, RC_FN, RX_FN);
+
+describe("the markers on their way out", () => {
+  const doc = '<main><template data-borgo-m="c1.ab12cd34"></template><p>x</p><template data-borgo-m="s0.ab12cd34"></template>y<template data-borgo-m="/.ab12cd34"></template><template data-borgo-m="/.ab12cd34"></template><template data-borgo-m="l12.ab12cd34"></template><template>kept</template></main>';
+  const want = "<main><!--~c1.ab12cd34--><p>x</p><!--~s0.ab12cd34-->y<!--~/--><!--~/--><!--~l12.ab12cd34--><template>kept</template></main>";
+  test("each is the comment the browser's runtime reads, and every one that opens is heard", () => {
+    const met: string[] = [];
+    const swap = swapMarkers("ab12cd34", (kind, n) => void met.push(`${kind}${n}`));
+    expect(swap.push(doc) + swap.end()).toBe(want);
+    expect(met).toEqual(["c1", "s0", "l12"]);
+  });
+  test("wherever the bytes are cut in two, or into single characters", () => {
+    for (let cut = 0; cut <= doc.length; cut++) {
+      const swap = swapMarkers("ab12cd34");
+      expect(swap.push(doc.slice(0, cut)) + swap.push(doc.slice(cut)) + swap.end()).toBe(want);
+    }
+    const swap = swapMarkers("ab12cd34");
+    let out = "";
+    for (const ch of doc) out += swap.push(ch);
+    expect(out + swap.end()).toBe(want);
+  });
+  test("a template of the app's own is left as it is, also one that looks like the beginning of a marker", () => {
+    for (const own of ['<template data-borgo-m="x1.ab12cd34"></template>', '<template data-borgo-m="c1"></template>', '<template data-borgo-m="c1.ab12cd34">text</template>', `<template data-borgo-m="${"c".repeat(400)}`, '<template data-borgo-m="c1.AB12CD34"></template>', "<template data-borgo", "<template"]) {
+      const swap = swapMarkers("ab12cd34");
+      expect(swap.push(own) + swap.push("<i>after</i>") + swap.end()).toBe(own + "<i>after</i>");
+    }
+  });
+  // Raw HTML an app writes (user content through a sanitiser that keeps comments) may hold the text of a marker.
+  // Exchanged for a comment INSIDE a comment, it would end that comment early and leave what follows it as markup
+  // the sanitiser never saw as markup. Only a template that carries this render's token is a marker - the one
+  // that closes too - and that token did not exist when the app's HTML was written
+  test("a template without this render's token is no marker, opening or closing: what an app's own comment holds stays in the comment", () => {
+    for (const forged of ['<template data-borgo-m="/"></template>', '<template data-borgo-m="/.zzzzzzzz"></template>', '<template data-borgo-m="c1.zzzzzzzz"></template>', '<template data-borgo-m="s0.ab12cd3"></template>', '<template data-borgo-m="l2.ab12cd34x"></template>']) {
+      const raw = `<div><!-- ${forged}<img src=x onerror=alert(1)> --></div>`;
+      const met: string[] = [];
+      const swap = swapMarkers("ab12cd34", (kind, n) => void met.push(`${kind}${n}`));
+      expect(swap.push(raw) + swap.end()).toBe(raw);
+      expect(met).toEqual([]);
+      for (let cut = 0; cut <= raw.length; cut++) {
+        const cutSwap = swapMarkers("ab12cd34");
+        expect(cutSwap.push(raw.slice(0, cut)) + cutSwap.push(raw.slice(cut)) + cutSwap.end()).toBe(raw);
+      }
+    }
+  });
+  test("many beginnings of a marker and no end cost what their bytes cost, not their square", () => {
+    const raw = '<template data-borgo-m="'.repeat(40_000) + '"></template>';
+    const from = performance.now();
+    const swap = swapMarkers("ab12cd34");
+    // (in one piece, as React hands on a long string of raw HTML)
+    const out = swap.push(raw) + swap.end();
+    expect(out).toBe(raw);
+    expect(performance.now() - from).toBeLessThan(1_000);
+  });
+});
+
+// ---- the client modules of a page
+function Counter({ start = 0, label = "count" }: { start?: number; label?: string }) {
+  const id = React.useId();
+  const [n, setN] = React.useState(start);
+  return h("p", { className: "counter" }, h("label", { htmlFor: id }, label), h("output", { id }, n), h("button", { onClick: () => setN(n + 1) }, "+1"));
+}
+function Disclosure({ title, children }: { title: string; children?: React.ReactNode }) {
+  const id = React.useId();
+  const [open, setOpen] = React.useState(true);
+  return h("section", null, h("button", { className: "disclose", "aria-controls": id, "aria-expanded": open, onClick: () => setOpen(!open) }, title), open ? h("div", { id, role: "region" }, children) : null);
+}
+const Theme = React.createContext("light");
+function Provider({ children }: { children?: React.ReactNode }) {
+  const [theme, setTheme] = React.useState("dark");
+  return h(Theme, { value: theme }, h("button", { className: "flip", onClick: () => setTheme("sepia") }, "flip"), children);
+}
+function Themed() {
+  return h("i", { className: "theme" }, React.use(Theme));
+}
+function Gate({ allowed, children }: { allowed: boolean; children?: React.ReactNode }) {
+  const [open, setOpen] = React.useState(allowed);
+  return h("div", { className: "gate" }, h("button", { className: "unlock", onClick: () => setOpen(true) }, "unlock"), open ? children : h("p", { className: "teaser" }, "sign in"));
+}
+const Tabs = Object.assign(function Tabs({ children }: { children?: React.ReactNode }) { return h("nav", null, children); }, { Tab: function Tab({ name }: { name: string }) { const [on, set] = React.useState(false); return h("a", { className: on ? "on" : "off", onClick: () => set(true) }, name); } });
+const Memoed = React.memo(function Memoed({ text }: { text: string }) { const [n, setN] = React.useState(0); return h("button", { className: "memoed", onClick: () => setN(n + 1) }, text, " ", n); });
+// looks inside its one child: counts what that holds
+let looked = "";
+function Looks({ children }: { children?: React.ReactNode }) {
+  const child = React.Children.only(children) as React.ReactElement<{ children?: React.ReactNode }>;
+  looked = React.Children.toArray(child.props.children).map((c) => (React.isValidElement(c) ? String(c.type) : String(c))).join(",");
+  return h("div", { className: "looks", "data-n": React.Children.count(child.props.children) }, children);
+}
+const table = [Counter, Disclosure, Provider, Themed, Gate, Tabs, Memoed, Looks];
+const refs = referenceTable(table);
+
+// ---- the server components of a page, in the shapes a tree can take
+const team = [{ id: 1, name: "Ada" }, { id: 2, name: "Lin" }];
+let secretsRan = 0;
+const Secrets = () => (secretsRan++, h("pre", { className: "secret" }, "API_KEY=sk_live_123"));
+const Members = () => h("ul", null, team.map((p) => h("li", { key: p.id }, p.name)));
+const Layout = ({ children }: { children?: React.ReactNode }) => h("main", null, h("h1", null, "team"), children);
+class Frame extends React.Component<{ children?: React.ReactNode }> {
+  render() { return h("div", { className: "frame" }, this.props.children); }
+}
+const MemoServer = React.memo(function MemoServer({ children }: { children?: React.ReactNode }) { return h("aside", null, children); });
+const Forwarded = React.forwardRef<HTMLElement, { children?: React.ReactNode }>(function Forwarded({ children }, ref) { return h("footer", { ref }, children); });
+const Lazy = React.lazy(async () => ({ default: ({ children }: { children?: React.ReactNode }) => h("blockquote", null, children) }));
+const ServerTheme = React.createContext("plain");
+const ReadsServerTheme = () => h("em", { className: "read" }, React.use(ServerTheme));
+const Async = async ({ children }: { children?: React.ReactNode }) => (await Promise.resolve(), h("article", null, children));
+function Throws(): never {
+  throw new Error("no access");
+}
+// a server component that reads what its children are, as a list filter does: the types it is shown are the app's
+const OnlyCounters = ({ children }: { children?: React.ReactNode }) => h("div", { className: "only" }, React.Children.toArray(children).filter((c) => React.isValidElement(c) && c.type === Counter));
+
+const pages: Record<string, () => unknown> = {
+  // the fixture's index: an app's client component, a kit's, and server children with a boundary among them
+  index: () => h(Layout, null, h("p", null, "2 people"), h(Counter, { start: 2, label: "members" }), h(Disclosure, { title: "who" }, h(Members), h(Counter, { label: "inside" }))),
+  shapes: () =>
+    h(Layout, null,
+      h(Frame, null, h(Counter, { label: "in a class" })),
+      h(MemoServer, null, h(Counter, { label: "in a memo" })),
+      h(Forwarded, null, h(Counter, { label: "in a forwardRef" })),
+      h(ServerTheme, { value: "fancy" }, h(ServerTheme.Consumer, null, ((v: string) => h("div", { className: v }, h(Counter, { label: "in a consumer" }))) as unknown as React.ReactNode)),
+      [h(Counter, { key: "a", label: "in a list" }), h(React.Fragment, { key: "b" }, h(Counter, { label: "in a fragment" }))],
+      h(OnlyCounters, null, h(Counter, { label: "kept by its type" }), h("s", null, "dropped")),
+      h(Memoed, { text: "memo" }),
+      h(Tabs, null, h(Tabs.Tab, { name: "a" }), h(Tabs.Tab, { name: "b" })),
+    ),
+  provider: () => h(Layout, null, h(Provider, null, h("p", null, h(Themed)), h(Themed), h(Disclosure, { title: "d" }, h("q", null, h(Themed)))), h(Themed)),
+  gate: () => h(Layout, null, h(Gate, { allowed: false }, h(Secrets), h(Counter, { label: "hidden" })), h(Gate, { allowed: true }, h("p", { className: "open" }, "open")), h(Gate, { allowed: false }, h(OnlyIfDrawn, null, h(Secrets)))),
+  // what a server component provides reaches the server children a client component did not draw, too
+  provided: () => h(Layout, null, h(ServerTheme, { value: "fancy" }, h(Gate, { allowed: false }, h(ReadsServerTheme)), h(ServerTheme, { value: "inner" }, h(Gate, { allowed: false }, h(ReadsServerTheme))))),
+  failed: () => h(Layout, null, h(Counter, { start: 1 }), h(React.Suspense, { fallback: h("i", null, "unavailable") }, h(Counter, { start: 41, label: "IT60X0542811101000000123456" }), h(Throws)), h(Counter, { start: 3 })),
+};
+
+// as server.ts hands it: server children cross as elements
+const elements = { React };
+type Served = { html: string; records: (string | BoundaryRecord | 0)[]; undrawn: string[]; errors: unknown[] };
+async function byEngine(page: () => unknown): Promise<Served> {
+  const records: (string | BoundaryRecord | 0)[] = [];
+  const undrawn: string[] = [];
+  const errors: unknown[] = [];
+  const r = engine.renderToHtml(page(), { onError: (e: unknown) => void errors.push(e), noClient: true, layers: { plain: true, ...boundaryLayers(refs, records, { undrawn: (c) => void undrawn.push(c) }, elements) } });
+  let html: string;
+  if (typeof r === "string") html = r;
+  else {
+    const { shell, rest } = await r;
+    html = shell;
+    for await (const chunk of rest) html += chunk;
+  }
+  return { html, records, undrawn, errors };
+}
+// prefix "b": as server.ts renders it, under the prefix the browser hydrates with - the records then say where each
+// boundary stands in React's tree, and the browser hydrates it. Without, React's ids are not the ones computed:
+// no record says a place, and the browser renders the boundaries anew
+async function byReact(page: () => unknown, prefix = ""): Promise<Served> {
+  const records: (string | BoundaryRecord | 0)[] = [];
+  const undrawn: string[] = [];
+  const errors: unknown[] = [];
+  const onError = (e: unknown) => void errors.push(e);
+  const apart = async (element: unknown, identifierPrefix: string) => {
+    const stream = await renderToReadableStream(element as React.ReactNode, { identifierPrefix, onError });
+    await stream.allReady;
+    return new native.Response(stream).text();
+  };
+  const made = reactBoundaries(React, page(), boundaryLayers(refs, records, { undrawn: (c) => void undrawn.push(c) }, elements), records, apart);
+  const stream = await renderToReadableStream(made.element as React.ReactNode, { onError, identifierPrefix: prefix });
+  await stream.allReady;
+  const html = await new native.Response(made.body(stream)).text();
+  return { html, records, undrawn, errors };
+}
+
+let boot: (components: unknown[]) => void;
+let forget: () => void;
+const said: string[] = [];
+const reported: string[] = [];
+const realError = console.error;
+beforeAll(async () => {
+  GlobalRegistrator.register({ url: "https://app.test/" });
+  Object.assign(globalThis, native, { IS_REACT_ACT_ENVIRONMENT: true });
+  // (one line of React's development build is this file's own doing: react-dom/server and react-dom/client in one
+  // process, each of which takes itself for the only renderer of a context)
+  console.error = (...args: unknown[]) => void (String(args[0]).includes("multiple renderers concurrently rendering the same context provider") || said.push(args.map(String).join(" ")));
+  (globalThis as { reportError?: unknown }).reportError = (error: unknown) => void reported.push(String(error));
+  // @ts-ignore javascript
+  ({ boot, forget } = await import("../src/boundary-runtime.js"));
+});
+afterAll(async () => {
+  console.error = realError;
+  await Bun.sleep(20);
+  await GlobalRegistrator.unregister();
+});
+
+const settle = async () => {
+  for (let i = 0; i < 6; i++) await React.act(async () => void (await Bun.sleep(1)));
+};
+async function open(served: Served) {
+  document.body.innerHTML = served.html;
+  (globalThis as { __b?: unknown }).__b = (0, eval)(`(${scriptJson(served.records)})`);
+  forget();
+  await React.act(async () => boot(table));
+  await settle();
+}
+// The document a visitor has, without what differs by design between the two renderers: the comments, the
+// templates that hold what is not shown, and the values of the ids (each boundary's own under borgo's renderer,
+// React's client ids when the browser rendered the boundary)
+function shown(): string {
+  const copy = document.body.cloneNode(true) as HTMLElement;
+  for (const t of [...copy.querySelectorAll("template")]) t.remove();
+  const walker = document.createTreeWalker(copy, 128);
+  const comments: Node[] = [];
+  while (walker.nextNode()) comments.push(walker.currentNode);
+  for (const c of comments) c.parentNode!.removeChild(c);
+  copy.normalize();
+  const ids = new Map<string, string>();
+  const name = (id: string) => ids.get(id) ?? (ids.set(id, `id${ids.size}`), ids.get(id)!);
+  for (const el of [...copy.querySelectorAll("*")]) for (const attr of ["id", "for", "aria-controls", "aria-labelledby"]) if (el.hasAttribute(attr)) el.setAttribute(attr, name(el.getAttribute(attr)!));
+  return copy.innerHTML;
+}
+const press = async (selector: string) => {
+  for (const el of [...document.querySelectorAll(selector)]) await React.act(async () => (el as HTMLElement).click());
+  await settle();
+};
+// every id of the document names one element, and what points at an id finds it
+function idsHold() {
+  const ids = [...document.querySelectorAll("[id]")].map((el) => el.id);
+  expect(new Set(ids).size).toBe(ids.length);
+  for (const el of [...document.querySelectorAll("[for],[aria-controls]")]) expect(document.getElementById(el.getAttribute("for") ?? el.getAttribute("aria-controls")!)).not.toBeNull();
+}
+
+for (const name of Object.keys(pages)) {
+  test(`${name}: rendered by react-dom/server it has the records borgo's renderer writes, and in the browser it is the same page, before and after the same clicks`, async () => {
+    secretsRan = 0;
+    const ours = await byEngine(pages[name]!);
+    const oursSecrets = secretsRan;
+    secretsRan = 0;
+    const theirs = await byReact(pages[name]!);
+    expect(secretsRan).toBe(oursSecrets);
+    // the same boundaries with the same props and the same server children: the token apart, which is each render's
+    const sorted = (r: Served) => r.records.slice(1).map((x) => JSON.stringify(x)).sort();
+    expect(sorted(theirs)).toEqual(sorted(ours));
+    // ...in the same order, where nothing waited (React takes up what waited in an order of its own) and no server
+    // children were left undrawn (those are rendered at the end of the page)
+    if (name === "index" || name === "provider") expect(theirs.records.slice(1)).toEqual(ours.records.slice(1));
+    expect([...theirs.undrawn].sort()).toEqual([...ours.undrawn].sort());
+    expect(theirs.errors.length).toBe(ours.errors.length);
+    // every marker React wrote is a comment by now, a boundary's says "render anew", and each carries the token
+    expect(theirs.html).not.toContain("data-borgo-m");
+    expect(ours.html).not.toMatch(/<!--~c/);
+    expect(theirs.html).not.toMatch(/<!--~b/);
+    const count = (html: string, kind: string) => [...html.matchAll(new RegExp(`<!--~${kind}\\d+\\.([0-9a-z]{8})-->`, "g"))].length;
+    expect(count(theirs.html, "c")).toBe(count(ours.html, "b"));
+    expect(count(theirs.html, "s")).toBe(count(ours.html, "s"));
+    expect(count(theirs.html, "l")).toBe(count(ours.html, "l"));
+
+    // ...and under the browser's prefix every record says a place, which is all that differs
+    const placed = await byReact(pages[name]!, "b");
+    const places = placed.records.slice(1).filter(Array.isArray).map((r) => (r as unknown[])[4]);
+    expect(places.length).toBeGreaterThan(0);
+    for (const place of places) expect(place).toMatch(/^\d+(\.\d+)+$/);
+    for (const r of theirs.records.slice(1)) if (Array.isArray(r)) expect(r.length).toBeLessThan(5);
+    const bare = (r: Served) => r.records.slice(1).filter(Array.isArray).map((x) => JSON.stringify((x as unknown[]).slice(0, 4).filter((v, i, all) => all.slice(i).some(Boolean)))).sort();
+    expect(bare(placed)).toEqual(bare(theirs));
+
+    const states: string[][] = [[], [], []];
+    for (const [i, served] of [ours, theirs, placed].entries()) {
+      said.length = reported.length = 0;
+      await open(served);
+      expect(said).toEqual([]);
+      expect(reported).toEqual([]);
+      idsHold();
+      states[i]!.push(shown());
+      for (const selector of [".counter button", ".flip", ".unlock", ".disclose", "nav a", ".memoed", ".disclose"]) {
+        await press(selector);
+        states[i]!.push(shown());
+      }
+      idsHold();
+      expect(said).toEqual([]);
+      expect(reported).toEqual([]);
+    }
+    expect(states[1]).toEqual(states[0]!);
+    expect(states[2]).toEqual(states[0]!);
+    // and the clicks did something
+    expect(new Set(states[0]).size).toBeGreaterThan(1);
+  });
+}
+
+test("a page with a part that arrives later is react-dom/server's (borgo's renderer hands it back), and its boundaries live all the same", async () => {
+  const page = () => h(Layout, null, h(React.Suspense, { fallback: h("i", null, "…") }, h(Lazy, null, h(Counter, { label: "in a lazy" })), h(Async, null, h(Counter, { label: "in an async" }), h(Disclosure, { title: "late" }, h(Counter, { label: "deeper" })))));
+  let refused: unknown;
+  await byEngine(page).catch((error) => (refused = error));
+  expect(refused).toBeInstanceOf(engine.Unsupported);
+  const served = await byReact(page);
+  expect(served.errors).toEqual([]);
+  // (a record that is no list is the place of a Suspense of the server's: it has a number and nothing else)
+  expect(served.records.slice(1).filter(Array.isArray).map((r) => (r as BoundaryRecord)[1])).toEqual([{ label: "in a lazy" }, { label: "in an async" }, { title: "late" }]);
+  // (the counter among the disclosure's children is an element of the disclosure, written in its record)
+  expect(JSON.stringify(served.records)).toContain('[[[3,0,0,{"label":"deeper"}],"children"]]');
+  said.length = reported.length = 0;
+  await open(served);
+  idsHold();
+  await press(".counter button");
+  expect([...document.querySelectorAll(".counter output")].map((el) => el.textContent)).toEqual(["1", "1", "1"]);
+  expect(said).toEqual([]);
+  expect(reported).toEqual([]);
+});
+
+test("a client component of the page drawn inside an island is the island's, not a boundary: as under borgo's renderer", async () => {
+  const IslandLike = ({ label }: { label: string }) => h("div", { "data-borgo-island": "Counter" }, h(Counter, { label }));
+  const page = () => h(Layout, null, h(IslandLike, { label: "island" }), h(Counter, { label: "boundary" }));
+  const records: (string | BoundaryRecord | 0)[] = [];
+  const made = reactBoundaries(React, page(), boundaryLayers(refs, records, {}), records, async () => "", (type) => type === IslandLike);
+  const stream = await renderToReadableStream(made.element as React.ReactNode);
+  const html = await new native.Response(made.body(stream)).text();
+  expect(records.slice(1)).toEqual([[0, { label: "boundary" }]]);
+  expect(html.match(/<!--~c/g)!.length).toBe(1);
+  expect(html).toMatch(/<div data-borgo-island="Counter"><p class="counter">/);
+});
+
+test("what the pages above hold: the secrets a gate does not draw are sent unless they stand in <OnlyIfDrawn>, by either renderer", async () => {
+  for (const by of [byEngine, byReact]) {
+    secretsRan = 0;
+    const served = await by(pages.gate!);
+    expect(secretsRan).toBe(1);
+    // (a tag that holds only text crosses whole, in the page's script: sent, once, and not as markup)
+    expect((served.html + scriptJson(served.records)).match(/sk_live_123/g)!.length).toBe(1);
+    expect(JSON.stringify(served.records)).toContain('["pre",0,{"className":"secret"},"API_KEY=sk_live_123"]');
+    expect(served.undrawn).toEqual(["Gate"]);
+  }
+});
+
+test("the props of a boundary inside a Suspense that failed are not in the document react-dom/server wrote either", async () => {
+  const served = await byReact(pages.failed!);
+  expect(served.html).toContain("unavailable");
+  expect(scriptJson(served.records)).not.toContain("IT60X0542811101000000123456");
+  // (the first blank is the Suspense's own place, the second the boundary that went with it)
+  expect(served.records.slice(1).filter(Array.isArray)).toEqual([[0, { start: 1 }], [0, { start: 3 }]]);
+  expect(served.records.length).toBe(5);
+});
+
+test("a provider's new value reaches the boundaries among its server children on a page react-dom/server rendered", async () => {
+  await open(await byReact(pages.provider!));
+  const themes = () => [...document.querySelectorAll(".theme")].map((el) => el.textContent);
+  expect(themes()).toEqual(["dark", "dark", "dark", "light"]);
+  await press(".flip");
+  expect(themes()).toEqual(["sepia", "sepia", "sepia", "light"]);
+});
+
+test("<OnlyIfDrawn> drawn by a server component is the same error under react-dom/server", async () => {
+  const served = await byReact(() => h(Layout, null, h("div", null, h(OnlyIfDrawn, null, h(Secrets))))).catch((error) => ({ errors: [error] }) as Served);
+  expect((served.errors[0] as { code?: string }).code).toBe("BORGO_E4152");
+});
+
+test("through the renderer in front of react-dom/server: while it loads, when it refuses the page and while the route is denied, the page has its boundaries and is counted", async () => {
+  const { program } = await import("./ssr-string/run");
+  const r = await program("handback", [], {}, 50_000);
+  expect(r.off).toBeNull();
+  const two = [{ label: "a" }, { label: "b" }];
+  expect(r.loading).toEqual({ markers: "cc", props: two, why: ["loading"] });
+  expect(r.own).toEqual({ markers: "bb", props: two, why: [] });
+  // the records of the render that is sent and of no other: what the renderer had recorded before it refused is gone
+  const late = [{ label: "before" }, { label: "in a lazy" }];
+  expect(r.refused).toEqual({ markers: "cc", props: late, why: ["refused"] });
+  expect(r.denied).toEqual({ markers: "cc", props: late, why: ["denied"] });
+  expect(r.routes).toEqual({ "plain.tsx": { string: 1, react: 0, handedBack: 1 }, "waits.tsx": { string: 0, react: 2, handedBack: 2 } });
+  expect(r.lines.length).toBe(1);
+  expect(r.lines[0]).toContain("[BORGO_E4202]");
+});
+
+test("both renderers mark the same things for the browser's one tree: boundaries, server children, and the Suspense and the StrictMode a server component wrote, with the fallback of a Suspense only where a boundary stands in it", async () => {
+  const more: Record<string, () => unknown> = {
+    // server children with no boundary among them, drawn and not drawn; and boundaries side by side
+    flat: () => h(Layout, null, h(Disclosure, { title: "d" }, h(Members)), h(Gate, { allowed: false }, h(Members)), h(Counter, { start: 1 }), h(Frame, null, h(Counter, { start: 2 }))),
+    // a boundary reached through a server component among server children
+    through: () => h(Layout, null, h(Disclosure, { title: "d" }, h(Frame, null, h(MemoServer, null, h(Counter, { start: 1 }))))),
+    // ...and one among server children nothing drew
+    hidden: () => h(Layout, null, h(Gate, { allowed: false }, h(Frame, null, h(Counter, { start: 1 })))),
+    // a Suspense of the server's around a boundary, one around none, one inside server children; and a StrictMode
+    waits: () =>
+      h(Layout, null,
+        h(React.Suspense, { fallback: h("i", null, "one") }, h("p", null, "text"), h(Counter, { start: 1 })),
+        h(React.Suspense, { fallback: h("i", null, "two") }, h("p", null, "no boundary")),
+        h(Disclosure, { title: "d" }, h(React.Suspense, { fallback: h("i", null, "three") }, h(Frame, null, h(Counter, { start: 2 })))),
+        h(React.StrictMode, null, h(Counter, { start: 3 }), h("p", null, "strict"))),
+  };
+  // how many of each (react-dom/server's path writes what is not drawn at the end of the page, and numbers what
+  // stands in it last). A Suspense apart: borgo's renderer marks one only where the browser's tree needs it - a
+  // boundary stands in it, or it stands among nodes React is told of - and react-dom/server's path every one
+  const marks = (html: string) => {
+    const count: Record<string, number> = {};
+    for (const m of html.matchAll(/<!--~([bcslrfm])\d+\.\w+-->/g)) count[m[1] === "c" ? "b" : m[1]!] = (count[m[1] === "c" ? "b" : m[1]!] ?? 0) + 1;
+    return count;
+  };
+  for (const [name, page] of Object.entries({ ...pages, ...more })) {
+    const ours = await byEngine(page);
+    const theirs = await byReact(page);
+    const [o, t] = [marks(ours.html), marks(theirs.html)];
+    expect([name, t.b, t.l, t.m, t.f]).toEqual([name, o.b, o.l, o.m, o.f]);
+    // (what a Suspense that failed held is in neither document)
+    if (name !== "failed") expect([name, (t.r ?? 0) >= (o.r ?? 0), (t.s ?? 0) - (t.r ?? 0)]).toEqual([name, true, (o.s ?? 0) - (o.r ?? 0)]);
+    expect([name, theirs.records.filter(Array.isArray).length]).toEqual([name, ours.records.filter(Array.isArray).length]);
+    if (name !== "waits") continue;
+    // the one that holds no boundary and stands among no nodes React is told of is as it always was
+    // (and the one among a client component's children is that component's to draw: an element in its record, its
+    // fallback with it, and of the server's own only what cannot be written as data - the class component - a slot)
+    expect([o.r, t.r, o.m, o.f]).toEqual([1, 2, 1, 1]);
+    expect(JSON.stringify(ours.records)).toContain('[4,0,["i",0,0,"three"],[2,');
+    expect(ours.html).toContain("<!--$--><p>no boundary</p><!--/$-->");
+    for (const served of [ours, theirs]) {
+      expect(served.html).toMatch(/<!--~f\d+\.\w+--><template><i>one<\/i><\/template>/);
+      expect(served.html).not.toContain("<template><i>two</i>");
+      said.length = 0;
+      reported.length = 0;
+      await open(served);
+      expect([name, said, reported]).toEqual([name, [], []]);
+      const counts = () => [...document.querySelectorAll(".counter output")].map((output) => output.textContent);
+      expect(counts()).toEqual(["1", "2", "3"]);
+      await press(".counter button");
+      expect(counts()).toEqual(["2", "3", "4"]);
+    }
+  }
+});
+
+test("a component that looks inside a child is handed what the child holds by either renderer, with the same record, and one that only draws its children is handed a slot by either: react-dom/server too says who is reading", async () => {
+  const page = () => h(Layout, null, h(Looks, null, h("ul", null, h("li", null, h("b", null, "x")), "t", h("li", null, h(Counter, { label: "deep" })))), h(Disclosure, { title: "plain" }, h("ul", null, h("li", null, h("b", null, "y")))));
+  const shape = (records: unknown[]) => JSON.stringify(records.slice(1).filter(Array.isArray).map((r) => (r as unknown[])[3] ?? 0)).replace(/\[2,\d+\]/g, "[2,k]");
+  const served: Served[] = [];
+  for (const by of [byEngine, byReact]) {
+    looked = "";
+    said.length = 0;
+    const one = await by(page);
+    served.push(one);
+    expect(one.errors).toEqual([]);
+    expect(said).toEqual([]);
+    expect(looked).toBe("li,t,li");
+    // the list was looked into, one level; the rows were not, and neither was what the disclosure only draws
+    // (the records in between and after: the counter in a row that was not looked into, a boundary of its own)
+    expect(shape(one.records)).toContain('[[["ul",0,0,[0,[["li",0,0,[2,k]],"t",["li",0,0,[2,k]]]]],"children"]]');
+    expect(shape(one.records)).toContain('[[["ul",0,0,[2,k]],"children"]]');
+    expect(one.undrawn).toEqual([]);
+    reported.length = 0;
+    await open(one);
+    expect([said, reported]).toEqual([[], []]);
+    expect(document.querySelector(".looks")!.getAttribute("data-n")).toBe("3");
+    await press(".counter button");
+    expect(document.querySelector(".looks .counter output")!.textContent).toBe("1");
+  }
+});
+
+test("react-dom/server's development build has nothing to say of a client component given several server children: each stands in a list under a key", async () => {
+  said.length = 0;
+  const served = await byReact(() => h(Layout, null, h(Disclosure, { title: "who" }, h(Members), h(Counter, { label: "inside" }), "text", h("b", null, "bold"))));
+  expect(served.errors).toEqual([]);
+  expect(said).toEqual([]);
+  expect(served.html).toContain("<b>bold</b>");
+});
+
+// ---- an island and a boundary on one page: two runtimes, one React
+describe("a page with an island and a boundary", () => {
+  // what server.ts gives <Island> for createElement with BORGO_ENGINE=2 (scopedIslandElement), and the component the
+  // renderer starts an island's id scope at (IslandScope)
+  const IslandScope = ({ children }: { prefix: string; children?: unknown }) => children as never;
+  const scopedH = ((type: unknown, props: Record<string, unknown> | null, ...children: unknown[]) => {
+    const make = h as (...args: unknown[]) => unknown;
+    if (type !== "div" || props == null || typeof props["data-borgo-island"] !== "string" || !engine.scoping()) return make(type, props, ...children);
+    const iid = React.useId().replace(/[^A-Za-z0-9]/g, "");
+    return make("div", { ...props, "data-borgo-iid": iid }, make(IslandScope, { prefix: iid }, ...children));
+  }) as typeof React.createElement;
+  // as in the fixture app: islands/Counter.tsx exports the client component of components/Counter.tsx
+  const islands = { Counter };
+  let Island: typeof import("../src/index").Island;
+  let registerIslands: typeof import("../src/internal").registerIslands;
+  let mountIslands: typeof import("../src/runtime").mountIslands;
+  let hydrateRoot: typeof import("react-dom/client").hydrateRoot;
+  // what the islands' entry of such an app ends with, as the build writes it (islandsShownLater)
+  let entryEnd: (scope: Record<string, unknown>) => void;
+  beforeAll(async () => {
+    ({ Island } = await import("../src/index"));
+    ({ registerIslands } = await import("../src/internal"));
+    ({ mountIslands } = await import("../src/runtime"));
+    ({ hydrateRoot } = await import("react-dom/client"));
+    const { islandsShownLater } = await import("../src/boundaries");
+    const js = new Bun.Transpiler({ loader: "ts" }).transformSync(islandsShownLater("scoped").join("\n"));
+    entryEnd = (scope) => void new Function(...Object.keys(scope), js)(...Object.values(scope));
+  });
+  async function islandsByEngine(page: () => unknown): Promise<Served> {
+    registerIslands(islands, scopedH);
+    const records: (string | BoundaryRecord | 0)[] = [];
+    const errors: unknown[] = [];
+    const html = engine.renderToHtml(page(), { onError: (e: unknown) => void errors.push(e), noClient: true, layers: { plain: true, ref: (type: unknown) => (type === IslandScope ? "island" : undefined), ...boundaryLayers(refs, records, {}) } });
+    expect(typeof html).toBe("string");
+    return { html: html as string, records, undrawn: [], errors };
+  }
+  async function islandsByReact(page: () => unknown): Promise<Served> {
+    registerIslands(islands, h);
+    const records: (string | BoundaryRecord | 0)[] = [];
+    const errors: unknown[] = [];
+    const onError = (e: unknown) => void errors.push(e);
+    const apart = async (element: unknown, identifierPrefix: string) => {
+      const stream = await renderToReadableStream(element as React.ReactNode, { identifierPrefix, onError });
+      await stream.allReady;
+      return new native.Response(stream).text();
+    };
+    const made = reactBoundaries(React, page(), boundaryLayers(refs, records, {}), records, apart, (type) => type === Island);
+    const stream = await renderToReadableStream(made.element as React.ReactNode, { onError });
+    await stream.allReady;
+    return { html: await new native.Response(made.body(stream)).text(), records, undrawn: [], errors };
+  }
+  // the two entries of such a page, in the order the document names them: the page's boundaries, then the islands.
+  // Answers the islands hydrated so far, each a root
+  async function openBoth(served: Served) {
+    registerIslands(islands, h);
+    document.body.innerHTML = served.html;
+    (globalThis as { __b?: unknown }).__b = (0, eval)(`(${scriptJson(served.records)})`);
+    forget();
+    const roots: Element[] = [];
+    const scoped = ((el: Element, tree: React.ReactNode) => (roots.push(el), hydrateRoot(el, tree, { identifierPrefix: el.getAttribute("data-borgo-iid") ?? "" }))) as typeof hydrateRoot;
+    await React.act(async () => {
+      boot(table);
+      entryEnd({ createElement: h, hydrateRoot, mountIslands, islands, scoped, self: globalThis });
+    });
+    await settle();
+    return roots;
+  }
+  afterAll(() => void delete (globalThis as { __bi?: unknown }).__bi);
+  const counts = () => Object.fromEntries([...document.querySelectorAll(".counter")].map((el) => [el.querySelector("label")!.textContent, el.querySelector("output")!.textContent]));
+  const withoutScopes = (html: string) => html.replace(/ data-borgo-iid="[^"]*"/g, "");
+
+  test("the island is the islands' and the boundary the page's under either renderer, each answers its own clicks once, and an island among server children keeps its state when they are hidden and shown", async () => {
+    const page = () =>
+      h(Layout, null,
+        h(Island, { name: "Counter", props: { label: "island" } }),
+        h(Counter, { label: "boundary" }),
+        h(Disclosure, { title: "who" }, h(Members), h(Island, { name: "Counter", props: { label: "island inside" } }), h(Counter, { label: "boundary inside" })),
+      );
+    const states: string[][] = [[], []];
+    for (const [i, by] of [islandsByEngine, islandsByReact].entries()) {
+      const served = await by(page);
+      expect(served.errors).toEqual([]);
+      // the boundaries and nothing else are recorded: an island's component, though the page's table holds it, is the island's
+      expect(served.records.slice(1)).toEqual([[0, { label: "boundary" }], [1, { title: "who", children: [0, 0, 0] }, [[0, "children", 0], [1, "children", 1], [2, "children", 2]]], [0, { label: "boundary inside" }]]);
+      expect(served.html.match(/data-borgo-island="Counter"/g)!.length).toBe(2);
+      expect(served.html.match(new RegExp(`<!--~${i ? "c" : "b"}\\d`, "g"))!.length).toBe(3);
+      if (!i) expect(new Set(served.html.match(/data-borgo-iid="[^"]+"/g)).size).toBe(2);
+      said.length = reported.length = 0;
+      const roots = await openBoth(served);
+      expect(roots.length).toBe(2);
+      // (under react-dom/server an island's ids are the whole page's, and React's development build says so: as in 1.x)
+      if (!i) expect(said).toEqual([]);
+      expect(reported).toEqual([]);
+      idsHold();
+      states[i]!.push(withoutScopes(shown()));
+      await press(".counter button");
+      expect(counts()).toEqual({ island: "1", boundary: "1", "island inside": "1", "boundary inside": "1" });
+      states[i]!.push(withoutScopes(shown()));
+      await press(".disclose");
+      expect(Object.keys(counts())).toEqual(["island", "boundary"]);
+      await press(".disclose");
+      // (the boundary among the server children was unmounted with them, as a child is in React, and is mounted
+      // anew; the island among them is a root of its own, and the same nodes)
+      expect(counts()).toEqual({ island: "1", boundary: "1", "island inside": "1", "boundary inside": "0" });
+      await press(".counter button");
+      expect(counts()).toEqual({ island: "2", boundary: "2", "island inside": "2", "boundary inside": "1" });
+      states[i]!.push(withoutScopes(shown()));
+      idsHold();
+      // shown again, nothing was hydrated a second time
+      expect(roots.length).toBe(2);
+      if (!i) expect(said).toEqual([]);
+      expect(reported).toEqual([]);
+    }
+    expect(states[1]).toEqual(states[0]!);
+  });
+
+  test("an island among server children a client component did not draw is hydrated when it shows them, once: the page's boundaries ask the islands' entry to look again", async () => {
+    const page = () => h(Layout, null, h(Island, { name: "Counter", props: { label: "seen" } }), h(Gate, { allowed: false }, h(Island, { name: "Counter", props: { label: "hidden" } }), h(Counter, { label: "boundary" })));
+    for (const [i, by] of [islandsByEngine, islandsByReact].entries()) {
+      const served = await by(page);
+      expect(served.errors).toEqual([]);
+      expect(served.html).toMatch(/<template><div data-borgo-island="Counter"/);
+      said.length = reported.length = 0;
+      const roots = await openBoth(served);
+      expect(roots.map((el) => el.querySelector("label")!.textContent)).toEqual(["seen"]);
+      await press(".unlock");
+      expect(roots.map((el) => el.querySelector("label")!.textContent)).toEqual(["seen", "hidden"]);
+      await press(".counter button");
+      expect(counts()).toEqual({ seen: "1", hidden: "1", boundary: "1" });
+      // asked again by anything, no island is hydrated a second time
+      await React.act(async () => (globalThis as unknown as { __bi: () => void }).__bi());
+      await press(".counter button");
+      expect(counts()).toEqual({ seen: "2", hidden: "2", boundary: "2" });
+      expect(roots.length).toBe(2);
+      idsHold();
+      if (!i) expect(said).toEqual([]);
+      expect(reported).toEqual([]);
+    }
+  });
+
+  test("a page whose islands' entry has not run when server children are shown loses nothing: the entry finds them in the document", async () => {
+    const served = await islandsByEngine(() => h(Layout, null, h(Gate, { allowed: false }, h(Island, { name: "Counter", props: { label: "hidden" } }))));
+    registerIslands(islands, h);
+    document.body.innerHTML = served.html;
+    (globalThis as { __b?: unknown }).__b = (0, eval)(`(${scriptJson(served.records)})`);
+    forget();
+    delete (globalThis as { __bi?: unknown }).__bi;
+    said.length = reported.length = 0;
+    await React.act(async () => boot(table));
+    await press(".unlock");
+    const roots: Element[] = [];
+    const scoped = ((el: Element, tree: React.ReactNode) => (roots.push(el), hydrateRoot(el, tree, { identifierPrefix: el.getAttribute("data-borgo-iid") ?? "" }))) as typeof hydrateRoot;
+    await React.act(async () => entryEnd({ createElement: h, hydrateRoot, mountIslands, islands, scoped, self: globalThis }));
+    await press(".counter button");
+    expect(counts()).toEqual({ hidden: "1" });
+    expect(roots.length).toBe(1);
+    expect(said).toEqual([]);
+    expect(reported).toEqual([]);
+  });
+  test("an element of the app's own HTML that the browser names __bi (id=\"__bi\") is not the islands' entry: the server children are shown all the same", async () => {
+    const served = await islandsByEngine(() => h(Layout, null, h(Gate, { allowed: false }, h("p", { className: "open" }, "secret"), h(Counter, { label: "boundary" }))));
+    document.body.innerHTML = served.html;
+    (globalThis as { __b?: unknown }).__b = (0, eval)(`(${scriptJson(served.records)})`);
+    forget();
+    // (what a browser does for an element with that id; happy-dom is told)
+    (globalThis as { __bi?: unknown }).__bi = document.createElement("a");
+    said.length = reported.length = 0;
+    try {
+      await React.act(async () => boot(table));
+      await press(".unlock");
+      await press(".counter button");
+      expect(document.querySelector(".open")!.textContent).toBe("secret");
+      expect(counts()).toEqual({ boundary: "1" });
+      expect(said).toEqual([]);
+      expect(reported).toEqual([]);
+    } finally {
+      delete (globalThis as { __bi?: unknown }).__bi;
+    }
+  });
+});

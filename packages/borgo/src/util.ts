@@ -264,6 +264,18 @@ export function createSecurity(
   };
 }
 
+// What a server page's "use client" boundaries add to the end of its document (BORGO_ENGINE=2): their props, in
+// a script written and escaped as the page's own props are (scriptJson, then the redaction of local paths), then
+// the chunks the page's entry imports, then the entry. `entry` and `preload` are addresses of the build's files
+export const boundaryTail = (
+  bound: { records: readonly unknown[]; entry: string; preload: readonly string[] },
+  nonceAttr: string,
+  redactText: (text: string) => string = (text) => text,
+): string =>
+  `<script${nonceAttr}>self.__b=${redactText(scriptJson(bound.records))}</script>` +
+  bound.preload.map((href) => `<link rel="modulepreload" href="${escapeHtml(href)}"${nonceAttr}>`).join("") +
+  `<script type="module" src="${escapeHtml(bound.entry)}"${nonceAttr}></script>`;
+
 // for an inline <script>: "<" neutralizes </script> and <!--, u+2028/u+2029
 // are valid json but not js for every parser. chained replaceAll beats a
 // one-pass regex callback by ~20% in jsc.
@@ -1398,6 +1410,10 @@ const i18nScript = (language: I18nPayload, nonceAttr: string) =>
 
 export type RenderPageOptions = {
   dev: boolean;
+  // BORGO_ENGINE=2, a page that says hydrate = false: the "use client" boundaries the renderer wrote into the
+  // body, asked for once the body is rendered - what the page's script carries, and the entry that hydrates them
+  // (server.ts). Absent, or null for a page that drew none: the document ends as it always did
+  boundaries?: () => { records: readonly unknown[]; entry: string; preload: readonly string[] } | null;
   shell: ShellParts;
   security: Security | null;
   // attributes minted onto a fresh csrf cookie (path, samesite, secure)
@@ -1604,8 +1620,9 @@ export async function renderPage(
     if (route.module.hydrate === false) {
       // no props and no client script; islands get their own entry, and a
       // page that rendered none ships no javascript at all
-      const said = islands.rendered ? (language ? i18nScript(language, nonceAttr) : "") + (site ? siteScript(site, nonceAttr) : "") : "";
-      return said + fill(islands.rendered ? shell.zeroJsEnd.islands : shell.zeroJsEnd.plain);
+      const bound = options.boundaries?.() ?? null;
+      const said = islands.rendered || bound ? (language ? i18nScript(language, nonceAttr) : "") + (site ? siteScript(site, nonceAttr) : "") : "";
+      return said + (bound ? boundaryTail(bound, nonceAttr, redactText) : "") + fill(islands.rendered ? shell.zeroJsEnd.islands : shell.zeroJsEnd.plain);
     }
     // the origin only to a page whose head is written again in the browser:
     // a site carries its own, and an island reads no head

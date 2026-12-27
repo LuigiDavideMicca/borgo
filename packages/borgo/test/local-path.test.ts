@@ -269,7 +269,15 @@ describe("the guard is wired into the render path", () => {
     const wired = source.slice(source.indexOf("const renderPage = ("));
     // pageStream: redactLocalPaths over the stream, and over a whole body
     // that carries a needle (document-whole.test.ts holds that they agree)
-    expect(wired).toContain("pageStream(await renderToReadableStream(element, init), pathNeedles");
+    // whichever renderer wrote the stream (renderPageStream: react-dom/server,
+    // or borgo's own in front of it), it leaves through pageStream
+    expect(wired).toContain("pageStream(await renderPageStream(element, init, route.file), pathNeedles");
+    // react-dom/server is called directly in one place only, for a page with "use client" boundaries: the document,
+    // straight into pageStream, and the parts of it rendered apart, which are text of that document's body
+    const direct = wired.split("renderToReadableStream(").length - 1;
+    expect(direct).toBe(2);
+    expect(wired).toContain('return pageStream(page.body(await renderToReadableStream(page.element as React.ReactNode, { ...init, identifierPrefix: "b" })), pathNeedles, rendered(route.file));');
+    expect(wired).toContain("return reactBoundaries(React, element, made(), records, apart,");
     const pageStream = source.slice(source.indexOf("export function pageStream("));
     expect(pageStream.slice(0, pageStream.indexOf("\n}\n"))).toContain("redactLocalPaths(source, needles, onFound)");
     expect(wired).toContain("pathNeedles");

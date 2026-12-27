@@ -186,6 +186,19 @@ jobs:
       - name: bun tests
         run: bun run test
 
+      # `bun test` runs with NODE_ENV=test, where pages are react-dom/server's.
+      # The suites that ask a render service every door of a closed page, a
+      # slot and an intercepted page run again as `borgo start` renders:
+      # by borgo's renderer where it is asked for, by react-dom/server, and with server
+      # pages. One column is enough: no go is involved.
+      - name: the doors, slots and intercepted pages under each renderer
+        if: matrix.column == 'go-latest'
+        working-directory: packages/borgo
+        run: |
+          NODE_ENV=production BORGO_SSR=borgo bun test test/authz-doors.test.ts test/authz-doors-dev.test.ts test/intercept.test.ts test/slots.test.ts
+          NODE_ENV=production BORGO_SSR=react bun test test/authz-doors.test.ts test/authz-doors-dev.test.ts test/intercept.test.ts test/slots.test.ts
+          NODE_ENV=production BORGO_ENGINE=2 bun test test/authz-doors.test.ts test/authz-doors-dev.test.ts test/intercept.test.ts test/slots.test.ts
+
       - name: typed request bodies reject a wrong body
         working-directory: examples/tasks
         run: |
@@ -304,8 +317,40 @@ jobs:
       - name: install playwright chromium
         run: npx playwright install --with-deps chromium
 
+      # the comparison pages that need a real library (e2e/boundaries-tree.e2e.ts, Radix Slot). Not a workspace
+      # member, and without its peers: the page runs the workspace's react, one copy. The spec fails here, and
+      # does not skip, where this folder is missing
+      - name: the libraries of the boundary comparison pages
+        working-directory: packages/borgo/test/boundaries-tree/libraries
+        run: bun install --omit=peer
+
       - name: e2e tests
         run: npx playwright test
+
+      # the example three times more: the run above is the default,
+      # react-dom/server for every page; here borgo's own renderer, which an
+      # app turns on with BORGO_SSR=borgo, then server pages, which bring that
+      # renderer for themselves, and then the renderer with its
+      # static-segment transform, built with it so that the cache is the
+      # build's. One column is enough: no go is involved.
+      - name: e2e tests, pages by borgo's renderer
+        if: matrix.column == 'go-latest'
+        run: npx playwright test --project=app --project=authz-doors --project=routes
+        env:
+          BORGO_SSR: borgo
+
+      - name: e2e tests, with server pages
+        if: matrix.column == 'go-latest'
+        run: npx playwright test --project=app --project=server-pages --project=authz-doors --project=routes
+        env:
+          BORGO_ENGINE: "2"
+
+      - name: e2e tests, pages through the static-segment transform
+        if: matrix.column == 'go-latest'
+        run: npx playwright test --project=app
+        env:
+          BORGO_SSR: borgo
+          BORGO_SSR_STATIC: "1"
 
       - name: scaffold test
         run: |
@@ -436,6 +481,130 @@ jobs:
 
       - name: bun tests
         run: bun run test
+
+  # The parser of the page renderer's transform (oxc-parser) is a native
+  # module, one build per platform and C library. The other jobs load its
+  # glibc build; an image on alpine loads @oxc-parser/binding-linux-x64-musl,
+  # and this job is that image: the binding must be installed by a plain
+  # `bun install`, load, and the transform's own tests must pass on it.
+  renderer-musl:
+    runs-on: ubuntu-latest
+    container: oven/bun:1.5.0-alpine
+    steps:
+      - uses: actions/checkout@v7
+
+      - run: bun install --frozen-lockfile
+
+      - name: the musl binding is the one installed, and it loads
+        working-directory: packages/borgo
+        run: |
+          bun -e '
+            const { createRequire } = require("node:module");
+            const from = createRequire(require.resolve("oxc-parser/package.json"));
+            console.log("binding:", from.resolve("@oxc-parser/binding-linux-x64-musl/package.json"));
+            const { parseSync } = require("oxc-parser");
+            const r = parseSync("probe.tsx", "export const P = () => <p>ok</p>;");
+            if (r.errors.length || r.program.body.length !== 1) throw new Error("the parser did not parse");
+            console.log("parsed on", process.platform, process.arch, process.report?.getReport?.().header?.glibcVersionRuntime ? "glibc" : "musl");
+          '
+
+      - name: the transform and the boot checks, on musl
+        working-directory: packages/borgo
+        run: bun test test/ssr-string/boot.test.ts test/ssr-string/transform-fuzz.test.ts test/ssr-string/engine-diff.test.ts
+
+  # borgo's page renderer (packages/borgo/src/ssr-string) writes what
+  # react-dom/server writes, and is pinned to the react versions it was
+  # compared on: on any other it turns itself off and pages render with
+  # react-dom/server. This job is how a version gets into the pin. Weekly, on
+  # the three channels react publishes: it installs that react over the
+  # lockfile's and runs everything the renderer is held to - that the pin does
+  # leave it off (asserted, not assumed), the differential corpus, the inline
+  # scripts of a streamed boundary against that release's own, the fuzzers at
+  # full counts, the hydration of the corpus in chromium with development
+  # react, and real libraries. All green on a new stable: add the version to
+  # PINNED_REACT in engine.js, one line. Anything red: nothing to do in a
+  # hurry, that react keeps rendering through react-dom/server.
+  # A dependabot bump of react needs no job of its own: the pull request's ci
+  # runs the same tests, at the reduced counts, on the lockfile it proposes.
+  react-release:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        react: [latest, next, canary]
+    name: react-release (${{ matrix.react }})
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.5.0
+
+      - name: install workspace with react ${{ matrix.react }}
+        run: |
+          # an override, so that every package of the workspace resolves the one react
+          bun -e '
+            const pkg = await Bun.file("package.json").json();
+            pkg.overrides = { ...pkg.overrides, react: process.argv[1], "react-dom": process.argv[1] };
+            await Bun.write("package.json", JSON.stringify(pkg, null, 2) + "\n");
+          ' "${{ matrix.react }}"
+          bun install
+          bun -e 'console.log("react under test:", require("react/package.json").version, "react-dom:", require("react-dom/package.json").version)'
+
+      - name: what changed in react's server renderer since the pin
+        continue-on-error: true
+        run: |
+          version=$(bun -e 'console.log(require("react/package.json").version)')
+          # a canary names its commit (19.4.0-canary-<sha>-<date>), a release its tag
+          ref=$(echo "$version" | sed -n 's/.*-\(canary\|experimental\|rc\)-\([0-9a-f]\{8,\}\)-.*/\2/p')
+          [ -n "$ref" ] || ref="v$version"
+          git clone --quiet --filter=blob:none --no-checkout https://github.com/facebook/react.git /tmp/react
+          git -C /tmp/react fetch --quiet origin "$ref" || true
+          {
+            echo "react $version ($ref) against v19.3.1"
+            git -C /tmp/react diff --stat v19.3.1 "$ref" -- \
+              packages/react-dom-bindings/src/server/ReactFizzConfigDOM.js \
+              packages/react-server/src/ReactFizzServer.js \
+              packages/react-server/src/ReactFizzHooks.js \
+              packages/react-server/src/ReactFizzTreeContext.js
+          } | tee react-fizz-diff.txt
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: react-fizz-diff-${{ matrix.react }}
+          path: react-fizz-diff.txt
+          if-no-files-found: ignore
+
+      - name: the renderer's tests, fuzzers at full counts
+        run: bun test packages/borgo/test/ssr-string
+        env:
+          BORGO_HOST: 127.0.0.1
+          BORGO_SSR_FULL: "1"
+
+      # a server page's client components read two things of react it does not document (boundary-runtime.js,
+      # late; boundaries-dom.test.ts says which): a release that changes them is red here, by name
+      - name: what the boundaries read of that react
+        run: bun test packages/borgo/test/boundaries-dom.test.ts packages/borgo/test/boundaries-react.test.ts
+        env:
+          BORGO_HOST: 127.0.0.1
+
+      - name: real libraries on that react
+        working-directory: packages/borgo/test/ssr-string/libraries
+        run: |
+          bun add "react@${{ matrix.react }}" "react-dom@${{ matrix.react }}"
+          bun test ../libraries.test.ts
+
+      - name: install playwright chromium
+        run: npx playwright install --with-deps chromium
+
+      - name: the corpus hydrates in chromium as react-dom/server's does
+        run: npx playwright test --project=renderer
+        env:
+          # the renderer project starts a server of its own: the example app is
+          # not built here (playwright.config.ts)
+          BORGO_E2E_NO_APP: "1"
 
   # borgo dev supervises the api on macOS too, and the watchdog's darwin branch
   # cannot be reached from the ubuntu job: /proc answers there, kern.proc.pid

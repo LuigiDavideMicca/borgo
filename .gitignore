@@ -15,3 +15,11 @@ playwright-report
 *.exe
 # the docs copied into the npm package when it is packed (packages/borgo/scripts/copy-docs.ts)
 packages/borgo/docs
+# modules the renderer tests generate (packages/borgo/test/ssr-string)
+packages/borgo/test/ssr-string/.gen
+packages/borgo/test/ssr-string/libraries/node_modules
+packages/borgo/test/ssr-string/libraries/bun.lock
+packages/borgo/test/boundaries-tree/libraries/node_modules
+packages/borgo/test/boundaries-tree/libraries/bun.lock
+# the app the dev test of the boundaries lays out and takes away (packages/borgo/test/boundaries-dev.test.ts)
+packages/borgo/test/fixtures/.boundaries-dev-*

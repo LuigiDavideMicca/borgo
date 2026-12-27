@@ -1,0 +1,2580 @@
+// borgo's own server renderer. It walks the elements of the app's react and writes the HTML that react-dom/server
+// would write for them (hydrateRoot of the pinned react versions accepts it without a mismatch), and throws
+// Unsupported for what it does not implement, so the caller can hand that page to react-dom/server.
+// A factory over the APP's react and react-dom: borgo resolves both from the app.
+// test/ssr-string compares it with react-dom/server byte for byte; a react version that is not listed in
+// PINNED_REACT (pinned.js) leaves it off (index.ts).
+import { PINNED_REACT, pinReason } from "./pinned.js";
+import { StaticHtml, Template } from "./static-runtime.js";
+// React writes a host element's OWN props and a style object's own names (hasOwnProperty in every loop of
+// ReactFizzConfigDOM), so a "__proto__" key of a JSON row, or a polluted Object.prototype, puts nothing in its
+// HTML. Every enumeration of props, style and prop-like objects here asks the same question.
+const hasOwn = Object.prototype.hasOwnProperty;
+export function createEngine(React, ReactDOM, RC_FN, RX_FN) {
+// String-building server renderer for React 19.3.1 client components.
+// Output contract: accepted by an unmodified hydrateRoot with zero mismatches,
+// byte-identical to Fizz (react-dom/server) wherever Fizz renders in place.
+// Anything not implemented throws UNSUPPORTED and the caller falls back to Fizz.
+
+const Internals = React.__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE;
+const DOMInternals = ReactDOM.__DOM_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE;
+
+const REACT_ELEMENT_TYPE = Symbol.for("react.transitional.element");
+const REACT_PORTAL_TYPE = Symbol.for("react.portal");
+const REACT_FRAGMENT_TYPE = Symbol.for("react.fragment");
+const REACT_STRICT_MODE_TYPE = Symbol.for("react.strict_mode");
+const REACT_PROFILER_TYPE = Symbol.for("react.profiler");
+const REACT_CONSUMER_TYPE = Symbol.for("react.consumer");
+const REACT_CONTEXT_TYPE = Symbol.for("react.context");
+const REACT_FORWARD_REF_TYPE = Symbol.for("react.forward_ref");
+const REACT_SUSPENSE_TYPE = Symbol.for("react.suspense");
+const REACT_MEMO_TYPE = Symbol.for("react.memo");
+const REACT_LAZY_TYPE = Symbol.for("react.lazy");
+const REACT_ACTIVITY_TYPE = Symbol.for("react.activity");
+const REACT_LEGACY_HIDDEN_TYPE = Symbol.for("react.legacy_hidden");
+// the three symbols react-dom/server's renderElement knows and this walk does not render
+const REACT_SUSPENSE_LIST_TYPE = Symbol.for("react.suspense_list");
+const REACT_VIEW_TRANSITION_TYPE = Symbol.for("react.view_transition");
+const REACT_SCOPE_TYPE = Symbol.for("react.scope");
+const REACT_MEMO_CACHE_SENTINEL = Symbol.for("react.memo_cache_sentinel");
+
+class Unsupported extends Error {
+  constructor(reason) {
+    super("ssr-string: unsupported: " + reason);
+    this.reason = reason;
+  }
+}
+function unsupported(reason) {
+  throw new Unsupported(reason);
+}
+// An overflow of the stack is not an error of the page: react-dom/server walks with another recursion and may
+// render the tree, or fail in its own way, and either is what the page does. So where the page can still be handed
+// back, an overflow hands it back.
+const isOverflow = (x) => x instanceof RangeError && /call stack|stack size|too much recursion/i.test(x.message);
+const TOO_DEEP = "a tree deeper than the stack";
+
+// ---------------------------------------------------------------- escaping
+const ESC_RE = /["'&<>]/;
+function escapeHtml(text) {
+  const m = ESC_RE.exec(text);
+  if (m === null) return text;
+  let html = "";
+  let last = 0;
+  let i = m.index;
+  const n = text.length;
+  for (; i < n; i++) {
+    let r;
+    switch (text.charCodeAt(i)) {
+      case 34: r = "&quot;"; break;
+      case 38: r = "&amp;"; break;
+      case 39: r = "&#x27;"; break;
+      case 60: r = "&lt;"; break;
+      case 62: r = "&gt;"; break;
+      default: continue;
+    }
+    if (last !== i) html += text.slice(last, i);
+    last = i + 1;
+    html += r;
+  }
+  return last !== i ? html + text.slice(last, i) : html;
+}
+let esc = typeof Bun !== "undefined" && Bun.escapeHTML ? Bun.escapeHTML : escapeHtml;
+// Bun.escapeHTML escapes the same five characters to the same entities
+// (verified by the fuzz run); it is native and vectorised.
+function useNativeEscape(on) {
+  esc = on && typeof Bun !== "undefined" && Bun.escapeHTML ? Bun.escapeHTML : escapeHtml;
+}
+function escAny(v) {
+  const t = typeof v;
+  if (t === "string") return esc(v);
+  if (t === "number" || t === "boolean" || t === "bigint") return "" + v;
+  return esc("" + v);
+}
+
+const JS_PROTO =
+  /^[\u0000-\u001F ]*j[\r\n\t]*a[\r\n\t]*v[\r\n\t]*a[\r\n\t]*s[\r\n\t]*c[\r\n\t]*r[\r\n\t]*i[\r\n\t]*p[\r\n\t]*t[\r\n\t]*:/i;
+function sanitizeURL(url) {
+  return JS_PROTO.test(url)
+    ? "javascript:throw new Error('React has blocked a javascript: URL as a security precaution.')"
+    : url;
+}
+
+// ---------------------------------------------------------------- attributes
+const VALID_ATTRIBUTE_NAME_REGEX = RegExp(
+  "^[:A-Z_a-z\\u00C0-\\u00D6\\u00D8-\\u00F6\\u00F8-\\u02FF\\u0370-\\u037D\\u037F-\\u1FFF\\u200C-\\u200D\\u2070-\\u218F\\u2C00-\\u2FEF\\u3001-\\uD7FF\\uF900-\\uFDCF\\uFDF0-\\uFFFD][:A-Z_a-z\\u00C0-\\u00D6\\u00D8-\\u00F6\\u00F8-\\u02FF\\u0370-\\u037D\\u037F-\\u1FFF\\u200C-\\u200D\\u2070-\\u218F\\u2C00-\\u2FEF\\u3001-\\uD7FF\\uF900-\\uFDCF\\uFDF0-\\uFFFD\\-.0-9\\u00B7\\u0300-\\u036F\\u203F-\\u2040]*$",
+);
+const unitless = new Set(
+  "animationIterationCount aspectRatio borderImageOutset borderImageSlice borderImageWidth boxFlex boxFlexGroup boxOrdinalGroup columnCount columns flex flexGrow flexPositive flexShrink flexNegative flexOrder gridArea gridRow gridRowEnd gridRowSpan gridRowStart gridColumn gridColumnEnd gridColumnSpan gridColumnStart fontWeight lineClamp lineHeight opacity order orphans scale tabSize widows zIndex zoom fillOpacity floodOpacity stopOpacity strokeDasharray strokeDashoffset strokeMiterlimit strokeOpacity strokeWidth MozAnimationIterationCount MozBoxFlex MozBoxFlexGroup MozLineClamp msAnimationIterationCount msFlex msZoom msFlexGrow msFlexNegative msFlexOrder msFlexPositive msFlexShrink msGridColumn msGridColumnSpan msGridRow msGridRowSpan WebkitAnimationIterationCount WebkitBoxFlex WebKitBoxFlexGroup WebkitBoxOrdinalGroup WebkitColumnCount WebkitColumns WebkitFlex WebkitFlexGrow WebkitFlexPositive WebkitFlexShrink WebkitLineClamp".split(
+    " ",
+  ),
+);
+const aliasList =
+  "acceptCharset:accept-charset htmlFor:for httpEquiv:http-equiv crossOrigin:crossorigin accentHeight:accent-height alignmentBaseline:alignment-baseline arabicForm:arabic-form baselineShift:baseline-shift capHeight:cap-height clipPath:clip-path clipRule:clip-rule colorInterpolation:color-interpolation colorInterpolationFilters:color-interpolation-filters colorProfile:color-profile colorRendering:color-rendering dominantBaseline:dominant-baseline enableBackground:enable-background fillOpacity:fill-opacity fillRule:fill-rule floodColor:flood-color floodOpacity:flood-opacity fontFamily:font-family fontSize:font-size fontSizeAdjust:font-size-adjust fontStretch:font-stretch fontStyle:font-style fontVariant:font-variant fontWeight:font-weight glyphName:glyph-name glyphOrientationHorizontal:glyph-orientation-horizontal glyphOrientationVertical:glyph-orientation-vertical horizAdvX:horiz-adv-x horizOriginX:horiz-origin-x imageRendering:image-rendering letterSpacing:letter-spacing lightingColor:lighting-color markerEnd:marker-end markerMid:marker-mid markerStart:marker-start maskType:mask-type overlinePosition:overline-position overlineThickness:overline-thickness paintOrder:paint-order panose-1:panose-1 pointerEvents:pointer-events renderingIntent:rendering-intent shapeRendering:shape-rendering stopColor:stop-color stopOpacity:stop-opacity strikethroughPosition:strikethrough-position strikethroughThickness:strikethrough-thickness strokeDasharray:stroke-dasharray strokeDashoffset:stroke-dashoffset strokeLinecap:stroke-linecap strokeLinejoin:stroke-linejoin strokeMiterlimit:stroke-miterlimit strokeOpacity:stroke-opacity strokeWidth:stroke-width textAnchor:text-anchor textDecoration:text-decoration textRendering:text-rendering transformOrigin:transform-origin underlinePosition:underline-position underlineThickness:underline-thickness unicodeBidi:unicode-bidi unicodeRange:unicode-range unitsPerEm:units-per-em vAlphabetic:v-alphabetic vHanging:v-hanging vIdeographic:v-ideographic vMathematical:v-mathematical vectorEffect:vector-effect vertAdvY:vert-adv-y vertOriginX:vert-origin-x vertOriginY:vert-origin-y wordSpacing:word-spacing writingMode:writing-mode xmlnsXlink:xmlns:xlink xHeight:x-height";
+const aliases = new Map(
+  aliasList.split(" ").map((p) => {
+    const i = p.indexOf(":");
+    return [p.slice(0, i), p.slice(i + 1)];
+  }),
+);
+
+// attribute kinds
+const A_SKIP = 0, A_STRING = 1, A_STYLE = 2, A_SRCHREF = 3, A_ACTION = 4, A_BOOL = 5, A_XLINKHREF = 6,
+  A_STRINGISH = 7, A_OVERLOADED = 9, A_POSITIVE = 10, A_NUMERIC = 11, A_GENERIC = 13, A_GENERIC_BOOL = 14;
+// The tables of names below (attributes, style properties, prop names of the layered mode) are filled as names are
+// met, and each stops at 4,096. Names come from code and are short; a spread can carry names from a request, of any
+// length, and the first 4,096 of those would stay for the life of the process. A name longer than this is worked
+// out each time it is met, and not kept.
+const NAME_KEPT = 64;
+// name -> { k: kind, p: ' name="' prefix, b: ' name=""' }
+const ATTR = new Map();
+function defAttr(prop, kind, name = prop) {
+  ATTR.set(prop, { k: kind, p: " " + name + '="', b: " " + name + '=""' });
+}
+defAttr("className", A_STRING, "class");
+defAttr("tabIndex", A_STRING, "tabindex");
+for (const n of ["dir", "role", "viewBox", "width", "height"]) defAttr(n, A_STRING);
+defAttr("style", A_STYLE);
+defAttr("src", A_SRCHREF);
+defAttr("href", A_SRCHREF);
+defAttr("action", A_ACTION);
+defAttr("formAction", A_ACTION);
+for (const n of ["defaultValue", "defaultChecked", "innerHTML", "suppressContentEditableWarning", "suppressHydrationWarning", "ref"])
+  defAttr(n, A_SKIP);
+for (const n of ["autoFocus", "multiple", "muted"]) defAttr(n, A_BOOL, n.toLowerCase());
+defAttr("xlinkHref", A_XLINKHREF, "xlink:href");
+for (const n of ["contentEditable", "spellCheck", "draggable", "value", "autoReverse", "externalResourcesRequired", "focusable", "preserveAlpha"])
+  defAttr(n, A_STRINGISH);
+for (const n of "inert allowFullScreen async autoPlay controls credentialless default defer disabled disablePictureInPicture disableRemotePlayback formNoValidate hidden loop noModule noValidate open playsInline readOnly required reversed scoped seamless itemScope".split(" "))
+  defAttr(n, A_BOOL);
+defAttr("capture", A_OVERLOADED);
+defAttr("download", A_OVERLOADED);
+for (const n of ["cols", "rows", "size", "span"]) defAttr(n, A_POSITIVE);
+for (const n of ["rowSpan", "start"]) defAttr(n, A_NUMERIC);
+for (const [p, n] of [["xlinkActuate", "xlink:actuate"], ["xlinkArcrole", "xlink:arcrole"], ["xlinkRole", "xlink:role"], ["xlinkShow", "xlink:show"], ["xlinkTitle", "xlink:title"], ["xlinkType", "xlink:type"], ["xmlBase", "xml:base"], ["xmlLang", "xml:lang"], ["xmlSpace", "xml:space"]])
+  defAttr(p, A_STRING, n);
+
+function resolveAttr(prop) {
+  let e;
+  if (prop.length > 2 && (prop[0] === "o" || prop[0] === "O") && (prop[1] === "n" || prop[1] === "N")) {
+    e = { k: A_SKIP, p: "", b: "" };
+  } else {
+    const name = aliases.get(prop) || prop;
+    if (!VALID_ATTRIBUTE_NAME_REGEX.test(name)) e = { k: A_SKIP, p: "", b: "" };
+    else {
+      const pre = name.toLowerCase().slice(0, 5);
+      e = { k: pre === "data-" || pre === "aria-" ? A_GENERIC_BOOL : A_GENERIC, p: " " + name + '="', b: "" };
+    }
+  }
+  // the cache is bounded: prop names come from code, but a spread of
+  // user-controlled keys must not grow it without limit
+  if (ATTR.size < 4096 && prop.length <= NAME_KEPT) ATTR.set(prop, e);
+  return e;
+}
+
+const styleNames = new Map();
+const UPPER = /([A-Z])/g;
+const MS = /^ms-/;
+function styleAttr(style) {
+  if (typeof style !== "object")
+    throw Error(
+      "The `style` prop expects a mapping from style properties to values, not a string. For example, style={{marginRight: spacing + 'em'}} when using JSX.",
+    );
+  let s = "";
+  for (const name in style) {
+    if (!hasOwn.call(style, name)) continue;
+    const v = style[name];
+    if (v == null || typeof v === "boolean" || v === "") continue;
+    let n, val;
+    if (name.charCodeAt(0) === 45 && name.charCodeAt(1) === 45) {
+      n = esc(name);
+      val = esc(("" + v).trim());
+    } else {
+      n = styleNames.get(name);
+      if (n === undefined) {
+        n = esc(name.replace(UPPER, "-$1").toLowerCase().replace(MS, "-ms-"));
+        if (styleNames.size < 4096 && name.length <= NAME_KEPT) styleNames.set(name, n);
+      }
+      val = typeof v === "number" ? (v === 0 || unitless.has(name) ? "" + v : v + "px") : esc(("" + v).trim());
+    }
+    s += (s === "" ? ' style="' : ";") + n + ":" + val;
+  }
+  return s === "" ? "" : s + '"';
+}
+
+function attr(prop, v) {
+  let e = ATTR.get(prop);
+  if (e === undefined) e = resolveAttr(prop);
+  const t = typeof v;
+  switch (e.k) {
+    case A_SKIP:
+      return "";
+    case A_STRING:
+      if (t === "string") return e.p + esc(v) + '"';
+      if (t === "function" || t === "symbol" || t === "boolean") return "";
+      return e.p + escAny(v) + '"';
+    case A_GENERIC:
+      if (t === "string") return e.p + esc(v) + '"';
+      if (t === "function" || t === "symbol" || t === "boolean") return "";
+      return e.p + escAny(v) + '"';
+    case A_GENERIC_BOOL:
+      if (t === "string") return e.p + esc(v) + '"';
+      if (t === "function" || t === "symbol") return "";
+      return e.p + escAny(v) + '"';
+    case A_STYLE:
+      return styleAttr(v);
+    case A_SRCHREF:
+      if (v === "") return "";
+    // fallthrough
+    case A_ACTION:
+      if (t === "function" || t === "symbol" || t === "boolean") return "";
+      return e.p + esc(sanitizeURL("" + v)) + '"';
+    case A_BOOL:
+      return v && t !== "function" && t !== "symbol" ? e.b : "";
+    case A_XLINKHREF:
+      if (t === "function" || t === "symbol" || t === "boolean") return "";
+      return e.p + esc(sanitizeURL("" + v)) + '"';
+    case A_STRINGISH:
+      if (t === "function" || t === "symbol") return "";
+      return e.p + escAny(v) + '"';
+    case A_OVERLOADED:
+      if (v === true) return e.b;
+      if (v === false || t === "function" || t === "symbol") return "";
+      return e.p + escAny(v) + '"';
+    case A_POSITIVE:
+      if (t === "function" || t === "symbol" || isNaN(v) || !(v >= 1)) return "";
+      return e.p + escAny(v) + '"';
+    case A_NUMERIC:
+      if (t === "function" || t === "symbol" || isNaN(v)) return "";
+      return e.p + escAny(v) + '"';
+  }
+  return "";
+}
+function stringAttr(name, v) {
+  const t = typeof v;
+  if (t === "function" || t === "symbol" || t === "boolean") return "";
+  return " " + name + '="' + escAny(v) + '"';
+}
+function customAttr(prop, v) {
+  let name = prop;
+  switch (prop) {
+    case "style":
+      return styleAttr(v);
+    case "suppressContentEditableWarning":
+    case "suppressHydrationWarning":
+    case "ref":
+      return "";
+    case "className":
+      name = "class";
+  }
+  const t = typeof v;
+  if (!VALID_ATTRIBUTE_NAME_REGEX.test(prop) || t === "function" || t === "symbol" || v === false) return "";
+  if (v === true) v = "";
+  else if (t === "object") return "";
+  return " " + name + '="' + escAny(v) + '"';
+}
+
+// ---------------------------------------------------------------- tags
+const T_GENERIC = 0, T_VOID = 1, T_A = 2, T_SELECT = 3, T_OPTION = 4, T_TEXTAREA = 5, T_INPUT = 6, T_BUTTON = 7,
+  T_FORM = 8, T_MENUITEM = 9, T_OBJECT = 10, T_TITLE = 11, T_LINK = 12, T_SCRIPT = 13, T_STYLE = 14, T_META = 15,
+  T_PRE = 16, T_IMG = 17, T_DOC = 18, T_CUSTOM = 19;
+// format-context kinds
+const F_NONE = 0, F_NOSCRIPT = 1, F_SELECT = 2, F_SVG = 3, F_PICTURE = 4, F_MATH = 5, F_FOREIGN = 6, F_TABLE = 7,
+  F_TBODY = 8, F_COLGROUP = 9, F_TR = 10;
+const VALID_TAG_REGEX = /^[a-zA-Z][a-zA-Z:_\.\-\d]*$/;
+const TAGS = new Map();
+const SPECIAL = {
+  a: T_A, select: T_SELECT, option: T_OPTION, textarea: T_TEXTAREA, input: T_INPUT, button: T_BUTTON, form: T_FORM,
+  menuitem: T_MENUITEM, object: T_OBJECT, title: T_TITLE, link: T_LINK, script: T_SCRIPT, style: T_STYLE, meta: T_META,
+  listing: T_PRE, pre: T_PRE, img: T_IMG, head: T_DOC, body: T_DOC, html: T_DOC,
+  base: T_VOID, area: T_VOID, br: T_VOID, col: T_VOID, embed: T_VOID, hr: T_VOID, keygen: T_VOID, param: T_VOID,
+  source: T_VOID, track: T_VOID, wbr: T_VOID,
+};
+const NOT_CUSTOM = new Set(["annotation-xml", "color-profile", "font-face", "font-face-src", "font-face-uri", "font-face-format", "font-face-name", "missing-glyph"]);
+const FMT_KIND = { noscript: F_NOSCRIPT, select: F_SELECT, svg: F_SVG, picture: F_PICTURE, math: F_MATH, foreignObject: F_FOREIGN, table: F_TABLE, thead: F_TBODY, tbody: F_TBODY, tfoot: F_TBODY, colgroup: F_COLGROUP, tr: F_TR };
+function tagInfo(tag) {
+  if (!VALID_TAG_REGEX.test(tag)) throw Error("Invalid tag: " + tag);
+  let kind = Object.prototype.hasOwnProperty.call(SPECIAL, tag) ? SPECIAL[tag] : T_GENERIC;
+  if (kind === T_GENERIC && tag.indexOf("-") !== -1 && !NOT_CUSTOM.has(tag)) kind = T_CUSTOM;
+  const info = {
+    kind,
+    open: "<" + tag,
+    close: "</" + tag + ">",
+    f: Object.prototype.hasOwnProperty.call(FMT_KIND, tag) ? FMT_KIND[tag] : F_NONE,
+  };
+  if (TAGS.size < 4096) TAGS.set(tag, info);
+  return info;
+}
+
+// format contexts: { mode, sel, scope }. modes as in Fizz: 0 root, 2 html, 4 svg, 5 math, 6 table, 7 tbody, 8 tr, 9 colgroup
+const fmtCache = new Map();
+function fmtOf(mode, scope) {
+  const key = mode * 256 + scope;
+  let f = fmtCache.get(key);
+  if (f === undefined) fmtCache.set(key, (f = { mode, sel: null, scope }));
+  return f;
+}
+const ROOT_FMT = fmtOf(0, 0);
+const FMT_HTML0 = fmtOf(2, 0);
+function childFmt(parent, f, props) {
+  const sub = parent.scope & -25;
+  switch (f) {
+    case F_NOSCRIPT: return fmtOf(2, sub | 1);
+    case F_SELECT: return { mode: 2, sel: props.value != null ? props.value : props.defaultValue, scope: sub };
+    case F_SVG: return fmtOf(4, sub);
+    case F_PICTURE: return fmtOf(2, sub | 2);
+    case F_MATH: return fmtOf(5, sub);
+    case F_FOREIGN: return fmtOf(2, sub);
+    case F_TABLE: return fmtOf(6, sub);
+    case F_TBODY: return fmtOf(7, sub);
+    case F_COLGROUP: return fmtOf(9, sub);
+    case F_TR: return fmtOf(8, sub);
+  }
+  if (parent.mode >= 6 || parent.mode < 2) return sub === 0 ? FMT_HTML0 : fmtOf(2, sub);
+  if (parent.scope !== sub) return parent.sel === null ? fmtOf(parent.mode, sub) : { mode: parent.mode, sel: parent.sel, scope: sub };
+  return parent;
+}
+
+// ---------------------------------------------------------------- render state (synchronous, module level)
+let req = null;
+let seg = null; // current segment { chunks, lastText, embedded }
+let out = ""; // tail of the current segment
+let lastText = false;
+let fmt = ROOT_FMT;
+let ctxTop = null;
+let treeId = 1;
+let treeOverflow = "";
+let curBoundary = null;
+let curNode = null;
+// hooks state
+// ---- layers (one engine for server components and client components)
+// 0 = classic: everything is hydrated (rounds 1-2). 1 = server layer: never hydrated, no text separators, document
+// elements in place. 2 = client layer: inside a client boundary, hydration markers on.
+let layer = 0;
+// true while the walk is among the server children of a client boundary (a slot, drawn or not): layers.bound is told
+let inSlot = false;
+// Where the walk is in the ONE tree React has in the browser for a page whose client boundaries it hydrates as
+// portals of one root (layers.bound; boundary-runtime.js): the tree id of the heap the next boundary is drawn in.
+// The root's heap at the start; inside the server children of a client component, the heap its slot draws.
+let holdId = 1;
+let holdOv = "";
+let idScope = null; // "<ordinal>-" inside a boundary that may call useId: ids are relative to the boundary
+let localId = 0;
+let thenIdx = 0;
+let thenState = null;
+let pendingThenState = null;
+// the node a retried task is taken up from: the only one that may be given pendingThenState (renderFunction)
+let pendingThenNode = null;
+let rendering = false;
+let suspendedThenable = null;
+const SUSPENSE_EX = Error("ssr-string suspense exception (implementation detail of use())");
+
+function newSeg(last, embedded) {
+  return { b: false, chunks: [], lastText: last, embedded };
+}
+// ---- context, beside react-dom/server in one process.
+// A context's value lives on the context object (_currentValue), which react-dom/server writes too - and it
+// LEAVES its last task's providers written there between two slices of its work (ReactFizzServer performWork
+// pops only when it is re-entered), remembering in a variable of its own what it left. So, with a page that
+// react-dom/server is streaming in the same process:
+//   - a context this walk has no provider for is not read from _currentValue, where another request's value may
+//     be sitting, but from _currentValue2: the second field React keeps for renderers that are not the primary
+//     one, which no renderer of a server writes and so still holds the default (the boot check asks);
+//   - what this walk writes it takes back before it yields, to the value it FOUND at that moment, not to one it
+//     saw in an earlier slice: react-dom/server finds what it left.
+// CTX_DEPTH counts, on the context object and under a symbol nobody else has, the providers of this walk that are
+// open for it.
+const CTX_DEPTH = Symbol("borgo.ssr.providers");
+const readCtx = (c) => (c[CTX_DEPTH] > 0 ? c._currentValue : c._currentValue2);
+function switchTo(target) {
+  while (ctxTop !== target) {
+    const c = ctxTop.context;
+    c._currentValue = ctxTop.parentValue;
+    c[CTX_DEPTH]--;
+    ctxTop = ctxTop.parent;
+  }
+}
+// a task taken up again: its providers are opened from the outermost in, each over what is there NOW
+function enterCtx(node) {
+  if (node === null) return;
+  enterCtx(node.parent);
+  const c = node.context;
+  node.parentValue = c._currentValue;
+  c._currentValue = node.value;
+  c[CTX_DEPTH] = (c[CTX_DEPTH] | 0) + 1;
+}
+
+function pushText(text) {
+  if (text === "") return;
+  out += lastText ? "<!-- -->" + esc(text) : esc(text);
+  lastText = layer !== 1;
+}
+
+// The browser draws the boundaries of one holder - the page, a slot, a StrictMode the server wrote - in the order
+// of their numbers, each where its number says (boundary-runtime.js, Heap): the numbers in rows (1; 2 and 3; 4 to
+// 7; ...), the rows one after the other - a Fragment of two, the row and the rows after it - and a row halved, a
+// Fragment of two, until one number is left. So the place of boundary n in React's tree is known from n alone,
+// whatever else the document holds and in whatever order its parts were written: from the holder, the second of
+// two for each row before its own, the first of two for its row, and one of two for each bit of n below its
+// first. Sets treeId to that place
+function intoHeap(n) {
+  treeId = holdId;
+  treeOverflow = holdOv;
+  const row = 31 - Math.clz32(n);
+  for (let i = 0; i < row; i++) setTree(treeId, treeOverflow, 2, 1);
+  setTree(treeId, treeOverflow, 2, 0);
+  for (let bit = row - 1; bit >= 0; bit--) setTree(treeId, treeOverflow, 2, (n >> bit) & 1);
+}
+function setTree(baseId, baseOverflow, total, index) {
+  // pushTreeContext of ReactFizzTreeContext, without the object
+  let baseLength = 31 - Math.clz32(baseId);
+  let base = baseId & ~(1 << baseLength);
+  const slot = index + 1;
+  const length = 32 - Math.clz32(total) + baseLength;
+  if (length > 30) {
+    const overflowBits = baseLength - (baseLength % 5);
+    const newOverflow = (base & ((1 << overflowBits) - 1)).toString(32);
+    base >>= overflowBits;
+    baseLength -= overflowBits;
+    treeId = (1 << (32 - Math.clz32(total) + baseLength)) | (slot << baseLength) | base;
+    treeOverflow = newOverflow + baseOverflow;
+  } else {
+    treeId = (1 << length) | (slot << baseLength) | base;
+    treeOverflow = baseOverflow;
+  }
+}
+
+// ---------------------------------------------------------------- hooks
+function noop() {}
+const RERENDER = Error("ssr-string: render-phase update (implementation detail)");
+let tracked = null; // hook slots of the component being re-rendered for a render-phase update
+let trackedIdx = 0;
+let didSchedule = false;
+function dispatchDuringRender() {
+  // a state update while rendering (derived-state pattern): the component is
+  // run again with tracked hooks, as Fizz's re-render loop does. The untracked
+  // first pass allocates nothing per hook, so it cannot know which hook this is.
+  if (rendering && tracked === null) throw RERENDER;
+}
+function trackedReducer(reducer, initialArg, init) {
+  const i = trackedIdx++;
+  let slot = tracked[i];
+  if (slot === undefined) {
+    const owner = tracked;
+    slot = tracked[i] = { state: init !== undefined ? init(initialArg) : typeof initialArg === "function" && reducer === basicReducer ? initialArg() : initialArg, queue: [], dispatch: null };
+    const sl = slot;
+    slot.dispatch = (action) => {
+      if (rendering && tracked === owner) {
+        sl.queue.push(action);
+        didSchedule = true;
+      }
+    };
+  } else if (slot.queue.length > 0) {
+    let st = slot.state;
+    for (let k = 0; k < slot.queue.length; k++) st = reducer(st, slot.queue[k]);
+    slot.queue.length = 0;
+    slot.state = st;
+  }
+  return [slot.state, slot.dispatch];
+}
+const basicReducer = (state, action) => (typeof action === "function" ? action(state) : action);
+function trackedMemo(create, deps) {
+  const i = trackedIdx++;
+  const slot = tracked[i];
+  deps = deps === undefined ? null : deps;
+  if (slot !== undefined && deps !== null && slot.deps !== null && deps.length === slot.deps.length) {
+    let same = true;
+    for (let k = 0; k < deps.length; k++) if (!Object.is(deps[k], slot.deps[k])) { same = false; break; }
+    if (same) return slot.value;
+  }
+  const value = create();
+  tracked[i] = { value, deps };
+  return value;
+}
+function renderTracked(fn, props, ref) {
+  const slots = [];
+  let children;
+  let n = 0;
+  do {
+    if (++n > 25) throw Error("Too many re-renders. React limits the number of renders to prevent an infinite loop.");
+    tracked = slots;
+    trackedIdx = 0;
+    didSchedule = false;
+    localId = 0;
+    thenIdx = 0;
+    rendering = true;
+    try {
+      children = fn(props, ref);
+    } finally {
+      tracked = null;
+    }
+  } while (didSchedule);
+  return children;
+}
+function trackThenable(state, thenable, index) {
+  const prev = state[index];
+  if (prev === undefined) state.push(thenable);
+  else if (prev !== thenable) {
+    thenable.then(noop, noop);
+    thenable = prev;
+  }
+  switch (thenable.status) {
+    case "fulfilled":
+      return thenable.value;
+    case "rejected":
+      throw thenable.reason;
+    default:
+      if (typeof thenable.status === "string") thenable.then(noop, noop);
+      else {
+        thenable.status = "pending";
+        thenable.then(
+          (v) => {
+            if (thenable.status === "pending") {
+              thenable.status = "fulfilled";
+              thenable.value = v;
+            }
+          },
+          (e) => {
+            if (thenable.status === "pending") {
+              thenable.status = "rejected";
+              thenable.reason = e;
+            }
+          },
+        );
+      }
+      switch (thenable.status) {
+        case "fulfilled":
+          return thenable.value;
+        case "rejected":
+          throw thenable.reason;
+      }
+      suspendedThenable = thenable;
+      throw SUSPENSE_EX;
+  }
+}
+function unwrapThenable(thenable) {
+  const index = thenIdx++;
+  if (thenState === null) thenState = [];
+  return trackThenable(thenState, thenable, index);
+}
+const EMPTY_DEPS = [];
+const NOT_PENDING = { pending: false, data: null, method: null, action: null };
+function useStateImpl(initial) {
+  if (tracked !== null) return trackedReducer(basicReducer, initial, undefined);
+  return [typeof initial === "function" ? initial() : initial, dispatchDuringRender];
+}
+const Dispatcher = {
+  readContext: readCtx,
+  use(usable) {
+    if (usable !== null && typeof usable === "object") {
+      if (typeof usable.then === "function") return unwrapThenable(usable);
+      if (usable.$$typeof === REACT_CONTEXT_TYPE) return readCtx(usable);
+    }
+    throw Error("An unsupported type was passed to use(): " + String(usable));
+  },
+  useContext: readCtx,
+  useMemo: (create, deps) => (tracked !== null ? trackedMemo(create, deps) : create()),
+  useReducer: (reducer, initialArg, init) => (tracked !== null ? trackedReducer(reducer, initialArg, init) : [init !== undefined ? init(initialArg) : initialArg, dispatchDuringRender]),
+  useRef: (initialValue) => (tracked !== null ? trackedMemo(() => ({ current: initialValue }), EMPTY_DEPS) : { current: initialValue }),
+  useState: useStateImpl,
+  useInsertionEffect: noop,
+  useLayoutEffect: noop,
+  useCallback: (cb, deps) => (tracked !== null ? trackedMemo(() => cb, deps) : cb),
+  useImperativeHandle: noop,
+  useEffect: noop,
+  useDebugValue: noop,
+  useDeferredValue: (value, initialValue) => (initialValue !== undefined ? initialValue : value),
+  useTransition: () => [false, unsupportedStartTransition],
+  useId() {
+    const id = treeId;
+    const treePart = (id & ~(1 << (31 - Math.clz32(id)))).toString(32) + treeOverflow;
+    const local = localId++;
+    if (idScope !== null) return "_" + idScope + treePart + (local > 0 ? "H" + local.toString(32) : "") + "_";
+    return "_" + req.idPrefix + "R_" + treePart + (local > 0 ? "H" + local.toString(32) : "") + "_";
+  },
+  useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot) {
+    if (getServerSnapshot === undefined)
+      throw Error("Missing getServerSnapshot, which is required for server-rendered content. Will revert to client rendering.");
+    return getServerSnapshot();
+  },
+  useOptimistic: (passthrough) => [passthrough, unsupportedSetOptimisticState],
+  useActionState(action, initialState) {
+    if (typeof action.$$FORM_ACTION === "function") unsupported("useActionState with a server action");
+    const bound = action.bind(null, initialState);
+    return [initialState, (payload) => { bound(payload); }, false];
+  },
+  useFormState(action, initialState) {
+    return Dispatcher.useActionState(action, initialState);
+  },
+  useHostTransitionStatus: () => NOT_PENDING,
+  useMemoCache(size) {
+    const data = Array(size);
+    for (let i = 0; i < size; i++) data[i] = REACT_MEMO_CACHE_SENTINEL;
+    return data;
+  },
+  useCacheRefresh: () => unsupportedRefresh,
+  useEffectEvent: () => throwOnUseEffectEventCall,
+};
+function unsupportedStartTransition() {
+  throw Error("startTransition cannot be called during server rendering.");
+}
+function unsupportedSetOptimisticState() {
+  throw Error("Cannot update optimistic state while rendering.");
+}
+function unsupportedRefresh() {
+  throw Error("Cache cannot be refreshed during server rendering.");
+}
+function throwOnUseEffectEventCall() {
+  throw Error("A function wrapped in useEffectEvent can't be called during rendering.");
+}
+// resource hints (preload, preinit, ...) change what Fizz writes in the head:
+// a page that calls one goes to Fizz
+const hint = () => unsupported("resource hint (react-dom preload/preinit/preconnect)");
+function preloadHint(href, as, options) {
+  // react-dom's preload(): images only (what an image component with priority calls); the rest goes to Fizz
+  if (as !== "image" || !href) return hint();
+  const r = req;
+  let imageSrcSet, imageSizes, fetchPriority;
+  if (options) {
+    imageSrcSet = options.imageSrcSet;
+    imageSizes = options.imageSizes;
+    fetchPriority = options.fetchPriority;
+  }
+  const key = imageSrcSet ? imageSrcSet + "\n" + (imageSizes || "") : href;
+  if (r.images.has(key)) return;
+  r.images.add(key);
+  const lp = Object.assign({ rel: "preload", href: imageSrcSet ? undefined : href, as }, options);
+  let s = "<link";
+  for (const k in lp) {
+    if (!hasOwn.call(lp, k)) continue;
+    const v = lp[k];
+    if (v != null) s += attr(k, v);
+  }
+  const res = { s: s + "/>" };
+  if (fetchPriority === "high") r.imgHigh.add(res);
+  else {
+    r.imgBulk.add(res);
+    r.promotable.set(key, res);
+  }
+}
+const HintDispatcher = { f: null, r: null, D: hint, C: hint, L: preloadHint, m: hint, X: hint, S: hint, M: hint };
+
+// ---------------------------------------------------------------- tree walk
+function renderNode(node) {
+  // the suspension point: host elements and text cannot suspend themselves
+  // (their children have their own renderNode), so they skip the try
+  const t = typeof node;
+  if (t === "string") {
+    if (node !== "") {
+      out += lastText ? "<!-- -->" + esc(node) : esc(node);
+      lastText = layer !== 1;
+    }
+    return;
+  }
+  if (t === "object" && node !== null && node.$$typeof === REACT_ELEMENT_TYPE && typeof node.type === "string") {
+    renderHost(node.type, node.props);
+    return;
+  }
+  if (node == null || t === "boolean") return;
+  let mark;
+  if (t === "object" && node.$$typeof === REACT_ELEMENT_TYPE && typeof node.type === "function" && (mark = markOf(node.type)) !== 0) {
+    // static segments cannot suspend themselves (their slots have their own renderNode)
+    if (mark === 1) { out += node.props.html; lastText = false; }
+    else if (mark === 2) runTemplate(node.props.t, node.props.h);
+    else if (mark === 3) renderSlot(node.props.s);
+    else if (mark === 4) renderRegion(node.props.c);
+    else if (mark === 5) renderClient(node.props);
+    else renderUndrawn(node.props.s, node.props.c);
+    return;
+  }
+  const pFmt = fmt, pCtx = ctxTop, pId = treeId, pOv = treeOverflow, pOut = out, pLen = seg.chunks.length, pLast = lastText;
+  try {
+    renderDestructive(node);
+    return;
+  } catch (x) {
+    let thrown = x;
+    let ts = null;
+    if (x === SUSPENSE_EX) {
+      thrown = suspendedThenable;
+      suspendedThenable = null;
+      ts = thenState;
+    }
+    thenState = null;
+    pendingThenState = null;
+    rendering = false;
+    out = pOut;
+    seg.chunks.length = pLen;
+    lastText = pLast;
+    if (thrown !== null && typeof thrown === "object" && typeof thrown.then === "function" && !(thrown instanceof Unsupported)) {
+      spawn(thrown, ts);
+      fmt = pFmt; treeId = pId; treeOverflow = pOv;
+      switchTo(pCtx);
+      return;
+    }
+    fmt = pFmt; treeId = pId; treeOverflow = pOv;
+    switchTo(pCtx);
+    throw thrown;
+  }
+}
+
+function spawn(thenable, ts) {
+  const child = newSeg(lastText, true);
+  seg.chunks.push(out, child);
+  out = "";
+  lastText = false;
+  const task = { node: curNode, seg: child, boundary: curBoundary, fmt, ctx: ctxTop, treeId, treeOverflow, ts, req, layer, idScope, inSlot, holdId, holdOv };
+  if (curBoundary !== null) curBoundary.pending++;
+  else req.pendingRoot++;
+  req.pendingAll++;
+  req.spawns++;
+  const r = req;
+  const ping = () => pingTask(r, task);
+  thenable.then(ping, ping);
+}
+
+function renderDestructive(node) {
+  if (node == null) return;
+  switch (typeof node) {
+    case "string":
+      pushText(node);
+      return;
+    case "number":
+    case "bigint":
+      pushText("" + node);
+      return;
+    case "object":
+      break;
+    default:
+      return;
+  }
+  // what a suspended task is taken up from: the node being rendered when something threw, whatever kind it is
+  // (React stashes task.node at every renderNodeDestructive). Set here and not only where a component is called:
+  // a Consumer's function, an iterator or a lazy node can throw a promise too, and the task must not be retried
+  // from a component that had already finished.
+  curNode = node;
+  const tt = node.$$typeof;
+  if (tt === REACT_ELEMENT_TYPE) {
+    const type = node.type;
+    if (typeof type === "string") renderHost(type, node.props);
+    else renderComponent(node, type, node.props);
+    return;
+  }
+  // React's own error, in react-dom/server's words: it throws on a portal too, so there is no page to hand back,
+  // and a refusal would be remembered for the route
+  if (tt === REACT_PORTAL_TYPE)
+    throw Error("Portals are not currently supported by the server renderer. Render them conditionally so that they only appear on the client render.");
+  if (tt === REACT_LAZY_TYPE) {
+    curNode = node;
+    renderDestructive(node._init(node._payload));
+    return;
+  }
+  if (Array.isArray(node)) {
+    renderArray(node);
+    return;
+  }
+  const iter = node[Symbol.iterator];
+  if (typeof iter === "function") {
+    const it = iter.call(node);
+    if (it) {
+      const list = [];
+      for (let step = it.next(); !step.done; step = it.next()) list.push(step.value);
+      if (list.length > 0) renderArray(list);
+      return;
+    }
+  }
+  if (typeof node.then === "function") {
+    curNode = node;
+    // React: "clear any previous thenable state that was created by the parent component" (task.thenableState =
+    // null). Both of them: the state of the component being rendered, and the state a retried task carries for
+    // its first component - which, when the task is this promise, is not a component at all. Left in place it
+    // was consumed by the first function component of the resolved value, whose use(p) then returned the value
+    // of THIS promise.
+    thenIdx = 0;
+    thenState = null;
+    pendingThenState = null;
+    renderDestructive(unwrapThenable(node));
+    return;
+  }
+  if (tt === REACT_CONTEXT_TYPE) {
+    renderDestructive(readCtx(node));
+    return;
+  }
+  // React's own error, in react-dom/server's words: it throws here too, so there is no page to hand back. As a
+  // refusal, a visitor who sends an object where a page renders text (?q[x]=1) would take the route from the
+  // renderer.
+  const found = Object.prototype.toString.call(node);
+  throw Error(
+    "Objects are not valid as a React child (found: " +
+      (found === "[object Object]" ? "object with keys {" + Object.keys(node).join(", ") + "}" : found) +
+      "). If you meant to render a collection of children, use an array instead.",
+  );
+}
+
+function renderArray(children) {
+  const pId = treeId, pOv = treeOverflow, n = children.length;
+  for (let i = 0; i < n; i++) {
+    setTree(pId, pOv, n, i);
+    renderNode(children[i]);
+  }
+  treeId = pId;
+  treeOverflow = pOv;
+}
+
+function renderFunction(node, fn, props, ref) {
+  curNode = node;
+  // What a retried task remembers of the promises its component had read is that component's: the node the task
+  // is taken up from. When that node is not a function component - use() called in a Consumer's function or a
+  // class's render suspended it - the first function component rendered after it is another one, and given that
+  // state its use(p2) returned the value of the promise its parent had read.
+  thenState = node === pendingThenNode ? pendingThenState : null;
+  pendingThenState = null;
+  pendingThenNode = null;
+  localId = 0;
+  thenIdx = 0;
+  rendering = true;
+  let children;
+  try {
+    children = fn(props, ref);
+  } catch (x) {
+    if (x !== RERENDER) throw x;
+    children = renderTracked(fn, props, ref);
+  }
+  rendering = false;
+  thenState = null;
+  if (localId !== 0) {
+    const pId = treeId, pOv = treeOverflow;
+    setTree(pId, pOv, 1, 0);
+    renderNode(children);
+    treeId = pId;
+    treeOverflow = pOv;
+  } else renderDestructive(children);
+}
+
+const emptyContextObject = {};
+const classUpdater = {
+  isMounted: () => false,
+  enqueueSetState() { if (rendering) unsupported("setState before mount"); },
+  enqueueReplaceState() { if (rendering) unsupported("replaceState before mount"); },
+  enqueueForceUpdate() {},
+};
+function renderClass(node, type, props) {
+  curNode = node;
+  let newProps = props;
+  if ("ref" in props) {
+    newProps = {};
+    for (const k in props) if (k !== "ref") newProps[k] = props[k];
+  }
+  const defaults = type.defaultProps;
+  if (defaults) {
+    if (newProps === props) newProps = Object.assign({}, newProps, props);
+    for (const k in defaults) if (newProps[k] === undefined) newProps[k] = defaults[k];
+  }
+  const contextType = type.contextType;
+  const context = typeof contextType === "object" && contextType !== null ? readCtx(contextType) : emptyContextObject;
+  rendering = true;
+  const inst = new type(newProps, context);
+  const initialState = inst.state !== undefined ? inst.state : null;
+  inst.updater = classUpdater;
+  inst.props = newProps;
+  inst.state = initialState;
+  inst.context = context;
+  const gdsfp = type.getDerivedStateFromProps;
+  if (typeof gdsfp === "function") {
+    const partial = gdsfp(newProps, initialState);
+    inst.state = partial == null ? initialState : Object.assign({}, initialState, partial);
+  } else if (typeof inst.getSnapshotBeforeUpdate !== "function") {
+    if (typeof inst.componentWillMount === "function" || typeof inst.UNSAFE_componentWillMount === "function") {
+      const old = inst.state;
+      if (typeof inst.componentWillMount === "function") inst.componentWillMount();
+      if (typeof inst.UNSAFE_componentWillMount === "function") inst.UNSAFE_componentWillMount();
+      if (old !== inst.state) unsupported("state assigned in componentWillMount");
+    }
+  }
+  const children = inst.render();
+  rendering = false;
+  renderDestructive(children);
+}
+
+// ---- static segments (written by the build transform, src/transform.js) ----
+// The marker components are ordinary function components for Fizz (they hand
+// back the equivalent JSX), so a page that falls back still renders.
+/** Build-time helpers for the transform: exactly the bytes this renderer writes. */
+const compileHelpers = {
+  tag(tag) { let i = TAGS.get(tag); if (i === undefined) i = tagInfo(tag); return i; },
+  attr: (name, value) => attr(name, value),
+  esc: (text) => escapeHtml(text),
+};
+const tStack = []; // format/tree saves of open template elements; a throw unwinds through renderNode's own restore
+let tTop = 0;
+function runTemplate(ops, h) {
+  const base = tTop;
+  try { runOps(ops, h); } finally { tTop = base; }
+}
+function runOps(ops, h) {
+  for (let i = 0; i < ops.length; ) {
+    switch (ops[i]) {
+      case 0: out += ops[i + 1]; lastText = false; i += 2; break;
+      case 1: out += ops[i + 1]; lastText = layer !== 1; i += 2; break;
+      case 2: out += lastText ? "<!-- -->" + ops[i + 1] : ops[i + 1]; lastText = layer !== 1; i += 2; break;
+      case 3: {
+        const v = h[ops[i + 1]];
+        const tv = typeof v;
+        if (tv === "string" || tv === "number") {
+          // a text hole: no tree context, no call
+          if (v !== "") { out += lastText ? "<!-- -->" + esc("" + v) : esc("" + v); lastText = layer !== 1; }
+          i += 4;
+          break;
+        }
+        if (v == null || tv === "boolean") { i += 4; break; }
+        const b = treeId, o = treeOverflow, ci = ops[i + 2];
+        if (ci >= 0) setTree(b, o, ops[i + 3], ci);
+        renderNode(v);
+        treeId = b; treeOverflow = o;
+        i += 4;
+        break;
+      }
+      case 4: { const v = h[ops[i + 2]]; if (v != null) out += attr(ops[i + 1], v); i += 3; break; }
+      case 5: {
+        tStack[tTop] = fmt; tStack[tTop + 1] = treeId; tStack[tTop + 2] = treeOverflow; tTop += 3;
+        const f = ops[i + 1], ci = ops[i + 2];
+        if (ci >= 0) setTree(treeId, treeOverflow, ops[i + 3], ci);
+        const pFmt = fmt;
+        fmt = f === F_NONE && pFmt.mode === 2 && (pFmt.scope & 24) === 0 ? pFmt : childFmt(pFmt, f, EMPTY_PROPS);
+        i += 4;
+        break;
+      }
+      case 7: { const v = h[ops[i + 2]]; if (v != null) out += v === "" ? ' href=""' : attr("href", v); i += 3; break; }
+      case 6: tTop -= 3; fmt = tStack[tTop]; treeId = tStack[tTop + 1]; treeOverflow = tStack[tTop + 2]; tStack[tTop] = null; i += 1; break;
+      default: throw Error("ssr-string: bad template op");
+    }
+  }
+}
+// ---- client boundaries (the document conventions of rsc-zero's browser runtime, b-core.ts / b-slots.tsx):
+//   <!--~b<module>[.<export>][#<ordinal>][:<props>]--> client HTML [<!--~p<k>:<json>-->|<!--~e<k>-->]* <!--~/-->
+//   a server node passed as a prop is "$s<k>" in the props and <!--~s<k>-->…<!--~/--> where the client component
+//   put it; one it did not render follows the boundary as <!--~l<k>--><template>…</template>
+// props: JSON, the characters that could end a comment or an attribute as \uXXXX, then " as `
+const P_ESC = { "`": "\\u0060", "&": "\\u0026", "'": "\\u0027", "<": "\\u003c", ">": "\\u003e", "--": "-\\u002d", "\u2028": "\\u2028", "\u2029": "\\u2029" };
+const P_NEEDS = /[`&'<>\u2028\u2029]|--/;
+const P_ALL = /[`&'<>\u2028\u2029]|--/g;
+const encJson = (json) => (P_NEEDS.test(json) ? json.replace(P_ALL, (c) => P_ESC[c]) : json).replaceAll('"', "`");
+const P_SIMPLE = /^[\w .,:;\/@#()+=-]*$/;
+const P_KEY = /^[\w-]+$/;
+// the wire form of a prop name, kept: names come from the app's source, but a spread can carry names from data, so
+// the table stops growing at P_KEYS (a name past it is written each time)
+const pKey1 = new Map(), pKey2 = new Map();
+const P_KEYS = 4096;
+function quickProps(p) {
+  // finite numbers, booleans, strings: the wire form without JSON.stringify; null = not that simple
+  let s = "";
+  for (const k in p) {
+    if (!hasOwn.call(p, k)) continue;
+    const v = p[k];
+    let w;
+    switch (typeof v) {
+      case "number": if (!Number.isFinite(v)) return null; w = "" + v; break;
+      case "boolean": w = v ? "true" : "false"; break;
+      case "string": if (v.charCodeAt(0) === 36) return null; w = P_SIMPLE.test(v) && !v.includes("--") ? "`" + v + "`" : encJson(JSON.stringify(v)); break;
+      default: return null;
+    }
+    let pre = (s === "" ? pKey1 : pKey2).get(k);
+    if (pre === undefined) {
+      if (!P_KEY.test(k) || k.includes("--")) return null;
+      if (pKey1.size < P_KEYS && k.length <= NAME_KEPT) { pKey1.set(k, "`" + k + "`:"); pKey2.set(k, ",`" + k + "`:"); }
+      pre = (s === "" ? "`" : ",`") + k + "`:";
+    }
+    s += pre + w;
+  }
+  return s;
+}
+function pureValue(v) {
+  switch (typeof v) {
+    case "string": return v.charCodeAt(0) !== 36;
+    case "number": return Number.isFinite(v);
+    case "boolean": return true;
+    case "object": break;
+    default: return false;
+  }
+  if (v === null) return true;
+  if (Array.isArray(v)) { for (let i = 0; i < v.length; i++) if (!pureValue(v[i])) return false; return true; }
+  const pr = Object.getPrototypeOf(v);
+  if (pr !== Object.prototype && pr !== null) return false;
+  for (const k in v) if (hasOwn.call(v, k) && !pureValue(v[k])) return false;
+  return true;
+}
+const isEl = (v) => v !== null && typeof v === "object" && v.$$typeof === REACT_ELEMENT_TYPE;
+function plainTree(n) {
+  if (n == null || typeof n !== "object") return typeof n !== "function";
+  if (Array.isArray(n)) { for (let i = 0; i < n.length; i++) if (!plainTree(n[i])) return false; return true; }
+  if (n.$$typeof !== REACT_ELEMENT_TYPE) return false;
+  if (typeof n.type !== "string" && n.type !== REACT_FRAGMENT_TYPE) {
+    // compiled host JSX is as plain as its child holes
+    const mark = markOf(n.type);
+    if (mark === 1) return true;
+    if (mark !== 2) return false;
+    const ops = n.props.t, h = n.props.h;
+    for (let i = 0; i < ops.length; ) {
+      const op = ops[i];
+      if (op === 3) { if (!plainTree(h[ops[i + 1]])) return false; i += 4; }
+      else i += op === 6 ? 1 : op === 5 ? 4 : op === 4 || op === 7 ? 3 : 2;
+    }
+    return true;
+  }
+  return plainTree(n.props.children);
+}
+// React.cache for the server layer: one result per request and arguments. (The normal `react` build exports a
+// pass-through; the framework's server build points `cache` here, as rsc-zero does.) The request is the one being
+// rendered; after an await it comes from AsyncLocalStorage, which is created only if cache() is ever used.
+// Keys, as React's cache(): an argument that is an object or a function is its IDENTITY (a WeakMap), any other
+// its value as a Map compares it (SameValueZero: NaN is NaN, 0 and -0 are one, undefined and null are two, 1 and
+// "1" are two); f() and f(undefined) are two keys; a throw is remembered and thrown again. Nothing is serialised:
+// two objects are never one key because they print alike (two users with private fields did, as JSON).
+// Unlike React's: `this` is passed on, and is the first part of the key (React calls with null); and the store is
+// one page render of this renderer - where react-dom/server renders, cache() calls through.
+// A request that has ended (or was abandoned) holds no store: what a timer or a promise it left behind calls later
+// is called afresh, and reads nothing of that request.
+let als = null;
+const isRef = (v) => (typeof v === "object" && v !== null) || typeof v === "function";
+function cacheStep(node, v) {
+  let next;
+  if (isRef(v)) {
+    if (node.o === null) node.o = new WeakMap();
+    next = node.o.get(v);
+    if (next === undefined) node.o.set(v, (next = { s: 0, v: undefined, o: null, p: null }));
+  } else {
+    if (node.p === null) node.p = new Map();
+    next = node.p.get(v);
+    if (next === undefined) node.p.set(v, (next = { s: 0, v: undefined, o: null, p: null }));
+  }
+  return next;
+}
+function cache(fn) {
+  if (als === null) {
+    const m = typeof process !== "undefined" && process.getBuiltinModule ? process.getBuiltinModule("node:async_hooks") : null;
+    als = m ? new m.AsyncLocalStorage() : false;
+  }
+  return function () {
+    const rq = req !== null ? req : als ? als.getStore() : undefined;
+    if (!rq || rq.dead) return fn.apply(this, arguments);
+    let node = (rq.cache ??= new Map()).get(fn);
+    if (node === undefined) rq.cache.set(fn, (node = { s: 0, v: undefined, o: null, p: null }));
+    node = cacheStep(node, this);
+    for (let i = 0; i < arguments.length; i++) node = cacheStep(node, arguments[i]);
+    if (node.s === 1) return node.v;
+    if (node.s === 2) throw node.v;
+    try {
+      const v = fn.apply(this, arguments);
+      node.s = 1;
+      node.v = v;
+      return v;
+    } catch (x) {
+      node.s = 2;
+      node.v = x;
+      throw x;
+    }
+  };
+}
+// ---- for a server layer that is NOT this walk (rsc-zero's string JSX runtime writes server markup as strings and
+// its own markers): the page arrives as finished HTML pieces (RawHtml) with client components between them.
+//   ClientBound { t, p, u }  the component `t` with props `p` rendered in the client layer; `u` = its useId ordinal
+//   ServerRegion { c }       server content inside a client component (a slot): back to the server layer
+function RawHtml() { return null; }
+function ServerRegion() { return null; }
+function ClientBound() { return null; }
+function Undrawn() { return null; }
+// Which of the renderer's own element types a function is: 1 finished HTML (written RAW from props.html), 2 a
+// template, 3 a slot, 4 a server region, 5 a client root, 6 the server children a boundary did not draw; 0 for every other function. By IDENTITY, with the two
+// functions of static-runtime.js that transformed modules create elements of, and never by a property of the
+// function: a property can be inherited, and a polluted Object.prototype must not turn an app's component into
+// something whose props.html is written unescaped.
+function markOf(type) {
+  return type === StaticHtml || type === RawHtml ? 1 : type === Template ? 2 : type === SlotOut ? 3 : type === ServerRegion ? 4 : type === ClientBound ? 5 : type === Undrawn ? 6 : 0;
+}
+function renderRegion(c) {
+  const pLayer = layer, pScope = idScope, pId = treeId, pOv = treeOverflow;
+  lastText = false;
+  layer = 1; idScope = null;
+  try {
+    renderNode(c);
+  } finally {
+    layer = pLayer; idScope = pScope; treeId = pId; treeOverflow = pOv;
+  }
+  lastText = false;
+}
+function renderClient(props) {
+  const pLayer = layer, pScope = idScope, pId = treeId, pOv = treeOverflow;
+  lastText = false;
+  layer = 2;
+  if (props.u !== undefined) {
+    idScope = props.u + "-";
+    setTree(1, "", 1, 0);
+  }
+  try {
+    renderNode(React.createElement(props.t, props.p));
+  } finally {
+    layer = pLayer; idScope = pScope; treeId = pId; treeOverflow = pOv;
+  }
+  lastText = false;
+}
+function SlotOut() { return null; }
+// returns the wire form; o.v = what the client component receives on the server
+function convProp(v, it, o) {
+  switch (typeof v) {
+    case "string": o.v = v; return v.charCodeAt(0) === 36 ? "$" + v : v;
+    case "number": o.v = v; return Number.isFinite(v) ? v : "$N" + v;
+    case "boolean": o.v = v; return v;
+    case "undefined": o.v = v; return "$u";
+    case "bigint": o.v = v; return "$n" + v;
+    case "function": throw Error("A function cannot be passed from a server component to a client component");
+    case "object": break;
+    default: throw Error("Unsupported prop type " + typeof v);
+  }
+  if (v === null) { o.v = v; return v; }
+  if (isEl(v) || (Array.isArray(v) && v.some(isEl))) {
+    if (it === null) throw Error("An element inside a value that came from a promise is not supported");
+    const sl = { k: req.n++, node: v, r: false };
+    (it.slots ??= []).push(sl);
+    o.v = React.createElement(SlotOut, { s: sl });
+    return "$s" + sl.k;
+  }
+  if (typeof v.then === "function") {
+    if (it === null) throw Error("A promise inside a promise value is not supported");
+    const k = req.n++;
+    (it.proms ??= []).push({ k, p: v });
+    o.v = v;
+    return "$p" + k;
+  }
+  if (v instanceof Date) { o.v = v; return "$D" + v.toISOString(); }
+  if (Array.isArray(v)) {
+    const w = new Array(v.length), l = new Array(v.length), x = { v: undefined };
+    for (let i = 0; i < v.length; i++) { w[i] = convProp(v[i], it, x); l[i] = x.v; }
+    o.v = l;
+    return w;
+  }
+  const w = {}, l = {}, x = { v: undefined };
+  for (const key in v) { if (!hasOwn.call(v, key)) continue; const y = v[key]; if (y === undefined) { l[key] = y; continue; } w[key] = convProp(y, it, x); l[key] = x.v; }
+  o.v = l;
+  return w;
+}
+const encValue = (v) => encJson(JSON.stringify(pureValue(v) ? v : convProp(v, null, { v: 0 })));
+async function PromMarkers({ ps }) {
+  let html = "";
+  for (const { k, p } of ps) {
+    try { html += "<!--~p" + k + ":" + encValue(await p) + "-->"; } catch { html += "<!--~e" + k + "-->"; }
+  }
+  return React.createElement(RawHtml, { html });
+}
+function renderBoundary(type, props, id) {
+  if (req.plain) {
+    // the framework writes its own marker around the component (borgo 1.x: <div data-borgo-island>) and hydrates that
+    // element as a root: hydration markers on, and useId counted from the root as that hydrateRoot will count it
+    const pLayer = layer, pScope = idScope, pId = treeId, pOv = treeOverflow;
+    // props.prefix: the identifierPrefix that root will be hydrated with (React's format: "_" + prefix + "R_" + tree + "_")
+    layer = 2; idScope = typeof props.prefix === "string" && props.prefix !== "" ? props.prefix + "R_" : null; treeId = 1; treeOverflow = ""; lastText = false;
+    try {
+      renderNode(React.createElement(type, props));
+    } finally {
+      layer = pLayer; idScope = pScope; treeId = pId; treeOverflow = pOv;
+    }
+    lastText = false;
+    return;
+  }
+  let it = null, json, local = props;
+  const q = quickProps(props);
+  if (q !== null) json = q === "" ? "" : ":{" + q + "}";
+  else {
+    it = { slots: null, proms: null };
+    if (pureValue(props)) json = encJson(JSON.stringify(props));
+    else {
+      const w = {}, x = { v: undefined };
+      local = {};
+      for (const k in props) {
+        if (!hasOwn.call(props, k)) continue;
+        const v = props[k];
+        if (v === undefined) { local[k] = v; continue; }
+        if (pureValue(v)) w[k] = local[k] = v;
+        else { w[k] = convProp(v, it, x); local[k] = x.v; }
+      }
+      json = encJson(JSON.stringify(w));
+    }
+    json = json === "{}" ? "" : ":" + json;
+    // every server child is plain markup (host elements and text) and nothing else needs a reviver: the browser can take
+    // its small path. (rsc-zero decides after rendering the children; we render them where the client component puts
+    // them, so the decision is made on the element tree: a server COMPONENT among the children keeps "$s".)
+    if (it.slots !== null && it.proms === null && !req.nav && !/`\$[^s]/.test(json) && it.slots.every((sl) => plainTree(sl.node))) json = json.replaceAll("`$s", "`$t");
+  }
+  // a boundary whose module may call useId gets an ordinal: both sides name its ids "_<ordinal>-<path inside>_"
+  let u;
+  if (req.usesId !== null && !req.nav && req.usesId(id)) u = req.n++;
+  out += u === undefined ? "<!--~b" + id + json + "-->" : "<!--~b" + id + "#" + u + json + "-->";
+  lastText = false;
+  if (req.nav) {
+    // navigation: the browser has the component's code; only marker, props and its server children travel
+    if (it !== null && it.proms !== null) renderNode(React.createElement(PromMarkers, { ps: it.proms }));
+    out += "<!--~/-->";
+    if (it !== null && it.slots !== null)
+      for (const sl of it.slots) { out += "<!--~l" + sl.k + "--><template>"; lastText = false; renderNode(sl.node); out += "</template>"; }
+    lastText = false;
+    return;
+  }
+  const pLayer = layer, pScope = idScope, pId = treeId, pOv = treeOverflow;
+  layer = 2;
+  if (u !== undefined) {
+    // the browser renders the boundary under a wrapper that called useId once (rsc-zero rt/ids.ts `Z`): one fork
+    idScope = u + "-";
+    setTree(1, "", 1, 0);
+  }
+  try {
+    renderNode(React.createElement(type, local));
+  } finally {
+    layer = pLayer; idScope = pScope; treeId = pId; treeOverflow = pOv;
+  }
+  lastText = false;
+  if (it !== null && it.proms !== null) renderNode(React.createElement(PromMarkers, { ps: it.proms }));
+  out += "<!--~/-->";
+  if (it !== null && it.slots !== null)
+    for (const sl of it.slots)
+      if (!sl.r) { sl.r = true; out += "<!--~l" + sl.k + "--><template>"; lastText = false; renderNode(sl.node); out += "</template>"; }
+  lastText = false;
+}
+function renderSlot(sl) {
+  // server content inside a client component: back to the server layer; context provided by client ancestors stays
+  sl.r = true;
+  const pLayer = layer, pScope = idScope, pId = treeId, pOv = treeOverflow, pIn = inSlot, pHold = holdId, pHoldOv = holdOv;
+  out += "<!--~s" + sl.k + (sl.t || "") + "-->";
+  lastText = false;
+  // (layers.bound: a boundary inside these children is a child of this one in the browser's one tree, drawn by
+  // the slot after the children themselves - the second of the two it returns - in a heap of its own)
+  setTree(pId, pOv, 2, 1);
+  holdId = treeId; holdOv = treeOverflow;
+  treeId = pId; treeOverflow = pOv;
+  layer = 1; idScope = null; inSlot = true;
+  try {
+    renderNode(sl.node);
+  } finally {
+    layer = pLayer; idScope = pScope; treeId = pId; treeOverflow = pOv; inSlot = pIn; holdId = pHold; holdOv = pHoldOv;
+  }
+  out += "<!--~/-->";
+  lastText = false;
+}
+// A client boundary that is a root of its own in the browser (layers.bound; server.ts, BORGO_ENGINE=2). The
+// framework is asked what crosses: it records the boundary and its props for the document's script, and answers
+// with the ordinal it recorded them under and the props the component is given here - the same values the
+// browser will read back, each server child a slot. Written: <!--~b<n>--> the component, in the client layer
+// <!--~/-->, and after it each server child the component did not draw, <!--~l<k>--><template>. No props in a
+// comment. In the browser every boundary of the page is a part of ONE React tree, a portal of one root hydrated
+// under identifierPrefix "b" where its number puts it (intoHeap): useId counts from there on both sides,
+// "_bR_<tree>_".
+let boundSlots = null;
+// whether a component's own function (or a class's render) is running: what reads an element then is the component
+const inComponent = () => rendering;
+const boundSlot = (node, guarded) => {
+  // g: sent only where the component draws it (the framework's <OnlyIfDrawn>)
+  const sl = { k: req.n++, node, r: false, t: req.tk, g: guarded === true };
+  (boundSlots ??= []).push(sl);
+  return [sl.k, React.createElement(SlotOut, { s: sl })];
+};
+function renderBound(type, r, slots) {
+  out += "<!--~b" + r.n + req.tk + "-->";
+  const pLayer = layer, pScope = idScope, pId = treeId, pOv = treeOverflow, spawned = req.spawns;
+  layer = 2; idScope = "bR_"; lastText = false;
+  intoHeap(r.n);
+  try {
+    renderNode(React.createElement(type, r.props));
+  } finally {
+    layer = pLayer; idScope = pScope; treeId = pId; treeOverflow = pOv;
+  }
+  out += "<!--~/-->";
+  lastText = false;
+  if (slots === null) return;
+  // Something inside is waiting (the component itself, or a part of it) and may draw these children when it is
+  // taken up again: which of them are not drawn is known when nothing else of the page is pending. Their place
+  // in the document is kept here, and written then (performWork)
+  if (req.spawns !== spawned && slots.some((sl) => !sl.r)) {
+    const child = newSeg(false, true);
+    seg.chunks.push(out, child);
+    out = "";
+    req.late.push({ node: React.createElement(Undrawn, { s: slots, c: type }), seg: child, boundary: curBoundary, fmt, ctx: ctxTop, treeId, treeOverflow, ts: null, req, layer, idScope, inSlot, holdId, holdOv });
+    if (curBoundary !== null) curBoundary.pending++;
+    else req.pendingRoot++;
+    req.pendingAll++;
+  } else renderUndrawn(slots, type);
+}
+// The server children a client component was given and did not draw: after it, each in a template - the browser
+// may show them later, so they are rendered and SENT. The framework is told (layers.undrawn), once per boundary.
+// Except the ones it was asked to send only where they are drawn: those are not rendered at all
+function renderUndrawn(slots, type) {
+  let sent = false;
+  for (const sl of slots) {
+    if (sl.r) continue;
+    sl.r = true;
+    if (sl.g) continue;
+    sent = true;
+    out += "<!--~l" + sl.k + sl.t + "--><template>"; lastText = false;
+    const pIn = inSlot;
+    inSlot = true;
+    try { renderNode(sl.node); } finally { inSlot = pIn; }
+    out += "</template>"; lastText = false;
+  }
+  if (sent && req.undrawn !== null) req.undrawn(type);
+}
+const EMPTY_PROPS = {};
+function renderComponent(node, type, props) {
+  if (layer === 1 && req.page !== null) {
+    // (the page between its layouts: a holder in the browser's tree, as a StrictMode of the server is)
+    const pn = req.page(type);
+    if (pn !== undefined) {
+      renderStrict(props, pn, "p");
+      return;
+    }
+  }
+  if (layer === 1 && req.bound !== null) {
+    boundSlots = null;
+    const r = req.bound(type, props, boundSlot, inSlot, inComponent);
+    if (r != null) {
+      // (r.own: a server child of this boundary may be registered later, while its component renders - when it
+      // looks inside a child, boundaries.ts - and is then this boundary's, whatever is being collected by then)
+      if (r.own !== undefined) {
+        const mine = (boundSlots ??= []);
+        r.own((node, guarded) => {
+          const sl = { k: req.n++, node, r: false, t: req.tk, g: guarded === true };
+          mine.push(sl);
+          return [sl.k, React.createElement(SlotOut, { s: sl })];
+        });
+      }
+      // what is written of it elsewhere (its props, in the document's script) is taken back with its markup, should
+      // a Suspense around it fail: each one it stands in remembers its number
+      for (let b = curBoundary; b !== null; b = b.up) (b.bn ??= []).push(r.n);
+      renderBound(type, r, boundSlots);
+      return;
+    }
+  }
+  if (layer === 1 && req.ref !== null) {
+    const id = req.ref(type);
+    if (id !== undefined) {
+      renderBoundary(type, props, id);
+      return;
+    }
+  }
+  if (typeof type === "function") {
+    const mark = markOf(type);
+    if (mark === 1) {
+      out += props.html;
+      lastText = false;
+      return;
+    }
+    if (mark === 2) {
+      runTemplate(props.t, props.h);
+      return;
+    }
+    if (mark === 3) {
+      renderSlot(props.s);
+      return;
+    }
+    if (mark === 4) {
+      renderRegion(props.c);
+      return;
+    }
+    if (mark === 5) {
+      renderClient(props);
+      return;
+    }
+    if (mark === 6) {
+      renderUndrawn(props.s, props.c);
+      return;
+    }
+    if (type.prototype && type.prototype.isReactComponent) renderClass(node, type, props);
+    else renderFunction(node, type, props, undefined);
+    return;
+  }
+  switch (type) {
+    case REACT_STRICT_MODE_TYPE:
+      if (layer === 1 && req.place !== null) {
+        renderStrict(props);
+        return;
+      }
+    // falls through
+    case REACT_FRAGMENT_TYPE:
+    case REACT_PROFILER_TYPE:
+    case REACT_LEGACY_HIDDEN_TYPE:
+      renderDestructive(props.children);
+      return;
+    case REACT_SUSPENSE_TYPE:
+      renderSuspense(props);
+      return;
+    case REACT_ACTIVITY_TYPE:
+      if (props.mode !== "hidden") {
+        out += "<!--&-->";
+        lastText = false;
+        renderNode(props.children);
+        out += "<!--/&-->";
+        lastText = false;
+      }
+      return;
+  }
+  if (typeof type === "object" && type !== null) {
+    switch (type.$$typeof) {
+      case REACT_FORWARD_REF_TYPE: {
+        let p = props;
+        if ("ref" in props) {
+          p = {};
+          for (const k in props) if (k !== "ref") p[k] = props[k];
+        }
+        const ref = props.ref;
+        renderFunction(node, type.render, p, ref !== undefined ? ref : null);
+        return;
+      }
+      case REACT_MEMO_TYPE:
+        renderComponent(node, type.type, props);
+        return;
+      case REACT_CONTEXT_TYPE: {
+        const prev = type._currentValue;
+        const value = props.value;
+        type._currentValue = value;
+        type[CTX_DEPTH] = (type[CTX_DEPTH] | 0) + 1;
+        ctxTop = { parent: ctxTop, context: type, parentValue: prev, value };
+        renderDestructive(props.children);
+        // (a throw leaves through switchTo, in the catch of the renderNode around this element)
+        type._currentValue = prev;
+        type[CTX_DEPTH]--;
+        ctxTop = ctxTop.parent;
+        return;
+      }
+      case REACT_CONSUMER_TYPE:
+        renderDestructive(props.children(readCtx(type._context)));
+        return;
+      case REACT_LAZY_TYPE: {
+        curNode = node;
+        const C = type._init(type._payload);
+        if (typeof C === "string") renderHost(C, props);
+        else renderComponent(node, C, props);
+        return;
+      }
+    }
+  }
+  if (typeof type === "string") {
+    renderHost(type, props);
+    return;
+  }
+  // What is left is one of two things. A type react-dom/server renders and this walk does not (the rest of the
+  // symbols of its renderElement): handed back. Or no component at all - undefined, null, a number, a boolean, an
+  // object or a symbol React does not know, which data reaches through components[row.kind]: react-dom/server
+  // throws on it, so it is React's error here too, in its words, and never a refusal a route would remember.
+  if (type === REACT_SUSPENSE_LIST_TYPE || type === REACT_VIEW_TRANSITION_TYPE) unsupported("element type " + String(type));
+  if (type === REACT_SCOPE_TYPE) throw Error("ReactDOMServer does not yet support scope components.");
+  throw Error(
+    "Element type is invalid: expected a string (for built-in components) or a class/function (for composite components) but got: " +
+      ((type == null ? type : typeof type) + "."),
+  );
+}
+
+// A StrictMode a server component wrote, on a page whose boundaries are one tree in the browser (layers.place):
+// it is in that tree too, around the boundaries that stand in it - what React's development build does twice, it
+// does twice there. It takes a number among the boundaries, which says where the browser draws it, and its two
+// comments say what it holds: <!--~m<n>--> ... <!--~/-->
+// (or the page's holder - boundaries.ts, PageHolder - by the number the layers gave it: <!--~p<n>-->)
+function renderStrict(props, n = req.place(), x = "m") {
+  const pId = treeId, pOv = treeOverflow, pHold = holdId, pHoldOv = holdOv;
+  intoHeap(n);
+  holdId = treeId; holdOv = treeOverflow;
+  treeId = pId; treeOverflow = pOv;
+  out += "<!--~" + x + n + req.tk + "-->";
+  lastText = false;
+  try {
+    renderDestructive(props.children);
+  } finally {
+    holdId = pHold; holdOv = pHoldOv;
+  }
+  out += "<!--~/-->";
+  lastText = false;
+}
+
+const B_PENDING = 0, B_COMPLETED = 1, B_ERRORED = 4;
+function logError(error) {
+  const d = req.onError(error, { componentStack: "" });
+  return d != null && typeof d === "string" ? d : undefined;
+}
+function renderSuspense(props) {
+  const pSeg = seg, pFmt = fmt, pCtx = ctxTop, pId = treeId, pOv = treeOverflow, pBoundary = curBoundary, pHold = holdId, pHoldOv = holdOv;
+  // A Suspense a server component wrote, on a page whose boundaries are one tree in the browser (layers.place):
+  // it is in that tree too when a boundary stands in it, so that a client component under it that waits later
+  // shows this fallback and hides this content, as React does - and when it stands among nodes React is told of
+  // (the server children of a client component, `within`; what another such Suspense holds), where React would
+  // take its comments for a Suspense of its own. It takes a number among the boundaries (rn), and what it holds
+  // is a slot of that tree (sk). What says so in the document is written when the Suspense is, once it is known
+  // whether a boundary stands in it (flushBoundary): any other is written as it always was
+  const rn = layer === 1 && req.place !== null && !req.nav ? req.place() : 0;
+  const b = { b: true, status: B_PENDING, pending: 0, content: null, fallback: null, id: -1, digest: undefined, mode: pFmt.mode, flushed: false, blocking: false, req: null, nav: req.nav, up: pBoundary, bn: null, rn, sk: 0, rt: req.tk, fbs: null, mk: false, within: inSlot };
+  const content = newSeg(false, false);
+  pSeg.chunks.push(out, b);
+  seg = content;
+  out = "";
+  if (rn !== 0) {
+    // the place of that slot in the browser's tree: item rn of the heap around, then the second of the two a slot returns
+    intoHeap(rn);
+    setTree(treeId, treeOverflow, 2, 1);
+    holdId = treeId; holdOv = treeOverflow;
+    treeId = pId; treeOverflow = pOv;
+    b.sk = req.n++;
+  }
+  lastText = false;
+  curBoundary = b;
+  fmt = pFmt.sel === null ? fmtOf(pFmt.mode, pFmt.scope | 16) : { mode: pFmt.mode, sel: pFmt.sel, scope: pFmt.scope | 16 };
+  let errored = false;
+  try {
+    renderNode(props.children);
+    content.chunks.push(out);
+  } catch (x) {
+    seg = pSeg; curBoundary = pBoundary; fmt = pFmt; treeId = pId; treeOverflow = pOv; holdId = pHold; holdOv = pHoldOv;
+    switchTo(pCtx);
+    thenState = null; pendingThenState = null; rendering = false;
+    if (x instanceof Unsupported) throw x;
+    if (isOverflow(x)) unsupported(TOO_DEEP); // the first walk: the page can still be handed back
+    b.status = B_ERRORED;
+    out = "";
+    b.digest = logError(x);
+    errored = true;
+    if (b.bn !== null && req.unbound !== null) req.unbound(b.bn);
+  }
+  b.content = content;
+  seg = pSeg; curBoundary = pBoundary; fmt = pFmt; treeId = pId; treeOverflow = pOv; holdId = pHold; holdOv = pHoldOv;
+  out = "";
+  lastText = false;
+  if (!errored && b.pending === 0) {
+    b.status = B_COMPLETED;
+    // (the fallback of one that holds a boundary is rendered all the same: the browser may show it later)
+    if (rn === 0 || b.bn === null) return;
+  }
+  // a pending boundary outside every host element could still render the
+  // document preamble: Fizz holds the shell until it settles, so do we
+  // (a navigation fragment waits for everything and carries no boundary markers: the browser creates, it does not hydrate)
+  if (!errored && b.status !== B_COMPLETED && (pFmt.mode < 2 || req.nav)) {
+    b.blocking = true;
+    req.blockers++;
+  }
+  const fb = newSeg(false, false);
+  seg = fb;
+  fmt = pFmt.sel === null ? fmtOf(pFmt.mode, pFmt.scope | 12) : { mode: pFmt.mode, sel: pFmt.sel, scope: pFmt.scope | 12 };
+  renderNode(props.fallback);
+  fb.chunks.push(out);
+  b.fallback = fb;
+  seg = pSeg; fmt = pFmt;
+  out = "";
+  lastText = false;
+}
+
+// ---------------------------------------------------------------- host elements
+function innerHTMLOf(inner, children) {
+  if (children != null) throw Error("Can only set one of `children` or `props.dangerouslySetInnerHTML`.");
+  if (typeof inner !== "object" || !("__html" in inner))
+    throw Error(
+      "`props.dangerouslySetInnerHTML` must be in the form `{__html: ...}`. Please visit https://react.dev/link/dangerously-set-inner-html for more information.",
+    );
+  const html = inner.__html;
+  return html !== null && html !== undefined ? "" + html : "";
+}
+function flattenOptionChildren(children) {
+  let content = "";
+  React.Children.forEach(children, (child) => {
+    if (child != null) content += child;
+  });
+  return content;
+}
+const SCRIPT_RE = /(<\/|<)(s)(cript)/gi;
+const scriptReplacer = (m, prefix, s, suffix) => "" + prefix + (s === "s" ? "\\u0073" : "\\u0053") + suffix;
+const STYLE_RE = /(<\/|<)(s)(tyle)/gi;
+const styleReplacer = (m, prefix, s, suffix) => "" + prefix + (s === "s" ? "\\73 " : "\\53 ") + suffix;
+
+function imgPreload(props) {
+  if (req.layered && !req.plain) return; // layered documents with their own conventions: the server layer writes its own head
+  const src = props.src, srcSet = props.srcSet;
+  if (
+    props.loading === "lazy" || (!src && !srcSet) || (typeof src !== "string" && src != null) ||
+    (typeof srcSet !== "string" && srcSet != null) || props.fetchPriority === "low" || fmt.scope & 3
+  )
+    return;
+  const isData = (s) => typeof s === "string" && s[4] === ":" && (s[0] === "d" || s[0] === "D") && (s[1] === "a" || s[1] === "A") && (s[2] === "t" || s[2] === "T") && (s[3] === "a" || s[3] === "A");
+  if (isData(src) || isData(srcSet)) return;
+  const sizes = typeof props.sizes === "string" ? props.sizes : undefined;
+  const key = srcSet ? srcSet + "\n" + (sizes || "") : src;
+  const r = req;
+  const existing = r.promotable.get(key);
+  if (existing) {
+    if (props.fetchPriority === "high" || r.imgHigh.size < 10) {
+      r.promotable.delete(key);
+      r.imgHigh.add(existing);
+    }
+    return;
+  }
+  if (r.images.has(key)) return;
+  r.images.add(key);
+  const input = props.crossOrigin;
+  const crossOrigin = typeof input === "string" ? (input === "use-credentials" ? input : "") : undefined;
+  const lp = { rel: "preload", as: "image", href: srcSet ? undefined : src, imageSrcSet: srcSet, imageSizes: sizes, crossOrigin, integrity: props.integrity, type: props.type, fetchPriority: props.fetchPriority, referrerPolicy: props.referrerPolicy };
+  let s = "<link";
+  for (const k in lp) {
+    if (!hasOwn.call(lp, k)) continue;
+    const v = lp[k];
+    if (v != null) s += attr(k, v);
+  }
+  const res = { s: s + "/>" };
+  if (props.fetchPriority === "high" || r.imgHigh.size < 10) r.imgHigh.add(res);
+  else {
+    r.imgBulk.add(res);
+    r.promotable.set(key, res);
+  }
+}
+
+function renderHost(type, props) {
+  let info = TAGS.get(type);
+  if (info === undefined) info = tagInfo(type);
+  if (info.kind !== T_GENERIC) {
+    renderSpecial(info, type, props);
+    return;
+  }
+  // the hot path, kept small so the JIT's top tier takes it
+  let children = null;
+  let inner = null;
+  let s = info.open;
+  for (const key in props) {
+    if (!hasOwn.call(props, key)) continue;
+    const v = props[key];
+    if (v == null) continue;
+    if (key === "children") children = v;
+    else if (key === "className") {
+      if (typeof v === "string") s += ' class="' + esc(v) + '"';
+      else s += attr(key, v);
+    } else if (key === "dangerouslySetInnerHTML") inner = v;
+    else s += attr(key, v);
+  }
+  if (inner !== null) s += ">" + innerHTMLOf(inner, children);
+  else if (typeof children === "string") {
+    out += s + ">" + esc(children) + info.close;
+    lastText = false;
+    return;
+  } else s += ">";
+  out += s;
+  if (children !== null) {
+    lastText = false;
+    const pFmt = fmt;
+    const f = info.f;
+    fmt = f === F_NONE && pFmt.mode === 2 && (pFmt.scope & 24) === 0 ? pFmt : childFmt(pFmt, f, props);
+    renderNode(children);
+    fmt = pFmt;
+  }
+  out += info.close;
+  lastText = false;
+}
+function renderSpecial(info, type, props) {
+  let children = null;
+  let inner = null;
+  let s = info.open;
+  switch (info.kind) {
+    case T_GENERIC:
+      for (const key in props) {
+        if (!hasOwn.call(props, key)) continue;
+        const v = props[key];
+        if (v == null) continue;
+        if (key === "children") children = v;
+        else if (key === "dangerouslySetInnerHTML") inner = v;
+        else s += attr(key, v);
+      }
+      s += ">";
+      break;
+    case T_VOID:
+    case T_IMG:
+      if (info.kind === T_IMG) imgPreload(props);
+      for (const key in props) {
+        if (!hasOwn.call(props, key)) continue;
+        const v = props[key];
+        if (v == null) continue;
+        if (key === "children" || key === "dangerouslySetInnerHTML")
+          throw Error(type + " is a self-closing tag and must neither have `children` nor use `dangerouslySetInnerHTML`.");
+        s += attr(key, v);
+      }
+      out += s + "/>";
+      lastText = false;
+      return;
+    case T_A:
+      for (const key in props) {
+        if (!hasOwn.call(props, key)) continue;
+        const v = props[key];
+        if (v == null) continue;
+        if (key === "children") children = v;
+        else if (key === "dangerouslySetInnerHTML") inner = v;
+        else if (key === "href" && v === "") s += ' href=""';
+        else s += attr(key, v);
+      }
+      s += ">";
+      break;
+    case T_SELECT:
+      for (const key in props) {
+        if (!hasOwn.call(props, key)) continue;
+        const v = props[key];
+        if (v == null) continue;
+        if (key === "children") children = v;
+        else if (key === "dangerouslySetInnerHTML") inner = v;
+        else if (key !== "defaultValue" && key !== "value") s += attr(key, v);
+      }
+      s += ">";
+      if (inner !== null) s += innerHTMLOf(inner, children);
+      out += s;
+      lastText = false;
+      if (children !== null) {
+        const pFmt = fmt;
+        fmt = childFmt(pFmt, F_SELECT, props);
+        renderNode(children);
+        fmt = pFmt;
+      }
+      out += "</select>";
+      lastText = false;
+      return;
+    case T_OPTION: {
+      let value = null, selected = null;
+      for (const key in props) {
+        if (!hasOwn.call(props, key)) continue;
+        const v = props[key];
+        if (v == null) continue;
+        if (key === "children") children = v;
+        else if (key === "selected") selected = v;
+        else if (key === "dangerouslySetInnerHTML") inner = v;
+        else {
+          if (key === "value") value = v;
+          s += attr(key, v);
+        }
+      }
+      const sel = fmt.sel;
+      if (sel != null) {
+        const str = value !== null ? "" + value : flattenOptionChildren(children);
+        if (Array.isArray(sel)) {
+          for (let i = 0; i < sel.length; i++)
+            if ("" + sel[i] === str) {
+              s += ' selected=""';
+              break;
+            }
+        } else if ("" + sel === str) s += ' selected=""';
+      } else if (selected) s += ' selected=""';
+      s += ">";
+      if (inner !== null) s += innerHTMLOf(inner, children);
+      out += s;
+      lastText = false;
+      if (children !== null) {
+        const pFmt = fmt;
+        fmt = childFmt(pFmt, F_NONE, props);
+        renderNode(children);
+        fmt = pFmt;
+      }
+      out += "</option>";
+      lastText = false;
+      return;
+    }
+    case T_TEXTAREA: {
+      let value = null, defaultValue = null;
+      for (const key in props) {
+        if (!hasOwn.call(props, key)) continue;
+        const v = props[key];
+        if (v == null) continue;
+        if (key === "children") children = v;
+        else if (key === "value") value = v;
+        else if (key === "defaultValue") defaultValue = v;
+        else if (key === "dangerouslySetInnerHTML") throw Error("`dangerouslySetInnerHTML` does not make sense on <textarea>.");
+        else s += attr(key, v);
+      }
+      if (value === null && defaultValue !== null) value = defaultValue;
+      s += ">";
+      if (children != null) {
+        if (value != null) throw Error("If you supply `defaultValue` on a <textarea>, do not pass children.");
+        if (Array.isArray(children) && children.length > 1) throw Error("<textarea> can only have at most one child.");
+        value = "" + children;
+      }
+      if (typeof value === "string" && value[0] === "\n") s += "\n";
+      if (value !== null) s += esc("" + value);
+      out += s + "</textarea>";
+      lastText = false;
+      return;
+    }
+    case T_INPUT: {
+      let name = null, formAction = null, formEncType = null, formMethod = null, formTarget = null, value = null,
+        defaultValue = null, checked = null, defaultChecked = null;
+      for (const key in props) {
+        if (!hasOwn.call(props, key)) continue;
+        const v = props[key];
+        if (v == null) continue;
+        switch (key) {
+          case "children":
+          case "dangerouslySetInnerHTML":
+            throw Error("input is a self-closing tag and must neither have `children` nor use `dangerouslySetInnerHTML`.");
+          case "name": name = v; break;
+          case "formAction": formAction = v; break;
+          case "formEncType": formEncType = v; break;
+          case "formMethod": formMethod = v; break;
+          case "formTarget": formTarget = v; break;
+          case "defaultChecked": defaultChecked = v; break;
+          case "defaultValue": defaultValue = v; break;
+          case "checked": checked = v; break;
+          case "value": value = v; break;
+          default: s += attr(key, v);
+        }
+      }
+      if (typeof formAction === "function") unsupported("function formAction");
+      if (name != null) s += attr("name", name);
+      if (formAction != null) s += attr("formAction", formAction);
+      if (formEncType != null) s += attr("formEncType", formEncType);
+      if (formMethod != null) s += attr("formMethod", formMethod);
+      if (formTarget != null) s += attr("formTarget", formTarget);
+      if (checked !== null) {
+        if (checked && typeof checked !== "function" && typeof checked !== "symbol") s += ' checked=""';
+      } else if (defaultChecked !== null) {
+        if (defaultChecked && typeof defaultChecked !== "function" && typeof defaultChecked !== "symbol") s += ' checked=""';
+      }
+      if (value !== null) s += attr("value", value);
+      else if (defaultValue !== null) s += attr("value", defaultValue);
+      out += s + "/>";
+      lastText = false;
+      return;
+    }
+    case T_BUTTON: {
+      let name = null, formAction = null, formEncType = null, formMethod = null, formTarget = null;
+      for (const key in props) {
+        if (!hasOwn.call(props, key)) continue;
+        const v = props[key];
+        if (v == null) continue;
+        switch (key) {
+          case "children": children = v; break;
+          case "dangerouslySetInnerHTML": inner = v; break;
+          case "name": name = v; break;
+          case "formAction": formAction = v; break;
+          case "formEncType": formEncType = v; break;
+          case "formMethod": formMethod = v; break;
+          case "formTarget": formTarget = v; break;
+          default: s += attr(key, v);
+        }
+      }
+      if (typeof formAction === "function") unsupported("function formAction");
+      if (name != null) s += attr("name", name);
+      if (formAction != null) s += attr("formAction", formAction);
+      if (formEncType != null) s += attr("formEncType", formEncType);
+      if (formMethod != null) s += attr("formMethod", formMethod);
+      if (formTarget != null) s += attr("formTarget", formTarget);
+      s += ">";
+      break;
+    }
+    case T_FORM: {
+      let action = null, encType = null, method = null, target = null;
+      for (const key in props) {
+        if (!hasOwn.call(props, key)) continue;
+        const v = props[key];
+        if (v == null) continue;
+        switch (key) {
+          case "children": children = v; break;
+          case "dangerouslySetInnerHTML": inner = v; break;
+          case "action": action = v; break;
+          case "encType": encType = v; break;
+          case "method": method = v; break;
+          case "target": target = v; break;
+          default: s += attr(key, v);
+        }
+      }
+      if (typeof action === "function") unsupported("function form action");
+      if (action != null) s += attr("action", action);
+      if (encType != null) s += attr("encType", encType);
+      if (method != null) s += attr("method", method);
+      if (target != null) s += attr("target", target);
+      s += ">";
+      break;
+    }
+    case T_MENUITEM:
+      for (const key in props) {
+        if (!hasOwn.call(props, key)) continue;
+        const v = props[key];
+        if (v == null) continue;
+        if (key === "children" || key === "dangerouslySetInnerHTML")
+          throw Error("menuitems cannot have `children` nor `dangerouslySetInnerHTML`.");
+        s += attr(key, v);
+      }
+      out += s + "></menuitem>";
+      lastText = false;
+      return;
+    case T_OBJECT:
+      for (const key in props) {
+        if (!hasOwn.call(props, key)) continue;
+        const v = props[key];
+        if (v == null) continue;
+        if (key === "children") children = v;
+        else if (key === "dangerouslySetInnerHTML") inner = v;
+        else if (key === "data") {
+          const u = sanitizeURL("" + v);
+          if (u !== "") s += ' data="' + esc(u) + '"';
+        } else s += attr(key, v);
+      }
+      s += ">";
+      break;
+    case T_TITLE: {
+      if (layer !== 1 && !req.inHead && !(fmt.mode === 4 || fmt.scope & 1 || props.itemProp != null)) unsupported("hoisted <title>");
+      for (const key in props) {
+        if (!hasOwn.call(props, key)) continue;
+        const v = props[key];
+        if (v == null) continue;
+        if (key === "children") children = v;
+        else if (key === "dangerouslySetInnerHTML") inner = v;
+        else s += attr(key, v);
+      }
+      s += ">";
+      const child = Array.isArray(children) ? (children.length < 2 ? children[0] : null) : children;
+      if (typeof child !== "function" && typeof child !== "symbol" && child !== null && child !== undefined) s += esc("" + child);
+      if (inner !== null) s += innerHTMLOf(inner, children);
+      out += s + "</title>";
+      lastText = false;
+      return;
+    }
+    case T_LINK: {
+      const rel = props.rel, href = props.href;
+      if (layer !== 1 && !req.inHead && !(fmt.mode === 4 || fmt.scope & 1 || props.itemProp != null || typeof rel !== "string" || typeof href !== "string" || href === ""))
+        unsupported("hoistable <link>");
+      for (const key in props) {
+        if (!hasOwn.call(props, key)) continue;
+        const v = props[key];
+        if (v == null) continue;
+        if (key === "children" || key === "dangerouslySetInnerHTML")
+          throw Error("link is a self-closing tag and must neither have `children` nor use `dangerouslySetInnerHTML`.");
+        s += attr(key, v);
+      }
+      out += s + "/>";
+      lastText = false;
+      return;
+    }
+    case T_SCRIPT: {
+      const a = props.async;
+ if (layer !== 1 && !req.inHead && !(typeof props.src !== "string" || !props.src || !a || typeof a === "function" || typeof a === "symbol" || props.onLoad || props.onError || fmt.mode === 4 || fmt.scope & 1 || props.itemProp != null))
+        unsupported("hoistable async <script>");
+      for (const key in props) {
+        if (!hasOwn.call(props, key)) continue;
+        const v = props[key];
+        if (v == null) continue;
+        if (key === "children") children = v;
+        else if (key === "dangerouslySetInnerHTML") inner = v;
+        else s += attr(key, v);
+      }
+      s += ">";
+      if (inner !== null) s += innerHTMLOf(inner, children);
+      if (typeof children === "string") s += children.replace(SCRIPT_RE, scriptReplacer);
+      out += s + "</script>";
+      lastText = false;
+      return;
+    }
+    case T_STYLE: {
+      const precedence = props.precedence, href = props.href;
+      if (layer !== 1 && !req.inHead && !(fmt.mode === 4 || fmt.scope & 1 || props.itemProp != null || typeof precedence !== "string" || typeof href !== "string" || href === ""))
+        unsupported("hoistable <style>");
+      for (const key in props) {
+        if (!hasOwn.call(props, key)) continue;
+        const v = props[key];
+        if (v == null) continue;
+        if (key === "children") children = v;
+        else if (key === "dangerouslySetInnerHTML") inner = v;
+        else s += attr(key, v);
+      }
+      s += ">";
+      const child = Array.isArray(children) ? (children.length < 2 ? children[0] : null) : children;
+      if (typeof child !== "function" && typeof child !== "symbol" && child !== null && child !== undefined)
+        s += ("" + child).replace(STYLE_RE, styleReplacer);
+      if (inner !== null) s += innerHTMLOf(inner, children);
+      out += s + "</style>";
+      lastText = false;
+      return;
+    }
+    case T_META:
+      if (layer !== 1 && !req.inHead && !(fmt.mode === 4 || fmt.scope & 1 || props.itemProp != null)) unsupported("hoisted <meta>");
+      for (const key in props) {
+        if (!hasOwn.call(props, key)) continue;
+        const v = props[key];
+        if (v == null) continue;
+        if (key === "children" || key === "dangerouslySetInnerHTML")
+          throw Error("meta is a self-closing tag and must neither have `children` nor use `dangerouslySetInnerHTML`.");
+        s += attr(key, v);
+      }
+      out += s + "/>";
+      lastText = false;
+      return;
+    case T_PRE:
+      for (const key in props) {
+        if (!hasOwn.call(props, key)) continue;
+        const v = props[key];
+        if (v == null) continue;
+        if (key === "children") children = v;
+        else if (key === "dangerouslySetInnerHTML") inner = v;
+        else s += attr(key, v);
+      }
+      s += ">";
+      if (inner !== null) {
+        const html = innerHTMLOf(inner, children);
+        if (typeof inner.__html === "string" && html.length > 0 && html[0] === "\n") s += "\n";
+        s += html;
+        inner = null;
+      }
+      if (typeof children === "string" && children[0] === "\n") s += "\n";
+      break;
+    case T_DOC:
+      // the server layer writes the document itself; a client component cannot (React would hoist and reorder)
+      // a classic (all-client) document is accepted on request: head content stays in place, nothing may hoist later
+      if (layer !== 1) {
+        if (!req.doc) unsupported("<" + type + "> document element");
+        req.inHead = type === "head";
+      }
+      if (type === "html") s = "<!DOCTYPE html>" + s;
+      for (const key in props) {
+        if (!hasOwn.call(props, key)) continue;
+        const v = props[key];
+        if (v == null) continue;
+        if (key === "children") children = v;
+        else if (key === "dangerouslySetInnerHTML") inner = v;
+        else s += attr(key, v);
+      }
+      s += ">";
+      break;
+    case T_CUSTOM:
+      for (const key in props) {
+        if (!hasOwn.call(props, key)) continue;
+        const v = props[key];
+        if (v == null) continue;
+        if (key === "children") children = v;
+        else if (key === "dangerouslySetInnerHTML") inner = v;
+        else s += customAttr(key, v);
+      }
+      s += ">";
+      if (inner !== null) s += innerHTMLOf(inner, children);
+      out += s;
+      lastText = false;
+      if (children !== null) {
+        const pFmt = fmt;
+        fmt = childFmt(pFmt, F_NONE, props);
+        renderNode(children);
+        fmt = pFmt;
+      }
+      out += info.close;
+      lastText = false;
+      return;
+  }
+  // shared tail of the elements that take children
+  if (inner !== null) s += innerHTMLOf(inner, children);
+  if (typeof children === "string") {
+    out += s + esc(children) + info.close;
+    lastText = false;
+    return;
+  }
+  out += s;
+  if (children !== null) {
+    lastText = false;
+    const pFmt = fmt;
+    const f = info.f;
+    fmt = f === F_NONE && pFmt.mode === 2 && (pFmt.scope & 24) === 0 ? pFmt : childFmt(pFmt, f, props);
+    renderNode(children);
+    fmt = pFmt;
+  }
+  out += info.close;
+  lastText = false;
+}
+
+// ---------------------------------------------------------------- flushing
+function flushSeg(s) {
+  const chunks = s.chunks;
+  if (chunks.length === 1) return chunks[0];
+  let r = "";
+  for (let i = 0; i < chunks.length; i++) {
+    const c = chunks[i];
+    r += typeof c === "string" ? c : c.b ? flushBoundary(c) : flushSeg(c);
+  }
+  return r;
+}
+// whether what is being written is what a marked Suspense holds (flushBoundary)
+let held = false;
+function flushHeld(b, part) {
+  const was = held;
+  held = true;
+  const text = "<!--~s" + b.sk + b.rt + "-->" + flushSeg(part) + "<!--~/-->";
+  held = was;
+  return text;
+}
+// A Suspense of the server layer that the browser's one tree holds too (renderSuspense): <!--~r<n>--> before it and
+// <!--~/--> after it; what it holds - or, where it failed, its fallback, which is all there is to show - a slot of
+// that tree, <!--~s<k>--> ... <!--~/--> inside React's own two comments; and the fallback of one that did not
+// fail after it, in <!--~f<n>--><template> (fallbackKept)
+function flushBoundary(b) {
+  const among = b.rn !== 0 && !b.nav && (b.within || held);
+  if (b.status === B_ERRORED) {
+    const failed = "<!--$!--><template" + (b.digest != null ? ' data-dgst="' + esc(b.digest) + '"' : "") + "></template>";
+    if (among) return "<!--~r" + b.rn + b.rt + "-->" + failed + flushHeld(b, b.fallback) + "<!--/$--><!--~/-->";
+    return failed + (b.nav ? "" : flushSeg(b.fallback)) + "<!--/$-->";
+  }
+  if (b.status === B_COMPLETED) {
+    if (b.nav) return flushSeg(b.content);
+    if (!among && (b.rn === 0 || b.bn === null)) return "<!--$-->" + flushSeg(b.content) + "<!--/$-->";
+    return "<!--~r" + b.rn + b.rt + "--><!--$-->" + flushHeld(b, b.content) + "<!--/$--><!--~/-->" + fallbackKept(b);
+  }
+  const r = b.req;
+  b.id = r.nextId++;
+  b.flushed = true;
+  r.flushedPending++;
+  const pending = '<!--$?--><template id="' + r.idPrefix + "B:" + b.id.toString(16) + '"></template>';
+  if (b.rn === 0) return pending + flushSeg(b.fallback) + "<!--/$-->";
+  // (still waiting when it is written: whether a boundary will stand in it is not known yet, so it is marked. Its
+  // fallback is the slot until what it waits for takes its place, flushLate - or for good, where that fails)
+  b.mk = true;
+  b.fbs = flushSeg(b.fallback);
+  return "<!--~r" + b.rn + b.rt + "-->" + pending + "<!--~s" + b.sk + b.rt + "-->" + b.fbs + "<!--~/--><!--/$--><!--~/-->";
+}
+// The fallback of a Suspense of the server layer in which a boundary stands, for the browser's tree to show when a
+// client component under it waits: in a template, after the Suspense
+function fallbackKept(b) {
+  if (b.rn === 0 || b.bn === null || b.fallback === null) return "";
+  if (b.fbs === null) b.fbs = flushSeg(b.fallback);
+  return b.fbs === "" ? "" : "<!--~f" + b.rn + b.rt + "--><template>" + b.fbs + "</template>";
+}
+function flushPreloads(r) {
+  let s = "";
+  if (r.imgHigh.size > 0) {
+    for (const res of r.imgHigh) { s += res.s; res.s = ""; }
+    r.imgHigh.clear();
+  }
+  if (r.imgBulk.size > 0) {
+    for (const res of r.imgBulk) { s += res.s; res.s = ""; }
+    r.imgBulk.clear();
+  }
+  return s;
+}
+function segOpen(mode, id) {
+  switch (mode) {
+    case 4: return '<svg aria-hidden="true" style="display:none" id="' + id + '">';
+    case 5: return '<math aria-hidden="true" style="display:none" id="' + id + '">';
+    case 6: return '<table hidden id="' + id + '">';
+    case 7: return '<table hidden><tbody id="' + id + '">';
+    case 8: return '<table hidden><tr id="' + id + '">';
+    case 9: return '<table hidden><colgroup id="' + id + '">';
+  }
+  return '<div hidden id="' + id + '">';
+}
+function segClose(mode) {
+  switch (mode) {
+    case 4: return "</svg>";
+    case 5: return "</math>";
+    case 6: return "</table>";
+    case 7: return "</tbody></table>";
+    case 8: return "</tr></table>";
+    case 9: return "</colgroup></table>";
+  }
+  return "</div>";
+}
+function jsString(input) {
+  return JSON.stringify(input).replace(/[<\u2028\u2029]/g, (m) => (m === "<" ? "\\u003c" : m === "\u2028" ? "\\u2028" : "\\u2029"));
+}
+function flushLate(r) {
+  // one flush of everything that completed since the last one, in Fizz's order
+  let body = "";
+  for (const b of r.erroredQueue) {
+    body += r.script + ">" + (r.sentRX ? '$RX("' : RX_FN) + r.idPrefix + "B:" + b.id.toString(16) + '"' + (b.digest != null ? "," + jsString(b.digest) : "") + ")</script>";
+    r.sentRX = true;
+  }
+  r.erroredQueue.length = 0;
+  for (const b of r.completedQueue) {
+    const id = b.id.toString(16);
+    const content = b.mk ? flushHeld(b, b.content) : flushSeg(b.content);
+    body += segOpen(b.mode, r.idPrefix + "S:" + id) + content + segClose(b.mode);
+    body += r.script + ">" + (r.sentRC ? '$RC("' : RC_FN) + r.idPrefix + "B:" + id + '","' + r.idPrefix + "S:" + id + '")</script>' + fallbackKept(b);
+    r.sentRC = true;
+  }
+  r.completedQueue.length = 0;
+  return flushPreloads(r) + body;
+}
+
+// true while this walk is in the server layer of a request whose client roots are hydrated one by one
+// (layers.plain): the framework's island marker asks, to know whether the island gets an id scope of its own.
+// Not inside such a root: an island drawn by an island is a part of that one's tree in the browser, and must be
+// one here - no scope of its own, and no useId of the marker's, which would move the ids React counts after it
+function scoping() { return req !== null && req.plain && layer === 1; }
+function withState(r, fn) {
+  if (als && als.getStore() !== r) return als.run(r, withState, r, fn);
+  // enter the renderer: save what the outer world had, install ours
+  const prevH = Internals.H, prevD = DOMInternals.d;
+  const sReq = req, sSeg = seg, sOut = out, sLast = lastText, sFmt = fmt, sCtx = ctxTop, sId = treeId, sOv = treeOverflow, sB = curBoundary, sNode = curNode, sLayer = layer, sScope = idScope, sIn = inSlot, sHold = holdId, sHoldOv = holdOv;
+  Internals.H = Dispatcher;
+  HintDispatcher.f = prevD.f;
+  HintDispatcher.r = prevD.r;
+  DOMInternals.d = HintDispatcher;
+  req = r;
+  try {
+    return fn();
+  } finally {
+    switchTo(null);
+    Internals.H = prevH;
+    DOMInternals.d = prevD;
+    rendering = false; tracked = null; thenState = null; pendingThenState = null;
+    req = sReq; seg = sSeg; out = sOut; lastText = sLast; fmt = sFmt; ctxTop = sCtx; treeId = sId; treeOverflow = sOv; curBoundary = sB; curNode = sNode; layer = sLayer; idScope = sScope; inSlot = sIn; holdId = sHold; holdOv = sHoldOv;
+  }
+}
+
+function pingTask(r, task) {
+  if (r.dead) return;
+  r.pinged.push(task);
+  if (r.pinged.length === 1) queueMicrotask(() => performWork(r));
+}
+function failBoundary(r, b, error) {
+  if (b.status !== B_PENDING) return;
+  b.status = B_ERRORED;
+  if (b.blocking) { b.blocking = false; r.blockers--; }
+  b.digest = logError(error);
+  if (b.bn !== null && r.unbound !== null) r.unbound(b.bn);
+  if (b.flushed) {
+    r.flushedPending--;
+    r.erroredQueue.push(b);
+  }
+}
+function runTask(r, task) {
+  const b = task.boundary;
+  r.pendingAll--;
+  if (b !== null && b.status === B_ERRORED) return; // its boundary is client-rendered already
+  seg = task.seg;
+  seg.chunks.length = 0;
+  out = "";
+  lastText = seg.lastText;
+  fmt = task.fmt;
+  ctxTop = null;
+  enterCtx(task.ctx);
+  ctxTop = task.ctx;
+  treeId = task.treeId;
+  treeOverflow = task.treeOverflow;
+  layer = task.layer;
+  idScope = task.idScope;
+  inSlot = task.inSlot === true;
+  holdId = task.holdId; holdOv = task.holdOv;
+  curBoundary = b;
+  pendingThenState = task.ts;
+  pendingThenNode = task.node;
+  curNode = task.node;
+  try {
+    renderDestructive(task.node);
+    if (lastText && seg.embedded) out += "<!-- -->";
+    seg.chunks.push(out);
+    switchTo(null);
+    if (b !== null) {
+      if (--b.pending === 0 && b.status === B_PENDING) {
+        b.status = B_COMPLETED;
+        if (b.blocking) { b.blocking = false; r.blockers--; }
+        if (b.flushed) {
+          r.flushedPending--;
+          r.completedQueue.push(b);
+        }
+      }
+    } else r.pendingRoot--;
+  } catch (x) {
+    let thrown = x;
+    let ts = null;
+    if (x === SUSPENSE_EX) {
+      thrown = suspendedThenable;
+      suspendedThenable = null;
+      ts = thenState;
+    }
+    thenState = null; pendingThenState = null; rendering = false;
+    const again = thrown !== null && typeof thrown === "object" && typeof thrown.then === "function" && !(thrown instanceof Unsupported);
+    if (again) {
+      // Suspended again: the same task and segment, taken up next time from where it stopped NOW - the node that
+      // threw and what surrounded it - as React does, whose task carries the last node it entered. The node it
+      // was first suspended on may be several steps back (a promise that resolved to <A />, an async A that
+      // returned a promise of its own): retried from there, A would be called again at every ping, for ever.
+      task.node = curNode; task.fmt = fmt; task.ctx = ctxTop; task.treeId = treeId; task.treeOverflow = treeOverflow; task.layer = layer; task.idScope = idScope; task.inSlot = inSlot; task.holdId = holdId; task.holdOv = holdOv;
+    }
+    switchTo(null);
+    if (again) {
+      task.ts = ts;
+      r.pendingAll++;
+      const ping = () => pingTask(r, task);
+      thrown.then(ping, ping);
+      return;
+    }
+    // before the shell an overflow hands the page back, like anything else the renderer does not take
+    if (!r.shellSent && isOverflow(thrown)) thrown = new Unsupported(TOO_DEEP);
+    if (thrown instanceof Unsupported) {
+      r.unsupported = thrown;
+      // what the page's onError is told, with the code docs/errors.md explains it under
+      if (r.shellSent) {
+        thrown.message = "the page renderer met " + thrown.reason + " after the first bytes were sent: the browser renders that part [BORGO_E4203]";
+        // said now, not when the response ends: the caller stops sending the route here while this one is open
+        if (r.onRefused !== null) try { r.onRefused(thrown.reason); } catch {}
+      }
+    }
+    // A refusal after the shell: the page cannot be handed back any more. Its boundary is left to the client, which
+    // renders it (the caller is told through onRefused and sends the route's next requests to react-dom/server). A page
+    // with no client code never gets here: it is not streamed at all (noClient, in renderToHtml).
+    if (b !== null && (r.shellSent || !(thrown instanceof Unsupported))) failBoundary(r, b, thrown);
+    else r.fatal = { error: thrown };
+  }
+}
+function performWork(r) {
+  if (r.dead) return;
+  withState(r, () => {
+    const tasks = r.pinged;
+    r.pinged = [];
+    for (let i = 0; i < tasks.length; i++) {
+      runTask(r, tasks[i]);
+      if (r.fatal !== null || r.dead) break;
+    }
+    // nothing else is pending: the server children no boundary drew are written where their boundaries end
+    if (r.late.length !== 0 && r.pendingAll === r.late.length && r.fatal === null && !r.dead) {
+      const late = r.late;
+      r.late = [];
+      for (let i = 0; i < late.length; i++) {
+        runTask(r, late[i]);
+        if (r.fatal !== null || r.dead) break;
+      }
+    }
+  });
+  r.onProgress();
+}
+
+function createRequest(options) {
+  const nonce = options && options.nonce;
+  const r = {
+    idPrefix: (options && options.identifierPrefix) || "",
+    onError: (options && options.onError) || defaultOnError,
+    onRefused: (options && options.onRefused) || null,
+    script: nonce === undefined || nonce === null || nonce === "" ? "<script" : '<script nonce="' + escapeHtml("" + nonce) + '"',
+    pendingRoot: 0,
+    blockers: 0,
+    pendingAll: 0,
+    // tasks ever started, and the ones that wait for every other (renderBound)
+    spawns: 0,
+    late: [],
+    nextId: 0,
+    flushedPending: 0,
+    images: new Set(),
+    promotable: new Map(),
+    imgHigh: new Set(),
+    imgBulk: new Set(),
+    completedQueue: [],
+    erroredQueue: [],
+    pinged: [],
+    sentRC: false,
+    sentRX: false,
+    shellSent: false,
+    fatal: null,
+    unsupported: null,
+    dead: false,
+    onProgress: noop,
+    root: null,
+    // layers: { ref(type) -> client module id | undefined, usesId(id) -> boolean, nav: boolean }
+    // layers.bound(type, props, slot, inside) -> null | { n, props }: a client boundary that is a root of its own
+    // (renderBound). inside: it stands among the server children of another
+    bound: (options && options.layers && options.layers.bound) || null,
+    // layers.place() -> a number among the boundaries for what is no boundary and is in the browser's tree all the
+    // same: a Suspense or a StrictMode of the server layer (renderSuspense, renderStrict)
+    place: (options && options.layers && options.layers.bound && options.layers.place) || null,
+    // layers.unbound(numbers): the boundaries of those numbers were inside a Suspense that failed; their markup is gone
+    // layers.page(type) -> the number of the page's holder where type is one (renderStrict), or undefined
+    page: (options && options.layers && options.layers.bound && options.layers.page) || null,
+    unbound: (options && options.layers && options.layers.unbound) || null,
+    // layers.undrawn(type): a boundary of that component left server children undrawn, and they were sent hidden
+    undrawn: (options && options.layers && options.layers.undrawn) || null,
+    // layers.token: what this document's markers carry after their number, so that a comment the app's own HTML
+    // holds is not one of them
+    tk: options && options.layers && typeof options.layers.token === "string" && options.layers.token ? "." + options.layers.token : "",
+    ref: (options && options.layers && options.layers.ref) || null,
+    usesId: (options && options.layers && options.layers.usesId) || null,
+    nav: !!(options && options.layers && options.layers.nav),
+    plain: !!(options && options.layers && options.layers.plain),
+    layered: !!(options && options.layers),
+    doc: !!(options && options.document),
+    cache: null,
+    inHead: false,
+    n: 0,
+  };
+  return r;
+}
+function defaultOnError(error) {
+  console.error(error);
+  return null;
+}
+function markBoundaries(s, r) {
+  const chunks = s.chunks;
+  for (let i = 0; i < chunks.length; i++) {
+    const c = chunks[i];
+    if (typeof c === "string") continue;
+    if (c.b) {
+      c.req = r;
+      if (c.content) markBoundaries(c.content, r);
+      if (c.fallback) markBoundaries(c.fallback, r);
+    } else markBoundaries(c, r);
+  }
+}
+function flushShell(r) {
+  const root = r.root;
+  let body;
+  if (root.chunks.length === 1) body = root.chunks[0];
+  else {
+    markBoundaries(root, r);
+    body = flushSeg(root);
+  }
+  let s = flushPreloads(r) + body;
+  if (r.flushedPending > 0) s += r.script + ">requestAnimationFrame(function(){$RT=performance.now()});</script>";
+  r.shellSent = true;
+  return s;
+}
+
+/**
+ * Render to HTML. Returns a string when nothing suspended (no promise, no
+ * stream), otherwise a Promise of { shell, rest } where `rest` is an async
+ * iterator of the late chunks (completed Suspense boundaries, in completion
+ * order). Throws/rejects Unsupported for what must go to Fizz.
+ */
+// a request that will render nothing more: finished, abandoned or cancelled. Its waiting parts do not run
+// (pingTask, performWork), and its cache() store is let go - see cache().
+// So is what it rendered. With cache() in use the request is the AsyncLocalStorage store of its walk, and a timer
+// a component never clears, or a promise that never settles, holds it for as long as it lives: the request must
+// not hold the page in turn - its segments, its image preloads, the parts that completed, the caller's stream.
+// Every caller has written what it had to write by now. The collections are emptied, not dropped: should a walk
+// still on the stack reach one (a component that cancels its own response), it finds it empty and writes nothing.
+function retire(r) {
+  r.dead = true;
+  r.cache = null;
+  r.pinged.length = 0;
+  r.root = null;
+  r.images.clear();
+  r.promotable.clear();
+  r.imgHigh.clear();
+  r.imgBulk.clear();
+  r.completedQueue.length = 0;
+  r.erroredQueue.length = 0;
+  r.onProgress = noop;
+}
+function renderToHtml(element, options) {
+  const r = createRequest(options);
+  const root = newSeg(false, false);
+  r.root = root;
+  try {
+   withState(r, () => {
+    seg = root;
+    out = "";
+    lastText = false;
+    fmt = options && options.fragment ? FMT_HTML0 : ROOT_FMT; // fragment: the caller wrote <html>/<body> itself
+    ctxTop = null;
+    treeId = 1;
+    treeOverflow = "";
+    layer = options && options.layers ? 1 : 0;
+    idScope = null;
+    inSlot = false;
+    holdId = 1;
+    holdOv = "";
+    curBoundary = null;
+    curNode = null;
+    renderNode(element);
+    root.chunks.push(out);
+   });
+   if (r.pendingAll === 0 && r.blockers === 0) {
+     const html = flushShell(r);
+     retire(r);
+     return html;
+   }
+   // A page with no client code, and a part of it still waiting: were that part refused after the shell, nobody
+   // could render it, and the visitor would keep its fallback. Such a page is react-dom/server's from the start
+   // (when everything is there by the end of the first walk, as above, it is the engine's).
+   if (options && options.noClient && r.blockers === 0 && r.pendingRoot === 0) unsupported("a streamed part on a page without client code");
+  } catch (x) {
+    // The walk is abandoned: the caller renders the page again with react-dom/server, or answers with an error.
+    // Parts of it that wait on a promise must not run when it settles - they would run the app's components, its
+    // onError and its cache() for a request that is somebody else's now.
+    retire(r);
+    if (isOverflow(x)) unsupported(TOO_DEEP);
+    throw x;
+  }
+  return new Promise((resolve, reject) => {
+    let waiter = null; // resolver of a pending rest.next()
+    const queue = [];
+    let done = false;
+    const pushChunk = (c) => {
+      if (waiter) {
+        const w = waiter;
+        waiter = null;
+        w({ value: c, done: false });
+      } else queue.push(c);
+    };
+    const finish = () => {
+      done = true;
+      retire(r);
+      if (waiter) {
+        const w = waiter;
+        waiter = null;
+        w({ value: undefined, done: true });
+      }
+    };
+    const rest = {
+      [Symbol.asyncIterator]() {
+        return this;
+      },
+      next() {
+        if (queue.length > 0) return Promise.resolve({ value: queue.shift(), done: false });
+        if (done) return Promise.resolve({ value: undefined, done: true });
+        return new Promise((res) => (waiter = res));
+      },
+      // what the renderer refused after the shell, if anything: the reason, for the caller's bookkeeping
+      get refused() {
+        return r.unsupported ? r.unsupported.reason : undefined;
+      },
+      return() {
+        retire(r);
+        queue.length = 0; // what was rendered and not read yet: nobody will read it
+        finish();
+        return Promise.resolve({ value: undefined, done: true });
+      },
+    };
+    r.onProgress = () => {
+      if (!r.shellSent) {
+        if (r.fatal !== null) {
+          retire(r);
+          reject(r.fatal.error);
+          return;
+        }
+        if (r.pendingRoot > 0 || r.blockers > 0) return;
+        if (r.pendingAll > 0 && options && options.noClient) {
+          retire(r);
+          reject(new Unsupported("a streamed part on a page without client code"));
+          return;
+        }
+        const shell = withState(r, () => flushShell(r));
+        if (r.pendingAll === 0 && r.completedQueue.length === 0 && r.erroredQueue.length === 0) { done = true; retire(r); }
+        resolve({ shell, rest });
+        return;
+      }
+      if (r.completedQueue.length > 0 || r.erroredQueue.length > 0) {
+        for (const b of r.completedQueue) markBoundaries(b.content, r);
+        pushChunk(flushLate(r));
+      }
+      if (r.pendingAll === 0) finish();
+    };
+    r.onProgress();
+  });
+}
+
+// ---------------------------------------------------------------- boot self-check (fail closed)
+function internalsShapeOk() {
+  const unpinned = pinReason(React.version);
+  if (unpinned) return unpinned;
+  if (!Internals || typeof Internals !== "object" || !("H" in Internals)) return "client internals without H";
+  if (!DOMInternals || typeof DOMInternals !== "object" || !("d" in DOMInternals)) return "dom internals without d";
+  const el = React.createElement("i", null);
+  if (el.$$typeof !== REACT_ELEMENT_TYPE || !("props" in el) || !("type" in el)) return "element shape changed";
+  const ctx = React.createContext(1);
+  if (ctx.$$typeof !== REACT_CONTEXT_TYPE || !("_currentValue" in ctx) || ctx.Provider !== ctx) return "context shape changed";
+  // the default, where no server renderer writes it; and a counter of this walk's own can be kept on the object
+  if (ctx._currentValue2 !== 1 || !Object.isExtensible(ctx)) return "context without a second value";
+  if (ctx.Consumer.$$typeof !== REACT_CONSUMER_TYPE || ctx.Consumer._context !== ctx) return "consumer shape changed";
+  const memo = React.memo(() => null);
+  if (memo.$$typeof !== REACT_MEMO_TYPE || typeof memo.type !== "function") return "memo shape changed";
+  const fr = React.forwardRef(() => null);
+  if (fr.$$typeof !== REACT_FORWARD_REF_TYPE || typeof fr.render !== "function") return "forwardRef shape changed";
+  const lz = React.lazy(() => new Promise(() => {}));
+  if (lz.$$typeof !== REACT_LAZY_TYPE || typeof lz._init !== "function" || !("_payload" in lz)) return "lazy shape changed";
+  if (React.Suspense !== REACT_SUSPENSE_TYPE || React.Fragment !== REACT_FRAGMENT_TYPE) return "built-in type symbols changed";
+  return null;
+}
+
+// what the renderer keeps between requests, for the tests that hold it bounded
+const sizes = () => ({ propNames: pKey1.size, attrNames: ATTR.size, styleNames: styleNames.size });
+return { PINNED_REACT, Unsupported, escapeHtml, useNativeEscape, compileHelpers, cache, RawHtml, ServerRegion, ClientBound, scoping, renderToHtml, internalsShapeOk, sizes };
+}

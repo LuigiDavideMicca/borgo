@@ -250,6 +250,57 @@ New in 1.7, and one unless `BORGO_RENDER_PROCESSES` says otherwise. On the examp
 - **One supervisor.** A process that dies takes the app down with it, as the only one always did, and what restarts the app starts them all: an instance never goes on with fewer than it was given.
 - **The cost.** Each holds the module graph of the app and its own caches of cards and fonts, about 95 MB under load for the example. `borgo dev` stays at one.
 
+## The page renderer
+
+Since 2.0 `borgo start` can render pages with [borgo's own renderer](architecture.md#the-page-renderer), and with `react-dom/server` only the pages it does not take. It is opt-in: `BORGO_SSR=borgo` turns it on, and without the variable (or with `BORGO_SSR=react`) every page is `react-dom/server`'s, as in 1.x. That stays the default until what the renderer costs a boot and what it does to the slowest requests under load are settled on more than the one machine below. `BORGO_SSR_STATIC=1` adds the static-segment transform, which is not the default; the last paragraphs of this section say why with its numbers.
+
+borgo's rule for the change was that no page gets slower in any measure, so every row below has three columns and their ranges. All of it on one machine, with the load generator beside the server and other work running on it at the time: an 11th Gen Intel Core i7-1165G7 (4 cores, 8 threads), 32 GB, Windows 11 Pro, Bun 1.5.0, React 19.3.1, oha 1.15.0. The page is the bench app's `/page` (`bench/apps/borgo`, a 2.4 kB document: a nav, twenty rows, one hydrated component); the three servers run side by side from one build and take turns, round by round. A figure is the median of 27 rounds — three sessions of nine — with the lowest and the highest round in parentheses. Read the ranges before the medians: on a machine that is doing other things, one round in ten is an outlier for all three.
+
+| `/page`, through the front | `BORGO_SSR=react` (the default) | `BORGO_SSR=borgo` | with `BORGO_SSR_STATIC=1` |
+|---|---|---|---|
+| 64 connections pushing: requests per second | 2,856 (1,732–3,255) | 4,748 (2,103–5,314) | 4,988 (2,334–5,515) |
+| median latency | 20.5 ms (19.2–32.2) | 12.0 ms (11.2–19.4) | 11.5 ms (10.8–16.8) |
+| 99th percentile | 49.8 ms (36.5–165) | 37.0 ms (23.9–190) | 34.2 ms (23.3–220) |
+| 99.9th percentile | 67.8 ms (42.9–573) | 65.1 ms (29.6–291) | 51.5 ms (30.2–318) |
+| half of what `react-dom/server` carries (1,239 to 1,489 requests per second offered): median | 2.9 ms (2.5–773) | 2.6 ms (2.4–1,244) | 2.5 ms (2.2–34.9) |
+| 99th percentile | 16.7 ms (6.8–1,213) | 13.1 ms (5.4–1,993) | 11.8 ms (5.7–652) |
+| 99.9th percentile | 26.0 ms (11.2–1,246) | 26.1 ms (7.8–2,021) | 24.2 ms (8.2–680) |
+| four fifths of it (1,982 to 2,382 offered): median | 3.4 ms (2.5–27.3) | 2.9 ms (2.0–102) | 2.8 ms (1.9–8.7) |
+| 99th percentile | 22.1 ms (12.6–453) | 17.6 ms (7.4–887) | 16.4 ms (5.7–176) |
+| 99.9th percentile | 31.1 ms (15.6–472) | 30.8 ms (10.1–914) | 28.4 ms (8.4–193) |
+| all of it (2,477 to 2,977 offered): requests per second served | 2,776 (1,826–2,976) | 2,935 (2,466–2,975) | 2,940 (2,421–2,976) |
+| median | 10.5 ms (1.6–923) | 3.0 ms (2.4–87.7) | 3.0 ms (2.4–118) |
+| 99th percentile | 94.2 ms (17.0–1,549) | 17.0 ms (9.3–264) | 15.2 ms (8.2–538) |
+| 99.9th percentile | 104 ms (21.9–1,565) | 26.4 ms (11.7–283) | 28.7 ms (11.3–561) |
+| garbage collections while serving 95,000 pages at 2,000 a second | 782 | 577 | 557 |
+| time stopped in them, in total | 5.1 s | 3.8 s | 3.0 s |
+| from `borgo start` to the first page, three sessions | 239, 378, 374 ms | 227, 332, 368 ms | 273, 365, 412 ms |
+| memory of the process tree after 200 pages | 81.0 MB (80.1–82.7) | 78.9 MB (78.2–80.7) | 79.7 MB (78.5–80.3) |
+
+The fixed loads are offered whether or not the last request has come back, and the latencies are counted from the moment a request was due, so a server that falls behind shows it. What the table says:
+
+- **One render thread serves two thirds more pages**, and the median page is back in 12 ms where it took 20 with 64 connections waiting.
+- **At every load `react-dom/server` can carry, the tail is at or under its own — and at half load that is as far as these numbers go.** In the table the 99th percentile is lower in each of the four rows, by a quarter at low load and by a factor of five where `react-dom/server` is at its limit and this renderer is not yet; the 99.9th is lower in three and level in one (26.1 ms against 26.0, at half load). Because half load is where the two are closest, it was measured twice more, the default against `BORGO_SSR=react` alone, with rounds of eight seconds, while the machine was busier still (its 99th percentiles were five to ten times the table's, for both). Over all five sessions, 45 rounds a cell, `react-dom/server` → the default:
+
+  | offered | median | 99th | 99.9th | rounds in which the renderer's 99th was the lower |
+  |---|---|---|---|---|
+  | half | 3.4 → 2.7 ms | 40.3 → 24.9 ms | 58.5 → 47.2 ms | 28 of 45 |
+  | four fifths | 4.0 → 3.0 ms | 51.3 → 33.1 ms | 76.8 → 55.3 ms | 31 of 45 |
+  | all | 139.5 → 3.3 ms | 247.5 → 41.0 ms | 256.7 → 56.8 ms | 40 of 45 |
+
+  Every pooled cell is lower. Session by session the answer at half load is not one answer: the renderer's median 99th percentile was the lower one in two sessions of five and the higher in three (9.3 → 10.3 ms, 107.5 → 116.2, 222.3 → 333.2), with single rounds anywhere between 5 ms and 2.8 s for both. At that load neither renderer is short of processor, and the tail is this machine's other work; nothing in these numbers, or in the collector's log below, says the renderer adds to it, and nothing here can show that it takes from it. From four fifths up it is not close: lower in four sessions of five at four fifths, in all five at the limit.
+
+  Half load was measured again after the fixes of the security review (own-property tests on every prop loop, the renderer's element types known by identity, a second field read for a context without a provider), five more sessions of nine interleaved rounds, 8-second windows at 1,450 requests a second, on the same machine with more of its other work running — `react-dom/server`'s median at that load was 11 ms where it had been 3. The default's median 99th percentile was the lower one in **all five** sessions (104.8 → 82.2 ms, 349.3 → 50.0, 133.0 → 84.4, 170.9 → 80.2, 375.5 → 154.6), and in 34 of the 45 rounds (6, 8, 7, 6 and 7 of nine; a sign test of "no difference" gives 0.0004); pooled, 241.4 ms (31.0–4,170) against 84.4 (28.6–3,634). The 99.9th: lower in all five sessions and in 32 of 45 rounds (0.003), pooled 282.7 (43.0–4,204) against 122.2 (43.6–3,822). The median: 11.3 ms against 3.3, lower in 38 of 45. No request failed in either column. These sessions say more than the five before them because the machine was busier, not quieter: with less processor to spare, the renderer that needs less of it queues less. They do not show what the tail is on an idle machine, where the earlier sessions put the two within each other's ranges.
+- **The collector has less to do.** A string per page instead of a tree of small objects: a quarter fewer collections, a quarter less time stopped. The longest single pauses (around 90 to 110 ms, in all three columns, in the same windows) are other processes taking the cores while a collection held the world.
+- **A boot costs nothing.** The renderer is not loaded when the server starts. The first page, and those that arrive in the next few milliseconds, are rendered by `react-dom/server` — the same bytes — while the renderer loads behind them and checks itself against it: 13, 18 and 18 ms in the three sessions (single boots from 10 to 28), in steps that let requests through; it was ready 240, 354 and 381 ms after the start. The boot figures are three sessions of nine starts each, as noisy as the rest; the default was the fastest of the three columns in every session.
+- **Memory** is lower, by about a megabyte. The render service after 200 pages, three sessions of nine boots each: 64.5 MB (64.0–67.5), 64.9 (64.6–67.3) and 64.6 (64.2–66.5) with `react-dom/server`; 63.6 (63.3–65.9), 63.8 (63.3–65.8) and 63.4 (63.1–65.6) with the default. Where it comes from, in one process that renders 200 pages of a 40-row table and then collects (nine pairs): with the renderer loaded the heap holds about 1,900 more objects (14,483 against 12,582: its functions and their strings — `engine.js` is 96 kB of source, the rest of `ssr-string` 34 kB) and is no larger (2.32 MB live against 2.42), and the process grew by 11.3 MB (9.1–12.8) while rendering where `react-dom/server`'s grew by 26.0 (22.8–28.4), because a page is one string and not a tree of small objects. Its tables are bounded: attribute names, style names, tag names and the prop names of server pages stop growing at 4,096 entries each, and the refusals are one entry per route that was handed back; a request's `cache()` store is let go when the request ends. In those three sessions the first page after `borgo start` came after 368, 369 and 382 ms with `react-dom/server` and 386, 357 and 408 with the default, single boots from 302 to 696: no difference these numbers can show.
+
+`borgo build` does not know about any of it: the client bundles of the example app are the same bytes as on the commit before the renderer arrived.
+
+Without the front and the document around it, `packages/borgo/test/bench/renderer.bench.ts` renders six small pages of the example (98 to 464 bytes, the ones that take no props) in one process: 5.8 to 10.2 times `react-dom/server`'s renders per second (medians of nine interleaved rounds; `/hydration`, 464 bytes: 26,516 a second (14,219–31,183) against 154,646 (91,966–163,843)), and 11.4 to 29.4 times with the transform. Pages that small flatter a renderer; a request is mostly not the render, which is why the table above says 1.7 and not 8.
+
+**Why the transform is not the default.** It is the faster column in most rows above, and it is the slower one in the row that decided: the boot. The transform replaces the source of the app's modules as the render process loads them, and Bun offers one way to do that, a loader plugin, which every `.tsx` and `.jsx` of the app then goes through. Loading the example's 35 pages in a process of their own, nine runs each: 65 ms (52–93) as Bun loads them by itself; 85 ms (60–159) through the plugin with the files unchanged; 120 ms (63–235) through the plugin from the transform's cache, the modules being larger for carrying both forms of their markup; plus 8 to 10 ms to install it. What can be removed has been — the parser is never loaded by a boot, since `borgo build` leaves the transform's results in `.borgo/ssr-segments.json` and a file missing from it is loaded as written and transformed afterwards — and what is left is the plugin itself. So it is a switch: for an app that restarts rarely and renders much, `BORGO_SSR_STATIC=1` at build and at start buys the third column for some tens of milliseconds of boot.
+
 ## What borgo does not optimize
 
 The list below is where borgo will lose, and to whom.

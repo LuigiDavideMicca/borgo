@@ -1,0 +1,88 @@
+// What the entry of a server page weighs: the runtime of src/boundary-runtime.js as an app's entry holds it, with
+// one client component that is nothing, minified as the build minifies and gzipped, React outside. Every page with
+// a client component sends it, so it has a budget: a change that grows it past the budget fails here with the
+// figure, and whoever makes it either takes the bytes back or raises the budget to the measured figure with a
+// sentence of what the bytes bought.
+//
+//   26/12  2,635 B without the elements piece, 2,954 B with it (what `borgo build` writes: elements are on)
+//          of which, since the one-tree runtime (2,311 B): +32 an uncaught error empties the page as React does;
+//          +219 a server child drawn in two places is two trees; +12 an option's value; +319 the elements piece
+//          (server children as elements, undefined and iterables in a list, a stand-in's key); +61 the client
+//          components of a page are mounted in the order of the page, as React mounts them (they were not,
+//          from the fourth side by side on)
+//   26/12  2,702 B and 3,009 B: +67 and +55. A page react-dom/server wrote is hydrated and no longer drawn anew:
+//          a boundary is placed by the lists of children on the way to it, which its record says, and the
+//          boundaries of borgo's renderer by the same lists, counted from their numbers (one way for both)
+//   26/12  3,621 B with elements: +612. A component that looks into a child's children for the first time in
+//          the browser is handed elements, made of the slot's nodes and of what the server wrote beside it
+//          (it was handed one element that stood for the markup). Without elements nothing: 2,702 B
+//   26/12  3,132 B and 4,050 B: +430 and +429. An error no error boundary of the app caught leaves the notice a
+//          hydrated page shows ("This page stopped working", a button that loads the page again) and not an
+//          empty page: the entry holds the boundary a hydrated page is rendered in (router.ts,
+//          makeRouteBoundary) - the one implementation, its words included
+//   26/12  4,087 B with elements: +37. A Map among the children is a Map, and a thing of the app's own that is
+//          gone through is one, not a list
+//   26/12  4,115 B with elements: +28. An element whose children may be looked into is made without a copy
+//          where React leaves its props open (production): about a millisecond less on a page of 500 rows
+//   27/12  3,122 B without, 4,121 B with elements (from 3,097 and 4,082, measured: the split of 26/12 had taken 35
+//          and 33 B back and the figures here had stayed): +25 and +39. A record the runtime cannot read costs its
+//          own boundary and is said, not the page; among children NaN and the infinities are numbers, and
+//          children that are undefined, or not there at all, are that for a component that asks
+//   27/12  3,240 B without, 4,248 B with elements: +118 and +127. A form answers form[name] with its control of
+//          that name, and a name is data: nothing of the runtime is kept on an element any more (a WeakMap, and
+//          marks on comments only), and what it follows from node to node - parentNode, nextSibling, nodeType,
+//          localName, attributes - is read through the getters every node has. A control named parentNode made
+//          the walk up from any click in its form endless
+//   27/12  4,338 B with elements: +90. The late read gives up where the nodes are not what the server wrote
+//          beside them (a parser moved them, something changed them), and never makes a script, a style, an
+//          iframe, an object, an embed, a base, a meta, a link or a form of a node
+//   27/12  4,356 B with elements: +18. A title, a meta or a link that react-dom/server lifted out of a slot is
+//          read late from what was written of it, with no node taken for it
+//   27/12  4,439 B with elements: +83. A client component that is a class looks into a child in its render and
+//          is handed elements, as a function is: a class has no hooks out, so its render is wrapped once and
+//          says itself that it is under way
+//   27/12  3,446 B without and 4,659 B with elements: +206 and +220. The page between its layouts is a holder in the browser's tree, in the
+//          boundary a hydrated page is rendered in - an error nothing caught costs the page and not the layouts,
+//          the page's ErrorBoundary export is shown, onClientError is told - and the element the page is the
+//          content of is found from the runtime's own marker, never by its id
+import { afterAll, expect, test } from "bun:test";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { boundaryEntrySource } from "../src/boundaries";
+
+const MARGIN = 24;
+const BUDGET = { opaque: 3446 + MARGIN, elements: 4659 + MARGIN };
+
+const dir = mkdtempSync(join(tmpdir(), "borgo-entry-budget-"));
+afterAll(() => rmSync(dir, { recursive: true, force: true }));
+const runtime = readFileSync(join(import.meta.dir, "../src/boundary-runtime.js"), "utf8").replaceAll("\r\n", "\n");
+
+async function weigh(elements: boolean): Promise<{ minified: number; gzip: number }> {
+  const component = join(dir, "c.js").replaceAll("\\", "/");
+  writeFileSync(component, "export const C = () => null;\n");
+  const entry = join(dir, elements ? "with.js" : "without.js");
+  writeFileSync(entry, boundaryEntrySource({ modules: [{ file: component, names: ["C"] }], borgo: false }, runtime, (file) => file, { islands: true, elements, stopped: join(import.meta.dir, "../src/route-boundary.ts").replaceAll("\\", "/") }));
+  const built = await Bun.build({ entrypoints: [entry], minify: true, target: "browser", external: ["react", "react-dom", "react-dom/client"], define: { "process.env.NODE_ENV": '"production"' } });
+  if (!built.success) throw new Error("the entry did not build: " + built.logs.join("\n"));
+  const out = await built.outputs[0]!.text();
+  return { minified: out.length, gzip: Bun.gzipSync(Buffer.from(out), { level: 9 }).length };
+}
+
+for (const [name, elements] of [["opaque", false], ["elements", true]] as const) {
+  test(`the entry of a server page ${elements ? "with" : "without"} the elements piece is within its budget of ${BUDGET[name]} B gzip`, async () => {
+    const { minified, gzip } = await weigh(elements);
+    const said = `the entry ${elements ? "with" : "without"} elements is ${gzip} B gzip (${minified} B minified); its budget is ${BUDGET[name]} B`;
+    if (gzip > BUDGET[name]) throw new Error(`${said}: ${gzip - BUDGET[name]} B over. Take the bytes back, or raise the budget in this file to the measured figure and say what they bought`);
+    // (a budget far above what is measured holds nothing: lower it when the entry shrinks)
+    if (gzip < BUDGET[name] - 120) throw new Error(`${said}: more than 120 B under. Lower the budget in this file to the measured figure`);
+    expect(gzip).toBeLessThanOrEqual(BUDGET[name]);
+  });
+}
+
+test("the elements piece is what the difference is: an entry built without it holds none of it", async () => {
+  const without = boundaryEntrySource({ modules: [], borgo: false }, runtime, (file) => file, { islands: true, elements: false });
+  expect(without).not.toContain("<elements>");
+  expect(without).not.toContain("function build(");
+  expect(boundaryEntrySource({ modules: [], borgo: false }, runtime, (file) => file, { islands: true, elements: true })).toContain("function build(");
+});

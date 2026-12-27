@@ -38,6 +38,10 @@ A variable that `env.ts` declares is missing or not valid; the message lists eac
 
 `env.ts` declares a variable in a way it cannot be declared: a client variable without the `BORGO_PUBLIC_` prefix or a server one with it, a name that is borgo's own, one declared on both sides, a default its own validator refuses. The message names the variable. [Environment](environment.md).
 
+## BORGO_E2004
+
+`BORGO_SSR` is set to something that names no renderer, and `borgo build` and `borgo start` stop rather than pick one. `BORGO_SSR=borgo` asks for borgo's own page renderer, which is opt-in; `BORGO_SSR=react`, or no variable at all, is `react-dom/server` for every page, as in 1.x. The value `string` of the previews is spelled `borgo`. [The page renderer](performance.md#the-page-renderer).
+
 ## BORGO_E2101
 
 `borgo.Keep` was given a pattern that names no topic a history can be kept for: empty, `*` alone - every topic of the app, the ones written for one person among them - a star that is not the last character, or a start no topic can have (a comma, padding, more than 128 characters, bytes that are not UTF-8). A pattern is a topic, or the start of one followed by one star: `"feed"`, `"room:*"`. The process stops where `Keep` is called. [Realtime](realtime.md#a-topic-that-can-be-resumed).
@@ -198,6 +202,50 @@ An image of `images/` is animated and the app has no sharp: Bun's own encoder wr
 
 The animations of `images/` that this build would have to make are, together, more pixels over their frames than a build makes: 2 billion - twenty of the largest animation - or `animationBudget` of `images.ts`. Each is within [what one animation may be](images.md#an-image-that-moves); the sum is the hours of an encoder a folder of them asks for. Like `BORGO_E4141`, a `.gif` is a warning and is left, and a `.webp` stops the build. What a build made stays in the cache and is not counted again: build once more, raise `animationBudget`, or keep the files in `public/`. [Images](images.md#an-image-that-moves).
 
+## BORGO_E4150
+
+With `BORGO_ENGINE=2`, a page that says `hydrate = false` is rendered from server components, and a module that begins with `"use client"` is where the browser's part starts. The build stops when it cannot make such a module a boundary: the page, one of its layouts or one of its slots itself begins with `"use client"` (a page of client components is a page without `hydrate = false`), or the module is CommonJS, whose exports the build cannot read (a package that ships an ES build is taken by that one; otherwise import it from a module of the app that begins with `"use client"`), or the app has no `oxc-parser`, which reads the modules. The message names the file. [Client navigation](client-navigation.md#use-client-in-a-server-page).
+
+## BORGO_E4151
+
+A server component gave a client component (a module that begins with `"use client"`) a prop that cannot be written into the document and read back in the browser: a function, a symbol, a bigint, a number JSON cannot write, `undefined` in a list, an instance of a class (a `Date`, a `Map`, a promise, one of the app's own), an object that holds itself, or a key named `__proto__`. The message names the prop by its path, `props.items[2].onClick of <Menu>`. Text, numbers, booleans, `null`, lists and plain objects of those cross; an element crosses as markup the server rendered. Pass the data and let the client component make the function or the object from it. The page answers as any page whose render threw. [Client navigation](client-navigation.md#use-client-in-a-server-page).
+
+## BORGO_E4152
+
+`<OnlyIfDrawn>` was drawn by a server component. It guards the children a server component passes to a client component — they are then rendered and sent only where that component draws them — and for that it stands directly in the prop: `<Gate allowed={ok}><OnlyIfDrawn><Secrets /></OnlyIfDrawn></Gate>`. Inside another element (`<Gate><div><OnlyIfDrawn>…`) or with no client component around it, it would guard nothing and what it holds would be sent, so the page fails instead. Move it up to be the prop itself; several children may stand in one `<OnlyIfDrawn>`, and a list may hold several. [Client navigation](client-navigation.md#server-children-are-sent-whether-or-not-they-are-drawn).
+
+## BORGO_E4153
+
+A line of `borgo dev`, once per component and page, not a failure. A client component was given server children — `children`, or an element in any other prop — and did not draw them while the server rendered it. They were rendered and sent all the same - the markup they hold inside a `<template>` after the component, and what of each child is its first level (its tag, its props, a text that is all it holds) in the page's script - so that it can show them later without asking the server: a closed dialog, the tabs that are not selected. Anyone who views the page's source reads them. If that is what you meant, nothing is wrong. If the component is a gate — a paywall, a role check, a feature flag — it hides nothing: decide on the server what to pass (`{user.admin ? <Secrets /> : null}`), or wrap the children in `<OnlyIfDrawn>`, and they are neither rendered nor sent unless drawn. In production nothing is logged; `BORGO_SSR_STATS` counts it per route as `undrawn`. [Client navigation](client-navigation.md#server-children-are-sent-whether-or-not-they-are-drawn).
+
+## BORGO_E4154
+
+A line of the server's log, once per page and reason, not a failure. A page with `"use client"` boundaries was rendered by `react-dom/server` where the page renderer was asked for: the renderer is off (`BORGO_E4201`), the page uses something it does not take (`BORGO_E4202` names it), `BORGO_SSR=react` is set, or the server was started without `BORGO_ENGINE=2` on a build made with it (the line then says `BORGO_SSR=react` too: it is what an unset variable means). The page is the same page — the same markup, the same props sent, every boundary answers — and the browser hydrates it as it does a page of the page renderer; what is lost is the speed of that renderer. Not printed under `borgo dev`, where every page is rendered this way, nor for the first pages of a process, rendered while the page renderer loads. `BORGO_SSR_STATS` counts it per route as `handedBack`. [Client navigation](client-navigation.md#one-page-whatever-renders-it).
+
+## BORGO_E4155
+
+A warning of `borgo build` and `borgo dev` with `BORGO_ENGINE=2`, not a failure. A component written in a module without `"use client"` is a client component of a server page because a client module exports it again (`"use client"; export { UserRow } from "./UserRow"`), and a server module of the same page also imports it straight from the module that wrote it. It is one value, and a boundary is known by its value: the direct use is rendered as a boundary too, and the props it is passed there — a whole database record, say — are sent to the browser, or refused with `BORGO_E4151`, although nothing in that server module imports a client module. Import the component from the client module everywhere, or write `"use client"` at the top of the module that defines it. [Client navigation](client-navigation.md#use-client-in-a-server-page).
+
+## BORGO_E4156
+
+With `BORGO_ENGINE=2`, a client component of a server page — a module that begins with `"use client"`, or a module it imports — imports `Island` from `borgo-framework`. An `<Island>` is a component hydrated alone on a page that is otherwise not hydrated; what a client component draws is hydrated with it already, and the entry of a server page registers no islands for its boundaries, so in the browser the island would fail or be hydrated twice. The build stops and names the file. Inside a client component, import the component and render it directly, without `<Island>`; an `<Island>` stays where a server component draws it. An import written `import * as borgo from "borgo-framework"` is not read for it. [Client navigation](client-navigation.md#use-client-in-a-server-page).
+
+## BORGO_E4201
+
+The page renderer was asked for (`BORGO_SSR=borgo`, or `BORGO_ENGINE=2` for its server pages) and is off for this process: every page renders with `react-dom/server`, as in 1.x and as without the variable. Printed once at boot with the reason: a React the renderer was not compared on, a React whose internals are not shaped as it expects, or a test page it did not render byte for byte like `react-dom/server`. Pages are correct and merely not faster. Install a React the release names, or take `BORGO_SSR=borgo` away (`BORGO_SSR=react` beside `BORGO_ENGINE=2`) to stop the line. [The page renderer](performance.md#the-page-renderer).
+
+## BORGO_E4202
+
+A page was handed back to `react-dom/server`: it uses something the page renderer does not take, named in the line (a `SuspenseList`, a hoisted `<title>`, a function as a form's `action`, a tree deeper than the stack, …). The page is correct. Its components ran twice in that request; the route then goes straight to `react-dom/server` and is tried again later — after 30 seconds the first time, twice as long after each refusal that follows it, an hour at most, and from 30 seconds again once the renderer has rendered the route — because what was refused may have come from one request's data. Printed once per page and cause; `BORGO_SSR_STATS` counts every time under `refusals`. Never printed by an app that did not turn the renderer on (`BORGO_SSR=borgo`, or `BORGO_ENGINE=2` for its server pages). [The page renderer](performance.md#the-page-renderer).
+
+## BORGO_E4203
+
+The page renderer met something it does not take after the first bytes of a page were sent, inside a `Suspense` boundary that finished late. That response left the boundary to the browser, which renders it as it renders a boundary that failed on the server; the page's `onError` heard it, so a shared copy is not stored. The route is `react-dom/server`'s for ten minutes or more before it is tried again. A page that exports `hydrate = false` never gets here: with nothing in the browser to render the part, such a page is rendered by `react-dom/server` whenever a part of it is still waiting when its shell is ready. [The page renderer](performance.md#the-page-renderer).
+
+## BORGO_E4204
+
+`BORGO_SSR_STATIC=1` is set and the static-segment transform is off for this process: its parser, `oxc-parser`, could not be loaded (a platform it has no binary for, an install without optional dependencies) or a file could not be transformed. Page modules load as written and render as without the variable. Install with optional dependencies on the platform that runs the app. [The page renderer](performance.md#the-page-renderer).
+
 ## BORGO_E5001
 
 `borgo upgrade` was run outside the root of a borgo app: no `borgo-framework` in `package.json` and no borgo module in `go.mod`. Run it where `package.json` is. [borgo upgrade](dev-experience.md#borgo-upgrade).
@@ -301,6 +349,10 @@ A package of packages.ts is built for a range of borgo this one is outside of. `
 ## BORGO_E6025
 
 Packages write types under .borgo/packages/ and tsconfig.json does not include them. A package's `.d.ts` files are written to `.borgo/packages/<name>/`, and TypeScript reads them when `tsconfig.json` has `".borgo/packages/**/*.d.ts"` in `include`, as the templates do since 2.0. `bunx borgo upgrade --write` adds the line (step `2.0/package-types`). [Packages](packages.md#entries-in-the-apps-conventions).
+
+## BORGO_E6026
+
+The page renderer was asked for (`BORGO_SSR=borgo`, or `BORGO_ENGINE=2`) and would step aside at `borgo start`. A note, never printed for an app that did not ask: the installed React is not one the renderer was compared on, so every page renders with `react-dom/server` as in 1.x; or `BORGO_SSR_STATIC=1` is set and `oxc-parser` has no binary for this platform, so page modules load as written. Nothing is broken; `bunx borgo doctor` prints the versions it wants. [The page renderer](performance.md#the-page-renderer).
 
 ## BORGO_E7001
 

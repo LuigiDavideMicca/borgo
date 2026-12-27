@@ -252,15 +252,21 @@ describe("a name that Object.prototype holds", () => {
 // module added to that graph fails here before it fails an app
 test("BROWSER_MODULES is what the browser entry points of borgo reach", async () => {
   const src = join(import.meta.dir, "..", "src");
-  const result = await Bun.build({
-    entrypoints: ["index", "client", "internal", "runtime", "router", "refresh-runtime"].map((m) => join(src, `${m}.ts`)),
-    target: "browser",
-    external: ["react", "react-dom", "react-dom/client", "react-refresh", "react-refresh/runtime"],
-    metafile: true,
-  } as Parameters<typeof Bun.build>[0] & { metafile: boolean });
-  const inputs = Object.keys((result as unknown as { metafile: { inputs: Record<string, unknown> } }).metafile.inputs);
-  const reached = inputs.map((path) => path.replaceAll("\\", "/").split("/").pop()!.replace(/\.tsx?$/, "")).sort();
-  expect([...BROWSER_MODULES].sort()).toEqual(reached);
+  // (built as a production bundle and as a development one: what a page does under borgo dev alone - dev-report,
+  // behind NODE_ENV in mount.ts - is reached by the second only, and a development build of an app reaches it)
+  const reached = new Set<string>();
+  for (const env of ["production", "development"]) {
+    const result = await Bun.build({
+      entrypoints: ["index", "client", "internal", "runtime", "router", "refresh-runtime"].map((m) => join(src, `${m}.ts`)),
+      target: "browser",
+      external: ["react", "react-dom", "react-dom/client", "react-refresh", "react-refresh/runtime"],
+      define: { "process.env.NODE_ENV": JSON.stringify(env) },
+      metafile: true,
+    } as Parameters<typeof Bun.build>[0] & { metafile: boolean });
+    const inputs = Object.keys((result as unknown as { metafile: { inputs: Record<string, unknown> } }).metafile.inputs);
+    for (const path of inputs) reached.add(path.replaceAll("\\", "/").split("/").pop()!.replace(/\.tsx?$/, ""));
+  }
+  expect([...BROWSER_MODULES].sort()).toEqual([...reached].sort());
 }, 60_000);
 
 describe("serverCodeRefusal", () => {

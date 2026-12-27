@@ -20,6 +20,7 @@ export const ERRORS: Record<string, ErrorEntry> = {
   BORGO_E2001: { where: "boot", meaning: "The app uses sessions and SESSION_SECRET is not set." },
   BORGO_E2002: { where: "boot", meaning: "A variable env.ts declares is missing or not valid." },
   BORGO_E2003: { where: "boot", meaning: "env.ts declares a variable in a way it cannot be declared." },
+  BORGO_E2004: { where: "boot", meaning: "BORGO_SSR is set to a value that names no renderer." },
   BORGO_E2101: { where: "boot", meaning: "borgo.Keep was given a pattern that names no topic a history can be kept for." },
   BORGO_E2102: { where: "boot", meaning: "borgo.Keep, or a hub's Keep, was given options outside what can be kept." },
   BORGO_E2103: { where: "boot", meaning: "borgo.Keep, or a hub's Keep, was called twice for the same thing, or after serving began." },
@@ -62,6 +63,18 @@ export const ERRORS: Record<string, ErrorEntry> = {
   BORGO_E4141: { where: "build", meaning: "An animated image has more frames, more pixels over its frames or more seconds than the build makes." },
   BORGO_E4142: { where: "build", meaning: "An image of images/ is animated and the app has no sharp, the encoder that writes an animation." },
   BORGO_E4143: { where: "build", meaning: "The animations of one build are more pixels, over all their frames, than a build makes." },
+  BORGO_E4150: { where: "build", meaning: "A \"use client\" module of a server page cannot be made a boundary." },
+  BORGO_E4151: { where: "render", meaning: "A server component passed a client component a prop that cannot cross to the browser." },
+  BORGO_E4152: { where: "render", meaning: "<OnlyIfDrawn> is drawn by a server component, where it guards nothing." },
+  BORGO_E4153: { where: "dev", meaning: "A client component did not draw the server children it was given, and they were sent hidden." },
+  BORGO_E4154: { where: "render", meaning: "A page with \"use client\" boundaries was rendered by react-dom/server: its boundaries are rendered anew in the browser, not hydrated." },
+  BORGO_E4155: { where: "build", meaning: "A component is a client component of a server page only through a client module that exports it again, and a server module imports it directly too." },
+  BORGO_E4156: { where: "build", meaning: "A client component of a server page imports <Island>, which a client component renders directly instead." },
+  // 42xx: borgo's page renderer stepping aside for react-dom/server: a line of the log, never a failed page
+  BORGO_E4201: { where: "boot", meaning: "The page renderer is off for this process: every page renders with react-dom/server." },
+  BORGO_E4202: { where: "render", meaning: "A page was handed back to react-dom/server: it uses something the page renderer does not take." },
+  BORGO_E4203: { where: "render", meaning: "The page renderer met something it does not take after the first bytes of a page were sent." },
+  BORGO_E4204: { where: "boot", meaning: "The static-segment transform is off for this process: page modules load as written." },
   // 5xxx: a command that cannot run where it was run
   BORGO_E5001: { where: "cli", meaning: "`borgo upgrade` was run outside the root of a borgo app." },
   // 6xxx: the checks of borgo doctor: a failing check carries its own
@@ -90,6 +103,7 @@ export const ERRORS: Record<string, ErrorEntry> = {
   BORGO_E6023: { where: "doctor", meaning: "A page or a layout exports guard: run before its loaders since 2.0." },
   BORGO_E6024: { where: "doctor", meaning: "A package of packages.ts is built for a range of borgo this one is outside of." },
   BORGO_E6025: { where: "doctor", meaning: "Packages write types under .borgo/packages/ and tsconfig.json does not include them." },
+  BORGO_E6026: { where: "doctor", meaning: "The page renderer was asked for and would step aside: a react it was not compared on, or no parser for this platform." },
   // 7xxx: a //borgo:route directive borgogen cannot read
   BORGO_E7001: { where: "codegen", meaning: "A //borgo:route directive writes one attribute twice." },
   BORGO_E7002: { where: "codegen", meaning: "An attribute of a //borgo:route directive is not written the way it is read." },

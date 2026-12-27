@@ -1,0 +1,800 @@
+// The comparison pages, and what is done to each. A page is a tree of server components (plain functions, no
+// hooks) with the client components of client.ts in it. `run` is given the helpers of browser.ts; whatever it and
+// the components log is compared between plain React and borgo, in a browser (e2e/boundaries-tree.e2e.ts).
+// @ts-nocheck
+import { Component, Fragment, Suspense, StrictMode, createElement as h, useId } from "react";
+import { grammar } from "./grammar";
+import { PageFailed, Redraw, KlassPeek, LateWays, SlowPeek, FormBtn, FormCard, FormIn, Kinds, LateDump, LateDraw, Theme, Again, PeekLate, Census, CloneDeep, Deep, MapDeep, Inject, Peek, Pick, Tab, Tabs, Twice, Wrap, Toggle, Btn, Bomb, Catch, ClickCard, Counter, Deferred, Driver, Hider, IdBox, Popper, Probe, Provider, StoreView, StrictShell, Sus, T, Themed, Wait, effects, ids, release, snap } from "./client";
+
+const two = (kind, slow) => () => h("main", null, h("p", null, h(Counter, { name: "A" })), h("p", null, h(Counter, { name: "B", slow })), h(Driver, { kind, targets: ["A", "B"] }));
+
+// server components that make the place of what they draw in React's tree another one: one that calls useId, a
+// class, the function of a Consumer, and lists so long and so deep that the place does not fit thirty bits
+function WithId({ children }) {
+  return h("section", { "data-own": useId().length > 0 }, children);
+}
+class Klass extends Component {
+  render() {
+    return h("section", null, this.props.children);
+  }
+}
+const far = (n, leaf) => (n ? h("div", null, Array.from({ length: 33 }, (_, i) => (i === 32 ? h(Fragment, { key: i }, far(n - 1, leaf)) : null))) : leaf);
+
+export const scenarios = [
+  {
+    id: "useId-places",
+    title: "useId below a server component that calls useId, a class, a Consumer, and seven lists of thirty-three deep",
+    Page: () =>
+      h(
+        "main",
+        null,
+        h(WithId, null, h(IdBox, { name: "a" }), h(WithId, null, h(IdBox, { name: "b" }))),
+        h(Klass, null, h("p", null, h(IdBox, { name: "c" })), h(IdBox, { name: "d" })),
+        h(Theme.Consumer, null, (theme) => [h(IdBox, { key: 1, name: "e" }), h("i", { key: 2 }, theme), h(ClickCard, { key: 3, name: "card" }, h(Klass, null, h(IdBox, { name: "f" })))]),
+        far(7, h(IdBox, { name: "g" })),
+      ),
+    async run({ log }) {
+      const names = ["a", "b", "c", "d", "e", "f", "g"];
+      const dom = [...document.querySelectorAll("[data-id]")].map((el) => el.id);
+      log("ids in the document are unique: " + (new Set(dom).size === dom.length && dom.length === names.length));
+      log("the hook's values are unique: " + (new Set(Object.values(ids)).size === names.length));
+      for (const name of names) log(`${name}: the hook's value is the id the server wrote: ${document.querySelector(`[data-id="${name}"]`).id === ids[name]}`);
+    },
+  },
+  {
+    id: "batch",
+    title: "two setState on two boundaries in one click: one commit? order of effects",
+    Page: two("plain"),
+    async run({ click, log }) {
+      await click(".go");
+      log("end [" + snap() + "]");
+    },
+  },
+  {
+    id: "flushSync",
+    title: "flushSync around two setState on two boundaries",
+    Page: two("flushSync"),
+    async run({ click, log }) {
+      await click(".go");
+      log("end [" + snap() + "]");
+    },
+  },
+  {
+    id: "transition",
+    title: "startTransition updating two boundaries, nothing suspends",
+    Page: two("transition"),
+    async run({ click, log }) {
+      await click(".go");
+      log("end [" + snap() + "]");
+    },
+  },
+  {
+    id: "transition-suspends",
+    title: "useTransition updating two boundaries, one of them suspends: atomic? isPending?",
+    Page: two("transition", true),
+    async run({ click, log, settle }) {
+      await click(".go");
+      log("while B waits [" + snap() + "]");
+      release("B1");
+      await settle();
+      log("after B came [" + snap() + "]");
+    },
+  },
+  {
+    id: "store",
+    title: "useSyncExternalStore read by two boundaries, the store changes in a click",
+    Page: () => h("main", null, h("p", null, h(StoreView, { name: "S1" })), h("p", null, h(StoreView, { name: "S2" })), h(Driver, { kind: "store", targets: [] })),
+    async run({ click, log }) {
+      await click(".go");
+      log("end [" + snap() + "]");
+    },
+  },
+  {
+    id: "server-suspense",
+    title: "a Suspense written by a server component around a client component that suspends later, outside a transition",
+    Page: () => h("main", null, h(Suspense, { fallback: h("p", { "data-v": "srvfb" }, "server fallback") }, h("div", null, h("em", { "data-v": "srvtext" }, "server text"), h(Sus, { name: "s" }))), h(Counter, { name: "A" })),
+    async run({ click, log, settle }) {
+      await click(".sus-s");
+      log("while it waits [" + snap() + "]");
+      release("s");
+      // (React holds a fallback it has shown for 300 ms before it shows the content again)
+      await settle(450);
+      log("after it came [" + snap() + "]");
+    },
+  },
+  {
+    id: "server-suspense-transition",
+    title: "the same, in a transition",
+    Page: () => h("main", null, h(Suspense, { fallback: h("p", { "data-v": "srvfb" }, "server fallback") }, h("div", null, h("em", { "data-v": "srvtext" }, "server text"), h(Sus, { name: "s", transition: true }))), h(Counter, { name: "A" })),
+    async run({ click, log, settle }) {
+      await click(".sus-s");
+      log("while it waits [" + snap() + "]");
+      release("s");
+      // (React holds a fallback it has shown for 300 ms before it shows the content again)
+      await settle(450);
+      log("after it came [" + snap() + "]");
+    },
+  },
+  {
+    id: "client-suspense",
+    title: "a client Suspense around server children holding a client component that suspends later",
+    Page: () => h("main", null, h(Wait, null, h("div", null, h("em", { "data-v": "srvtext" }, "server text"), h(Sus, { name: "s" })))),
+    async run({ click, log, settle }) {
+      await click(".sus-s");
+      log("while it waits [" + snap() + "]");
+      release("s");
+      // (React holds a fallback it has shown for 300 ms before it shows the content again)
+      await settle(450);
+      log("after it came [" + snap() + "]");
+    },
+  },
+  {
+    id: "client-suspense-transition",
+    title: "the same, in a transition",
+    Page: () => h("main", null, h(Wait, null, h("div", null, h("em", { "data-v": "srvtext" }, "server text"), h(Sus, { name: "s", transition: true })))),
+    async run({ click, log, settle }) {
+      await click(".sus-s");
+      log("while it waits [" + snap() + "]");
+      release("s");
+      // (React holds a fallback it has shown for 300 ms before it shows the content again)
+      await settle(450);
+      log("after it came [" + snap() + "]");
+    },
+  },
+  ...["render", "effect", "handler"].map((when) => ({
+    id: "error-" + when,
+    title: `a client error boundary around server children holding a client component that throws (${when})`,
+    Page: () => h("main", null, h(Catch, null, h("div", null, h("em", { "data-v": "srvtext" }, "server text"), h(Bomb, { when }), h(Counter, { name: "sibling" }))), h(Counter, { name: "outside" })),
+    async run({ click, log }) {
+      await click(".bomb");
+      log("end [" + snap() + "]");
+    },
+  })),
+  {
+    id: "error-uncaught",
+    title: "a client component throws while it renders and no error boundary is above it",
+    Page: () => h("main", null, h("em", { "data-v": "srvtext" }, "server text"), h("p", null, h(Bomb, { when: "render" })), h(Counter, { name: "other" })),
+    async run({ click, log }) {
+      await click(".bomb");
+      const root = document.getElementById("root");
+      log("end [" + snap() + "] the notice: " + (root.querySelector(":scope > main[data-borgo-error]")?.outerHTML ?? "none") + ", alone in #root: " + (root.childNodes.length === 1));
+    },
+  },
+  // A page between its layouts (`Layout`: a server component around it, as _layout.tsx is). An error no error
+  // boundary of the app caught, thrown by a client component of the page, costs the page and nothing else: the
+  // layout's markup stays, its client components keep their state and go on answering, the page's ErrorBoundary
+  // export is shown where there is one and the plain notice where there is none, and onClientError is told once
+  ...([
+    ["error-page-in-layout", "a click", "render", undefined, "the plain notice"],
+    ["error-page-fallback", "a click", "render", PageFailed, "the page's ErrorBoundary export"],
+    ["error-page-first-render", "the browser's first render", "first", undefined, "the plain notice"],
+    ["error-page-first-render-fallback", "the browser's first render", "first", PageFailed, "the page's ErrorBoundary export"],
+  ] as [string, string, string, typeof PageFailed | undefined, string][]).map(([id, when, how, ErrorBoundary, shown]) => ({
+    id,
+    title: `a client component of the page throws in ${when}, between layouts: ${shown} where the page stood, the layout as it was, onClientError told once`,
+    Layout: Shell,
+    ErrorBoundary,
+    Page: () => h("article", null, h("em", { "data-v": "srvtext" }, "server text"), h("p", null, h(Bomb, { when: how })), h(Counter, { name: "inpage" })),
+    async run({ click, log, settle }) {
+      const header = document.querySelector(".shell > header");
+      const footer = document.querySelector(".shell > footer");
+      if (how === "render") await click(".bomb");
+      await settle(100);
+      const main = document.querySelector(".shell > main");
+      log("in place of the page: " + (main ? main.innerHTML.replace(/<!--.*?-->/g, "") : "NO MAIN"));
+      log("the layout's nodes are the ones it had: " + (document.querySelector(".shell > header") === header && document.querySelector(".shell > footer") === footer && footer.textContent === "foot"));
+      await click(".go");
+      log("end [" + snap() + "]");
+    },
+  })),
+  {
+    id: "context",
+    title: "a context value changed by a click: does every reader below have it in the same commit",
+    Page: () => h("main", null, h(Provider, null, h("p", null, h(Themed, { name: "t1" })), h(Themed, { name: "t2" }))),
+    async run({ click, log }) {
+      await click(".flip");
+      log("end [" + snap() + "]");
+    },
+  },
+  {
+    id: "context-transition",
+    title: "a context value changed in a transition, a reader in a nested boundary suspends on the new value",
+    Page: () => h("main", null, h(Provider, null, h("p", null, h(Themed, { name: "t1" })))),
+    async run({ click, log, settle }) {
+      await click(".flipT");
+      log("while the reader waits [" + snap() + "]");
+      release("theme");
+      await settle();
+      log("after it came [" + snap() + "]");
+    },
+  },
+  {
+    id: "deferred",
+    title: "useDeferredValue handed down by context to a nested boundary that suspends on the new value",
+    Page: () => h("main", null, h(Deferred, null, h("p", null, h(Themed, { name: "t1" })))),
+    async run({ click, log, settle }) {
+      await click(".type");
+      log("while the reader waits [" + snap() + "]");
+      release("theme");
+      await settle();
+      log("after it came [" + snap() + "]");
+    },
+  },
+  {
+    id: "activity",
+    title: "Activity in a client component around server children holding a client component: hidden, then visible",
+    Page: () => h("main", null, h(Hider, null, h("p", null, h("em", { "data-v": "srvtext" }, "server text"), h(Counter, { name: "A" })))),
+    async run({ click, log }) {
+      await click(".hide");
+      log("hidden [" + snap() + "]");
+      await click(".hide");
+      log("visible again [" + snap() + "]");
+    },
+  },
+  {
+    id: "useId",
+    title: "useId: unique in the document, and the hook's value is the id in the DOM",
+    Page: () => h("main", null, h(IdBox, { name: "a" }), h("p", null, h(IdBox, { name: "b" })), h(ClickCard, { name: "card" }, h("p", null, h(IdBox, { name: "c" })), h(IdBox, { name: "d" }))),
+    async run({ log }) {
+      const dom = [...document.querySelectorAll("[data-id]")].map((el) => el.id);
+      log("ids in the document are unique: " + (new Set(dom).size === dom.length && dom.length === 4));
+      log("the hook's values are unique: " + (new Set(Object.values(ids)).size === 4));
+      for (const name of ["a", "b", "c", "d"]) log(`${name}: the hook's value is the id the server wrote: ${document.querySelector(`[data-id="${name}"]`).id === ids[name]}`);
+    },
+  },
+  {
+    id: "hide-show",
+    title: "a client component stops drawing its server children and draws them again: state of a client component among them",
+    Page: () => h("main", null, h(Toggle, null, h("p", null, h("em", { "data-v": "srvtext" }, "server text"), h(Btn, { name: "kept" })))),
+    async run({ click, log }) {
+      await click(".btn-kept");
+      await click(".toggle");
+      log("not drawn [" + snap() + "]");
+      await click(".toggle");
+      log("drawn again [" + snap() + "]");
+    },
+  },
+  {
+    id: "typed",
+    title: "text typed and focus taken before the script ran, in a field of a boundary nested in server children",
+    Page: () => h("main", null, h(ClickCard, { name: "outer" }, h("p", null, h(Btn, { name: "inner" }))), h(Btn, { name: "top" })),
+    prepare() {
+      for (const name of ["inner", "top"]) document.querySelector(".in-" + name).value = "typed " + name;
+      document.querySelector(".in-inner").focus();
+      this.nodes = [...document.querySelectorAll("input")];
+    },
+    async run({ log }) {
+      const now = [...document.querySelectorAll("input")];
+      log("the same input nodes: " + now.every((n, i) => n === this.nodes[i]));
+      log("typed text: " + now.map((n) => n.value).join(" | "));
+      log("focus is on: " + (document.activeElement && document.activeElement.className));
+    },
+  },
+  {
+    id: "events",
+    title: "capture and bubble order through a boundary nested in server children, stopPropagation, focus, and one commit for both",
+    Page: () => h("main", null, h(ClickCard, { name: "outer" }, h("p", null, h(Btn, { name: "inner" })), h("p", null, h(Btn, { name: "stopper", stop: true })), h("p", { className: "srv" }, "server text"))),
+    async run({ click, log }) {
+      await click(".btn-inner");
+      await click(".btn-stopper");
+      await click(".srv");
+      document.querySelector(".in-inner").focus();
+      await click(".in-stopper", "focus");
+      log("end [" + snap() + "]");
+    },
+  },
+  {
+    id: "portal",
+    title: "a portal drawn by a boundary nested in server children: does a click in it reach the client component around",
+    Page: () => h("main", null, h(ClickCard, { name: "outer" }, h("p", null, h(Popper, null)))),
+    async run({ click, log }) {
+      await click(".inportal");
+      log("end [" + snap() + "]");
+    },
+  },
+  {
+    id: "strict",
+    title: "StrictMode written by a server component, and by a client component around server children (development build)",
+    Page: () => h("main", null, h(StrictMode, null, h("div", null, h(Probe, { name: "under-server-strict" }))), h(StrictShell, null, h("p", null, h(Probe, { name: "nested-under-client-strict" }))), h(Probe, { name: "plain" })),
+    async run({ log }) {
+      for (const name of ["under-server-strict", "nested-under-client-strict", "plain"]) log(`${name}: effects ran ${effects[name]} time(s), double render: ${T.renders[name] > 1}`);
+    },
+  },
+  // ---- server children read as elements by the component they are handed to (every page here is served with
+  // them crossing so, one level deep as server.ts has it; `elements`: as deep as that number)
+  {
+    id: "children-count",
+    title: "Children.count/toArray/map over host elements, a text, a number, null, false, a keyed list and a Fragment",
+    Page: () => h("main", null, h(Wrap, null, h("a", { href: "/one" }, "one"), "text", 7, null, false, [h("b", { key: "x" }, "x"), h("b", { key: "y" }, "y")], h(Fragment, null, h("i", null, "f1"), h("i", null, "f2")), h("p", { className: "deep" }, h("em", null, "deep"), " markup"))),
+    async run({ log }) {
+      log("end [" + snap() + "] " + document.querySelectorAll("ul > li").length + " li, deep: " + document.querySelector("li > p.deep > em").textContent);
+    },
+  },
+  {
+    id: "children-keys",
+    title: "the keys of a list of fifty rows, and a keyed Fragment, as the component reads them",
+    Page: () => h("main", null, h(Wrap, null, Array.from({ length: 50 }, (_, i) => h("a", { key: "row" + i, href: "/r/" + i, className: "row" }, h("strong", null, "row " + i), h("span", null, " of fifty"))), h(Fragment, { key: "frag" }, h("u", null, "u")))),
+    async run({ log }) {
+      log("end " + document.querySelectorAll("ul > li").length + " li, " + document.querySelectorAll("li > a.row > strong").length + " rows, last: " + document.querySelector("li:nth-child(50)").textContent);
+    },
+  },
+  {
+    id: "children-clone",
+    title: "cloneElement: a class, a handler and a ref on a child a server component wrote, its own props read",
+    Page: () => h("main", null, h(Inject, null, h("a", { href: "/pricing", className: "cta", id: "cta" }, h("strong", null, "See"), " pricing")), h(Inject, null, h("button", { className: "plain", type: "button" }, "text only"))),
+    async run({ click, log }) {
+      await click("#cta");
+      await click("#cta");
+      await click("button.plain");
+      // (its attributes and its elements: between them borgo keeps comments of its own, which are no part of the page)
+      const cta = document.querySelector("#cta");
+      log("end [" + snap() + "] " + [...cta.attributes].map((a) => a.name + "=" + a.value).join(" ") + " | " + [...cta.children].map((c) => c.outerHTML).join(""));
+    },
+  },
+  {
+    id: "children-compound",
+    title: "a compound component finds its <Tab>s by type, reads their props, draws one: the other is shown by a click",
+    Page: () => h("main", null, h(Tabs, null, h(Tab, { name: "one", key: "k1" }, h("p", null, h("b", null, "first"), " tab")), h("hr", null), h(Tab, { name: "two", key: "k2" }, h("p", null, h("b", null, "second"), " tab"), h(Counter, { name: "intab" })))),
+    async run({ click, log }) {
+      await click(".tab-two");
+      log("two [" + snap() + "]");
+      await click(".tab-one");
+      await click(".tab-two");
+      log("end [" + snap() + "]");
+    },
+  },
+  {
+    id: "children-conditional",
+    title: "conditional rendering by a child's own props: some children drawn, the others shown by a click",
+    Page: () => h("main", null, h(Pick, null, h("p", { "data-kind": "a", "data-v": "a1" }, h("b", null, "a"), " one"), h("p", { "data-kind": "b", "data-v": "b1" }, h("b", null, "b"), " one"), h("p", { "data-kind": "a", "data-v": "a2" }, "a two"), h("p", { "data-kind": "b", "data-v": "b2" }, h(Counter, { name: "inb" })))),
+    async run({ click, log }) {
+      await click(".pick");
+      log("b [" + snap() + "]");
+      await click(".pick");
+      await click(".pick");
+      log("end [" + snap() + "]");
+    },
+  },
+  {
+    id: "children-nested",
+    title: "a client component among the children, and one inside a server child: counted, wrapped, and each updates",
+    Page: () => h("main", null, h(Wrap, null, h(Counter, { name: "A" }), h("p", null, "in a server child: ", h(Counter, { name: "B" })), h(IdBox, { name: "id1" }), h("div", null, h(IdBox, { name: "id2" }))), h(Driver, { kind: "plain", targets: ["A", "B"] })),
+    async run({ click, log }) {
+      await click(".go");
+      log("end [" + snap() + "]");
+    },
+  },
+  {
+    id: "children-nested-wrap",
+    title: "a client component that reads its children, among the children of another that does",
+    Page: () => h("main", null, h(Wrap, { name: "outer" }, h(Wrap, { name: "inner" }, h("a", { href: "/x" }, "x"), h("a", { href: "/y" }, "y")), h(Toggle, null, h("p", { "data-v": "toggled" }, h("b", null, "shown"))))),
+    async run({ click, log }) {
+      await click(".toggle");
+      log("hidden [" + snap() + "]");
+      await click(".toggle");
+      log("end [" + snap() + "]");
+    },
+  },
+  {
+    id: "children-suspense",
+    title: "a Suspense and a text-only child among the children, drawn twice where they are only text",
+    Page: () => h("main", null, h(Wrap, null, h(Suspense, { fallback: h("i", null, "wait") }, h("p", null, h("b", null, "inside"))), h("span", null, "tail")), h(Twice, null, h("q", null, "said twice"))),
+    async run({ log }) {
+      log("end [" + snap() + "]");
+    },
+  },
+  {
+    id: "children-peek",
+    title: "the children of a child, read one level further down",
+    Page: () => h("main", null, h(Peek, null, h("ul", null, h("li", null, "1"), h("li", null, h("b", null, "2")), h("li", null, "3")))),
+    async run({ log }) {
+      log("end [" + snap() + "] " + document.querySelector("[data-v=peek]").getAttribute("data-inner"));
+    },
+  },
+  {
+    id: "children-peek-3",
+    title: "three levels read below a child: what each holds is what React hands a component there",
+    Page: () => h("main", null, h(Deep, { levels: 3 }, h("section", null, h("ul", { key: "list", className: "l" }, h("li", null, h("b", null, "1"), " one"), h("li", { key: "two" }, "2")), "between", null, h("p", null, "tail")))),
+    async run({ log }) {
+      log("end [" + snap() + "] " + document.querySelectorAll("section > ul > li").length + " li, " + document.querySelector("li > b").textContent);
+    },
+  },
+  {
+    id: "children-clone-deep",
+    title: "cloneElement of a grandchild: a class, a handler and a count on each item of a list a server component wrote",
+    Page: () => h("main", null, h(CloneDeep, null, h("ul", { className: "list" }, h("li", null, h("b", null, "a"), " item"), "text", h("li", { className: "second" }, "b")))),
+    async run({ click, log }) {
+      await click(".item0");
+      await click(".item0");
+      await click(".item2");
+      log("end [" + snap() + "]");
+    },
+  },
+  {
+    id: "children-map-deep",
+    title: "Children.map over the children of a child: markup, a text, null, a list and a client component, each wrapped",
+    Page: () => h("main", null, h(MapDeep, null, h("div", null, h("p", null, h("em", null, "one")), "two", null, [h("u", { key: "k" }, "three")], h(Counter, { name: "M" }))), h(Driver, { kind: "plain", targets: ["M"] })),
+    async run({ click, log }) {
+      await click(".go");
+      log("end [" + snap() + "] " + document.querySelectorAll("span.m").length + " spans, n=" + document.querySelector("i.n").textContent + ", " + document.querySelector("span.m > p > em").textContent);
+    },
+  },
+  {
+    id: "children-deep-client",
+    title: "a client component, one that uses useId and a Suspense two levels down, read by the component around",
+    Page: () => h("main", null, h(Deep, { levels: 2 }, h("div", null, h(Counter, { name: "D" }), h(IdBox, { name: "inline" }), h(Suspense, { fallback: h("i", null, "wait") }, h("p", null, h("b", null, "in"))), h("p", null, h(IdBox, { name: "below" })))), h(Driver, { kind: "plain", targets: ["D"] })),
+    async run({ click, log }) {
+      await click(".go");
+      log("end [" + snap() + "]");
+    },
+  },
+  {
+    id: "children-twice",
+    title: "children that hold markup drawn in two places, hidden and shown again",
+    Page: () => h("main", null, h(Toggle, null, h(Twice, null, h("p", { className: "tw" }, h("b", null, "said"), " twice"), h("em", null, h("u", null, "and"), " again")))),
+    async run({ click, log }) {
+      log("drawn [" + snap() + "] " + document.querySelectorAll("p.tw > b").length + " b, " + document.querySelectorAll("em > u").length + " u");
+      await click(".toggle");
+      await click(".toggle");
+      log("end [" + snap() + "] " + document.querySelectorAll("p.tw > b").length + " b, " + document.querySelectorAll("em > u").length + " u");
+    },
+  },
+  {
+    id: "children-twice-client",
+    title: "children drawn in two places with a client component in their markup: each copy is a component of its own",
+    Page: () => h("main", null, h(Twice, null, h("p", null, h("b", null, "copy "), h(Counter, { name: "T" }), h(IdBox, { name: "tw" }))), h(Driver, { kind: "plain", targets: ["T"] })),
+    async run({ click, log }) {
+      await click(".go");
+      log("end [" + snap() + "] ids differ: " + (new Set([...document.querySelectorAll("[data-id=tw]")].map((el) => el.id)).size === 2));
+    },
+  },
+  {
+    id: "children-values",
+    title: "undefined, null, false, true, an empty string, 0, lists in lists and markup in one list of children",
+    Page: () => h("main", null, h(Census, null, undefined, null, false, true, "", 0, "text", 7, [h("b", { key: "x" }, "x"), [undefined, null, h("i", { key: "y" }, "y"), ["deep", 0, ""]], false], h("p", null, undefined, "in", null, 0, false)), h(Census, null, [undefined, [null, [true]]]), h(Census, null, 0)),
+    async run({ log }) {
+      log("end [" + snap() + "] " + [...document.querySelectorAll("[data-v=census]")].map((el) => el.childNodes.length + ":" + el.textContent).join(" | "));
+    },
+  },
+  {
+    id: "children-empty",
+    title: "children that are undefined, an empty string, null: what a component is handed and counts",
+    Page: () => h("main", null, h(Census, null, undefined), h(Census, null, ""), h(Census, null, null)),
+    async run({ log }) {
+      log("end [" + snap() + "] " + [...document.querySelectorAll("[data-v=census]")].map((el) => el.childNodes.length + ":" + el.textContent).join(" | "));
+    },
+  },
+  {
+    id: "children-iterable",
+    title: "an iterable among the children: a Set, a Map's values and a generator's result",
+    Page: () => {
+      function* gen() {
+        yield h("b", { key: "g1" }, "g1");
+        yield "g2";
+        yield null;
+      }
+      return h("main", null, h(Census, null, new Set([h("i", { key: "s1" }, "s1"), "s2"]), "mid", h("p", null, new Map([["k", h("u", { key: "m1" }, "m1")]]).values())), h(Census, null, gen()));
+    },
+    async run({ log }) {
+      log("end [" + snap() + "] " + [...document.querySelectorAll("[data-v=census]")].map((el) => el.childNodes.length + ":" + el.textContent).join(" | "));
+    },
+  },
+  {
+    id: "lib-inner-html",
+    title: "a child with dangerouslySetInnerHTML among the children: read by the component, kept by the browser, there after a render",
+    Page: () => h("main", null, h(Again, null, h("div", { className: "raw", dangerouslySetInnerHTML: { __html: "<b>raw</b> &amp; <i title=\"t\">html</i><!-- a comment -->" } }), h("p", null, "after")), h(Peek, null, h("section", { dangerouslySetInnerHTML: { __html: "<em>inner</em>" } }))),
+    async run({ click, log }) {
+      const b = document.querySelector(".raw > b");
+      await click(".again");
+      await click(".again");
+      log("end [" + snap() + "] " + document.querySelector(".raw").innerHTML + " | the same node: " + (document.querySelector(".raw > b") === b) + " | n=" + document.querySelector(".raw").getAttribute("data-n") + " | " + document.querySelector("section").innerHTML);
+    },
+  },
+  {
+    id: "lib-typed-rerender",
+    title: "text typed in an uncontrolled input and the focus, inside a child a server component wrote, across renders of the client component around it",
+    Page: () => h("main", null, h(Again, null, h("form", { className: "f" }, h("label", null, "name ", h("input", { className: "field", name: "who", defaultValue: "start" })), h("textarea", { className: "area", defaultValue: "note" }), h("select", { className: "sel", defaultValue: "b" }, h("option", { value: "a" }, "A"), h("option", { value: "b" }, "B"), h("option", { value: "c" }, "C")), h("input", { type: "checkbox", className: "box", defaultChecked: true })))),
+    async run({ click, log }) {
+      const q = (s) => document.querySelector(s);
+      const before = [q(".field"), q(".area"), q(".sel"), q(".box")];
+      log("first: " + [q(".field").value, q(".area").value, q(".sel").value, q(".box").checked].join("/"));
+      await click(".field", "focus");
+      q(".field").value = "typed by hand";
+      q(".area").value = "a longer note";
+      q(".sel").value = "c";
+      q(".box").checked = false;
+      await click(".again");
+      await click(".again");
+      log("after two renders: " + [q(".field").value, q(".area").value, q(".sel").value, q(".box").checked].join("/") + " | the same nodes: " + before.every((el, i) => el === [q(".field"), q(".area"), q(".sel"), q(".box")][i]) + " | focus: " + (document.activeElement && document.activeElement.className) + " | n=" + q(".f").getAttribute("data-n"));
+      log("end [" + snap() + "]");
+    },
+  },
+  {
+    id: "time-flat",
+    title: "three children, read and wrapped (one of the three pages that are timed)",
+    Page: () => h("main", null, h(Wrap, null, h("p", null, "one"), h("p", null, h("b", null, "two")), "three")),
+    async run({ log }) {
+      log("end [" + snap() + "]");
+    },
+  },
+  {
+    id: "time-provider",
+    title: "a provider around the page, its children markup with readers in it (timed)",
+    Page: () => h(Provider, null, h("main", null, h("h1", null, "title"), h("section", null, h("p", null, "text ", h(Themed, { name: "t1" })), h("ul", null, h("li", null, "a"), h("li", null, h(Themed, { name: "t2" })))), h("footer", null, "end"))),
+    async run({ click, log }) {
+      await click(".flip");
+      log("end [" + snap() + "]");
+    },
+  },
+  {
+    id: "time-list-500",
+    title: "five hundred keyed rows with markup in each, counted and wrapped (timed)",
+    Page: () => h("main", null, h(Wrap, null, Array.from({ length: 500 }, (_, i) => h("p", { key: "r" + i, className: "row" }, h("b", null, i), " row ", h("i", null, "of five hundred"))))),
+    async run({ log }) {
+      log("end " + document.querySelectorAll("[data-v=wrap] > li > p.row > b").length + " rows, last: " + document.querySelector("[data-v=wrap] > li:last-child").textContent);
+    },
+  },
+  {
+    id: "siblings-order",
+    title: "nine client components side by side, and three more in a server child of one: mounted, and their effects run, in the order of the page",
+    Page: () => h("main", null, ["A", "B", "C", "D", "E"].map((name) => h(Counter, { key: name, name })), h(IdBox, { name: "i1" }), h(Wrap, null, h(Counter, { name: "W1" }), h("p", null, h(Counter, { name: "W2" }), h(IdBox, { name: "i2" }))), h(Counter, { name: "F" }), h(IdBox, { name: "i3" }), h(Driver, { kind: "plain", targets: ["A", "E", "W2", "F"] })),
+    async run({ click, log }) {
+      await click(".go");
+      log("end [" + snap() + "]");
+    },
+  },
+  {
+    id: "children-peek-late",
+    title: "the children of a child read for the first time in the browser, after a click: never while the server rendered",
+    Page: () => h("main", null, h(PeekLate, null, h("ul", null, h("li", { key: "a" }, "1"), h("li", null, h("b", null, "2")), "three"))),
+    async run({ click, log }) {
+      await click(".look");
+      log("end [" + snap() + "]");
+    },
+  },
+  {
+    id: "late-keys",
+    title: "read late: keys two and three levels down",
+    Page: () => h("main", null, h(LateDump, null, h("ul", null, h("li", { key: "a" }, h("b", { key: "x" }, "1"), h("i", { key: "y" }, "2")), h("li", { key: "b" }, "two"), h("li", null, [h("u", { key: "k1" }, "k"), h("u", { key: "k2" }, "l")])))),
+    async run({ click, log }) {
+      await click(".look");
+      log("end [" + snap() + "]");
+    },
+  },
+  {
+    id: "late-props",
+    title: "read late: props that are no attribute - a style object, a boolean, a number, dangerouslySetInnerHTML - beside ones that are",
+    Page: () => h("main", null, h(LateDump, null, h("div", null, h("p", { style: { color: "red", marginTop: 2 }, hidden: true, tabIndex: 3, className: "c", "data-x": "1", "aria-label": "p" }, "styled"), h("span", { dangerouslySetInnerHTML: { __html: "<em>raw</em>" } }), h("a", { href: "/x", title: "t" }, "link"), h("input", { disabled: true, defaultValue: "v", readOnly: false }), h("b", { id: "plain", className: "x y", lang: "it", dir: "ltr", role: "note", title: "T" }, "plain")))),
+    async run({ click, log }) {
+      await click(".look");
+      log("end [" + snap() + "]");
+    },
+  },
+  {
+    id: "late-texts",
+    title: "read late: texts beside each other, a number, places that hold nothing, an empty text, a list in a list, a fragment",
+    Page: () => h("main", null, h(LateDump, null, h("div", null, h("p", null, "a", "b", 1, null, "c", h("b", null, "d"), "e", false, undefined, ""), h("span", null, "x", h("i", null, "y"), "z"), h("q", null, 7), h("s", null, ""), h("em", null, ["one"]), h("ol", null, [h("li", { key: 1 }, "i"), [h("li", { key: 2 }, "ii")]], h("li", null, "iii")), h("dl", null, h(Fragment, null, h("dt", null, "t"), h("dd", null, "d"))), h("p", null, "  spaced  ", h("br"), "line\nbreak &amp; <tag>")))),
+    async run({ click, log }) {
+      await click(".look");
+      log("end [" + snap() + "]");
+    },
+  },
+  {
+    id: "late-comments",
+    title: "read late: comments and what looks like a marker among the nodes, written by the app as raw HTML",
+    Page: () => h("main", null, h(LateDump, null, h("div", null, h("section", { dangerouslySetInnerHTML: { __html: "<!--~b1.zzzzzzzz--><i>raw</i><!--~/--><!-- a note -->" } }), h("p", null, h("b", null, "after"), " it"), h("article", { id: "art", dangerouslySetInnerHTML: { __html: "<!--~s0.zzzzzzzz-->x<!--~/-->" } })))),
+    async run({ click, log }) {
+      await click(".look");
+      log("end [" + snap() + "]");
+    },
+  },
+  {
+    id: "late-client",
+    title: "read late: client components two levels down, one with a key, one that holds server children",
+    Page: () => h("main", null, h(LateDump, null, h("ul", null, h("li", null, h(Counter, { name: "L" })), h("li", null, h(Counter, { key: "k", name: "M" }), h("b", null, "x")), h("li", null, h(Wrap, null, h("i", null, "inside"), h("u", null, "too")))))),
+    async run({ click, log }) {
+      await click(".look");
+      log("end [" + snap() + "]");
+    },
+  },
+  {
+    id: "late-draw",
+    title: "read late and drawn: what was found is drawn in another element in place of the child",
+    Page: () => h("main", null, h(LateDraw, null, h("ul", null, h("li", { key: "a", className: "one" }, h("b", null, "1"), " and ", h("i", { style: { color: "blue" } }, "2")), h("li", null, "two")))),
+    async run({ click, log }) {
+      await click(".look");
+      log("end [" + snap() + "]");
+    },
+  },
+  {
+    id: "children-map",
+    title: "a Map, and a thing of the app's own that is gone through, handed as children: each is what it was, not a list",
+    Page: () => {
+      const own = { *[Symbol.iterator]() { yield h("b", { key: "o1" }, "o1"); yield "o2"; } };
+      return h("main", null, h(Kinds, { name: "map" }, new Map([["k1", h("u", { key: "m1" }, "v1")], ["k2", "v2"], [3, null]])), h(Kinds, { name: "own" }, own), h(Kinds, { name: "set" }, new Set(["s1", h("i", { key: "s2" }, "s2")])), h(Kinds, { name: "list" }, ["l1", h("i", { key: "l2" }, "l2")]));
+    },
+    async run({ log }) {
+      log("end [" + snap() + "]");
+    },
+  },
+  {
+    id: "stream-suspense",
+    title: "a Suspense among the children whose content the server is still waiting for when the page's first part is sent",
+    // (what the server renders: a component that waits. What plain React is given is the page it comes to)
+    Server: () => h("main", null, h(Wrap, null, h("b", null, "first"), h(Suspense, { fallback: h("i", null, "wait") }, h(Late, { ms: 40 }, h("p", { className: "late" }, h("u", null, "late"), " content"))), h("span", null, "tail")), h(Counter, { name: "S" }), h(Driver, { kind: "plain", targets: ["S"] })),
+    Page: () => h("main", null, h(Wrap, null, h("b", null, "first"), h(Suspense, { fallback: h("i", null, "wait") }, h("p", { className: "late" }, h("u", null, "late"), " content")), h("span", null, "tail")), h(Counter, { name: "S" }), h(Driver, { kind: "plain", targets: ["S"] })),
+    async run({ click, log }) {
+      await click(".go");
+      log("end [" + snap() + "] " + document.querySelectorAll("p.late > u").length + " late");
+    },
+  },
+  {
+    id: "stream-async-child",
+    title: "a server component that waits, among the children of a client component: one child, drawn where it stands",
+    Server: () => h("main", null, h(Census, null, h("b", { key: "a" }, "a"), h(Late, { key: "l", ms: 30 }, h("p", { className: "late" }, h("u", null, "late"))), "text", h(Late, { ms: 5 }, h(Counter, { name: "L" }))), h(Driver, { kind: "plain", targets: ["L"] })),
+    Page: () => h("main", null, h(Census, null, h("b", { key: "a" }, "a"), h(Stands, { key: "l" }, h("p", { className: "late" }, h("u", null, "late"))), "text", h(Stands, null, h(Counter, { name: "L" }))), h(Driver, { kind: "plain", targets: ["L"] })),
+    async run({ click, log }) {
+      await click(".go");
+      log("end [" + snap() + "] " + document.querySelectorAll("[data-v=census] > p.late > u").length + " late");
+    },
+  },
+];
+
+// a layout: a server component around the page, with client components of its own
+function Shell({ children }) {
+  return h("div", { className: "shell" }, h("header", null, h(Counter, { name: "inlayout" }), h(Driver, { kind: "plain", targets: ["inlayout"] })), h("main", null, children), h("footer", null, "foot"));
+}
+// (a server component that calls no hook: where it is read on the server it is called, and what it draws stands there)
+const Below = ({ children }) => h("p", { className: "below" }, children);
+// What the third review of the engine left unexamined, as pages
+let slow = 0;
+const afterShell = (wait) => h("main", null, h("p", null, "shell"), h(Suspense, { fallback: h("p", null, "waiting") }, h(SlowPeek, { name: "s" + slow++, wait }, h("ul", null, h("li", { key: "a", title: "t" }, h("b", null, "one")), h("li", null, 2, null, h(Counter, { name: "S" }))))), h(Driver, { kind: "plain", targets: ["S"] }));
+scenarios.push(
+  {
+    id: "late-lifted",
+    title: "read late: a title, a meta and a link among server children, which react-dom/server lifts out of where they were written",
+    Page: () => h("main", null, h(LateDump, null, h("div", null, h("title", null, "Lifted"), h("meta", { name: "x", content: "y" }), h("link", { rel: "author", href: "/a" }), h("b", null, "after"), h("i", { key: "k" }, "keyed")))),
+    async run({ click, log }) {
+      await click(".look");
+      log("end " + document.querySelectorAll("title").length + " titles");
+    },
+  },
+  {
+    id: "late-class",
+    title: "a class component looks into its child in its render: from the first render, and for the first time after a click",
+    Page: () => h("main", null, h(KlassPeek, { name: "early", early: true }, h("ul", null, h("li", { key: "a", title: "t" }, h("b", null, "one")), h("li", null, 2, h(Counter, { name: "E" })))), h(KlassPeek, { name: "late" }, h("ol", null, h("li", { key: "k" }, h("a", { href: "/x" }, "link")), h("li", null, "two", h(Counter, { name: "K" }))))),
+    async run({ click, log }) {
+      await click(".klass-late");
+      await click(".klass-early");
+      log("end [" + snap() + "]");
+    },
+  },
+  ...[true, false].map((early) => ({
+    id: early ? "redraw-early" : "redraw-late",
+    title: `a counter among server children is pressed, and then the component draws its child again around what it ${early ? "has read inside it since its first render" : "reads inside it for the first time"}: the counter keeps its state`,
+    Page: () => h("main", null, h(Redraw, { early }, h("ul", null, h("li", null, h(Counter, { name: "R" })), h("li", { className: "plain" }, "text"))), h(Driver, { kind: "plain", targets: ["R"] })),
+    async run({ click, log }) {
+      const li = document.querySelector("li.plain");
+      await click(".go");
+      await click(".redraw");
+      log("after the redraw [" + snap() + "], the server's <li> is still the one in the document: " + (document.querySelector("li.plain") === li));
+      await click(".go");
+      await click(".redraw");
+      log("end [" + snap() + "]");
+    },
+  })),
+  {
+    id: "late-below",
+    title: "read late: a server component, a Suspense and a provider below the first level of a child nobody read on the server",
+    Page: () => h("main", null, h(LateDump, null, h("div", null, h("section", null, h(Below, null, h("b", null, "x"))), h(Suspense, { fallback: h("i", null, "wait") }, h("u", null, "ready")), h(Theme.Provider, { value: "dark" }, h("s", null, "provided"))))),
+    async run({ click, log }) {
+      await click(".look");
+      log("end [" + snap() + "]");
+    },
+  },
+  {
+    id: "late-after-shell",
+    title: "a client component that waits until after the first part of the page was sent, and then looks into its child",
+    Server: () => afterShell(true),
+    Page: () => afterShell(false),
+    async run({ click, log, settle }) {
+      await settle(120);
+      await click(".go");
+      log("end [" + snap() + "]");
+    },
+  },
+  {
+    id: "late-strict",
+    title: "read late under a StrictMode a server component wrote, and under one a client component draws: in a handler, a transition's render, a memo, an effect",
+    Page: () => h("main", null, h(StrictMode, null, h(LateWays, null, h("ul", null, h("li", { key: "a" }, h("b", { title: "t" }, "one")), h("li", null, 2, h(Counter, { name: "S" }))))), h(StrictShell, null, h(LateDump, null, h("p", null, h("a", { href: "/x" }, "link"), " and ", h("i", null, "more"))))),
+    async run({ click, log, settle }) {
+      await click(".ways");
+      await settle(120);
+      await click(".look");
+      log("end [" + snap() + "]");
+    },
+  },
+  {
+    id: "late-transition",
+    title: "read late in a transition: the handler, the render the transition asked for, a memo, a layout effect, an effect",
+    Page: () => h("main", null, h(LateWays, null, h("ul", null, h("li", { key: "a" }, h("b", { title: "t" }, "one")), h("li", null, 2, h(Counter, { name: "S" }))))),
+    async run({ click, log, settle }) {
+      await click(".ways");
+      await settle(120);
+      log("end [" + snap() + "]");
+    },
+  },
+);
+
+// Markup a parser does not leave as it was written - a <div> in a <p>, a <div> in a <table>, a <tr> under a
+// <div>, an <a> in an <a> - among server children that are read late. What the server wrote beside the slot (a
+// key, an href) is paired with the nodes in order, and the nodes are not in that order any more: the read gives up
+// and hands the component the slot, rather than an href on an element that holds another node's text. Plain React
+// cannot hydrate such a page at all (it draws it anew), so these pages are not compared with it: they say
+// themselves what the read may not be (e2e/boundaries-tree.e2e.ts, MOVED)
+const lateRead = () => T.log.map(([, line]) => line).filter((line) => line.startsWith("latedump")).join(" ");
+for (const [name, said, children] of [
+  ["p-div", "a <div> in a <p>", () => [h("p", { key: "k" }, h("div", null, "inner"), "tail"), h("a", { href: "/h" }, "after")]],
+  ["table-div", "a <div> in a <table>", () => [h("table", { key: "k" }, h("div", null, "inner")), h("a", { href: "/h" }, "after")]],
+  ["tr", "a <tr> under a <div>", () => [h("div", { key: "k" }, h("tr", null, h("td", null, h("u", null, "cell")))), h("a", { href: "/h" }, "after")]],
+  ["a-a", "an <a> in an <a>", () => [h("a", { key: "k", href: "/outer" }, "out", h("a", { href: "/h" }, "after")), h("i", { key: "z" }, "last")]],
+]) {
+  scenarios.push({
+    id: "moved-" + name,
+    title: `read late where a parser moved the nodes (${said}): never a prop the server wrote on an element that holds another node's text`,
+    Page: () => h("main", null, h(LateDump, null, h("section", null, ...children()))),
+    async run({ click, log }) {
+      await click(".look");
+      const read = lateRead();
+      log("the read: " + read);
+      log("an href on an element that holds another text: " + /<a href="\/h">(?!"after"<\/>)/.test(read));
+      log("a text under a tag it was not written under: " + (/<i key:z>(?!"last"<\/>)/.test(read) || (/<tr/.test(read) && !/<td><u>"cell"/.test(read))));
+    },
+  });
+}
+
+// A form answers form[name] with its control of that name, before anything of its own, and the name of a control
+// is data: the names the runtime kept on nodes once ($f, $e), the ones it follows from node to node, and the rest
+// of what it asks an element. A click in such a form reaches React - in a form a client component drew, in one a
+// server component wrote among server children, on a client component inside that one - nothing hangs (a control
+// named parentNode made the walk up from a click endless), and a late read finds what stands after the form
+export const FORM_NAMES = ["$f", "$e", "$l", "parentNode", "nextSibling", "nodeType", "localName", "attributes", "firstChild", "contains", "tagName", "nodeName", "namespaceURI"];
+for (const field of FORM_NAMES) {
+  scenarios.push({
+    id: "form-named-" + field,
+    title: `a form whose control is named ${field}: clicks in it reach React, nothing hangs, and what stands after it is read late`,
+    Page: () =>
+      h(
+        "main",
+        null,
+        h(FormIn, { field }),
+        h(FormCard, null, h("form", { className: "sf" }, h("input", { name: field, defaultValue: "" }), h("span", { className: "srv" }, "server"), h(FormBtn, { name: "inner" }))),
+        h(LateDump, null, h("div", null, h("form", null, h("input", { name: field }), h("b", null, "in-form")), h("i", null, "after"), h(FormBtn, { name: "late" }))),
+      ),
+    async run({ click, log }) {
+      await click(".cf-go");
+      await click(".srv");
+      await click(".fb-inner");
+      await click(".look");
+      await click(".fb-late");
+      log("end " + [".cf-go", ".fcard > u", ".fb-inner", ".fb-late"].map((q) => q + "=" + document.querySelector(q).textContent).join(" "));
+    },
+  });
+}
+
+// the generated pages: every value that draws nothing, everywhere a child can stand (grammar.ts)
+scenarios.push(...grammar);
+
+// a server component that waits before it draws what it holds
+async function Late({ ms, children }) {
+  await new Promise((r) => setTimeout(r, ms));
+  return children;
+}
+// ...and what plain React has in its place: a component that draws what it holds. (Under plain React a client
+// component reads this component's own element there; under borgo, as under React's server components, an
+// element that stands for what the server will draw. Neither is the markup's, and the pages' components name a
+// child that is a component "component")
+const Stands = ({ children }) => children;
+
+// the values useId gave in the browser, by name
+export const hookIds = () => ({ ...ids });

@@ -39,7 +39,7 @@ export default defineConfig({
     {
       name: "app",
       dependencies: ["served-app"],
-      testIgnore: /fastrefresh|export|clear-all|isr|borgo-check|i18n-never|i18n-detect|sites|site-template|client-polish|(?:pwa|theme|overlay|routes|i18n-as-needed|packages|authz-doors|realtime-resume)\.e2e\.ts$/,
+      testIgnore: /fastrefresh|ssr-string|boundaries-|export|clear-all|isr|borgo-check|i18n-never|i18n-detect|sites|site-template|client-polish|(?:pwa|theme|overlay|routes|i18n-as-needed|packages|authz-doors|server-pages|realtime-resume)\.e2e\.ts$/,
       use: { baseURL: appURL },
     },
     // an app of its own, built from e2e/fixtures/i18n-never and served on
@@ -53,6 +53,28 @@ export default defineConfig({
     {
       name: "theme",
       testMatch: /theme\.e2e\.ts$/,
+    },
+    // borgo's own page renderer against react-dom/server in a browser: every
+    // case of packages/borgo/test/ssr-string/corpus.tsx, its DOM and what
+    // development React says while hydrating it. A server of its own, on a
+    // port the system picks
+    {
+      name: "renderer",
+      testMatch: /ssr-string-hydrate\.e2e\.ts$/,
+    },
+    // a server page's "use client" boundaries against one React tree: every page of
+    // packages/borgo/test/boundaries-tree/pages.ts as plain React has it and as borgo has it, and what each logs.
+    // A server of its own, on a port the system picks
+    {
+      name: "boundaries",
+      testMatch: /boundaries-[a-z]+\.e2e\.ts$/,
+    },
+    // e2e/fixtures/server-pages, built and served with BORGO_ENGINE=2: pages
+    // that are never hydrated rendered as server components, their islands
+    // with an id scope each. Two servers of its own, from the one build
+    {
+      name: "server-pages",
+      testMatch: /server-pages\.e2e\.ts$/,
     },
     // sites.ts: three sites from one process, e2e/fixtures/sites, on ports
     // of its own. The browser reaches their names through this rule, which
@@ -160,7 +182,10 @@ export default defineConfig({
       dependencies: ["dev"],
     },
   ],
-  webServer: {
+  // BORGO_E2E_NO_APP=1: for a run of the projects that start a server of their
+  // own and never ask the example's (the renderer project in the react-release
+  // job of ci.yml), the example is neither built nor started
+  webServer: process.env.BORGO_E2E_NO_APP === "1" ? undefined : {
     command: "bun run build && bun run start",
     cwd: "examples/tasks",
     url: appURL,
