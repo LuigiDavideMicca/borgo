@@ -49,7 +49,7 @@ var ErrEffect = errors.New("migrate: sqlite did more than the statement the gate
 //	CREATE TABLE|INDEX|VIEW|TRIGGER x       that one object, of that kind and name (a table: with
 //	                                        sqlite's own indexes); none gone or altered; no row; cookie at most +1
 //	CREATE VIRTUAL TABLE x USING m          x and the tables module m keeps for it (a closed list
-//	                                        for fts5, fts3, fts4 and rtree); the cookie as the module moves it
+//	                                        for fts5, fts3, fts4, rtree and geopoly); the cookie as the module moves it
 //	DROP TABLE|INDEX|VIEW|TRIGGER x         x and what hangs on it; no row; cookie at most +1
 //	ALTER TABLE x ..                        that table (a rename: also what refers to it, word for word
 //	                                        but the name); no row unless x is virtual; cookie at most +1
@@ -314,11 +314,13 @@ func named(text string) (kind, name string) {
 // shadows is the tables a virtual table's module keeps beside it, each named
 // after it: x_data for x. A closed list a module: a table that is not on it
 // is not the virtual table's, whatever its name begins with.
-// (sqlite.org/fts5.html "The FTS5 shadow tables"; sqlite.org/fts3.html
-// "Shadow Tables"; sqlite.org/rtree.html "Shadow Tables")
+// fts5, rtree and geopoly as the tests' sqlite makes them; fts3 and fts4 by
+// sqlite.org/fts3.html, "Shadow Tables" (%_stat and %_docsize "are only
+// created if the FTS table uses the FTS4 module"), since that sqlite has
+// neither module.
 var shadows = map[string][]string{
 	"fts5":  {"_data", "_idx", "_content", "_docsize", "_config"},
-	"fts3":  {"_content", "_segments", "_segdir", "_docsize", "_stat"},
+	"fts3":  {"_content", "_segments", "_segdir"},
 	"fts4":  {"_content", "_segments", "_segdir", "_docsize", "_stat"},
 	"rtree": {"_node", "_rowid", "_parent"},
 	// an rtree underneath (sqlite.org/geopoly.html)

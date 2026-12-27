@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -132,6 +133,13 @@ func TestTheEffectCheckRefusesAStatementThatReachesPastItsKind(t *testing.T) {
 	var n int
 	if err := db.QueryRow(`select count(*) from v1`).Scan(&n); err != nil || n != 1 {
 		t.Errorf("v1 after the refusal: %d rows, %v", n, err)
+	}
+	// the schema's number set by hand: the check counts by it
+	var cookie int
+	db.QueryRow(`pragma schema_version`).Scan(&cookie)
+	m = &migrate.Migrator{DB: db, FS: files(map[string]string{"0001_x.sql": ack + fmt.Sprintf("pragma schema_version = %d;\n", cookie+7)}), Dialect: migrate.SQLite, Gate: []migrate.Class{migrate.Destructive}}
+	if _, err := m.Up(context.Background()); !errors.Is(err, migrate.ErrEffect) || !strings.Contains(err.Error(), "changed the schema 7 times") {
+		t.Errorf("a schema_version set by hand: %v", err)
 	}
 	// with no gate the file is the app's business, and is sent as it always was
 	m = &migrate.Migrator{DB: db, FS: fsys, Dialect: migrate.SQLite}

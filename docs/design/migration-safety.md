@@ -264,3 +264,73 @@ Said in the docs as it is: the gate reads the migration and not the triggers, ru
 ### The trial
 
 `passed, with gaps` (`TrialGaps`) when every sequence that moved belongs to a column (`pg_depend`, `a` or `i`), moved forward, and the file that moved it has no `unknown` finding; `unknown` otherwise. Every outcome of a Postgres trial says that it ran on the live database and that sequence values are not given back. `ALTER COLUMN .. TYPE .. USING` is `blocking` and `unknown` under a rule of its own, `alter-type-using`. Postgres's refusal of two commands is recognised by SQLSTATE 42601 with the routine `exec_parse_message`, read from the driver's error by field name, and by the English text where a driver gives only text; no server with another `lc_messages` was at hand to run it against.
+
+## After the fourth review: the effect check counts, and says what is true
+
+Note 45. The reader held (48 texts at the end of a trigger, the variables, the control bytes). What follows was reached with the reader taken back (`borgo_old_reader`), which is the case the effect check is there for, and the check did not hold.
+
+### What a comparison of names and texts cannot see
+
+The check of the third round compared `sqlite_master` before and after: type, name, table, text. Three hidden things leave all four as they were, or leave nothing the comparison looks at:
+
+- `drop table v2; create table v2 (a integer); create index v2_a on v2 (a)` - the table is there, with its text, and has no rows;
+- `alter table users add column tmp; alter table users drop column secret; alter table users add column secret text; alter table users drop column tmp` - the column is there and every value is NULL;
+- a second object behind a `CREATE`: `create trigger evil after insert on log begin delete from users; end`, which a `CREATE` was allowed to add, and which empties `users` at the next `INSERT` of the same file. As `create temp trigger` it is in `sqlite_temp_master`, which was not read at all.
+
+### The schema cookie
+
+SQLite keeps a number in the database's header that it adds one to each time the schema changes (`PRAGMA schema_version`; the temporary schema has its own, `PRAGMA temp.schema_version`). It counts changes, not differences: what was dropped and made again moved it twice. Measured on modernc.org/sqlite 1.64 (SQLite 3.54), inside a transaction, one statement an `Exec`, and pinned by `TestTheSchemaCookieMovesOncePerStatement` in `dbtest`, which fails when a driver or an SQLite moves it otherwise:
+
+| Statement | main | temp | rows counted |
+| --- | --- | --- | --- |
+| `CREATE TABLE`, also with `AUTOINCREMENT` (which makes `sqlite_sequence`) and `UNIQUE` (an automatic index) | +1 | 0 | 0 |
+| `CREATE TABLE .. AS SELECT` | +1 | 0 | 0 |
+| `CREATE INDEX`, `CREATE VIEW`, `CREATE TRIGGER` | +1 | 0 | 0 |
+| `CREATE .. IF NOT EXISTS` of what exists, `DROP .. IF EXISTS` of what does not | 0 | 0 | 0 |
+| `ALTER TABLE .. ADD COLUMN`, `DROP COLUMN`, `RENAME COLUMN`, `RENAME TO` | +1 | 0 | 0 |
+| `DROP TABLE` with its indexes and triggers, `DROP VIEW` | +1 | 0 | 0 |
+| `DROP TABLE` of a table of main that has a temporary trigger on it | +1 | +1 | 0 |
+| `CREATE TEMP TABLE`, `VIEW`, `TRIGGER`, `CREATE INDEX temp.x`, `DROP TABLE` of a temporary table | 0 | +1 | 0 |
+| `INSERT`, `UPDATE`, `DELETE`, `REPLACE`, `WITH .. DELETE` | 0 | 0 | the rows |
+| `SELECT`, `PRAGMA user_version`, `PRAGMA optimize`, `REINDEX`, `BEGIN`, `COMMIT` | 0 | 0 | 0 |
+| `ANALYZE`, the first (it makes `sqlite_stat1`); `VACUUM` | +1 | 0 | 0 |
+| `ANALYZE` again | 0 | 0 | 0 |
+| `CREATE VIRTUAL TABLE .. USING fts5` | +6 | 0 | 3 |
+| `CREATE VIRTUAL TABLE .. USING rtree` | +4 | 0 | 1 |
+| `ALTER TABLE .. RENAME TO` and `DROP TABLE` of an FTS5 or rtree table | +1 | 0 | 0 |
+| `drop table c; create table c (a)` behind a statement, in one text | +2 (+3 with the `create` before it) | 0 | 0 |
+| a column dropped and added back, four statements in one text | +4 | 0 | 0 |
+
+The pin holds the two virtual-table rows to "more than once" only: the number is the module's.
+
+So the rule: a row statement, and anything that is no `CREATE`, `DROP`, `ALTER`, `ANALYZE` or `VACUUM`, moves neither number; one of those five moves each by one at most; `CREATE VIRTUAL TABLE` is not held to a number. The two numbers are held apart because one legal statement moves both (a table dropped with a temporary trigger on it).
+
+One at most leaves one case, which the number alone does not close: a statement that itself changes nothing, with one change hidden behind it - `drop table if exists nope; drop table users`, `create trigger if not exists keep ..; create trigger evil ..`. So a `CREATE` and a `DROP` are also held to the kind and the name they give, read from the statement's own text (the reader's words fold a quoted name away): a `CREATE` makes the one object of that kind and name, a `DROP` takes that one and what hangs on it. An `ALTER TABLE` cannot change nothing without failing.
+
+### The rows of a virtual table
+
+`total_changes()` was read between statements, and FTS5 keeps what was inserted in memory until something makes it write: a rename, a drop, and the savepoint the check now sets. Those rows were counted against the next statement (`an ALTER changed rows - 4 rows`, the false refusal S5). The count is now taken straight before and straight after the statement, with the savepoint outside it. Measured so, a rename and a drop of an FTS5 or rtree table count no row once what was pending is written, and the rule allows a virtual table's `CREATE` and rename as many rows as tables it keeps.
+
+The tables a module keeps are a closed list for each module (S6): `x_archive` beside a virtual `x` is not on FTS5's list, and a `DROP TABLE x` after which it is gone is refused. FTS5, rtree and geopoly are as the tests' SQLite makes them; FTS3 and FTS4 are from sqlite.org/fts3.html, since that SQLite has neither.
+
+### A transaction that was ended
+
+`insert ..; commit; drop table v1; begin; --` ended the runner's transaction, dropped a table for good, and began another for the runner to roll back - and the refusal said "the database is as it was" (S4). The check sets a savepoint before each statement and releases it after: where the release fails, the transaction that held it is gone. The name is made for the run from random bytes, so no file can name it; and since a file whose own statements hold `SAVEPOINT`, `BEGIN` or `COMMIT` is refused when it is read, a legal file has no savepoint of its own for this one to disturb. The refusal then says what is true: the transaction was ended, what ran stays, nothing more was sent, the file is not recorded. And `immediate` no longer throws away what `ROLLBACK` answers: when SQLite has nothing to roll back, the error says so, with or without a gate.
+
+Rejected: `PRAGMA defer_foreign_keys` as the mark (it goes off at every `COMMIT`), since setting it changes when a legal file's foreign keys are checked.
+
+### The trigger's body, and the temporary schema
+
+Two acknowledgments, `unknown` and `incompatible`, made a trigger that deleted rows, and the `INSERT` that fired it was asked nothing (S7). A `CREATE TRIGGER` whose body can be read and holds `DELETE`, `UPDATE`, `DROP`, `REPLACE INTO` or `OR REPLACE` is now `destructive` as well (`trigger-writes`); on Postgres the body is the function the trigger names, when the same file makes it, searched for `DELETE`, `UPDATE`, `DROP`, `TRUNCATE` as words. `replace()` the function and `UPDATE OF` in what fires the trigger are not the statement.
+
+No file stops that did not stop before: a gate on any class already stopped on the `unknown` of a `CREATE TRIGGER`. What changes is the word the acknowledgment needs. Of the five sets of ordinary migrations (30, 15 and 10 for Postgres, 15 and 10 for SQLite) two files hold a trigger whose body writes, both the SQLite trigger that keeps `updated_at`; each is asked for `destructive` once, where the trigger is made. Exempting an `UPDATE` of the trigger's own row was rejected: it would need the body's `WHERE` read, which the reader does not do, for one line in two files of eighty.
+
+A temporary table, view or trigger of SQLite is `unknown` (`temporary`): it stays on the connection that goes back to the app's pool.
+
+### The trial, the backup, a program
+
+- `passed, with gaps` asked only that a sequence belong to a column and move forward (P1). A default's function that calls `setval('a_id_seq', 2147483646)` is both. The move is now held against the rows the trial inserted into the owning table (`pg_stat_xact_all_tables.n_tup_ins`, which counts within the transaction), with a thousand values to spare for rows that took a value and were not inserted - under a millionth of a serial's range.
+- A sequence an `ALTER SEQUENCE .. RESTART` moved goes back with the rollback (P2). The sequences are read again after it, and what is said is where each stands then.
+- A SQLite backup on a pool of two with one connection in use waited for a second until its deadline (P3). `VACUUM INTO` cannot run in a transaction of its own connection, so one connection cannot hold the source and write the copy; the command asks for the second for one second and goes on without it, `held: false`.
+- `COPY .. PROGRAM` is `unknown` under a rule of its own (`program`) and a trial does not run it. It can be acknowledged: unlike a byte or a variable, what it does is written in the file for a person to read.
+
