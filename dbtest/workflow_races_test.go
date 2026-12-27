@@ -75,7 +75,7 @@ func TestDiamondsWithNoReaperAreAllRun(t *testing.T) {
 		db := withJobs(t, b)
 		db.SetMaxOpenConns(20)
 		const graphs = 150
-		var early atomic.Int32
+		var early, unread atomic.Int32
 		run := func(_ context.Context, j jobs.Job) error {
 			var deps []string
 			switch j.Key[len(j.Key)-1] {
@@ -86,8 +86,15 @@ func TestDiamondsWithNoReaperAreAllRun(t *testing.T) {
 			}
 			for _, dep := range deps {
 				var state string
-				if err := db.QueryRow(b.q(`select state from borgo_jobs where kind = 'step' and key = $1`), j.Key[:len(j.Key)-1]+dep).Scan(&state); err != nil || state != "done" {
+				key := j.Key[:len(j.Key)-1] + dep
+				// a read that failed says nothing of the order: it is not an
+				// early run, and it is not passed over either
+				if err := db.QueryRow(b.q(`select state from borgo_jobs where kind = 'step' and key = $1`), key).Scan(&state); err != nil {
+					unread.Add(1)
+					t.Errorf("%s: the state of %s could not be read: %v", j.Key, key, err)
+				} else if state != "done" {
 					early.Add(1)
+					t.Errorf("%s ran while %s was %q", j.Key, key, state)
 				}
 			}
 			return nil
@@ -101,6 +108,18 @@ func TestDiamondsWithNoReaperAreAllRun(t *testing.T) {
 			queues = append(queues, q)
 		}
 		time.Sleep(200 * time.Millisecond) // the reap of Start is over
+		// a queue that has seen no job that waits learns of another process's
+		// at its next Reap, and here none comes: each has enqueued one of its
+		// own before the diamonds
+		for i, q := range queues {
+			if _, err := q.EnqueueGraph(context.Background(), nil, []jobs.Step{
+				{Name: "a", Kind: "step", Key: "first-" + strconv.Itoa(i) + "-a"},
+				{Name: "b", Kind: "step", Key: "first-" + strconv.Itoa(i) + "-b", After: []string{"a"}},
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		const first = 6
 		var wg sync.WaitGroup
 		for g := 0; g < graphs; g++ {
 			wg.Add(1)
@@ -116,11 +135,14 @@ func TestDiamondsWithNoReaperAreAllRun(t *testing.T) {
 		}
 		wg.Wait()
 		deadline := time.Now().Add(60 * time.Second)
-		for time.Now().Before(deadline) && count(db, "state = 'done'") != graphs*4 {
+		for time.Now().Before(deadline) && count(db, "state = 'done'") != graphs*4+first {
 			time.Sleep(50 * time.Millisecond)
 		}
-		if n := count(db, "state = 'done'"); n != graphs*4 {
-			t.Fatalf("%d of %d done with no reaper; waiting=%d deps rows=%d", n, graphs*4, count(db, "waiting = 1"), countDeps(db))
+		if n := count(db, "state = 'done'"); n != graphs*4+first {
+			t.Fatalf("%d of %d done with no reaper; waiting=%d deps rows=%d", n, graphs*4+first, count(db, "waiting = 1"), countDeps(db))
+		}
+		if unread.Load() != 0 {
+			t.Fatalf("%d reads of a dependency's state failed: the order of those runs is not known", unread.Load())
 		}
 		if early.Load() != 0 {
 			t.Fatalf("%d early runs", early.Load())
