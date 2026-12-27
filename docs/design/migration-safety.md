@@ -143,3 +143,78 @@ An independent review of the first build ran 229 statements through the reader, 
 **A backup is the whole database, and "verified" lists what it was said of.** The dump keeps owners and privileges; the restore drops them only where the scratch role cannot be the owners, and says so. Views, functions, triggers, enum types, policies and sequence values joined the comparison; row content is optional (`--content`), since it reads every row twice. The file is written under another name until it is proved.
 
 Left as they are, each for its reason: `"random"()` as a default is `unknown`, not `blocking` (quoted text is folded before the reader sees it); a rebuild whose copy selects `NULL` is `unknown` (the select list is not read); `COPY .. FROM stdin` and a `psql` backslash line are `unknown` (the driver refuses them); `ALTER INDEX .. RENAME`, `statement_timestamp()` and a table made and dropped in one file are over-reported. All the Postgres rules were observed on 18 only.
+
+## After the second review: the engine refuses what the reader did not see
+
+A second review found five more places where the reader read less than the database ran - an empty `BEGIN ATOMIC END` body, an `E` string continued on the next line, the `e` that ends a name before a string, U+FEFF as SQLite's white space, a function of the app's named like a keyword. Two reviews, new holes each time: a reader of two dialects written by hand will keep having them. So the first answer is not a better reader. It is a runner under which a wrong reader is a refusal.
+
+### One statement per round trip (Postgres)
+
+1.x sent the app's own file whole, in one `Exec`. With no arguments a driver sends that by the simple query protocol, and Postgres runs every command it finds in the text: the statements that ran were the ones *its* lexer found. A package's file was already sent a statement at a time, each prepared first.
+
+What `PrepareContext` then `ExecContext` does, run on PostgreSQL 18.7 with pgx 5.13 (`database/sql`), no arguments:
+
+| Statement | Result |
+| --- | --- |
+| `CREATE TABLE`, `ALTER TABLE`, `INSERT`, `UPDATE`, `SELECT`, `TRUNCATE`, `COMMENT ON`, `GRANT`, `CREATE VIEW`, `CREATE TYPE`, `ALTER TYPE .. ADD VALUE`, `ANALYZE`, `EXPLAIN`, `LISTEN` | runs |
+| `CREATE INDEX CONCURRENTLY`, `DROP INDEX CONCURRENTLY`, `REINDEX .. CONCURRENTLY`, `VACUUM`, outside a transaction | runs |
+| `DO $$ .. $$`, `CREATE FUNCTION .. AS $f$ .. $f$`, `CALL` | runs |
+| `CREATE FUNCTION .. BEGIN ATOMIC a; b; END`, the same with an empty body, `CREATE PROCEDURE .. BEGIN ATOMIC` | runs: one command to the server, its inner semicolons included |
+| `CREATE RULE .. DO ALSO (a; b)` | runs, as one command |
+| `SET`, `SET LOCAL` | runs |
+| a text that ends in `;`, in `;;`, in a comment; a text that is only a comment; an empty text | runs (nothing, for the last two) |
+| `a; b` - two commands, DDL or not, in a transaction or outside | refused at prepare: `cannot insert multiple commands into a prepared statement` (SQLSTATE 42601); neither ran |
+| `COPY .. TO STDOUT` | runs |
+| `COPY .. FROM STDIN` | waits for data that never comes, prepared or not: no migration through `database/sql` could use it before either |
+| `LOCK TABLE` outside a transaction | refused by the server, as it is unprepared |
+
+The same in every `default_query_exec_mode` of pgx - `cache_statement`, `cache_describe`, `describe_exec`, `exec`, `simple_protocol`: `Prepare` is a `Parse` message whatever the mode, and the refusal is the server's, of the `Parse`. Any driver's `Prepare` is one, since `database/sql` hands it the text and the server has no other way to prepare; a driver that emulated `Prepare` on the client would lose this, and none that borgo documents does.
+
+So in 2.0 the runner sends every Postgres migration - the app's as well as a package's, in a transaction or outside one, and in `check --try` - as the statements the reader read, each prepared and run alone. A piece the server reads two commands in is refused before any of it runs: `migrate.ErrSeveral`, BORGO_E9079, naming the file and the line the piece begins on. To cut a rule's `(a; b)` as the server does, the reader keeps a semicolon inside parentheses in its statement, as psql does.
+
+The proof that this does not lean on the reader: `dbtest/migrate_engine_refuses_test.go`, built with the tag `borgo_old_reader`, which takes the reader back to where it parted from Postgres before both reviews. Nine texts that once dropped a table nobody had read a `DROP` of - the empty bodies, the continued strings, `a$e'\'`, the trigger on a table named `begin`, the parameter list `( begin atomic )` - are given to `Up` with no gate; each is refused with `ErrSeveral` and every table is still there.
+
+What it does not cover: a piece that is *one* command to the server and another one than the reader read (a string the two end at different places, with a function call in the difference). For that the runner pins the one setting that moves where a string ends: `standard_conforming_strings` is turned on at the start of every file, again after any statement that may have changed a setting (`SET`, `RESET`, `DO`, `CALL`, a `SELECT`, a call of a function not on the list), and read before the file is recorded - a file that leaves it off fails and is rolled back. And the engine's message is matched by its English text: on a server with another `lc_messages` the piece is still refused, with the server's own error and without the code.
+
+**SQLite has no such line.** `sqlite3_prepare` compiles the first statement of a text and hands back the rest; what a driver does with the rest is its own. `modernc.org/sqlite` 1.64 (SQLite 3.54.1), measured: `Prepare` keeps the text and `Exec` runs every statement in it - `select 1; drop table a` dropped the table, prepared or not - and three `SELECT`s give one result set, so the count cannot be read back either. A cgo driver that compiles only the first statement would skip the rest in silence, which is no better. Nothing in `database/sql` asks the engine how many statements a text holds. So on SQLite the app's file is sent whole, as in 1.x, and the reader is the only line; the docs say so.
+
+Rejected: sending SQLite files by the reader's pieces (no refusal gained, and a new way for a correct file to fail); `EXPLAIN` in front of a piece to make the engine parse it (a driver that loops runs the second statement for real).
+
+### Functions by the catalog
+
+The reader took a name before `(` for a call unless it was on a list of 78 words - keywords and types - and for a harmless call when it was on a list of the engine's functions. 27 of the 78 can be the name of a function on Postgres, and 29 of the 35 listed functions can be shadowed by one with other argument types. Now:
+
+- `check` with a database, and the gate, ask it: on Postgres every function name outside `pg_catalog`, in any schema (the search path of the session that will run the file is not the one that asks); on SQLite `pragma_function_list` where `builtin = 0` (3.30 and later: the functions the app or the driver registered on the connection). A call of such a name is `unknown/calls-function`, keyword or listed or not.
+- A function, procedure or aggregate a pending file defines makes its name the app's from there on, in that file and the ones after it; one defined under a quoted name, which the reader does not keep, makes every listed and keyword name suspect.
+- `CREATE FUNCTION`, `PROCEDURE`, `AGGREGATE`, `TRIGGER`, `RULE` and `EVENT TRIGGER` are code that runs later, on other statements: each is `unknown` under its own rule name, to be acknowledged with what it does. A trigger plus the insert that fires it no longer passes a destructive gate.
+- Offline there is no database: the lists are all there is, and the output says "functions not checked against the database".
+
+Not built: stepping over keywords by their position in the grammar instead of by the list. With the catalog and the definitions the list can no longer hide a function that exists, which was the hole; a position grammar would only remove the list's false alarms where an app does have a function called `list`.
+
+### The engines' alphabets
+
+| | Postgres | SQLite | The reader |
+| --- | --- | --- | --- |
+| white space | space, tab, LF, CR, FF, VT (`scan.l`: `space [ \t\n\r\f\v]`; `drop\vtable` ran on 18.7) | space, tab, LF, FF, CR (`tokenize.c`, `CC_SPACE`); VT is an unrecognized token (measured) | cuts words at exactly these, per engine |
+| U+FEFF | an error anywhere but at byte 0 (the second review, measured) | white space wherever a token begins; a letter when glued to the end of a word, and then a syntax error (measured: `select 1; <U+FEFF>drop table v1` drops) | SQLite: white space at the start of a token. Both: `unknown/byte`, not acknowledgeable, when it stands anywhere but first |
+| NBSP, U+2028, U+3000 and the other Unicode spaces | letters of a name, like every byte from 0x80 (`ident_start [A-Za-z\200-\377_]`; `delete from zz<NBSP>where<NBSP>a` emptied the table so named) | the same (`IdChar`) | letters of a name, and `unknown/byte`, not acknowledgeable: a person reads a space there |
+| case | in a UTF-8 database folds A-Z only (measured: `ſum()` stayed its own function, and was not `sum`) | folds A-Z only | folds a-z only; `strings.ToUpper` made `SUM` of `ſum` |
+| `$` in a name | a letter after the first (`ident_cont`); after a number it opens a dollar quote (`select 1$$; ..$$` is a string to 18.7) | a letter | Postgres: `$` opens a quote unless the word before it is a name; after a number or `$1` it opens |
+| the `e` before a quote | an escape string unless it ends a longer name - `a$e'\'`, `ée'\'` are a type and a plain string (measured) | a name | the same test as for `$`: word bytes, `$` and bytes from 0x80 make a longer name |
+| a string continued | `'a'<newline>'b'` is one constant, `--` comments between, no block comment; an `E` string keeps its escapes in the continuation (`scan.l`, `quotecontinue`; measured) | no such thing | reads the continuation of an `E` string with escapes |
+| NUL | refused | ends the text | `unknown/nul`, not acknowledgeable |
+
+The file names in brackets say where a rule lives in the engine's source as the author knows it; they were not read again for this note. What each row rests on is the behaviour, measured by the differential test or by the second review's probes on PostgreSQL 18.7 and SQLite 3.54.1.
+
+### The trial's limits, from outside the session
+
+A file could lift `statement_timeout` (`reset all`, a quoted name, `set_config` in a block) and move a sequence (`"setval"`, a `DO`) where the scan of words did not see it. Now each statement of a trial runs under a deadline of the Go process, a quarter past the server's own; when it passes the context ends and the driver cancels the query. `SET LOCAL statement_timeout` stays as the first line, for its better message. `client_connection_check_interval` is set to a second where the server has it, so that a statement whose process was killed should end soon after (accepted by 18.7; not tried with a real kill). Every sequence is read before and after each file: one that moved is named, the trial's state is `unknown` and not `passed`, and nothing is written back - the app may have used the sequence meanwhile. (An `INSERT` into a serial column moves one too, and is named the same way.)
+
+On SQLite the copy is opened with the app's own driver, and nothing driver-neutral keeps a connection from reaching outside its file: `ATTACH`, `VACUUM INTO` and `load_extension` are found by a scan of the reader's words. The scan now reads U+FEFF as SQLite does and takes a quoted name before a parenthesis for a possible `load_extension`. It is still a scan, and the docs say so.
+
+### The rest
+
+- A `WHERE` with a top-level `OR` one side of which names no column is taken as no filter (`true or a = 0`); so are `a = +a`, `a IN (a)` and `a IS NOT DISTINCT FROM a`. Considered and not built: asking Postgres's planner under `--try` (`EXPLAIN` of the `DELETE` runs nothing, and a plan with no filter on the target is all rows whatever the text says). It is sound one way only - no filter means every row; a filter in the plan says nothing, since `a = a` is planned as `a IS NOT NULL` - and it needs the tables of the earlier pending files, so it belongs inside the trial's transaction. Left for a later round.
+- An acknowledgment is a `--` line directly above its statement: no blank line, no other comment, no block comment between or around; and its reason holds at least three letters.
+- A stale `<file>.partial` is named for what it is, with what to do.
+- A backup's "not compared" list now names domains, rules, aggregates, operators, casts, collations, partition bounds, generated expressions, identity and the row-security flag of a table. None of them is compared yet.
