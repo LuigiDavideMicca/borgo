@@ -706,6 +706,8 @@ func (p *progressWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 }
 
 func (p *progressWriter) take(t *taking) (net.Conn, *bufio.ReadWriter, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	if p.decided {
 		return refuseCommitted()
 	}
@@ -876,9 +878,6 @@ func (p *progressWriter) sendPiece(below io.ReaderFrom, file *os.File, piece int
 // Write does before every write. Anything that is not a file is copied
 // through Write.
 func (p *progressWriter) ReadFrom(src io.Reader) (int64, error) {
-	if p.failed != nil {
-		return 0, p.failed
-	}
 	file, limit := sourceFile(src)
 	below, direct := p.ResponseWriter.(io.ReaderFrom)
 	// a regular file alone: a pipe is an *os.File too - the output of a
@@ -889,36 +888,49 @@ func (p *progressWriter) ReadFrom(src io.Reader) (int64, error) {
 	}
 	var sent int64
 	for {
-		piece := int64(progressPiece)
-		if limit != nil {
-			if limit.N <= 0 {
-				return sent, nil
-			}
-			piece = min(piece, limit.N)
-		}
-		p.progress()
-		var n int64
-		err := p.resetIfCut(func() (err error) {
-			n, err = p.sendPiece(below, file, piece)
-			return err
-		})
+		n, done, err := p.onePiece(below, file, limit)
 		sent += n
-		if limit != nil {
-			limit.N -= n
-		}
-		if err != nil {
-			// nothing follows a piece given up: front_deadlines.go fail
-			p.fail(err)
+		if done || err != nil {
 			return sent, err
 		}
-		if n < piece {
-			// what follows the file - the end of the response - has a
-			// whole timeout, not what was left of a tick
-			p.progress()
-			return sent, nil
-		}
-		p.kernelPiece = true
 	}
+}
+
+// onePiece sends one piece of the file, alone on the writer as a Write is
+func (p *progressWriter) onePiece(below io.ReaderFrom, file *os.File, limit *io.LimitedReader) (n int64, done bool, err error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.failed != nil {
+		return 0, true, p.failed
+	}
+	piece := int64(progressPiece)
+	if limit != nil {
+		if limit.N <= 0 {
+			return 0, true, nil
+		}
+		piece = min(piece, limit.N)
+	}
+	p.progress()
+	// 512 bytes of a file and net/http sends the header: front_deadlines.go
+	p.cutIsReset()
+	n, err = p.sendPiece(below, file, piece)
+	p.wrote(n, true)
+	if limit != nil {
+		limit.N -= n
+	}
+	if err != nil {
+		// nothing follows a piece given up: front_deadlines.go fail
+		p.fail(err)
+		return n, true, err
+	}
+	if n < piece {
+		// what follows the file - the end of the response - has a
+		// whole timeout, not what was left of a tick
+		p.progress()
+		return n, true, nil
+	}
+	p.kernelPiece = true
+	return n, false, nil
 }
 
 // fileSource reports a source the kernel can send: a file, or the limit

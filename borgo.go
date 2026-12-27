@@ -297,10 +297,32 @@ func recoverMiddleware(next http.Handler) http.Handler {
 				// would hand out a login the request never completed
 				dropAbandonedHeaders(rw.Header())
 				writeJSON(rw, http.StatusInternalServerError, map[string]string{"error": "internal server error"})
+			} else {
+				// part of a response went out and the rest never will: the
+				// client must not read that part as the whole
+				cutResponse(w, errPanicked)
 			}
 		}()
 		next.ServeHTTP(rw, r)
 	})
+}
+
+var errPanicked = errors.New("borgo: the handler panicked after part of the response")
+
+// cutResponse marks a response as cut where a writer underneath can: the
+// deadline writer of the public port (front_deadlines.go cut)
+func cutResponse(w http.ResponseWriter, err error) {
+	for w != nil {
+		if c, ok := w.(interface{ cut(error) }); ok {
+			c.cut(err)
+			return
+		}
+		u, ok := w.(interface{ Unwrap() http.ResponseWriter })
+		if !ok {
+			return
+		}
+		w = u.Unwrap()
+	}
 }
 
 // connectionHeaders survive a response being replaced by the recovery's 500:
