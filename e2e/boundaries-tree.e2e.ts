@@ -52,7 +52,7 @@ async function visit(page: Page, id: string, r: "react" | "borgo", env: string, 
 }
 
 test("the comparison pages were read", () => {
-  expect(PAGES.length).toBe(271);
+  expect(PAGES.length).toBe(283);
 });
 
 // The ids themselves, printed: what the server wrote on the element and what useId gave in the browser, for a
@@ -193,7 +193,15 @@ for (const [env, via] of [["production", "engine"], ["development", "engine"], [
         if (!one.title.includes("(kept:")) expect(told, "nobody is told of a child that is not kept").toEqual([]);
         else if (one.id.endsWith("-drawn")) expect(told.length, "told of the kept child it read").toBe(1);
       }
-      const heard = (said: string[]) => said.filter((line) => !line.includes("Received NaN for the") && !told.includes(line)).map((line) => line.slice(0, 60));
+      // A BIG SHELL (development): a boundary handed more than 2,000 elements says so once, with what their
+      // making cost. A production page says nothing; in <Kept> nothing is made, and nothing is said
+      const big = borgo.said.filter((line) => line.includes("elements built in"));
+      if (env === "production" || one.id === "time-shell-5000-kept") expect(big, "nothing is said of a big shell").toEqual([]);
+      else if (one.id === "time-shell-5000") {
+        expect(big.length).toBe(1);
+        expect(big[0]).toMatch(/borgo: <PassShell> was handed 15\d\d\d elements built in \d+\.\d ms\. If it only draws them, wrap them in <Kept>\./);
+      }
+      const heard = (said: string[]) => said.filter((line) => !line.includes("Received NaN for the") && !told.includes(line) && !big.includes(line)).map((line) => line.slice(0, 60));
       expect(heard(borgo.said), "what the console heard").toEqual(heard(react.said));
     });
   }

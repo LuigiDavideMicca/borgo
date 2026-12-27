@@ -578,6 +578,7 @@ function build(d, s) {
     return a ? h(e.type, { ...e.props, ...p }) : e;
   }
   if (typeof t !== "string") return null;
+  if (process.env.NODE_ENV !== "production") builtNow++;
   // (a key its own node says: the attribute, as it stands there)
   if (+a === a && a > 1 && is) p.key = d[1] = attr.call(n, KEYS[a - 2]);
   // (what its node says of it, and then what was written: the server writes only what the node does not say)
@@ -652,8 +653,12 @@ const said = (n, p) => {
   return p;
 };
 // one node: an element, or the client component a marker opens
+// (development: how many elements were made for the boundary that is being handed its children - see `handed`)
+let builtNow = 0;
+const toldBig = new Set();
 function ofNode(n) {
   if (kind.call(n) !== 1) return n.$l;
+  if (process.env.NODE_ENV !== "production") builtNow++;
   if (NEVER.test(named.call(n))) throw named.call(n);
   return holding(named.call(n), said(n, {}), every(head.call(n)));
 }
@@ -688,8 +693,20 @@ function element(s) {
     o[path[0]] = h(Slot, { key: k, k });
   }
   // <elements>
-  if (process.env.NODE_ENV !== "production") readBy(type, () => fill(props, record[3], build));
-  else fill(props, record[3], build);
+  if (process.env.NODE_ENV !== "production") {
+    // A BIG SHELL, said once per component in development: a component handed thousands of elements pays for
+    // their making whether or not it reads them, and nothing here can tell a read from React's own drawing - so
+    // the line says what was made and what it cost, and leaves the judgement to whoever wrote the component
+    const from = builtNow;
+    const t0 = performance.now();
+    readBy(type, () => fill(props, record[3], build));
+    const n = builtNow - from;
+    const name = type.displayName || type.name || "Component";
+    if (n > 2000 && !toldBig.has(name)) {
+      toldBig.add(name);
+      console.warn("borgo: <" + name + "> was handed " + n + " elements built in " + (performance.now() - t0).toFixed(1) + " ms. If it only draws them, wrap them in <Kept>.");
+    }
+  } else fill(props, record[3], build);
   // </elements>
   return wrap(h(type, props));
 }

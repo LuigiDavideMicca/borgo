@@ -6,7 +6,7 @@ import { Component, Fragment, Suspense, StrictMode, createElement as h, useId } 
 import { Kept } from "../../src/kept";
 import { grammar } from "./grammar";
 import { OnlyIfDrawn as GUARD } from "../../src/only-if-drawn";
-import { Bare, GateBox, FormGone, PassShell, PageFailed, Redraw, KlassPeek, LateWays, SlowPeek, FormBtn, FormCard, FormIn, Kinds, LateDump, LateRead, Around, Framed, LateDraw, Theme, Again, PeekLate, Census, CloneDeep, Deep, MapDeep, Inject, Peek, Pick, Tab, Tabs, Twice, Wrap, Toggle, Btn, Bomb, Catch, ClickCard, Counter, Deferred, Driver, Hider, IdBox, Popper, Probe, Provider, StoreView, StrictShell, Sus, T, Themed, Wait, effects, ids, release, snap } from "./client";
+import { TurnInside, Bare, GateBox, FormGone, PassShell, PageFailed, Redraw, KlassPeek, LateWays, SlowPeek, FormBtn, FormCard, FormIn, Kinds, LateDump, LateRead, Around, Framed, LateDraw, Theme, Again, PeekLate, Census, CloneDeep, Deep, MapDeep, Inject, Peek, Pick, Tab, Tabs, Twice, Wrap, Toggle, Btn, Bomb, Catch, ClickCard, Counter, Deferred, Driver, Hider, IdBox, Popper, Probe, Provider, StoreView, StrictShell, Sus, T, Themed, Wait, effects, ids, release, snap } from "./client";
 
 const two = (kind, slow) => () => h("main", null, h("p", null, h(Counter, { name: "A" })), h("p", null, h(Counter, { name: "B", slow })), h(Driver, { kind, targets: ["A", "B"] }));
 
@@ -1336,12 +1336,16 @@ const ODD_PLACES = {
   between: (t) => h("p", { className: "crumbs" }, "You are here: ", oddLinks()[0], t, oddLinks()[1], "bye\r\n"),
   buttons: (t) => h("p", { className: "crumbs" }, t, "Signed in as mallory. ", h("button", { name: "action", value: "delete" }, "Delete my account"), h("button", null, "Cancel"), "bye\r\n"),
   pre: (t) => h("div", { className: "crumbs" }, h("pre", null, "\n" + t), h("textarea", { defaultValue: "\n" + t }), ...oddLinks(), h("pre", null, "\nfirst line break")),
+  // (a text of spaces between the parts of a table, where a parser has rules of its own for text)
+  table: (t) => h("div", { className: "crumbs" }, h("table", null, " ", h("tbody", null, "\n ", h("tr", null, " ", h("td", null, t), "\t", h("td", null, h("a", { href: "/account/delete" }, "Delete account")), " "), " "), " "), ...oddLinks()),
+  // (elements whose content is a text and nothing else to a parser: what they hold is written, never read back)
+  rawtext: (t) => h("div", { className: "crumbs" }, h("script", { type: "text/plain" }, "a<b" + t), h("style", null, "/*" + t + "*/"), h("textarea", { defaultValue: t + "</b>" }), ...oddLinks(), h("title", null, "t" + t)),
   rows: (t) => h("p", { className: "crumbs" }, t, "Pages: ", [1, 2, 3].map((n) => h("a", { key: n, href: "/admin/page/" + n }, "page " + n)), h("a", { className: "current" }, "4 (you are here)"), "bye\r\n"),
 };
 for (const [kind, text] of Object.entries(ODD_TEXTS)) {
   for (const [place, make] of Object.entries(ODD_PLACES)) {
     if ((place === "buttons" || place === "rows") && kind !== "nul" && kind !== "nul-cr") continue;
-    if (place === "pre" && kind !== "nul" && kind !== "crlf" && kind !== "space") continue;
+    if ((place === "pre" || place === "table" || place === "rawtext") && kind !== "nul" && kind !== "crlf" && kind !== "space" && kind !== "surrogate") continue;
     scenarios.push({
       id: `text-${kind}-${place}`,
       title: `a text a parser does not leave as written (${kind}), ${place} in an element among server children: every URL and name stays on the element it was written for`,
@@ -1446,4 +1450,24 @@ for (const [place, make] of Object.entries(GUARD_PLACES)) {
       },
     });
   }
+}
+
+// ...AND WHAT IS LEFT OF IT: where the form will not take one of the two methods, React moving a kept child inside
+// that form would move its stand-in without its nodes. It cannot come to that: the name the form refuses is the
+// name React's own call meets the control under, so React fails there on its own, on a plain page as here
+for (const name of ["q", "insertBefore", "appendChild"]) {
+  scenarios.push({
+    id: "form-turn-" + name,
+    title: `a form with a kept child and a control named ${name}, whose children are turned around inside it: as under React`,
+    Page: () => h("main", null, h(TurnInside, null, h("form", { action: "/go" }, h("input", { name, defaultValue: "v" }), h(WithId, null, h("u", null, "kept in the form")), h("b", null, "in form"))), h(ClickCard, { name: "later" })),
+    async run({ click, log }) {
+      const form = () => { const f = document.querySelector("form"); return f ? [...f.querySelectorAll("*")].map((e) => e.localName).join(" ") + " | " + f.textContent : "no form"; };
+      log("at first: " + form());
+      await click(".turn");
+      log("turned: " + form());
+      if (document.querySelector(".turn")) await click(".turn");
+      log("turned back: " + form());
+      log("notice: " + (document.querySelector("[data-borgo-error]") ? "yes" : "no"));
+    },
+  });
 }
