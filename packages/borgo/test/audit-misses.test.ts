@@ -377,18 +377,6 @@ describe("acceptances written on two branches", () => {
     expect(merged.at).toContain("config/cookie-not-secure@.env.production accepted");
   });
 
-  test("a file of the earlier shape, with one salt for all, is still read, and is written back in the new one", async () => {
-    const first = await audit(files);
-    await again(first.root, ["--accept", "config/csrf-off@.env.production", "--reason", "machines only"]);
-    const entry = read(first.root).accepted["config/csrf-off@.env.production"]!;
-    writeFileSync(join(first.root, "borgo-audit.json"), JSON.stringify({ version: 2, salt: entry.salt, accepted: { "config/csrf-off@.env.production": { reason: "machines only", date: "2026-12-27", pins: entry.pins } } }));
-    expect((await again(first.root)).at).toContain("config/csrf-off@.env.production accepted");
-    await again(first.root, ["--accept", "config/cookie-not-secure@.env.production", "--reason", "behind a proxy"]);
-    const written = read(first.root);
-    expect(written.version).toBe(3);
-    expect(written.accepted["config/csrf-off@.env.production"]!.salt).toBe(entry.salt!);
-    expect((await again(first.root)).at).toContain("config/csrf-off@.env.production accepted");
-  });
 });
 
 describe("accepting a tracked environment file", () => {

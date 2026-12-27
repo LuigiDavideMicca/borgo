@@ -248,7 +248,7 @@ describe("an app with every mistake", () => {
     expect(report.failOn).toBe("high");
     expect(report.counts.high).toBeGreaterThan(10);
     expect(report.counts.accepted).toBe(0);
-    expect(Object.keys(report).sort()).toEqual(["counts", "failOn", "findings", "groups", "mode", "notChecked", "ok", "version"]);
+    expect(Object.keys(report).sort()).toEqual(["asked", "counts", "failOn", "findings", "groups", "notChecked", "ok", "trust", "version"]);
     expect(report.notChecked.filter((n) => !n.standing).map((n) => n.group)).toEqual(["deps"]);
     // the limits of the checks themselves are lines of the run too
     expect(report.notChecked.filter((n) => n.standing).map((n) => n.group)).toEqual(["config", "secrets", "secrets"]);
@@ -404,6 +404,8 @@ describe("--deps", () => {
     expect(calls).toEqual([
       ["bun", "audit", "--json"],
       ["govulncheck", "-json", "./..."],
+      // to say which proxy go was set to use
+      ["go", "env", "GOPROXY", "GONOSUMDB", "GOPRIVATE", "GOFLAGS"],
     ]);
     expect(notChecked.filter((n) => n.group === "deps")).toEqual([]);
     expect(findings.map((f) => `${f.id} ${f.severity} ${f.message}`)).toEqual([
@@ -827,13 +829,15 @@ describe("an acceptance is of what was found", () => {
     expect((await command(fixture, ["--accept", "secrets/token-in-file@notes.txt", "--reason", "revoked"], fixed)).code).toBe(0);
     const entry = JSON.parse(fileOf(fixture)).accepted["secrets/token-in-file@notes.txt"];
     expect([entry.count, entry.pins.length]).toEqual([2, 2]);
-    // the case a second secret is in one time in 256, made by hand: one finding was accepted,
-    // and the pin of the second is one the acceptance already holds
-    writeFileSync(join(fixture.root, AUDIT_FILE), fileOf(fixture).replace('"count":2', '"count":1'));
+    // more pins than the count is no acceptance at all
+    const whole = fileOf(fixture);
+    writeFileSync(join(fixture.root, AUDIT_FILE), whole.replace('"count":2', '"count":1'));
+    expect((await command(fixture, ["--json"], fixed)).code).toBe(2);
+    // one finding was accepted, with its one pin: a pin is of one finding, so the second is open
+    writeFileSync(join(fixture.root, AUDIT_FILE), whole.replace('"count":2', '"count":1').replace(/"pins":\["([0-9a-f]{16})","[0-9a-f]{16}"\]/, '"pins":["$1"]'));
     const later = await command(fixture, ["--json"], fixed);
     const report = JSON.parse(later.out) as AuditReport;
-    expect([later.code, report.findings.map((f) => (f.accepted ? "accepted" : f.changed ? "changed" : "open"))]).toEqual([1, ["changed", "changed"]]);
-    expect(report.findings[0]!.message).toContain("1 was accepted and 2 are found");
+    expect([later.code, report.findings.map((f) => (f.accepted ? "accepted" : f.changed ? "changed" : "open")).sort()]).toEqual([1, ["accepted", "changed"]]);
     // accepted again it covers two; one of them taken away is still accepted
     expect((await command(fixture, ["--accept", "secrets/token-in-file@notes.txt", "--reason", "both revoked"], fixed)).code).toBe(0);
     expect(JSON.parse(fileOf(fixture)).accepted["secrets/token-in-file@notes.txt"].count).toBe(2);
@@ -845,14 +849,14 @@ describe("an acceptance is of what was found", () => {
     expect((await command(fixture, [], fixed)).code).toBe(2);
   });
 
-  test("an acceptance written before the count was kept is read as it was", async () => {
+  test("an acceptance with no count is not one", async () => {
     const one = "gh" + "p_" + "d".repeat(36);
     const fixture = small({ "notes.txt": `old, revoked: ${one}\n` }, ["package.json", "notes.txt"]);
     const fixed = { salt: () => SALT };
     expect((await command(fixture, ["--accept", "secrets/token-in-file@notes.txt", "--reason", "revoked"], fixed)).code).toBe(0);
     writeFileSync(join(fixture.root, AUDIT_FILE), fileOf(fixture).replace(/"count":1,?/, ""));
     expect(fileOf(fixture)).not.toContain("count");
-    expect((await command(fixture, [], fixed)).code).toBe(0);
+    expect((await command(fixture, [], fixed)).code).toBe(2);
   });
 
   test("a secret that is replaced is a new finding, and the file holds nothing of either", async () => {
@@ -879,8 +883,7 @@ describe("an acceptance is of what was found", () => {
     const pins: string[] = [];
     for (const salt of [SALT, "f".repeat(32)]) {
       const fixture = small({ ".env.production": `SESSION_SECRET=${SECRETS.weakSession}\n` });
-      writeFileSync(join(fixture.root, AUDIT_FILE), JSON.stringify({ version: 2, salt, accepted: {} }));
-      await command(fixture, ["--accept", "config/session-secret-weak@.env.production", "--reason", "x"]);
+      await command(fixture, ["--accept", "config/session-secret-weak@.env.production", "--reason", "x"], { salt: () => salt });
       pins.push(JSON.parse(fileOf(fixture)).accepted["config/session-secret-weak@.env.production"].pins[0]);
     }
     expect(pins[0]).not.toBe(pins[1]);
@@ -915,10 +918,9 @@ describe("an acceptance is of what was found", () => {
       expect(JSON.parse(r.out)).toMatchObject({ ok: false, code: "BORGO_E5003" });
     }
     // an acceptance nobody wrote: a key that is a property of every object accepts nothing
-    writeFileSync(join(fixture.root, AUDIT_FILE), `{"version":2,"salt":"${SALT}","accepted":{"__proto__":{"reason":"r","date":"","pins":[]},"constructor":{"reason":"r","date":"","pins":[]}}}`);
+    writeFileSync(join(fixture.root, AUDIT_FILE), `{"version":3,"accepted":{"__proto__":{"reason":"r","date":"","pins":[]},"constructor":{"reason":"r","date":"","pins":[]}}}`);
     const proto = await command(fixture, ["--json"]);
-    expect(proto.code).toBe(1);
-    expect((JSON.parse(proto.out) as AuditReport).counts.accepted).toBe(0);
+    expect(proto.code).toBe(2);
     expect(({} as Record<string, unknown>).reason).toBeUndefined();
   });
 });
@@ -1031,11 +1033,12 @@ describe("--deps, on what the tools really answer", () => {
       err: (text) => order.push(text.includes("names and versions of the installed npm packages") && text.includes("vuln.go.dev") ? "notice" : "other"),
     });
     expect(code).toBe(1);
-    expect(order).toEqual(["notice", "run bun", "run govulncheck", "report"]);
+    expect(order).toEqual(["notice", "run bun", "run govulncheck", "run go", "report"]);
     const help = await command(fixture, ["--help"]);
     expect(help.out).toContain("vuln.go.dev");
     expect(help.out).toContain("npm registry");
-    expect(help.out).toContain("--deps-trust-config");
+    expect(help.out).not.toContain("--deps-trust-config");
+    expect(help.out).toContain("GOTOOLCHAIN=local");
     expect(help.out).toContain("borgo audit <path>");
     expect(help.out).toContain("exit 0");
   });
@@ -1161,8 +1164,7 @@ describe("limits and failures that are said", () => {
     const pins: string[] = [];
     for (const salt of ["0".repeat(32), "1".repeat(32)]) {
       const fixture = small({ ".env.production": "BORGO_CSRF=0\n" });
-      writeFileSync(join(fixture.root, AUDIT_FILE), JSON.stringify({ version: 2, salt, accepted: {} }));
-      await command(fixture, ["--accept", "config/csrf-off@.env.production", "--reason", "x"]);
+      await command(fixture, ["--accept", "config/csrf-off@.env.production", "--reason", "x"], { salt: () => salt });
       pins.push(JSON.parse(readFileSync(join(fixture.root, AUDIT_FILE), "utf8")).accepted["config/csrf-off@.env.production"].pins[0]);
     }
     expect(pins[0]).not.toBe(pins[1]);

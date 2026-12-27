@@ -1,113 +1,71 @@
-// What a program borgo starts is given, when the folder it works in is not
-// to be believed: an environment made from a short list of names, and git
-// with every setting that can name a program switched off.
+// What `borgo audit` gives a program it starts in the developer's own
+// project, and the one rule for a path that a file of a folder names.
 //
 // bun loads the .env files of the working directory into this process before
-// borgo's first line, so process.env is partly the app's: a GIT_CONFIG_COUNT,
-// a GOFLAGS or an NPM_TOKEN written there would reach every child. Nothing
-// here hands process.env on.
-// (docs/design/audit.md, "What audit executes")
+// borgo's first line, so process.env is partly the project's. In one's own
+// project that is trusted, as running bun or git there is; audit's git still
+// gets a short environment made here, with a home that comes from the system
+// and not from a variable, so that a read-only listing of files stays one.
+// In a folder audited from outside nothing is started at all: none of this
+// module's programs runs there.
+// (docs/design/audit.md, "Two modes")
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { tmpdir, userInfo } from "node:os";
 import { delimiter, dirname, isAbsolute, join, resolve, sep } from "node:path";
 
 export const NULL_DEVICE = process.platform === "win32" ? "NUL" : "/dev/null";
 
-// the names a child needs to find its programs, its home and its temporary folder: nothing that carries a credential
-const ALLOWED = [
-  "PATH",
-  "PATHEXT",
-  "SystemRoot",
-  "SystemDrive",
-  "windir",
-  "ComSpec",
-  "TEMP",
-  "TMP",
-  "TMPDIR",
-  "HOME",
-  "USERPROFILE",
-  "HOMEDRIVE",
-  "HOMEPATH",
-  "APPDATA",
-  "LOCALAPPDATA",
-  "ProgramData",
-  "ProgramFiles",
-  "ProgramFiles(x86)",
-  "USERNAME",
-  "USER",
-  "LOGNAME",
-  "LANG",
-  "LC_ALL",
-  "NUMBER_OF_PROCESSORS",
-  "PROCESSOR_ARCHITECTURE",
-  "OS",
-];
-
-// the files bun reads into the environment of a command started in a folder
-const BUN_ENV_FILES = [".env", ".env.local", ".env.production", ".env.production.local", ".env.development", ".env.development.local", ".env.test", ".env.test.local"];
-
-/** The variables the .env files of a folder set, as bun loads them: name to the values written. */
-export function dotenvValues(root: string): Map<string, Set<string>> {
-  const out = new Map<string, Set<string>>();
-  for (const file of BUN_ENV_FILES) {
-    let text: string;
-    try {
-      const path = join(root, file);
-      if (!statSync(path).isFile() || statSync(path).size > 1024 * 1024) continue;
-      text = readFileSync(path, "utf8");
-    } catch {
-      continue;
-    }
-    for (const line of text.split(/\r?\n/)) {
-      const m = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_.()]*)\s*=\s*(.*)$/.exec(line);
-      if (!m) continue;
-      let value = m[2]!.trim();
-      const quote = value[0];
-      if ((quote === '"' || quote === "'" || quote === "`") && value.indexOf(quote, 1) > 0) value = value.slice(1, value.indexOf(quote, 1));
-      else value = value.replace(/\s+#.*$/, "").trim();
-      const key = m[1]!.toUpperCase();
-      out.set(key, (out.get(key) ?? new Set()).add(value));
-    }
-  }
-  return out;
+/**
+ * Why a path written in a file of a folder is not one of that folder, told
+ * from its text alone - before any call that would touch the disk or a
+ * network share: null when the text is a plain relative path. On Windows a
+ * path that begins with two slashes names another host, and asking for it
+ * signs in there.
+ */
+export function pathRefused(path: string): string | null {
+  if (path === "") return "it is empty";
+  if (path.includes("\0")) return "it holds a NUL";
+  if (/^[\\/]{2}/.test(path)) return "it names a share of another host or a device (it begins with two slashes)";
+  if (/^[\\/]/.test(path) || isAbsolute(path)) return "it is absolute";
+  if (/^[A-Za-z]:/.test(path)) return "it begins with a drive letter";
+  const segments = path.split(/[\\/]/);
+  if (segments.includes("..")) return "it holds a .. segment";
+  // a colon inside a name is a stream of a file or a drive; a device name opens the device wherever it is written
+  if (segments.some((segment) => segment.includes(":"))) return "a name in it holds a colon";
+  if (segments.some((segment) => /^(con|prn|aux|nul|com[0-9]|lpt[0-9]|conin\$|conout\$)(\.[^\\/]*)?\s*$/i.test(segment))) return "a name in it is a device's";
+  return null;
 }
 
-// the same value the folder's .env writes: it came from there, or cannot be told
-// from it. A value written with a reference or an escape is one bun fills in,
-// so what this process holds cannot be compared with it: the name is the app's
-function cameFromApp(fromApp: Map<string, Set<string>>, name: string, value: string): boolean {
-  const written = fromApp.get(name.toUpperCase());
-  if (!written) return false;
-  return written.has(value) || [...written].some((text) => text.includes("$") || text.includes("\\"));
+// The names audit's git gets from this process: where programs are, and what
+// Windows needs to start one. Each is a name the system sets for every
+// session; a .env cannot replace it, since bun keeps what the shell has.
+// Nothing here is a setting of git, a home folder or a credential
+const FROM_SYSTEM = ["PATH", "PATHEXT", "SystemRoot", "SystemDrive", "windir", "ComSpec", "TEMP", "TMP", "APPDATA", "LOCALAPPDATA", "ProgramData", "ProgramFiles", "ProgramFiles(x86)", "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE", "OS"];
+
+/** The home folder as the system knows it, never as a variable says it. */
+export function systemHome(): string {
+  try {
+    return userInfo().homedir;
+  } catch {
+    return tmpdir();
+  }
 }
 
 /**
- * The environment of a child: the allowed names, and of those only the ones
- * the folder's own .env files did not give this process. `more` adds names
- * the caller's environment may pass (GOPATH, say) under the same rule; `set`
- * is written over everything.
+ * The environment of audit's git: the system's names above, a home folder
+ * taken from the system (HOME and USERPROFILE both), and `set`. No GIT_*, no
+ * XDG_CONFIG_HOME, no HOME of the environment: by name, whatever their value
+ * and wherever they came from.
  */
-export function allowedEnv(root: string, more: readonly string[] = [], set: Record<string, string> = {}, from: Record<string, string | undefined> = process.env): Record<string, string> {
-  const fromApp = dotenvValues(root);
-  const wanted = new Set([...ALLOWED, ...more].map((name) => name.toUpperCase()));
+export function gitEnv(root: string, set: Record<string, string> = {}, from: Record<string, string | undefined> = process.env): Record<string, string> {
+  const wanted = new Set(FROM_SYSTEM.map((name) => name.toUpperCase()));
   const out: Record<string, string> = {};
   for (const [name, value] of Object.entries(from)) {
     if (value === undefined || !wanted.has(name.toUpperCase())) continue;
-    if (cameFromApp(fromApp, name, value)) continue;
     out[name] = name.toUpperCase() === "PATH" ? safePath(root, value) : value;
   }
-  return { ...out, ...set };
-}
-
-/** An environment as it is, less the names matching `drop` that the folder's own .env files gave it. */
-export function withoutAppEnv(root: string, drop: RegExp, from: Record<string, string | undefined> = process.env): Record<string, string | undefined> {
-  const fromApp = dotenvValues(root);
-  const out: Record<string, string | undefined> = {};
-  for (const [name, value] of Object.entries(from)) {
-    if (value !== undefined && drop.test(name) && cameFromApp(fromApp, name, value)) continue;
-    out[name] = value;
-  }
-  return out;
+  const home = systemHome();
+  return { ...out, HOME: home, USERPROFILE: home, ...set };
 }
 
 const inside = (parent: string, child: string) => child === parent || child.startsWith(parent.endsWith(sep) ? parent : parent + sep);
@@ -157,7 +115,8 @@ export type WorkTree = { top: string } | { refused: string } | null;
  * that git is started only where a repository was meant: null outside one;
  * refused, with the reason, for a folder that only looks like a repository
  * (HEAD, objects and refs beside the app's files) and for a `.git` file that
- * points out of the folder to a place that does not name it back.
+ * points out of the folder to a place that does not name it back. Called for
+ * one's own project only: a folder audited from outside is never asked.
  */
 export function gitWorkTree(root: string): WorkTree {
   let dir = real(root);
@@ -172,6 +131,8 @@ export function gitWorkTree(root: string): WorkTree {
         named = /^gitdir:\s*(.+?)\s*$/m.exec(readFileSync(dotGit, "utf8"))?.[1] ?? "";
       } catch {}
       if (!named) return { refused: ".git is a file that names no gitdir" };
+      // by its text, before anything is asked of the disk: a share of another host is not asked whether it is there
+      if (/^[\\/]{2}/.test(named) || named.includes("\0")) return { refused: ".git is a file whose gitdir names a share of another host or a device: it was not looked at" };
       const target = real(isAbsolute(named) ? named : resolve(dir, named));
       if (target === null) return { refused: ".git is a file whose gitdir is not there" };
       if (inside(dir, target)) return { top: dir };
@@ -181,7 +142,7 @@ export function gitWorkTree(root: string): WorkTree {
       try {
         back = readFileSync(join(target, "gitdir"), "utf8").trim();
       } catch {}
-      const backReal = back ? real(isAbsolute(back) ? back : resolve(target, back)) : null;
+      const backReal = back && !/^[\\/]{2}/.test(back) ? real(isAbsolute(back) ? back : resolve(target, back)) : null;
       if (backReal !== null && backReal === real(dotGit)) return { top: dir };
       // a submodule: its gitdir is in the modules of a repository this folder is inside
       const modules = /^(.*[\\/])\.git[\\/]modules[\\/]/.exec(target)?.[1];
@@ -202,7 +163,9 @@ export function gitWorkTree(root: string): WorkTree {
 // (ls-files, check-ignore) and for any that reads the index: off, on the
 // command line, where it wins over the repository's config, the user's, and
 // GIT_CONFIG_COUNT. What was checked, and what cannot run for these two
-// commands, is listed in docs/design/audit.md.
+// commands, is listed in docs/design/audit.md. It does not cover the FILES a
+// config names (core.excludesFile, an include): git opens those, and in one's
+// own project that is the project's business.
 export const GIT_HARDENING = [
   "--no-pager",
   "--no-optional-locks",
@@ -228,7 +191,7 @@ export const GIT_HARDENING = [
   "protocol.allow=never",
 ];
 
-/** git, read-only, in a folder that is not believed: null when it could not be started or is not to be. */
+/** git, read-only, in one's own project: null when it could not be started. */
 export function hardenedGit(root: string, args: readonly string[], timeoutMs = 20_000): { code: number; out: string } | null {
   const program = programOutside(root, "git");
   if (program === null) return null;
@@ -239,7 +202,7 @@ export function hardenedGit(root: string, args: readonly string[], timeoutMs = 2
       stdout: "pipe",
       stderr: "ignore",
       timeout: timeoutMs,
-      env: allowedEnv(root, [], { GIT_TERMINAL_PROMPT: "0", GIT_OPTIONAL_LOCKS: "0" }),
+      env: gitEnv(root, { GIT_TERMINAL_PROMPT: "0", GIT_OPTIONAL_LOCKS: "0" }),
     });
     return { code: proc.exitCode ?? 1, out: proc.stdout.toString() };
   } catch {

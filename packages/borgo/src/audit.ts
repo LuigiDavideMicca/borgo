@@ -10,10 +10,10 @@
 // No finding carries a secret's value: a file, a line, a name and a mask.
 // (docs/design/audit.md, docs/security.md)
 import { createHash, randomBytes, scryptSync } from "node:crypto";
-import { closeSync, existsSync, lstatSync, openSync, readdirSync, readFileSync, readSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, lstatSync, openSync, readdirSync, readFileSync, readSync, realpathSync, statSync, writeFileSync, type Dirent, type Stats } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
-import { allowedEnv, dotenvValues, gitWorkTree, hardenedGit, programOutside } from "./child-env";
+import { gitWorkTree, hardenedGit, pathRefused, programOutside } from "./child-env";
 import { banner, c, g, version as BORGO_VERSION } from "./colors";
 import { secretFileReason, sniffSecret } from "./deploy-secrets";
 import { declaredFloor, FLOORS, parseVersion, versionAtLeast } from "./doctor";
@@ -94,14 +94,20 @@ export type Finding = {
   changed?: true;
 };
 // standing: a limit of the check itself, the same in every run that does the group - not something this app is missing
-export type NotChecked = { group: AuditGroup; what: string; why: string; standing?: true };
+// standing: a limit of the command, said in every run. asked: something this run was told to
+// do and could not - a file too large to read, a tool of --deps that did not answer: the run is then not ok
+export type NotChecked = { group: AuditGroup; what: string; why: string; standing?: true; asked?: true };
 
 export type AuditEnv = {
   root: string;
   // a file of the app as text, by its path from the root; null when it is not
-  // there, is larger than this reads, or a link takes it outside the app. An
-  // absolute path is the one of --env, and is read as it is given
+  // there, is larger than this reads, or its path leads outside the app. Never
+  // an absolute path: what a folder names is the folder's, or is not read
   readFile: (path: string) => string | null;
+  // the file the user named with --env, wherever it is: the only read that is not the folder's
+  readUserFile: (path: string) => string | null;
+  // the files met that are larger than this reads, by path
+  tooLarge?: () => string[];
   // the first bytes of a file of the app
   readBytes: (path: string, max: number) => Uint8Array | null;
   exists: (path: string) => boolean;
@@ -114,7 +120,8 @@ export type AuditEnv = {
   // run in the app's root, with an environment of allowed names and the ones
   // pinned; null when it could not be started
   // err: what the program wrote on its error stream, where it was kept
-  exec: (cmd: string[], timeoutMs: number, pinned?: Record<string, string>, pass?: readonly string[]) => { code: number; out: string; err?: string } | null;
+  // set: written over the developer's environment, which the program otherwise gets whole
+  exec: (cmd: string[], timeoutMs: number, set?: Record<string, string>) => { code: number; out: string; err?: string } | null;
   today: () => string;
   // whether a path of the app is a link, which is not followed out of it
   isLink?: (path: string) => boolean;
@@ -168,30 +175,116 @@ export function decodeText(bytes: Uint8Array): string {
   return text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
 }
 
-export const realAuditEnv = (root: string = process.cwd()): AuditEnv => {
-  // Every read of this reader goes through here. A path of the app is one that is still inside the app's
-  // real folder once its links are followed (containedPath): one that a link, a junction or a ".." takes
-  // elsewhere is not read, and is kept to be said. An absolute path is only ever the one --env was given
-  const escaped = new Set<string>();
-  const inside = (path: string) => {
-    if (isAbsolute(path)) return path;
-    const full = containedPath(root, path);
-    if (full === null) escaped.add(path.replaceAll("\\", "/"));
-    return full;
+/** own: started inside the folder, one's own project. untrusted: the folder was named from another one. */
+export type Trust = "own" | "untrusted";
+
+// The calls this reader makes on the disk, each with the path first: the
+// tests of the untrusted mode put a layer here that fails on any path that is
+// not the folder's
+export type FsLayer = {
+  statSync: (path: string) => Stats;
+  lstatSync: (path: string) => Stats;
+  readFileSync: (path: string) => Buffer;
+  readdirSync: (path: string) => Dirent[];
+  realpathSync: (path: string) => string;
+  openSync: (path: string) => number;
+  existsSync: (path: string) => boolean;
+};
+const NODE_FS: FsLayer = {
+  statSync: (path) => statSync(path),
+  lstatSync: (path) => lstatSync(path),
+  readFileSync: (path) => readFileSync(path),
+  readdirSync: (path) => readdirSync(path, { withFileTypes: true }),
+  realpathSync: (path) => realpathSync(path),
+  openSync: (path) => openSync(path, "r"),
+  existsSync: (path) => existsSync(path),
+};
+
+// the checks that read what git lists, for the line that says they were not done
+const NEEDS_GIT = ["secrets/token-in-file", "secrets/env-tracked", "secrets/file-tracked", "secrets/named-value", "secrets/env-not-ignored"];
+const UNTRUSTED_GIT = `no program is started in a folder audited from outside, git included, so which files are tracked and which are ignored is not known. Not done here: ${NEEDS_GIT.join(", ")}, and the start scripts, units and manifests found through git's list. Run borgo audit inside the project for these - which trusts the project as running git in it does`;
+
+export const realAuditEnv = (root: string = process.cwd(), options: { trust?: Trust; fs?: FsLayer } = {}): AuditEnv => {
+  const trust = options.trust ?? "own";
+  const fs = options.fs ?? NODE_FS;
+  const windows = process.platform === "win32";
+  const fold = (path: string) => (windows ? path.toLowerCase() : path);
+  const under = (parent: string, child: string) => fold(child) === fold(parent) || fold(child).startsWith(fold(parent.endsWith(sep) ? parent : parent + sep));
+  let top: string | null | undefined;
+  const rootReal = (): string | null => {
+    if (top === undefined) {
+      try {
+        top = fs.realpathSync(root);
+      } catch {
+        top = null;
+      }
+    }
+    return top;
   };
-  // git is started only in a work tree found by reading, and then with every
-  // setting that names a program off and an environment of allowed names
+  const escaped = new Set<string>();
+  const large = new Set<string>();
   const linksSeen = new Map<string, string[]>();
   // a symbolic link, or a junction of Windows: a name whose real place is another
   const isLinkAt = (full: string): boolean => {
     try {
-      if (lstatSync(full).isSymbolicLink()) return true;
+      if (fs.lstatSync(full).isSymbolicLink()) return true;
       // a junction that lstat does not call a link: its real place is not its name under its parent's real place
-      return process.platform === "win32" && lstatSync(full).isDirectory() && resolve(realpathSync(dirname(full)), full.split(/[\\/]/).pop()!).toLowerCase() !== resolve(realpathSync(full)).toLowerCase();
+      return windows && fs.lstatSync(full).isDirectory() && resolve(fs.realpathSync(dirname(full)), full.split(/[\\/]/).pop()!).toLowerCase() !== resolve(fs.realpathSync(full)).toLowerCase();
     } catch {
       return false;
     }
   };
+  // what a folder on the way to a file is: plain, a link that stays in the folder, or one that is not followed
+  const folders = new Map<string, boolean>();
+  /**
+   * THE way to a file of the folder, for every read below: a path that a file
+   * of the folder - or git, or a walk of it - gave. There is no branch for an
+   * absolute path, in either mode. The text is refused first (absolute, a
+   * share, a drive, a device, a ..), and nothing is asked of the disk for a
+   * refused one; then each name on the way is looked at without following it,
+   * and a link is followed only in one's own project and only when it stays
+   * inside the folder. null: not read, and kept to be said.
+   */
+  const inside = (path: string): string | null => {
+    const key = path.replaceAll("\\", "/");
+    const no = () => {
+      escaped.add(key);
+      return null;
+    };
+    if (pathRefused(path) !== null) return no();
+    const base = rootReal();
+    if (base === null) return null;
+    const names = path.split(/[\\/]/).filter((name) => name !== "" && name !== ".");
+    let at = base;
+    for (let i = 0; i < names.length; i++) {
+      at = join(at, names[i]!);
+      const last = i === names.length - 1;
+      const known = last ? undefined : folders.get(at);
+      if (known === true) continue;
+      if (known === false) return no();
+      let link: boolean;
+      try {
+        fs.lstatSync(at);
+        link = isLinkAt(at);
+      } catch {
+        // not there: nothing to read, and nothing below it either
+        return join(base, ...names);
+      }
+      let ok = !link;
+      if (link && trust === "own") {
+        try {
+          ok = under(base, fs.realpathSync(at));
+        } catch {
+          ok = false;
+        }
+      }
+      if (!last) folders.set(at, ok);
+      if (!ok) return no();
+    }
+    return at;
+  };
+  // git is started only in one's own project, in a work tree found by reading,
+  // and then with every setting that names a program off
   let trackedFiles: string[] | null | undefined;
   let tree: ReturnType<typeof gitWorkTree> | undefined;
   const workTree = () => (tree === undefined ? (tree = gitWorkTree(root)) : tree);
@@ -205,6 +298,21 @@ export const realAuditEnv = (root: string = process.cwd()): AuditEnv => {
       const full = inside(path);
       if (full === null) return null;
       try {
+        const stat = fs.statSync(full);
+        if (!stat.isFile()) return null;
+        if (stat.size > MAX_ASSET) {
+          large.add(path.replaceAll("\\", "/"));
+          return null;
+        }
+        return decodeText(fs.readFileSync(full));
+      } catch {
+        return null;
+      }
+    },
+    // the file --env names: the user typed it, so it may be anywhere. Nothing a folder says comes here
+    readUserFile: (path) => {
+      try {
+        const full = isAbsolute(path) ? path : resolve(root, path);
         const stat = statSync(full);
         if (!stat.isFile() || stat.size > MAX_ASSET) return null;
         return decodeText(readFileSync(full));
@@ -217,9 +325,9 @@ export const realAuditEnv = (root: string = process.cwd()): AuditEnv => {
       if (full === null) return null;
       let fd: number | undefined;
       try {
-        const stat = statSync(full);
+        const stat = fs.statSync(full);
         if (!stat.isFile()) return null;
-        fd = openSync(full, "r");
+        fd = fs.openSync(full);
         // of the file's size where it is smaller: a megabyte zeroed for each tracked file was most of a run
         const size = Math.min(max, stat.size);
         const buffer = Buffer.allocUnsafe(size);
@@ -233,7 +341,11 @@ export const realAuditEnv = (root: string = process.cwd()): AuditEnv => {
     },
     exists: (path) => {
       const full = inside(path);
-      return full !== null && existsSync(full);
+      try {
+        return full !== null && fs.existsSync(full);
+      } catch {
+        return false;
+      }
     },
     listTree: (dir, max) => {
       const full = inside(dir);
@@ -242,9 +354,9 @@ export const realAuditEnv = (root: string = process.cwd()): AuditEnv => {
       const links: string[] = [];
       linksSeen.set(dir.replaceAll("\\", "/"), links);
       const walk = (at: string, prefix: string) => {
-        let entries: import("node:fs").Dirent[];
+        let entries: Dirent[];
         try {
-          entries = readdirSync(at, { withFileTypes: true });
+          entries = fs.readdirSync(at);
         } catch {
           return;
         }
@@ -261,46 +373,54 @@ export const realAuditEnv = (root: string = process.cwd()): AuditEnv => {
     },
     linksUnder: (dir) => {
       const key = dir.replaceAll("\\", "/");
+      if (pathRefused(dir) !== null) return [];
+      const base = rootReal();
+      if (base === null) return [];
       // the folder itself, or one above it inside the app, may be the link
       const parts = key.split("/");
-      for (let i = 1; i <= parts.length; i++) if (isLinkAt(join(root, ...parts.slice(0, i)))) return [parts.slice(0, i).join("/")];
+      for (let i = 1; i <= parts.length; i++) if (isLinkAt(join(base, ...parts.slice(0, i)))) return [parts.slice(0, i).join("/")];
       return (linksSeen.get(key) ?? []).map((name) => `${key}/${name}`);
     },
     listDir: (dir) => {
-      const full = inside(dir);
+      const full = dir === "" ? rootReal() : inside(dir);
       if (full === null) return [];
       try {
-        return readdirSync(full, { withFileTypes: true }).filter((entry) => entry.isFile()).map((entry) => entry.name).sort();
+        return fs.readdirSync(full).filter((entry) => entry.isFile()).map((entry) => entry.name).sort();
       } catch {
         return [];
       }
     },
-    git: {
-      tracked: () => {
-        if (trackedFiles !== undefined) return trackedFiles;
-        const answer = git(["ls-files", "-z"]);
-        if (!answer || answer.code !== 0) return (trackedFiles = null);
-        return (trackedFiles = answer.out.split("\0").filter(Boolean));
-      },
-      ignored: (paths) => {
-        if (!paths.length) return [];
-        const answer = git(["check-ignore", "--", ...paths]);
-        // 0: some are ignored, 1: none is, anything else: no answer
-        if (!answer || answer.code > 1) return null;
-        return answer.out.split(/\r?\n/).filter(Boolean);
-      },
-      refused: () => {
-        const found = workTree();
-        return found !== null && "refused" in found ? found.refused : null;
-      },
-    },
-    // found on a PATH with the audited folder taken out of it
-    which: (cmd) => programOutside(root, cmd),
-    exec: (cmd, timeoutMs, pinned = {}, pass = []) => {
+    git:
+      trust === "untrusted"
+        ? { tracked: () => null, ignored: () => null, refused: () => UNTRUSTED_GIT }
+        : {
+            tracked: () => {
+              if (trackedFiles !== undefined) return trackedFiles;
+              const answer = git(["ls-files", "-z"]);
+              if (!answer || answer.code !== 0) return (trackedFiles = null);
+              return (trackedFiles = answer.out.split("\0").filter(Boolean));
+            },
+            ignored: (paths) => {
+              if (!paths.length) return [];
+              const answer = git(["check-ignore", "--", ...paths]);
+              // 0: some are ignored, 1: none is, anything else: no answer
+              if (!answer || answer.code > 1) return null;
+              return answer.out.split(/\r?\n/).filter(Boolean);
+            },
+            refused: () => {
+              const found = workTree();
+              return found !== null && "refused" in found ? found.refused : null;
+            },
+          },
+    // one's own project only: found on a PATH with the folder taken out of it, and run with the
+    // developer's whole environment - the tool is theirs, and so are its settings
+    which: (cmd) => (trust === "untrusted" ? null : programOutside(root, cmd)),
+    exec: (cmd, timeoutMs, set = {}) => {
+      if (trust === "untrusted") return null;
       const program = programOutside(root, cmd[0]!);
       if (program === null) return null;
       try {
-        const proc = Bun.spawnSync({ cmd: [program, ...cmd.slice(1)], cwd: root, stdout: "pipe", stderr: "pipe", timeout: timeoutMs, maxBuffer: 32 * 1024 * 1024, env: allowedEnv(root, pass, pinned) });
+        const proc = Bun.spawnSync({ cmd: [program, ...cmd.slice(1)], cwd: root, stdout: "pipe", stderr: "pipe", timeout: timeoutMs, maxBuffer: 32 * 1024 * 1024, env: { ...process.env, ...set } });
         return { code: proc.exitCode ?? 1, out: proc.stdout.toString(), err: proc.stderr.toString().slice(0, 8000) };
       } catch {
         return null;
@@ -308,10 +428,12 @@ export const realAuditEnv = (root: string = process.cwd()): AuditEnv => {
     },
     today: () => new Date().toISOString().slice(0, 10),
     outside: () => [...escaped],
+    tooLarge: () => [...large],
     isLink: (path) => {
-      if (isAbsolute(path) || path.split(/[\\/]/).includes("..")) return false;
+      if (pathRefused(path) !== null) return false;
+      const base = rootReal();
       try {
-        return lstatSync(join(root, path)).isSymbolicLink();
+        return base !== null && fs.lstatSync(join(base, path)).isSymbolicLink();
       } catch {
         return false;
       }
@@ -339,6 +461,8 @@ export const safe = (text: string, max = 160) => text.replace(/[^\x20-\x7e]/g, "
 // text with no secret in it; secret is the value, which is never stored
 type Evidence = { said: string; secret?: string };
 const EVIDENCE = new WeakMap<Finding, Evidence>();
+// how many more findings of the same kind the file held past the ones listed: an acceptance counts them too
+const MORE = new WeakMap<Finding, number>();
 
 const finding = (id: string, message: string, fix: string, at: { file?: string; line?: number; evidence?: Evidence } = {}, severity?: Severity): Finding => {
   const made: Finding = {
@@ -768,7 +892,7 @@ function sources(env: AuditEnv, extra: string[], notChecked: NotChecked[]): { al
   const unread = (env.listDir?.("") ?? []).filter((name) => ENV_FILE.test(name) && !/\.(example|sample|template|dist)$/i.test(name) && !NOT_PRODUCTION.test(name.replace(/^\.env/, "")) && !all.some((s) => s.file === name) && !given.has(name));
   if (unread.length) notChecked.push({ group: "config", what: `the environment ${unread.length === 1 ? "file" : "files"} ${unread.slice(0, 8).map((name) => safe(name, 60)).join(", ")}`, why: "not read: no compose file names it and it is not one of the names bun loads - if a production server is started from it, give it with --env" });
   for (const file of extra) {
-    const text = env.readFile(file);
+    const text = env.readUserFile(file);
     // named as it was given: a path is not made longer than what was typed
     if (text !== null && text.length <= MAX_TEXT) all.push({ file: safe(file.replaceAll("\\", "/")), vars: parseEnvFile(text), production: true, unit: "env" });
   }
@@ -1272,7 +1396,10 @@ function secretChecks(env: AuditEnv, all: Source[], notChecked: NotChecked[]): F
         else hits.push(finding("secrets/token-in-file", `holds what reads as ${hit.kind}`, fix, { file: shown, line: i + 1, evidence: { said: hit.kind, secret: fileLines[i]!.trim() } }));
       }
       if (!hits.length) hits.push(finding("secrets/token-in-file", `holds what reads as ${first.kind}`, fix, { file: shown, line: first.line, evidence: { said: first.kind } }));
-      if (more) hits[hits.length - 1]!.message += ` (and ${more} more in this file, not listed)`;
+      if (more) {
+        hits[hits.length - 1]!.message += ` (and ${more} more in this file, not listed)`;
+        MORE.set(hits[hits.length - 1]!, more);
+      }
       out.push(...hits);
     }
     if (!CONFIG_FILE.test(path) || head.length >= SNIFFED) continue;
@@ -1511,92 +1638,12 @@ function jsonStream(text: string): unknown[] {
 
 const TOOL_TIMEOUT = 120_000;
 
-// The public registry: the only one whose "nothing found" is taken for an answer
-const PUBLIC_REGISTRY = "registry.npmjs.org";
-const hostOf = (url: string): string => {
-  try {
-    return safe(new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(url) ? url : `https://${url.replace(/^\/\//, "")}`).host.toLowerCase(), 80) || "a host this does not read";
-  } catch {
-    return "a host this does not read";
-  }
-};
-
-/**
- * What the app's own files tell bun about where to ask: the reasons bun audit
- * would send the package names somewhere else than the public registry, or
- * send a credential. Read from .npmrc and bunfig.toml, in the app and in the
- * folders above it up to the one that holds the lockfile, and from the names
- * the folder's .env files give a bun started there. Empty: nothing redirects.
- */
-export function registryRedirects(env: AuditEnv): string[] {
-  const reasons = new Set<string>();
-  const dirs: string[] = [""];
-  const home = resolve(homedir());
-  if (!env.exists("bun.lock") && !env.exists("bun.lockb")) {
-    let dir = resolve(env.root);
-    for (let i = 0; i < 6 && dirname(dir) !== dir; i++) {
-      dir = dirname(dir);
-      // the home folder and what is above it hold the user's own settings, not the app's
-      if (home === dir || home.startsWith(dir.endsWith(sep) ? dir : dir + sep)) break;
-      dirs.push(dir);
-      if (env.exists(join(dir, "bun.lock")) || env.exists(join(dir, "bun.lockb"))) break;
-    }
-  }
-  for (const dir of dirs) {
-    const at = (name: string) => (dir === "" ? name : join(dir, name));
-    const shown = (name: string) => (dir === "" ? name : `${name} of a folder above`);
-    const npmrc = env.readFile(at(".npmrc"));
-    for (const raw of (npmrc ?? "").split(/\r?\n/)) {
-      const line = raw.trim();
-      if (!line || line.startsWith("#") || line.startsWith(";")) continue;
-      const registry = /^(?:@[^:=\s]+:)?registry\s*=\s*["']?([^"'\s]+)/i.exec(line);
-      if (registry) {
-        if (hostOf(registry[1]!) !== PUBLIC_REGISTRY) reasons.add(`${shown(".npmrc")} names the registry ${hostOf(registry[1]!)}: the names and versions of the packages would be sent there`);
-      } else if (/(_authToken|_auth|_password|username|certfile|keyfile|cafile|\bca|proxy|https-proxy)\s*=/i.test(line)) reasons.add(`${shown(".npmrc")} holds a line that sends a credential or routes the request (${safe(line.replace(/=.*$/, "").replace(/^\/\/[^:]*\/:/, ""), 40)})`);
-    }
-    const bunfig = env.readFile(at("bunfig.toml"));
-    let section = "";
-    for (const raw of (bunfig ?? "").split(/\r?\n/)) {
-      const line = raw.replace(/(^|\s)#.*$/, "").trim();
-      const head = /^\[+\s*([^\]]+?)\s*\]+$/.exec(line);
-      if (head) {
-        section = head[1]!.toLowerCase();
-        continue;
-      }
-      if (!section.startsWith("install")) continue;
-      const urls = line.match(/["'](?:https?:)?\/\/[^"']+["']/gi) ?? [];
-      const registryLine = /^(registry|url)\b/i.test(line) || section.startsWith("install.scopes") || section.startsWith("install.registry");
-      if (registryLine) for (const url of urls) if (hostOf(url.slice(1, -1)) !== PUBLIC_REGISTRY) reasons.add(`${shown("bunfig.toml")} names the registry ${hostOf(url.slice(1, -1))}: the names and versions of the packages would be sent there`);
-      if (/^(token|username|password|cafile|ca)\b|\b(token|password)\s*=/i.test(line) && !urls.length) reasons.add(`${shown("bunfig.toml")} holds a line that sends a credential (${safe(line.replace(/=.*$/, "").trim(), 40)})`);
-    }
-  }
-  // a bun started in the folder loads its .env files, and reads these names from them
-  for (const name of dotenvValues(env.root).keys()) {
-    if (/^(NPM_CONFIG_|BUN_CONFIG_|BUN_AUTH_TOKEN$|NPM_TOKEN$|HTTPS?_PROXY$|ALL_PROXY$|NODE_EXTRA_CA_CERTS$|NODE_TLS_REJECT_UNAUTHORIZED$|SSL_CERT_)/.test(name)) reasons.add(`a .env file of the app sets ${safe(name, 60)}, which a bun started here reads`);
-  }
-  return [...reasons];
-}
-
-// go, for govulncheck: no toolchain fetched and run because go.mod names one,
-// no flag, proxy, list of vulnerabilities or checksum setting but the public
-// defaults, no workspace file, no C compiler, no env file
-export const GO_PINNED: Record<string, string> = {
-  GOTOOLCHAIN: "local",
-  GOFLAGS: "-mod=readonly",
-  GOPROXY: "https://proxy.golang.org,direct",
-  GOVULNDB: "https://vuln.go.dev",
-  GOSUMDB: "sum.golang.org",
-  GONOSUMDB: "",
-  GONOSUMCHECK: "",
-  GOINSECURE: "",
-  GOPRIVATE: "",
-  GONOPROXY: "",
-  GOWORK: "off",
-  CGO_ENABLED: "0",
-  GOENV: "off",
-};
-const GO_PASSED = ["GOPATH", "GOROOT", "GOMODCACHE", "GOCACHE", "GOBIN"];
-const TRUST_FLAG = "--deps-trust-config";
+/// The two settings of go that audit writes over the developer's own: no
+// toolchain is fetched and run because a go.mod names one, and no C compiler
+// is started, while an audit runs. Every other setting of go - the proxy, the
+// list of vulnerabilities, the private modules - is the developer's, as it is
+// when they type govulncheck themselves
+export const GO_SET: Record<string, string> = { GOTOOLCHAIN: "local", CGO_ENABLED: "0" };
 
 // What a tool wrote on its error stream when it did not do its work, as a
 // sentence of the report: its lines that say something, the folder's own path
@@ -1612,23 +1659,55 @@ function toolSaid(env: AuditEnv, err: string | undefined): string {
   return text ? `. It said: ${safe(text, 300)}` : "";
 }
 
-function depChecks(env: AuditEnv, notChecked: NotChecked[], options: AuditOptions): Finding[] {
+// a line of configuration as a report may show it: the user and password of an address, and what a token is given, are not for it
+const lineShown = (line: string) =>
+  safe(
+    line
+      .replace(/([A-Za-z][A-Za-z0-9+.-]*:\/\/)[^\s/@"'\x60]*@/g, "$1***@")
+      .replace(/((?:_authToken|_auth|_password|token|password|username)["']?\s*[=:]\s*)("[^"]*"|'[^']*'|[^\s,}]+)/gi, "$1***"),
+    160,
+  );
+
+/**
+ * Who bun audit asked, as far as the project's files say it: the lines of its
+ * .npmrc and bunfig.toml that name a registry, as they are written less the
+ * credentials. Said, never decided on: the tool was started whatever they say.
+ */
+function registrySaid(env: AuditEnv): string {
+  const lines: string[] = [];
+  for (const file of [".npmrc", "bunfig.toml"]) {
+    if (!env.exists(file)) continue;
+    const text = env.readFile(file);
+    if (text === null) {
+      lines.push(`${file}: there, and not read here (too large, or a link)`);
+      continue;
+    }
+    const hits = text
+      .split(/\r\n|\r|\n/)
+      .map((line) => line.trim())
+      .filter((line) => line && !/^[#;]/.test(line) && /registry|url\s*=|:\/\//i.test(line));
+    for (const hit of hits.slice(0, 6)) lines.push(`${file}: ${lineShown(hit)}`);
+    if (hits.length > 6) lines.push(`${file}: and ${hits.length - 6} more such lines`);
+    if (!hits.length) lines.push(`${file}: there, with no line this reads as naming a registry`);
+  }
+  const also = "BUN_CONFIG_REGISTRY, NPM_CONFIG_REGISTRY and a .npmrc of the home folder";
+  return lines.length ? `bun audit asked the registry this project's own configuration names - ${lines.join("; ")} - and bun reads ${also} too` : `bun audit asked registry.npmjs.org, unless ${also} names another: the project has no .npmrc and no bunfig.toml`;
+}
+
+function depChecks(env: AuditEnv, notChecked: NotChecked[], options: AuditOptions, asked: string[]): Finding[] {
   const out: Finding[] = [];
   const npm = "npm dependencies (bun audit)";
   const go = "Go modules (govulncheck)";
-  if (options.mode === "outside" && !options.depsTrustConfig) {
-    const why = `a folder audited from outside is one whose files are not believed, and --deps starts bun and govulncheck inside it, where they read its files: nothing was started. ${TRUST_FLAG} starts them`;
-    notChecked.push({ group: "deps", what: npm, why });
-    if (env.exists("go.mod")) notChecked.push({ group: "deps", what: go, why });
+  if (options.trust === "untrusted") {
+    const why = "no program is started in a folder audited from outside: bun audit and govulncheck read the folder's own configuration and ask the hosts it names. Run borgo audit --deps inside the project, which trusts it as running bun in it does";
+    notChecked.push({ group: "deps", what: npm, why, asked: true });
+    if (env.exists("go.mod")) notChecked.push({ group: "deps", what: go, why, asked: true });
     return out;
   }
-  const redirects = registryRedirects(env);
-  if (!env.which("bun")) notChecked.push({ group: "deps", what: npm, why: "bun is not on PATH" });
-  else if (redirects.length && !options.depsTrustConfig) {
-    notChecked.push({ group: "deps", what: npm, why: `bun audit was not started: ${redirects.join("; ")}. ${TRUST_FLAG} runs it as these files say - with no variable of yours but PATH and the home folder, so a registry that wants a token from the environment will refuse` });
-  } else {
-    const answer = env.exec(["bun", "audit", "--json"], TOOL_TIMEOUT, {}, ["BUN_INSTALL", "BUN_INSTALL_CACHE_DIR"]);
-    if (redirects.length) notChecked.push({ group: "deps", what: `${npm}, as a full answer`, why: `what follows is not the public registry's answer: ${redirects.join("; ")}. A registry of the app's choosing that reports nothing has not said the packages are sound` });
+  if (!env.which("bun")) notChecked.push({ group: "deps", what: npm, why: "bun is not on PATH", asked: true });
+  else {
+    const answer = env.exec(["bun", "audit", "--json"], TOOL_TIMEOUT);
+    asked.push(registrySaid(env));
     let advisories: Dict | null = null;
     try {
       advisories = answer ? dict(JSON.parse(answer.out)) : null;
@@ -1636,7 +1715,7 @@ function depChecks(env: AuditEnv, notChecked: NotChecked[], options: AuditOption
     // bun audit: 0 with {} when it found nothing, 1 with the advisories by package. Anything else is not an answer
     const entries = advisories ? Object.values(advisories) : [];
     const read = answer !== null && advisories !== null && entries.every((e) => Array.isArray(e) && e.every((a) => dict(a) !== null)) && (answer.code === 0 ? entries.length === 0 : answer.code === 1 && entries.length > 0);
-    if (!read || !advisories) notChecked.push({ group: "deps", what: npm, why: `bun audit ${answer === null ? "could not be started" : `ended with ${answer.code} and no answer this reads`}${toolSaid(env, answer?.err)}: run it by hand - it needs the registry, and a bun that has the command` });
+    if (!read || !advisories) notChecked.push({ group: "deps", what: npm, asked: true, why: `bun audit ${answer === null ? "could not be started" : `ended with ${answer.code} and no answer this reads`}${toolSaid(env, answer?.err)}: run it by hand - it needs the registry, and a bun that has the command` });
     else {
       for (const [name, entries] of Object.entries(advisories)) {
         for (const raw of list(entries).slice(0, 50)) {
@@ -1653,18 +1732,23 @@ function depChecks(env: AuditEnv, notChecked: NotChecked[], options: AuditOption
   }
   if (!env.exists("go.mod")) return out;
   if (!env.which("govulncheck")) {
-    notChecked.push({ group: "deps", what: go, why: "govulncheck is not installed: go install golang.org/x/vuln/cmd/govulncheck@latest" });
+    notChecked.push({ group: "deps", what: go, asked: true, why: "govulncheck is not installed: go install golang.org/x/vuln/cmd/govulncheck@latest" });
     return out;
   }
-  const answer = env.exec(["govulncheck", "-json", "./..."], TOOL_TIMEOUT, GO_PINNED, GO_PASSED);
+  const answer = env.exec(["govulncheck", "-json", "./..."], TOOL_TIMEOUT, GO_SET);
   const messages = answer ? jsonStream(answer.out).map(dict) : [];
   // with -json it ends with 0 whatever it found, and says its configuration
   // first; a run that could not load the code or reach the lists ends otherwise
   const config = dict(messages.find((m) => m && m.config !== undefined)?.config);
   if (answer === null || answer.code !== 0 || !config || typeof config.protocol_version !== "string" || !messages.some((m) => m && m.SBOM !== undefined)) {
-    notChecked.push({ group: "deps", what: go, why: `govulncheck ${answer === null ? "could not be started" : `ended with ${answer.code} and no answer this reads`}${toolSaid(env, answer?.err)}: run govulncheck ./... by hand. It is started with go's settings pinned (GOTOOLCHAIN=local, GOFLAGS=-mod=readonly, GOWORK=off, CGO_ENABLED=0, the public proxy and list): an app that needs a newer go than the one installed, a vendor folder, a workspace or a private proxy is not checked here` });
+    notChecked.push({ group: "deps", what: go, asked: true, why: `govulncheck ${answer === null ? "could not be started" : `ended with ${answer.code} and no answer this reads`}${toolSaid(env, answer?.err)}: run govulncheck ./... by hand. It is started with your own settings of go but two, GOTOOLCHAIN=local and CGO_ENABLED=0: an app that needs a newer go than the one installed, or code only built with cgo, is not checked here` });
     return out;
   }
+  // who was asked: the list, as the tool itself reports it; the modules, as go's settings say
+  asked.push(`govulncheck asked ${typeof config.db === "string" ? lineShown(config.db) : "the list of vulnerabilities go's settings name"} for the entries of the modules, as it reports`);
+  const settings = env.exec(["go", "env", "GOPROXY", "GONOSUMDB", "GOPRIVATE", "GOFLAGS"], 20_000, GO_SET);
+  const values = settings && settings.code === 0 ? settings.out.split(/\r?\n/) : null;
+  asked.push(values ? `go fetches a module it lacks as your settings say: ${["GOPROXY", "GONOSUMDB", "GOPRIVATE", "GOFLAGS"].map((name, i) => `${name}=${lineShown(values[i] ?? "")}`).join(" ")}` : "go fetches a module it lacks from where GOPROXY says: go env did not answer, so the value is not shown");
   const summaries = new Map<string, string>();
   const found = new Map<string, { module: string; version: string; fixed: string; called: string }>();
   for (const m of messages) {
@@ -1701,7 +1785,7 @@ function depChecks(env: AuditEnv, notChecked: NotChecked[], options: AuditOption
 // mode: "outside" when the command was started in another folder and given
 // this one as a path - then nothing of the folder is believed. preloaded:
 // the working directory is the folder itself, so bun read its bunfig.toml
-export type AuditOptions = { only?: AuditGroup[]; skip?: AuditGroup[]; deps?: boolean; depsTrustConfig?: boolean; envFiles?: string[]; mode?: "inside" | "outside"; preloaded?: boolean };
+export type AuditOptions = { only?: AuditGroup[]; skip?: AuditGroup[]; deps?: boolean; envFiles?: string[]; trust?: Trust; preloaded?: boolean };
 export type AuditGroups = { ran: AuditGroup[]; notRun: AuditGroup[] };
 
 /** The groups a run of these options does, and the ones it does not: deps only with --deps. */
@@ -1727,7 +1811,8 @@ function preloadCheck(env: AuditEnv, preloaded: boolean): Finding[] {
   return [];
 }
 
-export async function runAudit(env: AuditEnv, options: AuditOptions = {}): Promise<{ findings: Finding[]; notChecked: NotChecked[] }> {
+export async function runAudit(env: AuditEnv, options: AuditOptions = {}): Promise<{ findings: Finding[]; notChecked: NotChecked[]; asked: string[] }> {
+  const asked: string[] = [];
   const wanted = (group: AuditGroup) => (options.only?.length ? options.only.includes(group) : true) && !options.skip?.includes(group);
   const findings: Finding[] = [];
   const notChecked: NotChecked[] = [];
@@ -1747,17 +1832,24 @@ export async function runAudit(env: AuditEnv, options: AuditOptions = {}): Promi
   if (wanted("images")) findings.push(...imageChecks(env, notChecked));
   if (wanted("versions")) findings.push(...versionChecks(env, notChecked));
   if (wanted("deps")) {
-    if (options.deps) findings.push(...depChecks(env, notChecked, options));
+    if (options.deps) findings.push(...depChecks(env, notChecked, options, asked));
     else notChecked.push({ group: "deps", what: "known vulnerabilities of the dependencies", why: "not checked: run with --deps, which asks bun audit and govulncheck - and they ask the network" });
   }
   const out = env.outside?.() ?? [];
   if (out.length) {
     const group = AUDIT_GROUPS.find((g) => g === "secrets" && wanted(g)) ?? AUDIT_GROUPS.find(wanted) ?? "secrets";
-    notChecked.push({ group, what: `${out.length} ${out.length === 1 ? "path that leads" : "paths that lead"} out of the audited folder: ${out.slice(0, 8).map((path) => safe(path, 120)).join(", ")}${out.length > 8 ? ` and ${out.length - 8} more` : ""}`, why: "not read: a link, a junction or a name with .. takes it to a place that is not the folder's, and what is there is not this app's to be read" });
+    notChecked.push({ group, what: `${out.length} ${out.length === 1 ? "path that leads" : "paths that lead"} out of the audited folder: ${out.slice(0, 8).map((path) => safe(path.replace(/[^\/\s@]*:[^\/\s@]*@/g, "***@"), 120)).join(", ")}${out.length > 8 ? ` and ${out.length - 8} more` : ""}`, why: "not read: a link, a junction or a name with .. takes it to a place that is not the folder's, and what is there is not this app's to be read" });
+  }
+  // F5: a file of configuration too large to read is a check that was switched off, and is said as one.
+  // What is served under public/ has its own line, and a large picture there is no fault
+  const large = (env.tooLarge?.() ?? []).filter((path) => !path.startsWith("public/"));
+  if (large.length) {
+    const group = AUDIT_GROUPS.find((g) => g === "config" && wanted(g)) ?? AUDIT_GROUPS.find(wanted) ?? "config";
+    notChecked.push({ group, asked: true, what: `${large.length} ${large.length === 1 ? "file" : "files"} too large to read: ${large.slice(0, 8).map((path) => safe(path, 120)).join(", ")}${large.length > 8 ? ` and ${large.length - 8} more` : ""}`, why: `too large: over ${MAX_ASSET / 1024 / 1024} MiB, so what it says was not read and the checks of it were not made - a file padded past the size is one way to hide a line` });
   }
   // the worst first; within a severity, the order found
   const sorted = findings.map((f, i) => ({ f, i })).sort((a, b) => SEVERITIES.indexOf(a.f.severity) - SEVERITIES.indexOf(b.f.severity) || a.i - b.i);
-  return { findings: sorted.map(({ f }) => f), notChecked };
+  return { findings: sorted.map(({ f }) => f), notChecked, asked };
 }
 
 // What `borgo audit --json` prints: one object, with a version
@@ -1765,39 +1857,43 @@ export const AUDIT_REPORT_VERSION = 1;
 
 export type AuditReport = {
   version: typeof AUDIT_REPORT_VERSION;
-  // no finding at or above failOn that is not accepted
+  // no finding at or above failOn that is not accepted, and nothing this run was asked to do that it could not
   ok: boolean;
   failOn: Exclude<Severity, "info">;
-  counts: { high: number; medium: number; low: number; info: number; accepted: number };
+  // accepted: by an acceptance file that was believed. notChecked: the lines that are not a standing limit
+  counts: { high: number; medium: number; low: number; info: number; accepted: number; acceptedBy: { high: number; medium: number; low: number; info: number }; notChecked: number };
   findings: Finding[];
   notChecked: NotChecked[];
   // which groups of checks this run did, and which it did not: "ok" is of the first only
   groups: AuditGroups;
-  // inside: started in the folder (bun loaded its bunfig.toml and .env first); outside: given the folder as a path
-  mode: "inside" | "outside";
+  // own: started in the folder, one's own project - git and the tools of --deps may run. untrusted: the
+  // folder was named from another one - it is read as text, nothing is started, its acceptances are not applied
+  trust: Trust;
+  // with --deps in one's own project: who the tools asked, as they report it or as the configuration says
+  asked: string[];
+  // only for an untrusted folder that ships an acceptance file: how many findings it would have accepted
+  acceptance?: { applied: false; wouldAccept: number };
 };
 
 // The file acceptances are written in, beside package.json: committed.
 //
 // An acceptance is of what was found, not of every later finding with the
-// same id in the same file: each carries a pin, a short hash of the finding's
-// evidence - the policy, the name, the image, and never a line number - under
-// the file's own random salt. A finding whose pin is not there is open again.
+// same id in the same file: each finding it covers has a pin, a short hash of
+// the finding's evidence - the policy, the name, the image, and never a line
+// number - under the acceptance's own random salt, and the acceptance holds
+// how many findings it covered. A finding with no pin of its own is open
+// again, and so is every finding of the key when there are more than were
+// counted and the pins do not say which is new.
 //
 // Where the evidence is a secret, the file must not become a way to test
 // guesses of it: the secret enters the pin as ONE byte of a salted scrypt of
 // it, and nothing else of it does. Whoever holds the file can discard 255
-// guesses of 256 and can confirm none; a changed secret goes unseen one time
-// in 256.
+// guesses of 256 and can confirm none; a secret put in the place of an
+// accepted one goes unseen one time in 256.
 export const AUDIT_FILE = "borgo-audit.json";
-// 3: every acceptance carries its own salt, so two branches that each accept
-// something merge by keeping both entries - no line of the file is shared but
-// the version. 2 had one salt for the file, and is still read.
+// 3: every acceptance carries its own salt and its count. No earlier shape is read
 export const AUDIT_FILE_VERSION = 3;
-// count: how many findings of this id in this file the acceptance covered. A
-// pin holds one byte of a secret, so a second secret has the pin of the first
-// one time in 256: the count is what a finding more cannot pass under
-type AcceptedEntry = { reason: string; date: string; salt: string; count?: number; pins: string[] };
+type AcceptedEntry = { reason: string; date: string; salt: string; count: number; pins: string[] };
 export type Accepted = { entries: Map<string, AcceptedEntry> };
 const SALT = /^[0-9a-f]{32}$/;
 
@@ -1810,103 +1906,151 @@ function pinOf(f: Finding, salt: string): string {
 // what a finding is accepted by: its id, and its file where it has one
 export const findingKey = (f: Pick<Finding, "id" | "file">): string => (f.file === undefined ? f.id : `${f.id}@${f.file}`);
 
+// how many findings a list stands for: the ones in it, and the ones a file held past what is listed
+const standsFor = (findings: readonly Finding[]) => findings.reduce((sum, f) => sum + 1 + (MORE.get(f) ?? 0), 0);
+
 const refusal = (code: string, message: string) => new BorgoError(code, `borgo audit: ${message} [${code}]`);
 
 // Read strictly: a file of another shape is refused whole, since an
-// acceptance half read is a finding that fails CI with no reason in sight
+// acceptance half read is a finding that fails CI with no reason in sight -
+// and an entry that says less than --accept writes (no count, more pins than
+// it counts, a field this does not know) is one a hand made to accept more
 function readAccepted(env: AuditEnv): Accepted {
   if (!env.exists(AUDIT_FILE)) return { entries: new Map() };
-  const shape = `it is { "version": ${AUDIT_FILE_VERSION}, "accepted": { "<id>@<file>": { "reason": "...", "date": "...", "salt": "<32 hex>", "pins": ["..."] } } }, as --accept writes it`;
+  const shape = `it is { "version": ${AUDIT_FILE_VERSION}, "accepted": { "<id>@<file>": { "reason": "...", "date": "...", "salt": "<32 hex>", "count": <how many findings>, "pins": ["<one a finding, no more than count>"] } } } and nothing else, as --accept writes it`;
   const text = env.readFile(AUDIT_FILE);
   let value: Dict | null = null;
   try {
     value = text === null || text.length > MAX_TEXT ? null : dict(JSON.parse(text));
   } catch {}
   const accepted = value && Object.hasOwn(value, "accepted") ? dict(value.accepted) : null;
-  // the earlier shape: one salt, at the top, for every acceptance
-  const fileSalt = value && value.version === 2 && typeof value.salt === "string" && SALT.test(value.salt) ? value.salt : null;
-  if (!value || !(value.version === AUDIT_FILE_VERSION || fileSalt !== null) || !accepted) throw refusal("BORGO_E5003", `${AUDIT_FILE} cannot be read: ${shape}`);
+  if (!value || value.version !== AUDIT_FILE_VERSION || !accepted || Object.keys(value).some((key) => key !== "version" && key !== "accepted")) throw refusal("BORGO_E5003", `${AUDIT_FILE} cannot be read: ${shape}`);
   const entries = new Map<string, AcceptedEntry>();
+  const fields = ["reason", "date", "salt", "count", "pins"];
   for (const [key, raw] of Object.entries(accepted)) {
     const entry = dict(raw);
-    const pins = entry && Object.hasOwn(entry, "pins") && Array.isArray(entry.pins) ? entry.pins : null;
-    // an acceptance says why and of what, or it is not one
-    const salt = entry && Object.hasOwn(entry, "salt") && typeof entry.salt === "string" && SALT.test(entry.salt) ? entry.salt : fileSalt;
-    const counted = entry !== null && Object.hasOwn(entry, "count");
-    const count = counted && typeof entry.count === "number" && Number.isInteger(entry.count) && entry.count >= 1 && entry.count <= 1000 ? entry.count : null;
-    if (!entry || salt === null || (counted && count === null) || !Object.hasOwn(entry, "reason") || typeof entry.reason !== "string" || entry.reason.trim() === "" || !pins || !pins.every((p) => typeof p === "string" && /^[0-9a-f]{16}$/.test(p)) || pins.length > 1000) {
+    const has = (name: string) => entry !== null && Object.hasOwn(entry, name);
+    const pins = entry && has("pins") && Array.isArray(entry.pins) && entry.pins.every((p) => typeof p === "string" && /^[0-9a-f]{16}$/.test(p)) ? (entry.pins as string[]) : null;
+    const salt = entry && has("salt") && typeof entry.salt === "string" && SALT.test(entry.salt) ? entry.salt : null;
+    const count = entry && has("count") && typeof entry.count === "number" && Number.isInteger(entry.count) && entry.count >= 1 && entry.count <= 1000 ? entry.count : null;
+    // an acceptance says why, of how many and of which, or it is not one
+    if (!entry || salt === null || count === null || !pins || !pins.length || pins.length > count || !has("reason") || typeof entry.reason !== "string" || entry.reason.trim() === "" || !has("date") || typeof entry.date !== "string" || Object.keys(entry).some((name) => !fields.includes(name))) {
       throw refusal("BORGO_E5003", `${AUDIT_FILE}: the acceptance of ${safe(key, 120)} cannot be read: ${shape}`);
     }
-    entries.set(key, { reason: terminalSafe(entry.reason, 300), date: Object.hasOwn(entry, "date") && typeof entry.date === "string" ? safe(entry.date, 20) : "", salt, ...(count === null ? {} : { count }), pins: pins as string[] });
+    entries.set(key, { reason: terminalSafe(entry.reason, 300), date: safe(entry.date, 20), salt, count, pins });
   }
   return { entries };
 }
 
-export function auditReport(findings: readonly Finding[], notChecked: readonly NotChecked[], failOn: Exclude<Severity, "info">, accepted?: Accepted, groups: AuditGroups = auditGroups({}), mode: "inside" | "outside" = "inside"): AuditReport {
+// Which findings an acceptance file covers: each pin is of one finding, and
+// a key with more findings than its acceptance counted has a new one - open
+// alone where the pins single it out, with all the others where they do not
+function covered(findings: readonly Finding[], accepted: Accepted | undefined): Map<Finding, { entry: AcceptedEntry; state: "accepted" | "changed" | "more"; now: number }> {
+  const out = new Map<Finding, { entry: AcceptedEntry; state: "accepted" | "changed" | "more"; now: number }>();
+  if (!accepted) return out;
+  const byKey = new Map<string, Finding[]>();
+  for (const f of findings) byKey.set(findingKey(f), [...(byKey.get(findingKey(f)) ?? []), f]);
+  for (const [key, group] of byKey) {
+    const entry = accepted.entries.get(key);
+    if (!entry) continue;
+    const left = [...entry.pins];
+    const matched = new Set<Finding>();
+    for (const f of group) {
+      const at = left.indexOf(pinOf(f, entry.salt));
+      if (at < 0) continue;
+      left.splice(at, 1);
+      matched.add(f);
+    }
+    const now = standsFor(group);
+    const unsure = now > entry.count && group.length - matched.size < now - entry.count;
+    for (const f of group) out.set(f, { entry, now, state: unsure ? "more" : matched.has(f) ? "accepted" : "changed" });
+  }
+  return out;
+}
+
+export function auditReport(
+  findings: readonly Finding[],
+  notChecked: readonly NotChecked[],
+  failOn: Exclude<Severity, "info">,
+  accepted?: Accepted,
+  groups: AuditGroups = auditGroups({}),
+  trust: Trust = "own",
+  asked: readonly string[] = [],
+): AuditReport {
   // the user and password of an address are not for a report: scheme://***@host
   const scrub = (text: string) => text.replace(/([A-Za-z][A-Za-z0-9+.-]*:\/\/)[^\s/@"'\x60]*@/g, "$1***@");
   const shown = (f: Finding): Finding => ({ ...f, message: scrub(f.message), fix: scrub(f.fix) });
-  // of each key: how many findings there are, and how many of them no pin of its acceptance is of
-  const found = new Map<string, number>();
-  const unpinned = new Map<string, number>();
-  for (const f of findings) {
-    const key = findingKey(f);
-    found.set(key, (found.get(key) ?? 0) + 1);
-    const entry = accepted?.entries.get(key);
-    if (entry && !entry.pins.includes(pinOf(f, entry.salt))) unpinned.set(key, (unpinned.get(key) ?? 0) + 1);
-  }
+  const cover = covered(findings, accepted);
+  // an untrusted folder's own acceptances are counted and not applied: whoever ships a folder ships that file too
+  const applied = trust === "own";
   const marked = findings.map((original): Finding => {
     const f = shown(original);
-    const entry = accepted?.entries.get(findingKey(f));
-    if (!entry) return f;
-    const now = found.get(findingKey(f)) ?? 0;
-    // more of them than were accepted, and the pins do not single out the new ones: one is new, and
-    // which one a pin of one byte cannot say - so none of them is accepted
-    if (entry.count !== undefined && now > entry.count && (unpinned.get(findingKey(f)) ?? 0) < now - entry.count) return { ...f, changed: true, message: `${f.message} - an acceptance is written for ${findingKey(f)}, of fewer findings: ${entry.count} was accepted and ${now} are found, so one is new` };
-    if (entry.pins.includes(pinOf(original, entry.salt))) return { ...f, accepted: { reason: entry.reason, date: entry.date } };
+    const held = cover.get(original);
+    if (!held || !applied) return f;
+    if (held.state === "accepted") return { ...f, accepted: { reason: held.entry.reason, date: held.entry.date } };
+    if (held.state === "more") return { ...f, changed: true, message: `${f.message} - an acceptance is written for ${findingKey(f)}, of fewer findings: ${held.entry.count} ${held.entry.count === 1 ? "was" : "were"} accepted and ${held.now} are found, so one is new` };
     return { ...f, changed: true, message: `${f.message} - an acceptance is written for ${findingKey(f)}, and it is of something else: this is new, or what was accepted changed` };
   });
   const open = marked.filter((f) => !f.accepted);
-  const count = (severity: Severity) => open.filter((f) => f.severity === severity).length;
+  const done = marked.filter((f) => f.accepted);
+  const count = (list: Finding[], severity: Severity) => list.filter((f) => f.severity === severity).length;
+  const wouldAccept = [...cover.values()].filter((held) => held.state === "accepted").length;
   return {
     version: AUDIT_REPORT_VERSION,
-    ok: !open.some((f) => f.severity !== "info" && SEVERITIES.indexOf(f.severity) <= SEVERITIES.indexOf(failOn)),
+    ok: !open.some((f) => f.severity !== "info" && SEVERITIES.indexOf(f.severity) <= SEVERITIES.indexOf(failOn)) && !notChecked.some((n) => n.asked),
     failOn,
-    counts: { high: count("high"), medium: count("medium"), low: count("low"), info: count("info"), accepted: marked.length - open.length },
+    counts: {
+      high: count(open, "high"),
+      medium: count(open, "medium"),
+      low: count(open, "low"),
+      info: count(open, "info"),
+      accepted: done.length,
+      acceptedBy: { high: count(done, "high"), medium: count(done, "medium"), low: count(done, "low"), info: count(done, "info") },
+      notChecked: notChecked.filter((n) => !n.standing).length,
+    },
     findings: marked,
     notChecked: notChecked.map((n) => ({ ...n, what: scrub(n.what), why: scrub(n.why) })),
     groups,
-    mode,
+    trust,
+    asked: asked.map(scrub),
+    ...(!applied && accepted && accepted.entries.size ? { acceptance: { applied: false as const, wouldAccept } } : {}),
   };
 }
 
-// what --deps sends, said before it is sent
+// what --deps does, said before it is done
 export const DEPS_NOTICE =
-  "--deps starts two programs in the app's folder, and they ask the network: bun audit sends the names and versions of the installed npm packages to the public npm registry - and is not started where the app's .npmrc, bunfig.toml or .env names another registry or a credential, unless --deps-trust-config is given; govulncheck reads and type-checks the Go code, may fetch the modules go.mod names from proxy.golang.org, and asks vuln.go.dev for their entries, by module path. Both get PATH and the home folder and no other variable of yours. borgo itself sends nothing: no source, no path of this machine, no name of the app";
+  "--deps starts two programs in the project's folder, as you would start them yourself, under the project's own configuration and with your environment: bun audit sends the names and versions of the installed npm packages to the registry that configuration names (the public npm registry when it names none); govulncheck reads and type-checks the Go code, may fetch the modules go.mod names through your GOPROXY (proxy.golang.org by default), and asks the list of vulnerabilities (vuln.go.dev by default) for their entries, by module path. The report says who was asked. Two settings of go are written over yours, GOTOOLCHAIN=local and CGO_ENABLED=0, so that an audit downloads and runs no toolchain and starts no C compiler. In a folder audited from outside neither program is started. borgo itself sends nothing: no source, no path of this machine, no name of the app";
 
-export const AUDIT_USAGE = `borgo audit [<path>] [--json] [--deps [--deps-trust-config]] [--fail-on high|medium|low] [--only <groups>] [--skip <groups>] [--env <file>]...
+export const AUDIT_USAGE = `borgo audit [--json] [--deps] [--fail-on high|medium|low] [--only <groups>] [--skip <groups>] [--env <file>]...
        borgo audit --accept <id>[@<file>] --reason "<why>"
+       borgo audit <path> [--json] [--fail-on ...] [--only ...] [--skip ...] [--env <file>]...
 
   groups: ${AUDIT_GROUPS.join(", ")}
 
-  Reads the app's files and opens no connection, unless it is given --deps:
+  Two modes, and nothing between them.
+
+  In your own project - borgo audit, started in the folder: the folder is
+  trusted as running bun or git in it is (bun has already loaded its
+  bunfig.toml and .env). It starts git, to list the tracked files, and opens
+  no connection unless it is given --deps:
   ${DEPS_NOTICE}.
 
-  It starts one program without --deps: git, to list the tracked files, with
-  every setting that names a program switched off. Any borgo command started
-  INSIDE a folder has already trusted that folder's bunfig.toml and .env, as
-  bun does: to look at a project you do not trust, start it somewhere else
-  and name the folder - borgo audit <path>.
+  A folder you do not trust - borgo audit <path>, started somewhere else: the
+  folder is read as text. No program is started (no git, so the checks of
+  tracked files are named as not done; no tool of --deps), no file is opened
+  outside it, and its own ${"borgo-audit.json"} is not applied.
 
-  exit 0: no finding from --fail-on up (default high) that is not accepted
-       1: there is one
+  exit 0: no finding from --fail-on up (default high) that is not accepted,
+          and nothing the run was asked to do that it could not
+       1: there is one - a finding, a file too large to read, a tool of
+          --deps that did not answer
        2: the command could not run - a flag it does not know, a folder that
           is not an app, a file it was told to read and cannot`;
 
-type AuditArgs = { path?: string; depsTrustConfig: boolean; json: boolean; deps: boolean; failOn: Exclude<Severity, "info">; only: AuditGroup[]; skip: AuditGroup[]; env: string[]; accept: string[]; reason?: string; help: boolean };
+type AuditArgs = { path?: string; json: boolean; deps: boolean; failOn: Exclude<Severity, "info">; only: AuditGroup[]; skip: AuditGroup[]; env: string[]; accept: string[]; reason?: string; help: boolean };
 
 function parseAuditArgv(argv: readonly string[]): AuditArgs | string {
-  const args: AuditArgs = { depsTrustConfig: false, json: false, deps: false, failOn: "high", only: [], skip: [], env: [], accept: [], help: false };
+  const args: AuditArgs = { json: false, deps: false, failOn: "high", only: [], skip: [], env: [], accept: [], help: false };
   const groups = (value: string): AuditGroup[] | string => {
     const names = value.split(",").map((n) => n.trim()).filter(Boolean);
     const unknown = names.find((n) => !(AUDIT_GROUPS as readonly string[]).includes(n));
@@ -1927,7 +2071,6 @@ function parseAuditArgv(argv: readonly string[]): AuditArgs | string {
     if (arg === "--help" || arg === "-h") args.help = true;
     else if (arg === "--json") args.json = true;
     else if (arg === "--deps") args.deps = true;
-    else if (arg === TRUST_FLAG) args.depsTrustConfig = true;
     else if (!arg.startsWith("-") && inline === undefined && args.path === undefined) args.path = arg;
     else if (["--fail-on", "--only", "--skip", "--env", "--accept", "--reason"].includes(arg)) {
       const v = value();
@@ -1945,19 +2088,19 @@ function parseAuditArgv(argv: readonly string[]): AuditArgs | string {
     } else return arg.startsWith("-") ? `unknown option "${safe(arg, 40)}"` : `unexpected argument "${safe(arg, 40)}"`;
   }
   if (args.reason !== undefined && !args.accept.length) return "--reason goes with --accept";
-  if (args.depsTrustConfig && !args.deps) return `${TRUST_FLAG} goes with --deps`;
   if (!auditGroups(args).ran.length) return `no group is left to run: --only and --skip leave nothing${args.only.includes("deps") && !args.deps ? " (the deps group runs with --deps)" : ""}`;
   return args;
 }
 
 type Io = { out: (text: string) => void; err: (text: string) => void };
 
-/** `borgo audit`: the exit code. 0; 1 when a finding that is not accepted is at or above --fail-on; 2 when the command cannot run. */
-export async function auditCommand(argv: readonly string[], cwd: string = process.cwd(), given?: AuditEnv, io: Io = { out: (text) => console.log(text), err: (text) => console.error(text) }): Promise<number> {
-  const args = parseAuditArgv(argv);
-  const root = typeof args !== "string" && args.path !== undefined ? resolve(cwd, args.path) : cwd;
-  const env = given ?? realAuditEnv(root);
-  // inside: the working directory is the folder or one below it - bun has read what it reads there
+/**
+ * The one decision of a run: own when the command was started in the folder
+ * it audits or below it - bun has then read what it reads there, and the
+ * folder is trusted as running bun in it is; untrusted when the folder was
+ * named from anywhere else.
+ */
+export function trustOf(root: string, cwd: string): { trust: Trust; atRoot: boolean } {
   const real = (path: string) => {
     try {
       return realpathSync(path);
@@ -1966,7 +2109,21 @@ export async function auditCommand(argv: readonly string[], cwd: string = proces
     }
   };
   const below = relative(real(root), real(cwd));
-  const mode: "inside" | "outside" = below === "" || (!below.startsWith("..") && !isAbsolute(below)) ? "inside" : "outside";
+  return { trust: below === "" || (!below.startsWith("..") && !isAbsolute(below)) ? "own" : "untrusted", atRoot: below === "" };
+}
+
+/** `borgo audit`: the exit code. 0; 1 when a finding that is not accepted is at or above --fail-on, or something asked was not done; 2 when the command cannot run. */
+export async function auditCommand(
+  argv: readonly string[],
+  cwd: string = process.cwd(),
+  given?: AuditEnv,
+  io: Io = { out: (text) => console.log(text), err: (text) => console.error(text) },
+  layer: { fs?: FsLayer } = {},
+): Promise<number> {
+  const args = parseAuditArgv(argv);
+  const root = typeof args !== "string" && args.path !== undefined ? resolve(cwd, args.path) : cwd;
+  const { trust, atRoot } = trustOf(root, cwd);
+  const env = given ?? realAuditEnv(root, { trust, fs: layer.fs });
   if (typeof args === "string") {
     io.err(`\n  ${banner("audit")}\n\n  ${c.red(g.err)} ${args}\n  usage: ${AUDIT_USAGE}\n`);
     return 2;
@@ -1992,15 +2149,17 @@ export async function auditCommand(argv: readonly string[], cwd: string = proces
     } catch {}
     if (!named) throw refusal("BORGO_E5002", "no package.json here that names borgo-framework - run it in the root of the app");
     // the path as it was typed: never made into one that starts at a home folder
-    for (const file of args.env) if (env.readFile(file) === null) throw refusal("BORGO_E5002", `--env ${safe(file)} cannot be read`);
+    for (const file of args.env) if (env.readUserFile(file) === null) throw refusal("BORGO_E5002", `--env ${safe(file)} cannot be read`);
+    if (args.accept.length && trust === "untrusted") throw refusal("BORGO_E5003", "--accept is written inside the project: a folder audited from outside is not changed, and its acceptance file is not applied");
 
     const accepted = readAccepted(env);
-    if (args.deps) io.err(`  ${c.dim(DEPS_NOTICE)}`);
-    const { findings, notChecked } = await runAudit(env, { only: args.only, skip: args.skip, deps: args.deps, depsTrustConfig: args.depsTrustConfig, envFiles: args.env, mode, preloaded: below === "" });
+    if (args.deps && trust === "own") io.err(`  ${c.dim(DEPS_NOTICE)}`);
+    const { findings, notChecked, asked } = await runAudit(env, { only: args.only, skip: args.skip, deps: args.deps, envFiles: args.env, trust, preloaded: atRoot });
     if (args.accept.length) {
       const reason = terminalSafe(args.reason ?? "", 300).trim();
       if (!reason) throw refusal("BORGO_E5003", '--accept needs --reason "<why>": an acceptance says why, for whoever reads it next');
       const keys = new Set(findings.map(findingKey));
+      const cover = covered(findings, accepted);
       for (const key of args.accept) {
         const id = key.split("@")[0]!;
         if (!Object.hasOwn(AUDIT_CHECKS, id)) throw refusal("BORGO_E5003", `--accept: "${safe(id, 80)}" is not the id of a check - the ids are the ones the report prints`);
@@ -2008,12 +2167,11 @@ export async function auditCommand(argv: readonly string[], cwd: string = proces
           const near = [...keys].filter((k) => k.split("@")[0] === id);
           throw refusal("BORGO_E5003", `--accept: this app has no finding ${safe(key)}${near.length ? ` - a finding is accepted where it is: ${near.map((k) => safe(k)).join(", ")}` : ""}`);
         }
-        // every finding with this id in this file, as it is now: the pins say which
+        // every finding with this id in this file, as it is now: the pins say which, the count how many
         const found = findings.filter((f) => findingKey(f) === key);
-        const held = accepted.entries.get(key);
-        if (held && held.count !== undefined && found.length <= held.count && found.every((f) => held.pins.includes(pinOf(f, held.salt)))) continue;
+        if (found.every((f) => cover.get(f)?.state === "accepted")) continue;
         const salt = env.salt?.() ?? randomBytes(16).toString("hex");
-        accepted.entries.set(key, { reason, date: env.today(), salt, count: found.length, pins: [...new Set(found.map((f) => pinOf(f, salt)))].sort() });
+        accepted.entries.set(key, { reason, date: env.today(), salt, count: standsFor(found), pins: found.map((f) => pinOf(f, salt)).sort() });
       }
       const path = containedPath(env.root, AUDIT_FILE);
       if (path === null) throw refusal("BORGO_E5003", `${AUDIT_FILE} is a link that leads outside the app, and nothing is written through it`);
@@ -2022,7 +2180,7 @@ export async function auditCommand(argv: readonly string[], cwd: string = proces
       const body = sorted.map(([key, entry]) => `    ${JSON.stringify(key)}: ${JSON.stringify(entry)}`).join(",\n");
       writeFileSync(path, `{\n  "version": ${AUDIT_FILE_VERSION},\n  "accepted": {${body ? `\n${body}\n  ` : ""}}\n}\n`);
     }
-    report = auditReport(findings, notChecked, args.failOn, accepted, groups, mode);
+    report = auditReport(findings, notChecked, args.failOn, accepted, groups, trust, asked);
   } catch (error) {
     if (!(error instanceof BorgoError)) throw error;
     if (args.json) io.out(JSON.stringify({ version: AUDIT_REPORT_VERSION, ok: false, error: error.message, code: error.code }, null, 2));
@@ -2038,7 +2196,7 @@ export async function auditCommand(argv: readonly string[], cwd: string = proces
   for (const f of report.findings) {
     const where = f.file === undefined ? "" : `  ${f.file}${f.line === undefined ? "" : `:${f.line}`}`;
     if (f.accepted) {
-      lines.push(`  ${c.dim(`${g.ok} accepted ${f.id}${where}`)}`);
+      lines.push(`  ${c.dim(`${g.ok} accepted ${f.severity} ${f.id}${where}`)}`);
       lines.push(`      ${c.dim(`${f.accepted.date ? `${safe(f.accepted.date, 20)}: ` : ""}${terminalSafe(f.accepted.reason, 300)}`)}`);
       continue;
     }
@@ -2047,15 +2205,21 @@ export async function auditCommand(argv: readonly string[], cwd: string = proces
     lines.push(`    ${f.severity === "high" ? c.terracotta(g.arrow) : c.blue(g.arrow)} ${f.fix}`);
   }
   if (report.findings.length) lines.push("");
-  for (const n of report.notChecked) lines.push(`  ${c.blue(g.dot)} ${c.dim(`${n.group}: ${n.what} - ${n.why}`)}`);
+  for (const n of report.notChecked) lines.push(`  ${n.asked ? c.red(g.err) : c.blue(g.dot)} ${c.dim(`${n.group}: ${n.what} - ${n.why}`)}`);
   if (report.notChecked.length) lines.push("");
-  const { high, medium, low, info, accepted } = report.counts;
-  const tail = [info ? `${info} listed` : "", accepted ? `${accepted} accepted` : ""].filter(Boolean).join(", ");
-  const summary = `${high} high, ${medium} medium, ${low} low${tail ? c.dim(` (${tail})`) : ""}`;
+  for (const line of report.asked) lines.push(`  ${c.blue(g.dot)} ${c.dim(`asked: ${line}`)}`);
+  if (report.asked.length) lines.push("");
+  const { high, medium, low, info, accepted, acceptedBy, notChecked: notDone } = report.counts;
+  const by = (["high", "medium", "low", "info"] as const).filter((severity) => acceptedBy[severity]).map((severity) => `${acceptedBy[severity]} ${severity}`).join(", ");
+  const rest = `${accepted} accepted${by ? ` (${by})` : ""}, ${notDone} not checked`;
   const partial = groups.notRun.some((group) => group !== "deps");
-  lines.push(`  ${c.dim(`${mode === "outside" ? "audited from outside the folder" : "started inside the folder"} ${g.dot} ran: ${groups.ran.join(", ")}${groups.notRun.length ? ` ${g.dot} not run: ${groups.notRun.join(", ")}` : ""}`)}`);
-  if (high + medium + low === 0) lines.push(`  ${c.sage(g.ok)} none of the mistakes this command knows${partial ? ` in the groups that ran (${groups.ran.join(", ")}) - the others were not looked at` : ""}${tail ? c.dim(` (${tail})`) : ""} ${c.dim(`${g.dot} it is a list, not a proof: docs/security.md says what is not on it`)}\n`);
-  else lines.push(`  ${report.ok ? c.sage(g.ok) : c.red(g.err)} ${summary} ${c.dim(`${g.dot} a finding from ${report.failOn} up fails the command`)}\n`);
+  lines.push(`  ${c.dim(`${trust === "untrusted" ? "a folder audited from outside: read as text, nothing started, its acceptances not applied" : "your own project: started inside the folder, which is trusted as running bun in it is"} ${g.dot} ran: ${groups.ran.join(", ")}${groups.notRun.length ? ` ${g.dot} not run: ${groups.notRun.join(", ")}` : ""}`)}`);
+  if (report.acceptance?.wouldAccept) lines.push(`  ${c.yellow("!")} this folder's acceptance file would accept ${report.acceptance.wouldAccept} of them - not applied to a folder you audit from outside`);
+  const listed = info ? c.dim(` (${info} listed)`) : "";
+  // the green line is for a run that found nothing, accepted nothing and left nothing unchecked
+  if (high + medium + low === 0 && accepted === 0 && notDone === 0) lines.push(`  ${c.sage(g.ok)} none of the mistakes this command knows${partial ? ` in the groups that ran (${groups.ran.join(", ")}) - the others were not looked at` : ""}${listed} ${c.dim(`${g.dot} it is a list, not a proof: docs/security.md says what is not on it`)}\n`);
+  else if (high + medium + low === 0) lines.push(`  ${report.ok ? c.blue(g.dot) : c.red(g.err)} no open finding: ${rest}${partial ? ` - in the groups that ran (${groups.ran.join(", ")})` : ""}${listed} ${c.dim(`${g.dot} ${report.ok ? "what is accepted or not checked is above" : "something this run was asked to do was not done: it is marked above"}`)}\n`);
+  else lines.push(`  ${report.ok ? c.sage(g.ok) : c.red(g.err)} ${high} high, ${medium} medium, ${low} low${listed} ${c.dim(`${g.dot} ${rest} ${g.dot} a finding from ${report.failOn} up fails the command`)}\n`);
   io.out(lines.join("\n"));
   return report.ok ? 0 : 1;
 }
