@@ -460,3 +460,7 @@ export function Twice({ children }) {
 }
 
 export const table = [LateRead, Around, Framed, FormGone, PassShell, PageFailed, Redraw, KlassPeek, LateWays, SlowPeek, FormIn, FormCard, FormBtn, Gram, GBox, Kinds, LateDump, LateDraw, Counter, Driver, StoreView, Catch, Wait, Bomb, Sus, Provider, Themed, Deferred, Hider, IdBox, ClickCard, Btn, Popper, StrictShell, Probe, Toggle, Wrap, Inject, Tab, Tabs, Pick, Peek, Twice, Deep, CloneDeep, MapDeep, Census, Again, PeekLate];
+// returns its children bare: no element of its own stands around them
+export function Bare({ children }) {
+  return children;
+}

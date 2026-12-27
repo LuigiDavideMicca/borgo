@@ -52,7 +52,7 @@ async function visit(page: Page, id: string, r: "react" | "borgo", env: string, 
 }
 
 test("the comparison pages were read", () => {
-  expect(PAGES.length).toBe(256);
+  expect(PAGES.length).toBe(259);
 });
 
 // The ids themselves, printed: what the server wrote on the element and what useId gave in the browser, for a
@@ -129,7 +129,7 @@ for (const [env, via] of [["production", "engine"], ["development", "engine"], [
       // components are handed are compared as on every page; two things are each side's own: the line that says
       // whether the server's nodes were kept (React's were not), and what the console heard (React's mismatch,
       // and in development its words for the nesting; borgo's one line, in development, with the same words)
-      const moved = one.id.startsWith("nest-") || one.id === "raw-unbalanced";
+      const moved = one.id.startsWith("nest-") || one.id === "raw-unbalanced" || one.id === "closer-hoisted-closer" || one.id === "closer-hoisted-closers";
       const kept = "-- hydrated, the server's nodes are kept: ";
       if (moved) {
         expect(react.log[0]).toBe(kept + "false");

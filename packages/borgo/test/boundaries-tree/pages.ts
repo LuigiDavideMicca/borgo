@@ -5,7 +5,7 @@
 import { Component, Fragment, Suspense, StrictMode, createElement as h, useId } from "react";
 import { Kept } from "../../src/kept";
 import { grammar } from "./grammar";
-import { FormGone, PassShell, PageFailed, Redraw, KlassPeek, LateWays, SlowPeek, FormBtn, FormCard, FormIn, Kinds, LateDump, LateRead, Around, Framed, LateDraw, Theme, Again, PeekLate, Census, CloneDeep, Deep, MapDeep, Inject, Peek, Pick, Tab, Tabs, Twice, Wrap, Toggle, Btn, Bomb, Catch, ClickCard, Counter, Deferred, Driver, Hider, IdBox, Popper, Probe, Provider, StoreView, StrictShell, Sus, T, Themed, Wait, effects, ids, release, snap } from "./client";
+import { Bare, FormGone, PassShell, PageFailed, Redraw, KlassPeek, LateWays, SlowPeek, FormBtn, FormCard, FormIn, Kinds, LateDump, LateRead, Around, Framed, LateDraw, Theme, Again, PeekLate, Census, CloneDeep, Deep, MapDeep, Inject, Peek, Pick, Tab, Tabs, Twice, Wrap, Toggle, Btn, Bomb, Catch, ClickCard, Counter, Deferred, Driver, Hider, IdBox, Popper, Probe, Provider, StoreView, StrictShell, Sus, T, Themed, Wait, effects, ids, release, snap } from "./client";
 
 const two = (kind, slow) => () => h("main", null, h("p", null, h(Counter, { name: "A" })), h("p", null, h(Counter, { name: "B", slow })), h(Driver, { kind, targets: ["A", "B"] }));
 
@@ -1396,6 +1396,25 @@ for (const name of ["insertBefore", "appendChild", "q"]) {
       log("shown again: " + form());
       await click(".card-later");
       log("notice: " + (document.querySelector("[data-borgo-error]") ? "yes" : "no"));
+    },
+  });
+}
+
+// A CLOSING COMMENT IN THE APP'S OWN HTML THAT A PARSER MOVES BESIDE THE MARKERS: <p> holding raw HTML of a <div>
+// and <!--~/-->. The <p> ends at the <div> and the comment follows it out, next to a client component's own
+// comments; where the component returns its children bare, it ended there and its rows were links with no content
+// (security review, note 51, B-1). The closing comment carries the render's token now, and such a <p> is put back
+const hoistRow = (k) => h("a", { key: k, href: "/r/" + k, className: "row" }, h("span", null, h("b", null, "open "), h("i", null, "row " + k)), h("em", null, "more " + k));
+for (const [name, raw] of Object.entries({ closer: "<div>x</div><!--~/-->", closers: "<div>x</div><!--~/--><!--~/--><!--~/-->", inline: "<b>x</b><!--~/-->" })) {
+  scenarios.push({
+    id: "closer-hoisted-" + name,
+    title: `raw HTML that holds a closing comment (${name}) in a <p> among the bare children of a client component: every row keeps its content`,
+    Page: () => h("main", null, h(Bare, null, hoistRow(1), h("p", { className: "raw", dangerouslySetInnerHTML: { __html: raw } }), hoistRow(2), hoistRow(3), hoistRow(4)), h(ClickCard, { name: "later" })),
+    async run({ click, log }) {
+      log("links: " + [...document.querySelectorAll("#root a")].map((e) => e.getAttribute("href") + " :: " + e.textContent).join(" | "));
+      log("raw: " + [...document.querySelectorAll("#root .raw")].map((e) => e.innerHTML).join(" | "));
+      await click(".card-later");
+      log("later: " + document.querySelector(".card-later i[data-v]").textContent);
     },
   });
 }

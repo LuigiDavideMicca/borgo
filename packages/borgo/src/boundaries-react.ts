@@ -45,7 +45,7 @@ const SAYS = /^(?:\/|([cslrmp])(\d+))$/;
 const LONGEST = 48;
 
 // The bytes of a document on their way out: each <template data-borgo-m="x.<token>"></template> becomes <!--~x.<token>-->,
-// and the one that closes, "/.<token>", <!--~/-->. Only a template that carries `token`, the token of this render,
+// and the one that closes, "/.<token>", <!--~/.<token>-->. Only a template that carries `token`, the token of this render,
 // is a marker - the closing one too. Raw HTML the app itself writes may hold the text of a marker (user content,
 // which a sanitiser reads as a harmless template, or as the text of a comment): exchanged, it would be a comment
 // where the app wrote none, and INSIDE a comment of the app's it would end that comment early and make markup of
@@ -89,7 +89,7 @@ export function swapMarkers(token: string, met: (kind: string, n: number) => voi
         continue;
       }
       if (said[1]) met(said[1], Number(said[2]));
-      out += s.slice(from, i) + "<!--~" + (said[1] ? inside : "/") + "-->";
+      out += s.slice(from, i) + "<!--~" + (said[1] ? inside : "/." + token) + "-->";
       from = at = start + j + CLOSE.length;
     }
     if (!last && !held) {
@@ -139,7 +139,7 @@ export function swapMarkers(token: string, met: (kind: string, n: number) => voi
       at = m.index + m[0].length;
       if (m[1] === undefined) {
         const k = kinds.pop() ?? -1;
-        written += "<!--~/-->";
+        written += "<!--~/." + token + "-->";
         row = k;
         since = k >= 0 ? "" : null;
         continue;

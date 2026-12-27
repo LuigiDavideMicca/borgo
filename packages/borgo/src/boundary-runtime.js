@@ -768,9 +768,11 @@ function scan(root, q) {
         if (!slots[key] && t && kind.call(t) === 1 && named.call(t) === "template") scan(inside.call(t), (slots[key] = { t, q: {}, l: [] }).q);
       } else open.push(c);
     } else {
-      // the server writes the two comments of a pair under one parent: any other closing comment closes nothing
+      // the server writes the two comments of a pair under one parent, and the render's token on the one that
+      // closes: any other closing comment - the app's own HTML may hold one, and a parser may move it here -
+      // closes nothing
       const s = open[open.length - 1];
-      if (!s || s.parentNode !== c.parentNode) continue;
+      if (!s || s.parentNode !== c.parentNode || d.slice(3) !== (self.__b || 0)[0]) continue;
       // (a slot that ends with its element is closed by nothing written: a closing comment in it is not its own)
       if (s.data[1] === "e") continue;
       open.pop();

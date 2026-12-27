@@ -1213,7 +1213,7 @@ function renderBoundary(type, props, id) {
   if (req.nav) {
     // navigation: the browser has the component's code; only marker, props and its server children travel
     if (it !== null && it.proms !== null) renderNode(React.createElement(PromMarkers, { ps: it.proms }));
-    out += "<!--~/-->"; rowSlot = -1;
+    out += "<!--~/" + req.tk + "-->"; rowSlot = -1;
     if (it !== null && it.slots !== null)
       for (const sl of it.slots) { rowSlot = -1; out += "<!--~l" + sl.k + "--><template>"; lastText = false; renderNode(sl.node); out += "</template>"; }
     lastText = false;
@@ -1233,7 +1233,7 @@ function renderBoundary(type, props, id) {
   }
   lastText = false;
   if (it !== null && it.proms !== null) renderNode(React.createElement(PromMarkers, { ps: it.proms }));
-  out += "<!--~/-->"; rowSlot = -1;
+  out += "<!--~/" + req.tk + "-->"; rowSlot = -1;
   if (it !== null && it.slots !== null)
     for (const sl of it.slots)
       if (!sl.r) { sl.r = true; rowSlot = -1; out += "<!--~l" + sl.k + "--><template>"; lastText = false; renderNode(sl.node); out += "</template>"; }
@@ -1268,7 +1268,7 @@ function renderSlot(sl, ends) {
   } finally {
     layer = pLayer; idScope = pScope; treeId = pId; treeOverflow = pOv; inSlot = pIn; holdId = pHold; holdOv = pHoldOv; allOf = pAll;
   }
-  if (!ends) out += "<!--~/-->";
+  if (!ends) out += "<!--~/" + req.tk + "-->";
   rowSlot = sl.k;
   lastText = false;
 }
@@ -1301,7 +1301,7 @@ function renderBound(type, r, slots) {
   } finally {
     layer = pLayer; idScope = pScope; treeId = pId; treeOverflow = pOv;
   }
-  out += "<!--~/-->"; rowSlot = -1;
+  out += "<!--~/" + req.tk + "-->"; rowSlot = -1;
   lastText = false;
   if (slots === null) return;
   // Something inside is waiting (the component itself, or a part of it) and may draw these children when it is
@@ -1502,7 +1502,7 @@ function renderStrict(props, n = req.place(), x = "m") {
   } finally {
     holdId = pHold; holdOv = pHoldOv;
   }
-  out += "<!--~/-->"; rowSlot = -1;
+  out += "<!--~/" + req.tk + "-->"; rowSlot = -1;
   lastText = false;
 }
 
@@ -2118,7 +2118,7 @@ let held = false;
 function flushHeld(b, part) {
   const was = held;
   held = true;
-  const text = "<!--~s" + b.sk + b.rt + "-->" + flushSeg(part) + "<!--~/-->";
+  const text = "<!--~s" + b.sk + b.rt + "-->" + flushSeg(part) + "<!--~/" + b.rt + "-->";
   held = was;
   return text;
 }
@@ -2130,13 +2130,13 @@ function flushBoundary(b) {
   const among = b.rn !== 0 && !b.nav && (b.within || held);
   if (b.status === B_ERRORED) {
     const failed = "<!--$!--><template" + (b.digest != null ? ' data-dgst="' + esc(b.digest) + '"' : "") + "></template>";
-    if (among) return "<!--~r" + b.rn + b.rt + "-->" + failed + flushHeld(b, b.fallback) + "<!--/$--><!--~/-->";
+    if (among) return "<!--~r" + b.rn + b.rt + "-->" + failed + flushHeld(b, b.fallback) + "<!--/$--><!--~/" + b.rt + "-->";
     return failed + (b.nav ? "" : flushSeg(b.fallback)) + "<!--/$-->";
   }
   if (b.status === B_COMPLETED) {
     if (b.nav) return flushSeg(b.content);
     if (!among && (b.rn === 0 || b.bn === null)) return "<!--$-->" + flushSeg(b.content) + "<!--/$-->";
-    return "<!--~r" + b.rn + b.rt + "--><!--$-->" + flushHeld(b, b.content) + "<!--/$--><!--~/-->" + fallbackKept(b);
+    return "<!--~r" + b.rn + b.rt + "--><!--$-->" + flushHeld(b, b.content) + "<!--/$--><!--~/" + b.rt + "-->" + fallbackKept(b);
   }
   const r = b.req;
   b.id = r.nextId++;
@@ -2148,7 +2148,7 @@ function flushBoundary(b) {
   // fallback is the slot until what it waits for takes its place, flushLate - or for good, where that fails)
   b.mk = true;
   b.fbs = flushSeg(b.fallback);
-  return "<!--~r" + b.rn + b.rt + "-->" + pending + "<!--~s" + b.sk + b.rt + "-->" + b.fbs + "<!--~/--><!--/$--><!--~/-->";
+  return "<!--~r" + b.rn + b.rt + "-->" + pending + "<!--~s" + b.sk + b.rt + "-->" + b.fbs + "<!--~/" + b.rt + "--><!--/$--><!--~/" + b.rt + "-->";
 }
 // The fallback of a Suspense of the server layer in which a boundary stands, for the browser's tree to show when a
 // client component under it waits: in a template, after the Suspense
@@ -2400,6 +2400,8 @@ function createRequest(options) {
     unbound: (options && options.layers && options.layers.unbound) || null,
     // layers.undrawn(type): a boundary of that component left server children undrawn, and they were sent hidden
     undrawn: (options && options.layers && options.layers.undrawn) || null,
+    // (the comment that closes carries it too, <!--~/.<token>-->: a closing comment in the app's own HTML, which a
+    // parser may move beside a marker, closes nothing - security review, note 51, B-1)
     // layers.token: what this document's markers carry after their number, so that a comment the app's own HTML
     // holds is not one of them
     tk: options && options.layers && typeof options.layers.token === "string" && options.layers.token ? "." + options.layers.token : "",

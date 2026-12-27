@@ -266,7 +266,7 @@ test("server children the component did not draw wait in a template and are put 
   likes = 0;
   const Page = () => h("main", null, h(Later, null, h("p", { className: "late" }, "late text"), h(Like, { start: 7 })), h("p", null, "after"));
   const { html } = await load(Page);
-  expect(html).toMatch(/<!--~\/--><!--~l\d+\.\w+--><template><p class="late">late text<\/p><\/template><!--~l\d+\.\w+--><template><!--~b\d+\.\w+--><button/);
+  expect(html).toMatch(/<!--~\/\.\w+--><!--~l\d+\.\w+--><template><p class="late">late text<\/p><\/template><!--~l\d+\.\w+--><template><!--~b\d+\.\w+--><button/);
   expect(document.querySelector(".later .late")).toBeNull();
   await click(document.querySelector(".open"));
   for (let i = 0; i < 3; i++) await React.act(async () => void (await Bun.sleep(1)));
@@ -383,13 +383,38 @@ test("a boundary whose closing comment a browser moved out of its parent (<p><Cl
   // what a parser makes of <p><!--~b0--><div>..</div><!--~/--></p>: the <p> ends at the <div>
   const [first, second] = html.replace(/^<main>|<\/main>$/g, "").split(/(?=<!--~b2)/);
   const open = first!.slice(0, first!.indexOf("-->") + 3);
-  document.body.innerHTML = `<main><p>${open}</p><div>${first!.slice(open.length).replace("<!--~/-->", "")}</div><!--~/--><p></p>${second}</main>`;
+  const closing = `<!--~/.${String(records[0])}-->`;
+  expect(first).toContain(closing);
+  document.body.innerHTML = `<main><p>${open}</p><div>${first!.slice(open.length).replace(closing, "")}</div>${closing}<p></p>${second}</main>`;
   (globalThis as { __b?: unknown }).__b = (0, eval)(`(${scriptJson(records)})`);
   forget();
   await React.act(async () => boot(table));
   const [, live] = [...document.querySelectorAll("[data-like]")];
   await click(live!);
   expect(live!.textContent).toBe("likes 3");
+  expect(errors).toEqual([]);
+});
+
+test("a closing comment without this render's token, standing where a parser may move one - beside a boundary's own nodes - closes nothing", async () => {
+  // (the app's own HTML may hold <!--~/-->, and a parser moves a comment out of a <p> with the <div> before it:
+  // security review, note 51, B-1. A boundary ended there drew its rows with no content)
+  const { html, records } = serve(() => h("main", null, h(Like, { start: 1 }), h(Like, { start: 2 })));
+  errors.length = 0;
+  const forged = "<!--~/--><!--~/.0000aaaa--><!--~/.--><!--~/x-->";
+  document.body.innerHTML = html.replace(/(<!--~b\d+\.\w+-->)/g, "$1" + forged);
+  expect(document.body.innerHTML.split(forged).length).toBe(3);
+  (globalThis as { __b?: unknown }).__b = (0, eval)(`(${scriptJson(records)})`);
+  forget();
+  const before = [...document.querySelectorAll("[data-like]")];
+  await React.act(async () => boot(table));
+  const live = [...document.querySelectorAll("[data-like]")];
+  // (hydrated in place: the buttons are the server's own nodes, and both answer)
+  expect(live.length).toBe(2);
+  expect(live[0]).toBe(before[0]!);
+  expect(live[1]).toBe(before[1]!);
+  await click(live[0]!);
+  await click(live[1]!);
+  expect(live.map((b) => b.textContent)).toEqual(["likes 2", "likes 3"]);
   expect(errors).toEqual([]);
 });
 
@@ -499,7 +524,7 @@ test("server children of a client component that suspends at its root are render
   expect(html.match(/class="m"/g)!.length).toBe(1);
   // the one that was not drawn is still sent, once, in its template
   expect(html.match(/<template>/g)!.length).toBe(1);
-  expect(html).toMatch(/<div class="slow"><u>then<\/u><!--~s\d+\.\w+--><b class="m">member<\/b><!--~\/-->/);
+  expect(html).toMatch(/<div class="slow"><u>then<\/u><!--~s\d+\.\w+--><b class="m">member<\/b><!--~\/\.\w+-->/);
   errors.length = 0;
   document.body.innerHTML = html;
   (globalThis as { __b?: unknown }).__b = (0, eval)(`(${scriptJson(records)})`);
@@ -612,7 +637,7 @@ test("children wrapped in <OnlyIfDrawn> are not rendered and not sent unless the
   // drawn on the server: where the component put them, hydrated as any server children
   const drawn = await load(Page(true));
   expect(secretsRan).toBe(1);
-  expect(drawn.html).toMatch(/<!--~s\d+\.\w+--><pre class="secret">API_KEY=sk_live_123<\/pre><em>more<\/em><!--~\/-->/);
+  expect(drawn.html).toMatch(/<!--~s\d+\.\w+--><pre class="secret">API_KEY=sk_live_123<\/pre><em>more<\/em><!--~\/\.\w+-->/);
   expect(errors).toEqual([]);
   expect(sameNodes(drawn.before)).toBe(true);
 });
@@ -691,7 +716,7 @@ test("a boundary a server component draws among server children only once it has
   const { html } = await serveLate(() => h(Page), () => release("then"));
   expect(html).toContain("likes ");
   // (until what it waits for arrives its fallback is what it holds: the slot the content takes the place of)
-  expect(html).toMatch(/<!--~r(\d+)\.\w+--><!--\$\?--><template id="[^"]+"><\/template><!--~s(\d+)\.\w+--><i>wait<\/i><!--~\/--><!--\/\$--><!--~\/-->/);
+  expect(html).toMatch(/<!--~r(\d+)\.\w+--><!--\$\?--><template id="[^"]+"><\/template><!--~s(\d+)\.\w+--><i>wait<\/i><!--~\/\.\w+--><!--\/\$--><!--~\/\.\w+-->/);
   expect(html).toMatch(/<div hidden id="S:0"><!--~s\d+\.\w+--><!--~b\d+\.\w+--><button/);
   // its fallback is kept for the browser's tree, which may show it again
   expect(html).toMatch(/<!--~f\d+\.\w+--><template><i>wait<\/i><\/template>/);
@@ -731,7 +756,7 @@ test("a Suspense that failed on the server, among the server children of a clien
   const Page = () => h("main", null, h(Card, { title: "t" }, h("p", { className: "srv" }, "one"), h(React.Suspense, { fallback: h("i", { className: "fb" }, "unavailable") }, h(Throws)), h(Like, { start: 1 }), h("p", { className: "srv" }, "two")));
   const html = engine.renderToHtml(h(Page), { onError(e: unknown) { failed.push(e); }, noClient: true, layers: layersFor(records) });
   expect(failed.length).toBe(1);
-  expect(html).toMatch(/<!--~r\d+\.\w+--><!--\$!--><template[^>]*><\/template><!--~s\d+\.\w+--><i class="fb">unavailable<\/i><!--~\/--><!--\/\$--><!--~\/-->/);
+  expect(html).toMatch(/<!--~r\d+\.\w+--><!--\$!--><template[^>]*><\/template><!--~s\d+\.\w+--><i class="fb">unavailable<\/i><!--~\/\.\w+--><!--\/\$--><!--~\/\.\w+-->/);
   errors.length = 0;
   reported.length = 0;
   document.body.innerHTML = html;
@@ -794,7 +819,7 @@ test("an error no error boundary of the app caught costs the page and not its la
     arming = false;
     try {
       const { html, records } = serve(() => h(Layout, null, h(PageHolder, null, h("article", null, h("em", null, "server text"), h("p", null, h(Bomb, null)), h(Like, { start: 5 })))));
-      expect(html).toMatch(/<main><!--~p\d+\.[^>]+-->.*<!--~\/--><\/main>/);
+      expect(html).toMatch(/<main><!--~p\d+\.[^>]+-->.*<!--~\/\.\w+--><\/main>/);
       document.body.innerHTML = html;
       (globalThis as { __b?: unknown }).__b = (0, eval)(`(${scriptJson(records)})`);
       const header = document.querySelector("header")!;
@@ -1298,7 +1323,7 @@ describe("what is not written because the place says it", () => {
     // (and the second, the first node of the element right after the first one's, has no number: it is the next)
     expect(html.match(/<!--~[se]\d*\.\w+-->/g)!.map((c) => c.slice(5, 7).replace(/\d/, "n"))).toEqual(["en", "e."]);
     // one closing comment before each </p>: the Like's own in the first, none in the second, whose last node is a text
-    expect(html).toMatch(/<\/button><!--~\/--><\/p>/);
+    expect(html).toMatch(/<\/button><!--~\/\.\w+--><\/p>/);
     expect(html).toMatch(/ after<\/p>/);
     expect(errors).toEqual([]);
     const [first, second] = [...document.querySelectorAll("[data-like]")];
