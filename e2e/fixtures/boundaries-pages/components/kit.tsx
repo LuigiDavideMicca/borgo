@@ -79,3 +79,21 @@ export function Bomb() {
     </button>
   );
 }
+
+// draws its children and nothing else: no element of its own
+export function Through({ children }: Kids) {
+  return <>{children}</>;
+}
+
+// says how deep the data it was handed goes
+export function Deepest({ data }: { data: unknown }) {
+  let depth = 0;
+  let at = data as { in?: unknown; end?: string } | undefined;
+  while (at && at.in) (at = at.in as typeof at), depth++;
+  const [n, set] = useState(0);
+  return (
+    <button className="deepest" onClick={() => set(n + 1)}>
+      {depth} deep, {at?.end}, {n}
+    </button>
+  );
+}

@@ -21,6 +21,7 @@ const servers: ChildProcess[] = [];
 const run = (args: string[], cwd: string, env: Record<string, string> = {}) => {
   const done = spawnSync(args[0]!, args.slice(1), { cwd, encoding: "utf8", env: { ...process.env, BORGO_HOST: "127.0.0.1", ...env } });
   if (done.status !== 0) throw new Error(`${args.join(" ")} failed:\n${done.stdout}\n${done.stderr}`);
+  return done.stdout + done.stderr;
 };
 
 test.beforeAll(async () => {
@@ -99,7 +100,7 @@ async function visit(page: Page, path: string, clicks: string[]): Promise<Seen> 
   const errors: string[] = [];
   const heard = (e: Error) => void errors.push(e.message);
   page.on("pageerror", heard);
-  await page.goto(base + path, { waitUntil: "load" });
+  await page.goto(path.startsWith("http") ? path : base + path, { waitUntil: "load" });
   // (hydrated: the first button answers, or the component said what it read)
   await page.waitForFunction(() => (window as unknown as { __LOG?: string[] }).__LOG !== undefined || document.querySelector("button") !== null, null, { timeout: 20_000 });
   await page.waitForTimeout(300);
@@ -212,4 +213,103 @@ test("nested: a <div> in a <p>, a row without its <tbody> and raw HTML with end 
   expect(server.page).toContain('<div class="raw"><b>bold</b><i>after the end tags</i></div>');
   expect(server.page).toContain('<p class="stamp" data-hooked="true">kept <b>markup</b></p>');
   expect(server.log).toEqual(react.log);
+});
+
+// A KEPT COPY THAT HOLDS EVERYTHING A COPY CAN GET WRONG: markup a parser moves (the script that puts it back is
+// in the copy, and must run under the nonce of the answer it is replayed in) and records too deep for a script's
+// literal (written for JSON.parse). From the page cache, from the store after the page was written again, and
+// from the files `borgo export` writes, opened from a server that only hands out files
+const sameBut = (html: string) => html.replace(/ nonce="[^"]*"/g, "");
+const tokenOf = (html: string) => /<!--~b\d+\.([0-9a-z]+)-->/.exec(html)![1]!;
+const butToken = (html: string) => sameBut(html).replaceAll(tokenOf(html), "TOKEN");
+const heavyClicks = [".counter.N", ".counter.N", ".deepest", ".counter.L"];
+const holdsBoth = (html: string) => {
+  const token = tokenOf(html);
+  expect(html).toContain(`<!--~n.${token}-->`);
+  expect(html).toContain(`]],"${token}")</script>`);
+  expect(html).toMatch(/self\.__b=JSON\.parse\("/);
+};
+test("heavy: a page with markup a parser moves and records 500 levels deep, kept by the page cache and written again after its time - each copy whole, under the nonce of its own answer", async ({ page }) => {
+  test.setTimeout(120_000);
+  const get = async () => {
+    const r = await fetch(`${base}/s-heavy`);
+    return { state: r.headers.get("x-borgo-cache"), csp: r.headers.get("content-security-policy") ?? "", html: await r.text() };
+  };
+  const first = await get();
+  const hit = await get();
+  expect(hit.state).toBe("hit");
+  expect(sameBut(hit.html)).toBe(sameBut(first.html));
+  // past its time: served stale once while it is written again, then the new copy
+  await new Promise((r) => setTimeout(r, 2_500));
+  const stale = await get();
+  await new Promise((r) => setTimeout(r, 2_000));
+  const fresh = await get();
+  const again = await get();
+  console.log("HEAVY states: " + [first, hit, stale, fresh, again].map((x) => x.state).join(" ") + " | tokens: " + [first, stale, fresh, again].map((x) => tokenOf(x.html)).join(" ") + " | csp: " + (first.csp ? "yes" : "none"));
+  for (const copy of [first, hit, stale, fresh, again]) {
+    holdsBoth(copy.html);
+    // every script of the copy carries one nonce, and it is the one this answer's policy allows
+    const nonces = new Set([...copy.html.matchAll(/<script[^>]* nonce="([^"]*)"/g)].map((m) => m[1]!));
+    if (copy.csp.includes("nonce-")) {
+      expect(nonces.size).toBe(1);
+      expect(copy.csp).toContain(`'nonce-${[...nonces][0]}'`);
+      expect(copy.html).not.toMatch(/<script(?![^>]* nonce=)[^>]*>\(function/);
+    }
+  }
+  // (a copy written again is the page again: the same bytes but its render's token and the nonce)
+  expect(butToken(fresh.html)).toBe(butToken(first.html));
+  expect(sameBut(again.html)).toBe(sameBut(fresh.html));
+  expect(new Set([first, hit, stale, fresh, again].map((x) => x.state)).has("hit")).toBe(true);
+  const react = await visit(page, "/r-heavy", heavyClicks);
+  const kept = await visit(page, "/s-heavy", heavyClicks);
+  expect(kept.errors).toEqual([]);
+  expect(kept.log).toEqual(react.log);
+  expect(kept.page).toBe(react.page);
+  expect(kept.page).toMatch(/<p class="outer">in a p <div class="inner">a div in it <button[^>]*>[^<]*2<\/button><\/div> tail<\/p>/);
+  expect(kept.page).toContain("120 deep, the innermost value, 1");
+});
+
+// (the last test of the file: `borgo export` writes its build of the scripts into the folder the server runs from)
+test("heavy and cached, exported: the files `borgo export` writes, from a server that only hands out files, are the documents the server answers and hydrate as they do", async ({ page }) => {
+  test.setTimeout(300_000);
+  const { createServer } = await import("node:http");
+  const { existsSync, readFileSync, readdirSync, statSync } = await import("node:fs");
+  const wrote = run(["bun", cli, "export"], dir, { BORGO_ENGINE: "2", BORGO_SSR: "borgo", NODE_ENV: "production", PORT: String(port + 20), API_PORT: String(port + 21), BORGO_RENDER_PORT: String(port + 520), SESSION_SECRET: "boundaries-app-e2e-secret-0123456789abcdef" });
+  const out = join(dir, "dist", "site");
+  if (process.env.BOUNDARY_TOLD || !existsSync(out)) console.log("EXPORT said: " + wrote.replace(/\x1b\[[0-9;]*m/g, "") + "\nand wrote: " + (existsSync(out) ? readdirSync(out).join(" ") : "nothing"));
+  expect(existsSync(out)).toBe(true);
+  // (a page written again on a clock is not a file: export says so and leaves it out - so the same two trees
+  // stand in pages without `revalidate`)
+  expect(wrote).toMatch(/\/s-heavy\s+skipped/);
+  expect(existsSync(join(out, "s-heavy"))).toBe(false);
+  const types: Record<string, string> = { html: "text/html; charset=utf-8", js: "text/javascript", css: "text/css", json: "application/json", svg: "image/svg+xml" };
+  const files = createServer((req, res) => {
+    const path = decodeURIComponent(new URL(req.url!, "http://x").pathname);
+    const tries = [path, path + ".html", join(path, "index.html")].map((p) => join(out, p));
+    const file = path.includes("..") ? undefined : tries.find((f) => existsSync(f) && statSync(f).isFile());
+    if (!file) return void res.writeHead(404).end("no such file");
+    res.writeHead(200, { "content-type": types[file.split(".").pop()!] ?? "application/octet-stream" }).end(readFileSync(file));
+  });
+  await new Promise<void>((done) => files.listen(port + 30, "127.0.0.1", done));
+  try {
+    const still = `http://127.0.0.1:${port + 30}`;
+    for (const [name, clicks] of [["heavy", heavyClicks], ["cached", [".counter.C", ".counter.C"]]] as const) {
+      const exported = await (await fetch(`${still}/s-${name}-still`)).text();
+      const served = await (await fetch(`${base}/s-${name}-still`)).text();
+      if (name === "heavy") holdsBoth(exported);
+      // the same document but the render's token and the nonce (a file has none: no script of it carries one)
+      expect(exported).not.toContain(" nonce=");
+      expect(butToken(exported), name).toBe(butToken(served));
+      // (against the same tree hydrated whole by React from the same files: the export left its own build of
+      // the scripts in public/assets, under the server that is still running - "borgo start rebuilds it")
+      const react = await visit(page, `${still}/r-${name}`, [...clicks]);
+      const file = await visit(page, `${still}/s-${name}-still`, [...clicks]);
+      expect(file.errors, name).toEqual([]);
+      expect(file.log, name).toEqual(react.log);
+      expect(file.page, name).toBe(react.page);
+      expect(file.log.length, name).toBeGreaterThan(0);
+    }
+  } finally {
+    await new Promise((done) => files.close(done));
+  }
 });
