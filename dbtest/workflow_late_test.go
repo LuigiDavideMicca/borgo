@@ -418,7 +418,10 @@ func TestARolledBackEnqueueCostsNothingAfter(t *testing.T) {
 	time.Sleep(4 * time.Second)
 	x1 := xacts()
 	t.Logf("transactions in 4 s: %d idle, %d after 50 enqueues rolled back", base1-base0, x1-x0)
-	if x1-x0 > base1-base0+10 {
+	// the counts are sent late, and a connection of the pool sends with its
+	// next statement what the lines above did on it: tens, where the list of
+	// remembered ids made hundreds (231 here, four looks a second for each)
+	if x1-x0 > base1-base0+60 {
 		t.Errorf("%d transactions in 4 s after 50 enqueues were rolled back, %d on the idle table: they are looked for", x1-x0, base1-base0)
 	}
 }

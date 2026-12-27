@@ -311,13 +311,18 @@ func (q *Queue) settleWaiting(ctx context.Context, until time.Time) {
 				stop(id-1, true)
 				return
 			}
-			moved++
 			s, err := q.settle(ctx, q.sq, id)
 			if err != nil {
 				if ctx.Err() == nil {
 					q.Logf("borgo jobs: settle job %d: %v", id, err)
 				}
 				continue
+			}
+			// counted when it did move: a row 1.x left waiting in a state
+			// that is not ready is asked of at every round and never moves,
+			// and must not keep the passes going
+			if s.released || s.died {
+				moved++
 			}
 			if s.died && s.awaited {
 				q.settleAfter(ctx, q.sq, id, until)
@@ -346,6 +351,11 @@ func (q *Queue) rewait(ctx context.Context, kind string) {
 		return
 	}
 	if len(ids) > 0 {
-		q.owe()
+		// they wait again, and the pass that looks at them begins at the oldest
+		from := ids[0]
+		for _, id := range ids {
+			from = min(from, id)
+		}
+		q.oweFrom(from - 1)
 	}
 }
