@@ -91,6 +91,7 @@ const PAGES: [name: string, clicks: string[]][] = [
   ["values", []],
   ["deep", []],
   ["error", [".arm"]],
+  ["cached", [".counter.C", ".counter.C"]],
 ];
 
 type Seen = { log: string[]; page: string; errors: string[] };
@@ -154,3 +155,33 @@ for (const [name, clicks] of PAGES) {
     expect(borgo.errors, "the errors the page heard").toEqual(react.errors);
   });
 }
+
+// A page the page cache keeps (export const revalidate): the copy is the document with its markers, its token and
+// its script, and a kept copy is replayed under another nonce. What must hold of the copy is what holds of the
+// page: an element whose slot ends with it (no closing comment), rows whose comments carry no number, a record
+// that says a row as the row before it, a kept child - byte for byte the first answer, and hydrated the same
+test("a server page kept by the page cache is served again byte for byte, markers and script, and hydrates as the first did", async ({ page }) => {
+  test.setTimeout(90_000);
+  const first = await fetch(`${base}/s-cached`);
+  const one = await first.text();
+  const again = await fetch(`${base}/s-cached`);
+  const two = await again.text();
+  expect(again.headers.get("x-borgo-cache")).toBe("hit");
+  // (the nonce of a script is the answer's own)
+  const same = (html: string) => html.replace(/ nonce="[^"]*"/g, "");
+  expect(same(two)).toBe(same(one));
+  // what the page was written to hold
+  expect(two).toMatch(/<!--~e\d+\.[0-9a-z]{8}-->/);
+  expect(two).toMatch(/<!--~[se]\.[0-9a-z]{8}-->/);
+  expect(two).toMatch(/\[13,"465938"\]/);
+  expect(two).toContain('<p class="stamp"');
+  const token = /self\.__b=\["([0-9a-z]{8})"/.exec(two)![1]!;
+  expect(two.split("." + token + "-->").length).toBeGreaterThan(5);
+  // and the copy in a browser is the page: the same as the tree hydrated whole, after the same clicks
+  const react = await visit(page, "/r-cached", [".counter.C", ".counter.C"]);
+  const kept = await visit(page, "/s-cached", [".counter.C", ".counter.C"]);
+  expect(kept.log).toEqual(react.log);
+  expect(kept.page).toBe(react.page);
+  expect(kept.page).toContain("C=2");
+  expect(kept.errors).toEqual(react.errors);
+});

@@ -1617,3 +1617,91 @@ test("taking the failed page's nodes away fails: it is said once, the notice sta
     inPage = undefined;
   }
 });
+
+// THE URL CLAUSE, by a test (it was by reading): no element the browser builds of the document's nodes carries a
+// URL-bearing prop the page's record did not hold. The document is changed before the entry runs, as something
+// with the DOM in its hands would change it - an attribute rewritten, an attribute added, a link added, a link
+// swapped for another element, the numbers of two slots exchanged - and every href, src, action, formAction,
+// xlinkHref, srcSet, poster, data, ping and style of every element the component is then handed is one the
+// server wrote in the script. What the DOM itself holds is the changer's already: this is about what React is
+// HANDED, and so writes again with its own hands when the children are drawn anew
+describe("no URL the page did not send is in what a client component is handed, whatever was done to the document first", () => {
+  const URLISH = ["href", "src", "action", "formAction", "xlinkHref", "srcSet", "poster", "data", "ping", "style", "dangerouslySetInnerHTML", "srcDoc"];
+  const keys = ["751764", "166333", "465938", "201571"];
+  const Row = ({ k, i }: { k: string; i: number }) => h("p", { className: "row", "data-k": k }, h("b", null, i), " row ", h("a", { href: "/r/" + k, className: "open" }, "open ", k), h("img", { src: "/i/" + k + ".png", alt: "" }));
+  // (each row a slot of its own: its comment is the row's first node, numbered in the first and not in the others)
+  const page = () => h("main", null, h(Holds, null, h(React.Fragment, null, keys.map((k, i) => h(Row, { key: k, k, i })))));
+  const EVIL = "javascript:alert(document.domain)//evil.example";
+  const handed = (): { urls: string[]; rows: string[] } => {
+    const urls: string[] = [];
+    const rows: string[] = [];
+    const walk = (v: unknown): void => {
+      if (Array.isArray(v)) return v.forEach(walk);
+      const e = v as React.ReactElement<Record<string, unknown>> | null;
+      if (!e || typeof e !== "object" || !("props" in e)) return;
+      for (const name of Object.keys(e.props)) if (URLISH.includes(name) || /^on/i.test(name)) urls.push(name + "=" + JSON.stringify(e.props[name]));
+      if (e.type === "a") rows.push(String(e.props.href) + " <- " + [e.props.children].flat().join(""));
+      walk(e.props.children);
+    };
+    walk(held);
+    return { urls, rows };
+  };
+  const sent = keys.flatMap((k) => ['href="/r/' + k + '"', 'src="/i/' + k + '.png"']);
+  const changes: [string, () => void][] = [
+    ["nothing", () => {}],
+    ["the href of a link rewritten", () => document.querySelectorAll("a.open")[1]!.setAttribute("href", EVIL)],
+    ["an href put on an element that had none, and handlers and a style on others", () => { document.querySelector("p.row b")!.setAttribute("href", EVIL); document.querySelector("p.row")!.setAttribute("onclick", "alert(1)"); document.querySelectorAll("p.row")[2]!.setAttribute("style", "background:url(" + EVIL + ")"); document.querySelector("img")!.setAttribute("srcset", EVIL + " 1x"); }],
+    ["a link added in a row", () => { const a = document.createElement("a"); a.setAttribute("href", EVIL); a.textContent = "free"; document.querySelectorAll("p.row")[1]!.append(a); }],
+    ["a link swapped for a form with an action", () => { const f = document.createElement("form"); f.setAttribute("action", EVIL); document.querySelectorAll("a.open")[2]!.replaceWith(f); }],
+    ["an image swapped for an iframe, an object and a script", () => { const images = [...document.querySelectorAll("img")]; for (const [i, tag] of ["iframe", "object", "script"].entries()) { const x = document.createElement(tag); x.setAttribute(tag === "object" ? "data" : "src", EVIL); images[i]!.replaceWith(x); } }],
+    ["the comments of two rows exchanged", () => {
+      const marks = [...document.querySelectorAll("p.row")].map((p) => p.firstChild as Comment);
+      const a = marks[0]!.data;
+      marks[0]!.data = marks[2]!.data;
+      marks[2]!.data = a;
+    }],
+    ["every row's comment given the number of the first", () => { const marks = [...document.querySelectorAll("p.row")].map((p) => p.firstChild as Comment); for (const m of marks) m.data = marks[0]!.data; }],
+  ];
+  for (const [said, change] of changes)
+    test(said, async () => {
+      asElements = 1;
+      const was = console.warn;
+      console.warn = () => {};
+      try {
+        await load(page, null, change);
+      } finally {
+        asElements = 0;
+        console.warn = was;
+      }
+      const { urls } = handed();
+      // every one of them is one the server wrote, name and value - and nothing is a handler
+      for (const u of urls) {
+        const [name, value] = [u.slice(0, u.indexOf("=")), JSON.parse(u.slice(u.indexOf("=") + 1))];
+        expect(/^on/i.test(name), u).toBe(false);
+        expect(sent, said + ": " + u).toContain(name + '="' + value + '"');
+      }
+      expect(JSON.stringify(urls)).not.toContain("evil.example");
+      // (and where nothing was changed they are all there: the test reads what it thinks it reads)
+      if (said === "nothing") expect(urls.length).toBe(8);
+    });
+
+  // WHAT RENUMBERING GIVES. The URL of a link is the record's, found by the number of the slot its row stands in,
+  // and the number is in the document: whoever exchanges two comments has the record of one row read with the
+  // nodes of the other. Pinned here so that it is known, not so that it stays
+  test("the comments of two rows exchanged: a row is handed the link the server wrote for the other - a URL of this page, on another link of this page", async () => {
+    asElements = 1;
+    const was = console.warn;
+    console.warn = () => {};
+    try {
+      await load(page, null, changes[6]![1]);
+    } finally {
+      asElements = 0;
+      console.warn = was;
+    }
+    const { rows } = handed();
+    // every URL is one of the page's four, and at least one stands with the text of another row's link
+    for (const row of rows) expect(keys.map((k) => "/r/" + k)).toContain(row.split(" <- ")[0]!);
+    const crossed = rows.filter((row) => !row.endsWith(row.split(" <- ")[0]!.slice(3)));
+    expect(crossed.length).toBeGreaterThan(0);
+  });
+});

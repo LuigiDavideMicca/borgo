@@ -1,9 +1,39 @@
 // The pages' trees, written once: pages/s-<name>.tsx renders one as a server page (hydrate = false, the client
 // components of components/kit.tsx its boundaries), pages/r-<name>.tsx as a page that hydrates whole - one React
 // tree, which is what the first is compared with.
+import { useId } from "react";
 import { Bomb, Census, CloneDeep, Counter, Deep, Twice, Wrap } from "../components/kit";
 
+// (a server component that calls a hook: what it draws is kept - markup the browser places and does not read)
+function Stamp() {
+  const id = useId();
+  return (
+    <p className="stamp" data-hooked={id.length > 0}>
+      kept <b>markup</b>
+    </p>
+  );
+}
+const ROWS = ["751764", "166333", "465938", "201571", "888640"];
+
 export const trees = {
+  // what a kept copy of a page must hold to be the page again: an element around the children (its slot ends
+  // with it), rows whose comments carry no number and whose record says each as the row before it, a kept
+  // child, a client component among them
+  cached: () => (
+    <main>
+      <Wrap>
+        <section className="around">
+          <Stamp />
+          <Counter name="C" />
+        </section>
+        {ROWS.map((k, i) => (
+          <p key={k} className="row">
+            <b>{i}</b> row <a href={"/r/" + k}>open {k}</a>
+          </p>
+        ))}
+      </Wrap>
+    </main>
+  ),
   count: () => (
     <main>
       <Wrap>

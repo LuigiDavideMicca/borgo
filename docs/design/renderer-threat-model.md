@@ -416,10 +416,53 @@ a marker with the token whose number names a record of the page's script, and
 of the entry's own table (tests "a forged pair of markers…", "a record that
 names what the table does not hold…"). *No handler* — no path from a node or a
 record to a function (records are JSON). *No URL-bearing attribute the page
-did not send* — by reading, not by a test of its own: `href`, `src`, `action`
-come only from the sidecar; paired with the wrong slot's nodes of the same
-shape, a URL the server wrote for one `<a>` of the page can stand on another
-`<a>` of the page. It cannot be a URL the page did not send.
+did not send* — by a test (`boundaries-dom.test.ts`, "no URL the page did not
+send is in what a client component is handed, whatever was done to the
+document first"): the document is changed before the entry runs — an `href`
+rewritten, an `href`, a handler, a `style` and a `srcset` added, a link added,
+a link swapped for a form with an `action`, images swapped for an `iframe`, an
+`object` and a `script`, the comments of rows exchanged or all given one
+number — and every `href`, `src`, `action`, `formAction`, `style`, `srcSet`,
+`data`, `poster`, `ping`, `srcDoc`, `dangerouslySetInnerHTML` and `on*` of
+every element the component is then handed is one the record held, name and
+value. They come only from the record; a node gives a tag, the listed
+attributes and its texts.
+
+**What renumbering gives, plainly.** The same test pins it: with the comments
+of two rows exchanged, the link the server wrote for one row is handed with
+the *text* of another row's link (`/r/751764` under "open 465938"). So is it
+with no renumbering at all: a text is the node's by design (that is what keeps
+the page's text out of the script), and whoever can move a comment can move
+the text. What it takes: writing to the DOM before the entry runs, which is a
+script running in the page or an extension — raw HTML in data cannot do it,
+since a marker needs the render's token and a comment without it is the
+app's own. What it gains over what that position has already: nothing new. It
+is not open-redirect class — the URL is one this page's server wrote, never
+one of the attacker's choosing — and as phishing ("Cancel" over the URL of
+"Delete") it is something that position does directly, on any page, by
+setting `textContent`. What is particular to borgo is only that React then
+draws the mispaired link again with its own hands when the children are drawn
+anew; under React the same position rewrites the DOM after every render.
+**Can the record bind a URL to its slot cheaply? No, and it would not help.**
+The slot's number is the binding and it is in the document; a second binding
+(a digest of the row's text beside the URL) would cost bytes on every link and
+stop only an attacker who cannot also change the record — and one who scripts
+the page changes `self.__b` before the entry reads it. The complete fix is to
+write every text in the record, which is the page twice. Left as it is.
+
+**Unbalanced raw HTML (S4-6, run in Chromium).** The closing comment carries
+no token. Raw HTML of the app that holds its text, and the text of opening
+markers without this render's token, inside an element of its own: closes and
+opens nothing (page `raw-stray-markers`, equal to React). Raw HTML with an end
+tag too many (`<b>x</b></div>…` in a `dangerouslySetInnerHTML`) was run with
+and without the closing marker's text after it: the outcome is the same, so
+the token on the closer would change nothing there. What breaks that page is
+the end tag itself — the parser closes an ancestor, and the rest of the page
+stands outside its element. React notices the mismatch and draws the page
+anew from its components; borgo has no server component in the browser to
+draw from, keeps the server's nodes where the parser put them, and the client
+components that stood after the raw HTML are not found. A difference from
+React, for a document that is not what the server meant: named, not fixed.
 
 **A cached page's token is public (B4-6).** Whoever can write markup into a
 slot that is re-drawn (raw HTML of the app's own, `dangerouslySetInnerHTML`)
