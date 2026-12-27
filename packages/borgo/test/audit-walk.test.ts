@@ -117,8 +117,9 @@ describe("R4-2: a NUL does not make a file unread", () => {
     });
     const r = await outside(app);
     expect(r.secrets).toEqual(["secrets/env-present staging.env", "secrets/token-in-file fake.png", "secrets/token-in-file notes.txt", "secrets/token-in-file staging.env"]);
-    expect(r.standing.join("\n")).toContain("logo.png");
-    expect(r.asked.join("\n")).not.toContain("logo.png");
+    // counted in the text, by its path in the JSON, and not a failure
+    expect(r.report.notRead).toEqual([{ path: "logo.png", reason: expect.stringContaining("by name and by first bytes alike"), asked: false, folder: false }]);
+    expect(r.standing.join("\n")).toContain("1 entry of the folder not read");
   });
 });
 

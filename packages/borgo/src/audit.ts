@@ -110,6 +110,8 @@ export type AuditEnv = {
   readUserFile: (path: string) => string | null;
   // the files met that are larger than this reads, by path
   tooLarge?: () => string[];
+  // files of settings that hold NULs or a mark of UTF-16 and lines of plain bytes too: read as bytes
+  unsure?: () => string[];
   // from outside: the regular files met that have more than one name (hard links), which were not read
   secondNames?: () => string[];
   // the first bytes of a file of the app
@@ -117,8 +119,8 @@ export type AuditEnv = {
   // "head": a listed path of which only the start is wanted - nothing is said of it here, the read of the whole says it
   readBytes: (path: string, max: number, listed?: boolean | "head") => Uint8Array | null;
   // from outside: what of the folder was not read, each with its reason - asked: it fails the run
-  skip?: (path: string, reason: string, asked?: boolean) => void;
-  skipped?: () => { path: string; reason: string; asked: boolean }[];
+  skip?: (path: string, reason: string, asked?: boolean, folder?: boolean) => void;
+  skipped?: () => NotRead[];
   exists: (path: string) => boolean;
   // every file under dir, as paths from dir, up to max of them
   listTree: (dir: string, max: number) => string[];
@@ -157,33 +159,71 @@ const SNIFFED = 1024 * 1024;
 const TRACKED_MS = 20_000;
 const HITS_PER_FILE = 5;
 
-// Text written two bytes a character, which an editor of Windows saves and a
-// search for ASCII never finds: "le" or "be", by its mark or, with none, by
-// the zero in every other place
-function utf16Kind(bytes: Uint8Array): "le" | "be" | null {
-  if (bytes.length >= 2 && bytes[0] === 0xff && bytes[1] === 0xfe) return "le";
-  if (bytes.length >= 2 && bytes[0] === 0xfe && bytes[1] === 0xff) return "be";
-  const n = Math.min(bytes.length, 512) & ~1;
-  if (n < 8) return null;
+// THE FIRST BYTES OF A FILE NEVER DECIDE ALONE HOW IT IS READ. A mark of UTF-16 over plain
+// ASCII, or zeros in every other place at the top, made a file "two bytes a character": its
+// tokens were decoded into nothing and the run was ok - while bun loaded the same file and a
+// shell ran it. So a search reads every file as the bytes it is, always, and where there is
+// any sign of two bytes a character - a mark, or one NUL anywhere - reads it also as UTF-16 of
+// each order and with its NULs taken out. Whatever any reading holds is found.
+const utf16Mark = (bytes: Uint8Array): "le" | "be" | null => (bytes.length < 2 ? null : bytes[0] === 0xff && bytes[1] === 0xfe ? "le" : bytes[0] === 0xfe && bytes[1] === 0xff ? "be" : null);
+
+/**
+ * Every way the bytes of a file may be text, each as bytes a search for ASCII
+ * can read: the bytes as they are, first and always; then, only for a file
+ * with a mark of UTF-16 or a NUL in it, its UTF-16 reading in each order (one
+ * byte in front of such text makes it the other order's) and the bytes with
+ * the mark and the NULs taken out.
+ */
+export function readings(bytes: Uint8Array): Uint8Array[] {
+  const buffer = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.length);
+  const mark = utf16Mark(buffer) !== null;
+  if (!mark && !buffer.includes(0)) return [bytes];
+  const pairs = Buffer.from(buffer.subarray(0, buffer.length & ~1));
+  const le = Buffer.from(pairs.toString("utf16le"), "utf8");
+  const be = Buffer.from(Buffer.from(pairs).swap16().toString("utf16le"), "utf8");
+  const bare = (mark ? buffer.subarray(2) : buffer).filter((byte) => byte !== 0);
+  return [bytes, le, be, bare];
+}
+
+/**
+ * The one text of a file, for a reader that needs one, and whether that could
+ * be told. No NUL: UTF-8 (a mark of either kind in front is not part of the
+ * text). NULs, and nowhere three bytes of plain ASCII in a row: UTF-16 of the
+ * order its mark or its NULs say - text two bytes a character has a NUL or a
+ * byte that is no ASCII between any two of them. Anything else cannot be told:
+ * the text is then every reading of the bytes, one after the other (so that a
+ * line or a value any of them holds is met), and `unsure` says so.
+ */
+export function decodeChecked(bytes: Uint8Array): { text: string; unsure: boolean } {
+  const buffer = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.length);
+  const mark = utf16Mark(buffer);
+  const plain = (from: Uint8Array) => {
+    const text = Buffer.from(from.buffer, from.byteOffset, from.length).toString("utf8");
+    return text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
+  };
+  if (!buffer.includes(0)) return { text: plain(mark ? buffer.subarray(2) : buffer), unsure: false };
+  let run = 0;
   let even = 0;
   let odd = 0;
-  for (let i = 0; i < n; i++) if (bytes[i] === 0) i % 2 ? odd++ : even++;
-  if (odd >= n * 0.4 && even === 0) return "le";
-  if (even >= n * 0.4 && odd === 0) return "be";
-  return null;
+  let mixed = false;
+  for (let i = mark ? 2 : 0; i < buffer.length; i++) {
+    const byte = buffer[i]!;
+    if (byte === 0) i % 2 ? odd++ : even++;
+    run = byte >= 0x20 && byte < 0x7f ? run + 1 : 0;
+    if (run >= 3) {
+      mixed = true;
+      break;
+    }
+  }
+  if (mixed) return { text: readings(bytes).map(plain).join("\n"), unsure: true };
+  const body = Buffer.from(buffer.subarray(0, buffer.length & ~1));
+  const text = ((mark ?? (odd >= even ? "le" : "be")) === "be" ? body.swap16() : body).toString("utf16le");
+  return { text: text.charCodeAt(0) === 0xfeff ? text.slice(1) : text, unsure: false };
 }
 
 /** The text of a file: UTF-8, with or without its mark, or UTF-16 of either order. */
 export function decodeText(bytes: Uint8Array): string {
-  const buffer = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.length);
-  const kind = utf16Kind(buffer);
-  if (kind !== null) {
-    const body = Buffer.from(buffer.subarray(0, buffer.length & ~1));
-    const text = (kind === "be" ? body.swap16() : body).toString("utf16le");
-    return text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
-  }
-  const text = buffer.toString("utf8");
-  return text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
+  return decodeChecked(bytes).text;
 }
 
 /** own: started inside the folder, one's own project. untrusted: the folder was named from another one. */
@@ -245,6 +285,13 @@ export const realAuditEnv = (root: string = process.cwd(), options: { trust?: Tr
   };
   const escaped = new Set<string>();
   const large = new Set<string>();
+  // files of settings whose encoding could not be told: read as their bytes, and said
+  const unsure = new Set<string>();
+  const told = (path: string, bytes: Uint8Array): string => {
+    const read = decodeChecked(bytes);
+    if (read.unsure) unsure.add(path.replaceAll("\\", "/"));
+    return read.text;
+  };
   // From outside, a regular file with more than one name: a hard link shows the content of
   // a file that may be anywhere on the volume, and nothing tells it from the folder's own
   const twice = new Set<string>();
@@ -330,11 +377,11 @@ export const realAuditEnv = (root: string = process.cwd(), options: { trust?: Tr
   // one of the few things never read (asked: false) - it makes the run not ok. A skip that
   // does not come here is a way for a folder to end on "ok" with its secrets unread.
   // In one's own project nothing comes here: git says what the files are.
-  const unread = new Map<string, { reason: string; asked: boolean }>();
-  const skip = (path: string, reason: string, asked = true) => {
+  const unread = new Map<string, { reason: string; asked: boolean; folder: boolean }>();
+  const skip = (path: string, reason: string, asked = true, folder = false) => {
     if (trust !== "untrusted") return;
     const key = windows ? path.replaceAll("\\", "/") : path;
-    if (!unread.has(key)) unread.set(key, { reason, asked });
+    if (!unread.has(key)) unread.set(key, { reason, asked, folder });
   };
   // From outside, in place of git's list: every regular file of the folder, by a walk that
   // follows no link. Left out by name are only what is installed (node_modules) and the
@@ -353,14 +400,14 @@ export const realAuditEnv = (root: string = process.cwd(), options: { trust?: Tr
       const here = prefix === "" ? "." : prefix.slice(0, -1);
       if (depth > 40 || ++folders > 50_000) {
         more = true;
-        skip(here, "a folder past the bound of the walk (40 levels, 50,000 folders): not listed");
+        skip(here, "a folder past the bound of the walk (40 levels, 50,000 folders): not listed", true, true);
         return;
       }
       let entries: Dirent[];
       try {
         entries = fs.readdirSync(at);
       } catch {
-        skip(here, "a folder that could not be listed");
+        skip(here, "a folder that could not be listed", true, true);
         return;
       }
       for (const entry of entries.sort((a, b) => (a.name < b.name ? -1 : 1))) {
@@ -369,7 +416,7 @@ export const realAuditEnv = (root: string = process.cwd(), options: { trust?: Tr
         const full = join(at, entry.name);
         if (entry.isSymbolicLink() || isLinkAt(full)) skip(path, "a link: not followed, and what it names is not this folder's");
         else if (entry.isDirectory()) {
-          if (NEVER_READ.test(entry.name)) skip(path, entry.name === "node_modules" ? "installed packages (node_modules): never read" : "the history of a version control system: never read", false);
+          if (NEVER_READ.test(entry.name)) skip(path, entry.name === "node_modules" ? "installed packages (node_modules): never read" : "the history of a version control system: never read", false, true);
           else walk(full, `${path}/`, depth + 1);
         } else if (entry.isFile()) {
           if (files.length >= max) more = true;
@@ -403,7 +450,7 @@ export const realAuditEnv = (root: string = process.cwd(), options: { trust?: Tr
           large.add(path.replaceAll("\\", "/"));
           return null;
         }
-        return decodeText(fs.readFileSync(full));
+        return told(path, fs.readFileSync(full));
       } catch {
         return null;
       }
@@ -427,11 +474,11 @@ export const realAuditEnv = (root: string = process.cwd(), options: { trust?: Tr
           if (!("full" in walked) || walked.nlink > 1) return null;
           const held = names.lstatSync(walked.full);
           if (!held.isFile() || held.size > MAX_ASSET) return null;
-          return decodeText((within ? fs.readFileSync : readFileSync)(walked.full));
+          return told(path, (within ? fs.readFileSync : readFileSync)(walked.full));
         }
         const stat = statSync(full);
         if (!stat.isFile() || stat.size > MAX_ASSET) return null;
-        return decodeText(readFileSync(full));
+        return told(path, readFileSync(full));
       } catch {
         return null;
       }
@@ -560,6 +607,7 @@ export const realAuditEnv = (root: string = process.cwd(), options: { trust?: Tr
     today: () => new Date().toISOString().slice(0, 10),
     outside: () => [...escaped],
     tooLarge: () => [...large],
+    unsure: () => [...unsure],
     secondNames: () => [...twice],
     skip,
     skipped: () => [...unread].map(([path, held]) => ({ path, ...held })),
@@ -653,7 +701,9 @@ const list = (v: unknown): unknown[] => (Array.isArray(v) ? v : v === undefined 
 
 function composeDoc(text: string): Dict | null {
   try {
-    return dict(Bun.YAML.parse(text));
+    const value: unknown = Bun.YAML.parse(text);
+    // a file of comments, or an empty one, parses: it says nothing
+    return value === null || value === undefined ? {} : dict(value);
   } catch {
     return null;
   }
@@ -980,8 +1030,13 @@ function sources(env: AuditEnv, extra: string[], notChecked: NotChecked[]): { al
     seen.add(file);
     const text = env.readFile(file);
     const doc = text === null || text.length > MAX_TEXT ? null : composeDoc(text);
+    if (text !== null && text.length <= MAX_TEXT && doc === null) {
+      // there, and not read: its ports, its environment and the files it names were not looked at
+      notChecked.push({ group: "config", asked: true, what: `the compose file ${safe(file)}`, why: "it does not parse as YAML: nothing of it was read - not what it publishes, not the environment it gives" });
+      continue;
+    }
     if (text === null || doc === null) {
-      notChecked.push({ group: "config", what: `the compose file ${safe(file)}`, why: "not read: it is not there, is larger than this reads, or does not parse as YAML" });
+      notChecked.push({ group: "config", what: `the compose file ${safe(file)}`, why: "not read: it is not there, or is larger than this reads" });
       continue;
     }
     composes.push({ file, text });
@@ -1378,7 +1433,7 @@ function cspChecks(env: AuditEnv, all: Source[], notChecked: NotChecked[]): Find
         if (said.length) out.push(finding("csp/package-origins", `the package ${safe(name, 60)} adds to the policy of its pages: ${said.join("; ")}`, "nothing to fix if these are the origins you accepted: borgo packages says when they change", { file: "packages.lock.json" }));
       }
     } catch {
-      notChecked.push({ group: "csp", what: "the origins packages add (packages.lock.json)", why: "the file does not parse as JSON" });
+      notChecked.push({ group: "csp", asked: true, what: "the origins packages add (packages.lock.json)", why: "the file does not parse as JSON" });
     }
   }
   return out;
@@ -1491,7 +1546,8 @@ function mixed(body: string): boolean {
   for (let i = 1; i < letters.length; i++) if (kind(letters[i]!) !== kind(letters[i - 1]!)) changes++;
   return letters.length >= 32 && changes >= 0.4 * (letters.length - 1);
 }
-type Around = { before: string; line: string; file: string };
+// after: what follows the match, the first 700 characters of it
+type Around = { before: string; line: string; file: string; after: string };
 const written = (m: RegExpExecArray, at: Around) => !/[.\/#]$/.test(at.before) && !/^(?:\.[A-Za-z]|\/)/.test(at.line.slice(at.before.length + m[0].length));
 
 // A Google key the browser is given on purpose, and only that: the apiKey of
@@ -1552,27 +1608,40 @@ const TOKEN_SHAPES: [string, RegExp, ShapeAlso?][] = [
   ["an Azure storage account key", /AccountKey=[A-Za-z0-9+/]{86,88}={0,2}/],
   [WEB_KIND, WEB_URL, (m) => m[2]!.length >= 8 && m[2] !== m[1] && !/[$<>{}*%]/.test(m[2]!) && !isPlaceholder(m[2]!) && !(LOOPBACK_HOST.test(m[3]!.toLowerCase()) && (DEV_PASSWORD.test(m[2]!) || m[2]!.toLowerCase().includes(m[1]!.toLowerCase())))],
   // the account's name opens nothing alone: it is one with the thirty-two of its token on its line or the next
-  ["a Twilio account SID with its auth token", /(?<![A-Za-z0-9])AC[0-9a-f]{32}(?![A-Za-z0-9])[^\n]*\n?[^\n]*?(?<![A-Za-z0-9])[0-9a-f]{32}(?![A-Za-z0-9])/],
+  // the SID is the shape; the token beside it - later on its line or on the next, within 300 characters of each - is
+  // looked for in what follows the one SID. As one pattern with two open runs it was cubic on a line of SIDs
+  ["a Twilio account SID with its auth token", /(?<![A-Za-z0-9])AC[0-9a-f]{32}(?![A-Za-z0-9])/, (_m, at) => /(?<![A-Za-z0-9])[0-9a-f]{32}(?![A-Za-z0-9])/.test(at.after.split("\n", 2).map((line) => line.slice(0, 300)).join("\n"))],
   ["a Mailgun key", /(?<![A-Za-z0-9_-])key-[0-9a-f]{32}(?![A-Za-z0-9])/, written],
 ];
 
 const EVERY_SHAPE = TOKEN_SHAPES.map(([kind, shape, also]) => [kind, new RegExp(shape.source, shape.flags.includes("g") ? shape.flags : `${shape.flags}g`), also] as const);
+
+/** Every shape a file is searched for, as it is run: for the test that times each on hostile lines. */
+export const tokenShapes = (): readonly (readonly [kind: string, shape: RegExp])[] => EVERY_SHAPE.map(([kind, shape]) => [kind, shape] as const);
+/** The search itself, as a file's bytes meet it - every shape with what else it asks: for the same test. */
+export const tokenIn = (bytes: Uint8Array): { kind: string; line: number } | null => tokenShape(bytes);
 
 // The first thing in these bytes that reads as a token: the kind and the line.
 // Every match of a shape is tried, in order, until one is a token: a first one
 // that is an example or a class of a stylesheet does not hide the next. file is
 // the whole text the bytes are a part of, in lower case, for the shapes that
 // mean something only by what the file speaks of
-function tokenShape(bytes: Uint8Array, file?: string): { kind: string; line: number } | null {
+const OUT_OF_TIME = Symbol("out of time");
+// expired: the clock of the run, looked at between one shape and the next and every few
+// candidates of one - a file must not hold a run past its bound. Thrown: OUT_OF_TIME
+function tokenShape(bytes: Uint8Array, file?: string, expired?: () => boolean): { kind: string; line: number } | null {
   const text = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.length).toString("latin1");
   const whole = file ?? text.toLowerCase();
   for (const [kind, shape, also] of EVERY_SHAPE) {
+    if (expired?.()) throw OUT_OF_TIME;
+    let tried = 0;
     for (const m of text.matchAll(shape)) {
+      if (expired !== undefined && (++tried & 63) === 0 && expired()) throw OUT_OF_TIME;
       const start = text.lastIndexOf("\n", m.index - 1) + 1;
       const end = text.indexOf("\n", m.index);
       const line = text.slice(start, end < 0 ? text.length : end);
       if (kind !== DB_KIND && kind !== WEB_KIND && kind !== GITHUB_ISSUED && madeUp(m[0])) continue;
-      if (also && !also(m, { before: text.slice(start, m.index), line, file: whole })) continue;
+      if (also && !also(m, { before: text.slice(start, m.index), line, file: whole, after: text.slice(m.index + m[0].length, m.index + m[0].length + 700) })) continue;
       return { kind, line: text.slice(0, m.index).split("\n").length };
     }
   }
@@ -1708,6 +1777,7 @@ function secretChecks(env: AuditEnv, all: Source[], notChecked: NotChecked[]): F
   if (tracked.length > MAX_TRACKED) notChecked.push({ group: "secrets", what: "the files git tracks", why: `${tracked.length} files are tracked: the first ${MAX_TRACKED} were read, and the other ${tracked.length - MAX_TRACKED} were not` });
   const now = env.now ?? (() => performance.now());
   const started = now();
+  const expired = () => now() - started > TRACKED_MS;
   const links: string[] = [];
   const cut: string[] = [];
   const named = (paths: string[]) => `${paths.slice(0, 5).join(", ")}${paths.length > 5 ? ` and ${paths.length - 5} more` : ""}`;
@@ -1731,10 +1801,12 @@ function secretChecks(env: AuditEnv, all: Source[], notChecked: NotChecked[]): F
       // lower certainty: the file is here, and whether it is in the history is not known
       if (reason === "an environment file") {
         const text = env.isLink?.(path, true) ? null : env.readBytes(path, SNIFFED, "head");
-        const body = text === null ? "" : decodeText(text);
-        const secret = body.split(/\r?\n/).some((line) => {
+        const secret = (text === null ? [] : readings(text)).some((reading) => {
+          const body = Buffer.from(reading).toString("utf8");
+          return body.split(/\r?\n/).some((line) => {
           const set = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*["']?([^"'\s#]*)/.exec(line);
           return set !== null && ((SECRET_NAME.test(set[1]!) && !/PUBLIC/i.test(set[1]!) && literalSecret(set[2]!)) || tokenShape(Buffer.from(set[2]!, "latin1"), body.toLowerCase()) !== null);
+          });
         });
         if (secret) out.push(finding("secrets/env-present", `an environment file with values that read as secrets is present in the folder; whether git tracks it was not checked: if it does, what it holds is in every clone and stays in the history`, `inside the project: git rm --cached ${shown} if it is tracked, add it to .gitignore, and rotate what it held`, { file: shown, evidence: { said: `env-present ${createHash("sha256").update(text ?? new Uint8Array()).digest("hex")}` } }));
       } else if (reason !== null && !/git's own|the build's/.test(reason) && reason !== "a database file") {
@@ -1769,30 +1841,35 @@ function secretChecks(env: AuditEnv, all: Source[], notChecked: NotChecked[]): F
     opened++;
     if (head.length === 0) continue;
     if (!there && head.length >= SNIFFED) cut.push(shown);
-    // two bytes a character: read as the text it is, or no shape below is ever found in it
-    const bytes = utf16Kind(head) ? new Uint8Array(Buffer.from(decodeText(head), "utf8")) : head;
+    // every reading of the file (see readings): what any of them holds is found, once
+    const fix = "take it out of the file and out of the history, and rotate it: a secret that was pushed is published";
+    const hits: Finding[] = [];
+    const seenHits = new Set<string>();
+    const seenNames = new Set<string>();
+    let more = 0;
+    let timeUp = false;
+    try {
+    for (const bytes of readings(head)) {
     const whole = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.length).toString("latin1").toLowerCase();
-    const sniff = (_name: string, part: Uint8Array) => tokenShape(part, whole);
+    const sniff = (_name: string, part: Uint8Array) => tokenShape(part, whole, expired);
     const first = sniff(path, bytes);
     if (first) {
       // every line that holds one, up to a few: one key taken out must not leave the next unseen
-      const fix = "take it out of the file and out of the history, and rotate it: a secret that was pushed is published";
-      const hits: Finding[] = [];
-      let more = 0;
+      let any = false;
       const fileLines = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.length).toString("latin1").split("\n");
       for (let i = 0; i < fileLines.length; i++) {
         if (fileLines[i]!.length < 8) continue;
         const hit = sniff(path, Buffer.from(fileLines[i]!, "latin1"));
         if (!hit) continue;
+        any = true;
+        // the same line in another reading is the same finding: told by what of it is plain text
+        const key = `${hit.kind}\n${fileLines[i]!.replace(/[^\x20-\x7e]/g, "").trim()}`;
+        if (seenHits.has(key)) continue;
+        seenHits.add(key);
         if (hits.length >= HITS_PER_FILE) more++;
         else hits.push(finding("secrets/token-in-file", `holds what reads as ${hit.kind}${there ? unknown : ""}`, fix, { file: shown, line: i + 1, evidence: { said: hit.kind, secret: fileLines[i]!.trim() } }));
       }
-      if (!hits.length) hits.push(finding("secrets/token-in-file", `holds what reads as ${first.kind}${there ? unknown : ""}`, fix, { file: shown, line: first.line, evidence: { said: first.kind } }));
-      if (more) {
-        hits[hits.length - 1]!.message += ` (and ${more} more in this file, not listed)`;
-        MORE.set(hits[hits.length - 1]!, more);
-      }
-      out.push(...hits);
+      if (!any && !seenHits.has(first.kind) && seenHits.add(first.kind)) hits.push(finding("secrets/token-in-file", `holds what reads as ${first.kind}${there ? unknown : ""}`, fix, { file: shown, line: first.line, evidence: { said: first.kind } }));
     }
     if (!CONFIG_FILE.test(path) || (!there && head.length >= SNIFFED)) continue;
     const lines = Buffer.from(bytes).toString("utf8").split(/\r?\n/);
@@ -1804,7 +1881,24 @@ function secretChecks(env: AuditEnv, all: Source[], notChecked: NotChecked[]): F
       const m = set === null ? null : ([set[0], set[1]!, set[2]!.replace(/,$/, "")] as const);
       // a name that ends as what describes a secret - its header, its algorithm, its endpoint - names none; a test key of Stripe opens nothing
       if (!m || !SECRET_NAME.test(m[1]) || /PUBLIC/i.test(m[1]) || NOT_A_SECRET_NAME.test(m[1]) || /^[srp]k_test_/.test(m[2]) || !literalSecret(m[2])) continue;
+      if (seenNames.has(`${m[1]}=${m[2]}`)) continue;
+      seenNames.add(`${m[1]}=${m[2]}`);
       out.push(finding("secrets/named-value", `${safe(m[1]!, 60)} is given a literal value, ${maskSecret(m[2]!)}, ${there ? "in a file of the folder; whether git tracks it was not checked" : "in a tracked file"}`, "set it on the host and name it here by reference (${NAME}), and rotate it if it was real", { file: shown, line: i + 1, evidence: { said: m[1]!, secret: m[2]! } }));
+    }
+    }
+    } catch (error) {
+      if (error !== OUT_OF_TIME) throw error;
+      timeUp = true;
+    }
+    if (more && hits.length) {
+      hits[hits.length - 1]!.message += ` (and ${more} more in this file, not listed)`;
+      MORE.set(hits[hits.length - 1]!, more);
+    }
+    out.push(...hits);
+    if (timeUp) {
+      // the bound of the run, met inside a file: what was found so far stands, the rest is said
+      notChecked.push({ group: "secrets", what: there ? "the files of the folder" : "the files git tracks", why: `ran out of time in ${shown}: the bound of ${TRACKED_MS / 1000} seconds was met while it was being read - ${read - 1} of ${tracked.length} files were read before it`, ...(there ? { asked: true as const } : {}) });
+      break;
     }
   }
   if (links.length) notChecked.push({ group: "secrets", ...(there ? { asked: true as const } : {}), what: `${links.length} ${there ? "" : "tracked "}${links.length === 1 ? "link" : "links"}: ${named(links)}`, why: "a link is not followed: what it names is read only where git tracks it under its own name" });
@@ -1877,7 +1971,7 @@ function imageChecks(env: AuditEnv, notChecked: NotChecked[]): Finding[] {
   try {
     patterns = list(dict(dict(JSON.parse(record))?.remote)?.patterns);
   } catch {
-    notChecked.push({ group: "images", what: "runtime.remote of images.ts", why: ".borgo/images.json does not parse: run borgo build" });
+    notChecked.push({ group: "images", asked: true, what: "runtime.remote of images.ts", why: ".borgo/images.json does not parse: run borgo build" });
     return out;
   }
   const at = { file: env.exists("images.ts") ? "images.ts" : ".borgo/images.json" };
@@ -2233,7 +2327,7 @@ export async function runAudit(env: AuditEnv, options: AuditOptions = {}): Promi
   if (wanted("secrets")) {
     findings.push(...secretChecks(env, all, notChecked));
     notChecked.push({ group: "secrets", standing: true, what: "a value that was transformed", why: "not found in what the browser downloads: one cut in two, reversed, encrypted, compressed, written as character codes, or encoded together with a prefix (base64 of \"Bearer \" and the value). Searched for are the values a file gives under a secret's name, as a URL with a password, or as a long mixed string - a short one under another name is not" });
-    notChecked.push({ group: "secrets", standing: true, what: "a secret of a shape or under a name this does not know", why: "not found in the files read: a password in a source file, a token with no published prefix, a Stripe test key, a bare hex string; a name given a value is read in configuration files only, not in .ts or .json; nothing of git's history is read" });
+    notChecked.push({ group: "secrets", standing: true, what: "a secret of a shape or under a name this does not know", why: "not found in the files read: a password in a source file, a token with no published prefix, a Stripe test key, a bare hex string; an alternate data stream of a file (NTFS: name:stream) is not listed and not read; a name given a value is read in configuration files only, not in .ts or .json; nothing of git's history is read" });
   }
   if (wanted("csp")) findings.push(...cspChecks(env, all, notChecked));
   if (wanted("images")) findings.push(...imageChecks(env, notChecked));
@@ -2265,18 +2359,36 @@ export async function runAudit(env: AuditEnv, options: AuditOptions = {}): Promi
   // asked to do and did not, and fails it
   const notRead = env.skipped?.() ?? [];
   const reasons = new Map<string, NotRead[]>();
-  for (const entry of notRead) reasons.set(`${entry.asked ? "a" : "s"}${entry.reason}`, [...(reasons.get(`${entry.asked ? "a" : "s"}${entry.reason}`) ?? []), entry]);
-  for (const entries of [...reasons.values()].sort((a, b) => Number(b[0]!.asked) - Number(a[0]!.asked))) {
-    const names = `${entries.slice(0, 8).map((entry) => safe(entry.path.replace(/[^\/\s@]*:[^\/\s@]*@/g, "***@"), 120)).join(", ")}${entries.length > 8 ? ` and ${entries.length - 8} more` : ""}`;
-    notChecked.push({ group: "secrets", ...(entries[0]!.asked ? { asked: true as const } : { standing: true as const }), what: `${entries.length} of the folder not read: ${names}`, why: entries[0]!.reason });
+  for (const entry of notRead) {
+    const key = `${entry.asked ? "a" : "s"}${entry.folder ? "d" : "f"}${entry.reason}`;
+    const held = reasons.get(key);
+    if (held) held.push(entry);
+    else reasons.set(key, [entry]);
   }
-  // the worst first; within a severity, the order found
+  const shownPath = (entry: NotRead) => safe(entry.path.replace(/[^\/\s@]*:[^\/\s@]*@/g, "***@"), 120);
+  for (const entries of [...reasons.values()].sort((a, b) => Number(b[0]!.asked) - Number(a[0]!.asked))) {
+    const { asked: failed, folder, reason } = entries[0]!;
+    // a folder left out hides everything below it: each is said by its path, however many. Files are
+    // counted by their reason, the first of those that fail the run named, and each is in the JSON
+    const what = folder
+      ? `${entries.length} ${entries.length === 1 ? "folder" : "folders"} of the folder not read: ${entries.map(shownPath).join(", ")}`
+      : `${entries.length} ${entries.length === 1 ? "entry" : "entries"} of the folder not read${failed ? `: ${entries.slice(0, 8).map(shownPath).join(", ")}${entries.length > 8 ? ` and ${entries.length - 8} more` : ""}` : ""} (each by its path with --json, in notRead)`;
+    notChecked.push({ group: "secrets", ...(failed ? { asked: true as const } : { standing: true as const }), what, why: reason });
+  }
+  // files of settings read as bytes because their encoding could not be told
+  // (what is served under public/ is searched in every reading, and a picture there is no fault)
+  const unsure = (env.unsure?.() ?? []).filter((path) => !path.startsWith("public/"));
+  if (unsure.length) notChecked.push({ group: AUDIT_GROUPS.find((g) => g === "config" && wanted(g)) ?? AUDIT_GROUPS.find(wanted) ?? "config", asked: true, what: `${unsure.length} ${unsure.length === 1 ? "file" : "files"} of settings whose encoding cannot be told: ${unsure.slice(0, 8).map((path) => safe(path, 120)).join(", ")}${unsure.length > 8 ? ` and ${unsure.length - 8} more` : ""}`, why: "NULs, and plain bytes as well: neither text one byte a character nor text two bytes a character throughout. Every reading of them was searched, but a program and an editor may each take another text from them - save the file as UTF-8" });
+  // from outside, the group that reads the folder's files left out: said, and the run is not green
+  if (options.trust === "untrusted" && !wanted("secrets")) {
+    const flags = [options.only?.length ? `--only ${options.only.join(",")}` : "", options.skip?.length ? `--skip ${options.skip.join(",")}` : ""].filter(Boolean).join(" ");
+    notChecked.push({ group: "secrets", what: "the files of the folder", why: `not run (${flags}): no file of the folder was read for tokens, keys or secrets - a run with the secrets group says what it holds` });
+  }
   const sorted = findings.map((f, i) => ({ f, i })).sort((a, b) => SEVERITIES.indexOf(a.f.severity) - SEVERITIES.indexOf(b.f.severity) || a.i - b.i);
   return { findings: sorted.map(({ f }) => f), notChecked, asked, notRead };
 }
 
-export type NotRead = { path: string; reason: string; asked: boolean };
-const NOT_READ_LISTED = 500;
+export type NotRead = { path: string; reason: string; asked: boolean; folder: boolean };
 
 // What `borgo audit --json` prints: one object, with a version
 export const AUDIT_REPORT_VERSION = 1;
@@ -2297,10 +2409,9 @@ export type AuditReport = {
   trust: Trust;
   // the folder that was audited, as text: the typed path written out against the folder the command was started in
   root?: string;
-  // from outside: every entry of the folder that was not read, with its reason - the first of them, and how many more.
+  // from outside: every entry of the folder that was not read, with its reason - every one, however many.
   // asked: it makes the run not ok. The others are what is never read: installed packages, histories, pictures and programs
   notRead?: NotRead[];
-  notReadMore?: number;
   // with --deps in one's own project: who the tools asked, as they report it or as the configuration says
   asked: string[];
   // only for an untrusted folder that ships an acceptance file: how many findings it would have accepted
@@ -2447,7 +2558,7 @@ export function auditReport(
     ...(more.root === undefined ? {} : { root: more.root }),
     trust,
     asked: asked.map(scrub),
-    ...(more.notRead?.length ? { notRead: more.notRead.slice(0, NOT_READ_LISTED).map((n) => ({ ...n, path: scrub(n.path) })), ...(more.notRead.length > NOT_READ_LISTED ? { notReadMore: more.notRead.length - NOT_READ_LISTED } : {}) } : {}),
+    ...(more.notRead?.length ? { notRead: more.notRead.map((n) => ({ ...n, path: scrub(n.path) })) } : {}),
     ...(!applied && accepted && accepted.entries.size ? { acceptance: { applied: false as const, wouldAccept } } : {}),
   };
 }

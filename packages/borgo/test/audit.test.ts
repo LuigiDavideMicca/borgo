@@ -1081,7 +1081,7 @@ describe("files made to be expensive, or to be read as something else", () => {
     let reads = 0;
     const r = await ids(small({}, tracked), { now: () => (clock += 250), readBytes: () => (reads++, new Uint8Array([120])), isLink: () => false }, { only: ["secrets"] });
     expect(reads).toBeLessThan(100);
-    expect(r.notChecked.map((n) => n.why).join("\n")).toMatch(/stopped at the bound of 20 seconds: \d+ of 300 files were read/);
+    expect(r.notChecked.map((n) => n.why).join("\n")).toMatch(/ran out of time in \S+: the bound of 20 seconds was met while it was being read - \d+ of 300 files were read before it/);
   });
 
   test("YAML that grows when it is read costs no more than a moment", () => {
