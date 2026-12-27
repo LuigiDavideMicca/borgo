@@ -52,7 +52,7 @@ async function visit(page: Page, id: string, r: "react" | "borgo", env: string, 
 }
 
 test("the comparison pages were read", () => {
-  expect(PAGES.length).toBe(142);
+  expect(PAGES.length).toBe(146);
 });
 
 // via: who writes the document of the page under borgo - its own renderer ("engine"; a page it does not take, one
@@ -89,6 +89,20 @@ for (const [env, via] of [["production", "engine"], ["development", "engine"], [
       //   redraw-early, equal) it is kept. A second redraw keeps it.
       // (PROTOTYPE: BOUNDARY_NO_EXPECT=1 runs them as any other page, to see what differs)
       if (!process.env.BOUNDARY_NO_EXPECT) test.fail(one.id === "late-below" || one.id === "redraw-late", "a late read is made of a slot React was never told the inside of");
+      // FOUR MORE, FOUND IN ROUND 10 AND NOT FIXED: what a server component the renderer had to render itself drew
+      // (it waits, it calls a hook), and what stands below a Suspense inside a child. The server writes nothing
+      // beside such a slot, so:
+      // - by the engine as it is (slots React places and never reads) the component that reads the child is handed
+      //   a slot, not what was drawn (drew-attrs-read), and a client component among children that are drawn again
+      //   runs its layout effect before its nodes are back (drew-form-redraw). Drawn, hidden and drawn again they
+      //   are the server's nodes, whole: drew-attrs-redraw and suspense-in-child-redraw are EQUAL;
+      // - under BOUNDARY_EAGER the children are elements made of the nodes, and a node says its tag, class and text
+      //   only: read, a link has no href (drew-attrs-read); drawn again, the link has lost its href, target and
+      //   style and the image its src (drew-attrs-redraw); a form is never made of a node, so it falls back to the
+      //   slot (drew-form-redraw, as above); and what a Suspense inside a child holds is not in the page at all
+      //   after hydration (suspense-in-child-redraw).
+      const eager = process.env.BOUNDARY_EAGER === "1";
+      if (!process.env.BOUNDARY_NO_EXPECT) test.fail(one.id === "drew-attrs-read" || one.id === "drew-form-redraw" || (eager && (one.id === "drew-attrs-redraw" || one.id === "suspense-in-child-redraw")), "what a server component drew, or a Suspense holds, has nothing written beside its slot");
       // MOVED: the pages whose markup a parser does not leave as it was written. Plain React cannot hydrate them
       // (it says so and draws the page anew), so there is nothing of React's to be equal to: what is asked is that
       // borgo's late read hands the component nothing misplaced

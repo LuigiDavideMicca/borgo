@@ -894,6 +894,68 @@ for (const name of DOCUMENT_NAMES) {
 // the generated pages: every value that draws nothing, everywhere a child can stand (grammar.ts)
 scenarios.push(...grammar);
 
+// WHAT A SERVER COMPONENT DREW, AND WHAT THE NODES DO NOT SAY OF IT. A client component is handed what a server
+// component among its children drew (the rule of React's server components), also one the renderer had to render
+// itself - it waits, it calls a hook - and also below a Suspense a server component wrote in a child. What it
+// drew has props no node says as a prop: a link's href and target, an image's src, a style, a form's action.
+// They are the element's all the same: read by the component, and written again when it draws the element anew
+// (a style is logged as the browser reads it, not as it was written: `color:red` by a server, `color: red;` by React)
+const attrs = (selector) => {
+  const e = document.querySelector(selector);
+  return e ? selector + " {" + [...e.attributes].map((a) => a.name + "=" + (a.name === "style" ? e.style.cssText : a.value)).sort().join(" ") + "}" : selector + " is not there";
+};
+const drewLink = () => h("p", { "data-v": "drew" }, h("a", { className: "out", href: "/x?a=1&b=2", target: "_blank", rel: "noopener", style: { color: "red" } }, "link"), h("img", { className: "pic", src: "/i.png", alt: "a picture", width: 3, height: 4 }));
+const drewForm = () => h("form", { className: "f", action: "/go", method: "post" }, h("input", { className: "q", name: "q", defaultValue: "v", readOnly: true }), h(IdBox, { name: "inform" }), h(Counter, { name: "F" }));
+scenarios.push(
+  {
+    id: "drew-attrs-redraw",
+    title: "what a waiting server component drew has a link, an image and a style: hidden and drawn again they are what they were",
+    Server: () => h("main", null, h(Toggle, null, h(Late, { ms: 5 }, drewLink()))),
+    Page: () => h("main", null, h(Toggle, null, drewLink())),
+    async run({ click, log }) {
+      log("first [" + snap() + "] " + attrs("a.out") + " " + attrs("img.pic"));
+      await click(".toggle");
+      await click(".toggle");
+      log("drawn again [" + snap() + "] " + attrs("a.out") + " " + attrs("img.pic"));
+    },
+  },
+  {
+    id: "drew-attrs-read",
+    title: "what a waiting server component drew, read by the component after a click: the link's href and the image's src are props",
+    Server: () => h("main", null, h(LateDump, null, h("div", null, h(Late, { ms: 5 }, drewLink())))),
+    Page: () => h("main", null, h(LateDump, null, h("div", null, drewLink()))),
+    async run({ click, log }) {
+      await click(".look");
+      log("end [" + snap() + "] " + attrs("a.out"));
+    },
+  },
+  {
+    id: "drew-form-redraw",
+    title: "what a waiting server component drew is a form with a client component in it: its ids are the server's, and hidden and drawn again it is the form it was",
+    Server: () => h("main", null, h(Toggle, null, h(Late, { ms: 5 }, drewForm())), h(Driver, { kind: "plain", targets: ["F"] })),
+    Page: () => h("main", null, h(Toggle, null, drewForm()), h(Driver, { kind: "plain", targets: ["F"] })),
+    async run({ click, log }) {
+      await click(".go");
+      log("first [" + snap() + "] " + attrs("form.f") + " " + attrs("input.q"));
+      await click(".toggle");
+      await click(".toggle");
+      await click(".go");
+      log("drawn again [" + snap() + "] " + attrs("form.f") + " " + attrs("input.q"));
+    },
+  },
+  {
+    id: "suspense-in-child-redraw",
+    title: "a Suspense a server component wrote inside a child, around a link: hidden and drawn again the link is what it was",
+    Page: () => h("main", null, h(Toggle, null, h("div", { "data-v": "held" }, h(Suspense, { fallback: h("i", null, "wait") }, h("a", { className: "out", href: "/s", style: { color: "red" } }, "ready"))))),
+    async run({ click, log }) {
+      log("first [" + snap() + "] " + attrs("a.out"));
+      await click(".toggle");
+      await click(".toggle");
+      log("drawn again [" + snap() + "] " + attrs("a.out"));
+    },
+  },
+);
+
 // a server component that waits before it draws what it holds
 async function Late({ ms, children }) {
   await new Promise((r) => setTimeout(r, ms));
