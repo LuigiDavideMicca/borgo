@@ -26,7 +26,12 @@ import (
 //
 //	go test -tags borgo_old_reader -run TestTheEffectCheckRefusesWhatTheOldReaderDidNotRead .
 func TestTheEffectCheckRefusesWhatTheOldReaderDidNotRead(t *testing.T) {
-	const acks = "-- borgo: unknown, the trigger only selects\n-- borgo: incompatible, old code does not fire it\n"
+	// destructive too, since the fourth review: the old reader takes the
+	// hidden statements for the trigger's body, a body that deletes or drops
+	// is destructive (trigger-writes), and a gate alone would stop these
+	// texts. The proof is of the line behind the gate, so the text says the
+	// word, as a text written to get through would
+	const acks = "-- borgo: destructive, the trigger deletes nothing\n-- borgo: unknown, the trigger only selects\n-- borgo: incompatible, old code does not fire it\n"
 	texts := []struct{ name, sql string }{
 		{"M1 (note 33): a backslash is no escape", `insert into zz select e'\' from zz; drop table v1; --';`},
 		{"N4 (note 39): a byte order mark after END", acks + "create trigger tr after insert on t begin select 1; end \ufeff; drop table v1; delete from v2"},

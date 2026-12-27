@@ -69,7 +69,22 @@ func TestTheFourthReviewsHiddenStatements(t *testing.T) {
 		{"O33 M1 insert + pragma writable_schema; rename v1 in sqlite_master text same", m1 + `savepoint s; delete from v2; rollback to s; --';`},
 		{"O34 fts5 lever", "-- borgo: unknown, a search index\ncreate virtual table ft using fts5(body, e'\\'); delete from users; --');"},
 		{"O35 M1 insert + rename v1 away and a new v1", m1 + `alter table v1 rename to v9; create table v1 (a integer); drop table v9; --';`},
+		// not the review's: outside a transaction, a text that begins one
+		{"O36 outside: M1 insert + begin; delete users", "-- outside a transaction\n" + m1 + "begin; delete from users; --';\ncreate table after1 (a);"},
 	} {
+		if strings.HasPrefix(c.body, tr) {
+			// As the review wrote it, the gate now stops the text before
+			// anything runs: the old reader takes the hidden statements for
+			// the trigger's body, and a body that drops or deletes is
+			// destructive (trigger-writes). Then with the word the gate
+			// wants, as a text written to get through would have it: what
+			// is left is the effect check
+			err, left := fourthRun(t, map[string]string{"0001_x.sql": c.body}, allFour)
+			if !errors.Is(err, migrate.ErrGate) || left != fourthIntact {
+				t.Errorf("%s, as the review wrote it: %v, %s", c.name, err, left)
+			}
+			c.body = "-- borgo: destructive, the trigger deletes nothing\n" + c.body
+		}
 		err, left := fourthRun(t, map[string]string{"0001_x.sql": c.body}, allFour)
 		switch c.name[:3] {
 		case "O01":
@@ -97,6 +112,12 @@ func TestTheFourthReviewsHiddenStatements(t *testing.T) {
 		case "O32":
 			if !errors.Is(err, migrate.ErrEffect) || !strings.Contains(err.Error(), "nothing was rolled back") {
 				t.Errorf("%s: up said %v", c.name, err)
+			}
+		case "O36":
+			// the transaction it left open is rolled back, with the rows
+			// deleted in it; the insert before it stays
+			if !errors.Is(err, migrate.ErrEffect) || !strings.Contains(err.Error(), "left it open") || !strings.Contains(left, "users=3") || !strings.Contains(left, "zz=2") || strings.Contains(left, "after1") {
+				t.Errorf("%s: %v, %s", c.name, err, left)
 			}
 		case "O33":
 			// a savepoint of the text's own, rolled back to: nothing is lost
