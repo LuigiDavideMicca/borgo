@@ -141,6 +141,8 @@ for (const [env, via] of [["production", "engine"], ["development", "engine"], [
         expect(sent).not.toContain("data-borgo-raw");
         expect(borgo.log[0]).toBe("-- hydrated, the server's nodes are kept: true");
         expect(borgo.untouched, "the document is what the server sent, as the parser left it").toBe(true);
+        // (and text for text: none the server sent is gone, none stands twice - a counter's number aside)
+        expect([borgo.missing, borgo.twice], "no text the server sent is missing or stands twice").toEqual([[], []]);
         const left = borgo.said.filter((line) => line.includes("the browser moved nodes"));
         // (development: what is said while the page is read is one report, each thing on lines of its own)
         const reported = borgo.mount.flatMap((line) => line.split("\n\n"));
