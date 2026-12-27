@@ -3,6 +3,7 @@ package dbtest
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -113,5 +114,38 @@ func TestAPostgresTrialLeavesNoSessionBehind(t *testing.T) {
 	report, _ = m.Check(context.Background(), migrate.CheckOptions{Try: migrate.TryAlways})
 	if report.Trial.State != migrate.TrialFailed || !strings.Contains(report.Trial.Reason, "statement timeout") {
 		t.Errorf("a statement with no end: %+v", report.Trial)
+	}
+}
+
+// With standard_conforming_strings off the server reads a backslash in an
+// ordinary string as an escape, and the reader does not: the file is said
+// not to have been read, and a gate stops on it.
+func TestAServerThatReadsBackslashesInOrdinaryStrings(t *testing.T) {
+	b := postgresBackend
+	db := b.open(t)
+	db.SetMaxOpenConns(1)
+	if _, err := db.Exec(`set standard_conforming_strings = off; set escape_string_warning = off; create table users (id integer)`); err != nil {
+		t.Fatal(err)
+	}
+	hidden := `select 'a\' || '; drop table users; --';`
+	if got := migrate.Classify([]byte(hidden), migrate.Postgres); len(got.Findings) != 1 || got.Findings[0].Rule != "select" {
+		t.Fatalf("the reader alone: %+v", got.Findings)
+	}
+	fsys := files(map[string]string{"0001_a.sql": hidden})
+	m := migrate.New(db, fsys, b.migrate)
+	report, err := m.Check(context.Background(), migrate.CheckOptions{})
+	if err != nil || len(report.Migrations) != 1 || report.Migrations[0].Findings[0].Rule != "backslash" {
+		t.Fatalf("%+v %v", report.Migrations, err)
+	}
+	m.Gate = []migrate.Class{migrate.Destructive}
+	if _, err := m.Up(context.Background()); !errors.Is(err, migrate.ErrGate) || !strings.Contains(err.Error(), "standard_conforming_strings") {
+		t.Fatalf("the gate: %v", err)
+	}
+	// and it is not for nothing: this server does run the DROP
+	if _, err := db.Exec(hidden); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`select 1 from users`); err == nil {
+		t.Error("the server kept the table: the two readings do not part here")
 	}
 }

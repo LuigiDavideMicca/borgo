@@ -194,6 +194,14 @@ func (m *Migrator) checkCommand(ctx context.Context, args []string, out io.Write
 		if since && strings.Contains(err.Error(), "--since") {
 			return usage(err.Error())
 		}
+		if asJSON {
+			body, _ := json.MarshalIndent(struct {
+				Version int    `json:"version"`
+				Error   string `json:"error"`
+			}{CheckVersion, err.Error()}, "", "  ")
+			fmt.Fprintln(out, string(body))
+			return 1
+		}
 		fmt.Fprintln(out, err)
 		return 1
 	}
@@ -222,6 +230,9 @@ func (m *Migrator) checkCommand(ctx context.Context, args []string, out io.Write
 		if c.Outside {
 			note = "  (outside a transaction)"
 		}
+		if c.Package != "" {
+			note += "  (of the package " + c.Package + ": judged when the package was accepted, and no gate stops on it)"
+		}
 		fmt.Fprintf(out, "pending %s%s\n", c.Name, note)
 		for _, f := range c.Findings {
 			class := string(f.Class)
@@ -233,6 +244,9 @@ func (m *Migrator) checkCommand(ctx context.Context, args []string, out io.Write
 				continue
 			}
 			fmt.Fprintf(out, "  %-15s line %d  %s\n    %s\n", class, f.Line, f.Statement, f.Why)
+		}
+		for _, l := range c.Ignored {
+			fmt.Fprintf(out, "  %-15s line %d  %s\n    it acknowledges nothing: %s\n", "note", l.Line, l.Text, l.Why)
 		}
 	}
 	if !opts.Offline {
