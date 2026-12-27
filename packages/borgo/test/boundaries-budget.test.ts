@@ -110,7 +110,10 @@ const MARGIN = 24;
 //   27/12  4,064 B and 5,444 B: +47 and +51. A hydrated slot with a client component directly among its nodes
 //          moves whole when the component around turns its children: React moved the nodes it knows and the
 //          client component's stayed (page kept-optout, red before). The dev word for <Kept> costs 0 here.
-const BUDGET = { opaque: 4064 + MARGIN, elements: 5444 + MARGIN };
+//   27/12  5,457 B with elements: +13. An element's attributes are read by number, not gone through as a list:
+//          on 5,000 rows passed through (15,000 elements) that read went from 10.3 to 6.1 ms in Chromium's
+//          profile, and the page's hydration median from 68 to 48 ms
+const BUDGET = { opaque: 4064 + MARGIN, elements: 5457 + MARGIN };
 
 const dir = mkdtempSync(join(tmpdir(), "borgo-entry-budget-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));

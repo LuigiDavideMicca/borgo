@@ -627,8 +627,11 @@ const past = (n) => sib.call((kind.call(n) === 8 && n.$e) || n);
 // (an element that holds nothing has no `children` at all)
 const holding = (t, p, c) => (c === void 0 ? h(t, p) : h(t, p, c));
 // the props an element's node says: the attributes that are a string on both sides, under one name but for class
+// (by number: going through the list of a node's attributes as through a list is several times the cost, and
+// this is done for every element of five thousand rows)
 const said = (n, p) => {
-  for (const a of attributes.call(n)) if (FROM.test(a.name)) p[a.name === "class" ? "className" : a.name] = a.value;
+  const l = attributes.call(n);
+  for (let i = 0, a; (a = l[i]); i++) if (FROM.test(a.name)) p[a.name === "class" ? "className" : a.name] = a.value;
   return p;
 };
 // one node: an element, or the client component a marker opens
