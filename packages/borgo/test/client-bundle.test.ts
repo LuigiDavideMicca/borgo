@@ -14,7 +14,11 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { buildDefine, slotsDefine } from "../src/build";
 
-const SRC = join(import.meta.dir, "..", "src").replaceAll("\\", "/");
+// borgo's sources as the entries name them: from the entry's own folder, which is beside src/ (beforeAll). A full
+// path with its slashes turned, C:/.../src/internal, is on Windows another module to the bundler than the
+// C:\...\src\internal.ts the sources reach by ./internal: internal.ts was in the bundle twice there, once for
+// the entry and once for mount.ts, and the bytes recorded on Windows were not the bytes of any other system
+const SRC = "../../src";
 const pkg = JSON.parse(readFileSync(join(import.meta.dir, "..", "package.json"), "utf8")) as { sideEffects?: boolean };
 // The entries the build generates (build.ts, generateManifest) for an app without runtime images, written out:
 // what is registered and what the runtime is handed, with no route and no island. An app with slots hands the
