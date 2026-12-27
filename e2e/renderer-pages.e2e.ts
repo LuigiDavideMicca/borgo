@@ -128,7 +128,7 @@ test.beforeAll(async () => {
   if (warmed.status !== 0) throw new Error(`the transform's cache was not filled:\n${warmed.stdout}\n${warmed.stderr}`);
   for (const [name, env] of Object.entries(MODES)) others[name] = await start(env);
   // /slow suspends once per process, on a promise of the module (1.5 s): settled everywhere before anything is compared
-  await Promise.all([react, ...Object.values(others)].map((app) => get(app.base, "/slow")));
+  await Promise.all([react, unset, ...Object.values(others)].map((app) => get(app.base, "/slow")));
   await new Promise((r) => setTimeout(r, 1_700));
 });
 
