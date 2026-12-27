@@ -942,6 +942,9 @@ export async function serve({
               said.length = 0;
               const nest = dev
                 ? (message: string) => {
+                    // (a line of the terminal, and one message: what a tag's name holds is the page's data until
+                    // the renderer has refused it - no control character, and no more than a line's length)
+                    message = message.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, "?").slice(0, 400);
                     said.push(`pages/${route.file}: ${message}`);
                     console.error(`  ${c.red(g.err)} pages/${route.file}: ${message}`);
                   }

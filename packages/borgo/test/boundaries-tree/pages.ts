@@ -6,7 +6,7 @@ import { Component, Fragment, Suspense, StrictMode, createElement as h, useId } 
 import { Kept } from "../../src/kept";
 import { grammar } from "./grammar";
 import { OnlyIfDrawn as GUARD } from "../../src/only-if-drawn";
-import { Zeros, TurnInside, Bare, GateBox, FormGone, PassShell, PageFailed, Redraw, KlassPeek, LateWays, SlowPeek, FormBtn, FormCard, FormIn, Kinds, LateDump, LateRead, Around, Framed, LateDraw, Theme, Again, PeekLate, Census, CloneDeep, Deep, MapDeep, Inject, Peek, Pick, Tab, Tabs, Twice, Wrap, Toggle, Btn, Bomb, Catch, ClickCard, Counter, Deferred, Driver, Hider, IdBox, Popper, Probe, Provider, StoreView, StrictShell, Sus, T, Themed, Wait, effects, ids, release, snap } from "./client";
+import { Hand, Shows, Zeros, TurnInside, Bare, GateBox, FormGone, PassShell, PageFailed, Redraw, KlassPeek, LateWays, SlowPeek, FormBtn, FormCard, FormIn, Kinds, LateDump, LateRead, Around, Framed, LateDraw, Theme, Again, PeekLate, Census, CloneDeep, Deep, MapDeep, Inject, Peek, Pick, Tab, Tabs, Twice, Wrap, Toggle, Btn, Bomb, Catch, ClickCard, Counter, Deferred, Driver, Hider, IdBox, Popper, Probe, Provider, StoreView, StrictShell, Sus, T, Themed, Wait, effects, ids, release, snap } from "./client";
 
 const two = (kind, slow) => () => h("main", null, h("p", null, h(Counter, { name: "A" })), h("p", null, h(Counter, { name: "B", slow })), h(Driver, { kind, targets: ["A", "B"] }));
 
@@ -1480,3 +1480,135 @@ scenarios.push({
     await click(".card-later");
   },
 });
+
+// ---------------------------------------------------------------- GENERATED: A PLACE IS BOUND BY WHAT IT CARRIES,
+// NEVER BY COUNT OR ORDER (security review, note 53, F-1 to F-3). A row of a list holds a client component that
+// shows HTML a visitor wrote; that HTML holds a tag a parser does not leave inside the row's element (a link in
+// a link, a button in a button, a <li>, a <p>, a table part, a heading), or leaves a tag open, or has end tags
+// too many. The parser ends the row early. After it come (i) more rows with props the server wrote, and (ii) a
+// SEPARATE client component whose children carry props it reads. What is asked: every client component that
+// is alive is handed what plain React hands it - never a prop of another row - the links of the second list
+// are each on their own text, the client components after it work, and no node the server sent is missing
+// (the document after the page ran is the document the parser left). bind-*-safe: the same page with
+// harmless HTML, held against plain React whole
+const USER: Record<string, string> = {
+  safe: "<b>harmless</b>",
+  a: "<a href=https://evil.test/x>attacker link</a>",
+  button: "<button>attacker button</button>",
+  form: "<form action=/evil><input name=q value=v></form>",
+  li: "<li>attacker item</li>",
+  p: "<p>attacker para</p>",
+  table: "<table><tr><td>attacker cell</td></tr></table>",
+  tr: "<tr><td>attacker cell</td></tr>",
+  select: "<select><option>attacker option</option></select>",
+  option: "<option>attacker option</option>",
+  h2: "<h2>attacker heading</h2>",
+  dd: "<dd>attacker dd</dd>",
+  "open-div": "<div>unclosed",
+  "open-b": "<b><i>unclosed",
+  "open-table": "<table><tr><td>cell",
+  "open-select": "<select><option>o",
+  "open-math": "<math><mi>",
+  "over-1": "x</div>",
+  "over-2": "x</div></div>",
+  "over-p": "x</p></div></div>",
+};
+const BIND_ROWS: Record<string, string[]> = {
+  a: ["safe", "a", "button", "form", "li", "p", "table", "select", "option", "h2", "open-div", "open-b", "open-table", "open-select", "open-math", "over-1", "over-2", "over-p"],
+  p: ["safe", "a", "button", "form", "li", "p", "table", "select", "h2", "open-div", "open-table", "over-1", "over-2", "over-p"],
+  li: ["safe", "a", "li", "p", "table", "option", "open-div", "open-select", "open-math", "over-1", "over-2"],
+  button: ["safe", "button", "a", "over-2"],
+  form: ["safe", "form", "open-div"],
+  h2: ["safe", "h2", "p", "over-1"],
+  td: ["safe", "tr", "table", "open-table", "over-2"],
+  dd: ["safe", "dd", "li"],
+};
+for (const [el, htmls] of Object.entries(BIND_ROWS))
+  for (const html of htmls) {
+    const inner = (k: number) => h("span", { key: "i" + k, className: "in" }, h("b", null, "inner "), h("i", null, "text " + k));
+    const own = (k: number) => (el === "a" ? { href: "/pay/" + k } : el === "button" ? { type: "button", name: "act", value: "pay-" + k } : el === "form" ? { action: "/pay/" + k } : { "data-id": "pay-" + k });
+    const cell = (k: number, extra?: unknown) => [h("b", { key: "b" }, "open "), h("i", { key: "i" }, "row " + k), extra];
+    const rowEl = (k: number, extra?: unknown) => (el === "td" ? h("tr", { key: "k" + k }, h("td", { ...own(k), className: "row" }, ...cell(k, extra))) : h(el, { key: "k" + k, ...own(k), className: "row" }, ...cell(k, extra)));
+    const as = el === "li" ? "ul" : el === "td" ? "tbody" : el === "dd" ? "dl" : "div";
+    // (the visitor's HTML in a <div>, as a page has it - in a <span> where the row is a <p>, which takes no <div>)
+    const list = () => h(Hand, { name: "A", as }, rowEl(1, h(Shows, { key: "s" }, inner(1), h(el === "p" ? "span" : "div", { key: "u", className: "user", dangerouslySetInnerHTML: { __html: USER[html] } }), inner(2), inner(3))), rowEl(2), rowEl(3), rowEl(4));
+    const r = (k: number) => h("a", { key: "k" + k, href: "/r/" + k, className: "row" }, h("span", null, h("b", null, "open "), h("i", null, "row " + k)), h("em", null, "more " + k));
+    scenarios.push({
+      id: `bind${html === "safe" ? "" : "x"}-${el}-${html}`,
+      title: `a row that is a <${el}> holds a client component that shows a visitor's HTML (${html}): the rows after it and the next client component are handed their own`,
+      Page: () => h("main", null, el === "td" ? h("table", null, list()) : list(), h(Hand, { name: "B" }, r(1), r(2), r(3)), h(ClickCard, { name: "later" })),
+      async run({ click, log }) {
+        // (where a parser left a tag open the whole page stands inside the first row's link: a click goes nowhere)
+        document.addEventListener("click", (e) => e.preventDefault());
+        log("r links: " + [...document.querySelectorAll('a[href^="/r/"]')].map((e) => e.getAttribute("href") + " :: " + e.textContent).join(" | "));
+        await click(".card-later");
+        log("counters: " + [...document.querySelectorAll("i[data-v]")].map((e) => e.getAttribute("data-v") + "=" + e.textContent).join(" "));
+      },
+    });
+  }
+
+// ...AND RAW HTML THAT LEAVES A TAG OPEN OR ENDS ONE TOO MANY, directly among a client component's server children
+// (child) and in the page's own markup with no client component around it (page) - note 53, F-2 and F-3. After a
+// <div> left open the rest of the page stands inside it; after a <table> the comments stand in the table and the
+// elements before it; in a <select> or <math> what follows is what that element makes of it. A client component
+// whose own two comments are whole - and, in a table, not bare - is alive where it stands; one that is not is
+// left and said; no text of the page is missing and none stands twice
+const OPEN_RAW: Record<string, string> = {
+  div: "<div>unclosed",
+  table: "<table>",
+  "table-row": "<table><tr>",
+  "table-cell": "<table><tr><td>cell",
+  select: "<select><option>o",
+  math: "<math><mi>",
+  "end-1": "x</div>",
+  "end-2": "x</div></div>",
+  "end-4": "x</div></main></div></div>",
+};
+for (const [name, html] of Object.entries(OPEN_RAW))
+  for (const where of ["child", "page"]) {
+    const raw = h("div", { key: "raw", className: "user", dangerouslySetInnerHTML: { __html: html } });
+    const r = (k: number) => h("a", { key: "k" + k, href: "/r/" + k, className: "row" }, h("span", null, h("b", null, "open "), h("i", null, "row " + k)), h("em", null, "more " + k));
+    scenarios.push({
+      id: `bindx-raw-${where}-${name}`,
+      title: `raw HTML that a parser does not end where it was written (${name}), ${where === "page" ? "in the page's own markup" : "among a client component's server children"}: the client components after it whose own comments are whole are alive`,
+      Page: () => h("main", null, h(ClickCard, { name: "before" }), where === "page" ? raw : h(Hand, { name: "A" }, h("p", { key: "p" }, "a paragraph"), raw, h("p", { key: "q" }, "after it")), h(Hand, { name: "B" }, r(1), r(2), r(3)), h(ClickCard, { name: "later" })),
+      async run({ click, log }) {
+        document.addEventListener("click", (e) => e.preventDefault());
+        log("r links: " + [...document.querySelectorAll('a[href^="/r/"]')].map((e) => e.getAttribute("href") + " :: " + e.textContent).join(" | "));
+        await click(".card-before");
+        await click(".card-later");
+        log("counters: " + [...document.querySelectorAll("i[data-v=later]")].map((e) => e.getAttribute("data-v") + "=" + e.textContent).join(" "));
+        log("before: " + [...document.querySelectorAll("i[data-v=before]")].map((e) => e.textContent).join(" "));
+      },
+    });
+  }
+
+// ...AND THE REVIEWER'S OWN SHAPE (note 53, F-1, `bnest`): the list and the component in the row only pass their
+// children on, so each row's content is a server child of its own - one that is all its element holds - and so
+// is each row of the list after it. A link in the visitor's HTML ends the row's link early. Until that review
+// the rows after it were numbered on from where the row seemed to end: the second list's first link showed
+// "open row 3", and a separate client component was handed another row's props
+for (const el of ["a", "li", "button"])
+  for (const html of [el, "safe"])
+    for (const outer of ["shell", "bare"]) {
+      const inner = (k: number) => h("span", { key: "i" + k, className: "in" }, h("b", null, "inner "), h("i", null, "text " + k));
+      const own = (k: number) => (el === "a" ? { href: "/pay/" + k } : el === "button" ? { type: "button", name: "act", value: "pay-" + k } : { "data-id": "pay-" + k });
+      const rowEl = (k: number, extra?: unknown) => h(el, { key: "k" + k, ...own(k), className: "row" }, h("b", null, "open "), h("i", null, "row " + k), extra);
+      const list = () => h(outer === "shell" ? PassShell : Bare, null, rowEl(1, h(PassShell, null, inner(1), h("div", { key: "u", className: "user", dangerouslySetInnerHTML: { __html: USER[html] } }), inner(2), inner(3))), rowEl(2), rowEl(3), rowEl(4));
+      const r = (k: number) => h("a", { key: "k" + k, href: "/r/" + k, className: "row" }, h("span", null, h("b", null, "open "), h("i", null, "row " + k)), h("em", null, "more " + k));
+      scenarios.push({
+        id: `bindx-nest-${el}-${html}-${outer}`,
+        title: `the reviewer's shape: a row that is a <${el}> in a list that only passes its rows on, a visitor's HTML (${html}) in a client component in the row, then a list of links that only passes on and a client component that reads`,
+        Page: () => h("main", null, h(ClickCard, { name: "before" }), el === "li" ? h("ul", null, list()) : list(), h(Bare, null, r(1), r(2), r(3)), h(Hand, { name: "B" }, r(4), r(5)), h(ClickCard, { name: "later" })),
+        async run({ click, log }) {
+          document.addEventListener("click", (e) => e.preventDefault());
+          log("r links: " + [...document.querySelectorAll('a[href^="/r/"]')].map((e) => e.getAttribute("href") + " :: " + e.textContent).join(" | "));
+          log("pay rows: " + [...document.querySelectorAll(".row[href^='/pay'], .row[data-id], .row[value]")].map((e) => (e.getAttribute("href") || e.getAttribute("data-id") || e.getAttribute("value")) + " :: " + (e.querySelector(":scope > i")?.textContent ?? "NO TEXT")).join(" | "));
+          await click(".card-before");
+          await click(".card-later");
+          log("counters: " + [...document.querySelectorAll("i[data-v=later]")].map((e) => e.getAttribute("data-v") + "=" + e.textContent).join(" "));
+          log("before: " + [...document.querySelectorAll("i[data-v=before]")].map((e) => e.textContent).join(" "));
+        },
+      });
+    }
+

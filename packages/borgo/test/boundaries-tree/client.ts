@@ -459,7 +459,18 @@ export function Twice({ children }) {
   return h("div", null, h("div", { "data-v": "first" }, children), h("div", { "data-v": "second" }, children));
 }
 
-export const table = [Zeros, TurnInside, Bare, GateBox, LateRead, Around, Framed, FormGone, PassShell, PageFailed, Redraw, KlassPeek, LateWays, SlowPeek, FormIn, FormCard, FormBtn, Gram, GBox, Kinds, LateDump, LateDraw, Counter, Driver, StoreView, Catch, Wait, Bomb, Sus, Provider, Themed, Deferred, Hider, IdBox, ClickCard, Btn, Popper, StrictShell, Probe, Toggle, Wrap, Inject, Tab, Tabs, Pick, Peek, Twice, Deep, CloneDeep, MapDeep, Census, Again, PeekLate];
+// says what it is HANDED - each child's type, key and own props, never its children - and draws the children in
+// an element of its own (`as`: a list wants a <ul> around it, rows a <tbody>)
+export function Hand({ name, as = "div", children }) {
+  const said = Children.toArray(children).map((c) => (isValidElement(c) ? (typeof c.type === "string" ? c.type : "component") + "#" + c.key + JSON.stringify(Object.fromEntries(Object.entries(c.props).filter(([k]) => k !== "children").sort())) : typeof c));
+  useLayoutEffect(() => void L(`hand ${name}: [${said.join(" ")}]`), []);
+  return h(as, { className: "hand-" + name }, children);
+}
+// draws its children in a <span> - which any row may hold - and says nothing
+export function Shows({ children }) {
+  return h("span", { className: "shows" }, children);
+}
+export const table = [Hand, Shows, Zeros, TurnInside, Bare, GateBox, LateRead, Around, Framed, FormGone, PassShell, PageFailed, Redraw, KlassPeek, LateWays, SlowPeek, FormIn, FormCard, FormBtn, Gram, GBox, Kinds, LateDump, LateDraw, Counter, Driver, StoreView, Catch, Wait, Bomb, Sus, Provider, Themed, Deferred, Hider, IdBox, ClickCard, Btn, Popper, StrictShell, Probe, Toggle, Wrap, Inject, Tab, Tabs, Pick, Peek, Twice, Deep, CloneDeep, MapDeep, Census, Again, PeekLate];
 // returns its children bare: no element of its own stands around them
 export function Bare({ children }) {
   return children;

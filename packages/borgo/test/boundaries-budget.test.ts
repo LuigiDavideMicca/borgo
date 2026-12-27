@@ -133,7 +133,11 @@ const MARGIN = 24;
 //          its own cut short by the parser, a record that cannot be read), among children kept after all on a
 //          document react-dom/server wrote, or without its comment - is said, one line each. It was silent in
 //          9 of the 13 nest-* pages and on a real app's page; whatever drops one tomorrow cannot be
-const BUDGET = { opaque: 4437 + MARGIN, elements: 5941 + MARGIN };
+// (4,437 and 5,941 before the third security review, note 53: +245 and +234 for every binding being explicit and
+// checked - a comment is paired with the one that says the same kind and number under the same parent, instead of
+// with whatever closed next; what stood in a client component that is left is passed on and drawn where it
+// stands; a pair found bare in a table is not hydrated; the account cannot throw and names its cause)
+const BUDGET = { opaque: 4682 + MARGIN, elements: 6175 + MARGIN };
 
 const dir = mkdtempSync(join(tmpdir(), "borgo-entry-budget-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));

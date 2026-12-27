@@ -24,6 +24,42 @@ const settle = (ms = 60) => new Promise((r) => setTimeout(r, ms));
 
 if (scenario.prepare) scenario.prepare();
 const before = [...document.body.querySelectorAll("*")].filter((el) => el.tagName !== "SCRIPT");
+// ...and every text with them (bindx-*: no content missing)
+const nodesBefore: Node[] = [...before];
+// (each text that says something, a number aside - a counter's - and how often)
+const textsOf = () => {
+  const all: Record<string, number> = {};
+  for (let w = Document.prototype.createTreeWalker.call(document, document.body, NodeFilter.SHOW_TEXT), n: Node | null; (n = w.nextNode()); ) {
+    const said = (n as Text).data.trim();
+    if (n.parentElement?.tagName !== "SCRIPT" && said && !/^\d+$/.test(said)) all[said] = (all[said] || 0) + 1;
+  }
+  return all;
+};
+for (let w = Document.prototype.createTreeWalker.call(document, document.body, NodeFilter.SHOW_TEXT), n: Node | null; (n = w.nextNode()); ) if (n.parentElement?.tagName !== "SCRIPT") nodesBefore.push(n);
+const textsBefore = textsOf();
+// WHICH CLIENT COMPONENTS HAVE THEIR OWN PAIR WHOLE, read off the document before any code ran and by no code
+// of the runtime's: by the `name` its record carries, whether the comment that opens it and the one that closes
+// it - same kind or e, same number, same token - stand under one parent; in a table, with something between
+const pairs: Record<string, boolean> = {};
+{
+  const records = ((self as unknown as { __b?: unknown[] }).__b || []) as unknown[];
+  const comments: Comment[] = [];
+  for (let w = Document.prototype.createTreeWalker.call(document, document, NodeFilter.SHOW_COMMENT), n: Node | null; (n = w.nextNode()); ) comments.push(n as Comment);
+  records.forEach((r, k) => {
+    const name = Array.isArray(r) && r[1] && typeof r[1] === "object" ? (r[1] as { name?: unknown }).name : undefined;
+    if (typeof name !== "string") return;
+    const opens = comments.find((c) => new RegExp(`^~[bc]${k}\\.${records[0]}$`).test(c.data));
+    const closes = comments.find((c) => new RegExp(`^~/[bce]${k}\\.${records[0]}$`).test(c.data));
+    let whole = !!opens && !!closes && opens.parentNode === closes.parentNode && !!(opens.compareDocumentPosition(closes) & 4);
+    if (whole && /^(TABLE|TBODY|THEAD|TFOOT|TR)$/.test((opens!.parentNode as Element).tagName || "") && closes!.data[2] !== "e") {
+      whole = false;
+      for (let n = opens!.nextSibling; n && n !== closes; n = n.nextSibling) if (n.nodeType === 1 || (n.nodeType === 3 && (n as Text).data.trim())) whole = true;
+    }
+    pairs[name] = whole;
+  });
+  // (every comment of the render with the element it stands in, for a reader of a failed run)
+  pairs[" "] = comments.filter((c) => c.data[0] === "~").map((c) => c.data.replace("." + records[0], "") + "@" + (c.parentNode as Element).localName).join(" ") as never;
+}
 // the document as a visitor has it: every element with its attributes and every text, in their order, comments
 // and scripts left out - before any of the page's code ran (what a visitor without scripts has), and after it
 // (asked of the prototypes: a form answers `attributes`, `childNodes`, `nodeType` with its control of that name)
@@ -103,6 +139,14 @@ w.__RESULT = {
   // the document before the page's code ran, and whether it was the same once the page was hydrated
   sent,
   untouched: hydrated === sent,
+  // every element and every text of the document as it stood before any code ran is in it still, the same node
+  kept: nodesBefore.every((n) => n.isConnected),
+  // the texts the server sent that the document holds less often now, and the ones it holds more often
+  missing: Object.keys(textsBefore).filter((said) => (textsOf()[said] || 0) < textsBefore[said]),
+  twice: Object.keys(textsBefore).filter((said) => (textsOf()[said] || 0) > textsBefore[said]),
+  // the document when the page had run
+  final: shot(),
+  pairs,
   hookIds: hookIds(),
   effects: { ...effects },
 };

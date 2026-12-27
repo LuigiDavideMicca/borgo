@@ -64,7 +64,6 @@ const head = real("firstChild");
 const named = real("localName", Element);
 const tagName = real("tagName", Element);
 const space = real("namespaceURI", Element);
-const holds = Node.prototype.contains;
 // AND EVERY METHOD the runtime calls on a node that may be a form, or on the document, is its prototype's, never
 // the node's own member: a form answers form.remove with its control of that name, the document answers
 // document.createComment with its <img> or <form> of that name (security review 4, B4-1 to B4-3) - and neither
@@ -82,6 +81,8 @@ const body = real("body", Document);
 const inside = real("content", HTMLTemplateElement);
 // (a reference is a place the page's table holds itself: never `constructor`, which every list answers to)
 const own = (t, i) => (t && Object.hasOwn(t, i) ? t[i] : void 0);
+// (what is no reference at all throws: whoever asks is in a try, and a record that cannot be read costs its own
+// boundary - tried - or names nothing - lost, InPage)
 const named$ = (b) => (b.pop ? own(own(table, b[0]), b[1]) : own(table, b));
 const owns = new WeakMap();
 // The comment `c` answers `nextSibling` with `to`, for as long as `hops` keeps it (unlead) - and only while what
@@ -173,7 +174,7 @@ function put(t, s) {
   const n = +s.$k;
   // ("i": react-dom/server wrote it among server children that are elements, and it is drawn where it stands
   // among them - in no heap. `$i`: the heap of the slot it stands in, for the account boot makes: see lost)
-  if (a === "i") return void (s.$i = t);
+  if (a === "i") return void ((s.$i = t).i ||= []).push(s);
   if (a) a = a.split(".");
   else {
     a = [];
@@ -189,15 +190,24 @@ function put(t, s) {
   x.s = s;
 }
 // ...in the order React comes to them; a StrictMode the server wrote is what it holds
-function order(t, out = [], x = t.p) {
-  if (!x) return out;
-  if (x.s) x.s.$t ? order(x.s.$t, out) : out.push(x.s);
+// (and after what was put in a heap, what was passed on to it - scan, pass: the client components of a heap
+// nothing draws, `a`; of such a heap the ones that stood among built elements too, `i`)
+function order(t, out = [], x) {
+  if (!x) {
+    if (t.p) order(t, out, t.p);
+    if (t.o) out.push(...(t.i || []));
+    for (const a of t.a || []) order(a, out);
+  } else if (x.s) x.s.$t ? order(x.s.$t, out) : out.push(x.s);
   else for (let i = 0; i < x.n; i++) x[i] && order(t, out, x[i]);
   return out;
 }
 // ...and drawn: nothing where nothing of ours stands
-function Heap({ t, x = t.p }) {
-  if (!x) return null;
+function Heap({ t, x }) {
+  if (!x) {
+    const own = t.p ? h(Heap, { t, x: t.p }) : null;
+    const more = [...((t.o && t.i) || []).map((s, i) => h(B, { key: "i" + i, s })), ...(t.a || []).map((a, i) => h(Heap, { key: i, t: a }))];
+    return more[0] ? h(Fragment, null, own, more) : own;
+  }
   if (x.s) return x.s.$t ? (x.s.data[1] === "m" ? h(StrictMode, null, h(Heap, { t: x.s.$t })) : h(InPage, { s: x.s })) : h(B, { s: x.s });
   const list = [];
   for (let i = 0; i < x.n; i++) list.push(x[i] ? h(Heap, { key: i, t, x: x[i] }) : false);
@@ -261,7 +271,8 @@ function box(s, e, hydrating) {
         // (what stood there goes; where a node of it cannot be taken away - something else moved it first - what
         // was made is placed all the same, and the error is the caller's to say: Fallen)
         try {
-          for (let n; (n = sib.call(s)) && n !== e; ) drop(n);
+          // (a holder whose two comments a parser parted ends where it begins: nothing is taken away)
+          for (let n; s !== e && (n = sib.call(s)) && n !== e; ) drop(n);
         } finally {
           e.before(made);
           made = hydrating = 0;
@@ -726,20 +737,41 @@ function tried(s) {
 
 // The markers under `root`, in the order of the document, and under the template of every slot the server did not
 // see drawn. Every slot is remembered, and what stands in each holder - a slot, a StrictMode, the page (`q`, or
-// that template's slot) - is put in its heap
+// that template's slot) - is put in its heap.
+//
+// EVERY PLACE IS BOUND BY WHAT ITS OWN COMMENTS SAY, AND BY NOTHING ELSE (security review, note 53). A comment
+// that opens carries its kind, its number and the render's token; the one that closes carries the same three.
+// A pair is the two that say the same and stand under ONE parent, the opening one first - which is where the
+// server wrote them. No number is counted on from the marker before, no place is the "next" one, and nothing
+// is closed by an element's end: a parser that ends an element early, or markup that holds a tag too many,
+// moves a comment and so PARTS ITS PAIR - and can do nothing else. A pair that is parted binds nothing: the
+// client component it is, or is a child of, is left as it stands, every node of it where the parser put it, and
+// it is said. A pair that is whole is bound whatever was parted before it or around it: the client component
+// is drawn where it stands. Failing to bind one place never changes what another is bound to
+const TABLE = /^(table|tbody|thead|tfoot|tr)$/;
 function scan(root, q) {
   const walker = call(document, "createTreeWalker", root, 128);
+  const token = (self.__b || 0)[0];
   const open = [];
-  // the number of the slot that ended last, while no other marker of this render was met after it
-  let z = -1;
-  // what a pair of comments closes: a slot's nodes, or a boundary to draw
-  const closed = (s, c) => {
+  // the heap of what stands in `o`: its own, or the one being read
+  const heap = (o) => (o ? (o.$t ||= {}) : q);
+  // WHAT STOOD IN SOMETHING THAT IS NOT DRAWN is drawn all the same, from the holder around it and where it
+  // stands in the document: a client component whose own pair is whole is hydrated however deep in markup that
+  // is left (`o`: of such a heap the client components that would have been drawn among built elements too)
+  const pass = (t, o) => t && (heap(o).a ||= []).push(((t.o = 1), t));
+  // left as it stands, and said once
+  const leave = (b) => b.$x || ((b.$x = 1), lost(b.$k, 1, /[sr]/.test(b.data[1])));
+  // `s` is over - `c`: the comment that closes it, under the parent of the one that opens; or none, where a
+  // parser parted the two (what was opened in it and is open still was parted before it, innermost first)
+  const done = (s, c) => {
     const o = open[open.length - 1];
     const x = s.data[1];
-    z = -1;
-    s.$o = o;
-    if (x === "s" || x === "e") {
-      z = +s.$k;
+    s.$e = c || s;
+    // (the page's holder and a StrictMode are no nodes of their own: what they hold is drawn all the same)
+    if (x === "m" || x === "p") return void (s.$t && put(heap(o), s));
+    // parted: the client component it is, or is a child of (a slot, a Suspense of the server's in one), is left
+    if (!c) leave((/[bc]/.test(x) ? 0 : open.findLast((b) => /[bc]/.test(b.data[1]))) || s);
+    else if (x === "s") {
       const n = [];
       for (let y = s; y !== c; y = sib.call(y)) n.push(y);
       n.push(c);
@@ -749,59 +781,52 @@ function scan(root, q) {
       else slots[s.$k] = p;
       // the content of a Suspense the server wrote
       if (o && o.data[1] === "r") o.$s ??= s.$k;
-    } else if (!s.$e) {
-      s.$e = c;
-      // (a boundary whose nodes a parser moved is left as it stands: see left)
-      if (s.$x) return;
-      // (what cannot be drawn is in no heap, and stays the server's markup; neither is a Suspense that holds no
-      // boundary and stands among nodes React is never told of)
-      // (A CLIENT COMPONENT WITH ONE DIRECTLY IN IT - `$t`, a heap of its own - is nothing the server writes: a
-      // server child stands between them. The child ended early: one that is all its element holds (e) has no
-      // closing comment, and where a parser ends that element at a <div> the rest of the child stands outside
-      // it. Hydrated, the component would not find the document it drew. It is not made: it stays the
-      // server's markup, what stands in it is drawn where it is - Heap - and the account says it: see lost)
-      if (x === "m" || x === "p" ? s.$t : x === "r" ? s.$s && (o || slots[s.$s].q.p) : s.$t || (s.$l = tried(s))) put(o ? (o.$t ||= {}) : q, s);
+      // (whose it is: what draws it - or, left, passes on what stands in it)
+      if (o) (o.$h ||= []).push(p);
+      return;
+    } else if (x === "r") {
+      // (a Suspense that holds no client component and stands among nodes React is never told of is not drawn)
+      if (!s.$t && s.$s && (o || any(slots[s.$s].q))) return put(heap(o), s);
+    } else {
+      // A CLIENT COMPONENT IS DRAWN WHERE ITS OWN PAIR IS WHOLE, nothing stands directly in it (`$t`: a server
+      // child of it was parted - then it is left already - or stood in no slot at all) and its record can be
+      // read (tried).
+      // IN A TABLE the comments of a pair stay where they were written and a parser moves the ELEMENTS between
+      // them out, before the table (raw HTML that left a <table> open): hydrated there, React would find
+      // nothing, draw the component anew inside the table, and the server's copy would stand before it without
+      // its code - the content twice. So a pair in a table with no element and no text between is drawn only
+      // where the server says it wrote none there (the closing comment's kind is e: engine.js renderBound,
+      // boundaries-react.ts swapMarkers); otherwise it is left as it stands, and said
+      const p = up.call(s);
+      let bare = c.data[2] !== "e" && kind.call(p) === 1 && TABLE.test(named.call(p));
+      for (let n = sib.call(s); bare && n !== c; n = sib.call(n)) bare = kind.call(n) !== 1 && (kind.call(n) !== 3 || !n.data.trim());
+      if (!s.$x && !s.$t && !bare && (s.$l = tried(s))) return put(heap(o), s);
+      if (!s.$x) lost(s.$k, (s.$x = 1) && (bare || s.$t));
     }
-  };
-  // the element a marker stands in has ended. A slot that is all its element holds (e) has no closing comment in
-  // the document: it ends there, and the comment is put there now, last in the element
-  const over = () => {
-    const s = open.pop();
-    if (s.data[1] === "e") closed(s, call(up.call(s), "insertBefore", comment(), null));
-    else left(s);
-  };
-  // THE BROWSER'S PARSER MOVED NODES: the comment that closes `s` is not where the server wrote it, under the
-  // parent of the one that opens (a <div> in a <p>, raw HTML with an end tag too many). What the server sent is
-  // all in the document, where the parser put it, and nothing here knows any more which node is whose: so the
-  // client component around it is LEFT AS IT STANDS - not drawn, not hydrated, no node of it moved or taken away,
-  // which is the page a visitor without scripts has - and it is said once. Everything after it is found and
-  // drawn as on any page. (No code of borgo's puts such markup back: it would have to read HTML as a browser
-  // does, and what it read differently would be the page's data made into elements - security review, note 52.)
-  const left = (s) => {
-    let b = s.data[1];
-    // (the page's holder and a StrictMode are no nodes of their own: what they hold is drawn all the same)
-    if (b === "m" || b === "p") return closed(s, s);
-    // the client component it is, or stands in (a slot, a Suspense of the server's)
-    b = (/[bc]/.test(b) ? 0 : open.findLast((o) => /[bc]/.test(o.data[1]))) || s;
-    if (!b.$x) lost(b.$k, (b.$x = 1));
+    pass(s.$t, o);
+    for (const p of s.$h || []) {
+      // (never hydrated as a slot: nothing draws it)
+      p.g = 1;
+      pass(p.q, o);
+    }
   };
   for (let c; (c = walker.nextNode()); ) {
     const d = c.data;
     if (d[0] !== "~") continue;
-    // what was opened under a parent this comment is not in is over (its closing comment was moved by a parser)
-    while (open.length && !holds.call(up.call(open[open.length - 1]), c)) over();
-    if (d[1] !== "/") {
-      // a marker is a letter the server writes, a number, the render's token and nothing else: any other comment
-      // is the app's own (the number is all digits, so never a name every object has: slots[k])
-      let [, x, k, t] = /^~([bcselrfmp])(\d*)\.(.+)$/.exec(d) || "";
-      if (!t || t !== (self.__b || 0)[0]) continue;
-      // a slot with no number is the one after the slot that ended last, where no other marker stands between
-      // (the server's renderers write the rows of a list so). Anywhere else it is no marker
-      if (!k) {
-        if (z < 0 || (x !== "s" && x !== "e")) continue;
-        k = z + 1 + "";
-      }
-      z = -1;
+    // a marker is a letter the server writes, a number, the render's token and nothing else: any other comment
+    // is the app's own (the number is all digits, so never a name every object has: slots[k])
+    const [, shut, x, k, t] = /^~(\/?)([bcselrfmp])(\d+)\.(.+)$/.exec(d) || "";
+    if (!t || t !== token) continue;
+    if (shut) {
+      // the one that is open, innermost, and says the same: a boundary by b or c, closed by the same or by e
+      let i = open.length;
+      while (i-- && (open[i].$k !== k || (x === "e" ? !/[bc]/.test(open[i].data[1]) : open[i].data[1] !== x)));
+      // (none: its opening comment is nowhere before it - a parser moved one of the two - and it closes nothing)
+      if (i < 0) continue;
+      while (open.length > i + 1) done(open.pop());
+      const s = open.pop();
+      done(s, up.call(s) === up.call(c) && c);
+    } else if (x !== "e") {
       c.$k = k;
       // (every client component the document holds, by its number, for the account boot makes: see lost)
       if (seen && (x === "b" || x === "c")) seen[k] ||= c;
@@ -813,20 +838,12 @@ function scan(root, q) {
         // (a template, and its content: never the control a form has under that name)
         if (!slots[key] && t && kind.call(t) === 1 && named.call(t) === "template") scan(inside.call(t), (slots[key] = { t, q: {}, l: [] }).q);
       } else open.push(c);
-    } else {
-      // the server writes the two comments of a pair under one parent, and the render's token on the one that
-      // closes: any other closing comment - the app's own HTML may hold one, and a parser may move it here -
-      // closes nothing
-      const s = open[open.length - 1];
-      if (!s || s.parentNode !== c.parentNode || d.slice(3) !== (self.__b || 0)[0]) continue;
-      // (a slot that ends with its element is closed by nothing written: a closing comment in it is not its own)
-      if (s.data[1] === "e") continue;
-      open.pop();
-      closed(s, c);
     }
   }
-  while (open.length) over();
+  while (open.length) done(open.pop());
 }
+// (whether a heap holds anything to draw)
+const any = (t) => t.p || t.a;
 
 // The page between its layouts (boundaries.ts, PageHolder: `s`, the first of its two comments). The client
 // components of the page are drawn in the boundary a hydrated page is rendered in (Stopped: makeRouteBoundary), so
@@ -835,9 +852,11 @@ function scan(root, q) {
 // client components stay as they are, and the app's onClientError is told.
 function InPage({ s }) {
   // (its record: [-1, [the reference of the page's ErrorBoundary export]], the reference read as a component's is)
-  const f = (self.__b[s.$k] || 0)[1];
-  const b = f && f[0];
-  return h(Stopped || Fragment, Stopped && { s, fallback: (f && named$(b)) || void 0, report: told }, h(Heap, { t: s.$t }));
+  let fallback;
+  try {
+    fallback = named$(self.__b[s.$k][1][0]);
+  } catch {}
+  return h(Stopped || Fragment, Stopped && { s, fallback: fallback || void 0, report: told }, h(Heap, { t: s.$t }));
 }
 // What is shown in the page's stead, between the page's two comments. What stood there - the server's markup, and
 // what the page's client components drew - goes when the first node of it is put there: in the commit that takes
@@ -862,10 +881,6 @@ function Fallen({ s, children }) {
   return createPortal(children, b);
 }
 
-// is the marker inside a boundary that is left as it stands
-const gone = (s) => {
-  for (; s; s = s.$o) if (s.$x) return 1;
-};
 // EVERY RECORD THE SERVER WROTE IS ACCOUNTED FOR. A client component of the page that is not drawn - its pair of
 // comments parted by the browser's parser (left), or it stands in one that was, or no element could be made of
 // it (a child of its own cut short by the parser: see closed; a record that cannot be read), or it stands among
@@ -878,13 +893,17 @@ let seen;
 // own - the overlay of borgo dev shows one error, and the last of several would hide the others)
 let saying;
 const say = (said) => (saying ? saying.push(said) : told ? told(new Error(said), {}) : console.error(said));
-const lost = (k) => {
-  const r = self.__b[k];
-  // (a Suspense of the server's that stands in no client component has no record of that kind)
-  const name = "<" + (Array.isArray(r) ? (named$(r[0]) || 0).name || r[0] : "Suspense") + ">";
+// (`moved`: a parser parted its comments or moved its nodes; otherwise its record names no component of the page,
+// cannot be read, or its comment is nowhere. Never thrown, whatever shape the record has)
+const lost = (k, moved, suspense) => {
+  let name = suspense ? "<Suspense>" : "<?>";
+  try {
+    const r = self.__b[k];
+    if (Array.isArray(r)) name = "<" + ((named$(r[0]) || 0).name || String(r[0]).slice(0, 40)) + ">";
+  } catch {}
   if (process.env.NODE_ENV !== "production") {
-    say("borgo: the browser moved nodes in or around " + name + ": the HTML is not valid where it stands (often raw HTML with an unclosed or extra tag, or an element where HTML does not allow it - a <div> in a <p>, a <tr> without its <tbody>). " + name + " is left as the server wrote it, without its code: a production page does the same, and says only that.");
-  } else console.error("borgo: the browser moved nodes of " + name + ", left as the server wrote it");
+    say(moved ? "borgo: the browser moved nodes in or around " + name + ": the HTML is not valid where it stands (often raw HTML with an unclosed or extra tag, or an element where HTML does not allow it - a <div> in a <p>, a <tr> without its <tbody>). " + name + " is left as the server wrote it, without its code: a production page does the same, and says only that." : "borgo: " + name + " is not drawn: what the server recorded of it cannot be read here, or its place is not in the document. " + name + " is left as the server wrote it, without its code: a production page does the same, and says only that.");
+  } else console.error("borgo: " + (moved ? "the browser moved nodes of " + name : name + " is not drawn") + ", left as the server wrote it");
 };
 // (among children that are kept after all: the slot whose heap it stands in was not made into elements)
 const orphan = (s) => {
@@ -917,19 +936,24 @@ export function boot(components, wrapped = (element) => element, stopped, report
   // (what the server said while it wrote the page - nesting.ts - first)
   if (process.env.NODE_ENV !== "production") saying = (Array.isArray(self.__bn) ? self.__bn : []).map((said) => "borgo: " + said);
   scan(document, tops);
-  for (let k = 1, r, s; k < (self.__b || 0).length; k++) if (Array.isArray((r = self.__b[k])) && r[0] !== -1 && ((s = own(seen, k)) ? !s.$x && (!s.$l || gone(s.$o) || (s.$i && orphan(s))) : 1)) lost(k);
+  // (a record of any shape, and never a throw: a page whose account failed is drawn all the same)
+  for (let k = 1, r, s; k < (self.__b || 0).length; k++)
+    try {
+      if (Array.isArray((r = self.__b[k])) && r[0] !== -1 && ((s = own(seen, k)) ? !s.$x && s.$i && !s.$i.o && orphan(s) : 1)) lost(k, 1);
+    } catch {}
   seen = 0;
   if (process.env.NODE_ENV !== "production") {
     const all = saying;
     saying = 0;
     if (all.length) say(all.join("\n\n"));
   }
-  if (!tops.p) return;
+  const firsts = order(tops);
+  if (!firsts[0]) return;
   // The element the page is the content of: the outermost one with that id AROUND the first client component the
   // runtime found by its own marker - never whatever element of the document answers to the id, which data may be
   root = body.call(document);
   // (asked of the element's attributes, not of the element: a form answers `id` with its control of that name)
-  for (let n = up.call(order(tops)[0]); n && kind.call(n) === 1; n = up.call(n)) if (attr.call(n, "id") === "root") root = n;
+  for (let n = up.call(firsts[0]); n && kind.call(n) === 1; n = up.call(n)) if (attr.call(n, "id") === "root") root = n;
   Stopped = stopped && stopped(Component, h, (shown, me) => h(Fallen, { s: me.props.s }, shown), () => location.reload());
   // the root's own container: nothing is in it but the way to the first boundary
   const first = comment();
@@ -939,10 +963,10 @@ export function boot(components, wrapped = (element) => element, stopped, report
   const all = stopped ? h(stopped(Component, h, (notice) => createPortal(notice, root)), { report: told }, h(Page)) : h(Page);
   if (anew) createRoot(container, options).render(all);
   else {
-    lead(led, first, order(tops));
+    lead(led, first, firsts);
     // (a slot in a template, or in one, is not in the document: it is never hydrated)
     // (nor is one inside a boundary that is left as it stands: see left)
-    for (const k in slots) for (const p of [slots[k], ...(slots[k].x || [])]) if (!slots[k].E && p.n && p.n[0].isConnected && !gone(p.n[0])) adopt(p);
+    for (const k in slots) for (const p of [slots[k], ...(slots[k].x || [])]) if (!slots[k].E && p.n && p.n[0].isConnected && !p.g) adopt(p);
     hydrateRoot(container, all, options);
   }
 }

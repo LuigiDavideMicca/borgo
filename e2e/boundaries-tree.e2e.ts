@@ -44,7 +44,7 @@ test.afterAll(() => {
   server?.kill();
 });
 
-type Result = { mount: string[]; log: string[]; layoutTasks: number; said: string[]; sent: string; untouched: boolean; hookIds: Record<string, string>; effects: Record<string, number> };
+type Result = { mount: string[]; log: string[]; layoutTasks: number; said: string[]; sent: string; untouched: boolean; kept: boolean; missing: string[]; twice: string[]; final: string; pairs: Record<string, boolean>; hookIds: Record<string, string>; effects: Record<string, number> };
 async function visit(page: Page, id: string, r: "react" | "borgo", env: string, via = "engine"): Promise<Result> {
   await page.goto(`${base}/page?page=${encodeURIComponent(id)}&r=${r}&env=${env}&via=${via}`, { waitUntil: "load" });
   await page.waitForFunction("window.__RESULT !== undefined", null, { timeout: 20_000 });
@@ -52,7 +52,7 @@ async function visit(page: Page, id: string, r: "react" | "borgo", env: string, 
 }
 
 test("the comparison pages were read", () => {
-  expect(PAGES.length).toBe(287);
+  expect(PAGES.length).toBe(379);
 });
 
 // The ids themselves, printed: what the server wrote on the element and what useId gave in the browser, for a
@@ -148,17 +148,17 @@ for (const [env, via] of [["production", "engine"], ["development", "engine"], [
         if (one.id.startsWith("nest-")) {
           // (the parser moved nodes inside the children, between their two comments: they are kept as markup,
           // and both client components - the one inside the moved markup and the one after it - work)
-          // ON A DOCUMENT react-dom/server WROTE, in nine of these pages, the client component INSIDE the moved
+          // ON A DOCUMENT react-dom/server WROTE, in eight of these pages, the client component INSIDE the moved
           // markup is left without its code: its record says "drawn where it stands among the elements", and the
           // children are kept after all (boundary-runtime.js, put). Its nodes are all there. THAT IS SAID, never
           // silent: every record the server wrote is accounted for when the scan ends (lost) - one line for each
           // client component that is not drawn, with its name. (One page has a line more, with either renderer:
-          // a <form> in a <form>, whose inner form the parser drops. On a react-dom/server document that parts
-          // the pair of the component around it; on the engine's it cuts short a child of that component, which
-          // is then not made - closed - while the counter inside it is drawn and works. And Firefox's parser
+          // a <form> in a <form>, whose inner form the parser drops: that parts a pair of the component around
+          // it or of a child of it, with either renderer, and the component is left - while the counter inside
+          // it, whose own two comments are whole, is drawn where it stands and works. And Firefox's parser
           // does the same to one more, in nest-svg-drawn, that Chromium's and WebKit's leave together: with
           // either renderer, in production and in development)
-          const inner = via === "react" && ["nest-host-drawn", "nest-host-redraw", "nest-host-read", "nest-form-drawn", "nest-list-drawn", "nest-suspense-drawn", "nest-svg-drawn", "nest-table-drawn", "nest-waiting-drawn"].includes(one.id);
+          const inner = via === "react" && ["nest-host-drawn", "nest-host-redraw", "nest-host-read", "nest-list-drawn", "nest-suspense-drawn", "nest-svg-drawn", "nest-table-drawn", "nest-waiting-drawn"].includes(one.id);
           expect(borgo.log.at(-1)).toMatch(inner ? /^counters: nested=0 later=1 \|/ : /^counters: nested=1 later=1 \|/);
           const parted = one.id === "nest-form-drawn" || (one.id === "nest-svg-drawn" && test.info().project.name.includes("firefox"));
           const lines = env === "production" ? left : reported.filter((line) => line.includes("the browser moved nodes"));
@@ -185,6 +185,60 @@ for (const [env, via] of [["production", "engine"], ["development", "engine"], [
           if (env === "production") expect(left[0]).toMatch(/^console\.error: borgo: the browser moved nodes of <\w+>, left as the server wrote it$/);
           else expect(reported.find((line) => line.includes("the browser moved nodes"))).toContain("often raw HTML with an unclosed or extra tag");
         } else expect(borgo.log.at(-1)).toBe("later: 1");
+        return;
+      }
+      // A PLACE IS BOUND BY WHAT IT CARRIES (pages.ts, bindx-*; security review, note 53): the oracle is plain
+      // React for every client component that is alive - what it is handed, and the links of the second list
+      // each on their own text - and the document itself for the rest: nothing the server sent is missing
+      if (one.id.startsWith("bindx-")) {
+        // (what a component says it was handed is said in its first layout effect: `mount`)
+        const pick = (log: string[], start: string) => log.filter((line) => line.startsWith(start));
+        const handed = (side: typeof borgo, name: string) => pick(side.mount, "hand " + name);
+        const lines = [...borgo.said, ...borgo.mount.flatMap((line) => line.split("\n\n"))].filter((line) => line.includes("the browser moved nodes"));
+        const [a, b] = [handed(borgo, "A"), handed(borgo, "B")];
+        const later = pick(borgo.log, "counters");
+        if (process.env.BOUNDARY_TOLD) console.log(`BIND ${one.id} ${env} ${via}: A ${a.length ? "alive" : "left"}, B ${b.length ? "alive" : "left"}, pairs ${JSON.stringify(borgo.pairs)}, kept ${borgo.kept}, untouched ${borgo.untouched}, lines ${lines.length}\n  A borgo ${a[0]}\n  A react ${handed(react, "A")[0]}\n  ${lines.join("\n  ")}\n  ${pick(borgo.log, "r links")[0]}`);
+        expect(handed(react, "B").length).toBe(1);
+        // NEVER A PROP OF ANOTHER ROW: a component that is alive is handed what plain React hands it
+        if (a.length) expect(a, "the list is handed its own").toEqual(handed(react, "A"));
+        if (b.length) expect(b, "the next client component is handed its own").toEqual(handed(react, "B"));
+        // A PAIR THAT IS WHOLE IS DRAWN: the next client component and the one after it, wherever the parser left
+        // their own two comments under one parent (browser.ts, pairs: read off the document before any code ran)
+        // (which pages those are is written here, and the document agrees: after a <table> left open in table
+        // mode the comments of both stand in the table and their elements before it - bare pairs, left)
+        const whole = !/^bindx-raw-\w+-table(-row)?$/.test(one.id);
+        // (BIND_RED: set to run these pages against a source from before note 53, whose closing comments say no
+        // number - the document's own pairs cannot be read there, and what is asked of the page is the rest)
+        if (!process.env.BIND_RED) expect([borgo.pairs.B, borgo.pairs.later], "the pairs as the document has them").toEqual([whole, whole]);
+        if (whole) {
+          expect(b.length, "the next client component's own pair is whole: it is alive").toBe(1);
+          // (not held against plain React here: on a document with end tags too many it draws the page anew
+          // and leaves what the parser put outside its root - every link twice)
+          expect(pick(borgo.log, "r links"), "every link of the second list is on its own text, once").toEqual(["r links: " + (one.id.startsWith("bindx-nest-") ? [1, 2, 3, 4, 5] : [1, 2, 3]).map((k) => `/r/${k} :: open row ${k}more ${k}`).join(" | ")]);
+          // (and every row of the first list that the server wrote has its own text, wherever the parser left it:
+          // an element the parser itself made again to hold what it moved - a link in a link - has none)
+          if (one.id.startsWith("bindx-nest-")) expect(pick(borgo.log, "pay rows")[0]!.replace(/^pay rows: /, "").split(" | ").filter((row) => !row.endsWith("NO TEXT")).map((row) => row.replace(/^\/?pay[/-]/, "")), pick(borgo.log, "pay rows")[0]).toEqual([1, 2, 3, 4].map((k) => `${k} :: row ${k}`));
+        }
+        if (whole) expect(later, "the client component after them works, once").toEqual(["counters: later=1"]);
+        else expect([b.length, later], "bare in a table: left, and nothing drawn twice").toEqual([0, ["counters: later=0"]]);
+        // ...and one that is not drawn is said, each once: the list (a child of it was parted), and whichever of
+        // the two after it the parser parted
+        // (what stood BEFORE the markup always works)
+        if (/^bindx-(raw|nest)-/.test(one.id)) expect(pick(borgo.log, "before"), "the client component before it works").toEqual(["before: 1"]);
+        const dead = [a.length || !("A" in borgo.pairs) ? 0 : 1, b.length ? 0 : 1, later[0] === "counters: later=1" ? 0 : 1].reduce((x, y) => x + y, 0);
+        // (a production entry says the name its bundle gave the component: counted there with the inner one's line)
+        if (env === "development") expect(lines.filter((line) => /<(Hand|ClickCard)>/.test(line)).length, "each client component that is left is said once").toBe(dead);
+        else expect(lines.length).toBeGreaterThanOrEqual(dead);
+        if (!dead && !one.id.startsWith("bindx-nest-")) expect(lines.filter((line) => !/<Shows>/.test(line) || env !== "development").length).toBeLessThanOrEqual(1);
+        // NO CONTENT MISSING, NONE TWICE: every text the server sent is in the document after the page ran, as
+        // often as it was sent. Where React hydrated every client component without drawing one anew, every
+        // element and every text is the same NODE, where the parser put it; where it drew one anew (as plain
+        // React does on such a document: it says so) and all three are alive, the document is plain React's
+        expect(borgo.missing, "no text the server sent is missing").toEqual([]);
+        expect(borgo.twice, "no text the server sent stands twice").toEqual([]);
+        const anew = borgo.said.some((line) => /#418|#423|#425|Hydration failed|hydrat/i.test(line));
+        if (!anew) expect(borgo.kept, "every node the server sent is in the document after the page ran").toBe(true);
+        else if (!dead) expect(borgo.final, "drawn anew, as plain React draws it").toBe(react.final);
         return;
       }
       // (<OnlyIfDrawn> among children that were not drawn: what it holds is nowhere in the document)

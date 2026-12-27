@@ -20,8 +20,8 @@ const h = React.createElement;
 const engine = createEngine(React, ReactDOM, RC_FN, RX_FN);
 
 describe("the markers on their way out", () => {
-  const doc = '<main><template data-borgo-m="c1.ab12cd34"></template><p>x</p><template data-borgo-m="s0.ab12cd34"></template>y<template data-borgo-m="/.ab12cd34"></template><template data-borgo-m="/.ab12cd34"></template><template data-borgo-m="l12.ab12cd34"></template><template>kept</template></main>';
-  const want = "<main><!--~c1.ab12cd34--><p>x</p><!--~s0.ab12cd34-->y<!--~/.ab12cd34--><!--~/.ab12cd34--><!--~l12.ab12cd34--><template>kept</template></main>";
+  const doc = '<main><template data-borgo-m="c1.ab12cd34"></template><p>x</p><template data-borgo-m="s0.ab12cd34"></template>y<template data-borgo-m="/s0.ab12cd34"></template><template data-borgo-m="/c1.ab12cd34"></template><template data-borgo-m="l12.ab12cd34"></template><template>kept</template></main>';
+  const want = "<main><!--~c1.ab12cd34--><p>x</p><!--~s0.ab12cd34-->y<!--~/s0.ab12cd34--><!--~/c1.ab12cd34--><!--~l12.ab12cd34--><template>kept</template></main>";
   test("each is the comment the browser's runtime reads, and every one that opens is heard", () => {
     const met: string[] = [];
     const swap = swapMarkers("ab12cd34", (kind, n) => void met.push(`${kind}${n}`));
@@ -49,7 +49,7 @@ describe("the markers on their way out", () => {
   // the sanitiser never saw as markup. Only a template that carries this render's token is a marker - the one
   // that closes too - and that token did not exist when the app's HTML was written
   test("a template without this render's token is no marker, opening or closing: what an app's own comment holds stays in the comment", () => {
-    for (const forged of ['<template data-borgo-m="/"></template>', '<template data-borgo-m="/.zzzzzzzz"></template>', '<template data-borgo-m="c1.zzzzzzzz"></template>', '<template data-borgo-m="s0.ab12cd3"></template>', '<template data-borgo-m="l2.ab12cd34x"></template>']) {
+    for (const forged of ['<template data-borgo-m="/"></template>', '<template data-borgo-m="/.zzzzzzzz"></template>', '<template data-borgo-m="/.ab12cd34"></template>', '<template data-borgo-m="/c1.zzzzzzzz"></template>', '<template data-borgo-m="/c.ab12cd34"></template>', '<template data-borgo-m="c1.zzzzzzzz"></template>', '<template data-borgo-m="s0.ab12cd3"></template>', '<template data-borgo-m="l2.ab12cd34x"></template>']) {
       const raw = `<div><!-- ${forged}<img src=x onerror=alert(1)> --></div>`;
       const met: string[] = [];
       const swap = swapMarkers("ab12cd34", (kind, n) => void met.push(`${kind}${n}`));
@@ -660,7 +660,7 @@ describe("a page with an island and a boundary", () => {
 
 test("a marker that stands around what it marks is the same two comments, only under this render's token, and cut anywhere", () => {
   const whole = '<ul><borgo-ab12cd34 m="s0"><li title="</borgo-zz99zz99><borgo-zz99zz99 m=&quot;c9&quot;>">a</li><borgo-ab12cd34 m="c3"><b>x</b></borgo-ab12cd34></borgo-ab12cd34></ul><borgo-ab12cd34 m="x1">';
-  const wanted = '<ul><!--~s0.ab12cd34--><li title="</borgo-zz99zz99><borgo-zz99zz99 m=&quot;c9&quot;>">a</li><!--~c3.ab12cd34--><b>x</b><!--~/.ab12cd34--><!--~/.ab12cd34--></ul><borgo-ab12cd34 m="x1">';
+  const wanted = '<ul><!--~s0.ab12cd34--><li title="</borgo-zz99zz99><borgo-zz99zz99 m=&quot;c9&quot;>">a</li><!--~c3.ab12cd34--><b>x</b><!--~/c3.ab12cd34--><!--~/s0.ab12cd34--></ul><borgo-ab12cd34 m="x1">';
   const met: string[] = [];
   const one = swapMarkers("ab12cd34", (kind, n) => void met.push(`${kind}${n}`));
   expect(one.push(whole) + one.end()).toBe(wanted);
@@ -675,7 +675,7 @@ test("a marker that stands around what it marks is the same two comments, only u
 // element out of a table): whatever the pieces of the stream are, and wherever the stream stops
 test("no piece of a stream leaves a marker's element unexchanged: three pieces cut anywhere, and a stream that stops midway", () => {
   const whole = '<table><tbody><borgo-ab12cd34 m="s12"><tr><borgo-ab12cd34 m="c3"><td a="<">x</td></borgo-ab12cd34></tr></borgo-ab12cd34></tbody></table>';
-  const wanted = '<table><tbody><!--~s12.ab12cd34--><tr><!--~c3.ab12cd34--><td a="<">x</td><!--~/.ab12cd34--></tr><!--~/.ab12cd34--></tbody></table>';
+  const wanted = '<table><tbody><!--~s12.ab12cd34--><tr><!--~c3.ab12cd34--><td a="<">x</td><!--~/c3.ab12cd34--></tr><!--~/s12.ab12cd34--></tbody></table>';
   for (let a = 1; a < whole.length - 1; a++) {
     for (let b = a + 1; b < whole.length; b++) {
       const swap = swapMarkers("ab12cd34");
@@ -698,12 +698,12 @@ test("no piece of a stream leaves a marker's element unexchanged: three pieces c
 // The number of a slot is left out only where the browser's runtime counts the same: right after the slot numbered
 // one less, with end tags and start tags between and nothing else. A text, another marker, a number that is not
 // the next, or an element react-dom/server sends late and moves (hidden): the number is written
-test("a slot's number is left out after the slot one less and tags alone, wherever the stream is cut; not after a text, a gap, another marker or in what is sent late", () => {
+test("a slot's number is on both its comments wherever it stands - after the slot one less and tags alone too - and wherever the stream is cut", () => {
   const T = "ab12cd34";
   const slot = (n: number, text: string) => `<borgo-${T} m="s${n}">${text}</borgo-${T}>`;
   const whole = `<ul><li>${slot(4, "a")}</li><li class="x"><p>${slot(5, "b")}</p></li>text<li>${slot(6, "c")}</li><li>${slot(8, "d")}</li><!--~r1.${T}--><li>${slot(9, "e")}</li><li>${slot(10, "f")}</li></ul><div hidden id="S:0">${slot(11, "g")}</div><table hidden><tbody id="S:1"><tr><td>${slot(12, "h")}</td></tr></tbody></table>`;
-  const c = (n: number | "", text: string) => `<!--~s${n}.${T}-->${text}<!--~/.${T}-->`;
-  const wanted = `<ul><li>${c(4, "a")}</li><li class="x"><p>${c("", "b")}</p></li>text<li>${c(6, "c")}</li><li>${c(8, "d")}</li><!--~r1.${T}--><li>${c(9, "e")}</li><li>${c("", "f")}</li></ul><div hidden id="S:0">${c(11, "g")}</div><table hidden><tbody id="S:1"><tr><td>${c(12, "h")}</td></tr></tbody></table>`;
+  const c = (n: number, text: string) => `<!--~s${n}.${T}-->${text}<!--~/s${n}.${T}-->`;
+  const wanted = `<ul><li>${c(4, "a")}</li><li class="x"><p>${c(5, "b")}</p></li>text<li>${c(6, "c")}</li><li>${c(8, "d")}</li><!--~r1.${T}--><li>${c(9, "e")}</li><li>${c(10, "f")}</li></ul><div hidden id="S:0">${c(11, "g")}</div><table hidden><tbody id="S:1"><tr><td>${c(12, "h")}</td></tr></tbody></table>`;
   const met: number[] = [];
   const one = swapMarkers(T, (_kind, n) => void met.push(n));
   expect(one.push(whole) + one.end()).toBe(wanted);
@@ -755,7 +755,7 @@ describe("what stands in no client boundary is react-dom/server's bytes", () => 
     const stream = await renderToReadableStream(made.element as React.ReactNode, { identifierPrefix: "b" });
     await stream.allReady;
     const handed = await new native.Response(made.body(stream)).text();
-    const bare = (html: string, token: string) => html.replaceAll(`<!--~b1.${token}-->`, "").replaceAll(`<!--~c1.${token}-->`, "").replaceAll(`<!--~/.${token}-->`, "");
+    const bare = (html: string, token: string) => html.replaceAll(`<!--~b1.${token}-->`, "").replaceAll(`<!--~c1.${token}-->`, "").replaceAll(`<!--~/b1.${token}-->`, "").replaceAll(`<!--~/c1.${token}-->`, "");
     return { react, ours, handed, oursBare: bare(ours, layers.token), handedBare: bare(handed, layers2.token), records, records2 };
   };
   test("a page with no boundary: the document is react-dom/server's, byte for byte, and no record is written", async () => {

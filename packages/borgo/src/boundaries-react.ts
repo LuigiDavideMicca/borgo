@@ -40,7 +40,7 @@ const OPEN = '<template data-borgo-m="';
 const CLOSE = '"></template>';
 // what a marker says before the token: it closes, or it opens with a number - a boundary, a slot, a template, a
 // Suspense or a StrictMode of the server's, the page's holder
-const SAYS = /^(?:\/|([cslrmp])(\d+))$/;
+const SAYS = /^(\/?)([cslrmp])(\d+)$/;
 // no marker says more than this between OPEN and CLOSE, its token included
 const LONGEST = 48;
 
@@ -88,8 +88,8 @@ export function swapMarkers(token: string, met: (kind: string, n: number) => voi
         at = i + 1;
         continue;
       }
-      if (said[1]) met(said[1], Number(said[2]));
-      out += s.slice(from, i) + "<!--~" + (said[1] ? inside : "/." + token) + "-->";
+      if (!said[1]) met(said[2], Number(said[3]));
+      out += s.slice(from, i) + "<!--~" + inside + "-->";
       from = at = start + j + CLOSE.length;
     }
     if (!last && !held) {
@@ -107,16 +107,11 @@ export function swapMarkers(token: string, met: (kind: string, n: number) => voi
   // ...and a marker that is AROUND what it marks - <borgo-<token> m="c3"> ... </borgo-<token>>, see `around` - is
   // exchanged for the same two comments. Its name holds the token of this render, the closing one's too, so no
   // text written before the render began is one. What is held back is an unfinished tag at the end of a piece
-  // The number of a slot is not written where the browser counts it: it is one more than the slot that ended
-  // last, and no other marker stands between (boundary-runtime.js, scan). Here that is asked of the bytes:
-  // `kinds`: what is open; `row`: the number of the slot closed last, and `since`: every byte written after it,
-  // while it is end tags and then start tags and nothing else (react-dom/server escapes < and > in an attribute,
-  // so a start tag holds neither). No start tag with `hidden` in it: what react-dom/server sends late it sends in
-  // such an element and moves to a place earlier in the document, where another slot ended last
+  // EVERY COMMENT SAYS WHAT IT IS - kind, number, token - the one that closes too (boundary-runtime.js, scan: a
+  // place is bound by what its own comments say, never by a count). `kinds`: what is open, each with its number:
+  // the element is React's own, written whole, and its end tag closes the one opened last
   const tags = new RegExp(`<borgo-${token} m="([cs])(\\d+)">|</borgo-${token}>`, "g");
-  const kinds: number[] = [];
-  let row = -1;
-  let since: string | null = null;
+  const kinds: string[] = [];
   let tail = "";
   const unwrap = (text: string, last: boolean): string => {
     let s = tail + text;
@@ -130,31 +125,42 @@ export function swapMarkers(token: string, met: (kind: string, n: number) => voi
     }
     let written = "";
     let at = 0;
-    const between = (piece: string) => {
-      written += piece;
-      if (since !== null && piece) since = since.length + piece.length > 512 ? null : since + piece;
-    };
     for (const m of s.matchAll(tags)) {
-      between(s.slice(at, m.index));
+      written += s.slice(at, m.index);
       at = m.index + m[0].length;
       if (m[1] === undefined) {
-        const k = kinds.pop() ?? -1;
-        written += "<!--~/." + token + "-->";
-        row = k;
-        since = k >= 0 ? "" : null;
+        written += `<!--~/${kinds.pop() ?? ""}.${token}-->`;
         continue;
       }
-      const n = Number(m[2]);
-      met(m[1], n);
-      const follows = m[1] === "s" && since !== null && n === row + 1 && /^(<\/[a-z][a-z0-9-]*>)*(<[a-z][^<>]*>)*$/.test(since) && !since.includes("hidden");
-      written += `<!--~${m[1]}${follows ? "" : n}.${token}-->`;
-      kinds.push(m[1] === "s" ? n : -1);
-      since = null;
+      met(m[1], Number(m[2]));
+      written += `<!--~${m[1]}${m[2]}.${token}-->`;
+      kinds.push(m[1] + m[2]);
     }
-    between(s.slice(at));
-    return written;
+    return written + s.slice(at);
   };
-  return { push: (text: string) => unwrap(swap(text, false), false), end: () => unwrap(swap("", true), true) };
+  // A CLIENT COMPONENT THAT WROTE NOTHING OF ITS OWN SAYS SO: e for c in the comment that closes, where nothing
+  // but comments of this render stands between its two (boundary-runtime.js, scan: in a table a parser moves
+  // the elements between two comments out, and a pair found bare there is hydrated only where this says the
+  // server wrote it bare). Every comment of the render is whole in what unwrap gives, and carries the token.
+  // `clean`: how many of the comments that are open were opened since anything else was written
+  const ours = new RegExp(`<!--~(/?)([csrmp])(\\d+)\\.${token}-->`, "g");
+  let clean = 0;
+  const bare = (text: string): string => {
+    let written = "";
+    let at = 0;
+    for (const m of text.matchAll(ours)) {
+      const piece = text.slice(at, m.index);
+      if (piece.trim()) clean = 0;
+      at = m.index + m[0].length;
+      written += piece + (m[1] && m[2] === "c" && clean > 0 ? `<!--~/e${m[3]}.${token}-->` : m[0]);
+      if (!m[1]) clean++;
+      else if (clean > 0) clean--;
+    }
+    const rest = text.slice(at);
+    if (rest.trim()) clean = 0;
+    return written + rest;
+  };
+  return { push: (text: string) => bare(unwrap(swap(text, false), false)), end: () => bare(unwrap(swap("", true), true)) };
 }
 
 // WHERE. React gives useId a value made of the place of the component in the tree: one step for every list of
@@ -284,7 +290,7 @@ export function reactBoundaries(
     if (nest) nest.resume(s.t!);
     try {
       if (s.b) return around("s" + s.k, h(Drawn, null, h(At, { value: INSIDE }, rewrite(s.node, INSIDE, INSIDE))));
-      return h(React.Fragment, null, mark("s" + s.k + token), h(Drawn, null, h(At, { value: APART }, rewrite(s.node, APART, APART))), mark("/" + token));
+      return h(React.Fragment, null, mark("s" + s.k + token), h(Drawn, null, h(At, { value: APART }, rewrite(s.node, APART, APART))), mark("/s" + s.k + token));
     } finally {
       if (nest) nest.resume(was as string[]);
     }
@@ -367,7 +373,7 @@ export function reactBoundaries(
     }
     // the third of four: where the browser is told it stands. (The second asks React what it gave there)
     placed(r.n, w, 4, 2);
-    return h(React.Fragment, null, mark("c" + r.n + token), w.a ? h(Probe, { a: [...w.a, 4, 1] }) : null, h(reader(type) as never, r.props), mark("/" + token));
+    return h(React.Fragment, null, mark("c" + r.n + token), w.a ? h(Probe, { a: [...w.a, 4, 1] }) : null, h(reader(type) as never, r.props), mark("/c" + r.n + token));
   };
 
   // What stands in for a component: itself for what is not one. A client component of the page becomes the
@@ -514,8 +520,8 @@ export function reactBoundaries(
         React.Fragment,
         el.key === null ? null : { key: el.key },
         mark("r" + region.n + token),
-        h(React.Suspense, fallback === undefined ? null : { fallback }, mark("s" + region.k + token), h(Held, { r: region }, rewrite(el.props.children, inner, w0)), mark("/" + token)),
-        mark("/" + token),
+        h(React.Suspense, fallback === undefined ? null : { fallback }, mark("s" + region.k + token), h(Held, { r: region }, rewrite(el.props.children, inner, w0)), mark("/s" + region.k + token)),
+        mark("/r" + region.n + token),
       ) as Element;
     } else if (type === STRICT_MODE || (type === PageHolder && layers.page)) {
       // (the page's holder is in the browser's tree as a StrictMode of the server is: boundaries.ts, PageHolder)
@@ -525,7 +531,7 @@ export function reactBoundaries(
         strictOf.set(el, (n = strict ? layers.place() : layers.page!(type)!));
         placed(n, w, 3, 1);
       }
-      next = h(React.Fragment, el.key === null ? null : { key: el.key }, mark((strict ? "m" : "p") + n + token), h(strict ? React.StrictMode : React.Fragment, null, rewrite(el.props.children, { r: [], a: w.a && [...w.a, 3, 1] }, w0)), mark("/" + token)) as Element;
+      next = h(React.Fragment, el.key === null ? null : { key: el.key }, mark((strict ? "m" : "p") + n + token), h(strict ? React.StrictMode : React.Fragment, null, rewrite(el.props.children, { r: [], a: w.a && [...w.a, 3, 1] }, w0)), mark("/" + (strict ? "m" : "p") + n + token)) as Element;
     } else if (typeof type === "string" || typeof type === "symbol" || kind === CONTEXT || kind === CONSUMER) {
       // an element, a fragment, a Suspense, a provider: what it holds
       if (kind === CONTEXT) provided.add(type);

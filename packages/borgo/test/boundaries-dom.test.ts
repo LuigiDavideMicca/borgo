@@ -266,7 +266,7 @@ test("server children the component did not draw wait in a template and are put 
   likes = 0;
   const Page = () => h("main", null, h(Later, null, h("p", { className: "late" }, "late text"), h(Like, { start: 7 })), h("p", null, "after"));
   const { html } = await load(Page);
-  expect(html).toMatch(/<!--~\/\.\w+--><!--~l\d+\.\w+--><template><p class="late">late text<\/p><\/template><!--~l\d+\.\w+--><template><!--~b\d+\.\w+--><button/);
+  expect(html).toMatch(/<!--~\/[a-z]\d+\.\w+--><!--~l\d+\.\w+--><template><p class="late">late text<\/p><\/template><!--~l\d+\.\w+--><template><!--~b\d+\.\w+--><button/);
   expect(document.querySelector(".later .late")).toBeNull();
   await click(document.querySelector(".open"));
   for (let i = 0; i < 3; i++) await React.act(async () => void (await Bun.sleep(1)));
@@ -383,7 +383,7 @@ test("a boundary whose closing comment a browser moved out of its parent (<p><Cl
   // what a parser makes of <p><!--~b0--><div>..</div><!--~/--></p>: the <p> ends at the <div>
   const [first, second] = html.replace(/^<main>|<\/main>$/g, "").split(/(?=<!--~b2)/);
   const open = first!.slice(0, first!.indexOf("-->") + 3);
-  const closing = `<!--~/.${String(records[0])}-->`;
+  const closing = `<!--~/b1.${String(records[0])}-->`;
   expect(first).toContain(closing);
   document.body.innerHTML = `<main><p>${open}</p><div>${first!.slice(open.length).replace(closing, "")}</div>${closing}<p></p>${second}</main>`;
   (globalThis as { __b?: unknown }).__b = (0, eval)(`(${scriptJson(records)})`);
@@ -402,12 +402,39 @@ test("a boundary whose closing comment a browser moved out of its parent (<p><Cl
   expect(errors[0]).toContain("Like");
 });
 
+test("the account and boot never throw, whatever shape a record has: each such place stays the server's markup, and the client component beside them is alive", async () => {
+  // (security review, note 53, L-1: no server writes these, and "never thrown" is to hold all the same)
+  const { html, records } = serve(() => h("main", null, h(Like, { start: 1 })));
+  const token = String(records[0]);
+  const odd: unknown[] = [null, 5, "x", {}, [], [null], [{}], [[]], [["a", "b"]], [-1], [-1, 5], [-1, [null]], [0, 0, 5, 7], [NaN], [undefined], [{ pop: 1 }], [1e9], ["__proto__"], [["constructor", "name"]], [0, { children: 1 }, 7, 7]];
+  const from = records.length;
+  // each with its two comments in the document, one as a page's holder around a client component, one nowhere
+  const marks = odd.map((_, i) => (i === 10 ? "" : `<!--~${i === 11 ? "p" : "b"}${from + i}.${token}--><i class="odd">odd ${i}</i><!--~/${i === 11 ? "p" : "b"}${from + i}.${token}-->`)).join("");
+  errors.length = 0;
+  document.body.innerHTML = html.replace("</main>", marks + "</main>");
+  (globalThis as { __b?: unknown }).__b = [...(0, eval)(`(${scriptJson(records)})`), ...odd];
+  forget();
+  let threw: unknown;
+  try {
+    await React.act(async () => boot(table));
+  } catch (e) {
+    threw = e;
+  }
+  expect(threw).toBeUndefined();
+  expect(document.querySelectorAll("i.odd").length).toBe(odd.length - 1);
+  const like = document.querySelector("[data-like]");
+  await click(like);
+  expect(like!.textContent).toBe("likes 2");
+  // (and each place that is left is said, once: every one but the page's holder)
+  expect(errors.flatMap((line) => String(line).split("\n\n")).filter((line) => /is not drawn|the browser moved nodes/.test(line)).length).toBe(odd.length - 2);
+});
+
 test("a closing comment without this render's token, standing where a parser may move one - beside a boundary's own nodes - closes nothing", async () => {
   // (the app's own HTML may hold <!--~/-->, and a parser moves a comment out of a <p> with the <div> before it:
   // security review, note 51, B-1. A boundary ended there drew its rows with no content)
   const { html, records } = serve(() => h("main", null, h(Like, { start: 1 }), h(Like, { start: 2 })));
   errors.length = 0;
-  const forged = "<!--~/--><!--~/.0000aaaa--><!--~/.--><!--~/x-->";
+  const forged = "<!--~/--><!--~/.0000aaaa--><!--~/.--><!--~/x--><!--~/b1.0000aaaa--><!--~/b2--><!--~/b1.-->";
   document.body.innerHTML = html.replace(/(<!--~b\d+\.\w+-->)/g, "$1" + forged);
   expect(document.body.innerHTML.split(forged).length).toBe(3);
   (globalThis as { __b?: unknown }).__b = (0, eval)(`(${scriptJson(records)})`);
@@ -533,7 +560,7 @@ test("server children of a client component that suspends at its root are render
   expect(html.match(/class="m"/g)!.length).toBe(1);
   // the one that was not drawn is still sent, once, in its template
   expect(html.match(/<template>/g)!.length).toBe(1);
-  expect(html).toMatch(/<div class="slow"><u>then<\/u><!--~s\d+\.\w+--><b class="m">member<\/b><!--~\/\.\w+-->/);
+  expect(html).toMatch(/<div class="slow"><u>then<\/u><!--~s\d+\.\w+--><b class="m">member<\/b><!--~\/[a-z]\d+\.\w+-->/);
   errors.length = 0;
   document.body.innerHTML = html;
   (globalThis as { __b?: unknown }).__b = (0, eval)(`(${scriptJson(records)})`);
@@ -646,7 +673,7 @@ test("children wrapped in <OnlyIfDrawn> are not rendered and not sent unless the
   // drawn on the server: where the component put them, hydrated as any server children
   const drawn = await load(Page(true));
   expect(secretsRan).toBe(1);
-  expect(drawn.html).toMatch(/<!--~s\d+\.\w+--><pre class="secret">API_KEY=sk_live_123<\/pre><em>more<\/em><!--~\/\.\w+-->/);
+  expect(drawn.html).toMatch(/<!--~s\d+\.\w+--><pre class="secret">API_KEY=sk_live_123<\/pre><em>more<\/em><!--~\/[a-z]\d+\.\w+-->/);
   expect(errors).toEqual([]);
   expect(sameNodes(drawn.before)).toBe(true);
 });
@@ -764,7 +791,7 @@ test("a boundary a server component draws among server children only once it has
   const { html } = await serveLate(() => h(Page), () => release("then"));
   expect(html).toContain("likes ");
   // (until what it waits for arrives its fallback is what it holds: the slot the content takes the place of)
-  expect(html).toMatch(/<!--~r(\d+)\.\w+--><!--\$\?--><template id="[^"]+"><\/template><!--~s(\d+)\.\w+--><i>wait<\/i><!--~\/\.\w+--><!--\/\$--><!--~\/\.\w+-->/);
+  expect(html).toMatch(/<!--~r(\d+)\.\w+--><!--\$\?--><template id="[^"]+"><\/template><!--~s(\d+)\.\w+--><i>wait<\/i><!--~\/[a-z]\d+\.\w+--><!--\/\$--><!--~\/[a-z]\d+\.\w+-->/);
   expect(html).toMatch(/<div hidden id="S:0"><!--~s\d+\.\w+--><!--~b\d+\.\w+--><button/);
   // its fallback is kept for the browser's tree, which may show it again
   expect(html).toMatch(/<!--~f\d+\.\w+--><template><i>wait<\/i><\/template>/);
@@ -804,7 +831,7 @@ test("a Suspense that failed on the server, among the server children of a clien
   const Page = () => h("main", null, h(Card, { title: "t" }, h("p", { className: "srv" }, "one"), h(React.Suspense, { fallback: h("i", { className: "fb" }, "unavailable") }, h(Throws)), h(Like, { start: 1 }), h("p", { className: "srv" }, "two")));
   const html = engine.renderToHtml(h(Page), { onError(e: unknown) { failed.push(e); }, noClient: true, layers: layersFor(records) });
   expect(failed.length).toBe(1);
-  expect(html).toMatch(/<!--~r\d+\.\w+--><!--\$!--><template[^>]*><\/template><!--~s\d+\.\w+--><i class="fb">unavailable<\/i><!--~\/\.\w+--><!--\/\$--><!--~\/\.\w+-->/);
+  expect(html).toMatch(/<!--~r\d+\.\w+--><!--\$!--><template[^>]*><\/template><!--~s\d+\.\w+--><i class="fb">unavailable<\/i><!--~\/[a-z]\d+\.\w+--><!--\/\$--><!--~\/[a-z]\d+\.\w+-->/);
   errors.length = 0;
   reported.length = 0;
   document.body.innerHTML = html;
@@ -867,7 +894,7 @@ test("an error no error boundary of the app caught costs the page and not its la
     arming = false;
     try {
       const { html, records } = serve(() => h(Layout, null, h(PageHolder, null, h("article", null, h("em", null, "server text"), h("p", null, h(Bomb, null)), h(Like, { start: 5 })))));
-      expect(html).toMatch(/<main><!--~p\d+\.[^>]+-->.*<!--~\/\.\w+--><\/main>/);
+      expect(html).toMatch(/<main><!--~p\d+\.[^>]+-->.*<!--~\/[a-z]\d+\.\w+--><\/main>/);
       document.body.innerHTML = html;
       (globalThis as { __b?: unknown }).__b = (0, eval)(`(${scriptJson(records)})`);
       const header = document.querySelector("header")!;
@@ -1363,16 +1390,18 @@ describe("what is not written because the place says it", () => {
     }
   };
 
-  test("a server child that is all its element holds is one comment, not two: it ends where the element ends, and what stands in it is live and the component's to take away and put back", async () => {
+  test("a server child that is all its element holds has its two comments like any other, each with its number: nothing ends where an element ends, and what stands in it is live and the component's to take away and put back", async () => {
     likes = 0;
     const Page = () => h("main", null,
       h(Disclosure, { label: "one" }, h("p", null, h("b", null, "inside"), h(Like, { start: 1 })), h("p", null, h(Like, { start: 5 }), " after")));
     const { html } = await elements(Page);
-    // (and the second, the first node of the element right after the first one's, has no number: it is the next)
-    expect(html.match(/<!--~[se]\d*\.\w+-->/g)!.map((c) => c.slice(5, 7).replace(/\d/, "n"))).toEqual(["en", "e."]);
-    // one closing comment before each </p>: the Like's own in the first, none in the second, whose last node is a text
-    expect(html).toMatch(/<\/button><!--~\/\.\w+--><\/p>/);
-    expect(html).toMatch(/ after<\/p>/);
+    // (each says its own number, the one that closes too: security review, note 53, F-1)
+    const opened = html.match(/<!--~[se]\d*\.\w+-->/g)!.map((c) => c.slice(5, c.indexOf(".")));
+    expect(opened.length).toBe(2);
+    for (const k of opened) expect(k).toMatch(/^s\d+$/);
+    expect(html.match(/<!--~\/s\d+\.\w+-->/g)!.map((c) => c.slice(6, c.indexOf(".")))).toEqual(opened);
+    expect(html).toMatch(/<\/button><!--~\/[be]\d+\.\w+--><!--~\/s\d+\.\w+--><\/p>/);
+    expect(html).toMatch(/ after<!--~\/s\d+\.\w+--><\/p>/);
     expect(errors).toEqual([]);
     const [first, second] = [...document.querySelectorAll("[data-like]")];
     await click(first!);
@@ -1385,14 +1414,16 @@ describe("what is not written because the place says it", () => {
     expect(errors).toEqual([]);
   });
 
-  test("the number of a slot that follows the one before it in a list is not in the script, and is the same number in the browser: every row is live, also in a list whose rows were looked into", async () => {
+  test("the number of a slot that follows the one before it in a list is not in the script - the record is one piece, and the server's - and is in the document on every comment: every row is live, also in a list whose rows were looked into", async () => {
     likes = 0;
     const rows = (n: number) => Array.from({ length: n }, (_, i) => h("li", { key: "k" + i }, h(Like, { start: i }), " row"));
     const Page = () => h("main", null, h(Card, { title: "rows" }, rows(6)), h(Walks, null, rows(3)));
     const { records, html } = await elements(Page);
-    // (nor is it in the document: of the six rows' slots, and of the three that were looked into, the first
-    // has its number and the ones after it none - nothing but tags stands between them)
-    expect(html.match(/<!--~[se]\d*\./g)!.map((c) => (/\d/.test(c) ? "n" : "-")).join("")).toMatch(/^n-----/);
+    // (in the document every comment says its number, and the one that closes says the same: nothing is counted)
+    const opened = html.match(/<!--~[se]\d*\./g)!;
+    expect(opened.length).toBeGreaterThanOrEqual(6);
+    for (const c of opened) expect(c).toMatch(/~s\d+\.$/);
+    expect(html.match(/<!--~\/s\d+\./g)!.map((c) => c.replace("/", ""))).toEqual(opened);
     const written = scriptJson(records);
     // six rows: the first slot said, five that follow it - the second written with [2], the four after it as the
     // row before them ([13]: what follows is the same again)
@@ -1404,7 +1435,7 @@ describe("what is not written because the place says it", () => {
     expect(likes).toBe(9);
     expect(all.map((b) => b.textContent)).toEqual(all.map((_, i) => "likes " + ((i < 6 ? i : i - 6) + 1)));
   });
-  test("a slot with no number that does not follow the end of a slot - another marker of the render stands between - is no marker: nothing is made of it, and no row gets another row's number", async () => {
+  test("a slot comment with no number is no marker, wherever it stands - right after the end of the slot one less too: nothing is made of it, and no row gets another row's number", async () => {
     likes = 0;
     const rows = (n: number) => Array.from({ length: n }, (_, i) => h("li", { key: "k" + i }, h(Like, { start: i * 10 }), " row"));
     const Page = () => h("main", null, h(Card, { title: "rows" }, rows(3)));
@@ -1412,10 +1443,10 @@ describe("what is not written because the place says it", () => {
     const { html, records } = serve(Page);
     asElements = 0;
     const token = (records[0] as string);
-    // (a marker that opens nothing - what the server did not see drawn, and its template - between the first row and the second)
+    // (what the runtime counted on until note 53: the second and third rows' comments without their numbers)
     const at = html.indexOf("</li>") + 5;
-    const changed = html.slice(0, at) + `<!--~l99.${token}--><template></template>` + html.slice(at);
-    expect(html.slice(at, at + 11)).toBe("<li><!--~e.");
+    expect(html.slice(at, at + 11)).toMatch(/^<li><!--~s\d/);
+    const changed = html.slice(0, at) + html.slice(at).replace(/<!--~(\/?)s\d+\./g, "<!--~$1s.");
     errors.length = 0;
     document.body.innerHTML = changed;
     (globalThis as { __b?: unknown }).__b = (0, eval)(`(${scriptJson(records)})`);
@@ -1424,11 +1455,12 @@ describe("what is not written because the place says it", () => {
     for (let i = 0; i < 4; i++) await React.act(async () => void (await Bun.sleep(1)));
     const all = [...document.querySelectorAll("[data-like]")];
     for (const one of all) await click(one);
-    // the second and third rows' slots are no slots: the Card cannot be given its rows and draws none of them
-    // again (the first row stays the server's markup), and the buttons of the rows that are no slot's are live
-    // where they stand. Every one shows its own number: none was given another row's
-    expect(all.map((b) => b.textContent)).toEqual(["likes 0", "likes 11", "likes 21"]);
-    expect(likes).toBe(2);
+    // the second and third rows' slots are no slots: the Card cannot be given its rows, is left as the server
+    // wrote it and said, and every button - its own two comments are whole - is live where it stands, the first
+    // row's too. Every one shows its own number: none was given another row's
+    expect(all.map((b) => b.textContent)).toEqual(["likes 1", "likes 11", "likes 21"]);
+    expect(likes).toBe(3);
+    expect(errors.filter((line) => String(line).includes("the browser moved nodes")).length).toBe(1);
   });
 });
 
@@ -1641,7 +1673,7 @@ describe("a long text that is all an element holds is written once", () => {
   test("a short text is written as it was, and a long one in a pre too", async () => {
     const short = await once(() => h("main", null, h(Holds, null, h("p", null, "short"))));
     expect(scriptJson(short.records)).toContain('"short"');
-    expect(short.html).not.toContain("<!--~e");
+    expect(short.html).not.toContain("<!--~s");
     for (const tag of ["pre"]) {
       const kept = await once(() => h("main", null, h(Holds, null, h(tag, null, long))));
       expect(errors).toEqual([]);
@@ -1767,14 +1799,23 @@ describe("no URL the page did not send is in what a client component is handed, 
     });
 
   // WHAT RENUMBERING GIVES. The URL of a link is the record's, found by the number of the slot its row stands in,
-  // and the number is in the document: whoever exchanges two comments has the record of one row read with the
-  // nodes of the other. Pinned here so that it is known, not so that it stays
-  test("the comments of two rows exchanged: a row is handed the link the server wrote for the other - a URL of this page, on another link of this page", async () => {
+  // and the number is in the document, on both comments of the slot. One comment given another number is a pair
+  // parted, and binds nothing (the test above: no row is handed another's). Whoever rewrites BOTH comments of
+  // two rows - a script in the page, never a parser - has the record of one row read with the nodes of the
+  // other. Pinned here so that it is known, not so that it stays
+  test("both comments of two rows exchanged, as only a script can: a row is handed the link the server wrote for the other - a URL of this page, on another link of this page", async () => {
     asElements = 1;
     const was = console.warn;
     console.warn = () => {};
     try {
-      await load(page, null, changes[6]![1]);
+      await load(page, null, () => {
+        const rows = [...document.querySelectorAll("p.row")];
+        const marks = (p: Element) => [...p.childNodes].filter((n) => n.nodeType === 8 && /^~\/?s\d/.test((n as Comment).data)) as Comment[];
+        const [a, b] = [marks(rows[0]!), marks(rows[2]!)];
+        const was = [a[0]!.data, a.at(-1)!.data];
+        [a[0]!.data, a.at(-1)!.data] = [b[0]!.data, b.at(-1)!.data];
+        [b[0]!.data, b.at(-1)!.data] = was;
+      });
     } finally {
       asElements = 0;
       console.warn = was;

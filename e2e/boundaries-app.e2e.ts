@@ -172,8 +172,9 @@ test("a server page kept by the page cache is served again byte for byte, marker
   const same = (html: string) => html.replace(/ nonce="[^"]*"/g, "");
   expect(same(two)).toBe(same(one));
   // what the page was written to hold
-  expect(two).toMatch(/<!--~e\d+\.[0-9a-z]{8}-->/);
-  expect(two).toMatch(/<!--~[se]\.[0-9a-z]{8}-->/);
+  // (every comment says its kind, its number and the token, the one that closes too; none without a number)
+  expect(two).toMatch(/<!--~s(\d+)\.[0-9a-z]{8}-->[^]*?<!--~\/s\1\.[0-9a-z]{8}-->/);
+  expect(two).not.toMatch(/<!--~\/?[a-z]?\.[0-9a-z]{8}-->/);
   expect(two).toMatch(/\[13,"465938"\]/);
   expect(two).toContain('<p class="stamp"');
   const token = /self\.__b=\["([0-9a-z]{8})"/.exec(two)![1]!;
@@ -211,16 +212,17 @@ test("nested: a <div> in a <p>, a row without its <tbody> and raw HTML with end 
   expect(server.errors).toEqual([]);
   // The raw HTML's "</div>" too many closed the element the page stands in: what follows it in the page stands
   // after that element. So the client component around it (Wrap) is left as the browser parsed it, without its
-  // code - its counter does not count - and that is said once; every text the server sent is in the document;
-  // and the client component after it works where it stands
+  // code, and that is said once; the counter inside it, whose own two comments the parser left together, is
+  // drawn where it stands and counts (a place is bound by its own comments: security review, note 53); every
+  // text the server sent is in the document; and the client component after it works where it stands
   const seen = await page.evaluate(() => ({ text: document.body.textContent ?? "", stamp: document.querySelector("p.stamp")?.outerHTML, templates: [...document.querySelectorAll("template")].filter((t) => t.getClientRects().length > 0).length }));
-  for (const text of ["in a p ", "a div in it ", "N=0", " tail", "a row without its tbody", "bold", "after the end tags", "kept ", "markup", "L=1"]) expect(seen.text, text).toContain(text);
+  for (const text of ["in a p ", "a div in it ", "N=2", " tail", "a row without its tbody", "bold", "after the end tags", "kept ", "markup", "L=1"]) expect(seen.text, text).toContain(text);
   expect(seen.stamp).toBe('<p class="stamp" data-hooked="true">kept <b>markup</b></p>');
   expect(seen.templates).toBe(0);
-  // (two lines, one for each client component that is left: the wrapper, and the counter inside it - every
-  // record the server wrote is accounted for)
+  // (one line, for the one client component that is left: the wrapper - every record the server wrote is
+  // accounted for, and the counter inside it is drawn)
   const line = expect.stringMatching(/^borgo: the browser moved nodes of <\w+>, left as the server wrote it$/);
-  expect(said.filter((line) => line.includes("the browser moved nodes"))).toEqual([line, line]);
+  expect(said.filter((line) => line.includes("the browser moved nodes"))).toEqual([line]);
 });
 
 // A KEPT COPY THAT HOLDS EVERYTHING A COPY CAN GET WRONG: markup a parser moves (the script that puts it back is

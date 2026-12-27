@@ -62,6 +62,11 @@ const BUILT: Record<string, { why: string; source: string; flags: string }> = {
     source: '<borgo-0000aaaa m="([cs])(\\d+)">|</borgo-0000aaaa>',
     flags: "g",
   },
+  'boundaries-react.ts|const ours = new RegExp(`<!--~(/?)([csrmp])(\\\\d+)\\\\.${token}-->`, "g");': {
+    why: "the render's own token (eight of 0-9a-z, boundaryToken) and nothing else is put in it; it runs over markup",
+    source: "<!--~(/?)([csrmp])(\\d+)\\.0000aaaa-->",
+    flags: "g",
+  },
   "ssr-string/engine.js|const VALID_ATTRIBUTE_NAME_REGEX = RegExp(": {
     why: "React's own expression for an attribute's name, of texts written there",
     source: "^[:A-Z_a-z\\u00C0-\\u00D6\\u00D8-\\u00F6\\u00F8-\\u02FF\\u0370-\\u037D\\u037F-\\u1FFF\\u200C-\\u200D\\u2070-\\u218F\\u2C00-\\u2FEF\\u3001-\\uD7FF\\uF900-\\uFDCF\\uFDF0-\\uFFFD][:A-Z_a-z\\u00C0-\\u00D6\\u00D8-\\u00F6\\u00F8-\\u02FF\\u0370-\\u037D\\u037F-\\u1FFF\\u200C-\\u200D\\u2070-\\u218F\\u2C00-\\u2FEF\\u3001-\\uD7FF\\uF900-\\uFDCF\\uFDF0-\\uFFFD\\-.0-9\\u00B7\\u0300-\\u036F\\u203F-\\u2040]*$",
@@ -184,7 +189,7 @@ test("the expressions of the five files were read out of them", () => {
   const sources = found.map((f) => f.source);
   for (const missed of ["[bc]"]) expect(sources).toContain(missed);
   // (ones known to meet data are among them)
-  for (const known of ["^(class|id|title|lang|dir|role|(data|aria)-[a-z0-9-]+)$", "^~([bcselrfmp])(\\d*)\\.(.+)$", "[\\r\\0]"]) expect(found.map((f) => f.source)).toContain(known);
+  for (const known of ["^(class|id|title|lang|dir|role|(data|aria)-[a-z0-9-]+)$", "^~(\\/?)([bcselrfmp])(\\d+)\\.(.+)$", "[\\r\\0]"]) expect(found.map((f) => f.source)).toContain(known);
 });
 
 test(`no expression that can meet data costs more than ${BUDGET_MS} ms on 100,000 characters made to cost the most`, () => {
