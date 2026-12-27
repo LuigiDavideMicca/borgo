@@ -78,10 +78,34 @@ const MARGIN = 24;
 // (round 11, one path: with elements 5,325 measured, -363 B. The late read, its guess of who is reading (React's
 // internals), the wrap of a class's render and the prototype's switch are gone: server children are built from
 // their nodes at the start, or kept. Without elements nothing changed: 4,009)
-// (round 12: with elements 5,434 measured, +109 B for reading [13, key] - a row that is the row before it under
-// another key. It took 1,900 B gzip out of a 500-row page whose rows each hold a link to themselves (8,679 to
-// 6,777; a classic page is 7,427) and 150 to 200 B out of the plain row pages)
-const BUDGET = { opaque: 4009 + MARGIN, elements: 5434 + MARGIN };
+//   27/12  THE FLOOR, itemised from the build that runs: 4,009 B without elements, 5,384 B with. Each piece taken
+//          out of the runtime and the entry built again (the difference is what the piece weighs; pieces share
+//          bytes under gzip, so the column does not add up to the total):
+//
+//            piece                                                        with elements   without
+//            the notice of an error nothing caught (makeRouteBoundary)         351           359
+//            hardening: getters and methods called through the prototype       246           229
+//            the key of a row not written (1: follows; id, data-key, data-id)  108             -
+//            the nodes of a slot read again when it is taken away (now)        106           104
+//            the page holder and what stands in the page's stead                95            99
+//            the template of a slot leaves the document (all of it)            117           115
+//              of which the element's own insertBefore and appendChild          51            47
+//            a row that is the row before it under another key ([13])           63             -
+//            slot comments without a number                                     38            41
+//            a slot that ends with its element (no closing comment)             22            23
+//            the number of a slot that follows not written ([2])                14             -
+//            the kept kind                                                       6             -
+//            what a development entry says (two lines, the watching)             0             0
+//
+//          Nothing here is left to take without giving something up that a page of the comparison holds: the
+//          notice is the owner's decision; the hardening is review 4's (a control named parentNode); a template
+//          left in the document is an element React would not have put there, and its nodes do not follow it
+//          when React moves it or puts a node before it unless the element it stood in answers for it - no
+//          cheaper way was found (an observer comes after the layout effects; a wrapper element is not React's
+//          tree). The marks pay for themselves in every document with a list: [13] is 63 B here and 1,900 B less
+//          in a page of 500 rows with a link each. The 3,450 and 4,417 once aimed at are not reachable with the
+//          notice, the hardening and the slot's own nodes in: those three are about 900 B
+const BUDGET = { opaque: 4009 + MARGIN, elements: 5384 + MARGIN };
 
 const dir = mkdtempSync(join(tmpdir(), "borgo-entry-budget-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
