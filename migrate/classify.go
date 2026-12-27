@@ -322,6 +322,17 @@ func triggerWrites(tok []string, d Dialect, statements []statement, tokens [][]s
 	return nil
 }
 
+// runsProgram says whether a COPY of postgres names a command: the word
+// PROGRAM straight after its FROM or its TO
+func runsProgram(tok []string) bool {
+	for i, w := range tok {
+		if w == "PROGRAM" && i > 1 && (tok[i-1] == "FROM" || tok[i-1] == "TO") {
+			return true
+		}
+	}
+	return false
+}
+
 // temporary is the finding for a table, a view, a trigger or an index made
 // in sqlite's temporary schema: it is the connection's, and lives until the
 // connection is closed (sqlite.org/lang_createtable.html) - which, for a
@@ -571,6 +582,11 @@ func classifyStatement(tok []string, d Dialect) []finding {
 		return nil
 	}
 	switch tok[0] {
+	case "COPY":
+		if d == Postgres && runsProgram(tok) {
+			return unknown("program", "COPY .. PROGRAM runs a command in a shell on the database server, as the server's own user (postgresql.org/docs/current/sql-copy.html): what the command does there is outside the database, is not read, and no rollback undoes it")
+		}
+		return unknownStatement
 	case "CREATE":
 		return classifyCreate(tok, d)
 	case "DROP":

@@ -759,7 +759,8 @@ func (m *Migrator) known(ctx context.Context, q querier) (*known, error) {
 // On SQLite a file that attaches or detaches a database, writes a copy with
 // VACUUM INTO or loads an extension reaches a file that is not the copy. On
 // Postgres setval is not undone by a rollback and nextval is not reclaimed
-// (functions-sequence), a session's advisory lock outlives it, and a file
+// (functions-sequence), a session's advisory lock outlives it, a command run
+// by COPY .. PROGRAM has run, and a file
 // that sets lock_timeout or statement_timeout lifts the limits the trial
 // runs under.
 func reaches(pending []file, d Dialect) string {
@@ -773,6 +774,9 @@ func reaches(pending []file, d Dialect) string {
 				case tok[0] == "VACUUM" && contains(tok, "INTO"):
 					return f.name + " reaches outside the database: VACUUM INTO writes a copy where the file says"
 				}
+			}
+			if d == Postgres && tok[0] == "COPY" && runsProgram(tok) {
+				return f.name + " runs a program on the database server (COPY .. PROGRAM), which no rollback undoes: a trial would run it"
 			}
 			// "load_extension"(..): a quoted name before a parenthesis may be
 			// any function

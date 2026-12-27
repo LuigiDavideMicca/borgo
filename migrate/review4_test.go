@@ -62,3 +62,30 @@ func TestATemporaryObjectOfSqliteIsUnknown(t *testing.T) {
 		t.Errorf("postgres: %q", got)
 	}
 }
+
+// COPY .. PROGRAM runs a command in a shell on the database server, as the
+// server's own user (postgresql.org/docs/current/sql-copy.html). It has a
+// rule of its own, so that the word a developer writes above it is written
+// about that; and a trial does not run it, since no rollback undoes it.
+func TestCopyWithAProgramHasItsRuleAndIsNotTried(t *testing.T) {
+	for sql, want := range map[string]string{
+		`copy t from program 'curl -s http://example.test/x.csv'`: "unknown/program",
+		`copy t to program 'gzip > /tmp/t.gz'`:                    "unknown/program",
+		`copy (select 1) to program 'cat'`:                        "unknown/program",
+		`copy t (a, b) from program 'cat /x' with (format csv)`:   "unknown/program",
+		`copy t from '/var/lib/x.csv'`:                            "unknown/unread",
+		`copy t (a, program) from '/x'`:                           "unknown/unread",
+	} {
+		if got := rules(sql, Postgres, nil); got != want {
+			t.Errorf("%s: %q, want %q", sql, got, want)
+		}
+	}
+	for _, sql := range []string{`copy t from program 'true'`, `copy t to program 'true'`} {
+		if why := reaches([]file{{name: "0001_x.sql", body: sql}}, Postgres); !strings.Contains(why, "runs a program on the database server") {
+			t.Errorf("%s: a trial would run it: %q", sql, why)
+		}
+	}
+	if why := reaches([]file{{name: "0001_x.sql", body: `create table program (a int); insert into program values (1)`}}, Postgres); why != "" {
+		t.Errorf("a table named program: %q", why)
+	}
+}
