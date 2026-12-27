@@ -455,7 +455,13 @@ func TestAJobEnqueuedAfterOneThatIsOverIsSettledAtOnce(t *testing.T) {
 	each(t, func(t *testing.T, b backend) {
 		db := withJobs(t, b)
 		q := quick(db, b)
-		q.Register(jobs.Kind{Name: "step", Run: ok})
+		var lateRan atomic.Int32
+		q.Register(jobs.Kind{Name: "step", Run: func(_ context.Context, j jobs.Job) error {
+			if j.Key == "late" {
+				lateRan.Add(1)
+			}
+			return nil
+		}})
 		ctx := context.Background()
 		done, _, _ := q.EnqueueAfter(ctx, nil, "step", "done", "", jobs.After{})
 		dead, _, _ := q.EnqueueAfter(ctx, nil, "step", "dead", "", jobs.After{})
@@ -475,7 +481,10 @@ func TestAJobEnqueuedAfterOneThatIsOverIsSettledAtOnce(t *testing.T) {
 		late, _, _ := q.EnqueueAfter(ctx, nil, "step", "late", "", jobs.After{Jobs: []int64{w}})
 		db.Exec(b.q(`update borgo_jobs set state = 'done', finished_at = `+b.ago(time.Hour)+` where id = $1`), w)
 		start(t, q)
-		eventually(t, "late is done", func() bool { return stateOf(t, q, late) == jobs.StateDone })
+		// that it ran, and not that it is seen done: done, it is swept in its
+		// turn within a Reap, KeepDone being nothing here
+		_ = late
+		eventually(t, "late is run", func() bool { return lateRan.Load() == 1 })
 	})
 }
 
