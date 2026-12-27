@@ -11,6 +11,7 @@ import { reactBoundaries } from "../../src/boundaries-react";
 import { makeRouteBoundary } from "../../src/router";
 import { PageHolder, boundaryLayers, referenceTable, type BoundaryRecord } from "../../src/boundaries";
 import { scriptJson } from "../../src/util";
+import { survivor } from "../../src/nesting";
 // @ts-ignore javascript
 import { createEngine } from "../../src/ssr-string/engine.js";
 // @ts-ignore javascript
@@ -71,7 +72,9 @@ const server = Bun.serve({
       // (...and under borgo the page in its holder, as server.ts composes a server page)
       const drawn = (scenario as { Server?: () => unknown }).Server ?? scenario.Page;
       const tree = layout ? () => h(layout as never, null, h(PageHolder as never, null, h(drawn as never))) : drawn;
-      const layers = () => boundaryLayers(refs, records, layout ? { page: { fallback } } : {}, elements ? { React, why: env === "development", depth: Number(process.env.BOUNDARY_DEPTH) || (elements === true ? 1 : elements) } : undefined);
+      // (the raw HTML the page's markup holds, for what reads the markup as it leaves: nesting.ts)
+      const raws = new Set<string>();
+      const layers = () => boundaryLayers(refs, records, layout ? { page: { fallback }, raws } : { raws }, elements ? { React, why: env === "development", depth: Number(process.env.BOUNDARY_DEPTH) || (elements === true ? 1 : elements) } : undefined);
       // the page as react-dom/server writes it, with the same records and markers (boundaries-react.ts): what
       // server.ts hands a page to when the renderer does not take it - a part still waited for after the first -
       // and every page of `borgo dev` with BORGO_SSR=react (via=react asks for it)
@@ -105,6 +108,9 @@ const server = Bun.serve({
         }
       }
       if (typeof html !== "string") return new Response("the page streamed", { status: 500 });
+      // as server.ts sends it: markup a parser would move goes out with what puts it back (nesting.ts)
+      const part = survivor({ raws, token: () => String(records[0]), dev: env === "development" });
+      html = part.push(html) + part.end();
       // (in the element a page of the app is the content of, as index.html has it)
       body = `<div id="root">${html}</div><script>self.__b=${scriptJson(records)}</script>`;
     }

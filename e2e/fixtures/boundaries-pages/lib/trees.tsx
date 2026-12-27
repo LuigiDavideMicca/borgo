@@ -16,6 +16,29 @@ function Stamp() {
 const ROWS = ["751764", "166333", "465938", "201571", "888640"];
 
 export const trees = {
+  // markup a parser does not leave as it was written - a <div> in a <p>, a row without its <tbody> - with a
+  // client component inside it, raw HTML with end tags too many, a kept child and a client component after them
+  nested: () => (
+    <main>
+      <Wrap>
+        <p className="outer">
+          in a p{" "}
+          <div className="inner">
+            a div in it <Counter name="N" />
+          </div>{" "}
+          tail
+        </p>
+        <table className="t">
+          <tr>
+            <td>a row without its tbody</td>
+          </tr>
+        </table>
+        <div className="raw" dangerouslySetInnerHTML={{ __html: "<b>bold</b></div></section><i>after the end tags</i>" }} />
+        <Stamp />
+      </Wrap>
+      <Counter name="L" />
+    </main>
+  ),
   // what a kept copy of a page must hold to be the page again: an element around the children (its slot ends
   // with it), rows whose comments carry no number and whose record says each as the row before it, a kept
   // child, a client component among them

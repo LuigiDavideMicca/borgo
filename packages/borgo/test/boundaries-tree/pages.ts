@@ -1245,3 +1245,66 @@ scenarios.push(
     },
   },
 );
+
+// ---------------------------------------------------------------- GENERATED: markup a parser does not leave as
+// it was written, in every shape a server child comes in. A <div> in a <p>, a <div> and a row directly in a
+// <table>, an <a> in an <a>, a <button> in a <button>, a <div> between a <ul> and its <li>, a <form> in a <form>,
+// an <option> outside a <select>, and a client component inside one of them. Plain React finds the document is
+// not its tree, and draws the page anew; borgo puts the part back as it was written before the page runs
+// (src/nesting.ts). What stands in the page then, what works, and what the components are handed is the same
+const badNest = () => [
+  h("p", { key: "p", className: "n-p" }, "in p ", h("div", { className: "n-pd", title: "t" }, "div in p"), " tail"),
+  h("table", { key: "t", className: "n-t" }, h("div", { className: "n-td" }, "div in table"), h("tr", null, h("td", { colSpan: 2 }, "cell"))),
+  h("a", { key: "a", className: "n-a", href: "/outer" }, "out ", h("a", { href: "/inner?a=1&b=2" }, "in")),
+  h("button", { key: "b", className: "n-b", type: "button" }, "ob ", h("button", { type: "button" }, "ib")),
+  h("ul", { key: "u", className: "n-u" }, h("div", null, h("li", null, "li in a div in a ul"))),
+  h("form", { key: "f", className: "n-f", action: "/of" }, h("form", { action: "/if" }, h("input", { name: "q", defaultValue: "v" }))),
+  h("div", { key: "o", className: "n-o" }, h("option", { value: "x" }, "option outside a select")),
+  h("p", { key: "c", className: "n-c" }, h("div", null, h(ClickCard, { name: "nested" })), "after the counter"),
+];
+const nestRun = (inner) => async (io) => {
+  await inner(io);
+  await io.click(".card-nested");
+  await io.click(".card-later");
+  io.log("counters: " + [...document.querySelectorAll("i[data-v]")].map((e) => e.getAttribute("data-v") + "=" + e.textContent).join(" ") + " | p>div: " + document.querySelectorAll(".sh p > div").length + " table>div: " + document.querySelectorAll(".sh table.n-t > div").length + " a>a: " + document.querySelectorAll(".sh a > a").length + " button>button: " + document.querySelectorAll(".sh button > button").length + " form form: " + document.querySelectorAll(".sh form.n-f > form").length + " table>tr: " + document.querySelectorAll(".sh table.n-t > tr").length);
+};
+for (const [shape, [server, drew, kept]] of Object.entries(GEN_SHAPES))
+  for (const use of shape === "host" ? ["drawn", "redraw", "read"] : ["drawn"]) {
+    const [around, run] = GEN_USES[use];
+    const stands = kept.split(" ").includes(use);
+    scenarios.push({
+      id: `nest-${shape}-${use}`,
+      title: `markup a parser moves, ${shape}, ${use}${stands ? " (kept: what is read is what stands for the markup)" : ""}`,
+      Server: () => h("main", null, around(server(badNest())), h(ClickCard, { name: "later" })),
+      Page: () => h("main", null, around(stands ? h(Stands, null, drew(badNest())) : drew(badNest())), h(ClickCard, { name: "later" })),
+      run: nestRun(run),
+    });
+  }
+// Raw HTML with an end tag too many, among server children, and client components after it. In a document it
+// closes the elements around it and what follows stands somewhere else: plain React draws the page anew, and sets
+// the raw HTML by innerHTML, which takes the end tag for nothing. borgo does not write such raw HTML into the
+// markup at all, and sets it the same way before the page runs: no client component after it is lost
+const BROKEN_RAW = "<b>bold</b></div></section></div><i>after the end tags</i><p>left open";
+scenarios.push({
+  id: "raw-unbalanced",
+  title: "raw HTML with end tags too many and an element left open, among server children: the client components after it are all there, and it is set as React sets it",
+  Page: () =>
+    h(
+      "main",
+      null,
+      h(Wrap, null, h("section", { className: "holds-raw" }, h("div", { className: "raw", dangerouslySetInnerHTML: { __html: BROKEN_RAW } }), h("p", null, "a server child after it")), h(ClickCard, { name: "among" })),
+      h("div", { className: "tail" }, h(ClickCard, { name: "later" })),
+    ),
+  async run({ click, log }) {
+    // (in the page's own element: what the end tags threw out of it while the document was parsed is outside,
+    // and plain React, which draws the page anew in its element, leaves that where it fell - borgo's document
+    // never held it. The spec says what is outside on each side)
+    const root = document.getElementById("root");
+    await click("#root .card-among");
+    await click("#root .card-later");
+    log("raw: " + root.querySelector(".raw").innerHTML + " | attributes: " + [...root.querySelector(".raw").attributes].map((a) => a.name).join(","));
+    log("page: " + [...root.querySelectorAll("main *")].map((e) => e.localName + "<" + e.parentNode.localName).join(" "));
+    log("counters: " + [...root.querySelectorAll("i[data-v]")].map((e) => e.getAttribute("data-v") + "=" + e.textContent).join(" "));
+    log("driver outside the page's element: " + [...document.body.children].filter((e) => e !== root && e.localName !== "script").length);
+  },
+});

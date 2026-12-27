@@ -52,7 +52,7 @@ async function visit(page: Page, id: string, r: "react" | "borgo", env: string, 
 }
 
 test("the comparison pages were read", () => {
-  expect(PAGES.length).toBe(192);
+  expect(PAGES.length).toBe(206);
 });
 
 // The ids themselves, printed: what the server wrote on the element and what useId gave in the browser, for a
@@ -123,6 +123,44 @@ for (const [env, via] of [["production", "engine"], ["development", "engine"], [
       // decision), and React says the error in the console itself, once
       // (the first line of the log says whether the server's nodes were kept: a document react-dom/server wrote is
       // hydrated as one of borgo's renderer is, and a page drawn anew would differ there)
+      // MARKUP A PARSER MOVES, and raw HTML that is not whole (nest-*, raw-unbalanced): plain React cannot hydrate
+      // such a document - it says so, and draws the page anew - where borgo put the part back as it was written
+      // before the page ran, and hydrates it (src/nesting.ts). What stands in the page, what works and what the
+      // components are handed are compared as on every page; two things are each side's own: the line that says
+      // whether the server's nodes were kept (React's were not), and what the console heard (React's mismatch,
+      // and in development its words for the nesting; borgo's one line, in development, with the same words)
+      const moved = one.id.startsWith("nest-") || one.id === "raw-unbalanced";
+      const kept = "-- hydrated, the server's nodes are kept: ";
+      if (moved) {
+        expect(react.log[0]).toBe(kept + "false");
+        expect(borgo.log[0]).toBe(kept + "true");
+        react.log[0] = borgo.log[0]!;
+        // (...and, of the raw HTML: what its end tags threw out of the page's element while the document was
+        // parsed. Plain React draws the page anew inside that element and leaves the rest where it fell, a second
+        // copy of part of the page; borgo's document never held it, and nothing is outside)
+        if (one.id === "raw-unbalanced") {
+          const outside = (log: string[]) => Number(/outside the page's element: (\d+)/.exec(log.at(-1)!)![1]);
+          expect(outside(borgo.log)).toBe(0);
+          expect(outside(react.log)).toBeGreaterThan(0);
+          react.log[react.log.length - 1] = borgo.log.at(-1)!;
+          // (what a layout effect "sees" is read of the whole document, React's second copy included)
+          for (const log of [react.log, borgo.log]) log.forEach((line, i) => (log[i] = line.replace(/ sees \[.*\]$/, "")));
+        }
+        // (borgo's line is said by the script that puts the part back, before anything of the page listens: read
+        // in the document, where a development server wrote it and a production server wrote nothing)
+        const sent = await (await fetch(`${base}/page?page=${encodeURIComponent(one.id)}&r=borgo&env=${env}&via=${via}`)).text();
+        const words = /\)\((?:0|\[.*\]),"\w+",("(?:In HTML, |borgo: raw HTML).*?")\)<\/script>/.exec(sent);
+        expect(words !== null, "said in development, never in production").toBe(env === "development");
+        expect(sent).toContain("<script>(function(t,K,m){");
+        // ...and they are the words React says of the same page
+        // (React's development build says them as a format and what goes in it: "In HTML, %s cannot be a
+        // descendant of <%s>." with "<div>" and "p")
+        if (words && one.id.startsWith("nest-")) {
+          const [, tag, how, under] = /In HTML, (<[\w-]+>) cannot be a (child|descendant) of <([\w-]+)>/.exec(JSON.parse(words[1]!) as string)!;
+          expect(react.said.some((line) => line.includes(`In HTML, %s cannot be a ${how} of <%s>.`) && line.includes(`${tag} ${under}`)), `React says ${tag} cannot be a ${how} of <${under}>`).toBe(true);
+        }
+        borgo.said = react.said = [];
+      }
       expect(borgo.log, "what was logged after the page was hydrated").toEqual(react.log);
       if (one.id === "error-uncaught") {
         expect(borgo.log.at(-1)).toBe('end [] the notice: <main role="alert" data-borgo-error=""><h1>This page stopped working</h1><p>Something on it failed while it was being shown. What you had typed elsewhere is untouched.</p><button type="button">Reload the page</button></main>, alone in #root: true');

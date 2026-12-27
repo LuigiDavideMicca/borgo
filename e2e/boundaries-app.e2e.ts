@@ -185,3 +185,31 @@ test("a server page kept by the page cache is served again byte for byte, marker
   expect(kept.page).toContain("C=2");
   expect(kept.errors).toEqual(react.errors);
 });
+
+// MARKUP A PARSER MOVES, from the real server (src/nesting.ts): the part leaves with what puts it back, under the
+// page's nonce where there is one, raw HTML that is not whole is not in the markup, and the page ends as the same
+// tree ends under plain React - which cannot hydrate such a document, and draws it anew
+test("nested: a <div> in a <p>, a row without its <tbody> and raw HTML with end tags too many - nothing is lost, and the page is what React ends with", async ({ page }) => {
+  test.setTimeout(90_000);
+  const html = await (await fetch(`${base}/s-nested`)).text();
+  const token = /<!--~b\d+\.([0-9a-z]+)-->/.exec(html)![1]!;
+  // the part begins with the comment and ends with the script; the raw HTML crossed in the attribute of this render
+  expect(html).toContain(`<div id="root"><!--~n.${token}-->`);
+  expect(html).toMatch(/<!--~\/--><script nonce="[0-9a-f]+">\(function\(t,K,m\)\{/);
+  expect(html).toContain(`]],"${token}")</script>`);
+  expect(html).toContain(`data-borgo-raw-${token}="&lt;b&gt;bold&lt;/b&gt;&lt;/div&gt;&lt;/section&gt;&lt;i&gt;after the end tags&lt;/i&gt;"`);
+  expect(html).not.toContain("<b>bold</b></div></section>");
+  // (a production server says nothing in the browser)
+  expect(html).not.toContain("In HTML, ");
+  const clicks = [".counter.N", ".counter.N", ".counter.L"];
+  const server = await visit(page, "/s-nested", clicks);
+  const react = await visit(page, "/r-nested", clicks);
+  expect(server.errors).toEqual([]);
+  expect(server.page).toBe(react.page);
+  // as it was written: the div in its p with its counter, the row in its table, the raw HTML set, both counters alive
+  expect(server.page).toMatch(/<p class="outer">in a p <div class="inner">a div in it <button[^>]*>[^<]*2<\/button><\/div> tail<\/p>/);
+  expect(server.page).toContain('<table class="t"><tr><td>a row without its tbody</td></tr></table>');
+  expect(server.page).toContain('<div class="raw"><b>bold</b><i>after the end tags</i></div>');
+  expect(server.page).toContain('<p class="stamp" data-hooked="true">kept <b>markup</b></p>');
+  expect(server.log).toEqual(react.log);
+});
