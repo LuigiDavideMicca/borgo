@@ -212,6 +212,11 @@ describe("a server value in what the browser downloads", () => {
 });
 
 // each from the format its vendor publishes (docs/design/audit.md has the table); the values are made up, and put together here
+test("digits, a colon and a run of one case are not a Telegram token: a time and a digest are written so", async () => {
+  const r = await audit({ "src/cache.ts": `export const key = "1700000000:${"0123456789abcdef".repeat(2)}abc";\nexport const other = "123456:${"abcdefghijklmnopqrstuvwxyzabcdefghi"}";\n` }, { git: true });
+  expect(r.ids).not.toContain("secrets/token-in-file");
+});
+
 const TOKENS: [string, string][] = [
   ["an AWS access key id", "AKIA" + "IOSFODNN7EXAMPLE"],
   ["an AWS secret access key", "aws_secret_access_key = " + "wJalrXUtnFEMI/K7MDENG/" + "bPxRfiCYEXAMPLEKEY"],

@@ -312,6 +312,15 @@ describe("a path that leads out of the audited folder", () => {
   }, 30_000);
 });
 
+describe("what a started program wrote on its error stream", () => {
+  test("is kept with its exit code, for the report to say why a tool did not answer", () => {
+    const root = temp("stderr");
+    write(root, { "package.json": PKG });
+    const r = realAuditEnv(root).exec(["bun", "-e", "console.error('said so'); process.exit(3)"], 20_000);
+    expect([r?.code, r?.out, r?.err?.trim()]).toEqual([3, "", "said so"]);
+  }, 30_000);
+});
+
 describe("what the tests leave on the disk", () => {
   test("a folder of a killed run, an hour old, is removed by the next run; a fresh one and a stranger's are not", () => {
     const base = temp("sweep");
