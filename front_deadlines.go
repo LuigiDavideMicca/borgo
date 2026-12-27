@@ -63,7 +63,15 @@ func progressDeadlines(next http.Handler) http.Handler {
 			if r.ProtoMajor == 1 {
 				conn, _ = r.Context().Value(publicConnKey{}).(net.Conn)
 			}
-			p := &progressWriter{ResponseWriter: w, rc: rc, timeout: srv.WriteTimeout, sendfile: sendfileUnderneath(r), conn: conn, closeEnds: !r.ProtoAtLeast(1, 1) && r.Method != http.MethodHead}
+			p := &progressWriter{ResponseWriter: w, rc: rc, timeout: srv.WriteTimeout, sendfile: sendfileUnderneath(r), conn: conn, closeEnds: !r.ProtoAtLeast(1, 1) && r.Method != http.MethodHead, timer: r.ProtoMajor == 2}
+			// net/http armed WriteTimeout when the request arrived. On
+			// HTTP/1 that is a deadline the next write meets, and every
+			// write here moves it first. On HTTP/2 it is a timer that
+			// resets the stream when it fires, written to or not: a handler
+			// that thinks for longer than the timeout would lose its
+			// response. So there the deadline stands only while a write is
+			// under way (lull), and at the end (end)
+			p.lull()
 			next.ServeHTTP(p, r)
 			// reached when the handler returned, not when it panicked: a
 			// panic leaves the response as it is, cut (end)
@@ -128,6 +136,8 @@ type progressWriter struct {
 	written   int64
 	committed bool
 	reset     bool // the connection closes with a reset until end takes it back
+	timer     bool // HTTP/2: the write deadline is a timer on the stream, not a bound on a write
+	ended     bool // the handler returned: nothing is armed and no socket option changes after it
 	// a handler may flush from a ticker beside its writes: one at a time,
 	// for these fields and for net/http's writer underneath
 	mu sync.Mutex
@@ -157,14 +167,33 @@ func (p *progressWriter) progress() {
 	}
 }
 
+// errEnded is what a write or a flush gets after the handler returned, from
+// a goroutine it left behind. net/http says a ResponseWriter may not be used
+// then, and means it: its Flush dereferences a buffer it has given back (a
+// nil pointer panic that ends the process, seen in the test of this), its
+// Write goes into a buffer another response may hold. So nothing is passed
+// on, no deadline is armed and no socket option changes.
+var errEnded = errors.New("borgo: the response was written to after its handler returned")
+
+// lull is the time between two writes: on HTTP/2 no deadline stands in it
+func (p *progressWriter) lull() {
+	if p.timer && !p.taken && p.failed == nil {
+		p.rc.SetWriteDeadline(time.Time{})
+	}
+}
+
 func (p *progressWriter) WriteHeader(code int) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if p.ended {
+		return
+	}
 	// a 1xx is not the response: the content type that decides is not set yet
 	if code >= 200 {
 		p.progress()
 	}
 	p.ResponseWriter.WriteHeader(code)
+	p.lull()
 }
 
 func (p *progressWriter) Write(b []byte) (int, error) {
@@ -172,6 +201,9 @@ func (p *progressWriter) Write(b []byte) (int, error) {
 	defer p.mu.Unlock()
 	if p.failed != nil {
 		return 0, p.failed
+	}
+	if p.ended {
+		return 0, errEnded
 	}
 	p.progress()
 	// these bytes may wait in net/http's buffer and go out with the next
@@ -185,6 +217,7 @@ func (p *progressWriter) Write(b []byte) (int, error) {
 	if err != nil {
 		p.fail(err)
 	}
+	p.lull()
 	return n, err
 }
 
@@ -235,13 +268,25 @@ func (p *progressWriter) orderly() {
 	}
 }
 
-// end is the handler's return. Where the reset is on, what net/http still
-// holds is flushed here, while a failure still resets, and then the close
-// is orderly again. It is not reached after a panic.
+// end is the handler's return. What net/http still holds - the header of a
+// response never flushed, the last bytes, the last chunk - goes out after
+// it, and has a whole timeout from now: the deadline of the last write may
+// be long past, and it bounds a client that does not read, never a handler
+// that took its time. Where the reset is on, that flush is made here, while
+// a failure still resets, and then the close is orderly again. After it the
+// writer arms nothing and changes no socket option, whoever still writes.
+// It is not reached after a panic.
 func (p *progressWriter) end() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if !p.reset || p.failed != nil {
+	p.ended = true
+	if p.failed != nil || p.taken {
+		return
+	}
+	if !p.decided || !p.stream {
+		p.rc.SetWriteDeadline(time.Now().Add(p.timeout))
+	}
+	if !p.reset {
 		return
 	}
 	if !p.committed {
@@ -299,6 +344,9 @@ func (p *progressWriter) FlushError() error {
 	if p.failed != nil {
 		return p.failed
 	}
+	if p.ended {
+		return errEnded
+	}
 	p.progress()
 	p.cutIsReset()
 	err := http.NewResponseController(p.ResponseWriter).Flush()
@@ -307,6 +355,7 @@ func (p *progressWriter) FlushError() error {
 	} else {
 		p.fail(err)
 	}
+	p.lull()
 	return err
 }
 

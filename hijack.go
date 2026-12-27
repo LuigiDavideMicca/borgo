@@ -883,7 +883,11 @@ func (p *progressWriter) ReadFrom(src io.Reader) (int64, error) {
 	// a regular file alone: a pipe is an *os.File too - the output of a
 	// command - and a piece of one may take its producer longer than the
 	// deadline armed for it, where every Write moved the deadline in 1.x
-	if file == nil || !direct || !regularFile(file) {
+	p.mu.Lock()
+	ended := p.ended
+	p.mu.Unlock()
+	// after the handler's return too: through Write, which passes it on
+	if file == nil || !direct || !regularFile(file) || ended {
 		return copyThrough(p, src)
 	}
 	var sent int64

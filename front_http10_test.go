@@ -3,9 +3,12 @@ package borgo
 import (
 	"bufio"
 	"bytes"
+	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -22,11 +25,16 @@ import (
 
 func servedByNewServer(t testing.TB, h http.Handler) string {
 	t.Helper()
+	return servedWithTimeout(t, h, 2*time.Second)
+}
+
+func servedWithTimeout(t testing.TB, h http.Handler, writeTimeout time.Duration) string {
+	t.Helper()
 	srv, err := newServer("0", h)
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv.WriteTimeout = 2 * time.Second
+	srv.WriteTimeout = writeTimeout
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -56,6 +64,8 @@ const (
 	head10      = "HEAD / HTTP/1.0\r\nHost: app.test\r\n\r\n"
 	keepAlive10 = "GET / HTTP/1.0\r\nHost: app.test\r\nConnection: keep-alive\r\n\r\n" + get10
 	get11       = "GET / HTTP/1.1\r\nHost: app.test\r\nConnection: close\r\n\r\n"
+	// past the end of every file here: http.ServeContent answers 416
+	range10 = "GET / HTTP/1.0\r\nHost: app.test\r\nRange: bytes=999999999-\r\n\r\n"
 )
 
 func http10Handlers(t testing.TB) map[string]http.HandlerFunc {
@@ -113,6 +123,25 @@ func http10Handlers(t testing.TB) map[string]http.HandlerFunc {
 		"a file served": func(w http.ResponseWriter, r *http.Request) {
 			http.ServeFile(w, r, large)
 		},
+		"a content served": func(w http.ResponseWriter, r *http.Request) {
+			f, err := os.Open(large)
+			if err != nil {
+				return
+			}
+			defer f.Close()
+			http.ServeContent(w, r, "large.bin", time.Time{}, f)
+		},
+		"under http.TimeoutHandler": http.TimeoutHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Write(body(3000))
+		}), time.Second, "late").ServeHTTP,
+		"a flushed 204": func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusNoContent)
+			w.(http.Flusher).Flush()
+		},
+		"a flushed 304": func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusNotModified)
+			w.(http.Flusher).Flush()
+		},
 	}
 }
 
@@ -122,7 +151,7 @@ func TestTheDeadlineWriterChangesNoByteOfAResponseThatEndsWell(t *testing.T) {
 	for name, h := range http10Handlers(t) {
 		with := servedByNewServer(t, progressDeadlines(Middleware(h)))
 		without := servedByNewServer(t, Middleware(h))
-		for kind, requests := range map[string]string{"GET": get10, "HEAD": head10, "keep-alive": keepAlive10, "HTTP/1.1": get11} {
+		for kind, requests := range map[string]string{"GET": get10, "HEAD": head10, "keep-alive": keepAlive10, "HTTP/1.1": get11, "a range past the end": range10} {
 			for i := 0; i < 10; i++ {
 				got, err := rawBytes(t, with, requests)
 				want, wantErr := rawBytes(t, without, requests)
@@ -192,14 +221,24 @@ func TestAnHTTP10ResponseKeepsItsLengthAndItsKeepAlive(t *testing.T) {
 // take that part for the whole, whether the panic is recovered or not
 func TestAPanicAfterPartOfABodyIsNotACleanEnd(t *testing.T) {
 	part := bytes.Repeat([]byte("p"), 3000)
+	partFile := filepath.Join(t.TempDir(), "part.bin")
+	os.WriteFile(partFile, bytes.Repeat(part, 30), 0o600)
 	for name, value := range map[string]any{"a panic the middleware recovers": "boom", "http.ErrAbortHandler": http.ErrAbortHandler} {
 		addr := servedByNewServer(t, progressDeadlines(Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/octet-stream")
-			w.Write(part)
-			w.(http.Flusher).Flush()
+			if r.URL.Path == "/file" {
+				// the part goes by the file path of ReadFrom
+				if f, err := os.Open(partFile); err == nil {
+					defer f.Close()
+					io.Copy(w, f)
+				}
+			} else {
+				w.Write(part)
+				w.(http.Flusher).Flush()
+			}
 			panic(value)
 		}))))
-		for proto, request := range map[string]string{"HTTP/1.0": get10, "HTTP/1.1": get11} {
+		for proto, request := range map[string]string{"HTTP/1.0": get10, "HTTP/1.1": get11, "HTTP/1.0, a file": strings.Replace(get10, "GET / ", "GET /file ", 1), "HTTP/1.1, a file": strings.Replace(get11, "GET / ", "GET /file ", 1)} {
 			for i := 0; i < 20; i++ {
 				conn, err := net.Dial("tcp", addr)
 				if err != nil {
@@ -305,5 +344,161 @@ func BenchmarkASmallResponse(b *testing.B) {
 				}
 			}
 		})
+	}
+}
+
+// The write timeout is how long a client may take a write, never how long a
+// handler may think: a handler silent for longer than the timeout - before
+// its first byte, between two, or after its last - sends its whole response
+func TestAHandlerSilentForLongerThanTheWriteTimeoutLosesNothing(t *testing.T) {
+	const timeout, silence = 300 * time.Millisecond, 450 * time.Millisecond
+	body := bytes.Repeat([]byte("b"), 3000)
+	handlers := map[string]http.HandlerFunc{
+		"silent then returns": func(w http.ResponseWriter, r *http.Request) {
+			w.Write(body)
+			time.Sleep(silence)
+		},
+		"write, flush, write, silent, returns": func(w http.ResponseWriter, r *http.Request) {
+			w.Write(body[:1000])
+			w.(http.Flusher).Flush()
+			w.Write(body[1000:])
+			time.Sleep(silence)
+		},
+		"nothing, then everything": func(w http.ResponseWriter, r *http.Request) {
+			time.Sleep(silence)
+			w.Write(body)
+		},
+		"nothing, then a small answer": func(w http.ResponseWriter, r *http.Request) {
+			time.Sleep(silence)
+			w.Write(body[:11])
+		},
+		"a small answer, then silent": func(w http.ResponseWriter, r *http.Request) {
+			w.Write(body[:11])
+			time.Sleep(silence)
+		},
+	}
+	for name, h := range handlers {
+		want := len(body)
+		if strings.Contains(name, "small") {
+			want = 11
+		}
+		addr := servedWithTimeout(t, progressDeadlines(Middleware(h)), timeout)
+		for proto, request := range map[string]string{"HTTP/1.0": get10, "HTTP/1.1": get11} {
+			var wg sync.WaitGroup
+			said := make(chan string, 50)
+			for i := 0; i < 50; i++ {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					conn, err := net.Dial("tcp", addr)
+					if err != nil {
+						said <- err.Error()
+						return
+					}
+					defer conn.Close()
+					io.WriteString(conn, request)
+					conn.SetReadDeadline(time.Now().Add(20 * time.Second))
+					res, err := http.ReadResponse(bufio.NewReader(conn), nil)
+					if err != nil {
+						said <- "no response: " + portless(err)
+						return
+					}
+					got, err := io.ReadAll(res.Body)
+					if err != nil || len(got) != want {
+						said <- fmt.Sprintf("%d of %d bytes, %v", len(got), want, err)
+					}
+				}()
+			}
+			wg.Wait()
+			close(said)
+			if n := len(said); n > 0 {
+				t.Errorf("%s, %s: %d of 50 responses were lost, the first: %s", name, proto, n, portless(errors.New(<-said)))
+			}
+		}
+	}
+}
+
+// The same over TLS, where the writer covers HTTP/1.1 and HTTP/2
+func TestAHandlerSilentForLongerThanTheWriteTimeoutOverTLS(t *testing.T) {
+	const timeout, silence = 300 * time.Millisecond, 450 * time.Millisecond
+	body := bytes.Repeat([]byte("b"), 3000)
+	for name, h := range map[string]http.HandlerFunc{
+		"silent then returns": func(w http.ResponseWriter, r *http.Request) {
+			w.Write(body)
+			time.Sleep(silence)
+		},
+		"nothing, then everything": func(w http.ResponseWriter, r *http.Request) {
+			time.Sleep(silence)
+			w.Write(body)
+		},
+	} {
+		for _, h2 := range []bool{false, true} {
+			srv := httptest.NewUnstartedServer(progressDeadlines(Middleware(h)))
+			srv.Config.WriteTimeout = timeout
+			srv.EnableHTTP2 = h2
+			srv.StartTLS()
+			// no gzip: its writer holds a small body until the handler's end
+			srv.Client().Transport.(*http.Transport).DisableCompression = true
+			for i := 0; i < 10; i++ {
+				res, err := srv.Client().Get(srv.URL)
+				var got []byte
+				if err == nil {
+					got, err = io.ReadAll(res.Body)
+					res.Body.Close()
+				}
+				if err != nil || len(got) != len(body) || (res.ProtoMajor == 2) != h2 {
+					t.Errorf("%s, HTTP/2 %v, run %d: %d of %d bytes, %v", name, h2, i, len(got), len(body), err)
+					break
+				}
+			}
+			srv.Close()
+		}
+	}
+}
+
+// A goroutine the handler left behind writes after the handler returned:
+// the writer has ended, changes no socket option and resets nothing
+func TestAWriteAfterTheHandlerReturnedResetsNothing(t *testing.T) {
+	body := bytes.Repeat([]byte("b"), 3000)
+	addr := servedByNewServer(t, progressDeadlines(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/octet-stream")
+		w.Write(body)
+		go func() {
+			for i := 0; i < 50; i++ {
+				w.Write([]byte("late"))
+				w.(http.Flusher).Flush()
+			}
+		}()
+	})))
+	reset := 0
+	for i := 0; i < 200; i++ {
+		raw, err := rawBytes(t, addr, get10)
+		_, got, _ := bytes.Cut(raw, []byte("\r\n\r\n"))
+		if err != nil || len(got) < len(body) {
+			reset++
+			if reset == 1 {
+				t.Logf("run %d: %d bytes of body, %v", i, len(got), err)
+			}
+		}
+	}
+	if reset > 0 {
+		t.Errorf("%d of 200 complete responses were reset or short", reset)
+	}
+}
+
+type wrapsItself struct{ http.ResponseWriter }
+
+func (w wrapsItself) Unwrap() http.ResponseWriter { return w }
+
+func TestCuttingAResponseStopsAtAWriterThatUnwrapsToItself(t *testing.T) {
+	done := make(chan struct{})
+	go func() {
+		cutResponse(wrapsItself{httptest.NewRecorder()}, errPanicked)
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("cutResponse is still walking a writer that unwraps to itself")
 	}
 }
