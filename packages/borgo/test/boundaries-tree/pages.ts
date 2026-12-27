@@ -674,10 +674,8 @@ export const scenarios = [
     title: "a server component that waits, among the children of a client component: one child, drawn where it stands",
     Server: () => h("main", null, h(Census, null, h("b", { key: "a" }, "a"), h(Late, { key: "l", ms: 30 }, h("p", { className: "late" }, h("u", null, "late"))), "text", h(Late, { ms: 5 }, h(Counter, { name: "L" }))), h(Driver, { kind: "plain", targets: ["L"] })),
     // (what a client component is given of a server component is what that one DREW, under its key: the rule of
-    // React's server components - where the server wrote what it drew. Until it does, the component is given what
-    // stands for it: a kept slot, as plain React gives it the component's own element)
-    Page: () =>
-        h("main", null, h(Census, null, h("b", { key: "a" }, "a"), h(Stands, { key: "l" }, h("p", { className: "late" }, h("u", null, "late"))), "text", h(Stands, null, h(Counter, { name: "L" }))), h(Driver, { kind: "plain", targets: ["L"] })),
+    // React's server components. The server waits for it before the client component is rendered, and writes it)
+    Page: () => h("main", null, h(Census, null, h("b", { key: "a" }, "a"), h("p", { key: "l", className: "late" }, h("u", null, "late")), "text", h(Counter, { name: "L" })), h(Driver, { kind: "plain", targets: ["L"] })),
     async run({ click, log }) {
       await click(".go");
       log("end [" + snap() + "] " + document.querySelectorAll("[data-v=census] > p.late > u").length + " late");

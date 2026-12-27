@@ -779,7 +779,39 @@ describe("server children as elements", () => {
     ]);
   });
 
-  test("what cannot be called outside the renderer is one slot, as it was: an async component, one that uses a hook, one that throws, a class, a provider, <OnlyIfDrawn>", () => {
+  test("a server component that waits is waited for: its promise is thrown to the renderer, and described again when it has settled the boundary has the number of where it stood, what the component drew is an element, and neither it nor the one before it was called again", async () => {
+    const calls = { before: 0, waits: 0 };
+    const Before = () => (calls.before++, h("b", null, "before"));
+    const Waits = async () => (calls.waits++, h("a", { href: "/x" }, "drew"));
+    const records: unknown[] = [];
+    const layers = boundaryLayers(table, records as never, {}, { React });
+    const props = { children: [h(Before, { key: "b" }), h(Waits, { key: "w" }), h("div", { key: "d" }, h("p", null, h(Waits)))] };
+    const slot = (node: unknown): [number, unknown] => [0, { slotOf: node }];
+    let thrown: unknown;
+    try {
+      layers.bound(Wrap, props, slot);
+    } catch (x) {
+      thrown = x;
+    }
+    expect(typeof (thrown as { then?: unknown })?.then).toBe("function");
+    // (its place is kept: what the renderer goes on with meanwhile is numbered after it)
+    const other = layers.bound(Tab, { name: "t" }, slot)!.n;
+    await thrown;
+    // (the third waits too, and is another element: one more round)
+    let r: { n: number } | undefined;
+    for (let round = 0; round < 3 && !r; round++) {
+      try {
+        r = layers.bound(Wrap, props, slot)!;
+      } catch (x) {
+        await x;
+      }
+    }
+    expect([r!.n, other]).toEqual([1, 2]);
+    expect(calls).toEqual({ before: 1, waits: 2 });
+    expect(JSON.stringify((records[1] as unknown[])[3])).toBe('[[[0,[["b","b",0,"before"],["a","w",{"href":"/x"},"drew"],["div","d",0,[2,0],[["p",0,0,["a",0,{"href":"/x"},[9]]]]]]],"children"]]');
+  });
+
+  test("what cannot be called outside the renderer is one slot, as it was: one that uses a hook, one that throws, a class, a provider, <OnlyIfDrawn>; an async component that stands under a Suspense of the server's is not waited for", () => {
     const Ctx = React.createContext(0);
     const Async = async () => h("p");
     const Hooked = () => h("p", null, React.useId());
@@ -787,17 +819,22 @@ describe("server children as elements", () => {
     const Throws = () => { throw new Error("no"); };
     const Thenable = () => ({ then() {} });
     class Old extends React.Component { render() { return h("p"); } }
-    const children = [h(Async), h(Hooked), h(Reads), h(Throws), h(Thenable as never), h(Old), h(Ctx.Provider, { value: 1 }, h("p")), h("button", { onClick() {} }, "x"), h("div", { icon: h("i") } as never)];
+    const children = [h(Old), h(Hooked), h(Reads), h(Throws), h(Old), h(Old), h(Ctx.Provider, { value: 1 }, h("p")), h("button", { onClick() {} }, "x"), h("div", { icon: h("i") } as never)];
     const g = given({ children });
     expect(g.els.map((e) => e[0])).toEqual(children.map((_, k) => [2, k]));
     // each is the renderer's as it was written - but for the two that were called before they were known: what the
     // call left stands in their place under their name (the error to throw, the promise to wait for), and the
     // renderer does not call them again
-    expect(g.slotted.map((s, i) => s === children[i])).toEqual([true, true, true, false, false, true, true, true, true]);
+    expect(g.slotted.map((s, i) => s === children[i])).toEqual([true, true, true, false, true, true, true, true, true]);
     const left = g.slotted as { type: (() => unknown) & { name: string } }[];
-    expect([left[3]!.type.name, left[4]!.type.name]).toEqual(["Throws", "Thenable"]);
+    expect(left[3]!.type.name).toBe("Throws");
     expect(() => left[3]!.type()).toThrow("no");
-    expect(typeof (left[4]!.type() as { then: unknown }).then).toBe("function");
+    // under a Suspense the page shows its fallback meanwhile: the promise is the renderer's to wait for, in what
+    // stands for the component, and nothing is thrown here
+    const under = given({ children: h(React.Suspense, { fallback: "w" }, h(Async), h(Thenable as never)) });
+    const held = under.slotted as { type: (() => unknown) & { name: string } }[];
+    expect(held.map((s) => s.type.name)).toEqual(["Async", "Thenable"]);
+    expect(typeof (held[1]!.type() as { then: unknown }).then).toBe("function");
     // the hooks of whoever is rendering are theirs again afterwards
     const internals = (React as unknown as Record<string, { H: unknown }>).__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE!;
     const mine = (internals.H = { mine: true });
@@ -913,7 +950,7 @@ test("a slot is built in the browser only where what is written of it is complet
     return [s.k, h(SlotOut, { s } as never)];
   };
   const written = describer(new WeakMap(), React as never, 1);
-  const Waits = async () => null;
+  const Hooked = () => React.useId();
   const wires = [
     // its nodes say all of it: nothing is written beside the slot
     h("div", null, h("b", null, "x"), " text"),
@@ -921,9 +958,9 @@ test("a slot is built in the browser only where what is written of it is complet
     h("div", null, h("a", { href: "/x", style: { color: "red" } }, "x")),
     // a Suspense in it: nothing can be written of what it holds
     h("div", null, h(React.Suspense, { fallback: "w" }, h("a", { href: "/s" }, "s"))),
-    // a server component the renderer renders, in a child and as the child
-    h("div", null, h(Waits)),
-    h(Waits),
+    // a server component the renderer renders - it calls a hook - in a child and as the child
+    h("div", null, h(Hooked)),
+    h(Hooked),
   ].map((node) => JSON.stringify(written(node, slot as never).w));
   expect(wires).toEqual(['["div",0,0,[2,0]]', '["div",0,0,[2,1],[["a",0,{"href":"/x","style":{"color":"red"}},[9]]]]', '["div",0,0,[2,2],0]', '["div",0,0,[2,3],0]', "[2,4]"]);
   expect(slots.map((s) => s.b === true)).toEqual([true, true, false, false, false]);

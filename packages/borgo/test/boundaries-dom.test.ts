@@ -928,7 +928,7 @@ describe("server children as elements", () => {
     return out;
   };
 
-  test("read late: the server writes beside a slot only what its nodes do not say - nothing for tags, classes and texts; a key, a prop that is no attribute, a number; and 0 where a server component stands in it", async () => {
+  test("read late: the server writes beside a slot only what its nodes do not say - nothing for tags, classes and texts; a key, a prop that is no attribute, a number; and 0 where a server component the renderer must call stands in it", async () => {
     const Srv = () => h("s", null, "server");
     const record = (child: unknown) => {
       asElements = 1;
@@ -955,7 +955,11 @@ describe("server children as elements", () => {
     expect(record(h("div", null, h("form", null, h("b", null, "x"))))).toBe('[[["div",0,0,[2,0],[["form",0,0,[9]]]],"children"]]');
     for (const tag of ["object", "embed", "base", "meta", "link"]) expect(record(h("div", null, h(tag)))).toBe(`[[["div",0,0,[2,0],[["${tag}"]]],"children"]]`);
     // a server component in it: not to be made of the nodes
-    expect(record(h("p", null, h("b", null, "x"), h(Srv)))).toBe('[[["p",0,0,[2,0],0],"children"]]');
+    // (a server component in it is called first, and what it drew is what is written of: its nodes say all here)
+    expect(record(h("p", null, h("b", null, "x"), h(Srv)))).toBe('[[["p",0,0,[2,0]],"children"]]');
+    // (...but one that is the renderer's to call - it calls a hook: nothing can be written of the child)
+    const SrvHook = () => h("s", { id: React.useId() }, "server");
+    expect(record(h("p", null, h("b", null, "x"), h(SrvHook)))).toBe('[[["p",0,0,[2,0],0],"children"]]');
     // names every object has are props like any other, and never reach a prototype
     expect(record(h("p", null, h("b", { "data-ok": "1", ...JSON.parse('{"__proto__":"x"}') }, "x")))).not.toContain("__proto__");
   });

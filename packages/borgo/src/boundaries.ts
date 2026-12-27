@@ -678,6 +678,7 @@ export function boundaryLayers(
   const token = boundaryToken();
   records.length = 0;
   records.push(token);
+  const reserved = new WeakMap<object, { n: number; drew: WeakMap<object, unknown> }>();
   return {
     token,
     // is it a client component of the page
@@ -699,8 +700,24 @@ export function boundaryLayers(
       let late: SlotFn | undefined;
       // (a renderer that does not say who is reading: every read is taken for the component's)
       const looking: Looking = { reading: reading ?? (() => true), slot: (node, guarded) => (late ?? slot)(node, guarded), lazy: false };
-      const crossed = crossProps(props, slot, componentName(type), watching((node, s) => describe(node, s, looking), slot));
-      const n = records.push(boundaryRecord(ref, crossed)) - 1;
+      // (a server component among its children is waited for - describer, WAITED FOR: the promise is thrown to the
+      // renderer, which goes on with what follows and comes back. The boundary keeps the number of where it
+      // stands: the browser draws the boundaries in the order of their numbers, which is the order of the page)
+      const waiting = typeof props === "object" && props !== null ? reserved.get(props) : undefined;
+      // (...and what the server components before that one drew is kept for when it comes back: they are not
+      // called a second time)
+      looking.drew = waiting ? waiting.drew : new WeakMap();
+      looking.again = waiting !== undefined;
+      let crossed: Crossed;
+      try {
+        crossed = crossProps(props, slot, componentName(type), watching((node, s) => describe(node, s, looking), slot));
+      } catch (thrown) {
+        if (waiting === undefined && typeof props === "object" && props !== null && thrown !== null && typeof thrown === "object" && typeof (thrown as { then?: unknown }).then === "function") reserved.set(props, { n: records.push(0) - 1, drew: looking.drew });
+        throw thrown;
+      }
+      let n: number;
+      if (waiting === undefined) n = records.push(boundaryRecord(ref, crossed)) - 1;
+      else records[(n = waiting.n)] = boundaryRecord(ref, crossed);
       return looking.lazy ? { n, props: crossed.local, own: (given) => void (late = given) } : { n, props: crossed.local };
     },
     // a number among the boundaries for what is no boundary and is in the browser's tree all the same - a Suspense
@@ -852,7 +869,7 @@ export type DescriberReact = { createElement: (type: never, props: never, ...chi
 // What one boundary's children are described with, beyond the page's: who is reading an element right now, what
 // registers a server child of this boundary after the renderer asked what crosses, and whether any child waits
 // to be looked into (lazy)
-type Looking = { reading: () => boolean; slot: SlotFn; lazy: boolean };
+type Looking = { reading: () => boolean; slot: SlotFn; lazy: boolean; drew?: WeakMap<object, unknown>; again?: boolean };
 
 // LOOKED INTO. Below the levels that are always described, what a host element holds is one slot - until the
 // client component READS it. `child.props.children` is then what React gives: the elements the server component
@@ -892,15 +909,57 @@ export function describer(table: WeakMap<object, BoundaryRef>, React: DescriberR
   // hook and has nothing to hand on: it is known from then on (HOOKED), and never called here again - what it
   // does before its first hook ran twice in the first render of a process that met it, and once in every other
   let instead: unknown;
+  let waited: PromiseLike<unknown> | undefined;
+  // (what the server components of the boundary being described drew, kept while one of them is waited for, and
+  // whether it is being described again after such a wait: see bound)
+  let drew: WeakMap<object, unknown> | undefined;
+  let again = false;
+  // WAITED FOR. A server component that returns a promise - it waits for its data - is called once, here, and what
+  // it returns is waited for before the client component is rendered at all: the promise goes to the renderer as
+  // one that was thrown (below), the boundary is taken up again when it has settled, and what the component drew
+  // is then described like any other child - elements the client component reads on the server and in the
+  // browser, as under React's server components. Kept by the element, for this describer (one render): the
+  // component is not called a second time. Not under a Suspense the server component wrote among the children:
+  // there it is the renderer's, and what it draws comes when it comes, in a kept slot
+  const settled = new WeakMap<object, { p: PromiseLike<unknown>; done: 0 | 1 | 2 | 3; value?: unknown }>();
   const named = (type: (props: unknown) => unknown, fn: () => unknown): (() => unknown) => Object.defineProperty(fn, "name", { value: type.name || "Component" });
-  const call = (type: (props: unknown) => unknown, props: unknown): unknown => {
+  const call = (type: (props: unknown) => unknown, props: unknown, of?: object, wait?: boolean): unknown => {
     instead = undefined;
-    if (type.constructor !== Function || !internals || HOOKED.has(type)) return opaque;
+    if (again && of && drew!.has(of)) return drew!.get(of);
+    const was0 = of && settled.get(of);
+    if (was0) {
+      if (was0.done === 1) return was0.value;
+      if (was0.done === 3) {
+        HOOKED.add(type);
+        return opaque;
+      }
+      // (still waited for by another reader of the same element: this one waits too)
+      if (was0.done === 0 && wait) throw was0.p;
+      instead = h(named(type, () => was0.p), null);
+      return opaque;
+    }
+    // (an async function is one: its constructor is AsyncFunction)
+    const waits = type.constructor !== Function && Object.prototype.toString.call(type) === "[object AsyncFunction]";
+    if ((type.constructor !== Function && !(waits && of)) || !internals || HOOKED.has(type)) return opaque;
     const was = internals.H;
     internals.H = noHooks;
     try {
       const out = type(props);
-      if (out === null || typeof out !== "object" || typeof (out as { then?: unknown }).then !== "function") return out;
+      if (out === null || typeof out !== "object" || typeof (out as { then?: unknown }).then !== "function") {
+        if (of && drew) drew.set(of, out);
+        return out;
+      }
+      if (of) {
+        const p = out as PromiseLike<unknown>;
+        const kept: { p: PromiseLike<unknown>; done: 0 | 1 | 2 | 3; value?: unknown } = { p, done: 0 };
+        settled.set(of, kept);
+        p.then(
+          (value) => void ((kept.done = 1), (kept.value = value)),
+          // (stopped at a hook, where an async function calls one: the renderer's to render, from now on)
+          (reason) => void (kept.done = reason === opaque ? 3 : 2),
+        );
+        if (wait) waited = p;
+      }
       instead = h(named(type, () => out), null);
       return opaque;
     } catch (thrown) {
@@ -1031,14 +1090,71 @@ export function describer(table: WeakMap<object, BoundaryRef>, React: DescriberR
     }
   };
 
-  const describe = (v: unknown, slot: SlotFn, d: number, calls: number, looking?: Looking): Described => {
+  // CALLED BEFORE IT IS A SLOT. What a child holds below the level that is described is one slot, and what the
+  // nodes do not say of it stands beside the slot - which can only be written of elements. A server component
+  // among them is called here, once, and what it drew stands in its place in what the renderer is given: the
+  // renderer does not call it again, and the browser is told all of what it drew. One that cannot be called
+  // outside the renderer - it calls a hook, it is a class - stays, and its child is a kept slot; so does what a
+  // Suspense or a provider holds, which is not looked into
+  type El = { $$typeof?: unknown; type: unknown; key: unknown; props: Record<string, unknown>; _store?: { validated?: unknown } };
+  const expanded = new WeakMap<object, unknown>();
+  const expand = (v: unknown, calls: number, under?: boolean): unknown => {
+    if (v === null || typeof v !== "object") return v;
+    // (read only where the boundary is described again after a wait: an element that stands in two places is
+    // called in both, as React calls it)
+    if (again && expanded.has(v)) return expanded.get(v);
+    let made: unknown = v;
+    if (Array.isArray(v)) {
+      let changed = false;
+      const items = v.map((one) => {
+        const e = expand(one, calls, under) as El | null;
+        if (e !== one) {
+          changed = true;
+          // (the note React made on a child of a list that was written out goes with what stands for it)
+          const noted = (one as El | null)?._store;
+          if (noted && e !== null && typeof e === "object" && e._store) e._store.validated = noted.validated;
+        }
+        return e;
+      });
+      if (changed) made = items;
+    } else if ((v as El).$$typeof === ELEMENT) {
+      const o = v as El;
+      const type = o.type;
+      const keyed = o.key == null ? {} : { key: String(o.key) };
+      if (typeof type === "string" || type === FRAGMENT) {
+        const below = expand(o.props.children, calls, under);
+        if (below !== o.props.children) made = h(type as string, { ...o.props, ...keyed, children: below });
+      } else if (typeof type === "function" && type !== OnlyIfDrawn && calls < MAX_DEPTH && !table.has(type) && !(type.prototype && (type.prototype as { isReactComponent?: unknown }).isReactComponent)) {
+        const out = call(type as (props: unknown) => unknown, o.props, o, !under);
+        if (waited) {
+          const p = waited;
+          waited = undefined;
+          throw p;
+        }
+        if (out === opaque) {
+          // (what the call left, where it left something: the renderer does not call the component again)
+          const left = instead as El | undefined;
+          if (left !== undefined) made = o.key == null ? left : h(left.type as () => unknown, keyed);
+        } else {
+          const drew = expand(out, calls + 1, under) as El | null;
+          // (its key is the key of the one element it draws; anything else it draws stands under that key)
+          made = o.key == null ? drew : drew !== null && typeof drew === "object" && drew.$$typeof === ELEMENT && drew.key == null ? h(drew.type as string, { ...drew.props, ...keyed }) : h(FRAGMENT, keyed, drew);
+        }
+      }
+      if (made !== v && o._store && made !== null && typeof made === "object" && (made as El)._store) (made as El)._store!.validated = o._store.validated;
+    }
+    expanded.set(v, made);
+    return made;
+  };
+
+  const describe = (v: unknown, slot: SlotFn, d: number, calls: number, looking?: Looking, under?: boolean): Described => {
     if (empty(v)) return { w: v ?? null, l: v };
     if (text(v)) {
       if (typeof v === "number" && !Number.isFinite(v)) return { w: [12, String(v)], l: v };
       return { w: v, l: v };
     }
     if (Array.isArray(v)) {
-      const items = v.map((one): Described => (one === undefined ? { w: [5], l: one } : describe(one, slot, d, calls, looking)));
+      const items = v.map((one): Described => (one === undefined ? { w: [5], l: one } : describe(one, slot, d, calls, looking, under)));
       // (the note React made on each child of a list that was written out goes with what stands for it: see crossProps)
       items.forEach((item, i) => {
         const noted = (v[i] as { _store?: { validated?: unknown } } | null)?._store;
@@ -1070,7 +1186,7 @@ export function describer(table: WeakMap<object, BoundaryRef>, React: DescriberR
       // once, as it is on this side from here on (what the component counted the renderer cannot draw after it,
       // under React either); [11, list]: any other, which is gone through as often as it is asked and is no list
       const once = v instanceof Set ? 6 : v instanceof Map ? 10 : iterator.call(v) === v ? 7 : 11;
-      const items = Array.from(v as Iterable<unknown>, (one): Described => (one === undefined ? { w: [5], l: one } : describe(one, slot, d, calls, looking)));
+      const items = Array.from(v as Iterable<unknown>, (one): Described => (one === undefined ? { w: [5], l: one } : describe(one, slot, d, calls, looking, under)));
       const local = items.map((i) => i.l);
       return { w: [once, items.map((i) => i.w)], l: once === 6 ? new Set(local) : once === 10 ? new Map(local as [unknown, unknown][]) : once === 7 ? local.values() : { [Symbol.iterator]: () => local.values() } };
     }
@@ -1091,12 +1207,13 @@ export function describer(table: WeakMap<object, BoundaryRef>, React: DescriberR
       if (children === undefined) return { w: "children" in o.props ? [type, key, crossed.wire ?? 0, [5]] : crossed.wire ? [type, key, crossed.wire] : key !== 0 ? [type, key] : [type], l: v };
       // (dangerouslySetInnerHTML beside children is React's error to say, where it renders the element)
       if (d + 1 < depth || onlyText(children)) {
-        const c = describe(children, slot, d + 1, calls, looking);
+        const c = describe(children, slot, d + 1, calls, looking, under);
         return { w: [type, key, crossed.wire ?? 0, c.w], l: c.l === children ? v : h(type, { ...rest, ...keyed }, c.l) };
       }
-      const [k, standsFor] = slot(children);
+      const kids = expand(children, calls, under);
+      const [k, standsFor] = slot(kids);
       const w: unknown[] = [type, key, crossed.wire ?? 0, [2, k]];
-      const s = sidecar(children);
+      const s = sidecar(kids);
       if (s !== undefined) w.push(s);
       // BUILT OR KEPT. The browser builds a server child as elements only where what is written here is a complete
       // description of it: the nodes say all (nothing written), or the rest stands beside the slot. Wherever it
@@ -1113,12 +1230,14 @@ export function describer(table: WeakMap<object, BoundaryRef>, React: DescriberR
         configurable: true,
         get() {
           if (looked) return looked.l;
+          drew = looking.drew;
+          again = looking.again === true;
           // (the renderer's own record of the slot is what its element carries: `r`, drawn)
           const held = (standsFor as { props?: { s?: { r?: boolean } } } | null)?.props?.s;
           // the renderer draws it; or it is drawn already, and what was written stays what the browser is told
           if (!looking.reading() || (held && held.r)) return standsFor;
           // (what waits - a static segment not loaded yet - is thrown from here, and asked again when it is there)
-          const below = describe(children, looking.slot, d + 1, calls, looking);
+          const below = describe(kids, looking.slot, d + 1, calls, looking, under);
           // the slot is nobody's now: neither drawn nor sent hidden
           if (held) held.r = true;
           w[3] = below.w;
@@ -1131,17 +1250,18 @@ export function describer(table: WeakMap<object, BoundaryRef>, React: DescriberR
     }
     if (type === FRAGMENT) {
       if (!("children" in o.props)) return { w: [1, key], l: v };
-      const c = describe(o.props.children, slot, d, calls, looking);
+      const c = describe(o.props.children, slot, d, calls, looking, under);
       return { w: [1, key, o.props.children === undefined ? [5] : c.w], l: c.l === o.props.children ? v : h(type, key === 0 ? null : keyed, c.l) };
     }
     if (type === SUSPENSE) {
-      const f = describe(o.props.fallback, slot, d, calls, looking);
-      const c = describe(o.props.children, slot, d, calls, looking);
+      // (under: what a Suspense of the server's holds, and its fallback, wait for nothing here)
+      const f = describe(o.props.fallback, slot, d, calls, looking, true);
+      const c = describe(o.props.children, slot, d, calls, looking, true);
       return { w: [4, key, f.w, c.w], l: h(type, { ...keyed, fallback: f.l }, c.l) };
     }
     if (type !== null && (typeof type === "function" || typeof type === "object") && table.has(type as object)) {
       // a client component among the children: an element of its parent's own tree in the browser, as under React
-      const inner = crossProps(o.props, slot, componentName(type), (node, s) => describe(node, s, 0, 0, looking));
+      const inner = crossProps(o.props, slot, componentName(type), (node, s) => describe(node, s, 0, 0, looking, under));
       const w: unknown[] = [3, key, table.get(type as object), inner.wire ?? 0, inner.slots.length ? inner.slots : 0, inner.els];
       if (!inner.els.length) {
         w.pop();
@@ -1153,14 +1273,20 @@ export function describer(table: WeakMap<object, BoundaryRef>, React: DescriberR
       return { w, l: h(type, { ...inner.local, ...keyed }) };
     }
     if (typeof type === "function" && type !== OnlyIfDrawn && calls < MAX_DEPTH && !(type.prototype && (type.prototype as { isReactComponent?: unknown }).isReactComponent)) {
-      const out = call(type as (props: unknown) => unknown, o.props);
+      const out = call(type as (props: unknown) => unknown, o.props, o, !under);
+      // (thrown outside the call: what the call itself throws is the component's own, and is told apart there)
+      if (waited) {
+        const p = waited;
+        waited = undefined;
+        throw p;
+      }
       if (out !== opaque) {
-        if (key === 0) return describe(out, slot, d, calls + 1, looking);
+        if (key === 0) return describe(out, slot, d, calls + 1, looking, under);
         // its key is the key of the one element it draws, as in what React's server components send; anything
         // else it draws stands under that key
         const one = out as { $$typeof?: unknown; type: unknown; key: unknown; props: Record<string, unknown> } | null;
-        if (one !== null && typeof one === "object" && one.$$typeof === ELEMENT && one.key == null) return describe(h(one.type, { ...one.props, ...keyed }), slot, d, calls + 1, looking);
-        const c = describe(out, slot, d, calls + 1, looking);
+        if (one !== null && typeof one === "object" && one.$$typeof === ELEMENT && one.key == null) return describe(h(one.type, { ...one.props, ...keyed }), slot, d, calls + 1, looking, under);
+        const c = describe(out, slot, d, calls + 1, looking, under);
         return { w: [1, key, c.w], l: h(FRAGMENT, keyed, c.l) };
       }
       // (what the call left, where it left something: the renderer does not call the component again)
@@ -1168,5 +1294,9 @@ export function describer(table: WeakMap<object, BoundaryRef>, React: DescriberR
     }
     return opaque(v, slot);
   };
-  return (node, slot, looking) => describe(node, slot, 0, 0, looking);
+  return (node, slot, looking) => {
+    drew = looking?.drew;
+    again = looking?.again === true;
+    return describe(node, slot, 0, 0, looking);
+  };
 }
