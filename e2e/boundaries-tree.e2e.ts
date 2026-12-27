@@ -156,10 +156,11 @@ for (const [env, via] of [["production", "engine"], ["development", "engine"], [
           // a <form> in a <form>, whose inner form the parser drops. On a react-dom/server document that parts
           // the pair of the component around it; on the engine's it cuts short a child of that component, which
           // is then not made - closed - while the counter inside it is drawn and works. And Firefox's parser
-          // parts one more, in nest-svg-drawn, that Chromium's and WebKit's leave together)
+          // does the same to one more, in nest-svg-drawn, that Chromium's and WebKit's leave together: with
+          // either renderer, in production and in development)
           const inner = via === "react" && ["nest-host-drawn", "nest-host-redraw", "nest-host-read", "nest-form-drawn", "nest-list-drawn", "nest-suspense-drawn", "nest-svg-drawn", "nest-table-drawn", "nest-waiting-drawn"].includes(one.id);
           expect(borgo.log.at(-1)).toMatch(inner ? /^counters: nested=0 later=1 \|/ : /^counters: nested=1 later=1 \|/);
-          const parted = one.id === "nest-form-drawn" || (via === "react" && one.id === "nest-svg-drawn" && env === "production" && test.info().project.name.includes("firefox"));
+          const parted = one.id === "nest-form-drawn" || (one.id === "nest-svg-drawn" && test.info().project.name.includes("firefox"));
           const lines = env === "production" ? left : reported.filter((line) => line.includes("the browser moved nodes"));
           if (one.id === "nest-form-drawn") expect(lines.some((line) => (env === "production" ? /of <\w+>, left/.test(line) : line.includes("in or around <Wrap>"))), lines.join(" | ")).toBe(true);
           expect(lines.length, lines.join(" | ")).toBe((inner ? 1 : 0) + (parted ? 1 : 0));
