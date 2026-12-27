@@ -13,6 +13,7 @@
 // Nothing here runs without the switch: build.ts and server.ts ask for it behind islandScopeBuild.
 import { BorgoError } from "./errors";
 import { Kept } from "./kept";
+import { rawProps } from "./nesting";
 import { OnlyIfDrawn } from "./only-if-drawn";
 
 // ---------------------------------------------------------------- one module
@@ -694,7 +695,8 @@ export const isPageHolder = (record: unknown): boolean => Array.isArray(record) 
 export function boundaryLayers(
   table: WeakMap<object, BoundaryRef>,
   records: (string | BoundaryRecord | 0)[],
-  on: { undrawn?: (component: string) => void; page?: { fallback?: unknown } } = {},
+  // `raws`: the raw HTML the page's markup holds, for what reads the markup as it leaves (nesting.ts, survivor)
+  on: { undrawn?: (component: string) => void; page?: { fallback?: unknown }; raws?: Set<string> } = {},
   // server children cross as elements (describer): `React` is the page's own, `depth` how many levels of host
   // elements are described before what they hold is one slot (1 when not said)
   // `why`: beside a kept child, what it is and why it is kept - for the line a development entry says when a
@@ -706,8 +708,14 @@ export function boundaryLayers(
   records.length = 0;
   records.push(token);
   const reserved = new WeakMap<object, { n: number; drew: WeakMap<object, unknown> }>();
+  const raws = on.raws ?? new Set<string>();
   return {
     token,
+    raws,
+    // the props an element is written with, where it is given raw HTML (dangerouslySetInnerHTML): its own where
+    // the HTML is whole, and where it is not - an end tag too many, something left open - the HTML in an attribute
+    // and nothing in the element, so that it closes and takes in nothing of the page (nesting.ts)
+    raw: (type: string, props: Record<string, unknown>): Record<string, unknown> => rawProps(type, props, raws, token),
     // is it a client component of the page
     has: (type: unknown): boolean => type !== null && (typeof type === "function" || typeof type === "object") && table.has(type),
     // a client component of the page's table: recorded with what crosses, and rendered with what the browser

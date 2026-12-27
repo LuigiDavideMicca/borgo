@@ -513,6 +513,11 @@ export function reactBoundaries(
         if (w !== w0) next = h(At, el.key === null ? { value: w } : { value: w, key: el.key }, next) as Element;
         return next;
       }
+      // (raw HTML that is not whole is not written into the markup: nesting.ts)
+      if (typeof type === "string" && props.dangerouslySetInnerHTML != null) {
+        const written = layers.raw(type, props);
+        return written === props ? node : h(type, el.key === null ? written : { ...written, key: el.key });
+      }
       const children = rewrite(props.children, w, w0);
       const fallback = props.fallback === undefined ? undefined : rewrite(props.fallback, { r: null, a: null }, w0);
       if (children === props.children && fallback === props.fallback) return node;

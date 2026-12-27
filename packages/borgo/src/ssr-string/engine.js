@@ -1643,6 +1643,8 @@ function imgPreload(props) {
 }
 
 function renderHost(type, props) {
+  // (layers.raw: raw HTML that is not whole is not written into the markup - nesting.ts)
+  if (req.raw !== null && props.dangerouslySetInnerHTML != null) props = req.raw(type, props);
   let info = TAGS.get(type);
   if (info === undefined) info = tagInfo(type);
   if (info.kind !== T_GENERIC) {
@@ -2405,6 +2407,7 @@ function createRequest(options) {
     usesId: (options && options.layers && options.layers.usesId) || null,
     nav: !!(options && options.layers && options.layers.nav),
     plain: !!(options && options.layers && options.layers.plain),
+    raw: (options && options.layers && options.layers.raw) || null,
     layered: !!(options && options.layers),
     doc: !!(options && options.document),
     cache: null,
