@@ -130,7 +130,9 @@ const undrawn: string[] = [];
 let asElements = 0;
 // inPage: the layers are told of a page between its layouts (PageHolder), and of its ErrorBoundary export
 let inPage: { fallback?: unknown } | undefined;
-const layersFor = (records: (string | BoundaryRecord | 0)[]) => ({ plain: true, ...boundaryLayers(refs, records, { undrawn: (component) => void undrawn.push(component), page: inPage }, asElements ? { React, depth: asElements } : undefined) });
+// (why: the server of a development build writes, beside a kept child, what it is and why it is kept)
+let sayWhy = false;
+const layersFor = (records: (string | BoundaryRecord | 0)[]) => ({ plain: true, ...boundaryLayers(refs, records, { undrawn: (component) => void undrawn.push(component), page: inPage }, asElements ? { React, why: sayWhy, depth: asElements } : undefined) });
 async function serveLate(page: () => unknown, go: () => void): Promise<{ html: string; records: (string | BoundaryRecord | 0)[] }> {
   const records: (string | BoundaryRecord | 0)[] = [];
   const r = engine.renderToHtml(page(), { onError(e: unknown) { throw e; }, layers: layersFor(records) });
@@ -1401,5 +1403,89 @@ describe("a row that is the row before it under another key is written as that",
     expect(errors).toEqual([]);
     const rows = held!.props.children as unknown as React.ReactElement<{ className: string; children: React.ReactElement<{ href: string; title: string }> }>[];
     expect(rows.map((r) => [r.key, r.props.className, r.props.children.props.href, r.props.children.props.title].join(" "))).toEqual(["1 c1 /1/1 t1", "11 c1 /1/11 t11", "1x c1 /1/1x t1x", "2 c1 /1/2 t2"]);
+  });
+});
+
+// A kept child - a server component that calls a hook, a class, what stands under a server Suspense - is markup
+// React places and the client component cannot read: under React's server components it would be the elements
+// the component drew. That is the one difference, and the one who writes the page is told when it bites: in
+// development, when a client component reads a prop of what stands for a kept child, one line says who read
+// which child, why it is kept and what to do. A production server writes nothing of it, and a production entry
+// holds nothing of it (boundaries-budget.test.ts)
+describe("a client component that reads a kept child is told so in development", () => {
+  const Hooks = () => h("p", { className: "hooked", title: React.useId() }, "hook");
+  class Classy extends React.Component { render() { return h("p", { className: "classy" }, "class"); } }
+  function Peeks({ children }: { children?: React.ReactNode }) {
+    const titles = React.Children.map(children, (c) => (React.isValidElement(c) ? String((c.props as { className?: string }).className) : "")) ?? [];
+    return h("div", { className: "peeks", "data-read": titles.join(",") }, children);
+  }
+  function Draws({ children }: { children?: React.ReactNode }) {
+    return h("div", { className: "draws" }, React.Children.count(children), children);
+  }
+  table.push(Peeks, Draws);
+  const more = referenceTable(table);
+  for (const c of [Peeks, Draws]) refs.set(c, more.get(c)!);
+  const warned: string[] = [];
+  const run = async (page: () => unknown, why = true) => {
+    const was = console.warn;
+    warned.length = 0;
+    console.warn = (...a: unknown[]) => void warned.push(a.join(" "));
+    asElements = 1;
+    sayWhy = why;
+    try {
+      return await load(page);
+    } finally {
+      console.warn = was;
+      asElements = 0;
+      sayWhy = false;
+    }
+  };
+  test("a server component that calls a hook: the line names the reader, the child, the cause and the way out - once", async () => {
+    await run(() => h("main", null, h(Peeks, null, h(Hooks), h(Hooks))));
+    expect(errors).toEqual([]);
+    const lines = warned.filter((l) => l.includes("<Hooks>"));
+    expect(lines.length).toBe(1);
+    expect(lines[0]).toContain("<Peeks>");
+    expect(lines[0]).toContain("calls a hook");
+    expect(lines[0]).toContain("client component");
+    // and the page is what it was: the kept children are drawn
+    expect(document.querySelectorAll(".peeks .hooked").length).toBe(2);
+  });
+  test("a class: with its cause", async () => {
+    await run(() => h("main", null, h(Peeks, null, h(Classy))));
+    expect(errors).toEqual([]);
+    expect(warned.find((l) => l.includes("<Classy>"))).toContain("is a class");
+  });
+  test("what an element of the page holds, where it holds a kept child: the element is read, and reading below it is told", async () => {
+    function Below({ children }: { children?: React.ReactNode }) {
+      const one = React.Children.only(children) as React.ReactElement<{ className: string; children: React.ReactElement<{ className?: string }> }>;
+      return h("div", { className: "below", "data-outer": one.props.className, "data-inner": String(one.props.children.props.className) }, children);
+    }
+    table.push(Below);
+    refs.set(Below, referenceTable(table).get(Below)!);
+    // (first on a server that was not asked why: what the component read on the server is what it reads in the
+    // browser - the one element that stands for the kept child, never an element made of its nodes)
+    await run(() => h("main", null, h(Below, null, h("section", { className: "outer" }, h(Hooks)))), false);
+    expect(errors).toEqual([]);
+    expect(document.querySelector(".below")!.getAttribute("data-inner")).toBe("undefined");
+    await run(() => h("main", null, h(Below, null, h("section", { className: "outer" }, h(Hooks)))));
+    expect(errors).toEqual([]);
+    expect(document.querySelector(".below")!.getAttribute("data-outer")).toBe("outer");
+    expect(warned.length).toBe(1);
+    // (the component read below the element on the server, so what is written is the kept child itself)
+    expect(warned[0]).toContain("<Below> read the props of <Hooks>");
+    expect(document.querySelectorAll(".below .outer .hooked").length).toBe(1);
+  });
+  test("a client component that only draws and counts its kept children is told nothing", async () => {
+    await run(() => h("main", null, h(Draws, null, h(Hooks), h(Classy))));
+    expect(errors).toEqual([]);
+    expect(warned).toEqual([]);
+    expect(document.querySelectorAll(".draws .hooked, .draws .classy").length).toBe(2);
+  });
+  test("a server that is not asked for it writes nothing of it: the record of a kept child is its slot and no more", async () => {
+    const { records } = await run(() => h("main", null, h(Peeks, null, h(Hooks))), false);
+    expect(warned).toEqual([]);
+    expect(JSON.stringify(records)).not.toContain("Hooks");
+    expect(JSON.stringify(records)).not.toContain("hook");
   });
 });

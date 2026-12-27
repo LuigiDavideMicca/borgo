@@ -71,7 +71,7 @@ const server = Bun.serve({
       // (...and under borgo the page in its holder, as server.ts composes a server page)
       const drawn = (scenario as { Server?: () => unknown }).Server ?? scenario.Page;
       const tree = layout ? () => h(layout as never, null, h(PageHolder as never, null, h(drawn as never))) : drawn;
-      const layers = () => boundaryLayers(refs, records, layout ? { page: { fallback } } : {}, elements ? { React, depth: Number(process.env.BOUNDARY_DEPTH) || (elements === true ? 1 : elements) } : undefined);
+      const layers = () => boundaryLayers(refs, records, layout ? { page: { fallback } } : {}, elements ? { React, why: env === "development", depth: Number(process.env.BOUNDARY_DEPTH) || (elements === true ? 1 : elements) } : undefined);
       // the page as react-dom/server writes it, with the same records and markers (boundaries-react.ts): what
       // server.ts hands a page to when the renderer does not take it - a part still waited for after the first -
       // and every page of `borgo dev` with BORGO_SSR=react (via=react asks for it)

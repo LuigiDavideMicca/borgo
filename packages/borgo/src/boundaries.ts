@@ -672,9 +672,11 @@ export function boundaryLayers(
   on: { undrawn?: (component: string) => void; page?: { fallback?: unknown } } = {},
   // server children cross as elements (describer): `React` is the page's own, `depth` how many levels of host
   // elements are described before what they hold is one slot (1 when not said)
-  elements?: { React: DescriberReact; depth?: number },
+  // `why`: beside a kept child, what it is and why it is kept - for the line a development entry says when a
+  // client component reads it. A development server asks for it; a production page holds nothing of it
+  elements?: { React: DescriberReact; depth?: number; why?: boolean },
 ) {
-  const describe = elements ? describer(table, elements.React, elements.depth ?? 1) : undefined;
+  const describe = elements ? describer(table, elements.React, elements.depth ?? 1, elements.why === true) : undefined;
   const token = boundaryToken();
   records.length = 0;
   records.push(token);
@@ -837,6 +839,7 @@ function slotsInSequence(this: unknown[]): unknown[] {
     return out;
   }));
 }
+const keptAlone = (w: unknown): boolean => Array.isArray(w) && w[0] === 2;
 const FRAGMENT = Symbol.for("react.fragment");
 const SUSPENSE = Symbol.for("react.suspense");
 // the attributes the browser reads back from a node as props (boundary-runtime.js has the same list): what a
@@ -916,7 +919,7 @@ type Looking = { reading: () => boolean; slot: SlotFn; lazy: boolean; drew?: Wea
 // the server components seen to call a hook, for as long as the process has them (describer, ONCE)
 const HOOKED = new WeakSet<object>();
 
-export function describer(table: WeakMap<object, BoundaryRef>, React: DescriberReact, depth: number): (node: unknown, slot: SlotFn, looking?: Looking) => Described {
+export function describer(table: WeakMap<object, BoundaryRef>, React: DescriberReact, depth: number, why = false): (node: unknown, slot: SlotFn, looking?: Looking) => Described {
   const h = React.createElement as (type: unknown, props: unknown, ...children: unknown[]) => unknown;
   const internals = (React as unknown as Record<string, { H: unknown } | undefined>)[INTERNALS];
   const text = (v: unknown) => typeof v === "string" || typeof v === "number";
@@ -924,12 +927,16 @@ export function describer(table: WeakMap<object, BoundaryRef>, React: DescriberR
   const onlyText = (v: unknown): boolean => text(v) || empty(v) || (Array.isArray(v) && v.every(onlyText));
   // One slot: markup the browser places and does not read. What stands for an element - a server component that
   // is the renderer's to render - has that element's key and no other, on both sides: [2, k] where it has none, [2, k, key]
-  const opaque = (v: unknown, slot: SlotFn, given: unknown = v): Described => {
+  // (`cause`, written only where the server was asked why - development: "<name>|<letter>", the letter h: it
+  // calls a hook; c: it is a class; s: it stands under a Suspense and is waited for there; o: any other)
+  const opaque = (v: unknown, slot: SlotFn, given: unknown = v, cause = "o"): Described => {
     const [k, element] = slot(given);
-    const of = v as { $$typeof?: unknown; key?: unknown } | null;
+    const of = v as { $$typeof?: unknown; key?: unknown; type?: unknown } | null;
     const stands = element as { $$typeof?: unknown; type: unknown; props: object } | null;
     if (of === null || typeof of !== "object" || of.$$typeof !== ELEMENT || stands === null || typeof stands !== "object" || stands.$$typeof !== ELEMENT) return { w: [2, k], l: element };
-    return of.key == null ? { w: [2, k], l: h(stands.type, stands.props) } : { w: [2, k, String(of.key)], l: h(stands.type, { ...stands.props, key: String(of.key) }) };
+    const said = why ? [(typeof of.type === "string" ? of.type : of.type === SUSPENSE ? "Suspense" : componentName(of.type)) + "|" + cause] : [];
+    if (of.key == null) return { w: said.length ? [2, k, 0, ...said] : [2, k], l: h(stands.type, stands.props) };
+    return { w: [2, k, String(of.key), ...said], l: h(stands.type, { ...stands.props, key: String(of.key) }) };
   };
   // what a server component draws, or `opaque` (the function itself, never something a component returns) when
   // it is the renderer's to render. No hook answers here: one that is called throws, and the component is a slot
@@ -1243,7 +1250,11 @@ export function describer(table: WeakMap<object, BoundaryRef>, React: DescriberR
       // (dangerouslySetInnerHTML beside children is React's error to say, where it renders the element)
       if (d + 1 < depth || onlyText(children)) {
         const c = describe(children, slot, d + 1, calls, looking, under);
-        return { w: [type, key, crossed.wire ?? 0, c.w], l: c.l === children ? v : h(type, { ...rest, ...keyed }, c.l) };
+        // (KEPT, SAID: an element whose one child turned out a kept slot is written as one that is not to be made
+        // of its nodes - the 0. Without it the two are one shape, ["p", 0, 0, [2, k]], and the browser made
+        // elements of the nodes of what a hook-calling component drew, which the component on the server had
+        // been handed as one kept child: a hydration mismatch, and against the rule)
+        return { w: keptAlone(c.w) ? [type, key, crossed.wire ?? 0, c.w, 0] : [type, key, crossed.wire ?? 0, c.w], l: c.l === children ? v : h(type, { ...rest, ...keyed }, c.l) };
       }
       const kids = expand(children, calls, under);
       const [k, standsFor] = slot(kids);
@@ -1257,6 +1268,8 @@ export function describer(table: WeakMap<object, BoundaryRef>, React: DescriberR
       // draws a boundary inside a built slot where it stands and one inside a kept slot from the slot's heap
       const held = (standsFor as { props?: { s?: { b?: boolean } } } | null)?.props?.s;
       if (s !== 0 && held !== null && typeof held === "object") held.b = true;
+      // (asked why, in development: the element is read, and what it holds is kept - "i", for what stands in it)
+      if (s === 0 && why) w[3] = [2, k, 0, type + "|i"];
       if (!looking) return { w, l: h(type, { ...rest, ...keyed }, standsFor) };
       looking.lazy = true;
       let looked: Described | undefined;
@@ -1277,6 +1290,8 @@ export function describer(table: WeakMap<object, BoundaryRef>, React: DescriberR
           if (held) held.r = true;
           w[3] = below.w;
           w.length = 4;
+          // (see KEPT, SAID)
+          if (keptAlone(below.w)) w[4] = 0;
           return (looked = below).l;
         },
       });
@@ -1325,9 +1340,11 @@ export function describer(table: WeakMap<object, BoundaryRef>, React: DescriberR
         return { w: [1, key, c.w], l: h(FRAGMENT, keyed, c.l) };
       }
       // (what the call left, where it left something: the renderer does not call the component again)
-      if (instead !== undefined) return opaque(v, slot, instead);
+      const cause = HOOKED.has(type) ? "h" : under ? "s" : "o";
+      if (instead !== undefined) return opaque(v, slot, instead, cause);
+      return opaque(v, slot, v, cause);
     }
-    return opaque(v, slot);
+    return opaque(v, slot, v, typeof type === "function" && (type.prototype as { isReactComponent?: unknown } | undefined)?.isReactComponent ? "c" : "o");
   };
   return (node, slot, looking) => {
     drew = looking?.drew;

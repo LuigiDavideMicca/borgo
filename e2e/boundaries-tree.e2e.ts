@@ -52,7 +52,7 @@ async function visit(page: Page, id: string, r: "react" | "borgo", env: string, 
 }
 
 test("the comparison pages were read", () => {
-  expect(PAGES.length).toBe(186);
+  expect(PAGES.length).toBe(187);
 });
 
 // The ids themselves, printed: what the server wrote on the element and what useId gave in the browser, for a
@@ -121,7 +121,21 @@ for (const [env, via] of [["production", "engine"], ["development", "engine"], [
       // (ONE LINE IS LEFT OUT, on both sides: React's development build says "Received NaN for the `children`
       // attribute" when it is handed <p>{NaN}</p> to hydrate. Under borgo that <p> is the server's markup, which
       // React is never handed, and nothing says it; the component is handed NaN, and the page shows "NaN", as there)
-      const heard = (said: string[]) => said.filter((line) => !line.includes("Received NaN for the")).map((line) => line.slice(0, 60));
+      // (...AND ONE IS BORGO'S OWN, in development only: what a client component that reads a kept child is told -
+      // who read which child, why it is kept, what to do. A production page says nothing of it, a development page
+      // of the generated family says it exactly where the component reads below a kept child, and of a child
+      // that is not kept nobody is told)
+      const told = borgo.said.filter((line) => line.includes("borgo: <") && line.includes("read the props of"));
+      if (process.env.BOUNDARY_TOLD) for (const line of told) console.log(`TOLD ${one.id} ${env} ${via}: ${line.slice(0, 150)}`);
+      if (env === "production") expect(told, "a production page says nothing of a kept child").toEqual([]);
+      else if (one.id.startsWith("gen-")) {
+        // (a page of the family whose title says "kept": never told on any other. Told where the component reads
+        // the PROPS of the kept child - Wrap, which names each child's class. LateRead looks at the type alone,
+        // which nothing can watch - React reads the type of every element it draws - and is told nothing)
+        if (!one.title.includes("(kept:")) expect(told, "nobody is told of a child that is not kept").toEqual([]);
+        else if (one.id.endsWith("-drawn")) expect(told.length, "told of the kept child it read").toBe(1);
+      }
+      const heard = (said: string[]) => said.filter((line) => !line.includes("Received NaN for the") && !told.includes(line)).map((line) => line.slice(0, 60));
       expect(heard(borgo.said), "what the console heard").toEqual(heard(react.said));
     });
   }

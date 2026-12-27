@@ -1150,3 +1150,18 @@ scenarios.push(
     },
   },
 );
+// (a component that looks below its child WHILE THE SERVER RENDERS IT, where what stands there is kept - what a
+// hook-calling server component drew: on the server it is handed the one thing that stands for the markup, and in
+// the browser the same. The record had written the element as one whose nodes say all, and the browser made
+// elements of them: the component read one thing on the server and another in the browser)
+scenarios.push(
+  {
+    id: "peek-kept",
+    title: "a component that reads below its child on the server, where a hook-calling server component stands: what it reads in the browser is what it read on the server",
+    Server: () => h("main", null, h(Peek, null, h("div", null, h(GenHook, null, "one"))), h(Deep, { levels: 2 }, h("div", null, h("article", null, h(GenHook, null, h("b", null, "two")))))),
+    Page: () => h("main", null, h(Peek, null, h("div", null, h(Stands, null, h("section", { className: "sh", "data-hook": true }, "one")))), h(Deep, { levels: 2 }, h("div", null, h("article", null, h(Stands, null, h("section", { className: "sh", "data-hook": true }, h("b", null, "two"))))))),
+    async run({ log }) {
+      log("end [" + snap() + "] " + document.querySelector("main").innerHTML.replace(/<!--.*?-->/g, ""));
+    },
+  },
+);

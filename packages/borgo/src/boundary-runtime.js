@@ -411,6 +411,45 @@ function fill(props, places, make) {
 // replace as the server's, boundaries.ts keyMark)
 const KEYS = ["id", "data-key", "data-id"];
 const next = (k) => k.replace(/\d+$/, (n) => +n + 1);
+// What a development entry does with a kept child, and a production entry holds nothing of (the bundler is told
+// the condition): the element that stands for it answers a read of its props with a line in the console - who
+// read which child, why it is kept, what to do. React reads `ref` of an element it draws, and the slot its own
+// `k`: any other name is read by a component that looks into its children, which under React's server
+// components would have found there what the server component drew. Once for each reader, child and cause
+let reader;
+let toldOf;
+const readBy = (type, make) => {
+  const outer = reader;
+  reader = type.displayName || type.name || "Component";
+  try {
+    return make();
+  } finally {
+    reader = outer;
+  }
+};
+const CAUSES = {
+  h: ["calls a hook", "Move the hook into a client component it draws, or wrap it in an element of the page's own, whose props can be read"],
+  c: ["is a class", "Write it as a function, or wrap it in an element of the page's own, whose props can be read"],
+  s: ["stands under a Suspense of the server and comes when it has settled", "Wait for its data above the Suspense, or do not read what the Suspense holds"],
+  i: ["holds a server component that calls a hook or is a class, a Suspense or a context provider of the server's", "Read the element itself and not what it holds, or see what stands in it: a hook goes into a client component, a class is written as a function, data is waited for above the Suspense"],
+  o: ["is the page renderer's to render (a context provider, memo, lazy, a component that threw, or props that cannot be written)", "Wrap it in an element of the page's own, whose props can be read"],
+};
+const watched = (e, why) => {
+  const who = reader;
+  const [name, cause] = why.split("|");
+  const tell = () => {
+    const key = who + "\n" + why;
+    if ((toldOf ||= new Set()).has(key)) return;
+    toldOf.add(key);
+    const [is, todo] = CAUSES[cause] || CAUSES.o;
+    console.warn("borgo: <" + who + "> read the props of " + (cause === "i" ? "what <" + name + "> holds" : "<" + name + ">") + ", among the server children it was given. <" + name + "> " + is + ", so <" + who + "> is given it as markup it can draw and cannot read: no props of what it drew, where React's server components would hand over the elements it drew. " + todo + ".");
+  };
+  const props = new Proxy(e.props, {
+    get: (t, n) => (typeof n === "string" && n !== "ref" && n !== "k" && tell(), t[n]),
+    ownKeys: (t) => (tell(), Reflect.ownKeys(t)),
+  });
+  return Object.create(Object.getPrototypeOf(e), { ...Object.getOwnPropertyDescriptors(e), props: { value: props, enumerable: true } });
+};
 const again = (v, from, to) => (typeof v === "string" ? (to === void 0 ? v : v.split(from).join(to)) : v && typeof v === "object" ? (v.pop ? v.map((x) => again(x, from, to)) : Object.fromEntries(Object.entries(v).map(([n, x]) => [n, again(x, from, to)]))) : v);
 function build(d, s) {
   // beside a slot: 1, the next node as it stands - a text, an element, a client component; 2, the next text, which
@@ -473,13 +512,16 @@ function build(d, s) {
     // nothing is written of what it holds, so it is KEPT, markup React places and never reads (boundaries.ts,
     // BUILT OR KEPT). Never elements made of its nodes alone: a node says a tag, a class and a text, and a link
     // made of that has no href
-    return aSlot(a, b || 0);
+    // (a development entry watches what stands for it: see watched)
+    return process.env.NODE_ENV !== "production" && c ? watched(aSlot(a, b || 0), c) : aSlot(a, b || 0);
   }
   const p = typeof a === "string" ? { key: a } : {};
   if (t === 1) return d.length < 3 ? h(Fragment, p) : h(Fragment, p, build(b, s));
   if (t === 4) return h(Suspense, Object.assign(p, { fallback: build(b) }), build(c));
   if (t === 3) {
     const type = named$(b);
+    // (development: what a client component among the children is handed is read by that one)
+    if (process.env.NODE_ENV !== "production" && type) return readBy(type, () => h(type, Object.assign(fill(fill(c || {}, d[4], aSlot), d[5], build), p)));
     return type ? h(type, Object.assign(fill(fill(c || {}, d[4], aSlot), d[5], build), p)) : null;
   }
   // beside a slot: the next element among the nodes, or the next client component, is the one meant
@@ -601,7 +643,8 @@ function element(s) {
     o[path[0]] = h(Slot, { key: k, k });
   }
   // <elements>
-  fill(props, record[3], build);
+  if (process.env.NODE_ENV !== "production") readBy(type, () => fill(props, record[3], build));
+  else fill(props, record[3], build);
   // </elements>
   return wrap(h(type, props));
 }

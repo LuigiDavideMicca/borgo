@@ -107,6 +107,17 @@ test("the line a development entry says when server children are kept as markup 
   expect((await weigh(true)).out).not.toContain("a parser moved them");
 });
 
+// ...and so is what a development entry says when a client component reads a kept child: the line, its causes
+// and the watching itself (a Proxy is in a production entry nowhere)
+test("the line a development entry says when a client component reads a kept child is not in a production entry", async () => {
+  const dev = (await weigh(true, "development")).out;
+  const prod = (await weigh(true)).out;
+  for (const piece of ["read the props of", "calls a hook", "is a class", "Proxy"]) {
+    expect(dev, piece).toContain(piece);
+    expect(prod, piece).not.toContain(piece);
+  }
+});
+
 for (const [name, elements] of [["opaque", false], ["elements", true]] as const) {
   test(`the entry of a server page ${elements ? "with" : "without"} the elements piece is within its budget of ${BUDGET[name]} B gzip`, async () => {
     const { minified, gzip } = await weigh(elements);
