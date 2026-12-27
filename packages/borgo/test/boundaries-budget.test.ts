@@ -60,7 +60,10 @@ const MARGIN = 24;
 // (27/12, later: with elements 5,288 measured, +280 B for reading beside a slot what the nodes say - a text and a
 // number by a mark, an element's said props from its node, a key by rule. It took 870 to 3,000 B gzip out of the
 // document of a 500-row page. Still with the late read beside the prototype)
-const BUDGET = { opaque: 3606 + MARGIN, elements: 5288 + MARGIN };
+// (27/12, round 9: 3,659 and 5,399 measured, +53 and +111 B: a slot that is all its element holds is closed by
+// the runtime where the element ends, and the number of a slot that follows the one before it in a list is
+// worked out. On a 500-row page that is 500 comments and 499 numbers less: 900 to 1,200 B gzip of the document)
+const BUDGET = { opaque: 3659 + MARGIN, elements: 5399 + MARGIN };
 
 const dir = mkdtempSync(join(tmpdir(), "borgo-entry-budget-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));

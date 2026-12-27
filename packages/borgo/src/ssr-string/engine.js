@@ -686,7 +686,7 @@ function renderNode(node) {
     // static segments cannot suspend themselves (their slots have their own renderNode)
     if (mark === 1) { out += node.props.html; lastText = false; }
     else if (mark === 2) runTemplate(node.props.t, node.props.h);
-    else if (mark === 3) renderSlot(node.props.s);
+    else if (mark === 3) renderSlot(node.props.s, node === allOf);
     else if (mark === 4) renderRegion(node.props.c);
     else if (mark === 5) renderClient(node.props);
     else renderUndrawn(node.props.s, node.props.c);
@@ -1242,11 +1242,16 @@ function renderBoundary(type, props, id) {
       if (!sl.r) { sl.r = true; out += "<!--~l" + sl.k + "--><template>"; lastText = false; renderNode(sl.node); out += "</template>"; }
   lastText = false;
 }
-function renderSlot(sl) {
+// the one child of the host element being written, where it has one child and no more
+let allOf = null;
+// `ends`: the slot is all its element holds. Its comment says so (e for s) and no comment closes it: it ends where
+// the element does, and the browser's runtime puts the closing comment there itself (boundary-runtime.js, scan)
+function renderSlot(sl, ends) {
   // server content inside a client component: back to the server layer; context provided by client ancestors stays
   sl.r = true;
-  const pLayer = layer, pScope = idScope, pId = treeId, pOv = treeOverflow, pIn = inSlot, pHold = holdId, pHoldOv = holdOv;
-  out += "<!--~s" + sl.k + (sl.t || "") + "-->";
+  const pLayer = layer, pScope = idScope, pId = treeId, pOv = treeOverflow, pIn = inSlot, pHold = holdId, pHoldOv = holdOv, pAll = allOf;
+  allOf = null;
+  out += (ends ? "<!--~e" : "<!--~s") + sl.k + (sl.t || "") + "-->";
   lastText = false;
   // (layers.bound: a boundary inside these children is a child of this one in the browser's one tree, drawn by
   // the slot after the children themselves - the second of the two it returns - in a heap of its own)
@@ -1257,9 +1262,9 @@ function renderSlot(sl) {
   try {
     renderNode(sl.node);
   } finally {
-    layer = pLayer; idScope = pScope; treeId = pId; treeOverflow = pOv; inSlot = pIn; holdId = pHold; holdOv = pHoldOv;
+    layer = pLayer; idScope = pScope; treeId = pId; treeOverflow = pOv; inSlot = pIn; holdId = pHold; holdOv = pHoldOv; allOf = pAll;
   }
-  out += "<!--~/-->";
+  if (!ends) out += "<!--~/-->";
   lastText = false;
 }
 // A client boundary that is a root of its own in the browser (layers.bound; server.ts, BORGO_ENGINE=2). The
@@ -1666,7 +1671,11 @@ function renderHost(type, props) {
     const pFmt = fmt;
     const f = info.f;
     fmt = f === F_NONE && pFmt.mode === 2 && (pFmt.scope & 24) === 0 ? pFmt : childFmt(pFmt, f, props);
+    // (what the element holds, all of it: a slot that is this ends where the element ends - renderSlot)
+    const pAll = allOf;
+    allOf = children;
     renderNode(children);
+    allOf = pAll;
     fmt = pFmt;
   }
   out += info.close;
@@ -2075,7 +2084,11 @@ function renderSpecial(info, type, props) {
     const pFmt = fmt;
     const f = info.f;
     fmt = f === F_NONE && pFmt.mode === 2 && (pFmt.scope & 24) === 0 ? pFmt : childFmt(pFmt, f, props);
+    // (what the element holds, all of it: a slot that is this ends where the element ends - renderSlot)
+    const pAll = allOf;
+    allOf = children;
     renderNode(children);
+    allOf = pAll;
     fmt = pFmt;
   }
   out += info.close;
@@ -2215,7 +2228,7 @@ function withState(r, fn) {
     Internals.H = prevH;
     DOMInternals.d = prevD;
     rendering = false; tracked = null; thenState = null; pendingThenState = null;
-    req = sReq; seg = sSeg; out = sOut; lastText = sLast; fmt = sFmt; ctxTop = sCtx; treeId = sId; treeOverflow = sOv; curBoundary = sB; curNode = sNode; layer = sLayer; idScope = sScope; inSlot = sIn; holdId = sHold; holdOv = sHoldOv;
+    allOf = null; req = sReq; seg = sSeg; out = sOut; lastText = sLast; fmt = sFmt; ctxTop = sCtx; treeId = sId; treeOverflow = sOv; curBoundary = sB; curNode = sNode; layer = sLayer; idScope = sScope; inSlot = sIn; holdId = sHold; holdOv = sHoldOv;
   }
 }
 
@@ -2251,7 +2264,7 @@ function runTask(r, task) {
   treeOverflow = task.treeOverflow;
   layer = task.layer;
   idScope = task.idScope;
-  inSlot = task.inSlot === true;
+  inSlot = task.inSlot === true; allOf = null;
   holdId = task.holdId; holdOv = task.holdOv;
   curBoundary = b;
   pendingThenState = task.ts;
@@ -2466,7 +2479,7 @@ function renderToHtml(element, options) {
     treeOverflow = "";
     layer = options && options.layers ? 1 : 0;
     idScope = null;
-    inSlot = false;
+    inSlot = false; allOf = null;
     holdId = 1;
     holdOv = "";
     curBoundary = null;

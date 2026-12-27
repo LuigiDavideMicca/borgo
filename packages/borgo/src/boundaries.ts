@@ -775,6 +775,17 @@ export function boundaryRecord(ref: BoundaryRef, crossed: Pick<Crossed, "wire" |
 //       "text" | 12 | null | [5] | [0, [...]] | [1, key|0, s]   as in a description
 //   ["a", key|0, props|0, [2, k], 0]        not to be made of the nodes (a server component, a Suspense, a
 //                                           provider stands in it): the slot stays what the browser is given What is none of these (a context provider, memo, lazy, a class) is a slot.
+// The list of a description as it is written out: an element that holds a slot whose number is the one after the
+// slot of the element before it is written with [2] for [2, k] (boundary-runtime.js, build)
+function slotsInSequence(this: unknown[]): unknown[] {
+  let before = NaN;
+  return this.map((w) => {
+    const slot = Array.isArray(w) && typeof w[0] === "string" && Array.isArray(w[3]) && w[3][0] === 2 && w[3].length === 2 && typeof w[3][1] === "number" ? (w[3][1] as number) : NaN;
+    const out = slot === before + 1 ? [...(w as unknown[]).slice(0, 3), [2], ...(w as unknown[]).slice(4)] : w;
+    before = slot;
+    return out;
+  });
+}
 const FRAGMENT = Symbol.for("react.fragment");
 const SUSPENSE = Symbol.for("react.suspense");
 // the attributes the browser reads back from a node as props (boundary-runtime.js has the same list): what a
@@ -1044,7 +1055,11 @@ export function describer(table: WeakMap<object, BoundaryRef>, React: DescriberR
         else if (at >= 0) w[1] = at + 2;
         before = key;
       }
-      return { w: [0, items.map((i) => i.w)], l: items.map((i) => i.l) };
+      // (and the number of a slot that follows the one of the element before it in the list is not written: [2].
+      // Decided when the record is written out, not here: a child that is looked into later is no slot by then)
+      const list = items.map((i) => i.w);
+      Object.defineProperty(list, "toJSON", { value: slotsInSequence });
+      return { w: [0, list], l: items.map((i) => i.l) };
     }
     const o = v as { $$typeof?: unknown; type: unknown; key: unknown; props: Record<string, unknown> };
     // (an object that is no element, an iterator, a promise: the renderer's to render, or to refuse by name)

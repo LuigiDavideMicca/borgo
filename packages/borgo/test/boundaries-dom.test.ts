@@ -1309,3 +1309,51 @@ test("a record that names what the table does not hold itself, a number by anoth
     expect([what, live!.textContent]).toEqual([what, "likes 3"]);
   }
 });
+
+describe("what is not written because the place says it", () => {
+  const elements = async (page: () => unknown) => {
+    asElements = 1;
+    try {
+      return await load(page);
+    } finally {
+      asElements = 0;
+    }
+  };
+
+  test("a server child that is all its element holds is one comment, not two: it ends where the element ends, and what stands in it is live and the component's to take away and put back", async () => {
+    likes = 0;
+    const Page = () => h("main", null,
+      h(Disclosure, { label: "one" }, h("p", null, h("b", null, "inside"), h(Like, { start: 1 })), h("p", null, h(Like, { start: 5 }), " after")));
+    const { html } = await elements(Page);
+    expect(html.match(/<!--~[se]\d+\.\w+-->/g)!.map((c) => c[5])).toEqual(["e", "e"]);
+    // one closing comment before each </p>: the Like's own in the first, none in the second, whose last node is a text
+    expect(html).toMatch(/<\/button><!--~\/--><\/p>/);
+    expect(html).toMatch(/ after<\/p>/);
+    expect(errors).toEqual([]);
+    const [first, second] = [...document.querySelectorAll("[data-like]")];
+    await click(first!);
+    await click(second!);
+    expect([first!.textContent, second!.textContent, likes]).toEqual(["likes 2", "likes 6", 2]);
+    await click(document.querySelector("section > button"));
+    expect(document.querySelector('[role="region"]')).toBeNull();
+    await click(document.querySelector("section > button"));
+    expect(document.querySelector('[role="region"] p b')!.textContent).toBe("inside");
+    expect(errors).toEqual([]);
+  });
+
+  test("the number of a slot that follows the one before it in a list is not in the script, and is the same number in the browser: every row is live, also in a list whose rows were looked into", async () => {
+    likes = 0;
+    const rows = (n: number) => Array.from({ length: n }, (_, i) => h("li", { key: "k" + i }, h(Like, { start: i }), " row"));
+    const Page = () => h("main", null, h(Card, { title: "rows" }, rows(6)), h(Walks, null, rows(3)));
+    const { records } = await elements(Page);
+    const written = scriptJson(records);
+    // six rows: the first slot said, five that follow it
+    expect((written.match(/,\[2\]/g) ?? []).length).toBeGreaterThanOrEqual(5);
+    expect(errors).toEqual([]);
+    const all = [...document.querySelectorAll("[data-like]")];
+    expect(all.length).toBe(9);
+    for (const one of all) await click(one);
+    expect(likes).toBe(9);
+    expect(all.map((b) => b.textContent)).toEqual(all.map((_, i) => "likes " + ((i < 6 ? i : i - 6) + 1)));
+  });
+});

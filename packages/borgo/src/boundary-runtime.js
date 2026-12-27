@@ -371,9 +371,15 @@ function build(d, s) {
   const [t, a, b, c] = d;
   if (!t) {
     let before;
+    let after;
     return a.map((x) => {
       // (the key of an element of the list, where a mark stands for it: the key before it and one more, or what
       // the element's own props say - beside a slot its node, see below)
+      // (in a description: the slot an element of the list holds has the number after the one before it, where
+      // none is written)
+      const slot = !s && x && x.pop && typeof x[0] === "string" && x[3] && x[3][0] === 2 && x[3];
+      if (slot && slot.length < 2) slot[1] = after + 1;
+      after = slot ? slot[1] : NaN;
       const keyed = x && x.pop && (typeof x[0] === "string" || x[0] === 1 || x[0] === 3 || x[0] === 4 || x[0] === 8);
       if (keyed && x[1] === 1) x[1] = next(before);
       // (a mark is a number: a key is a string, "10" too)
@@ -603,15 +609,42 @@ function tried(s) {
 function scan(root, q) {
   const walker = call(document, "createTreeWalker", root, 128);
   const open = [];
+  // what a pair of comments closes: a slot's nodes, or a boundary to draw
+  const closed = (s, c) => {
+    const o = open[open.length - 1];
+    const x = s.data[1];
+    if (x === "s" || x === "e") {
+      const n = [];
+      for (let y = s; y !== c; y = sib.call(y)) n.push(y);
+      n.push(c);
+      const p = { n, q: s.$t || {}, l: [] };
+      // (the first place it is drawn in, or one more)
+      if (slots[s.$k]) (slots[s.$k].x ||= []).push(p);
+      else slots[s.$k] = p;
+      // the content of a Suspense the server wrote
+      if (o && o.data[1] === "r") o.$s ??= s.$k;
+    } else if (!s.$e) {
+      s.$e = c;
+      // (what cannot be drawn is in no heap, and stays the server's markup; neither is a Suspense that holds no
+      // boundary and stands among nodes React is never told of)
+      if (x === "m" || x === "p" ? s.$t : x === "r" ? s.$s && (o || slots[s.$s].q.p) : (s.$l = tried(s))) put(o ? (o.$t ||= {}) : q, s);
+    }
+  };
+  // the element a marker stands in has ended. A slot that is all its element holds (e) has no closing comment in
+  // the document: it ends there, and the comment is put there now, last in the element
+  const over = () => {
+    const s = open.pop();
+    if (s.data[1] === "e") closed(s, call(up.call(s), "insertBefore", comment(), null));
+  };
   for (let c; (c = walker.nextNode()); ) {
     const d = c.data;
     if (d[0] !== "~") continue;
     // what was opened under a parent this comment is not in is over (its closing comment was moved by a parser)
-    while (open.length && !holds.call(up.call(open[open.length - 1]), c)) open.pop();
+    while (open.length && !holds.call(up.call(open[open.length - 1]), c)) over();
     if (d[1] !== "/") {
       // a marker is a letter the server writes, a number, the render's token and nothing else: any other comment
       // is the app's own (the number is all digits, so never a name every object has: slots[k])
-      const [, x, k, t] = /^~([bcslrfmp])(\d+)\.(.+)$/.exec(d) || "";
+      const [, x, k, t] = /^~([bcselrfmp])(\d+)\.(.+)$/.exec(d) || "";
       if (!t || t !== (self.__b || 0)[0]) continue;
       c.$k = k;
       // (a boundary react-dom/server wrote, and no word of where it stands: nothing of the document is hydrated)
@@ -626,27 +659,13 @@ function scan(root, q) {
       // the server writes the two comments of a pair under one parent: any other closing comment closes nothing
       const s = open[open.length - 1];
       if (!s || s.parentNode !== c.parentNode) continue;
+      // (a slot that ends with its element is closed by nothing written: a closing comment in it is not its own)
+      if (s.data[1] === "e") continue;
       open.pop();
-      const o = open[open.length - 1];
-      const x = s.data[1];
-      if (x === "s") {
-        const n = [];
-        for (let y = s; y !== c; y = sib.call(y)) n.push(y);
-        n.push(c);
-        const p = { n, q: s.$t || {}, l: [] };
-        // (the first place it is drawn in, or one more)
-        if (slots[s.$k]) (slots[s.$k].x ||= []).push(p);
-        else slots[s.$k] = p;
-        // the content of a Suspense the server wrote
-        if (o && o.data[1] === "r") o.$s ??= s.$k;
-      } else if (!s.$e) {
-        s.$e = c;
-        // (what cannot be drawn is in no heap, and stays the server's markup; neither is a Suspense that holds no
-        // boundary and stands among nodes React is never told of)
-        if (x === "m" || x === "p" ? s.$t : x === "r" ? s.$s && (o || slots[s.$s].q.p) : (s.$l = tried(s))) put(o ? (o.$t ||= {}) : q, s);
-      }
+      closed(s, c);
     }
   }
+  while (open.length) over();
 }
 
 // The page between its layouts (boundaries.ts, PageHolder: `s`, the first of its two comments). The client

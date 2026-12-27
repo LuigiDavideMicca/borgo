@@ -264,7 +264,8 @@ for (const name of Object.keys(pages)) {
     expect(theirs.html).not.toContain("data-borgo-m");
     expect(ours.html).not.toMatch(/<!--~c/);
     expect(theirs.html).not.toMatch(/<!--~b/);
-    const count = (html: string, kind: string) => [...html.matchAll(new RegExp(`<!--~${kind}\\d+\\.([0-9a-z]{8})-->`, "g"))].length;
+    // (borgo's renderer writes a slot that is all its element holds as e, and no closing comment: a slot all the same)
+    const count = (html: string, kind: string) => [...html.matchAll(new RegExp(`<!--~${kind === "s" ? "[se]" : kind}\\d+\\.([0-9a-z]{8})-->`, "g"))].length;
     expect(count(theirs.html, "c")).toBe(count(ours.html, "b"));
     expect(count(theirs.html, "s")).toBe(count(ours.html, "s"));
     expect(count(theirs.html, "l")).toBe(count(ours.html, "l"));
@@ -404,7 +405,11 @@ test("both renderers mark the same things for the browser's one tree: boundaries
   // boundary stands in it, or it stands among nodes React is told of - and react-dom/server's path every one
   const marks = (html: string) => {
     const count: Record<string, number> = {};
-    for (const m of html.matchAll(/<!--~([bcslrfm])\d+\.\w+-->/g)) count[m[1] === "c" ? "b" : m[1]!] = (count[m[1] === "c" ? "b" : m[1]!] ?? 0) + 1;
+    // (c is b by the other renderer, and e a slot that is all its element holds)
+    for (const m of html.matchAll(/<!--~([bcselrfm])\d+\.\w+-->/g)) {
+      const kind = m[1] === "c" ? "b" : m[1] === "e" ? "s" : m[1]!;
+      count[kind] = (count[kind] ?? 0) + 1;
+    }
     return count;
   };
   for (const [name, page] of Object.entries({ ...pages, ...more })) {
