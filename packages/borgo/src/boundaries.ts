@@ -1065,10 +1065,13 @@ export function describer(table: WeakMap<object, BoundaryRef>, React: DescriberR
   // the mark 1, and one that an attribute of its own node says (id, data-key, data-id) as 2, 3, 4: what the browser
   // can work out is not sent. The same replace on both sides (boundary-runtime.js), and the mark only where it
   // gives the key
-  const follows = (was: string | undefined, key: string): boolean => was !== undefined && was !== key && was.replace(/\d+$/, (n) => String(+n + 1)) === key;
+  // (walked back by hand, as the browser walks it: /\d+$/ on a key of digits that ends in a letter tries every
+  // start, 4.7 s for 80,001 characters - note 51, D-1. And no mark is tried for a key past 64 characters)
+  const next = (k: string): string => { let i = k.length; while (i && (k.charCodeAt(i - 1) - 48) >>> 0 < 10) i--; return i < k.length ? k.slice(0, i) + (+k.slice(i) + 1) : k; };
+  const follows = (was: string | undefined, key: string): boolean => was !== undefined && was !== key && was.length <= 64 && next(was) === key;
   const keyMark = (key: string | 0, props?: Record<string, unknown>): unknown => {
     if (key === 0) return 0;
-    const at = props && !/[\r\0]/.test(key) ? KEY_ATTRIBUTES.findIndex((name) => props[name] === key) : -1;
+    const at = props && key.length <= 64 && asWritten(key) ? KEY_ATTRIBUTES.findIndex((name) => props[name] === key) : -1;
     return at < 0 ? key : at + 2;
   };
   // [what is written of it, whether that is nothing but "as its node says" (1)]

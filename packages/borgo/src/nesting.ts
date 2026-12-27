@@ -161,7 +161,6 @@ export function nestingMessage(o: Offence): string {
 }
 
 // <name attributes>, the attributes with their quotes: a ">" in a value does not end the tag
-const TAG = /<([a-zA-Z][^\s/>]*)((?:[^>"']|"[^"]*"|'[^']*')*)>/y;
 const ATTR = /([^\s"'<>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
 const closers = new Map<string, RegExp>();
 const closer = (tag: string): RegExp => closers.get(tag) ?? (closers.set(tag, new RegExp("</" + tag + "[\\s/>]", "ig")), closers.get(tag)!);
@@ -202,15 +201,30 @@ function token(html: string, pos: number, foreign: boolean): [Step, number] | nu
   }
   // (a "<" that begins no tag is a text)
   if (!((c >= 65 && c <= 90) || (c >= 97 && c <= 122))) return lt + 1 >= html.length ? null : [{ is: "text", from: lt, to: lt + 1 }, lt + 1];
-  TAG.lastIndex = lt;
-  const m = TAG.exec(html);
-  if (!m) return null;
-  const name = m[1]!;
+  // (the name up to a space, a "/" or the ">", then the attributes with their values in quotes, up to the ">" -
+  // walked by hand: an expression for it cost the square of a text of "<s<s<s" that raw HTML may hold)
+  const length = html.length;
+  let at = lt + 2;
+  for (; at < length; at++) {
+    const ch = html.charCodeAt(at);
+    if (ch === 62 || ch === 47 || ch === 32 || (ch >= 9 && ch <= 13)) break;
+  }
+  let gt = at;
+  for (; gt < length; gt++) {
+    const ch = html.charCodeAt(gt);
+    if (ch === 62) break;
+    if (ch === 34 || ch === 39) {
+      gt = html.indexOf(ch === 34 ? '"' : "'", gt + 1);
+      if (gt < 0) return null;
+    }
+  }
+  if (gt >= length) return null;
+  const name = html.slice(lt + 1, at);
   const tag = foreign ? name : name.toLowerCase();
-  let attrs = m[2]!;
+  let attrs = html.slice(at, gt);
   const slash = attrs.endsWith("/");
   if (slash) attrs = attrs.slice(0, -1);
-  let next = TAG.lastIndex;
+  let next = gt + 1;
   // (in an <svg> a tag closes itself; in HTML only the ones that hold nothing do, whatever is written)
   if (VOID.test(tag) || (slash && foreign)) return [{ is: "open", name, tag, attrs, closed: true }, next];
   if (!foreign && RAWTEXT.test(tag)) {

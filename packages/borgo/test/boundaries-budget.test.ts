@@ -117,7 +117,9 @@ const MARGIN = 24;
 //          of it: a NUL dropped, a CR an LF, half a surrogate pair U+FFFD - and takes no node where a parser
 //          makes none. A text of one NUL took the node of the text after it and moved every URL of its level
 //          onto the next element (security review, note 51, A-1; 40 pages text-*, 8 red before)
-const BUDGET = { opaque: 4064 + MARGIN, elements: 5537 + MARGIN };
+//   27/12  5,583 B with elements: +46. The digits a key ends with are walked back by hand, not by /\d+$/, which
+//          costs the square of a key of digits that ends in a letter (security review, note 51, D-1)
+const BUDGET = { opaque: 4064 + MARGIN, elements: 5583 + MARGIN };
 
 const dir = mkdtempSync(join(tmpdir(), "borgo-entry-budget-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));

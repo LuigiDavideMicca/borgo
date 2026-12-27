@@ -434,7 +434,8 @@ function fill(props, places, make) {
 // (a key that follows the one before it is the mark 1, one an attribute of the element says is 2, 3, 4: the same
 // replace as the server's, boundaries.ts keyMark)
 const KEYS = ["id", "data-key", "data-id"];
-const next = (k) => k.replace(/\d+$/, (n) => +n + 1);
+// (the digits a key ends with, walked back by hand: /\d+$/ costs the square of a key of digits that ends in a letter)
+const next = (k) => { let i = k.length; while (i && (k.charCodeAt(i - 1) - 48) >>> 0 < 10) i--; return i < k.length ? k.slice(0, i) + (+k.slice(i) + 1) : k; };
 // What a development entry does with a kept child, and a production entry holds nothing of (the bundler is told
 // the condition): the element that stands for it answers a read of its props with a line in the console - who
 // read which child, why it is kept, what to do. React reads `ref` of an element it draws, and the slot its own
