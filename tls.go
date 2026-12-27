@@ -295,6 +295,18 @@ func (t *frontTLS) config() *tls.Config {
 	}
 }
 
+// h2WriteByteTimeout is how long one byte of an HTTP/2 frame may wait for
+// the peer: the ping interval, or the write timeout where that is shorter. A
+// client that opens every flow-control window and then stops reading at TCP
+// is cut by this alone - no stream's deadline sees a frame the connection
+// is still writing
+func h2WriteByteTimeout(write time.Duration) time.Duration {
+	if write > 0 && write < h2PingAfter {
+		return write
+	}
+	return h2PingAfter
+}
+
 // apply makes srv a server of https: both protocols, the HTTP/2 limits, and
 // the handshake failures counted instead of written one line each
 func (t *frontTLS) apply(srv *http.Server) {
@@ -318,7 +330,8 @@ func (t *frontTLS) apply(srv *http.Server) {
 		// a connection whose peer takes no byte at all: the write deadlines
 		// of front_deadlines.go bound each stream, this bounds the frames
 		// that belong to none (SETTINGS and PING acknowledgements, resets)
-		WriteByteTimeout: h2PingAfter,
+		// and never longer than a write of a response may wait
+		WriteByteTimeout: h2WriteByteTimeout(srv.WriteTimeout),
 		CountError:       func(string) { h2Errors.Add(1) },
 	}
 	srv.ErrorLog = log.New(&tlsErrorLog{t: t}, "", 0)
