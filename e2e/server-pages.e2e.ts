@@ -76,8 +76,8 @@ test.beforeAll(async () => {
   cpSync(join(repo, "e2e", "fixtures", "server-pages"), dir, { recursive: true });
   copyFileSync(join(repo, "go.sum"), join(dir, "go.sum"));
   run(["go", "mod", "tidy"], dir);
-  run(["bun", cli, "build"], dir, { BORGO_ENGINE: "2", BORGO_SSR: "string" });
-  await start(engine, port, { BORGO_SSR: "string", BORGO_ENGINE: "2" });
+  run(["bun", cli, "build"], dir, { BORGO_ENGINE: "2", BORGO_SSR: "borgo" });
+  await start(engine, port, { BORGO_SSR: "borgo", BORGO_ENGINE: "2" });
   await start(classic, port + 2, { BORGO_SSR: "react", BORGO_ENGINE: "2" });
   await warm();
 });

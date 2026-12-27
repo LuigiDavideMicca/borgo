@@ -157,7 +157,7 @@ if (mode === "prewarm") {
   writeFileSync(dir + "app/page.tsx", "export const El = () => <main><h1>built</h1></main>;\n");
   writeFileSync(dir + "app/deep/other.jsx", "export const El = () => <p>other</p>;\n");
   writeFileSync(dir + "node_modules/x/not-ours.tsx", "export const El = () => <p>theirs</p>;\n");
-  const env = { BORGO_SSR: "string", BORGO_SSR_STATIC: "1" };
+  const env = { BORGO_SSR: "borgo", BORGO_SSR_STATIC: "1" };
   const off = await prewarmStaticSegments(require, dir, { BORGO_SSR: "react" });
   const first = await prewarmStaticSegments(require, dir, env);
   const again = await prewarmStaticSegments(require, dir, env);

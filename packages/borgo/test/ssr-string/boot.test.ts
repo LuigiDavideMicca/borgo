@@ -4,7 +4,8 @@
 import { describe, expect, test } from "bun:test";
 // @ts-ignore javascript
 import { RC_FN, REACT_DOM_VERSION, RX_FN } from "../../src/ssr-string/instructions.generated.js";
-import { rendererSwitches } from "../../src/ssr-string/switches";
+import { pageRenderer } from "../../src/ssr-string/index";
+import { rendererSwitches, ssrMistake } from "../../src/ssr-string/switches";
 import { extractInstructions } from "../../scripts/extract-ssr-instructions";
 import { program } from "./run";
 
@@ -158,35 +159,89 @@ test("the instruction scripts are the installed react-dom's own", () => {
 });
 
 describe("the switches", () => {
-  test("the renderer is borgo's own beside react's production build, and react-dom/server when asked for or anywhere else", () => {
-    expect(rendererSwitches({ NODE_ENV: "production" }).renderer).toBe("string");
-    expect(rendererSwitches({ NODE_ENV: "production", BORGO_SSR: "string" }).renderer).toBe("string");
+  test("the renderer is opt-in: react-dom/server with nothing set, borgo's own with BORGO_SSR=borgo beside react's production build", () => {
+    expect(rendererSwitches({ NODE_ENV: "production" }).renderer).toBe("react");
+    expect(rendererSwitches({ NODE_ENV: "production", BORGO_SSR: "" }).renderer).toBe("react");
     expect(rendererSwitches({ NODE_ENV: "production", BORGO_SSR: "react" }).renderer).toBe("react");
+    expect(rendererSwitches({ NODE_ENV: "production", BORGO_SSR: "borgo" }).renderer).toBe("string");
+    expect(rendererSwitches({ NODE_ENV: "production", BORGO_SSR: "borgo" }).hydrated).toBe(true);
+    expect(rendererSwitches({ NODE_ENV: "production" }).hydrated).toBe(false);
+    // a value that names no renderer is refused at boot (below); here it is never borgo's
+    expect(rendererSwitches({ NODE_ENV: "production", BORGO_SSR: "string" }).renderer).toBe("react");
+    expect(rendererSwitches({ NODE_ENV: "production", BORGO_SSR: "string", BORGO_ENGINE: "2" }).renderer).toBe("react");
     // borgo dev, a test runner, a start without NODE_ENV: react's development build, which the renderer is not compared with
     expect(rendererSwitches({}).renderer).toBe("react");
     expect(rendererSwitches({ NODE_ENV: "development" }).renderer).toBe("react");
-    expect(rendererSwitches({ NODE_ENV: "development", BORGO_SSR: "string" }).renderer).toBe("react");
+    expect(rendererSwitches({ NODE_ENV: "development", BORGO_SSR: "borgo" }).renderer).toBe("react");
     expect(rendererSwitches({ NODE_ENV: "test" }).renderer).toBe("react");
+  });
+
+  test("BORGO_SSR is borgo, react or unset: anything else is refused with its code, not guessed", () => {
+    expect(ssrMistake({})).toBeNull();
+    expect(ssrMistake({ BORGO_SSR: "" })).toBeNull();
+    expect(ssrMistake({ BORGO_SSR: "borgo" })).toBeNull();
+    expect(ssrMistake({ BORGO_SSR: "react" })).toBeNull();
+    for (const value of ["string", "Borgo", "1", "true", "react "]) {
+      const said = ssrMistake({ BORGO_SSR: value })!;
+      expect(said).toContain(JSON.stringify(value));
+      expect(said).toContain("BORGO_SSR=borgo");
+      expect(said).toEndWith("[BORGO_E2004]");
+    }
+  });
+
+  test("with nothing set no renderer of borgo's is made: what draws a page is react-dom/server's own function", () => {
+    const React = require("react");
+    const ReactDOM = require("react-dom");
+    const reactDom = (async () => new ReadableStream()) as never;
+    const made = (env: Record<string, string>) => {
+      const kept = { ...process.env };
+      for (const name of ["NODE_ENV", "BORGO_SSR", "BORGO_SSR_STATIC", "BORGO_SSR_STATS", "BORGO_ENGINE"]) delete process.env[name];
+      Object.assign(process.env, env);
+      try {
+        return pageRenderer(React, ReactDOM, reactDom) as unknown as { state?: unknown; note?: unknown };
+      } finally {
+        for (const name of Object.keys(process.env)) if (!(name in kept)) delete process.env[name];
+        Object.assign(process.env, kept);
+      }
+    };
+    // the function itself: nothing in front of it, nothing counted, nothing to load
+    expect(made({ NODE_ENV: "production" })).toBe(reactDom);
+    expect(made({ NODE_ENV: "production", BORGO_SSR: "react" })).toBe(reactDom);
+    expect(made({ NODE_ENV: "production", BORGO_SSR: "react", BORGO_ENGINE: "2" })).toBe(reactDom);
+    expect(made({ NODE_ENV: "production", BORGO_SSR_STATS: "/tmp/never", BORGO_SSR_STATIC: "1" })).toBe(reactDom);
+    // asked for, it is borgo's renderer in front of that function
+    const own = made({ NODE_ENV: "production", BORGO_SSR: "borgo" });
+    expect(own).not.toBe(reactDom);
+    expect(typeof own.state).toBe("function");
+    // and the engine's variable alone brings it too, for the server pages (server.ts gives it no other page)
+    expect(made({ NODE_ENV: "production", BORGO_ENGINE: "2" })).not.toBe(reactDom);
+    expect(rendererSwitches({ NODE_ENV: "production", BORGO_ENGINE: "2" }).hydrated).toBe(false);
   });
 
   test("the transform is asked for, and is on only with the renderer", () => {
     expect(rendererSwitches({ NODE_ENV: "production" }).staticSegments).toBe(false);
-    expect(rendererSwitches({ NODE_ENV: "production", BORGO_SSR_STATIC: "1" }).staticSegments).toBe(true);
-    expect(rendererSwitches({ NODE_ENV: "production", BORGO_SSR_STATIC: "0" }).staticSegments).toBe(false);
+    expect(rendererSwitches({ NODE_ENV: "production", BORGO_SSR_STATIC: "1" }).staticSegments).toBe(false);
+    expect(rendererSwitches({ NODE_ENV: "production", BORGO_SSR: "borgo", BORGO_SSR_STATIC: "1" }).staticSegments).toBe(true);
+    expect(rendererSwitches({ NODE_ENV: "production", BORGO_SSR: "borgo", BORGO_SSR_STATIC: "0" }).staticSegments).toBe(false);
+    // the engine's variable brings the renderer for server pages, not the transform over every module
+    expect(rendererSwitches({ NODE_ENV: "production", BORGO_ENGINE: "2", BORGO_SSR_STATIC: "1" }).staticSegments).toBe(false);
     expect(rendererSwitches({ NODE_ENV: "production", BORGO_SSR: "react", BORGO_SSR_STATIC: "1" }).staticSegments).toBe(false);
-    expect(rendererSwitches({ NODE_ENV: "development", BORGO_SSR_STATIC: "1" }).staticSegments).toBe(false);
+    expect(rendererSwitches({ NODE_ENV: "development", BORGO_SSR: "borgo", BORGO_SSR_STATIC: "1" }).staticSegments).toBe(false);
   });
 
   test("a build fills the transform's cache when the transform is asked for, whatever its NODE_ENV", () => {
     expect(rendererSwitches({}).prewarm).toBe(false);
-    expect(rendererSwitches({ BORGO_SSR_STATIC: "1" }).prewarm).toBe(true);
-    expect(rendererSwitches({ NODE_ENV: "development", BORGO_SSR_STATIC: "1" }).prewarm).toBe(true);
+    expect(rendererSwitches({ BORGO_SSR_STATIC: "1" }).prewarm).toBe(false);
+    expect(rendererSwitches({ BORGO_SSR: "borgo", BORGO_SSR_STATIC: "1" }).prewarm).toBe(true);
+    expect(rendererSwitches({ NODE_ENV: "development", BORGO_SSR: "borgo", BORGO_SSR_STATIC: "1" }).prewarm).toBe(true);
     expect(rendererSwitches({ BORGO_SSR: "react", BORGO_SSR_STATIC: "1" }).prewarm).toBe(false);
   });
 
-  test("BORGO_ENGINE=2 asks for server pages: with the renderer at start, and at any build", () => {
+  test("BORGO_ENGINE=2 asks for server pages, and brings the renderer for them unless BORGO_SSR=react: at start, and at any build", () => {
     expect(rendererSwitches({ NODE_ENV: "production" }).islandScope).toBe(false);
     expect(rendererSwitches({ NODE_ENV: "production", BORGO_ENGINE: "2" }).islandScope).toBe(true);
+    expect(rendererSwitches({ NODE_ENV: "production", BORGO_ENGINE: "2" }).renderer).toBe("string");
+    expect(rendererSwitches({ NODE_ENV: "production", BORGO_ENGINE: "2", BORGO_SSR: "borgo" }).islandScope).toBe(true);
     expect(rendererSwitches({ NODE_ENV: "production", BORGO_ENGINE: "1" }).islandScope).toBe(false);
     expect(rendererSwitches({ NODE_ENV: "production", BORGO_ENGINE: "2", BORGO_SSR: "react" }).islandScope).toBe(false);
     expect(rendererSwitches({ NODE_ENV: "development", BORGO_ENGINE: "2" }).islandScope).toBe(false);

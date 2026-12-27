@@ -16,6 +16,7 @@ import {
 import { banner, c, fmtMs, g } from "./colors";
 import { exportArgv, parseInitArgv, unknownArg } from "./deploy";
 import { registerImageImports } from "./images-build";
+import { ssrMistake } from "./ssr-string/switches";
 import { goBinName, runBorgogen, startEnv, startNeedsReexec } from "./util";
 import { GO_MISSING, goBuildBeside, goBuildWasRefused, hasGo } from "./go-build";
 
@@ -42,6 +43,16 @@ if (badArg) {
   console.log(`  ${c.red(g.err)} ${badArg}`);
   console.log(`  usage: borgo ${command}${command === "build" || command === "doctor" ? " [--json]" : ""} [--tailwind]\n`);
   process.exit(1);
+}
+
+// BORGO_SSR names a renderer or is a mistake: a build or a start that guessed would run with another renderer
+// than the one somebody wrote down
+if (command === "build" || command === "start") {
+  const mistake = ssrMistake(process.env);
+  if (mistake) {
+    console.error(`\n  ${banner(command)}\n\n  ${c.red(g.err)} ${mistake}\n`);
+    process.exit(1);
+  }
 }
 
 const kb = (bytes: number) => `${(bytes / 1024).toFixed(1)} kB`;

@@ -41,8 +41,10 @@ RUN mkdir /out \
 
 # node_modules, as installed above for this image's platform, holds oxc-parser
 # and one binding of it (@oxc-parser/binding-linux-<arch>-gnu on this debian
-# base; -musl on an alpine one): the native parser the page renderer reads
-# pages with. It is an optional dependency: an install that leaves those out,
+# base; -musl on an alpine one): the native parser borgo's own page renderer
+# reads pages with, in an app that turns it on (BORGO_SSR=borgo with
+# BORGO_SSR_STATIC=1; neither is set here, and pages are react-dom/server's).
+# It is an optional dependency: an install that leaves those out,
 # or node_modules copied in from another platform, has none, and pages then
 # load as written - correct, without that speed. `borgo doctor` names it.
 FROM oven/bun:1.5-slim

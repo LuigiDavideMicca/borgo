@@ -33,14 +33,15 @@ const freePort = () =>
 type App = { child: ChildProcess; base: string; dir: string; log: () => string };
 const apps: App[] = [];
 
-async function start(env: Record<string, string>): Promise<App> {
+// unset: names taken out of what the child inherits, for the server that is started with nothing said
+async function start(env: Record<string, string>, unset: string[] = []): Promise<App> {
   const dir = mkdtempSync(join(tmpdir(), "borgo-renderer-"));
   const port = await freePort();
   const child = spawn("bun", [cli, "start"], {
     cwd: appDir,
     stdio: ["ignore", "pipe", "pipe"],
     env: {
-      ...process.env,
+      ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !unset.includes(name))),
       // both names set, or start runs itself again and this pid is not the supervisor's
       NODE_ENV: "production",
       BUN_CONFIG_MAX_HTTP_REQUESTS: "16384",
@@ -100,12 +101,14 @@ const stats = (app: App): Stats[] =>
     .map((f) => JSON.parse(readFileSync(join(app.dir, f), "utf8")) as Stats);
 
 let react: App;
+// no BORGO_SSR at all: what an app that never heard of the renderer is started with
+let unset: App;
 const others: Record<string, App> = {};
 const MODES: Record<string, Record<string, string>> = {
   // each switch said, never left to the environment this suite was started in
-  string: { BORGO_SSR: "string", BORGO_SSR_STATIC: "0" },
+  borgo: { BORGO_SSR: "borgo", BORGO_SSR_STATIC: "0" },
   // the same, with the app's modules loaded through the static-segment transform
-  static: { BORGO_SSR: "string", BORGO_SSR_STATIC: "1" },
+  static: { BORGO_SSR: "borgo", BORGO_SSR_STATIC: "1" },
 };
 
 test.describe.configure({ mode: "serial" });
@@ -113,18 +116,19 @@ test.describe.configure({ mode: "serial" });
 test.beforeAll(async () => {
   test.setTimeout(240_000);
   react = await start({ BORGO_SSR: "react", BORGO_SSR_STATIC: "0" });
+  unset = await start({}, ["BORGO_SSR", "BORGO_SSR_STATIC"]);
   // what a `borgo build` with BORGO_SSR_STATIC=1 leaves beside its output: the transform of every file, so that
   // the boot below loads them from there. (Without it a boot loads the files as written, and transforms them
   // afterwards for the next one: packages/borgo/test/ssr-string/boot.test.ts.)
   const warmed = spawnSync(
     "bun",
     ["-e", `const { createRequire } = require("node:module"); const m = await import(${JSON.stringify(pathToFileURL(join(process.cwd(), "packages/borgo/src/ssr-string/index.ts")).href)}); const r = await m.prewarmStaticSegments(createRequire(process.cwd() + "/package.json")); if (!r || r.files < 20) throw new Error("not warmed: " + JSON.stringify(r));`],
-    { cwd: appDir, encoding: "utf8", env: { ...process.env, BORGO_SSR: "string", BORGO_SSR_STATIC: "1" } },
+    { cwd: appDir, encoding: "utf8", env: { ...process.env, BORGO_SSR: "borgo", BORGO_SSR_STATIC: "1" } },
   );
   if (warmed.status !== 0) throw new Error(`the transform's cache was not filled:\n${warmed.stdout}\n${warmed.stderr}`);
   for (const [name, env] of Object.entries(MODES)) others[name] = await start(env);
   // /slow suspends once per process, on a promise of the module (1.5 s): settled everywhere before anything is compared
-  await Promise.all([react, ...Object.values(others)].map((app) => get(app.base, "/slow")));
+  await Promise.all([react, unset, ...Object.values(others)].map((app) => get(app.base, "/slow")));
   await new Promise((r) => setTimeout(r, 1_700));
 });
 
@@ -197,10 +201,28 @@ test("static: the transform rewrote the app's modules, and gave up on none", asy
   }
   expect(others.static!.log()).not.toContain("transform is off");
   // without the switch no module is touched
-  for (const s of stats(others.string!)) expect(s.segments).toBeNull();
+  for (const s of stats(others.borgo!)) expect(s.segments).toBeNull();
 });
 
 test("react: with BORGO_SSR=react no page goes through borgo's renderer", async () => {
   // the stats file is the renderer's: react-dom/server alone writes none
   expect(stats(react)).toEqual([]);
+});
+
+test("nothing set: the renderer is opt-in, and every page is react-dom/server's", async () => {
+  test.setTimeout(120_000);
+  // the same documents as with BORGO_SSR=react said aloud...
+  const different: string[] = [];
+  for (const path of PATHS) {
+    const a = await get(react.base, path);
+    const b = await get(unset.base, path);
+    if (a.status !== b.status || a.location !== b.location || a.body !== b.body) different.push(path);
+  }
+  expect(different).toEqual([]);
+  // ...and no route drawn by borgo's renderer: it was never made, so it wrote no stats file and said nothing
+  expect(stats(unset)).toEqual([]);
+  expect(unset.log()).not.toMatch(/BORGO_E42\d\d/);
+  // while the server that asked for it has its routes in the file, drawn by borgo's renderer
+  const asked = stats(others.borgo!);
+  expect(asked.flatMap((s) => Object.values(s.routes)).reduce((n, r) => n + r.string, 0)).toBeGreaterThanOrEqual(25);
 });

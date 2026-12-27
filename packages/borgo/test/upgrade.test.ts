@@ -761,7 +761,7 @@ describe.skipIf(!hasGo)("an app in the shape of 1.7", () => {
 
 describe("2.0/renderer", () => {
   const CLEAN = PACKAGE_17.replace('"dev": "BORGO_CSRF=1 borgo dev --tailwind"', '"dev": "borgo dev"').replace("borgo build --tailwind", "borgo build").replace(" --tailwind --front-only", "");
-  test("BORGO_SSR=string is taken out where a command can; an install without optional dependencies, a render that writes to its module and a test of a page's chunks are a person's", async () => {
+  test("BORGO_SSR=string is respelled borgo where a command can; an install without optional dependencies, a render that writes to its module and a test of a page's chunks are a person's", async () => {
     const root = app("renderer", {
       "package.json": CLEAN.replace('"start": "borgo start"', '"start": "BORGO_SSR=string borgo start"'),
       "go.mod": GOMOD_17,
@@ -789,9 +789,9 @@ describe("2.0/renderer", () => {
       "confirm pages/index.tsx:5",
     ]);
     const wrote = await upgrade(root, { to: "2.0.0", write: true });
-    expect(read(root, "package.json")).toContain('"start": "borgo start"');
-    expect(read(root, ".env")).toBe("PORT=3000\n");
-    expect(read(root, ".env.production")).toBe("A=1\r\n");
+    expect(read(root, "package.json")).toContain('"start": "BORGO_SSR=borgo borgo start"');
+    expect(read(root, ".env")).toBe("PORT=3000\nBORGO_SSR=borgo\n");
+    expect(read(root, ".env.production")).toBe('export BORGO_SSR="borgo"\r\nA=1\r\n');
     // a person's files are not touched, and stay pending
     expect(read(root, "Dockerfile")).toContain("ENV BORGO_SSR=string");
     expect(mine(wrote)).toEqual(["manual Dockerfile:2", "manual Dockerfile:3", "manual compose.yml:4", "confirm e2e/stream.e2e.ts:3", "confirm pages/about.tsx:3", "confirm pages/index.tsx:5"]);

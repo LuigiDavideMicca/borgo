@@ -3012,7 +3012,10 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
       metafile: true,
       naming: { entry: "[name]-[hash].[ext]", chunk: "b-[hash].[ext]" },
       define,
-      plugins: [appTranspile(define, dev, envSwap), imageImportPlugin(imagePlan?.images ?? null)],
+      // packages.ts's bundler plugins, as the pages' bundle has them above: a "use client" module that imports what
+      // a package's plugin loads builds the same whether its entry is joined to the pages' bundle or apart, as here
+      // (client.config.ts's own plugins are the islands' and stay with them: where they exist the entries are apart)
+      plugins: [...forPackages, appTranspile(define, dev, envSwap), imageImportPlugin(imagePlan?.images ?? null)],
       ...boundarySourceMaps(dev, sourceMaps),
       throw: false,
     });
