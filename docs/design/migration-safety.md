@@ -63,7 +63,7 @@ What `unknown` covers: a `SELECT` (it may call a function), `DO`, `CALL`, `CREAT
 
 Limits said plainly: the reader sees one file, not the schema. It does not know how large a table is, so `blocking` means "for as long as the table is big", and is noise on a table of ten rows. It does not know that the table a file drops was created by the file before it. It does not follow a function. A `WHERE` is taken as a filter without being evaluated, three spellings of "always true" aside.
 
-**The acknowledgment.** A finding is silenced where the developer wrote, among the comment lines that open the file, on purpose:
+**The acknowledgment.** (As first built, per file; since the review it is per statement, the line directly above it - see [After the review](#after-the-review).) A finding is silenced where the developer wrote, among the comment lines that open the file, on purpose:
 
 ```sql
 -- borgo: destructive, the legacy_sessions table was emptied in 0041 and nothing reads it
@@ -123,3 +123,23 @@ As built, second round, the gate: a gate on `destructive`, `blocking` or `incomp
 ## Hostile input
 
 The files come from the `fs.FS` the app hands over; `fs.ReadDir` gives base names only, so no name reaches outside it. A symbolic link among them (an `os.DirFS` follows it) is reported `unknown`. The backup's path is the only path a person gives: it is created exclusively, passed to SQLite as a bound value, never spliced into SQL. The classifier is linear in the size of the file.
+
+## After the review
+
+An independent review of the first build ran 229 statements through the reader, and found 29 it gave no class or a milder one, three of them ways to run a statement the gate never saw. What changed, and why each way.
+
+**The reader and the engine must end a statement at the same place.** The splitter read Postgres's `E'..'` escapes, dollar quotes and SQLite's trigger bodies on both engines. Each is one engine's: read on the other, the reader took for a string or a body what the engine ran as statements. Each is now read only where the engine reads it, and a test (`dbtest`, the differential test) gives one corpus to the reader and to both engines and fails wherever an engine drops a table the reader did not read a `DROP` of. It found two more partings the review had not: a Postgres trigger on a table called `begin`, and a function parameter called `begin` of a type called `atomic`. What no file can settle is asked of the server (`standard_conforming_strings`) or said (a SQLite driver that runs a text with an unbound `$name`).
+
+**What runs inside a statement is the statement's.** A function called from an `INSERT`, a `DEFAULT`, a `CHECK`, an index, a view; a `DELETE` in a `WITH` under `CREATE TABLE .. AS`. Rejected: following the function (the reader reads a file, not a database). Chosen: a closed list of the engines' own functions that their documentation describes as computing a value, and `unknown` for any other name before a parenthesis - with the keywords, the types written with a length, and the places where a name before a parenthesis is a table, listed. The list is short on purpose: a function missing from it costs one line of acknowledgment, a function wrongly on it costs a table.
+
+**An acknowledgment covers one statement.** A line at the top of a file covered every statement of its class in the file, those added after the review of the line included, and a file that acknowledged `unknown` for its trigger was ungated for anything else unreadable. The line now stands directly above its statement. Rejected: a count in the file-level line (`-- borgo: destructive x2`), which says how many and not which. The file-level form is gone rather than kept beside the new one: the API is provisional, and two forms would be two things to review. A line that acknowledges nothing is reported, so the old form does not fail in silence.
+
+**A package's files are outside the gate.** Their hash is locked and they were held to a grammar stricter than any class here; an app could only have removed its gate.
+
+**Named rules for what was a shrug.** `GRANT`, `ALTER TYPE .. ADD VALUE` and `CREATE FUNCTION` get no class, each on the page that says it touches no row; `CREATE TRIGGER`, row security, `REVOKE` and a replaced view are `incompatible`; the lock-takers are `blocking` by the lock their page names. A default of `gen_random_uuid()` or `nextval()`, and a serial column, are `blocking`: no page calls them volatile, the catalog does, and the table was seen to be rewritten on PostgreSQL 18. On thirty ordinary migrations a gate on `destructive` stopped nine files, every one on `unknown`; it now stops three (an upsert, `setval`, and a column of an enum type, which the reader cannot tell from a domain).
+
+**A trial runs the files, so it does not run every file.** `ATTACH`, `VACUUM INTO`, `load_extension`; `setval`, `nextval`, an advisory lock, a timeout set by the file. Rejected: SQLite's authorizer, which would refuse them at the engine - `database/sql` does not reach it, and borgo does not import a driver. The Postgres trial's session is ended, not returned to the pool.
+
+**A backup is the whole database, and "verified" lists what it was said of.** The dump keeps owners and privileges; the restore drops them only where the scratch role cannot be the owners, and says so. Views, functions, triggers, enum types, policies and sequence values joined the comparison; row content is optional (`--content`), since it reads every row twice. The file is written under another name until it is proved.
+
+Left as they are, each for its reason: `"random"()` as a default is `unknown`, not `blocking` (quoted text is folded before the reader sees it); a rebuild whose copy selects `NULL` is `unknown` (the select list is not read); `COPY .. FROM stdin` and a `psql` backslash line are `unknown` (the driver refuses them); `ALTER INDEX .. RENAME`, `statement_timestamp()` and a table made and dropped in one file are over-reported. All the Postgres rules were observed on 18 only.

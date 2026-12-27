@@ -192,29 +192,45 @@ Each statement of a pending file is read - by the reader the runner already uses
 | Statement | Postgres | SQLite |
 | --- | --- | --- |
 | `DROP TABLE` | destructive, incompatible | destructive, incompatible |
-| `DROP TABLE x` after a copy of every row - `INSERT INTO y [(..)] SELECT .. FROM x [ORDER BY ..]`, with no `WHERE`, `LIMIT`, join, `DISTINCT`, grouping or second query - and with `ALTER TABLE y RENAME TO x` later in the file | unknown: a rebuild, and what the new table keeps is not compared | the same |
+| `DROP TABLE x` after a copy of every row - `INSERT INTO y [(..)] SELECT .. FROM x [ORDER BY ..]`, with no `WHERE`, `LIMIT`, join, `DISTINCT`, grouping or second query - with `ALTER TABLE y RENAME TO x` later in the file, and no `DELETE` or `UPDATE` of `y` between the two | unknown, incompatible: a rebuild, and what the new table keeps is not compared | the same |
 | `ALTER TABLE .. DROP [COLUMN]` | destructive, incompatible | destructive, incompatible, blocking: SQLite rewrites the table |
 | `TRUNCATE` | destructive | - |
-| `DELETE` or `UPDATE` with no `WHERE`, or with a `WHERE` that names no column (`TRUE`, `1=1`, `2 > 1`, `now() is not null`) | destructive | destructive |
+| `DELETE` or `UPDATE` with no `WHERE`, or with a `WHERE` that names no column (`TRUE`, `1=1`, `'a' = 'a'`, `now() > '2000-01-01'`, `current_user <> ''`) or holds its one column only against itself (`id = id`, `id IS NULL OR id IS NOT NULL`, SQLite's `WHERE rowid`) - wherever it stands: at the top, in a `WITH`, inside `CREATE TABLE .. AS` or `INSERT .. SELECT` | destructive | destructive |
+| the same with a `WHERE` of more than 256 words, or on SQLite one that holds nothing but `"quoted"` names, which SQLite reads as strings where no such column exists | unknown | unknown |
+| a call to a function that is not on the list below, anywhere in a statement: a `DEFAULT`, a `CHECK`, an index expression, `VALUES`, `RETURNING`, a `WHERE`, the query of a view or of `CREATE TABLE .. AS` | unknown: "calls a function that was not read" | unknown |
+| `UPDATE OR REPLACE`, a write to `sqlite_master` | - | unknown |
+| `DROP OWNED` | destructive, incompatible | - |
+| `DROP INDEX` | unknown - a unique index is a rule, and the file does not say which it is - and blocking unless `CONCURRENTLY`: `ACCESS EXCLUSIVE` on the table | unknown |
 | `DROP SCHEMA`, `DROP DATABASE`, `DROP MATERIALIZED VIEW` | destructive, incompatible | - |
 | `DROP VIEW`, any `RENAME` | incompatible | incompatible |
 | `ADD COLUMN .. NOT NULL` with no `DEFAULT` | incompatible | incompatible; SQLite refuses the statement |
-| `ADD COLUMN` with a default Postgres documents as volatile (`clock_timestamp()`, `random()`, `timeofday()`, `currval()`), `GENERATED .. STORED`, identity | blocking: the table is rewritten | - |
+| `ADD COLUMN` with a volatile default - `clock_timestamp()`, `random()`, `timeofday()`, `currval()`, which the documentation names volatile, and `gen_random_uuid()`, `uuidv4()`, `uuidv7()`, `nextval()`, which it describes without the word and `pg_proc` marks volatile -, of a `serial` type, `GENERATED .. STORED`, identity | blocking: the table is rewritten. For the second group and `serial`: seen on PostgreSQL 18 (the table's file changed) | - |
+| `ADD COLUMN` of a type that is none of Postgres's own (table 8.1 of its documentation) | unknown: a domain with a constraint rewrites the table, and the file does not say whether the type is a domain or an enum | - |
+| `ADD COLUMN .. UNIQUE`, `PRIMARY KEY`, `REFERENCES`, `CHECK` written with the column | blocking, incompatible, as the table's own constraint | `CHECK`, or `NOT NULL` on a generated column: blocking, every row is tested |
 | `ADD COLUMN` with a default of `now()`, `transaction_timestamp()`, `CURRENT_TIMESTAMP` or a constant | no class: evaluated once, no rewrite | no class |
-| `ADD COLUMN` whose default calls any other function (`gen_random_uuid()`, `nextval()`, yours), or of a `serial` type | unknown: if the function is volatile the table is rewritten, and the reader does not guess | - |
+| `ADD COLUMN` whose default calls a function the reader does not know (yours, `statement_timestamp()`, one written `"quoted"`) | unknown: if the function is volatile the table is rewritten, and the reader does not guess | - |
 | `ALTER COLUMN .. TYPE` | blocking, and unknown: it may narrow | - |
 | `ALTER COLUMN .. SET NOT NULL` | blocking, incompatible | - |
 | `ADD CONSTRAINT .. CHECK` or `FOREIGN KEY` | incompatible; blocking unless `NOT VALID` | - |
 | `ADD CONSTRAINT .. PRIMARY KEY` or `UNIQUE` | incompatible; blocking unless `USING INDEX` | - |
 | `CREATE INDEX` without `CONCURRENTLY` | blocking: writes wait | no class |
+| `CLUSTER`, `VACUUM FULL`, `REFRESH MATERIALIZED VIEW` without `CONCURRENTLY`, `LOCK TABLE` with no mode or `ACCESS EXCLUSIVE`, `REINDEX` without `CONCURRENTLY` | blocking | - |
+| `ALTER TABLE .. SET LOGGED`/`UNLOGGED`, `SET TABLESPACE`, `ATTACH PARTITION`; `CREATE TABLE .. PARTITION OF` | blocking | - |
+| `ALTER TABLE .. SET SCHEMA`, `ENABLE`/`FORCE ROW LEVEL SECURITY`; `CREATE POLICY`; `REVOKE` | incompatible | - |
+| `CREATE TRIGGER` | incompatible: every write now runs it, the running release's too. What it does is not read | the same |
+| `CREATE OR REPLACE VIEW` | incompatible: the columns stay, the rows the running release reads through it are the new query's | unknown |
 | `CREATE UNIQUE INDEX` | incompatible, and blocking as above | incompatible |
 | `DROP CONSTRAINT`, `ALTER COLUMN .. DROP DEFAULT` | unknown: whether the code relies on it cannot be read | - |
 
-Given no class: `CREATE TABLE`, `VIEW`, `TYPE`, `SEQUENCE`, `SCHEMA`, `EXTENSION`; `INSERT`; `UPDATE` and `DELETE` with a `WHERE`; `COMMENT ON`; `ANALYZE`; `DROP INDEX`; and of `ALTER TABLE`, `ADD COLUMN` outside the rows above, `SET DEFAULT`, `DROP NOT NULL`, `VALIDATE CONSTRAINT`. Everything else is `unknown`: a `SELECT` (it may call a function), `DO`, `CALL`, a function, a procedure or a trigger, `CREATE OR REPLACE` of anything, `INSERT OR REPLACE` and `ON CONFLICT DO UPDATE`, `PRAGMA`, `GRANT`, `VACUUM`, a file with a NUL byte in it, a file that is a symbolic link.
+Given no class: `CREATE TABLE`, `VIEW`, `TYPE`, `SEQUENCE`, `SCHEMA`, `EXTENSION`; `INSERT`; `UPDATE` and `DELETE` with a `WHERE`; `COMMENT ON`; `ANALYZE`; and of `ALTER TABLE`, `ADD COLUMN` outside the rows above, `SET DEFAULT`, `DROP NOT NULL`, `VALIDATE CONSTRAINT`. On Postgres also `GRANT` (privileges, no data), `ALTER TYPE .. ADD VALUE` (a value added to an enum; no row changes), and `CREATE FUNCTION` or `PROCEDURE` without `OR REPLACE`: defining one runs nothing, and what calls it is `unknown` where it is called. Everything else is `unknown`: a `SELECT` (it may read a view or call a function), `DO`, `CALL`, `CREATE OR REPLACE` of anything but a view, `INSERT OR REPLACE` and `ON CONFLICT DO UPDATE`, `PRAGMA`, `ATTACH`, `VACUUM`, `COPY`, a file with a NUL byte in it, a file that is a symbolic link.
 
-What it cannot know, said plainly. It reads one file and not the schema: it does not know how large a table is, so `blocking` is noise on a table of ten rows; it does not know that the table a file drops was made by the file before it; it follows no function. And whether a `WHERE` ever leaves a row out cannot be decided from the text: one that names no column at all is read as none, but `WHERE id > 0` names a column and is taken as a filter, though it may match every row. Quoted text counts as a name, since the reader does not tell `"id"` from `'id'`. It is a second reader beside yours, not a proof.
+**The functions a statement may call** without becoming `unknown` are a closed list of the engine's own, each one documented to compute a value and change nothing. Postgres: `lower`, `upper`, `length`, `char_length`, `replace`, `trim`, `btrim`, `substring`, `concat`, `md5`, `abs`, `floor`, `ceil`, `round`, `random`, `coalesce`, `nullif`, `greatest`, `least`, `count`, `max`, `min`, `sum`, `avg`, `now`, `transaction_timestamp`, `statement_timestamp`, `clock_timestamp`, `timeofday`, `gen_random_uuid`, `uuidv4`, `uuidv7`, `current_setting`, and `nextval` and `currval`, which is what a serial column's default calls. SQLite: `abs`, `coalesce`, `ifnull`, `length`, `lower`, `upper`, `nullif`, `replace`, `round`, `substr`, `trim`, `random`, `max`, `min`, `count`, `sum`, `avg`, `total`, `group_concat`. Anything else - yours, an extension's, `setval`, `load_extension`, a name written in quotes - is "calls a function that was not read". The reader reads the name: a function of your own that you called `lower` is taken for the engine's.
 
-**Acknowledging a finding.** A class is acknowledged in the file itself, in a comment line among those that open it, with a reason:
+**Where a statement ends** is read as the engine reads it, each engine its own way: a backslash escapes a quote only in Postgres's `E'...'`, `$tag$` quotes only in Postgres, `[name]` and `` `name` `` only in SQLite, comments nest only in Postgres, a trigger has a body only in SQLite and a function only in Postgres (`BEGIN ATOMIC`). A test gives the same texts to the reader and to each engine and fails where the engine runs a statement the reader did not read. Two things it cannot settle from a file: a Postgres database with `standard_conforming_strings` off reads a backslash in an ordinary string as an escape - `check` and the gate ask the server, and a file with a backslash in it is then `unknown` and no comment acknowledges it; and a SQLite driver that binds nothing to a `$name` parameter and runs the text anyway - the reader reads what stands after one as statements.
+
+What it cannot know, said plainly. It reads one file and not the schema: it does not know how large a table is, so `blocking` is noise on a table of ten rows; it does not know that the table a file drops was made by the file before it, or two lines above; it follows no function, no trigger and no view. And whether a `WHERE` ever leaves a row out cannot be decided from the text: one that names no column at all is read as none, but `WHERE id > 0` names a column and is taken as a filter, though it may match every row, and so is `WHERE active`. The rules were written against the documentation of PostgreSQL 18 and observed on 18 only; on an older server a rule may say more or less than the server does. It is a second reader beside yours, not a proof.
+
+**Acknowledging a finding.** A finding is acknowledged in the file itself, in a comment line directly above its statement, with a reason:
 
 ```sql
 -- borgo: destructive, legacy_sessions was emptied in 0041 and nothing reads it
@@ -222,7 +238,9 @@ What it cannot know, said plainly. It reads one file and not the schema: it does
 drop table legacy_sessions;
 ```
 
-One line per class - `destructive`, `blocking`, `incompatible`, `unknown` (for a statement that could not be read: `-- borgo: unknown, calls cleanup_old_rows(), which deletes sessions older than a year`) - and the reason is not optional. It covers that class for that file; the finding stays in the report, with the reason beside it, and no longer fails a gate. Only `--` lines before the first statement count. Because it is in the file, it is in the review of the change.
+One line per class - `destructive`, `blocking`, `incompatible`, `unknown` (for a statement that could not be read: `-- borgo: unknown, calls cleanup_old_rows(), which deletes sessions older than a year`) - and the reason is not optional. **It covers the statement below it and no other**: a second `drop table` in the same file needs lines of its own, and a statement added to the file later is found again. The finding stays in the report, with the reason beside it, and no longer fails a gate. Only `--` lines count, read upward from the statement to the first line that is neither a comment line nor blank: one in a block comment, in a string, or on the line the statement before ends on is text. A line that reads like an acknowledgment and is none - no comma, no reason, a class that is not one, a class the statement below does not have, or a place where none is read - is printed by `check` as a `note`, with why. Because it is in the file, it is in the review of the change. (Until this round one line at the top of a file covered every statement of its class in the file; that form is gone, and a file-level line now covers the first statement only.)
+
+A package's migrations ([packages](packages.md)) are read and shown like any other, marked with their package, and **no gate stops on them**: their hash is locked, so you could not write the line into one, and they were held to the package grammar when you accepted the package.
 
 `migrate.Classify(body, dialect)` is the same reading for a test of your own.
 
@@ -230,16 +248,17 @@ One line per class - `destructive`, `blocking`, `incompatible`, `unknown` (for a
 
 - **What `status` does**: a file that changed after it ran, a file the database records and the build lacks. Exit `1`, as `up` would refuse.
 - **Order**: a pending file numbered below one the database already has - two branches merged. `up` applies it; this database gets it after the later one, a new database before. Named `order`.
-- **A trial.** On SQLite the pending files are applied, by `Up` itself, to a copy: `VACUUM INTO` a file in a temporary folder - the engine's own snapshot, which reads the database and does not write it - opened with your driver, foreign keys as your connection has them; the folder is removed. The copy is your whole database, so the folder is made for your user alone (`0700`, the file `0600`), removed when the command ends or is interrupted, and - for a process killed outright - a `borgo-migrate-check-*` folder more than a day old is removed by the next run. A database above 1 GiB is not copied unless you pass `--try`. On Postgres nothing is tried unless you pass `--try`: then the pending files are sent in one transaction that is rolled back, with a `lock_timeout` of three seconds. **That transaction takes the locks the real run takes, for as long as it lasts** - a rolled-back `ALTER TABLE` still rewrote the table while holding it - so `--try` on Postgres is for a staging copy or a CI database, not for the one that serves. A file that runs [outside a transaction](#concurrently) is never tried. No database is created or dropped on your server.
+- **A trial.** On SQLite the pending files are applied, by `Up` itself, to a copy: `VACUUM INTO` a file in a temporary folder - the engine's own snapshot, which reads the database and does not write it - opened with your driver, foreign keys as your connection has them; the folder is removed. The copy is your whole database, so the folder is made for your user alone (`0700`, the file `0600`; [on Windows](#file-permissions-on-windows) that is the folder's own access list), removed when the command ends or is interrupted, and - for a process killed outright - a `borgo-migrate-check-*` folder more than a day old is removed by the next run. An interrupt removes the copy and ends the trial; it does not end your process when `Check` is called from your own code - your handler has the signal too. A database above 1 GiB is not copied unless you pass `--try`. **In a rollback journal** (`journal_mode` other than `wal`) the copy holds a read lock for as long as it reads the file, and SQLite makes writers wait for it or fail after their `busy_timeout`: the trial's line says so when that is the mode. In WAL it holds nobody up. On Postgres nothing is tried unless you pass `--try`: then the pending files are sent in one transaction that is rolled back, on a session of its own that is then ended, with a `lock_timeout` of three seconds and a `statement_timeout` of a minute (`Migrator.TrialTimeout`). **That transaction takes the locks the real run takes, for as long as it lasts** - a rolled-back `ALTER TABLE` still made every query on the table wait while it ran - so it is for a staging copy, not for the database that serves. A file that runs outside a transaction is never tried.
+- **What a trial does not run.** A trial runs your files, and a file reaches wherever it points. So the pending files are **not tried** - `trial: not tried`, with the file and the reason - when one of them, on SQLite, attaches or detaches a database, writes a copy with `VACUUM INTO`, or calls `load_extension`; and on Postgres when one calls `setval` or `nextval` (a rollback does not undo a sequence, and a trial could move one backward), takes an advisory lock, or sets `lock_timeout` or `statement_timeout` (the limits the trial runs under). What is still not undone on Postgres, and said in the trial's line: a sequence an `INSERT` advanced stays advanced, a `NOTIFY` is never sent, and whatever a function does outside the database - a file, another server - stays done. The SQLite driver's authorizer, which could refuse these at the engine, is not reachable through `database/sql`, so the refusal rests on the reader.
 
 | Flag | Does |
 | --- | --- |
 | `--fail-on <classes>` | exit `3` when a class of the list - `destructive`, `blocking`, `incompatible`, `unknown`, `order`, commas between - is found unacknowledged. **A gate on `destructive`, `blocking` or `incompatible` stops on `unknown` too**: a statement that could not be read was not found free of anything, and the output says "could not be read, so the gate did not judge it" |
-| `--json` | one object: `version` (`1`), `dialect`, `offline`, `migrations` (each `name`, `outside`, `findings` with `class`, `rule`, `line`, `statement`, `why` and `acknowledged`), `problems`, `trial` (`state`: `passed`, `failed`, `not tried`; `reason`; `failed`) and `failed` |
+| `--json` | one object: `version` (`1`), `dialect`, `offline`, `migrations` (each `name`, `outside`, `package`, `findings` with `class`, `rule`, `line`, `statement`, `why` and `acknowledged`, and `ignored` with `line`, `text`, `why`), `problems`, `trial` (`state`: `passed`, `failed`, `not tried`; `reason`; `failed`) and `failed`. When the database cannot be read: `version` and `error` |
 | `--try`, `--no-try` | try whatever the size or the engine; do not try |
 | `--offline` | read no database: every file of the build is classified, or with `--since <file>` those after the last one production has. No trial |
 
-Exit codes: `0` nothing stands in the way; `1` `up` would refuse the database, the trial failed, or the database could not be read; `2` a misuse; `3` `--fail-on` found something. `migrate.New(...).Check(ctx, migrate.CheckOptions{})` returns the same report as a value.
+Exit codes: `0` nothing stands in the way; `1` `up` would refuse the database, the trial failed, or the database could not be read; `2` a misuse; `3` `--fail-on` found something (when both `1` and `3` apply, `1`); and from `borgo migrate` alone, `4`: borgo could not build or run the app's binary - no Go, a build that fails - and nothing was asked of the database. With `--json` that too is an object on stdout, `version` and `error`. `migrate.New(...).Check(ctx, migrate.CheckOptions{})` returns the same report as a value.
 
 ### Deploys in steps
 
@@ -247,7 +266,7 @@ During a deploy two releases meet one schema. Under [`borgo deploy push`](deploy
 
 1. **Expand.** Add what the new code needs and take nothing away: a new table, a new column that is nullable or has a default. The old code does not name it and goes on working.
 2. **Move.** Deploy the code that writes the new shape and no longer needs the old one. Copy old rows across in batches, with a `WHERE`.
-3. **Contract.** In a later release, when no running code needs the old shape, a file drops or renames it. That file is `destructive` and `incompatible`, and says so on its first lines.
+3. **Contract.** In a later release, when no running code needs the old shape, a file drops or renames it. That file is `destructive` and `incompatible`, and says so above the statement.
 
 A rename is a contract and an expand at once, which is why it is `incompatible`: add the new column, write both, move, drop the old.
 
@@ -258,7 +277,7 @@ runner := migrate.New(conn, dir, migrate.Postgres)
 runner.Gate = []migrate.Class{migrate.Destructive, migrate.Incompatible}
 ```
 
-With a `Gate`, `Up` refuses - before anything is applied, the files before it included - a pending file with a finding of one of those classes that its file does not acknowledge: `migrate.ErrGate`, [BORGO_E9078](errors.md#borgo_e9078). A gate also refuses what the reader could not read (`unknown`) until the file says what it does, and a migration that is a symbolic link, which no comment acknowledges. At boot under `borgo deploy push` that is a release that does not come up: the push starts the one before again and says so, and the database is as it was. `migrate up --fail-on destructive,incompatible` is the same gate for a step that runs once per deploy, and `borgo migrate check --fail-on ...` in CI, against a database the job can reach or `--offline --since <the last file production has>`, says it before the push. An app that sets none of these runs as it did in 1.x.
+With a `Gate`, `Up` refuses - before anything is applied, the files before it included - a pending file with a finding of one of those classes that no line above its statement acknowledges: `migrate.ErrGate`, [BORGO_E9078](errors.md#borgo_e9078). A gate also refuses what the reader could not read (`unknown`) until the file says what it does, and a migration that is a symbolic link, which no comment acknowledges. It does not judge a package's files. On a new Postgres database a refusal leaves the empty table of migrations behind, made before the files were judged, and nothing else. At boot under `borgo deploy push` that is a release that does not come up: the push starts the one before again and says so, and the database is as it was. `migrate up --fail-on destructive,incompatible` is the same gate for a step that runs once per deploy, and `borgo migrate check --fail-on ...` in CI, against a database the job can reach or `--offline --since <the last file production has>`, says it before the push. An app that sets none of these runs as it did in 1.x.
 
 ### A backup proved to restore
 
@@ -268,15 +287,23 @@ With a `Gate`, `Up` refuses - before anything is applied, the files before it in
 ./app migrate backup /data/backups/before-0012.db
 ```
 
-1. The file is created first, mode `0600`, and never over one that exists.
-2. The source's write lock is taken on a connection of its own, so the source stands still: **writers wait** until the command ends, readers do not. A pool held to one connection has none to spare; then the lock is not taken and the output says so.
+1. The backup is written as `<file>.partial`, created first with mode `0600`, and given its name only when everything below has passed: a run that is killed leaves no file that reads as a backup. Never over a file that exists. Write it into a folder only you can write: the name is made, then opened again by SQLite.
+2. The source's write lock is taken on a connection of its own, so the source stands still: **writers wait for their own `busy_timeout`, then fail**, until the command ends; readers do not wait. A pool held to one connection has none to spare; then the lock is not taken and the output says so.
 3. SQLite writes the backup itself, `VACUUM INTO`, its snapshot of a live database.
 4. The backup is opened and `PRAGMA integrity_check` must answer `ok`.
-5. The schema as `sqlite_master` states it, the number of rows of every table, and the names and checksums in the table of migrations are compared, backup against source.
+5. The schema as `sqlite_master` states it, the number of rows of every table, and the names and checksums in the table of migrations are compared, backup against source. With `--content`, every row of every table as well - both are read in full, under the lock.
 
-Exit `0` only when all of it agrees; otherwise `1`, and the file is removed. `--json` prints `path`, `verified`, `held`, `tables`, `rows`, `migrations`, `bytes`. `Backup(ctx, path)` is the same as a function.
+Exit `0` only when all of it agrees; otherwise `1`, and the file is removed. The output says what "verified" was said of, and of what it was not:
 
-What this is not. It compares counts, not every row - the integrity check is the engine's word on the pages. It verifies **one backup at one moment**: it is no schedule, keeps nothing elsewhere and prunes nothing; a backup on the disk that fails with the database is not one. For continuous replication of a SQLite file, a tool made for it does that.
+```text
+verified /data/backups/before-0012.db: 40960 bytes, sqlite's integrity check passed; 3 tables (5 rows) and 2 migrations
+compared with the source and the same: sqlite's integrity check of the file; the schema: every table, index, view and trigger as sqlite_master states it; row counts of every table; the migrations recorded, name and checksum
+not compared: row content: the rows were counted, not read (--content reads them); foreign keys, which the integrity check does not look at; user_version, application_id and the other values of the file's header
+```
+
+`--json` prints `path`, `verified`, `held`, `tables`, `rows`, `migrations`, `bytes`, `compared` and `notCompared`. `Backup(ctx, path, migrate.BackupOptions{Content: true})` is the same as a function.
+
+What this is not. Without `--content` it compares counts, not rows - the integrity check is the engine's word on the pages. It verifies **one backup at one moment**: it is no schedule, keeps nothing elsewhere and prunes nothing; a backup on the disk that fails with the database is not one. For continuous replication of a SQLite file, a tool made for it does that.
 
 **On Postgres** a backup is proved by restoring it somewhere else, so the command needs to be told where:
 
@@ -286,20 +313,26 @@ What this is not. It compares counts, not every row - the integrity check is the
 
 `--restore-into` names a scratch database - an address, or better `env:NAME`, the variable that holds it, which keeps it out of the shell's history and the process list; `--source` is the address `pg_dump` connects by, `env:DATABASE_URL` unless said. It needs `pg_dump` and `pg_restore` on `PATH`. Then:
 
-1. The scratch database is refused when it is the source - the two servers are asked who they are, so `localhost` for `127.0.0.1` does not pass - and when it holds a table, a view or a sequence, unless `--allow-not-empty`.
-2. A snapshot of the source is exported, and `pg_dump --format=custom --snapshot` writes it to the file, made `0600` and never over one that exists.
-3. `pg_restore --exit-on-error` restores the file into the scratch database.
-4. Columns, indexes and constraints, the number of rows of every table, and the table of migrations are compared, restore against the source at that same snapshot - writes that came meanwhile do not count as a difference.
+1. The scratch database is refused when it is the source - the two servers are asked who they are, so `localhost` for `127.0.0.1` does not pass - and when it is not empty: a table, a view, a sequence, a function, a type or a schema of its own.
+2. A snapshot of the source is exported, and `pg_dump --format=custom --snapshot` writes it to `<file>.partial`, made `0600`, never over a file that exists, and given its name only when it is proved. **The file is a full logical backup of the database: owners and privileges are in it.** (Roles and tablespaces are the server's, and in no `pg_dump` of a database.)
+3. `pg_restore --exit-on-error --single-transaction` restores the file into the scratch database - with its owners and grants when the scratch role is a superuser of a server that has every role the source names. Anywhere else it is restored with `--no-owner --no-privileges`, and the output says "restored without owners and grants; not compared": the file holds them, and they were not proved to restore.
+4. Compared, restore against the source at that same snapshot - writes that came meanwhile do not count as a difference: the table of migrations; columns, indexes and constraints; views and materialized views, functions and procedures, by their definition; triggers; enum types, extensions and row security policies; the number of rows of every table; owners and grants of tables, views and sequences, when they were restored; and sequence values, which are outside every snapshot - the value restored must lie between the source's before the dump and after it. With `--content`, a checksum of the rows of every table: every row of both databases is read once more, which on a large database takes about as long as the dump did.
 
-Exit `0` only when all of it agrees; otherwise `1`, and the dump is removed. The scratch database is left as restored: creating it and dropping it are yours, and nothing here drops anything. The passwords reach the two tools in a password file only your user can read, removed afterwards - not in an argument, where `ps` shows them - and no message prints an address or a password. `migrate.BackupPostgres(ctx, path, migrate.PostgresBackup{Source, RestoreInto})` is the same as a function.
+Not compared, and printed as such: row content without `--content`; comments, large objects, event triggers, publications and subscriptions; grants on functions, types and schemas, and default privileges.
+
+Exit `0` only when all of it agrees; otherwise `1`, and the dump is removed. The scratch database is left as restored: creating it and dropping it are yours, and nothing here drops anything. The source holds one read-only transaction from the dump to the end of the comparison: no lock beyond `pg_dump`'s own, and vacuum keeps the rows that transaction can see for that long. The passwords reach the two tools in a password file only your user can read, removed afterwards and on an interrupt - not in an argument, where `ps` shows them - and no message prints an address or a password; an address you write out after `--restore-into` or `--source` is in the process list all the same, and the command says so. `migrate.BackupPostgres(ctx, path, migrate.PostgresBackup{Source, RestoreInto, Content})` is the same as a function.
 
 Without `--restore-into`, or without the tools, the command writes nothing and exits `1` with "not verified", and prints the commands to do it by hand:
 
 ```bash
-pg_dump --format=custom --no-owner --file=backup.dump "$DATABASE_URL"
+pg_dump --format=custom --file=backup.dump "$DATABASE_URL"
 createdb restore_check        # an empty database, not on the server that serves
 pg_restore --no-owner --exit-on-error --dbname="$RESTORE_CHECK_URL" backup.dump
 psql "$RESTORE_CHECK_URL" -c 'select count(*) from schema_migrations'
 ```
 
 A dump that has never been restored is a hope. No command here prints a connection string, and none restores over anything.
+
+### File permissions on Windows
+
+`0600` and `0700` are what these commands ask of the system, and on Linux and macOS they are what the file gets. Windows has no such modes: Go maps them to the read-only bit, and a file takes the access list of the folder it is made in. The trial's copy and the password file are made under `%TEMP%`, which is your user's own unless the machine was set up otherwise. A backup is as open as the folder you name for it: name one only you can read. And Windows deletes no file that is open, so an interrupt during a trial may leave the copy's folder behind until the run that finds it a day old.
