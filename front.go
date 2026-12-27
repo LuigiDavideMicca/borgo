@@ -18,6 +18,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 )
 
 // Front mode: the go binary answers the public port itself. /api and /healthz
@@ -120,7 +121,7 @@ func renderURL() (*url.URL, error) {
 	}
 	if link != nil {
 		if v != "" && !strings.HasPrefix(v, "unix:") {
-			return nil, fmt.Errorf("borgo: BORGO_RENDER_URL=%s beside BORGO_LINK_DIR: the directory says the render service is on %s, and the two cannot both be where it is. Unset one [BORGO_E3120]", renderValueShown(v), link.socket(linkRenderSocket))
+			return nil, fmt.Errorf("borgo: BORGO_RENDER_URL=%q beside BORGO_LINK_DIR: the directory says the render service is on %s, and the two cannot both be where it is. Unset one [BORGO_E3120]", renderValueShown(v), link.socket(linkRenderSocket))
 		}
 		if v == "" {
 			return unixRenderURL(link.socket(linkRenderSocket)), nil
@@ -149,10 +150,35 @@ var (
 )
 
 func renderValueShown(v string) string {
+	// nothing that moves a terminal's cursor or reorders its text
+	v = strings.TrimSpace(strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || r == '\u2028' || r == '\u2029' {
+			return -1
+		}
+		return r
+	}, v))
 	if strings.HasPrefix(v, "unix:") {
-		path, _, _ := strings.Cut(v, "?")
+		path, _, _ := strings.Cut(v[len("unix:"):], "?")
 		path, _, _ = strings.Cut(path, "#")
-		return path
+		// a socket has no user: whatever stands before an @ is not the path
+		if i := strings.LastIndex(path, "@"); i >= 0 {
+			path = path[i+1:]
+		}
+		return "unix:" + path
+	}
+	// the secret ends at the last @, whatever is in it. A slash, a question
+	// mark or a hash before that @ is either part of the secret or the end
+	// of the host, with the @ in the path or the query: what follows the @
+	// is then the host or the rest of a secret, and it is not printed
+	if i := strings.LastIndex(v, "@"); i >= 0 {
+		scheme, before := "", v[:i]
+		if m := renderScheme.FindStringSubmatch(before); m != nil {
+			scheme, before = m[1]+"://", before[len(m[0]):]
+		}
+		if strings.ContainsAny(strings.TrimLeft(before, "/"), "/?#") {
+			return scheme + "(not shown)"
+		}
+		v = scheme + v[i+1:]
 	}
 	if u, err := url.Parse(v); err == nil && u.Scheme != "" && u.Host != "" && u.Opaque == "" {
 		return (&url.URL{Scheme: u.Scheme, Host: u.Host, Path: u.Path}).String()

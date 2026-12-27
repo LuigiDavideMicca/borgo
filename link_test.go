@@ -726,9 +726,28 @@ func TestARefusedRenderValueNeverShowsASecret(t *testing.T) {
 		"unix:/run/borgo/render.sock":              "unix:/run/borgo/render.sock",
 		"unix:/run/borgo/render.sock?token=s3cret": "unix:/run/borgo/render.sock",
 		"http://10.0.0.7:3001":                     "http://10.0.0.7:3001",
+		// a secret with a slash, a question mark or a hash in it, and an @
+		// after the host: what follows the last @ may be the host or the
+		// rest of a secret, and nobody can tell which
+		"http://dG9r/s3cret=@10.0.0.7:3001":       "http://(not shown)",
+		"http://user:12/s3cret@10.0.0.7:3001":     "http://(not shown)",
+		"http://us?er:s3cret@10.0.0.7:3001":       "http://(not shown)",
+		"http://user:s3#cret@10.0.0.7:3001":       "http://(not shown)",
+		"http://10.0.0.7:3001/path@s3cret":        "http://(not shown)",
+		"http://10.0.0.7:3001/?k=a@s3cret":        "http://(not shown)",
+		"http://u:s3cret@[fd00::7]:3001/base":     "http://[fd00::7]:3001/base",
+		"http://u:s3%40cret@10.0.0.7:3001":        "http://10.0.0.7:3001",
+		"http://u:s3 cret@10.0.0.7:3001":          "http://10.0.0.7:3001",
+		"  http://u:s3cret@10.0.0.7:3001\t":       "http://10.0.0.7:3001",
+		"http://u:s3cret@10.0.0.7:3001\nINJECTED": "http://10.0.0.7:3001",
+		"http://u:s3\ncret@10.0.0.7:3001":         "http://10.0.0.7:3001",
+		"unix:tok:s3cret@/run/borgo/render.sock":  "unix:/run/borgo/render.sock",
+		"unix:/run/borgo/re\x1b[31mnder.sock":     "unix:/run/borgo/re[31mnder.sock",
+		"unix:/run/borgo/render.sock\nINJECTED":   "unix:/run/borgo/render.sockINJECTED",
+		"unix:/run/\u202eborgo.sock#s3cret":       "unix:/run/borgo.sock",
 	} {
 		got := renderValueShown(value)
-		if strings.Contains(got, "s3cret") {
+		if strings.Contains(got, "s3cret") || strings.ContainsAny(got, "\n\x1b\u202e") {
 			t.Errorf("%q is printed as %q: the secret is in it", value, got)
 		} else if got != want {
 			t.Errorf("%q is printed as %q, want %q", value, got, want)
