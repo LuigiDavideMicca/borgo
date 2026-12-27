@@ -54,8 +54,8 @@ Read the page for what you are about to write before writing it. Do not answer f
 - \`bunx borgo routes\` - every page and API route, how each is served, what guards it, what it ships. \`--json\` for a report to read.
 - \`bunx borgo doctor\` - the environment: toolchain, ports, generated types. \`--json\` too.
 - \`bunx borgo check\` - a production build read as a crawler and a phone read it: broken links, missing metadata, pages wider than the screen.
-- \`bunx borgo audit\` - the app's files read for the security mistakes borgo knows by name: a protection switched off, a secret committed or in the bundle, a policy written wide. Exit 1 on a finding, 2 when it could not run. \`--json\` too.
-- \`bunx borgo openapi diff <old.json>\` - the API's document compared with an earlier one, for a client written against that one. Exit 1 on a breaking change.
+- \`bunx borgo audit\` - the app's files read for the security mistakes borgo knows by name: a protection switched off, a secret committed or in the bundle, a policy written wide. Exit 1 on a finding, 2 when it could not run. \`--json\` too. To look at a project you do not trust, run \`borgo audit <path>\` from another folder: started inside one, bun has already loaded its bunfig.toml and .env.
+- \`bunx borgo openapi diff <old.json>\` - the API's document compared with an earlier one, for a client written against that one. Exit 1 on a breaking change or one it could not judge, 2 if it could not compare.
 - \`go build ./... && go vet ./...\` - the Go side alone.
 
 ## Before you say it is done
