@@ -152,7 +152,10 @@ for (const [env, via] of [["production", "engine"], ["development", "engine"], [
           expect(borgo.log.at(-1)).toMatch(via === "react" && ["nest-host-drawn", "nest-host-redraw", "nest-host-read", "nest-form-drawn", "nest-list-drawn", "nest-suspense-drawn", "nest-svg-drawn", "nest-table-drawn", "nest-waiting-drawn"].includes(one.id) ? /^counters: nested=0 later=1 \|/ : /^counters: nested=1 later=1 \|/);
           // (one shape parts a pair as well, on a document react-dom/server wrote: a <form> in a <form>, whose
           // inner form the parser drops. That client component is left as it stands, and said)
-          expect(left.length).toBe(one.id === "nest-form-drawn" && via === "react" && env === "production" ? 1 : 0);
+          // (...and in Firefox one more, nest-svg-drawn: its parser parts a pair there that Chromium's and WebKit's
+          // leave together. The floor is the same: that client component is left as it stands, and said once)
+          const parted = via === "react" && env === "production" && (one.id === "nest-form-drawn" || (one.id === "nest-svg-drawn" && test.info().project.name.includes("firefox")));
+          expect(left.length).toBe(parted ? 1 : 0);
           // said while written, by a development server only, and they are the words React says of the same page
           // (React's development build says them as a format and what goes in it: "In HTML, %s cannot be a
           // descendant of <%s>." with "<div>" and "p")
