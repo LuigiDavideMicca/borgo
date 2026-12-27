@@ -239,7 +239,7 @@ describe.skipIf(!boxed)("the connection dies", () => {
     let error: unknown;
     try {
       // a transport whose every step may take two seconds; the build takes six
-      await deployPush(o, { dir: b.app, log: (l) => lines.push(l), now: () => new Date(Date.UTC(2026, 11, 24, 11, 0, 0)), transport: sshTransport(o, ["bun", join(import.meta.dir, "fixtures-deploy", "fake-ssh.ts")], 2500, env) });
+      await deployPush(o, { dir: b.app, log: (l) => lines.push(l), now: () => new Date(Date.UTC(2026, 11, 24, 11, 0, 0)), transport: sshTransport(o, [process.execPath, join(import.meta.dir, "fixtures-deploy", "fake-ssh.ts")], 2500, env) });
     } catch (e) {
       error = e;
     }

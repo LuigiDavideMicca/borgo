@@ -12,7 +12,7 @@ import { createTranslator, type Translate } from "./messages";
 import { pageLanguage } from "./page-state";
 import { documentLook, resolvedScheme, subscribeToLook, type Theme, type ThemeAxes } from "./theme";
 
-export { apiFetch, navigate, setTheme, subscribe } from "./client-api";
+export { apiFetch, navigate, resubscribe, setTheme, subscribe } from "./client-api";
 export type { Channel, SubscribeOptions } from "./client-api";
 export { href } from "./href";
 export type { HrefArgs, HrefOptions, HrefParams, PageRoute } from "./href";

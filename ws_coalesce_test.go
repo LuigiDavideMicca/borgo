@@ -241,6 +241,7 @@ func TestASocketLeavesOneTopicAndKeepsTheOthers(t *testing.T) {
 }
 
 func TestPushEachEncodesOnceAndTellsEveryTopic(t *testing.T) {
+	openRegistries(t)
 	resetTopicChecks(t)
 	relay, base := startRelay(t, nil)
 	withProcessRelay(t, relay)

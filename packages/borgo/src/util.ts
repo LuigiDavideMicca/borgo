@@ -229,16 +229,18 @@ export function fillAssetOrigin(policy: string, origin: string): string {
 
 export function createSecurity(
   dev: boolean,
-  env: { headers?: string; csp?: string; assetOrigin?: string } = {},
+  // additions: what packages.ts's packages add to the policy of every document
+  env: { headers?: string; csp?: string; assetOrigin?: string; additions?: import("./csp").Csp } = {},
 ): Security | null {
   // fails towards on: unset and empty keep the headers, unreadable refuses
   if (envBool("BORGO_SECURITY_HEADERS", env.headers, "every header on") === false) return null;
   const csp = cspSetting(env.csp);
   const enabled = csp !== false;
-  const template =
+  const base =
     typeof csp === "string"
       ? fillAssetOrigin(csp, env.assetOrigin ?? "")
       : cspWithAssetOrigin(CSP_DEFAULT, env.assetOrigin ?? "") + (dev ? " 'unsafe-inline'" : "{nonce}");
+  const template = env.additions && enabled ? withCsp(base, env.additions) : base;
   const withoutNonce = template.replaceAll("{nonce}", "");
   return {
     needsNonce: enabled && template.includes("{nonce}"),

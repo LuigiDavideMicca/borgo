@@ -56,7 +56,7 @@ It wraps what was already documented and puts nothing new on the server: the box
 | `--accept-new-host-key` | Takes the key a box presents for the first time. See [the key of the box](#the-key-of-the-box). | off |
 | `--unlock` | Removes the lock of a push that [ended without finishing](#when-the-connection-dies), whoever left it. | |
 
-The exit code is `0` when the box runs the release, and `1` for every refusal and failure, each with a [code](errors.md#borgo_e8001) from `BORGO_E8001` to `BORGO_E8018`.
+The exit code is `0` when the box runs the release, and `1` for every refusal and failure, each with a [code](errors.md#borgo_e8001) from `BORGO_E8001` to `BORGO_E8019`.
 
 ### What is uploaded
 
@@ -603,6 +603,11 @@ Since 1.1 the page also says how close the process is to its limits, which is wh
 - `borgo_login_refusals_total` — counter: sign-ins answered `429` by the attempt limit
 - `borgo_ws_handshake_refusals_total` — counter: websocket handshakes answered `429` past `BORGO_WS_HANDSHAKES_PER_CLIENT` or `BORGO_WS_HANDSHAKES_PER_SESSION` (1.5.0)
 - `borgo_ws_refusals_unlogged_total` — counter: refused `/ws` handshakes whose log line was not written - one line a client in ten seconds, ten a second in all (1.5.0)
+- `borgo_ws_kept_topics`, `borgo_ws_kept_bytes` — gauges, since 2.0: the topics [`borgo.Keep`](realtime.md#a-topic-that-can-be-resumed) holds a history for, and the bytes of their events, against `BORGO_REALTIME_KEEP_TOPICS` and `BORGO_REALTIME_KEEP_BYTES`
+- `borgo_ws_resumes_total{result}` — counter, since 2.0: subscriptions that came back with a position, by how it ended - `recovered`, `too_old`, `epoch`, `token`, `cut`, `too_large`. Many `too_old` say the history is too short for the app's reconnects; `epoch` after a deploy is every client refetching once
+- `borgo_ws_replayed_events_total`, `borgo_ws_replayed_bytes_total`, `borgo_ws_kept_evicted_topics_total`, `borgo_ws_kept_evicted_bytes_total` — counters, since 2.0: what resumes were sent again, and what was let go of to stay within the bounds of the process
+- `borgo_ws_revocations_widened_total` — counter, since 2.0: revocations by `borgo.Disconnect` that cut the history of a whole topic because they could not be kept for one reader - a socket with no session, or more than `BORGO_REALTIME_KEEP_READERS` readers (65,536) disconnected within a day - and the `borgo.ForgetFor` calls past the 256 a day that are remembered, each of which ends every token of the process
+- `borgo_sse_resumes_total{result}` — counter, since 2.0: streams of a kept `SSEHub` that came back with a `Last-Event-ID`, `recovered` or `reset`
 - `borgo_go_goroutines`, `borgo_go_heap_bytes` — gauges from the Go runtime
 - `borgo_image_remote_fetches_total{result}`, `borgo_image_remote_bytes_total` — counters, since 2.0 and only once a [picture of another site](images.md#a-picture-from-another-site) was fetched: the fetches `/_image` made by how they ended (`ok`, `not_modified`, `refused`, `not_found`, `denied` for a `401`, `403` or `451`, `failed`, `too_large`, `not_image`, `timeout`, `busy`, and `limited` for a visitor past the fetches one visitor gets) and the bytes they brought. `refused` rising is a name on the list that resolves where pictures are not fetched from, or a redirect off the list: worth an alert
 
@@ -929,6 +934,10 @@ These are borgo's own variables. Your application's variables get the same disci
 | `BORGO_MAX_CONNECTIONS_PER_CLIENT` | `1000` | event streams and websockets one client address holds; the next is answered `429`. `0` is no limit. 200 before 1.5.0 |
 | `BORGO_WS_HANDSHAKES_PER_CLIENT` | `1200` | websocket handshakes one client address opens in a minute; the next is answered `429` with `Retry-After`. `0` is no limit |
 | `BORGO_WS_HANDSHAKES_PER_SESSION` | `120` | websocket handshakes one session opens in a minute, from any address; past it `429`. `0` is no limit |
+| `BORGO_REALTIME_KEEP_BYTES` | `67108864` | bytes of events the topics kept by `borgo.Keep` hold together; past it the largest are emptied first. `0` is no bound |
+| `BORGO_REALTIME_KEEP_TOPICS` | `10000` | topics nobody holds that the process keeps a history for; past it the longest quiet is dropped. `0` is no bound |
+| `BORGO_REALTIME_BUS_KEY` | unset | with several instances and [revocations on a bus](more-than-one-instance.md#revocations-fanoutforget-and-deliverforget) that others can write to: the key every revocation is signed with, the same in every instance, 32 bytes minimum, never logged. Shorter refuses the boot. Unset, a revocation is taken from whoever can publish on the bus |
+| `BORGO_REALTIME_KEEP_READERS` | `65536` | readers whose resume tokens a revocation ended, each remembered for a day - about 150 bytes each. Past it a revocation cuts the topics of the sockets it closes for every reader, and `borgo_ws_revocations_widened_total` counts it. `0` is no bound |
 | `BORGO_RENDER_PROCESSES` | `1` | how many [render services](#more-than-one-core-for-the-pages) `borgo start` runs, 1 to 64 |
 | `BORGO_SSR` | unset | Since 2.0 pages are rendered by [borgo's own renderer](architecture.md#the-page-renderer), and by `react-dom/server` only what it does not take. `react` renders every page with `react-dom/server`, as 1.x did: the way back if the two ever differ. Read by `borgo start` with `NODE_ENV=production`; `borgo dev` always renders with `react-dom/server` |
 | `BORGO_SSR_STATIC` | unset | `1`, at `borgo build` and at `borgo start`: the app's `.tsx` and `.jsx` are loaded through the static-segment transform in the render processes, from the cache the build left in `.borgo/ssr-segments.json`. More pages per second for [a slower boot](performance.md#the-page-renderer) |

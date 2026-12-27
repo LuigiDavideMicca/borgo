@@ -45,7 +45,7 @@ type queries struct {
 	// a job for a time, and for a wait from now on the database's clock
 	enqueueAt, enqueueIn string
 	// what 2.0 added to the table, read alone: a 1.x table fails it
-	probe2 string
+	probe2         string
 	runNow, cancel string
 	// the time now, and the n-th argument, as the backend spells them
 	now  string
@@ -100,7 +100,7 @@ var postgresQueries = queries{
 	now:       "now()",
 	mark:      func(n int) string { return "$" + strconv.Itoa(n) },
 	when:      func(t time.Time) any { return t.UTC() },
-	enqueue: `insert into borgo_jobs (kind, key, payload) values ($1, $2, $3) on conflict (kind, key) do nothing`,
+	enqueue:   `insert into borgo_jobs (kind, key, payload) values ($1, $2, $3) on conflict (kind, key) do nothing`,
 	probe: `select id, kind, key, payload, state, attempts, run_at, claim, locked_until,
 	        last_error, created_at, updated_at, finished_at from borgo_jobs limit 0`,
 	due: func(n int) string { return dueQuery(n, "$", "::text", "now()") },
@@ -153,10 +153,10 @@ var sqliteQueries = queries{
 	probe2:    postgresQueries.probe2,
 	runNow: `update borgo_jobs set run_at = ` + sqliteNow + `, updated_at = ` + sqliteNow + `
 	  where id = ?1 and state = 'ready' and run_at > ` + sqliteNow,
-	cancel: `delete from borgo_jobs where id = ?1 and state = 'ready'`,
-	now:    sqliteNow,
-	mark:   func(n int) string { return "?" + strconv.Itoa(n) },
-	when:   func(t time.Time) any { return t.UnixMilli() },
+	cancel:  `delete from borgo_jobs where id = ?1 and state = 'ready'`,
+	now:     sqliteNow,
+	mark:    func(n int) string { return "?" + strconv.Itoa(n) },
+	when:    func(t time.Time) any { return t.UnixMilli() },
 	enqueue: `insert into borgo_jobs (kind, key, payload) values (?1, ?2, ?3) on conflict (kind, key) do nothing`,
 	probe:   postgresQueries.probe,
 	due:     func(n int) string { return dueQuery(n, "?", "", sqliteNow) },

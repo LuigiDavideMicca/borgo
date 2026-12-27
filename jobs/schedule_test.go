@@ -150,8 +150,9 @@ func (c pickyConn) QueryContext(_ context.Context, query string, _ []driver.Name
 	return oneNumber{}, nil
 }
 
-// one row of one number, for the busy_timeout Start reads on sqlite
-type oneNumber struct{ read bool }
+// the rows of a query the driver lets through: none. Start stops at the
+// refusal before it reads sqlite's busy_timeout, so nothing here is read
+type oneNumber struct{}
 
 func (oneNumber) Columns() []string { return []string{"n"} }
 func (oneNumber) Close() error      { return nil }

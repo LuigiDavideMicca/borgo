@@ -10,7 +10,7 @@ import { join } from "node:path";
 // catches is looked at as a developer meets it.
 const repo = process.cwd();
 const cli = join(repo, "packages", "borgo", "src", "cli.ts");
-const port = Number(process.env.BORGO_E2E_BOUNDARIES_DEV_PORT ?? "3495");
+const port = Number(process.env.BORGO_E2E_BOUNDARIES_DEV_PORT ?? "3515");
 const base = `http://127.0.0.1:${port}`;
 let dir = "";
 let server: ChildProcess | undefined;

@@ -17,10 +17,11 @@ type statement struct {
 
 // the bytes the reader below cares about
 const (
-	lineFeed    = 10
-	singleQuote = 39
-	doubleQuote = 34
-	backQuote   = 96
+	lineFeed       = 10
+	carriageReturn = 13
+	singleQuote    = 39
+	doubleQuote    = 34
+	backQuote      = 96
 )
 
 // split reads a migration as statements: comments dropped, quoted text kept
@@ -37,6 +38,18 @@ const (
 //
 // nested is postgres's reading: a comment holds comments of its own, and [ is
 // an array's. sqlite's comment ends at the first */, and its [ quotes a name.
+//
+// A package's files are not read here: they have a grammar of their own
+// (grammar.go). This reader only decides what the app's own files, which are
+// sent whole, are refused for.
+//
+// Two more places where the two databases part, each of which once let a
+// statement pass unread (a reader that ends a quote or a comment later than
+// the database does reads a statement as text):
+//   - $tag$...$tag$ opens only where a name cannot go on: a $ after a letter,
+//     a digit, _ or another $ is part of that name, so b$a$ is a column
+//   - postgres ends a -- comment at a carriage return as well as a line feed;
+//     sqlite at the line feed alone
 func split(sql string, nested bool) []statement {
 	if end := strings.IndexByte(sql, 0); end >= 0 {
 		sql = sql[:end]
@@ -72,14 +85,14 @@ func split(sql string, nested bool) []statement {
 		c := sql[i]
 		switch {
 		case c == '-' && i+1 < len(sql) && sql[i+1] == '-':
-			for i < len(sql) && sql[i] != lineFeed {
+			for i < len(sql) && sql[i] != lineFeed && !(nested && sql[i] == carriageReturn) {
 				i++
 			}
 			words.WriteByte(' ')
 		case c == '/' && i+1 < len(sql) && sql[i+1] == '*':
 			i = commentEnd(sql, i, nested)
 			words.WriteByte(' ')
-		case c == '$' && dollarTag(sql[i:]) != "":
+		case c == '$' && !(i > 0 && (wordByte(sql[i-1]) || sql[i-1] == '$' || sql[i-1] >= 0x80)) && dollarTag(sql[i:]) != "":
 			tag := dollarTag(sql[i:])
 			end := strings.Index(sql[i+len(tag):], tag)
 			if end < 0 {
@@ -146,7 +159,9 @@ func commentEnd(sql string, i int, nested bool) int {
 }
 
 // dollarTag is the $tag$ that opens postgres's dollar quoting at the start
-// of s, or "": $$ or $ followed by a name and $. A $1 is a parameter.
+// of s, or "": $$ or $ followed by a name and $. A $1 is a parameter. The
+// name is postgres's: $é$ is a tag, and reading it as none once let the
+// statements after it through unread.
 func dollarTag(s string) string {
 	if len(s) < 2 {
 		return ""
@@ -154,14 +169,15 @@ func dollarTag(s string) string {
 	if s[1] == '$' {
 		return "$$"
 	}
-	if !(s[1] == '_' || (s[1] >= 'a' && s[1] <= 'z') || (s[1] >= 'A' && s[1] <= 'Z')) {
+	if !(s[1] == '_' || (s[1] >= 'a' && s[1] <= 'z') || (s[1] >= 'A' && s[1] <= 'Z') || s[1] >= 0x80) {
 		return ""
 	}
 	for j := 2; j < len(s); j++ {
 		if s[j] == '$' {
 			return s[:j+1]
 		}
-		if !wordByte(s[j]) {
+		// postgres takes every byte from 0x80 up as a letter of a name
+		if !wordByte(s[j]) && s[j] < 0x80 {
 			return ""
 		}
 	}
@@ -188,7 +204,12 @@ func isTrigger(words []string) bool {
 // hasBody is a statement whose text goes on past its first semicolon, to an
 // END of its own: a trigger, and a function or a procedure with the SQL
 // standard's body, BEGIN ATOMIC ... END, which Postgres has had since 14.
-// Its BEGIN and its END are no transaction's
+// Its BEGIN and its END are no transaction's.
+//
+// By the grammar, CREATE [OR REPLACE] FUNCTION|PROCEDURE: the word function
+// among the first few once made a body of a table with a column called
+// function and one of the type atomic, and every statement after it in the
+// file - a COMMIT among them - was stepped over as that body's
 func hasBody(words []string) bool {
 	if isTrigger(words) {
 		return true
@@ -196,12 +217,15 @@ func hasBody(words []string) bool {
 	if len(words) < 2 || words[0] != "CREATE" {
 		return false
 	}
-	routine := false
-	for i, w := range words[1:] {
-		if i < 3 && (w == "FUNCTION" || w == "PROCEDURE") {
-			routine = true
-		}
-		if routine && w == "ATOMIC" && words[i] == "BEGIN" {
+	at := 1
+	if len(words) > 3 && words[1] == "OR" && words[2] == "REPLACE" {
+		at = 3
+	}
+	if words[at] != "FUNCTION" && words[at] != "PROCEDURE" {
+		return false
+	}
+	for i := at + 2; i < len(words); i++ {
+		if words[i] == "ATOMIC" && words[i-1] == "BEGIN" {
 			return true
 		}
 	}

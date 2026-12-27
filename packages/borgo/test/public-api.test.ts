@@ -51,6 +51,7 @@ const ROOT_VALUES = [
   "redirect",
   "rewrite",
   "registerServiceWorker",
+  "resubscribe",
   "revalidate",
   "subscribe",
   // 1.3: what a time in the visitor's zone waits for (piazza's F27)
@@ -113,6 +114,11 @@ const ROOT_VALUES = [
   // 2.0: a list walked a page at a time, as the api writes a borgo.Page
   "pageItems",
   "pages",
+  // 2.0: packages.ts, the list of the app's packages, and a package's record
+  // (what the app accepts of one is a file, packages.lock.json: no export)
+  "PackagesAdmin",
+  "definePackage",
+  "definePackages",
 ].sort();
 
 const INTERNAL_VALUES = [
@@ -154,6 +160,8 @@ const INTERNAL_VALUES = [
   // the generated client entries for <Image> of a picture named at run time
   "registerImageRuntime",
   "imageRuntime",
+  // 2.0: the other sites of images.ts, registered apart so that an app that lists none ships no code for them
+  "registerImageRemote",
   // 1.4: the form action in flight, which the runtime sets and useActionPending reads
   "IDLE_ACTION",
   "setActionPending",

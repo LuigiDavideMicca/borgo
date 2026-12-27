@@ -1,4 +1,4 @@
-import type { Csp } from "./csp";
+import { cspOf, type Csp } from "./csp";
 import type { Theme } from "./theme";
 import type { Site } from "./sites";
 import type { ComponentType, ReactNode } from "react";
@@ -300,7 +300,7 @@ export type LayoutProps<L extends (...args: any[]) => unknown = () => {}, S exte
   children: ReactNode;
 } & { [K in S]: ReactNode } & Exclude<Awaited<ReturnType<L>>, Response>;
 
-// A slot page (2.0): a file of a folder @name/ beside a _layout.tsx. The
+// A slot page (2.0): a file of a folder (@name)/ beside a _layout.tsx. The
 // layout is given it as the prop `name`, beside children: the file at the
 // page's own place under the layout, else the slot's default.tsx - chosen
 // for each route at build. It is part of the page it is shown with, not a
@@ -356,19 +356,36 @@ export type SlotData = Array<Record<string, Record<string, unknown>>>;
 
 const plainObject = (one: unknown): one is Record<string, unknown> => one !== null && typeof one === "object" && !Array.isArray(one);
 
-export function splitLayoutData(props: Record<string, unknown>): {
+declare global {
+  // (2.0) false in the browser's bundle of an app none of whose layouts has a
+  // slot: the build substitutes it (build.ts, slotsDefine), every branch that
+  // asks it folds, and the slots and the intercepted navigations are no code
+  // its pages download. Written out where it is asked: held in a const it is
+  // not folded. Where nothing substitutes it - the server, a test, a bundle
+  // made by hand - it is undefined, and the code is all there
+  var __BORGO_SLOTS__: boolean | undefined;
+}
+
+// The layouts' part alone: all there is to take apart in an app without
+// slots, and what the browser's bundle of such an app holds - the slots' part
+// below is then no code any of its pages downloads.
+export function splitFrames(props: Record<string, unknown>): {
   page: Record<string, unknown>;
   layouts: Array<Record<string, unknown> | null>;
-  slots: SlotData;
   bare: boolean;
 } {
-  const framed = Object.hasOwn(props, LAYOUT_DATA);
-  if (!framed && !Object.hasOwn(props, SLOT_DATA)) return { page: props, layouts: [], slots: [], bare: false };
-  const { [LAYOUT_DATA]: carried, [SLOT_DATA]: held, ...page } = props;
+  if (!Object.hasOwn(props, LAYOUT_DATA)) return { page: props, layouts: [], bare: false };
+  const { [LAYOUT_DATA]: carried, ...page } = props;
+  if (!Array.isArray(carried)) return { page, layouts: [], bare: carried === false };
+  const layouts = carried.map((one) => (one !== null && typeof one === "object" && !Array.isArray(one) ? one : null));
+  return { page, layouts: layouts as Array<Record<string, unknown> | null>, bare: false };
+}
+
+export function splitLayoutData(props: Record<string, unknown>): ReturnType<typeof splitFrames> & { slots: SlotData } {
+  if (!Object.hasOwn(props, SLOT_DATA)) return { ...splitFrames(props), slots: [] };
+  const { [SLOT_DATA]: held, ...framed } = props;
   const slots = (Array.isArray(held) ? held.map((one) => (plainObject(one) ? one : {})) : []) as SlotData;
-  if (!Array.isArray(carried)) return { page, layouts: [], slots, bare: framed && carried === false };
-  const layouts = carried.map((one) => (plainObject(one) ? one : null));
-  return { page, layouts: layouts as Array<Record<string, unknown> | null>, slots, bare: false };
+  return { ...splitFrames(framed), slots };
 }
 
 // What a layout is given beside children and its own data: each of its slots
@@ -560,6 +577,36 @@ function dropped(running: Promise<unknown> | null) {
     },
     () => {},
   );
+}
+
+// (packages) A layout as a gate alone: what a page a package mounts with its
+// own layout has in place of each layout of the app above its mount. The
+// layout's guard and loader run before the page's, and can answer for it, as
+// they do for the app's own pages under that layout; nothing of the layout
+// is rendered, and what its loader returns is dropped. In the browser, where
+// neither export exists, it is the frame that renders its children
+const passThrough = ({ children }: { children?: unknown }) => children ?? null;
+export function gateLayout(layout: LayoutModule, _file?: string): LayoutModule {
+  // the guard as a guard and the loader as a loader, each where the router
+  // runs the app's own: every guard of the chain, outermost first, before
+  // any loader - an outer layout's loader never starts ahead of an inner guard
+  const gate: { default: typeof passThrough; guard?: unknown; csp?: unknown; loader?: (ctx: LoaderContext<RouteParamValues>) => Promise<Loaded> } = { default: passThrough };
+  // each read once: what is asked about is what is kept
+  const guard: unknown = layout.guard;
+  if (guard !== undefined && guard !== null) gate.guard = guard;
+  // and its policy: what the app's layout says of the documents below it - a
+  // subtree with "frame-src": ["'none'"] - holds for a package mounted there
+  // with its own layouts, as its guard does
+  const csp = cspOf(layout, "a _layout.tsx above a package's mount: csp");
+  if (csp !== undefined) gate.csp = csp;
+  const loader = layout.loader as ((ctx: LoaderContext<RouteParamValues>) => unknown) | undefined;
+  if (loader) {
+    gate.loader = async (ctx) => {
+      const loaded = await loader(ctx);
+      return loaded instanceof Response ? loaded : {};
+    };
+  }
+  return gate as unknown as LayoutModule;
 }
 
 // The guards of a route, in the order they run: each layout's, outermost
@@ -844,18 +891,31 @@ export function filePathToPattern(file: string): string {
   return "/" + cleaned.replace(/^\//, "");
 }
 
-// How a slot's folder is spelled under pages/: pages/dashboard/@team/. The
-// one place that says it: the build, borgo routes, borgo doctor, the dev
-// client and every message ask here, so that another spelling is a change of
-// these two strings - and, for one in parentheses, of isRouteGroup below,
-// which would read it as a group
-export const SLOT_FOLDER = { before: "@", after: "" } as const;
-export const isSlotFolder = (folder: string): boolean => folder.startsWith(SLOT_FOLDER.before) && folder.endsWith(SLOT_FOLDER.after);
+// How a slot's folder is spelled under pages/: pages/dashboard/(@team)/. In
+// parentheses, as every folder that is no part of an address, and with an @
+// that says it is a slot and no group. A bare @team would be the spelling of
+// an address - /@luigi, a profile - so a folder that only starts with @ is a
+// folder like any other. The one place that says it: the build, borgo routes,
+// borgo doctor, the dev client and every message ask here - and isRouteGroup
+// below, for which a name that starts with @ is no group's.
+// Whatever stands between "(@" and ")" without a parenthesis of its own is a
+// slot's folder, a name that is no prop too - "(@)", "(@ side)": the build
+// refuses those by name (BORGO_E4005) instead of routing them as something else
+export const SLOT_FOLDER = { before: "(@", after: ")" } as const;
+export const isSlotFolder = (folder: string): boolean =>
+  folder.startsWith(SLOT_FOLDER.before) && folder.endsWith(SLOT_FOLDER.after) && !/[()]/.test(folder.slice(SLOT_FOLDER.before.length, -SLOT_FOLDER.after.length));
 export const slotFolderName = (folder: string): string => folder.slice(SLOT_FOLDER.before.length, folder.length - SLOT_FOLDER.after.length);
 export const slotFolder = (name: string): string => `${SLOT_FOLDER.before}${name}${SLOT_FOLDER.after}`;
 
-// a folder name that is a route group: parentheses around a name with none inside
-export const isRouteGroup = (folder: string): boolean => /^\([^()]+\)$/.test(folder);
+// The same folder written without its parentheses, as Next.js writes it:
+// @team. Here that is a segment of an address, and the build reads it as one;
+// it asks this only to say so where the folder holds what a slot alone holds.
+// The name it would have as a prop, or null
+export const unwrappedSlotName = (folder: string): string | null => /^@([A-Za-z_][A-Za-z0-9_]*)$/.exec(folder)?.[1] ?? null;
+
+// a folder name that is a route group: parentheses around a name with none
+// inside, which does not start with @ - that one is a slot
+export const isRouteGroup = (folder: string): boolean => /^\([^()]+\)$/.test(folder) && !isSlotFolder(folder);
 
 // the route groups a page file is in, outermost first
 export const routeGroups = (file: string): string[] => file.split("/").slice(0, -1).filter(isRouteGroup);
@@ -1050,7 +1110,7 @@ const noMessages: Translate = Object.assign((key: string) => key, { raw: () => u
 export function resolveHead(module: PageModule, props: Record<string, unknown>, context: Partial<Omit<HeadContext, "layouts">> = {}): Head {
   // the page's head is told the page's props, as its component is, and
   // beside them what the layouts loaded
-  const { page, layouts } = splitLayoutData(props);
+  const { page, layouts } = globalThis.__BORGO_SLOTS__ !== false ? splitLayoutData(props) : splitFrames(props);
   const head = typeof module.head === "function" ? module.head(page, { t: noMessages, ...context, layouts }) : module.head;
   return head ?? {};
 }

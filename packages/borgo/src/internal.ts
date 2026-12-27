@@ -285,22 +285,28 @@ export function registerImageRuntime(value: unknown): void {
     v.widths.every((w) => Number.isInteger(w) && w >= 16 && w <= 4096) &&
     Array.isArray(v.formats) &&
     v.formats.every((f) => f === "avif" || f === "webp");
+  (globalThis as ImageRuntimeHolder)[IMAGE_RUNTIME] = ok ? { widths: [...(v!.widths as number[])], formats: [...(v!.formats as ("avif" | "webp")[])] } : null;
+}
+
+// (2.0) the other sites of that same value, added to what registerImageRuntime
+// has just registered. A call of its own, made by the server and by the
+// generated entries of an app whose images.ts lists some: a page of an app
+// that lists none downloads nothing that reads a list
+export function registerImageRemote(value: unknown): void {
+  const held = imageRuntime();
   const listed = (value as { remote?: unknown } | null)?.remote;
-  const remote = Array.isArray(listed)
-    ? listed.filter(
-        (p): p is NonNullable<ImageRuntime["remote"]>[number] =>
-          !!p &&
-          typeof p === "object" &&
-          (p.protocol === "https" || p.protocol === "http") &&
-          typeof p.hostname === "string" &&
-          Number.isInteger(p.port) &&
-          typeof p.pathname === "string" &&
-          typeof p.query === "boolean",
-      )
-    : [];
-  (globalThis as ImageRuntimeHolder)[IMAGE_RUNTIME] = ok
-    ? { widths: [...(v!.widths as number[])], formats: [...(v!.formats as ("avif" | "webp")[])], ...(remote.length > 0 ? { remote } : {}) }
-    : null;
+  if (!held || !Array.isArray(listed)) return;
+  const remote = listed.filter(
+    (p): p is NonNullable<ImageRuntime["remote"]>[number] =>
+      !!p &&
+      typeof p === "object" &&
+      (p.protocol === "https" || p.protocol === "http") &&
+      typeof p.hostname === "string" &&
+      Number.isInteger(p.port) &&
+      typeof p.pathname === "string" &&
+      typeof p.query === "boolean",
+  );
+  if (remote.length > 0) (globalThis as ImageRuntimeHolder)[IMAGE_RUNTIME] = { ...held, remote };
 }
 
 export function imageRuntime(): ImageRuntime | null {

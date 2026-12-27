@@ -73,6 +73,27 @@ export type { FallbackFont, Font, FontCardSource, FontDeclaration, FontDisplay, 
 export { defineCsp } from "./csp";
 export type { Csp, CspDirective } from "./csp";
 export { defineCard } from "./card";
+// (2.0, provisional) packages.ts: the packages an app lists, and what each may add
+export { definePackage, definePackages } from "./packages";
+export type {
+  PackageChoice,
+  PackageChoices,
+  PackageAdminEntry,
+  PackageCommand,
+  PackageCollection,
+  PackageDevPanel,
+  PackageFeedItem,
+  PackageHeadContext,
+  PackageHeadTag,
+  PackageListContext,
+  PackageLlmsEntry,
+  PackagePages,
+  PackageBundlerPlugin,
+  PackageRecord,
+  PackageSitemapEntry,
+  PackageStyleContext,
+  Packages,
+} from "./packages";
 export { defineClient } from "./client-config";
 export type { ClientConfig, ClientPlugin } from "./client-config";
 export { defineTheme } from "./theme";
@@ -165,7 +186,7 @@ import {
 // what runs in the browser with no React at all is in client-api.ts, which
 // "borgo-framework/client" is made of: here it is the same code under the
 // same names
-export { CSRF_FIELD, CSRF_HEADER, apiFetch, csrfCookieValue, navigate, setTheme, subscribe } from "./client-api";
+export { CSRF_FIELD, CSRF_HEADER, apiFetch, csrfCookieValue, navigate, resubscribe, setTheme, subscribe } from "./client-api";
 export type { Channel, SubscribeOptions } from "./client-api";
 import { CSRF_FIELD, apiFetch, browserCsrfToken, navigate, setTheme } from "./client-api";
 
@@ -518,4 +539,47 @@ export function onClientError(handler: (error: unknown, info: unknown) => void) 
 //   onServerError((error, { request }) => report(error, request?.url));
 export function onServerError(handler: (error: unknown, context: { request?: Request }) => void) {
   setServerErrorHandler(handler);
+}
+
+export type PackagesAdminEntry = { package: string; label: string; href: string; role?: string };
+export type PackagesAdminProps = {
+  // the list the build writes from packages.ts: import { admin } from "../.borgo/admin.gen"
+  entries: readonly PackagesAdminEntry[];
+  // the roles the visitor holds, as the app knows them: an entry that asks
+  // for a role is drawn for a visitor who has it. Absent, only the entries
+  // that ask for none are drawn
+  roles?: string | readonly string[];
+  className?: string;
+  // the accessible name of the list
+  label?: string;
+};
+
+// The entries packages add to an admin, as a list of links: where the app
+// puts it is the app's - a sidebar, a menu, a page of its own. Each package
+// says a label, an address and, when it wants, the role the entry is for.
+//
+//   import { PackagesAdmin } from "borgo-framework";
+//   import { admin } from "../.borgo/admin.gen";
+//   <PackagesAdmin entries={admin} roles={user.roles} />
+//
+// Leaving an entry out hides a link and closes nothing: the page behind it
+// is closed by the guard of the layout above its address, which is the app's.
+// Nothing is drawn when no entry is left
+export function PackagesAdmin({ entries, roles, className, label = "Packages" }: PackagesAdminProps): import("react").ReactElement | null {
+  const runtime = csrfRuntime();
+  if (!runtime) throw new Error("<PackagesAdmin /> needs the react the app registers - run borgo build or borgo dev again");
+  const h = runtime.react.createElement;
+  const held = new Set(roles === undefined ? [] : typeof roles === "string" ? [roles] : roles);
+  // an address of the app alone: the list is generated, and still never trusted with another site's
+  const shown = entries.filter((entry) => (entry.role === undefined || held.has(entry.role)) && /^\/(?!\/)/.test(entry.href));
+  if (!shown.length) return null;
+  return h(
+    "nav",
+    { className, "aria-label": label, "data-borgo-packages-admin": "" },
+    h(
+      "ul",
+      null,
+      shown.map((entry) => h("li", { key: `${entry.package} ${entry.href}`, "data-package": entry.package }, h("a", { href: entry.href }, entry.label))),
+    ),
+  );
 }

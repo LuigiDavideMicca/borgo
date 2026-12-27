@@ -29,6 +29,20 @@ const compose = (b: Box, text: string) => {
 const BASE = ["services:", "  app:", "    build: .", "    ports:", '      - "3000:3000"'];
 
 describe("a file that holds secrets by its name", () => {
+  // (packages) the list of the app's packages and what the app accepts of them are
+  // files of the tree: a box that builds without packages.lock.json refuses the build
+  test("packages.ts and packages.lock.json travel with the tree, and the lock is no secret", () => {
+    const b = makeBox();
+    writeFileSync(join(b.app, "packages.ts"), 'import { definePackages } from "borgo-framework";\nexport default definePackages([]);\n');
+    writeFileSync(join(b.app, "packages.lock.json"), readFileSync(join(import.meta.dir, "../../../e2e/fixtures/packages/packages.lock.json")));
+    commitAll(b, "packages");
+    const tree = readTree(b.app);
+    expect(tree.files.map((f) => f.path)).toContain("packages.ts");
+    expect(tree.files.map((f) => f.path)).toContain("packages.lock.json");
+    expect(tree.skipped.map((f) => f.path).filter((path) => path.startsWith("packages"))).toEqual([]);
+    expect(tree.secrets).toEqual([]);
+  });
+
   test("the names tools keep sign-ins, keys and data under are never uploaded", () => {
     for (const p of [
       ".env", ".env.production", "config/.env", "prod.env", ".envrc", ".npmrc", "packages/x/.npmrc", ".netrc", "_netrc", ".git-credentials", ".pgpass", ".htpasswd",
@@ -137,6 +151,22 @@ describe.skipIf(!hasGit)("what travels", () => {
     symlinkSync("../app-evil/x", join(b.app, "leak"));
     commitAll(b, "leak");
     expect(() => readTree(b.app)).toThrow(/BORGO_E8010/);
+  });
+
+  // the test above cannot make its links on Windows; a junction can be made
+  // there without a privilege and is a link to lstat, so this one runs on
+  // every system (elsewhere "junction" is ignored and the link is a plain one)
+  test("a link reached through a folder that is itself a link is refused, on every system", () => {
+    const b = makeBox();
+    const root = resolve(b.app);
+    symlinkSync(join(root, "pages"), join(root, "alias"), "junction");
+    // the folder on the way to the target, the target itself, and the folder the link sits in
+    expect(() => checkLink(root, "via", "alias/index.tsx")).toThrow(/BORGO_E8010/);
+    expect(() => checkLink(root, "again", "alias")).toThrow(/BORGO_E8010/);
+    expect(() => checkLink(root, "alias/inner", "index.tsx")).toThrow(/BORGO_E8010/);
+    // and what is not there is still no refusal: a link to nothing names nothing
+    checkLink(root, "pages/gone.tsx", "nowhere/at-all.tsx");
+    checkLink(root, "nofolder/deep/link.tsx", "../../pages/index.tsx");
   });
 
   test("the containment is the folder with its separator, on every system", () => {

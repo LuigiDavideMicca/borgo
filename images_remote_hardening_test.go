@@ -559,13 +559,13 @@ func TestRemoteStaleIsForASiteThatIsDownAndForAWhile(t *testing.T) {
 			// kept, asked about again and again, and not for ever
 			for range 30 {
 				now = now.Add(remoteStaleFor + time.Second)
-				if now.Sub(time.Now()) > 2*time.Hour+remoteStaleMax {
+				if time.Until(now) > 2*time.Hour+remoteStaleMax {
 					break
 				}
 			}
 			now = time.Now().Add(2*time.Hour + remoteStaleMax + time.Hour)
 			if rec := getImage(f.ri, remoteQuery(src, 64)); rec.Code == 200 {
-				t.Fatalf("%v after the site last vouched for it, the picture is still shown", now.Sub(time.Now()).Round(time.Hour))
+				t.Fatalf("%v after the site last vouched for it, the picture is still shown", time.Until(now).Round(time.Hour))
 			}
 		})
 	}
@@ -699,8 +699,8 @@ func TestRemoteAddressesOfTheReviewAreNeverFetchedFrom(t *testing.T) {
 		"::5db8:d822",     // any ipv4-compatible address at all
 		"::ffff:0:7f00:1", // ipv4-translated
 		"::ffff:0:a9fe:a9fe",
-		"5f00::1",       // segment routing
-		"3fff::1",       // documentation
+		"5f00::1", // segment routing
+		"3fff::1", // documentation
 		"3fff:fff::1",
 		"::ffff:168.63.129.16",
 	} {

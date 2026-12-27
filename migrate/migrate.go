@@ -89,6 +89,9 @@ type Migrator struct {
 	Lock int64
 	// told what is applied and what is waited for; nothing when nil
 	Logf func(format string, args ...any)
+	// the migrations of the packages the app mounts, applied after the
+	// app's own and recorded as <name>/<file>: borgo.PackageMigrations()
+	Sources []Source
 }
 
 // New is a Migrator of the files at the root of fsys, for db.
@@ -141,6 +144,12 @@ type file struct {
 	// another file of the same number: refused, unless both were applied
 	// by a runner that took them (refuse)
 	shares string
+	// the package it is a file of, "" for the app's own. A package's file
+	// always carries its statements: the ones that were checked are the ones
+	// that are sent (send)
+	source string
+	// a package's file as it was read, for the digest of what is about to run
+	raw []byte
 }
 
 type record struct {
@@ -177,11 +186,11 @@ func checkDialect(d Dialect) error {
 	return nil
 }
 
-func (m *Migrator) files() ([]file, error) { return readFiles(m.FS, m.Dialect) }
-
 // readFiles reads fsys: every migration, in order, read and checked, before
-// anything is sent to the database
-func readFiles(fsys fs.FS, dialect Dialect) ([]file, error) {
+// anything is sent to the database. The files of a package (pkg) are only
+// read here, once: what they hold is judged by the grammar of a package's
+// migrations and by nothing else
+func readFiles(fsys fs.FS, dialect Dialect, pkg bool) ([]file, error) {
 	entries, err := fs.ReadDir(fsys, ".")
 	if err != nil {
 		return nil, fmt.Errorf("migrate: %w", err)
@@ -217,8 +226,10 @@ func readFiles(fsys fs.FS, dialect Dialect) ([]file, error) {
 		if err != nil {
 			return nil, fmt.Errorf("migrate: %w", err)
 		}
-		f, err := read(dialect, name, number, raw)
-		if err != nil {
+		var f file
+		if pkg {
+			f = file{name: name, number: number, body: strings.TrimPrefix(string(raw), bom), sum: Checksum(raw), raw: raw}
+		} else if f, err = read(dialect, name, number, raw); err != nil {
 			return nil, err
 		}
 		if shared {
@@ -327,10 +338,10 @@ func (m *Migrator) Status(ctx context.Context) ([]Migration, error) {
 			return nil, err
 		}
 	}
-	return status(files, applied), nil
+	return status(files, applied, m.mounted), nil
 }
 
-func status(files []file, applied map[string]record) []Migration {
+func status(files []file, applied map[string]record, mounted func(string) bool) []Migration {
 	var out []Migration
 	have := map[string]bool{}
 	for _, f := range files {
@@ -357,7 +368,11 @@ func status(files []file, applied map[string]record) []Migration {
 	}
 	sort.Strings(missing)
 	for _, name := range missing {
-		out = append(out, Migration{Name: name, State: Missing, AppliedAt: applied[name].at})
+		state := Missing
+		if !mounted(name) {
+			state = Removed
+		}
+		out = append(out, Migration{Name: name, State: state, AppliedAt: applied[name].at})
 	}
 	return out
 }
@@ -398,7 +413,7 @@ func (m *Migrator) up(ctx context.Context, dry bool) ([]string, error) {
 				return nil, err
 			}
 		}
-		if err := refuse(files, applied); err != nil {
+		if err := refuse(files, applied, m.mounted); err != nil {
 			return nil, err
 		}
 		var pending []string
@@ -424,7 +439,7 @@ func (m *Migrator) up(ctx context.Context, dry bool) ([]string, error) {
 
 // refuse is every refusal that needs the table: what changed and what is
 // missing
-func refuse(files []file, applied map[string]record) error {
+func refuse(files []file, applied map[string]record, mounted func(string) bool) error {
 	have := map[string]bool{}
 	for _, f := range files {
 		have[f.name] = true
@@ -444,7 +459,9 @@ func refuse(files []file, applied map[string]record) error {
 	}
 	var ahead []string
 	for name := range applied {
-		if !have[name] {
+		// what a package no longer mounted left is no newer build's: its
+		// records and its tables stay
+		if !have[name] && mounted(name) {
 			ahead = append(ahead, name)
 		}
 	}
@@ -463,6 +480,7 @@ func LockKey(table string) int64 {
 }
 
 type querier interface {
+	PrepareContext(ctx context.Context, query string) (*sql.Stmt, error)
 	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
 	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
 	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
@@ -512,7 +530,7 @@ func (m *Migrator) upPostgres(ctx context.Context, conn *sql.Conn, files []file)
 	if err != nil {
 		return nil, err
 	}
-	if err := refuse(files, applied); err != nil {
+	if err := refuse(files, applied, m.mounted); err != nil {
 		return nil, err
 	}
 	var done []string
@@ -546,7 +564,7 @@ func (m *Migrator) runInTransaction(ctx context.Context, conn *sql.Conn, layout 
 		return fmt.Errorf("migrate: %s: %w", f.name, err)
 	}
 	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, f.body); err != nil {
+	if err := send(ctx, tx, f); err != nil {
 		return fmt.Errorf("migrate: %s: %w", f.name, err)
 	}
 	if err := m.record(ctx, tx, layout, f); err != nil {
@@ -565,11 +583,51 @@ func (m *Migrator) runInTransaction(ctx context.Context, conn *sql.Conn, layout 
 // CONCURRENTLY that failed stays behind, invalid
 func (m *Migrator) runOutside(ctx context.Context, conn *sql.Conn, layout layout, f file) error {
 	for _, s := range f.statements {
-		if _, err := conn.ExecContext(ctx, s.text); err != nil {
+		var err error
+		if f.source != "" {
+			err = sendOne(ctx, conn, s.text)
+		} else {
+			_, err = conn.ExecContext(ctx, s.text)
+		}
+		if err != nil {
 			return fmt.Errorf("migrate: %s, outside a transaction, at %q: %w", f.name, shorten(s.text), err)
 		}
 	}
 	return m.record(ctx, conn, layout, f)
+}
+
+// send runs a file in the transaction its caller holds. The app's own file
+// is sent whole, as it is written. A package's is sent as the statements the
+// check read (owned), one at a time: sent whole, the statements that ran were
+// the ones the database's reader found in the text, and wherever the two
+// readers parted - a quote or a comment one of them ended sooner - a
+// statement nobody had checked ran.
+func send(ctx context.Context, ex querier, f file) error {
+	if f.source == "" {
+		_, err := ex.ExecContext(ctx, f.body)
+		return err
+	}
+	for _, s := range f.statements {
+		if err := sendOne(ctx, ex, s.text); err != nil {
+			return fmt.Errorf("at %q: %w", shorten(s.text), err)
+		}
+	}
+	return nil
+}
+
+// sendOne runs one statement of a package's file, prepared first: postgres
+// refuses to prepare a text that holds two commands, so a text the check
+// read as one statement and the database reads as two is an error there,
+// not a second statement. (A sqlite driver may stop at the first statement
+// or run them all; there the reader's own cut is the whole of the barrier.)
+func sendOne(ctx context.Context, ex querier, text string) error {
+	stmt, err := ex.PrepareContext(ctx, text)
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+	_, err = stmt.ExecContext(ctx)
+	return err
 }
 
 func shorten(s string) string {
@@ -655,7 +713,7 @@ func (m *Migrator) upSQLite(ctx context.Context, conn *sql.Conn, files []file) (
 		if err != nil {
 			return err
 		}
-		return refuse(files, applied)
+		return refuse(files, applied, m.mounted)
 	})
 	if err != nil {
 		return nil, err
@@ -691,7 +749,7 @@ func (m *Migrator) upSQLite(ctx context.Context, conn *sql.Conn, files []file) (
 					}
 					return nil
 				}
-				if _, err := conn.ExecContext(ctx, f.body); err != nil {
+				if err := send(ctx, conn, f); err != nil {
 					return fmt.Errorf("migrate: %s: %w", f.name, err)
 				}
 				if keys == 1 {
@@ -884,7 +942,7 @@ func Names(fsys fs.FS, dialect Dialect) ([]string, error) {
 	if err := checkDialect(dialect); err != nil {
 		return nil, err
 	}
-	files, err := readFiles(fsys, dialect)
+	files, err := readFiles(fsys, dialect, false)
 	if err != nil {
 		return nil, err
 	}
@@ -896,4 +954,36 @@ func Names(fsys fs.FS, dialect Dialect) ([]string, error) {
 		names = append(names, f.name)
 	}
 	return names, nil
+}
+
+// Digest is what a build and a boot say of the migrations in fsys, to be
+// compared: sha256 over each file's name, a line feed, its text and a NUL,
+// in the order the files are applied. Line ends are read as git stores them,
+// so that a checkout on Windows and one on Linux say the same. The build
+// writes it into packages.lock.json and into the generated list of what the
+// app mounts; the boot computes it again over the fs.FS the package handed
+// to its Mounter - and the migrator computes it once more over the bytes it
+// has read and is about to run (Source.Digest), which is the comparison that
+// counts: the one made before anything is sent.
+func Digest(fsys fs.FS) (string, error) {
+	files, err := readFiles(fsys, SQLite, true)
+	if err != nil {
+		return "", err
+	}
+	if err := sharedNumber(files); err != nil {
+		return "", err
+	}
+	return digestOf(files), nil
+}
+
+// digestOf is Digest of files that were read: of those bytes, not of a
+// second reading of where they came from
+func digestOf(files []file) string {
+	h := sha256.New()
+	for _, f := range files {
+		h.Write([]byte(f.name + "\n"))
+		h.Write(bytes.ReplaceAll(f.raw, []byte("\r\n"), []byte("\n")))
+		h.Write([]byte{0})
+	}
+	return "sha256:" + hex.EncodeToString(h.Sum(nil))
 }

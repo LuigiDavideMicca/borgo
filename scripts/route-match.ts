@@ -1,13 +1,17 @@
 // The render service's route table, walked (matchRoute) and compiled
 // (compileRoutes): the time of one lookup at 20, 200 and 2,000 routes.
 //
-//   bun bench/tools/route-match.ts
+//   bun scripts/route-match.ts
+//
+// Here and not under bench/: it imports the router as it is written, and
+// bench/ is a program of its own, without the DOM types the framework's
+// sources are checked with - `bun run typecheck` in bench/ failed on it.
 //
 // A micro-benchmark: 9 rounds of each, the median said. The table is seven
 // static pages in ten, a quarter with a [param], the rest catch-alls, in the
 // build's order; the addresses are one per route, spread over the table, and
 // one in ten that no page answers.
-import { compareRoutes, compileRoutes, matchRoute } from "../../packages/borgo/src/router";
+import { compareRoutes, compileRoutes, matchRoute } from "../packages/borgo/src/router";
 
 function table(size: number) {
   const patterns: string[] = [];

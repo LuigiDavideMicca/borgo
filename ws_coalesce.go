@@ -54,6 +54,8 @@ func Coalesce(window func(topic, event string) time.Duration) {
 	if !coalesceWindow.CompareAndSwap(nil, &window) {
 		panic("borgo.Coalesce: a window is already registered; decide every event inside one")
 	}
+	// which events are merged or held back, for every socket (owners.go)
+	recordOwner("coalescing window", "Coalesce", "")
 }
 
 func windowOf(topic, event string) time.Duration {

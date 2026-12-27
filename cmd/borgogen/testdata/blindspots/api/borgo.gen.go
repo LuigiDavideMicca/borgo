@@ -4,6 +4,7 @@ package api
 import "github.com/LuigiDavideMicca/borgo"
 
 func init() {
+	borgo.ExpectMounted("github.com/LuigiDavideMicca/borgo")
 	borgo.Handle("GET /api/closure", closure)
 	borgo.Handle("GET /api/converted", converted)
 	borgo.Handle("GET /api/dynamic", dynamic)

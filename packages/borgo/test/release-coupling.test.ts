@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { compileCss } from "../src/build";
 
 const repo = join(import.meta.dir, "../../..");
@@ -37,7 +38,7 @@ describe("caretReaches", () => {
   });
 });
 
-// `borgo build --tailwind` drives the postcss plugin, not @tailwindcss/cli:
+// The tailwind package of packages.ts drives the postcss plugin, not @tailwindcss/cli:
 // the cli drags in @parcel/watcher, whose postinstall compiles a native watcher
 // from source, and the first thing a new user sees is `Blocked 1 postinstall`.
 // The scaffolder installs @tailwindcss/postcss + postcss and deliberately does
@@ -54,6 +55,9 @@ describe("the tailwind path and the version that ships it", () => {
     process.env.BORGO_TAILWIND = "1";
     try {
       writeFileSync(join(dir, "style.css"), '@import "tailwindcss";');
+      // Tailwind is the package the app lists (2.0): this tree's own, by path
+      const src = (file: string) => JSON.stringify(pathToFileURL(join(import.meta.dir, "../src", file)).href);
+      writeFileSync(join(dir, "packages.ts"), `import { definePackages } from ${src("index.ts")};\nimport tailwind from ${src("tailwind.ts")};\nexport default definePackages([tailwind()]);\n`);
       // nothing installed here: no @tailwindcss/postcss, no postcss, no cli
       await expect(compileCss(false)).rejects.toThrow("@tailwindcss/postcss");
     } finally {

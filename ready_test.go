@@ -1,7 +1,6 @@
 package borgo
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -18,6 +17,7 @@ import (
 // the registry and the drain flag are process state: each test starts clean
 func cleanReadiness(t *testing.T) {
 	t.Helper()
+	openRegistries(t)
 	reset := func() {
 		readiness.mu.Lock()
 		readiness.checks, readiness.failing = nil, nil
@@ -184,7 +184,7 @@ func captureLog(t *testing.T, f func()) string {
 	t.Helper()
 	captureLogMu.Lock()
 	defer captureLogMu.Unlock()
-	var buf bytes.Buffer
+	var buf syncBuffer
 	before := log.Writer()
 	log.SetOutput(&buf)
 	defer log.SetOutput(before)

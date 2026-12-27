@@ -13,7 +13,7 @@ import { join } from "node:path";
 // Copied into examples/tasks, where borgo-framework and react resolve (as server-pages.e2e.ts does).
 const repo = process.cwd();
 const cli = join(repo, "packages", "borgo", "src", "cli.ts");
-const port = Number(process.env.BORGO_E2E_BOUNDARIES_APP_PORT ?? "3485");
+const port = Number(process.env.BORGO_E2E_BOUNDARIES_APP_PORT ?? "3505");
 const base = `http://127.0.0.1:${port}`;
 let dir = "";
 const servers: ChildProcess[] = [];

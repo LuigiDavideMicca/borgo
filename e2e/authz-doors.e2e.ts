@@ -3,7 +3,19 @@ import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { AREAS, CLOSED_BY, FROM_OUTSIDE, OWN, SECRET, SPELLED, appFiles, type Area } from "../packages/borgo/test/fixtures/doors-app";
+import {
+  AREAS,
+  CLOSED_BY,
+  FROM_OUTSIDE,
+  OWN,
+  PACKAGE_CLOSED_BY,
+  PACKAGE_DOORS,
+  SECRET,
+  SPELLED,
+  appFilesWithPackages,
+  type Area,
+  type PackageDoor,
+} from "../packages/borgo/test/fixtures/doors-app";
 
 // Every door of an app, asked through the Go front by a visitor who may not
 // come in. packages/borgo/test/authz-doors.test.ts asks the render service
@@ -36,12 +48,14 @@ test.beforeAll(async () => {
   dir = mkdtempSync(join(repo, "examples", "tasks", "borgo-authz-"));
   log = join(dir, "doors.log");
   cpSync(join(repo, "e2e", "fixtures", "authz-doors"), dir, { recursive: true });
-  for (const [file, text] of Object.entries(appFiles())) {
+  for (const [file, text] of Object.entries(appFilesWithPackages())) {
     mkdirSync(dirname(join(dir, file)), { recursive: true });
     writeFileSync(join(dir, file), text);
   }
   copyFileSync(join(repo, "go.sum"), join(dir, "go.sum"));
   run(["go", "mod", "tidy"], dir);
+  // the app lists packages, mounted inside its closed subtrees: what it takes of them
+  run(["bun", cli, "packages", "accept"], dir);
   run(["bun", cli, "build"], dir);
   const out = openSync(join(tmpdir(), "borgo-authz-doors-e2e.log"), "a");
   server = spawn("bun", [cli, "start"], {
@@ -68,8 +82,9 @@ test.afterAll(async () => {
   if (dir) rmSync(dir, { recursive: true, force: true });
 });
 
-// 5 subtrees through the front, and the requests of the four tests after them
-const ASKED = 481;
+// 5 subtrees through the front, the requests of the four tests after them,
+// and the 12 packages mounted inside closed subtrees: 1 + 22 + 4 each
+const ASKED = 481 + PACKAGE_DOORS.length * (1 + 22 + 4);
 
 const lines = () => (existsSync(log) ? readFileSync(log, "utf8").split("\n").filter(Boolean) : []);
 let asked = 0;
@@ -164,7 +179,7 @@ for (const area of AREAS) {
       const card = await closed("card", path, area);
       expect([path, card.status === 200 && card.type === "image/png"]).toEqual([path, false]);
     }
-    for (const path of [`/${area}/none/such`, `${page}/more`, `/${area}/@side`, `/${area}/@modal/(..)open/1`]) await closed("no page", path, area);
+    for (const path of [`/${area}/none/such`, `${page}/more`, `/${area}/(@side)`, `/${area}/(@modal)/(..)open/1`]) await closed("no page", path, area);
   });
 
   test(`behind ${CLOSED_BY[area]}: an intercepted navigation into it and out of it`, async () => {
@@ -248,6 +263,59 @@ test("in a browser: a link to a closed page ends at the sign-in, and the page is
   await expect(page.locator('[role="dialog"]')).toContainText(`${SECRET} of g.page`);
   await expect(page).toHaveURL(/\/g\/7$/);
   await expect(page.locator("h1")).toHaveText("pub");
+});
+
+// --- packages mounted inside the closed subtrees ---------------------------------------
+//
+// Under each way of closing a subtree - and under a guard of a layout in a
+// route group - one package inside the app's layout and one with a layout of
+// its own. Through the front: api/middleware.go and the page cache included
+
+const packageBehind = (door: PackageDoor) => (line: string) => line.startsWith(`${door.id}.`) && !(door.area === "kl" && line !== `${door.id}.action`);
+async function packageClosed(what: string, door: PackageDoor, path: string, init: Ask = {}) {
+  const answer = await ask(path, init);
+  const at = { door: what, package: door.id, path };
+  expect({ ...at, ran: answer.ran.filter(packageBehind(door)) }).toEqual({ ...at, ran: [] });
+  expect({ ...at, leaked: answer.body.includes(SECRET) || answer.head.includes(SECRET) }).toEqual({ ...at, leaked: false });
+  return answer;
+}
+
+test("with the cookie, a package's page behind each door is shown", async () => {
+  for (const door of PACKAGE_DOORS) {
+    const document = await ask(`${door.mount}/7`, { cookie: true });
+    expect([door.id, document.status, document.body.includes(`${SECRET} of ${door.id}.page`)]).toEqual([door.id, 200, true]);
+  }
+});
+
+for (const door of PACKAGE_DOORS) {
+  test(`a package ${door.mode === "a" ? "inside the app's layout" : "with a layout of its own"}, behind ${PACKAGE_CLOSED_BY[door.area]}: every door`, async () => {
+    const page = `${door.mount}/7`;
+    for (const path of [page, door.mount, `${door.mount}/kept`, `${door.mount}/frozen`]) {
+      const document = await packageClosed("document", door, path);
+      expect([path, document.status === 200 && document.body.includes("<h1>")]).toEqual([path, false]);
+      await packageClosed("HEAD", door, path, { method: "HEAD" });
+      await packageClosed("props", door, `${path}?__borgo=props`);
+      await packageClosed("props ahead", door, `${path}?__borgo=props`, { headers: { "X-Borgo-Prefetch": "1" } });
+    }
+    const form = () => new URLSearchParams({ name: "x" });
+    await packageClosed("action", door, page, { method: "POST", body: form() });
+    await packageClosed("action, same origin", door, page, { method: "POST", body: form(), headers: { Origin: base, "Sec-Fetch-Site": "same-origin" } });
+    const card = await packageClosed("card", door, `/og${door.mount}/7.png`);
+    expect([door.id, card.status === 200 && card.type === "image/png"]).toEqual([door.id, false]);
+    await packageClosed("no page", door, `${door.mount}/none/such`);
+    for (const from of ["/pub", door.mount]) await packageClosed("intercepted into", door, `${page}?__borgo=props&__borgo_from=${encodeURIComponent(from)}`);
+  });
+}
+
+test("a kept page of a package, shown to who may see it, is never the copy answered to who may not", async () => {
+  for (const door of PACKAGE_DOORS) {
+    for (let i = 0; i < 2; i++) {
+      const shown = await ask(`${door.mount}/kept`, { cookie: true });
+      expect([door.id, shown.status, shown.body.includes(`${SECRET} of ${door.id}.kept`)]).toEqual([door.id, 200, true]);
+    }
+    await packageClosed("kept page", door, `${door.mount}/kept`);
+    await packageClosed("kept page, props", door, `${door.mount}/kept?__borgo=props`);
+  }
 });
 
 test("the matrix was asked whole", () => {

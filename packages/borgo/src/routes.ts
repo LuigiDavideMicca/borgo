@@ -16,6 +16,7 @@
 // --json prints the report below and nothing else on stdout. Its shape is
 // documented in docs/dev-experience.md and carries a version: keys are added
 // without moving it, and a key that changes meaning or goes moves it.
+import { terminalSafe } from "./packages-conventions";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -26,6 +27,7 @@ import { isrPolicyTable } from "./isr";
 import { resolvePageMiddleware } from "./page-middleware";
 import { slotFolder, type HydrateMode, type Route } from "./router";
 import type { AssetNames } from "./util";
+import { packagesData, type PackageReport } from "./packages-report";
 
 export const ROUTES_VERSION = 1;
 
@@ -56,6 +58,9 @@ export type PageRow = {
   path: string;
   // from the app's root: pages/tasks/[id].tsx
   file: string;
+  // (packages) the package that mounts the page, for one that is not the app's
+  // own; `file` is then the page's file inside the package's folder of pages
+  package?: string;
   // "ssr": rendered for each request. "isr": kept by the front and rendered
   // again when `revalidate` says
   mode: "ssr" | "isr";
@@ -88,6 +93,12 @@ export type ApiRow = {
   path: string;
   // package.Name of the Go function, "" for a closure
   handler: string;
+  // (packages) the package whose Mount registered the route, for one that is not the app's own
+  package?: string;
+  // the import path of the Go package whose code registers the route, as
+  // borgogen read it: the app's own api package, or a mounted package. The
+  // boot refuses a registration by anything else (BORGO_E9067)
+  owner?: string;
   // where the handler is written, from the app root: what an editor opens
   source?: { file: string; line: number };
   doc?: string;
@@ -114,6 +125,9 @@ export type RoutesReport = {
   // null: no .borgo/api-routes.json, or one written in a shape this borgo does not know
   api: ApiRow[] | null;
   clientEntries: ClientEntryRow[];
+  // (2.0) what each package adds, as the build on record wrote it down: the
+  // pages above say their package by their file, this says the rest
+  packages: PackageReport[];
   middleware: {
     // matcher null: the file has none, and covers every address
     pages: { file: "middleware.ts"; matcher: string[] | null } | null;
@@ -123,6 +137,7 @@ export type RoutesReport = {
 };
 
 export type RoutesInput = {
+  packages?: readonly PackageReport[];
   routes: Route[];
   notFound: Route | null;
   // the module of middleware.ts, or null
@@ -133,6 +148,8 @@ export type RoutesInput = {
   slotFiles?: Record<string, Array<Record<string, string>>>;
   // page file -> the interceptors of the layouts above it (2.0); absent without one
   interceptFiles?: Record<string, Array<{ layout: number; slot: string; file: string; target: string }>>;
+  // (packages) the files of the pages packages mount: which package, and the file inside it
+  packageFiles?: Record<string, { package: string; file: string }>;
   // i18n.ts with localePrefix "never": a page keeps a copy only per language
   localePrefixNever: boolean;
   // .borgo/api-routes.json, parsed, or null
@@ -185,8 +202,6 @@ function shipped(names: readonly string[], size: RoutesInput["size"]): Ships["js
   return { bytes: files.reduce((n, f) => n + f.bytes, 0), gzip: files.reduce((n, f) => n + f.gzip, 0), files };
 }
 
-const pageFile = (file: string) => `pages/${file}`;
-
 // the limit of a route as .borgo/api-routes.json records it, when it is one
 const limitOf = (raw: unknown): { limit?: NonNullable<ApiRow["limit"]> } => {
   if (!raw || typeof raw !== "object") return {};
@@ -213,6 +228,11 @@ const limitText = (limit: ApiRow["limit"]): string => {
 export function routeTable(input: RoutesInput): RoutesReport {
   const pageMw = resolvePageMiddleware(input.pageMiddleware ?? null);
   const goCover = readGoCover(input.goCover);
+  // a file of a package is named by the package and its own path in it
+  const pageFile = (file: string) => {
+    const mounted = input.packageFiles?.[file];
+    return mounted ? `${mounted.package}: ${mounted.file}` : `pages/${file}`;
+  };
   const layoutsOf = (file: string) => (input.layoutFiles?.[file] ?? []).map(pageFile);
 
   // the same table the render service hands the front, with what it would
@@ -261,9 +281,11 @@ export function routeTable(input: RoutesInput): RoutesReport {
     const goGuarded = guards.some((gd) => gd.file === "api/middleware.go");
     const reason = skipped.get(route.pattern) ?? (goGuarded ? "guarded by api/middleware.go - a static host would serve the file without running it" : undefined);
     const lang = (route as { i18n?: { lang?: unknown } }).i18n?.lang;
+    const mountedBy = input.packageFiles?.[route.file];
     return {
       path: route.pattern,
-      file: pageFile(route.file),
+      file: mountedBy ? mountedBy.file : pageFile(route.file),
+      ...(mountedBy ? { package: mountedBy.package } : {}),
       mode: policy.seconds === null ? "ssr" : "isr",
       ...(policy.seconds !== null ? { revalidate: policy.seconds, tags: policy.tags } : {}),
       hydrate: route.module.hydrate ?? true,
@@ -302,6 +324,8 @@ export function routeTable(input: RoutesInput): RoutesReport {
         method: String(r.method ?? ""),
         path,
         handler: String(r.handler ?? ""),
+        ...(typeof r.package === "string" && r.package ? { package: r.package } : {}),
+        ...(typeof r.owner === "string" && r.owner ? { owner: r.owner } : {}),
         ...(typeof r.file === "string" && r.file && typeof r.line === "number" ? { source: { file: r.file, line: r.line } } : {}),
         ...limitOf(r.limit),
         ...(typeof r.doc === "string" && r.doc ? { doc: r.doc } : {}),
@@ -333,6 +357,7 @@ export function routeTable(input: RoutesInput): RoutesReport {
       : null,
     api,
     clientEntries,
+    packages: [...(input.packages ?? [])],
     middleware: {
       pages: pageMw ? { file: "middleware.ts", matcher: Array.isArray(matcher) ? (matcher as string[]) : null } : null,
       api: goCover ? { file: "api/middleware.go", matcher: goCover.matcher, ...(goCover.unread ? { unread: true as const } : {}) } : null,
@@ -353,7 +378,9 @@ const guardText = (guards: RouteGuard[]) =>
     ? guards.map((gd) => (gd.export ? `${gd.file} ${gd.export}` : `${gd.file} ${gd.matcher === null ? "[every address]" : `[${gd.matcher}]`}`)).join(", ")
     : "-";
 
-// the slots of a layout for a page, after the layout's file: (@activity: default.tsx)
+// the slots of a layout for a page, after the layout's file, each as its file
+// from the layout's folder: [(@activity)/default.tsx]. In brackets: the
+// folder's own parentheses inside a pair of parentheses read as nothing
 function slotsText(page: PageRow, layout: string): string {
   const own = (page.slots ?? []).filter((slot) => slot.layout === layout);
   if (!own.length) return "";
@@ -364,7 +391,7 @@ function slotsText(page: PageRow, layout: string): string {
     const files = (page.intercepts ?? []).filter((one) => one.layout === layout && one.slot === name).map((one) => inSlot(name, one.file).replace(/^\(\.+\)+/, ""));
     return files.length ? `, over it: ${files.join(" ")}` : "";
   };
-  return ` (${own.map((slot) => `${slotFolder(slot.name)}: ${inSlot(slot.name, slot.file)}${over(slot.name)}`).join(", ")})`;
+  return ` [${own.map((slot) => `${slotFolder(slot.name)}/${inSlot(slot.name, slot.file)}${over(slot.name)}`).join(", ")}]`;
 }
 
 export function pageMode(page: PageRow): string {
@@ -382,7 +409,7 @@ export function formatRoutes(report: RoutesReport, dim: (s: string) => string = 
         ["ADDRESS", "FILE", "MODE", "LAYOUTS", "GUARDS", "CLIENT JS"].map(dim),
         ...report.pages.map((p) => [
           p.path,
-          p.file,
+          p.package ? `${p.package}: ${p.file}` : p.file,
           pageMode(p),
           p.layouts.map((layout) => layout + slotsText(p, layout)).join(" > ") || "-",
           guardText(p.guards),
@@ -402,11 +429,13 @@ export function formatRoutes(report: RoutesReport, dim: (s: string) => string = 
     if (report.api.length) {
       lines.push(
         ...table([
-          ["METHOD", "ADDRESS", "HANDLER", "SOURCE", "SESSION", "LIMIT", "GUARDS"].map(dim),
+          ["METHOD", "ADDRESS", "HANDLER", "OWNER", "SOURCE", "SESSION", "LIMIT", "GUARDS"].map(dim),
           ...report.api.map((r) => [
             r.method,
             r.path,
-            r.handler || "(closure)",
+            (r.package ? `${r.package}: ` : "") + (r.handler || "(closure)"),
+            // who registers it: the app, or the Go package of a mounted package by its import path
+            r.package ? terminalSafe(r.owner ?? `package ${r.package}`, 120) : "app",
             r.source ? `${r.source.file}:${r.source.line}` : "-",
             `session ${r.session}`,
             limitText(r.limit),
@@ -483,6 +512,7 @@ export async function routesCommand(argv: readonly string[], dir = process.cwd()
     layoutFiles?: Record<string, string[]>;
     slotFiles?: Record<string, Array<Record<string, string>>>;
     interceptFiles?: Record<string, Array<{ layout: number; slot: string; file: string; target: string }>>;
+    packageFiles?: Record<string, { package: string; file: string }>;
     i18n?: { localePrefix?: string };
   };
   try {
@@ -526,12 +556,14 @@ export async function routesCommand(argv: readonly string[], dir = process.cwd()
       layoutFiles: manifest.layoutFiles,
       slotFiles: manifest.slotFiles,
       interceptFiles: manifest.interceptFiles,
+      packageFiles: manifest.packageFiles,
       localePrefixNever: manifest.i18n?.localePrefix === "never",
       apiRoutes,
       goCover: read(".borgo/middleware.json"),
       preloads: readModulePreloads(),
       assetNames: readAssetNames(),
       clientEntries: readBuildClientEntries(),
+      packages: packagesData(),
       buildMode: readBuildMode().mode,
       size,
     });

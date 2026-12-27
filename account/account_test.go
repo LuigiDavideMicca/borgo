@@ -474,6 +474,75 @@ func TestResendIsForWhoIsSignedInAndIsLimited(t *testing.T) {
 	}
 }
 
+// Two letters for one account, asked for at once, with a mail server that
+// holds the first until the second has reached it - or, when the second waits
+// its turn as it must, for a moment: whichever letter leaves last carries the
+// link that works, and the other one's is over.
+func TestOfTwoLettersAtOnceTheLastToLeaveHasTheLinkThatWorks(t *testing.T) {
+	ctx := context.Background()
+	slowFirst := func(w *world) {
+		var calls atomic.Int32
+		second := make(chan struct{})
+		w.out.Fail = func(mail.Message) error {
+			switch calls.Add(1) {
+			case 1:
+				select {
+				case <-second:
+				case <-time.After(300 * time.Millisecond):
+				}
+			case 2:
+				close(second)
+			}
+			return nil
+		}
+	}
+	twice := func(send func() error) {
+		t.Helper()
+		var wg sync.WaitGroup
+		errs := make([]error, 2)
+		for i := range errs {
+			wg.Add(1)
+			go func() { defer wg.Done(); errs[i] = send() }()
+		}
+		wg.Wait()
+		for _, err := range errs {
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	t.Run("confirmation", func(t *testing.T) {
+		w := newWorld(t)
+		slowFirst(w)
+		twice(func() error { return w.verify.Send(ctx, "user-1", "ada@example.org") })
+		sent := w.out.Sent()
+		if len(sent) != 2 {
+			t.Fatalf("%d letters", len(sent))
+		}
+		if _, _, err := w.verify.Confirm(ctx, tokenIn(t, sent[0], "https://app.example/confirm")); !errors.Is(err, ErrToken) {
+			t.Fatalf("the first letter's link: %v", err)
+		}
+		if _, _, err := w.verify.Confirm(ctx, tokenIn(t, sent[1], "https://app.example/confirm")); err != nil {
+			t.Fatalf("the last letter's link: %v", err)
+		}
+	})
+	t.Run("reset", func(t *testing.T) {
+		w := newWorld(t)
+		slowFirst(w)
+		twice(func() error { return w.reset.Request(ctx, "ada@example.org") })
+		sent := w.out.Sent()
+		if len(sent) != 2 {
+			t.Fatalf("%d letters", len(sent))
+		}
+		if _, err := w.reset.Complete(ctx, tokenIn(t, sent[0], "https://app.example/reset"), "a new long password"); !errors.Is(err, ErrToken) {
+			t.Fatalf("the first letter's link: %v", err)
+		}
+		if _, err := w.reset.Complete(ctx, tokenIn(t, sent[1], "https://app.example/reset"), "a new long password"); err != nil {
+			t.Fatalf("the last letter's link: %v", err)
+		}
+	})
+}
+
 func TestWhatIsNotSetIsSaidAtBoot(t *testing.T) {
 	w := newWorld(t)
 	if err := w.reset.Usable(); err != nil {

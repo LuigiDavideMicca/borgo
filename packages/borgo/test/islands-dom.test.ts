@@ -25,6 +25,7 @@ const toggles = renderToString(withTheme(h(React.Fragment, null, h(Island, { nam
 let arrive: () => void = () => {};
 let hydrateRoot: typeof import("react-dom/client").hydrateRoot;
 let mountIslands: typeof import("../src/runtime").mountIslands;
+const mounted: Array<ReturnType<typeof import("react-dom/client").hydrateRoot>> = [];
 
 beforeAll(async () => {
   GlobalRegistrator.register({ url: "https://app.test/" });
@@ -36,11 +37,22 @@ beforeAll(async () => {
     observe() {}
     disconnect() {}
   };
-  ({ hydrateRoot } = await import("react-dom/client"));
+  const real = (await import("react-dom/client")).hydrateRoot;
+  hydrateRoot = ((...args: Parameters<typeof real>) => {
+    const root = real(...args);
+    mounted.push(root);
+    return root;
+  }) as typeof real;
   ({ mountIslands } = await import("../src/runtime"));
 });
 
 afterAll(async () => {
+  // every island is taken down with the document it was drawn in: one left
+  // mounted keeps listening to the theme, which the files after this one
+  // share, and is drawn again in a document of theirs
+  await React.act(async () => {
+    for (const root of mounted.splice(0)) root.unmount();
+  });
   registerCsrf(null);
   // what react put off runs in a task of its own, and reads window
   await Bun.sleep(20);

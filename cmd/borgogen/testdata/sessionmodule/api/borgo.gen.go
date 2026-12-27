@@ -5,4 +5,5 @@ import "github.com/LuigiDavideMicca/borgo"
 
 func init() {
 	borgo.UsesSessions("api/sso.go:6: borgo/oidc")
+	borgo.ExpectMounted("github.com/LuigiDavideMicca/borgo")
 }

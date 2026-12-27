@@ -259,7 +259,7 @@ When several server pages share a client component, the bundler moves it into a 
 
 A client component decides in the browser what it shows. So everything it is given goes to the browser — that is what lets a closed dialog open, or the second tab show, without asking the server — and a client component cannot keep anything from a visitor:
 
-```tsx
+```tsx no-check
 // components/Gate.tsx
 "use client";
 export function Gate({ allowed, children }: { allowed: boolean; children?: React.ReactNode }) {
@@ -276,13 +276,13 @@ export function Gate({ allowed, children }: { allowed: boolean; children?: React
 
 Decide on the server, where the answer is known and nothing is sent by deciding:
 
-```tsx
+```tsx no-check
 {user.admin ? <AdminSecrets /> : <p>Sign in to see this.</p>}
 ```
 
 When the decision has to stay in the client component as it is written — a component from a kit, a gate used in fifty places — wrap what it is given in `<OnlyIfDrawn>`:
 
-```tsx
+```tsx no-check
 import { OnlyIfDrawn } from "borgo-framework/only-if-drawn";
 
 <Gate allowed={user.admin}>

@@ -1,6 +1,6 @@
 import type { LayoutProps } from "borgo-framework";
 
-// two slots beside the page: pages/dashboard/@activity and @team
+// two slots beside the page: pages/dashboard/(@activity) and (@team)
 export default function Dashboard({ children, activity, team }: LayoutProps<() => {}, "activity" | "team">) {
   return (
     <div id="dashboard-frame">

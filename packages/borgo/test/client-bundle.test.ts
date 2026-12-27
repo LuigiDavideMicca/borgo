@@ -1,29 +1,61 @@
 // What the two client entries make the browser download, asked of the bundler
 // itself: a branch that stops folding, or an import that ties two modules
 // together, changes nothing a page shows and is paid by every visitor.
+//
+// Three questions. What must never be in a production bundle is looked for by
+// name. What only some apps use - the slots, the intercepted navigations - is
+// looked for by name in the bundle of an app without it, and found in the
+// bundle of an app with it, so that the names looked for are still the code's.
+// And the bytes: client-bundle.budget.json holds what borgo's own code weighed
+// when it was last recorded, and what it weighed at 1.7.0, which it may not
+// exceed. A feature every page pays for is a number that moves in a diff.
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
+import { buildDefine, slotsDefine } from "../src/build";
 
 const SRC = join(import.meta.dir, "..", "src").replaceAll("\\", "/");
 const pkg = JSON.parse(readFileSync(join(import.meta.dir, "..", "package.json"), "utf8")) as { sideEffects?: boolean };
-const react = 'import { Component, createElement } from "react"; import { flushSync } from "react-dom"; import { hydrateRoot } from "react-dom/client";';
+// The entries the build generates (build.ts, generateManifest) for an app without runtime images, written out:
+// what is registered and what the runtime is handed, with no route and no island. An app with slots hands the
+// runtime react's Suspense too
+const registries = `import { registerCsrf, registerImageRuntime, registerIslands } from "${SRC}/internal"; registerIslands({}, createElement); registerCsrf({ createElement, createContext, useContext, useSyncExternalStore, Fragment, preload });`;
+const pageEntry = (slots: boolean) =>
+  `import { Component, Fragment, ${slots ? "Suspense, " : ""}createContext, createElement, useContext, useSyncExternalStore } from "react"; import { flushSync, preload } from "react-dom"; import { hydrateRoot } from "react-dom/client"; ` +
+  `${registries} import { mount } from "${SRC}/runtime"; mount({ createElement, hydrateRoot, Component, ${slots ? "Suspense, " : ""}routes: [], notFound: null, flushSync });`;
+const islandsEntry =
+  'import { Fragment, createContext, createElement, useContext, useSyncExternalStore } from "react"; import { preload } from "react-dom"; import { hydrateRoot } from "react-dom/client"; ' +
+  `${registries} import { mountIslands } from "${SRC}/runtime"; mountIslands({ createElement, hydrateRoot, islands: {} });`;
+
+type Weight = { bytes: number; gzip: number };
+type Budget = {
+  // the bytes are the minifier's: they are held to on the bun they were recorded with
+  bun: string;
+  tolerance: Weight;
+  recorded: Record<string, Weight>;
+  reference: { version: string; entries: Record<string, Weight> };
+};
+const BUDGET = join(import.meta.dir, "client-bundle.budget.json");
+const budget = JSON.parse(readFileSync(BUDGET, "utf8")) as Budget;
+const line = (version: string) => version.split(".").slice(0, 2).join(".");
+const sameBun = line(Bun.version) === line(budget.bun);
 
 let dir: string;
 // entry name -> the text of it and of all it imports statically
 let ships: Record<string, string>;
+// ...and of borgo's own code alone: react is the app's, and another version of it is not a change of borgo's
+let own: Record<string, string>;
 
-beforeAll(async () => {
-  dir = mkdtempSync(join(import.meta.dir, ".bundle-"));
-  writeFileSync(join(dir, "page.ts"), `${react} import { mount } from "${SRC}/runtime"; mount({ createElement, hydrateRoot, Component, flushSync, routes: [], notFound: null });`);
-  writeFileSync(join(dir, "islands.ts"), `${react} import { mountIslands } from "${SRC}/runtime"; mountIslands({ createElement, hydrateRoot, islands: {} });`);
+// the entry and what it imports statically, as one text
+async function bundled(entries: string[], define: Record<string, string>, external: string[] = []): Promise<Record<string, string>> {
   const built = await Bun.build({
-    entrypoints: [join(dir, "page.ts"), join(dir, "islands.ts")],
+    entrypoints: entries.map((name) => join(dir, `${name}.ts`)),
     splitting: true,
     minify: true,
     metafile: true,
     naming: { entry: "[name].[ext]", chunk: "[name]-[hash].[ext]" },
-    define: { "process.env.NODE_ENV": '"production"', "process.env.BORGO_STATIC": '"0"' },
+    define,
+    external,
   });
   const text = new Map<string, string>();
   for (const output of built.outputs) text.set(basename(output.path), await output.text());
@@ -34,10 +66,36 @@ beforeAll(async () => {
     const below = (graph.get(name) ?? []).filter((i) => i.kind === "import-statement").map((i) => all(basename(i.path), seen));
     return [text.get(name) ?? "", ...below].join("\n");
   };
-  ships = { page: all("page.js"), islands: all("islands.js") };
+  return Object.fromEntries(entries.map((name) => [name, all(`${name}.js`)]));
+}
+
+// a chunk is named by a hash of what it holds, and the files that import it say the name and the hash: weighed
+// under one name, or the gzip of a file moves by a byte or two with a change that is not in it
+const weigh = (text: string): Weight => {
+  const named = text.replace(/-[a-z0-9]{8}\.js/g, "-00000000.js").replace(/"[a-z0-9]{8}"/g, '"00000000"');
+  return { bytes: Buffer.byteLength(named), gzip: Bun.gzipSync(Buffer.from(named)).length };
+};
+
+beforeAll(async () => {
+  dir = mkdtempSync(join(import.meta.dir, ".bundle-"));
+  writeFileSync(join(dir, "page.ts"), pageEntry(false));
+  writeFileSync(join(dir, "islands.ts"), islandsEntry);
+  writeFileSync(join(dir, "slotted.ts"), pageEntry(true));
+  // the build's own answers, for an app without slots and for one with them
+  const plain = { ...buildDefine(false, {}), ...slotsDefine(false) };
+  const reactItself = ["react", "react-dom", "react-dom/client"];
+  ships = await bundled(["page", "islands"], plain);
+  own = {
+    ...(await bundled(["page", "islands"], plain, reactItself)),
+    ...(await bundled(["slotted"], { ...buildDefine(false, {}), ...slotsDefine(true) }, reactItself)),
+  };
 });
 
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
+
+// what the slots and the intercepted navigations are known by in a bundle: the
+// entry of history, the parameter of the props, the keys the data rides under, the notice
+const SLOTS = ["__borgo_over", "__borgo_from", "borgo:slots", "borgo:slot-error", "data-borgo-slot-error"];
 
 describe("the client entries of a production build", () => {
   test("hold nothing of the dev channel", () => {
@@ -51,11 +109,59 @@ describe("the client entries of a production build", () => {
     }
   });
 
+  test("hold nothing that is the server's or the command line's", () => {
+    // the table of error codes and a code said in a message, the words of borgo doctor and borgo upgrade, the engine
+    for (const entry of ["page", "islands", "slotted"]) {
+      for (const said of ["BORGO_E", "borgo doctor", "borgo upgrade", "BORGO_ENGINE", "X-Borgo-Internal", "node:fs"]) {
+        expect(own[entry], `${entry}: ${said}`).not.toContain(said);
+      }
+    }
+  });
+
   // the bundler follows a name through a list of exports to the module that
   // holds it only where package.json says the modules have no side effects
   test.if(pkg.sideEffects === false)("a page of islands does not ship the navigation, nor a page without messages t()", () => {
     expect(ships.islands).toContain("data-borgo-island");
     for (const said of ["borgo:scroll:", "data-borgo-native", "borgo-announcer"]) expect(ships.islands).not.toContain(said);
     for (const entry of ["page", "islands"]) expect(ships[entry]).not.toContain("PluralRules");
+  });
+
+  test("an app without slots ships nothing of them, and an app with slots ships them", () => {
+    for (const entry of ["page", "islands"]) {
+      for (const said of SLOTS) expect(ships[entry], `${entry}: ${said}`).not.toContain(said);
+      expect(ships[entry]).not.toContain("__BORGO_SLOTS__");
+    }
+    for (const said of SLOTS) expect(own.slotted, said).toContain(said);
+  });
+});
+
+// BORGO_RECORD_BUDGET=1 bun test test/client-bundle.test.ts writes what it measured as the recorded numbers
+describe.if(sameBun)("the weight of borgo's own code in the client entries", () => {
+  test("is what client-bundle.budget.json recorded", () => {
+    const measured = Object.fromEntries(Object.entries(own).map(([entry, text]) => [entry, weigh(text)]));
+    if (process.env.BORGO_RECORD_BUDGET === "1") {
+      writeFileSync(BUDGET, `${JSON.stringify({ ...budget, bun: Bun.version, recorded: measured }, null, 2)}\n`);
+      return;
+    }
+    for (const [entry, now] of Object.entries(measured)) {
+      const was = budget.recorded[entry]!;
+      for (const unit of ["bytes", "gzip"] as const) {
+        const said = `${entry}: ${now[unit]} ${unit}, recorded ${was[unit]} - if the change is meant, record it with BORGO_RECORD_BUDGET=1 and say in the commit what every page now pays for`;
+        expect(now[unit], said).toBeLessThanOrEqual(was[unit] + budget.tolerance[unit]);
+        // a saving is recorded too: left unrecorded, it is room the next change grows into unseen
+        expect(now[unit], said).toBeGreaterThanOrEqual(was[unit] - budget.tolerance[unit]);
+      }
+    }
+  });
+
+  // the rule of 2.0: the same source ships no more JavaScript than under 1.7.0.
+  // The two entries as that tag generated them (they registered the runtime
+  // images of an app without any), bundled the same way from its sources
+  test(`an app that uses nothing newer ships no more of it than under ${budget.reference.version}`, () => {
+    for (const [entry, then] of Object.entries(budget.reference.entries)) {
+      const now = weigh(own[entry]!);
+      expect(now.bytes, `${entry}: ${now.bytes} bytes, ${then.bytes} at ${budget.reference.version}`).toBeLessThanOrEqual(then.bytes);
+      expect(now.gzip, `${entry}: ${now.gzip} gzip, ${then.gzip} at ${budget.reference.version}`).toBeLessThanOrEqual(then.gzip);
+    }
   });
 });

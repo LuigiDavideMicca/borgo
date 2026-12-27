@@ -6,7 +6,13 @@ GlobalRegistrator.register({
   settings: { disableCSSFileLoading: true, handleDisabledFileLoadingAsSuccess: true },
 });
 const { attachDevChannel } = await import("../src/dev-client");
-afterAll(() => GlobalRegistrator.unregister());
+// the stand-in below is put back as it was: unregister takes away only what happy-dom put there
+const eventSource = Object.getOwnPropertyDescriptor(globalThis, "EventSource");
+afterAll(async () => {
+  if (eventSource) Object.defineProperty(globalThis, "EventSource", eventSource);
+  else delete (globalThis as { EventSource?: unknown }).EventSource;
+  await GlobalRegistrator.unregister();
+});
 
 // the time was written over the whole query: a font's stylesheet came back
 // without the family it was asked for, at the first edit of any style
