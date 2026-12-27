@@ -219,3 +219,109 @@ describe("ranges of trusted proxies that add up", () => {
     });
   }
 });
+
+// The lines a key leaks on, as a repository has them: an argument of a call, an
+// item of a list, a line of notes. The values are made here, at random
+describe("a key where a program or a note writes it", () => {
+  // the generator above loses its low bits past 2^53 and repeats a letter of a 64-letter alphabet: these values
+  // have to look like keys, so they come from one that keeps its bits (mulberry32), the same at every run
+  let state = 0x2026c0de;
+  const fair = () => {
+    state = (state + 0x6d2b79f5) | 0;
+    let x = Math.imul(state ^ (state >>> 15), 1 | state);
+    x = (x + Math.imul(x ^ (x >>> 7), 61 | x)) ^ x;
+    return ((x ^ (x >>> 14)) >>> 0) / 4294967296;
+  };
+  const of = (alphabet: string, n: number) => Array.from({ length: n }, () => alphabet[Math.floor(fair() * alphabet.length)]).join("");
+  const sk = () => "sk-" + of(ALNUM, 48);
+  const google = () => "AIza" + of(ALNUM + "-_", 35);
+  const telegram = () => `7${of("0123456789", 9)}:AA${of(ALNUM + "-_", 33)}`;
+  const leaks: [string, string][] = [
+    ["01-config.yaml", `openai:\n  model: gpt\n  credential: ${sk()}\n`],
+    ["02-settings.json", `{\n  "openaiApiKey": "${sk()}"\n}\n`],
+    ["03-llm.ts", `export const client = new OpenAI("${sk()}");\n`],
+    ["04-run.sh", `curl -s -H "Authorization: Bearer ${sk()}" https://api.vendor.test/v1/x\n`],
+    ["05-notes.md", `prod value, do not lose:\n\n${sk()}\n`],
+    ["06-keys.yaml", `openai_keys:\n  - ${sk()}\n  - ${sk()}\n`],
+    ["07-settings.py", `OPENAI = os.environ.get("OPENAI", "${sk()}")\n`],
+    ["08-client.go", `var c = openai.NewClient("${sk()}")\n`],
+    ["09-export.sh", `export OPENAI_API_KEY=${sk()}\n`],
+    ["10-word.env.txt", `OPENAI_API_KEY=${sk()} # not the example one, this is production\n`],
+    ["11-maps.ts", `const GEOCODE = "${google()}";\n`],
+    ["12-fcm.json", `{\n  "fcm_server_key": "${google()}", "sender": "firebase-adminsdk"\n}\n`],
+    ["13-geocode.ts", `await fetch(\`https://maps.googleapis.com/maps/api/geocode/json?address=\${a}&key=${google()}\`);\n`],
+    ["14-youtube.py", `yt = build("youtube", "v3", developerKey="${google()}")\n`],
+    ["15-google.yaml", `google:\n  - ${google()}\n`],
+    ["16-translate.go", `client, _ := translate.NewClient(ctx, option.WithAPIKey("${google()}"))\n`],
+    ["17-gemini.js", `const genAI = new GoogleGenerativeAI("${google()}");\n`],
+    ["18-bot.py", `updater = Updater("${telegram()}")\n`],
+    ["19-alert.sh", `curl -s "https://api.telegram.org/bot${telegram()}/sendMessage" -d chat_id=1\n`],
+    ["20-ci.yaml", `alerts:\n  chat: "${telegram()}"\n`],
+  ];
+
+  test("the twenty lines of the third review: every one is found", async () => {
+    const r = await audit(Object.fromEntries(leaks), leaks.map(([file]) => file), ["--only", "secrets"]);
+    const hit = new Set(r.report.findings.map((f) => f.file));
+    expect(leaks.map(([file]) => file).filter((file) => !hit.has(file))).toEqual([]);
+  });
+
+  test("what only begins like one is still no finding, with no name of a key near it", async () => {
+    const wordy = [
+      `const files = ["sk-SK-checkout-paymentMethods-translations-2024Q1-reviewed"];`,
+      `import sk from "sk-SK-checkout-paymentMethods-translations-2024Q1-reviewed";`,
+      `<div class="sk-Spinner2-wrapper-outerElement-Container3-fadeInAnimation">`,
+      `story: "sk-Button-Primary-Large-WithIcon-Disabled-Hover-State-Dark-Theme-V2"`,
+      `  - sk-live-migration-step-2024-Q1-rollout-plan-for-the-Checkout-team`,
+      `see /docs/${"sk-" + of(ALNUM, 48)}/index.html`,
+      `.${"sk-" + of(ALNUM, 48)} { color: red }`,
+      `#${"sk-" + of(ALNUM, 48)}`,
+      `const page = "${"sk-" + of(ALNUM, 48)}.html";`,
+      `https://example.org/${"AIza" + of(ALNUM, 35)}/tiles`,
+      `const id = "x${"AIza" + of(ALNUM, 35)}";`,
+      `register("${"AIza" + of(ALNUM, 44)}");`,
+    ];
+    const files = Object.fromEntries(wordy.map((line, i) => [`w/l${i}.txt`, `${line}\n`]));
+    const r = await audit(files, Object.keys(files), ["--only", "secrets"]);
+    expect(r.found).toEqual([]);
+  });
+
+  test("a Google key is public only in what is plainly a page's own configuration", async () => {
+    const key = () => "AIza" + of(ALNUM + "-_", 35);
+    const quiet = {
+      "web/firebase.ts": `export const firebaseConfig = {\n  apiKey: "${key()}",\n  authDomain: "x.firebaseapp.com",\n  projectId: "x",\n};\n`,
+      "web/map.html": `<script src="https://maps.googleapis.com/maps/api/js?key=${key()}&callback=init"></script>\n`,
+      "web/embed.html": `<iframe src="https://www.google.com/maps/embed/v1/place?key=${key()}&q=Rome"></iframe>\n`,
+      "android/google-services.json": `{ "client": [{ "client_info": { "mobilesdk_app_id": "1:1:android:1" }, "api_key": [{ "current_key": "${key()}" }] }] }\n`,
+    };
+    expect((await audit(quiet, Object.keys(quiet), ["--only", "secrets"])).found).toEqual([]);
+    const loud = {
+      "server/fcm.json": `{ "fcm_server_key": "${key()}", "sender": "firebase-adminsdk" }\n`,
+      "server/geo.ts": `await fetch(\`https://maps.googleapis.com/maps/api/geocode/json?address=\${a}&key=${key()}\`);\n`,
+      "server/places.py": `r = requests.get("https://maps.googleapis.com/maps/api/place/details/json", params={"key": "${key()}"})\n`,
+      // a server key in a file that also holds the page's configuration
+      "server/both.ts": `const firebaseConfig = { apiKey: "${key()}", authDomain: "x.firebaseapp.com" };\nconst translate = new Translate("${key()}");\n`,
+    };
+    const r = await audit(loud, Object.keys(loud), ["--only", "secrets"]);
+    expect(r.report.findings.map((f) => `${f.file}:${f.line}`).sort()).toEqual(["server/both.ts:2", "server/fcm.json:1", "server/geo.ts:1", "server/places.py:1"]);
+  });
+
+  test("a GitHub token whose checksum holds is one whatever words it is made of; one that only looks made up is not", async () => {
+    const base62 = (n: number) => {
+      let out = "";
+      for (; n > 0; n = Math.floor(n / 62)) out = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"[n % 62] + out;
+      return out.padStart(6, "0");
+    };
+    const body = "exampleQ7Rt2mNb4VxC9kLzH3jP6sW";
+    expect(body.length).toBe(30);
+    const issued = "ghp_" + body + base62(Bun.hash.crc32(body));
+    const found = await audit({ "a.txt": `${issued}\n` });
+    expect(found.found.map((f) => f.replace(/^.*?: ?/, ""))).toEqual([`secrets/token-in-file@a.txt:1 a GitHub token whose checksum holds`].map((f) => f.replace(/^.*?: ?/, "")));
+    expect(found.found[0]).toContain("a GitHub token whose checksum holds");
+    // the same words with a checksum that does not hold: a placeholder, as before
+    expect((await audit({ "a.txt": `ghp_${body}000000\n` })).found).toEqual([]);
+    // and a token with no such word is one whether or not the checksum holds: the format may change
+    const plain = await audit({ "a.txt": `ghp_${of(ALNUM, 36)}\n` });
+    expect(plain.found.length).toBe(1);
+    expect(plain.found[0]).not.toContain("checksum");
+  });
+});

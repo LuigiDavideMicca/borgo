@@ -1399,8 +1399,48 @@ const DEV_PASSWORD = /dev|test|local|pass|pw|admin|root|postgres|mysql|mongo|red
 const KEY_NAME = /key|token|secret|bearer|auth|credential|passw/i;
 const SET_TO = /[=:]\s*["'\x60]?$/;
 const asKey = (before: string) => KEY_NAME.test(before) || SET_TO.test(before);
-// a Google key the browser is given on purpose: a Firebase web configuration, a Maps or reCAPTCHA script
-const PUBLIC_GOOGLE = /firebase|authDomain|maps\.googleapis|maps\/api|recaptcha|gtag/i;
+
+// How much a shape says by itself decides how much has to be said around it.
+// A value of letters of both cases and digits that change class as a random
+// one does (three of five neighbours, where a name made of words changes at one
+// of five) is a key wherever it is written whole: an argument of a call, an
+// item of a list, a line of notes. One made of words needs the name of a key
+// before it. Neither is one where it is a piece of something longer: a class
+// of a stylesheet, an anchor, a step of a path, the stem of a file's name
+function mixed(body: string): boolean {
+  if ((body.match(/[-_]/g) ?? []).length > 2) return false;
+  const letters = body.replace(/[-_]/g, "");
+  const kind = (c: string) => (c >= "0" && c <= "9" ? 0 : c === c.toLowerCase() ? 1 : 2);
+  let changes = 0;
+  for (let i = 1; i < letters.length; i++) if (kind(letters[i]!) !== kind(letters[i - 1]!)) changes++;
+  return letters.length >= 32 && changes >= 0.4 * (letters.length - 1);
+}
+type Around = { before: string; line: string; file: string };
+const written = (m: RegExpExecArray, at: Around) => !/[.\/#]$/.test(at.before) && !/^(?:\.[A-Za-z]|\/)/.test(at.line.slice(at.before.length + m[0].length));
+
+// A Google key the browser is given on purpose, and only that: the apiKey of
+// a Firebase web configuration (in a file that holds the rest of one), the
+// key of an app's google-services file, the address of a Maps script or
+// embed, reCAPTCHA. A key under another name in the same file, or in a call
+// to a Maps web service (geocode, places), is a server's
+const PUBLIC_GOOGLE_LINE = /maps\/api\/js\b|maps\/embed|maps\/api\/staticmap|recaptcha|gtag\(/i;
+const publicGoogle = (at: Around) =>
+  PUBLIC_GOOGLE_LINE.test(at.line) || (/(?:\bapiKey|\bcurrent_key)["']?\s*[:=]\s*["'\x60]?$/.test(at.before) && /authdomain|firebaseapp\.com|messagingsenderid|mobilesdk_app_id/.test(at.file));
+
+// GitHub's tokens end in a checksum, the CRC-32 of the thirty characters after
+// the prefix written in base 62 on six: one that holds was issued by GitHub,
+// whatever words it happens to spell. One that does not hold is still reported
+// by its prefix and length - the format is GitHub's to change - unless it
+// reads as a placeholder
+const BASE62 = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+const GITHUB_ISSUED = "a GitHub token whose checksum holds";
+function githubChecksum(token: string): boolean {
+  const body = token.slice(4, 34);
+  let n = Bun.hash.crc32(body);
+  let digits = "";
+  for (; n > 0; n = Math.floor(n / 62)) digits = BASE62[n % 62] + digits;
+  return digits.padStart(6, "0") === token.slice(34);
+}
 // a web token that opens nothing: expired, or of the role every visitor has
 function spentWebToken(token: string): boolean {
   try {
@@ -1412,18 +1452,21 @@ function spentWebToken(token: string): boolean {
 }
 
 // m: the match; before: its line up to it; line: its whole line; file: the whole text, in lower case
-type ShapeAlso = (m: RegExpExecArray, at: { before: string; line: string; file: string }) => boolean;
+type ShapeAlso = (m: RegExpExecArray, at: Around) => boolean;
 const TOKEN_SHAPES: [string, RegExp, ShapeAlso?][] = [
+  [GITHUB_ISSUED, /\bgh[pousr]_[A-Za-z0-9]{36}\b/, (m) => githubChecksum(m[0])],
   ["a private key", SNIFFS.find(([kind]) => kind === "a private key")![1], (m, at) => !madeUp(at.line.slice(at.before.length + m[0].length))],
   ...SNIFFS.filter(([kind]) => kind !== "a private key"),
   ["an AWS secret access key", /aws_?secret_?access_?key["']?\s*[=:]\s*["']?[A-Za-z0-9/+]{40}(?![A-Za-z0-9/+=])/i],
-  ["a Google API key", /(?<![A-Za-z0-9_-])AIza[0-9A-Za-z_-]{30,}/, (_m, at) => asKey(at.before) && !PUBLIC_GOOGLE.test(at.line)],
+  // AIza and thirty-five more, no more and no fewer, is the whole of a key as Google issues them, and needs
+  // no name beside it; a longer run after AIza is one only beside the name of a key or as what a name is set to
+  ["a Google API key", /(?<![A-Za-z0-9_-])AIza[0-9A-Za-z_-]{30,}/, (m, at) => !publicGoogle(at) && (asKey(at.before) || (m[0].length === 39 && written(m, at)))],
   ["a GitLab token", /(?<![A-Za-z0-9_-])gl(?:pat|dt|rt|cbt|ptt|soat)-[A-Za-z0-9_-]{20,}/],
   ["a Slack webhook address", /https:\/\/hooks\.slack\.com\/services\/T[A-Za-z0-9]+\/B[A-Za-z0-9]+\/[A-Za-z0-9]{20,}/],
   ["a Stripe webhook secret", /(?<![A-Za-z0-9_])whsec_[A-Za-z0-9]{24,}/],
   ["an npm token", /(?<![A-Za-z0-9_])npm_[A-Za-z0-9]{30,}/],
   ["a SendGrid key", /(?<![A-Za-z0-9_])SG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-])/],
-  ["an sk- API key", /(?<![A-Za-z0-9_-])sk-(?:[a-z]+-)?(?:[a-z0-9]+-)?([A-Za-z0-9_-]{40,})/, (m, at) => classes(m[1]!.replace(/[-_]/g, "")) >= 3 && (asKey(at.before) || /^sk-(proj|ant|svcacct|admin|or)-/.test(m[0]))],
+  ["an sk- API key", /(?<![A-Za-z0-9_-])sk-(?:[a-z]+-)?(?:[a-z0-9]+-)?([A-Za-z0-9_-]{40,})/, (m, at) => classes(m[1]!.replace(/[-_]/g, "")) >= 3 && (/^sk-(proj|ant|svcacct|admin|or)-/.test(m[0]) || (written(m, at) && (mixed(m[1]!) || KEY_NAME.test(at.before))))],
   ["a JSON web token", /(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{16,}/, (m) => !spentWebToken(m[0])],
   [DB_KIND, DB_URL, (m) => m[2]!.length >= 8 && m[2] !== m[1] && !/[$<>{}*%]/.test(m[2]!) && !isPlaceholder(m[2]!) && !(LOOPBACK_HOST.test(m[3]!.toLowerCase()) && (DEV_PASSWORD.test(m[2]!) || m[2]!.toLowerCase().includes(m[1]!.toLowerCase())))],
   ["a Docker access token", /(?<![A-Za-z0-9_])dckr_pat_[A-Za-z0-9_-]{27,}/],
@@ -1448,7 +1491,7 @@ function tokenShape(bytes: Uint8Array, file?: string): { kind: string; line: num
       const start = text.lastIndexOf("\n", m.index - 1) + 1;
       const end = text.indexOf("\n", m.index);
       const line = text.slice(start, end < 0 ? text.length : end);
-      if (kind !== DB_KIND && madeUp(m[0])) continue;
+      if (kind !== DB_KIND && kind !== GITHUB_ISSUED && madeUp(m[0])) continue;
       if (also && !also(m, { before: text.slice(start, m.index), line, file: whole })) continue;
       return { kind, line: text.slice(0, m.index).split("\n").length };
     }
