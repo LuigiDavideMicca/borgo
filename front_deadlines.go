@@ -72,6 +72,9 @@ func progressDeadlines(next http.Handler) http.Handler {
 			// response. So there the deadline stands only while a write is
 			// under way (lull), and at the end (end)
 			p.lull()
+			// after a panic too: end is not reached then, and a goroutine
+			// the handler left behind must still find the writer closed
+			defer p.over()
 			next.ServeHTTP(p, r)
 			// reached when the handler returned, not when it panicked: a
 			// panic leaves the response as it is, cut (end)
@@ -165,6 +168,14 @@ func (p *progressWriter) progress() {
 	if !p.stream {
 		p.rc.SetWriteDeadline(time.Now().Add(p.timeout))
 	}
+}
+
+// over closes the writer to whoever still holds it, whatever way the
+// handler ended
+func (p *progressWriter) over() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.ended = true
 }
 
 // errEnded is what a write or a flush gets after the handler returned, from
