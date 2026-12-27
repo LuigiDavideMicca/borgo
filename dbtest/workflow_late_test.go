@@ -491,10 +491,11 @@ func TestTheReaperKeepsItsTimeBesideALongCascade(t *testing.T) {
 		q.Register(jobs.Kind{Name: "step", Run: ok})
 		q.Register(jobs.Kind{Name: "held", Run: ok})
 		ctx := context.Background()
-		// long enough to be at it for seconds: sqlite settles a job in half
-		// the time postgres does
+		// long enough to be at it for seconds: sqlite settles a job in a
+		// tenth of the time postgres does, and under the race detector in a
+		// hundred times its own
 		n := 4000
-		if b.name == "sqlite" {
+		if b.name == "sqlite" && !raceOn {
 			n = 15000
 		}
 		tx, _ := db.Begin()
