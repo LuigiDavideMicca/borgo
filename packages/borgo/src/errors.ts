@@ -178,6 +178,7 @@ export const ERRORS: Record<string, ErrorEntry> = {
   BORGO_E9079: { where: "boot", meaning: "Postgres reads more than one command in what the migration runner read as one statement, and refused it." },
   BORGO_E9080: { where: "boot", meaning: "A migration for Postgres holds COPY .. FROM STDIN, whose rows no migration runner sends." },
   BORGO_E9081: { where: "boot", meaning: "A migration ends inside a /* comment that is never closed." },
+  BORGO_E9082: { where: "boot", meaning: "Under a gate, SQLite did in one statement of a migration what a statement of that kind does not do, and the file was refused." },
 };
 
 export const ERROR_DOCS = "errors.md";

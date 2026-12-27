@@ -323,10 +323,9 @@ func read(dialect Dialect, name string, number uint64, raw []byte) (file, error)
 			return f, fmt.Errorf("%w: %s holds %q beside statements that need a transaction - move it to a file of its own, or begin the file with %q and write it to survive a second run", ErrConcurrently, name, first, Outside)
 		}
 	}
-	// postgres is sent the statements the reader read, one at a time (send)
-	if f.outside || dialect == Postgres {
-		f.statements = statements
-	}
+	// postgres is sent the statements the reader read, one at a time (send),
+	// and so is sqlite under a gate (sendChecked)
+	f.statements = statements
 	return f, nil
 }
 
@@ -618,6 +617,12 @@ func (m *Migrator) runOutside(ctx context.Context, conn *sql.Conn, layout layout
 		}
 		defer conn.ExecContext(context.Background(), `reset standard_conforming_strings`)
 	}
+	if m.Dialect == SQLite && len(m.Gate) > 0 && f.source == "" {
+		if err := sendChecked(ctx, conn, f, false); err != nil {
+			return fmt.Errorf("migrate: %s, outside a transaction: %w", f.name, err)
+		}
+		return m.record(ctx, conn, layout, f)
+	}
 	for _, s := range f.statements {
 		var err error
 		if f.source != "" || m.Dialect == Postgres {
@@ -883,7 +888,13 @@ func (m *Migrator) upSQLite(ctx context.Context, conn *sql.Conn, files []file) (
 					}
 					return nil
 				}
-				if err := send(ctx, conn, f, m.Dialect); err != nil {
+				// under a gate the app's file is sent a statement at a time
+				// and each statement's effect held against its kind
+				if len(m.Gate) > 0 && f.source == "" {
+					if err := sendChecked(ctx, conn, f, true); err != nil {
+						return fmt.Errorf("migrate: %s: %w", f.name, err)
+					}
+				} else if err := send(ctx, conn, f, m.Dialect); err != nil {
 					return fmt.Errorf("migrate: %s: %w", f.name, err)
 				}
 				if keys == 1 {

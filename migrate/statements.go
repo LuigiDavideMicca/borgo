@@ -84,7 +84,7 @@ func splitWhole(sql string, nested bool) ([]statement, bool) {
 	depth := 0
 	flush := func(end int) {
 		var w []string
-		if oldReader {
+		if oldReader && nested {
 			w = strings.Fields(strings.ToUpper(words.String()))
 		} else {
 			w = fields(words.String(), nested)
