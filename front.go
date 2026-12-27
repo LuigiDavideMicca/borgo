@@ -157,7 +157,9 @@ func renderValueShown(v string) string {
 		}
 		return r
 	}, v))
-	if strings.HasPrefix(v, "unix:") {
+	// in any case: the reader takes the lower-case one alone, and a value
+	// it refuses is printed by the same rule
+	if len(v) >= len("unix:") && strings.EqualFold(v[:len("unix:")], "unix:") {
 		path, _, _ := strings.Cut(v[len("unix:"):], "?")
 		path, _, _ = strings.Cut(path, "#")
 		// a socket has no user: whatever stands before an @ is not the path
@@ -181,7 +183,9 @@ func renderValueShown(v string) string {
 		v = scheme + v[i+1:]
 	}
 	if u, err := url.Parse(v); err == nil && u.Scheme != "" && u.Host != "" && u.Opaque == "" {
-		return (&url.URL{Scheme: u.Scheme, Host: u.Host, Path: u.Path}).String()
+		// no path: a render service is a host and a port, and a path
+		// somebody wrote may be a token
+		return (&url.URL{Scheme: u.Scheme, Host: u.Host}).String()
 	}
 	scheme := ""
 	if m := renderScheme.FindStringSubmatch(v); m != nil {

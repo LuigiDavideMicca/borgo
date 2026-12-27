@@ -711,14 +711,14 @@ func TestARefusedRenderURLIsPrintedWithoutItsPassword(t *testing.T) {
 func TestARefusedRenderValueNeverShowsASecret(t *testing.T) {
 	for value, want := range map[string]string{
 		"http://render:s3cret@10.0.0.7:3001":       "http://10.0.0.7:3001",
-		"http://render:s3cret@10.0.0.7:3001/base":  "http://10.0.0.7:3001/base",
+		"http://render:s3cret@10.0.0.7:3001/base":  "http://10.0.0.7:3001",
 		"http://render:s3cret@10.0.0 .7:3001":      "http://10.0.0",
 		"//render:s3cret@10.0.0.7:3001":            "10.0.0.7:3001",
 		"render:s3cret@10.0.0.7:3001":              "10.0.0.7:3001",
 		"http:/render:s3cret@10.0.0.7:3001":        "http://10.0.0.7:3001",
 		"http://s3cret-token@10.0.0.7:3001":        "http://10.0.0.7:3001",
-		"http://10.0.0.7:3001/?key=s3cret":         "http://10.0.0.7:3001/",
-		"http://10.0.0.7:3001/#s3cret":             "http://10.0.0.7:3001/",
+		"http://10.0.0.7:3001/?key=s3cret":         "http://10.0.0.7:3001",
+		"http://10.0.0.7:3001/#s3cret":             "http://10.0.0.7:3001",
 		"https://u:s3cret@[::1]:3001?x=s3cret":     "https://[::1]:3001",
 		"s3cret@":                                  "(not shown)",
 		"http://s3cret@":                           "http://(not shown)",
@@ -726,6 +726,9 @@ func TestARefusedRenderValueNeverShowsASecret(t *testing.T) {
 		"unix:/run/borgo/render.sock":              "unix:/run/borgo/render.sock",
 		"unix:/run/borgo/render.sock?token=s3cret": "unix:/run/borgo/render.sock",
 		"http://10.0.0.7:3001":                     "http://10.0.0.7:3001",
+		"http://10.0.0.7:3001/s3cret-in-the-path":  "http://10.0.0.7:3001",
+		"UNIX:/run/borgo/render.sock?token=s3cret": "unix:/run/borgo/render.sock",
+		"Unix:tok:s3cret@/run/borgo/render.sock":   "unix:/run/borgo/render.sock",
 		// a secret with a slash, a question mark or a hash in it, and an @
 		// after the host: what follows the last @ may be the host or the
 		// rest of a secret, and nobody can tell which
@@ -735,7 +738,7 @@ func TestARefusedRenderValueNeverShowsASecret(t *testing.T) {
 		"http://user:s3#cret@10.0.0.7:3001":       "http://(not shown)",
 		"http://10.0.0.7:3001/path@s3cret":        "http://(not shown)",
 		"http://10.0.0.7:3001/?k=a@s3cret":        "http://(not shown)",
-		"http://u:s3cret@[fd00::7]:3001/base":     "http://[fd00::7]:3001/base",
+		"http://u:s3cret@[fd00::7]:3001/base":     "http://[fd00::7]:3001",
 		"http://u:s3%40cret@10.0.0.7:3001":        "http://10.0.0.7:3001",
 		"http://u:s3 cret@10.0.0.7:3001":          "http://10.0.0.7:3001",
 		"  http://u:s3cret@10.0.0.7:3001\t":       "http://10.0.0.7:3001",
