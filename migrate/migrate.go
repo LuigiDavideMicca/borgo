@@ -955,14 +955,25 @@ func (m *Migrator) immediate(ctx context.Context, conn *sql.Conn, fn func() erro
 		return fmt.Errorf("migrate: take the write lock: %w", err)
 	}
 	if err := fn(); err != nil {
-		conn.ExecContext(context.Background(), `ROLLBACK`)
-		return err
+		return undone(conn, err)
 	}
 	if _, err := conn.ExecContext(ctx, `COMMIT`); err != nil {
-		conn.ExecContext(context.Background(), `ROLLBACK`)
-		return fmt.Errorf("migrate: commit: %w", err)
+		return undone(conn, fmt.Errorf("migrate: commit: %w", err))
 	}
 	return nil
+}
+
+// undone rolls the transaction back after err and says so when sqlite did
+// not: a failure that is said to have left the database as it was, and did
+// not, is worse than the failure. sqlite ends a transaction itself on some
+// errors (sqlite.org/lang_transaction.html, "Response To Errors Within A
+// Transaction"), and a text that held a COMMIT ended it too: then there is
+// nothing to roll back, and what ran before stays.
+func undone(conn *sql.Conn, err error) error {
+	if _, back := conn.ExecContext(context.Background(), `ROLLBACK`); back != nil {
+		return fmt.Errorf("%w. And the transaction was not rolled back - sqlite answered ROLLBACK with %q: do not take the database to be as it was before", err, back.Error())
+	}
+	return err
 }
 
 // layout is what the table of records looks like
