@@ -55,7 +55,7 @@ var partings = []parting{
 	{sql: `select E'\\'; drop table v1; select E'\''; drop table v2; select ''`, only: "postgres"},
 	{sql: `select e 'x\'; drop table v1; --' from t`, only: "postgres"},
 	{sql: `select e'a' 'b\'; drop table v1; select '`, only: "postgres", more: "a string continued on the same line is not SQL, and postgres refuses the text"},
-	{sql: "select e'a'\n'b\\'; drop table v1; select '';", only: "postgres", more: "a string continued on the next line keeps its escapes to postgres: the reader ends it sooner and reads a DROP that is inside the string"},
+	{sql: "select e'a'\n'b\\'; drop table v1; select '';", only: "postgres"},
 	{sql: `select 'a\'; drop table v1; select '\'`, only: "postgres"},
 	{sql: `select 'a\'; drop table v1; select '\'`, only: "sqlite"},
 	{sql: `select U&'\0061'; drop table v1`, only: "postgres"},
@@ -107,6 +107,28 @@ var partings = []parting{
 	{sql: "drop\ftable v1; drop\vtable v2", only: "postgres"},
 	{sql: "select 'a\x00'; drop table v1", only: "postgres"},
 	{sql: "drop table v1; select 1;\x00 drop table v2", only: "sqlite", more: "sqlite stops reading at the NUL: the reader reads on, and says so (rule nul)"},
+	// the second review's texts (N1 to N6, N17)
+	{sql: `create function f9() returns void language sql begin atomic end; drop table v1; drop table v2`, only: "postgres"},
+	{sql: "create procedure p8() language sql begin atomic\nend\n; drop table v1", only: "postgres"},
+	{sql: `create procedure p9() language sql begin atomic end; drop table v3; drop table v4`, only: "postgres"},
+	{sql: `create or replace function f9() returns void language sql begin atomic end; create function f10() returns int language sql begin atomic select 1; end; drop table v1`, only: "postgres"},
+	{sql: "insert into t (e) values (e'a'\n'b\\'') ; drop table v1; insert into t (e) values ('')", only: "postgres"},
+	{sql: "insert into t (e) values (e'a' -- c\n'b\\''); drop table v1; insert into t (e) values ('')", only: "postgres"},
+	{sql: "select e'a'\r'b\\'' ; drop table v1; select ''", only: "postgres"},
+	{sql: "select e'a'\n\n -- c\n\t'b\\'' ; drop table v1; select ''", only: "postgres"},
+	{sql: "select e'a' /* c */\n'b\\'' ; drop table v1; select ''", only: "postgres"},
+	{sql: `insert into t (e) values (a$e'\'); drop table v1; --');`, only: "postgres"},
+	{sql: `select ée'\'; drop table v1; --';`, only: "postgres"},
+	{sql: `select _e'\'; drop table v1; --';`, only: "postgres", more: "postgres refuses the text: _e is no type"},
+	{sql: "select 1; \ufeffdrop table v1; drop table v2", only: "sqlite"},
+	{sql: "select 1;\ufeffdrop table v1", only: "sqlite"},
+	{sql: "create trigger tr after insert on t begin select 1; end \ufeff; drop table v1; drop table v2", only: "sqlite"},
+	{sql: "drop \ufefftable v1", only: "sqlite"},
+	{sql: "drop\ufefftable v1", only: "sqlite"},
+	{sql: "drop\u00a0table v1; drop table v2", more: "a no-break space is a letter of a name to both engines, which refuse the text; the reader says the byte cannot be read"},
+	{sql: "drop\ftable v1; drop\vtable v2", only: "sqlite", more: "sqlite refuses the vertical tab, having run the first statement"},
+	{sql: `select 1$$; drop table v1; select 2$$`, only: "postgres"},
+	{sql: `select 1 as x1$$; drop table v1; select 2 as y$$`, only: "postgres"},
 }
 
 // dropsRead is the tables whose DROP the reader found in text
@@ -139,7 +161,7 @@ func TestTheReaderAndTheEngineEndAStatementAtTheSamePlace(t *testing.T) {
 				setup += fmt.Sprintf(` create table v%d (a integer);`, v)
 			}
 			if b.name != "sqlite" {
-				setup += ` create domain atomic as integer; create function nothing() returns trigger language plpgsql as $$ begin return new; end $$;`
+				setup += ` create domain atomic as integer; create domain a$e as text; create domain ée as text; create function nothing() returns trigger language plpgsql as $$ begin return new; end $$;`
 			}
 			if _, err := db.Exec(setup); err != nil {
 				t.Fatal(err)

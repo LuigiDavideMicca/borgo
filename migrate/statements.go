@@ -1,8 +1,11 @@
 package migrate
 
 import (
+	"fmt"
 	"slices"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 // statement is one statement of a migration: its text as written, to be
@@ -13,6 +16,10 @@ type statement struct {
 	words []string
 	// where its text begins in the file
 	from int
+	// a byte outside every quote and comment that the reader will not vouch
+	// for, named: a byte order mark that does not begin the file, white space
+	// that is not the engine's
+	odd string
 }
 
 // the bytes the reader below cares about
@@ -58,10 +65,23 @@ func split(sql string, nested bool) []statement {
 	var words strings.Builder
 	start := 0
 	inTrigger := false
+	odd := ""
+	// postgres: how many parentheses are open. A semicolon inside one ends no
+	// statement - CREATE RULE .. DO ALSO (a; b) is one command, and psql too
+	// sends nothing while a parenthesis is open
+	depth := 0
 	flush := func(end int) {
-		w := strings.Fields(strings.ToUpper(words.String()))
+		var w []string
+		if oldReader {
+			w = strings.Fields(strings.ToUpper(words.String()))
+		} else {
+			w = fields(words.String(), nested)
+		}
 		words.Reset()
+		was := odd
+		odd = ""
 		if len(w) == 0 {
+			odd = was
 			// only comments, or nothing: no statement. What it held stays
 			// with the next one, so a comment above a statement goes with it
 			return
@@ -70,6 +90,9 @@ func split(sql string, nested bool) []statement {
 			last := &out[len(out)-1]
 			last.text = strings.TrimSpace(sql[last.from:end])
 			last.words = append(last.words, w...)
+			if last.odd == "" {
+				last.odd = was
+			}
 			// the trigger's own END closes its body
 			if len(w) == 1 && w[0] == "END" {
 				inTrigger = false
@@ -77,8 +100,15 @@ func split(sql string, nested bool) []statement {
 			start = end + 1
 			return
 		}
-		out = append(out, statement{text: strings.TrimSpace(sql[start:end]), words: w, from: start})
-		inTrigger = hasBody(w, nested)
+		out = append(out, statement{text: strings.TrimSpace(sql[start:end]), words: w, from: start, odd: was})
+		if oldReader {
+			inTrigger = hadBody(w)
+		} else {
+			// BEGIN ATOMIC END: postgres takes a body with nothing in it, and
+			// it is closed where it opens. Read as open, it took every
+			// statement after it in the file for its own
+			inTrigger = hasBody(w, nested) && !(nested && len(w) > 1 && w[len(w)-1] == "END" && w[len(w)-2] == "ATOMIC")
+		}
 		start = end + 1
 	}
 	for i := 0; i < len(sql); i++ {
@@ -92,7 +122,7 @@ func split(sql string, nested bool) []statement {
 		case c == '/' && i+1 < len(sql) && sql[i+1] == '*':
 			i = commentEnd(sql, i, nested)
 			words.WriteByte(' ')
-		case nested && c == '$' && !(i > 0 && (wordByte(sql[i-1]) || sql[i-1] == '$' || sql[i-1] >= 0x80)) && dollarTag(sql[i:]) != "":
+		case (nested || oldReader) && c == '$' && !inName(sql, i) && dollarTag(sql[i:]) != "":
 			tag := dollarTag(sql[i:])
 			end := strings.Index(sql[i+len(tag):], tag)
 			if end < 0 {
@@ -112,7 +142,14 @@ func split(sql string, nested bool) []statement {
 			// to sqlite e is a name and the quote after it an ordinary string,
 			// which ends at its next quote, backslash or not (lang_expr: "C-style
 			// escapes using the backslash character are not supported")
-			escapes := nested && c == singleQuote && i > 0 && (sql[i-1] == 'E' || sql[i-1] == 'e') && (i < 2 || !wordByte(sql[i-2]))
+			//
+			// And an e that ends a longer name is no E: in a$e'...' the name is a
+			// type's and the string a plain one, to postgres, whose names hold $
+			// and every byte from 0x80 up
+			escapes := nested && c == singleQuote && i > 0 && (sql[i-1] == 'E' || sql[i-1] == 'e') && (i < 2 || !(wordByte(sql[i-2]) || sql[i-2] == '$' || sql[i-2] >= 0x80))
+			if oldReader {
+				escapes = c == singleQuote && i > 0 && (sql[i-1] == 'E' || sql[i-1] == 'e') && (i < 2 || !wordByte(sql[i-2]))
+			}
 			j := i + 1
 			for j < len(sql) {
 				if escapes && sql[j] == '\\' {
@@ -123,6 +160,15 @@ func split(sql string, nested bool) []statement {
 					// a doubled quote is the quote itself
 					if closing != ']' && j+1 < len(sql) && sql[j+1] == closing {
 						j += 2
+						continue
+					}
+					// postgres reads a string that goes on after a line end as
+					// one constant, and an E string keeps its escapes there
+					// (scan.l: quotecontinue). Read as a new, plain string, the
+					// second piece ended at an escaped quote and the rest of
+					// the file was read as text
+					if next := continued(sql, j); escapes && !oldReader && next > 0 {
+						j = next + 1
 						continue
 					}
 					break
@@ -137,9 +183,32 @@ func split(sql string, nested bool) []statement {
 				words.WriteString(" q ")
 			}
 			i = j
+		case nested && !oldReader && c == '(':
+			depth++
+			words.WriteByte(c)
+		case nested && !oldReader && c == ')':
+			depth = max(depth-1, 0)
+			words.WriteByte(c)
+		case c == ';' && depth > 0:
+			words.WriteByte(' ')
 		case c == ';':
 			flush(i)
+		// sqlite's tokenizer takes the three bytes of U+FEFF where a token
+		// begins for white space, anywhere in the text (tokenize.c, CC_BOM)
+		case !nested && !oldReader && c == 0xEF && strings.HasPrefix(sql[i:], bom) && !glued(sql, i):
+			if i > 0 {
+				odd = "a byte order mark (U+FEFF) that does not begin the file"
+			}
+			words.WriteByte(' ')
+			i += len(bom) - 1
 		default:
+			if c >= 0x80 && odd == "" && !oldReader {
+				if r, _ := utf8.DecodeRuneInString(sql[i:]); r == 0xFEFF && i > 0 {
+					odd = "a byte order mark (U+FEFF) that does not begin the file"
+				} else if unicode.IsSpace(r) {
+					odd = fmt.Sprintf("the character U+%04X, which looks like white space and which the database reads as a letter of a name", r)
+				}
+			}
 			words.WriteByte(c)
 		}
 	}
@@ -190,6 +259,112 @@ func dollarTag(s string) string {
 		}
 	}
 	return ""
+}
+
+// glued says whether the byte at i goes on a name that began before it: a
+// letter, a digit, _, $ or a byte from 0x80 up stands right before it
+func glued(sql string, i int) bool {
+	return i > 0 && (wordByte(sql[i-1]) || sql[i-1] == '$' || sql[i-1] >= 0x80)
+}
+
+// inName says whether the $ at i is a letter of a name, as b$a$ is. After a
+// number it is not: postgres ends 1 there and opens a dollar quote, and so it
+// does after a parameter, $1$$
+func inName(sql string, i int) bool {
+	if !glued(sql, i) {
+		return false
+	}
+	if oldReader {
+		return true
+	}
+	from := i
+	for glued(sql, from) {
+		from--
+	}
+	word := sql[from:i]
+	if word[0] == '$' {
+		word = strings.TrimLeft(word[1:], "0123456789")
+		return word != ""
+	}
+	return !(word[0] >= '0' && word[0] <= '9')
+}
+
+// continued is where the string that closed at j goes on, by postgres's
+// rule: white space with a line end in it, -- comments among it, and then a
+// quote. Or 0
+func continued(sql string, j int) int {
+	line := false
+	for k := j + 1; k < len(sql); k++ {
+		switch c := sql[k]; {
+		case c == lineFeed || c == carriageReturn:
+			line = true
+		case c == ' ' || c == '\t' || c == '\f' || c == '\v':
+		case c == '-' && k+1 < len(sql) && sql[k+1] == '-':
+			for k < len(sql) && sql[k] != lineFeed && sql[k] != carriageReturn {
+				k++
+			}
+			k--
+		case c == singleQuote && line:
+			return k
+		default:
+			return 0
+		}
+	}
+	return 0
+}
+
+// fields cuts the reader's text into words and folds them to upper case as
+// the engine does, and no further: its white space is the engine's - space,
+// tab, line feed, carriage return and form feed, and postgres's vertical tab
+// (scan.l: space; tokenize.c: CC_SPACE) - and only a to z are folded. Go's
+// own strings.Fields and strings.ToUpper cut at a no-break space and made SUM
+// of a name written with a long s, which to both engines are letters of a
+// name like any byte from 0x80 up.
+func fields(s string, nested bool) []string {
+	var out []string
+	b := []byte(s)
+	from := -1
+	for i := 0; i <= len(b); i++ {
+		space := i == len(b) || b[i] == ' ' || b[i] == '\t' || b[i] == lineFeed || b[i] == carriageReturn || b[i] == '\f' || (nested && b[i] == '\v')
+		if space {
+			if from >= 0 {
+				out = append(out, string(b[from:i]))
+				from = -1
+			}
+			continue
+		}
+		if b[i] >= 'a' && b[i] <= 'z' {
+			b[i] -= 'a' - 'A'
+		}
+		if from < 0 {
+			from = i
+		}
+	}
+	return out
+}
+
+// hadBody is hasBody as it was before the reviews, for the build that proves
+// the engine refuses what such a reader let through (reader_old.go)
+func hadBody(words []string) bool {
+	if isTrigger(words) {
+		return true
+	}
+	if len(words) < 2 || words[0] != "CREATE" {
+		return false
+	}
+	at := 1
+	if len(words) > 3 && words[1] == "OR" && words[2] == "REPLACE" {
+		at = 3
+	}
+	if words[at] != "FUNCTION" && words[at] != "PROCEDURE" {
+		return false
+	}
+	for i := at + 2; i < len(words); i++ {
+		if words[i] == "ATOMIC" && words[i-1] == "BEGIN" {
+			return true
+		}
+	}
+	return false
 }
 
 func wordByte(c byte) bool {
