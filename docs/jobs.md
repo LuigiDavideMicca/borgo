@@ -22,7 +22,6 @@ create table borgo_jobs (
     last_error   text not null default '',
     history      text not null default '',
     waiting      integer not null default 0,
-    awaited      integer not null default 0,
     created_at   timestamptz not null default now(),
     updated_at   timestamptz not null default now(),
     finished_at  timestamptz,
@@ -47,12 +46,11 @@ Copy it into a file of `db/migrations/`, `0007_jobs.sql` or whatever number come
 
 ### A table made by 1.x
 
-2.0 added a column, `history`, where the runs of a job that failed are kept, and what [a job that waits for others](#a-job-that-waits-for-others) needs: two columns, an index that is empty until a job waits, and the `borgo_job_deps` table. A table created from 1.x's `jobs.Schema` lacks them, and `Start` refuses to start on one, naming the migration: `jobs.SchemaUpgrade`, or `jobs.SchemaUpgradeSQLite`, which differs in one word - `integer` where Postgres says `bigint`.
+2.0 added a column, `history`, where the runs of a job that failed are kept, and what [a job that waits for others](#a-job-that-waits-for-others) needs: a column, an index that is empty until a job waits, and the `borgo_job_deps` table. A table created from 1.x's `jobs.Schema` lacks them, and `Start` refuses to start on one, naming the migration: `jobs.SchemaUpgrade`, or `jobs.SchemaUpgradeSQLite`, which differs in one word - `integer` where Postgres says `bigint`.
 
 ```sql
 alter table borgo_jobs add column history text not null default '';
 alter table borgo_jobs add column waiting integer not null default 0;
-alter table borgo_jobs add column awaited integer not null default 0;
 create index borgo_jobs_waiting on borgo_jobs (id) where waiting = 1;
 create table borgo_job_deps (
     job_id     bigint not null,
@@ -63,7 +61,9 @@ create table borgo_job_deps (
 create index borgo_job_deps_after on borgo_job_deps (after_id);
 ```
 
-Copy it into the next file of `db/migrations/`, and run the migration **before** the new version is deployed: a 1.x process goes on working on the upgraded table - it never names the columns, and the defaults fill them - so the order that loses nothing is the migration first, the deploy after. On Postgres 11 or later, and on SQLite, the statements rewrite no row; the index is built on a table none of whose rows is in it. On a very large Postgres table, `create index concurrently`, outside a transaction, builds the same index without holding writes. Every job the table holds is kept and run as it would have been: the ones waiting, the ones a run of 1.x had begun, the dead ones an admin may still retry. Only their history begins with 2.0.
+Copy it into the next file of `db/migrations/`, and run the migration **before** the new version is deployed: a 1.x process goes on working on the upgraded table - it never names the columns, and the defaults fill them - so the order that loses nothing is the migration first, the deploy after. On Postgres 11 or later, and on SQLite, the statements rewrite no row; the index is built on a table none of whose rows is in it. On a very large Postgres table, `create index concurrently`, outside a transaction, builds the same index without holding writes.
+
+It is a migration, and is run once, as [`migrate`](migrate.md) runs every file once: run a second time it stops at its first statement, the column being there, and changes nothing. And one rule for the time the two versions share the table: **enqueue no job after another until no 1.x process is left on it.** A 1.x process knows nothing of a job that waits - [why](#a-job-that-waits-for-others) is below. Every job the table holds is kept and run as it would have been: the ones waiting, the ones a run of 1.x had begun, the dead ones an admin may still retry. Only their history begins with 2.0.
 
 ### On SQLite
 
@@ -94,7 +94,6 @@ create table borgo_jobs (
     last_error   text not null default '',
     history      text not null default '',
     waiting      integer not null default 0,
-    awaited      integer not null default 0,
     created_at   integer not null default (cast((julianday('now') - 2440587.5) * 86400000 as integer)),
     updated_at   integer not null default (cast((julianday('now') - 2440587.5) * 86400000 as integer)),
     finished_at  integer,
@@ -289,16 +288,18 @@ func thenTell(ctx context.Context, tx *sql.Tx, upload string) error {
 `EnqueueAfter` returns the job's id, which `Enqueue` does not, for the next one to wait for. A step of a graph names the steps before it; they may be given in any order.
 
 - **All of it or none.** The jobs and what each waits for are written in the transaction you give, with the change that causes them; with `nil`, in one of the queue's own, committed before the call returns. In yours, call `Wake` after the commit, as for `Enqueue`.
-- **Never before, also after a crash.** A waiting job is let go by one statement, which asks that nothing it waits for is left; and what it waits for is struck off only by a statement that reads that job as `done`. No process, of this version or of 1.x on the same table during a deploy, can claim it before. If the process that ran a job dies after writing that it is done and before letting go what waited, the next pass of any instance's reaper does it: at its start, and every `Reap`, a minute. So it is never early, at once in the common case, and up to a `Reap` late after a crash.
+- **Never before, also after a crash.** A waiting job is let go by one statement, which asks that nothing it waits for is left; and what it waits for is struck off only by a statement that reads that job as `done`. No process of this version can claim it before: the claim takes no job that waits, and none that still has a row of what it waits for. If the process that ran a job dies after writing that it is done and before letting go what waited, the next pass of any instance's reaper does it: at its start, and every `Reap`, a minute. So it is never early, at once in the common case, and up to a `Reap` late after a crash.
+- **Not while a 1.x process shares the table.** A 1.x process never claims a waiting job, but it knows nothing of one: its `Retry` of a job that was cancelled for another makes that job plain `ready` - this version still refuses to run it, and puts it back to waiting, but another 1.x process would run it - and its sweep can delete a job that is done before what waits for it has been let go. During a rolling deploy from 1.x, enqueue no job after another until the last 1.x process is gone.
+- **Enqueue after others at the end of your transaction, and commit.** Nothing of the jobs waited for is locked, so a transaction left open holds up the job it writes and no other: they run, end and are retried as if it were not there. What the open transaction cannot see is one of them ending meanwhile. The queue of this process looks at the new job again once it is committed - call `Wake` after the commit - and a process that only enqueues leaves it to the reaper of one that runs jobs: up to a `Reap` late, never early. On SQLite an open transaction that has written holds every other write of the file, whatever it wrote.
 - **When a job it waits for does not succeed**, you choose, per job, with `IfFailed`. `jobs.CancelIt`, the default: the job is **dead**, without having run, its error naming the one that failed - `not run: the job it waited for, resize upload-7 (job 12), failed` - and what waits for *it* goes the same way, to the end of the graph. Nothing is left waiting for ever. `jobs.RunAnyway`: a job that is dead or gone counts as over, and this one runs once each job it waits for is done, dead or gone. "Does not succeed" is: out of attempts, `Permanent`, or deleted by `Cancel`, `Discard` or the sweep before it was done. A run that failed and will be tried again is neither: the job waits for it still.
-- **`Cancel` of a job others wait for** deletes it and settles them before it returns: cancelled, or let go if they said `RunAnyway`.
-- **`Retry` of a cancelled job puts it back to waiting**, and it is looked at before `Retry` returns: with the job it waited for still dead, it is cancelled again. Retry the one that failed first, then the ones cancelled for it; `Get` says which they waited for. Retrying a job brings back none of those that were cancelled for it.
+- **`Cancel` of a job others wait for** deletes it and settles them before it returns: cancelled, or let go if they said `RunAnyway`. A long chain is followed for a second by the call, and to its end by the queue, in passes that hold up no claim.
+- **`Retry` of a cancelled job puts it back to waiting**, and it is looked at before `Retry` returns: with the job it waited for still dead, it is cancelled again. Retry the one that failed first, then the ones cancelled for it; `Get` says which they waited for. Retrying a job brings back none of those that were cancelled for it. When the job that failed is gone - discarded, or swept after `KeepDead` - no retry brings its dependants back, and their error says so: discard them and enqueue them again. A job enqueued with `RunAnyway` that was let go when another died is not called back if that one is retried: the two may then run in either order.
 - **No cycle can be written.** `EnqueueAfter` takes ids, and a job has none before it is written, so it waits only for jobs older than itself, and nothing adds to what an existing job waits for. `EnqueueGraph` refuses steps that wait for each other with `jobs.ErrCycle`, a name used twice, a name no step has and two steps of one kind and key, before anything is written. An id that is no job is refused with `jobs.ErrNoSuchJob`: it may have succeeded and been swept, and nothing tells.
-- **A key that is already there writes nothing**, as with `Enqueue`, and the job that has it stands for the step: what comes after waits for that one, whatever its state. The same graph enqueued twice is enqueued once. A job waited for that is already done is not waited for.
-- **It is shown as `waiting`** by `Counts`, `List` and `Get`, and says for what: `List` gives each waiting job its `WaitsFor`, the ids, and `Get` its `After` - each job with its kind, key and state, or with no state when it is gone. `RunNow` does not take a waiting job. In the table it is `state = 'ready'` with `waiting = 1` and a `run_at` in the year 9999, which is what keeps every claim from it with the index and the statements they had; what it waits for is in `borgo_job_deps`.
+- **A key that is already there writes nothing**, as with `Enqueue`, and the job that has it stands for the step: what comes after waits for that one, whatever its state. The same graph enqueued twice is enqueued once. For `EnqueueAfter` too: with a key already taken it returns the id of the job that has it and `false`, and that job is as it was - it does not come to wait for the jobs you named. A job waited for that is already done is not waited for.
+- **It is shown as `waiting`** by `Counts`, `List` and `Get`, and says for what: `List` gives each waiting job its `WaitsFor`, the ids, and `Get` its `After` - each job with its kind, key and state, or with no state when it is gone. Its `RunAt` is the zero time: it has none. `RunNow` does not take a waiting job. In the table it is `state = 'ready'` with `waiting = 1` and a `run_at` in the year 9999, which is what keeps every claim from it with the index and the statements they had; what it waits for is in `borgo_job_deps`.
 - **Nothing is passed from a job to the next.** The queue keeps no result - a job that is done has not even its payload - so a step reads what the step before wrote to your tables. Keys that share the event's name, as above, are how a step finds it.
 - **A waiting job has no time of its own.** It runs when the last job it waits for ends; `EnqueueAt` and `EnqueueIn` are for a job that waits for nothing. A step that must run an hour after another is enqueued by that one's `Run`, with `EnqueueIn`.
-- **At most 64 jobs to wait for, and 256 steps in a graph.** An app that never calls either pays for them one integer returned at the end of each run and two statements a `Reap` on an empty index and an empty table; the look at the table every `Poll` is the statement it was.
+- **At most 64 jobs to wait for, for a step of a graph too, and 256 steps in a graph.** An app that never calls either pays for them a look into the empty `borgo_job_deps` at each claim and at the end of each run, inside the statement that was sent anyway, and one statement a `Reap` that finds nothing; the look at the table every `Poll` is the statement it was.
 
 It is not a workflow engine: no loops, no conditions, no timers, no signals, no versions of a graph that is running, no compensation. The graph is fixed when it is written. The reasons are in [the design note](design/job-workflows.md).
 
