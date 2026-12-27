@@ -97,6 +97,9 @@ func (m *Migrator) Backup(ctx context.Context, path string, options ...BackupOpt
 	}
 	path = final + ".partial"
 	made, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if errors.Is(err, os.ErrExist) {
+		return report, fmt.Errorf("migrate: backup: %s", stale(path))
+	}
 	if err != nil {
 		return report, fmt.Errorf("migrate: backup: %w", err)
 	}
@@ -273,4 +276,9 @@ func (m *Migrator) backupSQLite(ctx context.Context, path string, report *Backup
 	}
 	report.Migrations = count
 	return nil
+}
+
+// stale is what is said of a .partial file that is there already
+func stale(partial string) string {
+	return filepath.Base(partial) + " is there already: it is what a backup that did not finish - one that was killed, or one that is running now - wrote so far, and no backup. If no backup is running, remove it and run this again"
 }

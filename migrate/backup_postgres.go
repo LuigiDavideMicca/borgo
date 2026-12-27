@@ -181,6 +181,9 @@ func (m *Migrator) BackupPostgres(ctx context.Context, path string, opts Postgre
 	}
 	path = final + ".partial"
 	made, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if errors.Is(err, os.ErrExist) {
+		return fail("%s", stale(path))
+	}
 	if err != nil {
 		return fail("%v", err)
 	}
@@ -294,7 +297,7 @@ func (m *Migrator) BackupPostgres(ctx context.Context, path string, opts Postgre
 		return fail("%v", err)
 	}
 	report.Compared = []string{"the migrations recorded, name and checksum", "columns, indexes and constraints", "views and materialized views, by their definition", "functions and procedures, by their definition", "triggers", "enum types, extensions and row security policies", "sequence values", "row counts of every table"}
-	report.NotCompared = []string{"comments, large objects, event triggers, publications and subscriptions", "grants on functions, types and schemas, and default privileges", "roles and tablespaces, which no pg_dump of a database holds"}
+	report.NotCompared = []string{"domains and their checks, rules, aggregates, operators, casts and collations", "partition bounds, the expressions of generated columns, identity columns, and whether row security is enabled on a table (its policies are compared)", "comments, large objects, event triggers, publications and subscriptions", "grants on functions, types and schemas, and default privileges", "roles and tablespaces, which no pg_dump of a database holds"}
 	if withOwners {
 		report.Compared = append(report.Compared, "owners and grants of tables, views and sequences")
 	} else {
