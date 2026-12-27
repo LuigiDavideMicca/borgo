@@ -587,7 +587,7 @@ const USAGE = `usage: borgo openapi [--out <file>] [--title <text>] [--version <
   and .borgo/api-types.d.ts as borgogen last wrote them (bun run build, borgo dev
   and go tool borgogen all do). To standard output unless --out names a file.
 
-       borgo openapi diff <old> [<new>] [--json] [--allow-unknown]
+       borgo openapi diff <old> [<new>] [--json] [--allow-unknown] [--timeout <seconds>]
 
   Compares two OpenAPI documents for a client of the first: borgo openapi diff --help.`;
 

@@ -141,7 +141,7 @@ t("response header removed", "res", "breaking", rsp({ "200": { description: "ok"
 const PI = (schema: unknown) => ({ openapi: "3.1.0", info: {}, paths: { "/t": { $ref: "#/components/pathItems/P" } }, components: { pathItems: { P: { get: { responses: { "200": J(schema) } } } } } });
 t("path item $ref, response field removed behind it", "res", "breaking", PI(o({ a: S, b: S })), PI(o({ a: S })));
 t("external $ref path item removed from new doc", "op", "breaking", { openapi: "3.0.0", paths: { "/t": { $ref: "other.yaml#/p" } } }, { openapi: "3.0.0", paths: {} });
-t("external $ref same text both sides", "res", "none", res({ $ref: "../../secret.yaml#/x" }), res({ $ref: "../../secret.yaml#/x" }));
+t("external $ref same text both sides", "res", "info", res({ $ref: "../../secret.yaml#/x" }), res({ $ref: "../../secret.yaml#/x" }));
 t("external $ref changed target", "res", "unknown", res({ $ref: "file:///c:/Windows/win.ini" }), res({ $ref: "http://169.254.169.254/latest" }));
 t("$ref with 3.1 sibling keyword: maxLength tightened beside $ref", "req", "breaking|unknown", req({ $ref: "#/components/schemas/T", maxLength: 10 }, C({ T: S })), req({ $ref: "#/components/schemas/T", maxLength: 1 }, C({ T: S })));
 t("dangling $ref in new", "res", "unknown", res(S), res({ $ref: "#/components/schemas/Nope" }));
@@ -150,7 +150,7 @@ t("identical documents", "-", "none", res(o({ a: S })), res(o({ a: S })));
 t("key order differs", "-", "none", { openapi: "3.0.0", paths: { "/a": { get: { responses: { "200": J(o({ a: S, b: I }, ["a", "b"])) } } }, "/b": { get: { responses: { "200": { description: "x" } } } } } }, { paths: { "/b": { get: { responses: { "200": { description: "x" } } } }, "/a": { get: { responses: { "200": J({ required: ["b", "a"], properties: { b: I, a: S }, type: "object" }) } } } }, openapi: "3.0.0" });
 t("description/example only", "-", "none", res({ type: "string", description: "a", example: "x" }), res({ type: "string", description: "b", example: "y" }));
 t("property named 'description' removed in response", "res", "breaking", res(o({ description: S, a: S })), res(o({ a: S })));
-t("object written without type -> type object (same)", "res", "none", res({ properties: { a: S } }), res(o({ a: S })));
+t("object written without type -> type object (same)", "res", "non-breaking", res({ properties: { a: S } }), res(o({ a: S })));
 t("webhooks changed (3.1)", "op", "unknown", { openapi: "3.1.0", paths: {}, webhooks: { e: { post: { requestBody: { content: { "application/json": { schema: S } } } } } } }, { openapi: "3.1.0", paths: {}, webhooks: { e: { post: { requestBody: { content: { "application/json": { schema: I } } } } } } });
 t("path removed", "op", "breaking", par([], "/a"), { openapi: "3.0.0", paths: {} });
 t("method removed", "op", "breaking", { openapi: "3.0.0", paths: { "/a": { get: { responses: {} }, post: { responses: {} } } } }, { openapi: "3.0.0", paths: { "/a": { get: { responses: {} } } } });

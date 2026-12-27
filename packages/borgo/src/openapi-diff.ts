@@ -41,6 +41,10 @@ const dictOf = (o: unknown, key: string): Dict => {
 // canon: the values of one schema written out to tell it from another;
 // canonTotal: the same, across the run
 export const DIFF_LIMITS = { bytes: 16 * 1024 * 1024, steps: 200_000, depth: 64, hops: 64, canon: 20_000, canonTotal: 2_000_000 };
+// what one comparison may take of the clock, unless --timeout says another
+export const DIFF_TIMEOUT_SECONDS = 30;
+/** timeoutMs: the time one comparison may take; now: its clock, in milliseconds. */
+export type CompareOptions = { timeoutMs?: number; now?: () => number };
 
 const METHODS = ["get", "put", "post", "delete", "options", "head", "patch", "trace"];
 
@@ -92,6 +96,11 @@ const UNDERSTOOD = new Set([
   ...COMPOSITION,
 ]);
 const tells = (key: string) => !ANNOTATIONS.has(key) && !key.startsWith("x-");
+// the keywords whose value is data, not a schema: a name in it is a name,
+// whatever keyword it is elsewhere - "title" in a const is a field of the value
+const DATA_VALUED = new Set(["const", "default", "enum", "discriminator", "required", "dependentRequired", "example", "examples"]);
+// nullable is a keyword of OpenAPI 3.0: from 3.1 on it is not one
+const legacyOf = (root: Dict) => !/^3\.[1-9]/.test(String(own(root, "openapi") ?? ""));
 const only = (o: Dict, keep: (key: string) => boolean): Dict => Object.fromEntries(Object.entries(o).filter(([k]) => keep(k)));
 
 type Resolved = { node: unknown; pointer?: string; external?: string; problem?: string };
@@ -128,7 +137,8 @@ function resolve(root: Dict, start: unknown): Resolved {
 }
 
 // the work of writing schemas out, counted across the run
-type Budget = { left: number; spent: number; out: boolean };
+// late: the clock says the comparison has had its time; expired: it did
+type Budget = { left: number; spent: number; out: boolean; expired: boolean; late: () => boolean };
 
 // A schema as one line, references followed, annotations left out, keys in
 // order: two schemas with the same line take the same values. null when it
@@ -137,35 +147,55 @@ type Budget = { left: number; spent: number; out: boolean };
 class Canon {
   private byNode = new WeakMap<object, string | null>();
   private byPointer = new Map<string, { text: string; cost: number }>();
+  readonly legacy: boolean;
 
   constructor(
     private root: Dict,
     private budget: Budget,
-  ) {}
+  ) {
+    this.legacy = legacyOf(root);
+  }
 
   text(schema: unknown): string | null {
     const key = schema !== null && typeof schema === "object" ? schema : null;
     const held = key ? this.byNode.get(key) : undefined;
     if (held !== undefined) return held;
-    const text = canonText(this.root, schema, this.budget, this.byPointer);
+    const text = canonText(this.root, schema, this.budget, this.byPointer, this.legacy);
     if (key && !this.budget.out) this.byNode.set(key, text);
     return text;
   }
+
+  // a value that is not a schema - webhooks, callbacks, a default: its first
+  // `names` levels of keys are names, and none of them is left out
+  data(value: unknown, names: number): string | null {
+    return canonText(this.root, { "": value }, this.budget, this.byPointer, this.legacy, names + 1);
+  }
 }
 
-function canonText(root: Dict, schema: unknown, budget: Budget, known: Map<string, { text: string; cost: number }>): string | null {
+function canonText(root: Dict, schema: unknown, budget: Budget, known: Map<string, { text: string; cost: number }>, legacy: boolean, names = 0): string | null {
   let left = DIFF_LIMITS.canon;
   let cycles = 0;
-  const active = new Set<string>();
-  const write = (value: unknown, isSchema: boolean): string => {
+  const active: string[] = [];
+  const write = (value: unknown, isSchema: boolean, named = 0): string => {
     if (--left < 0) throw new RangeError("too large");
     if (--budget.left < 0) {
       budget.out = true;
       throw new RangeError("too large");
     }
-    budget.spent++;
-    if (Array.isArray(value)) return `[${value.map((v) => write(v, isSchema)).join(",")}]`;
+    if ((++budget.spent & 255) === 0 && budget.late()) {
+      budget.out = true;
+      budget.expired = true;
+      throw new RangeError("out of time");
+    }
+    if (Array.isArray(value)) return `[${value.map((v) => write(v, isSchema, named)).join(",")}]`;
     if (!isObj(value)) return JSON.stringify(value) ?? "null";
+    // keys that are names, of a webhook or a callback: every one is kept
+    if (named > 0 && typeof own(value, "$ref") !== "string") {
+      return `{${Object.keys(value)
+        .sort()
+        .map((k) => `${JSON.stringify(k)}:${write(value[k], isSchema, named - 1)}`)
+        .join(",")}}`;
+    }
     if (typeof own(value, "$ref") === "string") {
       // what is written beside a reference (3.1) is part of what the schema takes
       const beside = only(value, (k) => k !== "$ref" && !(isSchema && !tells(k)));
@@ -173,9 +203,12 @@ function canonText(root: Dict, schema: unknown, budget: Budget, known: Map<strin
       const r = resolve(root, value);
       if (r.external !== undefined) return wrap(`{"$external":${JSON.stringify(r.external)}}`);
       if (r.problem !== undefined || r.pointer === undefined) return wrap(`{"$unresolved":${JSON.stringify(own(value, "$ref"))}}`);
-      if (active.has(r.pointer)) {
+      // where the cycle returns to, counted from the outermost schema being written:
+      // two schemas that close in different places are different texts, whatever their names
+      const back = active.indexOf(r.pointer);
+      if (back >= 0) {
         cycles++;
-        return wrap(`{"$cycle":${active.size}}`);
+        return wrap(`{"$cycle":${back}}`);
       }
       // written before, and nothing in it leads back: the same text wherever it is met.
       // It costs this schema what it cost to write, and the run nothing
@@ -188,9 +221,9 @@ function canonText(root: Dict, schema: unknown, budget: Budget, known: Map<strin
       }
       const leftBefore = left;
       const cyclesBefore = cycles;
-      active.add(r.pointer);
+      active.push(r.pointer);
       const text = write(r.node, isSchema);
-      active.delete(r.pointer);
+      active.pop();
       if (cycles === cyclesBefore) known.set(name, { text, cost: leftBefore - left });
       return wrap(text);
     }
@@ -205,12 +238,12 @@ function canonText(root: Dict, schema: unknown, budget: Budget, known: Map<strin
         if (inner && isObj(v)) return `${JSON.stringify(k)}:{${Object.keys(v).sort().map((name) => `${JSON.stringify(name)}:${write(v[name], true)}`).join(",")}}`;
         if (k === "required" && Array.isArray(v)) return `"required":${JSON.stringify([...v].map(String).sort())}`;
         if (k === "enum" && Array.isArray(v)) return `"enum":${JSON.stringify(v.map((e) => JSON.stringify(e)).sort())}`;
-        return `${JSON.stringify(k)}:${write(v, isSchema)}`;
+        return `${JSON.stringify(k)}:${write(v, isSchema && !DATA_VALUED.has(k))}`;
       })
       .join(",")}}`;
   };
   try {
-    return write(normal(schema), true);
+    return names > 0 ? write(schema, true, names) : write(normal(schema, legacy), true);
   } catch (error) {
     if (error instanceof RangeError) return null;
     throw error;
@@ -218,13 +251,14 @@ function canonText(root: Dict, schema: unknown, budget: Budget, known: Map<strin
 }
 
 // true takes everything and false nothing, as {} and {not: {}} do; nullable
-// of 3.0 is "null" among the types of 3.1
-function normal(schema: unknown): unknown {
+// of 3.0 is "null" among the types of 3.1 - in a document of 3.0 (legacy)
+// only: from 3.1 on nullable is a keyword like any other this does not read
+function normal(schema: unknown, legacy: boolean): unknown {
   if (schema === true || schema === undefined) return {};
   if (schema === false) return { not: {} };
   if (!isObj(schema)) return {};
-  if (own(schema, "nullable") === false) return normal(only(schema, (k) => k !== "nullable"));
-  if (own(schema, "nullable") === true && own(schema, "type") !== undefined) {
+  if (legacy && own(schema, "nullable") === false) return normal(only(schema, (k) => k !== "nullable"), legacy);
+  if (legacy && own(schema, "nullable") === true && own(schema, "type") !== undefined) {
     const { nullable: _nullable, ...rest } = schema;
     const type = rest.type;
     const list = Array.isArray(type) ? type : [type];
@@ -234,14 +268,13 @@ function normal(schema: unknown): unknown {
   return schema;
 }
 
-// the types a schema takes; null for any
+// the types a schema takes, as it writes them; null for any. A schema with
+// properties and no type takes a string too: the type is not guessed from
+// what stands beside it, and its fields are compared either way
 function typesOf(schema: Dict): string[] | null {
   const type = own(schema, "type");
   if (typeof type === "string") return [type];
   if (Array.isArray(type)) return type.filter((t): t is string => typeof t === "string");
-  // written without its type, as many documents write an object and a list
-  if (isObj(own(schema, "properties")) || Array.isArray(own(schema, "required"))) return ["object"];
-  if (own(schema, "items") !== undefined) return ["array"];
   return null;
 }
 
@@ -262,7 +295,11 @@ class Comparison {
   readonly changes: Change[] = [];
   steps = 0;
   private stopped = false;
-  readonly budget: Budget = { left: DIFF_LIMITS.canonTotal, spent: 0, out: false };
+  readonly budget: Budget;
+  private composed = new WeakMap<object, WeakMap<object, boolean | null>>();
+  private now: () => number;
+  private deadline: number;
+  private seconds: number;
   private canonOld: Canon;
   private canonNew: Canon;
   // the pairs of referenced schemas already compared in this direction of
@@ -276,9 +313,21 @@ class Comparison {
   constructor(
     private before: Dict,
     private after: Dict,
+    options: CompareOptions = {},
   ) {
+    const timeoutMs = options.timeoutMs ?? DIFF_TIMEOUT_SECONDS * 1000;
+    this.now = options.now ?? (() => performance.now());
+    this.seconds = timeoutMs / 1000;
+    this.deadline = this.now() + timeoutMs;
+    this.budget = { left: DIFF_LIMITS.canonTotal, spent: 0, out: false, expired: false, late: () => this.now() > this.deadline };
     this.canonOld = new Canon(before, this.budget);
     this.canonNew = new Canon(after, this.budget);
+  }
+
+  // The clock ran out: said once, at the place reached, and nothing after it is read
+  private timeUp(where: string): void {
+    if (!this.stopped) this.add("incomplete", "out-of-time", where, `the comparison stopped after ${this.seconds} seconds (--timeout): what is left of the two documents was not compared`);
+    this.stopped = true;
   }
 
   // two schemas, one of each document, take the same values; null when one
@@ -292,6 +341,7 @@ class Comparison {
   // The comparison could not go on here. Out of its budget for the run it
   // says so once and reads no further: what follows would be guesses
   private cut(rule: string, where: string): void {
+    if (this.budget.expired) return this.timeUp(where);
     if (!this.budget.out) {
       this.add("incomplete", rule, where, `a schema here is larger than the ${DIFF_LIMITS.canon} values this comparison writes out to tell one from another: not compared`);
       return;
@@ -300,11 +350,15 @@ class Comparison {
     this.stopped = true;
   }
 
-  // any two values of the documents differ; false also where the comparison was cut, which it says
-  differ(old: unknown, now: unknown, where: string): boolean {
-    const same = this.same({ "": old }, { "": now });
-    if (same === null) this.cut("too-large", where);
-    return same === false;
+  // any two values of the documents differ; false also where the comparison was cut, which it says.
+  // names: how many levels of keys are names and not keywords - 1 for webhooks and links, 2 for
+  // callbacks, every level for a value that is data
+  differ(old: unknown, now: unknown, where: string, names = 0): boolean {
+    if (this.stopped) return false;
+    const a = this.canonOld.data(old, names);
+    const b = this.canonNew.data(now, names);
+    if (a === null || b === null) this.cut("too-large", where);
+    return a !== null && b !== null && a !== b;
   }
 
   add(cls: ChangeClass, rule: string, where: string, message: string): void {
@@ -349,6 +403,7 @@ class Comparison {
 
   schema(old: unknown, now: unknown, dir: Direction, where: string, depth = 0): void {
     if (this.stopped) return;
+    if (this.budget.late()) return this.timeUp(where);
     if (++this.steps > DIFF_LIMITS.steps) {
       this.stopped = true;
       this.add("incomplete", `${dir}-too-large`, where, `the comparison stopped after ${DIFF_LIMITS.steps} steps: what is left of the two documents was not compared`);
@@ -373,7 +428,11 @@ class Comparison {
     const a = resolve(this.before, old);
     const b = resolve(this.after, now);
     if (a.external !== undefined || b.external !== undefined) {
-      if (a.external === b.external) return;
+      if (a.external === b.external) {
+        // the same on both sides, and still not read: said, so that "no change" is not taken for "compared"
+        this.add("info", `${dir}-reference-not-opened`, where, `both documents name ${String(a.external).slice(0, 200)} here, outside the document: it is not opened, and what it names was not compared`);
+        return;
+      }
       this.add("unknown", `${dir}-reference`, where, `a reference outside the document (${String(a.external ?? b.external).slice(0, 200)}) is not opened, so what it names was not compared`);
       return;
     }
@@ -389,7 +448,7 @@ class Comparison {
     const outer = this.inside;
     if (a.pointer !== undefined && a.pointer === b.pointer) this.inside = { pointer: a.pointer, base: where };
     try {
-      this.compare(normal(a.node) as Dict, normal(b.node) as Dict, dir, where, depth);
+      this.compare(normal(a.node, this.canonOld.legacy) as Dict, normal(b.node, this.canonNew.legacy) as Dict, dir, where, depth);
     } finally {
       this.inside = outer;
     }
@@ -405,10 +464,19 @@ class Comparison {
     // tell". What stands beside it is compared either way
     const words = COMPOSITION.filter((k) => Object.hasOwn(o, k) || Object.hasOwn(n, k));
     if (words.length) {
-      const same = this.same(
-        only(o, (k) => words.includes(k)),
-        only(n, (k) => words.includes(k)),
-      );
+      // asked once for a pair of schemas: a schema that 32 operations reach by one
+      // reference is the same two texts each time, and they can be long
+      let same = this.composed.get(o)?.get(n);
+      if (same === undefined) {
+        same = this.same(
+          only(o, (k) => words.includes(k)),
+          only(n, (k) => words.includes(k)),
+        );
+        if (!this.budget.out) {
+          if (!this.composed.has(o)) this.composed.set(o, new WeakMap());
+          this.composed.get(o)!.set(n, same);
+        }
+      }
       if (same === null) return this.cut(`${dir}-too-large`, where);
       if (!same) {
         this.add("unknown", `${dir}-composition`, where, `the schema is written with ${words.join(", ")} and is not the same on both sides: this comparison does not say whether a client still fits`);
@@ -417,6 +485,16 @@ class Comparison {
     }
     const oldUnion = Array.isArray(own(o, "anyOf"));
     const newUnion = Array.isArray(own(n, "anyOf"));
+    if (oldUnion !== newUnion) {
+      // A union on one side only: the other side, whole, is one alternative of it - but only
+      // where nothing is written beside the union. A keyword beside it holds for every
+      // alternative, and the two are then not of one shape to be compared
+      const beside = Object.keys(oldUnion ? o : n).filter((k) => k !== "anyOf" && tells(k)).sort();
+      if (beside.length) {
+        this.add("unknown", `${dir}-union-siblings`, where, `an anyOf is written on one side only, with ${beside.slice(0, 8).map((k) => k.slice(0, 40)).join(", ")} beside it: this comparison does not say whether a client still fits`);
+        return;
+      }
+    }
     if (oldUnion || newUnion) {
       this.union(o, n, dir, where, depth);
       // a union on one side only: the other, whole, was one alternative of it
@@ -440,7 +518,7 @@ class Comparison {
 
     // the value taken when none is sent, or given: said, not judged
     if (Object.hasOwn(o, "default") || Object.hasOwn(n, "default")) {
-      if (this.differ(own(o, "default"), own(n, "default"), where) || Object.hasOwn(o, "default") !== Object.hasOwn(n, "default")) this.add("info", `${dir}-default-changed`, where, "the default value changed: a client that relied on it gets another");
+      if (this.differ(own(o, "default"), own(n, "default"), where, Infinity) || Object.hasOwn(o, "default") !== Object.hasOwn(n, "default")) this.add("info", `${dir}-default-changed`, where, "the default value changed: a client that relied on it gets another");
     }
 
     // types
@@ -460,8 +538,11 @@ class Comparison {
     const oldEnum = enumOf(o);
     const newEnum = enumOf(n);
     if (oldEnum !== null || newEnum !== null) {
-      const removed = oldEnum === null ? [] : newEnum === null ? [] : oldEnum.filter((v) => !newEnum.includes(v));
-      const added = newEnum === null ? [] : oldEnum === null ? [] : newEnum.filter((v) => !oldEnum.includes(v));
+      // through sets: a list of 95,000 values scanned once for each of its values was most of a minute
+      const oldSet = new Set(oldEnum ?? []);
+      const newSet = new Set(newEnum ?? []);
+      const removed = oldEnum === null || newEnum === null ? [] : oldEnum.filter((v) => !newSet.has(v));
+      const added = newEnum === null || oldEnum === null ? [] : newEnum.filter((v) => !oldSet.has(v));
       const narrowed = removed.length > 0 || (oldEnum === null && newEnum !== null);
       const widened = added.length > 0 || (oldEnum !== null && newEnum === null);
       if (narrowed || widened) {
@@ -487,14 +568,14 @@ class Comparison {
   private union(o: Dict, n: Dict, dir: Direction, where: string, depth: number): void {
     // a list of types is as many alternatives: borgo writes "string | number | null" as
     // anyOf [ { type: [string, number] }, { type: null } ], and "string | null" as type: [string, null]
-    const apart = (v: unknown): unknown[] => {
-      const plain = normal(v);
+    const apart = (legacy: boolean) => (v: unknown): unknown[] => {
+      const plain = normal(v, legacy);
       if (!isObj(plain) || !Array.isArray(own(plain, "type")) || Object.keys(plain).some((k) => k !== "type" && tells(k))) return [v];
       return (plain.type as unknown[]).map((type) => ({ type }));
     };
-    const variants = (s: Dict) => (Array.isArray(own(s, "anyOf")) ? (s.anyOf as unknown[]) : [s]).flatMap(apart);
-    const olds = variants(o).map((v) => ({ v, key: this.canonOld.text(v) }));
-    const news = variants(n).map((v) => ({ v, key: this.canonNew.text(v) }));
+    const variants = (s: Dict, legacy: boolean) => (Array.isArray(own(s, "anyOf")) ? (s.anyOf as unknown[]) : [s]).flatMap(apart(legacy));
+    const olds = variants(o, this.canonOld.legacy).map((v) => ({ v, key: this.canonOld.text(v) }));
+    const news = variants(n, this.canonNew.legacy).map((v) => ({ v, key: this.canonNew.text(v) }));
     if (olds.some((x) => x.key === null) || news.some((x) => x.key === null)) return this.cut(`${dir}-too-large`, where);
     const oldOnly = olds.filter((x) => !news.some((y) => y.key === x.key));
     const newOnly = news.filter((x) => !olds.some((y) => y.key === x.key));
@@ -541,17 +622,28 @@ class Comparison {
     const newNames = new Set([...Object.keys(newProps), ...newReq]);
     const name = (key: string) => JSON.stringify(key.slice(0, 80));
     const newClosed = own(n, "additionalProperties") === false;
+    const oldClosed = own(o, "additionalProperties") === false;
+    // the schema an object has for the fields it does not name: a field that
+    // stops or starts being named was, or is, one of those
+    const oldRest = own(o, "additionalProperties");
+    const newRest = own(n, "additionalProperties");
     for (const key of [...new Set([...oldNames, ...newNames])].sort()) {
       const at = `${where}.${key.slice(0, 80)}`;
       if (!newNames.has(key)) {
         if (dir === "response") this.add("breaking", "response-property-removed", at, `the field ${name(key)} is gone from the answer${oldReq.has(key) ? "" : " (it was optional)"}`);
-        else this.add(newClosed ? "breaking" : "non-breaking", "request-property-removed", at, `the field ${name(key)} is no longer read${newClosed ? ", and the object takes no field it does not name" : ""}`);
+        else {
+          this.add(newClosed ? "breaking" : "non-breaking", "request-property-removed", at, `the field ${name(key)} is no longer read${newClosed ? ", and the object takes no field it does not name" : ""}`);
+          if (isObj(newRest)) this.schema(own(oldProps, key), newRest, dir, at, depth + 1);
+        }
         continue;
       }
       if (!oldNames.has(key)) {
-        if (dir === "response") this.add("non-breaking", "response-property-added", at, `the field ${name(key)} is new in the answer`);
-        else if (newReq.has(key)) this.add("breaking", "request-property-required-added", at, `the field ${name(key)} is new and required`);
+        if (dir === "response") {
+          if (oldClosed) this.add("breaking", "response-property-added", at, `the field ${name(key)} is new in the answer of an object that carried no field it did not name`);
+          else this.add("non-breaking", "response-property-added", at, `the field ${name(key)} is new in the answer`);
+        } else if (newReq.has(key)) this.add("breaking", "request-property-required-added", at, `the field ${name(key)} is new and required`);
         else this.add("non-breaking", "request-property-added", at, `the field ${name(key)} is new and optional`);
+        if (isObj(oldRest)) this.schema(oldRest, own(newProps, key), dir, at, depth + 1);
         continue;
       }
       if (!oldReq.has(key) && newReq.has(key)) this.add(dir === "request" ? "breaking" : "non-breaking", `${dir}-property-became-required`, at, `the field ${name(key)} was optional and is required`);
@@ -681,14 +773,109 @@ const securityOf = (root: Dict, operation: Dict): Ways => {
   );
   if (!ways.length) ways.push(new Map());
   const text = JSON.stringify([...new Set(ways.map((way) => JSON.stringify([...way].map(([k, scopes]) => [k, [...scopes].sort()]))))].sort());
-  return { ways, text, odd: !Array.isArray(value) || list.some((entry) => !isObj(entry)) };
+  // the scopes of a scheme are a list of names: anything else is not read as "none asked"
+  const scopes = (entry: Dict) => Object.values(entry).every((v) => Array.isArray(v) && v.every((scope) => typeof scope === "string"));
+  return { ways, text, odd: !Array.isArray(value) || list.some((entry) => !isObj(entry) || !scopes(entry)) };
 };
 // a caller with the credentials of one way has what another asks
 const allows = (asked: Map<string, Set<string>>, held: Map<string, Set<string>>) => [...asked].every(([scheme, scopes]) => held.has(scheme) && [...scopes].every((scope) => held.get(scheme)!.has(scope)));
 
 /** The changes from one OpenAPI 3.x document to another, each classified for a client of the first. */
-export function diffDocuments(before: unknown, after: unknown): Change[] {
-  return compareDocuments(before, after).changes;
+export function diffDocuments(before: unknown, after: unknown, options: CompareOptions = {}): Change[] {
+  return compareDocuments(before, after, options).changes;
+}
+
+const kindOf = (v: unknown) => (v === null ? "null" : Array.isArray(v) ? "a list" : typeof v === "object" ? "an object" : `a ${typeof v}`);
+
+/**
+ * Where a document is not of OpenAPI's shape: a `paths`, a path item, an
+ * operation, a body, a response, a content or a schema that is there and is
+ * of another JSON type. null when it is. Such a place is not "nothing
+ * there": the document is not one this can compare.
+ */
+export function shapeProblem(doc: Dict): string | null {
+  const fail = (at: string, value: unknown, what: string): never => {
+    throw new SyntaxError(`${at} is ${kindOf(value)}, and ${what}`);
+  };
+  const object = (value: unknown, at: string, what: string): Dict | null => {
+    if (value === undefined) return null;
+    if (!isObj(value)) return fail(at, value, `${what} is an object`);
+    return value;
+  };
+  const listOf = (value: unknown, at: string, what: string): unknown[] => {
+    if (value === undefined) return [];
+    if (!Array.isArray(value)) return fail(at, value, `${what} is a list`);
+    return value;
+  };
+  const ONE = ["items", "additionalProperties", "not", "if", "then", "else", "contains", "propertyNames", "unevaluatedProperties", "unevaluatedItems", "additionalItems"];
+  const MANY = ["allOf", "anyOf", "oneOf", "prefixItems"];
+  const NAMED = ["properties", "patternProperties", "$defs", "definitions", "dependentSchemas"];
+  const schema = (value: unknown, at: string, depth: number): void => {
+    if (value === undefined || typeof value === "boolean") return;
+    if (!isObj(value)) return fail(at, value, "a schema is an object, or true or false");
+    // deeper than this the comparison does not read either, and says so itself
+    if (depth > DIFF_LIMITS.depth * 2) return;
+    for (const key of NAMED) for (const [name, inner] of Object.entries(object(own(value, key), `${at}.${key}`, key) ?? {})) schema(inner, `${at}.${key}.${name}`, depth + 1);
+    for (const key of MANY) listOf(own(value, key), `${at}.${key}`, key).forEach((inner, i) => schema(inner, `${at}.${key}[${i}]`, depth + 1));
+    for (const key of ONE) {
+      const inner = own(value, key);
+      if (key === "items" && Array.isArray(inner)) inner.forEach((one, i) => schema(one, `${at}.items[${i}]`, depth + 1));
+      else schema(inner, `${at}.${key}`, depth + 1);
+    }
+  };
+  const content = (holder: Dict, at: string): void => {
+    for (const [type, media] of Object.entries(object(own(holder, "content"), `${at}.content`, "the content of a body") ?? {})) {
+      const m = object(media, `${at}.content.${type}`, "a media type");
+      if (m) schema(own(m, "schema"), `${at}.content.${type}.schema`, 0);
+    }
+  };
+  const carrier = (value: unknown, at: string, what: string): void => {
+    const p = object(value, at, what);
+    if (!p || typeof own(p, "$ref") === "string") return;
+    schema(own(p, "schema"), `${at}.schema`, 0);
+    content(p, at);
+  };
+  const response = (value: unknown, at: string): void => {
+    const r = object(value, at, "a response");
+    if (!r || typeof own(r, "$ref") === "string") return;
+    content(r, at);
+    for (const [name, header] of Object.entries(object(own(r, "headers"), `${at}.headers`, "the headers of a response") ?? {})) carrier(header, `${at}.headers.${name}`, "a header");
+  };
+  const body = (value: unknown, at: string): void => {
+    const b = object(value, at, "a request body");
+    if (b && typeof own(b, "$ref") !== "string") content(b, at);
+  };
+  const parameters = (value: unknown, at: string): void => listOf(value, at, "the parameters").forEach((p, i) => carrier(p, `${at}[${i}]`, "a parameter"));
+  const item = (value: unknown, at: string): void => {
+    const it = object(value, at, "a path item");
+    if (!it) return;
+    parameters(own(it, "parameters"), `${at}.parameters`);
+    for (const method of METHODS) {
+      const op = object(own(it, method), `${at}.${method}`, "an operation");
+      if (!op) continue;
+      parameters(own(op, "parameters"), `${at}.${method}.parameters`);
+      body(own(op, "requestBody"), `${at}.${method}.requestBody`);
+      for (const [status, r] of Object.entries(object(own(op, "responses"), `${at}.${method}.responses`, "the responses of an operation") ?? {})) response(r, `${at}.${method}.responses.${status}`);
+    }
+  };
+  try {
+    for (const [path, value] of Object.entries(object(own(doc, "paths"), "paths", "the paths of a document") ?? {})) item(value, `paths.${path}`);
+    const components = object(own(doc, "components"), "components", "the components of a document") ?? {};
+    const each = (key: string, read: (value: unknown, at: string) => void) => {
+      for (const [name, value] of Object.entries(object(own(components, key), `components.${key}`, `components.${key}`) ?? {})) read(value, `components.${key}.${name}`);
+    };
+    each("schemas", (value, at) => schema(value, at, 0));
+    each("responses", response);
+    each("requestBodies", body);
+    each("parameters", (value, at) => carrier(value, at, "a parameter"));
+    each("headers", (value, at) => carrier(value, at, "a header"));
+    each("pathItems", item);
+    return null;
+  } catch (error) {
+    if (error instanceof SyntaxError) return clean(error.message, 300);
+    if (error instanceof RangeError) return "is nested deeper than this reads";
+    throw error;
+  }
 }
 
 /**
@@ -696,10 +883,15 @@ export function diffDocuments(before: unknown, after: unknown): Change[] {
  * `complete: false` is not a verdict: a change of class "incomplete" says
  * where it stopped. steps and canonSteps are the work it took.
  */
-export function compareDocuments(before: unknown, after: unknown): { changes: Change[]; complete: boolean; steps: number; canonSteps: number } {
+export function compareDocuments(before: unknown, after: unknown, options: CompareOptions = {}): { changes: Change[]; complete: boolean; steps: number; canonSteps: number } {
   const oldDoc = isObj(before) ? before : {};
   const newDoc = isObj(after) ? after : {};
-  const cmp = new Comparison(oldDoc, newDoc);
+  // a document of another shape is not read as an empty one: nothing of the pair is compared
+  for (const [side, doc] of [["the old document", oldDoc], ["the new document", newDoc]] as const) {
+    const problem = shapeProblem(doc);
+    if (problem !== null) return { changes: [{ class: "incomplete", rule: "not-a-document", where: clean(problem.split(" is ")[0]!), message: clean(`${side} is not of OpenAPI's shape: ${problem}. Nothing was compared`) }], complete: false, steps: 0, canonSteps: 0 };
+  }
+  const cmp = new Comparison(oldDoc, newDoc, options);
   type Path = { path: string; item: unknown };
   // by address: "/a/{id}" and "/a/{name}" are one, and a document that writes both has two paths there
   const pathsOf = (doc: Dict) => {
@@ -711,13 +903,22 @@ export function compareDocuments(before: unknown, after: unknown): { changes: Ch
   };
   const oldPaths = pathsOf(oldDoc);
   const newPaths = pathsOf(newDoc);
+  // what a path item writes beside its $ref (3.1) is part of it; a field in both places is
+  // one the document does not settle: kept here, and said where the two documents differ
+  const twice = new WeakMap<Dict, string[]>();
   const itemOf = (root: Dict, raw: unknown, path: string, quiet = false): Dict | null => {
     const r = resolve(root, raw);
     if (r.external !== undefined || r.problem !== undefined) {
       if (!quiet) cmp.add("unknown", "path-reference", path, `the path is a reference that ${r.external !== undefined ? "leaves the document, and is not opened" : "could not be followed"}: its operations were not compared`);
       return null;
     }
-    return isObj(r.node) ? r.node : {};
+    const named = isObj(r.node) ? r.node : {};
+    if (!isObj(raw) || typeof own(raw, "$ref") !== "string") return named;
+    const beside = only(raw, (k) => k !== "$ref" && tells(k));
+    if (!Object.keys(beside).length) return named;
+    const merged = { ...named, ...beside };
+    twice.set(merged, Object.keys(beside).filter((k) => Object.hasOwn(named, k)).sort());
+    return merged;
   };
   const operationsOf = (item: Dict) => METHODS.filter((m) => isObj(own(item, m)));
 
@@ -750,6 +951,10 @@ export function compareDocuments(before: unknown, after: unknown): { changes: Ch
       const oldItem = itemOf(oldDoc, old.item, old.path);
       const newItem = itemOf(newDoc, now.item, now.path);
       if (!oldItem || !newItem) continue;
+      const both = [...new Set([...(twice.get(oldItem) ?? []), ...(twice.get(newItem) ?? [])])];
+      if (both.length && cmp.differ(old.item, now.item, old.path)) {
+        cmp.add("unknown", "path-reference-siblings", old.path, `the path is a $ref with ${both.slice(0, 8).map((k) => k.slice(0, 40)).join(", ")} written beside it and in what it names: which of the two is the path's the document does not say`);
+      }
       if (cmp.differ(own(oldItem, "servers"), own(newItem, "servers"), old.path)) cmp.add("info", "servers-changed", old.path, "the servers of the path changed: where it is called is not compared");
       for (const method of METHODS) {
         const a = own(oldItem, method);
@@ -762,7 +967,7 @@ export function compareDocuments(before: unknown, after: unknown): { changes: Ch
     }
   }
   // what the api sends of its own accord: said when it differs, and not judged
-  if (cmp.differ(own(oldDoc, "webhooks"), own(newDoc, "webhooks"), "webhooks")) cmp.add("unknown", "webhooks-not-compared", "webhooks", "the webhooks differ: what the api sends of its own accord is not compared");
+  if (cmp.differ(own(oldDoc, "webhooks"), own(newDoc, "webhooks"), "webhooks", 1)) cmp.add("unknown", "webhooks-not-compared", "webhooks", "the webhooks differ: what the api sends of its own accord is not compared");
   if (cmp.differ(own(oldDoc, "servers"), own(newDoc, "servers"), "servers")) cmp.add("info", "servers-changed", "servers", "the servers of the document changed: where the api is called is not compared");
 
   // how a credential is presented, for the schemes the old document asks for
@@ -873,7 +1078,7 @@ function operation(cmp: Comparison, oldDoc: Dict, newDoc: Dict, label: string, o
       }
       if (!next) cmp.add("breaking", "request-media-type-removed", label, `a body of ${type.slice(0, 80)} is no longer read`);
       else {
-        if (cmp.differ(content.encoding, next.encoding, label)) cmp.add("unknown", "request-encoding-changed", label, `how the parts of a body of ${type.slice(0, 80)} are encoded changed`);
+        if (cmp.differ(content.encoding, next.encoding, label, 1)) cmp.add("unknown", "request-encoding-changed", label, `how the parts of a body of ${type.slice(0, 80)} are encoded changed`);
         if (content.parameters !== next.parameters) cmp.add("unknown", "request-media-type-parameters-changed", label, `a body of ${type.slice(0, 80)} was read with "${content.parameters.slice(0, 80)}" and is read with "${next.parameters.slice(0, 80)}"`);
         cmp.schema(content.schema, next.schema, "request", `${label} request ${type.slice(0, 80)}`);
       }
@@ -947,7 +1152,7 @@ function operation(cmp: Comparison, oldDoc: Dict, newDoc: Dict, label: string, o
       cmp.schema(parameterSchema(header), parameterSchema(given), "response", at);
     }
     for (const name of newHeaders.keys()) if (!oldHeaders.has(name)) cmp.add("non-breaking", "response-header-added", `${label} response ${code} header ${name.slice(0, 80)}`, "the header is new in the answer");
-    if (cmp.differ(own(response, "links"), own(next, "links"), `${label} response ${code}`)) cmp.add("unknown", "links-not-compared", `${label} response ${code}`, "the links of the answer differ: where an answer leads next is not compared");
+    if (cmp.differ(own(response, "links"), own(next, "links"), `${label} response ${code}`, 1)) cmp.add("unknown", "links-not-compared", `${label} response ${code}`, "the links of the answer differ: where an answer leads next is not compared");
   }
   for (const status of after.keys()) {
     if (before.has(status) || narrowed.has(status)) continue;
@@ -956,14 +1161,14 @@ function operation(cmp: Comparison, oldDoc: Dict, newDoc: Dict, label: string, o
     else cmp.add("non-breaking", "response-status-added", label, `the answer ${code} is new`);
   }
 
-  if (cmp.differ(own(old.op, "callbacks"), own(now.op, "callbacks"), label)) cmp.add("unknown", "callbacks-not-compared", label, "the callbacks of the operation differ: what the api calls back with is not compared");
+  if (cmp.differ(own(old.op, "callbacks"), own(now.op, "callbacks"), label, 2)) cmp.add("unknown", "callbacks-not-compared", label, "the callbacks of the operation differ: what the api calls back with is not compared");
 
   // who may call: a client that could call and no longer can is broken;
   // one more way in, or one fewer thing asked, is said
   const could = securityOf(oldDoc, old.op);
   const can = securityOf(newDoc, now.op);
   if (could.odd || can.odd) {
-    if (cmp.differ(own(old.op, "security") ?? own(oldDoc, "security"), own(now.op, "security") ?? own(newDoc, "security"), label)) cmp.add("unknown", "security-changed", label, "what the operation asks of the caller's credentials changed, and is not written as OpenAPI writes it");
+    if (cmp.differ(own(old.op, "security") ?? own(oldDoc, "security"), own(now.op, "security") ?? own(newDoc, "security"), label, Infinity)) cmp.add("unknown", "security-changed", label, "what the operation asks of the caller's credentials changed, and is not written as OpenAPI writes it");
   } else if (could.ways.some((held) => !can.ways.some((asked) => allows(asked, held)))) cmp.add("breaking", "security-tightened", label, "a caller the old document let in is no longer let in: a credential or a scope is asked that was not");
   else if (could.text !== can.text) cmp.add("info", "security-changed", label, "what the operation asks of the caller's credentials changed, and asks no more than it did");
   // the names a generated client is written with, and where it calls: said, not judged
@@ -1020,7 +1225,11 @@ export function readDocument(root: string, file: string, maxBytes = DIFF_LIMITS.
   let doc: unknown;
   try {
     doc = JSON.parse(text);
-  } catch {
+    // JSON.parse keeps the last of two keys of one name, without a word: a contract is not read so
+    const twice = duplicateKey(text);
+    if (twice !== null) throw unread(file, `does not say one thing: the key ${clean(JSON.stringify(twice), 80)} is written twice in one object`);
+  } catch (error) {
+    if (error instanceof BorgoError) throw error;
     if (text.trimStart().startsWith("{")) throw unread(file, "does not parse as JSON");
     try {
       doc = Bun.YAML.parse(text);
@@ -1035,10 +1244,47 @@ export function readDocument(root: string, file: string, maxBytes = DIFF_LIMITS.
   if (typeof version !== "string" || !/^3(\.|$)/.test(version)) {
     throw unread(file, own(doc, "swagger") !== undefined ? "is a Swagger 2.0 document, and this reads OpenAPI 3.x" : 'is not an OpenAPI 3.x document: it has no "openapi": "3.…"');
   }
+  const problem = shapeProblem(doc);
+  if (problem !== null) throw unread(file, `is not of OpenAPI's shape: ${problem}`);
   return doc;
 }
 
-export const DIFF_USAGE = `usage: borgo openapi diff <old> [<new>] [--json] [--allow-unknown]
+/**
+ * The first key written twice in one object of a JSON text, or null. The
+ * text has parsed, so this only walks it: braces, brackets and strings.
+ */
+export function duplicateKey(text: string): string | null {
+  // one entry for each open object or list: the keys seen, or null for a list
+  const open: (Set<string> | null)[] = [];
+  let keyNext = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text.charCodeAt(i);
+    if (ch === 0x7b) {
+      open.push(new Set());
+      keyNext = true;
+    } else if (ch === 0x5b) {
+      open.push(null);
+      keyNext = false;
+    } else if (ch === 0x7d || ch === 0x5d) {
+      open.pop();
+      keyNext = false;
+    } else if (ch === 0x2c) keyNext = open.length > 0 && open[open.length - 1] !== null;
+    else if (ch === 0x3a) keyNext = false;
+    else if (ch === 0x22) {
+      const start = i;
+      for (i++; i < text.length && text.charCodeAt(i) !== 0x22; i++) if (text.charCodeAt(i) === 0x5c) i++;
+      const keys = open[open.length - 1];
+      if (!keyNext || !keys) continue;
+      // as written and as read: "p\u0061ths" is "paths"
+      const key = JSON.parse(text.slice(start, i + 1)) as string;
+      if (keys.has(key)) return key;
+      keys.add(key);
+    }
+  }
+  return null;
+}
+
+export const DIFF_USAGE = `usage: borgo openapi diff <old> [<new>] [--json] [--allow-unknown] [--timeout <seconds>]
 
   Compares two OpenAPI 3.x documents, JSON or YAML, for a client written
   against the first. Without <new>, the second is this app's own document, as
@@ -1047,32 +1293,41 @@ export const DIFF_USAGE = `usage: borgo openapi diff <old> [<new>] [--json] [--a
   Exit 0: nothing changed, or nothing a client of the first would feel.
   Exit 1: a breaking change, or a change it could not judge
           (--allow-unknown: only a breaking change).
-  Exit 2: a document cannot be read, or the comparison stopped at one of its
-          bounds before the end - with any flag: that is not a verdict.`;
+  Exit 2: a document cannot be read or is not of OpenAPI's shape, or the
+          comparison stopped at one of its bounds before the end - its steps,
+          its depth, or its time (--timeout <seconds>, ${DIFF_TIMEOUT_SECONDS} unless given) - with any
+          flag: that is not a verdict.`;
 
 type Io = { out: (text: string) => void; err: (text: string) => void };
 
 /** `borgo openapi diff`: the exit code. */
 export function diffCommand(argv: readonly string[], root = process.cwd(), io: Io = { out: (text) => console.log(text), err: (text) => console.error(text) }): number {
   const files: string[] = [];
-  let json = false;
+  const json = argv.includes("--json");
   let allowUnknown = false;
-  for (const arg of argv) {
-    if (arg === "--json") json = true;
+  let seconds = DIFF_TIMEOUT_SECONDS;
+  // arguments it cannot read: said on the error stream, and with --json as an object too
+  const usage = (message: string): number => {
+    if (json) io.out(JSON.stringify({ version: DIFF_REPORT_VERSION, ok: false, error: `borgo openapi diff: ${message}` }, null, 2));
+    io.err(`borgo openapi diff: ${message}\n\n${DIFF_USAGE}`);
+    return 2;
+  };
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i]!;
+    if (arg === "--json") continue;
     else if (arg === "--allow-unknown") allowUnknown = true;
-    else if (arg === "--debug" || arg === "--tailwind") continue;
+    else if (arg === "--timeout") {
+      const value = argv[++i];
+      seconds = value !== undefined && /^\d+(\.\d+)?$/.test(value) ? Number(value) : 0;
+      if (!(seconds > 0) || !Number.isFinite(seconds)) return usage(`--timeout takes a number of seconds above 0${value === undefined ? "" : `, not ${clean(value, 40)}`}`);
+    } else if (arg === "--debug" || arg === "--tailwind") continue;
     else if (arg === "--help" || arg === "-h") {
       io.out(DIFF_USAGE);
       return 0;
-    } else if (arg.startsWith("-")) {
-      io.err(`borgo openapi diff: unknown argument ${clean(arg, 80)}\n\n${DIFF_USAGE}`);
-      return 2;
-    } else files.push(arg);
+    } else if (arg.startsWith("-")) return usage(`unknown argument ${clean(arg, 80)}`);
+    else files.push(arg);
   }
-  if (files.length < 1 || files.length > 2) {
-    io.err(`borgo openapi diff: ${files.length ? "two documents at most" : "name the document to compare with"}\n\n${DIFF_USAGE}`);
-    return 2;
-  }
+  if (files.length < 1 || files.length > 2) return usage(files.length ? "two documents at most" : "name the document to compare with");
   let before: Dict, after: Dict;
   try {
     before = readDocument(root, files[0]!);
@@ -1088,7 +1343,7 @@ export function diffCommand(argv: readonly string[], root = process.cwd(), io: I
     io.err(error.message);
     return 2;
   }
-  const report = diffReport(diffDocuments(before, after), { allowUnknown });
+  const report = diffReport(diffDocuments(before, after, { timeoutMs: seconds * 1000 }), { allowUnknown });
   const failed = !report.ok;
   const code = !report.complete ? 2 : failed ? 1 : 0;
   if (json) {

@@ -203,7 +203,7 @@ Four classes: `breaking`, `non-breaking`, `unknown` (the comparison could not te
 - **Bounds and patterns** tightened in a request are a break; loosened in a response, or a `pattern` or `format` changed anywhere, are `unknown`.
 - **Meaning.** A field that keeps its name and type and changes what it means is not in the document.
 
-A document is refused over 16 MiB, and a comparison stops, saying so as an `unknown`, after 200,000 schema steps or 64 levels: a hostile file costs a bounded time.
+A document is refused over 16 MiB, and a comparison stops, saying so as `incomplete` and exiting 2, after 200,000 schema steps, 64 levels, or 30 seconds (`--timeout <seconds>`): a hostile file costs a bounded time, and a comparison that stopped is not a verdict.
 
 Exit `0` for no break and nothing it could not judge, `1` for a break or an `unknown` (`--allow-unknown`: a break only), `2` when a document cannot be read, the arguments are wrong, or the comparison stopped at a bound: a comparison cut short is never `0` - so CI can tell "the api broke" from "the check did not run". A tool for contracts fails closed: `unknown` failing by default was chosen after a review found changes the comparer could not judge passing a pipeline; `--strict`, which the first draft had for this, was removed before release. There is a fifth class, `incomplete`, for the place a comparison stopped.
 

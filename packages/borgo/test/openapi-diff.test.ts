@@ -30,7 +30,7 @@ const num = { type: "number" };
 const rulesOf = (changes: Change[]) => changes.map((c) => `${c.class}:${c.rule}`).sort();
 
 // the same change of a schema, on the way in and on the way out
-const BOTH: Array<{ name: string; old: Json; new: Json; request: string[]; response: string[] }> = [
+const BOTH: Array<{ name: string; oldVersion?: string; old: Json; new: Json; request: string[]; response: string[] }> = [
   {
     name: "a required field added",
     old: obj({ a: str }, ["a"]),
@@ -194,6 +194,8 @@ const BOTH: Array<{ name: string; old: Json; new: Json; request: string[]; respo
   },
   {
     name: "nullable of 3.0 is null of 3.1",
+    // the old document is one of 3.0: nullable is a keyword there, and only there
+    oldVersion: "3.0.3",
     old: { type: "string", nullable: true },
     new: { type: ["string", "null"] },
     request: [],
@@ -210,11 +212,12 @@ const BOTH: Array<{ name: string; old: Json; new: Json; request: string[]; respo
 
 describe("a schema is compared with its direction", () => {
   for (const row of BOTH) {
+    const old = (d: Json): Json => (row.oldVersion ? { ...d, openapi: row.oldVersion } : d);
     test(`${row.name}: in a request`, () => {
-      expect(rulesOf(diffDocuments(doc(row.old, null), doc(row.new, null)))).toEqual(row.request);
+      expect(rulesOf(diffDocuments(old(doc(row.old, null)), doc(row.new, null)))).toEqual(row.request);
     });
     test(`${row.name}: in a response`, () => {
-      expect(rulesOf(diffDocuments(doc(null, row.old), doc(null, row.new)))).toEqual(row.response);
+      expect(rulesOf(diffDocuments(old(doc(null, row.old)), doc(null, row.new)))).toEqual(row.response);
     });
   }
 });
@@ -366,7 +369,8 @@ describe("references", () => {
 
   test("a reference to another file is never opened: the same text is unchanged, another is not judged", () => {
     const same = diffDocuments(doc(null, { $ref: "../../etc/passwd#/x" }), doc(null, { $ref: "../../etc/passwd#/x" }));
-    expect(same).toEqual([]);
+    // not a change, and said: what it names was not read
+    expect(rulesOf(same)).toEqual(["info:response-reference-not-opened"]);
     const other = diffDocuments(doc(null, { $ref: "a.yaml#/x" }), doc(null, { $ref: "https://example.com/b.yaml#/x" }));
     expect(rulesOf(other)).toEqual(["unknown:response-reference"]);
     expect(rulesOf(diffDocuments(doc(null, str), doc(null, { $ref: "#/components/schemas/Missing" })))).toEqual(["unknown:response-reference"]);
@@ -409,10 +413,11 @@ describe("a hostile document costs a bounded time", () => {
     expect(changes.length).toBeGreaterThan(0);
   });
 
-  test("what is not an object where one is expected is passed by", () => {
+  test("what is not an object where one is expected is not read as nothing: the pair is not compared, and nothing is thrown", () => {
     const odd = { openapi: "3.1.0", info: {}, paths: { "/a": { get: "no", post: { parameters: "no", responses: [1, 2], requestBody: 7 } }, "/b": null } };
     expect(() => diffDocuments(odd, odd)).not.toThrow();
-    expect(diffDocuments(odd, odd)).toEqual([]);
+    expect(rulesOf(diffDocuments(odd, odd))).toEqual(["incomplete:not-a-document"]);
+    expect(diffDocuments(odd, odd)[0]!.where).toBe("paths./a.get");
   });
 });
 
@@ -847,7 +852,8 @@ describe("rules that had no test of their own", () => {
     const changes = diffDocuments(many(str), many(num));
     expect(rulesOf(changes)).toEqual(["breaking:response-type-widened", "incomplete:response-too-large"]);
     expect(diffReport(changes).ok).toBe(false);
-  });
+    // 200,000 schemas: seconds on a machine that is doing other work too
+  }, 60_000);
 
   test("the report puts a break first, then what it could not tell, then the rest", () => {
     const report = diffReport([
@@ -1277,7 +1283,10 @@ describe("round three: what a changed line of the comparison would have let thro
   });
 
   test("nullable: false is the absence of nullable", () => {
-    expect(diffDocuments(doc({ type: "string" }, { type: "string" }), doc({ type: "string", nullable: false }, { type: "string", nullable: false }))).toEqual([]);
+    const of30 = (d: Json): Json => ({ ...d, openapi: "3.0.3" });
+    expect(diffDocuments(of30(doc({ type: "string" }, { type: "string" })), of30(doc({ type: "string", nullable: false }, { type: "string", nullable: false })))).toEqual([]);
+    // in a document of 3.1 it is a keyword this does not read, and it differs
+    expect(rulesOf(diffDocuments(doc({ type: "string" }, null), doc({ type: "string", nullable: false }, null)))).toEqual(["unknown:request-keyword-not-understood"]);
   });
 
   test("a header parameter is written simple unless it says otherwise", () => {
@@ -1328,4 +1337,343 @@ describe("round three: what a changed line of the comparison would have let thro
       rmSync(tmp, { recursive: true, force: true });
     }
   });
+});
+
+// ---------------------------------------------------------------------------
+// round five: the second review, each seen failing first
+
+import { rows as PAIRS2 } from "./fixtures/openapi-diff/pairs2";
+
+describe("the pairs of the second review", () => {
+  const rank = ["incomplete", "breaking", "unknown", "info", "non-breaking", "none"];
+  test("there are 130 of them: 90 on the rules and 40 on the direction", () => {
+    expect(PAIRS2.length).toBe(130);
+    expect(PAIRS2.filter(([id]) => /^[DR]\d+[qs]$/.test(id)).length).toBe(40);
+  });
+  PAIRS2.forEach(([id, change, side, expected, before, after]) => {
+    test(`${id}. ${change} (${side}): ${expected}`, () => {
+      const classes = new Set(diffReport(diffDocuments(before, after)).changes.map((c) => c.class as string));
+      const actual = rank.find((k) => classes.has(k)) ?? "none";
+      expect(expected.split("|")).toContain(actual);
+    });
+  });
+  test("no widening of a request is a break, and no widening of an answer passes but the field more, which is the stated rule", () => {
+    const worst = (id: string) => {
+      const row = PAIRS2.find((r) => r[0] === id)!;
+      const classes = new Set(diffReport(diffDocuments(row[4], row[5])).changes.map((c) => c.class as string));
+      return rank.find((k) => classes.has(k)) ?? "none";
+    };
+    for (let i = 1; i <= 10; i++) {
+      expect([`D${i}q`, ["non-breaking", "none"].includes(worst(`D${i}q`))]).toEqual([`D${i}q`, true]);
+      expect([`D${i}s`, ["breaking", "unknown"].includes(worst(`D${i}s`))]).toEqual([`D${i}s`, i !== 10]);
+    }
+  });
+});
+
+describe("what stands beside a union, a reference or a type that one side does not write", () => {
+  type J = Record<string, unknown>;
+  const doc = (version: string, schema: unknown, side: "req" | "res", extra: J = {}): J => ({
+    openapi: version,
+    paths: { "/t": { post: side === "req" ? { requestBody: { required: true, content: { "application/json": { schema } } }, responses: { "200": { description: "" } } } : { responses: { "200": { description: "", content: { "application/json": { schema } } } } } } },
+    ...extra,
+  });
+  const rules = (a: unknown, b: unknown) => diffDocuments(a, b).map((c) => `${c.class}:${c.rule}`).sort();
+  const S = { type: "string" };
+  const I = { type: "integer" };
+
+  test("a union written on one side only, with a keyword beside it, is not passed: the keyword is not dropped", () => {
+    expect(rules(doc("3.1.0", S, "req"), doc("3.1.0", { anyOf: [S, I], maxLength: 2 }, "req"))).toContain("unknown:request-union-siblings");
+    expect(rules(doc("3.1.0", { type: "object", properties: { a: S } }, "req"), doc("3.1.0", { anyOf: [{ type: "object", properties: { a: S } }], required: ["a"] }, "req"))).toEqual(["unknown:request-union-siblings"]);
+    expect(rules(doc("3.1.0", { anyOf: [S], maxLength: 5 }, "res"), doc("3.1.0", S, "res"))).toEqual(["unknown:response-union-siblings"]);
+    // with nothing beside it, the other side is one alternative of it, as before
+    expect(rules(doc("3.1.0", S, "req"), doc("3.1.0", { anyOf: [S, I] }, "req"))).toEqual(["non-breaking:request-type-widened"]);
+    expect(rules(doc("3.1.0", { anyOf: [S, I], description: "a" }, "res"), doc("3.1.0", S, "res"))).toEqual(["non-breaking:response-type-narrowed"]);
+  });
+
+  test("two recursive schemas that close in different places are not the same text", () => {
+    const cyc = (y: string): J => ({ components: { schemas: { A: { type: "object", properties: { x: { $ref: "#/components/schemas/B" } } }, B: { type: "object", properties: { y: { $ref: `#/components/schemas/${y}` } } } } } });
+    const at = { allOf: [{ $ref: "#/components/schemas/A" }] };
+    expect(rules(doc("3.1.0", at, "req", cyc("A")), doc("3.1.0", at, "req", cyc("B")))).toEqual(["unknown:request-composition"]);
+    expect(rules(doc("3.1.0", at, "req", cyc("A")), doc("3.1.0", at, "req", cyc("A")))).toEqual([]);
+    // the names of the schemas are not part of the text: renamed, it is the same
+    const renamed: J = { components: { schemas: { A: { type: "object", properties: { x: { $ref: "#/components/schemas/Z" } } }, Z: { type: "object", properties: { y: { $ref: "#/components/schemas/A" } } } } } };
+    expect(rules(doc("3.1.0", at, "req", cyc("A")), doc("3.1.0", at, "req", renamed))).toEqual([]);
+  });
+
+  test("a type is the one written: properties without it take any value, and say so in both directions", () => {
+    const withType = { type: "object", properties: { a: S } };
+    const without = { properties: { a: S } };
+    expect(rules(doc("3.1.0", withType, "res"), doc("3.1.0", without, "res"))).toEqual(["breaking:response-type-widened"]);
+    expect(rules(doc("3.1.0", without, "req"), doc("3.1.0", withType, "req"))).toEqual(["breaking:request-type-narrowed"]);
+    expect(rules(doc("3.1.0", withType, "req"), doc("3.1.0", without, "req"))).toEqual(["non-breaking:request-type-widened"]);
+    expect(rules(doc("3.1.0", { items: S }, "req"), doc("3.1.0", { type: "array", items: S }, "req"))).toEqual(["breaking:request-type-narrowed"]);
+    expect(rules(doc("3.1.0", {}, "req"), doc("3.1.0", without, "req"))).toEqual(["non-breaking:request-property-added"]);
+    // the fields under it are still compared
+    expect(rules(doc("3.1.0", without, "res"), doc("3.1.0", { properties: {} }, "res"))).toEqual(["breaking:response-property-removed"]);
+  });
+
+  test("operations written beside the $ref of a path item are read with the ones it names", () => {
+    const pi = (extra: J): J => ({ openapi: "3.1.0", paths: { "/t": { $ref: "#/components/pathItems/P", ...extra } }, components: { pathItems: { P: { get: { responses: { "200": { description: "" } } } } } } });
+    const del = { delete: { responses: { "204": { description: "" } } } };
+    expect(rules(pi(del), pi({}))).toEqual(["breaking:operation-removed"]);
+    expect(rules(pi({}), pi(del))).toEqual(["non-breaking:operation-added"]);
+    expect(rules(pi(del), pi(del))).toEqual([]);
+    // the same operation in both places: which of the two is the path's the document does not say
+    const twice = { get: { responses: { "200": { description: "" }, "201": { description: "" } } } };
+    expect(rules(pi({}), pi(twice))).toContain("unknown:path-reference-siblings");
+    expect(rules(pi({ description: "a" }), pi({ summary: "b" }))).toEqual([]);
+  });
+
+  test("a field that comes or goes is compared with the schema the object has for fields it does not name", () => {
+    const o = (props: J, more: unknown) => ({ type: "object", properties: props, additionalProperties: more });
+    expect(rules(doc("3.1.0", o({ a: S }, I), "req"), doc("3.1.0", o({}, I), "req"))).toEqual(["breaking:request-type-narrowed", "non-breaking:request-property-removed"]);
+    expect(rules(doc("3.1.0", o({ a: I }, I), "req"), doc("3.1.0", o({}, I), "req"))).toEqual(["non-breaking:request-property-removed"]);
+    expect(rules(doc("3.1.0", o({}, S), "req"), doc("3.1.0", o({ a: I }, S), "req"))).toEqual(["breaking:request-type-narrowed", "non-breaking:request-property-added"]);
+    expect(rules(doc("3.1.0", o({}, S), "req"), doc("3.1.0", o({ a: S }, S), "req"))).toEqual(["non-breaking:request-property-added"]);
+    // an answer: a field that was one of the unnamed ones, and is named now with another type
+    expect(rules(doc("3.1.0", o({}, S), "res"), doc("3.1.0", o({ a: I }, S), "res"))).toEqual(["breaking:response-type-widened", "non-breaking:response-property-added"]);
+    // an object that took no field it did not name: a field more in its answer is one a client was told it would not get
+    expect(rules(doc("3.1.0", o({ a: S }, false), "res"), doc("3.1.0", o({ a: S, b: S }, false), "res"))).toEqual(["breaking:response-property-added"]);
+    expect(rules(doc("3.1.0", { type: "object", properties: { a: S } }, "res"), doc("3.1.0", { type: "object", properties: { a: S, b: S } }, "res"))).toEqual(["non-breaking:response-property-added"]);
+  });
+
+  test("a name that is a keyword elsewhere is data where it is data: in a const, a mapping, a webhook's or a callback's name", () => {
+    expect(rules(doc("3.1.0", { allOf: [{ const: { title: "a" } }] }, "req"), doc("3.1.0", { allOf: [{ const: { title: "b" } }] }, "req"))).toEqual(["unknown:request-composition"]);
+    expect(rules(doc("3.1.0", { anyOf: [S, { const: { description: "a" } }] }, "res"), doc("3.1.0", { anyOf: [S, { const: { description: "b" } }] }, "res")).length).toBeGreaterThan(0);
+    const mapped = (to: string) => doc("3.1.0", { oneOf: [S, I], discriminator: { propertyName: "k", mapping: { example: to } } }, "res");
+    expect(rules(mapped("#/a"), mapped("#/b"))).toEqual(["unknown:response-composition"]);
+    const wh = (t: string): J => ({ openapi: "3.1.0", paths: {}, webhooks: { summary: { post: { requestBody: { content: { "application/json": { schema: { type: t } } } } } } } });
+    expect(rules(wh("string"), wh("integer"))).toEqual(["unknown:webhooks-not-compared"]);
+    const cb = (m: string): J => ({ openapi: "3.1.0", paths: { "/t": { post: { responses: { "200": { description: "" } }, callbacks: { "x-done": { "{$request.body#/url}": { [m]: { responses: { "200": { description: "" } } } } } } } } } });
+    expect(rules(cb("post"), cb("delete"))).toEqual(["unknown:callbacks-not-compared"]);
+    // and a description inside one is still no change
+    const described = (d: string): J => ({ openapi: "3.1.0", paths: {}, webhooks: { ping: { post: { description: d, responses: { "200": { description: d } } } } } });
+    expect(rules(described("a"), described("b"))).toEqual([]);
+    expect(rules(doc("3.1.0", { type: "string", description: "a", title: "x" }, "req"), doc("3.1.0", { type: "string", description: "b" }, "req"))).toEqual([]);
+  });
+
+  test("nullable is a keyword of 3.0: in a 3.1 document it is one this does not read", () => {
+    const before = { type: "object", properties: { a: { type: ["string", "null"] } } };
+    const after = { type: "object", properties: { a: { type: "string", nullable: true } } };
+    expect(rules(doc("3.1.0", before, "req"), doc("3.1.0", after, "req"))).toEqual(["breaking:request-type-narrowed", "unknown:request-keyword-not-understood"]);
+    // from a 3.0 document to a 3.1 one, each read by its own rules: the same
+    expect(rules(doc("3.0.3", after, "req"), doc("3.1.0", before, "req"))).toEqual([]);
+    expect(rules(doc("3.0.3", { type: "string", nullable: true }, "res"), doc("3.0.3", S, "res"))).toEqual(["non-breaking:response-type-narrowed"]);
+  });
+
+  test("scopes that are not a list are not read as none", () => {
+    const sec = (scopes: unknown): J => ({ openapi: "3.1.0", paths: { "/t": { get: { security: [{ o: scopes }], responses: { "200": { description: "" } } } } }, components: { securitySchemes: { o: { type: "oauth2", flows: {} } } } });
+    expect(rules(sec(["read"]), sec("read write admin"))).toEqual(["unknown:security-changed"]);
+    expect(rules(sec(["read"]), sec(["read", 5]))).toEqual(["unknown:security-changed"]);
+    expect(rules(sec("x"), sec("x"))).toEqual([]);
+  });
+
+  test("the same reference out of the document on both sides is said: it was not opened", () => {
+    const ext = { $ref: "other.json#/S" };
+    expect(rules(doc("3.1.0", ext, "req"), doc("3.1.0", ext, "req"))).toEqual(["info:request-reference-not-opened"]);
+    expect(diffReport(diffDocuments(doc("3.1.0", ext, "res"), doc("3.1.0", ext, "res"))).ok).toBe(true);
+  });
+});
+
+describe("a document that is not OpenAPI's shape, or says a thing twice", () => {
+  const tmp = mkdtempSync(join(tmpdir(), "borgo-diff-shape-"));
+  afterAll(() => rmSync(tmp, { recursive: true, force: true }));
+  let n = 0;
+  const file = (text: string, ext = "json") => {
+    const name = `d${n++}.${ext}`;
+    writeFileSync(join(tmp, name), text);
+    return name;
+  };
+  const run = (argv: string[]) => {
+    const out: string[] = [];
+    const err: string[] = [];
+    const code = diffCommand(argv, tmp, { out: (t) => out.push(t), err: (t) => err.push(t) });
+    return { code, out: out.join("\n"), err: err.join("\n") };
+  };
+  const ok = (paths: unknown) => JSON.stringify({ openapi: "3.1.0", paths });
+  const op = (more: Record<string, unknown> = {}) => ({ get: { responses: { "200": { description: "" } }, ...more } });
+  const good = ok({ "/t": op() });
+
+  const wrong: [string, unknown, RegExp][] = [
+    ["paths a list", [{ "/t": op() }], /paths is a list/],
+    ["a path item a string", { "/t": "one" }, /paths\.\/t is a string/],
+    ["a path item a number", { "/t": 2 }, /paths\.\/t is a number/],
+    ["an operation a string", { "/t": { get: "one" } }, /paths\.\/t\.get is a string/],
+    ["an operation a list", { "/t": { get: ["two"] } }, /paths\.\/t\.get is a list/],
+    ["a request body a number", { "/t": op({ requestBody: 5 }) }, /requestBody is a number/],
+    ["responses a list", { "/t": { get: { responses: [] } } }, /responses is a list/],
+    ["a content a string", { "/t": { get: { responses: { "200": { content: "json" } } } } }, /content is a string/],
+    ["a schema a string", { "/t": { get: { responses: { "200": { content: { "application/json": { schema: "garbage" } } } } } } }, /schema is a string/],
+    ["properties a list", { "/t": { get: { responses: { "200": { content: { "application/json": { schema: { type: "object", properties: ["a"] } } } } } } } }, /properties is a list/],
+    ["a schema under properties a number", { "/t": { get: { responses: { "200": { content: { "application/json": { schema: { properties: { a: 5 } } } } } } } } }, /properties\.a is a number/],
+    ["an anyOf that is no list", { "/t": { get: { responses: { "200": { content: { "application/json": { schema: { anyOf: { type: "string" } } } } } } } } }, /anyOf is an object/],
+    ["parameters an object", { "/t": op({ parameters: { q: 1 } }) }, /parameters is an object/],
+  ];
+  for (const [name, paths, said] of wrong) {
+    test(`${name}: exit 2 naming the place, on either side, and never "the same"`, () => {
+      const bad = file(ok(paths));
+      for (const argv of [[file(good), bad], [bad, file(good)], [bad, bad]]) {
+        const r = run(argv);
+        expect([r.code, said.test(r.err), r.err.includes("BORGO_E5004")]).toEqual([2, true, true]);
+        expect(r.out).toBe("");
+      }
+      const json = run([file(good), bad, "--json"]);
+      expect([json.code, JSON.parse(json.out).ok, JSON.parse(json.out).code]).toEqual([2, false, "BORGO_E5004"]);
+    });
+  }
+
+  test("a schema in components and a boolean schema are shapes too; a document with no paths is one", () => {
+    const withC = (schemas: unknown) => JSON.stringify({ openapi: "3.1.0", paths: {}, components: { schemas } });
+    expect(run([file(withC({ A: "x" })), file(withC({ A: { type: "string" } }))]).code).toBe(2);
+    expect(run([file(withC([])), file(withC({}))]).code).toBe(2);
+    expect(run([file(withC({ A: true, B: { additionalProperties: false, items: true, not: {} } })), file(withC({ A: true, B: { additionalProperties: false, items: true, not: {} } }))]).code).toBe(0);
+    expect(run([file('{"openapi":"3.1.0"}'), file('{"openapi":"3.1.0"}')]).code).toBe(0);
+  });
+
+  test("the library, given such a document, says it could not compare - it does not read it as empty", () => {
+    const r = compareDocuments(JSON.parse(ok({ "/t": op() })), JSON.parse(ok([{ "/t": op() }])));
+    expect([r.complete, r.changes.map((c) => `${c.class}:${c.rule}`)]).toEqual([false, ["incomplete:not-a-document"]]);
+    expect(diffReport(r.changes).ok).toBe(false);
+  });
+
+  test("a key written twice in a JSON document is refused: which of the two is meant it does not say", () => {
+    const brk = '{"/t":{"get":{"responses":{"200":{"description":""}},"parameters":[{"name":"q","in":"query","required":true}]}}}';
+    const twice = file(`{"openapi":"3.1.0","paths":${brk},"paths":${JSON.parse(JSON.stringify(ok({ "/t": op() }))).slice('{"openapi":"3.1.0","paths":'.length)}`);
+    const r = run([file(good), twice]);
+    expect([r.code, /"paths" is written twice/.test(r.err), r.err.includes("BORGO_E5004")]).toEqual([2, true, true]);
+    expect(run([file(good), file('{"openapi":"3.1.0","paths":{"/t":{"get":{"responses":{},"responses":{}}}}}')]).code).toBe(2);
+    // the same name in two objects, in a text, or escaped another way, is not twice in one
+    expect(run([file('{"openapi":"3.1.0","info":{"title":"a \\"x\\": 1, \\"x\\": 2"},"paths":{"/a":{"description":"d"},"/b":{"description":"d"}}}'), file(good)]).code).toBe(1);
+    const escaped = run([file('{"openapi":"3.1.0","paths":{},"p\\u0061ths":{}}'), file(good)]);
+    expect([escaped.code, /written twice/.test(escaped.err)]).toEqual([2, true]);
+    expect(run([file('{"openapi":"3.1.0","x":[{"a":1},{"a":2}],"paths":{}}'), file(good)]).code).toBe(0);
+    // a text that is a value is not a key: the same text as a key beside it, or twice in a list, is no key twice
+    const values = file('{"openapi":"3.1.0","info":{"title":"version","version":"1"},"tags":["a","a","a",{"b":"a","a":1}],"paths":{}}');
+    expect(run([values, values]).code).toBe(0);
+  });
+
+  test("a name that is a keyword elsewhere is a name in a default and in a security requirement", () => {
+    const withDefault = (d: unknown) => JSON.parse(ok({ "/t": { get: { responses: { "200": { description: "", content: { "application/json": { schema: { type: "object", default: d } } } } } } } }));
+    expect(diffDocuments(withDefault({ title: "a" }), withDefault({ title: "b" })).map((c) => c.class)).toEqual(["info"]);
+    const asked = (scopes: string[]) => ({ openapi: "3.1.0", paths: { "/t": { get: { security: [{ description: scopes }], responses: { "200": { description: "" } } } } }, components: { securitySchemes: { description: { type: "oauth2", flows: {} } } } });
+    expect(diffDocuments(asked([]), asked(["write"])).map((c) => c.class)).toEqual(["breaking"]);
+  });
+
+  test("--json prints a JSON error object for arguments it cannot read", () => {
+    for (const argv of [["--json", "--bogus"], ["--json"], ["--json", "a.json", "b.json", "c.json"], ["--json", "--timeout", "soon", "a.json"], ["--json", "a.json", "--timeout"]]) {
+      const r = run(argv);
+      const said = JSON.parse(r.out);
+      expect([argv.join(" "), r.code, said.ok, typeof said.error, said.version]).toEqual([argv.join(" "), 2, false, "string", DIFF_REPORT_VERSION]);
+    }
+    expect(run(["--bogus"]).out).toBe("");
+  });
+});
+
+describe("a comparison ends in bounded time", () => {
+  test("a long schema named by reference from 3,000 fields of a schema that 32 operations use is read once, not 96,000 times", () => {
+    const methods = ["get", "put", "post", "delete", "options", "head", "patch", "trace"];
+    const make = (max: number) => {
+      const p: Record<string, unknown> = {};
+      for (let i = 0; i < 3000; i++) p[`p${i}`] = { allOf: [{ $ref: "#/components/schemas/B" }] };
+      const paths: Record<string, unknown> = {};
+      const answer = { responses: { "200": { description: "", content: { "application/json": { schema: { $ref: "#/components/schemas/W" } } } } } };
+      for (let k = 0; k < 4; k++) paths[`/t${k}`] = Object.fromEntries(methods.map((m) => [m, answer]));
+      return { openapi: "3.1.0", paths, components: { schemas: { W: { type: "object", properties: p, maxProperties: max }, B: { type: "object", properties: { ["n".repeat(300_000)]: {} } } } } };
+    };
+    const started = performance.now();
+    const same = compareDocuments(make(1), make(1));
+    expect([same.complete, same.changes]).toEqual([true, []]);
+    expect(performance.now() - started).toBeLessThan(10_000);
+    // and a change in it is still one change, said with the operations it reaches
+    const changed = compareDocuments(make(1), make(2));
+    expect(changed.changes.map((c) => [c.class, c.rule, c.operations?.length])).toEqual([["unknown", "response-constraint-loosened", 32]]);
+    // the long schema itself changed: every field that names it is not the same
+    const other = make(1);
+    (other.components.schemas.B.properties as Record<string, unknown>).more = {};
+    const r = compareDocuments(make(1), other);
+    expect(r.complete).toBe(true);
+    expect(new Set(r.changes.map((c) => `${c.class}:${c.rule}`))).toEqual(new Set(["unknown:response-composition"]));
+  }, 60_000);
+
+  const big = (reverse: boolean) => {
+    const values = Array.from({ length: 95_000 }, (_, i) => `v${String(i).padStart(6, "0")}`);
+    const e = { type: "string", enum: reverse ? [...values].reverse() : values };
+    const methods = ["get", "put", "post", "delete", "options", "head", "patch", "trace"];
+    const item: Record<string, unknown> = {};
+    for (const m of methods) item[m] = { requestBody: { content: { "application/json": { schema: { $ref: "#/components/schemas/E" } } } }, responses: { "200": { description: "", content: { "application/json": { schema: { $ref: "#/components/schemas/E" } } } } } };
+    return { openapi: "3.1.0", paths: { "/t": item }, components: { schemas: { E: e } } };
+  };
+
+  test("an enum of 95,000 values behind a reference, used by eight operations and reversed, is the same - in seconds", () => {
+    const a = big(false);
+    const b = big(true);
+    expect(JSON.stringify(a).length).toBeGreaterThan(900_000);
+    const started = performance.now();
+    const r = compareDocuments(a, b);
+    const took = performance.now() - started;
+    expect([r.complete, r.changes]).toEqual([true, []]);
+    expect(took).toBeLessThan(10_000);
+    // one value fewer in the new one is found, and as fast
+    (b.components.schemas.E.enum as string[]).pop();
+    const again = performance.now();
+    const cut = compareDocuments(a, b);
+    expect(cut.changes.map((c) => `${c.class}:${c.rule}`).sort()).toEqual(["breaking:request-enum-narrowed", "non-breaking:response-enum-narrowed"]);
+    expect(performance.now() - again).toBeLessThan(10_000);
+  }, 60_000);
+
+  test("past its time it stops and says so: could not compare, whatever was read until then", () => {
+    let now = 0;
+    const doc = (t: string) => ({ openapi: "3.1.0", paths: { "/a": { get: { responses: { "200": { description: "", content: { "application/json": { schema: { type: "object", properties: { a: { type: t } } } } } } } } }, "/b": { get: { responses: { "200": { description: "", content: { "application/json": { schema: { type: t } } } } } } } } });
+    // the clock jumps a minute at each look after the first few
+    let looks = 0;
+    const r = compareDocuments(doc("string"), doc("integer"), { timeoutMs: 30_000, now: () => (++looks > 3 ? (now += 60_000) : now) });
+    expect(r.complete).toBe(false);
+    const stop = r.changes.filter((c) => c.class === "incomplete");
+    expect(stop.map((c) => c.rule)).toEqual(["out-of-time"]);
+    expect(stop[0]!.message).toContain("30 seconds");
+    expect(diffReport(r.changes, { allowUnknown: true }).ok).toBe(false);
+    // with the time it needs, the same pair is read to the end
+    expect(compareDocuments(doc("string"), doc("integer"), { timeoutMs: 30_000, now: () => 0 }).complete).toBe(true);
+  });
+
+  test("the time that ends while one long schema is being written out is said as time, not as size", () => {
+    const doc = (last: number) => ({ openapi: "3.1.0", paths: { "/a": { get: { responses: { "200": { description: "", content: { "application/json": { schema: { allOf: [{ const: [...Array.from({ length: 3000 }, (_, i) => i), last] }] } } } } } } } } });
+    // the clock is at 0 for the looks before the schema is written out, and past the time at the first look inside it
+    let looks = 0;
+    const r = compareDocuments(doc(1), doc(2), { timeoutMs: 1000, now: () => (++looks > 2 ? 5000 : 0) });
+    expect(looks).toBeGreaterThan(2);
+    expect([r.complete, r.changes.map((c) => `${c.class}:${c.rule}`)]).toEqual([false, ["incomplete:out-of-time"]]);
+    expect(compareDocuments(doc(1), doc(2), { timeoutMs: 1000, now: () => 0 }).changes.map((c) => c.rule)).toEqual(["response-composition"]);
+  });
+
+  test("a callback's address is a name too, whatever it is called", () => {
+    const cb = (m: string) => ({ openapi: "3.1.0", paths: { "/t": { post: { responses: { "200": { description: "" } }, callbacks: { done: { "x-address": { [m]: { responses: { "200": { description: "" } } } } } } } } } });
+    expect(diffDocuments(cb("post"), cb("delete")).map((c) => `${c.class}:${c.rule}`)).toEqual(["unknown:callbacks-not-compared"]);
+  });
+
+  test("--timeout takes seconds, is in the usage, and what is not a time is refused", () => {
+    const tmp = mkdtempSync(join(tmpdir(), "borgo-diff-time-"));
+    try {
+      writeFileSync(join(tmp, "a.json"), JSON.stringify(big(false)));
+      writeFileSync(join(tmp, "b.json"), JSON.stringify(big(true)));
+      const run = (argv: string[]) => {
+        const out: string[] = [];
+        const err: string[] = [];
+        return { code: diffCommand(argv, tmp, { out: (t) => out.push(t), err: (t) => err.push(t) }), out: out.join("\n"), err: err.join("\n") };
+      };
+      expect(DIFF_USAGE).toContain("--timeout <seconds>");
+      expect(DIFF_USAGE).toContain("30");
+      for (const bad of ["0", "-1", "soon", "1e999", ""]) {
+        const refused = run(["a.json", "b.json", "--timeout", bad]);
+        expect([bad, refused.code, refused.err.includes("--timeout takes a number of seconds"), refused.out]).toEqual([bad, 2, true, ""]);
+      }
+      expect(run(["a.json", "b.json", "--timeout", "120"]).code).toBe(0);
+      // a time no comparison of this size fits in
+      const r = run(["a.json", "b.json", "--timeout", "0.000001", "--json"]);
+      const said = JSON.parse(r.out);
+      expect([r.code, said.ok, said.complete, said.changes[0].rule]).toEqual([2, false, false, "out-of-time"]);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  }, 60_000);
 });

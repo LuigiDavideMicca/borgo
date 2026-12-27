@@ -212,7 +212,7 @@ The animations of `images/` that this build would have to make are, together, mo
 
 ## BORGO_E5004
 
-A file given to `borgo openapi diff` is not a document it can compare: it is not there, is over 16 MiB, parses neither as JSON nor as YAML, or is not OpenAPI 3.x - a Swagger 2.0 document is converted first, by the tool of your choice. The command exits `2`; `1` is a breaking change or one it could not judge, and `2` is also a comparison that stopped at one of its bounds. [borgo openapi diff](typed-bridge.md#comparing-two-documents-borgo-openapi-diff).
+A file given to `borgo openapi diff` is not a document it can compare: it is not there, is over 16 MiB, parses neither as JSON nor as YAML, writes a key twice in JSON (a contract is not read by picking one), is not OpenAPI 3.x - a Swagger 2.0 document is converted first, by the tool of your choice - or has a `paths`, a path item, an operation, a body or a schema of the wrong JSON type, which is named. The command exits `2`; `1` is a breaking change or one it could not judge, and `2` is also a comparison that stopped at one of its bounds. [borgo openapi diff](typed-bridge.md#comparing-two-documents-borgo-openapi-diff).
 
 ## BORGO_E6001
 
