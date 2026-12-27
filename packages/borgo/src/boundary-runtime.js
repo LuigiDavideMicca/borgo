@@ -243,8 +243,14 @@ function box(s, e, hydrating) {
     // to the innermost container, and lets go of one that comes to a container further out
     placed() {
       if (made) {
-        for (let n; (n = sib.call(s)) && n !== e; ) drop(n);
-        e.before(made);
+        // (what stood there goes; where a node of it cannot be taken away - something else moved it first - what
+        // was made is placed all the same, and the error is the caller's to say: Fallen)
+        try {
+          for (let n; (n = sib.call(s)) && n !== e; ) drop(n);
+        } finally {
+          e.before(made);
+          made = hydrating = 0;
+        }
       } else for (let n = sib.call(s); n && n !== e; n = sib.call(n)) if (!owns.get(n) || owns.get(n) === owns.get(s)) owns.set(n, f);
       made = hydrating = 0;
     },

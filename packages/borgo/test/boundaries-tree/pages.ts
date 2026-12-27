@@ -1165,3 +1165,36 @@ scenarios.push(
     },
   },
 );
+// (rows that are slots, several in ONE client component, inside a part of the page that comes later: the comments
+// of the rows after the first carry no number there either, or carry one - and each row is its own)
+scenarios.push({
+  id: "rows-in-late",
+  title: "a list whose rows are slots, all inside a part that comes later and in one client component: every row is its own, with its link",
+  Server: () => h("main", null, h(Suspense, { fallback: h("i", null, "wait") }, h(Late, { ms: 30 }, h(Wrap, null, ...[0, 1, 2, 3].map(rowOf))))),
+  Page: () => h("main", null, h(Suspense, { fallback: h("i", null, "wait") }, h(Wrap, null, ...[0, 1, 2, 3].map(rowOf)))),
+  async run({ log }) {
+    log("rows: " + [...document.querySelectorAll("li.row")].map((e) => e.textContent + "@" + e.querySelector("a").getAttribute("href")).join(" | "));
+  },
+});
+// S4-6. The comment that closes a marker carries no token: <!--~/-->. Raw HTML of the app may hold that text - and
+// the text of a comment that opens one, with a token that is not this render's, with none, with no number. Inside
+// an element of its own it closes nothing and opens nothing (a pair stands under one parent), also beside slots
+// that end with their element and rows whose comments have no number
+const strayRaw = '<b>raw</b><!--~/--><!--~s0.zzzzzzzz--><!--~s.zzzzzzzz--><!--~e.--><!--~s--><i>after</i><!--~/-->';
+scenarios.push(
+  {
+    id: "raw-stray-markers",
+    title: "raw HTML that holds the text of markers - a closing one, opening ones without this render's token - inside its own element: nothing is closed or opened by it, the rows around are each their own",
+    Server: () => h("main", null, h(Around, null, h("p", { key: "a", className: "row" }, h("b", null, 0), " row ", h("a", { href: "/r/a" }, "a")), h("div", { key: "raw", className: "raw", dangerouslySetInnerHTML: { __html: strayRaw } }), h("p", { key: "c", className: "row" }, h("b", null, 2), " row ", h("a", { href: "/r/c" }, "c"))), h(Counter, { name: "after" })),
+    Page: () => h("main", null, h(Around, null, h("p", { key: "a", className: "row" }, h("b", null, 0), " row ", h("a", { href: "/r/a" }, "a")), h("div", { key: "raw", className: "raw", dangerouslySetInnerHTML: { __html: strayRaw } }), h("p", { key: "c", className: "row" }, h("b", null, 2), " row ", h("a", { href: "/r/c" }, "c"))), h(Counter, { name: "after" })),
+    async run({ click, log }) {
+      const state = () => [...document.querySelectorAll("[data-v=around] > *")].map((e) => e.localName + ":" + e.textContent + (e.querySelector("a") ? "@" + e.querySelector("a").getAttribute("href") : "")).join(" | ") + " raw=" + (document.querySelector(".raw")?.innerHTML ?? "none");
+      log("first: " + state());
+      await click(".turned");
+      log("turned: " + state());
+      await click(".shown");
+      await click(".shown");
+      log("end: " + state() + " [" + snap() + "]");
+    },
+  },
+);

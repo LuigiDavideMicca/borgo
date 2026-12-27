@@ -105,7 +105,9 @@ const MARGIN = 24;
 //          tree). The marks pay for themselves in every document with a list: [13] is 63 B here and 1,900 B less
 //          in a page of 500 rows with a link each. The 3,450 and 4,417 once aimed at are not reachable with the
 //          notice, the hardening and the slot's own nodes in: those three are about 900 B
-const BUDGET = { opaque: 4009 + MARGIN, elements: 5384 + MARGIN };
+//   27/12  4,017 B and 5,393 B: +8 and +9. The notice of a failed page is placed also where a node of the page
+//          cannot be taken away (it stayed in a fragment nobody saw: the guard's own test found it)
+const BUDGET = { opaque: 4017 + MARGIN, elements: 5393 + MARGIN };
 
 const dir = mkdtempSync(join(tmpdir(), "borgo-entry-budget-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));

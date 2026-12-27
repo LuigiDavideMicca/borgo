@@ -1569,3 +1569,51 @@ describe("a long text that is all an element holds is written once", () => {
     }
   });
 });
+
+// THE GUARD AGAINST AN ERROR WITHOUT END. What is shown in a failed page's stead is put where the page stood, and
+// what stood there is taken away with its first node (Fallen). Taking away can fail - a node something else moved
+// or removed first - and an error thrown from there would be the page's boundary's own again: caught, the notice
+// drawn again, the taking away failing again. So it is caught where it happens, said once, and the notice is
+// placed all the same
+test("taking the failed page's nodes away fails: it is said once, the notice stands where the page stood, and nothing goes round", async () => {
+  const Layout = ({ children }: { children?: React.ReactNode }) => h("div", { id: "root" }, h("header", null, h(Like, { start: 1 })), h("main", null, children));
+  inPage = { fallback: undefined };
+  const told: string[] = [];
+  const removeChild = Node.prototype.removeChild;
+  let failing = 0;
+  let calls = 0;
+  try {
+    const { html, records } = serve(() => h(Layout, null, h(PageHolder, null, h("article", null, h("em", null, "server text"), h("p", null, h(Boom, null))))));
+    document.body.innerHTML = html;
+    (globalThis as { __b?: unknown }).__b = (0, eval)(`(${scriptJson(records)})`);
+    forget();
+    reported.length = 0;
+    await React.act(async () => boot(table, undefined, makeRouteBoundary, (error) => void told.push(String(error))));
+    for (let i = 0; i < 4; i++) await React.act(async () => void (await Bun.sleep(1)));
+    // the page's own element cannot be taken away, as often as it is tried (what React itself removes - the
+    // component that threw - goes as ever)
+    Node.prototype.removeChild = function <T extends Node>(this: Node, n: T): T {
+      if (failing && (n as unknown as Element).localName === "article") {
+        calls++;
+        throw new Error("taking away failed");
+      }
+      return removeChild.call(this, n) as T;
+    };
+    failing = 1;
+    await click(document.querySelector(".boom"));
+    for (let i = 0; i < 4; i++) await React.act(async () => void (await Bun.sleep(1)));
+    failing = 0;
+    // said once, however often it failed; the app is told of the page's error and of nothing else
+    expect(reported.filter((line) => line.includes("taking away failed")).length).toBe(1);
+    expect(told).toEqual(["Error: boom"]);
+    expect(calls).toBeLessThan(50);
+    // the layout lives
+    await click(document.querySelector("header [data-like]"));
+    expect(document.querySelector("header [data-like]")!.textContent).toBe("likes 2");
+    // and the notice is in the page
+    expect(document.querySelector("main [data-borgo-error]")).not.toBeNull();
+  } finally {
+    Node.prototype.removeChild = removeChild;
+    inPage = undefined;
+  }
+});
