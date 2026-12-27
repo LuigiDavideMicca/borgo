@@ -904,6 +904,9 @@ func (p *progressWriter) ReadFrom(src io.Reader) (int64, error) {
 func (p *progressWriter) onePiece(below io.ReaderFrom, file *os.File, limit *io.LimitedReader) (n int64, done bool, err error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	// as after a Write: on HTTP/2 the deadline armed for the piece does not
+	// outlive it, or a handler silent after a file loses the end of it
+	defer p.lull()
 	if p.failed != nil {
 		return 0, true, p.failed
 	}
