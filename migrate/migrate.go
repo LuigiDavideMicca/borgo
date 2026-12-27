@@ -424,7 +424,7 @@ func (m *Migrator) up(ctx context.Context, dry bool) ([]string, error) {
 		if err := refuse(files, applied, m.mounted); err != nil {
 			return nil, err
 		}
-		if err := m.gate(files, applied); err != nil {
+		if err := m.gate(ctx, m.DB, files, applied); err != nil {
 			return nil, err
 		}
 		var pending []string
@@ -544,7 +544,7 @@ func (m *Migrator) upPostgres(ctx context.Context, conn *sql.Conn, files []file)
 	if err := refuse(files, applied, m.mounted); err != nil {
 		return nil, err
 	}
-	if err := m.gate(files, applied); err != nil {
+	if err := m.gate(ctx, conn, files, applied); err != nil {
 		return nil, err
 	}
 	var done []string
@@ -833,7 +833,7 @@ func (m *Migrator) upSQLite(ctx context.Context, conn *sql.Conn, files []file) (
 		if err := refuse(files, applied, m.mounted); err != nil {
 			return err
 		}
-		return m.gate(files, applied)
+		return m.gate(ctx, conn, files, applied)
 	})
 	if err != nil {
 		return nil, err

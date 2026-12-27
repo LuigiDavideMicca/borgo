@@ -219,7 +219,7 @@ func (m *Migrator) Check(ctx context.Context, opts CheckOptions) (CheckReport, e
 	report.Functions = "not checked against the database: no database was read"
 	if !opts.Offline {
 		var why error
-		if k, why = m.known(ctx); why != nil {
+		if k, why = m.known(ctx, m.DB); why != nil {
 			report.Functions = "not checked against the database: " + why.Error()
 		} else {
 			report.Functions = "checked"
@@ -490,16 +490,19 @@ func sequences(ctx context.Context, ex querier) map[string]string {
 // the functions the connection has that are not built in (PRAGMA
 // function_list, sqlite.org/pragma.html: 3.30 and later), which are the ones
 // the app or the driver registered.
-func (m *Migrator) known(ctx context.Context) (*known, error) {
+//
+// It asks on q: Up holds one connection for its whole run, and on a pool of
+// one a question put to the pool then waits for that connection for good.
+func (m *Migrator) known(ctx context.Context, q querier) (*known, error) {
 	k := &known{own: map[string]bool{}}
-	if m.DB == nil {
+	if m.DB == nil || q == nil {
 		return k, errors.New("no database")
 	}
 	query := `select p.proname from pg_catalog.pg_proc p join pg_catalog.pg_namespace n on n.oid = p.pronamespace where n.nspname <> 'pg_catalog'`
 	if m.Dialect == SQLite {
 		query = `select name from pragma_function_list where builtin = 0`
 	}
-	rows, err := m.DB.QueryContext(ctx, query)
+	rows, err := q.QueryContext(ctx, query)
 	if err != nil {
 		return k, fmt.Errorf("the database did not list its functions (%v)", err)
 	}
@@ -516,7 +519,9 @@ func (m *Migrator) known(ctx context.Context) (*known, error) {
 	}
 	if m.Dialect == Postgres {
 		k.enums, k.domains = map[string]bool{}, map[string]bool{}
-		types, err := m.DB.QueryContext(ctx, `select typname, typtype::text from pg_catalog.pg_type where typtype in ('e', 'd')`)
+		// one result at a time: q may be a single connection
+		rows.Close()
+		types, err := q.QueryContext(ctx, `select typname, typtype::text from pg_catalog.pg_type where typtype in ('e', 'd')`)
 		if err != nil {
 			return k, fmt.Errorf("the database did not list its types (%v)", err)
 		}
@@ -598,13 +603,13 @@ func review(f file, dialect Dialect, links map[string]bool, k *known) Review {
 }
 
 // gate is the refusal of the pending files the app's Gate names
-func (m *Migrator) gate(files []file, applied map[string]record) error {
+func (m *Migrator) gate(ctx context.Context, q querier, files []file, applied map[string]record) error {
 	if len(m.Gate) == 0 {
 		return nil
 	}
 	// the functions the database has: without them a name the app gave to a
 	// function of its own is read as a keyword or as the engine's
-	k, _ := m.known(context.Background())
+	k, _ := m.known(ctx, q)
 	return gated(m.Gate, m.Dialect, files, applied, symlinks(m.FS), k)
 }
 

@@ -169,7 +169,10 @@ func (m *Migrator) BackupPostgres(ctx context.Context, path string, opts Postgre
 	// and after it, and the one restored must lie between the two
 	const sequences = `select coalesce(string_agg(schemaname || '.' || sequencename || chr(31) || coalesce(last_value, 0)::text, chr(30) order by schemaname, sequencename), '') from pg_sequences where schemaname <> 'information_schema' and schemaname !~ '^pg_'`
 	var before, after string
-	if err := m.DB.QueryRowContext(ctx, sequences).Scan(&before); err != nil {
+	// - on the connection that holds the snapshot: a sequence's value is read
+	// as it is now whatever the transaction's snapshot, and a pool of one
+	// connection has no other to give
+	if err := tx.QueryRowContext(ctx, sequences).Scan(&before); err != nil {
 		return fail("read the sequences: %v", err)
 	}
 
@@ -201,7 +204,7 @@ func (m *Migrator) BackupPostgres(ctx context.Context, path string, opts Postgre
 	if out, err := runTool(ctx, source, "pg_dump", "--format=custom", "--snapshot="+snapshot, "--file="+path); err != nil {
 		return fail("pg_dump: %v: %s", err, out)
 	}
-	if err := m.DB.QueryRowContext(ctx, sequences).Scan(&after); err != nil {
+	if err := tx.QueryRowContext(ctx, sequences).Scan(&after); err != nil {
 		return fail("read the sequences: %v", err)
 	}
 	restore := []string{"--exit-on-error", "--single-transaction", "--dbname=" + scratch.database}
