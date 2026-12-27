@@ -755,7 +755,12 @@ function scan(root, q) {
       if (s.$x) return;
       // (what cannot be drawn is in no heap, and stays the server's markup; neither is a Suspense that holds no
       // boundary and stands among nodes React is never told of)
-      if (x === "m" || x === "p" ? s.$t : x === "r" ? s.$s && (o || slots[s.$s].q.p) : (s.$l = tried(s))) put(o ? (o.$t ||= {}) : q, s);
+      // (A CLIENT COMPONENT WITH ONE DIRECTLY IN IT - `$t`, a heap of its own - is nothing the server writes: a
+      // server child stands between them. The child ended early: one that is all its element holds (e) has no
+      // closing comment, and where a parser ends that element at a <div> the rest of the child stands outside
+      // it. Hydrated, the component would not find the document it drew. It is not made: it stays the
+      // server's markup, what stands in it is drawn where it is - Heap - and the account says it: see lost)
+      if (x === "m" || x === "p" ? s.$t : x === "r" ? s.$s && (o || slots[s.$s].q.p) : s.$t || (s.$l = tried(s))) put(o ? (o.$t ||= {}) : q, s);
     }
   };
   // the element a marker stands in has ended. A slot that is all its element holds (e) has no closing comment in
@@ -778,9 +783,7 @@ function scan(root, q) {
     if (b === "m" || b === "p") return closed(s, s);
     // the client component it is, or stands in (a slot, a Suspense of the server's)
     b = (/[bc]/.test(b) ? 0 : open.findLast((o) => /[bc]/.test(o.data[1]))) || s;
-    if (b.$x) return;
-    b.$x = 1;
-    lost(b.$k);
+    if (!b.$x) lost(b.$k, (b.$x = 1));
   };
   for (let c; (c = walker.nextNode()); ) {
     const d = c.data;
@@ -864,18 +867,23 @@ const gone = (s) => {
   for (; s; s = s.$o) if (s.$x) return 1;
 };
 // EVERY RECORD THE SERVER WROTE IS ACCOUNTED FOR. A client component of the page that is not drawn - its pair of
-// comments parted by the browser's parser (left), or it stands in one that was, or among children that are kept
-// after all where its record says "drawn among the elements", or its comment is nowhere in the document - is
-// said, one line each, and never thrown: its nodes are all there, as the server wrote them, without its code.
+// comments parted by the browser's parser (left), or it stands in one that was, or no element could be made of
+// it (a child of its own cut short by the parser: see closed; a record that cannot be read), or it stands among
+// children that are kept after all where its record says "drawn among the elements", or its comment is nowhere
+// in the document - is said, one line each, and never thrown: its nodes are all there, as the server wrote
+// them, without its code. (The document is read once, what waits in a template with it: nothing is read later.)
 // Whatever drops a client component tomorrow cannot do it in silence
 let seen;
+// (development: what is said while the page is read goes to the report as ONE error, each thing on lines of its
+// own - the overlay of borgo dev shows one error, and the last of several would hide the others)
+let saying;
+const say = (said) => (saying ? saying.push(said) : told ? told(new Error(said), {}) : console.error(said));
 const lost = (k) => {
   const r = self.__b[k];
   // (a Suspense of the server's that stands in no client component has no record of that kind)
   const name = "<" + (Array.isArray(r) ? (named$(r[0]) || 0).name || r[0] : "Suspense") + ">";
   if (process.env.NODE_ENV !== "production") {
-    const said = "borgo: the browser moved nodes out of " + name + "'s children: the HTML is not valid where it stands (often raw HTML with an unclosed or extra tag, or an element where HTML does not allow it - a <div> in a <p>, a <tr> without its <tbody>). " + name + " is left as the server wrote it, without its code: a production page does the same, and says only that.";
-    told ? told(new Error(said), {}) : console.error(said);
+    say("borgo: the browser moved nodes in or around " + name + ": the HTML is not valid where it stands (often raw HTML with an unclosed or extra tag, or an element where HTML does not allow it - a <div> in a <p>, a <tr> without its <tbody>). " + name + " is left as the server wrote it, without its code: a production page does the same, and says only that.");
   } else console.error("borgo: the browser moved nodes of " + name + ", left as the server wrote it");
 };
 // (among children that are kept after all: the slot whose heap it stands in was not made into elements)
@@ -905,11 +913,17 @@ export function boot(components, wrapped = (element) => element, stopped, report
   anew = 0;
   told = report;
   // (what a development server said of the page while it wrote it: nesting.ts)
-  if (process.env.NODE_ENV !== "production") for (const said of Array.isArray(self.__bn) ? self.__bn : []) told ? told(new Error("borgo: " + said), {}) : console.error("borgo: " + said);
   seen = {};
+  // (what the server said while it wrote the page - nesting.ts - first)
+  if (process.env.NODE_ENV !== "production") saying = (Array.isArray(self.__bn) ? self.__bn : []).map((said) => "borgo: " + said);
   scan(document, tops);
-  for (let k = 1, r, s; k < (self.__b || 0).length; k++) if (Array.isArray((r = self.__b[k])) && r[0] !== -1 && ((s = own(seen, k)) ? !s.$x && (gone(s.$o) || (s.$i && orphan(s))) : 1)) lost(k);
+  for (let k = 1, r, s; k < (self.__b || 0).length; k++) if (Array.isArray((r = self.__b[k])) && r[0] !== -1 && ((s = own(seen, k)) ? !s.$x && (!s.$l || gone(s.$o) || (s.$i && orphan(s))) : 1)) lost(k);
   seen = 0;
+  if (process.env.NODE_ENV !== "production") {
+    const all = saying;
+    saying = 0;
+    if (all.length) say(all.join("\n\n"));
+  }
   if (!tops.p) return;
   // The element the page is the content of: the outermost one with that id AROUND the first client component the
   // runtime found by its own marker - never whatever element of the document answers to the id, which data may be

@@ -59,7 +59,8 @@ const started = performance.now();
 // (an error React recovered from is said as React says it when nobody asks to be told: to the window, on both sides)
 // (what the app's onClientError would be told: on a hydrated page by the boundary and by the root - mount.ts - and
 // on a server page by the runtime)
-const told = (e: unknown) => void L("onClientError: " + short(e));
+// (one report may hold several things said while the page was read, each on lines of its own: each is kept)
+const told = (e: unknown) => void L("onClientError: " + (e instanceof Error ? e.message.split("\n\n").map(short).join("\n\n") : short(e)));
 if (w.__MODE === "react") {
   const inBoundary = h(makeRouteBoundary(Component as never, h), { fallback: scenario.ErrorBoundary, report: told }, h(scenario.Page));
   hydrateRoot(document.getElementById("root")!, scenario.Layout ? h(scenario.Layout, null, inBoundary) : inBoundary);

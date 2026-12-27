@@ -425,7 +425,7 @@ test("a closing comment without this render's token, standing where a parser may
   expect(errors).toEqual([]);
 });
 
-test("a boundary whose record names no component of the page's entry stays the server's markup, and stops nothing", async () => {
+test("a boundary whose record names no component of the page's entry stays the server's markup, stops nothing, and is said", async () => {
   const Page = () => h("main", null, h(Like, { start: 1 }), h(Like, { start: 2 }));
   const { html, records } = serve(Page);
   errors.length = 0;
@@ -441,7 +441,9 @@ test("a boundary whose record names no component of the page's entry stays the s
   expect(live!.textContent).toBe("likes 3");
   await click(lost!);
   expect(lost!.textContent).toBe("likes 1");
-  expect(errors).toEqual([]);
+  // ...and it is said, once: every record the server wrote is accounted for (boundary-runtime.js, lost)
+  expect(errors.length).toBe(1);
+  expect(errors[0]).toContain("<77,x> is left as the server wrote it, without its code");
 });
 
 test("a forged pair of markers does not make the browser render a boundary of the page, with the props the server wrote for it, inside the app's raw HTML", async () => {

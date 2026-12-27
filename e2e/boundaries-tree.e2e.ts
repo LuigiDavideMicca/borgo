@@ -142,7 +142,9 @@ for (const [env, via] of [["production", "engine"], ["development", "engine"], [
         expect(borgo.log[0]).toBe("-- hydrated, the server's nodes are kept: true");
         expect(borgo.untouched, "the document is what the server sent, as the parser left it").toBe(true);
         const left = borgo.said.filter((line) => line.includes("the browser moved nodes"));
-        const written = borgo.mount.filter((line) => line.includes("In HTML, "));
+        // (development: what is said while the page is read is one report, each thing on lines of its own)
+        const reported = borgo.mount.flatMap((line) => line.split("\n\n"));
+        const written = reported.filter((line) => line.includes("In HTML, "));
         if (one.id.startsWith("nest-")) {
           // (the parser moved nodes inside the children, between their two comments: they are kept as markup,
           // and both client components - the one inside the moved markup and the one after it - work)
@@ -150,19 +152,26 @@ for (const [env, via] of [["production", "engine"], ["development", "engine"], [
           // markup is left without its code: its record says "drawn where it stands among the elements", and the
           // children are kept after all (boundary-runtime.js, put). Its nodes are all there. THAT IS SAID, never
           // silent: every record the server wrote is accounted for when the scan ends (lost) - one line for each
-          // client component that is not drawn, with its name. (One page parts a pair as well: a <form> in a
-          // <form>, whose inner form the parser drops - the component around it is left too, a second line. And
-          // Firefox's parser parts one more, in nest-svg-drawn, that Chromium's and WebKit's leave together)
+          // client component that is not drawn, with its name. (One page has a line more, with either renderer:
+          // a <form> in a <form>, whose inner form the parser drops. On a react-dom/server document that parts
+          // the pair of the component around it; on the engine's it cuts short a child of that component, which
+          // is then not made - closed - while the counter inside it is drawn and works. And Firefox's parser
+          // parts one more, in nest-svg-drawn, that Chromium's and WebKit's leave together)
           const inner = via === "react" && ["nest-host-drawn", "nest-host-redraw", "nest-host-read", "nest-form-drawn", "nest-list-drawn", "nest-suspense-drawn", "nest-svg-drawn", "nest-table-drawn", "nest-waiting-drawn"].includes(one.id);
           expect(borgo.log.at(-1)).toMatch(inner ? /^counters: nested=0 later=1 \|/ : /^counters: nested=1 later=1 \|/);
-          const parted = via === "react" && (one.id === "nest-form-drawn" || (one.id === "nest-svg-drawn" && env === "production" && test.info().project.name.includes("firefox")));
-          const lines = env === "production" ? left : borgo.mount.filter((line) => line.includes("the browser moved nodes"));
+          const parted = one.id === "nest-form-drawn" || (via === "react" && one.id === "nest-svg-drawn" && env === "production" && test.info().project.name.includes("firefox"));
+          const lines = env === "production" ? left : reported.filter((line) => line.includes("the browser moved nodes"));
+          if (one.id === "nest-form-drawn") expect(lines.some((line) => (env === "production" ? /of <\w+>, left/.test(line) : line.includes("in or around <Wrap>"))), lines.join(" | ")).toBe(true);
           expect(lines.length, lines.join(" | ")).toBe((inner ? 1 : 0) + (parted ? 1 : 0));
-          if (inner) expect(lines.some((line) => (env === "production" ? /^console\.error: borgo: the browser moved nodes of <\w+>, left as the server wrote it$/.test(line) : line.includes("the browser moved nodes out of <ClickCard>'s children"))), lines.join(" | ")).toBe(true);
+          if (inner) expect(lines.some((line) => (env === "production" ? /^console\.error: borgo: the browser moved nodes of <\w+>, left as the server wrote it$/.test(line) : line.includes("the browser moved nodes in or around <ClickCard>"))), lines.join(" | ")).toBe(true);
           // said while written, by a development server only, and they are the words React says of the same page
           // (React's development build says them as a format and what goes in it: "In HTML, %s cannot be a
           // descendant of <%s>." with "<div>" and "p")
           expect(written.length > 0, "said in development, never in production").toBe(env === "development");
+          // (with either renderer: the <div> in a <p> that every one of these pages holds among the children of
+          // a client component - on react-dom/server's, where an element that is described and the child it
+          // holds are written at two times, the pair is said all the same)
+          if (env === "development") expect(written.some((line) => line.includes("In HTML, <div> cannot be a descendant of <p>.")), written.join(" | ")).toBe(true);
           for (const line of written) {
             const [, tag, how, under] = /In HTML, (<[\w-]+>|text nodes) cannot be a (child|descendant) of <([\w-]+)>/.exec(line)!;
             if (tag !== "text nodes") expect(react.said.some((said) => said.includes(`In HTML, %s cannot be a ${how} of <%s>.`) && said.includes(`${tag} ${under}`)), `React says ${tag} cannot be a ${how} of <${under}>`).toBe(true);
@@ -171,9 +180,9 @@ for (const [env, via] of [["production", "engine"], ["development", "engine"], [
           // (the raw HTML's end tags closed the elements around it: the client component it stands in is parted,
           // left as it stands with the client component among its children, and said once; the one after works)
           expect(borgo.log.at(-1)).toBe("counters: among=0 later=1");
-          expect(left.length + borgo.mount.filter((line) => line.includes("the browser moved nodes")).length).toBe(1);
+          expect(left.length + reported.filter((line) => line.includes("the browser moved nodes")).length).toBe(1);
           if (env === "production") expect(left[0]).toMatch(/^console\.error: borgo: the browser moved nodes of <\w+>, left as the server wrote it$/);
-          else expect(borgo.mount.find((line) => line.includes("the browser moved nodes"))).toContain("often raw HTML with an unclosed or extra tag");
+          else expect(reported.find((line) => line.includes("the browser moved nodes"))).toContain("often raw HTML with an unclosed or extra tag");
         } else expect(borgo.log.at(-1)).toBe("later: 1");
         return;
       }

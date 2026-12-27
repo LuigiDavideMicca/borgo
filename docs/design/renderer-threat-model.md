@@ -522,14 +522,27 @@ the renderer is writing, never bytes read back - and a nesting is said once
 per page in React's words, with the elements it stands in, in the terminal
 and (through the page's last script, `self.__bn`, development only) in the
 browser, where borgo dev shows its overlay. On borgo's renderer the open
-elements are known through server components; after a component that waited
-they are not, and nothing is said of what they would forbid. On the
-react-dom/server path they are known within one component's own elements
-only. (b) Raw HTML, whose inside no renderer knows: the browser's half says
-it when it finds a pair parted - "the browser moved nodes out of <Name>'s
-children: the HTML is not valid where it stands (often raw HTML with an
-unclosed or extra tag ...)". A production entry holds one short line and
-none of these words (`test/boundaries-budget.test.ts`).
+elements are known through server components, and kept with a part that
+waits, so what is written later is held against what stands around it (a
+part that waits a second time, further in, keeps those of its first wait).
+On the react-dom/server path they are known within one component's own
+elements only. (b) Raw HTML, whose inside no renderer knows: the browser's
+half says it of each client component it leaves - "the browser moved nodes
+in or around <Name>: the HTML is not valid where it stands (often raw HTML
+with an unclosed or extra tag ...)". What is said while the page is read is
+one report, so the overlay shows all of it. A production entry holds one
+short line and none of these words (`test/boundaries-budget.test.ts`).
+
+**Every record is accounted for.** When the document has been read, each
+client component the server wrote a record for is held against what was
+found: one whose pair a parser parted, one inside it, one that could not be
+made (a child of its own cut short by the parser - a child that is all its
+element holds ends with that element, and a `<div>` ends a `<p>`; a record
+that names nothing of the page), one written among children that are kept
+after all, one whose comment is nowhere. Each is said by one line - `borgo:
+the browser moved nodes of <Name>, left as the server wrote it` - and none is
+thrown. Its nodes are all in the document. A fault that drops a client
+component cannot be silent.
 
 **The records in the script (review D-2).** Past 400 levels of nesting the
 records are written as a string for `JSON.parse`, which nests nothing in the

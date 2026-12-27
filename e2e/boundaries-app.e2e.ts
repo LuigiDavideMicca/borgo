@@ -217,7 +217,10 @@ test("nested: a <div> in a <p>, a row without its <tbody> and raw HTML with end 
   for (const text of ["in a p ", "a div in it ", "N=0", " tail", "a row without its tbody", "bold", "after the end tags", "kept ", "markup", "L=1"]) expect(seen.text, text).toContain(text);
   expect(seen.stamp).toBe('<p class="stamp" data-hooked="true">kept <b>markup</b></p>');
   expect(seen.templates).toBe(0);
-  expect(said.filter((line) => line.includes("the browser moved nodes"))).toEqual([expect.stringMatching(/^borgo: the browser moved nodes of <\w+>, left as the server wrote it$/)]);
+  // (two lines, one for each client component that is left: the wrapper, and the counter inside it - every
+  // record the server wrote is accounted for)
+  const line = expect.stringMatching(/^borgo: the browser moved nodes of <\w+>, left as the server wrote it$/);
+  expect(said.filter((line) => line.includes("the browser moved nodes"))).toEqual([line, line]);
 });
 
 // A KEPT COPY THAT HOLDS EVERYTHING A COPY CAN GET WRONG: markup a parser moves (the script that puts it back is
@@ -268,8 +271,19 @@ test("heavy: a page with markup a parser moves and records past 400 levels, kept
   expect(new Set([first, hit, stale, fresh, again].map((x) => x.state)).has("hit")).toBe(true);
   // (the page as the browser parsed it, its client components alive: plain React draws such a page anew, and is
   // not what it is held against)
+  // THE WRAPPER AROUND THE MOVED MARKUP IS NOT HYDRATED, AND IT IS SAID: its first child is all a <p> holds, and
+  // the parser ended that <p> at the <div> - the child was cut short, and the wrapper would not find the
+  // document it drew. It stays the server's markup (its layout effect does not run), the counter inside it and
+  // everything after it work, and one line names it (minified here): every record is accounted for
+  const told: string[] = [];
+  const hear = (m: { type(): string; text(): string }) => void (m.type() === "error" && told.push(m.text()));
+  page.on("console", hear);
   const kept = await visit(page, "/s-heavy", heavyClicks);
+  page.off("console", hear);
   expect(kept.errors).toEqual([]);
+  expect(told.length, told.join(" | ")).toBe(1);
+  expect(told[0]).toMatch(/^borgo: the browser moved nodes of <\w+>, left as the server wrote it$/);
+  expect(kept.log.filter((line) => line.startsWith("wrap "))).toEqual([]);
   for (const text of ["in a p ", "a div in it ", "N=2", " tail", "120 deep, the innermost value, 1", "L=1"]) expect(kept.page, text).toContain(text);
 });
 
