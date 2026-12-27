@@ -83,6 +83,20 @@ type CheckReport struct {
 	// the classes a gate named that were found unacknowledged; the command
 	// fills it
 	Failed []string `json:"failed"`
+	// the triggers and rules the database already has on the tables the
+	// pending files write rows to. They run when the file does and are not
+	// read: a note, which no gate stops on. Filled with a database only
+	Existing []Existing `json:"existing"`
+}
+
+// Existing is a trigger or a rule of the database on a table a pending file
+// writes to.
+type Existing struct {
+	File  string `json:"file"`
+	Table string `json:"table"`
+	// "trigger" or "rule"
+	Kind string `json:"kind"`
+	Name string `json:"name"`
 }
 
 // Checked is one pending migration and what Classify read in it.
@@ -138,7 +152,7 @@ func (r CheckReport) Refused() bool {
 // An error is a database that could not be read. What Up would refuse is in
 // the report, not an error.
 func (m *Migrator) Check(ctx context.Context, opts CheckOptions) (CheckReport, error) {
-	report := CheckReport{Version: CheckVersion, Dialect: m.Dialect, Offline: opts.Offline, Migrations: []Checked{}, Problems: []Problem{}, Failed: []string{}}
+	report := CheckReport{Version: CheckVersion, Dialect: m.Dialect, Offline: opts.Offline, Migrations: []Checked{}, Problems: []Problem{}, Failed: []string{}, Existing: []Existing{}}
 	report.Trial = Trial{State: TrialNotTried}
 	if err := m.check(); err != nil {
 		return report, err
@@ -230,6 +244,9 @@ func (m *Migrator) Check(ctx context.Context, opts CheckOptions) (CheckReport, e
 		} else {
 			report.Functions = "checked"
 		}
+	}
+	if !opts.Offline {
+		report.Existing = m.existing(ctx, m.DB, pending)
 	}
 	for _, f := range pending {
 		c := Checked{Name: f.name, Outside: f.outside, Package: f.source, Review: review(f, m.Dialect, links, k)}
@@ -483,6 +500,92 @@ func (m *Migrator) tryPostgres(ctx context.Context, pending []file) Trial {
 		return Trial{State: TrialUnknown, Reason: fmt.Sprintf("%d applied in a transaction that was rolled back, and the sequences could not be read afterwards: whether one moved is not known. %s. %s", len(pending), onLive, undone)}
 	}
 	return Trial{State: TrialPassed, Reason: fmt.Sprintf("%d applied in a transaction that was rolled back, on a session that was then ended. No sequence moved. %s. %s", len(pending), onLive, undone)}
+}
+
+// written is the tables the statements of a file write rows to, by name, in
+// lower case and without a schema: the target of INSERT, UPDATE, DELETE,
+// MERGE, TRUNCATE and COPY .. FROM, wherever in a statement it stands. A
+// quoted name is not among them: the reader folds it away.
+func written(f file, d Dialect) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, s := range split(f.body, d == Postgres) {
+		tok := cut(s.words)
+		for i, w := range tok {
+			at := -1
+			switch {
+			case (w == "INSERT" || w == "REPLACE" || w == "MERGE") && i+1 < len(tok):
+				for j := i + 1; j < len(tok) && j < i+4; j++ {
+					if tok[j] == "INTO" {
+						at = j + 1
+						break
+					}
+				}
+			case w == "UPDATE":
+				at = i + 1
+				// sqlite: UPDATE OR REPLACE t
+				if at+1 < len(tok) && tok[at] == "OR" {
+					at += 2
+				}
+			case w == "DELETE" && i+1 < len(tok) && tok[i+1] == "FROM":
+				at = i + 2
+			case w == "TRUNCATE":
+				at = i + 1
+				if at < len(tok) && tok[at] == "TABLE" {
+					at++
+				}
+			case w == "COPY" && i == 0 && contains(tok, "FROM"):
+				at = 1
+			}
+			if at < 0 || at >= len(tok) {
+				continue
+			}
+			name, _ := tableName(tok, at)
+			name = strings.ToLower(name)
+			if name == "" || name == "q" || name == "'" || name == "(" || seen[name] {
+				continue
+			}
+			seen[name] = true
+			out = append(out, name)
+		}
+	}
+	return out
+}
+
+// existing asks the database for the triggers and rules it has on the tables
+// the pending files write to: postgres's pg_trigger (not internal, not
+// disabled) and pg_rewrite (a view's own _RETURN aside), sqlite's
+// sqlite_master. A table is matched by its name in any schema. What cannot be
+// asked is not reported: the note is a help, and nothing leans on it.
+func (m *Migrator) existing(ctx context.Context, q querier, pending []file) []Existing {
+	out := []Existing{}
+	query := `select lower(tbl_name), 'trigger', name from sqlite_master where type = 'trigger' order by 1, 2, 3`
+	if m.Dialect == Postgres {
+		query = `select c.relname::text, 'trigger', t.tgname::text from pg_catalog.pg_trigger t join pg_catalog.pg_class c on c.oid = t.tgrelid where not t.tgisinternal and t.tgenabled <> 'D'
+			union all select c.relname::text, 'rule', r.rulename::text from pg_catalog.pg_rewrite r join pg_catalog.pg_class c on c.oid = r.ev_class where r.rulename <> '_RETURN' order by 1, 2, 3`
+	}
+	rows, err := q.QueryContext(ctx, query)
+	if err != nil {
+		return out
+	}
+	defer rows.Close()
+	on := map[string][]Existing{}
+	for rows.Next() {
+		var e Existing
+		if rows.Scan(&e.Table, &e.Kind, &e.Name) != nil {
+			return out
+		}
+		on[e.Table] = append(on[e.Table], e)
+	}
+	for _, f := range pending {
+		for _, table := range written(f, m.Dialect) {
+			for _, e := range on[table] {
+				e.File = f.name
+				out = append(out, e)
+			}
+		}
+	}
+	return out
 }
 
 // onLive is what every trial on postgres says of itself

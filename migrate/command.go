@@ -253,6 +253,9 @@ func (m *Migrator) checkCommand(ctx context.Context, args []string, out io.Write
 	if report.Functions != "" && report.Functions != "checked" && len(report.Migrations) > 0 {
 		fmt.Fprintf(out, "functions %s. A name the database gives to a function of the app's - hash(), list(), a length(int) - is then read as a keyword or as the engine's own\n", report.Functions)
 	}
+	for _, e := range report.Existing {
+		fmt.Fprintf(out, "note %s writes to %s, which has the %s %s in this database: what that does when a row is written was not read, and no gate stops on it\n", e.File, e.Table, e.Kind, e.Name)
+	}
 	if !opts.Offline {
 		fmt.Fprintf(out, "trial: %s", report.Trial.State)
 		if report.Trial.Failed != "" {

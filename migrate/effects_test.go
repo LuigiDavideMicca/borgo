@@ -10,7 +10,9 @@ import (
 // changed
 func TestTheEffectOfAStatementIsHeldAgainstItsKind(t *testing.T) {
 	table := func(name, sql string) object { return object{"table", name, name, sql} }
-	index := func(name, on string) object { return object{"index", name, on, "CREATE INDEX " + name + " ON " + on + " (a)"} }
+	index := func(name, on string) object {
+		return object{"index", name, on, "CREATE INDEX " + name + " ON " + on + " (a)"}
+	}
 	trigger := func(name, on string) object { return object{"trigger", name, on, "CREATE TRIGGER " + name} }
 	schema := func(list ...object) map[string]object {
 		out := map[string]object{}

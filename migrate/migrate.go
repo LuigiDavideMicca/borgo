@@ -16,7 +16,6 @@
 package migrate
 
 import (
-	"reflect"
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -27,6 +26,7 @@ import (
 	"fmt"
 	"hash/fnv"
 	"io/fs"
+	"reflect"
 	"regexp"
 	"sort"
 	"strconv"
