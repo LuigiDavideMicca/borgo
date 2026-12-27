@@ -103,6 +103,8 @@ export function Wait({ children }) {
 
 export function Bomb({ when }) {
   const [armed, arm] = useState(false);
+  // (in the browser's first render of it, never on the server)
+  if (when === "first" && typeof document !== "undefined") throw new Error("boom in the first render");
   if (armed && when === "render") throw new Error("boom in render");
   useEffect(() => {
     if (armed && when === "effect") throw new Error("boom in effect");
@@ -335,6 +337,10 @@ export function Redraw({ early, children }) {
   useLayoutEffect(() => void (n && L(`redraw: n=${n} sees [${snap()}]`)), [n]);
   return h("div", { "data-v-redraw": n }, h("button", { className: "redraw", onClick: () => set(n + 1) }, "redraw"), n ? cloneElement(child, { "data-n": n }, child.props.children) : child);
 }
+// what a page shows in its own stead when it failed: its ErrorBoundary export, a client component
+export function PageFailed({ error, reset }) {
+  return h("section", { className: "failed", "data-v": "failed" }, "the page failed: " + error.message, h("button", { className: "again", onClick: reset }, "again"));
+}
 // a class that looks into its child in its render: from the first render on (`early`: on the server too), or only
 // once its button was pressed
 export class KlassPeek extends Component {
@@ -411,4 +417,4 @@ export function Twice({ children }) {
   return h("div", null, h("div", { "data-v": "first" }, children), h("div", { "data-v": "second" }, children));
 }
 
-export const table = [Redraw, KlassPeek, LateWays, SlowPeek, FormIn, FormCard, FormBtn, Gram, GBox, Kinds, LateDump, LateDraw, Counter, Driver, StoreView, Catch, Wait, Bomb, Sus, Provider, Themed, Deferred, Hider, IdBox, ClickCard, Btn, Popper, StrictShell, Probe, Toggle, Wrap, Inject, Tab, Tabs, Pick, Peek, Twice, Deep, CloneDeep, MapDeep, Census, Again, PeekLate];
+export const table = [PageFailed, Redraw, KlassPeek, LateWays, SlowPeek, FormIn, FormCard, FormBtn, Gram, GBox, Kinds, LateDump, LateDraw, Counter, Driver, StoreView, Catch, Wait, Bomb, Sus, Provider, Themed, Deferred, Hider, IdBox, ClickCard, Btn, Popper, StrictShell, Probe, Toggle, Wrap, Inject, Tab, Tabs, Pick, Peek, Twice, Deep, CloneDeep, MapDeep, Census, Again, PeekLate];

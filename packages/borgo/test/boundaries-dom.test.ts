@@ -6,7 +6,8 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } fr
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import * as React from "react";
 import * as ReactDOM from "react-dom";
-import { boundaryLayers, referenceTable, type BoundaryRecord } from "../src/boundaries";
+import { PageHolder, boundaryLayers, referenceTable, type BoundaryRecord } from "../src/boundaries";
+import { makeRouteBoundary } from "../src/route-boundary";
 import { OnlyIfDrawn } from "../src/only-if-drawn";
 import { scriptJson } from "../src/util";
 // @ts-ignore javascript
@@ -92,6 +93,16 @@ function Boom() {
   if (armed) throw new Error("boom");
   return h("button", { className: "boom", onClick: () => arm(true) }, "safe");
 }
+// throws in the browser's first render of it (`arming`), never on the server
+let arming = false;
+function FirstBoom() {
+  if (arming) throw new Error("boom at first");
+  return h("b", { className: "first" }, "fine");
+}
+// what a page shows in its own stead: its ErrorBoundary export
+function Failed({ error }: { error: Error }) {
+  return h("section", { className: "failed" }, "failed: " + error.message);
+}
 class Catches extends React.Component<{ children?: React.ReactNode }, { failed: boolean }> {
   state = { failed: false };
   static getDerivedStateFromError() { return { failed: true }; }
@@ -109,7 +120,7 @@ function Walks({ children }: { children?: React.ReactNode }) {
   walk(children);
   return h("ol", null, children);
 }
-const table = [Disclosure, Like, Card, Provider, Themed, Later, Tabs, Slow, Differs, Gate, Swap, Reads, Boom, Catches, Holds, Walks];
+const table = [Disclosure, Like, Card, Provider, Themed, Later, Tabs, Slow, Differs, Gate, Swap, Reads, Boom, Catches, Holds, Walks, FirstBoom, Failed];
 const refs = referenceTable(table);
 
 // ---- the server: a page of server components with those boundaries in it
@@ -117,7 +128,9 @@ const refs = referenceTable(table);
 const undrawn: string[] = [];
 // asElements: server children cross as elements (the tests at the end), at that depth
 let asElements = 0;
-const layersFor = (records: (string | BoundaryRecord | 0)[]) => ({ plain: true, ...boundaryLayers(refs, records, { undrawn: (component) => void undrawn.push(component) }, asElements ? { React, depth: asElements } : undefined) });
+// inPage: the layers are told of a page between its layouts (PageHolder), and of its ErrorBoundary export
+let inPage: { fallback?: unknown } | undefined;
+const layersFor = (records: (string | BoundaryRecord | 0)[]) => ({ plain: true, ...boundaryLayers(refs, records, { undrawn: (component) => void undrawn.push(component), page: inPage }, asElements ? { React, depth: asElements } : undefined) });
 async function serveLate(page: () => unknown, go: () => void): Promise<{ html: string; records: (string | BoundaryRecord | 0)[] }> {
   const records: (string | BoundaryRecord | 0)[] = [];
   const r = engine.renderToHtml(page(), { onError(e: unknown) { throw e; }, layers: layersFor(records) });
@@ -136,7 +149,7 @@ function serve(page: () => unknown): { html: string; records: (string | Boundary
   return { html, records };
 }
 
-let boot: (components: unknown[], wrap?: (el: unknown) => unknown) => void;
+let boot: (components: unknown[], wrap?: (el: unknown) => unknown, stopped?: unknown, report?: (error: unknown, info: unknown) => void) => void;
 const errors: unknown[] = [];
 const reported: string[] = [];
 let forget: () => void;
@@ -764,6 +777,53 @@ test("an error no error boundary catches leaves the page empty, as under plain R
   // what is not the page's - an overlay borgo dev hangs on the body - stays, and React said the error
   expect(document.getElementById("outside")).not.toBeNull();
   expect([...errors, ...reported, said].join(" ")).toContain("boom");
+});
+
+// (in a browser, beside a page that hydrates whole: e2e/boundaries-tree.e2e.ts, error-page-*)
+test("an error no error boundary of the app caught costs the page and not its layouts, as on a page that hydrates whole: thrown in the browser's first render or after a click, the page's ErrorBoundary export or the plain notice stands where the page stood, the layout's client components live on, and onClientError is told once", async () => {
+  const told: string[] = [];
+  const Layout = ({ children }: { children?: React.ReactNode }) => h("div", { id: "root" }, h("header", null, h(Like, { start: 1 })), h("main", null, children), h("footer", null, "foot"));
+  const run = async (fallback: unknown, Bomb: React.FunctionComponent, then?: () => Promise<void>) => {
+    told.length = 0;
+    inPage = { fallback };
+    arming = false;
+    try {
+      const { html, records } = serve(() => h(Layout, null, h(PageHolder, null, h("article", null, h("em", null, "server text"), h("p", null, h(Bomb, null)), h(Like, { start: 5 })))));
+      expect(html).toMatch(/<main><!--~p\d+\.[^>]+-->.*<!--~\/--><\/main>/);
+      document.body.innerHTML = html;
+      (globalThis as { __b?: unknown }).__b = (0, eval)(`(${scriptJson(records)})`);
+      const header = document.querySelector("header")!;
+      forget();
+      arming = true;
+      await React.act(async () => boot(table, undefined, makeRouteBoundary, (error) => void told.push(String(error))));
+      for (let i = 0; i < 4; i++) await React.act(async () => void (await Bun.sleep(1)));
+      await then?.();
+      // the layout: its own nodes, and its client component answers
+      expect(document.querySelector("header")).toBe(header);
+      expect(document.querySelector("footer")!.textContent).toBe("foot");
+      await click(header.querySelector("[data-like]"));
+      expect(header.querySelector("[data-like]")!.textContent).toBe("likes 2");
+      // the page: gone whole, the server's markup and the other client component of it included
+      expect(document.querySelector("em")).toBeNull();
+      expect(document.querySelectorAll("[data-like]").length).toBe(1);
+      return document.querySelector("main")!.innerHTML.replace(/<!--.*?-->/g, "");
+    } finally {
+      inPage = undefined;
+      arming = false;
+    }
+  };
+  expect(await run(Failed, FirstBoom)).toBe('<section class="failed">failed: boom at first</section>');
+  expect(told).toEqual(["Error: boom at first"]);
+  expect(await run(undefined, FirstBoom)).toStartWith('<main role="alert" data-borgo-error=""><h1>This page stopped working</h1>');
+  expect(told).toEqual(["Error: boom at first"]);
+  expect(await run(Failed, Boom, () => click(document.querySelector(".boom")))).toBe('<section class="failed">failed: boom</section>');
+  expect(told).toEqual(["Error: boom"]);
+  // the page's holder is its record and nothing a visitor's data reaches: [-1, [the reference of the export]]
+  inPage = { fallback: Failed };
+  expect(serve(() => h(PageHolder, null, h(Like, { start: 1 }))).records[1]).toEqual([-1, [refs.get(Failed)]] as never);
+  inPage = undefined;
+  // where the layers are told of no page, the holder draws what it holds and writes nothing
+  expect(serve(() => h(PageHolder, null, h("i", null, "x"))).html).toBe("<i>x</i>");
 });
 
 // ---- server children as elements (boundaryLayers, elements): what the page comparison in a browser

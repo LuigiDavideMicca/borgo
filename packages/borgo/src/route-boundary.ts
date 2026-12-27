@@ -11,13 +11,17 @@ type BoundaryProps = {
   children?: ReactNode;
 };
 
-// `place`: where the plain notice is drawn, for a tree that is not itself in the document - a server page's
-// client components (boundary-runtime.js), whose notice is drawn into the element a hydrated page is the content
-// of. One notice for both: the same words, the same markup, the same button.
+// `place`: where what is shown in the page's stead is drawn - the page's ErrorBoundary export, or the plain
+// notice - for a tree that is not itself in the document: a server page's client components
+// (boundary-runtime.js), where it is drawn where the page stood between its layouts. One notice for both: the
+// same words, the same markup, the same button.
+// `again`: what `reset` does where the page cannot be rendered again in place (a server page: its markup was the
+// server's, and it is loaded again).
 export function makeRouteBoundary(
   Component: new (props: BoundaryProps) => any,
   createElement: (type: any, props?: any, ...children: any[]) => any,
-  place: (notice: any) => any = (notice) => notice,
+  place: (shown: any, boundary?: any) => any = (shown) => shown,
+  again?: () => void,
 ): ComponentType<BoundaryProps> {
   return class RouteBoundary extends (Component as any) {
     state: { error: unknown; failed: boolean } = { error: null, failed: false };
@@ -35,8 +39,8 @@ export function makeRouteBoundary(
     render() {
       const props = (this as any).props as BoundaryProps;
       if (!this.state.failed) return props.children ?? null;
-      const reset = () => (this as any).setState({ error: null, failed: false });
-      if (props.fallback) return createElement(props.fallback, { error: this.state.error, reset });
+      const reset = again || (() => (this as any).setState({ error: null, failed: false }));
+      if (props.fallback) return place(createElement(props.fallback, { error: this.state.error, reset }), this);
       return place(
         createElement(
           "main",
@@ -45,6 +49,7 @@ export function makeRouteBoundary(
           createElement("p", null, "Something on it failed while it was being shown. What you had typed elsewhere is untouched."),
           createElement("button", { type: "button", onClick: () => location.reload() }, "Reload the page"),
         ),
+        this,
       );
     }
   } as unknown as ComponentType<BoundaryProps>;

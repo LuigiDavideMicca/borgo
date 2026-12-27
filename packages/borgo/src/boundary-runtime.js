@@ -42,7 +42,7 @@ const EMPTY = { __html: "" };
 const heard = {};
 const slots = {};
 // tops: what stands in no slot. anew: react-dom/server rendered the page and did not say where its boundaries stand
-let table, wrap, tops, anew;
+let table, wrap, tops, anew, Stopped, told;
 // What really comes after a node, and before it, what it is in, what kind it is, what it holds first, its name:
 // read through the getters every node has, never as a property of the node. A <form> answers form[name] with its
 // control of that name, before anything of its own - and the name of a control is data (name="parentNode",
@@ -53,6 +53,7 @@ const sib = real("nextSibling");
 const before = real("previousSibling");
 const up = real("parentNode");
 const kind = real("nodeType");
+const attr = Element.prototype.getAttribute;
 const head = real("firstChild");
 const named = real("localName", Element);
 const tagName = real("tagName", Element);
@@ -158,7 +159,7 @@ function order(t, out = [], x = t.p) {
 // ...and drawn: nothing where nothing of ours stands
 function Heap({ t, x = t.p }) {
   if (!x) return null;
-  if (x.s) return x.s.$t ? h(StrictMode, null, h(Heap, { t: x.s.$t })) : h(B, { s: x.s });
+  if (x.s) return x.s.$t ? (x.s.data[1] === "m" ? h(StrictMode, null, h(Heap, { t: x.s.$t })) : h(InPage, { s: x.s })) : h(B, { s: x.s });
   const list = [];
   for (let i = 0; i < x.n; i++) list.push(x[i] ? h(Heap, { key: i, t, x: x[i] }) : false);
   return h(Fragment, null, list);
@@ -505,7 +506,7 @@ function scan(root, q) {
     if (d[1] !== "/") {
       // a marker is a letter the server writes, a number, the render's token and nothing else: any other comment
       // is the app's own (the number is all digits, so never a name every object has: slots[k])
-      const [, x, k, t] = /^~([bcslrfm])(\d+)\.(.+)$/.exec(d) || "";
+      const [, x, k, t] = /^~([bcslrfmp])(\d+)\.(.+)$/.exec(d) || "";
       if (!t || t !== (self.__b || 0)[0]) continue;
       c.$k = k;
       // (a boundary react-dom/server wrote, and no word of where it stands: nothing of the document is hydrated)
@@ -536,44 +537,78 @@ function scan(root, q) {
         s.$e = c;
         // (what cannot be drawn is in no heap, and stays the server's markup; neither is a Suspense that holds no
         // boundary and stands among nodes React is never told of)
-        if (x === "m" ? s.$t : x === "r" ? s.$s && (o || slots[s.$s].q.p) : (s.$l = tried(s))) put(o ? (o.$t ||= {}) : q, s);
+        if (x === "m" || x === "p" ? s.$t : x === "r" ? s.$s && (o || slots[s.$s].q.p) : (s.$l = tried(s))) put(o ? (o.$t ||= {}) : q, s);
       }
     }
   }
 }
 
+// The page between its layouts (boundaries.ts, PageHolder: `s`, the first of its two comments). The client
+// components of the page are drawn in the boundary a hydrated page is rendered in (Stopped: makeRouteBoundary), so
+// an error no error boundary of the app caught, thrown by one of them, is caught as it is on a hydrated page: the
+// page's ErrorBoundary export, or the plain notice, is drawn where the page stood (Fallen), the layouts and their
+// client components stay as they are, and the app's onClientError is told.
+function InPage({ s }) {
+  // (its record: [-1, [the reference of the page's ErrorBoundary export]], the reference read as a component's is)
+  const f = (self.__b[s.$k] || 0)[1];
+  const b = f && f[0];
+  return h(Stopped || Fragment, Stopped && { s, fallback: (f && (b.pop ? (table[b[0]] || 0)[b[1]] : table[b])) || void 0, report: told }, h(Heap, { t: s.$t }));
+}
+// What is shown in the page's stead, between the page's two comments. What stood there - the server's markup, and
+// what the page's client components drew - goes when the first node of it is put there: in the commit that takes
+// the page's components away and before any effect of that commit, as React replaces a hydrated page
+function Fallen({ s, children }) {
+  const [b] = useState(() => {
+    const b = box(s, s.$e);
+    const put = b.insertBefore;
+    b.insertBefore = (n, before) => (b.placed(), put(n, before));
+    return b;
+  });
+  return createPortal(children, b);
+}
+
 const led = [];
+let root;
 function Page() {
-  // (what it returns: React takes this tree away for one reason only, an error no error boundary of the app
-  // caught. What the server components wrote goes with the client components, from the element a hydrated page
-  // of the app is the content of - and in its place is the notice a hydrated page shows there, see boot)
-  useLayoutEffect(() => (unlead(led), () => void ((document.getElementById("root") || document.body).textContent = "")), []);
+  // (what it returns: React takes this tree away for one reason only, an error nothing caught - not an error
+  // boundary of the app, not the page's own boundary above: one thrown by a client component of a layout. What
+  // the server components wrote goes with the client components, from the element the page is the content of,
+  // and in its place is the plain notice, see boot)
+  useLayoutEffect(() => (unlead(led), () => void (root.textContent = "")), []);
   return h(Heap, { t: tops });
 }
 
 // `stopped`: makeRouteBoundary of router.ts, the boundary a hydrated page of the app is rendered in - an error no
-// error boundary of the app caught is caught by it here too, and its notice ("This page stopped working", the
-// button that loads the page again) is drawn where the page was. `report`: told of that error (borgo dev: the
-// overlay). Without `stopped` the page is left empty, as under bare React
+// error boundary of the app caught is caught by it here too, and what a hydrated page shows then (the page's
+// ErrorBoundary export, or the notice "This page stopped working" with the button that loads the page again) is
+// drawn where the page was. `report`: told of that error (the app's onClientError; borgo dev: the overlay).
+// Without `stopped` the page is left empty, as under bare React
 export function boot(components, wrapped = (element) => element, stopped, report) {
   table = components;
   wrap = wrapped;
   tops = {};
   anew = 0;
+  told = report;
   scan(document, tops);
   if (!tops.p) return;
+  // The element the page is the content of: the outermost one with that id AROUND the first client component the
+  // runtime found by its own marker - never whatever element of the document answers to the id, which data may be
+  root = document.body;
+  // (asked of the element's attributes, not of the element: a form answers `id` with its control of that name)
+  for (let n = up.call(order(tops)[0]); n && kind.call(n) === 1; n = up.call(n)) if (attr.call(n, "id") === "root") root = n;
+  Stopped = stopped && stopped(Component, h, (shown, me) => h(Fallen, { s: me.props.s }, shown), () => location.reload());
   // the root's own container: nothing is in it but the way to the first boundary
   const first = document.createComment("");
   const nothing = () => {};
   const container = { nodeType: 1, tagName: "DIV", nodeName: "DIV", namespaceURI: document.body.namespaceURI, ownerDocument: document, parentNode: null, firstChild: first, addEventListener: nothing, removeEventListener: nothing };
   const options = { identifierPrefix: "b" };
-  const page = stopped ? h(stopped(Component, h, (notice) => createPortal(notice, document.getElementById("root") || document.body)), { report }, h(Page)) : h(Page);
-  if (anew) createRoot(container, options).render(page);
+  const all = stopped ? h(stopped(Component, h, (notice) => createPortal(notice, root)), { report: told }, h(Page)) : h(Page);
+  if (anew) createRoot(container, options).render(all);
   else {
     lead(led, first, order(tops));
     // (a slot in a template, or in one, is not in the document: it is never hydrated)
     for (const k in slots) for (const p of [slots[k], ...(slots[k].x || [])]) if (p.n && p.n[0].isConnected) adopt(p);
-    hydrateRoot(container, page, options);
+    hydrateRoot(container, all, options);
   }
 }
 

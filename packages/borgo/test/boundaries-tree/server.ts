@@ -9,7 +9,7 @@ import * as ReactDOM from "react-dom";
 import { renderToReadableStream, renderToString } from "react-dom/server";
 import { reactBoundaries } from "../../src/boundaries-react";
 import { makeRouteBoundary } from "../../src/router";
-import { boundaryLayers, referenceTable, type BoundaryRecord } from "../../src/boundaries";
+import { PageHolder, boundaryLayers, referenceTable, type BoundaryRecord } from "../../src/boundaries";
 import { scriptJson } from "../../src/util";
 // @ts-ignore javascript
 import { createEngine } from "../../src/ssr-string/engine.js";
@@ -56,7 +56,11 @@ const server = Bun.serve({
     const mode = u.searchParams.get("r") === "react" ? "react" : "borgo";
     const env = u.searchParams.get("env") === "development" ? "development" : "production";
     let body: string;
-    if (mode === "react") body = `<div id="root">${renderToString(h(makeRouteBoundary(React.Component as never, h), null, h(scenario.Page)))}</div>`;
+    // (a page with a layout: the layout around the boundary, as a hydrated page of the app has it - router.ts, compose)
+    const layout = (scenario as { Layout?: unknown }).Layout;
+    const fallback = (scenario as { ErrorBoundary?: unknown }).ErrorBoundary;
+    const inBoundary = h(makeRouteBoundary(React.Component as never, h), { fallback } as never, h(scenario.Page));
+    if (mode === "react") body = `<div id="root">${renderToString(layout ? h(layout as never, null, inBoundary) : inBoundary)}</div>`;
     else {
       const records: (string | BoundaryRecord | 0)[] = [];
       // server children cross as elements, as server.ts has it: one level deep, or as deep as the page says
@@ -64,8 +68,10 @@ const server = Bun.serve({
       const said = (scenario as { elements?: boolean | number }).elements;
       const elements: boolean | number = process.env.BOUNDARY_ELEMENTS === "0" ? false : typeof said === "number" ? said : true;
       // what the server renders, where it is not what plain React is given (a component that waits)
-      const tree = (scenario as { Server?: () => unknown }).Server ?? scenario.Page;
-      const layers = () => boundaryLayers(refs, records, {}, elements ? { React, depth: elements === true ? 1 : elements } : undefined);
+      // (...and under borgo the page in its holder, as server.ts composes a server page)
+      const drawn = (scenario as { Server?: () => unknown }).Server ?? scenario.Page;
+      const tree = layout ? () => h(layout as never, null, h(PageHolder as never, null, h(drawn as never))) : drawn;
+      const layers = () => boundaryLayers(refs, records, layout ? { page: { fallback } } : {}, elements ? { React, depth: elements === true ? 1 : elements } : undefined);
       // the page as react-dom/server writes it, with the same records and markers (boundaries-react.ts): what
       // server.ts hands a page to when the renderer does not take it - a part still waited for after the first -
       // and every page of `borgo dev` with BORGO_SSR=react (via=react asks for it)

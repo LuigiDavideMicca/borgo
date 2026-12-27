@@ -52,7 +52,7 @@ async function visit(page: Page, id: string, r: "react" | "borgo", env: string, 
 }
 
 test("the comparison pages were read", () => {
-  expect(PAGES.length).toBe(110);
+  expect(PAGES.length).toBe(114);
 });
 
 // via: who writes the document of the page under borgo - its own renderer ("engine"; a page it does not take, one

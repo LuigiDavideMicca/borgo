@@ -862,7 +862,7 @@ describe("server children as elements", () => {
   });
 });
 
-test("the entry a build writes renders the page in the boundary of a hydrated page, reached by its file, and tells the overlay only under borgo dev", () => {
+test("the entry a build writes renders the page in the boundary of a hydrated page, reached by its file, and tells the app's onClientError where the page may have set one and the overlay only under borgo dev", () => {
   const page = { modules: [], borgo: false };
   const bare = boundaryEntrySource(page, "export function boot() {}", (f) => f);
   expect(bare).toContain("boot([]);");
@@ -875,6 +875,12 @@ test("the entry a build writes renders the page in the boundary of a hydrated pa
   const dev = boundaryEntrySource(page, "export function boot() {}", (f) => f, { stopped: "/x/router.ts", devReport: "/x/dev-report.ts" });
   expect(dev).toContain('import { attachDevOverlay, reportBoundaryError } from "/x/dev-report.ts";');
   expect(dev).toContain("if (window.__BORGO_DEV__) attachDevOverlay();");
-  expect(dev).toContain("boot([], undefined, makeRouteBoundary, window.__BORGO_DEV__ ? reportBoundaryError : undefined);");
-  expect(boundaryEntrySource({ modules: [], borgo: true }, "export function boot() {}", (f) => f, { stopped: "/x/router.ts" })).toContain("boot([], wrapBoundary, makeRouteBoundary);");
+  expect(dev).toContain("boot([], undefined, makeRouteBoundary, (e, i) => void (window.__BORGO_DEV__ && reportBoundaryError(e, i)));");
+  // where a client module of the page imports borgo-framework, and so may have called onClientError, the handler
+  // it set is told, as on a hydrated page - and in dev the overlay after it
+  const borgo = boundaryEntrySource({ modules: [], borgo: true }, "export function boot() {}", (f) => f, { stopped: "/x/router.ts" });
+  expect(borgo).toContain('registerImageRuntime, reportClientError } from "borgo-framework/internal";');
+  expect(borgo).toContain("boot([], wrapBoundary, makeRouteBoundary, (e, i) => void (reportClientError(e, i)));");
+  expect(boundaryEntrySource({ modules: [], borgo: true }, "export function boot() {}", (f) => f, { stopped: "/x/router.ts", devReport: "/x/dev-report.ts" })).toContain("boot([], wrapBoundary, makeRouteBoundary, (e, i) => void (reportClientError(e, i), window.__BORGO_DEV__ && reportBoundaryError(e, i)));");
+  expect(boundaryEntrySource({ modules: [], borgo: true }, "export function boot() {}", (f) => f)).not.toContain("reportClientError");
 });

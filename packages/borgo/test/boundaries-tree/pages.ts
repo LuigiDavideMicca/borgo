@@ -4,7 +4,7 @@
 // @ts-nocheck
 import { Component, Fragment, Suspense, StrictMode, createElement as h, useId } from "react";
 import { grammar } from "./grammar";
-import { Redraw, KlassPeek, LateWays, SlowPeek, FormBtn, FormCard, FormIn, Kinds, LateDump, LateDraw, Theme, Again, PeekLate, Census, CloneDeep, Deep, MapDeep, Inject, Peek, Pick, Tab, Tabs, Twice, Wrap, Toggle, Btn, Bomb, Catch, ClickCard, Counter, Deferred, Driver, Hider, IdBox, Popper, Probe, Provider, StoreView, StrictShell, Sus, T, Themed, Wait, effects, ids, release, snap } from "./client";
+import { PageFailed, Redraw, KlassPeek, LateWays, SlowPeek, FormBtn, FormCard, FormIn, Kinds, LateDump, LateDraw, Theme, Again, PeekLate, Census, CloneDeep, Deep, MapDeep, Inject, Peek, Pick, Tab, Tabs, Twice, Wrap, Toggle, Btn, Bomb, Catch, ClickCard, Counter, Deferred, Driver, Hider, IdBox, Popper, Probe, Provider, StoreView, StrictShell, Sus, T, Themed, Wait, effects, ids, release, snap } from "./client";
 
 const two = (kind, slow) => () => h("main", null, h("p", null, h(Counter, { name: "A" })), h("p", null, h(Counter, { name: "B", slow })), h(Driver, { kind, targets: ["A", "B"] }));
 
@@ -160,6 +160,33 @@ export const scenarios = [
       log("end [" + snap() + "] the notice: " + (root.querySelector(":scope > main[data-borgo-error]")?.outerHTML ?? "none") + ", alone in #root: " + (root.childNodes.length === 1));
     },
   },
+  // A page between its layouts (`Layout`: a server component around it, as _layout.tsx is). An error no error
+  // boundary of the app caught, thrown by a client component of the page, costs the page and nothing else: the
+  // layout's markup stays, its client components keep their state and go on answering, the page's ErrorBoundary
+  // export is shown where there is one and the plain notice where there is none, and onClientError is told once
+  ...([
+    ["error-page-in-layout", "a click", "render", undefined, "the plain notice"],
+    ["error-page-fallback", "a click", "render", PageFailed, "the page's ErrorBoundary export"],
+    ["error-page-first-render", "the browser's first render", "first", undefined, "the plain notice"],
+    ["error-page-first-render-fallback", "the browser's first render", "first", PageFailed, "the page's ErrorBoundary export"],
+  ] as [string, string, string, typeof PageFailed | undefined, string][]).map(([id, when, how, ErrorBoundary, shown]) => ({
+    id,
+    title: `a client component of the page throws in ${when}, between layouts: ${shown} where the page stood, the layout as it was, onClientError told once`,
+    Layout: Shell,
+    ErrorBoundary,
+    Page: () => h("article", null, h("em", { "data-v": "srvtext" }, "server text"), h("p", null, h(Bomb, { when: how })), h(Counter, { name: "inpage" })),
+    async run({ click, log, settle }) {
+      const header = document.querySelector(".shell > header");
+      const footer = document.querySelector(".shell > footer");
+      if (how === "render") await click(".bomb");
+      await settle(100);
+      const main = document.querySelector(".shell > main");
+      log("in place of the page: " + (main ? main.innerHTML.replace(/<!--.*?-->/g, "") : "NO MAIN"));
+      log("the layout's nodes are the ones it had: " + (document.querySelector(".shell > header") === header && document.querySelector(".shell > footer") === footer && footer.textContent === "foot"));
+      await click(".go");
+      log("end [" + snap() + "]");
+    },
+  })),
   {
     id: "context",
     title: "a context value changed by a click: does every reader below have it in the same commit",
@@ -613,6 +640,10 @@ export const scenarios = [
   },
 ];
 
+// a layout: a server component around the page, with client components of its own
+function Shell({ children }) {
+  return h("div", { className: "shell" }, h("header", null, h(Counter, { name: "inlayout" }), h(Driver, { kind: "plain", targets: ["inlayout"] })), h("main", null, children), h("footer", null, "foot"));
+}
 // (a server component that calls no hook: where it is read on the server it is called, and what it draws stands there)
 const Below = ({ children }) => h("p", { className: "below" }, children);
 // What the third review of the engine left unexamined, as pages

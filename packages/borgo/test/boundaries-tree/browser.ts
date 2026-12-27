@@ -38,8 +38,13 @@ const started = performance.now();
 // (plain React is given the page as a page hydrated whole by borgo is: in the boundary whose notice stands for an
 // error nothing else caught - mount.ts, compose. A server page has the same one, by boot)
 // (an error React recovered from is said as React says it when nobody asks to be told: to the window, on both sides)
-if (w.__MODE === "react") hydrateRoot(document.getElementById("root")!, h(makeRouteBoundary(Component as never, h), null, h(scenario.Page)));
-else boot(table, undefined, makeRouteBoundary);
+// (what the app's onClientError would be told: on a hydrated page by the boundary and by the root - mount.ts - and
+// on a server page by the runtime)
+const told = (e: unknown) => void L("onClientError: " + short(e));
+if (w.__MODE === "react") {
+  const inBoundary = h(makeRouteBoundary(Component as never, h), { fallback: scenario.ErrorBoundary, report: told }, h(scenario.Page));
+  hydrateRoot(document.getElementById("root")!, scenario.Layout ? h(scenario.Layout, null, inBoundary) : inBoundary);
+} else boot(table, undefined, makeRouteBoundary, told);
 await settle(200);
 const mounted = T.log.length;
 L("-- hydrated, the server's nodes are kept: " + before.every((el) => el.isConnected));

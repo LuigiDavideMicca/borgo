@@ -41,6 +41,10 @@
 //   27/12  4,439 B with elements: +83. A client component that is a class looks into a child in its render and
 //          is handed elements, as a function is: a class has no hooks out, so its render is wrapped once and
 //          says itself that it is under way
+//   27/12  3,446 B without and 4,659 B with elements: +206 and +220. The page between its layouts is a holder in the browser's tree, in the
+//          boundary a hydrated page is rendered in - an error nothing caught costs the page and not the layouts,
+//          the page's ErrorBoundary export is shown, onClientError is told - and the element the page is the
+//          content of is found from the runtime's own marker, never by its id
 import { afterAll, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -48,7 +52,7 @@ import { join } from "node:path";
 import { boundaryEntrySource } from "../src/boundaries";
 
 const MARGIN = 24;
-const BUDGET = { opaque: 3240 + MARGIN, elements: 4439 + MARGIN };
+const BUDGET = { opaque: 3446 + MARGIN, elements: 4659 + MARGIN };
 
 const dir = mkdtempSync(join(tmpdir(), "borgo-entry-budget-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));

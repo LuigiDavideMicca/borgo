@@ -56,7 +56,7 @@ import { NOT_FOUND_SHARED_PATH, RENDER_ERRORED_HEADER, isrPolicyTable, notFoundP
 import { THEME_PATH, holdSettings, lookFromCookie, themeFromCookie, themeRules, themeScript, type ThemeSettings } from "./theme";
 import { pageRenderer } from "./ssr-string/index";
 import { rendererSwitches } from "./ssr-string/switches";
-import { boundariesByReactNotice, boundaryLayers, onceLoaded, referenceTable, undrawnNotice, type BoundaryRecord, type BoundaryRef } from "./boundaries";
+import { PageHolder, boundariesByReactNotice, boundaryLayers, isPageHolder, onceLoaded, referenceTable, undrawnNotice, type BoundaryRecord, type BoundaryRef } from "./boundaries";
 import { reactBoundaries, type ReactBoundaries } from "./boundaries-react";
 import { readBoundaryIndex } from "./boundaries-build";
 import { answerThemePost } from "./theme-server";
@@ -159,7 +159,9 @@ function leftPath(from: string): string {
   }
 }
 
-function composeElement(route: Route, props: Record<string, unknown>) {
+// `held`: a server page with client components - where it stands between its layouts is written for the browser
+// (boundaries.ts, PageHolder)
+function composeElement(route: Route, props: Record<string, unknown>, held = false) {
   if (typeof route.module.default !== "function") {
     throw new Error(`pages/${route.file} must default-export a react component`);
   }
@@ -167,7 +169,8 @@ function composeElement(route: Route, props: Record<string, unknown>) {
   // the boundary the browser renders the page in, here too: one tree shape
   // on both sides. On the server it catches nothing - a page that throws
   // here is _500.tsx's
-  let element = React.createElement(RouteBoundary, { fallback: route.module.ErrorBoundary, resetOn: 0 }, React.createElement(route.module.default, page));
+  const drawn = React.createElement(route.module.default, page);
+  let element = React.createElement(RouteBoundary, { fallback: route.module.ErrorBoundary, resetOn: 0 }, held ? React.createElement(PageHolder, null, drawn) : drawn);
   for (let i = bare ? -1 : route.layouts.length - 1; i >= 0; i--) {
     const layout = route.layouts[i];
     if (typeof layout.default !== "function") {
@@ -881,7 +884,8 @@ export async function serve({
         sharedRender: shared,
         // (a number alone is the place of a Suspense or a StrictMode of the server's: a page that drew no client
         // component is sent no script and no entry)
-        ...(bounded ? { boundaries: () => (records.some(Array.isArray) ? { records, entry: bounded.entry, preload: bounded.preload } : null) } : {}),
+        // (nor is one whose only record is the one that says where the page stands)
+        ...(bounded ? { compose: (r: Route, p: Record<string, unknown>) => composeElement(r, p, r.module.hydrate === false), boundaries: () => (records.some((record) => Array.isArray(record) && !isPageHolder(record)) ? { records, entry: bounded.entry, preload: bounded.preload } : null) } : {}),
         ...(failed
           ? {
               onError: (error: unknown) => {
@@ -904,7 +908,7 @@ export async function serve({
               // (each call starts the records over: what a render that was given up had recorded is not sent)
               // (elements: a server child crosses as an element the client component can read - count, map, clone,
               // its type, key and props - and not as one opaque slot; the page's entry is built to make them)
-              const made = () => boundaryLayers(table, records, { undrawn: undrawnOn(route.file) }, { React });
+              const made = () => boundaryLayers(table, records, { undrawn: undrawnOn(route.file), page: { fallback: route.module.ErrorBoundary } }, { React });
               // ...and when the page is react-dom/server's - the renderer is loading, off, or does not take the
               // page - the same records and the same markers, from the tree itself
               const apart = async (part: unknown, identifierPrefix: string) => {

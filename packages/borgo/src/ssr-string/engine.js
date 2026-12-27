@@ -1319,6 +1319,14 @@ function renderUndrawn(slots, type) {
 }
 const EMPTY_PROPS = {};
 function renderComponent(node, type, props) {
+  if (layer === 1 && req.page !== null) {
+    // (the page between its layouts: a holder in the browser's tree, as a StrictMode of the server is)
+    const pn = req.page(type);
+    if (pn !== undefined) {
+      renderStrict(props, pn, "p");
+      return;
+    }
+  }
   if (layer === 1 && req.bound !== null) {
     boundSlots = null;
     const r = req.bound(type, props, boundSlot, inSlot, inComponent);
@@ -1463,13 +1471,13 @@ function renderComponent(node, type, props) {
 // it is in that tree too, around the boundaries that stand in it - what React's development build does twice, it
 // does twice there. It takes a number among the boundaries, which says where the browser draws it, and its two
 // comments say what it holds: <!--~m<n>--> ... <!--~/-->
-function renderStrict(props) {
-  const n = req.place();
+// (or the page's holder - boundaries.ts, PageHolder - by the number the layers gave it: <!--~p<n>-->)
+function renderStrict(props, n = req.place(), x = "m") {
   const pId = treeId, pOv = treeOverflow, pHold = holdId, pHoldOv = holdOv;
   intoHeap(n);
   holdId = treeId; holdOv = treeOverflow;
   treeId = pId; treeOverflow = pOv;
-  out += "<!--~m" + n + req.tk + "-->";
+  out += "<!--~" + x + n + req.tk + "-->";
   lastText = false;
   try {
     renderDestructive(props.children);
@@ -2359,6 +2367,8 @@ function createRequest(options) {
     // same: a Suspense or a StrictMode of the server layer (renderSuspense, renderStrict)
     place: (options && options.layers && options.layers.bound && options.layers.place) || null,
     // layers.unbound(numbers): the boundaries of those numbers were inside a Suspense that failed; their markup is gone
+    // layers.page(type) -> the number of the page's holder where type is one (renderStrict), or undefined
+    page: (options && options.layers && options.layers.bound && options.layers.page) || null,
     unbound: (options && options.layers && options.layers.unbound) || null,
     // layers.undrawn(type): a boundary of that component left server children undrawn, and they were sent hidden
     undrawn: (options && options.layers && options.layers.undrawn) || null,

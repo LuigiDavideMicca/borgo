@@ -24,7 +24,7 @@
 // exchanged on their way out (swapMarkers). A <template> may stand wherever a comment may. Every such template,
 // the one that closes too, carries the render's token, and no other template is exchanged.
 import type * as ReactTypes from "react";
-import { BoundaryGuardError, type boundaryLayers } from "./boundaries";
+import { PageHolder, BoundaryGuardError, type boundaryLayers } from "./boundaries";
 import { OnlyIfDrawn } from "./only-if-drawn";
 
 const ELEMENT = Symbol.for("react.transitional.element");
@@ -39,8 +39,8 @@ const STRICT_MODE = Symbol.for("react.strict_mode");
 const OPEN = '<template data-borgo-m="';
 const CLOSE = '"></template>';
 // what a marker says before the token: it closes, or it opens with a number - a boundary, a slot, a template, a
-// Suspense or a StrictMode of the server's
-const SAYS = /^(?:\/|([cslrm])(\d+))$/;
+// Suspense or a StrictMode of the server's, the page's holder
+const SAYS = /^(?:\/|([cslrmp])(\d+))$/;
 // no marker says more than this between OPEN and CLOSE, its token included
 const LONGEST = 48;
 
@@ -430,13 +430,15 @@ export function reactBoundaries(
         h(React.Suspense, fallback === undefined ? null : { fallback }, mark("s" + region.k + token), h(Held, { r: region }, rewrite(el.props.children, inner, w0)), mark("/" + token)),
         mark("/" + token),
       ) as Element;
-    } else if (type === STRICT_MODE) {
+    } else if (type === STRICT_MODE || (type === PageHolder && layers.page)) {
+      // (the page's holder is in the browser's tree as a StrictMode of the server is: boundaries.ts, PageHolder)
+      const strict = type === STRICT_MODE;
       let n = strictOf.get(el);
       if (n === undefined) {
-        strictOf.set(el, (n = layers.place()));
+        strictOf.set(el, (n = strict ? layers.place() : layers.page!(type)!));
         placed(n, w, 3, 1);
       }
-      next = h(React.Fragment, el.key === null ? null : { key: el.key }, mark("m" + n + token), h(React.StrictMode, null, rewrite(el.props.children, { r: [], a: w.a && [...w.a, 3, 1] }, w0)), mark("/" + token)) as Element;
+      next = h(React.Fragment, el.key === null ? null : { key: el.key }, mark((strict ? "m" : "p") + n + token), h(strict ? React.StrictMode : React.Fragment, null, rewrite(el.props.children, { r: [], a: w.a && [...w.a, 3, 1] }, w0)), mark("/" + token)) as Element;
     } else if (typeof type === "string" || typeof type === "symbol" || kind === CONTEXT || kind === CONSUMER) {
       // an element, a fragment, a Suspense, a provider: what it holds
       if (kind === CONTEXT) provided.add(type);
@@ -466,7 +468,7 @@ export function reactBoundaries(
     const written = new Set<number>();
     // ...and the slots that are in what was written: what a Suspense of the server's held, where it did not fail
     const held = new Set<number>();
-    const swap = () => swapMarkers(layers.token, (kind, n) => void (kind === "c" || kind === "r" || kind === "m" ? written.add(n) : kind === "s" && held.add(n)));
+    const swap = () => swapMarkers(layers.token, (kind, n) => void (kind === "c" || kind === "r" || kind === "m" || kind === "p" ? written.add(n) : kind === "s" && held.add(n)));
     // the server children nothing drew, and the fallbacks of the server's Suspenses that hold a boundary, each
     // rendered apart and whole; rendering one may give more of either
     const undrawn = async (): Promise<string> => {
