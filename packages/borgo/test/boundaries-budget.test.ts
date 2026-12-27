@@ -159,6 +159,19 @@ test("the line a development entry says when a client component reads a kept chi
   }
 });
 
+// ...and what it says of a big shell - a boundary handed more than 2,000 elements - with the counting of them and
+// the clock: a production entry holds none of it
+test("the line a development entry says of a boundary handed thousands of elements is not in a production entry", async () => {
+  const dev = (await weigh(true, "development")).out;
+  const prod = (await weigh(true)).out;
+  for (const piece of ["elements built in", "wrap them in <Kept>", "performance.now"]) {
+    expect(dev, piece).toContain(piece);
+    expect(prod, piece).not.toContain(piece);
+  }
+  // (nor the set of names already told: the only Set of the entry is not that one - same count with and without)
+  expect(prod.split("new Set").length).toBeLessThan(dev.split("new Set").length);
+});
+
 for (const [name, elements] of [["opaque", false], ["elements", true]] as const) {
   test(`the entry of a server page ${elements ? "with" : "without"} the elements piece is within its budget of ${BUDGET[name]} B gzip`, async () => {
     const { minified, gzip } = await weigh(elements);
