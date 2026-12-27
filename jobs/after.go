@@ -77,8 +77,10 @@ type afterQueries struct {
 	// the rows of the dead jobs the sweep is about to delete
 	swept               string
 	dropDeps, waitedFor string
-	// the waiting jobs a settle would move, 500 at a time, by three roads
-	ended, moved, bare string
+	// the waiting jobs, a thousand at a time, and whether a settle would move each
+	settleable string
+	// sqlite's: what a transaction that reads and then writes begins with
+	first string
 	// how many of n ids are jobs; what n jobs of a page wait for
 	exist, waitsFor func(n int) string
 }
@@ -92,11 +94,31 @@ func sqliteSpelling(s string) string {
 // afterIn spells the statements, written once in postgres's way
 func afterIn(spell func(string) string) *afterQueries {
 	lite := spell("now()") != "now()"
-	never, lock, since := postgresNever, `select id from borgo_jobs where id = $1 for update`, `now() - make_interval(secs => $1)`
+	never, lock, since, first := postgresNever, `select id from borgo_jobs where id = $1 for update`, `now() - make_interval(secs => $1)`, ""
+	// a job that is ready and due and still has a row of what it waits for -
+	// 1.x's Retry of a cancelled one makes it so - waits again. On postgres
+	// the job's row is locked and then the rows of what it waits for, in the
+	// order a settle takes them: a settle that deleted those rows a moment ago
+	// is seen, the row it deleted being no row to lock, and the job is left
+	// as the settle left it
+	rewait := `with s as materialized (select j.id from borgo_jobs j
+	      where j.state = 'ready' and j.waiting = 0 and j.kind = $1 and j.run_at <= now()
+	        and exists (select 1 from borgo_job_deps d where d.job_id = j.id) for update of j skip locked),
+	    r as materialized (select d.job_id from borgo_job_deps d where d.job_id in (select id from s) for update of d)
+	  update borgo_jobs set waiting = 1, run_at = ` + never + `, updated_at = now()
+	  where id in (select job_id from r) returning id`
 	if lite {
 		// sqlite has one lock, the file's, taken by the first statement that
 		// writes: this one writes nothing new, to be that statement
 		never, lock, since = sqliteNever, `update borgo_jobs set waiting = waiting where id = $1`, `now() - $1`
+		// a transaction that reads and then writes is refused at once when
+		// another connection writes meanwhile - sqlite waits busy_timeout only
+		// for one that has read nothing yet - so it begins with a write
+		first = `update borgo_jobs set waiting = waiting where id = 0`
+		// one writer at a time: the statement is alone with the table
+		rewait = `update borgo_jobs set waiting = 1, run_at = ` + never + `, updated_at = now()
+		  where state = 'ready' and waiting = 0 and kind = $1 and run_at <= now()
+		    and exists (select 1 from borgo_job_deps d where d.job_id = borgo_jobs.id) returning id`
 	}
 	marks := func(n int) string {
 		var b strings.Builder
@@ -135,26 +157,22 @@ func afterIn(spell func(string) string) *afterQueries {
 		letGo: spell(`update borgo_jobs set waiting = 0, run_at = now(), updated_at = now()
 		  where id = $1 and state = 'ready' and waiting = 1
 		    and not exists (select 1 from borgo_job_deps d where d.job_id = borgo_jobs.id)`),
-		// what waits for a job that ended a short while ago: from the index of
-		// the finished, a few rows, to the rows that name them. Every Reap
-		ended: spell(`select distinct d.job_id from borgo_jobs a
-		    join borgo_job_deps d on d.after_id = a.id join borgo_jobs j on j.id = d.job_id
-		  where a.state in ('done', 'dead') and a.finished_at > ` + since + ` and j.waiting = 1 and j.state = 'ready' and d.job_id > $2
-		  order by d.job_id limit 500`),
-		// every waiting job that names a job that is over or gone: from
-		// borgo_job_deps, all of it. At the start and now and then
-		moved: spell(`select distinct d.job_id from borgo_job_deps d
-		    join borgo_jobs j on j.id = d.job_id left join borgo_jobs a on a.id = d.after_id
-		  where j.waiting = 1 and j.state = 'ready' and (a.id is null or a.state in ('done', 'dead')) and d.job_id > $1
-		  order by d.job_id limit 500`),
-		// and every waiting job that names none: by the index of the waiting
-		bare: spell(`select j.id from borgo_jobs j where j.waiting = 1 and j.state = 'ready' and j.id > $1
-		    and not exists (select 1 from borgo_job_deps d where d.job_id = j.id) order by j.id limit 500`),
-		// a job that is ready and due and still has a row of what it waits
-		// for - 1.x's Retry of a cancelled one makes it so - waits again
-		rewait: spell(`update borgo_jobs set waiting = 1, run_at = ` + never + `, updated_at = now()
-		  where state = 'ready' and waiting = 0 and kind = $1 and run_at <= now()
-		    and exists (select 1 from borgo_job_deps d where d.job_id = borgo_jobs.id) returning id`),
+		// the next thousand jobs that wait, by their ids, and of each whether a
+		// settle would move it: it has no row of what it waits for, or a row
+		// that names a job that is done, dead or no longer there. A thousand
+		// at a time, and asked as one count for each with no join in it, so
+		// that each row and each job it names is looked up by its key: asked
+		// of every waiting job at once, with exists, or with a join on tables
+		// it has no statistics of yet, postgres reads the tables whole
+		// instead. From the index of the waiting, which is empty until a job
+		// waits
+		settleable: spell(`with w as materialized (select id from borgo_jobs where waiting = 1 and id > $1 order by id limit ` + strconv.Itoa(scanBatch) + `)
+		  select w.id, (select count(*) = 0 or max(case when coalesce((select a.state from borgo_jobs a where a.id = d.after_id), 'gone')
+		                      in ('done', 'dead', 'gone') then 1 else 0 end) = 1
+		                  from borgo_job_deps d where d.job_id = w.id)
+		    from w order by w.id`),
+		rewait: spell(rewait),
+		first:  spell(first),
 		swept: spell(`delete from borgo_job_deps where job_id in
 		    (select id from borgo_jobs where state = 'dead' and finished_at < ` + since + `)`),
 		orphans:  spell(`delete from borgo_job_deps where not exists (select 1 from borgo_jobs j where j.id = borgo_job_deps.job_id)`),
@@ -191,8 +209,13 @@ type querier interface {
 //
 // Nothing of the jobs waited for is locked: a transaction left open holds up
 // the job it writes and no other. A job waited for that ends while it is open
-// is seen at the commit by this process, when its queue is started - call Wake
-// after the commit - and otherwise by the next pass of any process's reaper.
+// is seen by the next pass of any process whose queue is started: the job
+// written is late by up to a Reap and the pass, never early. With a nil tx it
+// is seen before this returns.
+//
+// On SQLite a transaction of the caller's that has read before this call is
+// refused with "database is locked" when another connection writes meanwhile,
+// whatever its busy_timeout: begin it immediate, or write in it first.
 // Provisional, new in 2.0.
 func (q *Queue) EnqueueAfter(ctx context.Context, tx *sql.Tx, kind, key, payload string, after After) (int64, bool, error) {
 	if len(after.Jobs) > maxAfter {
@@ -211,7 +234,9 @@ func (q *Queue) EnqueueAfter(ctx context.Context, tx *sql.Tx, kind, key, payload
 	if err != nil {
 		return 0, false, err
 	}
-	q.written(ctx, tx == nil, []*writing{&w})
+	if tx == nil {
+		q.written(ctx, []*writing{&w})
+	}
 	return w.id, w.fresh, nil
 }
 
@@ -278,7 +303,9 @@ func (q *Queue) EnqueueGraph(ctx context.Context, tx *sql.Tx, steps []Step) ([]E
 	for i := range jobs {
 		all[i] = &jobs[i]
 	}
-	q.written(ctx, tx == nil, all)
+	if tx == nil {
+		q.written(ctx, all)
+	}
 	out := make([]Enqueued, len(steps))
 	for i, s := range steps {
 		out[i] = Enqueued{Name: s.Name, ID: jobs[i].id, Fresh: jobs[i].fresh}
@@ -402,38 +429,31 @@ func (q *Queue) inTx(ctx context.Context, tx *sql.Tx, do func(*queries, querier)
 	return nil
 }
 
-// written is told of the jobs a call wrote, once they are written: a job
-// waited for may have ended while the transaction was open, seen by neither
-// side - the one that ended it found no row of this job, and this job's own
-// look inside the transaction found it still going. So each job that waits is
-// looked at again after the commit: now, when the transaction was the
-// queue's; when it was the caller's, by this queue at its next look at the
-// table, as soon as the job is there. What that misses - a process that only
-// enqueues, a job that ends in the very moment - is the reaper's.
-func (q *Queue) written(ctx context.Context, committed bool, jobs []*writing) {
+// written is told of the jobs a call wrote in a transaction of the queue's
+// own, now committed. A job waited for may have ended while it was open, seen
+// by neither side: the one that ended it found no row of this job, and this
+// job's own look inside the transaction found it still going. So each job
+// that waits is looked at once more, the rows being there for all to see.
+//
+// In the caller's transaction there is no such moment to look at: the commit
+// is the caller's. A job waited for that ends while that transaction is open
+// is the next pass's, of any process whose queue is started.
+func (q *Queue) written(ctx context.Context, jobs []*writing) {
 	sq, err := q.queries()
 	if err != nil {
 		return
 	}
 	for _, w := range jobs {
-		if !w.fresh || len(w.after) == 0 {
+		if !w.fresh || len(w.after) == 0 || !w.settle {
 			continue
 		}
-		due := time.Now()
-		if committed {
-			s, err := q.settle(ctx, sq, w.id)
-			if err != nil {
-				q.logf("borgo jobs: settle job %d: %v", w.id, err)
-			} else if s.died && s.awaited {
-				q.settleAfter(ctx, sq, w.id, time.Now().Add(inlineBudget))
-			}
-			if err == nil && !s.waits {
-				continue
-			}
-			// still waiting: once more in a moment, for the job that was ending
-			due = due.Add(lookAgain)
+		s, err := q.settle(ctx, sq, w.id)
+		if err != nil {
+			q.logf("borgo jobs: settle job %d: %v", w.id, err)
+			q.owe()
+		} else if s.died && s.awaited {
+			q.settleAfter(ctx, sq, w.id, time.Now().Add(inlineBudget))
 		}
-		q.unsettle(w.id, due, committed)
 	}
 }
 
@@ -442,6 +462,11 @@ func (q *Queue) writeJob(ctx context.Context, sq *queries, tx querier, w *writin
 	insert := sq.after.enqueueID
 	if len(after) > 0 {
 		insert = sq.after.enqueueWaiting
+		if sq.after.first != "" {
+			if _, err := tx.ExecContext(ctx, sq.after.first); err != nil {
+				return err
+			}
+		}
 		args := make([]any, len(after))
 		for i, id := range after {
 			args[i] = id

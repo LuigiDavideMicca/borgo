@@ -315,7 +315,9 @@ func (q *Queue) RunNow(ctx context.Context, id int64) (bool, error) {
 // The jobs that wait for it are settled before Cancel returns: each is dead,
 // not run, its error naming this job - or, enqueued with RunAnyway, waits
 // for it no more. A chain of them is followed for a second, and the rest by
-// the queue's own pass, in this process or the next to look.
+// the queue's own pass, in this process or the next to look. A job enqueued
+// after this one in a transaction still open when Cancel returns is not seen
+// here: it never runs, and is cancelled by the next pass after its commit.
 func (q *Queue) Cancel(ctx context.Context, id int64) (bool, error) {
 	sq, err := q.queries()
 	if err != nil {
@@ -337,9 +339,11 @@ func (q *Queue) Cancel(ctx context.Context, id int64) (bool, error) {
 			q.logf("borgo jobs: what the cancelled job %d waited for: %v", id, err)
 		}
 	}
-	if awaited {
-		q.settleAfter(ctx, sq, id, time.Now().Add(inlineBudget))
-	}
+	// asked again, and not by what the delete saw: a job enqueued after this
+	// one in a transaction committed while the delete was written is seen
+	// here, or sees for itself that this one is gone
+	_ = awaited
+	q.settleAfter(ctx, sq, id, time.Now().Add(inlineBudget))
 	return true, nil
 }
 

@@ -55,7 +55,7 @@ func TestTheStatementsOfWaitingAreSpelledForEachBackend(t *testing.T) {
 		"enqueueID": {pg.enqueueID, lite.enqueueID}, "enqueueWaiting": {pg.enqueueWaiting, lite.enqueueWaiting}, "idOf": {pg.idOf, lite.idOf},
 		"addDep": {pg.addDep, lite.addDep}, "dependants": {pg.dependants, lite.dependants}, "lock": {pg.lock, lite.lock},
 		"dropMet": {pg.dropMet, lite.dropMet}, "failedDep": {pg.failedDep, lite.failedDep}, "cancelIt": {pg.cancelIt, lite.cancelIt},
-		"letGo": {pg.letGo, lite.letGo}, "ended": {pg.ended, lite.ended}, "moved": {pg.moved, lite.moved}, "bare": {pg.bare, lite.bare}, "rewait": {pg.rewait, lite.rewait}, "swept": {pg.swept, lite.swept}, "orphans": {pg.orphans, lite.orphans},
+		"letGo": {pg.letGo, lite.letGo}, "settleable": {pg.settleable, lite.settleable}, "rewait": {pg.rewait, lite.rewait}, "swept": {pg.swept, lite.swept}, "orphans": {pg.orphans, lite.orphans},
 		"dropDeps": {pg.dropDeps, lite.dropDeps}, "waitedFor": {pg.waitedFor, lite.waitedFor},
 		"exist": {pg.exist(3), lite.exist(3)}, "waitsFor": {pg.waitsFor(3), lite.waitsFor(3)},
 		"retry": {postgresQueries.retry, sqliteQueries.retry}, "sweep": {postgresQueries.sweep, sqliteQueries.sweep},
@@ -166,16 +166,47 @@ func TestEnqueueAfterRefusesBeforeItWrites(t *testing.T) {
 	}
 }
 
-// a table that has history and not what waiting needs: Start says which
-// statements add it, and starts nothing
+// the pass over the jobs that wait reads them a thousand at a time and asks
+// one count of each, each job named looked up by its id: with exists, with a
+// join, or of all of them at once, postgres read borgo_job_deps whole for
+// every statement, or borgo_jobs for every waiting job
+func TestThePassAsksOfAThousandWaitingJobsAtATimeByTheirKeys(t *testing.T) {
+	for _, sq := range []queries{postgresQueries, sqliteQueries} {
+		q := sq.after.settleable
+		if !strings.Contains(q, "where waiting = 1 and id > ") || !strings.Contains(q, "order by id limit 1000)") || !strings.Contains(q, "as materialized") {
+			t.Errorf("not a thousand of the waiting, by the index of the waiting: %s", q)
+		}
+		if strings.Contains(q, "exists") || strings.Contains(q, " join ") || !strings.Contains(q, "select count(*) = 0 or max(") || !strings.Contains(q, "where d.job_id = w.id") || !strings.Contains(q, "where a.id = d.after_id") {
+			t.Errorf("not one count for each job, by its key: %s", q)
+		}
+	}
+	// and what puts a stray back to waiting locks, on postgres, the job and
+	// then its rows, so that it sees a settle that has just deleted them
+	pg := postgresQueries.after.rewait
+	if !strings.Contains(pg, "for update of j skip locked") || !strings.Contains(pg, "for update of d") || strings.Index(pg, "for update of j") > strings.Index(pg, "for update of d") {
+		t.Errorf("postgres's rewait: %s", pg)
+	}
+	if first := sqliteQueries.after.first; !strings.HasPrefix(first, "update ") || postgresQueries.after.first != "" {
+		t.Errorf("sqlite begins an enqueue after others with a write, and postgres with nothing: %q, %q", first, postgresQueries.after.first)
+	}
+}
+
+// a table that has history and not what waiting needs, and one whose upgrade
+// stopped half way: Start names the statements that table lacks, and not
+// one it already has, and starts nothing
 func TestStartOnATableWithoutWaitingNamesTheUpgrade(t *testing.T) {
-	for _, lacks := range []string{"select waiting", "borgo_job_deps limit"} {
+	for lacks, says := range map[string][2]string{
+		"select waiting":       {"that follow its first", "last two"},
+		"borgo_job_deps limit": {"the last two statements of jobs.SchemaUpgrade", "follow"},
+	} {
 		db := sql.OpenDB(pickyDriver{refuse: lacks})
 		q := New(db)
 		q.Register(Kind{Name: "mail", Run: noop})
 		err := q.Start(context.Background())
-		if err == nil || !strings.Contains(err.Error(), "jobs.SchemaUpgrade ") || !strings.Contains(err.Error(), "borgo_job_deps") {
+		if err == nil || !strings.Contains(err.Error(), "jobs.SchemaUpgrade") || !strings.Contains(err.Error(), "borgo_job_deps") {
 			t.Errorf("%s: %v", lacks, err)
+		} else if !strings.Contains(err.Error(), says[0]) || strings.Contains(err.Error(), says[1]) {
+			t.Errorf("%s: the remedy is another table's: %v", lacks, err)
 		}
 		if q.started {
 			t.Errorf("%s: started on a table it cannot work", lacks)

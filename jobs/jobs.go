@@ -146,13 +146,15 @@ type Queue struct {
 	cancelRuns context.CancelFunc
 	unhook     func()
 	wg         sync.WaitGroup
-	// the reaper and the settling of waiting jobs, off the loop that claims:
-	// one pass at a time, and whether another is asked for meanwhile
-	keeping, owed bool
-	keepers       sync.WaitGroup
-	passes        int
-	// the jobs this process wrote waiting, to look at once they are there
-	unsettled []unsettled
+	// the reaper with the sweep, and the settling of waiting jobs, each off
+	// the loop that claims and each one pass at a time: what is asked of one
+	// while it is going is remembered, and done by the pass that follows
+	reaping, reapOwed bool
+	keeping, owed     bool
+	keepers           sync.WaitGroup
+	reaps             int
+	// the id after which the next pass over the waiting jobs begins
+	scanFrom int64
 }
 
 type worker struct {
@@ -344,11 +346,13 @@ func (q *Queue) Start(ctx context.Context) error {
 	}
 	// the table is 2.0's of before jobs could wait for others, or 1.x's
 	// upgraded by hand with the one statement of history
-	for _, probe := range []string{sq.probe3, sq.probe4} {
-		if _, err := q.db.ExecContext(ctx, probe); err != nil {
-			upgrade := strings.Replace(schema, "Schema", "SchemaUpgrade", 1)
-			return fmt.Errorf("jobs: the borgo_jobs table lacks what a job that waits for others needs, the waiting column and the borgo_job_deps table - apply the statements of %s that follow the first in a migration, then start this version: %w", upgrade, err)
-		}
+	upgrade := strings.Replace(schema, "Schema", "SchemaUpgrade", 1)
+	if _, err := q.db.ExecContext(ctx, sq.probe3); err != nil {
+		return fmt.Errorf("jobs: the borgo_jobs table has the history column and not what a job that waits for others needs, the waiting column and the borgo_job_deps table - apply the statements of %s that follow its first (the first adds history, which is there) in a migration, then start this version: %w", upgrade, err)
+	}
+	// and one whose upgrade stopped half way: the column is there
+	if _, err := q.db.ExecContext(ctx, sq.probe4); err != nil {
+		return fmt.Errorf("jobs: the borgo_jobs table has the waiting column and there is no borgo_job_deps table - apply the last two statements of %s, `create table borgo_job_deps` and `create index borgo_job_deps_after`, and `create index borgo_jobs_waiting on borgo_jobs (id) where waiting = 1` if that index is not there either, then start this version: %w", upgrade, err)
 	}
 	if q.Backend == SQLite {
 		// without a wait, a write that meets another process's - or another
@@ -434,12 +438,11 @@ func (q *Queue) serve(ctx context.Context) {
 	defer poll.Stop()
 	for {
 		q.claimDue(ctx)
-		if time.Since(reaped) >= q.Reap {
-			q.keep(ctx, true)
+		due := time.Since(reaped) >= q.Reap
+		if due {
 			reaped = time.Now()
-		} else {
-			q.keep(ctx, false)
 		}
+		q.keep(ctx, due)
 		select {
 		case <-ctx.Done():
 			return
@@ -449,63 +452,67 @@ func (q *Queue) serve(ctx context.Context) {
 	}
 }
 
-// keep starts a pass of what is not claiming - the reaper, the sweep, the
-// settling of jobs that wait - in a goroutine of its own, unless one is
-// going: the loop that claims waits for none of it, so a row another
-// transaction holds, or a long chain to cancel, delays no job. A pass that is
-// not the reaper's looks only at what is asked of it, and is nothing when
-// nothing is
+// keep starts what is not claiming, each in a goroutine of its own unless
+// one of its kind is going: the reaper with the sweep, when a Reap is due, and
+// the pass over the jobs that wait, after each reap and when one is owed. The
+// loop that claims waits for neither, so a row another transaction holds, or
+// a long chain to cancel, delays no job; and the reaper does not wait for the
+// settling, so what a dead process held is given back every Reap whatever
+// else is going on. A Reap that comes due while the reaper is still at the
+// one before is not lost: it is remembered, and begins when that one ends
 func (q *Queue) keep(ctx context.Context, reap bool) {
 	q.mu.Lock()
-	if q.keeping {
-		// the pass going on is followed by the one asked for
-		q.owed = q.owed || reap
-		q.mu.Unlock()
-		return
-	}
-	asked := false
-	now := time.Now()
-	for _, u := range q.unsettled {
-		if !u.due.After(now) {
-			asked = true
-			break
-		}
-	}
-	if !reap && !q.owed && !asked {
-		q.mu.Unlock()
-		return
-	}
-	ended := reap || q.owed
-	q.owed = false
-	q.keeping = true
-	whole := false
+	q.reapOwed = q.reapOwed || reap
+	reap = q.reapOwed && !q.reaping
 	if reap {
-		whole = q.passes%wholeEvery == 0
-		q.passes++
+		q.reapOwed, q.reaping = false, true
+		q.reaps++
+	}
+	rare := q.reaps%orphansEvery == 1
+	settle := q.owed && !q.keeping
+	if settle {
+		q.owed, q.keeping = false, true
 	}
 	q.mu.Unlock()
-	q.keepers.Add(1)
-	go func() {
-		defer q.keepers.Done()
-		until := time.Now().Add(passBudget)
-		if reap {
+	if reap {
+		q.keepers.Add(1)
+		go func() {
+			defer q.keepers.Done()
+			// the jobs that wait are looked at after every reap
+			defer q.passOver("the reaper", &q.reaping, true)
 			q.reap(ctx)
-		}
-		q.settleUnsettled(ctx, until)
-		if ended {
-			q.settleWaiting(ctx, whole, until)
-		}
-		if reap {
-			q.sweep(ctx, whole)
-		}
-		q.mu.Lock()
-		q.keeping = false
-		again := q.owed
-		q.mu.Unlock()
-		if again {
-			q.Wake()
-		}
-	}()
+			q.sweep(ctx, rare)
+		}()
+	}
+	if settle {
+		q.keepers.Add(1)
+		go func() {
+			defer q.keepers.Done()
+			defer q.passOver("the pass over the jobs that wait", &q.keeping, false)
+			q.settleWaiting(ctx, time.Now().Add(passBudget))
+		}()
+	}
+}
+
+// passOver is the end of a pass, deferred by it: also of one that panicked.
+// Nothing in a pass is the app's but Logf; its panic is said, where saying it
+// does not panic in its turn, and the next pass goes on as if this one had
+// ended - as a job whose Run panics is a job that failed, and not the end of
+// the process
+func (q *Queue) passOver(what string, going *bool, settle bool) {
+	p := recover()
+	q.mu.Lock()
+	*going = false
+	q.owed = q.owed || settle
+	again := q.owed || q.reapOwed
+	q.mu.Unlock()
+	if again {
+		q.Wake()
+	}
+	if p != nil {
+		defer func() { recover() }()
+		q.Logf("borgo jobs: %s panicked, and the next one goes on: %v", what, p)
+	}
 }
 
 // claimDue takes, for each kind with a worker free, as many due jobs as it
@@ -794,20 +801,21 @@ func (q *Queue) reap(ctx context.Context) {
 	}
 }
 
-// sweep deletes what is old enough to go, after the waiting jobs are
-// settled: what waits for a job that is done is let go while the job is still
-// there to be read. A dead job's rows of borgo_job_deps go just before it, by
-// the index of the finished. The statement that reads both tables whole for
-// the rows of jobs that are gone - a Cancel cut short leaves some - is the
-// whole pass's, every thirtieth
-func (q *Queue) sweep(ctx context.Context, whole bool) {
+// sweep deletes what is old enough to go. A job that is done and still
+// waited for is not old enough, whatever its age: the statement asks, so what
+// waits for it is let go while it is still there to be read. A dead job's
+// rows of borgo_job_deps go just before it, by the index of the finished. The
+// statement that reads both tables whole for the rows of jobs that are gone -
+// a Cancel cut short leaves some - is run at the start and every thirtieth
+// time
+func (q *Queue) sweep(ctx context.Context, rare bool) {
 	if _, err := q.timed(ctx, q.sq.after.swept, q.sq.dur(q.KeepDead)); err != nil && ctx.Err() == nil {
 		q.Logf("borgo jobs: the rows of the dead jobs to sweep: %v", err)
 	}
 	if _, err := q.timed(ctx, q.sq.sweep, q.sq.dur(q.KeepDone), q.sq.dur(q.KeepDead)); err != nil && ctx.Err() == nil {
 		q.Logf("borgo jobs: sweep: %v", err)
 	}
-	if !whole {
+	if !rare {
 		return
 	}
 	if _, err := q.timed(ctx, q.sq.after.orphans); err != nil && ctx.Err() == nil {

@@ -130,9 +130,8 @@ func (q *Queue) Discard(ctx context.Context, id int64) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if awaited {
-		q.settleAfter(ctx, sq, id, time.Now().Add(inlineBudget))
-	}
+	_ = awaited
+	q.settleAfter(ctx, sq, id, time.Now().Add(inlineBudget))
 	return true, nil
 }
 

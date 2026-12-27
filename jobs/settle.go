@@ -31,14 +31,13 @@ const (
 	// the deadline of each statement of the reaper and of a settle: a row
 	// another transaction holds stops one statement, for this long
 	statementDeadline = 30 * time.Second
-	// a job written waiting is looked at once more this long after
-	lookAgain = time.Second
-	// a job written in the caller's transaction is looked for this long
-	lookFor = 2 * time.Minute
-	// the jobs a queue remembers to look at: more are the reaper's
-	maxUnsettled = 4096
-	// every so many passes of the reaper, every waiting job is looked at
-	wholeEvery = 30
+	// the jobs that wait are read this many at a time, and a pass reads this
+	// many of them at most: the next begins where it stopped
+	scanBatch = 1000
+	scanMost  = 10000
+	// every so many passes of the reaper, the rows of jobs that are gone -
+	// a Cancel cut short, a 1.x process - are looked for, both tables read whole
+	orphansEvery = 30
 )
 
 // settled is what a look at one waiting job did to it
@@ -151,13 +150,18 @@ func (q *Queue) settle(ctx context.Context, sq *queries, id int64) (settled, err
 // settleAfter settles what waits for a job that has ended or is gone, and
 // what waits for each of those that are cancelled for it, a job at a time,
 // each in its own transaction, until the time given. What is left then, and
-// what failed, is found by the queue's pass - here, which is told, or in
-// another process: a job cancelled a moment ago is where that pass begins.
+// what failed, is found by the queue's pass - here, which is told where the
+// chain was left, or in another process.
 func (q *Queue) settleAfter(ctx context.Context, sq *queries, id int64, until time.Time) {
 	ended := []int64{id}
 	for len(ended) > 0 {
 		if time.Now().After(until) || ctx.Err() != nil {
-			q.owe()
+			// what waits for these is newer than they are: the pass begins there
+			from := ended[0]
+			for _, id := range ended {
+				from = min(from, id)
+			}
+			q.oweFrom(from)
 			return
 		}
 		id, ended = ended[0], ended[1:]
@@ -214,28 +218,8 @@ func (q *Queue) ended(id int64) {
 	q.settleAfter(ctx, q.sq, id, time.Now().Add(inlineBudget))
 }
 
-// unsettled is a job written waiting that is to be looked at
-type unsettled struct {
-	id int64
-	// not before, and given up at
-	due, until time.Time
-	// it has been seen in the table once: the next look is the last
-	seen bool
-}
-
-// unsettle has the queue look at a job at its next pass after due. A queue
-// that is not started looks at nothing: the job is another process's reaper's
-func (q *Queue) unsettle(id int64, due time.Time, seen bool) {
-	q.mu.Lock()
-	if q.started && !q.stopping && len(q.unsettled) < maxUnsettled {
-		q.unsettled = append(q.unsettled, unsettled{id: id, due: due, until: time.Now().Add(lookFor), seen: seen})
-	}
-	q.mu.Unlock()
-	q.Wake()
-}
-
-// owe has the queue make a pass over the jobs that ended a short while ago,
-// at its next look at the table and not at its next Reap
+// owe has the queue make a pass over the jobs that wait at its next look at
+// the table, and not at its next Reap
 func (q *Queue) owe() {
 	q.mu.Lock()
 	q.owed = true
@@ -243,68 +227,91 @@ func (q *Queue) owe() {
 	q.Wake()
 }
 
-// settleUnsettled looks at the jobs this process wrote waiting
-func (q *Queue) settleUnsettled(ctx context.Context, until time.Time) {
+// oweFrom is owe for a pass that begins at the jobs newer than the one given:
+// a job that waits is always newer than the jobs it waits for
+func (q *Queue) oweFrom(id int64) {
 	q.mu.Lock()
-	now := time.Now()
-	var due, later []unsettled
-	for _, u := range q.unsettled {
-		if u.due.After(now) {
-			later = append(later, u)
-		} else {
-			due = append(due, u)
-		}
-	}
-	q.unsettled = later
+	q.owed, q.scanFrom = true, id
 	q.mu.Unlock()
-	for i, u := range due {
-		if time.Now().After(until) || ctx.Err() != nil {
-			q.mu.Lock()
-			q.unsettled = append(q.unsettled, due[i:]...)
-			q.mu.Unlock()
-			return
-		}
-		s, err := q.settle(ctx, q.sq, u.id)
-		switch {
-		case err != nil:
-			if ctx.Err() == nil {
-				q.Logf("borgo jobs: settle job %d: %v", u.id, err)
-			}
-		case s.died && s.awaited:
-			q.settleAfter(ctx, q.sq, u.id, until)
-		case !s.found && time.Now().Before(u.until):
-			// its transaction has not committed yet
-			u.due = time.Now().Add(lookAgain / 4)
-			q.mu.Lock()
-			q.unsettled = append(q.unsettled, u)
-			q.mu.Unlock()
-		case s.waits && !u.seen:
-			u.seen, u.due = true, time.Now().Add(lookAgain)
-			q.mu.Lock()
-			q.unsettled = append(q.unsettled, u)
-			q.mu.Unlock()
-		}
-	}
+	q.Wake()
 }
 
-// page settles the jobs a statement names, 500 at a time by their ids, until
-// it names no more or the time is up
-func (q *Queue) page(ctx context.Context, until time.Time, query string, args ...any) {
-	var last int64
-	for {
-		ids, err := q.ids(ctx, query, append(args, last)...)
+// waitingAfter is the next jobs that wait after the id given, in the order
+// of their ids, and of each whether a settle would move it
+func (q *Queue) waitingAfter(ctx context.Context, from int64) (ids []int64, moves []bool, err error) {
+	ctx, cancel := context.WithTimeout(ctx, statementDeadline)
+	defer cancel()
+	rows, err := q.db.QueryContext(ctx, q.sq.after.settleable, from)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id int64
+		var move bool
+		if err := rows.Scan(&id, &move); err != nil {
+			return nil, nil, err
+		}
+		ids, moves = append(ids, id), append(moves, move)
+	}
+	return ids, moves, rows.Err()
+}
+
+// settleWaiting is the queue's pass over the jobs that wait, after every
+// reap and whenever one is owed. It is what moves the dependants of a job
+// whose process died between writing that it was done and settling them, of a
+// job the reaper declared dead, of one a 1.x process ended, of one that ended
+// or was deleted while the enqueue that names it was open, and the rest of a
+// chain a call left off.
+//
+// It asks of the jobs that wait, in the order of their ids and from where the
+// pass before it stopped, whether each can move, and settles those that can.
+// A pass reads scanMost of them at most, round to where it began: with no
+// more than that waiting, every pass asks of them all, and a job that can
+// move is moved by the first pass after the fact. With more, the passes take
+// them in turn. A pass that moved something and did not come round goes on at
+// once in the next; one that found nothing waits for the next Reap.
+func (q *Queue) settleWaiting(ctx context.Context, until time.Time) {
+	q.mu.Lock()
+	from := q.scanFrom
+	q.mu.Unlock()
+	start, wrapped, round := from, false, false
+	read, moved := 0, 0
+	// where the next pass begins, unless a chain left off meanwhile says where
+	stop := func(at int64, again bool) {
+		q.mu.Lock()
+		if q.scanFrom == start {
+			q.scanFrom = at
+		}
+		q.mu.Unlock()
+		if again {
+			q.owe()
+		}
+	}
+	for read < scanMost && !round {
+		ids, moves, err := q.waitingAfter(ctx, from)
 		if err != nil {
 			if ctx.Err() == nil {
 				q.Logf("borgo jobs: the waiting jobs: %v", err)
 			}
+			stop(from, false)
 			return
 		}
-		for _, id := range ids {
+		for i, id := range ids {
+			if wrapped && id > start {
+				round = true
+				break
+			}
+			from = id
+			read++
+			if !moves[i] {
+				continue
+			}
 			if time.Now().After(until) || ctx.Err() != nil {
-				q.owe()
+				stop(id-1, true)
 				return
 			}
-			last = id
+			moved++
 			s, err := q.settle(ctx, q.sq, id)
 			if err != nil {
 				if ctx.Err() == nil {
@@ -316,25 +323,16 @@ func (q *Queue) page(ctx context.Context, until time.Time, query string, args ..
 				q.settleAfter(ctx, q.sq, id, until)
 			}
 		}
-		if len(ids) < 500 {
-			return
+		if len(ids) < scanBatch && !round {
+			// the last of them: round to the first, once
+			if wrapped || start == 0 {
+				from, round = 0, true
+				break
+			}
+			from, wrapped = 0, true
 		}
 	}
-}
-
-// settleWaiting is the queue's pass over the jobs that wait. It is what
-// moves the dependants of a job whose process died between writing that it
-// was done and settling them, of a job the reaper declared dead, of one a 1.x
-// process ended, of one that was deleted, and the rest of a chain a call left
-// off. Every pass asks for what waits for a job that ended in the last three
-// Reaps and a minute, by the index of the finished; a whole pass asks of every
-// waiting job, by the rows of borgo_job_deps and the index of the waiting.
-func (q *Queue) settleWaiting(ctx context.Context, whole bool, until time.Time) {
-	q.page(ctx, until, q.sq.after.ended, q.sq.dur(3*q.Reap+time.Minute))
-	if whole {
-		q.page(ctx, until, q.sq.after.moved)
-		q.page(ctx, until, q.sq.after.bare)
-	}
+	stop(from, !round && moved > 0)
 }
 
 // rewait puts back to waiting the due jobs of a kind that still have a row
@@ -347,7 +345,7 @@ func (q *Queue) rewait(ctx context.Context, kind string) {
 		}
 		return
 	}
-	for _, id := range ids {
-		q.unsettle(id, time.Now(), true)
+	if len(ids) > 0 {
+		q.owe()
 	}
 }
