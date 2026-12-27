@@ -120,12 +120,17 @@ func TestATrialsLimitsAreNotTheSessionsToLift(t *testing.T) {
 
 func TestATrialSaysWhichSequenceItMoved(t *testing.T) {
 	for name, body := range map[string]string{
-		"a quoted setval":   `select "setval"('s1_id_seq', 1000)`,
-		"setval in a block": `do $$ begin perform setval('s1_id_seq', 1000); end $$`,
-		"an insert":         `insert into s1 (x) values (2)`,
+		"a quoted setval":                     `select "setval"('s1_id_seq', 1000)`,
+		"setval in a block":                   `do $$ begin perform setval('s1_id_seq', 1000); end $$`,
+		"an insert":                           `insert into s1 (x) values (2)`,
+		"an insert into an identity column":   `insert into s2 (x) values (2)`,
+		"an insert, and a block in the file":  `insert into s1 (x) values (2); do $$ begin null; end $$`,
+		"a sequence that belongs to no table": `insert into s3 (x) values (2)`,
 	} {
 		db := postgresBackend.open(t)
-		if _, err := db.Exec(`create table s1 (id serial primary key, x int); insert into s1 (x) values (1)`); err != nil {
+		if _, err := db.Exec(`create table s1 (id serial primary key, x int); insert into s1 (x) values (1); insert into s1 (x) values (1); insert into s1 (x) values (1);
+			create table s2 (id int generated always as identity, x int); insert into s2 (x) values (1);
+			create sequence loose; select nextval('loose'); create table s3 (id int default nextval('loose'), x int)`); err != nil {
 			t.Fatal(err)
 		}
 		m := &migrate.Migrator{DB: db, FS: files(map[string]string{"0001_x.sql": body}), Dialect: migrate.Postgres}
@@ -133,8 +138,20 @@ func TestATrialSaysWhichSequenceItMoved(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if report.Trial.State == migrate.TrialPassed || !strings.Contains(report.Trial.Reason, "s1_id_seq") {
+		if report.Trial.State == migrate.TrialPassed || len(report.Trial.Moved) == 0 {
 			t.Errorf("%s: the trial %s and does not name the sequence it moved: %s", name, report.Trial.State, report.Trial.Reason)
+		}
+		// only an insert's own doing is a pass with gaps: a sequence of a
+		// column, moved forward, in a file read whole
+		want := migrate.TrialUnknown
+		if name == "an insert" || name == "an insert into an identity column" {
+			want = migrate.TrialGaps
+		}
+		if report.Trial.State != want {
+			t.Errorf("%s: the trial is %q, want %q: %s", name, report.Trial.State, want, report.Trial.Reason)
+		}
+		if !strings.Contains(report.Trial.Reason, "on the live database") || !strings.Contains(report.Trial.Reason, "not given back") {
+			t.Errorf("%s: the trial does not say where it ran: %s", name, report.Trial.Reason)
 		}
 		db.Close()
 	}
@@ -143,7 +160,7 @@ func TestATrialSaysWhichSequenceItMoved(t *testing.T) {
 	defer db.Close()
 	m := &migrate.Migrator{DB: db, FS: files(map[string]string{"0001_x.sql": `create table fine (a int); insert into fine values (1);`}), Dialect: migrate.Postgres}
 	report, err := m.Check(context.Background(), migrate.CheckOptions{Try: migrate.TryAlways})
-	if err != nil || report.Trial.State != migrate.TrialPassed {
+	if err != nil || report.Trial.State != migrate.TrialPassed || !strings.Contains(report.Trial.Reason, "on the live database") {
 		t.Errorf("a file that moves no sequence: %v %+v", err, report.Trial)
 	}
 }

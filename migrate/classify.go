@@ -870,6 +870,11 @@ func classifyAction(a []string, d Dialect) []finding {
 				{Blocking, "set-not-null", "the whole table is scanned under ACCESS EXCLUSIVE, unless a valid CHECK constraint proves no NULL exists (" + pgAlter + ")"},
 				{Incompatible, "set-not-null", whyOldCode + ": it may write a NULL here"},
 			}
+		case (at(a, i) == "TYPE" || (at(a, i) == "SET" && at(a, i+1) == "DATA" && at(a, i+2) == "TYPE")) && contains(a, "USING"):
+			return []finding{
+				{Blocking, "alter-type-using", "changing the type of a column with USING rewrites the entire table and its indexes under ACCESS EXCLUSIVE: every value is computed anew by the expression (" + pgAlter + ")"},
+				{Unknown, "alter-type-using", "every value of the column is replaced by what the USING expression makes of it: whether a value is lost that way cannot be read from the file"},
+			}
 		case at(a, i) == "TYPE" || (at(a, i) == "SET" && at(a, i+1) == "DATA" && at(a, i+2) == "TYPE"):
 			return []finding{
 				{Blocking, "alter-type", "changing the type of a column normally rewrites the entire table and its indexes under ACCESS EXCLUSIVE (" + pgAlter + ")"},

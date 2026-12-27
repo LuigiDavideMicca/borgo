@@ -75,8 +75,8 @@ func TestATrialLeavesNoLockNoTableAndNoRow(t *testing.T) {
 	m := migrate.New(db, fsys, b.migrate)
 	report, err := m.Check(context.Background(), migrate.CheckOptions{Try: migrate.TryAlways})
 	// the files applied, and the INSERT moved the serial column's sequence,
-	// which the trial saw and says: its state is unknown, not passed
-	if err != nil || report.Trial.State != migrate.TrialUnknown || len(report.Trial.Moved) != 1 || !strings.Contains(report.Trial.Moved[0], "a_id_seq") {
+	// which the trial saw and says: it passed, with gaps
+	if err != nil || report.Trial.State != migrate.TrialGaps || len(report.Trial.Moved) != 1 || !strings.Contains(report.Trial.Moved[0], "a_id_seq") {
 		t.Fatalf("%+v %v", report.Trial, err)
 	}
 	// a second session: nothing of this schema is locked by anybody

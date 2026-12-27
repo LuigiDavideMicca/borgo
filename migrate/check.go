@@ -45,6 +45,12 @@ const (
 	// the files applied, and something the rollback does not undo was seen
 	// to change
 	TrialUnknown = "unknown"
+	// TrialGaps is a trial on postgres that applied and was rolled back, and
+	// that used up values of sequences in the one way known to be harmless:
+	// every sequence that moved belongs to a column, moved forward, and the
+	// files hold nothing the reader could not read. The ids it used are not
+	// given back: the next rows of those tables skip them
+	TrialGaps = "passed, with gaps"
 )
 
 // the size above which a sqlite database is not copied for a trial unasked
@@ -433,6 +439,10 @@ func (m *Migrator) tryPostgres(ctx context.Context, pending []file) Trial {
 	before := sequences(ctx, tx)
 	var moved []string
 	unread := false
+	// whether every move is an insert's: forward, on a sequence a column
+	// owns, in a file the reader read all of
+	benign := true
+	k, _ := m.known(ctx, tx)
 	for _, f := range pending {
 		if err := sendWithin(ctx, tx, f, Postgres, limit+limit/4+time.Second); err != nil {
 			return Trial{State: TrialFailed, Failed: f.name, Reason: fmt.Sprintf("migrate: %s: %v", f.name, err)}
@@ -447,6 +457,14 @@ func (m *Migrator) tryPostgres(ctx context.Context, pending []file) Trial {
 		for name, was := range before {
 			if is, ok := after[name]; ok && is != was {
 				here = append(here, fmt.Sprintf("%s moved %s from %s to %s", f.name, name, was, is))
+				from, _ := strconv.ParseInt(was, 10, 64)
+				to, err := strconv.ParseInt(is, 10, 64)
+				benign = benign && err == nil && (was == "unused" || to > from) && owned(ctx, tx, name)
+			}
+		}
+		if len(here) > 0 {
+			for _, found := range review(f, Postgres, nil, k).Findings {
+				benign = benign && found.Class != Unknown
 			}
 		}
 		sort.Strings(here)
@@ -457,12 +475,28 @@ func (m *Migrator) tryPostgres(ctx context.Context, pending []file) Trial {
 	}
 	undone := "Not undone: what a function did outside the database - a file written, another server called - stays done"
 	switch {
+	case len(moved) > 0 && benign:
+		return Trial{State: TrialGaps, Moved: moved, Reason: fmt.Sprintf("%d applied in a transaction that was rolled back, on a session that was then ended. %s: %s. Each of these sequences belongs to a column and moved forward, and the files hold nothing that could not be read, so this is what an INSERT does: the next rows of those tables skip the ids the trial used. %s", len(pending), onLive, strings.Join(moved, "; "), undone)}
 	case len(moved) > 0:
-		return Trial{State: TrialUnknown, Moved: moved, Reason: fmt.Sprintf("%d applied in a transaction that was rolled back, on a session that was then ended - and a sequence moved, which no rollback moves back: %s. It stays where it is now, and was not set back, since the app may have used it meanwhile: an INSERT into a serial column does this and is harmless, a setval is not. %s", len(pending), strings.Join(moved, "; "), undone)}
+		return Trial{State: TrialUnknown, Moved: moved, Reason: fmt.Sprintf("%d applied in a transaction that was rolled back, on a session that was then ended - and a sequence moved, which no rollback moves back: %s. It stays where it is now, and was not set back, since the app may have used it meanwhile. It is not known to be an INSERT's doing: the sequence belongs to no column, or moved back, or the file holds a statement that could not be read - a setval is not harmless. %s. %s", len(pending), strings.Join(moved, "; "), onLive, undone)}
 	case unread:
-		return Trial{State: TrialUnknown, Reason: fmt.Sprintf("%d applied in a transaction that was rolled back, and the sequences could not be read afterwards: whether one moved is not known. %s", len(pending), undone)}
+		return Trial{State: TrialUnknown, Reason: fmt.Sprintf("%d applied in a transaction that was rolled back, and the sequences could not be read afterwards: whether one moved is not known. %s. %s", len(pending), onLive, undone)}
 	}
-	return Trial{State: TrialPassed, Reason: fmt.Sprintf("%d applied in a transaction that was rolled back, on a session that was then ended. No sequence moved. %s", len(pending), undone)}
+	return Trial{State: TrialPassed, Reason: fmt.Sprintf("%d applied in a transaction that was rolled back, on a session that was then ended. No sequence moved. %s. %s", len(pending), onLive, undone)}
+}
+
+// onLive is what every trial on postgres says of itself
+const onLive = "The trial ran on the live database, inside a transaction that was rolled back; sequence values it used are not given back"
+
+// owned says whether the sequence schema.name belongs to a column: a serial
+// column's, or an identity column's (pg_depend: deptype a and i)
+func owned(ctx context.Context, ex querier, name string) bool {
+	var n int
+	err := ex.QueryRowContext(ctx, `select count(*) from pg_catalog.pg_class c
+		join pg_catalog.pg_namespace n on n.oid = c.relnamespace
+		join pg_catalog.pg_depend d on d.objid = c.oid and d.classid = 'pg_catalog.pg_class'::regclass and d.refclassid = 'pg_catalog.pg_class'::regclass and d.refobjsubid > 0 and d.deptype in ('a', 'i')
+		where c.relkind = 'S' and n.nspname || '.' || c.relname = $1`, name).Scan(&n)
+	return err == nil && n > 0
 }
 
 // sequences is every sequence the session sees and where it stands, or nil

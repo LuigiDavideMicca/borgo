@@ -16,6 +16,7 @@
 package migrate
 
 import (
+	"reflect"
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -738,7 +739,31 @@ func settles(s statement) bool {
 	return unlisted(cut(s.words), Postgres, nil) != ""
 }
 
+// isSeveral says whether err is postgres refusing to prepare a text that
+// holds more than one command. The server says so in the language of its
+// lc_messages, which only a superuser sets, so the text is the last thing
+// looked at: first what the server sends whatever its language - the
+// SQLSTATE, 42601, which every syntax error has, and the routine that raised
+// it, exec_parse_message, which raises no other 42601. A driver hands these
+// over as fields of its error (pgx: PgError.Code and .Routine; lib/pq:
+// Error.Code and .Routine); they are read by name, since this package
+// imports no driver.
 func isSeveral(err error) bool {
+	for e := err; e != nil; e = errors.Unwrap(e) {
+		v := reflect.ValueOf(e)
+		if v.Kind() == reflect.Pointer && !v.IsNil() {
+			v = v.Elem()
+		}
+		if v.Kind() != reflect.Struct {
+			continue
+		}
+		code, routine := v.FieldByName("Code"), v.FieldByName("Routine")
+		if code.IsValid() && routine.IsValid() && code.Kind() == reflect.String && routine.Kind() == reflect.String {
+			if code.String() == "42601" && routine.String() == "exec_parse_message" {
+				return true
+			}
+		}
+	}
 	return strings.Contains(err.Error(), "multiple commands into a prepared statement")
 }
 

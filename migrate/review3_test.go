@@ -183,3 +183,53 @@ func TestCopyFromStdinIsRefusedWhenTheFileIsRead(t *testing.T) {
 		}
 	}
 }
+
+// ALTER COLUMN .. TYPE .. USING writes every value anew by an expression
+func TestATypeChangedByAnExpressionHasItsRule(t *testing.T) {
+	got := rules(`alter table t alter column a type integer using a::integer`, Postgres, nil)
+	if got != "blocking/alter-type-using unknown/alter-type-using" {
+		t.Errorf("TYPE .. USING is read %q", got)
+	}
+	if got := rules(`alter table t alter column a set data type integer using 0`, Postgres, nil); got != "blocking/alter-type-using unknown/alter-type-using" {
+		t.Errorf("SET DATA TYPE .. USING is read %q", got)
+	}
+	if got := rules(`alter table t alter column a type bigint`, Postgres, nil); got != "blocking/alter-type unknown/alter-type" {
+		t.Errorf("TYPE without USING is read %q", got)
+	}
+}
+
+// what a driver hands back for postgres's refusal of two commands in one
+// prepared statement: the fields are the ones pgx 5.13 gave on PostgreSQL
+// 18.7; the message is made up, to stand for a server that does not speak
+// English
+type serverError struct {
+	Severity, Code, Message, Routine string
+}
+
+func (e *serverError) Error() string { return e.Severity + ": " + e.Message }
+
+type wrapped struct{ err error }
+
+func (w wrapped) Error() string { return "prepare: " + w.err.Error() }
+func (w wrapped) Unwrap() error { return w.err }
+
+// R7: the refusal is known by what the server says of it whatever its
+// language - the SQLSTATE and the routine that raised it - and by its English
+// text where a driver gives no more than text
+func TestTheRefusalOfTwoCommandsIsKnownInAnyLanguage(t *testing.T) {
+	german := &serverError{"FEHLER", "42601", "kann nicht mehrere Befehle in vorbereitete Anweisung einf\u00fcgen", "exec_parse_message"}
+	for _, err := range []error{german, wrapped{german}, wrapped{wrapped{german}}, errors.New(`pq: cannot insert multiple commands into a prepared statement`)} {
+		if !isSeveral(err) {
+			t.Errorf("%v is not known as the refusal of two commands", err)
+		}
+	}
+	for _, err := range []error{
+		&serverError{"FEHLER", "42601", "Syntaxfehler bei \u00bbselec\u00ab", "scanner_yyerror"},
+		&serverError{"ERROR", "42P01", "relation does not exist", "exec_parse_message"},
+		errors.New("syntax error"),
+	} {
+		if isSeveral(err) {
+			t.Errorf("%v is taken for the refusal of two commands", err)
+		}
+	}
+}
