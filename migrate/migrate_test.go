@@ -106,13 +106,21 @@ func TestAFileThatOwnsATransactionIsRefused(t *testing.T) {
 		"CREATE TABLE a (id INTEGER);\n/* COMMIT;\n*/\nCREATE TABLE b (id INTEGER);",
 		"CREATE TABLE a (\n  id INTEGER,\n  \"commit\" TEXT\n);",
 		"CREATE TABLE a (id INTEGER, n INTEGER);\r\nCREATE TRIGGER bump AFTER INSERT ON a\r\nBEGIN\r\n  UPDATE a SET n = CASE WHEN n IS NULL THEN 1 ELSE n END WHERE id = NEW.id;\r\nEND;",
+	} {
+		if _, err := Names(files(map[string]string{"0001_a.sql": body}), SQLite); err != nil {
+			t.Errorf("%q: %v", body, err)
+		}
+	}
+	// an E string with its backslash is postgres's, and is read so there only;
+	// so is a dollar quote
+	for _, body := range []string{
+		"insert into notes (body) values (E'it\\'s; commit;');",
 		// postgres: a function's body is dollar quoted, BEGIN and END and all
 		"create function f() returns trigger language plpgsql as $$\nbegin\n  new.n := 1;\n  return new;\nend;\n$$;",
 		"create function g() returns int language plpgsql as $body$ begin return 1; end; $body$;",
 		"do $$ begin perform 1; end $$;",
-		"insert into notes (body) values (E'it\\'s; commit;');",
 	} {
-		if _, err := Names(files(map[string]string{"0001_a.sql": body}), SQLite); err != nil {
+		if _, err := Names(files(map[string]string{"0001_a.sql": body}), Postgres); err != nil {
 			t.Errorf("%q: %v", body, err)
 		}
 	}

@@ -25,7 +25,7 @@ CI compiles the examples on these pages against the real framework types — eve
 | [Codes from an authenticator app](totp.md) | package `totp`: the six digits as a second step, enrolment, a code taken once, recovery codes |
 | [Passkeys](passkey.md) | package `passkey`: WebAuthn's relying party - registering a passkey and signing in with one, what is checked, what to store, an authenticator for tests |
 | [Scheduled jobs](cron.md) | `borgo.Cron`: work on a schedule, `0 3 * * *` or `@every 5m`, in a time zone, what happens to an overlap and to a missed time, one run across every instance with a store, shutdown, `/metrics` |
-| [Migrations](migrate.md) | package `migrate`: ordered SQL files from an `embed.FS` on Postgres or SQLite, what it refuses, `CONCURRENTLY` outside a transaction, several instances, `borgo migrate status` and `up`, moving onto it from an older runner |
+| [Migrations](migrate.md) | package `migrate`: ordered SQL files from an `embed.FS` on Postgres or SQLite, what it refuses, `CONCURRENTLY` outside a transaction, several instances, `borgo migrate status` and `up`, `borgo migrate check` and `backup` (what a pending migration destroys, locks or breaks; a backup proved to restore), moving onto it from an older runner |
 | [Environment](environment.md) | the app's variables declared once, typed reads, boot refusal, the server/client wall |
 | [Security](security.md) | the default posture: headers, CSP and nonces, CSRF, cookie rules, limits and timeouts, and what borgo leaves to you |
 | [Dev experience](dev-experience.md) | fast refresh and its contract, styling and Tailwind, the error overlay, `borgo doctor`, `borgo upgrade`, `borgo mcp` |

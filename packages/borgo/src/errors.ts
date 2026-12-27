@@ -211,6 +211,11 @@ export const ERRORS: Record<string, ErrorEntry> = {
   BORGO_E9075: { where: "codegen", meaning: "A mounted package hands its Mounter migrations the build cannot read, or ones migrate would refuse." },
   BORGO_E9076: { where: "boot", meaning: "A migration of a package holds something that is not of the grammar of a package's migrations." },
   BORGO_E9077: { where: "boot", meaning: "The migrations a package hands over at run time are not the files the build read." },
+  BORGO_E9078: { where: "boot", meaning: "A pending migration is of a class the app's gate refuses, and no line above the statement acknowledges it." },
+  BORGO_E9079: { where: "boot", meaning: "Postgres reads more than one command in what the migration runner read as one statement, and refused it." },
+  BORGO_E9080: { where: "boot", meaning: "A migration for Postgres holds COPY .. FROM STDIN, whose rows no migration runner sends." },
+  BORGO_E9081: { where: "boot", meaning: "A migration ends inside a /* comment that is never closed." },
+  BORGO_E9082: { where: "boot", meaning: "Under a gate, SQLite did in one statement of a migration what a statement of that kind does not do, and the file was refused." },
 };
 
 export const ERROR_DOCS = "errors.md";
