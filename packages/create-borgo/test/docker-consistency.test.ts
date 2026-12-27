@@ -138,3 +138,22 @@ for (const name of ["base", "full", "minimal", "site"]) {
     }
   });
 }
+
+// since 2.0 every compose file borgo hands out publishes on this machine
+// alone - the templates, the example, as `borgo deploy init compose` and the
+// split do - and says in a comment the one line that opens it to every
+// interface. One that drifted back would be an app reachable around its proxy
+for (const dir of [
+  ["packages", "create-borgo", "templates", "base"],
+  ["packages", "create-borgo", "templates", "full"],
+  ["packages", "create-borgo", "templates", "minimal"],
+  ["examples", "tasks"],
+]) {
+  test(`${dir.at(-1)}: the port is published on loopback only, and the file says how to open it`, () => {
+    const text = read(...dir, "docker-compose.yml");
+    const compose = Bun.YAML.parse(text) as { services: { app: { ports: string[] } } };
+    expect(compose.services.app.ports).toEqual(["127.0.0.1:3000:3000"]);
+    expect(text).toContain('"3000:3000"');
+    expect(text).toContain("every interface");
+  });
+}

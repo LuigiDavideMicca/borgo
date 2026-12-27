@@ -184,6 +184,8 @@ func captureLog(t *testing.T, f func()) string {
 	t.Helper()
 	captureLogMu.Lock()
 	defer captureLogMu.Unlock()
+	// read under the lock it is written under: a goroutine of the server -
+	// the one that logs a handler's panic - may still be writing when f returns
 	var buf syncBuffer
 	before := log.Writer()
 	log.SetOutput(&buf)

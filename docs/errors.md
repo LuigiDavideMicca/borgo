@@ -4,7 +4,7 @@ A failure borgo names carries a code, `BORGO_E####`. The code is stable: it mean
 
 `bunx borgo docs BORGO_E1001` finds a section from a terminal. Where a code is printed: at the end of the message, in square brackets, or on the line under it; as `code` in what `borgo build --json`, `borgo doctor --json` and `borgo upgrade --json` print and in [`/__borgo/dev/errors.json`](dev-experience.md#the-errors-as-json); and in the overlay, beside the kind of error.
 
-The first digit says where a failure belongs: `1` what 2.0 removed or left without effect, `2` a boot refused, for its environment or for what the app's Go asks of it, `3` a request the CSRF check refused, `4` a build refused or warned for what the app declares, `5` a command run where it cannot run, `6` a check of `borgo doctor`, `7` a `//borgo:route` directive borgogen cannot read, `8` a `borgo deploy push` that was refused or did not go through, `9` a [package](packages.md) - its record, its mounting in Go, or what the app has not accepted of it. A code is never given to another failure.
+The first digit says where a failure belongs: `1` what 2.0 removed or left without effect, `2` a boot refused, for its environment or for what the app's Go asks of it, `3` what the front refused - from `3001` a request the CSRF check turned away, from `3101` the front's own network: a connection a Go handler asked for, TLS, the link between the two halves, an inherited socket, `4` a build refused or warned for what the app declares, `5` a command run where it cannot run, `6` a check of `borgo doctor`, `7` a `//borgo:route` directive borgogen cannot read, `8` a `borgo deploy push` that was refused or did not go through, `9` a [package](packages.md) - its record, its mounting in Go, or what the app has not accepted of it. A code is never given to another failure.
 
 ## BORGO_E1001
 
@@ -101,6 +101,82 @@ The `__borgo_csrf` field of a page's form does not match the `borgo_csrf` cookie
 ## BORGO_E3009
 
 A page's form was posted by a page of another origin, which a page's `action` never takes. Behind a proxy, the proxy is changing the `Host`. [Security](security.md).
+
+## BORGO_E3101
+
+A Go handler asked to take its connection - `w.(http.Hijacker).Hijack()`, `http.NewResponseController(w).Hijack()` or `borgo.Hijack(w)` - after the response had begun: a status was set, a byte of body written, the response flushed, or a `Set-Cookie` staged in the header. The call returns `borgo.ErrCommitted` and the response is as it was: it completes as if nobody had asked. In 1.x the same call through `ResponseController` succeeded and dropped the status, the cookie and the body without a word. Take the connection before anything is written, and delete a cookie that is not meant to be sent. [Taking the connection](realtime.md#taking-the-connection).
+
+## BORGO_E3102
+
+A Go handler asked to take the connection of a request that has a body it did not read to its end. The bytes still on the connection would be the first the handler's protocol reads - a body chosen by the client, read as a frame. The call returns `borgo.ErrBodyUnread` and the response can still be answered. Read `r.Body` until `io.EOF` first, or answer the request without taking it. [Taking the connection](realtime.md#taking-the-connection).
+
+## BORGO_E3103
+
+A Go handler asked to take its connection while the process already held `BORGO_MAX_HIJACKED` of them (1,000 unless set; `0` is no limit). A taken connection has left every deadline borgo owns, so their number is what bounds them. The call returns `borgo.ErrTooManyHijacked`; answer `503`. If the number is right for the app, raise the limit; if it is not, a handler is keeping connections it should have closed - `borgo_hijacked_connections` on `/metrics` says how many are held. [Taking the connection](realtime.md#taking-the-connection).
+
+## BORGO_E3104
+
+A Go handler asked to take its connection while its server was shutting down. The server closes what its handlers took as it stops, and a connection taken after that would be one nothing closes. The call returns an error that is `http.ErrServerClosed`; answer the request, or let it end. [Taking the connection](realtime.md#taking-the-connection).
+
+## BORGO_E3105
+
+A Go handler asked to take its connection while the client's address already held its share: a tenth of `BORGO_MAX_HIJACKED` in connections handlers took (100 of the default 1,000), or `BORGO_MAX_CONNECTIONS_PER_CLIENT` with the relay's sockets and the event streams of the same address counted in. The call returns `borgo.ErrTooManyFromClient` and the response can still be answered; answer `429`. Without this bound one address could hold every place under `BORGO_MAX_HIJACKED`. [Taking the connection](realtime.md#taking-the-connection).
+
+## BORGO_E3110
+
+One of `BORGO_TLS_CERT` and `BORGO_TLS_KEY` is set and the other is not. The two turn TLS on together: one names the certificate chain, the other its private key. Refused at boot, because the alternative is a port served in the clear by a deployment that asked for https. Set both, or neither. [TLS at the front](deploy.md#tls-and-http2-at-the-front).
+
+## BORGO_E3111
+
+`BORGO_TLS_CERT` and `BORGO_TLS_KEY` do not load as a certificate and its private key: a file is missing or is not a file, is not PEM, or the key is another certificate's. The message carries what `crypto/tls` said and never the key. Refused at boot. [TLS at the front](deploy.md#tls-and-http2-at-the-front).
+
+## BORGO_E3112
+
+The file of `BORGO_TLS_KEY` is readable by its group or by others, so every process of theirs on the machine can read the private key. Refused at boot, on every system but Windows, where the mode of a file says nothing. `chmod 600` the file, owned by the user borgo runs as; a secret mounted by Docker or Kubernetes takes a `mode: 0400`. [Security](security.md#tls-at-the-front).
+
+## BORGO_E3113
+
+`SESSION_SECURE` is `0` or `false` while `BORGO_TLS_CERT` is set. The public port answers https only, and a session cookie without `Secure` would still be sent by the browser over plain http to whatever answers port 80 of the same name. Refused at boot; unset `SESSION_SECURE`, which is on by itself when the front serves TLS. [Security](security.md#tls-at-the-front).
+
+## BORGO_E3114
+
+The certificate files changed on disk and what they hold now does not load - a renewal caught half written, a file that is not a certificate, a key whose mode was opened, a pair that is not valid today. Nothing is refused: the certificate in memory goes on being served, the line is written to the log once a minute for as long as it is true, and the files are read again when they change. Look at what the renewal wrote. [TLS at the front](deploy.md#tls-and-http2-at-the-front).
+
+## BORGO_E3120
+
+`BORGO_LINK_DIR` names the directory that joins the front to the render service, and it cannot be used as written: the path is not absolute, does not exist or is not a directory; `BORGO_RENDER_URL` names a port beside it, which is a second answer to where the render service is; it is set under `borgo dev`, which joins its own halves over loopback; or the system is Windows, where a file's mode does not say who may open it, so nothing would keep other users out of the sockets. Create the directory (`mkdir -m 700`), owned by the user both halves run as, and name it by its absolute path in both; on Windows, and for one container, unset it - the loopback ports of 1.x are still the default. [Two containers](deploy.md#two-containers-the-split).
+
+## BORGO_E3121
+
+The directory of `BORGO_LINK_DIR` is writable by its group or by others. Whoever can create a file there can put a socket of their own where one half expects the other's, and is handed the key of the link with the first request. `chmod 700` (or `750`, `755`: readable is allowed), owned by the user both halves run as. [Two containers](deploy.md#two-containers-the-split).
+
+## BORGO_E3122
+
+`<BORGO_LINK_DIR>/render.sock` or `api.sock` is longer than 103 bytes, which is what a socket's address holds on macOS and the BSDs (Linux holds 107). The kernel would answer "invalid argument" and name neither the path nor the limit. Name a shorter directory - `/run/borgo` is what the documentation uses. The same limit holds for a `unix:` address in `BORGO_RENDER_URL`.
+
+## BORGO_E3123
+
+A socket of the link could not be bound. Either a process already answers on it - a second front, or a second render service, started on the same `BORGO_LINK_DIR`: the file is left alone and this one does not start - or something that is not a socket has the name, and is somebody's file that borgo does not remove. A socket file left behind by a process that was killed is not this error: a dial of it is refused, and it is replaced. One whose dial neither answers nor is refused within a second is: a process holds it, stopped (`SIGSTOP`, a debugger, a frozen cgroup) or with its queue full, and its socket is not removed under it. So is a front whose lock (`api.sock.lock`) another front holds, and a render service that finds, while it runs, that `render.sock` is no longer the file it made - it exits. Give each deployment a directory of its own, and keep it for the two sockets alone.
+
+## BORGO_E3124
+
+`BORGO_INTERNAL_KEY_FILE` names a file that holds no usable key: `BORGO_LINK_DIR` is not set (the file is the link's alone: with both halves under one `borgo start` the key is minted at every boot, so unset the variable), or it is missing or is not a regular file, it holds more than one line, the line is shorter than 32 bytes, or `BORGO_INTERNAL_KEY` is set to a different key beside it. The key is what each half checks on every request of the other, the same in both containers: `openssl rand -base64 48 > key`, mounted in both as a secret. At boot each half prints the first eight hex digits of the key's SHA-256, so that two halves holding different keys are read off two log lines. [Two containers](deploy.md#two-containers-the-split).
+
+## BORGO_E3125
+
+The front dialled the render service's socket and the process that answered runs as another user. On Linux the kernel says who listens (`SO_PEERCRED`), whatever the file's mode and whoever renamed what; on macOS and the BSDs the owner of the socket file is read instead. The connection is closed before anything is written on it - the first thing the front would have said is the key - the page is answered `503`, and the line is logged once a minute. Somebody replaced `render.sock`: look at who can write to the directory of `BORGO_LINK_DIR` and at what else mounts it. Both halves run as one user; a render service started as another is this error too.
+
+## BORGO_E3130
+
+`LISTEN_FDS` is set and cannot be followed: it is not a number, it is more than `1` - borgo has one public port and serves one handed socket, so the `.socket` unit has one `ListenStream=` - or the system is Windows, where no service manager hands a process a socket by descriptor. Unset `LISTEN_FDS` and `LISTEN_PID` and the port is opened by the process itself, from `PORT`. [A restart that refuses nobody](deploy.md#a-restart-that-refuses-nobody).
+
+## BORGO_E3131
+
+`LISTEN_FDS` is set, and `LISTEN_PID` names neither this process nor the `borgo start` that started it as its front (its parent, which says so in `BORGO_PARENT_PID`; no other ancestor is accepted). systemd sets the two for the service it starts; anywhere else they are leftovers - exported in a shell, inherited by a process started by hand - and descriptor 3 here is whatever this process happens to have open, never served on. Under systemd the unit's `ExecStart` is `borgo start` or the binary itself, with no wrapper in between: a shell script that starts borgo must `exec` it. Otherwise unset both.
+
+## BORGO_E3132
+
+The two variables say a socket was handed over as descriptor 3, and what is there is something else: not open, not a socket, not a stream socket, not of the internet family, or not listening. Nothing is served on it. The `.socket` unit wants one `ListenStream=` naming a tcp port (`ListenStream=443`, or `127.0.0.1:3000` behind a proxy); a unix socket, a datagram socket and `Accept=yes` are not what the front serves on.
 
 ## BORGO_E4001
 

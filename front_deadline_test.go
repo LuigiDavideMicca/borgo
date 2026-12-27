@@ -199,8 +199,10 @@ func TestProgressDeadlinesRollWritesAndLeaveAStreamItsOwn(t *testing.T) {
 		w.Write([]byte("a"))
 		w.Write([]byte("b"))
 	})
-	if len(page.writes) != 2 || page.writes[0].Before(start.Add(59*time.Second)) || page.writes[1].Before(page.writes[0]) {
-		t.Fatalf("a page's writes asked for %v: want each a minute past itself", page.writes)
+	// one for each write, and one at the handler's return: what net/http
+	// still holds has a minute of its own
+	if len(page.writes) != 3 || page.writes[0].Before(start.Add(59*time.Second)) || page.writes[1].Before(page.writes[0]) || page.writes[2].Before(page.writes[1]) {
+		t.Fatalf("a page's writes asked for %v: want each a minute past itself, and one more at the end", page.writes)
 	}
 
 	// an event stream: the armed deadline cleared once, then only what the

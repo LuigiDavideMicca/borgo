@@ -1,6 +1,7 @@
 import { timingSafeEqual } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { internalKeyFromEnv, linkFromEnv, type Link } from "./link";
 import { connect, createServer } from "node:net";
 import { makeApiClient, type ApiClient } from "./api";
 import { c, g } from "./colors";
@@ -554,7 +555,8 @@ export function envBool(name: string, v: string | undefined, unsetMeans: string)
 export function sessionSecure(env: Record<string, string | undefined>): boolean {
   return (
     envBool("SESSION_SECURE", env.SESSION_SECURE, "secure when BORGO_ORIGIN is https, outside borgo dev") ??
-    (boolish(env.BORGO_DEV ?? "") !== true && /^https:\/\/./i.test(env.BORGO_ORIGIN ?? ""))
+    // the front answers https itself (tls.go): no plain http to send a cookie over, dev included
+    (!!(env.BORGO_TLS_CERT || env.BORGO_TLS_KEY) || (boolish(env.BORGO_DEV ?? "") !== true && /^https:\/\/./i.test(env.BORGO_ORIGIN ?? "")))
   );
 }
 
@@ -581,6 +583,8 @@ export type Switches = {
   render: boolean;
   internalKey: string;
   renderPort: number;
+  // BORGO_LINK_DIR, in a render service outside borgo dev: the sockets that stand in for the two loopback ports
+  link: Link | null;
   // BORGO_ASSET_ORIGIN: where the shell and <Image> point /assets; "" for the page's own
   assetOrigin: string;
   // BORGO_VITALS: the share of page views whose browser reports web vitals,
@@ -848,10 +852,13 @@ export type FrontTopology = {
   // the ports of the other render services, with BORGO_RENDER_PROCESSES
   otherRenderPorts?: readonly number[];
   key: string;
+  // BORGO_LINK_DIR: the halves are joined by two sockets in it, not by the ports
+  link?: Link | null;
 };
 
 export function frontTopology(env: Record<string, string | undefined>): FrontTopology {
-  let key = env.BORGO_INTERNAL_KEY ?? "";
+  // the operator's, from BORGO_INTERNAL_KEY_FILE, or the variable (link.ts)
+  let key = internalKeyFromEnv(env);
   if (key.length < INTERNAL_KEY_MIN_LEN) {
     // said, not silent: an operator who set a short key and later tries it
     // by hand against the internal listener would be refused with no hint why
@@ -873,6 +880,7 @@ export function frontTopology(env: Record<string, string | undefined>): FrontTop
         throw new Error("borgo: BORGO_RENDER_PORT is not set: the process starting both halves resolves it before the topology");
       })(),
     key,
+    link: linkFromEnv(env),
   };
 }
 
@@ -889,7 +897,8 @@ export const goFrontEnv = (t: FrontTopology): Record<string, string> => ({
   PORT: String(t.publicPort),
   API_PORT: String(t.apiPort),
   BORGO_INTERNAL_KEY: t.key,
-  BORGO_RENDER_URL: [t.renderPort, ...(t.otherRenderPorts ?? [])].map((port) => `http://127.0.0.1:${port}`).join(","),
+  // with a link the front finds the render service on the directory's socket, and is told no port
+  BORGO_RENDER_URL: t.link ? "" : [t.renderPort, ...(t.otherRenderPorts ?? [])].map((port) => `http://127.0.0.1:${port}`).join(","),
 });
 
 // what this process, or the one it spawns, needs to be the render service
@@ -915,7 +924,10 @@ export function withoutRenderEnv(env: Record<string, string | undefined>): Recor
 // a loopback listener anyone on the box can drive, so it refuses to boot
 function renderSwitches(env: Record<string, string | undefined>) {
   const render = envBool("BORGO_RENDER", env.BORGO_RENDER, "a public front server") ?? false;
-  const internalKey = env.BORGO_INTERNAL_KEY ?? "";
+  const internalKey = render ? internalKeyFromEnv(env) : (env.BORGO_INTERNAL_KEY ?? "");
+  // the directory this process listens in, in place of a loopback port: a
+  // production deployment's, never borgo dev's
+  const link = render && !devMode(env) ? linkFromEnv(env) : null;
   if (render && internalKey.length < INTERNAL_KEY_MIN_LEN) {
     throw new Error(
       `borgo: BORGO_INTERNAL_KEY must be set to at least ${INTERNAL_KEY_MIN_LEN} bytes in render mode ` +
@@ -925,12 +937,12 @@ function renderSwitches(env: Record<string, string | undefined>) {
   // no fallback port either: a render service that binds a fixed one meets
   // any other on the machine, and the front would not know where it went
   const renderPort = namedRenderPort(env);
-  if (render && renderPort === undefined) {
+  if (render && renderPort === undefined && !link) {
     throw new Error(
       "borgo: BORGO_RENDER_PORT must be set in render mode (borgo start and borgo dev set it, and the go front's BORGO_RENDER_URL names the same port)",
     );
   }
-  return { render, internalKey, renderPort: renderPort ?? 0 };
+  return { render, internalKey, renderPort: renderPort ?? 0, link };
 }
 
 export const goBinName = () => "api" + (process.platform === "win32" ? ".exe" : "");

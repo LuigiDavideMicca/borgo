@@ -150,13 +150,13 @@ type gzipResponseWriter struct {
 	passthrough bool
 	complete    bool
 	writeFailed bool // the connection refused bytes; a short body is not the handler's
+	taken       bool // a handler took the connection: nothing is sent or finished
 }
 
 func (g *gzipResponseWriter) Header() http.Header { return g.rw.Header() }
 
-// Hijack is not forwarded (see recoverWriter): a handler cannot take over a
-// connection whose headers are staged and whose body may already be a gzip
-// stream. http.ResponseController is the supported way through.
+// Hijack is guarded (hijack.go): a handler cannot take over a connection
+// whose headers are staged and whose body may already be a gzip stream.
 func (g *gzipResponseWriter) Unwrap() http.ResponseWriter { return g.rw }
 
 func (g *gzipResponseWriter) WriteHeader(status int) {
@@ -502,6 +502,9 @@ func (g *gzipResponseWriter) Flush() { g.FlushError() }
 
 // FlushError is what http.ResponseController asks for: whether it went out
 func (g *gzipResponseWriter) FlushError() error {
+	if g.taken {
+		return http.ErrHijacked
+	}
 	if g.status == 0 {
 		g.status = http.StatusOK
 		g.declared = declaredLength(g.rw.Header())
@@ -566,6 +569,9 @@ func (g *gzipResponseWriter) sendBuffered(w io.Writer) {
 // committed is truncated, never restated; below the commit point nothing is
 // on the wire and the recovery above still owns it.
 func (g *gzipResponseWriter) finish() {
+	if g.taken {
+		return
+	}
 	// emptied and pinned to passthrough: net/http already forbids using the
 	// writer after the handler returns, but a late write would otherwise ship the
 	// buffer a second time or open a fresh gzip stream nobody closes

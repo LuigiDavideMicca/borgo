@@ -941,11 +941,12 @@ func (ix *assetIndex) serveLive(w http.ResponseWriter, r *http.Request, file str
 // the same second share it, and a resume that arrived without the first
 // request's Accept-Encoding would be filled from the other one's bytes.
 //
-// The body goes down in Writes of at most 32 KiB through a pooled buffer: the
-// front's wrappers hide the connection's io.ReaderFrom, and without one of
-// its own io.Copy allocated a buffer the size of the file, up to 32 KiB, per
-// response. Each piece still passes every wrapper's Write, so the write
-// deadline moves as it did.
+// The body goes down in pieces of at most 32 KiB, the write deadline moving
+// before each. Held in memory, or with a length to state, through a pooled
+// buffer and every wrapper's Write: io.Copy with no ReadFrom to find
+// allocated a buffer the size of the file, up to 32 KiB, per response. A file
+// read from the disk goes by the ReadFrom the front's writers have since 2.0
+// (hijack.go), which is the kernel's copy where the connection has one.
 func (ix *assetIndex) send(w http.ResponseWriter, r *http.Request, variant *assetVariant, live os.FileInfo) {
 	name := path.Base(variant.path)
 	size := int64(-1)

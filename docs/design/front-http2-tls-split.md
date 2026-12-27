@@ -43,7 +43,7 @@ services:
     command: borgo-front
     environment: { BORGO_LINK_DIR: /run/borgo, BORGO_INTERNAL_KEY_FILE: /run/secrets/borgo_key }
     volumes: [link:/run/borgo]
-    ports: ["3000:3000"]
+    ports: ["127.0.0.1:3000:3000"]
   render:
     image: app-render         # Bun and the build, no Go in it
     command: borgo start --render
@@ -153,3 +153,41 @@ Keep the proxy. Costs nothing, and remains the right deployment wherever a proxy
 ## The decision
 
 Which of these does 2.0 build: **A** (TLS and HTTP/2 from certificate files, the split over a shared directory, restart on an inherited socket, no port reuse), **B** (A, plus the front obtaining its own certificates, after the spike), **C** (A, plus `SO_REUSEPORT` despite the measured resets), or **D** (none: the proxy stays the answer)? A's three parts are independent and can also be taken one by one.
+
+## Built, and what differs from the proposal
+
+Option A was chosen and built on `2.0/front-net`, in the order above: TLS and HTTP/2 (`tls.go`), the link (`link.go`, `packages/borgo/src/link.ts`), the handed socket (`inherit.go`). The first line of this file stays, because not everything the note names exists:
+
+- **Built after the rest:** `borgo deploy init socket`, which writes `borgo.socket`, and a `borgo.service` that needs it and starts borgo itself (the unit as it was started `bun run start`, under which the socket is refused); neither has been through `systemd-analyze` or a real activation yet. Then the two targets the note names: `borgo deploy init split` writes `docker-compose.split.yml` - both halves from the one image the scaffolded `Dockerfile` builds, since no second `Dockerfile` exists - and `borgo deploy init tls` writes `borgo-tls.conf`, a drop-in for the unit and not a file of its own kind as the note had it. Their tests parse what is written; neither file has been through `docker compose config`, `systemd-analyze verify` or a real start, which the machine this was built on could not run.
+- **Not built:** two smaller images for the split (a front without Bun, a render image without Go), which `docs/deploy.md` describes and leaves to the operator; the transport axis on `front_test.go`'s table (the TLS tests drive the whole front over both protocols instead, in `tls_test.go`); the Playwright run over https; the bench gate and the TLS numbers in `bench/results`.
+- **Named here and read by no code, on purpose:** `BORGO_TLS_DOMAINS` (option B) and `BORGO_REUSE_PORT` (option C), which were not chosen.
+
+What was decided where the note left a choice, each the more cautious of the two:
+
+- **TLS.** `SESSION_SECURE=0` beside the certificate is refused (`BORGO_E3113`), not overridden. A certificate that loads and has already ended is served at boot with a warning, and refused at reload while the one in memory is still good. The files are looked at once a second at most, by size and modification time of what a symlink points to. The key file's mode is not checked on Windows. The `proto` label and the access log's `proto` appear only with TLS on, so the series of every other deployment keep their names. TLS is applied to an api served alone and to a mirror as well, never to the loopback port of `borgo export`. Nothing redirects port 80.
+- **HTTP/2 settings beyond the two the note names:** frames of 16 KiB and a header table of 4 KiB (the protocol's defaults, said explicitly), a ping after 30 s answered within 15 s, a write that makes no progress for 30 s. The headers of one request are capped at 64 KiB for both protocols on a TLS port, where `net/http`'s 1 MiB would be allowed to each of a hundred streams; a plain port keeps 1 MiB. No variable.
+- **The link.** Refused on Windows (a mode means nothing there) and under `borgo dev`. The directory may be readable by others and not writable (`0755` passes, `0775` does not). The sockets are bound under a umask of `0177`, so there is no moment in which they are open to others. A unix connection has no peer address, so the internal listener reports `127.0.0.1` for it, which is what every handler behind it has always seen. The render service is a host name to the rest of the front (`<hash>.sock.borgo.invalid`) and the api is one to the render service (`api.sock.borgo.invalid`), resolved by the dialer and by a wrapped `fetch` and never by DNS; the front's transport is exempted from `HTTP_PROXY` for it. The key file's mode is not checked (a container secret is world-readable inside its container). The same key in `BORGO_INTERNAL_KEY` and in the file is accepted; two different ones are refused. `BORGO_RENDER_PROCESSES` above 1 is refused beside the directory. The render half's exit for a front that is down has a variable the note did not name, `BORGO_FRONT_DOWN_EXIT`, off unless set, as `BORGO_RENDER_DOWN_EXIT` is.
+- **The handed socket.** `LISTEN_PID` must name this process or an ancestor of it (read from `/proc`), because under `ExecStart=borgo start` systemd names the Bun process and the Go front is its child; `borgo start` passes descriptor 3 on. A mismatch refuses the startup, where `sd_listen_fds` would ignore the socket and a port would be opened beside it. Exactly one socket, tcp only. The close-then-wait order is applied on a handed socket only: on a socket of the process's own, closing the listener early refuses the connections that would otherwise have been accepted.
+- **Found on the way, and changed:** on the plain port the HTTP/2 preface (`PRI * HTTP/2.0`) is read by `net/http` as an HTTP/1 request with the method `PRI`, as in 1.x, where it was routed as any request is - to the render service, as the path `*`. Since 2.0 the front answers it `400` itself, with `Connection: close`, and no HTTP/2 frame is ever sent; `CONNECT` and a request-target of `*` get the same answer on every port.
+
+## Owed runs
+
+Two tests of the block cannot run under a plain `go test`, and say so when they are skipped or cut short. Both were run on Linux (WSL 2, kernel 6.18, Go 1.27.5) on 26 December 2026 and passed. Nothing runs them again by itself: a change to `inherit*.go` or `link*.go` owes them again.
+
+**A socket on descriptor 3.** `TestServeTakesTheSocketItWasHanded` needs a listening socket where systemd would put one, and descriptor 3 of a test process is the test runner's. The test binary is started by a wrapper that binds a loopback socket, puts it on 3 and execs:
+
+```sh
+go test -c -race -o borgo.test .
+BORGO_TEST_FD3=1 python3 -c 'import os,socket,sys
+s=socket.socket(); s.bind(("127.0.0.1",0)); s.listen(128); s.set_inheritable(True)
+s.fileno()==3 or os.dup2(s.fileno(),3)
+os.execv(sys.argv[1],sys.argv[1:])' ./borgo.test -test.v -test.run '^(TestServeTakesTheSocketItWasHanded|TestARestartOnAHandedSocketRefusesNobody|TestADescriptorThatIsNoListeningSocketIsRefused)$'
+```
+
+**A directory of another user's.** `TestASocketInADirectoryOpenToOthersIsRefusedByURL` gives its directory to uid 12345, which only root can: as anybody else it logs `not root` and stops before that half. The same binary, as root:
+
+```sh
+sudo ./borgo.test -test.v -test.run '^TestASocketInADirectoryOpenToOthersIsRefusedByURL$'
+```
+
+Beside the two, what no test runs and was done by hand the same day: the units of `deploy init socket` and `deploy init tls` under a real systemd (h2 negotiated, plain http on the TLS port answered `400`, `PRI *`, `GET *` and `CONNECT` answered `400`, a key of mode `0640` refused, port 443 opened by `www-data` through the one capability), and the two containers of `deploy init split` under Docker (no TCP listener in the render container, the sockets `0600` in a directory `0700`, a socket file left by a killed half replaced, either half started first, https at the front).

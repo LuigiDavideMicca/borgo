@@ -32,7 +32,7 @@ Yes, opt-in by the stylesheet itself: a `style.css` in the app root whose first 
 Yes, first-class — it is developed on one. The dev loop (binary swap, watcher, console glyphs, orphan-process watchdog) has Windows-specific handling throughout.
 
 **Can a Go handler hijack the connection or use sendfile?**
-Partially. `http.ResponseController` (flush, deadlines) works through borgo's middleware via `Unwrap`, and that is what SSE uses. Direct `http.Hijacker` casts and `io.ReaderFrom` (sendfile) don't survive a compressing wrapper — an inherent trade-off, not an oversight. If a route truly needs a raw connection, register it on your own `http.Server` beside borgo's.
+Yes, since 2.0. `w.(http.Hijacker).Hijack()`, `http.NewResponseController(w).Hijack()` and `borgo.Hijack(w)` all reach one guard, which refuses once the handler has written (`borgo.ErrCommitted`) — in 1.x the cast failed, and the controller succeeded and silently dropped whatever was staged. From there on the handler is a server: [taking the connection](realtime.md#taking-the-connection) lists what a taken connection no longer has. Not over HTTP/2, where a stream has no connection to take. For files there is nothing to write: `http.ServeFile`, `http.ServeContent` with an `*os.File`, and an `io.Copy` of a file onto a response that states its length and accepts ranges, are handed to the kernel on a clear HTTP/1.1 connection, in pieces of 32 KiB so that the write deadline keeps moving; a response the gzip writer compresses is copied as before, because it must see the bytes.
 
 ## Troubleshooting
 

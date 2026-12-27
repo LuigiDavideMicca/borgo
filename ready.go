@@ -251,6 +251,11 @@ func readyz(render func() string) http.Handler {
 			if render != nil && render() != "reachable" {
 				failed = append(failed, "render")
 			}
+			// BORGO_TLS_EXPIRY_READY: a certificate nobody renewed takes the
+			// instance out of rotation two weeks before browsers refuse it
+			if t := liveTLS.Load(); t != nil && t.expiryReady && t.expiring() {
+				failed = append(failed, "tls-certificate")
+			}
 			if len(failed) > 0 {
 				status, code = "unready", http.StatusServiceUnavailable
 			}

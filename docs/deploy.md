@@ -13,7 +13,7 @@ The command writes this page's blessed config for a target into your project, te
 The ports come from the app's `.env`, deliberately, and not from the shell you ran the command in: a `PORT` exported for something else that afternoon would otherwise be baked into the unit file, the compose file and the proxy in front of them, giving you a deployment that works from one terminal with nothing in any of the three files to say why. A `.env` that names no port, or names something that is not one, gets 3000/3501.
 
 ```bash
-bunx borgo deploy init <caddy|nginx|systemd|compose|fly|cloudrun> [--force]
+bunx borgo deploy init <caddy|nginx|systemd|socket|tls|compose|split|fly|cloudrun> [--force]
 ```
 
 | Target | Writes | It is | Then |
@@ -21,7 +21,10 @@ bunx borgo deploy init <caddy|nginx|systemd|compose|fly|cloudrun> [--force]
 | `caddy` | `Caddyfile` | reverse proxy with a 1 MiB body cap, the forwarding headers, and `tls internal` so it runs offline as written | `caddy run --config Caddyfile`; to go live, set your domain and delete `tls internal` |
 | `nginx` | `site.conf` | the same, spelled out: websocket upgrades, `proxy_buffering off` for SSE, long read timeout | set domain and certs, link into `sites-enabled/` |
 | `systemd` | `borgo.service` | a hardened unit running `bun run start`, reading its secrets from the app's `.env` | copy to `/etc/systemd/system/`, `systemctl enable --now` |
+| `socket` | `borgo.socket` | since 2.0: the public port as a systemd socket beside the unit, so [a restart refuses nobody](#a-restart-that-refuses-nobody) | copy both to `/etc/systemd/system/`, `systemctl enable --now` the two |
+| `tls` | `borgo-tls.conf` | since 2.0: a drop-in for the unit that makes [the front answer https itself](#tls-and-http2-at-the-front) - the two certificate paths and, without a socket unit, port 443 and the one capability it takes | put the certificate and its key in place, copy to `/etc/systemd/system/<app>.service.d/tls.conf`, `systemctl daemon-reload`, restart |
 | `compose` | `docker-compose.yml` | build, ports, `NODE_ENV` and `BUN_CONFIG_MAX_HTTP_REQUESTS`, restart policy, a `/healthz` healthcheck, a required `SESSION_SECRET` if the app already signs sessions, and a `DB_PATH` with a `/data` volume - written live for an app with `db/migrations/`, commented out otherwise | `docker compose up -d` |
+| `split` | `docker-compose.split.yml` | since 2.0: [the two halves in two containers](#two-containers-the-split) of one image, joined by a directory of sockets and a key in a secret file; the port, the session key and the database handled as in `compose`, all three on the front | `openssl rand -base64 48 > borgo_key`, `docker compose -f docker-compose.split.yml up -d` |
 
 Which one? **One box, Docker installed** → `compose` and you are done. **One box, no Docker** → `systemd`, plus `caddy` or `nginx` in front for TLS. **A proxy already terminates TLS for other apps** → just `caddy`/`nginx` to add the site. The generated files are a starting point in your repo, not managed state — edit them freely; `deploy init` never touches them again without `--force`.
 
@@ -201,6 +204,8 @@ Every scaffolded app ships a multi-stage `Dockerfile` and a `docker-compose.yml`
 docker compose up -d
 ```
 
+**The port is published on this machine alone** since 2.0: `"127.0.0.1:3000:3000"` in the compose file of every template and in the one `borgo deploy init compose` writes, where 1.x wrote `"3000:3000"`. The app speaks plain http and belongs behind a proxy that adds TLS ([`borgo deploy init caddy`](#reverse-proxy) or nginx, on the same machine); a port docker publishes on every address is reachable from outside past the host's firewall - the rule docker writes comes before `ufw`'s - so the 1.x line left the app reachable around its proxy, with headers nobody had cleaned. `http://localhost:3000` on the machine still answers, and the healthcheck is not concerned: it runs inside the container. With really no proxy in front - a private network, a load balancer on another machine - the opt-out is the one line the file's comment names: `"3000:3000"`, every interface, as before; then nothing stands between a network and the app's plain http, and the firewall that keeps the port for the load balancer alone is the cloud's or `iptables`' `DOCKER-USER` chain, not `ufw`.
+
 The builder image compiles the Go binary (static, `CGO_ENABLED=0`) and the client assets; the runtime image is `oven/bun:1.5-slim` with the app sources the SSR server needs, production `node_modules`, and `dist/`. `NODE_ENV` and `BUN_CONFIG_MAX_HTTP_REQUESTS` are set in the Dockerfile, so the compose file carries only what the *app* needs.
 
 Two of those are worth setting deliberately, because the failure modes are quiet:
@@ -222,11 +227,67 @@ The image never sees `.env` - `.dockerignore` keeps it out, on purpose. So a `BO
 
 The two ways `SESSION_SECRET` can be wrong both stop the start since 2.0. **Missing**, in an app whose `api/` uses sessions: `borgo.Serve` refuses to start and names the variable, so the container restart-loops with the reason on stderr. (An app with no sessions starts without one; one that writes sessions only outside `api/` still boots and fails its session routes per request, closed — see [cookies and sessions](security.md#cookies-and-sessions).) **Set but shorter than 32 bytes**: the same refusal, in every app.
 
-## Two containers? Not yet
+## Two containers: the split
 
-The two halves cannot be split across containers or hosts. The render service binds loopback and answers only requests carrying the boot key the front minted, which is the property that lets it skip verifying anything for itself; reaching it from another container would mean a key on the wire, a listener on a routable address, and a deployment shape that has been neither designed nor tested. `borgo start --front-only`, which before 0.30 ran the Bun front against a remote API, was refused from 0.30 on and is gone in 2.0: passing it stops `borgo start` with a line that says so.
+One container runs both halves, as the generated `Dockerfile` and compose file do, and that stays the deployment to start from. Since 2.0 the halves can also be two containers of one pod or one compose project, joined by a directory both mount. `bunx borgo deploy init split` writes the compose file as `docker-compose.split.yml`, beside the one-container file and without touching it:
 
-So one container runs both, as the generated `Dockerfile` and compose file do. A [mirror](mirror.md) is not a split: it is a second front, on another server, that keeps what the origin shares and forwards the rest to the origin over https; the origin still runs both halves together. Scale by running more of them behind your reverse proxy, each with its own public port; nothing in a borgo process is shared between instances anyway — the SSE hub, the topic relay and the page cache are per-process, which the [realtime](realtime.md#honest-limits) page states as a limit in its own right. Sessions are signed cookies, so they work on any instance. [More than one instance](more-than-one-instance.md) goes through each of those, and what an app does about it.
+```yaml
+# docker-compose.split.yml, for an app on port 3000 with no sessions and no database
+services:
+  front:
+    build: .
+    command: ["/app/dist/api"]            # what borgo start --front runs
+    user: "1000:1000"
+    ports: ["127.0.0.1:3000:3000"]      # this machine alone: see below
+    environment: { PORT: "3000", BORGO_LINK_DIR: /run/borgo, BORGO_INTERNAL_KEY_FILE: /run/secrets/borgo_key }
+    volumes: [link:/run/borgo]
+    secrets: [borgo_key]
+    restart: unless-stopped
+  render:
+    build: .
+    command: ["bun", "/app/node_modules/.bin/borgo", "start", "--render"]
+    user: "1000:1000"
+    environment: { NODE_ENV: production, BORGO_LINK_DIR: /run/borgo, BORGO_INTERNAL_KEY_FILE: /run/secrets/borgo_key, BORGO_FRONT_DOWN_EXIT: 90s, BUN_CONFIG_MAX_HTTP_REQUESTS: "16384" }
+    volumes: [link:/run/borgo]
+    secrets: [borgo_key]
+    restart: unless-stopped
+volumes:
+  link: { driver_opts: { type: tmpfs, device: tmpfs, o: "uid=1000,gid=1000,mode=0700" } }
+secrets:
+  borgo_key: { file: ./borgo_key }        # openssl rand -base64 48 > borgo_key
+```
+
+**One image, started twice.** Both services build the scaffolded `Dockerfile`, whose image holds both halves, and each starts its own: the front is `dist/api` and nothing else, the render service is `borgo start --render` by the path the image has it at (`borgo` is not on the image's `PATH`). `1000` is the `bun` user of the `oven/bun` image the `Dockerfile` ends on (`docker compose -f docker-compose.split.yml run --rm render id` says so, or says what to write instead), and it is written three times - on each half and in the volume's options - because it has to be the same in all three. Two smaller images - a front with the Go binary and what it reads beside it (`public/`, `.borgo/`, the app's own files) and no Bun in it, a render image with Bun and the build and no Go - are yours to write, with `image:` in place of `build:`; borgo generates neither.
+
+**The port is published on this machine alone.** `127.0.0.1:3000:3000`, for the proxy in front of it: a port docker publishes on every address is reachable past the host's firewall (the rule docker writes comes before `ufw`'s), and as written this one speaks plain http. When the front holds the certificate itself ([TLS and HTTP/2 at the front](#tls-and-http2-at-the-front)) and there is no proxy, drop the address and publish it as `443:3000`. The healthcheck follows by itself: it reads the same two variables as the front, and with both set it asks `https://127.0.0.1` - without checking the certificate, which names the domain and not `127.0.0.1`; that is acceptable for a probe that never leaves the container, and for nothing else. A front image of your own with another probe has to make the same choice: asked in plain http a TLS port answers `400`, and the container is marked `unhealthy` while it serves.
+
+**What the generated file adds for the app.** The front also gets the `/healthz` check of the one-container file (it runs `bun`, which the shared image has and a front image of your own would not), and whatever the app keeps is the front's alone, since the Go half signs the sessions and opens the database: the required `SESSION_SECRET` line when the `.env` holds a key, and `DB_PATH` with the `/data` volume when the app has `db/migrations/`. The render service gets neither. The command writes no key: `borgo_key` is made on the box with the line above, and `deploy init split` adds it to `.gitignore` and `.dockerignore`, because it stands beside a `Dockerfile` that copies the directory. Compose mounts a secret file as it is on the host, owner and mode, so user `1000` has to be able to read it.
+
+**What `BORGO_LINK_DIR` does.** The render service listens on `<dir>/render.sock` and on no port; the front's internal listener - the one loaders and form actions call the api on - is `<dir>/api.sock` and no longer `127.0.0.1:$API_PORT`; and the front finds the render service on the socket without being told (`BORGO_RENDER_URL` stays unset, or names a socket as `unix:/run/borgo/render.sock`). Nothing listens on a routable address, and the key and the session header never cross a network: the property the loopback ports gave one container is kept, moved from "loopback" to "a directory only these two can open".
+
+**What closes the directory.**
+
+- *Its owner and its mode.* A directory that belongs to anybody but the user the half runs as, or root, is refused at startup, and so is one writable by group or others ([`BORGO_E3121`](errors.md#borgo_e3121)): whoever owns it or can create a file in it can stand a socket of their own in a half's place - two halves running as root in a directory a host user made is the case. A socket named by `BORGO_RENDER_URL=unix:...` is in a directory too, and it is held to the same rule. The directories above it are not looked at: keep it under one only root writes to (`/run`).
+- *One of each.* The front takes a lock beside its socket (`api.sock.lock`, `flock`) before it looks at the socket and holds it for as long as it listens, so two fronts started on one directory cannot both find the file stale and remove each other's: the second is refused ([`BORGO_E3123`](errors.md#borgo_e3123)), and the kernel drops the lock with the process, however it ended. A socket file is removed only when a dial of it is refused; one that does not answer within a second belongs to a process that is stopped or busy and is left to it, the startup refused. The render service has no `flock` in Bun: it applies the same rule to the dial, and checks every five seconds that `render.sock` is still the file it made - if somebody bound over it, it says so and exits, for the orchestrator to restart.
+- *Who answers.* On Linux the front asks the kernel which user listens on `render.sock` each time it connects (`SO_PEERCRED`) and closes the connection, with nothing sent, when it is not its own ([`BORGO_E3125`](errors.md#borgo_e3125)) - which also meets a socket replaced while the front runs. On macOS and the BSDs, and in the render service on every system (Bun reads no peer credentials), the owner of the socket file is read instead, by path.
+- *The mode of each socket*, `0600` from the moment it exists. Connecting to a socket needs write permission on it, so **both halves run as the same user** - the `user:` lines above - and nobody else on the machine connects. Mount the volume in these two containers and in no other: a third container with the same user id that mounts it is inside.
+- *The key*, still checked on every request in both directions. The socket is not the key: a request over `api.sock` without it is answered `403` and logged.
+
+**The key is the operator's.** With one command, `borgo start` mints a key per boot and hands it to both halves. Two containers have no common parent, so each reads the same secret file: `BORGO_INTERNAL_KEY_FILE`, one line, 32 bytes or more ([`BORGO_E3124`](errors.md#borgo_e3124)). The file's mode is not checked - a container's secret is mounted world-readable inside a container that holds one user. Each half prints the key's fingerprint at boot, the first eight hex digits of its SHA-256, so two halves holding different keys are read off two log lines instead of off a page of `403`.
+
+**`borgo start --front` and `borgo start --render`** each run one half, and refuse to start without the directory and a key. `--front` is the Go binary and nothing else, so a front image needs no Bun and can run `dist/api` directly with the same environment. Neither flag is `borgo start` as it always was; with `BORGO_LINK_DIR` set and no flag, one command still supervises both halves, joined by the sockets.
+
+**Supervision is the orchestrator's.** Each container exits on its own failure. The front leaves when the render service has not answered for `BORGO_RENDER_DOWN_EXIT`; the render service leaves when the front's socket has not answered for `BORGO_FRONT_DOWN_EXIT` (`90s`, `2m`; unset is never). A render container stopped on its own drains nothing: stop the front first, which drains the requests in flight while the render service still answers them.
+
+**At boot and after a crash.** A socket file left by a process that was killed is replaced. One that somebody answers on is another process's and is never unlinked under it, and a file that is no socket is refused and left ([`BORGO_E3123`](errors.md#borgo_e3123)). The path of each socket is at most 103 bytes ([`BORGO_E3122`](errors.md#borgo_e3122)).
+
+**What to watch.** The render container has no `/metrics`; the front reports the link: `borgo_render_link_errors_total` counts dials of `render.sock` that failed, beside the `503`s the pages got.
+
+**Limits.** Not on Windows, where a file's mode says nothing about who opens it: `BORGO_LINK_DIR` is refused there and the loopback ports remain ([`BORGO_E3120`](errors.md#borgo_e3120)). Not under `borgo dev`. One render socket per directory, so not with `BORGO_RENDER_PROCESSES` above 1. And not across hosts: a socket is a file, and two machines do not share one - reaching a render service on another host would still mean a key on the wire and a listener on a routable address, which is still neither designed nor tested. A loader that builds its own url from `apiUrl` keeps working: in the split it is a name (`http://api.sock.borgo.invalid`) that the render service's `fetch` sends down the socket.
+
+`borgo start --front-only`, which before 0.30 ran the Bun front against a remote API, is gone in 2.0: passing it stops `borgo start` with a line that says so.
+
+A [mirror](mirror.md) is not a split: it is a second front, on another server, that keeps what the origin shares and forwards the rest to the origin over https; the origin still runs both halves together. Scale by running more of them behind your reverse proxy, each with its own public port; nothing in a borgo process is shared between instances anyway — the SSE hub, the topic relay and the page cache are per-process, which the [realtime](realtime.md#honest-limits) page states as a limit in its own right. Sessions are signed cookies, so they work on any instance. [More than one instance](more-than-one-instance.md) goes through each of those, and what an app does about it.
 
 ## More than one core for the pages
 
@@ -283,6 +344,58 @@ What stays refused is one invocation per request, the function platforms: the ev
 ## Cold start, measured
 
 From `docker run` to the first `200` of the example's home page, rendered with rows from its SQLite database: **about 0.5 s**, the median of two rounds of five on Docker Desktop, on the same laptop. Making the container is part of it: the render service says it is ready 0.24 s after the container starts. A platform adds its own share, which is not borgo's: finding a machine, and fetching the image where it is not there yet.
+
+## TLS and HTTP/2 at the front
+
+Since 2.0 the front can answer https itself, with no proxy in front of it. It is off unless both variables are set:
+
+```sh
+BORGO_TLS_CERT=/etc/borgo/fullchain.pem   # the certificate and its chain, PEM
+BORGO_TLS_KEY=/etc/borgo/privkey.pem      # its private key, PEM, readable by the service's user only
+PORT=443
+```
+
+Under the unit of [systemd, no Docker](#systemd-no-docker), `bunx borgo deploy init tls` writes them as a drop-in, `borgo-tls.conf`, to copy to `/etc/systemd/system/<app>.service.d/tls.conf`:
+
+```ini
+# borgo-tls.conf
+[Service]
+Environment=BORGO_TLS_CERT=/etc/borgo/fullchain.pem
+Environment=BORGO_TLS_KEY=/etc/borgo/privkey.pem
+# unless the app's .env names a port: that file is read after these lines and wins
+Environment=PORT=443
+# a port below 1024 as www-data, put back into the bounding set the unit empties
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+# of the ports below 1024, 443 and no other (systemd 249 or later); a PORT
+# below 1024 in the app's .env gets a SocketBindAllow= line of its own
+SocketBindAllow=tcp:443
+SocketBindDeny=1-1023
+```
+
+The last five lines are for a service that opens the port itself. Beside [a socket unit](#a-restart-that-refuses-nobody) the drop-in is the two paths alone: the port is the socket's (set it to 443 there), systemd opens it, and the service needs no capability - run `deploy init tls` after `deploy init socket`, with `--force` over a drop-in written before. No certificate and no key is ever written by the command: the file names two paths.
+
+**The capability reaches both halves.** systemd gives `AmbientCapabilities=` to the process it starts, which is Bun, and everything that process starts inherits it: the render service holds `CAP_NET_BIND_SERVICE` for as long as it runs, though the Go front alone opens the port (`grep Cap /proc/<pid>/status` on the unit's processes says so: `CapEff: 0000000000000400` on each). It is the one capability the unit has, and all it allows is listening on a port below 1024 - which a render service made to run somebody else's code could then do on this machine. Bun has no call that gives a capability up, and the front is its child, not its parent. So the drop-in limits what the capability is good for: `SocketBindAllow=tcp:443` with `SocketBindDeny=1-1023` lets the unit's processes bind 443 and no other port below 1024 - port 80 from inside the unit is refused with `Operation not permitted`, tried on systemd 259 - and leaves the ports from 1024 up and the unix sockets as they were. It needs systemd 249 or later on cgroup v2 (`systemctl --version`) and the kernel's cgroup BPF hooks. Without them the unit starts all the same, without the limit - the state described above - and only the journal says so: an older systemd logs `Unknown key name` for the lines, and one that cannot load the limit (some containers, a kernel built without the hooks) logs a warning. `systemctl show <app> -p SocketBindAllow -p SocketBindDeny` shows what is set; a bind of port 80 as the unit's user from inside it shows whether it holds. The limit also means what it says for the app: a port below 1024 other than 443 fails to bind with `EPERM` until a `SocketBindAllow=tcp:<port>` line names it. `borgo deploy init tls` reads the app's `.env` and writes that line for a `PORT` below 1024 it finds there, as a number (`PORT=080` gives `tcp:80`) and only from a line that is `PORT=<digits>` and nothing more - `export PORT=81`, quotes, spaces or a comment after the value are read by systemd's `EnvironmentFile=` in its own way, so for those it adds no line and says so - and prints both facts when it writes the file; code of the app that opened a listener of its own below 1024 - a redirect on port 80 - is refused, which is the aim. **Beside a socket unit nobody holds the capability at all**, because systemd opens the port: that is the deployment to prefer for https at the front - `borgo deploy init socket` first, `ListenStream=443` in `borgo.socket`, then `borgo deploy init tls` - and the drop-in with the capability is for a host where a socket unit is not wanted.
+
+With them the public port speaks TLS and nothing else, HTTP/1.1 and HTTP/2 on the one port; a plain `http://` request to it is answered `400`. With neither set the server is built by the same lines as in 1.x and no request takes a new branch. One alone is refused at startup ([`BORGO_E3110`](errors.md#borgo_e3110)).
+
+**What it is.** Go's `crypto/tls` with its defaults and a floor of TLS 1.2: no cipher list of borgo's own, so the suites and curves are the ones the Go release in `go.mod` ships and they move with it. HTTP/2 is the standard library's, negotiated by ALPN; unencrypted HTTP/2 (h2c) is not enabled on any port. No client certificates, no ACME: the certificate comes from files, and whatever renews them - certbot, acme.sh, your platform's secret mount - stays what it is.
+
+**Renewal needs no restart.** The two files are looked at when a handshake arrives, at most once a second, and read again when the size or the modification time of either changed (a symlink is followed, so the swap certbot makes is seen). The new pair is served from the next handshake on; connections already open keep theirs. A pair that does not load - a certificate without its key, half a file caught mid-write, a certificate already ended while the one held is still good - is **not** served: the one in memory stays, and the log says so once a minute until the files are right ([`BORGO_E3114`](errors.md#borgo_e3114)). At startup there is nothing to fall back on, and a pair that does not load refuses the boot ([`BORGO_E3111`](errors.md#borgo_e3111)); a certificate that loads and has already ended is served with a warning, since refusing would turn a lapsed renewal into an outage of the whole port.
+
+**The key file** is refused at startup when group or others can read it ([`BORGO_E3112`](errors.md#borgo_e3112)): `chmod 600`, owned by the user the service runs as. On Windows the mode says nothing about who can read a file and is not checked.
+
+**Cookies and HSTS follow.** With the two variables set, an unset `SESSION_SECURE` means `1` - under `borgo dev` too - so session and CSRF cookies carry `Secure` and `Strict-Transport-Security` is sent (`BORGO_HSTS` still overrides it). With the halves in two containers the certificate is set in the front's alone: the front says on every request of the link that it serves TLS, and the render service puts `Secure` on the CSRF cookie it mints from the first one - nothing to set twice. `SESSION_SECURE=0` beside them is refused ([`BORGO_E3113`](errors.md#borgo_e3113)). The scheme the app sees is the connection's: `https`, whatever anybody writes in `X-Forwarded-Proto` - on a connection that is TLS at the front no header changes it, a named proxy's included. And with `BORGO_TRUSTED_PROXIES` unset the public port believes no forwarding header at all, loopback included, and says so at boot: the default trust in loopback is for a proxy on the same machine, and here there is none - only tunnels and sidecars nobody named, whose `X-Forwarded-For` would otherwise be every limit by client. A CDN or a balancer in front of the TLS port is named in `BORGO_TRUSTED_PROXIES` as always, and is then believed for the client's address. The internal listener is not the public port: the render service's word for the visitor is believed there as before.
+
+**Port 80 is not borgo's.** Nothing redirects `http://` to `https://`: the process has one public port. After the first visit HSTS does it in the browser; for the first, a redirect at the load balancer or a three-line unit of any web server on port 80 is still needed, and so is the `http-01` challenge if that is how the certificate is renewed.
+
+**WebSockets and event streams.** `/ws` is unchanged: a browser opens `wss://` over HTTP/1.1 on a connection of its own, on the same port. A websocket handshake that arrives as an HTTP/2 request is answered `426` - Go's server does not offer websockets over HTTP/2 - and `borgo.Hijack` answers an error that is `http.ErrNotSupported` there: a stream has no connection to take. `borgo.SSE` and `subscribe` over HTTP/2 are streams of one connection, and stop counting against the browser's six connections per origin.
+
+**Limits on HTTP/2.** One connection carries a hundred requests at once, so a limit that used to need a hundred connections needs one. Since 2.0 one client address holds a share of `BORGO_MAX_INFLIGHT` and of the render places and never all of them - a quarter and eight more: 264 of the default 1,024 requests in flight (the next is answered `429`), 24 of the default 64 renders (the next waits for one of its own, then `503`). The share is above anything one browser has in flight; an office behind one address shares it, and a proxy that `BORGO_TRUSTED_PROXIES` does not name - unset, only loopback is believed; a proxy in another container is on a private address, which `private` names - makes every visitor that one address. Everything counted per request is counted per stream: `BORGO_MAX_INFLIGHT`, `BORGO_HANDLER_TIMEOUT`, `BORGO_MAX_BODY`, `BORGO_MAX_BODIES_PER_CLIENT`, the rate limits, and the read and write deadlines, which move with a stream's progress as they do with a connection's. On top of them: 100 concurrent streams a connection (`SETTINGS_MAX_CONCURRENT_STREAMS`), frames of 16 KiB, a header-compression table of 4 KiB, the headers of one request capped at 64 KiB for both protocols on this port (`net/http`'s default is 1 MiB, which a hundred streams a connection would each be allowed; a plain port keeps 1 MiB), a ping after 30 s of silence that closes the connection when unanswered for 15 s, and a write that makes no progress for 30 s closes the connection. A client that opens and resets streams in a loop is disconnected by `net/http` (`GOAWAY`, `ENHANCE_YOUR_CALM`). None of these has a variable: they are the values written here.
+
+**What to watch.** On `/metrics`: `borgo_tls_handshakes_total`, `borgo_tls_handshake_errors_total{reason}` (`eof`, `timeout`, `plain_http`, `version`, `cipher`, `certificate`, `reset`, `other`), `borgo_tls_cert_not_after_seconds` (alert on `- time() < 14 * 86400`), `borgo_tls_cert_reloads_total`, `borgo_http2_errors_total`, and `borgo_http_requests_total` gains the label `proto` (`1.1`, `2`) - only with TLS on, so the series of a deployment that does not use it keep their names. The access log gains `proto` the same way. From 14 days before the certificate ends the log says so once a day; `/readyz` stays ready unless `BORGO_TLS_EXPIRY_READY=1`, which turns it not-ready (`tls-certificate`) for those 14 days - only for a platform where a not-ready instance is replaced by one with a newer certificate, since everywhere else it takes a working site out of rotation two weeks early.
+
+**Behind a proxy as well?** Leave the variables unset and let the proxy terminate TLS, as in the next section: that is still the simpler deployment, it is what `borgo deploy init caddy` writes, and nothing about it changed. HTTP/2 in Go is not free on the server side - on one connection it serves fewer requests a second than HTTP/1.1 over TLS on many - and what it buys is in the browser, on a real network. An api served alone (`borgo.Serve` with no render service) and a [mirror](mirror.md) read the same two variables.
 
 ## Reverse proxy
 
@@ -361,7 +474,7 @@ server {
 
 **Neither header is the client's to write.** borgo believes `X-Forwarded-For` and `X-Forwarded-Proto` from a peer in `BORGO_TRUSTED_PROXIES` and from nobody else — and from that peer it believes them: the client address in your logs and the scheme a WebSocket `Origin` is compared against come from those headers. Both generated configs write `X-Real-IP` and `X-Forwarded-For` from the peer they read the request from — `$remote_addr` in nginx, `{remote_host}` in Caddy — and neither appends to, or passes through, what arrived. An inbound `X-Real-IP` is a header anyone on the internet can send, and nothing downstream can tell it from a real one; `$proxy_add_x_forwarded_for`, which nginx used to use here, keeps the client's invention as the *first* entry of the chain, which is the entry most code reads.
 
-**Where the proxy runs decides what to set.** On the same machine as a borgo started by `borgo start` or systemd, the proxy is on loopback and is believed with nothing set. The app in a container is another matter: a proxy on the host reaches it from the docker bridge's gateway, and one in the same compose file from its own address on the compose network - both private addresses, and since 1.5.0 a private address is not believed unless `BORGO_TRUSTED_PROXIES` names it (`172.16.0.0/12` covers docker's default networks, `private` every private range). Unnamed, every visitor is counted as the proxy - one sign-in limit for all of them - and the first such request says so in the log. Publish the container's port on `127.0.0.1:3000:3000` when the proxy is the only way in, so nobody reaches the app around it.
+**Where the proxy runs decides what to set.** On the same machine as a borgo started by `borgo start` or systemd, the proxy is on loopback and is believed with nothing set. The app in a container is another matter: a proxy on the host reaches it from the docker bridge's gateway, and one in the same compose file from its own address on the compose network - both private addresses, and since 1.5.0 a private address is not believed unless `BORGO_TRUSTED_PROXIES` names it (`172.16.0.0/12` covers docker's default networks, `private` every private range). Unnamed, every visitor is counted as the proxy - one sign-in limit for all of them - and the first such request says so in the log. The generated compose files publish the container's port on `127.0.0.1:3000:3000`, so nobody reaches the app around a proxy on the same machine; a proxy on another machine needs the port on an address it can reach - [the opt-out](#docker-one-container-recommended) - and a firewall that lets that proxy in and nobody else.
 
 Behind a proxy that is not this one — a CDN, a load balancer, another nginx — `$remote_addr` is that proxy and the headers describe *it*, not the client. Then, and only then, tell your proxy which hop to trust: `set_real_ip_from` plus `real_ip_header` in nginx, `trusted_proxies` in Caddy — and name that hop in `BORGO_TRUSTED_PROXIES`.
 
@@ -547,7 +660,12 @@ healthcheck:
   # /healthz answers 200 even when the render service is down - the
   # state is in the body. bun is the runtime image's own binary, so no
   # curl needed.
-  test: ["CMD", "bun", "-e", "fetch('http://127.0.0.1:3000/healthz').then(r=>r.text()).then(t=>process.exit(t.includes('\"status\":\"ok\"')?0:1)).catch(()=>process.exit(1))"]
+  # with BORGO_TLS_CERT and BORGO_TLS_KEY set in this container the
+  # probe asks https by itself, without checking the certificate: it
+  # asks 127.0.0.1, which no certificate names - never do that for an
+  # address a network is on the way to. A redirect is not followed: it is
+  # an error, so the answer is this container's or nobody's
+  test: ["CMD", "bun", "-e", "const s=process.env.BORGO_TLS_CERT&&process.env.BORGO_TLS_KEY;fetch((s?'https':'http')+'://127.0.0.1:3000/healthz',{redirect:'error',...(s?{tls:{rejectUnauthorized:false}}:{})}).then(r=>r.text()).then(t=>process.exit(t.includes('\"status\":\"ok\"')?0:1)).catch(()=>process.exit(1))"]
   interval: 30s
   timeout: 5s
   start_period: 20s
@@ -598,6 +716,9 @@ Since 1.1 the page also says how close the process is to its limits, which is wh
 - `borgo_http_requests_in_flight` — gauge: requests being served now, open streams included
 - `borgo_websocket_connections`, `borgo_websocket_connections_max` — gauges: sockets the relay holds, and `BORGO_MAX_SOCKETS` (`0` for no limit)
 - `borgo_event_streams`, `borgo_event_streams_max` — gauges: streams `borgo.SSE` holds, and `BORGO_MAX_STREAMS`
+- `borgo_hijacked_connections`, `borgo_hijacked_connections_max` — gauges, since 2.0: connections Go handlers [took](realtime.md#taking-the-connection) and have not closed, and `BORGO_MAX_HIJACKED`. They have no deadline of borgo's, so a number that only grows is a handler that does not close what it takes
+- `borgo_tls_handshakes_total`, `borgo_tls_handshake_errors_total{reason}`, `borgo_tls_cert_not_after_seconds`, `borgo_tls_cert_reloads_total`, `borgo_http2_errors_total` — since 2.0, only when [the front serves TLS](#tls-and-http2-at-the-front); `borgo_http_requests_total` then carries `proto` (`1.1` or `2`)
+- `borgo_hijacks_total{result}` — counter, since 2.0: each attempt of a handler to take its connection, by how it ended: `ok`, `committed`, `body`, `cap`, `client`, `shutdown`, `unsupported`
 - `borgo_api_requests_in_flight`, `borgo_overload_refusals_total`, `borgo_handler_timeouts_total` — the [in-flight cap and the handler timeout](#a-cap-on-requests-in-flight-and-a-time-for-a-handler): requests counted against the cap now, requests refused past it, handlers that ran past their time
 - `borgo_panics_total` — counter: handlers that panicked and were answered `500`
 - `borgo_login_refusals_total` — counter: sign-ins answered `429` by the attempt limit
@@ -770,7 +891,7 @@ func paid(w http.ResponseWriter, r *http.Request) {
 
 Two switches, both off unless set:
 
-- **`BORGO_ACCESS_LOG=1`** writes one record per request when it ends: `request_id`, `trace_id` (since 1.4, [below](#traces-and-server-timing)), `method`, `path`, `route` (the pattern the metrics use), `kind` (what the request was, below), `status`, `bytes`, `duration_ms` and `client` (what `borgo.ClientIP` reads), `country` (what [`borgo.Country`](middleware-and-authorization.md#the-visitors-country) decided, when `BORGO_COUNTRY_HEADER` or `BORGO_GEOIP_DB` is set), and for an answer of [`redirects.ts`](pages-and-routing.md#redirects) `redirect`, the `to` of the entry as the file writes it. Never the query, and the path as the app's routes name it, so that a token in either stays out of the log: a request for `/invite/8f3a…` is written `/invite/[token]`, one for `/api/files/42` is written `/api/files/[id]`, whatever answered it — the page, a `405`, a redirect to the canonical spelling, a refusal of `api/middleware.go`. A file of `public/` is written as it was asked for. An address no route names keeps its first segment only, `/wp-admin/[...]`, because the rest is something a client typed and nothing the app gave out; while the render service has not yet handed the front its table of pages, an address outside `/api` is written `/[...]`.
+- **`BORGO_ACCESS_LOG=1`** writes one record per request when it ends: `request_id`, `trace_id` (since 1.4, [below](#traces-and-server-timing)), `method`, `path`, `route` (the pattern the metrics use), `kind` (what the request was, below), `status`, `bytes`, `duration_ms` and `client` (what `borgo.ClientIP` reads), `country` (what [`borgo.Country`](middleware-and-authorization.md#the-visitors-country) decided, when `BORGO_COUNTRY_HEADER` or `BORGO_GEOIP_DB` is set), and for an answer of [`redirects.ts`](pages-and-routing.md#redirects) `redirect`, the `to` of the entry as the file writes it, and since 2.0 `hijacked: true` for a request whose handler [took the connection](realtime.md#taking-the-connection) - its `status` is `101`, and its `bytes` and `duration_ms` are of the request, not of what followed, unless the handler served the connection before it returned: the record is then written when the connection ends. Never the query, and the path as the app's routes name it, so that a token in either stays out of the log: a request for `/invite/8f3a…` is written `/invite/[token]`, one for `/api/files/42` is written `/api/files/[id]`, whatever answered it — the page, a `405`, a redirect to the canonical spelling, a refusal of `api/middleware.go`. A file of `public/` is written as it was asked for. An address no route names keeps its first segment only, `/wp-admin/[...]`, because the rest is something a client typed and nothing the app gave out; while the render service has not yet handed the front its table of pages, an address outside `/api` is written `/[...]`.
 
   `kind` is one of twelve names, decided by the shape of the request and by what answered it, never by anything personal:
 
@@ -878,6 +999,8 @@ These are borgo's own variables. Your application's variables get the same disci
 | `BORGO_COUNTRY_HEADER` | unset | the header the CDN or proxy in front writes the visitor's country in (`CF-IPCountry`, `CloudFront-Viewer-Country`, `X-Vercel-IP-Country`), believed only from a peer in `BORGO_TRUSTED_PROXIES` — see [the visitor's country](middleware-and-authorization.md#the-visitors-country). A name that is not a header name, a blank one, one of borgo's own `X-Borgo-` names or one no handler can read (`Host`, the hop-by-hop names) is refused at startup |
 | `BORGO_GEOIP_DB` | unset | a MaxMind DB country file (DB-IP Lite or GeoLite2 Country), looked up with the client's address; read at startup, where a missing or unreadable file, or one with no country in it, is refused, and read again within thirty seconds of a change. Never downloaded by borgo |
 | `BORGO_COUNTRY_ORDER` | `header,geoip` | which of the two is asked first; `geoip,header` is the other order, anything else is refused at startup |
+| `BORGO_TLS_CERT`, `BORGO_TLS_KEY` | unset | 2.0: the certificate chain and its private key, PEM files. Set together, the public port answers https itself, HTTP/1.1 and HTTP/2, and plain http is refused; the files are read again when they change. One alone, a pair that does not load, or a key group or others can read refuses the startup. [TLS and HTTP/2 at the front](#tls-and-http2-at-the-front) |
+| `BORGO_TLS_EXPIRY_READY` | `0` | 2.0: `1` makes `/readyz` answer not-ready from 14 days before the certificate ends. Unset, the end is a metric and a daily log line |
 | `BORGO_TRUSTED_PROXIES` | loopback | CIDRs or addresses whose `X-Forwarded-For` and `X-Forwarded-Proto` are believed. Behind nginx or Caddy on the same machine nothing is needed; behind one in another container, on the docker bridge's gateway or on another host, name it - a TLS terminator whose `X-Forwarded-Proto` is not believed has every websocket origin compared against `http`, and every visitor is counted as the proxy. `private` trusts loopback and the private ranges, the default before 1.5.0; since 1.7 it can also stand in a list, `private,203.0.113.7`; `none` trusts nobody. A private peer forwarding while it is unset is said once in the log |
 | `SESSION_SECRET` | unset | HMAC key for signed-cookie sessions, **32 bytes minimum**. Unset is fatal at startup in production for an app whose `api/` uses sessions (2.0), a warning under `borgo dev`, and nothing for an app without sessions. Set but shorter than 32 is fatal at startup for every app: `borgo.Serve` refuses to bind |
 | `SESSION_SECRET_PREVIOUS` | unset | the keys that signed before `SESSION_SECRET`, comma separated: a session one of them signed is still read, and none of them signs. A key shorter than 32 bytes is refused at startup, by its position in the list — see [rotating the session key](#rotating-the-session-key) |
@@ -924,7 +1047,7 @@ These are borgo's own variables. Your application's variables get the same disci
 | `BORGO_READ_HEADER_TIMEOUT` | `5s` | cap on reading request headers (slow-header clients), on the public port and the internal one |
 | `BORGO_IDLE_TIMEOUT` | `2m` | idle keep-alive reclaim (duration string) |
 | `BORGO_READ_TIMEOUT` | `60s` on the public port, `0` for an api alone | how long a request body may go without progress (duration string); each read moves it, so a slow upload that keeps arriving is not cut |
-| `BORGO_WRITE_TIMEOUT` | `60s` on the public port, `0` for an api alone | how long a response may go without a write; each write moves it, so a streaming render is not cut, and an event stream keeps its own |
+| `BORGO_WRITE_TIMEOUT` | `60s` on the public port, `0` for an api alone | how long a client may take over one write of a response: armed before each write and once more when the handler returns, never while the handler works; a streaming render or a slow handler is not cut, and an event stream keeps its own. With https at the front it also bounds the TLS handshake when it is the smallest of the three timeouts: net/http gives a handshake the shortest of `BORGO_READ_HEADER_TIMEOUT` (5s), `BORGO_READ_TIMEOUT` and this one, so a value under 5s shortens the handshake allowance with it |
 | `BORGO_SHUTDOWN_TIMEOUT` | `10s` | grace period for in-flight requests, and the runs of a [job queue](jobs.md#shutdown) and of the [scheduled jobs](cron.md#shutdown), on shutdown; `0` waits indefinitely |
 | `BORGO_SHUTDOWN_DELAY` | `0` | how long the process goes on serving after a stop signal, with `/readyz` already at `503`, before the listeners close (duration string) |
 | `BORGO_CRON` | on | `0`/`false`: this process serves and starts none of the jobs [`borgo.Cron`](cron.md) registered, an instance kept out of the schedule. A value that is not a boolean refuses the boot |
@@ -943,6 +1066,10 @@ These are borgo's own variables. Your application's variables get the same disci
 | `BORGO_SSR_STATIC` | unset | `1`, beside `BORGO_SSR=borgo`, at `borgo build` and at `borgo start`: the app's `.tsx` and `.jsx` are loaded through the static-segment transform in the render processes, from the cache the build left in `.borgo/ssr-segments.json`. More pages per second for [a slower boot](performance.md#the-page-renderer) |
 | `BORGO_ENGINE` | unset | New in 2.0. `2`, at `borgo build` and at `borgo start`: pages that export `hydrate = false` are rendered as [server pages](client-navigation.md#server-pages-borgo_engine2) — each island under an id scope of its own, no hydration separators, `cache()` per request, and a module that begins with [`"use client"`](client-navigation.md#use-client-in-a-server-page) is hydrated where a server component draws it. The islands entry grows by one line (76 bytes on the example). Server pages are the work of [borgo's renderer](architecture.md#the-page-renderer): with `BORGO_SSR` unset this variable brings it for the pages that export `hydrate = false`, and for those alone (a page that hydrates stays `react-dom/server`'s); with `BORGO_SSR=react` it brings nothing, and those pages render as without it, boundaries excepted. A start whose build was made without it says so and renders as without. The server follows the build for the boundaries: a build made with the variable and started without it still has them, drawn by `react-dom/server` |
 | `BORGO_SSR_STATS` | unset | New in 2.0. A path: each render process writes `<path>.<pid>.json`, the renders of each route by renderer and the routes handed back to `react-dom/server`, with why, how often and until when |
+| `LISTEN_FDS`, `LISTEN_PID` | unset | 2.0: systemd's, never set by hand: with a `.socket` unit the front serves on the socket handed over as descriptor 3 and opens no port. [A restart that refuses nobody](#a-restart-that-refuses-nobody) |
+| `BORGO_LINK_DIR` | unset | 2.0: a directory both halves mount, in place of the two loopback ports: the render service listens on `render.sock` in it, the front's internal listener on `api.sock`, both mode `0600`. Refused when it is not an absolute path to a directory, when group or others can write to it, under `borgo dev` and on Windows. [Two containers](#two-containers-the-split) |
+| `BORGO_INTERNAL_KEY_FILE` | unset | 2.0: a file with the key of the link on one line, 32 bytes or more - the same secret in both containers of a split. Read only with `BORGO_LINK_DIR`: without it the startup is refused. A different key in `BORGO_INTERNAL_KEY` beside it is refused |
+| `BORGO_FRONT_DOWN_EXIT` | never | 2.0, render service: a duration, `90s`: with `borgo start --render`, the process exits when the front's socket has not answered for that long |
 | `BORGO_RENDER_DOWN_EXIT` | never | a duration, `90s`: the front exits when the render service has not answered for that long, for the restart policy to start both again |
 | `BORGO_MAX_INFLIGHT` | 1024 | api requests served at once; the next is answered `503` with `Retry-After`. `0` is no limit. A value that is not a whole number is refused at startup: `invalid value "many" (want a whole number of requests; 0 means no limit, unset is 1024)` |
 | `BORGO_HANDLER_TIMEOUT` | no limit | how long an api handler has before its context is cancelled (duration string; `0` is no limit) |
@@ -965,7 +1092,39 @@ Four more exist for the build, not the runtime: `BORGO_SOURCEMAP=1` asks a produ
 
 **A rebuild is not a redeploy: restart the process after one.** `borgo start` resolves the document and the built asset names *once, at boot* — `index.html` is read into the shell it serves and the hashed filenames come from the record that build wrote — and neither is consulted again. Run `bun run build` (or `borgo build`) while a `borgo start` is live and the running process keeps serving the old document, naming chunks the finished build has already swept from `public/assets`; the new bytes are on disk and nothing is using them. Restart it and the boot reads both afresh. The reverse case is handled for you: a `borgo start` that finds no route manifest, a build that did not finish, or a file the build recorded that is missing from `public/assets`, empty, or of another length than recorded, builds before it serves and prints on stdout the cause it verified and how long the build took. So does one that finds assets left by `borgo dev` or `borgo export`, which are unfit to serve for different reasons. The check covers every chunk the record names, not only the entries.
 
-For a redeploy with no dropped requests, run two instances and switch the proxy between them:
+### A restart that refuses nobody
+
+Since 2.0, on one box under systemd, the public socket can be systemd's instead of the process's. A `.socket` unit opens it and hands it to the service; the socket stays open while the service restarts, and connections that arrive in between wait in its queue instead of being refused:
+
+`bunx borgo deploy init socket` writes the unit, and `bunx borgo deploy init systemd` run after it (with `--force` over a unit written before) writes the service that goes with it:
+
+```ini
+# borgo.socket
+[Socket]
+ListenStream=3000
+
+[Install]
+WantedBy=sockets.target
+```
+
+```ini
+# borgo.service - what changes when borgo.socket stands beside it, for an app named my-app
+[Unit]
+Requires=my-app.socket
+After=network.target my-app.socket
+```
+
+and its start line becomes `/usr/local/bin/bun /srv/my-app/node_modules/.bin/borgo start` in place of `bun run start`. That is not a detail: systemd hands the socket to the process it starts and names it in `LISTEN_PID`, and borgo takes the socket only as that process. `bun run start` is a process of its own that starts `borgo start` as its child, so under it the socket is refused at startup ([`BORGO_E3131`](errors.md#borgo_e3131)) - a start script that does more than `borgo start` has to do the rest elsewhere (`ExecStartPre=`).
+
+Copy the two to `/etc/systemd/system/` under the app's name, `systemctl enable --now my-app.socket my-app`, and from then on `systemctl restart my-app` drops no connection. Nothing is configured in borgo: systemd sets `LISTEN_FDS=1` and `LISTEN_PID`, the front finds the socket as descriptor 3 and serves on it in place of opening `PORT` - `PORT` and `BORGO_HOST` are then not read, the address is the unit's - and `borgo start` passes the descriptor on to the front it starts. TLS at the front works on it as on a port of its own, and `borgo mirror` under a `.socket` unit serves on its socket the same way.
+
+What the front checks before it serves on a descriptor it did not open: that `LISTEN_PID` names this process, or its parent when that is the `borgo start` handing the socket on - no further ancestor, so a wrapper script between systemd and borgo is refused: `exec` from it ([`BORGO_E3131`](errors.md#borgo_e3131)), that there is exactly one ([`BORGO_E3130`](errors.md#borgo_e3130)), and that descriptor 3 is a socket, a stream socket, tcp, and listening ([`BORGO_E3132`](errors.md#borgo_e3132)). Anything else refuses the startup: a port is never opened beside a socket that was asked for and could not be used.
+
+On the way out the order changes: after `BORGO_SHUTDOWN_DELAY` the front closes its copy of the listener, serves what it had already accepted for 100 ms more, and only then shuts down. Without the wait, a connection accepted a moment before the shutdown has its request read a moment after and is closed unanswered - one to seven requests per restart when measured, none in five runs with it. On a port of the process's own the order is as before: closing that listener early would refuse exactly the connections that, on a handed socket, wait for the successor.
+
+Limits: Linux with systemd (or anything that speaks its protocol); one socket; a request the old process is still answering when `BORGO_SHUTDOWN_TIMEOUT` ends is cut as before; and a websocket or an event stream is closed by the restart and reconnects to the new process - what is not refused is the connection that arrives during it. Two services started on one socket by mistake both accept on it, and nothing in either can tell.
+
+For a redeploy with no dropped requests on anything else, run two instances and switch the proxy between them:
 
 ```bash
 # start the new version on a second port

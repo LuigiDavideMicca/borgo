@@ -478,6 +478,62 @@ A new topic later, a room the reader moves to, dials a socket of its own, becaus
 
 It is asked for, not the default, because it can be seen: the page counts once in `__count` and in `Subscribers` however many of its parts hold the topic; the socket is dialled after the running code rather than during the call; `onOpen` comes with the relay's first word, up to a twentieth of a second after the connection; and the topics share one send queue, so a page too slow for a busy one loses the connection of them all. The code behind it is a file of its own, fetched by the first subscription that asks; if it cannot be fetched, that subscription opens a socket of its own.
 
+## Taking the connection
+
+A Go handler can take its connection from the server - for a protocol of its own, or a websocket library that wants the socket - through the writers borgo puts around it. `w.(http.Hijacker).Hijack()`, `http.NewResponseController(w).Hijack()` and `borgo.Hijack(w)` are one call with one guard, on an api served alone, on the public port and under `borgo.Middleware` on a server of yours:
+
+```go no-check
+func tunnel(w http.ResponseWriter, r *http.Request) {
+	if why := borgo.OriginRefusal(r); why != "" { // the relay's own same-origin rule
+		http.Error(w, why, http.StatusForbidden)
+		return
+	}
+	conn, rw, err := borgo.Hijack(w)
+	if err != nil {
+		// nothing was taken: the response is still there to answer on
+		http.Error(w, "cannot upgrade", http.StatusInternalServerError)
+		return
+	}
+	defer conn.Close()
+	// the connection is the handler's: framing, deadlines and closing included.
+	// Read through rw.Reader, never conn: the bytes the client sent right
+	// behind its request - its first frame - are already in that reader
+	line, err := rw.Reader.ReadString('\n')
+	_, _ = line, err
+}
+```
+
+The connection that comes back is borgo's wrapper around the real one, which is how closing it gives its place back: `conn.(*net.TCPConn)` and `conn.(*tls.Conn)` do not hold. `conn.(interface{ NetConn() net.Conn }).NetConn()` is the connection underneath, for a socket option or a `ConnectionState()`; close the wrapper and not that one, or the place is held until the wrapper is collected.
+
+**From `Hijack` on, the handler is a server.** Everything borgo does for a response is done to a response, and there is none any more. A taken connection has:
+
+- **no deadline.** `BORGO_READ_TIMEOUT`, `BORGO_WRITE_TIMEOUT` and the idle timeout are cleared as the connection is handed over. A silent client holds it until the handler sets a deadline of its own (`conn.SetDeadline`) or closes it.
+- **no limit on what it reads.** `BORGO_MAX_BODY` and `Bind`'s cap bound a request body; what arrives on the connection afterwards is the handler's to bound.
+- **no security headers, no gzip, no cookie guard.** Whatever the handler writes is what the client reads: a `101` it writes by hand carries the headers it wrote, and no others.
+- **no place in `BORGO_MAX_INFLIGHT`, no handler timeout, no panic answer.** The place is given back and the clock of `BORGO_HANDLER_TIMEOUT` stopped at the moment of the hijack, whether the handler returns and leaves the connection to a goroutine or serves it until it ends, as a websocket library does. A panic after the hijack is logged and counted, and closes the connection - there is no response to put a `500` on.
+- **no CSRF check of its own.** The checks that run before a handler still ran: `api/middleware.go`, the body limit, a rate limit, and on the front the CSRF rule on an unsafe method (an api served alone has no CSRF rule at all: nothing there mints the cookie). But an upgrade is a `GET`, which the CSRF rule does not cover, and a browser attaches the visitor's cookies to a websocket handshake from any page of any site. `borgo.OriginRefusal(r)` is the rule `/ws` admits a handshake by; a handler a browser can reach calls it first.
+- **one line in the logs.** The request is recorded once, when the handler returns: status `101` and `hijacked: true` in the access log, `101` in the counters and the trace. For a handler that returns and keeps the connection, the bytes and the duration are the request's and not of what followed; for one that serves the connection before it returns, the line is written when the connection ends and its duration is the connection's.
+- **no tie to the session.** A connection taken by a signed-in visitor stays open after the sign-out, after the session is revoked and after it expires: the relay's sockets have `borgo.Disconnect`, a handler's connection has only the handler. One that carries a visitor's data keeps the connections it holds by user and closes them when the session ends, or checks the session again as it goes.
+
+What is left is a count and an end. The process holds `BORGO_MAX_HIJACKED` taken connections at once (1,000 unless set, `0` for no limit) - one number for every server in the process - and `borgo_hijacked_connections` on `/metrics` says how many are held; closing the connection gives the place back, and so does dropping it, when it is collected. One client address holds a tenth of that number at most (100 of the default), and each taken connection also counts against its `BORGO_MAX_CONNECTIONS_PER_CLIENT`, with its relay sockets and event streams: without that, a thousand silent connections from one machine would be every place there is. And the server's `Shutdown` closes every connection its handlers took and still hold - `net/http` neither waits for them nor closes them - all at once, waiting two seconds for a slow close before it closes the connection underneath. `srv.Close()` is not a shutdown: on a server of yours it runs no hook and closes none of them. (On a server borgo did not start, the shutdown is armed by the first connection a handler takes; that first one, taken while `Shutdown` is already running, is the one case it does not close.)
+
+Not every upgrade is a handler's. The relay's `/ws` and an upgrade the front or a [mirror](mirror.md) passes on to the render service or the origin - a websocket a TypeScript route opens, `/ws` through a mirror - go through the same guard and are counted as before 2.0: not against `BORGO_MAX_HIJACKED`, not recorded as `hijacked`, and a `Set-Cookie` the app's middleware staged is sent on their `101`.
+
+**When the answer is no.** The response is untouched after any of these, and completes as if nobody had asked:
+
+| The error | When | Code |
+| --- | --- | --- |
+| `borgo.ErrCommitted` | the response has begun: a status, a byte of body, a flush, or a `Set-Cookie` staged in the header. An early `103` does not count | [`BORGO_E3101`](errors.md#borgo_e3101) |
+| `borgo.ErrBodyUnread` | the request has a body the handler did not read to its end: those bytes would be the first frame the handler's protocol reads | [`BORGO_E3102`](errors.md#borgo_e3102) |
+| `borgo.ErrTooManyHijacked` | `BORGO_MAX_HIJACKED` connections are held | [`BORGO_E3103`](errors.md#borgo_e3103) |
+| `borgo.ErrTooManyFromClient` | the client's address holds its share: a tenth of `BORGO_MAX_HIJACKED`, or `BORGO_MAX_CONNECTIONS_PER_CLIENT` | [`BORGO_E3105`](errors.md#borgo_e3105) |
+| an error that is `http.ErrServerClosed` | the server is shutting down | [`BORGO_E3104`](errors.md#borgo_e3104) |
+| an error that is `http.ErrNotSupported` | the request came over HTTP/2: a stream has no connection to take | |
+
+`borgo_hijacks_total{result=...}` counts each ending: `ok`, `committed`, `body`, `cap`, `client`, `shutdown`, `unsupported`. After a hijack the old writer is inert: a `Write` or a `Flush` on it answers `http.ErrHijacked`, and nothing a writer had staged reaches the connection. Bytes the client sent behind the request - a pipelined second request, the first frame of its protocol - are in the `bufio.Reader` that comes back, as with `net/http`; borgo never serves them as a request.
+
+This is for a library or a protocol of the app's own. `/ws`, `Push` and `subscribe` remain borgo's realtime, and a page action or a TypeScript route runs in the render service, where there is no connection to take.
+
 ## Honest limits
 
 - **One process.** `Push`, the hubs and the relay reach the sockets of the process that holds them. Behind several instances, a subscriber connected to another one never sees the event, unless the instances share a bus: since 1.1 `borgo.FanOut` hands every `Push` to a function of yours in place of the local sockets, and `borgo.Deliver` is what each instance calls with what the bus brought. borgo does not choose the bus. [More than one instance](more-than-one-instance.md#websocket-topics-fanout-and-deliver) has the recipe, built on Postgres `LISTEN`/`NOTIFY`. `Subscribers`, `Disconnect`, the `__count` event and an `SSEHub` stay per process either way.

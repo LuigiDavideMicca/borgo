@@ -457,14 +457,32 @@ func (h *wsRelay) policy() wsTopicPolicy { return wsTopicPolicy{dev: h.opts.dev}
 // redials forever, and nothing in the log said why
 var wsNotHijackedSaid atomic.Bool
 
+// a response begun in front of the relay is an app's bug met by every
+// visitor: said, and not once a handshake
+var wsCommittedSaid = sparseLog{every: time.Minute}
+
 func (h *wsRelay) upgrade(w http.ResponseWriter, r *http.Request) *wsConn {
 	c, err := wsUpgrade(w, r, h.opts.security)
 	// any other error has the connection taken, and the response with it
 	if errors.Is(err, errWSNotHijacked) {
-		if !wsNotHijackedSaid.Swap(true) {
-			log.Printf("borgo: /ws answered 426: %v - a ResponseWriter wrapper in front of the relay needs an Unwrap method for the hijack (said once)", err)
+		switch {
+		case errors.Is(err, ErrCommitted):
+			// something in front of the relay began the response: there is
+			// no handshake left to refuse with a status of the relay's
+			// choosing, and 426 would have the browser dial again for ever
+			wsCommittedSaid.say(fmt.Sprintf("borgo: /ws could not open a socket: %v - a middleware in front of the relay wrote a status or a body before it", err), func(line string) { log.Print(line) })
+			http.Error(w, "the response had begun before the handshake", http.StatusInternalServerError)
+		case r.ProtoMajor >= 2:
+			// an HTTP/2 stream has no connection to take, and this server
+			// offers no websocket over HTTP/2: a browser opens its socket on
+			// an HTTP/1.1 connection of its own, and never arrives here
+			http.Error(w, "a websocket is opened over HTTP/1.1", http.StatusUpgradeRequired)
+		default:
+			if !wsNotHijackedSaid.Swap(true) {
+				log.Printf("borgo: /ws answered 426: %v - a ResponseWriter wrapper in front of the relay needs an Unwrap method for the hijack (said once)", err)
+			}
+			http.Error(w, "upgrade required", http.StatusUpgradeRequired)
 		}
-		http.Error(w, "upgrade required", http.StatusUpgradeRequired)
 	}
 	return c
 }

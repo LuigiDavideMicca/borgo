@@ -135,13 +135,22 @@ func newWSConn(conn net.Conn, src io.Reader) *wsConn {
 // socket. The 101 carries the security headers from here: it is written to
 // the hijacked socket, past every wrapper that adds them to a response.
 func wsUpgrade(w http.ResponseWriter, r *http.Request, security *securityConfig) (*wsConn, error) {
-	conn, brw, err := http.NewResponseController(w).Hijack()
+	// by the guard every writer has (hijack.go), as the relay's own: counted
+	// against BORGO_MAX_SOCKETS and not against BORGO_MAX_HIJACKED
+	// what the app's middleware staged before the relay was reached - a
+	// sliding session, a visitor id - goes out on the 101, as a browser takes
+	// it: read before the take, written below
+	cookies := stagedCookies(w.Header())
+	conn, brw, err := takeBelow(w, &taking{relay: true, carriesCookies: true})
 	if err != nil {
 		// nothing was written: the caller still holds a response it can answer
-		return nil, fmt.Errorf("%w: %v", errWSNotHijacked, err)
+		return nil, fmt.Errorf("%w: %w", errWSNotHijacked, err)
 	}
 	h := http.Header{}
 	security.apply(h)
+	for _, line := range cookies {
+		h.Add("Set-Cookie", line)
+	}
 	var head strings.Builder
 	head.WriteString("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ")
 	head.WriteString(wsAccept(r.Header.Get("Sec-WebSocket-Key")))
