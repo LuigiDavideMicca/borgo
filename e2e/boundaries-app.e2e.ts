@@ -35,7 +35,7 @@ test.beforeAll(async () => {
   cpSync(join(repo, "e2e", "fixtures", "boundaries-pages"), dir, { recursive: true });
   copyFileSync(join(repo, "go.sum"), join(dir, "go.sum"));
   run(["go", "mod", "tidy"], dir);
-  run(["bun", cli, "build"], dir, { BORGO_ENGINE: "2", BORGO_SSR: "string" });
+  run(["bun", cli, "build"], dir, { BORGO_ENGINE: "2", BORGO_SSR: "borgo" });
   const log = openSync(join(tmpdir(), "borgo-boundaries-app-e2e.log"), "a");
   const server = spawn("bun", [cli, "start"], {
     cwd: dir,
@@ -49,7 +49,7 @@ test.beforeAll(async () => {
       BORGO_RENDER_PORT: String(port + 500),
       SESSION_SECRET: "boundaries-app-e2e-secret-0123456789abcdef",
       BORGO_CACHE_DIR: join(dir, ".borgo", "cache", `html-${port}`),
-      BORGO_SSR: "string",
+      BORGO_SSR: "borgo",
       BORGO_ENGINE: "2",
     },
   });

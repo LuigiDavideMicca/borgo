@@ -124,6 +124,10 @@ const renderPageStream = pageRenderer(React, appRequire("react-dom"), renderToRe
   init: Parameters<typeof renderToReadableStream>[1],
   routeFile?: string,
 ) => ReturnType<typeof renderToReadableStream>;
+// ...and what a page that hydrates is rendered with. The renderer is opt-in: BORGO_SSR=borgo gives it every page,
+// and BORGO_ENGINE=2 alone only the pages that export `hydrate = false`, which are its to render as server pages.
+// With neither, both names are react-dom/server itself
+const renderHydratedStream = rendererSwitches().hydrated ? renderPageStream : (renderToReadableStream as unknown as typeof renderPageStream);
 
 // set by serve() when BORGO_ENGINE=2 and the build agree: what the renderer is handed with a page that exports
 // `hydrate = false` (ssr-string/engine.js, layers)
@@ -886,7 +890,7 @@ export async function serve({
       : {}),
     // replaced per render below, the only place the page being rendered is known
     renderToStream: (element, init) =>
-      renderPageStream(element, init) as unknown as Promise<AsyncIterable<Uint8Array>>,
+      renderHydratedStream(element, init) as unknown as Promise<AsyncIterable<Uint8Array>>,
   };
   const renderPage = (
     req: Request,
@@ -953,7 +957,8 @@ export async function serve({
                 return reactBoundaries(React, element, made(), records, apart, (type) => type === Island);
               };
               if (!layers) {
-                // no renderer of borgo's in this process (borgo dev, BORGO_SSR=react)
+                // no renderer of borgo's for server pages in this process (borgo dev, BORGO_SSR=react, a start
+                // without BORGO_ENGINE=2 of a build made with it)
                 const page = handBack("BORGO_SSR=react");
                 return pageStream(page.body(await renderToReadableStream(page.element as React.ReactNode, { ...init, identifierPrefix: "b" })), pathNeedles, rendered(route.file));
               }
@@ -965,7 +970,7 @@ export async function serve({
             }
             init = { ...init, noClient: true, ...(layers ? { layers } : {}), ...(handBack ? { handBack } : {}) } as typeof init;
           }
-          return pageStream(await renderPageStream(element, init, route.file), pathNeedles, rendered(route.file));
+          return pageStream(await (route.module.hydrate === false ? renderPageStream : renderHydratedStream)(element, init, route.file), pathNeedles, rendered(route.file));
         },
         redactText: (text) => redactLocalPathText(text, pathNeedles, rendered(route.file)),
       },

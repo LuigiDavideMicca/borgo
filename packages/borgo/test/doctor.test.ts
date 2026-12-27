@@ -1297,8 +1297,8 @@ describe("the app's optional encoders", () => {
     });
 
   describe("the page renderer", () => {
-    // the renderer is the default of `borgo start`; its transform is asked for
-    const on = { BORGO_SSR_STATIC: "1" };
+    // the renderer is asked for, and its transform
+    const on = { BORGO_SSR: "borgo", BORGO_SSR_STATIC: "1" };
     const withReact = (version: string, installed: string[], env: Record<string, string> = on) => ({
       ...app({ "/app/node_modules/react/package.json": JSON.stringify({ version }), "/app/node_modules/oxc-parser/package.json": JSON.stringify({ version: "0.164.0" }) }, ["react", ...installed]),
       env,
@@ -1328,11 +1328,17 @@ describe("the app's optional encoders", () => {
 
     test("says nothing where the renderer is not asked for, or nothing is installed", () => {
       expect(checkPageRenderer(withReact("19.3.1", [], { BORGO_SSR: "react" }), "x64")).toBeNull();
+      // opt-in: an app that set nothing is told nothing, whatever its react and whatever is installed
+      expect(checkPageRenderer(withReact("19.3.1", [], {}), "x64")).toBeNull();
+      expect(checkPageRenderer(withReact("19.99.0", [], {}), "x64")).toBeNull();
+      expect(checkPageRenderer(withReact("19.99.0", [], { BORGO_SSR_STATIC: "1" }), "x64")).toBeNull();
       expect(checkPageRenderer(fakeEnv({ env: on }), "x64")).toBeNull();
     });
 
     test("without the transform it names the renderer alone", () => {
-      expect(checkPageRenderer(withReact("19.3.1", [], {}), "x64")!.detail).toBe("borgo's renderer, react 19.3.1");
+      expect(checkPageRenderer(withReact("19.3.1", [], { BORGO_SSR: "borgo" }), "x64")!.detail).toBe("borgo's renderer, react 19.3.1");
+      // BORGO_ENGINE=2 alone brings it for the server pages
+      expect(checkPageRenderer(withReact("19.3.1", [], { BORGO_ENGINE: "2" }), "x64")!.detail).toBe("borgo's renderer, react 19.3.1");
     });
   });
 

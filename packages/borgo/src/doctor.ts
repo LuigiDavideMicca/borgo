@@ -895,7 +895,8 @@ const PARSER_BINDINGS: Record<string, string[]> = {
 };
 export function checkPageRenderer(d: DoctorEnv, arch: string = process.arch): Check | null {
   if (!d.exists("node_modules")) return null;
-  // what `borgo start` would decide: there NODE_ENV is production
+  // what `borgo start` would decide: there NODE_ENV is production. The renderer is opt-in (BORGO_SSR=borgo, or
+  // BORGO_ENGINE=2 for its server pages): an app that did not ask is told nothing
   const switches = rendererSwitches({ ...d.env, NODE_ENV: "production" });
   if (switches.renderer !== "string") return null;
   const name = "page renderer";

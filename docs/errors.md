@@ -38,6 +38,10 @@ A variable that `env.ts` declares is missing or not valid; the message lists eac
 
 `env.ts` declares a variable in a way it cannot be declared: a client variable without the `BORGO_PUBLIC_` prefix or a server one with it, a name that is borgo's own, one declared on both sides, a default its own validator refuses. The message names the variable. [Environment](environment.md).
 
+## BORGO_E2004
+
+`BORGO_SSR` is set to something that names no renderer, and `borgo build` and `borgo start` stop rather than pick one. `BORGO_SSR=borgo` asks for borgo's own page renderer, which is opt-in; `BORGO_SSR=react`, or no variable at all, is `react-dom/server` for every page, as in 1.x. The value `string` of the previews is spelled `borgo`. [The page renderer](performance.md#the-page-renderer).
+
 ## BORGO_E2101
 
 `borgo.Keep` was given a pattern that names no topic a history can be kept for: empty, `*` alone - every topic of the app, the ones written for one person among them - a star that is not the last character, or a start no topic can have (a comma, padding, more than 128 characters, bytes that are not UTF-8). A pattern is a topic, or the start of one followed by one star: `"feed"`, `"room:*"`. The process stops where `Keep` is called. [Realtime](realtime.md#a-topic-that-can-be-resumed).
@@ -216,7 +220,7 @@ A line of `borgo dev`, once per component and page, not a failure. A client comp
 
 ## BORGO_E4154
 
-A line of the server's log, once per page and reason, not a failure. A page with `"use client"` boundaries was rendered by `react-dom/server` where the page renderer was asked for: the renderer is off (`BORGO_E4201`), the page uses something it does not take (`BORGO_E4202` names it), or `BORGO_SSR=react` is set. The page is the same page — the same markup, the same props sent, every boundary answers — and the browser hydrates it as it does a page of the page renderer; what is lost is the speed of that renderer. Not printed under `borgo dev`, where every page is rendered this way, nor for the first pages of a process, rendered while the page renderer loads. `BORGO_SSR_STATS` counts it per route as `handedBack`. [Client navigation](client-navigation.md#one-page-whatever-renders-it).
+A line of the server's log, once per page and reason, not a failure. A page with `"use client"` boundaries was rendered by `react-dom/server` where the page renderer was asked for: the renderer is off (`BORGO_E4201`), the page uses something it does not take (`BORGO_E4202` names it), `BORGO_SSR=react` is set, or the server was started without `BORGO_ENGINE=2` on a build made with it (the line then says `BORGO_SSR=react` too: it is what an unset variable means). The page is the same page — the same markup, the same props sent, every boundary answers — and the browser hydrates it as it does a page of the page renderer; what is lost is the speed of that renderer. Not printed under `borgo dev`, where every page is rendered this way, nor for the first pages of a process, rendered while the page renderer loads. `BORGO_SSR_STATS` counts it per route as `handedBack`. [Client navigation](client-navigation.md#one-page-whatever-renders-it).
 
 ## BORGO_E4155
 
@@ -228,11 +232,11 @@ With `BORGO_ENGINE=2`, a client component of a server page — a module that beg
 
 ## BORGO_E4201
 
-The page renderer is off for this process, and every page renders with `react-dom/server`, as in 1.x. Printed once at boot with the reason: a React the renderer was not compared on, a React whose internals are not shaped as it expects, or a test page it did not render byte for byte like `react-dom/server`. Pages are correct and merely not faster. Install a React the release names, or set `BORGO_SSR=react` to stop the line. [The page renderer](performance.md#the-page-renderer).
+The page renderer was asked for (`BORGO_SSR=borgo`, or `BORGO_ENGINE=2` for its server pages) and is off for this process: every page renders with `react-dom/server`, as in 1.x and as without the variable. Printed once at boot with the reason: a React the renderer was not compared on, a React whose internals are not shaped as it expects, or a test page it did not render byte for byte like `react-dom/server`. Pages are correct and merely not faster. Install a React the release names, or take `BORGO_SSR=borgo` away (`BORGO_SSR=react` beside `BORGO_ENGINE=2`) to stop the line. [The page renderer](performance.md#the-page-renderer).
 
 ## BORGO_E4202
 
-A page was handed back to `react-dom/server`: it uses something the page renderer does not take, named in the line (a `SuspenseList`, a hoisted `<title>`, a function as a form's `action`, a tree deeper than the stack, …). The page is correct. Its components ran twice in that request; the route then goes straight to `react-dom/server` and is tried again later — after 30 seconds the first time, twice as long after each refusal that follows it, an hour at most, and from 30 seconds again once the renderer has rendered the route — because what was refused may have come from one request's data. Printed once per page and cause; `BORGO_SSR_STATS` counts every time under `refusals`. [The page renderer](performance.md#the-page-renderer).
+A page was handed back to `react-dom/server`: it uses something the page renderer does not take, named in the line (a `SuspenseList`, a hoisted `<title>`, a function as a form's `action`, a tree deeper than the stack, …). The page is correct. Its components ran twice in that request; the route then goes straight to `react-dom/server` and is tried again later — after 30 seconds the first time, twice as long after each refusal that follows it, an hour at most, and from 30 seconds again once the renderer has rendered the route — because what was refused may have come from one request's data. Printed once per page and cause; `BORGO_SSR_STATS` counts every time under `refusals`. Never printed by an app that did not turn the renderer on (`BORGO_SSR=borgo`, or `BORGO_ENGINE=2` for its server pages). [The page renderer](performance.md#the-page-renderer).
 
 ## BORGO_E4203
 
@@ -348,7 +352,7 @@ Packages write types under .borgo/packages/ and tsconfig.json does not include t
 
 ## BORGO_E6026
 
-The page renderer would step aside at `borgo start`. A note: the installed React is not one the renderer was compared on, so every page renders with `react-dom/server` as in 1.x; or `BORGO_SSR_STATIC=1` is set and `oxc-parser` has no binary for this platform, so page modules load as written. Nothing is broken; `bunx borgo doctor` prints the versions it wants. [The page renderer](performance.md#the-page-renderer).
+The page renderer was asked for (`BORGO_SSR=borgo`, or `BORGO_ENGINE=2`) and would step aside at `borgo start`. A note, never printed for an app that did not ask: the installed React is not one the renderer was compared on, so every page renders with `react-dom/server` as in 1.x; or `BORGO_SSR_STATIC=1` is set and `oxc-parser` has no binary for this platform, so page modules load as written. Nothing is broken; `bunx borgo doctor` prints the versions it wants. [The page renderer](performance.md#the-page-renderer).
 
 ## BORGO_E7001
 

@@ -20,6 +20,7 @@ export const ERRORS: Record<string, ErrorEntry> = {
   BORGO_E2001: { where: "boot", meaning: "The app uses sessions and SESSION_SECRET is not set." },
   BORGO_E2002: { where: "boot", meaning: "A variable env.ts declares is missing or not valid." },
   BORGO_E2003: { where: "boot", meaning: "env.ts declares a variable in a way it cannot be declared." },
+  BORGO_E2004: { where: "boot", meaning: "BORGO_SSR is set to a value that names no renderer." },
   BORGO_E2101: { where: "boot", meaning: "borgo.Keep was given a pattern that names no topic a history can be kept for." },
   BORGO_E2102: { where: "boot", meaning: "borgo.Keep, or a hub's Keep, was given options outside what can be kept." },
   BORGO_E2103: { where: "boot", meaning: "borgo.Keep, or a hub's Keep, was called twice for the same thing, or after serving began." },
@@ -102,7 +103,7 @@ export const ERRORS: Record<string, ErrorEntry> = {
   BORGO_E6023: { where: "doctor", meaning: "A page or a layout exports guard: run before its loaders since 2.0." },
   BORGO_E6024: { where: "doctor", meaning: "A package of packages.ts is built for a range of borgo this one is outside of." },
   BORGO_E6025: { where: "doctor", meaning: "Packages write types under .borgo/packages/ and tsconfig.json does not include them." },
-  BORGO_E6026: { where: "doctor", meaning: "The page renderer would step aside: a react it was not compared on, or no parser for this platform." },
+  BORGO_E6026: { where: "doctor", meaning: "The page renderer was asked for and would step aside: a react it was not compared on, or no parser for this platform." },
   // 7xxx: a //borgo:route directive borgogen cannot read
   BORGO_E7001: { where: "codegen", meaning: "A //borgo:route directive writes one attribute twice." },
   BORGO_E7002: { where: "codegen", meaning: "An attribute of a //borgo:route directive is not written the way it is read." },

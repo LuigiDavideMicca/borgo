@@ -189,13 +189,13 @@ jobs:
       # `bun test` runs with NODE_ENV=test, where pages are react-dom/server's.
       # The suites that ask a render service every door of a closed page, a
       # slot and an intercepted page run again as `borgo start` renders:
-      # by borgo's renderer, by react-dom/server on request, and with server
+      # by borgo's renderer where it is asked for, by react-dom/server, and with server
       # pages. One column is enough: no go is involved.
       - name: the doors, slots and intercepted pages under each renderer
         if: matrix.column == 'go-latest'
         working-directory: packages/borgo
         run: |
-          NODE_ENV=production bun test test/authz-doors.test.ts test/authz-doors-dev.test.ts test/intercept.test.ts test/slots.test.ts
+          NODE_ENV=production BORGO_SSR=borgo bun test test/authz-doors.test.ts test/authz-doors-dev.test.ts test/intercept.test.ts test/slots.test.ts
           NODE_ENV=production BORGO_SSR=react bun test test/authz-doors.test.ts test/authz-doors-dev.test.ts test/intercept.test.ts test/slots.test.ts
           NODE_ENV=production BORGO_ENGINE=2 bun test test/authz-doors.test.ts test/authz-doors-dev.test.ts test/intercept.test.ts test/slots.test.ts
 
@@ -327,16 +327,17 @@ jobs:
       - name: e2e tests
         run: npx playwright test
 
-      # the example twice more: the run above is the default, borgo's own
-      # renderer; here react-dom/server for every page, which is the way back
-      # an app has and must keep working, and then the renderer with its
+      # the example three times more: the run above is the default,
+      # react-dom/server for every page; here borgo's own renderer, which an
+      # app turns on with BORGO_SSR=borgo, then server pages, which bring that
+      # renderer for themselves, and then the renderer with its
       # static-segment transform, built with it so that the cache is the
       # build's. One column is enough: no go is involved.
-      - name: e2e tests, pages by react-dom/server
+      - name: e2e tests, pages by borgo's renderer
         if: matrix.column == 'go-latest'
         run: npx playwright test --project=app --project=authz-doors --project=routes
         env:
-          BORGO_SSR: react
+          BORGO_SSR: borgo
 
       - name: e2e tests, with server pages
         if: matrix.column == 'go-latest'
@@ -348,6 +349,7 @@ jobs:
         if: matrix.column == 'go-latest'
         run: npx playwright test --project=app
         env:
+          BORGO_SSR: borgo
           BORGO_SSR_STATIC: "1"
 
       - name: scaffold test
