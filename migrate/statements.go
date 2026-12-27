@@ -78,7 +78,7 @@ func split(sql string, nested bool) []statement {
 			return
 		}
 		out = append(out, statement{text: strings.TrimSpace(sql[start:end]), words: w, from: start})
-		inTrigger = hasBody(w)
+		inTrigger = hasBody(w, nested)
 		start = end + 1
 	}
 	for i := 0; i < len(sql); i++ {
@@ -92,7 +92,7 @@ func split(sql string, nested bool) []statement {
 		case c == '/' && i+1 < len(sql) && sql[i+1] == '*':
 			i = commentEnd(sql, i, nested)
 			words.WriteByte(' ')
-		case c == '$' && !(i > 0 && (wordByte(sql[i-1]) || sql[i-1] == '$' || sql[i-1] >= 0x80)) && dollarTag(sql[i:]) != "":
+		case nested && c == '$' && !(i > 0 && (wordByte(sql[i-1]) || sql[i-1] == '$' || sql[i-1] >= 0x80)) && dollarTag(sql[i:]) != "":
 			tag := dollarTag(sql[i:])
 			end := strings.Index(sql[i+len(tag):], tag)
 			if end < 0 {
@@ -218,9 +218,14 @@ func isTrigger(words []string) bool {
 // among the first few once made a body of a table with a column called
 // function and one of the type atomic, and every statement after it in the
 // file - a COMMIT among them - was stepped over as that body's
-func hasBody(words []string) bool {
-	if isTrigger(words) {
-		return true
+//
+// Each in its own engine, nested being postgres's reading: a trigger of
+// postgres has no body, whatever its table is called, and sqlite has no
+// function. And BEGIN ATOMIC outside every parenthesis: inside one, begin is
+// a parameter's name and atomic its type.
+func hasBody(words []string, nested bool) bool {
+	if !nested {
+		return isTrigger(words)
 	}
 	if len(words) < 2 || words[0] != "CREATE" {
 		return false
@@ -232,10 +237,12 @@ func hasBody(words []string) bool {
 	if words[at] != "FUNCTION" && words[at] != "PROCEDURE" {
 		return false
 	}
-	for i := at + 2; i < len(words); i++ {
-		if words[i] == "ATOMIC" && words[i-1] == "BEGIN" {
+	depth := strings.Count(words[at], "(") - strings.Count(words[at], ")")
+	for i := at + 1; i < len(words); i++ {
+		if i > at+1 && depth == 0 && words[i] == "ATOMIC" && words[i-1] == "BEGIN" {
 			return true
 		}
+		depth += strings.Count(words[i], "(") - strings.Count(words[i], ")")
 	}
 	return false
 }
@@ -246,9 +253,6 @@ func hasBody(words []string) bool {
 // later boot failed on "table already exists".
 func ownsTransaction(statements []statement) string {
 	for _, s := range statements {
-		if hasBody(s.words) {
-			continue
-		}
 		switch s.words[0] {
 		case "BEGIN", "COMMIT", "END", "ROLLBACK", "SAVEPOINT", "RELEASE", "ABORT":
 			return strings.Join(s.words, " ")

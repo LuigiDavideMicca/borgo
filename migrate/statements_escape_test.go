@@ -43,3 +43,44 @@ func TestABackslashEscapesOnlyWherePostgresReadsIt(t *testing.T) {
 		t.Errorf("postgres: %v", err)
 	}
 }
+
+// Dollar quoting is postgres's too. To sqlite $a$ is a parameter's name, and
+// a driver that binds nothing to it runs what stands between two of them.
+func TestADollarQuotesOnlyWherePostgresReadsIt(t *testing.T) {
+	between := `select $a$ from t; drop table users; select $a$ from t`
+	if got := split(between, false); len(got) != 3 || strings.Join(got[1].words, " ") != "DROP TABLE USERS" {
+		t.Errorf("sqlite: %+v", got)
+	}
+	if got := split(between, true); len(got) != 1 {
+		t.Errorf("postgres: %+v", got)
+	}
+	if got := split(`select $$; drop table users; select $$`, false); len(got) != 3 {
+		t.Errorf("sqlite, no tag: %+v", got)
+	}
+}
+
+// A body that runs past its semicolons is sqlite's trigger and postgres's
+// BEGIN ATOMIC, each in its own engine: a postgres trigger on a table called
+// begin, and a function with a parameter called begin of a type called
+// atomic, were each read as a body that never ended, and every statement
+// after them went unread.
+func TestABodyIsReadOnlyWhereTheEngineHasOne(t *testing.T) {
+	for _, sql := range []string{
+		`create trigger tr after insert on begin for each row execute function nothing(); drop table users; select 1`,
+		`create function f( begin atomic ) returns int language sql return 1; drop table users; select 1`,
+	} {
+		if got := split(sql, true); len(got) != 3 || strings.Join(got[1].words, " ") != "DROP TABLE USERS" {
+			t.Errorf("postgres: %q is read as %d statements", sql, len(got))
+		}
+	}
+	if _, err := Names(files(map[string]string{"0001_a.sql": `create trigger tr after insert on begin for each row execute function nothing(); commit;`}), Postgres); !errors.Is(err, ErrTransaction) {
+		t.Errorf("a COMMIT after a postgres trigger on a table called begin: %v", err)
+	}
+	// and the bodies there are still are one statement
+	if got := split(`create trigger tr after insert on t begin delete from u; end; drop table users`, false); len(got) != 2 {
+		t.Errorf("sqlite's trigger: %d statements", len(got))
+	}
+	if got := split(`create function f(a int default (1)) returns int language sql begin atomic select a; end; drop table users`, true); len(got) != 2 {
+		t.Errorf("postgres's BEGIN ATOMIC: %d statements", len(got))
+	}
+}
