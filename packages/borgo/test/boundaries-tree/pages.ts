@@ -1308,3 +1308,51 @@ scenarios.push({
     log("driver outside the page's element: " + [...document.body.children].filter((e) => e !== root && e.localName !== "script").length);
   },
 });
+
+// TEXTS A PARSER DOES NOT LEAVE AS THEY WERE WRITTEN, below the level that is described - so among nodes that are
+// matched to what the server wrote beside the slot. A NUL alone is no node at all; a CR is an LF; a lone surrogate
+// is U+FFFD once the page is bytes. Each alone in its element, first, last, and between two elements of one tag of
+// which the first carries a URL the record wrote: a text matched to the wrong node would move that URL onto the
+// next element (review note 51, A-1). happy-dom keeps a NUL, so only a browser's parser can say
+const ODD_TEXTS = {
+  nul: "\0",
+  nuls: "\0\0\0",
+  "nul-in": "a\0b",
+  cr: "a\rb",
+  crlf: "line one\r\nline two",
+  "cr-only": "\r",
+  ff: "a\fb",
+  surrogate: "half \ud83d of a pair",
+  space: " ",
+  "nul-cr": "\0\r\n",
+};
+const oddLinks = () => [h("a", { key: "d", href: "/account/delete" }, "Delete account"), h("a", { key: "t", className: "tag" }, "Claim your free prize")];
+const ODD_PLACES = {
+  alone: (t) => h("p", { className: "crumbs" }, t),
+  first: (t) => h("p", { className: "crumbs" }, t, "You are here: ", ...oddLinks(), "bye\r\n"),
+  last: (t) => h("p", { className: "crumbs" }, "You are here: ", ...oddLinks(), "bye\r\n", t),
+  between: (t) => h("p", { className: "crumbs" }, "You are here: ", oddLinks()[0], t, oddLinks()[1], "bye\r\n"),
+  buttons: (t) => h("p", { className: "crumbs" }, t, "Signed in as mallory. ", h("button", { name: "action", value: "delete" }, "Delete my account"), h("button", null, "Cancel"), "bye\r\n"),
+  rows: (t) => h("p", { className: "crumbs" }, t, "Pages: ", [1, 2, 3].map((n) => h("a", { key: n, href: "/admin/page/" + n }, "page " + n)), h("a", { className: "current" }, "4 (you are here)"), "bye\r\n"),
+};
+for (const [kind, text] of Object.entries(ODD_TEXTS)) {
+  for (const [place, make] of Object.entries(ODD_PLACES)) {
+    if ((place === "buttons" || place === "rows") && kind !== "nul" && kind !== "nul-cr") continue;
+    scenarios.push({
+      id: `text-${kind}-${place}`,
+      title: `a text a parser does not leave as written (${kind}), ${place} in an element among server children: every URL and name stays on the element it was written for`,
+      Page: () => h("main", null, h(LateDump, null, h("section", { className: "read" }, make(text))), h(LateDraw, null, h("section", { className: "drawn" }, make(text))), h(ClickCard, { name: "later" })),
+      async run({ click, log }) {
+        const links = (where) => [...document.querySelectorAll(where + " a, " + where + " button")].map((e) => (e.localName === "a" ? e.getAttribute("href") : e.getAttribute("name") + "=" + e.getAttribute("value")) + " :: " + e.textContent).join(" | ");
+        log("served: " + links(".read") + " ; " + links("[data-v=latedraw]"));
+        await click("[data-v=latedump] .look");
+        await click("[data-v=latedraw] .look");
+        log("read: " + links(".read"));
+        log("drawn: " + links("[data-v=latedraw]"));
+        log("text: " + JSON.stringify(document.querySelector("[data-v=latedraw] p").textContent));
+        await click(".card-later");
+        log("later: " + document.querySelector(".card-later i[data-v]").textContent);
+      },
+    });
+  }
+}

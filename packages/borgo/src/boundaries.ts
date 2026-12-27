@@ -1101,11 +1101,14 @@ export function describer(table: WeakMap<object, BoundaryRef>, React: DescriberR
   };
   // (a list all of whose places are as their nodes say, and that is two or more: what the nodes give back as it is)
   const asNodes = (children: unknown, w: unknown, one: boolean): boolean => one || (Array.isArray(children) && children.length > 1 && (w as [0, unknown[]])[1].every((x) => x === 1));
+  // whether a parser leaves a string as it was written, in a text or in an attribute's value
+  const asWritten = (s: string): boolean => !/[\r\0]/.test(s) && (s as unknown as { isWellFormed(): boolean }).isWellFormed();
   const besideOf = (v: unknown): [unknown, boolean] => {
     if (v === undefined) return [[5], false];
     if (v === null || typeof v === "boolean") return [v, false];
-    // (a parser makes \n of \r\n and drops a NUL; an empty text is no node: those are written)
-    if (typeof v === "string") return v !== "" && !/[\r\0]/.test(v) ? [1, true] : [v, false];
+    // (a parser makes \n of \r\n and drops a NUL, half a surrogate pair is U+FFFD once the page is bytes, and an
+    // empty text is no node: those are written, and the browser holds each against its node by what it says)
+    if (typeof v === "string") return v !== "" && asWritten(v) ? [1, true] : [v, false];
     if (typeof v === "number") {
       // its text is in the document: the mark says it is a number (2), and nothing of it is written twice
       if (Number.isFinite(v)) {
@@ -1146,7 +1149,7 @@ export function describer(table: WeakMap<object, BoundaryRef>, React: DescriberR
       const wire = (crossed.wire ?? {}) as Record<string, unknown>;
       for (const name of Object.keys(wire)) {
         const value = rest[name];
-        if (typeof value === "string" && name !== "class" && FROM_NODES.test(name === "className" ? "class" : name) && !/[\r\0]/.test(value)) continue;
+        if (typeof value === "string" && name !== "class" && FROM_NODES.test(name === "className" ? "class" : name) && asWritten(value)) continue;
         (unsaid ||= Object.create(null) as Record<string, unknown>)[name] = wire[name];
       }
       const k = keyMark(key, rest);

@@ -907,6 +907,13 @@ describe("server children as elements", () => {
     // an attribute on the list whose value a parser changes (\r\n, a NUL): written, the node's would differ
     expect(record(h("p", null, h("b", { title: "a\r\nb" }, "x")))).toBe('[[["p",0,0,[2,0],[["b",0,{"title":"a\\r\\nb"},[9]]]],"children"]]');
     expect(record(h("p", null, h("b", { "data-x": "a\0b" }, "x")))).toContain('{"data-x":"a\\u0000b"}');
+    // ...and a text of that kind, or half a surrogate pair (U+FFFD once the page is bytes), in a text or a value:
+    // written, never left to a node that would say something else or not be there (note 51, A-1)
+    expect(record(h("p", null, h("b", null, "x"), "\0"))).toContain('[1,"\\u0000"]');
+    expect(record(h("p", null, h("b", null, "x"), "a\rb"))).toContain('[1,"a\\rb"]');
+    expect(record(h("p", null, h("b", null, "x"), "half \ud83d"))).toContain('[1,"half \\ud83d"]');
+    expect(record(h("p", null, h("b", { title: "half \ud83d" }, "x")))).toContain('{"title":"half \\ud83d"}');
+    expect(record(h("p", null, h("b", null, "x"), "whole \ud83d\ude00"))).toBe('[[["p",0,0,[2,0]],"children"]]');
     // a tag the browser never makes of a node is written, with what it holds left to the nodes
     expect(record(h("div", null, h("form", null, h("b", null, "x"))))).toBe('[[["div",0,0,[2,0],[["form",0,0,[9]]]],"children"]]');
     for (const tag of ["object", "embed", "base", "link"]) expect(record(h("div", null, h(tag)))).toBe(`[[["div",0,0,[2,0],[["${tag}"]]],"children"]]`);

@@ -487,8 +487,16 @@ function build(d, s) {
       return made(ofNode(n));
     }
     if (!text && d === 2) throw 0;
+    // A WRITTEN TEXT IS MATCHED TO ITS NODE BY WHAT IT SAYS, never by its place alone: what a parser makes of it -
+    // a NUL dropped, \r\n and \r a \n, half a surrogate pair U+FFFD - is what the node must hold, and where a parser makes nothing of it (a text
+    // of NULs) no node is taken. Any other node is not the one that was written: the slot is kept. Without this a
+    // text of one NUL took the node of the text after it, and every entry after it its neighbour's (note 51, A-1)
+    const want = typeof d === "string" ? d.replace(/\0/g, "").replace(/\r\n?/g, "\n").replace(/[\ud800-\udfff]/gu, "\ufffd") : 0;
+    if (want === "") return d;
+    if (want && !text) throw 0;
     let data = "";
     if (text) for (; s.n && s.n !== s.e && kind.call(s.n) === 3; s.n = sib.call(s.n)) data += s.n.data;
+    if (want && data !== want) throw 0;
     if (d === 1) return data;
     if (d === 2) return +data;
   }

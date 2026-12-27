@@ -113,7 +113,11 @@ const MARGIN = 24;
 //   27/12  5,457 B with elements: +13. An element's attributes are read by number, not gone through as a list:
 //          on 5,000 rows passed through (15,000 elements) that read went from 10.3 to 6.1 ms in Chromium's
 //          profile, and the page's hydration median from 68 to 48 ms
-const BUDGET = { opaque: 4064 + MARGIN, elements: 5457 + MARGIN };
+//   27/12  5,537 B with elements: +80. A written text is matched to its node by what it says - what a parser makes
+//          of it: a NUL dropped, a CR an LF, half a surrogate pair U+FFFD - and takes no node where a parser
+//          makes none. A text of one NUL took the node of the text after it and moved every URL of its level
+//          onto the next element (security review, note 51, A-1; 40 pages text-*, 8 red before)
+const BUDGET = { opaque: 4064 + MARGIN, elements: 5537 + MARGIN };
 
 const dir = mkdtempSync(join(tmpdir(), "borgo-entry-budget-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
