@@ -941,10 +941,10 @@ describe("server children as elements", () => {
     // nothing beside the slot
     expect(record(h("ul", null, h("li", { className: "a", id: "i", "data-x": "1", "aria-label": "l" }, h("b", null, "x"), " and ", h("i", null, "y")), h("li", null, "two")))).toBe('[[["ul",0,0,[2,0]],"children"]]');
     // a key; a style; a number; a place that holds nothing; an href (which React may rewrite on its way out)
-    expect(record(h("ul", null, h("li", { key: "k" }, "one"), h("li", null, "two")))).toBe('[[["ul",0,0,[2,0],[[0,[["li","k",0,[9]],[8]]]]],"children"]]');
+    expect(record(h("ul", null, h("li", { key: "k" }, "one"), h("li", null, "two")))).toBe('[[["ul",0,0,[2,0],[[0,[["li","k",0,[9]],1]]]],"children"]]');
     expect(record(h("p", null, h("b", { style: { color: "red" } }, "x")))).toBe('[[["p",0,0,[2,0],[["b",0,{"style":{"color":"red"}},[9]]]],"children"]]');
-    expect(record(h("p", null, h("b", null, 1), h("i", null, "y")))).toBe('[[["p",0,0,[2,0],[[0,[["b",0,0,1],[8]]]]],"children"]]');
-    expect(record(h("p", null, h("b", null, "x"), null))).toBe('[[["p",0,0,[2,0],[[0,[[8],null]]]],"children"]]');
+    expect(record(h("p", null, h("b", null, 1), h("i", null, "y")))).toBe('[[["p",0,0,[2,0],[[0,[["b",0,0,2],1]]]],"children"]]');
+    expect(record(h("p", null, h("b", null, "x"), null))).toBe('[[["p",0,0,[2,0],[[0,[1,null]]]],"children"]]');
     expect(record(h("p", null, h("a", { href: "/x" }, "x")))).toBe('[[["p",0,0,[2,0],[["a",0,{"href":"/x"},[9]]]],"children"]]');
     // what the nodes are not as it was written: a first line break dropped, a tbody added
     expect(record(h("div", null, h("pre", null, "\nx")))).toBe('[[["div",0,0,[2,0],[["pre",0,0,"\\nx"]]],"children"]]');
@@ -1093,7 +1093,7 @@ describe("server children as elements", () => {
     try {
       const first = await serveLate(Page, () => release());
       expect(plain(first.html)).toContain('<ol class="reads" data-count="2"><li><a href="/s">segment</a></li><li><i>after</i></li></ol>');
-      expect(JSON.stringify(first.records[1])).toBe('[11,{"children":[0,0]},0,[[["a",0,{"href":"/s"},"segment"],"children",0],[["i",0,0,"after"],"children",1]]]');
+      expect(JSON.stringify(first.records[1])).toBe('[11,0,0,[[[0,[["a",0,{"href":"/s"},"segment"],["i",0,0,"after"]]],"children"]]]');
       expect(first.records.length).toBe(2);
       expect(calls).toBe(2);
       const second = serve(Page);

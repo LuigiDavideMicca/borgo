@@ -311,6 +311,39 @@ export const scenarios = [
     },
   },
   {
+    // the keys the document does not hold twice: one that follows the one before it in its list, one that an
+    // attribute of the element says (id, data-key, data-id) - and the ones beside them that are written: a key that
+    // only looks like the next, an attribute that is another value, a key after a gap, a duplicate, a key with
+    // digits past what a number holds, a Fragment's and a client component's
+    id: "keys-by-rule",
+    title: "keys that follow one another or stand in an attribute, at the first level and inside a child, as the component reads them",
+    Page: () => {
+      const rows = (tag) => [
+        h(tag, { key: "u7", id: "u7" }, "a"),
+        h(tag, { key: "u8" }, "b"),
+        h(tag, { key: "u9", "data-key": "u9" }, "c"),
+        h(tag, { key: "k3", "data-id": "k3" }, "d"),
+        h(tag, { key: "k5", id: "other" }, "e"),
+        h(tag, { key: "k6" }, "f"),
+        h(tag, { key: "k6x" }, "g"),
+        h(tag, { key: "09" }, "h"),
+        h(tag, { key: "10" }, "i"),
+        h(tag, { key: "99999999999999999999" }, "j"),
+        h(tag, { key: "100000000000000000000" }, "k"),
+        h(Fragment, { key: "f1" }, h("u", null, "u")),
+        h(Fragment, { key: "f2" }, h("u", null, "v")),
+        h(Counter, { key: "c1", name: "K" + tag }),
+        h(tag, { key: "c2" }, "l"),
+      ];
+      return h("main", null, h(Census, null, rows("p")), h(LateDump, null, h("section", null, rows("li"))), h(Driver, { kind: "plain", targets: ["Kp", "Kli"] }));
+    },
+    async run({ click, log }) {
+      await click(".look");
+      await click(".go");
+      log("end [" + snap() + "]");
+    },
+  },
+  {
     id: "children-keys",
     title: "the keys of a list of fifty rows, and a keyed Fragment, as the component reads them",
     Page: () => h("main", null, h(Wrap, null, Array.from({ length: 50 }, (_, i) => h("a", { key: "row" + i, href: "/r/" + i, className: "row" }, h("strong", null, "row " + i), h("span", null, " of fifty"))), h(Fragment, { key: "frag" }, h("u", null, "u")))),

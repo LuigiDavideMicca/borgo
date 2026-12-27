@@ -57,7 +57,10 @@ const MARGIN = 24;
 // the notice is placed even where clearing fails - security review 4, B4-1 to B4-5. With elements the rest of
 // the rise is the BOUNDARY_EAGER prototype, which still stands beside the late read it is to replace: this
 // figure is not the one eager is to be judged by)
-const BUDGET = { opaque: 3606 + MARGIN, elements: 5008 + MARGIN };
+// (27/12, later: with elements 5,288 measured, +280 B for reading beside a slot what the nodes say - a text and a
+// number by a mark, an element's said props from its node, a key by rule. It took 870 to 3,000 B gzip out of the
+// document of a 500-row page. Still with the late read beside the prototype)
+const BUDGET = { opaque: 3606 + MARGIN, elements: 5288 + MARGIN };
 
 const dir = mkdtempSync(join(tmpdir(), "borgo-entry-budget-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));

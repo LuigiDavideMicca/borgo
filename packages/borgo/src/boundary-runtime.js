@@ -346,10 +346,43 @@ function fill(props, places, make) {
   return props;
 }
 // (`s`: what the server wrote beside a slot, read with the slot's nodes - see late)
+// (a key that follows the one before it is the mark 1, one an attribute of the element says is 2, 3, 4: the same
+// replace as the server's, boundaries.ts keyMark)
+const KEYS = ["id", "data-key", "data-id"];
+const next = (k) => k.replace(/\d+$/, (n) => +n + 1);
 function build(d, s) {
+  // beside a slot: 1, the next node as it stands - a text, an element, a client component; 2, the next text, which
+  // is a number; a text or a number by its name that is written: its node, where it has one, is passed
+  if (s && d !== "" && (d === 1 || d === 2 || typeof d === "string" || (d || 0)[0] === 12)) {
+    const n = (s.n = comes(s.n, s.e));
+    const text = n && kind.call(n) === 3;
+    if (!text && d === 1) {
+      if (!n) throw 0;
+      s.n = past(n);
+      return made(ofNode(n));
+    }
+    if (!text && d === 2) throw 0;
+    let data = "";
+    if (text) for (; s.n && s.n !== s.e && kind.call(s.n) === 3; s.n = sib.call(s.n)) data += s.n.data;
+    if (d === 1) return data;
+    if (d === 2) return +data;
+  }
   if (!d || !d.pop) return d;
   const [t, a, b, c] = d;
-  if (!t) return a.map((x) => made(build(x, s)));
+  if (!t) {
+    let before;
+    return a.map((x) => {
+      // (the key of an element of the list, where a mark stands for it: the key before it and one more, or what
+      // the element's own props say - beside a slot its node, see below)
+      const keyed = x && x.pop && (typeof x[0] === "string" || x[0] === 1 || x[0] === 3 || x[0] === 4 || x[0] === 8);
+      if (keyed && x[1] === 1) x[1] = next(before);
+      // (a mark is a number: a key is a string, "10" too)
+      else if (keyed && !s && KEYS[x[1] - 2] && +x[1] === x[1]) x[1] = (x[2] || 0)[KEYS[x[1] - 2]];
+      const e = made(build(x, s));
+      if (keyed && typeof x[1] === "string") before = x[1];
+      return e;
+    });
+  }
   // nothing there, in a list (5); a Set (6); what is gone through once (7); a Map (10); any other that is gone
   // through, as often as it is asked (11)
   if (t === 5) return;
@@ -394,14 +427,18 @@ function build(d, s) {
   // parser moved the nodes, or something changed them since, it is not - and the read gives up: see late)
   // (but a title, a meta or a link may be gone from there: react-dom/server lifts them into the head. What was
   // written of one is all of it, and no node is taken for it)
-  const is = n && (t === 8 || (kind.call(n) === 1 && named.call(n) === t));
+  const is = n && (t === 8 ? marked(n) : kind.call(n) === 1 && named.call(n) === t);
   if (s && !is && !/^(title|meta|link)$/.test(t)) throw 0;
   if (is) s.n = past(n);
   if (t === 8) {
     const e = ofNode(n);
-    return a ? h(e.type, { ...e.props, key: a }) : e;
+    return a ? h(e.type, { ...e.props, ...p }) : e;
   }
   if (typeof t !== "string") return null;
+  // (a key its own node says: the attribute, as it stands there)
+  if (+a === a && a > 1 && is) p.key = d[1] = attr.call(n, KEYS[a - 2]);
+  // (what its node says of it, and then what was written: the server writes only what the node does not say)
+  if (is) said(n, p);
   Object.assign(p, b);
   if (d.length < 4) return h(t, p);
   if (s) return (c || 0)[0] === 9 ? holding(t, p, every(is && head.call(n))) : h(t, p, level(c, is && head.call(n)));
@@ -470,28 +507,33 @@ const level = (w, n, e) => {
   return out;
 };
 const attributes = real("attributes", Element);
+// (the next node that is something: an element, a text, the comment a client component begins with)
 const comes = (n, end) => {
-  for (; n && n !== end; n = sib.call(n)) if (kind.call(n) === 1 || marked(n)) return n;
+  for (; n && n !== end; n = sib.call(n)) if (kind.call(n) !== 8 || marked(n)) return n;
 };
 // (a mark is a comment's: never what an element answers by that name)
 const marked = (n) => kind.call(n) === 8 && n.$l;
 const past = (n) => sib.call((kind.call(n) === 8 && n.$e) || n);
 // (an element that holds nothing has no `children` at all)
 const holding = (t, p, c) => (c === void 0 ? h(t, p) : h(t, p, c));
+// the props an element's node says: the attributes that are a string on both sides, under one name but for class
+const said = (n, p) => {
+  for (const a of attributes.call(n)) if (FROM.test(a.name)) p[a.name === "class" ? "className" : a.name] = a.value;
+  return p;
+};
 // one node: an element, or the client component a marker opens
 function ofNode(n) {
   if (kind.call(n) !== 1) return n.$l;
-  const p = {};
   if (NEVER.test(named.call(n))) throw 0;
-  for (const a of attributes.call(n)) if (FROM.test(a.name)) p[a.name === "class" ? "className" : a.name] = a.value;
-  return holding(named.call(n), p, every(head.call(n)));
+  return holding(named.call(n), said(n, {}), every(head.call(n)));
 }
 // all of them, from n: one, a list, or nothing (a text a parser cut in two is one text)
 function every(n, end) {
   const out = [];
   for (let text = 0; n && n !== end; n = past(n)) {
     if (kind.call(n) === 3) text ? (out[out.length - 1] += n.data) : n.data && (text = out.push(n.data));
-    else if (kind.call(n) === 1 || marked(n)) text = void out.push(made(ofNode(n)));
+    // (a comment between two texts: they are two, as the server wrote them)
+    else if (((text = 0), kind.call(n) === 1 || marked(n))) out.push(made(ofNode(n)));
   }
   return out.length > 1 ? out : out[0];
 }

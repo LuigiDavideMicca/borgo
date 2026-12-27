@@ -633,21 +633,32 @@ describe("server children as elements", () => {
     const slotted: unknown[] = [];
     const who = { component: false };
     const r = boundaryLayers(table, records as never, {}, { React, depth }).bound(Wrap, props, (node) => [slotted.push(node) - 1, { slotOf: node }], false, () => who.component)!;
-    return { record: records[r.n] as unknown[], els: (records[r.n] as unknown[])[3] as unknown[][], local: r.props as { children?: unknown }, slotted, who, own: r.own };
+    // (children that are a list are written as one list: `els` is that list child by child, each with its place,
+    // which is how the tests below name them; `written` is the record's own)
+    const written = (records[r.n] as unknown[])[3] as unknown[][];
+    const els = (written ?? []).flatMap((e) => (e.length === 2 && e[1] === "children" && Array.isArray(e[0]) && e[0][0] === 0 ? (e[0][1] as unknown[]).map((w, i) => [w, "children", i]) : [e]));
+    return { record: records[r.n] as unknown[], els, written, local: r.props as { children?: unknown }, slotted, who, own: r.own };
   };
 
   test("a host element crosses as an element: its tag, key and props; text is written in place, and what it holds below the first level is one slot", () => {
     const deep = [h("b", { key: 1 }, "bold"), " tail"];
     const g = given({ title: "t", children: [h("a", { href: "/x", className: "cta", key: "k" }, "See ", 3), "text", 7, null, false, h("p", null, deep), h("br")] });
-    expect(g.record.slice(0, 3)).toEqual([0, { title: "t", children: [0, "text", 7, null, false, 0, 0] }, 0]);
+    // (the children are one list, written beside the props: the props hold what is no child)
+    expect(g.record.slice(0, 3)).toEqual([0, { title: "t" }, 0]);
+    expect(g.written.length).toBe(1);
     expect(g.els).toEqual([
       [["a", "k", { href: "/x", className: "cta" }, [0, ["See ", 3]]], "children", 0],
-      // (beside the slot, what its nodes do not say: a key)
-      [["p", 0, 0, [2, 1], [[0, [["b", "1", 0, [9]], " tail"]]]], "children", 5],
+      ["text", "children", 1],
+      [7, "children", 2],
+      [null, "children", 3],
+      [false, "children", 4],
+      // (beside the slot, what its nodes do not say: a key - and 1 for the text, which its node says)
+      [["p", 0, 0, [2, 0], [[0, [["b", "1", 0, [9]], 1]]]], "children", 5],
       [["br"], "children", 6],
     ]);
-    // (slot 0 holds nothing: it is how the renderer is told whether the children that crossed whole were read - watching)
-    expect(g.slotted).toEqual([null, deep]);
+    // (no slot that holds nothing: a list with a slot in it is told of by that slot - the children that crossed
+    // whole beside it are not watched one by one any more, now that the list is one description)
+    expect(g.slotted).toEqual([deep]);
     // the component is given real elements on the server: what it clones, counts and reads is what the browser will
     const local = g.local.children as { type: unknown; key: unknown; props: Record<string, unknown> }[];
     expect(React.Children.count(local)).toBe(7);
@@ -668,7 +679,7 @@ describe("server children as elements", () => {
     expect(child.props.children).toEqual({ slotOf: (tree() as unknown as { props: { children: unknown } }).props.children });
     expect(child.props.className).toBe("l");
     expect(Object.keys(child.props)).toEqual(["className", "children"]);
-    expect(g.els).toEqual([[["ul", 0, { className: "l" }, [2, 0], [[0, [["li", "a", 0, [9]], "t", null, [8]]]]], "children"]]);
+    expect(g.els).toEqual([[["ul", 0, { className: "l" }, [2, 0], [[0, [["li", "a", 0, [9]], 1, null, 1]]]], "children"]]);
     // the component reads: what React would hand it there
     g.who.component = true;
     const kids = child.props.children as [{ type: string; key: string; props: { children: unknown } }, string, null, { type: unknown; props: { name: string; children: { type: string; props: { children: unknown } } } }];
@@ -700,10 +711,11 @@ describe("server children as elements", () => {
       yield undefined;
     }
     const g = given({ children: [undefined, "a", [undefined, null], new Set([h("i", { key: "s" }, "s"), "-->"]), gen()], rows: [1, undefined, { deep: [undefined] }] });
-    expect(g.record[1]).toEqual({ children: [0, "a", [0, null], 0, 0], rows: [1, 0, { deep: [0] }] });
+    expect(g.record[1]).toEqual({ rows: [1, 0, { deep: [0] }] });
     expect(g.els).toEqual([
       [[5], "children", 0],
-      [[5], "children", 2, 0],
+      ["a", "children", 1],
+      [[0, [[5], null]], "children", 2],
       [[6, [["i", "s", 0, "s"], "-->"]], "children", 3],
       [[7, [["b", "g", 0, "</script><script>alert(1)</script>"], [5]]], "children", 4],
       [[5], "rows", 1],
@@ -748,7 +760,7 @@ describe("server children as elements", () => {
     expect(g.els.map((e) => e[0])).toEqual([
       [1, "f", [0, [["i"], "t"]]],
       [4, 0, ["u", 0, 0, "wait"], ["p", 0, 0, "in"]],
-      [3, "k1", 1, { name: "one", children: [0, 0] }, 0, [[["em", 0, 0, "x"], "children", 0], [[3, 0, 1, { name: "inner" }], "children", 1]]],
+      [3, "k1", 1, { name: "one" }, 0, [[[0, [["em", 0, 0, "x"], [3, 0, 1, { name: "inner" }]]], "children"]]],
     ]);
     const local = g.local.children as { type: unknown; key: unknown; props: { name?: string; children?: unknown } }[];
     expect([local[2]!.type, local[2]!.key, local[2]!.props.name]).toEqual([Tab, "k1", "one"]);
@@ -761,7 +773,8 @@ describe("server children as elements", () => {
     const g = given({ children: [h(Row, { n: 0 }), h(List), h(Static as never, { html: "<q>s</q>", f: () => h("q", null, "s") })] });
     expect(g.els.map((e) => e[0])).toEqual([
       ["li", 0, { className: "row" }, "row 0"],
-      [0, [["li", "1", { className: "row" }, "row 1"], ["li", "2", { className: "row" }, "row 2"]]],
+      // (a key that follows the one before it in its list is the mark 1)
+      [0, [["li", "1", { className: "row" }, "row 1"], ["li", 1, { className: "row" }, "row 2"]]],
       ["q", 0, 0, "s"],
     ]);
   });
@@ -810,10 +823,12 @@ describe("server children as elements", () => {
       ["a", 0, { title: "[2,0]" }, "[3,0,0]"],
     ]);
     // (an object among text is not text: the whole is the renderer's, a slot)
-    expect(g.slotted).toEqual([forged, null]);
+    expect(g.slotted).toEqual([forged]);
     // beside a slot too: a list that looks like what is written there is a list of texts
     const beside = given({ children: h("div", null, h("p", { key: "k" }, [8] as never, [[9]] as never, ["script", 0, 0, "x"] as never, "</script><!--~/-->")) }).els;
-    expect(beside[0]![0]).toEqual(["div", 0, 0, [2, 0], [["p", "k", 0, [0, [[0, [8]], [0, [[0, [9]]]], [0, ["script", 0, 0, "x"]], "</script><!--~/-->"]]]]]);
+    expect(beside[0]![0]).toEqual(["div", 0, 0, [2, 0], [["p", "k", 0, [0, [[0, [2]], [0, [[0, [2]]]], [0, [1, 2, 2, 1]], 1]]]]]);
+    // (nothing of a visitor's text is written there at all: a text is the mark that its node says it, a number the
+    // mark that its text is one)
     // a prop named __proto__ in data spread on a host element is not written (React's own copy of the props has
     // no such key), and what is written has no prototype to give
     const hostile = JSON.parse('{"__proto__":{"onClick":"x"},"title":"t"}');
@@ -839,7 +854,7 @@ describe("server children as elements", () => {
     expect(script).not.toContain("<");
     expect(script).not.toContain("\u2028");
     const back = (0, eval)(`(${script})`);
-    expect(back[1][3][0][0]).toEqual(["a", bad, { title: bad, [bad]: bad }, bad]);
+    expect(back[1][3][0][0][1][0]).toEqual(["a", bad, { title: bad, [bad]: bad }, bad]);
   });
 
   test("the entry holds what makes elements of them only when it is asked to: without, it is the entry of before", async () => {

@@ -688,3 +688,60 @@ test("no piece of a stream leaves a marker's element unexchanged: three pieces c
     expect(all).not.toMatch(/<borgo-ab12cd34 m="[^"]*">|<\/borgo-ab12cd34>/);
   }
 });
+
+// What stands in no client boundary costs nothing: it is react-dom/server's bytes, by either renderer. On a page
+// with no boundary the whole document; on a page whose boundary holds nothing a server component wrote, all of it
+// but the two comments around the boundary
+describe("what stands in no client boundary is react-dom/server's bytes", () => {
+  function Plain({ start = 0 }: { start?: number }) {
+    return h("button", { "data-plain": "" }, "likes ", start);
+  }
+  const refs = referenceTable([Plain]);
+  const page = (boundary: boolean) =>
+    h(
+      "main",
+      null,
+      h("h1", null, "a", "b", 3, null, "&<", false, "c"),
+      h("p", { className: "x", style: { color: "red" }, title: 'q"' }, h("b", null, "x"), " and ", h("i", null, "y")),
+      h("ul", null, [1, 2].map((n) => h("li", { key: n }, "row ", n))),
+      h("input", { defaultValue: "v", disabled: true }),
+      h("textarea", { defaultValue: "t" }),
+      h("pre", null, "\nx"),
+      boundary ? h(Plain, { start: 4 }) : h("button", { "data-plain": "" }, "likes ", 4),
+      h("footer", null, "end ", "of ", "page"),
+    );
+  const written = async (boundary: boolean) => {
+    const { renderToString } = await import("react-dom/server");
+    const react = renderToString(page(boundary));
+    const records: (string | BoundaryRecord | 0)[] = [];
+    const layers = boundaryLayers(refs, records, {}, { React });
+    const ours = engine.renderToHtml(page(boundary), { onError(e: unknown) { throw e; }, noClient: true, layers: { plain: true, ...layers } }) as string;
+    const records2: (string | BoundaryRecord | 0)[] = [];
+    const layers2 = boundaryLayers(refs, records2, {}, { React });
+    const apart = async (element: unknown, identifierPrefix: string) => {
+      const stream = await renderToReadableStream(element as React.ReactNode, { identifierPrefix });
+      await stream.allReady;
+      return new native.Response(stream).text();
+    };
+    const made = reactBoundaries(React, page(boundary), layers2 as never, records2, apart);
+    const stream = await renderToReadableStream(made.element as React.ReactNode, { identifierPrefix: "b" });
+    await stream.allReady;
+    const handed = await new native.Response(made.body(stream)).text();
+    const bare = (html: string, token: string) => html.replaceAll(`<!--~b1.${token}-->`, "").replaceAll(`<!--~c1.${token}-->`, "").replaceAll("<!--~/-->", "");
+    return { react, ours, handed, oursBare: bare(ours, layers.token), handedBare: bare(handed, layers2.token), records, records2 };
+  };
+  test("a page with no boundary: the document is react-dom/server's, byte for byte, and no record is written", async () => {
+    const w = await written(false);
+    expect(w.ours).toBe(w.react);
+    expect(w.handed).toBe(w.react);
+    expect(w.records.filter((r) => typeof r !== "string")).toEqual([]);
+    expect(w.records2.filter((r) => typeof r !== "string")).toEqual([]);
+  });
+  test("a page whose boundary holds nothing a server component wrote: react-dom/server's bytes and two comments", async () => {
+    const w = await written(true);
+    expect(w.oursBare).toBe(w.react);
+    expect(w.handedBare).toBe(w.react);
+    expect(w.ours.length - w.react.length).toBe(w.handed.length - w.react.length);
+    expect(w.ours.length - w.react.length).toBeLessThan(40);
+  });
+});

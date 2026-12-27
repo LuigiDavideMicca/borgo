@@ -562,6 +562,14 @@ export function crossProps(props: unknown, slot: SlotFn, component = "Component"
       out.l = d.l;
       return 2;
     }
+    // children that are a list: one description of the list, not one of each child with its place
+    if (describe && Array.isArray(o) && keys.length === 1 && keys[0] === "children" && o.some((one) => one !== null && typeof one === "object")) {
+      const d = describe(v, slot);
+      els.push([d.w, ...keys]);
+      out.w = 0;
+      out.l = d.l;
+      return 2;
+    }
     if (open.has(o)) refuse("an object that holds itself", path);
     // the walk is one call per level: data deeper than any component is given is refused here, as this request's
     // error, before it could end the walk's stack and read as something the renderer does not take
@@ -772,6 +780,8 @@ const SUSPENSE = Symbol.for("react.suspense");
 // the attributes the browser reads back from a node as props (boundary-runtime.js has the same list): what a
 // string is in both, under one name but for class
 export const FROM_NODES = /^(class|id|title|lang|dir|role|(data|aria)-[a-z0-9-]+)$/;
+// the attributes a key may be read from, where the element has one that is its key (boundary-runtime.js, KEYS)
+const KEY_ATTRIBUTES = ["id", "data-key", "data-id"];
 // elements whose nodes are not what was written: raw text, a first line break dropped, content kept apart
 // Tags the browser never makes of a node, whatever the document holds by the time it is read (boundary-runtime.js,
 // NEVER): each is written beside its slot, so that a page nobody changed reads as it does under React
@@ -905,33 +915,60 @@ export function describer(table: WeakMap<object, BoundaryRef>, React: DescriberR
   // d: host elements above this one; calls: server components called on the way to it
   // What the nodes of a slot do not say of what it holds (see above): [what is written, whether the nodes say all]
   const cannot = {};
+  // A key that follows the one before it in its list by one (r7, r8: the number a key ends with) is written as
+  // the mark 1, and one that an attribute of its own node says (id, data-key, data-id) as 2, 3, 4: what the browser
+  // can work out is not sent. The same replace on both sides (boundary-runtime.js), and the mark only where it
+  // gives the key
+  const follows = (was: string | undefined, key: string): boolean => was !== undefined && was !== key && was.replace(/\d+$/, (n) => String(+n + 1)) === key;
+  const keyMark = (key: string | 0, props?: Record<string, unknown>): unknown => {
+    if (key === 0) return 0;
+    const at = props && !/[\r\0]/.test(key) ? KEY_ATTRIBUTES.findIndex((name) => props[name] === key) : -1;
+    return at < 0 ? key : at + 2;
+  };
+  // [what is written of it, whether that is nothing but "as its node says" (1)]
   // (remembered per element, for this render: a component that looks into every level asks for what stands
   // beside each slot on its way down, and each element under it is walked once, not once per level above it)
   const walked = new WeakMap<object, [unknown, boolean] | 0>();
-  const beside = (v: unknown, top: boolean): [unknown, boolean] => {
-    if (v === null || typeof v !== "object" || Array.isArray(v)) return besideOf(v, top);
+  const beside = (v: unknown): [unknown, boolean] => {
+    if (v === null || typeof v !== "object") return besideOf(v);
     const known = walked.get(v);
     if (known === 0) throw cannot;
     if (known) return known;
     walked.set(v, 0);
-    const made = besideOf(v, top);
+    const made = besideOf(v);
     walked.set(v, made);
     return made;
   };
-  const besideOf = (v: unknown, top: boolean): [unknown, boolean] => {
+  // (a list all of whose places are as their nodes say, and that is two or more: what the nodes give back as it is)
+  const asNodes = (children: unknown, w: unknown, one: boolean): boolean => one || (Array.isArray(children) && children.length > 1 && (w as [0, unknown[]])[1].every((x) => x === 1));
+  const besideOf = (v: unknown): [unknown, boolean] => {
     if (v === undefined) return [[5], false];
     if (v === null || typeof v === "boolean") return [v, false];
-    // (a parser makes \n of \r\n and drops a NUL; an empty text is no node)
-    if (typeof v === "string") return [v, v !== "" && !/[\r\0]/.test(v)];
-    if (typeof v === "number") return [Number.isFinite(v) ? v : [12, String(v)], false];
+    // (a parser makes \n of \r\n and drops a NUL; an empty text is no node: those are written)
+    if (typeof v === "string") return v !== "" && !/[\r\0]/.test(v) ? [1, true] : [v, false];
+    if (typeof v === "number") {
+      // its text is in the document: the mark says it is a number (2), and nothing of it is written twice
+      if (Number.isFinite(v)) {
+        if (Object.is(v, -0)) throw cannot;
+        return [2, false];
+      }
+      return [[12, String(v)], false];
+    }
     if (Array.isArray(v)) {
-      const items = v.map((one) => beside(one, false));
-      // a list of two or more that an element holds directly, no text beside a text (one node, or two)
-      let all = top && v.length > 1;
-      items.forEach(([, said], i) => {
-        if (!said || Array.isArray(v[i]) || (i > 0 && typeof v[i] === "string" && typeof v[i - 1] === "string")) all = false;
+      // (the mark of a key that follows is the list's to write, on a copy: what is remembered of the element
+      // itself says its key, whatever list it stands in)
+      let before: string | undefined;
+      const list = v.map((one) => {
+        let w = beside(one)[0];
+        const el = one as { $$typeof?: unknown; key?: unknown } | null;
+        if (el !== null && typeof el === "object" && el.$$typeof === ELEMENT && el.key != null) {
+          const key = String(el.key);
+          if (follows(before, key) && Array.isArray(w)) (w = w.slice())[1] = 1;
+          before = key;
+        }
+        return w;
       });
-      return [[0, items.map(([w, said], i) => (said && typeof v[i] !== "string" ? [8] : w))], all];
+      return [[0, list], false];
     }
     const o = v as { $$typeof?: unknown; type: unknown; key: unknown; props: Record<string, unknown> };
     if (typeof v !== "object" || o.$$typeof !== ELEMENT) throw cannot;
@@ -940,36 +977,44 @@ export function describer(table: WeakMap<object, BoundaryRef>, React: DescriberR
     if (typeof type === "string") {
       const { children, ...rest } = o.props;
       const crossed = crossProps(rest, () => { throw cannot; }, type);
-      let plain = key === 0 && !NOT_AS_WRITTEN.test(type) && !NEVER_OF_NODES.test(type);
+      const special = NOT_AS_WRITTEN.test(type) || NEVER_OF_NODES.test(type);
+      // the props its node does not say: every one but a string under a listed name
       // (a value a parser does not leave as it was written - \r\n, a NUL - is written: the node's would differ)
-      for (const name in rest) if (typeof rest[name] !== "string" || !FROM_NODES.test(name === "className" ? "class" : name) || name === "class" || /[\r\0]/.test(rest[name] as string)) plain = false;
-      const w: unknown[] = [type, key, crossed.wire ?? 0];
+      let unsaid: Record<string, unknown> | 0 = 0;
+      const wire = (crossed.wire ?? {}) as Record<string, unknown>;
+      for (const name of Object.keys(wire)) {
+        const value = rest[name];
+        if (typeof value === "string" && name !== "class" && FROM_NODES.test(name === "className" ? "class" : name) && !/[\r\0]/.test(value)) continue;
+        (unsaid ||= Object.create(null) as Record<string, unknown>)[name] = wire[name];
+      }
+      const k = keyMark(key, rest);
+      const plain = k === 0 && !unsaid && !special;
       if (children === undefined) {
         // (children that are undefined are there, for a component that asks: <p>{undefined}</p>)
-        if ("children" in o.props) return w.push([5]), [w, false];
-        if (!crossed.wire) w.pop();
-        if (!crossed.wire && key === 0) w.pop();
-        return [w, plain];
+        if ("children" in o.props) return [[type, k, unsaid, [5]], false];
+        return plain ? [1, true] : [unsaid ? [type, k, unsaid] : k === 0 ? [type] : [type, k], false];
       }
-      if (!plain && NOT_AS_WRITTEN.test(type)) {
+      if (NOT_AS_WRITTEN.test(type)) {
         // its text as it was written, and nothing but a text
-        if (typeof children !== "string" && !(typeof children === "number" && Number.isFinite(children))) throw cannot;
-        w.push(children);
-        return [w, false];
+        if (typeof children !== "string") throw cannot;
+        return [[type, k, unsaid, children], false];
       }
-      const [inner, said] = beside(children, true);
-      w.push(said ? [9] : inner);
-      return [w, plain && said];
+      const [inner, one] = beside(children);
+      const all = asNodes(children, inner, one);
+      return plain && all ? [1, true] : [[type, k, unsaid, all ? [9] : inner], false];
     }
-    if (type === FRAGMENT) return ["children" in o.props ? [1, key, beside(o.props.children, false)[0]] : [1, key], false];
+    if (type === FRAGMENT) {
+      const k = keyMark(key);
+      return ["children" in o.props ? [1, k, beside(o.props.children)[0]] : [1, k], false];
+    }
     // a client component: its marker is among the nodes, and its record says the rest
-    if (type !== null && (typeof type === "function" || typeof type === "object") && table.has(type as object)) return [key === 0 ? [8] : [8, key], key === 0];
+    if (type !== null && (typeof type === "function" || typeof type === "object") && table.has(type as object)) return key === 0 ? [1, true] : [[8, keyMark(key)], false];
     throw cannot;
   };
   const sidecar = (children: unknown): unknown => {
     try {
-      const [w, said] = beside(children, true);
-      return said ? undefined : [w];
+      const [w, one] = beside(children);
+      return asNodes(children, w, one) ? undefined : [w];
     } catch {
       return 0;
     }
@@ -989,6 +1034,16 @@ export function describer(table: WeakMap<object, BoundaryRef>, React: DescriberR
         const stands = (item.l as { _store?: { validated?: unknown } } | null)?._store;
         if (noted && stands && stands !== noted) stands.validated = noted.validated;
       });
+      // (a key that follows the one before it in the list, or that the element's own props say: the mark, see keyMark)
+      let before: string | undefined;
+      for (const { w } of items) {
+        if (!Array.isArray(w) || !(typeof w[0] === "string" || w[0] === 1 || w[0] === 3 || w[0] === 4) || typeof w[1] !== "string") continue;
+        const key: string = w[1];
+        const at = typeof w[0] === "string" && w[2] ? KEY_ATTRIBUTES.findIndex((name) => (w[2] as Record<string, unknown>)[name] === key) : -1;
+        if (follows(before, key)) w[1] = 1;
+        else if (at >= 0) w[1] = at + 2;
+        before = key;
+      }
       return { w: [0, items.map((i) => i.w)], l: items.map((i) => i.l) };
     }
     const o = v as { $$typeof?: unknown; type: unknown; key: unknown; props: Record<string, unknown> };

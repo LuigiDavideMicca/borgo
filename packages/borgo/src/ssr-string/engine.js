@@ -405,11 +405,14 @@ function enterCtx(node) {
 
 // PROTOTYPE (note 36): texts side by side on the server layer are written apart, as react-dom/server writes them,
 // so that React can hydrate them as the texts they were
+// (texts side by side are written apart on every layer, as react-dom/server writes them: the browser reads each
+// as the text it was. What else the prototype changes - a client component inside a slot stays where it stands -
+// is still behind the flag)
 const SEPARATE = typeof process !== "undefined" && process.env.BOUNDARY_EAGER === "1";
 function pushText(text) {
   if (text === "") return;
   out += lastText ? "<!-- -->" + esc(text) : esc(text);
-  lastText = layer !== 1 || SEPARATE;
+  lastText = true;
 }
 
 // The browser draws the boundaries of one holder - the page, a slot, a StrictMode the server wrote - in the order
@@ -669,7 +672,7 @@ function renderNode(node) {
   if (t === "string") {
     if (node !== "") {
       out += lastText ? "<!-- -->" + esc(node) : esc(node);
-      lastText = layer !== 1 || SEPARATE;
+      lastText = true;
     }
     return;
   }
@@ -916,14 +919,14 @@ function runOps(ops, h) {
   for (let i = 0; i < ops.length; ) {
     switch (ops[i]) {
       case 0: out += ops[i + 1]; lastText = false; i += 2; break;
-      case 1: out += ops[i + 1]; lastText = layer !== 1 || SEPARATE; i += 2; break;
-      case 2: out += lastText ? "<!-- -->" + ops[i + 1] : ops[i + 1]; lastText = layer !== 1 || SEPARATE; i += 2; break;
+      case 1: out += ops[i + 1]; lastText = true; i += 2; break;
+      case 2: out += lastText ? "<!-- -->" + ops[i + 1] : ops[i + 1]; lastText = true; i += 2; break;
       case 3: {
         const v = h[ops[i + 1]];
         const tv = typeof v;
         if (tv === "string" || tv === "number") {
           // a text hole: no tree context, no call
-          if (v !== "") { out += lastText ? "<!-- -->" + esc("" + v) : esc("" + v); lastText = layer !== 1 || SEPARATE; }
+          if (v !== "") { out += lastText ? "<!-- -->" + esc("" + v) : esc("" + v); lastText = true; }
           i += 4;
           break;
         }
