@@ -141,14 +141,16 @@ describe("the same shapes, where they are a secret", () => {
   test("a Telegram token is one where the file speaks of Telegram or of a bot's token", async () => {
     const token = "7049213856:AAH" + "q7Rt2mNb4VxC9kLzH3jP6sW8yA1dF5gU";
     for (const text of [`TELEGRAM_BOT_TOKEN=${token}\n`, `const url = "https://api.telegram.org/bot${token}/sendMessage";\n`, `# the bot\nBOT_TOKEN: ${token}\n`]) expect([text.slice(0, 20), (await audit({ "deploy/notes.txt": text })).found.length]).toEqual([text.slice(0, 20), 1]);
-    expect((await audit({ "src/cache.ts": `const cacheKey = "${token}";\n` })).found).toEqual([]);
+    // with no such word in the file, only the form the tokens are seen in: eight to ten digits, AA, thirty-three more
+    expect((await audit({ "src/cache.ts": `const cacheKey = "${token}";\n` })).found.length).toBe(1);
+    expect((await audit({ "src/cache.ts": `const cacheKey = "${token.replace(":AAH", ":xQH")}";\nconst other = "123456:${token.slice(11)}";\n` })).found).toEqual([]);
   });
 
   test("an sk- key and a Google key are ones beside a name of a key, a token or a secret", async () => {
     const sk = "sk-" + "q7Rt2mNb4VxC".repeat(4);
     const google = "AIza" + "SyQ7Rt2mNb4VxC9kLzH3jP6sW8yA1dF5gU0";
-    for (const line of [`OPENAI_API_KEY=${sk}`, `headers: { Authorization: "Bearer ${sk}" }`, `const secret = "${sk}"`, `GOOGLE_API_KEY=${google}`, `const serverKey = "${google}";`]) expect([line.slice(0, 24), (await audit({ "src/a.ts": `${line}\n` })).found.length]).toEqual([line.slice(0, 24), 1]);
-    for (const line of [`.${sk} { color: red }`, `const file = "${sk}.json";`, `const id = "${google}";`]) expect([line.slice(0, 24), (await audit({ "src/a.ts": `${line}\n` })).found]).toEqual([line.slice(0, 24), []]);
+    for (const line of [`OPENAI_API_KEY=${sk}`, `headers: { Authorization: "Bearer ${sk}" }`, `const secret = "${sk}"`, `const k = "${sk}";`, `call("sk-proj-${sk.slice(3)}")`, `GOOGLE_API_KEY=${google}`, `const serverKey = "${google}";`, `const k = "${google}";`]) expect([line.slice(0, 24), (await audit({ "src/a.ts": `${line}\n` })).found.length]).toEqual([line.slice(0, 24), 1]);
+    for (const line of [`.${sk} { color: red }`, `const files = ["${sk}.json"];`, `see https://example.org/${google} for the map`]) expect([line.slice(0, 24), (await audit({ "src/a.ts": `${line}\n` })).found]).toEqual([line.slice(0, 24), []]);
   });
 
   test("a database on the same machine with a password that is not a developer's word is still one", async () => {

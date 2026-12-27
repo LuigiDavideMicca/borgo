@@ -1304,14 +1304,16 @@ const DB_KIND = "a database address with its password";
 // repositories and opens nothing. The examples are written in two pieces, so
 // that this file is not itself a finding of a scanner
 const MADE_UP_RUN = /([xX*#.?0])\1{7,}/;
-const MADE_UP_WORD = /example|dummy|your[-_]|[-_]here|placeholder|changeme|paste|sample|redacted|1234567890abcdef/i;
+const MADE_UP_WORD = /example|dummy|your[-_]|[-_]here|placeholder|changeme|paste|sample|redacted|(?:1234567890abcdef){2}/i;
 const DOCUMENTED = ["ABC-DEF1234ghIkl-" + "zyx57W2v1u123ew11", "SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_" + "adQssw5c", "Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/" + "K1SZFPTOtr/KBHBeksoGMGw=="];
 const madeUp = (text: string) => MADE_UP_RUN.test(text) || MADE_UP_WORD.test(text) || DOCUMENTED.some((example) => text.includes(example));
 
 // the password a developer gives the database of their own machine
 const DEV_PASSWORD = /dev|test|local|pass|pw|admin|root|postgres|mysql|mongo|redis|secret|demo/i;
-// a name beside a value that says it is a key: before it, on its line
+// what says a value is a key: a name of one before it on its line, or the value being what a name is set to
 const KEY_NAME = /key|token|secret|bearer|auth|credential|passw/i;
+const SET_TO = /[=:]\s*["'\x60]?$/;
+const asKey = (before: string) => KEY_NAME.test(before) || SET_TO.test(before);
 // a Google key the browser is given on purpose: a Firebase web configuration, a Maps or reCAPTCHA script
 const PUBLIC_GOOGLE = /firebase|authDomain|maps\.googleapis|maps\/api|recaptcha|gtag/i;
 // a web token that opens nothing: expired, or of the role every visitor has
@@ -1330,19 +1332,19 @@ const TOKEN_SHAPES: [string, RegExp, ShapeAlso?][] = [
   ["a private key", SNIFFS.find(([kind]) => kind === "a private key")![1], (m, at) => !madeUp(at.line.slice(at.before.length + m[0].length))],
   ...SNIFFS.filter(([kind]) => kind !== "a private key"),
   ["an AWS secret access key", /aws_?secret_?access_?key["']?\s*[=:]\s*["']?[A-Za-z0-9/+]{40}(?![A-Za-z0-9/+=])/i],
-  ["a Google API key", /(?<![A-Za-z0-9_-])AIza[0-9A-Za-z_-]{30,}/, (_m, at) => KEY_NAME.test(at.before) && !PUBLIC_GOOGLE.test(at.line)],
+  ["a Google API key", /(?<![A-Za-z0-9_-])AIza[0-9A-Za-z_-]{30,}/, (_m, at) => asKey(at.before) && !PUBLIC_GOOGLE.test(at.line)],
   ["a GitLab token", /(?<![A-Za-z0-9_-])gl(?:pat|dt|rt|cbt|ptt|soat)-[A-Za-z0-9_-]{20,}/],
   ["a Slack webhook address", /https:\/\/hooks\.slack\.com\/services\/T[A-Za-z0-9]+\/B[A-Za-z0-9]+\/[A-Za-z0-9]{20,}/],
   ["a Stripe webhook secret", /(?<![A-Za-z0-9_])whsec_[A-Za-z0-9]{24,}/],
   ["an npm token", /(?<![A-Za-z0-9_])npm_[A-Za-z0-9]{30,}/],
   ["a SendGrid key", /(?<![A-Za-z0-9_])SG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-])/],
-  ["an sk- API key", /(?<![A-Za-z0-9_-])sk-(?:[a-z]+-)?(?:[a-z0-9]+-)?([A-Za-z0-9_-]{40,})/, (m, at) => classes(m[1]!.replace(/[-_]/g, "")) >= 3 && KEY_NAME.test(at.before)],
+  ["an sk- API key", /(?<![A-Za-z0-9_-])sk-(?:[a-z]+-)?(?:[a-z0-9]+-)?([A-Za-z0-9_-]{40,})/, (m, at) => classes(m[1]!.replace(/[-_]/g, "")) >= 3 && (asKey(at.before) || /^sk-(proj|ant|svcacct|admin|or)-/.test(m[0]))],
   ["a JSON web token", /(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{16,}/, (m) => !spentWebToken(m[0])],
   [DB_KIND, DB_URL, (m) => m[2]!.length >= 8 && m[2] !== m[1] && !/[$<>{}*%]/.test(m[2]!) && !isPlaceholder(m[2]!) && !(LOOPBACK_HOST.test(m[3]!.toLowerCase()) && (DEV_PASSWORD.test(m[2]!) || m[2]!.toLowerCase().includes(m[1]!.toLowerCase())))],
   ["a Docker access token", /(?<![A-Za-z0-9_])dckr_pat_[A-Za-z0-9_-]{27,}/],
   ["a DigitalOcean token", /(?<![A-Za-z0-9_])do[pors]_v1_[A-Za-z0-9]{40,}/],
   ["an age secret key", /AGE-SECRET-KEY-1[QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L]{50,}/],
-  ["a Telegram bot token", /(?:(?<![0-9A-Za-z])|(?<=\/bot))\d{6,10}:([A-Za-z0-9_-]{30,45})(?![A-Za-z0-9_-])/, (m, at) => classes(m[1]!.replace(/[-_]/g, "")) >= 3 && /telegram|bot[_-]?token|\/bot\d/.test(at.file)],
+  ["a Telegram bot token", /(?:(?<![0-9A-Za-z])|(?<=\/bot))\d{6,10}:([A-Za-z0-9_-]{30,45})(?![A-Za-z0-9_-])/, (m, at) => classes(m[1]!.replace(/[-_]/g, "")) >= 3 && (/telegram|bot[_-]?token|\/bot\d/.test(at.file) || /^\d{8,10}:AA[A-Za-z0-9_-]{33}$/.test(m[0]))],
   ["an Azure storage account key", /AccountKey=[A-Za-z0-9+/]{86,88}={0,2}/],
 ];
 
