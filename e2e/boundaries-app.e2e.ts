@@ -195,7 +195,7 @@ test("nested: a <div> in a <p>, a row without its <tbody> and raw HTML with end 
   const token = /<!--~b\d+\.([0-9a-z]+)-->/.exec(html)![1]!;
   // the part begins with the comment and ends with the script; the raw HTML crossed in the attribute of this render
   expect(html).toContain(`<div id="root"><!--~n.${token}-->`);
-  expect(html).toMatch(/<!--~\/--><script nonce="[0-9a-f]+">\(function\(t,K,m\)\{/);
+  expect(html).toMatch(/<!--~\/\.\w+--><script nonce="[0-9a-f]+">\(function\(t,K,m\)\{/);
   expect(html).toContain(`]],"${token}")</script>`);
   expect(html).toContain(`data-borgo-raw-${token}="&lt;b&gt;bold&lt;/b&gt;&lt;/div&gt;&lt;/section&gt;&lt;i&gt;after the end tags&lt;/i&gt;"`);
   expect(html).not.toContain("<b>bold</b></div></section>");

@@ -119,7 +119,10 @@ const MARGIN = 24;
 //          onto the next element (security review, note 51, A-1; 40 pages text-*, 8 red before)
 //   27/12  5,583 B with elements: +46. The digits a key ends with are walked back by hand, not by /\d+$/, which
 //          costs the square of a key of digits that ends in a letter (security review, note 51, D-1)
-const BUDGET = { opaque: 4064 + MARGIN, elements: 5583 + MARGIN };
+//   27/12  4,080 B and 5,596 B: +16 and +13. The comment that closes a marker is taken only with the render's
+//          token (security review B-1), and the two methods a slot's element answers React with are each set on
+//          their own, a refusal left (E-1: a form with a control named insertBefore)
+const BUDGET = { opaque: 4080 + MARGIN, elements: 5596 + MARGIN };
 
 const dir = mkdtempSync(join(tmpdir(), "borgo-entry-budget-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
