@@ -469,10 +469,12 @@ export function GateBox({ open, children }) {
   const [o, set] = useState(open === true);
   return h("section", { className: "gatebox" }, h("button", { className: "unlock", onClick: () => set(true) }, "unlock"), o ? children : null);
 }
-// turns around what its one child holds, inside that child: React moves the nodes under the child's own element
-export function TurnInside({ children }) {
+// turns around what its one child holds, inside that child: React moves the nodes under the child's own element.
+// "swap" changes the first two only, so that the first is put BEFORE the third (the element's insertBefore);
+// turned around whole, each is put at the end (its appendChild)
+export function TurnInside({ children, swap }) {
   const [turned, turn] = useState(false);
   const child = Children.only(children);
   const list = Children.toArray(child.props.children);
-  return h("section", { "data-v": "turninside" }, h("button", { className: "turn", onClick: () => turn(!turned) }, "turn"), cloneElement(child, null, turned ? list.reverse() : list));
+  return h("section", { "data-v": "turninside" }, h("button", { className: "turn", onClick: () => turn(!turned) }, "turn"), cloneElement(child, null, !turned ? list : swap ? [list[1], list[0], ...list.slice(2)] : list.reverse()));
 }

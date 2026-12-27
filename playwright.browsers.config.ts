@@ -5,8 +5,9 @@ import base from "./playwright.config";
 // WebKit. Not part of the default run: the browsers must be installed, and one run of 1,139 tests is longer than
 // a step should be - in four parts, one browser at a time:
 //   BORGO_E2E_NO_APP=1 bunx playwright test --config=playwright.browsers.config.ts --project=boundaries-firefox --shard=1/4 --workers=4
-// (two of these at once on one machine fail by the dozen, with pages closed and effects late: the runner, not
-// the pages - each of those pages passes alone and in a run of its own)
+// (27/12: one run of everything at once, on a machine busy with other work, was cut at ten minutes with 7
+// failures in Firefox and 91 in WebKit - pages closed, effects late. None is the pages': each passes alone, three
+// times over, and all four parts pass in both browsers, with four workers and with five)
 export default defineConfig({
   ...base,
   projects: [

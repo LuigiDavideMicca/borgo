@@ -1452,22 +1452,25 @@ for (const [place, make] of Object.entries(GUARD_PLACES)) {
   }
 }
 
-// ...AND WHAT IS LEFT OF IT: where the form will not take one of the two methods, React moving a kept child inside
-// that form would move its stand-in without its nodes. It cannot come to that: the name the form refuses is the
-// name React's own call meets the control under, so React fails there on its own, on a plain page as here
+// ...AND WHAT IS LEFT OF IT: a kept child MOVED inside such a form. React moves a node by the method it finds on
+// the parent - form.insertBefore, form.appendChild - so where a control took that name React fails on its own,
+// on a plain page as here, before anything of borgo's is asked; and where the name is another's, the kept child
+// moves with all its nodes. Both moves: put before a sibling ("swap"), and put at the end ("turn")
 for (const name of ["q", "insertBefore", "appendChild"]) {
-  scenarios.push({
-    id: "form-turn-" + name,
-    title: `a form with a kept child and a control named ${name}, whose children are turned around inside it: as under React`,
-    Page: () => h("main", null, h(TurnInside, null, h("form", { action: "/go" }, h("input", { name, defaultValue: "v" }), h(WithId, null, h("u", null, "kept in the form")), h("b", null, "in form"))), h(ClickCard, { name: "later" })),
-    async run({ click, log }) {
-      const form = () => { const f = document.querySelector("form"); return f ? [...f.querySelectorAll("*")].map((e) => e.localName).join(" ") + " | " + f.textContent : "no form"; };
-      log("at first: " + form());
-      await click(".turn");
-      log("turned: " + form());
-      if (document.querySelector(".turn")) await click(".turn");
-      log("turned back: " + form());
-      log("notice: " + (document.querySelector("[data-borgo-error]") ? "yes" : "no"));
-    },
-  });
+  for (const how of ["swap", "turn"]) {
+    scenarios.push({
+      id: `form-${how}-${name}`,
+      title: `a form with a control named ${name} whose kept child is moved inside it (${how === "swap" ? "put before a sibling" : "put at the end"}): as under React`,
+      Page: () => h("main", null, h(TurnInside, { swap: how === "swap" }, h("form", { action: "/go" }, h(WithId, null, h("u", null, "kept in the form")), h("input", { name, defaultValue: "v" }), h("b", null, "in form"))), h(ClickCard, { name: "later" })),
+      async run({ click, log }) {
+        const form = () => { const f = document.querySelector("form"); return f ? [...f.querySelectorAll("*")].map((e) => e.localName).join(" ") + " | " + f.textContent : "no form"; };
+        log("at first: " + form());
+        await click(".turn");
+        log("moved: " + form());
+        if (document.querySelector(".turn")) await click(".turn");
+        log("moved back: " + form());
+        log("notice: " + (document.querySelector("[data-borgo-error]") ? "yes" : "no"));
+      },
+    });
+  }
 }

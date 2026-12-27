@@ -52,7 +52,7 @@ async function visit(page: Page, id: string, r: "react" | "borgo", env: string, 
 }
 
 test("the comparison pages were read", () => {
-  expect(PAGES.length).toBe(283);
+  expect(PAGES.length).toBe(286);
 });
 
 // The ids themselves, printed: what the server wrote on the element and what useId gave in the browser, for a
@@ -131,6 +131,7 @@ for (const [env, via] of [["production", "engine"], ["development", "engine"], [
       // and in development its words for the nesting; borgo's one line, in development, with the same words)
       const moved = one.id.startsWith("nest-") || one.id === "raw-unbalanced" || one.id === "closer-hoisted-closer" || one.id === "closer-hoisted-closers";
       const kept = "-- hydrated, the server's nodes are kept: ";
+      if (process.env.BOUNDARY_TOLD) console.log(`LOG ${one.id} ${env} ${via}:\n  borgo: ${borgo.log.join("\n  borgo: ")}\n  react: ${react.log.join("\n  react: ")}\n  said: ${borgo.said.join(" | ").slice(0, 300)}\n  react said: ${react.said.join(" | ").slice(0, 300)}`);
       if (moved) {
         expect(react.log[0]).toBe(kept + "false");
         expect(borgo.log[0]).toBe(kept + "true");
