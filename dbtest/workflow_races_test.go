@@ -503,7 +503,13 @@ func TestALongCascadeDoesNotHoldUpTheQueue(t *testing.T) {
 				time.Sleep(5 * time.Millisecond)
 			}
 		}
-		eventually(t, "the chain is cancelled to its end", func() bool { return count(db, "state = 'dead'") == n-1 })
+		// how long the whole chain takes is not what is held to: under the race
+		// detector on postgres it is some ten milliseconds a job
+		for deadline := time.Now().Add(90 * time.Second); count(db, "state = 'dead'") != n-1; time.Sleep(50 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("the chain is not cancelled to its end in ninety seconds: %d dead of %d", count(db, "state = 'dead'"), n-1)
+			}
+		}
 		if w := count(db, "waiting = 1"); w != 0 {
 			t.Fatalf("%d left waiting", w)
 		}
