@@ -1098,6 +1098,13 @@ export function describer(table: WeakMap<object, BoundaryRef>, React: DescriberR
       const w: unknown[] = [type, key, crossed.wire ?? 0, [2, k]];
       const s = sidecar(children);
       if (s !== undefined) w.push(s);
+      // BUILT OR KEPT. The browser builds a server child as elements only where what is written here is a complete
+      // description of it: the nodes say all (nothing written), or the rest stands beside the slot. Wherever it
+      // is not - 0: a server component the renderer renders, a Suspense, a provider stands in it - the child is a
+      // kept slot: markup React places and never reads, lossless when drawn. The renderer is told which (b), and
+      // draws a boundary inside a built slot where it stands and one inside a kept slot from the slot's heap
+      const held = (standsFor as { props?: { s?: { b?: boolean } } } | null)?.props?.s;
+      if (s !== 0 && held !== null && typeof held === "object") held.b = true;
       if (!looking) return { w, l: h(type, { ...rest, ...keyed }, standsFor) };
       looking.lazy = true;
       let looked: Described | undefined;

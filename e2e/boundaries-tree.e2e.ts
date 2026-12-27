@@ -52,8 +52,21 @@ async function visit(page: Page, id: string, r: "react" | "borgo", env: string, 
 }
 
 test("the comparison pages were read", () => {
-  expect(PAGES.length).toBe(146);
+  expect(PAGES.length).toBe(147);
 });
+
+// The ids themselves, printed: what the server wrote on the element and what useId gave in the browser, for a
+// client component in each kind of place among server children - inside a kept slot (what a waiting server
+// component drew, a form in it, a Suspense in a child), inside a built child, and directly among the children
+for (const via of ["engine", "react"] as const) {
+  test(`kept-ids, the ids side by side (${via === "react" ? "the document by react-dom/server" : "borgo's renderer"})`, async ({ page }) => {
+    await visit(page, "kept-ids", "borgo", "development", via);
+    const pairs = await page.evaluate(() => [...document.querySelectorAll("[data-id]")].map((el) => `${el.getAttribute("data-id")}: server ${el.id} / hook ${(window as unknown as { __IDS: Record<string, string> }).__IDS[el.getAttribute("data-id")!]}`));
+    console.log(`IDS ${via}\n  ` + pairs.join("\n  "));
+    expect(pairs.length).toBe(5);
+    for (const pair of pairs) expect(pair).toMatch(/^\w+: server (\S+) \/ hook \1$/);
+  });
+}
 
 // via: who writes the document of the page under borgo - its own renderer ("engine"; a page it does not take, one
 // with a part still waited for after the first, is react-dom/server's as in server.ts), or react-dom/server for
@@ -103,7 +116,7 @@ for (const [env, via] of [["production", "engine"], ["development", "engine"], [
       //   slot (drew-form-redraw, as above); and what a Suspense inside a child holds is not in the page at all
       //   after hydration (suspense-in-child-redraw).
       const eager = process.env.BOUNDARY_EAGER === "1";
-      if (!process.env.BOUNDARY_NO_EXPECT) test.fail(one.id === "drew-attrs-read" || (eager && (one.id === "drew-attrs-redraw" || one.id === "suspense-in-child-redraw")), "what a server component drew, or a Suspense holds, has nothing written beside its slot");
+      if (!process.env.BOUNDARY_NO_EXPECT) test.fail(one.id === "drew-attrs-read" || false, "what a server component drew, or a Suspense holds, has nothing written beside its slot: read, it is a kept slot");
       // MOVED: the pages whose markup a parser does not leave as it was written. Plain React cannot hydrate them
       // (it says so and draws the page anew), so there is nothing of React's to be equal to: what is asked is that
       // borgo's late read hands the component nothing misplaced

@@ -196,7 +196,7 @@ export function treeIdOf(path: readonly number[]): string {
 }
 
 type Layers = ReturnType<typeof boundaryLayers>;
-type Slot = { k: number; node: unknown; g: boolean; r: boolean };
+type Slot = { k: number; node: unknown; g: boolean; r: boolean; b?: boolean };
 // a Suspense a server component wrote: its number, the number of the slot that is what it holds, its fallback,
 // whether a boundary stands in it, the one around it, and the contexts' values at its place
 type Region = { n: number; k: number; fallback: unknown; has: boolean; up: Region | null; cs: unknown[] | null; vs: unknown[] };
@@ -270,7 +270,9 @@ export function reactBoundaries(
     s.r = true;
     // (the browser's Slot is the second of two where this is the second of three: the same step. From here the
     // steps are counted anew, and the ones since the root are not known: a client component's own are between)
-    if (EAGER) return around("s" + s.k, h(At, { value: INSIDE }, rewrite(s.node, INSIDE, INSIDE)));
+    // (built: the browser makes elements of these children, and what stands among them is where it stands. Kept:
+    // the slot's own two, as ever - boundaries.ts, BUILT OR KEPT)
+    if (EAGER && s.b) return around("s" + s.k, h(At, { value: INSIDE }, rewrite(s.node, INSIDE, INSIDE)));
     return h(React.Fragment, null, mark("s" + s.k + token), h(At, { value: APART }, rewrite(s.node, APART, APART)), mark("/" + token));
   }
   // Whether a component is being rendered by react-dom/server right now: a hook that keeps nothing answers

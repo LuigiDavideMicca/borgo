@@ -1263,7 +1263,9 @@ function renderSlot(sl, ends) {
   setTree(pId, pOv, 2, 1);
   holdId = treeId; holdOv = treeOverflow;
   treeId = pId; treeOverflow = pOv;
-  layer = 1; idScope = null; inSlot = true;
+  // (inSlot 2: among children the browser builds as elements - the framework said so of this slot, `b`. 1: in a slot
+  // that is kept, markup React places and never reads, a boundary is drawn by the slot from its heap, as ever)
+  layer = 1; idScope = null; inSlot = SEPARATE && sl.b === true ? 2 : 1;
   try {
     renderNode(sl.node);
   } finally {
@@ -1296,7 +1298,7 @@ function renderBound(type, r, slots) {
   layer = 2; idScope = "bR_"; lastText = false;
   // (among the server children of another client component it is drawn where it stands, a child of the elements
   // around it: its place is the one it has here, as in one React tree)
-  if (!inSlot || !SEPARATE) intoHeap(r.n);
+  if (inSlot !== 2) intoHeap(r.n);
   try {
     renderNode(React.createElement(type, r.props));
   } finally {
@@ -1330,7 +1332,7 @@ function renderUndrawn(slots, type) {
     sent = true;
     out += "<!--~l" + sl.k + sl.t + "--><template>"; lastText = false; rowSlot = -1;
     const pIn = inSlot;
-    inSlot = true;
+    inSlot = SEPARATE && sl.b === true ? 2 : 1;
     try { renderNode(sl.node); } finally { inSlot = pIn; }
     out += "</template>"; lastText = false;
   }
@@ -1932,7 +1934,7 @@ function renderSpecial(info, type, props) {
       s += ">";
       break;
     case T_TITLE: {
-      if ((layer !== 1 || (inSlot && SEPARATE)) && !req.inHead && !(fmt.mode === 4 || fmt.scope & 1 || props.itemProp != null)) unsupported("hoisted <title>");
+      if ((layer !== 1 || inSlot === 2) && !req.inHead && !(fmt.mode === 4 || fmt.scope & 1 || props.itemProp != null)) unsupported("hoisted <title>");
       for (const key in props) {
         if (!hasOwn.call(props, key)) continue;
         const v = props[key];
@@ -1951,7 +1953,7 @@ function renderSpecial(info, type, props) {
     }
     case T_LINK: {
       const rel = props.rel, href = props.href;
-      if ((layer !== 1 || (inSlot && SEPARATE)) && !req.inHead && !(fmt.mode === 4 || fmt.scope & 1 || props.itemProp != null || typeof rel !== "string" || typeof href !== "string" || href === ""))
+      if ((layer !== 1 || inSlot === 2) && !req.inHead && !(fmt.mode === 4 || fmt.scope & 1 || props.itemProp != null || typeof rel !== "string" || typeof href !== "string" || href === ""))
         unsupported("hoistable <link>");
       for (const key in props) {
         if (!hasOwn.call(props, key)) continue;
@@ -1967,7 +1969,7 @@ function renderSpecial(info, type, props) {
     }
     case T_SCRIPT: {
       const a = props.async;
- if ((layer !== 1 || (inSlot && SEPARATE)) && !req.inHead && !(typeof props.src !== "string" || !props.src || !a || typeof a === "function" || typeof a === "symbol" || props.onLoad || props.onError || fmt.mode === 4 || fmt.scope & 1 || props.itemProp != null))
+ if ((layer !== 1 || inSlot === 2) && !req.inHead && !(typeof props.src !== "string" || !props.src || !a || typeof a === "function" || typeof a === "symbol" || props.onLoad || props.onError || fmt.mode === 4 || fmt.scope & 1 || props.itemProp != null))
         unsupported("hoistable async <script>");
       for (const key in props) {
         if (!hasOwn.call(props, key)) continue;
@@ -1986,7 +1988,7 @@ function renderSpecial(info, type, props) {
     }
     case T_STYLE: {
       const precedence = props.precedence, href = props.href;
-      if ((layer !== 1 || (inSlot && SEPARATE)) && !req.inHead && !(fmt.mode === 4 || fmt.scope & 1 || props.itemProp != null || typeof precedence !== "string" || typeof href !== "string" || href === ""))
+      if ((layer !== 1 || inSlot === 2) && !req.inHead && !(fmt.mode === 4 || fmt.scope & 1 || props.itemProp != null || typeof precedence !== "string" || typeof href !== "string" || href === ""))
         unsupported("hoistable <style>");
       for (const key in props) {
         if (!hasOwn.call(props, key)) continue;
@@ -2006,7 +2008,7 @@ function renderSpecial(info, type, props) {
       return;
     }
     case T_META:
-      if ((layer !== 1 || (inSlot && SEPARATE)) && !req.inHead && !(fmt.mode === 4 || fmt.scope & 1 || props.itemProp != null)) unsupported("hoisted <meta>");
+      if ((layer !== 1 || inSlot === 2) && !req.inHead && !(fmt.mode === 4 || fmt.scope & 1 || props.itemProp != null)) unsupported("hoisted <meta>");
       for (const key in props) {
         if (!hasOwn.call(props, key)) continue;
         const v = props[key];
@@ -2270,7 +2272,7 @@ function runTask(r, task) {
   treeOverflow = task.treeOverflow;
   layer = task.layer;
   idScope = task.idScope;
-  inSlot = task.inSlot === true; allOf = null;
+  inSlot = task.inSlot || false; allOf = null;
   holdId = task.holdId; holdOv = task.holdOv;
   curBoundary = b;
   pendingThenState = task.ts;

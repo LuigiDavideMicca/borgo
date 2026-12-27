@@ -674,11 +674,10 @@ export const scenarios = [
     title: "a server component that waits, among the children of a client component: one child, drawn where it stands",
     Server: () => h("main", null, h(Census, null, h("b", { key: "a" }, "a"), h(Late, { key: "l", ms: 30 }, h("p", { className: "late" }, h("u", null, "late"))), "text", h(Late, { ms: 5 }, h(Counter, { name: "L" }))), h(Driver, { kind: "plain", targets: ["L"] })),
     // (what a client component is given of a server component is what that one DREW, under its key: the rule of
-    // React's server components. Under BOUNDARY_EAGER the same tree with each `Late` replaced by what it draws)
+    // React's server components - where the server wrote what it drew. Until it does, the component is given what
+    // stands for it: a kept slot, as plain React gives it the component's own element)
     Page: () =>
-      process.env.BOUNDARY_EAGER === "1"
-        ? h("main", null, h(Census, null, h("b", { key: "a" }, "a"), h("p", { key: "l", className: "late" }, h("u", null, "late")), "text", h(Counter, { name: "L" })), h(Driver, { kind: "plain", targets: ["L"] }))
-        : h("main", null, h(Census, null, h("b", { key: "a" }, "a"), h(Stands, { key: "l" }, h("p", { className: "late" }, h("u", null, "late"))), "text", h(Stands, null, h(Counter, { name: "L" }))), h(Driver, { kind: "plain", targets: ["L"] })),
+        h("main", null, h(Census, null, h("b", { key: "a" }, "a"), h(Stands, { key: "l" }, h("p", { className: "late" }, h("u", null, "late"))), "text", h(Stands, null, h(Counter, { name: "L" }))), h(Driver, { kind: "plain", targets: ["L"] })),
     async run({ click, log }) {
       await click(".go");
       log("end [" + snap() + "] " + document.querySelectorAll("[data-v=census] > p.late > u").length + " late");
@@ -941,6 +940,17 @@ scenarios.push(
       await click(".toggle");
       await click(".go");
       log("drawn again [" + snap() + "] " + attrs("form.f") + " " + attrs("input.q"));
+    },
+  },
+  {
+    id: "kept-ids",
+    title: "useId in client components inside kept slots - what a waiting server component drew, a form, a Suspense in a child - and beside one in a built child",
+    Server: () => h("main", null, h(Toggle, null, h(Late, { ms: 5 }, h("form", { className: "f" }, h(IdBox, { name: "inform" }), h("p", null, h(IdBox, { name: "deeper" })))), h("div", null, h(Suspense, { fallback: h("i", null, "wait") }, h(IdBox, { name: "insuspense" }))), h("p", null, h(IdBox, { name: "built" }), " text"), h(IdBox, { name: "direct" }))),
+    Page: () => h("main", null, h(Toggle, null, h("form", { className: "f" }, h(IdBox, { name: "inform" }), h("p", null, h(IdBox, { name: "deeper" }))), h("div", null, h(Suspense, { fallback: h("i", null, "wait") }, h(IdBox, { name: "insuspense" }))), h("p", null, h(IdBox, { name: "built" }), " text"), h(IdBox, { name: "direct" }))),
+    async run({ log }) {
+      const names = ["inform", "deeper", "insuspense", "built", "direct"];
+      for (const name of names) log(`${name}: the hook's value is the id the server wrote: ${document.querySelector(`[data-id="${name}"]`).id === ids[name]}`);
+      log("the hook's values are unique: " + (new Set(Object.values(ids)).size === names.length));
     },
   },
   {

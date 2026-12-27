@@ -899,3 +899,32 @@ test("the entry a build writes renders the page in the boundary of a hydrated pa
   expect(boundaryEntrySource({ modules: [], borgo: true }, "export function boot() {}", (f) => f, { stopped: "/x/router.ts", devReport: "/x/dev-report.ts" })).toContain("boot([], wrapBoundary, makeRouteBoundary, (e, i) => void (reportClientError(e, i), window.__BORGO_DEV__ && reportBoundaryError(e, i)));");
   expect(boundaryEntrySource({ modules: [], borgo: true }, "export function boot() {}", (f) => f)).not.toContain("reportClientError");
 });
+
+// BUILT OR KEPT (boundaries.ts): the browser makes elements of a server child only where what the server wrote of
+// it is complete. The renderer is told of each slot (b), and draws a boundary inside a built one where it stands
+test("a slot is built in the browser only where what is written of it is complete - its nodes say all, or the rest stands beside it; what a server component the renderer renders drew, and a child that holds a Suspense, is kept", async () => {
+  const { describer } = await import("../src/boundaries");
+  const h = React.createElement;
+  const slots: { k: number; b?: boolean; r: boolean }[] = [];
+  const SlotOut = () => null;
+  const slot = (node: unknown): [number, unknown] => {
+    const s = { k: slots.length, node, r: false };
+    slots.push(s);
+    return [s.k, h(SlotOut, { s } as never)];
+  };
+  const written = describer(new WeakMap(), React as never, 1);
+  const Waits = async () => null;
+  const wires = [
+    // its nodes say all of it: nothing is written beside the slot
+    h("div", null, h("b", null, "x"), " text"),
+    // a link's href is no attribute a node gives back: it stands beside the slot
+    h("div", null, h("a", { href: "/x", style: { color: "red" } }, "x")),
+    // a Suspense in it: nothing can be written of what it holds
+    h("div", null, h(React.Suspense, { fallback: "w" }, h("a", { href: "/s" }, "s"))),
+    // a server component the renderer renders, in a child and as the child
+    h("div", null, h(Waits)),
+    h(Waits),
+  ].map((node) => JSON.stringify(written(node, slot as never).w));
+  expect(wires).toEqual(['["div",0,0,[2,0]]', '["div",0,0,[2,1],[["a",0,{"href":"/x","style":{"color":"red"}},[9]]]]', '["div",0,0,[2,2],0]', '["div",0,0,[2,3],0]', "[2,4]"]);
+  expect(slots.map((s) => s.b === true)).toEqual([true, true, false, false, false]);
+});

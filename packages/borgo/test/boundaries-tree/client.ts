@@ -156,6 +156,8 @@ export function IdBox({ name }) {
   const id = useId();
   useEffect(() => {
     ids[name] = id;
+    // (for a test that prints both: what the hook gave, beside the id the element has)
+    (window.__IDS ||= {})[name] = id;
     L(`id ${name}: the hook's value is an element's id: ${document.getElementById(id) !== null}`);
   }, []);
   return h("span", { id, "data-id": name }, name);
