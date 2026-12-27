@@ -45,11 +45,11 @@ export const AUDIT_CHECKS: Record<string, { severity: Severity | "as the tool sa
   "config/trusted-proxies-wide": { severity: "medium", what: "BORGO_TRUSTED_PROXIES trusts a range of more than 65,536 addresses in IPv4 (wider than /16), or more than 65,536 networks in IPv6 (wider than /48)" },
   "config/trusted-proxies-private": { severity: "low", what: "BORGO_TRUSTED_PROXIES trusts every private address" },
   "config/compose-port-public": { severity: "low", what: "the compose file publishes the app's port on every interface" },
-  "secrets/client-bundle-value": { severity: "high", what: "the value of a server variable is in a file of public/assets" },
+  "secrets/client-bundle-value": { severity: "high", what: "the value of a server variable is in a file of public/" },
   "secrets/env-tracked": { severity: "high", what: "an environment file is tracked by git" },
   "secrets/file-tracked": { severity: "high", what: "a file that holds keys or sign-ins by its name is tracked by git" },
   "secrets/token-in-file": { severity: "high", what: "a tracked file holds a private key or a token of a known shape" },
-  "secrets/client-bundle-name": { severity: "medium", what: "the name of a secret variable is in a file of public/assets" },
+  "secrets/client-bundle-name": { severity: "medium", what: "the name of a secret variable is in a file of public/assets or public/" },
   "secrets/named-value": { severity: "medium", what: "a tracked configuration file gives a variable named as a secret a literal value" },
   "secrets/env-not-ignored": { severity: "medium", what: "an environment file is neither tracked nor ignored by git" },
   "csp/script-unrestricted": { severity: "high", what: "BORGO_CSP has neither script-src nor default-src" },
@@ -93,7 +93,8 @@ export type Finding = {
   // an acceptance is written for this id in this file, and not for this finding: it is new, or what was accepted changed
   changed?: true;
 };
-export type NotChecked = { group: AuditGroup; what: string; why: string };
+// standing: a limit of the check itself, the same in every run that does the group - not something this app is missing
+export type NotChecked = { group: AuditGroup; what: string; why: string; standing?: true };
 
 export type AuditEnv = {
   root: string;
@@ -116,6 +117,8 @@ export type AuditEnv = {
   today: () => string;
   // whether a path of the app is a link, which is not followed out of it
   isLink?: (path: string) => boolean;
+  // the names of the files of one folder of the app, and not of the ones below it
+  listDir?: (dir: string) => string[];
   // milliseconds, for the bound on how long the tracked files are read
   now?: () => number;
 };
@@ -129,10 +132,40 @@ const SNIFFED = 1024 * 1024;
 const TRACKED_MS = 20_000;
 const HITS_PER_FILE = 5;
 
+// Text written two bytes a character, which an editor of Windows saves and a
+// search for ASCII never finds: "le" or "be", by its mark or, with none, by
+// the zero in every other place
+function utf16Kind(bytes: Uint8Array): "le" | "be" | null {
+  if (bytes.length >= 2 && bytes[0] === 0xff && bytes[1] === 0xfe) return "le";
+  if (bytes.length >= 2 && bytes[0] === 0xfe && bytes[1] === 0xff) return "be";
+  const n = Math.min(bytes.length, 512) & ~1;
+  if (n < 8) return null;
+  let even = 0;
+  let odd = 0;
+  for (let i = 0; i < n; i++) if (bytes[i] === 0) i % 2 ? odd++ : even++;
+  if (odd >= n * 0.4 && even === 0) return "le";
+  if (even >= n * 0.4 && odd === 0) return "be";
+  return null;
+}
+
+/** The text of a file: UTF-8, with or without its mark, or UTF-16 of either order. */
+export function decodeText(bytes: Uint8Array): string {
+  const buffer = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.length);
+  const kind = utf16Kind(buffer);
+  if (kind !== null) {
+    const body = Buffer.from(buffer.subarray(0, buffer.length & ~1));
+    const text = (kind === "be" ? body.swap16() : body).toString("utf16le");
+    return text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
+  }
+  const text = buffer.toString("utf8");
+  return text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
+}
+
 export const realAuditEnv = (root: string = process.cwd()): AuditEnv => {
   const inside = (path: string) => (isAbsolute(path) ? path : containedPath(root, path));
   // git is started only in a work tree found by reading, and then with every
   // setting that names a program off and an environment of allowed names
+  let trackedFiles: string[] | null | undefined;
   let tree: ReturnType<typeof gitWorkTree> | undefined;
   const workTree = () => (tree === undefined ? (tree = gitWorkTree(root)) : tree);
   const git = (args: string[]): { code: number; out: string } | null => {
@@ -147,7 +180,7 @@ export const realAuditEnv = (root: string = process.cwd()): AuditEnv => {
       try {
         const stat = statSync(full);
         if (!stat.isFile() || stat.size > MAX_ASSET) return null;
-        return readFileSync(full, "utf8");
+        return decodeText(readFileSync(full));
       } catch {
         return null;
       }
@@ -193,11 +226,21 @@ export const realAuditEnv = (root: string = process.cwd()): AuditEnv => {
       walk(full, "");
       return out;
     },
+    listDir: (dir) => {
+      const full = inside(dir);
+      if (full === null) return [];
+      try {
+        return readdirSync(full, { withFileTypes: true }).filter((entry) => entry.isFile()).map((entry) => entry.name).sort();
+      } catch {
+        return [];
+      }
+    },
     git: {
       tracked: () => {
+        if (trackedFiles !== undefined) return trackedFiles;
         const answer = git(["ls-files", "-z"]);
-        if (!answer || answer.code !== 0) return null;
-        return answer.out.split("\0").filter(Boolean);
+        if (!answer || answer.code !== 0) return (trackedFiles = null);
+        return (trackedFiles = answer.out.split("\0").filter(Boolean));
       },
       ignored: (paths) => {
         if (!paths.length) return [];
@@ -296,7 +339,11 @@ export function parseEnvFile(text: string): EnvVars {
 
 const PRODUCTION_ENV_FILES = [".env", ".env.production", ".env.local", ".env.production.local"];
 const OTHER_ENV_FILES = [".env.development", ".env.development.local", ".env.test", ".env.test.local"];
-const COMPOSE_FILES = ["docker-compose.yml", "docker-compose.yaml", "compose.yml", "compose.yaml"];
+const COMPOSE_NAME = /^(docker-)?compose(\.[A-Za-z0-9_-]+)*\.ya?ml$/i;
+// a file named for development or tests is not what a production server is started from
+const NOT_PRODUCTION = /(^|[._-])(dev|development|devel|local|test|tests|testing|e2e|ci|example|sample)([._-]|$)/i;
+// without a listing of the folder: the names compose reads by itself, and the usual ones of a deploy
+const COMPOSE_GUESSES = ["docker-compose", "compose"].flatMap((base) => ["", ".override", ".prod", ".production", ".staging", ".deploy", ".live"].flatMap((mid) => [`${base}${mid}.yml`, `${base}${mid}.yaml`]));
 
 type Dict = Record<string, unknown>;
 const dict = (v: unknown): Dict | null => (v !== null && typeof v === "object" && !Array.isArray(v) ? (v as Dict) : null);
@@ -402,34 +449,204 @@ const MAX_COMPOSE_FILES = 16;
 type Compose = { file: string; text: string };
 
 // `${NAME}`, `${NAME:-default}` and `$NAME`, as compose and bun's .env read them
-const REFERENCE = /\$\$|\$\{([A-Za-z_][A-Za-z0-9_]*)(?:(:?[-?+])([^}]*))?\}|\$([A-Za-z_][A-Za-z0-9_]*)/g;
-
 // A value with the variables it names written in, from what the files say.
 // unresolved: the names no file sets - the host's to give, and unknown here
 export function expandReferences(value: string, lookup: (name: string) => string | undefined, depth = 0): { value: string; unresolved: string[] } {
   const unresolved: string[] = [];
-  const out = value.replace(REFERENCE, (whole, braced: string | undefined, op: string | undefined, word: string | undefined, bare: string | undefined) => {
-    if (whole === "$$") return "$";
-    const name = braced ?? bare!;
+  const NAME = /^[A-Za-z_][A-Za-z0-9_]*/;
+  let out = "";
+  for (let i = 0; i < value.length; ) {
+    if (value[i] !== "$") {
+      out += value[i++];
+      continue;
+    }
+    if (value[i + 1] === "$") {
+      out += "$";
+      i += 2;
+      continue;
+    }
+    let name: string | undefined;
+    let op: string | undefined;
+    let word: string | undefined;
+    let end = i;
+    if (value[i + 1] === "{") {
+      const m = NAME.exec(value.slice(i + 2));
+      let j = i + 2 + (m ? m[0].length : 0);
+      const o = /^:?[-?+]/.exec(value.slice(j, j + 2));
+      if (m && value[j] === "}") {
+        name = m[0];
+        end = j + 1;
+      } else if (m && o) {
+        j += o[0].length;
+        const start = j;
+        // the word runs to the brace that closes this reference: one inside it has its own
+        for (let open = 1; j < value.length; j++) {
+          if (value[j] === "$" && value[j + 1] === "{") {
+            open++;
+            j++;
+          } else if (value[j] === "}" && --open === 0) break;
+        }
+        if (j < value.length) {
+          name = m[0];
+          op = o[0];
+          word = value.slice(start, j);
+          end = j + 1;
+        }
+      }
+    } else {
+      const m = NAME.exec(value.slice(i + 1));
+      if (m) {
+        name = m[0];
+        end = i + 1 + m[0].length;
+      }
+    }
+    if (name === undefined) {
+      out += value[i++];
+      continue;
+    }
+    const whole = value.slice(i, end);
+    i = end;
     const found = depth < 4 ? lookup(name) : undefined;
     if (op === ":-" || op === "-") {
       // set nowhere here: the default is what a host that sets nothing runs on
-      if (found !== undefined && (op === "-" || found !== "")) return expandInner(found);
-      return expandInner(word ?? "");
-    }
-    // ${NAME:?message}: the value where it is set; ${NAME:+other} is not read
-    if (found === undefined || (op !== undefined && !op.endsWith("?"))) {
+      out += found !== undefined && (op === "-" || found !== "") ? expandInner(found) : expandInner(word ?? "");
+    } else if (found === undefined || (op !== undefined && !op.endsWith("?"))) {
+      // ${NAME:?message}: the value where it is set; ${NAME:+other} is not read
       unresolved.push(name);
-      return whole;
-    }
-    return expandInner(found);
-  });
+      out += whole;
+    } else out += expandInner(found);
+  }
   function expandInner(text: string): string {
     const inner = expandReferences(text, lookup, depth + 1);
     unresolved.push(...inner.unresolved);
     return inner.value;
   }
   return { value: out, unresolved };
+}
+
+// NAME=value written inside a command: a CMD, a compose command:, a start script, a unit's Environment=
+function assignments(text: string, firstLine: number, into: EnvVars, unreadable: Set<string>): void {
+  const lines = text.split(/\r?\n/);
+  for (let i = 0; i < lines.length; i++) {
+    if (/^\s*#/.test(lines[i]!) || lines[i]!.length > 4000) continue;
+    for (const m of lines[i]!.matchAll(/(?<![A-Za-z0-9_$])([A-Z][A-Z0-9_]*)=("[^"]*"|'[^']*'|[^\s"',\]]*)/g)) {
+      if (!WATCHED.includes(m[1]!)) continue;
+      const quoted = /^["']/.test(m[2]!);
+      const value = quoted ? m[2]!.slice(1, -1) : m[2]!;
+      // a value a program writes when the script runs is not one a file says
+      if (value.includes("$(") || value.includes("\x60")) unreadable.add(m[1]!);
+      else into.set(m[1]!, { value, line: firstLine + i, ...(m[2]![0] === "'" ? { literal: true } : {}) });
+    }
+  }
+}
+
+const INLINE_FILE = /(^|\/)(Dockerfile[^/]*|Containerfile[^/]*|Procfile|[^/]+\.service|(start|run|entrypoint|docker-entrypoint|deploy|serve|launch|boot)[^/]*\.sh)$/i;
+const MAX_INLINE = 300;
+
+/**
+ * The environment a server is started with, where it is written somewhere
+ * else than an environment file: the ENV and ARG of a Dockerfile, its CMD and
+ * ENTRYPOINT, the command: of a compose service, the start script of
+ * package.json, and - among the files git tracks - systemd units, start
+ * scripts, a Procfile and kubernetes manifests. Only the plain NAME=value
+ * forms are read; a watched name written another way is said by file.
+ */
+function inlineSources(env: AuditEnv, composes: Compose[], notChecked: NotChecked[]): Source[] {
+  const out: Source[] = [];
+  const add = (file: string, vars: EnvVars, text: string, unreadable = new Set<string>()) => {
+    if (vars.size) out.push({ file: safe(file), vars, production: true, unit: `inline:${file}` });
+    const silent = WATCHED.filter((name) => !vars.has(name) && (unreadable.has(name) || new RegExp(`(?<![A-Za-z0-9_])${name}(?![A-Za-z0-9_])`).test(text)));
+    if (silent.length) notChecked.push({ group: "config", what: `${silent.join(", ")} in ${safe(file)}`, why: "named there in a form this does not read as NAME=value - a value another program gives, a reference to a secret store, a line of code: what the server is given is not checked" });
+  };
+  const candidates = new Set<string>((env.listDir?.("") ?? ["Dockerfile", "Procfile"]).filter((name) => INLINE_FILE.test(name)));
+  const tracked = env.git.tracked() ?? [];
+  const manifests: string[] = [];
+  for (const raw of tracked.slice(0, MAX_TRACKED)) {
+    const path = raw.replaceAll("\\", "/");
+    if (NOT_PRODUCTION.test(path) || /(^|\/)(node_modules|docs?|examples?|test|tests|fixtures|vendor)\//i.test(path)) continue;
+    if (INLINE_FILE.test(path)) candidates.add(path);
+    else if (/\.ya?ml$/i.test(path) && !COMPOSE_NAME.test(path.split("/").pop()!) && manifests.length < MAX_INLINE) manifests.push(path);
+  }
+  for (const file of [...candidates].filter((name) => !NOT_PRODUCTION.test(name)).slice(0, MAX_INLINE)) {
+    if (env.isLink?.(file)) continue;
+    const text = env.readFile(file);
+    if (text === null || text.length > MAX_TEXT) continue;
+    const vars: EnvVars = new Map();
+    const unreadable = new Set<string>();
+    if (/(^|\/)(Dockerfile|Containerfile)/i.test(file)) {
+      // ARG gives a default a later ENV may carry; ENV is what the container runs with
+      const args = new Map<string, string>();
+      const lines = text.split(/\r?\n/);
+      for (let i = 0; i < lines.length && i < 4000; i++) {
+        let line = lines[i]!;
+        const first = i;
+        while (/\\\s*$/.test(line) && i + 1 < lines.length) line = line.replace(/\\\s*$/, " ") + lines[++i]!;
+        const m = /^\s*(ENV|ARG|CMD|ENTRYPOINT)\s+(.*)$/i.exec(line);
+        if (!m) continue;
+        const word = m[1]!.toUpperCase();
+        if (word === "CMD" || word === "ENTRYPOINT") {
+          assignments(m[2]!, first + 1, vars, unreadable);
+          continue;
+        }
+        const pairs = [...m[2]!.matchAll(/([A-Za-z_][A-Za-z0-9_]*)=("[^"]*"|'[^']*'|\S*)/g)].map((p) => [p[1]!, p[2]!.replace(/^(["'])(.*)\1$/, "$2")] as [string, string]);
+        // ENV NAME value: the form with a space, one name a line
+        const spaced = /^([A-Za-z_][A-Za-z0-9_]*)\s+(.+)$/.exec(m[2]!.trim());
+        if (!pairs.length && spaced && !spaced[1]!.includes("=")) pairs.push([spaced[1]!, spaced[2]!.trim().replace(/^(["'])(.*)\1$/, "$2")]);
+        for (const [name, written] of pairs) {
+          const value = expandReferences(written, (n) => vars.get(n)?.value ?? args.get(n)).value;
+          if (word === "ARG") args.set(name, value);
+          if (WATCHED.includes(name)) vars.set(name, { value, line: first + 1 });
+        }
+      }
+    } else assignments(text, 1, vars, unreadable);
+    add(file, vars, text, unreadable);
+  }
+  // the start script of package.json: what `bun start` runs on the server
+  try {
+    const pkgText = env.readFile("package.json");
+    const scripts = dict(dict(JSON.parse(pkgText ?? "null"))?.scripts) ?? {};
+    const vars: EnvVars = new Map();
+    const unreadable = new Set<string>();
+    let said = "";
+    for (const name of ["start", "start:prod", "start:production", "prod", "production", "serve"]) {
+      if (typeof scripts[name] !== "string") continue;
+      said += `${scripts[name]}\n`;
+      const line = (pkgText ?? "").split(/\r?\n/).findIndex((l) => l.includes(`"${name}"`)) + 1;
+      assignments(scripts[name] as string, line || 1, vars, unreadable);
+    }
+    for (const v of vars.values()) v.line = v.line || 1;
+    add("package.json", vars, said, unreadable);
+  } catch {}
+  // command: and entrypoint: of a compose service
+  for (const { file, text } of composes) {
+    const doc = composeDoc(text);
+    const lines = text.split(/\r?\n/);
+    for (const [service, raw] of Object.entries(dict(doc?.services) ?? {})) {
+      const s = dict(raw);
+      if (!s) continue;
+      const vars: EnvVars = new Map();
+      const unreadable = new Set<string>();
+      const said = [...list(s.command), ...list(s.entrypoint)].filter((part) => typeof part === "string" || typeof part === "number").join(" ");
+      assignments(said, 1, vars, unreadable);
+      for (const [name, v] of vars) v.line = lineAfter(lines, 0, (l) => l.includes(`${name}=`)) || 1;
+      if (vars.size) out.push({ file, vars, production: true, unit: `${file}#${service}` });
+      if (unreadable.size) notChecked.push({ group: "config", what: `${[...unreadable].join(", ")} in the command of ${safe(file)}`, why: "given by a program when the command runs: what the server is given is not checked" });
+    }
+  }
+  // kubernetes: - name: X / value: Y, in a file that says apiVersion and kind
+  for (const file of manifests) {
+    if (env.isLink?.(file)) continue;
+    const text = env.readFile(file);
+    if (text === null || text.length > MAX_TEXT || !/^apiVersion:/m.test(text) || !/^kind:/m.test(text)) continue;
+    const vars: EnvVars = new Map();
+    for (const m of text.matchAll(/-\s*name:\s*["']?([A-Z][A-Z0-9_]*)["']?[ \t]*\r?\n\s*value:[ \t]*(.*)/g)) {
+      if (!WATCHED.includes(m[1]!)) continue;
+      const value = m[2]!.trim().replace(/\s+#.*$/, "").replace(/^(["'])(.*)\1$/, "$2");
+      vars.set(m[1]!, { value, line: text.slice(0, m.index).split("\n").length });
+    }
+    add(file, vars, text);
+  }
+  return out;
 }
 
 function sources(env: AuditEnv, extra: string[], notChecked: NotChecked[]): { all: Source[]; composes: Compose[] } {
@@ -445,12 +662,11 @@ function sources(env: AuditEnv, extra: string[], notChecked: NotChecked[]): { al
   const seen = new Set<string>();
   const envFiles = new Set<string>();
   const queue: string[] = [];
-  for (const file of COMPOSE_FILES) {
-    if (env.exists(file)) {
-      queue.push(file);
-      break;
-    }
-  }
+  // every compose file of the root: compose reads compose.yaml before docker-compose.yml,
+  // merges an override by itself, and takes any other with -f - which no file here says
+  const roots = (env.listDir ? env.listDir("").filter((name) => COMPOSE_NAME.test(name)) : COMPOSE_GUESSES.filter((file) => env.exists(file))).filter((name) => !NOT_PRODUCTION.test(name));
+  queue.push(...roots);
+  if (roots.length > 1) notChecked.push({ group: "config", what: `the compose files ${roots.slice(0, 8).map((name) => safe(name, 60)).join(", ")}`, why: "which of them one server is started from - the default pair, or a -f chain - is not written in any file: each was read as if it ran, and none as overriding another" });
   while (queue.length) {
     const file = queue.shift()!;
     if (seen.has(file)) continue;
@@ -501,6 +717,11 @@ function sources(env: AuditEnv, extra: string[], notChecked: NotChecked[]): { al
       if (vars?.size) all.push({ file, vars, production: true, unit });
     }
   }
+  all.push(...inlineSources(env, composes, notChecked));
+  // an environment file of the root that no list here and no compose file names: said, since nothing says a server does not read it
+  const given = new Set(extra.map((file) => file.replaceAll("\\", "/").replace(/^\.\//, "")));
+  const unread = (env.listDir?.("") ?? []).filter((name) => ENV_FILE.test(name) && !/\.(example|sample|template|dist)$/i.test(name) && !NOT_PRODUCTION.test(name.replace(/^\.env/, "")) && !all.some((s) => s.file === name) && !given.has(name));
+  if (unread.length) notChecked.push({ group: "config", what: `the environment ${unread.length === 1 ? "file" : "files"} ${unread.slice(0, 8).map((name) => safe(name, 60)).join(", ")}`, why: "not read: no compose file names it and it is not one of the names bun loads - if a production server is started from it, give it with --env" });
   for (const file of extra) {
     const text = env.readFile(file);
     // named as it was given: a path is not made longer than what was typed
@@ -686,31 +907,36 @@ export function auditCsp(policy: string): CspFinding[] {
   const wholeScheme = (s: string) => /^[a-z][a-z0-9+.-]*:$/i.test(s);
   const add = (id: string, message: string, fix: string) => out.push({ id, message, fix });
 
+  // every host: *, and * with a scheme or a port - https://*, *:443, https://*:*
+  const anyHost = (s: string) => /^(?:[a-z][a-z0-9+.-]*:\/\/)?\*(?::(?:\d+|\*))?$/.test(s);
   const scriptFrom = directives.has("script-src") ? "script-src" : directives.has("default-src") ? "default-src" : null;
-  if (scriptFrom === null) {
-    add("csp/script-unrestricted", "the policy has neither script-src nor default-src: a script from anywhere runs", "add default-src 'self' and script-src 'self' {nonce}");
-  } else {
-    const srcs = directives.get(scriptFrom)!.map(lower);
-    const vouched = srcs.some((s) => s === "{nonce}" || s.startsWith("'nonce-") || /^'sha(256|384|512)-/.test(s));
+  // script-src-elem and script-src-attr take over from script-src for what they name: each is judged as it
+  const scripts = [...(scriptFrom ? [scriptFrom] : []), ...["script-src-elem", "script-src-attr"].filter((name) => directives.has(name))];
+  if (scriptFrom === null) add("csp/script-unrestricted", "the policy has neither script-src nor default-src: a script from anywhere runs", "add default-src 'self' and script-src 'self' {nonce}");
+  for (const from of scripts) {
+    const srcs = directives.get(from)!.map(lower);
+    // a nonce or a hash vouches for a script element; nothing vouches for an attribute
+    const vouched = from !== "script-src-attr" && srcs.some((s) => s === "{nonce}" || s.startsWith("'nonce-") || /^'sha(256|384|512)-/.test(s));
     const strict = srcs.includes("'strict-dynamic'");
-    if (srcs.includes("'unsafe-inline'") && !vouched) add("csp/script-unsafe-inline", `${scriptFrom} has 'unsafe-inline' with no nonce or hash beside it: any script written into a page runs`, "write {nonce} in its place - borgo fills it for each response");
-    if (srcs.includes("'unsafe-eval'")) add("csp/script-unsafe-eval", `${scriptFrom} has 'unsafe-eval': text becomes code`, "take it out; 'wasm-unsafe-eval' if it was for WebAssembly");
+    if (srcs.includes("'unsafe-inline'") && !vouched) add("csp/script-unsafe-inline", `${from} has 'unsafe-inline' with no nonce or hash beside it: any script written into a page runs`, "write {nonce} in its place - borgo fills it for each response");
+    if (srcs.includes("'unsafe-hashes'")) add("csp/script-unsafe-inline", `${from} has 'unsafe-hashes': an inline event handler or a javascript: address whose hash is listed runs wherever it is injected`, "take it out, and attach the handler from a script file");
+    if (srcs.includes("'unsafe-eval'")) add("csp/script-unsafe-eval", `${from} has 'unsafe-eval': text becomes code`, "take it out; 'wasm-unsafe-eval' if it was for WebAssembly");
     if (!strict) {
-      const wide = srcs.filter((s) => s === "*" || (wholeScheme(s) && s !== "data:" && s !== "blob:"));
-      if (wide.length) add("csp/script-wildcard", `${scriptFrom} allows ${safe(wide.join(" "), 60)}: a script from any host there runs`, "write each origin out");
+      const wide = srcs.filter((s) => anyHost(s) || (wholeScheme(s) && s !== "data:" && s !== "blob:"));
+      if (wide.length) add("csp/script-wildcard", `${from} allows ${safe(wide.join(" "), 60)}: a script from any host there runs`, "write each origin out");
       const under = srcs.filter((s) => /^(?:[a-z]+:\/\/)?\*\./.test(s));
-      if (under.length) add("csp/script-host-wildcard", `${scriptFrom} allows ${safe(under.join(" "), 80)}: every name under it, the ones other people can register included`, "write each origin out");
+      if (under.length) add("csp/script-host-wildcard", `${from} allows ${safe(under.join(" "), 80)}: every name under it, the ones other people can register included`, "write each origin out");
     }
     const data = srcs.filter((s) => s === "data:" || s === "blob:");
-    if (data.length) add("csp/script-data", `${scriptFrom} allows ${data.join(" ")}: a way to run any text as a script`, "take it out; a worker made from a blob is worker-src's to allow");
+    if (data.length) add("csp/script-data", `${from} allows ${data.join(" ")}: a way to run any text as a script`, "take it out; a worker made from a blob is worker-src's to allow");
   }
   const passive = ["img-src", "media-src", "font-src"];
   for (const [name, raw] of directives) {
     const srcs = raw.map(lower);
     const clear = srcs.filter((s) => /^(http|ws):\/\//.test(s) && !LOOPBACK_HOST.test(/^[a-z]+:\/\/([^/:]+|\[[^\]]+\])/.exec(s)?.[1] ?? ""));
     if (clear.length) add("csp/http-source", `${name} allows ${safe(clear.join(" "), 80)}, fetched in clear text: whoever stands between can change what it serves`, "use the https:// (or wss://) origin");
-    if (name === scriptFrom && name === "script-src") continue;
-    const wide = srcs.filter((s) => s === "*" || (wholeScheme(s) && !["data:", "blob:"].includes(s)));
+    if (name.startsWith("script-src")) continue;
+    const wide = srcs.filter((s) => anyHost(s) || (wholeScheme(s) && !["data:", "blob:"].includes(s)));
     if (!wide.length) continue;
     if (passive.includes(name)) add("csp/wildcard-passive", `${name} allows ${safe(wide.join(" "), 60)}`, "write each origin out, if the list is one you know");
     else if (!(name === scriptFrom && out.some((f) => f.id === "csp/script-wildcard"))) add("csp/wildcard", `${name} allows ${safe(wide.join(" "), 60)}: every host${name === "default-src" ? ", for every kind of fetch the policy does not name" : ""}`, "write each origin out");
@@ -724,7 +950,9 @@ export function auditCsp(policy: string): CspFinding[] {
 const MAX_PAGES = 2_000;
 // a statement that ended without its semicolon: the line closes what it opened
 const CLOSED = /[)\]}"'`]\s*$/;
-const PAGE_CSP = /^[ \t]*export\s+const\s+csp\b/m;
+const PAGE_CSP = /^[ \t]*export\s+(?:const|let|var)\s+csp\b/m;
+// a csp export that is not a declaration with its value: a function, or a name exported from elsewhere
+const PAGE_CSP_CODE = /^[ \t]*export\s+(?:(?:async\s+)?function\s*\*?\s*csp\b|\{[^}]*\bcsp\b[^}]*\})/m;
 // a source written out in a csp export: an origin, a host with a wildcard, a whole scheme
 const PAGE_SOURCE = /["'`]((?:https?|wss?):\/\/[^"'`\s]+|\*\.[^"'`\s]+|[a-z][a-z0-9+.-]*:)["'`]/gi;
 
@@ -765,6 +993,7 @@ function cspChecks(env: AuditEnv, all: Source[], notChecked: NotChecked[]): Find
     const file = `pages/${page}`;
     const text = env.readFile(file);
     const m = text === null ? null : PAGE_CSP.exec(text);
+    if (text !== null && m === null && PAGE_CSP_CODE.test(text)) notChecked.push({ group: "csp", what: `the csp export of ${safe(file)}`, why: "it is a function, or a name exported from another place: code, which this command does not run - borgo build checks what it gives, and refuses 'unsafe-*' and a bare wildcard there" });
     if (text === null || m === null) continue;
     // the declaration: to the end of its statement, or as far as a page's export goes
     let end = m.index;
@@ -776,7 +1005,10 @@ function cspChecks(env: AuditEnv, all: Source[], notChecked: NotChecked[]): Find
     }
     const declared = text.slice(m.index, end);
     const line = text.slice(0, m.index).split("\n").length;
-    const origins = [...new Set([...declared.matchAll(PAGE_SOURCE)].map((s) => s[1]!))];
+    const written = [...new Set([...declared.matchAll(PAGE_SOURCE)].map((s) => s[1]!))];
+    // a template with a hole in it is code, not an origin written out
+    const origins = written.filter((s) => !s.includes("${"));
+    if (origins.length && origins.length < written.length) notChecked.push({ group: "csp", what: `the csp export of ${safe(file)}`, why: "some of its sources are put together by code, which this command does not run: only the ones written out are listed" });
     if (!origins.length) {
       notChecked.push({ group: "csp", what: `the csp export of ${safe(file)}`, why: "no source is written out in it: it is code, which this command does not run - borgo build checks it, and refuses 'unsafe-*' and a bare wildcard there" });
       continue;
@@ -845,6 +1077,37 @@ export function encodedForms(value: string): { form: string; text: string }[] {
   return forms.filter((f, i) => forms.findIndex((g) => g.text === f.text) === i);
 }
 
+// The shapes of a token beyond the ones borgo deploy push refuses by: each is
+// the format its vendor publishes (docs/design/audit.md lists where), and each
+// is one that is a secret almost every time it matches.
+const DB_URL = /\b(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|rediss?|amqps?|mssql|sqlserver):\/\/([^\s:@/"'\x60]+):([^\s@/"'\x60]+)@[^\s"'\x60/?]+/i;
+const TOKEN_SHAPES: [string, RegExp, ((m: RegExpExecArray) => boolean)?][] = [
+  ["an AWS secret access key", /aws_?secret_?access_?key["']?\s*[=:]\s*["']?[A-Za-z0-9/+]{40}(?![A-Za-z0-9/+=])/i],
+  ["a Google API key", /(?<![A-Za-z0-9_-])AIza[0-9A-Za-z_-]{35}(?![A-Za-z0-9_-])/],
+  ["a GitLab token", /(?<![A-Za-z0-9_-])gl(?:pat|dt|rt|cbt|ptt|soat)-[A-Za-z0-9_-]{20,}/],
+  ["a Slack webhook address", /https:\/\/hooks\.slack\.com\/services\/T[A-Za-z0-9]+\/B[A-Za-z0-9]+\/[A-Za-z0-9]{20,}/],
+  ["a Stripe webhook secret", /(?<![A-Za-z0-9_])whsec_[A-Za-z0-9]{32,}/],
+  ["an npm token", /(?<![A-Za-z0-9_])npm_[A-Za-z0-9]{36}(?![A-Za-z0-9])/],
+  ["a SendGrid key", /(?<![A-Za-z0-9_])SG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-])/],
+  ["an sk- API key", /(?<![A-Za-z0-9_-])sk-(?:[a-z]+-)?(?:[a-z0-9]+-)?([A-Za-z0-9_-]{40,})/, (m) => classes(m[1]!.replace(/[-_]/g, "")) >= 3],
+  ["a JSON web token", /(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{16,}/],
+  ["a database address with its password", DB_URL, (m) => m[2]!.length >= 8 && m[2] !== m[1] && !/[$<>{}*%]/.test(m[2]!) && !isPlaceholder(m[2]!)],
+  ["a Docker access token", /(?<![A-Za-z0-9_])dckr_pat_[A-Za-z0-9_-]{27}(?![A-Za-z0-9_-])/],
+  ["a DigitalOcean token", /(?<![A-Za-z0-9_])do[pors]_v1_[a-f0-9]{64}(?![a-f0-9])/],
+  ["an age secret key", /AGE-SECRET-KEY-1[QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L]{58}/],
+  ["a Telegram bot token", /(?<![0-9])\d{8,10}:AA[A-Za-z0-9_-]{33}(?![A-Za-z0-9_-])/],
+  ["an Azure storage account key", /AccountKey=[A-Za-z0-9+/]{86}==/],
+];
+
+function tokenShape(bytes: Uint8Array): { kind: string; line: number } | null {
+  const text = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.length).toString("latin1");
+  for (const [kind, shape, also] of TOKEN_SHAPES) {
+    const m = shape.exec(text);
+    if (m && (!also || also(m))) return { kind, line: text.slice(0, m.index).split("\n").length };
+  }
+  return null;
+}
+
 function secretChecks(env: AuditEnv, all: Source[], notChecked: NotChecked[]): Finding[] {
   const out: Finding[] = [];
 
@@ -863,13 +1126,24 @@ function secretChecks(env: AuditEnv, all: Source[], notChecked: NotChecked[]): F
       }
     }
     const word = [...names].map((name) => ({ name, re: new RegExp(`(?<![A-Za-z0-9_])${escapeRe(name)}(?![A-Za-z0-9_])`) }));
-    const assets = env.listTree("public/assets", MAX_ASSETS + 1);
-    if (assets.length > MAX_ASSETS) notChecked.push({ group: "secrets", what: "the client bundle", why: `public/assets holds more than ${MAX_ASSETS} files: the first ${MAX_ASSETS} were read` });
-    for (const asset of assets.slice(0, MAX_ASSETS)) {
-      if (!ASSET_TEXT.test(asset)) continue;
-      const file = `public/assets/${asset}`;
+    // everything under public/ is served: the bundle in assets/ first, then the rest, whatever a file is named
+    const served = [...env.listTree("public/assets", MAX_ASSETS + 1).map((asset) => `assets/${asset}`), ...env.listTree("public", MAX_ASSETS + 1).filter((asset) => !asset.startsWith("assets/"))];
+    if (served.length > MAX_ASSETS) notChecked.push({ group: "secrets", what: "the client bundle", why: `public/ holds more than ${MAX_ASSETS} files: the first ${MAX_ASSETS} were read` });
+    const unread: string[] = [];
+    const clock = env.now ?? (() => performance.now());
+    const began = clock();
+    for (const asset of served.slice(0, MAX_ASSETS)) {
+      const file = `public/${asset}`;
+      if (clock() - began > TRACKED_MS) {
+        notChecked.push({ group: "secrets", what: "the client bundle", why: `stopped at the bound of ${TRACKED_MS / 1000} seconds, before ${safe(file)}: the files after it were not read` });
+        break;
+      }
+      if (env.isLink?.(file)) continue;
       const text = env.readFile(file);
-      if (text === null) continue;
+      if (text === null) {
+        unread.push(safe(file));
+        continue;
+      }
       const lineOf = (index: number) => text.slice(0, index).split("\n").length;
       for (const v of values) {
         for (const { form, text: needle } of encodedForms(v.value)) {
@@ -886,11 +1160,12 @@ function secretChecks(env: AuditEnv, all: Source[], notChecked: NotChecked[]): F
           break;
         }
       }
-      for (const { name, re } of word) {
+      for (const { name, re } of ASSET_TEXT.test(asset) ? word : []) {
         const m = re.exec(text);
         if (m) out.push(finding("secrets/client-bundle-name", `the name ${safe(name, 60)} is in this file: code that reads a secret variable reached the client bundle`, "read it in a loader, an action or api/ - they are taken out of what the browser gets", { file: safe(file), line: lineOf(m.index) }));
       }
     }
+    if (unread.length) notChecked.push({ group: "secrets", what: `${unread.length} served ${unread.length === 1 ? "file" : "files"}: ${unread.slice(0, 5).join(", ")}${unread.length > 5 ? ` and ${unread.length - 5} more` : ""}`, why: `not read: larger than ${MAX_ASSET / 1024 / 1024} MiB, or not a file this can open - a value in it is not found` });
   }
 
   // 2. what git holds
@@ -916,7 +1191,9 @@ function secretChecks(env: AuditEnv, all: Source[], notChecked: NotChecked[]): F
     const shown = safe(path);
     const reason = secretFileReason(path);
     if (reason === "an environment file") {
-      out.push(finding("secrets/env-tracked", "an environment file is tracked by git: what it holds is in every clone and stays in the history", `git rm --cached ${shown}, add it to .gitignore, and rotate what it held`, { file: shown }));
+      // accepted as it is: the pin is of what the file holds, which every clone holds too
+      const held = env.isLink?.(path) ? null : env.readBytes(path, SNIFFED);
+      out.push(finding("secrets/env-tracked", "an environment file is tracked by git: what it holds is in every clone and stays in the history", `git rm --cached ${shown}, add it to .gitignore, and rotate what it held`, { file: shown, evidence: { said: `env-tracked ${createHash("sha256").update(held ?? new Uint8Array()).digest("hex")}` } }));
     } else if (reason !== null && !/git's own|the build's/.test(reason) && reason !== "a database file") {
       out.push(finding("secrets/file-tracked", `tracked by git, and by its name ${reason}`, `git rm --cached ${shown} and rotate what it held, or accept it with a reason if it is not what its name says`, { file: shown }));
     }
@@ -925,10 +1202,13 @@ function secretChecks(env: AuditEnv, all: Source[], notChecked: NotChecked[]): F
       links.push(shown);
       continue;
     }
-    const bytes = env.readBytes(path, SNIFFED);
-    if (bytes === null || bytes.length === 0) continue;
-    if (bytes.length >= SNIFFED) cut.push(shown);
-    const first = sniffSecret(path, bytes);
+    const head = env.readBytes(path, SNIFFED);
+    if (head === null || head.length === 0) continue;
+    if (head.length >= SNIFFED) cut.push(shown);
+    // two bytes a character: read as the text it is, or no shape below is ever found in it
+    const bytes = utf16Kind(head) ? new Uint8Array(Buffer.from(decodeText(head), "utf8")) : head;
+    const sniff = (name: string, part: Uint8Array) => sniffSecret(name, part) ?? tokenShape(part);
+    const first = sniff(path, bytes);
     if (first) {
       // every line that holds one, up to a few: one key taken out must not leave the next unseen
       const fix = "take it out of the file and out of the history, and rotate it: a secret that was pushed is published";
@@ -937,7 +1217,7 @@ function secretChecks(env: AuditEnv, all: Source[], notChecked: NotChecked[]): F
       const fileLines = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.length).toString("latin1").split("\n");
       for (let i = 0; i < fileLines.length; i++) {
         if (fileLines[i]!.length < 8) continue;
-        const hit = sniffSecret(path, Buffer.from(fileLines[i]!, "latin1"));
+        const hit = sniff(path, Buffer.from(fileLines[i]!, "latin1"));
         if (!hit) continue;
         if (hits.length >= HITS_PER_FILE) more++;
         else hits.push(finding("secrets/token-in-file", `holds what reads as ${hit.kind}`, fix, { file: shown, line: i + 1, evidence: { said: hit.kind, secret: fileLines[i]!.trim() } }));
@@ -946,7 +1226,7 @@ function secretChecks(env: AuditEnv, all: Source[], notChecked: NotChecked[]): F
       if (more) hits[hits.length - 1]!.message += ` (and ${more} more in this file, not listed)`;
       out.push(...hits);
     }
-    if (!CONFIG_FILE.test(path) || bytes.length >= SNIFFED) continue;
+    if (!CONFIG_FILE.test(path) || head.length >= SNIFFED) continue;
     const lines = Buffer.from(bytes).toString("utf8").split(/\r?\n/);
     for (let i = 0; i < lines.length; i++) {
       // a line of a minified file is not a setting
@@ -973,17 +1253,39 @@ function secretChecks(env: AuditEnv, all: Source[], notChecked: NotChecked[]): F
 // ---------------------------------------------------------------------------
 // pictures of other sites
 
-function privateHost(host: string): string | null {
-  const name = host.replace(/^\*\./, "").toLowerCase();
+const privateV4 = (a: number, b: number): string | null => {
+  if (a === 127 || a === 0) return "this machine";
+  if (a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127)) return "an address of a private network";
+  if (a === 169 && b === 254) return "a link-local address, where a cloud keeps its credentials";
+  return null;
+};
+
+// A host is first made the address it is - 0177.0.0.1, 127.1, 2130706433 and
+// [::ffff:7f00:1] are all this machine - by the parser a fetch uses, and then judged
+export function privateHost(host: string): string | null {
+  let name = host.trim().replace(/^\*{1,2}\./, "").toLowerCase().replace(/\.$/, "");
+  const bare = name.replace(/^\[|\]$/g, "").replace(/%.*$/, "");
+  try {
+    name = new URL(`http://${bare.includes(":") ? `[${bare}]` : name}/`).hostname;
+  } catch {
+    if (bare.includes(":")) return "an address this does not read";
+  }
   const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(name);
-  if (v4) {
-    const [a, b] = [Number(v4[1]), Number(v4[2])];
-    if (a === 127 || a === 0) return "this machine";
-    if (a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127)) return "an address of a private network";
-    if (a === 169 && b === 254) return "a link-local address, where a cloud keeps its credentials";
+  if (v4) return privateV4(Number(v4[1]), Number(v4[2]));
+  if (name.startsWith("[")) {
+    // the eight groups, with the run of zeros written out
+    const [head, tail] = name.slice(1, -1).split("::");
+    const left = head ? head.split(":") : [];
+    const right = tail ? tail.split(":") : [];
+    const groups = (tail === undefined ? left : [...left, ...Array(Math.max(0, 8 - left.length - right.length)).fill("0"), ...right]).map((g) => parseInt(g, 16));
+    if (groups.length !== 8 || groups.some((g) => !Number.isInteger(g))) return "an address this does not read";
+    const zeros = (n: number) => groups.slice(0, n).every((g) => g === 0);
+    if (zeros(7) && groups[7]! <= 1) return "this machine";
+    if ((groups[0]! & 0xfe00) === 0xfc00 || (groups[0]! & 0xffc0) === 0xfe80) return "a private or local address";
+    // an IPv4 address carried in an IPv6 one: mapped, compatible, or through the 64:ff9b::/96 translation
+    if ((zeros(5) && groups[5] === 0xffff) || zeros(6) || (groups[0] === 0x64 && groups[1] === 0xff9b && groups.slice(2, 6).every((g) => g === 0))) return privateV4(groups[6]! >> 8, groups[6]! & 0xff);
     return null;
   }
-  if (name.includes(":")) return name === "::1" || /^f[cd]/.test(name) || /^fe[89ab]/.test(name) ? "a private or local address" : null;
   if (name === "localhost" || name.endsWith(".localhost")) return "this machine";
   if (!name.includes(".") || /\.(local|internal|lan|intranet|corp|home\.arpa)$/.test(name)) return "a name only a private network answers";
   return null;
@@ -1008,8 +1310,8 @@ function imageChecks(env: AuditEnv, notChecked: NotChecked[]): Finding[] {
     const p = dict(raw);
     if (!p || typeof p.hostname !== "string") continue;
     const host = safe(p.hostname, 80);
-    if (p.protocol === "http") out.push(finding("images/remote-http", `runtime.remote fetches pictures from http://${host} in clear text: whoever stands between chooses the picture`, "name the https:// address", at));
-    if (p.hostname.startsWith("*.")) out.push(finding("images/remote-wildcard", `runtime.remote allows ${host}: every name under it, the ones other people can make included, is a picture this server fetches and serves as its own`, "name each host pictures come from", at));
+    if (String(p.protocol ?? "").toLowerCase().replace(/:$/, "") === "http") out.push(finding("images/remote-http", `runtime.remote fetches pictures from http://${host} in clear text: whoever stands between chooses the picture`, "name the https:// address", at));
+    if (/^\*{1,2}\./.test(p.hostname.trim())) out.push(finding("images/remote-wildcard", `runtime.remote allows ${host}: every name under it, the ones other people can make included, is a picture this server fetches and serves as its own`, "name each host pictures come from", at));
     const why = privateHost(p.hostname);
     if (why) out.push(finding("images/remote-private-host", `runtime.remote names ${host}, ${why}: the front refuses a private address at fetch time, so the pattern serves nothing - or names something that was not meant to be reachable from /_image`, "take the pattern out, or name the public host", at));
   }
@@ -1028,7 +1330,26 @@ function tagBelow(tag: string, floor: string): boolean {
   return false;
 }
 
-function versionChecks(env: AuditEnv): Finding[] {
+// The lowest version a range of package.json takes: ">=18", "^18", "18.x",
+// "<19" (which takes anything below), an npm: alias, and the lowest branch of
+// an alternation. null where it names no version - a tag, a workspace, a URL
+export function lowestOfRange(range: string): string | null {
+  const text = range.trim().replace(/^npm:(?:@[^/]+\/)?[^@]+@/, "");
+  let lowest: string | null = null;
+  for (const branch of text.split("||").map((b) => b.trim())) {
+    const m = /^(>=|>|\^|~|=|<=|<)?\s*v?(\d+)(?:\.(\d+|[xX*]))?(?:\.(\d+|[xX*]))?(?:-[0-9A-Za-z.-]+)?(?:\s|$)/.exec(branch);
+    if (!m) return null;
+    const part = (s?: string) => (s === undefined || /[xX*]/.test(s) ? 0 : Number(s));
+    const floor = m[1] === "<" || m[1] === "<=" ? "0.0.0" : `${Number(m[2])}.${part(m[3])}.${part(m[4])}`;
+    if (lowest === null || !versionAtLeast(floor, lowest)) lowest = floor;
+  }
+  return lowest;
+}
+
+// a tag that moves and says no version: alpine, canary, slim, lts - alone or joined
+const MOVING_TAG = /^(latest|canary|alpine|slim|debian|distroless|edge|nightly|stable|lts|current|main|master|next|beta|dev|bookworm|bullseye|trixie)(-[a-z0-9]+)*$/i;
+
+function versionChecks(env: AuditEnv, notChecked: NotChecked[] = []): Finding[] {
   const out: Finding[] = [];
   const lineOf = (text: string, re: RegExp) => {
     const m = re.exec(text);
@@ -1044,9 +1365,11 @@ function versionChecks(env: AuditEnv): Finding[] {
 
   const lock = env.readFile("bun.lock") ?? "";
   const locked = /"react":\s*\["react@(\d+\.\d+\.\d+)/.exec(lock)?.[1];
-  const react = locked ?? floorOf("react");
+  const asksReact = typeof deps.react === "string" ? (deps.react as string) : null;
+  const react = locked ?? (asksReact === null ? null : lowestOfRange(asksReact));
+  if (!locked && asksReact !== null && react === null) notChecked.push({ group: "versions", what: "the version of react", why: `package.json asks for "${safe(asksReact, 60)}", which names no version, and no bun.lock says which one is installed` });
   if (react && !versionAtLeast(react, FLOORS.react)) {
-    out.push(finding("versions/react-floor", `${locked ? `bun.lock holds react ${react}` : `package.json asks for react from ${react}`}, below the ${FLOORS.react} borgo-framework is built and tested against`, `bun add react@^${FLOORS.react} react-dom@^${FLOORS.react}`, { file: "package.json", line: lineOf(pkgText, /"react"\s*:/) }));
+    out.push(finding("versions/react-floor", `${locked ? `bun.lock holds react ${react}` : react === "0.0.0" ? `package.json asks for react "${safe(asksReact ?? "", 60)}", which takes any version below it` : `package.json asks for react from ${react}`}, below the ${FLOORS.react} borgo-framework is built and tested against`, `bun add react@^${FLOORS.react} react-dom@^${FLOORS.react}`, { file: "package.json", line: lineOf(pkgText, /"react"\s*:/) }));
   }
 
   const own = parseVersion(BORGO_VERSION);
@@ -1063,7 +1386,8 @@ function versionChecks(env: AuditEnv): Finding[] {
     if (goHalf && askedParts && (goHalf[0] !== askedParts[0] || goHalf[1] !== askedParts[1])) {
       out.push(finding("versions/borgo-halves-differ", `go.mod requires borgo v${half![1]} and package.json asks for borgo-framework from ${asked}: the two halves are released, and fixed, together`, "bring both to the same release: go get github.com/LuigiDavideMicca/borgo@latest and bun add borgo-framework@latest", { file: "go.mod", line: lineOf(goMod, /github\.com\/LuigiDavideMicca\/borgo(?:\/v\d+)?\s+v/) }));
     }
-    const directive = /^go\s+(\d+(?:\.\d+){0,2})\s*$/m.exec(goMod);
+    // "go 1.21 // a note", "go 1.21rc1": the number is read, whatever follows it on the line
+    const directive = /^go\s+(\d+(?:\.\d+){0,2})(?:(?:rc|beta|alpha)\d*|-[0-9A-Za-z.-]+)?[ \t]*(?:\/\/.*)?$/m.exec(goMod);
     if (directive && !versionAtLeast(directive[1]!, FLOORS.go)) {
       out.push(finding("versions/go-directive", `go.mod says go ${directive[1]}, below the ${FLOORS.go} borgo's own module asks for`, `go mod edit -go=${FLOORS.go}`, { file: "go.mod", line: lineOf(goMod, /^go\s+\d/m) }));
     }
@@ -1093,7 +1417,7 @@ function versionChecks(env: AuditEnv): Finding[] {
       if (from[2]) stages.add(from[2].toLowerCase());
       if (stage || image === "scratch") continue;
       const tag = /^[^@]*?(?::([^/:@]+))?(@sha256:[0-9a-f]{64})?$/i.exec(image);
-      const why = unset ? "a tag only a build argument says, with no default in the file" : tag?.[2] ? null : tag?.[1] === undefined ? "no tag, which is latest" : tag[1] === "latest" ? "the tag latest" : null;
+      const why = unset ? "a tag only a build argument says, with no default in the file" : tag?.[2] ? null : tag?.[1] === undefined ? "no tag, which is latest" : tag[1] === "latest" ? "the tag latest" : MOVING_TAG.test(tag[1]) ? `the tag ${safe(tag[1], 30)}, which names no version` : null;
       if (why) {
         out.push(finding("versions/image-unpinned", `the image ${safe(from[1]!, 80)} has ${why}: what the app is built on changes without a change of this file, and the versions below it are not ones this can read`, "name a version - oven/bun:1.5, golang:1.27 - or a digest", { file: "Dockerfile", line: i + 1, evidence: { said: from[1]! } }));
         if (unset) continue;
@@ -1347,11 +1671,18 @@ export async function runAudit(env: AuditEnv, options: AuditOptions = {}): Promi
   if (wanted("config")) findings.push(...preloadCheck(env, options.preloaded === true));
   const { all, composes } = sources(env, options.envFiles ?? [], notChecked);
   if (wanted("config") || wanted("secrets") || wanted("csp")) unresolvedNotes(all, notChecked);
-  if (wanted("config")) findings.push(...configChecks(all, composes));
-  if (wanted("secrets")) findings.push(...secretChecks(env, all, notChecked));
+  if (wanted("config")) {
+    findings.push(...configChecks(all, composes));
+    notChecked.push({ group: "config", standing: true, what: "the strength of a long secret", why: "not judged: a SESSION_SECRET or a metrics token of the asked length that is made of words, a keyboard walk or one phrase passes - there is no entropy rule, by design" });
+  }
+  if (wanted("secrets")) {
+    findings.push(...secretChecks(env, all, notChecked));
+    notChecked.push({ group: "secrets", standing: true, what: "a value that was transformed", why: "not found in what the browser downloads: one cut in two, reversed, encrypted, compressed, written as character codes, or encoded together with a prefix (base64 of \"Bearer \" and the value). Searched for are the values a file gives under a secret's name, as a URL with a password, or as a long mixed string - a short one under another name is not" });
+    notChecked.push({ group: "secrets", standing: true, what: "a secret of a shape or under a name this does not know", why: "not found in the tracked files: a password in a source file, a token with no published prefix, a Stripe test key, a bare hex string; a name given a value is read in configuration files only, not in .ts or .json; nothing of git's history is read" });
+  }
   if (wanted("csp")) findings.push(...cspChecks(env, all, notChecked));
   if (wanted("images")) findings.push(...imageChecks(env, notChecked));
-  if (wanted("versions")) findings.push(...versionChecks(env));
+  if (wanted("versions")) findings.push(...versionChecks(env, notChecked));
   if (wanted("deps")) {
     if (options.deps) findings.push(...depChecks(env, notChecked, options));
     else notChecked.push({ group: "deps", what: "known vulnerabilities of the dependencies", why: "not checked: run with --deps, which asks bun audit and govulncheck - and they ask the network" });
@@ -1391,9 +1722,13 @@ export type AuditReport = {
 // guesses of 256 and can confirm none; a changed secret goes unseen one time
 // in 256.
 export const AUDIT_FILE = "borgo-audit.json";
-export const AUDIT_FILE_VERSION = 2;
-type AcceptedEntry = { reason: string; date: string; pins: string[] };
-export type Accepted = { salt: string; entries: Map<string, AcceptedEntry> };
+// 3: every acceptance carries its own salt, so two branches that each accept
+// something merge by keeping both entries - no line of the file is shared but
+// the version. 2 had one salt for the file, and is still read.
+export const AUDIT_FILE_VERSION = 3;
+type AcceptedEntry = { reason: string; date: string; salt: string; pins: string[] };
+export type Accepted = { entries: Map<string, AcceptedEntry> };
+const SALT = /^[0-9a-f]{32}$/;
 
 function pinOf(f: Finding, salt: string): string {
   const evidence = EVIDENCE.get(f) ?? { said: f.message };
@@ -1409,33 +1744,40 @@ const refusal = (code: string, message: string) => new BorgoError(code, `borgo a
 // Read strictly: a file of another shape is refused whole, since an
 // acceptance half read is a finding that fails CI with no reason in sight
 function readAccepted(env: AuditEnv): Accepted {
-  if (!env.exists(AUDIT_FILE)) return { salt: randomBytes(16).toString("hex"), entries: new Map() };
-  const shape = `it is { "version": ${AUDIT_FILE_VERSION}, "salt": "<32 hex>", "accepted": { "<id>@<file>": { "reason": "...", "date": "...", "pins": ["..."] } } }, as --accept writes it`;
+  if (!env.exists(AUDIT_FILE)) return { entries: new Map() };
+  const shape = `it is { "version": ${AUDIT_FILE_VERSION}, "accepted": { "<id>@<file>": { "reason": "...", "date": "...", "salt": "<32 hex>", "pins": ["..."] } } }, as --accept writes it`;
   const text = env.readFile(AUDIT_FILE);
   let value: Dict | null = null;
   try {
     value = text === null || text.length > MAX_TEXT ? null : dict(JSON.parse(text));
   } catch {}
   const accepted = value && Object.hasOwn(value, "accepted") ? dict(value.accepted) : null;
-  if (!value || value.version !== AUDIT_FILE_VERSION || typeof value.salt !== "string" || !/^[0-9a-f]{32}$/.test(value.salt) || !accepted) throw refusal("BORGO_E5003", `${AUDIT_FILE} cannot be read: ${shape}`);
+  // the earlier shape: one salt, at the top, for every acceptance
+  const fileSalt = value && value.version === 2 && typeof value.salt === "string" && SALT.test(value.salt) ? value.salt : null;
+  if (!value || !(value.version === AUDIT_FILE_VERSION || fileSalt !== null) || !accepted) throw refusal("BORGO_E5003", `${AUDIT_FILE} cannot be read: ${shape}`);
   const entries = new Map<string, AcceptedEntry>();
   for (const [key, raw] of Object.entries(accepted)) {
     const entry = dict(raw);
     const pins = entry && Object.hasOwn(entry, "pins") && Array.isArray(entry.pins) ? entry.pins : null;
     // an acceptance says why and of what, or it is not one
-    if (!entry || !Object.hasOwn(entry, "reason") || typeof entry.reason !== "string" || entry.reason.trim() === "" || !pins || !pins.every((p) => typeof p === "string" && /^[0-9a-f]{16}$/.test(p)) || pins.length > 1000) {
+    const salt = entry && Object.hasOwn(entry, "salt") && typeof entry.salt === "string" && SALT.test(entry.salt) ? entry.salt : fileSalt;
+    if (!entry || salt === null || !Object.hasOwn(entry, "reason") || typeof entry.reason !== "string" || entry.reason.trim() === "" || !pins || !pins.every((p) => typeof p === "string" && /^[0-9a-f]{16}$/.test(p)) || pins.length > 1000) {
       throw refusal("BORGO_E5003", `${AUDIT_FILE}: the acceptance of ${safe(key, 120)} cannot be read: ${shape}`);
     }
-    entries.set(key, { reason: terminalSafe(entry.reason, 300), date: Object.hasOwn(entry, "date") && typeof entry.date === "string" ? safe(entry.date, 20) : "", pins: pins as string[] });
+    entries.set(key, { reason: terminalSafe(entry.reason, 300), date: Object.hasOwn(entry, "date") && typeof entry.date === "string" ? safe(entry.date, 20) : "", salt, pins: pins as string[] });
   }
-  return { salt: value.salt, entries };
+  return { entries };
 }
 
 export function auditReport(findings: readonly Finding[], notChecked: readonly NotChecked[], failOn: Exclude<Severity, "info">, accepted?: Accepted, groups: AuditGroups = auditGroups({}), mode: "inside" | "outside" = "inside"): AuditReport {
-  const marked = findings.map((f): Finding => {
+  // the user and password of an address are not for a report: scheme://***@host
+  const scrub = (text: string) => text.replace(/([A-Za-z][A-Za-z0-9+.-]*:\/\/)[^\s/@"'\x60]*@/g, "$1***@");
+  const shown = (f: Finding): Finding => ({ ...f, message: scrub(f.message), fix: scrub(f.fix) });
+  const marked = findings.map((original): Finding => {
+    const f = shown(original);
     const entry = accepted?.entries.get(findingKey(f));
-    if (!entry) return { ...f };
-    if (entry.pins.includes(pinOf(f, accepted!.salt))) return { ...f, accepted: { reason: entry.reason, date: entry.date } };
+    if (!entry) return f;
+    if (entry.pins.includes(pinOf(original, entry.salt))) return { ...f, accepted: { reason: entry.reason, date: entry.date } };
     return { ...f, changed: true, message: `${f.message} - an acceptance is written for ${findingKey(f)}, and it is of something else: this is new, or what was accepted changed` };
   });
   const open = marked.filter((f) => !f.accepted);
@@ -1446,7 +1788,7 @@ export function auditReport(findings: readonly Finding[], notChecked: readonly N
     failOn,
     counts: { high: count("high"), medium: count("medium"), low: count("low"), info: count("info"), accepted: marked.length - open.length },
     findings: marked,
-    notChecked: [...notChecked],
+    notChecked: notChecked.map((n) => ({ ...n, what: scrub(n.what), why: scrub(n.why) })),
     groups,
     mode,
   };
@@ -1581,17 +1923,18 @@ export async function auditCommand(argv: readonly string[], cwd: string = proces
           throw refusal("BORGO_E5003", `--accept: this app has no finding ${safe(key)}${near.length ? ` - a finding is accepted where it is: ${near.map((k) => safe(k)).join(", ")}` : ""}`);
         }
         // every finding with this id in this file, as it is now: the pins say which
-        const pins = findings.filter((f) => findingKey(f) === key).map((f) => pinOf(f, accepted.salt));
+        const found = findings.filter((f) => findingKey(f) === key);
         const held = accepted.entries.get(key);
-        if (held && pins.every((p) => held.pins.includes(p))) continue;
-        accepted.entries.set(key, { reason, date: env.today(), pins: [...new Set(pins)].sort() });
+        if (held && found.every((f) => held.pins.includes(pinOf(f, held.salt)))) continue;
+        const salt = randomBytes(16).toString("hex");
+        accepted.entries.set(key, { reason, date: env.today(), salt, pins: [...new Set(found.map((f) => pinOf(f, salt)))].sort() });
       }
       const path = containedPath(env.root, AUDIT_FILE);
       if (path === null) throw refusal("BORGO_E5003", `${AUDIT_FILE} is a link that leads outside the app, and nothing is written through it`);
       const sorted = [...accepted.entries].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
       // by entries, so that a key named "__proto__" is a key
       const body = sorted.map(([key, entry]) => `    ${JSON.stringify(key)}: ${JSON.stringify(entry)}`).join(",\n");
-      writeFileSync(path, `{\n  "version": ${AUDIT_FILE_VERSION},\n  "salt": ${JSON.stringify(accepted.salt)},\n  "accepted": {${body ? `\n${body}\n  ` : ""}}\n}\n`);
+      writeFileSync(path, `{\n  "version": ${AUDIT_FILE_VERSION},\n  "accepted": {${body ? `\n${body}\n  ` : ""}}\n}\n`);
     }
     report = auditReport(findings, notChecked, args.failOn, accepted, groups, mode);
   } catch (error) {

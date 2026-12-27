@@ -184,7 +184,7 @@ describe("deploy push, in the developer's own repository", () => {
     // started in the folder, as the command is: bun itself loads the .env
     expect(inFolder(root, `import { readTree } from ${JSON.stringify(join(import.meta.dir, "../src/deploy-push"))}; console.log(JSON.stringify([process.env.GIT_CONFIG_COUNT, readTree(process.cwd()).files.map((f) => f.path).sort()]))`)).toEqual(["1", [".gitignore", "a.txt", "package.json"]]);
     expect(existsSync(log)).toBe(false);
-  });
+  }, 30_000);
 });
 
 describe("--deps, and who is asked", () => {

@@ -109,10 +109,39 @@ Four severities: `high` (exposed now, or will be), `medium` (a protection off or
 `borgo audit --accept <id>[@<file>] --reason "<text>"` writes `borgo-audit.json` in the app root, a file to commit, as `borgo upgrade --confirm` writes `borgo-upgrade.json` (and through the same `containedPath`, so nothing is written through a link):
 
 ```json
-{ "version": 2, "salt": "<32 hex, random, the file's own>", "accepted": { "config/compose-port-public@docker-compose.yml": { "reason": "no proxy: the front is the public port", "date": "2026-12-27", "pins": ["<16 hex>"] } } }
+{ "version": 3, "accepted": { "config/compose-port-public@docker-compose.yml": { "reason": "no proxy: the front is the public port", "date": "2026-12-27", "salt": "<32 hex, random, this acceptance's own>", "pins": ["<16 hex>"] } } }
 ```
 
 A finding with a file is accepted for that file only - `id@file`, never the id alone - so the acceptance of one place does not hide the next. And it is of what was found: each acceptance holds a pin per finding, `sha256(salt, id, file, evidence)` cut to 16 hex, where the evidence is text with no secret in it (the policy, the name, the image, the kind of token) and never a line number. A finding whose pin is not there is open again and says an acceptance was there. Where the evidence is a secret value, the pin takes one byte of `scrypt(value, salt)` and nothing else of it: enough to see 255 replaced secrets of 256, too little to confirm a guess - a committed file must not be an oracle for a short secret. Rejected: a full hash of the value (an offline oracle), and no binding to the value at all (a real key in place of an accepted test key would stay accepted). A reason is required. An accepted finding stays in the report, marked, and out of the exit code.
+
+**One salt an acceptance, not one a file.** Version 2 of the file had a single salt at the top: two branches that each created the file got two salts, and after the merge one side's pins were all void. Version 3 gives each acceptance its own, so the only shared line is the version and a merge is "keep both entries". Version 2 is still read. The pin of `secrets/env-tracked` is of the file's content (its first MiB), which every clone holds anyway: accepting "this tracked env file holds no secret" does not accept the next line added to it.
+
+### Token shapes, and where each comes from
+
+| Kind | Pattern | Source |
+| --- | --- | --- |
+| AWS access key id | `AKIA` / `ASIA` + 16 upper-case alphanumerics | AWS IAM user guide, "IAM identifiers: unique identifiers" |
+| AWS secret access key | 40 base64 characters after a name `aws_secret_access_key` | AWS CLI configuration file format; the value has no prefix, so it is read only beside its name |
+| Google API key | `AIza` + 35 of `[0-9A-Za-z_-]` | Google Cloud "API keys" documentation and its secret scanning partner format |
+| GitHub tokens | `ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_` + 36; `github_pat_` + 82 | GitHub docs, "About authentication to GitHub: token formats" |
+| GitLab tokens | `glpat-` (and `gldt-`, `glrt-`, `glcbt-`, `glptt-`, `glsoat-`) + 20 or more | GitLab docs, "Token overview: token prefixes" |
+| Slack tokens | `xoxb-`, `xoxp-`, `xoxa-`, `xoxr-`, `xoxs-` | Slack API docs, "Token types" |
+| Slack webhook | `https://hooks.slack.com/services/T…/B…/…` | Slack API docs, "Sending messages using incoming webhooks" |
+| Stripe live keys | `sk_live_`, `rk_live_` | Stripe docs, "API keys" |
+| Stripe webhook secret | `whsec_` + 32 or more | Stripe docs, "Webhooks: verify signatures" |
+| npm token | `npm_` + 36 alphanumerics | npm docs, "About access tokens"; GitHub blog on the 2021 npm token format |
+| SendGrid key | `SG.` + 22 + `.` + 43 | SendGrid docs, "API keys"; the length is the one GitHub secret scanning lists |
+| `sk-` API key | `sk-`, an optional short lower-case label or two, then 40 or more of `[A-Za-z0-9_-]` with digits and both cases | the key format several API vendors publish in their authentication docs; the mixed-case rule keeps CSS class names out |
+| JSON web token | three base64url parts, the first two beginning `eyJ` | RFC 7519 with RFC 7515 compact serialization: a JSON object in base64url begins `eyJ` |
+| Private key block | `-----BEGIN … PRIVATE KEY-----` | RFC 7468; OpenSSH key format |
+| Database address with a password | `postgres://user:password@host` and the same for mysql, mariadb, mongodb(+srv), redis(s), amqp(s), mssql | each driver's connection URI documentation (libpq "Connection URIs", MongoDB "Connection strings"); kept quiet when the password is a placeholder, a reference, shorter than 8 or equal to the user |
+| Docker access token | `dckr_pat_` + 27 | Docker docs, "Personal access tokens" |
+| DigitalOcean token | `dop_v1_`, `doo_v1_`, `dor_v1_` + 64 hex | DigitalOcean docs, "API: token formats" |
+| age secret key | `AGE-SECRET-KEY-1` + 58 bech32 characters | the age specification (C2SP) |
+| Telegram bot token | 8 to 10 digits, `:AA`, 33 of `[A-Za-z0-9_-]` | Telegram Bot API docs, "Authorizing your bot" |
+| Azure storage key | `AccountKey=` + 86 base64 characters + `==` | Azure docs, "Configure connection strings" |
+
+The first six of these with a prefix, and the key file names, are `deploy-secrets.ts`'s - one list for what `deploy push` refuses and what audit reports; the others are audit's own (`TOKEN_SHAPES`), so that a push is not refused on a shape that is wrong more often. Left out because they match too much: Stripe test keys, a bare 64-character hex string, a Twilio `SK` key, a Cloudflare token.
 
 ### Rejected
 
@@ -146,7 +175,7 @@ Four classes: `breaking`, `non-breaking`, `unknown` (the comparison could not te
 
 A document is refused over 16 MiB, and a comparison stops, saying so as an `unknown`, after 200,000 schema steps or 64 levels: a hostile file costs a bounded time.
 
-Exit `0` for no break, `1` for a break (or an `unknown` with `--strict`), `2` when a document cannot be read or the arguments are wrong - so CI can tell "the api broke" from "the check did not run".
+Exit `0` for no break and nothing it could not judge, `1` for a break or an `unknown` (`--allow-unknown`: a break only), `2` when a document cannot be read, the arguments are wrong, or the comparison stopped at a bound: a comparison cut short is never `0` - so CI can tell "the api broke" from "the check did not run". A tool for contracts fails closed: `unknown` failing by default was chosen after a review found changes the comparer could not judge passing a pipeline; `--strict`, which the first draft had for this, was removed before release. There is a fifth class, `incomplete`, for the place a comparison stopped.
 
 ### Rejected
 

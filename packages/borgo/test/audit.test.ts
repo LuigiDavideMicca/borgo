@@ -250,7 +250,9 @@ describe("an app with every mistake", () => {
     expect(report.counts.high).toBeGreaterThan(10);
     expect(report.counts.accepted).toBe(0);
     expect(Object.keys(report).sort()).toEqual(["counts", "failOn", "findings", "groups", "mode", "notChecked", "ok", "version"]);
-    expect(report.notChecked.map((n) => n.group)).toEqual(["deps"]);
+    expect(report.notChecked.filter((n) => !n.standing).map((n) => n.group)).toEqual(["deps"]);
+    // the limits of the checks themselves are lines of the run too
+    expect(report.notChecked.filter((n) => n.standing).map((n) => n.group)).toEqual(["config", "secrets", "secrets"]);
     // the worst first
     const order = ["high", "medium", "low", "info"];
     const severities = report.findings.map((f) => order.indexOf(f.severity));
@@ -283,12 +285,12 @@ describe("an app with none", () => {
     const { findings, notChecked } = await runAudit(envOf(fixture), {});
     expect(findings).toEqual([]);
     // what the host gives by reference is said, and is not a finding
-    expect(notChecked.map((n) => `${n.group}: ${n.what}`)).toEqual([
+    expect(notChecked.filter((n) => !n.standing).map((n) => `${n.group}: ${n.what}`)).toEqual([
       "config: BORGO_METRICS_TOKEN in .env.production",
       "config: POSTGRES_PASSWORD in docker-compose.yml",
       "deps: known vulnerabilities of the dependencies",
     ]);
-    expect(notChecked[0]!.why).toContain("METRICS_TOKEN");
+    expect(notChecked.find((n) => n.what.startsWith("BORGO_METRICS_TOKEN"))!.why).toContain("METRICS_TOKEN");
     const text = await command(fixture, []);
     expect(text.code).toBe(0);
     expect(text.out).toContain("not checked: run with --deps");
@@ -301,7 +303,7 @@ describe("an app with none", () => {
     const bare = app({ "package.json": JSON.stringify({ name: "bare", dependencies: { "borgo-framework": `^${BORGO_VERSION}` } }), "images.ts": "export default {}\n", ".env": "A=1\n" }, []);
     const { findings, notChecked } = await runAudit(envOf(bare, { git: { tracked: () => null, ignored: () => null } }), {});
     expect(findings).toEqual([]);
-    expect(notChecked.map((n) => `${n.group}: ${n.what}`)).toEqual([
+    expect(notChecked.filter((n) => !n.standing).map((n) => `${n.group}: ${n.what}`)).toEqual([
       "secrets: the client bundle",
       "secrets: the files git tracks",
       "images: runtime.remote of images.ts",
@@ -327,9 +329,8 @@ describe("accepting a finding", () => {
     expect(accept.code).toBe(0);
     const written = JSON.parse(readFileSync(join(fixture.root, AUDIT_FILE), "utf8"));
     expect(written).toEqual({
-      version: 2,
-      salt: expect.stringMatching(/^[0-9a-f]{32}$/),
-      accepted: { "config/csrf-off@.env.production": { reason: "an api for machines only, no cookie", date: "2026-12-27", pins: [expect.stringMatching(/^[0-9a-f]{16}$/)] } },
+      version: 3,
+      accepted: { "config/csrf-off@.env.production": { reason: "an api for machines only, no cookie", date: "2026-12-27", salt: expect.stringMatching(/^[0-9a-f]{32}$/), pins: [expect.stringMatching(/^[0-9a-f]{16}$/)] } },
     });
     const report = JSON.parse(accept.out) as AuditReport;
     expect(report.ok).toBe(true);
@@ -525,7 +526,7 @@ const pkg = JSON.stringify({ name: "a", dependencies: { "borgo-framework": `^${B
 const small = (files: Record<string, string>, tracked: string[] = ["package.json"]) => app({ "package.json": pkg, ...files }, tracked, [".env", ".env.production", ".env.local"]);
 const ids = async (fixture: Fixture, more: Partial<AuditEnv> = {}, options: Parameters<typeof runAudit>[1] = {}) => {
   const r = await runAudit(envOf(fixture, more), options);
-  return { ids: r.findings.map((f) => f.id).sort(), findings: r.findings, notChecked: r.notChecked.filter((n) => n.group !== "deps") };
+  return { ids: r.findings.map((f) => f.id).sort(), findings: r.findings, notChecked: r.notChecked.filter((n) => n.group !== "deps" && !n.standing) };
 };
 
 describe("a value given by reference", () => {
@@ -815,7 +816,8 @@ describe("an acceptance is of what was found", () => {
     expect((await command(fixture, ["--accept", "secrets/token-in-file@notes.txt", "--reason", "both revoked"])).code).toBe(0);
     const written = JSON.parse(fileOf(fixture));
     expect(written.accepted["secrets/token-in-file@notes.txt"].pins.length).toBe(2);
-    expect(written.salt).toBe(SALT);
+    // written back in the shape of now: no salt of the file, one of each acceptance
+    expect([written.version, written.salt]).toEqual([3, undefined]);
   });
 
   test("a secret that is replaced is a new finding, and the file holds nothing of either", async () => {
@@ -833,8 +835,8 @@ describe("an acceptance is of what was found", () => {
         expect(text).not.toContain("characters");
       }
       // the keys of the file, and no other
-      expect(Object.keys(JSON.parse(text)).sort()).toEqual(["accepted", "salt", "version"]);
-      expect(Object.keys(JSON.parse(text).accepted["config/session-secret-weak@.env.production"]).sort()).toEqual(["date", "pins", "reason"]);
+      expect(Object.keys(JSON.parse(text)).sort()).toEqual(["accepted", "version"]);
+      expect(Object.keys(JSON.parse(text).accepted["config/session-secret-weak@.env.production"]).sort()).toEqual(["date", "pins", "reason", "salt"]);
     }
   });
 
@@ -866,6 +868,10 @@ describe("an acceptance is of what was found", () => {
       { version: 2, salt: SALT, accepted: { "config/csrf-off@.env.production": { ...good, pins: "all" } } },
       { version: 2, salt: SALT, accepted: { "config/csrf-off@.env.production": { ...good, pins: [1] } } },
       { version: 2, salt: SALT, accepted: { "config/csrf-off@.env.production": { reason: "r" } } },
+      { version: 3, accepted: { "config/csrf-off@.env.production": good } },
+      { version: 3, accepted: { "config/csrf-off@.env.production": { ...good, salt: "short" } } },
+      { version: 3 },
+      { version: 4, accepted: {} },
     ];
     for (const shape of shapes) {
       writeFileSync(join(fixture.root, AUDIT_FILE), JSON.stringify(shape));
@@ -1070,7 +1076,12 @@ describe("limits and failures that are said", () => {
     const real = realAuditEnv(fixture.root);
     const many = (dir: string, max: number) => (dir === "pages" ? Array.from({ length: 2001 }, (_, i) => `p${i}.txt`).slice(0, max) : dir === "public/assets" ? Array.from({ length: 2001 }, (_, i) => `a${i}.bin`).slice(0, max) : real.listTree(dir, max));
     const r = await ids(fixture, { listTree: many });
-    expect(r.notChecked.map((n) => `${n.what}: ${n.why}`)).toEqual(["the client bundle: public/assets holds more than 2000 files: the first 2000 were read", "the csp exports of pages/: pages/ holds more than 2000 files: the first 2000 were read"]);
+    const said = r.notChecked.map((n) => `${n.what}: ${n.why}`);
+    expect(said).toContain("the client bundle: public/ holds more than 2000 files: the first 2000 were read");
+    expect(said).toContain("the csp exports of pages/: pages/ holds more than 2000 files: the first 2000 were read");
+    // the files the listing names and that cannot be opened are said too, by name
+    expect(said.find((line) => line.startsWith("2000 served files: public/assets/a0.bin"))).toContain("not read");
+    expect(said.length).toBe(3);
   });
 
   test("a lock or a record of images that does not parse is said, not read as empty", async () => {
