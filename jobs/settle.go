@@ -277,17 +277,22 @@ func (q *Queue) waitingAfter(ctx context.Context, from int64) (ids []int64, move
 // move is moved by the first pass after the fact. With more, the passes take
 // them in turn. A pass that moved something and did not come round goes on at
 // once in the next; one that found nothing waits for the next Reap.
-func (q *Queue) settleWaiting(ctx context.Context, until time.Time) {
+//
+// The round goes first, and each of the two has passBudget of its own: with
+// one time for both and the place left off first, a chain that took the ten
+// seconds every time kept the round from every other job for as long as the
+// chain lasted
+func (q *Queue) settleWaiting(ctx context.Context) {
 	q.mu.Lock()
 	extra, from, round := q.extra, q.extraFrom, q.round
 	q.extra, q.round = false, false
 	at := q.scanFrom
 	q.mu.Unlock()
-	if extra {
-		q.pass(ctx, until, from, false)
-	}
 	if round {
-		q.pass(ctx, until, at, true)
+		q.pass(ctx, time.Now().Add(passBudget), at, true)
+	}
+	if extra {
+		q.pass(ctx, time.Now().Add(passBudget), from, false)
 	}
 }
 

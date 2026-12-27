@@ -73,9 +73,10 @@ var (
 	anyWaitsPiece = "select exists (select 1 from borgo_job_deps)"
 )
 
-// an app no job of which waits for another sends what 1.x sent, and one
-// read each Reap: nothing that writes for the jobs that wait, at the claim
-// that took nothing, in the reaper, or at the start
+// an app no job of which waits for another sends what 1.x sent, and reads:
+// nothing that writes for the jobs that wait, at the claim that took
+// nothing, in the reaper, or at the start. On sqlite the end of a run is
+// 1.x's statement, and the read that follows it
 func TestAQueueWithNoJobThatWaitsSendsNothingForThem(t *testing.T) {
 	each(t, func(t *testing.T, b backend) {
 		db := withJobs(t, b)
@@ -118,6 +119,9 @@ func TestAQueueWithNoJobThatWaitsSendsNothingForThem(t *testing.T) {
 		}
 		if len(s.with(anyWaitsPiece)) == 0 {
 			t.Error("the reaper never asked whether a job waits")
+		}
+		if n := len(s.with("select exists (select 1 from borgo_job_deps d where d.after_id =")); b.name == "sqlite" && n != 60 {
+			t.Errorf("%d reads of who waits for a job whose run ended, for 60 jobs", n)
 		}
 		if int(ran.Load()) != n {
 			t.Errorf("%d runs of %d jobs", ran.Load(), n)

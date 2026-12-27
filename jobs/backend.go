@@ -49,11 +49,12 @@ const (
 // The arguments are the same for both; a duration is what dur makes of it
 type queries struct {
 	enqueue, probe, claim, giveBack, finish, die, later, release, reap, sweep string
-	// sqlite's end of a run that does not ask whether another job waits for
-	// it: 1.x's statement, for a queue that has seen no job that waits. The
-	// one that returns was measured slower there beside other writers, by a
-	// tenth of a millisecond a job with two queues on one file
-	finishAlone, dieAlone        string
+	// sqlite's: whether a job waits for the one whose run has just been
+	// ended, read after the statement that ended it and not returned by it.
+	// The one that returns was measured slower there beside other writers, by
+	// a tenth of a millisecond a job with two queues on one file; the read
+	// takes no lock, and waits for none
+	awaited                      string
 	counts, dead, retry, discard string
 	// a job for a time, and for a wait from now on the database's clock
 	enqueueAt, enqueueIn string
@@ -208,12 +209,9 @@ var sqliteQueries = queries{
 	giveBack: `update borgo_jobs set state = 'ready', attempts = max(attempts - 1, 0), claim = null, locked_until = null,
 	                updated_at = ` + sqliteNow + ` where claim = ?1 and state = 'running'`,
 	finish: `update borgo_jobs set state = 'done', payload = '', claim = null, locked_until = null, last_error = '',
-	                finished_at = ` + sqliteNow + `, updated_at = ` + sqliteNow + ` where id = ?1 and claim = ?2 returning exists (select 1 from borgo_job_deps d where d.after_id = borgo_jobs.id)`,
-	finishAlone: `update borgo_jobs set state = 'done', payload = '', claim = null, locked_until = null, last_error = '',
 	                finished_at = ` + sqliteNow + `, updated_at = ` + sqliteNow + ` where id = ?1 and claim = ?2`,
+	awaited: `select exists (select 1 from borgo_job_deps d where d.after_id = ?1)`,
 	die: `update borgo_jobs set state = 'dead', claim = null, locked_until = null, last_error = ?3,
-	                history = history || ?4, finished_at = ` + sqliteNow + `, updated_at = ` + sqliteNow + ` where id = ?1 and claim = ?2 returning exists (select 1 from borgo_job_deps d where d.after_id = borgo_jobs.id)`,
-	dieAlone: `update borgo_jobs set state = 'dead', claim = null, locked_until = null, last_error = ?3,
 	                history = history || ?4, finished_at = ` + sqliteNow + `, updated_at = ` + sqliteNow + ` where id = ?1 and claim = ?2`,
 	later: `update borgo_jobs set state = 'ready', claim = null, locked_until = null, last_error = ?3,
 	                history = history || ?5, run_at = ` + sqliteNow + ` + ?4, updated_at = ` + sqliteNow + ` where id = ?1 and claim = ?2`,

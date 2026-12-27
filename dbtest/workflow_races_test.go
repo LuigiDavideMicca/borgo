@@ -108,18 +108,9 @@ func TestDiamondsWithNoReaperAreAllRun(t *testing.T) {
 			queues = append(queues, q)
 		}
 		time.Sleep(200 * time.Millisecond) // the reap of Start is over
-		// a queue that has seen no job that waits learns of another process's
-		// at its next Reap, and here none comes: each has enqueued one of its
-		// own before the diamonds
-		for i, q := range queues {
-			if _, err := q.EnqueueGraph(context.Background(), nil, []jobs.Step{
-				{Name: "a", Kind: "step", Key: "first-" + strconv.Itoa(i) + "-a"},
-				{Name: "b", Kind: "step", Key: "first-" + strconv.Itoa(i) + "-b", After: []string{"a"}},
-			}); err != nil {
-				t.Fatal(err)
-			}
-		}
-		const first = 6
+		// no queue has seen a job that waits, and no Reap comes: what lets a
+		// job go at the end of the one before it hangs on neither
+		const first = 0
 		var wg sync.WaitGroup
 		for g := 0; g < graphs; g++ {
 			wg.Add(1)
