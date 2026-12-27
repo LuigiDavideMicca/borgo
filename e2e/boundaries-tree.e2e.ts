@@ -146,16 +146,19 @@ for (const [env, via] of [["production", "engine"], ["development", "engine"], [
         if (one.id.startsWith("nest-")) {
           // (the parser moved nodes inside the children, between their two comments: they are kept as markup,
           // and both client components - the one inside the moved markup and the one after it - work)
-          // KNOWN GAP, on a document react-dom/server wrote: the client component INSIDE the moved markup is left
-          // without its code there, and nothing says so (its record says "drawn where it stands among the
-          // elements", and the children are kept after all: boundary-runtime.js, put). Its nodes are all there
-          expect(borgo.log.at(-1)).toMatch(via === "react" && ["nest-host-drawn", "nest-host-redraw", "nest-host-read", "nest-form-drawn", "nest-list-drawn", "nest-suspense-drawn", "nest-svg-drawn", "nest-table-drawn", "nest-waiting-drawn"].includes(one.id) ? /^counters: nested=0 later=1 \|/ : /^counters: nested=1 later=1 \|/);
-          // (one shape parts a pair as well, on a document react-dom/server wrote: a <form> in a <form>, whose
-          // inner form the parser drops. That client component is left as it stands, and said)
-          // (...and in Firefox one more, nest-svg-drawn: its parser parts a pair there that Chromium's and WebKit's
-          // leave together. The floor is the same: that client component is left as it stands, and said once)
-          const parted = via === "react" && env === "production" && (one.id === "nest-form-drawn" || (one.id === "nest-svg-drawn" && test.info().project.name.includes("firefox")));
-          expect(left.length).toBe(parted ? 1 : 0);
+          // ON A DOCUMENT react-dom/server WROTE, in nine of these pages, the client component INSIDE the moved
+          // markup is left without its code: its record says "drawn where it stands among the elements", and the
+          // children are kept after all (boundary-runtime.js, put). Its nodes are all there. THAT IS SAID, never
+          // silent: every record the server wrote is accounted for when the scan ends (lost) - one line for each
+          // client component that is not drawn, with its name. (One page parts a pair as well: a <form> in a
+          // <form>, whose inner form the parser drops - the component around it is left too, a second line. And
+          // Firefox's parser parts one more, in nest-svg-drawn, that Chromium's and WebKit's leave together)
+          const inner = via === "react" && ["nest-host-drawn", "nest-host-redraw", "nest-host-read", "nest-form-drawn", "nest-list-drawn", "nest-suspense-drawn", "nest-svg-drawn", "nest-table-drawn", "nest-waiting-drawn"].includes(one.id);
+          expect(borgo.log.at(-1)).toMatch(inner ? /^counters: nested=0 later=1 \|/ : /^counters: nested=1 later=1 \|/);
+          const parted = via === "react" && (one.id === "nest-form-drawn" || (one.id === "nest-svg-drawn" && env === "production" && test.info().project.name.includes("firefox")));
+          const lines = env === "production" ? left : borgo.mount.filter((line) => line.includes("the browser moved nodes"));
+          expect(lines.length, lines.join(" | ")).toBe((inner ? 1 : 0) + (parted ? 1 : 0));
+          if (inner) expect(lines.some((line) => (env === "production" ? /^console\.error: borgo: the browser moved nodes of <\w+>, left as the server wrote it$/.test(line) : line.includes("the browser moved nodes out of <ClickCard>'s children"))), lines.join(" | ")).toBe(true);
           // said while written, by a development server only, and they are the words React says of the same page
           // (React's development build says them as a format and what goes in it: "In HTML, %s cannot be a
           // descendant of <%s>." with "<div>" and "p")
@@ -180,6 +183,8 @@ for (const [env, via] of [["production", "engine"], ["development", "engine"], [
         expect(sent).toContain("gatebox");
         expect(sent).not.toContain("sk_live");
       }
+      // (a healthy page: every client component of it is drawn, and none is said to be left)
+      expect([...borgo.said, ...borgo.mount].filter((line) => line.includes("the browser moved nodes")), "no client component is left").toEqual([]);
       expect(borgo.log, "what was logged after the page was hydrated").toEqual(react.log);
       if (one.id === "error-uncaught") {
         expect(borgo.log.at(-1)).toBe('end [] the notice: <main role="alert" data-borgo-error=""><h1>This page stopped working</h1><p>Something on it failed while it was being shown. What you had typed elsewhere is untouched.</p><button type="button">Reload the page</button></main>, alone in #root: true');

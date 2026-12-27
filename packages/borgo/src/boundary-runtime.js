@@ -171,6 +171,9 @@ const where = (k) => {
 function put(t, s) {
   let a = where(s.$k);
   const n = +s.$k;
+  // ("i": react-dom/server wrote it among server children that are elements, and it is drawn where it stands
+  // among them - in no heap. `$i`: the heap of the slot it stands in, for the account boot makes: see lost)
+  if (a === "i") return void (s.$i = t);
   if (a) a = a.split(".");
   else {
     a = [];
@@ -777,12 +780,7 @@ function scan(root, q) {
     b = (/[bc]/.test(b) ? 0 : open.findLast((o) => /[bc]/.test(o.data[1]))) || s;
     if (b.$x) return;
     b.$x = 1;
-    const r = (self.__b || 0)[b.$k];
-    const name = "<" + (Array.isArray(r) ? (named$(r[0]) || 0).name || r[0] : "Suspense") + ">";
-    if (process.env.NODE_ENV !== "production") {
-      const said = "borgo: the browser moved nodes out of " + name + "'s children: the HTML is not valid where it stands (often raw HTML with an unclosed or extra tag, or an element where HTML does not allow it - a <div> in a <p>, a <tr> without its <tbody>). " + name + " is left as the server wrote it, without its code: a production page does the same, and says only that.";
-      told ? told(new Error(said), {}) : console.error(said);
-    } else console.error("borgo: the browser moved nodes of " + name + ", left as the server wrote it");
+    lost(b.$k);
   };
   for (let c; (c = walker.nextNode()); ) {
     const d = c.data;
@@ -802,6 +800,8 @@ function scan(root, q) {
       }
       z = -1;
       c.$k = k;
+      // (every client component the document holds, by its number, for the account boot makes: see lost)
+      if (seen && (x === "b" || x === "c")) seen[k] ||= c;
       // (a boundary react-dom/server wrote, and no word of where it stands: nothing of the document is hydrated)
       if (x === "c" && !where(k)) anew = 1;
       if (x === "l" || x === "f") {
@@ -863,6 +863,25 @@ function Fallen({ s, children }) {
 const gone = (s) => {
   for (; s; s = s.$o) if (s.$x) return 1;
 };
+// EVERY RECORD THE SERVER WROTE IS ACCOUNTED FOR. A client component of the page that is not drawn - its pair of
+// comments parted by the browser's parser (left), or it stands in one that was, or among children that are kept
+// after all where its record says "drawn among the elements", or its comment is nowhere in the document - is
+// said, one line each, and never thrown: its nodes are all there, as the server wrote them, without its code.
+// Whatever drops a client component tomorrow cannot do it in silence
+let seen;
+const lost = (k) => {
+  const r = self.__b[k];
+  // (a Suspense of the server's that stands in no client component has no record of that kind)
+  const name = "<" + (Array.isArray(r) ? (named$(r[0]) || 0).name || r[0] : "Suspense") + ">";
+  if (process.env.NODE_ENV !== "production") {
+    const said = "borgo: the browser moved nodes out of " + name + "'s children: the HTML is not valid where it stands (often raw HTML with an unclosed or extra tag, or an element where HTML does not allow it - a <div> in a <p>, a <tr> without its <tbody>). " + name + " is left as the server wrote it, without its code: a production page does the same, and says only that.";
+    told ? told(new Error(said), {}) : console.error(said);
+  } else console.error("borgo: the browser moved nodes of " + name + ", left as the server wrote it");
+};
+// (among children that are kept after all: the slot whose heap it stands in was not made into elements)
+const orphan = (s) => {
+  for (const k in slots) for (const p of [slots[k], ...(slots[k].x || [])]) if (p.q === s.$i) return !slots[k].E;
+};
 const led = [];
 let root;
 function Page() {
@@ -887,7 +906,10 @@ export function boot(components, wrapped = (element) => element, stopped, report
   told = report;
   // (what a development server said of the page while it wrote it: nesting.ts)
   if (process.env.NODE_ENV !== "production") for (const said of Array.isArray(self.__bn) ? self.__bn : []) told ? told(new Error("borgo: " + said), {}) : console.error("borgo: " + said);
+  seen = {};
   scan(document, tops);
+  for (let k = 1, r, s; k < (self.__b || 0).length; k++) if (Array.isArray((r = self.__b[k])) && r[0] !== -1 && ((s = own(seen, k)) ? !s.$x && (gone(s.$o) || (s.$i && orphan(s))) : 1)) lost(k);
+  seen = 0;
   if (!tops.p) return;
   // The element the page is the content of: the outermost one with that id AROUND the first client component the
   // runtime found by its own marker - never whatever element of the document answers to the id, which data may be

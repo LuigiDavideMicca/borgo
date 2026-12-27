@@ -128,7 +128,11 @@ const MARGIN = 24;
 //          said once, and nothing inside it is led or adopted (left, gone: about 190 B); and -0 among described
 //          children read back as -0. The server no longer reads the page's HTML or sends a script that rebuilds
 //          it: that was 1.3 kB of script per offending part in the DOCUMENT, never in this entry
-const BUDGET = { opaque: 4289 + MARGIN, elements: 5800 + MARGIN };
+// 27/12, round 15: 4,427 and 5,935 (+138 and +135). Every record the server wrote is accounted for when the
+//          scan ends: a client component that is not drawn - inside one that is left, or among children kept
+//          after all on a document react-dom/server wrote, or without its comment - is said, one line each. It
+//          was silent in 9 of the 13 nest-* pages; whatever drops a client component tomorrow cannot be
+const BUDGET = { opaque: 4427 + MARGIN, elements: 5935 + MARGIN };
 
 const dir = mkdtempSync(join(tmpdir(), "borgo-entry-budget-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
