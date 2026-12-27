@@ -779,19 +779,25 @@ borgo openapi --out openapi.json --title "Tasks API" --version 2.1.0 --server ht
 New in 2.0, [provisional](api-stability.md). `borgo openapi diff <old> [<new>]` compares two OpenAPI documents and says which changes break a client written against the first. It reads any OpenAPI 3.0 or 3.1 document, JSON or YAML, not only borgo's own. Without `<new>`, the second document is this app's, as `borgo openapi` would write it now.
 
 ```bash
-borgo openapi diff openapi.json               # the document in git against the api as it is now
-borgo openapi diff v1.yaml v2.yaml            # any two documents
-borgo openapi diff openapi.json --json        # the report as one JSON object
-borgo openapi diff openapi.json --strict      # exit 1 also for a change it could not judge
+borgo openapi diff openapi.json                   # the document in git against the api as it is now
+borgo openapi diff v1.yaml v2.yaml                # any two documents
+borgo openapi diff openapi.json --json            # the report as one JSON object
+borgo openapi diff openapi.json --allow-unknown   # fail only on a break, not on what it could not judge
 ```
 
-The exit code is `0` with no breaking change, `1` with one, and `2` when a document cannot be read or is not OpenAPI 3.x ([BORGO_E5004](errors.md#borgo_e5004)) - so a CI job tells "the api broke" from "the check did not run".
+| Exit | Means |
+| --- | --- |
+| `0` | nothing changed, or nothing a client of the first document would feel |
+| `1` | a breaking change, or a change it could not judge (`unknown`). `--allow-unknown` leaves only the breaking change |
+| `2` | the check did not run to the end: a document cannot be read or is not OpenAPI 3.x ([BORGO_E5004](errors.md#borgo_e5004)), the arguments are wrong, or the comparison stopped at one of [its bounds](#its-bounds) before it had read both documents. No flag turns this into `0` |
+
+A change it could not judge fails the job by default, because "I could not tell" is not "it is safe": read each one, and pass `--allow-unknown` when the ones you have are understood. A job tells "the api broke" (`1`) from "the check did not run" (`2`).
 
 **The recipe.** Keep the document of the last release in git, and compare in CI:
 
 ```bash
 go tool borgogen                         # or bun run build
-bunx borgo openapi diff openapi.json     # fails the job on a break
+bunx borgo openapi diff openapi.json     # fails the job on a break, and on what it could not judge
 ```
 
 and when a release is cut, or a break is meant, write the file again and commit it with the change: `bunx borgo openapi --out openapi.json`. The diff of that commit is the review of the contract.
@@ -813,54 +819,89 @@ A request travels from the client, so the new api must take everything the old o
 | an enum gains a value, or goes | non-breaking | breaking |
 | a bound tightened (`maxLength` down, `minimum` up) | breaking | non-breaking |
 | a bound loosened | non-breaking | unknown |
-| `pattern` or `format` changed | unknown | unknown |
-| `additionalProperties` closed | breaking | non-breaking |
+| `pattern`, `format`, `multipleOf` or `uniqueItems` changed | unknown | unknown |
+| `additionalProperties` closed (`false` where it was not) | breaking | non-breaking |
+| `additionalProperties` opened (no longer `false`) | non-breaking | breaking: the answer may carry fields it never did |
+| a field becomes `readOnly` | the field is no longer part of the request: as a field removed | no change |
+| a field loses `readOnly` | the field is part of the request now: as a field added (breaking when required) | no change |
+| a field becomes `writeOnly` | no change | the field is no longer part of the answer: breaking |
+| a field loses `writeOnly` | no change | as a field added |
+| `default` changed, added or removed | info | info |
+| any other keyword that differs (`contentEncoding`, `items` written as a list, `nullable` with no `type`, a keyword of a later draft) | unknown | unknown |
+
+`readOnly` and `writeOnly` are read on the field itself, straight or through its `$ref`. A required `readOnly` field is not asked of a request, so adding one is no change there.
+
+What is written **beside** an `anyOf`, a `oneOf` or an `allOf` - `properties`, `required`, a bound - is compared by the rules above, whether or not the composition itself could be judged the same. What is written beside a `$ref` (OpenAPI 3.1) and differs is `unknown`.
 
 And for an operation:
 
 | Change | Verdict |
 | --- | --- |
-| a path or a method removed | breaking |
+| a path or a method removed (also a path that was a `$ref` out of the document) | breaking |
 | a path or a method added | non-breaking |
 | a path parameter renamed (`/tasks/{id}` to `/tasks/{taskId}`) | no change |
 | a parameter added: required / optional | breaking / non-breaking |
 | a parameter removed | non-breaking |
 | a parameter becomes required / optional | breaking / non-breaking |
+| a parameter of the same name moved to another place (`query` to `header`) | breaking when it is required on either side; unknown when optional on both |
+| a parameter written another way on the wire: `style`, `explode`, `allowReserved`, `allowEmptyValue`, `schema` against `content` | unknown |
 | a request body added: required / optional; becomes required | breaking / non-breaking; breaking |
 | a media type removed, from a request or a response | breaking |
 | a media type added | non-breaking |
+| a request body of `application/json` now read as `*/*` or `application/*` | non-breaking, and its schema is compared with the wider one's |
+| the `encoding` of the parts of a request body changed | unknown |
 | a 2xx status removed | breaking |
 | a 2xx status added | unknown: a client that reads only the old ones meets a success it does not know |
+| a range that became its codes (`2XX` to `200` and `201`) | non-breaking, and each is compared with what the range answered |
 | another status added or removed | non-breaking |
-| `security` changed, `x-borgo-limit` changed | info: said, and not judged |
+| `security`: a caller the old document let in is no longer let in - a credential asked where none was, a scope added, a second scheme asked together with the first, one of two ways taken away | breaking |
+| `security`: asks no more than it did - none asked any more, a scope dropped, one more way to call | info |
+| a security scheme the old document uses changes how the credential is presented: its `type`, its `in`, its `name`, its `scheme` | breaking |
+| the same scheme changes anything else (its flows, its addresses, `bearerFormat`) | unknown |
+| `operationId` changed; `servers` changed, of the document, a path or an operation; `x-borgo-limit` changed | info: said, and not judged |
 
-Four classes: `breaking`, `unknown`, `non-breaking` and `info`. Each change carries the name of its rule (`response-property-removed`), the operation and the place in it, and a sentence. `--json` prints, version `1`:
+The optional parameter that moves is `unknown` and not non-breaking for one reason: a client that still sends it where it was gets an answer, and not the one it asked for - the filter is ignored, the page is the first one. Nothing in the document says whether that matters.
+
+Five classes: `breaking`, `unknown`, `non-breaking`, `info`, and `incomplete` for the place where a comparison stopped. Each change carries the name of its rule (`response-property-removed`), the operation and the place in it, and a sentence. `--json` prints, version `1`:
 
 ```text
 {
   version: 1,
-  ok: boolean,               // no change is breaking
-  counts: { breaking: number, unknown: number, "non-breaking": number, info: number },
+  ok: boolean,               // complete, no breaking change, and no unknown one (unless --allow-unknown)
+  complete: boolean,         // false: it stopped at a bound; a change of class "incomplete" says where. Exit 2
+  counts: { breaking: number, incomplete: number, unknown: number, "non-breaking": number, info: number },
   // operations: for a change inside a schema shared by reference, the places that use it
-  changes: Array<{ class: "breaking" | "unknown" | "non-breaking" | "info", rule: string, where: string, message: string, operations?: string[] }>,
+  changes: Array<{ class: "breaking" | "incomplete" | "unknown" | "non-breaking" | "info", rule: string, where: string, message: string, operations?: string[] }>,
 }
 ```
 
+### Its bounds
+
+A document made to be expensive costs a bounded amount of work, and a comparison that met a bound **is not a verdict**: it exits `2`, `ok` and `complete` are `false`, and the text and the JSON name the place where it stopped. What it found before that point is listed, and says nothing of the rest.
+
+- a file over 16 MiB is refused before it is read;
+- 200,000 schemas compared across the two documents;
+- 64 levels of nesting: what is below is not read, the rest is;
+- 20,000 values written out to tell one schema from another (an alternative of an `anyOf`, a composition), and 2,000,000 across the run. A schema reached by reference is written out once for each document, however many places use it.
+
 ### What it cannot judge
 
-It says `unknown`, with the reason, rather than a verdict it cannot stand behind:
+It says `unknown`, with the reason, rather than a verdict it cannot stand behind - and `unknown` fails the comparison unless `--allow-unknown` is given:
 
-- **`allOf`, `oneOf`, `not`, `if`/`then`/`else`, `patternProperties`, `discriminator`.** Where the two sides are the same once their references are followed, nothing is said; where they differ, the change is `unknown`. `anyOf` alone is compared, as a set of alternatives: it is how borgo writes a union.
+- **`allOf`, `oneOf`, `not`, `if`/`then`/`else`, `patternProperties`, `prefixItems`, `discriminator`.** Where the two sides are the same once their references are followed, nothing is said of them; where they differ, the change is `unknown`. `anyOf` alone is compared, as a set of alternatives: it is how borgo writes a union. A field or a `required` written *inside* an `allOf` is not seen as a field of the object, and neither is a `readOnly` there.
+- **A keyword it does not read** and that differs is `unknown`, by name. It reads `type`, `enum`, `const`, `properties`, `required`, `additionalProperties`, `items`, `anyOf`, the bounds, and the four of the table; descriptions, titles, examples and `x-` extensions are passed over.
 - **A reference that leaves the document** - another file, an address - is never opened or fetched. The same text on both sides is unchanged; anything else is `unknown`. So is a reference that names nothing, or leads back to itself.
-- **A removed field and an added one are two changes**, never a rename.
-- **Examples, descriptions and defaults** are not compared; a narrower *enum* in a response is non-breaking by the rule above, though a client that switched on every value may have dead code.
-- **Response headers are compared as the fields of an answer are**: one removed, or one that may now be left out, is breaking; a new one is not; its schema is compared in the response's direction. A header named `Content-Type` is passed over, as OpenAPI says.
-- **A parameter of a media type** - `charset`, a profile, a version - that changes is `unknown`: the media type is matched without its parameters, and whether a client reads the new form is not in the document. Where one type is written twice with different parameters, the first is read.
+- **A removed field and an added one are two changes**, never a rename. A parameter renamed is one removed and one added.
+- **Examples and descriptions** are not compared. A `default` that changes is said (`info`) and not judged; a narrower *enum* in a response is non-breaking by the rule above, though a client that switched on every value may have dead code.
+- **Response headers are compared as the fields of an answer are**: one removed, or one that may now be left out, is breaking; a new one is not; its schema is compared in the response's direction. A header named `Content-Type` is passed over, as OpenAPI says. The `style` and `explode` of a response header are not compared.
+- **A parameter of a media type** - `charset`, a profile, a version - that changes is `unknown`: the media type is matched without its parameters, and whether a client reads the new form is not in the document. Where one type is written twice with different parameters, the first is read. A response that goes from `application/json` to `*/*` is a media type removed; only a request is matched to a wider type. Of a parameter carried in `content`, the first media type is read.
+- **Security beyond the requirement.** The schemes and scopes an operation asks are compared, and how a used scheme is presented. Whether a token the client holds is still *issued* - an OAuth flow, an OpenID Connect address - is `unknown` when it changes; a scheme no operation of the old document asks for is passed over.
 - **Callbacks, webhooks and links** are not compared. Where they differ between the two documents - a shared schema that changed is enough - one `unknown` says so for the operation, the answer or the document.
-- **Two paths at one address.** `/tasks/{id}` and `/tasks/{taskId}` are one address, and a variable renamed in its place is no change. A new document that writes both is `path-ambiguous`, breaking: which of them answers is not something a document says. Where the old document already had both, it is `unknown`, and each is compared with the path written the same way.
-- **Meaning.** A field that keeps its name and type and changes what it holds - cents to euros - is not in the document.
+- **Two paths at one address.** `/tasks/{id}` and `/tasks/{taskId}` are one address, and a variable renamed in its place is no change. A new document that writes both is `path-ambiguous`, breaking: which of them answers is not something a document says. Where the old document already had both, it is `unknown`, and each is compared with the path written the same way. `/a` and `/a/`, `/Tasks` and `/tasks` are different paths.
+- **Meaning.** A field that keeps its name and type and changes what it holds - cents to euros - is not in the document. Neither is a server that moved: `servers` is said, not judged.
 - **A change behind a shared schema is one change.** Where both documents reach it by the same reference, it is reported once, at the schema - `#/components/schemas/Task.done` - with the list of places that use it (`operations` in the JSON, `used by` in the text), and the request and the response sides stay two changes, because their verdicts differ. A parameter, a header or a response shared by reference is reported where it is used.
-- **A document made to be expensive** - nested past 64 levels, or needing more than 200,000 steps - is compared up to that point, and the rest is one `unknown` that says so. A file over 16 MiB is refused.
+
+The rules are tested on documents `borgo openapi` wrote for the example app (`examples/tasks`) before and after edits of its Go types - a field no longer encoded, a `string` that became a `*string`, a request field of another type, a route moved behind `borgo.Authed` - each of which it reports as breaking.
 
 ## Honest limits
 
