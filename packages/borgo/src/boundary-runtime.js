@@ -371,9 +371,12 @@ function build(d, s) {
       try {
         const got = holding(t, p, d[4] ? level(d[4][0], f.t ? f.t.content.firstChild : f.n[1], f.t ? null : f.n[f.n.length - 1]) : every(f.t ? f.t.content.firstChild : f.n[1], f.t ? null : f.n[f.n.length - 1]));
         f.E = 1;
+        self.__WENT = (self.__WENT || 0) + 1;
         return got;
-      } catch {}
-    }
+      } catch {
+        self.__GAVE = (self.__GAVE || 0) + 1;
+      }
+    } else if (self.__EAGER) self.__KEPT = (self.__KEPT || 0) + 1;
     return late(h(t, p), aSlot(c[1], 0), c[1], d[4]);
   }
   return h(t, p, build(c));
