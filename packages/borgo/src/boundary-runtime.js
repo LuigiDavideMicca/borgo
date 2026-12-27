@@ -609,11 +609,15 @@ function tried(s) {
 function scan(root, q) {
   const walker = call(document, "createTreeWalker", root, 128);
   const open = [];
+  // the number of the slot that ended last, while no other marker of this render was met after it
+  let z = -1;
   // what a pair of comments closes: a slot's nodes, or a boundary to draw
   const closed = (s, c) => {
     const o = open[open.length - 1];
     const x = s.data[1];
+    z = -1;
     if (x === "s" || x === "e") {
+      z = +s.$k;
       const n = [];
       for (let y = s; y !== c; y = sib.call(y)) n.push(y);
       n.push(c);
@@ -644,8 +648,15 @@ function scan(root, q) {
     if (d[1] !== "/") {
       // a marker is a letter the server writes, a number, the render's token and nothing else: any other comment
       // is the app's own (the number is all digits, so never a name every object has: slots[k])
-      const [, x, k, t] = /^~([bcselrfmp])(\d+)\.(.+)$/.exec(d) || "";
+      let [, x, k, t] = /^~([bcselrfmp])(\d*)\.(.+)$/.exec(d) || "";
       if (!t || t !== (self.__b || 0)[0]) continue;
+      // a slot with no number is the one after the slot that ended last, where no other marker stands between
+      // (the server's renderers write the rows of a list so). Anywhere else it is no marker
+      if (!k) {
+        if (z < 0 || (x !== "s" && x !== "e")) continue;
+        k = z + 1 + "";
+      }
+      z = -1;
       c.$k = k;
       // (a boundary react-dom/server wrote, and no word of where it stands: nothing of the document is hydrated)
       if (x === "c" && !where(k)) anew = 1;

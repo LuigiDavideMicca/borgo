@@ -707,7 +707,7 @@ function renderNode(node) {
     thenState = null;
     pendingThenState = null;
     rendering = false;
-    out = pOut;
+    out = pOut; rowSlot = -1;
     seg.chunks.length = pLen;
     lastText = pLast;
     if (thrown !== null && typeof thrown === "object" && typeof thrown.then === "function" && !(thrown instanceof Unsupported)) {
@@ -725,7 +725,7 @@ function renderNode(node) {
 function spawn(thenable, ts) {
   const child = newSeg(lastText, true);
   seg.chunks.push(out, child);
-  out = "";
+  out = ""; rowSlot = -1;
   lastText = false;
   const task = { node: curNode, seg: child, boundary: curBoundary, fmt, ctx: ctxTop, treeId, treeOverflow, ts, req, layer, idScope, inSlot, holdId, holdOv };
   if (curBoundary !== null) curBoundary.pending++;
@@ -1211,14 +1211,14 @@ function renderBoundary(type, props, id) {
   // a boundary whose module may call useId gets an ordinal: both sides name its ids "_<ordinal>-<path inside>_"
   let u;
   if (req.usesId !== null && !req.nav && req.usesId(id)) u = req.n++;
-  out += u === undefined ? "<!--~b" + id + json + "-->" : "<!--~b" + id + "#" + u + json + "-->";
+  out += u === undefined ? "<!--~b" + id + json + "-->" : "<!--~b" + id + "#" + u + json + "-->"; rowSlot = -1;
   lastText = false;
   if (req.nav) {
     // navigation: the browser has the component's code; only marker, props and its server children travel
     if (it !== null && it.proms !== null) renderNode(React.createElement(PromMarkers, { ps: it.proms }));
-    out += "<!--~/-->";
+    out += "<!--~/-->"; rowSlot = -1;
     if (it !== null && it.slots !== null)
-      for (const sl of it.slots) { out += "<!--~l" + sl.k + "--><template>"; lastText = false; renderNode(sl.node); out += "</template>"; }
+      for (const sl of it.slots) { rowSlot = -1; out += "<!--~l" + sl.k + "--><template>"; lastText = false; renderNode(sl.node); out += "</template>"; }
     lastText = false;
     return;
   }
@@ -1236,14 +1236,16 @@ function renderBoundary(type, props, id) {
   }
   lastText = false;
   if (it !== null && it.proms !== null) renderNode(React.createElement(PromMarkers, { ps: it.proms }));
-  out += "<!--~/-->";
+  out += "<!--~/-->"; rowSlot = -1;
   if (it !== null && it.slots !== null)
     for (const sl of it.slots)
-      if (!sl.r) { sl.r = true; out += "<!--~l" + sl.k + "--><template>"; lastText = false; renderNode(sl.node); out += "</template>"; }
+      if (!sl.r) { sl.r = true; rowSlot = -1; out += "<!--~l" + sl.k + "--><template>"; lastText = false; renderNode(sl.node); out += "</template>"; }
   lastText = false;
 }
 // the one child of the host element being written, where it has one child and no more
 let allOf = null;
+// the number of the slot that ended last in `out`, while no other marker was written after it; or -1
+let rowSlot = -1;
 // `ends`: the slot is all its element holds. Its comment says so (e for s) and no comment closes it: it ends where
 // the element does, and the browser's runtime puts the closing comment there itself (boundary-runtime.js, scan)
 function renderSlot(sl, ends) {
@@ -1251,7 +1253,10 @@ function renderSlot(sl, ends) {
   sl.r = true;
   const pLayer = layer, pScope = idScope, pId = treeId, pOv = treeOverflow, pIn = inSlot, pHold = holdId, pHoldOv = holdOv, pAll = allOf;
   allOf = null;
-  out += (ends ? "<!--~e" : "<!--~s") + sl.k + (sl.t || "") + "-->";
+  // (its number is not written where it is one more than the slot that ended last, and no other marker was
+  // written since: the browser's runtime counts on - boundary-runtime.js, scan)
+  out += (ends ? "<!--~e" : "<!--~s") + (rowSlot >= 0 && rowSlot + 1 === sl.k ? "" : sl.k) + (sl.t || "") + "-->";
+  rowSlot = -1;
   lastText = false;
   // (layers.bound: a boundary inside these children is a child of this one in the browser's one tree, drawn by
   // the slot after the children themselves - the second of the two it returns - in a heap of its own)
@@ -1265,6 +1270,7 @@ function renderSlot(sl, ends) {
     layer = pLayer; idScope = pScope; treeId = pId; treeOverflow = pOv; inSlot = pIn; holdId = pHold; holdOv = pHoldOv; allOf = pAll;
   }
   if (!ends) out += "<!--~/-->";
+  rowSlot = sl.k;
   lastText = false;
 }
 // A client boundary that is a root of its own in the browser (layers.bound; server.ts, BORGO_ENGINE=2). The
@@ -1285,7 +1291,7 @@ const boundSlot = (node, guarded) => {
   return [sl.k, React.createElement(SlotOut, { s: sl })];
 };
 function renderBound(type, r, slots) {
-  out += "<!--~b" + r.n + req.tk + "-->";
+  out += "<!--~b" + r.n + req.tk + "-->"; rowSlot = -1;
   const pLayer = layer, pScope = idScope, pId = treeId, pOv = treeOverflow, spawned = req.spawns;
   layer = 2; idScope = "bR_"; lastText = false;
   // (among the server children of another client component it is drawn where it stands, a child of the elements
@@ -1296,7 +1302,7 @@ function renderBound(type, r, slots) {
   } finally {
     layer = pLayer; idScope = pScope; treeId = pId; treeOverflow = pOv;
   }
-  out += "<!--~/-->";
+  out += "<!--~/-->"; rowSlot = -1;
   lastText = false;
   if (slots === null) return;
   // Something inside is waiting (the component itself, or a part of it) and may draw these children when it is
@@ -1305,7 +1311,7 @@ function renderBound(type, r, slots) {
   if (req.spawns !== spawned && slots.some((sl) => !sl.r)) {
     const child = newSeg(false, true);
     seg.chunks.push(out, child);
-    out = "";
+    out = ""; rowSlot = -1;
     req.late.push({ node: React.createElement(Undrawn, { s: slots, c: type }), seg: child, boundary: curBoundary, fmt, ctx: ctxTop, treeId, treeOverflow, ts: null, req, layer, idScope, inSlot, holdId, holdOv });
     if (curBoundary !== null) curBoundary.pending++;
     else req.pendingRoot++;
@@ -1322,7 +1328,7 @@ function renderUndrawn(slots, type) {
     sl.r = true;
     if (sl.g) continue;
     sent = true;
-    out += "<!--~l" + sl.k + sl.t + "--><template>"; lastText = false;
+    out += "<!--~l" + sl.k + sl.t + "--><template>"; lastText = false; rowSlot = -1;
     const pIn = inSlot;
     inSlot = true;
     try { renderNode(sl.node); } finally { inSlot = pIn; }
@@ -1490,14 +1496,14 @@ function renderStrict(props, n = req.place(), x = "m") {
   intoHeap(n);
   holdId = treeId; holdOv = treeOverflow;
   treeId = pId; treeOverflow = pOv;
-  out += "<!--~" + x + n + req.tk + "-->";
+  out += "<!--~" + x + n + req.tk + "-->"; rowSlot = -1;
   lastText = false;
   try {
     renderDestructive(props.children);
   } finally {
     holdId = pHold; holdOv = pHoldOv;
   }
-  out += "<!--~/-->";
+  out += "<!--~/-->"; rowSlot = -1;
   lastText = false;
 }
 
@@ -1520,7 +1526,7 @@ function renderSuspense(props) {
   const content = newSeg(false, false);
   pSeg.chunks.push(out, b);
   seg = content;
-  out = "";
+  out = ""; rowSlot = -1;
   if (rn !== 0) {
     // the place of that slot in the browser's tree: item rn of the heap around, then the second of the two a slot returns
     intoHeap(rn);
@@ -1543,14 +1549,14 @@ function renderSuspense(props) {
     if (x instanceof Unsupported) throw x;
     if (isOverflow(x)) unsupported(TOO_DEEP); // the first walk: the page can still be handed back
     b.status = B_ERRORED;
-    out = "";
+    out = ""; rowSlot = -1;
     b.digest = logError(x);
     errored = true;
     if (b.bn !== null && req.unbound !== null) req.unbound(b.bn);
   }
   b.content = content;
   seg = pSeg; curBoundary = pBoundary; fmt = pFmt; treeId = pId; treeOverflow = pOv; holdId = pHold; holdOv = pHoldOv;
-  out = "";
+  out = ""; rowSlot = -1;
   lastText = false;
   if (!errored && b.pending === 0) {
     b.status = B_COMPLETED;
@@ -1571,7 +1577,7 @@ function renderSuspense(props) {
   fb.chunks.push(out);
   b.fallback = fb;
   seg = pSeg; fmt = pFmt;
-  out = "";
+  out = ""; rowSlot = -1;
   lastText = false;
 }
 
@@ -2228,7 +2234,7 @@ function withState(r, fn) {
     Internals.H = prevH;
     DOMInternals.d = prevD;
     rendering = false; tracked = null; thenState = null; pendingThenState = null;
-    allOf = null; req = sReq; seg = sSeg; out = sOut; lastText = sLast; fmt = sFmt; ctxTop = sCtx; treeId = sId; treeOverflow = sOv; curBoundary = sB; curNode = sNode; layer = sLayer; idScope = sScope; inSlot = sIn; holdId = sHold; holdOv = sHoldOv;
+    allOf = null; req = sReq; seg = sSeg; out = sOut; rowSlot = -1; lastText = sLast; fmt = sFmt; ctxTop = sCtx; treeId = sId; treeOverflow = sOv; curBoundary = sB; curNode = sNode; layer = sLayer; idScope = sScope; inSlot = sIn; holdId = sHold; holdOv = sHoldOv;
   }
 }
 
@@ -2254,7 +2260,7 @@ function runTask(r, task) {
   if (b !== null && b.status === B_ERRORED) return; // its boundary is client-rendered already
   seg = task.seg;
   seg.chunks.length = 0;
-  out = "";
+  out = ""; rowSlot = -1;
   lastText = seg.lastText;
   fmt = task.fmt;
   ctxTop = null;
@@ -2471,7 +2477,7 @@ function renderToHtml(element, options) {
   try {
    withState(r, () => {
     seg = root;
-    out = "";
+    out = ""; rowSlot = -1;
     lastText = false;
     fmt = options && options.fragment ? FMT_HTML0 : ROOT_FMT; // fragment: the caller wrote <html>/<body> itself
     ctxTop = null;

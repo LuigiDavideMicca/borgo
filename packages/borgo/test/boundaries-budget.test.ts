@@ -63,7 +63,10 @@ const MARGIN = 24;
 // (27/12, round 9: 3,659 and 5,399 measured, +53 and +111 B: a slot that is all its element holds is closed by
 // the runtime where the element ends, and the number of a slot that follows the one before it in a list is
 // worked out. On a 500-row page that is 500 comments and 499 numbers less: 900 to 1,200 B gzip of the document)
-const BUDGET = { opaque: 3659 + MARGIN, elements: 5399 + MARGIN };
+// (27/12, round 9, later: 3,707 and 5,443 measured, +48 and +44 B: a slot comment with no number is the one
+// after the slot that ended last. 940 B gzip less on a 500-row page, which is then smaller than the same page
+// by classic SSR whatever its keys are)
+const BUDGET = { opaque: 3707 + MARGIN, elements: 5443 + MARGIN };
 
 const dir = mkdtempSync(join(tmpdir(), "borgo-entry-budget-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));

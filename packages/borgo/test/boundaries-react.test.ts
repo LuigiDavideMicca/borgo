@@ -265,7 +265,7 @@ for (const name of Object.keys(pages)) {
     expect(ours.html).not.toMatch(/<!--~c/);
     expect(theirs.html).not.toMatch(/<!--~b/);
     // (borgo's renderer writes a slot that is all its element holds as e, and no closing comment: a slot all the same)
-    const count = (html: string, kind: string) => [...html.matchAll(new RegExp(`<!--~${kind === "s" ? "[se]" : kind}\\d+\\.([0-9a-z]{8})-->`, "g"))].length;
+    const count = (html: string, kind: string) => [...html.matchAll(new RegExp(`<!--~${kind === "s" ? "[se]" : kind}\\d*\\.([0-9a-z]{8})-->`, "g"))].length;
     expect(count(theirs.html, "c")).toBe(count(ours.html, "b"));
     expect(count(theirs.html, "s")).toBe(count(ours.html, "s"));
     expect(count(theirs.html, "l")).toBe(count(ours.html, "l"));
@@ -406,7 +406,7 @@ test("both renderers mark the same things for the browser's one tree: boundaries
   const marks = (html: string) => {
     const count: Record<string, number> = {};
     // (c is b by the other renderer, and e a slot that is all its element holds)
-    for (const m of html.matchAll(/<!--~([bcselrfm])\d+\.\w+-->/g)) {
+    for (const m of html.matchAll(/<!--~([bcselrfm])\d*\.\w+-->/g)) {
       const kind = m[1] === "c" ? "b" : m[1] === "e" ? "s" : m[1]!;
       count[kind] = (count[kind] ?? 0) + 1;
     }
@@ -691,6 +691,28 @@ test("no piece of a stream leaves a marker's element unexchanged: three pieces c
     expect(sent).not.toMatch(/<\/?borgo-/);
     const all = sent + swap.end();
     expect(all).not.toMatch(/<borgo-ab12cd34 m="[^"]*">|<\/borgo-ab12cd34>/);
+  }
+});
+
+// The number of a slot is left out only where the browser's runtime counts the same: right after the slot numbered
+// one less, with end tags and start tags between and nothing else. A text, another marker, a number that is not
+// the next, or an element react-dom/server sends late and moves (hidden): the number is written
+test("a slot's number is left out after the slot one less and tags alone, wherever the stream is cut; not after a text, a gap, another marker or in what is sent late", () => {
+  const T = "ab12cd34";
+  const slot = (n: number, text: string) => `<borgo-${T} m="s${n}">${text}</borgo-${T}>`;
+  const whole = `<ul><li>${slot(4, "a")}</li><li class="x"><p>${slot(5, "b")}</p></li>text<li>${slot(6, "c")}</li><li>${slot(8, "d")}</li><!--~r1.${T}--><li>${slot(9, "e")}</li><li>${slot(10, "f")}</li></ul><div hidden id="S:0">${slot(11, "g")}</div><table hidden><tbody id="S:1"><tr><td>${slot(12, "h")}</td></tr></tbody></table>`;
+  const c = (n: number | "", text: string) => `<!--~s${n}.${T}-->${text}<!--~/-->`;
+  const wanted = `<ul><li>${c(4, "a")}</li><li class="x"><p>${c("", "b")}</p></li>text<li>${c(6, "c")}</li><li>${c(8, "d")}</li><!--~r1.${T}--><li>${c(9, "e")}</li><li>${c("", "f")}</li></ul><div hidden id="S:0">${c(11, "g")}</div><table hidden><tbody id="S:1"><tr><td>${c(12, "h")}</td></tr></tbody></table>`;
+  const met: number[] = [];
+  const one = swapMarkers(T, (_kind, n) => void met.push(n));
+  expect(one.push(whole) + one.end()).toBe(wanted);
+  // (and every slot is told of, numbered or not)
+  expect(met).toEqual([4, 5, 6, 8, 9, 10, 11, 12]);
+  for (let a = 1; a < whole.length - 1; a += 3) {
+    for (let b = a + 1; b < whole.length; b += 7) {
+      const swap = swapMarkers(T);
+      expect(swap.push(whole.slice(0, a)) + swap.push(whole.slice(a, b)) + swap.push(whole.slice(b)) + swap.end()).toBe(wanted);
+    }
   }
 });
 

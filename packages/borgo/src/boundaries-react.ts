@@ -107,8 +107,16 @@ export function swapMarkers(token: string, met: (kind: string, n: number) => voi
   // ...and a marker that is AROUND what it marks - <borgo-<token> m="c3"> ... </borgo-<token>>, see `around` - is
   // exchanged for the same two comments. Its name holds the token of this render, the closing one's too, so no
   // text written before the render began is one. What is held back is an unfinished tag at the end of a piece
-  const opens = new RegExp(`<borgo-${token} m="([cs])(\\d+)">`, "g");
-  const closes = `</borgo-${token}>`;
+  // The number of a slot is not written where the browser counts it: it is one more than the slot that ended
+  // last, and no other marker stands between (boundary-runtime.js, scan). Here that is asked of the bytes:
+  // `kinds`: what is open; `row`: the number of the slot closed last, and `since`: every byte written after it,
+  // while it is end tags and then start tags and nothing else (react-dom/server escapes < and > in an attribute,
+  // so a start tag holds neither). No start tag with `hidden` in it: what react-dom/server sends late it sends in
+  // such an element and moves to a place earlier in the document, where another slot ended last
+  const tags = new RegExp(`<borgo-${token} m="([cs])(\\d+)">|</borgo-${token}>`, "g");
+  const kinds: number[] = [];
+  let row = -1;
+  let since: string | null = null;
   let tail = "";
   const unwrap = (text: string, last: boolean): string => {
     let s = tail + text;
@@ -120,7 +128,31 @@ export function swapMarkers(token: string, met: (kind: string, n: number) => voi
         s = s.slice(0, lt);
       }
     }
-    return s.replace(opens, (_all, kind: string, n: string) => (met(kind, Number(n)), `<!--~${kind}${n}.${token}-->`)).replaceAll(closes, "<!--~/-->");
+    let written = "";
+    let at = 0;
+    const between = (piece: string) => {
+      written += piece;
+      if (since !== null && piece) since = since.length + piece.length > 512 ? null : since + piece;
+    };
+    for (const m of s.matchAll(tags)) {
+      between(s.slice(at, m.index));
+      at = m.index + m[0].length;
+      if (m[1] === undefined) {
+        const k = kinds.pop() ?? -1;
+        written += "<!--~/-->";
+        row = k;
+        since = k >= 0 ? "" : null;
+        continue;
+      }
+      const n = Number(m[2]);
+      met(m[1], n);
+      const follows = m[1] === "s" && since !== null && n === row + 1 && /^(<\/[a-z][a-z0-9-]*>)*(<[a-z][^<>]*>)*$/.test(since) && !since.includes("hidden");
+      written += `<!--~${m[1]}${follows ? "" : n}.${token}-->`;
+      kinds.push(m[1] === "s" ? n : -1);
+      since = null;
+    }
+    between(s.slice(at));
+    return written;
   };
   return { push: (text: string) => unwrap(swap(text, false), false), end: () => unwrap(swap("", true), true) };
 }

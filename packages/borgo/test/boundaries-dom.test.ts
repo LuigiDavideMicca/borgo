@@ -1325,7 +1325,8 @@ describe("what is not written because the place says it", () => {
     const Page = () => h("main", null,
       h(Disclosure, { label: "one" }, h("p", null, h("b", null, "inside"), h(Like, { start: 1 })), h("p", null, h(Like, { start: 5 }), " after")));
     const { html } = await elements(Page);
-    expect(html.match(/<!--~[se]\d+\.\w+-->/g)!.map((c) => c[5])).toEqual(["e", "e"]);
+    // (and the second, the first node of the element right after the first one's, has no number: it is the next)
+    expect(html.match(/<!--~[se]\d*\.\w+-->/g)!.map((c) => c.slice(5, 7).replace(/\d/, "n"))).toEqual(["en", "e."]);
     // one closing comment before each </p>: the Like's own in the first, none in the second, whose last node is a text
     expect(html).toMatch(/<\/button><!--~\/--><\/p>/);
     expect(html).toMatch(/ after<\/p>/);
@@ -1345,7 +1346,10 @@ describe("what is not written because the place says it", () => {
     likes = 0;
     const rows = (n: number) => Array.from({ length: n }, (_, i) => h("li", { key: "k" + i }, h(Like, { start: i }), " row"));
     const Page = () => h("main", null, h(Card, { title: "rows" }, rows(6)), h(Walks, null, rows(3)));
-    const { records } = await elements(Page);
+    const { records, html } = await elements(Page);
+    // (nor is it in the document: of the six rows' slots, and of the three that were looked into, the first
+    // has its number and the ones after it none - nothing but tags stands between them)
+    expect(html.match(/<!--~[se]\d*\./g)!.map((c) => (/\d/.test(c) ? "n" : "-")).join("")).toMatch(/^n-----/);
     const written = scriptJson(records);
     // six rows: the first slot said, five that follow it
     expect((written.match(/,\[2\]/g) ?? []).length).toBeGreaterThanOrEqual(5);
@@ -1355,5 +1359,31 @@ describe("what is not written because the place says it", () => {
     for (const one of all) await click(one);
     expect(likes).toBe(9);
     expect(all.map((b) => b.textContent)).toEqual(all.map((_, i) => "likes " + ((i < 6 ? i : i - 6) + 1)));
+  });
+  test("a slot with no number that does not follow the end of a slot - another marker of the render stands between - is no marker: nothing is made of it, and no row gets another row's number", async () => {
+    likes = 0;
+    const rows = (n: number) => Array.from({ length: n }, (_, i) => h("li", { key: "k" + i }, h(Like, { start: i * 10 }), " row"));
+    const Page = () => h("main", null, h(Card, { title: "rows" }, rows(3)));
+    asElements = 1;
+    const { html, records } = serve(Page);
+    asElements = 0;
+    const token = (records[0] as string);
+    // (a marker that opens nothing - what the server did not see drawn, and its template - between the first row and the second)
+    const at = html.indexOf("</li>") + 5;
+    const changed = html.slice(0, at) + `<!--~l99.${token}--><template></template>` + html.slice(at);
+    expect(html.slice(at, at + 11)).toBe("<li><!--~e.");
+    errors.length = 0;
+    document.body.innerHTML = changed;
+    (globalThis as { __b?: unknown }).__b = (0, eval)(`(${scriptJson(records)})`);
+    forget();
+    await React.act(async () => boot(table));
+    for (let i = 0; i < 4; i++) await React.act(async () => void (await Bun.sleep(1)));
+    const all = [...document.querySelectorAll("[data-like]")];
+    for (const one of all) await click(one);
+    // the second and third rows' slots are no slots: the Card cannot be given its rows and draws none of them
+    // again (the first row stays the server's markup), and the buttons of the rows that are no slot's are live
+    // where they stand. Every one shows its own number: none was given another row's
+    expect(all.map((b) => b.textContent)).toEqual(["likes 0", "likes 11", "likes 21"]);
+    expect(likes).toBe(2);
   });
 });
