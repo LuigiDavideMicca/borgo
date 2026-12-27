@@ -119,7 +119,8 @@ func TestClassifyReadsWhatAStatementDoes(t *testing.T) {
 		{`vacuum`, lite, "unknown"},
 		{`truncate a`, lite, "unknown"},
 		{`frobnicate the database`, both, "unknown"},
-		{`create trigger t after insert on a begin delete from b; end`, lite, "incompatible,unknown"},
+		{`create trigger t after insert on a begin delete from b; end`, lite, "destructive,incompatible,unknown"},
+		{`create trigger t after insert on a begin select 1; end`, lite, "incompatible,unknown"},
 	} {
 		for _, d := range c.on {
 			if got := classes(c.sql, d); got != c.want {

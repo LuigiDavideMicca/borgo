@@ -119,7 +119,7 @@ func TestCodeThatRunsLaterIsUnknownUnderItsOwnName(t *testing.T) {
 			t.Errorf("%q: %q, want %q", sql, got, want)
 		}
 	}
-	if got := rules(`create trigger tr after insert on l begin delete from victim; end; insert into l (a) values (3);`, SQLite, nil); got != "unknown/create-trigger incompatible/create-trigger" {
+	if got := rules(`create trigger tr after insert on l begin delete from victim; end; insert into l (a) values (3);`, SQLite, nil); got != "unknown/create-trigger incompatible/create-trigger destructive/trigger-writes" {
 		t.Errorf("a sqlite trigger: %q", got)
 	}
 	if err := gated([]Class{Destructive}, SQLite, []file{{name: "0001_x.sql", body: `create trigger tr after insert on l begin delete from victim; end; insert into l (a) values (3);`}}, nil, nil); err == nil {

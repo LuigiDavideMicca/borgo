@@ -173,6 +173,10 @@ func classify(body []byte, dialect Dialect, k *known) Review {
 		tok := tokens[i]
 		found := classifyStatement(tok, dialect)
 		found = append(found, everywhere(tok, dialect, found, k)...)
+		found = append(found, triggerWrites(tok, dialect, statements, tokens)...)
+		if dialect == SQLite {
+			found = append(found, temporary(tok)...)
+		}
 		// from here on in the file, and in the files after it, a call of this
 		// name is a call of what was defined here
 		switch name := defines(tok); name {
@@ -256,6 +260,91 @@ func classify(body []byte, dialect Dialect, k *known) Review {
 		review.Findings = append(review.Findings, Finding{Class: Unknown, Rule: "nul", Line: 1 + strings.Count(text[:nul], "\n"), Statement: "", Why: "the file holds a NUL byte: sqlite reads a statement only up to it, and what follows was not read. No comment acknowledges this one"})
 	}
 	return review
+}
+
+// triggerWrites is the finding for a trigger whose body, where the reader
+// can see it, holds a statement that takes rows or values away. In sqlite the
+// body is in the statement, between BEGIN and END. In postgres it is the
+// function the trigger names, when a statement of the same file makes that
+// function: its text is searched for the words, whatever its language, the
+// words of its comments and strings too. A function made elsewhere is not
+// seen, and the trigger stays unknown.
+//
+// The trigger is made, nothing is lost yet; what is lost is lost when a
+// later write fires it, and that write - an INSERT of this migration, of the
+// app - is asked nothing. So the making is where it is said.
+func triggerWrites(tok []string, d Dialect, statements []statement, tokens [][]string) []finding {
+	i := 1
+	for at(tok, i) == "TEMP" || at(tok, i) == "TEMPORARY" || at(tok, i) == "CONSTRAINT" || (at(tok, i) == "OR" && i == 1) || (at(tok, i) == "REPLACE" && i == 2) {
+		i++
+	}
+	if at(tok, 0) != "CREATE" || at(tok, i) != "TRIGGER" {
+		return nil
+	}
+	const why = ": the rows it takes away or overwrites go when a later write fires it - a write of this migration, of the release still running, of the app - and no gate is asked then (sqlite.org/lang_createtrigger.html, postgresql.org/docs/current/sql-createtrigger.html)"
+	if d == SQLite {
+		body := false
+		for j, w := range tok {
+			switch {
+			case !body:
+				body = w == "BEGIN"
+			case w == "DELETE", w == "UPDATE", w == "DROP", w == "REPLACE" && (at(tok, j+1) == "INTO" || at(tok, j-1) == "OR"):
+				return []finding{{Destructive, "trigger-writes", "the trigger's body holds " + w + why}}
+			}
+		}
+		return nil
+	}
+	name := ""
+	for j, w := range tok {
+		if w == "EXECUTE" && (at(tok, j+1) == "FUNCTION" || at(tok, j+1) == "PROCEDURE") {
+			name = at(tok, j+2)
+		}
+	}
+	name = name[strings.LastIndexByte(name, '.')+1:]
+	if name == "" || name == "Q" {
+		return nil
+	}
+	for j, other := range tokens {
+		k := 1
+		if at(other, 1) == "OR" && at(other, 2) == "REPLACE" {
+			k = 3
+		}
+		made := at(other, k+1)
+		if at(other, 0) != "CREATE" || at(other, k) != "FUNCTION" || made[strings.LastIndexByte(made, '.')+1:] != name {
+			continue
+		}
+		for _, w := range strings.FieldsFunc(strings.ToUpper(statements[j].text), func(r rune) bool { return r < 0x80 && !wordByte(byte(r)) }) {
+			if w == "DELETE" || w == "UPDATE" || w == "DROP" || w == "TRUNCATE" {
+				return []finding{{Destructive, "trigger-writes", "the function the trigger runs, made in this file, holds " + w + why}}
+			}
+		}
+	}
+	return nil
+}
+
+// temporary is the finding for a table, a view, a trigger or an index made
+// in sqlite's temporary schema: it is the connection's, and lives until the
+// connection is closed (sqlite.org/lang_createtable.html) - which, for a
+// connection of the app's pool, is after the migration.
+func temporary(tok []string) []finding {
+	if at(tok, 0) != "CREATE" {
+		return nil
+	}
+	i := 1
+	temp := at(tok, 1) == "TEMP" || at(tok, 1) == "TEMPORARY"
+	for i < len(tok) && i < 8 && !temp {
+		switch tok[i] {
+		case "UNIQUE", "VIRTUAL", "TABLE", "INDEX", "VIEW", "TRIGGER", "IF", "NOT", "EXISTS":
+			i++
+			continue
+		}
+		temp = strings.HasPrefix(tok[i], "TEMP.") || (tok[i] == "TEMP" && at(tok, i+1) == ".")
+		break
+	}
+	if !temp {
+		return nil
+	}
+	return unknown("temporary", "what is made in the temporary schema is the connection's and stays until the connection is closed: the connection goes back to the app's pool with it, and a temporary trigger or view then answers there and on no other connection (sqlite.org/lang_createtable.html)")
 }
 
 // takesArguments is a statement of postgres in which $1 is an argument of
