@@ -28,6 +28,7 @@
 import { randomBytes } from "node:crypto";
 import { existsSync, lstatSync, readFileSync, readlinkSync } from "node:fs";
 import { basename, join, resolve, sep } from "node:path";
+import { withoutAppEnv } from "./child-env";
 import { composeFacts } from "./deploy-compose";
 import { ignoreVerdict, parseIgnore, secretFileReason, sniffSecret, type SecretHit } from "./deploy-secrets";
 
@@ -364,7 +365,9 @@ export type PackedFile = { path: string; mode: number; bytes: Uint8Array; link?:
 export type Manifest = { version: 1; id: string; commit: string; dirty: boolean; created: string; files: Record<string, string> };
 
 function git(dir: string, args: string[]): { ok: boolean; out: string } {
-  const run = started("git", "git", process.env, () => Bun.spawnSync(["git", ...args], { cwd: dir, stdout: "pipe", stderr: "pipe", timeout: 60_000 }));
+  // the developer's own repository, with their settings and credentials: only the GIT_
+  // names this process got from the app's .env files are kept from git (child-env.ts)
+  const run = started("git", "git", process.env, () => Bun.spawnSync(["git", ...args], { cwd: dir, stdout: "pipe", stderr: "pipe", timeout: 60_000, env: withoutAppEnv(dir, /^GIT_/i) }));
   return { ok: run.exitCode === 0, out: run.stdout.toString() };
 }
 

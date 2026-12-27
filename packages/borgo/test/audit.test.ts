@@ -72,6 +72,7 @@ function badApp(): Fixture {
   const files: Record<string, string> = {
     "package.json": JSON.stringify({ name: "bad", dependencies: { "borgo-framework": "^0.30.0", react: "^18.2.0", "react-dom": "^18.2.0" } }),
     "go.mod": "module bad\n\ngo 1.21\n\nrequire github.com/LuigiDavideMicca/borgo v0.29.0\n",
+    "bunfig.toml": 'preload = ["./setup.ts"]\n',
     Dockerfile: "FROM alpine AS tools\nFROM golang:1.21 AS build\nCOPY --from=oven/bun:1.1 /usr/local/bin/bun /usr/local/bin/bun\nFROM oven/bun:1.1-slim\n",
     ".env": `API_TOKEN=${SECRETS.github}\n`,
     ".env.production": [
@@ -248,7 +249,7 @@ describe("an app with every mistake", () => {
     expect(report.failOn).toBe("high");
     expect(report.counts.high).toBeGreaterThan(10);
     expect(report.counts.accepted).toBe(0);
-    expect(Object.keys(report).sort()).toEqual(["counts", "failOn", "findings", "notChecked", "ok", "version"]);
+    expect(Object.keys(report).sort()).toEqual(["counts", "failOn", "findings", "groups", "mode", "notChecked", "ok", "version"]);
     expect(report.notChecked.map((n) => n.group)).toEqual(["deps"]);
     // the worst first
     const order = ["high", "medium", "low", "info"];
@@ -968,6 +969,8 @@ describe("--deps, on what the tools really answer", () => {
     const help = await command(fixture, ["--help"]);
     expect(help.out).toContain("vuln.go.dev");
     expect(help.out).toContain("npm registry");
+    expect(help.out).toContain("--deps-trust-config");
+    expect(help.out).toContain("borgo audit <path>");
     expect(help.out).toContain("exit 0");
   });
 });

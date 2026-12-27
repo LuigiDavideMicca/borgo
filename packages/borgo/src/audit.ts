@@ -10,8 +10,10 @@
 // No finding carries a secret's value: a file, a line, a name and a mask.
 // (docs/design/audit.md, docs/security.md)
 import { createHash, randomBytes, scryptSync } from "node:crypto";
-import { closeSync, existsSync, lstatSync, openSync, readdirSync, readFileSync, readSync, statSync, writeFileSync } from "node:fs";
-import { isAbsolute, join, posix } from "node:path";
+import { closeSync, existsSync, lstatSync, openSync, readdirSync, readFileSync, readSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
+import { allowedEnv, dotenvValues, gitWorkTree, hardenedGit } from "./child-env";
 import { banner, c, g, version as BORGO_VERSION } from "./colors";
 import { secretFileReason, sniffSecret } from "./deploy-secrets";
 import { declaredFloor, FLOORS, parseVersion, versionAtLeast } from "./doctor";
@@ -28,6 +30,7 @@ const SEVERITIES: Severity[] = ["high", "medium", "low", "info"];
 // The checks, by the id a finding carries, --accept takes and the docs list.
 // An id keeps its meaning; a release may add one.
 export const AUDIT_CHECKS: Record<string, { severity: Severity | "as the tool says"; what: string }> = {
+  "config/bunfig-preload": { severity: "info", what: "bunfig.toml preloads files: bun runs them before every command started in the folder, borgo's included" },
   "config/session-secret-weak": { severity: "high", what: "SESSION_SECRET is written in a file and is shorter than 32 bytes, or a placeholder" },
   "config/dev-switch": { severity: "high", what: "BORGO_DEV is on in a file a production server reads" },
   "config/csrf-off": { severity: "high", what: "BORGO_CSRF switches both CSRF checks off" },
@@ -104,10 +107,12 @@ export type AuditEnv = {
   // every file under dir, as paths from dir, up to max of them
   listTree: (dir: string, max: number) => string[];
   // null for both where the app is not in a git work tree
-  git: { tracked: () => string[] | null; ignored: (paths: string[]) => string[] | null };
+  // refused: why git was not started, where the folder only looks like a repository
+  git: { tracked: () => string[] | null; ignored: (paths: string[]) => string[] | null; refused?: () => string | null };
   which: (cmd: string) => string | null;
-  // run in the app's root; null when it could not be started
-  exec: (cmd: string[], timeoutMs: number) => { code: number; out: string } | null;
+  // run in the app's root, with an environment of allowed names and the ones
+  // pinned; null when it could not be started
+  exec: (cmd: string[], timeoutMs: number, pinned?: Record<string, string>, pass?: readonly string[]) => { code: number; out: string } | null;
   today: () => string;
   // whether a path of the app is a link, which is not followed out of it
   isLink?: (path: string) => boolean;
@@ -126,13 +131,13 @@ const HITS_PER_FILE = 5;
 
 export const realAuditEnv = (root: string = process.cwd()): AuditEnv => {
   const inside = (path: string) => (isAbsolute(path) ? path : containedPath(root, path));
+  // git is started only in a work tree found by reading, and then with every
+  // setting that names a program off and an environment of allowed names
+  let tree: ReturnType<typeof gitWorkTree> | undefined;
+  const workTree = () => (tree === undefined ? (tree = gitWorkTree(root)) : tree);
   const git = (args: string[]): { code: number; out: string } | null => {
-    try {
-      const proc = Bun.spawnSync({ cmd: ["git", ...args], cwd: root, stdout: "pipe", stderr: "ignore", timeout: 20_000 });
-      return { code: proc.exitCode ?? 1, out: proc.stdout.toString() };
-    } catch {
-      return null;
-    }
+    const found = workTree();
+    return found !== null && "top" in found ? hardenedGit(root, args) : null;
   };
   return {
     root,
@@ -201,11 +206,15 @@ export const realAuditEnv = (root: string = process.cwd()): AuditEnv => {
         if (!answer || answer.code > 1) return null;
         return answer.out.split(/\r?\n/).filter(Boolean);
       },
+      refused: () => {
+        const found = workTree();
+        return found !== null && "refused" in found ? found.refused : null;
+      },
     },
     which: (cmd) => Bun.which(cmd),
-    exec: (cmd, timeoutMs) => {
+    exec: (cmd, timeoutMs, pinned = {}, pass = []) => {
       try {
-        const proc = Bun.spawnSync({ cmd, cwd: root, stdout: "pipe", stderr: "ignore", timeout: timeoutMs, maxBuffer: 32 * 1024 * 1024 });
+        const proc = Bun.spawnSync({ cmd, cwd: root, stdout: "pipe", stderr: "ignore", timeout: timeoutMs, maxBuffer: 32 * 1024 * 1024, env: allowedEnv(root, pass, pinned) });
         return { code: proc.exitCode ?? 1, out: proc.stdout.toString() };
       } catch {
         return null;
@@ -887,7 +896,7 @@ function secretChecks(env: AuditEnv, all: Source[], notChecked: NotChecked[]): F
   // 2. what git holds
   const tracked = env.git.tracked();
   if (tracked === null) {
-    notChecked.push({ group: "secrets", what: "the files git tracks", why: "this folder is not in a git work tree, or git did not answer" });
+    notChecked.push({ group: "secrets", what: "the files git tracks", why: env.git.refused?.() ? `git was not started here: ${env.git.refused()}` : "this folder is not in a git work tree, or git did not answer" });
     return out;
   }
   if (tracked.length > MAX_TRACKED) notChecked.push({ group: "secrets", what: "the files git tracks", why: `${tracked.length} files are tracked: the first ${MAX_TRACKED} were read, and the other ${tracked.length - MAX_TRACKED} were not` });
@@ -1129,12 +1138,110 @@ function jsonStream(text: string): unknown[] {
 
 const TOOL_TIMEOUT = 120_000;
 
-function depChecks(env: AuditEnv, notChecked: NotChecked[]): Finding[] {
+// The public registry: the only one whose "nothing found" is taken for an answer
+const PUBLIC_REGISTRY = "registry.npmjs.org";
+const hostOf = (url: string): string => {
+  try {
+    return safe(new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(url) ? url : `https://${url.replace(/^\/\//, "")}`).host.toLowerCase(), 80) || "a host this does not read";
+  } catch {
+    return "a host this does not read";
+  }
+};
+
+/**
+ * What the app's own files tell bun about where to ask: the reasons bun audit
+ * would send the package names somewhere else than the public registry, or
+ * send a credential. Read from .npmrc and bunfig.toml, in the app and in the
+ * folders above it up to the one that holds the lockfile, and from the names
+ * the folder's .env files give a bun started there. Empty: nothing redirects.
+ */
+export function registryRedirects(env: AuditEnv): string[] {
+  const reasons = new Set<string>();
+  const dirs: string[] = [""];
+  const home = resolve(homedir());
+  if (!env.exists("bun.lock") && !env.exists("bun.lockb")) {
+    let dir = resolve(env.root);
+    for (let i = 0; i < 6 && dirname(dir) !== dir; i++) {
+      dir = dirname(dir);
+      // the home folder and what is above it hold the user's own settings, not the app's
+      if (home === dir || home.startsWith(dir.endsWith(sep) ? dir : dir + sep)) break;
+      dirs.push(dir);
+      if (env.exists(join(dir, "bun.lock")) || env.exists(join(dir, "bun.lockb"))) break;
+    }
+  }
+  for (const dir of dirs) {
+    const at = (name: string) => (dir === "" ? name : join(dir, name));
+    const shown = (name: string) => (dir === "" ? name : `${name} of a folder above`);
+    const npmrc = env.readFile(at(".npmrc"));
+    for (const raw of (npmrc ?? "").split(/\r?\n/)) {
+      const line = raw.trim();
+      if (!line || line.startsWith("#") || line.startsWith(";")) continue;
+      const registry = /^(?:@[^:=\s]+:)?registry\s*=\s*["']?([^"'\s]+)/i.exec(line);
+      if (registry) {
+        if (hostOf(registry[1]!) !== PUBLIC_REGISTRY) reasons.add(`${shown(".npmrc")} names the registry ${hostOf(registry[1]!)}: the names and versions of the packages would be sent there`);
+      } else if (/(_authToken|_auth|_password|username|certfile|keyfile|cafile|\bca|proxy|https-proxy)\s*=/i.test(line)) reasons.add(`${shown(".npmrc")} holds a line that sends a credential or routes the request (${safe(line.replace(/=.*$/, "").replace(/^\/\/[^:]*\/:/, ""), 40)})`);
+    }
+    const bunfig = env.readFile(at("bunfig.toml"));
+    let section = "";
+    for (const raw of (bunfig ?? "").split(/\r?\n/)) {
+      const line = raw.replace(/(^|\s)#.*$/, "").trim();
+      const head = /^\[+\s*([^\]]+?)\s*\]+$/.exec(line);
+      if (head) {
+        section = head[1]!.toLowerCase();
+        continue;
+      }
+      if (!section.startsWith("install")) continue;
+      const urls = line.match(/["'](?:https?:)?\/\/[^"']+["']/gi) ?? [];
+      const registryLine = /^(registry|url)\b/i.test(line) || section.startsWith("install.scopes") || section.startsWith("install.registry");
+      if (registryLine) for (const url of urls) if (hostOf(url.slice(1, -1)) !== PUBLIC_REGISTRY) reasons.add(`${shown("bunfig.toml")} names the registry ${hostOf(url.slice(1, -1))}: the names and versions of the packages would be sent there`);
+      if (/^(token|username|password|cafile|ca)\b|\b(token|password)\s*=/i.test(line) && !urls.length) reasons.add(`${shown("bunfig.toml")} holds a line that sends a credential (${safe(line.replace(/=.*$/, "").trim(), 40)})`);
+    }
+  }
+  // a bun started in the folder loads its .env files, and reads these names from them
+  for (const name of dotenvValues(env.root).keys()) {
+    if (/^(NPM_CONFIG_|BUN_CONFIG_|BUN_AUTH_TOKEN$|NPM_TOKEN$|HTTPS?_PROXY$|ALL_PROXY$|NODE_EXTRA_CA_CERTS$|NODE_TLS_REJECT_UNAUTHORIZED$|SSL_CERT_)/.test(name)) reasons.add(`a .env file of the app sets ${safe(name, 60)}, which a bun started here reads`);
+  }
+  return [...reasons];
+}
+
+// go, for govulncheck: no toolchain fetched and run because go.mod names one,
+// no flag, proxy, list of vulnerabilities or checksum setting but the public
+// defaults, no workspace file, no C compiler, no env file
+export const GO_PINNED: Record<string, string> = {
+  GOTOOLCHAIN: "local",
+  GOFLAGS: "-mod=readonly",
+  GOPROXY: "https://proxy.golang.org,direct",
+  GOVULNDB: "https://vuln.go.dev",
+  GOSUMDB: "sum.golang.org",
+  GONOSUMDB: "",
+  GONOSUMCHECK: "",
+  GOINSECURE: "",
+  GOPRIVATE: "",
+  GONOPROXY: "",
+  GOWORK: "off",
+  CGO_ENABLED: "0",
+  GOENV: "off",
+};
+const GO_PASSED = ["GOPATH", "GOROOT", "GOMODCACHE", "GOCACHE", "GOBIN"];
+const TRUST_FLAG = "--deps-trust-config";
+
+function depChecks(env: AuditEnv, notChecked: NotChecked[], options: AuditOptions): Finding[] {
   const out: Finding[] = [];
   const npm = "npm dependencies (bun audit)";
+  const go = "Go modules (govulncheck)";
+  if (options.mode === "outside" && !options.depsTrustConfig) {
+    const why = `a folder audited from outside is one whose files are not believed, and --deps starts bun and govulncheck inside it, where they read its files: nothing was started. ${TRUST_FLAG} starts them`;
+    notChecked.push({ group: "deps", what: npm, why });
+    if (env.exists("go.mod")) notChecked.push({ group: "deps", what: go, why });
+    return out;
+  }
+  const redirects = registryRedirects(env);
   if (!env.which("bun")) notChecked.push({ group: "deps", what: npm, why: "bun is not on PATH" });
-  else {
-    const answer = env.exec(["bun", "audit", "--json"], TOOL_TIMEOUT);
+  else if (redirects.length && !options.depsTrustConfig) {
+    notChecked.push({ group: "deps", what: npm, why: `bun audit was not started: ${redirects.join("; ")}. ${TRUST_FLAG} runs it as these files say - with no variable of yours but PATH and the home folder, so a registry that wants a token from the environment will refuse` });
+  } else {
+    const answer = env.exec(["bun", "audit", "--json"], TOOL_TIMEOUT, {}, ["BUN_INSTALL", "BUN_INSTALL_CACHE_DIR"]);
+    if (redirects.length) notChecked.push({ group: "deps", what: `${npm}, as a full answer`, why: `what follows is not the public registry's answer: ${redirects.join("; ")}. A registry of the app's choosing that reports nothing has not said the packages are sound` });
     let advisories: Dict | null = null;
     try {
       advisories = answer ? dict(JSON.parse(answer.out)) : null;
@@ -1158,18 +1265,17 @@ function depChecks(env: AuditEnv, notChecked: NotChecked[]): Finding[] {
     }
   }
   if (!env.exists("go.mod")) return out;
-  const go = "Go modules (govulncheck)";
   if (!env.which("govulncheck")) {
     notChecked.push({ group: "deps", what: go, why: "govulncheck is not installed: go install golang.org/x/vuln/cmd/govulncheck@latest" });
     return out;
   }
-  const answer = env.exec(["govulncheck", "-json", "./..."], TOOL_TIMEOUT);
+  const answer = env.exec(["govulncheck", "-json", "./..."], TOOL_TIMEOUT, GO_PINNED, GO_PASSED);
   const messages = answer ? jsonStream(answer.out).map(dict) : [];
   // with -json it ends with 0 whatever it found, and says its configuration
   // first; a run that could not load the code or reach the lists ends otherwise
   const config = dict(messages.find((m) => m && m.config !== undefined)?.config);
   if (answer === null || answer.code !== 0 || !config || typeof config.protocol_version !== "string" || !messages.some((m) => m && m.SBOM !== undefined)) {
-    notChecked.push({ group: "deps", what: go, why: `govulncheck ${answer === null ? "could not be started" : `ended with ${answer.code} and no answer this reads`}: run govulncheck ./... by hand` });
+    notChecked.push({ group: "deps", what: go, why: `govulncheck ${answer === null ? "could not be started" : `ended with ${answer.code} and no answer this reads`}: run govulncheck ./... by hand. It is started with go's settings pinned (GOTOOLCHAIN=local, GOFLAGS=-mod=readonly, GOWORK=off, CGO_ENABLED=0, the public proxy and list): an app that needs a newer go than the one installed, a vendor folder, a workspace or a private proxy is not checked here` });
     return out;
   }
   const summaries = new Map<string, string>();
@@ -1205,12 +1311,40 @@ function depChecks(env: AuditEnv, notChecked: NotChecked[]): Finding[] {
 // ---------------------------------------------------------------------------
 // the run, the report, the command
 
-export type AuditOptions = { only?: AuditGroup[]; skip?: AuditGroup[]; deps?: boolean; envFiles?: string[] };
+// mode: "outside" when the command was started in another folder and given
+// this one as a path - then nothing of the folder is believed. preloaded:
+// the working directory is the folder itself, so bun read its bunfig.toml
+export type AuditOptions = { only?: AuditGroup[]; skip?: AuditGroup[]; deps?: boolean; depsTrustConfig?: boolean; envFiles?: string[]; mode?: "inside" | "outside"; preloaded?: boolean };
+export type AuditGroups = { ran: AuditGroup[]; notRun: AuditGroup[] };
+
+/** The groups a run of these options does, and the ones it does not: deps only with --deps. */
+export function auditGroups(options: Pick<AuditOptions, "only" | "skip" | "deps">): AuditGroups {
+  const wanted = (group: AuditGroup) => (options.only?.length ? options.only.includes(group) : true) && !options.skip?.includes(group) && (group !== "deps" || options.deps === true);
+  return { ran: AUDIT_GROUPS.filter(wanted), notRun: AUDIT_GROUPS.filter((group) => !wanted(group)) };
+}
+
+// the preload of every `bun` command: the top of bunfig.toml, before any [section]
+function preloadCheck(env: AuditEnv, preloaded: boolean): Finding[] {
+  const lines = (env.readFile("bunfig.toml") ?? "").split(/\r?\n/);
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!.trim();
+    if (line.startsWith("[")) break;
+    if (!/^preload\s*=/.test(line)) continue;
+    let value = line;
+    for (let j = i + 1; !value.includes("]") && value.includes("[") && j < lines.length && j < i + 40; j++) value += lines[j]!;
+    const files = [...value.matchAll(/["']([^"']+)["']/g)].map((m) => safe(m[1]!, 80));
+    if (!files.length) continue;
+    const ran = preloaded ? " This command was started in the folder: they already ran, before its first line, as they do for every borgo and bun command here." : " They were not run by this command, which was started in another folder.";
+    return [finding("config/bunfig-preload", `bunfig.toml preloads ${files.slice(0, 8).join(", ")}: bun runs these files before every command started in this folder - borgo's own included, this one too.${ran}`, "read the files it names before you run any command in this folder; to look at a project you do not trust, run borgo audit <path> from another folder", { file: "bunfig.toml", line: i + 1, evidence: { said: files.join(",") } })];
+  }
+  return [];
+}
 
 export async function runAudit(env: AuditEnv, options: AuditOptions = {}): Promise<{ findings: Finding[]; notChecked: NotChecked[] }> {
   const wanted = (group: AuditGroup) => (options.only?.length ? options.only.includes(group) : true) && !options.skip?.includes(group);
   const findings: Finding[] = [];
   const notChecked: NotChecked[] = [];
+  if (wanted("config")) findings.push(...preloadCheck(env, options.preloaded === true));
   const { all, composes } = sources(env, options.envFiles ?? [], notChecked);
   if (wanted("config") || wanted("secrets") || wanted("csp")) unresolvedNotes(all, notChecked);
   if (wanted("config")) findings.push(...configChecks(all, composes));
@@ -1219,7 +1353,7 @@ export async function runAudit(env: AuditEnv, options: AuditOptions = {}): Promi
   if (wanted("images")) findings.push(...imageChecks(env, notChecked));
   if (wanted("versions")) findings.push(...versionChecks(env));
   if (wanted("deps")) {
-    if (options.deps) findings.push(...depChecks(env, notChecked));
+    if (options.deps) findings.push(...depChecks(env, notChecked, options));
     else notChecked.push({ group: "deps", what: "known vulnerabilities of the dependencies", why: "not checked: run with --deps, which asks bun audit and govulncheck - and they ask the network" });
   }
   // the worst first; within a severity, the order found
@@ -1238,6 +1372,10 @@ export type AuditReport = {
   counts: { high: number; medium: number; low: number; info: number; accepted: number };
   findings: Finding[];
   notChecked: NotChecked[];
+  // which groups of checks this run did, and which it did not: "ok" is of the first only
+  groups: AuditGroups;
+  // inside: started in the folder (bun loaded its bunfig.toml and .env first); outside: given the folder as a path
+  mode: "inside" | "outside";
 };
 
 // The file acceptances are written in, beside package.json: committed.
@@ -1293,7 +1431,7 @@ function readAccepted(env: AuditEnv): Accepted {
   return { salt: value.salt, entries };
 }
 
-export function auditReport(findings: readonly Finding[], notChecked: readonly NotChecked[], failOn: Exclude<Severity, "info">, accepted?: Accepted): AuditReport {
+export function auditReport(findings: readonly Finding[], notChecked: readonly NotChecked[], failOn: Exclude<Severity, "info">, accepted?: Accepted, groups: AuditGroups = auditGroups({}), mode: "inside" | "outside" = "inside"): AuditReport {
   const marked = findings.map((f): Finding => {
     const entry = accepted?.entries.get(findingKey(f));
     if (!entry) return { ...f };
@@ -1309,14 +1447,16 @@ export function auditReport(findings: readonly Finding[], notChecked: readonly N
     counts: { high: count("high"), medium: count("medium"), low: count("low"), info: count("info"), accepted: marked.length - open.length },
     findings: marked,
     notChecked: [...notChecked],
+    groups,
+    mode,
   };
 }
 
 // what --deps sends, said before it is sent
 export const DEPS_NOTICE =
-  "--deps runs two tools that ask the network: bun audit sends the names and versions of the installed npm packages to the npm registry (or the one bunfig.toml names); govulncheck asks vuln.go.dev for the entries of the Go modules the app requires, by module path. borgo itself sends nothing: no source, no path of this machine, no name of the app";
+  "--deps starts two programs in the app's folder, and they ask the network: bun audit sends the names and versions of the installed npm packages to the public npm registry - and is not started where the app's .npmrc, bunfig.toml or .env names another registry or a credential, unless --deps-trust-config is given; govulncheck reads and type-checks the Go code, may fetch the modules go.mod names from proxy.golang.org, and asks vuln.go.dev for their entries, by module path. Both get PATH and the home folder and no other variable of yours. borgo itself sends nothing: no source, no path of this machine, no name of the app";
 
-export const AUDIT_USAGE = `borgo audit [--json] [--deps] [--fail-on high|medium|low] [--only <groups>] [--skip <groups>] [--env <file>]...
+export const AUDIT_USAGE = `borgo audit [<path>] [--json] [--deps [--deps-trust-config]] [--fail-on high|medium|low] [--only <groups>] [--skip <groups>] [--env <file>]...
        borgo audit --accept <id>[@<file>] --reason "<why>"
 
   groups: ${AUDIT_GROUPS.join(", ")}
@@ -1324,15 +1464,21 @@ export const AUDIT_USAGE = `borgo audit [--json] [--deps] [--fail-on high|medium
   Reads the app's files and opens no connection, unless it is given --deps:
   ${DEPS_NOTICE}.
 
+  It starts one program without --deps: git, to list the tracked files, with
+  every setting that names a program switched off. Any borgo command started
+  INSIDE a folder has already trusted that folder's bunfig.toml and .env, as
+  bun does: to look at a project you do not trust, start it somewhere else
+  and name the folder - borgo audit <path>.
+
   exit 0: no finding from --fail-on up (default high) that is not accepted
        1: there is one
        2: the command could not run - a flag it does not know, a folder that
           is not an app, a file it was told to read and cannot`;
 
-type AuditArgs = { json: boolean; deps: boolean; failOn: Exclude<Severity, "info">; only: AuditGroup[]; skip: AuditGroup[]; env: string[]; accept: string[]; reason?: string; help: boolean };
+type AuditArgs = { path?: string; depsTrustConfig: boolean; json: boolean; deps: boolean; failOn: Exclude<Severity, "info">; only: AuditGroup[]; skip: AuditGroup[]; env: string[]; accept: string[]; reason?: string; help: boolean };
 
 function parseAuditArgv(argv: readonly string[]): AuditArgs | string {
-  const args: AuditArgs = { json: false, deps: false, failOn: "high", only: [], skip: [], env: [], accept: [], help: false };
+  const args: AuditArgs = { depsTrustConfig: false, json: false, deps: false, failOn: "high", only: [], skip: [], env: [], accept: [], help: false };
   const groups = (value: string): AuditGroup[] | string => {
     const names = value.split(",").map((n) => n.trim()).filter(Boolean);
     const unknown = names.find((n) => !(AUDIT_GROUPS as readonly string[]).includes(n));
@@ -1353,6 +1499,8 @@ function parseAuditArgv(argv: readonly string[]): AuditArgs | string {
     if (arg === "--help" || arg === "-h") args.help = true;
     else if (arg === "--json") args.json = true;
     else if (arg === "--deps") args.deps = true;
+    else if (arg === TRUST_FLAG) args.depsTrustConfig = true;
+    else if (!arg.startsWith("-") && inline === undefined && args.path === undefined) args.path = arg;
     else if (["--fail-on", "--only", "--skip", "--env", "--accept", "--reason"].includes(arg)) {
       const v = value();
       if (v === null) return `${arg} needs a value`;
@@ -1369,14 +1517,28 @@ function parseAuditArgv(argv: readonly string[]): AuditArgs | string {
     } else return arg.startsWith("-") ? `unknown option "${safe(arg, 40)}"` : `unexpected argument "${safe(arg, 40)}"`;
   }
   if (args.reason !== undefined && !args.accept.length) return "--reason goes with --accept";
+  if (args.depsTrustConfig && !args.deps) return `${TRUST_FLAG} goes with --deps`;
+  if (!auditGroups(args).ran.length) return `no group is left to run: --only and --skip leave nothing${args.only.includes("deps") && !args.deps ? " (the deps group runs with --deps)" : ""}`;
   return args;
 }
 
 type Io = { out: (text: string) => void; err: (text: string) => void };
 
 /** `borgo audit`: the exit code. 0; 1 when a finding that is not accepted is at or above --fail-on; 2 when the command cannot run. */
-export async function auditCommand(argv: readonly string[], root: string = process.cwd(), env: AuditEnv = realAuditEnv(root), io: Io = { out: (text) => console.log(text), err: (text) => console.error(text) }): Promise<number> {
+export async function auditCommand(argv: readonly string[], cwd: string = process.cwd(), given?: AuditEnv, io: Io = { out: (text) => console.log(text), err: (text) => console.error(text) }): Promise<number> {
   const args = parseAuditArgv(argv);
+  const root = typeof args !== "string" && args.path !== undefined ? resolve(cwd, args.path) : cwd;
+  const env = given ?? realAuditEnv(root);
+  // inside: the working directory is the folder or one below it - bun has read what it reads there
+  const real = (path: string) => {
+    try {
+      return realpathSync(path);
+    } catch {
+      return resolve(path);
+    }
+  };
+  const below = relative(real(root), real(cwd));
+  const mode: "inside" | "outside" = below === "" || (!below.startsWith("..") && !isAbsolute(below)) ? "inside" : "outside";
   if (typeof args === "string") {
     io.err(`\n  ${banner("audit")}\n\n  ${c.red(g.err)} ${args}\n  usage: ${AUDIT_USAGE}\n`);
     return 2;
@@ -1386,8 +1548,16 @@ export async function auditCommand(argv: readonly string[], root: string = proce
     return 0;
   }
   let report: AuditReport;
+  const groups = auditGroups(args);
   try {
     let named = false;
+    if (args.path !== undefined) {
+      let folder = false;
+      try {
+        folder = statSync(root).isDirectory();
+      } catch {}
+      if (!folder) throw refusal("BORGO_E5002", `${safe(args.path)} is not a folder`);
+    }
     try {
       const pkg = dict(JSON.parse(env.readFile("package.json") ?? "null"));
       named = pkg !== null && ("borgo-framework" in (dict(pkg.dependencies) ?? {}) || "borgo-framework" in (dict(pkg.devDependencies) ?? {}));
@@ -1398,7 +1568,7 @@ export async function auditCommand(argv: readonly string[], root: string = proce
 
     const accepted = readAccepted(env);
     if (args.deps) io.err(`  ${c.dim(DEPS_NOTICE)}`);
-    const { findings, notChecked } = await runAudit(env, { only: args.only, skip: args.skip, deps: args.deps, envFiles: args.env });
+    const { findings, notChecked } = await runAudit(env, { only: args.only, skip: args.skip, deps: args.deps, depsTrustConfig: args.depsTrustConfig, envFiles: args.env, mode, preloaded: below === "" });
     if (args.accept.length) {
       const reason = terminalSafe(args.reason ?? "", 300).trim();
       if (!reason) throw refusal("BORGO_E5003", '--accept needs --reason "<why>": an acceptance says why, for whoever reads it next');
@@ -1416,14 +1586,14 @@ export async function auditCommand(argv: readonly string[], root: string = proce
         if (held && pins.every((p) => held.pins.includes(p))) continue;
         accepted.entries.set(key, { reason, date: env.today(), pins: [...new Set(pins)].sort() });
       }
-      const path = containedPath(root, AUDIT_FILE);
+      const path = containedPath(env.root, AUDIT_FILE);
       if (path === null) throw refusal("BORGO_E5003", `${AUDIT_FILE} is a link that leads outside the app, and nothing is written through it`);
       const sorted = [...accepted.entries].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
       // by entries, so that a key named "__proto__" is a key
       const body = sorted.map(([key, entry]) => `    ${JSON.stringify(key)}: ${JSON.stringify(entry)}`).join(",\n");
       writeFileSync(path, `{\n  "version": ${AUDIT_FILE_VERSION},\n  "salt": ${JSON.stringify(accepted.salt)},\n  "accepted": {${body ? `\n${body}\n  ` : ""}}\n}\n`);
     }
-    report = auditReport(findings, notChecked, args.failOn, accepted);
+    report = auditReport(findings, notChecked, args.failOn, accepted, groups, mode);
   } catch (error) {
     if (!(error instanceof BorgoError)) throw error;
     if (args.json) io.out(JSON.stringify({ version: AUDIT_REPORT_VERSION, ok: false, error: error.message, code: error.code }, null, 2));
@@ -1453,7 +1623,9 @@ export async function auditCommand(argv: readonly string[], root: string = proce
   const { high, medium, low, info, accepted } = report.counts;
   const tail = [info ? `${info} listed` : "", accepted ? `${accepted} accepted` : ""].filter(Boolean).join(", ");
   const summary = `${high} high, ${medium} medium, ${low} low${tail ? c.dim(` (${tail})`) : ""}`;
-  if (high + medium + low === 0) lines.push(`  ${c.sage(g.ok)} none of the mistakes this command knows${tail ? c.dim(` (${tail})`) : ""} ${c.dim(`${g.dot} it is a list, not a proof: docs/security.md says what is not on it`)}\n`);
+  const partial = groups.notRun.some((group) => group !== "deps");
+  lines.push(`  ${c.dim(`${mode === "outside" ? "audited from outside the folder" : "started inside the folder"} ${g.dot} ran: ${groups.ran.join(", ")}${groups.notRun.length ? ` ${g.dot} not run: ${groups.notRun.join(", ")}` : ""}`)}`);
+  if (high + medium + low === 0) lines.push(`  ${c.sage(g.ok)} none of the mistakes this command knows${partial ? ` in the groups that ran (${groups.ran.join(", ")}) - the others were not looked at` : ""}${tail ? c.dim(` (${tail})`) : ""} ${c.dim(`${g.dot} it is a list, not a proof: docs/security.md says what is not on it`)}\n`);
   else lines.push(`  ${report.ok ? c.sage(g.ok) : c.red(g.err)} ${summary} ${c.dim(`${g.dot} a finding from ${report.failOn} up fails the command`)}\n`);
   io.out(lines.join("\n"));
   return report.ok ? 0 : 1;

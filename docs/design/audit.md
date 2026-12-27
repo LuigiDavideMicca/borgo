@@ -32,7 +32,35 @@ Everything is a file under the app's root, read as text, through an injectable `
 - **The environment a production server is started from**, as far as files say it: `.env`, `.env.production`, `.env.local`, `.env.production.local`, the `environment:` of the compose file's services, and a file named with `--env <file>` (an environment file kept outside the tree). The process environment of whoever runs the command is **not** read: a CI job's environment is not the server's, and the same tree must give the same report.
 - `docker-compose.yml` / `compose.yaml` (parsed with `Bun.YAML`, as `deploy-compose.ts` does), `Dockerfile`, `package.json`, `go.mod`, `packages.lock.json`.
 - **What the last build wrote**: `.borgo/images.json` (the resolved `runtime.remote`) and `public/assets/` (the client bundle). `images.ts` is code, and audit runs none: without a build the group says "not checked", it does not guess from the source text.
-- **git**, for two questions only: which files are tracked (`git ls-files`), and whether an environment file is ignored (`git check-ignore`). Both are local.
+- **git**, for two questions only: which files are tracked (`git ls-files`), and whether an environment file is ignored (`git check-ignore`). Both are local, and both are started the way the next section says.
+
+### What audit executes
+
+**The threat model.** Audit is written for one's own app, and the first version said "it runs no code of the app". A review showed three ways that was false - git reading the folder's config, the tools of `--deps` reading the folder's registry settings with the caller's whole environment, and bun itself loading the folder's `bunfig.toml` and `.env` before borgo starts. "Look at a project before running it" is the obvious second use of a command with this name, so the rule is now: **the audited folder chooses no program, no host and no variable of the caller's**, wherever the CLI can make that true, and the one place it cannot - bun's own loading, when the command is started inside the folder - is said in the output and avoided by `borgo audit <path>` from another folder.
+
+One module holds it, `child-env.ts`: `gitWorkTree` (is this a repository audit will start git in), `hardenedGit` (the one way audit starts git), `allowedEnv` (the environment of every child: an allow list, never `process.env`) and `withoutAppEnv` (for `deploy push`, which works in the developer's own repository and keeps their settings: only the `GIT_*` names the app's `.env` gave this process are left out).
+
+What was checked about git, for the two subcommands used (git 2.54; `git help config`, `ls-files`, `check-ignore`):
+
+| Setting | Can it start a program for `ls-files` / `check-ignore`? | What audit does |
+| --- | --- | --- |
+| `core.fsmonitor` | yes: the hook runs when the index is read (a test runs it for real) | `-c core.fsmonitor=false` |
+| an alias named `ls-files` | no: git ignores an alias that hides a command of its own | nothing needed; the test keeps one in the fixture |
+| `core.pager`, `pager.<cmd>` | only with a terminal, and neither command pages by default | `--no-pager`, `core.pager=cat`, no terminal |
+| `core.hooksPath`, hooks | no hook belongs to either command | `core.hooksPath=<null device>` all the same |
+| `filter.*`, `diff.*.textconv`, `merge.*.driver` | no: neither command converts content | nothing |
+| `core.sshCommand`, `core.gitProxy`, `credential.helper`, `core.askPass` | no: nothing is fetched | switched off all the same, with `protocol.allow=never` |
+| `include.path`, `includeIf` | they add config, which the command line overrides for the keys above | nothing more |
+| `trace2.*` | read from the system and global config only, never the repository's | `GIT_TRACE*` is not in the environment |
+| a bare repository inside the folder, or the folder being one | git would read its `config` | `safe.bareRepository=explicit`, and git is not started where `gitWorkTree` finds `HEAD`, `objects` and `refs` |
+| `.git` as a file with `gitdir:` elsewhere | git would read that place's `config` | refused unless inside the folder, or a work tree / submodule entry that names the folder back |
+| `GIT_CONFIG_COUNT`, `GIT_DIR`, `GIT_EXEC_PATH`, `GIT_SSH*`, `GIT_ASKPASS`, `GIT_EXTERNAL_DIFF`, `PAGER` | yes, from the caller's shell or the app's `.env` | none is passed: the environment is an allow list |
+
+`GIT_CONFIG_NOSYSTEM` and `GIT_CONFIG_GLOBAL` are left alone: the user's own global config is where `safe.directory` lives, and it is the user's - an fsmonitor they chose there is still switched off by the command line. The repository's `core.worktree` and `core.excludesFile` are honoured: they change which names are listed and ignored, and every file is then read through the same containment check as before.
+
+For `--deps`: `bun audit` runs no `preload` (checked on 1.5.0 with a `bunfig.toml` that names one), but reads `.npmrc`, `bunfig.toml` and the folder's `.env` for its registry - hence `registryRedirects`, which reads the same files first and keeps the tool from starting. `govulncheck` is given go's settings pinned (`GO_PINNED`); `GOTOOLCHAIN=local` was chosen because a `toolchain` line would otherwise download a go and run it. Rejected: running `bun audit` in a temporary copy of `package.json` and `bun.lock` - it would send the names of a private registry's packages to the public one, which is the opposite mistake.
+
+**What cannot be done from inside.** bun loads `bunfig.toml` (preload) and `.env` of the working directory before the first line of any script. On 1.5.0: `--no-env-file` stops the second only; `--config=<empty file>` with it stops both; a script started through its `#!/usr/bin/env bun` line, as `borgo` is, can carry neither. So the documented way is `borgo audit <path>` from another folder (`mode: "outside"` in the report), where no git runs unhardened and `--deps` starts nothing without `--deps-trust-config`; and a preload found in the audited folder is reported (`config/bunfig-preload`), with "already ran" when the command was started there.
 
 ### The groups
 
