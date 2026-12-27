@@ -29,7 +29,7 @@ const bundles: Record<string, string> = {};
 for (const env of ["production", "development"]) {
   const build = await Bun.build({
     entrypoints: [fileURLToPath(new URL(libraries ? "./libraries/entry.ts" : "./browser.ts", import.meta.url))],
-    define: { "process.env.NODE_ENV": JSON.stringify(env) },
+    define: { "process.env.NODE_ENV": JSON.stringify(env), "process.env.BOUNDARY_EAGER": JSON.stringify(process.env.BOUNDARY_EAGER ?? "0") },
     // (minified where an app's bundle is: what the runtime reads of an element by name must outlive it)
     minify: env === "production",
     target: "browser",

@@ -335,7 +335,23 @@ function build(d, s) {
     const l = a.map((x) => build(x));
     return t < 7 ? new Set(l) : t < 8 ? l.values() : t < 11 ? new Map(l) : { [Symbol.iterator]: () => l.values() };
   }
-  if (t === 2) return aSlot(a, b || 0);
+  if (t === 2) {
+    // PROTOTYPE (self.__EAGER): a slot that is itself a child - what a server component the renderer rendered
+    // drew, a provider, a class - is the elements its nodes make, under the key of what it stands for
+    const f = self.__EAGER && !s && slots[a];
+    if (f) {
+      try {
+        const got = every(f.t ? f.t.content.firstChild : f.n[1], f.t ? null : f.n[f.n.length - 1]);
+        f.E = 1;
+        self.__WENT = (self.__WENT || 0) + 1;
+        // (its key is the key of the one element it drew, as where the server described it: boundaries.ts, describe)
+        return typeof b !== "string" ? got : got && got.type && got.key == null ? made(h(got.type, { ...got.props, key: b })) : h(Fragment, { key: b }, got);
+      } catch {
+        self.__GAVE = (self.__GAVE || 0) + 1;
+      }
+    }
+    return aSlot(a, b || 0);
+  }
   const p = typeof a === "string" ? { key: a } : {};
   if (t === 1) return d.length < 3 ? h(Fragment, p) : h(Fragment, p, build(b, s));
   if (t === 4) return h(Suspense, Object.assign(p, { fallback: build(b) }), build(c));
@@ -367,7 +383,7 @@ function build(d, s) {
     // and no slot is drawn for them (E: boot leads React nowhere among them). Where the nodes are not what was
     // written (level gives up), the slot as before
     const f = self.__EAGER && slots[c[1]];
-    if (f && !f.x) {
+    if (f) {
       try {
         const got = holding(t, p, d[4] ? level(d[4][0], f.t ? f.t.content.firstChild : f.n[1], f.t ? null : f.n[f.n.length - 1]) : every(f.t ? f.t.content.firstChild : f.n[1], f.t ? null : f.n[f.n.length - 1]));
         f.E = 1;
