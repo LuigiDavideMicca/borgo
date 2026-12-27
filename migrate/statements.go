@@ -20,6 +20,9 @@ type statement struct {
 	// for, named: a byte order mark that does not begin the file, white space
 	// that is not the engine's
 	odd string
+	// it holds a variable outside every quote: sqlite's ?, :a, @a, #a and
+	// $a, postgres's $1. A migration is given no values
+	bound bool
 }
 
 // the bytes the reader below cares about
@@ -58,6 +61,13 @@ const (
 //   - postgres ends a -- comment at a carriage return as well as a line feed;
 //     sqlite at the line feed alone
 func split(sql string, nested bool) []statement {
+	out, _ := splitWhole(sql, nested)
+	return out
+}
+
+// splitWhole is split, and whether the text stops inside a comment that is
+// never closed: a file cut off
+func splitWhole(sql string, nested bool) ([]statement, bool) {
 	if end := strings.IndexByte(sql, 0); end >= 0 {
 		sql = sql[:end]
 	}
@@ -66,6 +76,8 @@ func split(sql string, nested bool) []statement {
 	start := 0
 	inTrigger := false
 	odd := ""
+	bound := false
+	cutOff := false
 	// postgres: how many parentheses are open. A semicolon inside one ends no
 	// statement - CREATE RULE .. DO ALSO (a; b) is one command, and psql too
 	// sends nothing while a parenthesis is open
@@ -78,10 +90,10 @@ func split(sql string, nested bool) []statement {
 			w = fields(words.String(), nested)
 		}
 		words.Reset()
-		was := odd
-		odd = ""
+		was, had := odd, bound
+		odd, bound = "", false
 		if len(w) == 0 {
-			odd = was
+			odd, bound = was, had
 			// only comments, or nothing: no statement. What it held stays
 			// with the next one, so a comment above a statement goes with it
 			return
@@ -93,6 +105,7 @@ func split(sql string, nested bool) []statement {
 			if last.odd == "" {
 				last.odd = was
 			}
+			last.bound = last.bound || had
 			// the trigger's own END closes its body
 			if len(w) == 1 && w[0] == "END" {
 				inTrigger = false
@@ -100,7 +113,7 @@ func split(sql string, nested bool) []statement {
 			start = end + 1
 			return
 		}
-		out = append(out, statement{text: strings.TrimSpace(sql[start:end]), words: w, from: start, odd: was})
+		out = append(out, statement{text: strings.TrimSpace(sql[start:end]), words: w, from: start, odd: was, bound: had})
 		if oldReader {
 			inTrigger = hadBody(w)
 		} else {
@@ -120,7 +133,9 @@ func split(sql string, nested bool) []statement {
 			}
 			words.WriteByte(' ')
 		case c == '/' && i+1 < len(sql) && sql[i+1] == '*':
-			i = commentEnd(sql, i, nested)
+			if i = commentEnd(sql, i, nested); i >= len(sql) {
+				cutOff = true
+			}
 			words.WriteByte(' ')
 		case (nested || oldReader) && c == '$' && !inName(sql, i) && dollarTag(sql[i:]) != "":
 			tag := dollarTag(sql[i:])
@@ -201,6 +216,48 @@ func split(sql string, nested bool) []statement {
 			}
 			words.WriteByte(' ')
 			i += len(bom) - 1
+		// a control byte is white space to one engine in one place and an
+		// error in another - sqlite takes a vertical tab after a space for
+		// more of the space, and alone for no token at all. No list of such
+		// places is kept: it is read as white space, and not vouched for
+		case !oldReader && (c < 0x20 || c == 0x7f) && c != '\t' && c != lineFeed && c != carriageReturn && c != '\f':
+			if odd == "" {
+				odd = fmt.Sprintf("the control byte 0x%02X outside every quote and comment", c)
+			}
+			words.WriteByte(' ')
+		// sqlite's variables: ?, ?1, and :a, @a, #a, $a, whose name goes on
+		// through :: and, once it has a letter, takes a ( and everything up
+		// to the next ) that is no white space (tokenize.c, CC_VARNUM,
+		// CC_DOLLAR, CC_VARALPHA; lang_expr.html, parameters). A $ that goes
+		// on a name is that name's
+		case !nested && !oldReader && (c == '?' || c == ':' || c == '@' || c == '#' || (c == '$' && !glued(sql, i))):
+			bound = true
+			j := i + 1
+			for n := 0; c != '?' && j < len(sql); j++ {
+				if wordByte(sql[j]) || sql[j] == '$' || sql[j] >= 0x80 {
+					n++
+				} else if sql[j] == '(' && n > 0 {
+					for j++; j < len(sql) && sql[j] != ')' && !strings.ContainsRune(" \t\n\v\f\r", rune(sql[j])); j++ {
+					}
+					if j < len(sql) && sql[j] == ')' {
+						j++
+					}
+					break
+				} else if sql[j] == ':' && j+1 < len(sql) && sql[j+1] == ':' {
+					j++
+				} else {
+					break
+				}
+			}
+			for c == '?' && j < len(sql) && sql[j] >= '0' && sql[j] <= '9' {
+				j++
+			}
+			words.WriteString(" ? ")
+			i = j - 1
+		// postgres's $1, where no name goes on and no dollar quote opens
+		case nested && !oldReader && c == '$' && i+1 < len(sql) && sql[i+1] >= '0' && sql[i+1] <= '9' && !glued(sql, i):
+			bound = true
+			words.WriteByte(c)
 		default:
 			if c >= 0x80 && odd == "" && !oldReader {
 				if r, _ := utf8.DecodeRuneInString(sql[i:]); r == 0xFEFF && i > 0 {
@@ -213,7 +270,14 @@ func split(sql string, nested bool) []statement {
 		}
 	}
 	flush(len(sql))
-	return out
+	// what stands after the last statement is that statement's to answer for
+	if len(out) > 0 {
+		if last := &out[len(out)-1]; last.odd == "" {
+			last.odd = odd
+		}
+		out[len(out)-1].bound = out[len(out)-1].bound || bound
+	}
+	return out, cutOff
 }
 
 // commentEnd is the last byte of the comment that begins at i, or the end of
@@ -381,7 +445,14 @@ func isTrigger(words []string) bool {
 	if words[1] == "TEMP" || words[1] == "TEMPORARY" {
 		words = words[1:]
 	}
-	return len(words) > 1 && words[1] == "TRIGGER" && slices.Contains(words, "BEGIN")
+	if len(words) < 2 || words[1] != "TRIGGER" {
+		return false
+	}
+	if oldReader {
+		return slices.Contains(words, "BEGIN")
+	}
+	// WHEN (..)BEGIN: sqlite needs no space after the parenthesis
+	return slices.ContainsFunc(words, func(w string) bool { return w == "BEGIN" || strings.HasSuffix(w, ")BEGIN") })
 }
 
 // hasBody is a statement whose text goes on past its first semicolon, to an
@@ -438,6 +509,20 @@ func ownsTransaction(statements []statement) string {
 		}
 	}
 	return ""
+}
+
+// copiesFromStdin says whether a statement is postgres's COPY .. FROM STDIN
+func copiesFromStdin(s statement) bool {
+	if s.words[0] != "COPY" {
+		return false
+	}
+	w := cut(s.words)
+	for i := 1; i+1 < len(w); i++ {
+		if w[i] == "FROM" && w[i+1] == "STDIN" {
+			return true
+		}
+	}
+	return false
 }
 
 // concurrent says whether a statement is one postgres refuses inside a

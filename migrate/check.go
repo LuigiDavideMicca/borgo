@@ -655,7 +655,7 @@ func gated(gate []Class, dialect Dialect, files []file, applied map[string]recor
 				switch {
 				case found.Rule == "symlink":
 					said = append(said, fmt.Sprintf("%s is a symbolic link", f.name))
-				case found.Rule == "byte" || found.Rule == "nul":
+				case found.Rule == "byte" || found.Rule == "nul" || found.Rule == "bind-variable":
 					said = append(said, fmt.Sprintf("%s, line %d: %s", f.name, found.Line, found.Why))
 				case class == Unknown:
 					said = append(said, fmt.Sprintf("%s, line %d, could not be read, so the gate did not judge it (%s)", f.name, found.Line, found.Statement))

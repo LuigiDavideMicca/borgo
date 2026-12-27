@@ -62,6 +62,10 @@ var (
 	// ErrConcurrently is the refusal of a file that mixes a statement built
 	// CONCURRENTLY with statements that need a transaction
 	ErrConcurrently = errors.New("migrate: postgres refuses CONCURRENTLY inside a transaction")
+	// ErrCopyStdin is the refusal of a file that holds COPY .. FROM STDIN
+	ErrCopyStdin = errors.New("migrate: COPY FROM STDIN has no rows to read in a migration")
+	// ErrCutOff is the refusal of a file that ends inside a comment
+	ErrCutOff = errors.New("migrate: a migration ends inside a /* comment that is never closed")
 )
 
 // a migration is a file named for its place in the order: 0001_init.sql,
@@ -285,8 +289,18 @@ func read(dialect Dialect, name string, number uint64, raw []byte) (file, error)
 	// The checksum is of the file as it is, which is what earlier runs kept
 	body := strings.TrimPrefix(string(raw), bom)
 	f := file{name: name, number: number, body: body, sum: Checksum(raw)}
-	statements := split(body, dialect == Postgres)
+	statements, cutOff := splitWhole(body, dialect == Postgres)
 	f.outside = strings.EqualFold(strings.TrimSpace(firstLine(body)), Outside)
+	if cutOff && !oldReader {
+		return f, fmt.Errorf("%w: %s. Close the comment, or take it out [BORGO_E9081]", ErrCutOff, name)
+	}
+	if dialect == Postgres && !oldReader {
+		for _, s := range statements {
+			if copiesFromStdin(s) {
+				return f, fmt.Errorf("%w: %s holds %q. The rows after such a line are psql's to send, and a runner that is not psql sends none: the server would wait for them. Write the rows as INSERT statements, or COPY them FROM a file the server can read [BORGO_E9080]", ErrCopyStdin, name, shorten(s.text))
+			}
+		}
+	}
 	if line := ownsTransaction(statements); line != "" {
 		return f, fmt.Errorf("%w: %s holds %q", ErrTransaction, name, line)
 	}

@@ -200,6 +200,9 @@ func classify(body []byte, dialect Dialect, k *known) Review {
 		if s.odd != "" {
 			review.Findings = append(review.Findings, Finding{Class: Unknown, Rule: "byte", Line: line, Statement: shorten(statementText(text, begin, s)), Why: "the statement holds " + s.odd + ": what the database makes of it is not what a reader of the file sees. No comment acknowledges this one: take the character out"})
 		}
+		if s.bound && !takesArguments(tok, dialect) {
+			review.Findings = append(review.Findings, Finding{Class: Unknown, Rule: "bind-variable", Line: line, Statement: shorten(statementText(text, begin, s)), Why: "the statement holds a variable outside every quote (?, :name, @name, $name, $1): a migration is given no values, and where such a name ends is the database's to say. No comment acknowledges this one: write the value"})
+		}
 		if name := dropTarget(tok); name != "" && name != "Q" {
 			later, ok := renamed[name]
 			first, copied := copies[later.from+"\x00"+name]
@@ -253,6 +256,23 @@ func classify(body []byte, dialect Dialect, k *known) Review {
 		review.Findings = append(review.Findings, Finding{Class: Unknown, Rule: "nul", Line: 1 + strings.Count(text[:nul], "\n"), Statement: "", Why: "the file holds a NUL byte: sqlite reads a statement only up to it, and what follows was not read. No comment acknowledges this one"})
 	}
 	return review
+}
+
+// takesArguments is a statement of postgres in which $1 is an argument of
+// its own: a function or a procedure written in the SQL standard's way, and
+// PREPARE
+func takesArguments(tok []string, d Dialect) bool {
+	if d != Postgres || len(tok) < 2 {
+		return false
+	}
+	if tok[0] == "PREPARE" {
+		return true
+	}
+	at := 1
+	if len(tok) > 3 && tok[1] == "OR" && tok[2] == "REPLACE" {
+		at = 3
+	}
+	return tok[0] == "CREATE" && (tok[at] == "FUNCTION" || tok[at] == "PROCEDURE")
 }
 
 // statementText is the statement from its first word, without the comments
