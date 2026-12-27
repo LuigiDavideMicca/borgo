@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // IfFailed is what becomes of a job when one it waits for does not succeed:
@@ -72,10 +73,14 @@ const (
 type afterQueries struct {
 	enqueueID, enqueueWaiting, idOf, addDep string
 	dependants, lock, dropMet, failedDep    string
-	cancelIt, letGo, stuck, orphans         string
-	dropDeps, waitedFor                     string
-	// n jobs marked as waited for; what n jobs of a page wait for
-	await, waitsFor func(n int) string
+	cancelIt, letGo, orphans, rewait        string
+	// the rows of the dead jobs the sweep is about to delete
+	swept               string
+	dropDeps, waitedFor string
+	// the waiting jobs a settle would move, 500 at a time, by three roads
+	ended, moved, bare string
+	// how many of n ids are jobs; what n jobs of a page wait for
+	exist, waitsFor func(n int) string
 }
 
 var dollarRe = regexp.MustCompile(`\$(\d+)`)
@@ -87,11 +92,11 @@ func sqliteSpelling(s string) string {
 // afterIn spells the statements, written once in postgres's way
 func afterIn(spell func(string) string) *afterQueries {
 	lite := spell("now()") != "now()"
-	never, lock := postgresNever, `select id from borgo_jobs where id = $1 for update`
+	never, lock, since := postgresNever, `select id from borgo_jobs where id = $1 for update`, `now() - make_interval(secs => $1)`
 	if lite {
 		// sqlite has one lock, the file's, taken by the first statement that
 		// writes: this one writes nothing new, to be that statement
-		never, lock = sqliteNever, `update borgo_jobs set waiting = waiting where id = $1`
+		never, lock, since = sqliteNever, `update borgo_jobs set waiting = waiting where id = $1`, `now() - $1`
 	}
 	marks := func(n int) string {
 		var b strings.Builder
@@ -108,10 +113,9 @@ func afterIn(spell func(string) string) *afterQueries {
 		enqueueWaiting: spell(`insert into borgo_jobs (kind, key, payload, waiting, run_at) values ($1, $2, $3, 1, ` + never + `)
 		    on conflict (kind, key) do nothing returning id`),
 		idOf: spell(`select id from borgo_jobs where kind = $1 and key = $2`),
-		// the lock on each of them is held to the commit: none ends, and none
-		// is found done or dead by another, between this and the rows written
-		await: func(n int) string {
-			return spell(`update borgo_jobs set awaited = 1 where id in (` + marks(n) + `)`)
+		// read and not locked: whoever enqueues after a job holds nothing of it
+		exist: func(n int) string {
+			return spell(`select count(*) from borgo_jobs where id in (` + marks(n) + `)`)
 		},
 		addDep:     spell(`insert into borgo_job_deps (job_id, after_id, run_anyway) values ($1, $2, $3)`),
 		dependants: spell(`select job_id from borgo_job_deps where after_id = $1 order by job_id`),
@@ -125,17 +129,34 @@ func afterIn(spell func(string) string) *afterQueries {
 		failedDep: spell(`select d.after_id, coalesce(a.kind, ''), coalesce(a.key, ''), a.id is null
 		   from borgo_job_deps d left join borgo_jobs a on a.id = d.after_id
 		  where d.job_id = $1 and (a.id is null or a.state = 'dead') order by d.after_id limit 1`),
-		cancelIt: spell(`update borgo_jobs set state = 'dead', waiting = 0, last_error = $2, finished_at = now(), updated_at = now()
-		  where id = $1 and state = 'ready' and waiting = 1 returning awaited`),
+		cancelIt: spell(`update borgo_jobs set state = 'dead', waiting = 0, run_at = now(), last_error = $2, finished_at = now(), updated_at = now()
+		  where id = $1 and state = 'ready' and waiting = 1
+		  returning exists (select 1 from borgo_job_deps d where d.after_id = borgo_jobs.id)`),
 		letGo: spell(`update borgo_jobs set waiting = 0, run_at = now(), updated_at = now()
 		  where id = $1 and state = 'ready' and waiting = 1
 		    and not exists (select 1 from borgo_job_deps d where d.job_id = borgo_jobs.id)`),
-		// the waiting jobs a settle would move, by the index of the waiting
-		stuck: spell(`select j.id from borgo_jobs j where j.waiting = 1 and j.state = 'ready' and (
-		        not exists (select 1 from borgo_job_deps d where d.job_id = j.id)
-		     or exists (select 1 from borgo_job_deps d left join borgo_jobs a on a.id = d.after_id
-		                 where d.job_id = j.id and (a.id is null or a.state in ('done', 'dead'))))
-		  order by j.id limit 500`),
+		// what waits for a job that ended a short while ago: from the index of
+		// the finished, a few rows, to the rows that name them. Every Reap
+		ended: spell(`select distinct d.job_id from borgo_jobs a
+		    join borgo_job_deps d on d.after_id = a.id join borgo_jobs j on j.id = d.job_id
+		  where a.state in ('done', 'dead') and a.finished_at > ` + since + ` and j.waiting = 1 and j.state = 'ready' and d.job_id > $2
+		  order by d.job_id limit 500`),
+		// every waiting job that names a job that is over or gone: from
+		// borgo_job_deps, all of it. At the start and now and then
+		moved: spell(`select distinct d.job_id from borgo_job_deps d
+		    join borgo_jobs j on j.id = d.job_id left join borgo_jobs a on a.id = d.after_id
+		  where j.waiting = 1 and j.state = 'ready' and (a.id is null or a.state in ('done', 'dead')) and d.job_id > $1
+		  order by d.job_id limit 500`),
+		// and every waiting job that names none: by the index of the waiting
+		bare: spell(`select j.id from borgo_jobs j where j.waiting = 1 and j.state = 'ready' and j.id > $1
+		    and not exists (select 1 from borgo_job_deps d where d.job_id = j.id) order by j.id limit 500`),
+		// a job that is ready and due and still has a row of what it waits
+		// for - 1.x's Retry of a cancelled one makes it so - waits again
+		rewait: spell(`update borgo_jobs set waiting = 1, run_at = ` + never + `, updated_at = now()
+		  where state = 'ready' and waiting = 0 and kind = $1 and run_at <= now()
+		    and exists (select 1 from borgo_job_deps d where d.job_id = borgo_jobs.id) returning id`),
+		swept: spell(`delete from borgo_job_deps where job_id in
+		    (select id from borgo_jobs where state = 'dead' and finished_at < ` + since + `)`),
 		orphans:  spell(`delete from borgo_job_deps where not exists (select 1 from borgo_jobs j where j.id = borgo_job_deps.job_id)`),
 		dropDeps: spell(`delete from borgo_job_deps where job_id = $1`),
 		waitedFor: spell(`select d.after_id, coalesce(a.kind, ''), coalesce(a.key, ''), coalesce(` + shownState("now()") + `, '')
@@ -164,7 +185,15 @@ type querier interface {
 //
 // A job waited for that is already done is not waited for. One that is
 // already dead is, by after.IfFailed, the end of this one or nothing to it.
-// An id that is no job is refused with ErrNoSuchJob. Provisional, new in 2.0.
+// An id that is no job is refused with ErrNoSuchJob. A key already taken
+// changes nothing at all: the job that has it does not come to wait for
+// after.Jobs.
+//
+// Nothing of the jobs waited for is locked: a transaction left open holds up
+// the job it writes and no other. A job waited for that ends while it is open
+// is seen at the commit by this process, when its queue is started - call Wake
+// after the commit - and otherwise by the next pass of any process's reaper.
+// Provisional, new in 2.0.
 func (q *Queue) EnqueueAfter(ctx context.Context, tx *sql.Tx, kind, key, payload string, after After) (int64, bool, error) {
 	if len(after.Jobs) > maxAfter {
 		return 0, false, fmt.Errorf("jobs: a job waits for %d others at most, not %d", maxAfter, len(after.Jobs))
@@ -182,6 +211,7 @@ func (q *Queue) EnqueueAfter(ctx context.Context, tx *sql.Tx, kind, key, payload
 	if err != nil {
 		return 0, false, err
 	}
+	q.written(ctx, tx == nil, []*writing{&w})
 	return w.id, w.fresh, nil
 }
 
@@ -207,6 +237,9 @@ func (q *Queue) EnqueueGraph(ctx context.Context, tx *sql.Tx, steps []Step) ([]E
 	jobs := make([]writing, len(steps))
 	keys := map[[2]string]bool{}
 	for i, s := range steps {
+		if len(s.After) > maxAfter {
+			return nil, fmt.Errorf("jobs: a job waits for %d others at most, and the step %q for %d", maxAfter, s.Name, len(s.After))
+		}
 		if keys[[2]string{s.Kind, s.Key}] {
 			return nil, fmt.Errorf("jobs: two steps are %s %s: they would be one job", s.Kind, s.Key)
 		}
@@ -241,6 +274,11 @@ func (q *Queue) EnqueueGraph(ctx context.Context, tx *sql.Tx, steps []Step) ([]E
 	if err != nil {
 		return nil, err
 	}
+	all := make([]*writing, len(jobs))
+	for i := range jobs {
+		all[i] = &jobs[i]
+	}
+	q.written(ctx, tx == nil, all)
 	out := make([]Enqueued, len(steps))
 	for i, s := range steps {
 		out[i] = Enqueued{Name: s.Name, ID: jobs[i].id, Fresh: jobs[i].fresh}
@@ -364,6 +402,41 @@ func (q *Queue) inTx(ctx context.Context, tx *sql.Tx, do func(*queries, querier)
 	return nil
 }
 
+// written is told of the jobs a call wrote, once they are written: a job
+// waited for may have ended while the transaction was open, seen by neither
+// side - the one that ended it found no row of this job, and this job's own
+// look inside the transaction found it still going. So each job that waits is
+// looked at again after the commit: now, when the transaction was the
+// queue's; when it was the caller's, by this queue at its next look at the
+// table, as soon as the job is there. What that misses - a process that only
+// enqueues, a job that ends in the very moment - is the reaper's.
+func (q *Queue) written(ctx context.Context, committed bool, jobs []*writing) {
+	sq, err := q.queries()
+	if err != nil {
+		return
+	}
+	for _, w := range jobs {
+		if !w.fresh || len(w.after) == 0 {
+			continue
+		}
+		due := time.Now()
+		if committed {
+			s, err := q.settle(ctx, sq, w.id)
+			if err != nil {
+				q.logf("borgo jobs: settle job %d: %v", w.id, err)
+			} else if s.died && s.awaited {
+				q.settleAfter(ctx, sq, w.id, time.Now().Add(inlineBudget))
+			}
+			if err == nil && !s.waits {
+				continue
+			}
+			// still waiting: once more in a moment, for the job that was ending
+			due = due.Add(lookAgain)
+		}
+		q.unsettle(w.id, due, committed)
+	}
+}
+
 func (q *Queue) writeJob(ctx context.Context, sq *queries, tx querier, w *writing) error {
 	after := unique(w.after)
 	insert := sq.after.enqueueID
@@ -373,27 +446,39 @@ func (q *Queue) writeJob(ctx context.Context, sq *queries, tx querier, w *writin
 		for i, id := range after {
 			args[i] = id
 		}
-		// first, and in the order of the ids: it is what locks them
-		res, err := tx.ExecContext(ctx, sq.after.await(len(after)), args...)
-		if err != nil {
+		var n int
+		if err := tx.QueryRowContext(ctx, sq.after.exist(len(after)), args...).Scan(&n); err != nil {
 			return err
 		}
-		if n, err := res.RowsAffected(); err != nil {
-			return err
-		} else if int(n) != len(after) {
+		if n != len(after) {
 			return fmt.Errorf("%w: %s %s was to run after %v, and %d of them are jobs", ErrNoSuchJob, w.kind, w.key, after, n)
 		}
 	}
-	err := tx.QueryRowContext(ctx, insert, w.kind, w.key, w.payload).Scan(&w.id)
-	if errors.Is(err, sql.ErrNoRows) {
+	w.after = after
+	for try := 0; ; try++ {
+		err := tx.QueryRowContext(ctx, insert, w.kind, w.key, w.payload).Scan(&w.id)
+		if err == nil {
+			w.fresh = true
+			break
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
 		// the key was taken: the job that has it is left as it is
-		w.fresh = false
-		return tx.QueryRowContext(ctx, sq.after.idOf, w.kind, w.key).Scan(&w.id)
+		err = tx.QueryRowContext(ctx, sq.after.idOf, w.kind, w.key).Scan(&w.id)
+		if err == nil {
+			w.fresh = false
+			return nil
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		// taken and then not found: the job that had the key went between the
+		// two statements, or this transaction reads a table of before it. Once more
+		if try == 1 {
+			return fmt.Errorf("jobs: %s %s was not written, its key being taken, and the job that has the key cannot be read from this transaction - one that reads the table as it was when it began (repeatable read) does not see it: enqueue in a transaction that reads what is committed", w.kind, w.key)
+		}
 	}
-	if err != nil {
-		return err
-	}
-	w.fresh = true
 	if len(after) == 0 {
 		return nil
 	}
@@ -409,7 +494,7 @@ func (q *Queue) writeJob(ctx context.Context, sq *queries, tx querier, w *writin
 	if !w.settle {
 		return nil
 	}
-	_, err = settleIn(ctx, sq, tx, w.id)
+	_, err := settleIn(ctx, sq, tx, w.id)
 	return err
 }
 

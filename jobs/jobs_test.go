@@ -401,20 +401,22 @@ func TestTheEndOfARunIsWrittenOnceTheDatabaseIsBack(t *testing.T) {
 	q.Logf = func(string, ...any) { said.Add(1) }
 	q.runs, q.cancelRuns = context.WithCancel(context.Background())
 	q.sq, _ = q.queries()
-	q.finish(1, "c")
+	q.finish(1, "c", time.Now().Add(time.Hour))
 	if d.execs != 3 || said.Load() != 0 {
 		t.Errorf("written at try %d, %d lines logged", d.execs, said.Load())
 	}
-	// a database that stays away is given up on, and said
-	d.execs, d.fail = 0, 99
-	q.finish(1, "c")
-	if d.execs != 3 || said.Load() != 1 {
-		t.Errorf("tried %d times, %d lines logged", d.execs, said.Load())
+	// a database that stays away is given up on when the job is no longer
+	// this run's, and not before: three tries were not what a run that
+	// succeeded is owed
+	d.execs, d.fail = 0, 1<<30
+	q.finish(1, "c", time.Now().Add(60*time.Millisecond))
+	if d.execs < 10 || said.Load() != 1 {
+		t.Errorf("tried %d times in sixty milliseconds a millisecond apart, %d lines logged", d.execs, said.Load())
 	}
 	// and a shutdown past its grace does not wait
 	d.execs, writeAgain = 0, []time.Duration{time.Hour}
 	q.cancelRuns()
-	q.finish(1, "c")
+	q.finish(1, "c", time.Now().Add(time.Hour))
 	if d.execs != 1 {
 		t.Errorf("tried %d times after the grace", d.execs)
 	}
@@ -495,7 +497,10 @@ func (c cutConn) QueryContext(_ context.Context, query string, _ []driver.NamedV
 	if query == c.d.due {
 		return &cutRows{}, nil
 	}
-	c.d.claims++
+	// the claim itself: what follows one that took nothing is not one
+	if strings.Contains(query, "set state = 'running'") {
+		c.d.claims++
+	}
 	return fakeRows{}, nil
 }
 

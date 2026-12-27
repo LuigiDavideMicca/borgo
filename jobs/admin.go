@@ -84,7 +84,8 @@ func (q *Queue) Dead(ctx context.Context, limit int) ([]Dead, error) {
 // it waited for failed - waits again, and is looked at before Retry returns:
 // it is cancelled anew when that job is still dead or gone, so the job that
 // failed is retried first. Retry of a job brings back none of those that
-// were cancelled for it.
+// were cancelled for it. When the job that failed is gone - discarded, or
+// swept - no Retry brings this one back: Discard it and enqueue it again.
 func (q *Queue) Retry(ctx context.Context, id int64) (bool, error) {
 	sq, err := q.queries()
 	if err != nil {
@@ -104,7 +105,7 @@ func (q *Queue) Retry(ctx context.Context, id int64) (bool, error) {
 			return true, err
 		}
 		if s.died && s.awaited {
-			q.settleAfter(ctx, sq, id)
+			q.settleAfter(ctx, sq, id, time.Now().Add(inlineBudget))
 		}
 		return true, nil
 	}
@@ -121,7 +122,7 @@ func (q *Queue) Discard(ctx context.Context, id int64) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	var awaited int
+	var awaited bool
 	err = q.db.QueryRowContext(ctx, sq.discard, id).Scan(&awaited)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
@@ -129,8 +130,8 @@ func (q *Queue) Discard(ctx context.Context, id int64) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if awaited == 1 {
-		q.settleAfter(ctx, sq, id)
+	if awaited {
+		q.settleAfter(ctx, sq, id, time.Now().Add(inlineBudget))
 	}
 	return true, nil
 }

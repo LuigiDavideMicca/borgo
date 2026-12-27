@@ -2,8 +2,10 @@ package jobs
 
 // SchemaUpgrade turns the borgo_jobs table of borgo 1.x into Schema, for a
 // migration of the app's own: a column, history, the runs that failed, and
-// what a job that waits for others needs - two columns, an index that is
-// empty until one does, and the borgo_job_deps table. On Postgres 11 or later
+// what a job that waits for others needs - a column, an index that is
+// empty until one does, and the borgo_job_deps table. It is a migration, run
+// once as every migration is: run again it fails at its first statement, the
+// column being there. On Postgres 11 or later
 // it rewrites nothing, and a 1.x process goes on working on the table after
 // it, so it is applied before the new version is deployed.
 const SchemaUpgrade = `alter table borgo_jobs add column history text not null default '';
@@ -19,7 +21,6 @@ create index borgo_job_deps_after on borgo_job_deps (after_id);
 // what a job that waits for others added to borgo_jobs itself, the same text
 // on both: the statements a table that already has history is given
 const schemaUpgradeAfter = `alter table borgo_jobs add column waiting integer not null default 0;
-alter table borgo_jobs add column awaited integer not null default 0;
 create index borgo_jobs_waiting on borgo_jobs (id) where waiting = 1;
 `
 
@@ -50,7 +51,6 @@ const Schema = `create table borgo_jobs (
     last_error   text not null default '',
     history      text not null default '',
     waiting      integer not null default 0,
-    awaited      integer not null default 0,
     created_at   timestamptz not null default now(),
     updated_at   timestamptz not null default now(),
     finished_at  timestamptz,
@@ -85,7 +85,6 @@ const SchemaSQLite = `create table borgo_jobs (
     last_error   text not null default '',
     history      text not null default '',
     waiting      integer not null default 0,
-    awaited      integer not null default 0,
     created_at   integer not null default (cast((julianday('now') - 2440587.5) * 86400000 as integer)),
     updated_at   integer not null default (cast((julianday('now') - 2440587.5) * 86400000 as integer)),
     finished_at  integer,

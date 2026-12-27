@@ -241,7 +241,7 @@ func TestCancelOfAJobOthersWaitForSettlesThem(t *testing.T) {
 			t.Fatalf("cancel: %v %v", done, err)
 		}
 		r := read(t, b, db, "step", "strict")
-		if r.state != "dead" || r.lastError != fmt.Sprintf("not run: the job it waited for (job %d) was cancelled or deleted before it succeeded", first) {
+		if r.state != "dead" || !strings.HasPrefix(r.lastError, fmt.Sprintf("not run: the job it waited for (job %d) was cancelled or deleted before it succeeded; ", first)) {
 			t.Fatalf("strict: %+v", r)
 		}
 		if s := stateOf(t, q, last); s != jobs.StateDead {
@@ -558,7 +558,7 @@ func BenchmarkThePollBesideWaitingJobs(bm *testing.B) {
 	const now = `cast((julianday('now') - 2440587.5) * 86400000 as integer)`
 	const due = `with asked (kind) as (values (?1)) select kind from asked where (select j.id from borgo_jobs j
 	    where j.kind = asked.kind and j.state = 'ready' and j.run_at <= ` + now + ` order by j.run_at limit 1) is not null`
-	old := strings.Replace(jobs.SchemaSQLite[:strings.Index(jobs.SchemaSQLite, "create table borgo_job_deps")], "    waiting      integer not null default 0,\n    awaited      integer not null default 0,\n", "", 1)
+	old := strings.Replace(jobs.SchemaSQLite[:strings.Index(jobs.SchemaSQLite, "create table borgo_job_deps")], "    waiting      integer not null default 0,\n", "", 1)
 	old = old[:strings.Index(old, "create index borgo_jobs_waiting")]
 	if strings.Contains(old, "wait") {
 		bm.Fatal("the table before is not the table before")

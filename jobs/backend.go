@@ -107,18 +107,25 @@ var postgresQueries = queries{
 	enqueueAt: `insert into borgo_jobs (kind, key, payload, run_at) values ($1, $2, $3, $4) on conflict (kind, key) do nothing`,
 	enqueueIn: `insert into borgo_jobs (kind, key, payload, run_at) values ($1, $2, $3, now() + make_interval(secs => $4)) on conflict (kind, key) do nothing`,
 	probe2:    `select history from borgo_jobs limit 0`,
-	probe3:    `select waiting, awaited from borgo_jobs limit 0`,
+	probe3:    `select waiting from borgo_jobs limit 0`,
 	probe4:    `select job_id, after_id, run_anyway from borgo_job_deps limit 0`,
 	after:     afterIn(func(s string) string { return s }),
 	runNow:    `update borgo_jobs set run_at = now(), updated_at = now() where id = $1 and state = 'ready' and waiting = 0 and run_at > now()`,
-	cancel:    `delete from borgo_jobs where id = $1 and state = 'ready' returning awaited, waiting`,
-	now:       "now()",
-	mark:      func(n int) string { return "$" + strconv.Itoa(n) },
-	when:      func(t time.Time) any { return t.UTC() },
-	enqueue:   `insert into borgo_jobs (kind, key, payload) values ($1, $2, $3) on conflict (kind, key) do nothing`,
+	cancel: `delete from borgo_jobs where id = $1 and state = 'ready'
+	        returning waiting, exists (select 1 from borgo_job_deps d where d.after_id = borgo_jobs.id)`,
+	now:     "now()",
+	mark:    func(n int) string { return "$" + strconv.Itoa(n) },
+	when:    func(t time.Time) any { return t.UTC() },
+	enqueue: `insert into borgo_jobs (kind, key, payload) values ($1, $2, $3) on conflict (kind, key) do nothing`,
 	probe: `select id, kind, key, payload, state, attempts, run_at, claim, locked_until,
 	        last_error, created_at, updated_at, finished_at from borgo_jobs limit 0`,
 	due: func(n int) string { return dueQuery(n, "$", "::text", "now()") },
+	// The claim takes no job that still has a row of what it waits for,
+	// whatever its waiting says: a 1.x process on the same table, which knows
+	// neither, can make such a job ready (its Retry of one that was cancelled),
+	// and it is not run for that. The look is made of the few jobs the limit
+	// let through, one by one by the primary key of borgo_job_deps: asked of
+	// every job that is due, postgres read the whole of borgo_job_deps for it.
 	// a with that locks is read once, whatever the plan. As a select inside
 	// the in, a planner that took the table for empty ran it again for every row, and
 	// each time it skipped the jobs it had just locked and took the next ones
@@ -127,13 +134,14 @@ var postgresQueries = queries{
 	 update borgo_jobs j set state = 'running', attempts = j.attempts + 1, claim = $3,
 	        locked_until = now() + make_interval(secs => $4), updated_at = now()
 	  where j.id in (select id from due)
+	    and not exists (select 1 from borgo_job_deps d where d.job_id = j.id)
 	 returning j.id, j.key, j.payload, j.attempts`,
 	giveBack: `update borgo_jobs set state = 'ready', attempts = greatest(attempts - 1, 0), claim = null, locked_until = null,
 	                updated_at = now() where claim = $1 and state = 'running'`,
 	finish: `update borgo_jobs set state = 'done', payload = '', claim = null, locked_until = null, last_error = '',
-	                finished_at = now(), updated_at = now() where id = $1 and claim = $2 returning awaited`,
+	                finished_at = now(), updated_at = now() where id = $1 and claim = $2 returning exists (select 1 from borgo_job_deps d where d.after_id = borgo_jobs.id)`,
 	die: `update borgo_jobs set state = 'dead', claim = null, locked_until = null, last_error = $3,
-	                history = history || $4, finished_at = now(), updated_at = now() where id = $1 and claim = $2 returning awaited`,
+	                history = history || $4, finished_at = now(), updated_at = now() where id = $1 and claim = $2 returning exists (select 1 from borgo_job_deps d where d.after_id = borgo_jobs.id)`,
 	later: `update borgo_jobs set state = 'ready', claim = null, locked_until = null, last_error = $3,
 	                history = history || $5, run_at = now() + make_interval(secs => $4), updated_at = now() where id = $1 and claim = $2`,
 	release: `update borgo_jobs set state = 'ready', attempts = greatest(attempts - 1, 0), claim = null, locked_until = null,
@@ -157,8 +165,9 @@ var postgresQueries = queries{
 	        waiting = case when exists (select 1 from borgo_job_deps d where d.job_id = borgo_jobs.id) then 1 else 0 end,
 	        run_at = case when exists (select 1 from borgo_job_deps d where d.job_id = borgo_jobs.id) then ` + postgresNever + ` else now() end
 	  where id = $1 and state = 'dead' returning waiting`,
-	discard: `delete from borgo_jobs where id = $1 and state = 'dead' returning awaited`,
-	dur:     func(d time.Duration) any { return d.Seconds() },
+	discard: `delete from borgo_jobs where id = $1 and state = 'dead'
+	        returning exists (select 1 from borgo_job_deps d where d.after_id = borgo_jobs.id)`,
+	dur: func(d time.Duration) any { return d.Seconds() },
 	at: func(v any) time.Time {
 		t, _ := v.(time.Time)
 		return t
@@ -177,7 +186,8 @@ var sqliteQueries = queries{
 	after:     afterIn(sqliteSpelling),
 	runNow: `update borgo_jobs set run_at = ` + sqliteNow + `, updated_at = ` + sqliteNow + `
 	  where id = ?1 and state = 'ready' and waiting = 0 and run_at > ` + sqliteNow,
-	cancel:  `delete from borgo_jobs where id = ?1 and state = 'ready' returning awaited, waiting`,
+	cancel: `delete from borgo_jobs where id = ?1 and state = 'ready'
+	        returning waiting, exists (select 1 from borgo_job_deps d where d.after_id = borgo_jobs.id)`,
 	now:     sqliteNow,
 	mark:    func(n int) string { return "?" + strconv.Itoa(n) },
 	when:    func(t time.Time) any { return t.UnixMilli() },
@@ -188,13 +198,14 @@ var sqliteQueries = queries{
 	        locked_until = ` + sqliteNow + ` + ?4, updated_at = ` + sqliteNow + `
 	  where id in (select id from borgo_jobs where state = 'ready' and kind = ?1 and run_at <= ` + sqliteNow + ` and waiting = 0
 	               order by run_at, id limit ?2)
+	    and not exists (select 1 from borgo_job_deps d where d.job_id = borgo_jobs.id)
 	 returning id, key, payload, attempts`,
 	giveBack: `update borgo_jobs set state = 'ready', attempts = max(attempts - 1, 0), claim = null, locked_until = null,
 	                updated_at = ` + sqliteNow + ` where claim = ?1 and state = 'running'`,
 	finish: `update borgo_jobs set state = 'done', payload = '', claim = null, locked_until = null, last_error = '',
-	                finished_at = ` + sqliteNow + `, updated_at = ` + sqliteNow + ` where id = ?1 and claim = ?2 returning awaited`,
+	                finished_at = ` + sqliteNow + `, updated_at = ` + sqliteNow + ` where id = ?1 and claim = ?2 returning exists (select 1 from borgo_job_deps d where d.after_id = borgo_jobs.id)`,
 	die: `update borgo_jobs set state = 'dead', claim = null, locked_until = null, last_error = ?3,
-	                history = history || ?4, finished_at = ` + sqliteNow + `, updated_at = ` + sqliteNow + ` where id = ?1 and claim = ?2 returning awaited`,
+	                history = history || ?4, finished_at = ` + sqliteNow + `, updated_at = ` + sqliteNow + ` where id = ?1 and claim = ?2 returning exists (select 1 from borgo_job_deps d where d.after_id = borgo_jobs.id)`,
 	later: `update borgo_jobs set state = 'ready', claim = null, locked_until = null, last_error = ?3,
 	                history = history || ?5, run_at = ` + sqliteNow + ` + ?4, updated_at = ` + sqliteNow + ` where id = ?1 and claim = ?2`,
 	release: `update borgo_jobs set state = 'ready', attempts = max(attempts - 1, 0), claim = null, locked_until = null,
@@ -215,8 +226,9 @@ var sqliteQueries = queries{
 	        waiting = case when exists (select 1 from borgo_job_deps d where d.job_id = borgo_jobs.id) then 1 else 0 end,
 	        run_at = case when exists (select 1 from borgo_job_deps d where d.job_id = borgo_jobs.id) then ` + sqliteNever + ` else ` + sqliteNow + ` end
 	  where id = ?1 and state = 'dead' returning waiting`,
-	discard: `delete from borgo_jobs where id = ?1 and state = 'dead' returning awaited`,
-	dur:     func(d time.Duration) any { return d.Milliseconds() },
+	discard: `delete from borgo_jobs where id = ?1 and state = 'dead'
+	        returning exists (select 1 from borgo_job_deps d where d.after_id = borgo_jobs.id)`,
+	dur: func(d time.Duration) any { return d.Milliseconds() },
 	at: func(v any) time.Time {
 		if ms, ok := v.(int64); ok {
 			return time.UnixMilli(ms).UTC()

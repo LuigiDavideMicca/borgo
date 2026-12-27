@@ -55,9 +55,9 @@ func TestTheStatementsOfWaitingAreSpelledForEachBackend(t *testing.T) {
 		"enqueueID": {pg.enqueueID, lite.enqueueID}, "enqueueWaiting": {pg.enqueueWaiting, lite.enqueueWaiting}, "idOf": {pg.idOf, lite.idOf},
 		"addDep": {pg.addDep, lite.addDep}, "dependants": {pg.dependants, lite.dependants}, "lock": {pg.lock, lite.lock},
 		"dropMet": {pg.dropMet, lite.dropMet}, "failedDep": {pg.failedDep, lite.failedDep}, "cancelIt": {pg.cancelIt, lite.cancelIt},
-		"letGo": {pg.letGo, lite.letGo}, "stuck": {pg.stuck, lite.stuck}, "orphans": {pg.orphans, lite.orphans},
+		"letGo": {pg.letGo, lite.letGo}, "ended": {pg.ended, lite.ended}, "moved": {pg.moved, lite.moved}, "bare": {pg.bare, lite.bare}, "rewait": {pg.rewait, lite.rewait}, "swept": {pg.swept, lite.swept}, "orphans": {pg.orphans, lite.orphans},
 		"dropDeps": {pg.dropDeps, lite.dropDeps}, "waitedFor": {pg.waitedFor, lite.waitedFor},
-		"await": {pg.await(3), lite.await(3)}, "waitsFor": {pg.waitsFor(3), lite.waitsFor(3)},
+		"exist": {pg.exist(3), lite.exist(3)}, "waitsFor": {pg.waitsFor(3), lite.waitsFor(3)},
 		"retry": {postgresQueries.retry, sqliteQueries.retry}, "sweep": {postgresQueries.sweep, sqliteQueries.sweep},
 	}
 	for name, p := range pairs {
@@ -79,6 +79,16 @@ func TestTheStatementsOfWaitingAreSpelledForEachBackend(t *testing.T) {
 		for name, query := range map[string]string{"claim": sq.claim, "runNow": sq.runNow} {
 			if !strings.Contains(query, "waiting = 0") {
 				t.Errorf("%s takes a job that waits: %s", name, query)
+			}
+		}
+		// nor one that still has a row of what it waits for, whatever made it ready
+		if !strings.Contains(sq.claim, "and not exists (select 1 from borgo_job_deps d where d.job_id = ") || strings.Index(sq.claim, "not exists") < strings.Index(sq.claim, "limit") {
+			t.Errorf("the claim takes a job with a row of what it waits for: %s", sq.claim)
+		}
+		// whoever enqueues after a job writes nothing to it, and so holds nothing of it
+		for name, query := range map[string]string{"exist": sq.after.exist(2), "enqueueWaiting": sq.after.enqueueWaiting, "addDep": sq.after.addDep} {
+			if strings.Contains(query, "update borgo_jobs") || strings.Contains(query, "for update") || strings.Contains(query, "for share") {
+				t.Errorf("%s holds a row of a job waited for: %s", name, query)
 			}
 		}
 		// a job is let go by one statement, and it asks that nothing is waited for
@@ -159,7 +169,7 @@ func TestEnqueueAfterRefusesBeforeItWrites(t *testing.T) {
 // a table that has history and not what waiting needs: Start says which
 // statements add it, and starts nothing
 func TestStartOnATableWithoutWaitingNamesTheUpgrade(t *testing.T) {
-	for _, lacks := range []string{"awaited", "borgo_job_deps"} {
+	for _, lacks := range []string{"select waiting", "borgo_job_deps limit"} {
 		db := sql.OpenDB(pickyDriver{refuse: lacks})
 		q := New(db)
 		q.Register(Kind{Name: "mail", Run: noop})

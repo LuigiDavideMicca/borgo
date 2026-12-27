@@ -143,8 +143,9 @@ func scanInfo(sq *queries, row scanner, more ...any) (Info, error) {
 		return i, err
 	}
 	i.RunAt, i.CreatedAt, i.UpdatedAt, i.FinishedAt = sq.at(runAt), sq.at(created), sq.at(updated), sq.at(finished)
-	if i.State == StateWaiting {
-		// what the table holds there is the time that does not come
+	if i.RunAt.Year() >= 9000 {
+		// the time that does not come is the table's way to hold a job
+		// back, and no time to show: a job that waits for others has none
 		i.RunAt = time.Time{}
 	}
 	return i, nil
@@ -313,14 +314,16 @@ func (q *Queue) RunNow(ctx context.Context, id int64) (bool, error) {
 //
 // The jobs that wait for it are settled before Cancel returns: each is dead,
 // not run, its error naming this job - or, enqueued with RunAnyway, waits
-// for it no more.
+// for it no more. A chain of them is followed for a second, and the rest by
+// the queue's own pass, in this process or the next to look.
 func (q *Queue) Cancel(ctx context.Context, id int64) (bool, error) {
 	sq, err := q.queries()
 	if err != nil {
 		return false, err
 	}
-	var awaited, waiting int
-	err = q.db.QueryRowContext(ctx, sq.cancel, id).Scan(&awaited, &waiting)
+	var waiting int
+	var awaited bool
+	err = q.db.QueryRowContext(ctx, sq.cancel, id).Scan(&waiting, &awaited)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
@@ -334,8 +337,8 @@ func (q *Queue) Cancel(ctx context.Context, id int64) (bool, error) {
 			q.logf("borgo jobs: what the cancelled job %d waited for: %v", id, err)
 		}
 	}
-	if awaited == 1 {
-		q.settleAfter(ctx, sq, id)
+	if awaited {
+		q.settleAfter(ctx, sq, id, time.Now().Add(inlineBudget))
 	}
 	return true, nil
 }

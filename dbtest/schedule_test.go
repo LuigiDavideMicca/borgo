@@ -204,7 +204,7 @@ func TestARunWhoseProcessDiedIsInTheHistory(t *testing.T) {
 func TestATableOf1xIsRefusedByNameThenUpgradedAndItsJobsRun(t *testing.T) {
 	each(t, func(t *testing.T, b backend) {
 		db := b.open(t)
-		old := strings.Replace(b.jobsSchema, "    history      text not null default '',\n    waiting      integer not null default 0,\n    awaited      integer not null default 0,\n", "", 1)
+		old := strings.Replace(b.jobsSchema, "    history      text not null default '',\n    waiting      integer not null default 0,\n", "", 1)
 		if old == b.jobsSchema {
 			t.Fatal("the schema has no history line to take out: this test no longer builds a 1.x table")
 		}

@@ -110,7 +110,7 @@ func TestTheUpgradeAddsWhatTheSchemaHasMore(t *testing.T) {
 			t.Errorf("%s: the schema and its upgrade do not agree on history", name)
 		}
 		// what a job that waits for others needs is in both, to the letter
-		for _, column := range []string{"waiting", "awaited"} {
+		for _, column := range []string{"waiting"} {
 			if !strings.Contains(pair[0], "    "+column+"      integer not null default 0,\n") || !strings.Contains(pair[1], "add column "+column+" integer not null default 0;\n") {
 				t.Errorf("%s: the schema and its upgrade do not agree on %s", name, column)
 			}
