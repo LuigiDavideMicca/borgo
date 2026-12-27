@@ -26,6 +26,75 @@ differential tests generate, the bytes are the same, and the places where the
 renderer runs code of its own are listed under
 ["Where it is not React's code path"](#where-it-is-not-reacts-code-path)**.
 
+## The rule every binding follows
+
+Three reviews found the same class of fault by three roads (texts counted
+beside a slot; bytes read back; slots numbered on from the one before). The
+class: **a binding between a place in the document and a record that is made
+by counting or by order**, which a browser's parser, or markup a visitor
+wrote, can shift. So the rule, which stands before everything below:
+
+> **Every binding between a DOM node and a record is explicit and checked.
+> It is carried by the node itself — the kind, the number and the render's
+> token in a comment — and never inferred from position, count or order. A
+> place that cannot prove its binding is not bound: it is kept, or left as
+> the server wrote it. Failing to bind one place never changes what another
+> is bound to.**
+
+What it means in the document: every comment of the renderer says its kind,
+its number and the token, the one that closes too (`<!--~s12.<token>-->` …
+`<!--~/s12.<token>-->`). A pair is the two comments that say the same and
+stand under one parent, the opening one first. There is no comment without a
+number, no slot that ends "where its element ends", no number that is "one
+more than the slot before". A parser that ends an element early, or raw HTML
+with a tag too many, moves a comment and so parts its pair, and can do
+nothing else: the client component that pair is, or is a child of, is left
+as it stands, every node of it where the parser put it, and it is said. A
+client component whose own pair is whole is drawn where it stands, whatever
+was parted before it or around it.
+
+Where each binding of the browser's half stands under the rule:
+
+| binding | made by | checked by |
+| --- | --- | --- |
+| a client component to its record | the number in its opening comment, `self.__b[n]`, an own entry of a list | token on both comments; the closing comment says the same kind and number and stands under the same parent |
+| a server child (slot) to its place in a record | the number in its opening comment; the record names the same number | the same pair check; a slot that is parted leaves the client component it is a child of |
+| a slot the server did not see drawn, a Suspense's fallback | the number in the comment directly before its `<template>` | token; the next node is a `<template>` element (the one place that is "the node after": checked for its kind only — a template of the app's own standing there would be shown as that child, markup the page already shows, and no marker in it has the token) |
+| a Suspense or StrictMode of the server, the page's holder | the number in its opening comment | the pair check (a holder that lost its closer still draws what stands in it, and removes nothing) |
+| where a client component is drawn in React's tree (`useId`) | borgo's renderer: its own number; react-dom/server: the path in its record | — (no node is chosen by it) |
+| which holder draws a client component (the slot, StrictMode or page it stands in: React context) | the innermost pair of comments it stands between | that pair is whole; where it is not, what stood in it is passed to the holder around it and drawn all the same, never dropped |
+| a text or number written beside a slot | the node that follows | its content is the text that was written (as a parser reads it), or the slot is kept |
+| an element written beside a slot | the node that follows | its tag is the one written, none is left over at the end, or the slot is kept |
+| an attribute an element's node says (`class`, `id`, `title`, `lang`, `dir`, `role`, `data-*`, `aria-*`) | read off the node that was bound above, by name | the closed list of names; never a handler, a URL, a component |
+| a key mark, `[13, key]`, `[2]` with no number (the row before, the slot after the previous element's) | counted **inside one record** | the record is one JSON value in the server's script: no parser and no markup reaches between its entries |
+| a client component drawn among built elements | its own comment among the nodes (`$l` of that comment) | the pair check |
+| a late part of a stream to its place | React's own instructions and ids | React's |
+
+A table needs one more check, because there a parser moves nodes without
+moving a comment: the comments of a pair stay in the `<table>` and the
+elements between them are put before it. Hydrated, such a pair would find
+nothing and the component would be drawn anew, its server copy left before
+the table without its code. So a pair directly in `table`, `tbody`,
+`thead`, `tfoot` or `tr` with no element and no text between is drawn only
+where the server says it wrote none (the closing comment's kind is `e`);
+otherwise it is left, and said.
+
+Tests: the comparison pages `bindx-*` (a visitor's HTML holding a link, a
+button, a form, a list item, a paragraph, table parts, a select, an option,
+a heading, the row's own tag again, tags left open, end tags too many —
+inside a client component inside a row of each such tag, followed by more
+rows and by a separate client component that reads its children's props;
+and raw HTML left open or closed too often, among server children and in
+the page's own markup), on both renderers; `test/boundaries-dom.test.ts`
+("a slot comment with no number is no marker…", "both comments of two rows
+exchanged, as only a script can…", "the account and boot never throw…").
+
+**What the rule costs.** A slot is two comments with its number where it
+was one, or two without. On 500 rows of one slot each the document grows by
+about 4 B gzip a row, and such a page is now larger than the same page
+hydrated whole from props (`rows-seq` 4,445 B against 3,812; figures in the
+study note). The rule is not traded for those bytes.
+
 ## The pieces
 
 | File | What it is | Runs |
@@ -396,21 +465,25 @@ extension: for every built slot it reads the slot's nodes
 - **C5. Unchanged**: the render's token on every marker, records looked up as
   own entries of a list, prototype keys refused in records.
 
-**The marks that save bytes**, each a thing the place says so that it is not
-written: a text mark and a number mark in the sidecar (`1`, `2`: "the next
-node as it stands", "the next text is a number"); key marks (the key follows
-the one before it, or is the node's `id`, `data-key`, `data-id`); `<!--~e…-->`
-(a slot that is all its element holds has no closing comment: the entry puts
-one last in the element); a slot comment with no number (one more than the
-slot that ended last, with no other marker of the render between); `[2]` in
-a list (the slot after the previous element's). What they add to C3: **a
-changed document can renumber slots, handing a boundary another slot's
-server-drawn nodes of the same page; it yields no element type, module
-reference, handler or URL-bearing attribute the page did not send.** Clause
-by clause: *another slot's nodes of the same page* — a numberless comment is
-read only directly after a slot's end, and a number is only ever a slot of
-this render (token); test "a slot with no number that does not follow the end
-of a slot … is no marker". *No element type* — C1: tag names of the nodes that
+**The marks that save bytes**, each a thing the record says so that it is not
+written twice: a text mark and a number mark in the sidecar (`1`, `2`: "the
+next node as it stands", "the next text is a number" — and the node's
+content is held against what was written); key marks (the key follows the
+one before it, or is the node's `id`, `data-key`, `data-id`); `[2]` in a
+list (the slot after the previous element's); `[13, key]` (the row before,
+under this key). All four count inside ONE record, which is one JSON value
+of the server's script. Nothing of the document is found by counting: until
+the third review a slot comment could go without its number ("one more than
+the slot that ended last") and a slot that was all its element held went
+without a closing comment — a link inside a link ended the element, the
+slots after it were numbered on from the wrong place, and a separate client
+component was handed another row's props (note 53, F-1). Both forms are
+gone; see "The rule every binding follows". What remains of C3's bound: **a
+script that rewrites both comments of two slots can hand a boundary another
+slot's server-drawn nodes of the same page; it yields no element type,
+module reference, handler or URL-bearing attribute the page did not send.**
+A parser cannot: it moves comments, it does not rewrite them.
+*No element type* — C1: tag names of the nodes that
 are there, minus `NEVER`. *No module reference* — a component is made only of
 a marker with the token whose number names a record of the page's script, and
 of the entry's own table (tests "a forged pair of markers…", "a record that
@@ -506,12 +579,30 @@ end tag too many, a `<div>` in a `<p>` the component itself draws around its
 children): the client component it belongs to is LEFT AS THE BROWSER PARSED
 IT - not drawn, not hydrated, no node moved, none taken away, which is the
 page a visitor without scripts has - with one `console.error` that names it,
-and the scan goes on: the client components after it are drawn as on any
-page. A client component without its code is the accepted price of markup
-the developer was told about; lost content is not, and there is none (the
-comparison pages `nest-*`, `raw-unbalanced`, `closer-hoisted-*` assert the
-document after the page ran is, element for element and text for text, the
-document before any code ran). Known gap: on a document react-dom/server
+and the scan goes on. What holds for the client components after it is this
+and no more: **one whose own pair of comments is whole is drawn where it
+stands** — inside the element the parser left open, if that is where it now
+is — **and one whose own pair the parser parted too is left and said.** After
+`<div>unclosed`, an unclosed `<select>` or `<math>`, or end tags too many,
+the later pairs are whole and those components work. After an unclosed
+`<table>` (or `<table><tr>`) every later pair stands in the table with its
+elements moved before it: each is left, each is said, and nothing is drawn
+twice. (Until the third review this paragraph said "the client components
+after it are drawn as on any page": false for every component after an
+unclosed tag in the same parent, note 53, F-2.) A client component without
+its code is the accepted price of markup the developer was told about; lost
+content is not. What is asserted, and where: the comparison pages `nest-*`,
+`raw-unbalanced`, `closer-hoisted-*` assert the document after the page ran
+is, element for element and text for text, the document before any code
+ran; the pages `bindx-*` assert that no text the server sent is missing or
+stands twice after the page ran, and that every node is the same node
+wherever React drew no component anew. What is NOT covered: a client
+component that is alive and whose own nodes a parser changed is drawn anew
+by React, as plain React does, and its server nodes go with that (the text
+is the same, the nodes are new); and a component that draws table rows and,
+beside them, an element a table does not take, has that element twice (the
+table check above sees the rows and hydrates; said from reading the code,
+no page runs it). Known gap: on a document react-dom/server
 wrote, a client component INSIDE children that are kept for this reason is
 left without its code and nothing says so (named in the spec).
 
