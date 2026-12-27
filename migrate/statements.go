@@ -100,7 +100,7 @@ func split(sql string, nested bool) []statement {
 			} else {
 				i += len(tag) + end + len(tag) - 1
 			}
-			words.WriteString(" q ")
+			words.WriteString(" ' ")
 		// sqlite quotes a name as [name] and `name` too. To postgres [ opens
 		// an array, and what it holds is read as anything else is
 		case c == singleQuote || c == doubleQuote || (!nested && (c == backQuote || c == '[')):
@@ -129,8 +129,13 @@ func split(sql string, nested bool) []statement {
 				}
 				j++
 			}
-			// quoted text is one word, whatever it holds
-			words.WriteString(" q ")
+			// quoted text is one word, whatever it holds: ' for a string, q for
+			// a name
+			if c == singleQuote {
+				words.WriteString(" ' ")
+			} else {
+				words.WriteString(" q ")
+			}
 			i = j
 		case c == ';':
 			flush(i)

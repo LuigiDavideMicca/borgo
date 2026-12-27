@@ -39,8 +39,16 @@ type Finding struct {
 // Review is what Classify read in one file.
 type Review struct {
 	Findings []Finding `json:"findings"`
-	// the classes the file acknowledges, each with its reason
-	Acknowledged map[Class]string `json:"acknowledged"`
+	// the lines written as an acknowledgment that acknowledge nothing
+	Ignored []Ignored `json:"ignored"`
+}
+
+// Ignored is a comment line that reads like an acknowledgment and is none,
+// and why.
+type Ignored struct {
+	Line int    `json:"line"`
+	Text string `json:"text"`
+	Why  string `json:"why"`
 }
 
 // Has says whether the review holds a finding of class that the file does
@@ -63,14 +71,16 @@ func (r Review) Has(class Class) bool {
 // nor what a function does. A statement it has no rule for is Unknown, by a
 // closed list of the statements it knows to be additive.
 //
-// A class is acknowledged by a line among the comments that open the file:
+// A finding is acknowledged by a comment line directly above its statement:
 //
 //	-- borgo: destructive, nothing reads this table since 0041
+//	drop table legacy;
 //
-// which leaves the finding in the review, with the reason.
+// which leaves the finding in the review, with the reason. It covers that
+// statement and no other: one written into the file later is found again.
 func Classify(body []byte, dialect Dialect) Review {
 	text := strings.TrimPrefix(string(body), bom)
-	review := Review{Acknowledged: acknowledged(text)}
+	review := Review{Ignored: []Ignored{}}
 	nested := dialect == Postgres
 	statements := split(text, nested)
 	tokens := make([][]string, len(statements))
@@ -104,27 +114,59 @@ func Classify(body []byte, dialect Dialect) Review {
 		at = begin
 		tok := tokens[i]
 		found := classifyStatement(tok, dialect)
+		found = append(found, everywhere(tok, dialect, found)...)
+		acks, ignored := pinned(text[s.from:begin], s.from == 0, line)
 		if name := dropTarget(tok); name != "" && name != "Q" {
 			later, ok := renamed[name]
 			first, copied := copies[later.from+"\x00"+name]
-			if ok && later.at > i && copied && first < i && later.from != "Q" {
+			// - and nothing between the copy and the rename takes rows out of
+			// the table that is to carry the name
+			touched := false
+			if ok && copied {
+				for _, between := range tokens[first+1 : max(first+1, later.at)] {
+					if len(between) > 0 && (between[0] == "DELETE" || between[0] == "UPDATE") && contains(between, later.from) {
+						touched = true
+					}
+				}
+			}
+			if ok && later.at > i && copied && first < i && later.from != "Q" && !touched {
 				dropped[name] = true
-				found = []finding{{Unknown, "rebuild", "a table's rows are copied to another, the table is dropped and the other renamed to its name: what the new table keeps of the old one is not compared (sqlite.org/lang_altertable.html, making other kinds of table schema changes)"}}
+				found = []finding{
+					{Unknown, "rebuild", "a table's rows are copied to another, the table is dropped and the other renamed to its name: what the new table keeps of the old one is not compared (sqlite.org/lang_altertable.html, making other kinds of table schema changes)"},
+					{Incompatible, "rebuild", whyOldCode + ": the table that takes the name may not have the columns it reads"},
+				}
 			}
 		}
 		if _, to := renameOf(tok); to != "" && dropped[to] {
 			found = nil
 		}
-		if len(found) == 0 {
-			continue
-		}
+		review.Ignored = append(review.Ignored, ignored...)
+		has := map[Class]bool{}
 		shown := shorten(statementText(text, begin, s))
 		for _, f := range found {
-			review.Findings = append(review.Findings, Finding{Class: f.class, Rule: f.rule, Line: line, Statement: shown, Why: f.why, Acknowledged: review.Acknowledged[f.class]})
+			has[f.class] = true
+			review.Findings = append(review.Findings, Finding{Class: f.class, Rule: f.rule, Line: line, Statement: shown, Why: f.why, Acknowledged: acks[f.class]})
+		}
+		for _, class := range []Class{Destructive, Blocking, Incompatible, Unknown} {
+			if _, said := acks[class]; said && !has[class] {
+				review.Ignored = append(review.Ignored, Ignored{Line: line, Text: "-- borgo: " + string(class) + ", " + acks[class], Why: "the statement below it was not read as " + string(class)})
+			}
 		}
 	}
+	// and what stands after the last statement
+	if len(statements) > 0 {
+		last := statements[len(statements)-1]
+		end := last.from + strings.Index(text[last.from:], last.text) + len(last.text)
+		if end <= len(text) {
+			tail := strings.Split(text[end:], "\n")
+			review.Ignored = append(review.Ignored, strays(tail, 1, len(tail), false, 1+strings.Count(text, "\n"))...)
+		}
+	} else {
+		all := strings.Split(text, "\n")
+		review.Ignored = append(review.Ignored, strays(all, 0, len(all), true, 1+strings.Count(text, "\n"))...)
+	}
 	if nul := strings.IndexByte(text, 0); nul >= 0 {
-		review.Findings = append(review.Findings, Finding{Class: Unknown, Rule: "nul", Line: 1 + strings.Count(text[:nul], "\n"), Statement: "", Why: "the file holds a NUL byte: sqlite reads a statement only up to it, and what follows was not read", Acknowledged: review.Acknowledged[Unknown]})
+		review.Findings = append(review.Findings, Finding{Class: Unknown, Rule: "nul", Line: 1 + strings.Count(text[:nul], "\n"), Statement: "", Why: "the file holds a NUL byte: sqlite reads a statement only up to it, and what follows was not read. No comment acknowledges this one"})
 	}
 	return review
 }
@@ -157,39 +199,6 @@ func skipBlank(sql string, i int, nested bool) int {
 		}
 	}
 	return len(sql)
-}
-
-// acknowledged reads the comment lines that open a file for the classes the
-// developer acknowledges: -- borgo: <class>, <reason>. Only lines that begin
-// with -- before the first line that does not: one in a block comment, in a
-// string or after a statement is text
-func acknowledged(text string) map[Class]string {
-	out := map[Class]string{}
-	for len(text) > 0 {
-		var line string
-		line, text, _ = strings.Cut(text, "\n")
-		line = strings.TrimSpace(line)
-		if line == "" {
-			continue
-		}
-		if !strings.HasPrefix(line, "--") {
-			break
-		}
-		rest := strings.TrimSpace(strings.TrimLeft(line, "-"))
-		if len(rest) < 6 || !strings.EqualFold(rest[:6], "borgo:") {
-			continue
-		}
-		class, reason, _ := strings.Cut(rest[6:], ",")
-		reason = strings.TrimSpace(reason)
-		if reason == "" {
-			continue
-		}
-		switch c := Class(strings.ToLower(strings.TrimSpace(class))); c {
-		case Destructive, Blocking, Incompatible, Unknown:
-			out[c] = reason
-		}
-	}
-	return out
 }
 
 // cut is the words of a statement cut further at ( ) and , which the
@@ -379,7 +388,15 @@ func classifyStatement(tok []string, d Dialect) []finding {
 			}
 			return dropTableLost
 		case "INDEX":
-			return nil
+			found := unknown("drop-index", "if the index is a unique one, a rule goes with it - the code still running may write ON CONFLICT on it -, and whether it is cannot be read from the file")
+			if d == Postgres && at(tok, 2) != "CONCURRENTLY" {
+				found = append(found, finding{Blocking, "drop-index", "a normal DROP INDEX acquires an ACCESS EXCLUSIVE lock on the table, blocking other accesses until the drop is done; CONCURRENTLY, in a file of its own, does not (postgresql.org/docs/current/sql-dropindex.html)"})
+			}
+			return found
+		case "OWNED":
+			if d == Postgres {
+				return []finding{{Destructive, "drop-owned", "all the objects in the database that the roles own are dropped (postgresql.org/docs/current/sql-drop-owned.html)"}, {Incompatible, "drop-owned", whyOldCode}}
+			}
 		case "VIEW":
 			return []finding{{Incompatible, "drop-view", whyOldCode + ": it may read this view"}}
 		case "SCHEMA", "DATABASE", "MATERIALIZED":
@@ -395,9 +412,34 @@ func classifyStatement(tok []string, d Dialect) []finding {
 		}
 		return []finding{{Destructive, "truncate", "every row of the tables is removed (postgresql.org/docs/current/sql-truncate.html)"}}
 	case "DELETE", "UPDATE":
-		return unfiltered(tok)
+		found := unfiltered(tok, d)
+		if tok[0] == "UPDATE" && at(tok, 1) == "OR" && at(tok, 2) == "REPLACE" {
+			found = append(found, unknown("update-or-replace", "a row the update conflicts with is deleted: which rows is not read (sqlite.org/lang_conflict.html)")...)
+		}
+		return found
+	case "GRANT":
+		// privileges and memberships, no data and no lock on a table's rows
+		// (sql-grant)
+		return nil
+	case "REVOKE":
+		return []finding{{Incompatible, "revoke", whyOldCode + ": it may use the privilege taken away (postgresql.org/docs/current/sql-revoke.html)"}}
+	case "CLUSTER", "REINDEX", "REFRESH", "LOCK", "VACUUM":
+		if d != Postgres {
+			return unknownStatement
+		}
+		switch {
+		case tok[0] == "VACUUM" && !contains(tok, "FULL"):
+			return unknownStatement
+		case tok[0] == "REINDEX" && contains(tok, "CONCURRENTLY"), tok[0] == "REFRESH" && (contains(tok, "CONCURRENTLY") || at(tok, 1) != "MATERIALIZED"):
+			return unknownStatement
+		case tok[0] == "REINDEX":
+			return []finding{{Blocking, "reindex", "REINDEX locks out writes but not reads of the index's table, and reads that would use the index (postgresql.org/docs/current/sql-reindex.html)"}}
+		case tok[0] == "LOCK" && contains(tok, "MODE") && !has(tok, "ACCESS", "EXCLUSIVE"):
+			return unknownStatement
+		}
+		return []finding{{Blocking, strings.ToLower(tok[0]), "an ACCESS EXCLUSIVE lock is taken on the table for as long as the statement runs: CLUSTER, VACUUM FULL, REFRESH MATERIALIZED VIEW without CONCURRENTLY, and LOCK TABLE with no mode (postgresql.org/docs/current/explicit-locking.html)"}}
 	case "WITH":
-		found := unfiltered(tok)
+		found := unfiltered(tok, d)
 		switch mainVerb(tok) {
 		case "INSERT":
 			found = append(found, classifyInsert(tok)...)
@@ -417,6 +459,11 @@ func classifyStatement(tok []string, d Dialect) []finding {
 		if contains(tok, "RENAME") {
 			return []finding{{Incompatible, "rename", whyOldCode + ": it uses the old name"}}
 		}
+		// a value added to an enum: the rows there are stay as they are
+		// (sql-altertype, "adds a new value to an enum type")
+		if d == Postgres && at(tok, 1) == "TYPE" && has(tok, "ADD", "VALUE") {
+			return nil
+		}
 		return unknownStatement
 	case "SELECT":
 		return unknown("select", "a query may call a function, and what a function does is not read")
@@ -426,6 +473,9 @@ func classifyStatement(tok []string, d Dialect) []finding {
 
 func classifyCreate(tok []string, d Dialect) []finding {
 	i := 1
+	if d == Postgres && at(tok, 1) == "OR" && at(tok, 2) == "REPLACE" && at(tok, 3) == "VIEW" {
+		return []finding{{Incompatible, "replace-view", "the view keeps its columns, new ones only at the end (postgresql.org/docs/current/sql-createview.html); the rows the release still running reads through it are the new query's"}}
+	}
 	if at(tok, 1) == "OR" && at(tok, 2) == "REPLACE" {
 		return unknown("replace", "what is replaced, and what the code still running makes of the new one, is not read")
 	}
@@ -437,7 +487,25 @@ func classifyCreate(tok []string, d Dialect) []finding {
 		if i+1 >= len(tok) {
 			return unknownStatement
 		}
+		if d == Postgres && tok[i] == "TABLE" && has(tok, "PARTITION", "OF") {
+			return []finding{{Blocking, "partition-of", "creating a partition with PARTITION OF takes an ACCESS EXCLUSIVE lock on the parent table, and a default partition is scanned (postgresql.org/docs/current/sql-createtable.html)"}}
+		}
 		return nil
+	case "FUNCTION", "PROCEDURE":
+		// defining one runs nothing, and without OR REPLACE replaces nothing
+		// (sql-createfunction: "defines a new function"). What calls it is
+		// read where it is called
+		if d == Postgres && i == 1 && i+1 < len(tok) {
+			return nil
+		}
+	case "TRIGGER":
+		if i+1 < len(tok) {
+			return []finding{{Incompatible, "create-trigger", "from here on a write to the table runs the trigger, the writes of the release still running too: what the trigger does is not read (postgresql.org/docs/current/sql-createtrigger.html, sqlite.org/lang_createtrigger.html)"}}
+		}
+	case "POLICY":
+		if d == Postgres && i+1 < len(tok) {
+			return []finding{{Incompatible, "row-security", whyOldCode + ": with row security on, the rows it sees and may write are the policies' (postgresql.org/docs/current/ddl-rowsecurity.html)"}}
+		}
 	case "MATERIALIZED":
 		if d == Postgres && at(tok, i+1) == "VIEW" {
 			return nil
@@ -451,7 +519,8 @@ func classifyCreate(tok []string, d Dialect) []finding {
 			}
 			found = append(found, finding{Incompatible, "unique-index", whyOldCode + ": it may write two rows this index refuses"})
 		}
-		if d == Postgres && !contains(tok, "CONCURRENTLY") {
+		// the word after INDEX, not a column of that name
+		if d == Postgres && at(tok, map[bool]int{true: i + 2, false: i + 1}[unique]) != "CONCURRENTLY" {
 			found = append(found, finding{Blocking, "create-index", "a standard index build locks out writes (but not reads) on the table until it is done; CONCURRENTLY, in a file of its own, does not (" + pgIndex + ")"})
 		}
 		return found
@@ -490,7 +559,7 @@ func mainVerb(tok []string) string {
 
 // unfiltered finds a DELETE or an UPDATE with no WHERE of its own: the
 // statement's, or one inside a WITH. One pass, a frame per parenthesis
-func unfiltered(tok []string) []finding {
+func unfiltered(tok []string, d Dialect) []finding {
 	type frame struct {
 		verb string
 		// the WHERE of the verb, and where what it says ends
@@ -506,12 +575,16 @@ func unfiltered(tok []string) []finding {
 		if end < 0 {
 			end = at
 		}
-		if f.where >= 0 && namesColumn(tok[f.where+1:end]) {
-			return
-		}
 		how := "no WHERE"
 		if f.where >= 0 {
-			how = "a WHERE that names no column, and so filters nothing or everything"
+			switch where(tok[f.where+1:end], d) {
+			case filters:
+				return
+			case unread:
+				found = append(found, finding{Unknown, "where-unread", "the WHERE of this " + f.verb + " could not be read for a column - it is very long, or all it holds is quoted names that sqlite may take for strings -: whether it leaves a row out is not known"})
+				return
+			}
+			how = "a WHERE that names no column, or holds one only against itself, and so filters nothing or everything"
 		}
 		if f.verb == "DELETE" {
 			found = append(found, finding{Destructive, "delete-all", "a DELETE with " + how + " removes every row of the table (sqlite.org/lang_delete.html)"})
@@ -560,46 +633,7 @@ func unfiltered(tok []string) []finding {
 }
 
 // the words of a condition that are no column's name
-var notColumns = map[string]bool{"TRUE": true, "FALSE": true, "NULL": true, "NOT": true, "AND": true, "OR": true, "IS": true, "IN": true, "BETWEEN": true, "LIKE": true, "ILIKE": true, "GLOB": true, "EXISTS": true, "SELECT": true, "ANY": true, "ALL": true, "SOME": true, "CASE": true, "WHEN": true, "THEN": true, "ELSE": true, "END": true, "DISTINCT": true, "UNKNOWN": true, "CAST": true, "AS": true, "INT": true, "INTEGER": true, "BIGINT": true, "SMALLINT": true, "TEXT": true, "BOOLEAN": true, "BOOL": true, "NUMERIC": true, "REAL": true, "CURRENT_DATE": true, "CURRENT_TIME": true, "CURRENT_TIMESTAMP": true, "ISNULL": true, "NOTNULL": true}
-
-// namesColumn says whether a condition may name a column: a word that is no
-// keyword, no number and no function called, or quoted text - which the
-// splitter folds to one word whether it was a name or a string. A condition
-// that names none is the same for every row. Whether one that names a column
-// is ever false is not decided: WHERE id > 0 is taken as a filter.
-//
-// Read up to a few hundred words: a condition longer than that is taken as
-// a filter, so that a file cannot be made to cost its length squared
-func namesColumn(cond []string) bool {
-	if len(cond) > 256 {
-		return true
-	}
-	for j, t := range cond {
-		if t == "Q" {
-			return true
-		}
-		for i := 0; i < len(t); i++ {
-			c := t[i]
-			if c >= 0x80 {
-				return true
-			}
-			if !identStart(c) || (i > 0 && identByte(t[i-1])) {
-				continue
-			}
-			end := i
-			for end < len(t) && (identByte(t[end]) || t[end] == '.' || t[end] == '$') {
-				end++
-			}
-			word := t[i:end]
-			i = end - 1
-			if notColumns[word] || (end == len(t) && at(cond, j+1) == "(") {
-				continue
-			}
-			return true
-		}
-	}
-	return false
-}
+var notColumns = map[string]bool{"TRUE": true, "FALSE": true, "NULL": true, "NOT": true, "AND": true, "OR": true, "IS": true, "IN": true, "BETWEEN": true, "LIKE": true, "ILIKE": true, "GLOB": true, "EXISTS": true, "SELECT": true, "ANY": true, "ALL": true, "SOME": true, "CASE": true, "WHEN": true, "THEN": true, "ELSE": true, "END": true, "DISTINCT": true, "UNKNOWN": true, "CAST": true, "AS": true, "INT": true, "INTEGER": true, "BIGINT": true, "SMALLINT": true, "TEXT": true, "BOOLEAN": true, "BOOL": true, "NUMERIC": true, "REAL": true, "CURRENT_DATE": true, "CURRENT_TIME": true, "CURRENT_TIMESTAMP": true, "ISNULL": true, "NOTNULL": true, "CURRENT_USER": true, "SESSION_USER": true, "USER": true, "CURRENT_ROLE": true, "CURRENT_CATALOG": true, "CURRENT_SCHEMA": true, "LOCALTIME": true, "LOCALTIMESTAMP": true}
 
 func classifyAlterTable(tok []string, d Dialect) []finding {
 	_, i := tableName(tok, 2)
@@ -637,7 +671,20 @@ var steadyDefaults = map[string]bool{"NOW": true, "TRANSACTION_TIMESTAMP": true,
 // - the ones its documentation names volatile: clock_timestamp() (sql-altertable,
 // notes), random(), currval(), timeofday() (xfunc-volatility). Any other
 // function is not guessed at: the finding is Unknown
-var volatileDefaults = map[string]bool{"RANDOM": true, "CLOCK_TIMESTAMP": true, "TIMEOFDAY": true, "CURRVAL": true}
+//
+// - and four its pages describe without the word: gen_random_uuid(), uuidv4()
+// and uuidv7() (functions-uuid) and nextval() (functions-sequence), which is
+// also what a serial column's default is (datatype-numeric). pg_proc marks
+// all four provolatile = 'v' on PostgreSQL 18.7, and an ADD COLUMN with each
+// as its default was seen to change the table's relfilenode there. Observed
+// on 18 only
+var volatileDefaults = map[string]bool{"RANDOM": true, "CLOCK_TIMESTAMP": true, "TIMEOFDAY": true, "CURRVAL": true, "GEN_RANDOM_UUID": true, "NEXTVAL": true, "UUIDV4": true, "UUIDV7": true}
+
+// the names of postgres's own types, and their aliases (datatype, table 8.1).
+// A column of any other type may be of a domain, and a domain with a
+// constraint rewrites the table (sql-altertable, notes): the reader cannot
+// tell a domain from an enum
+var builtinTypes = words("BIGINT INT8 BIGSERIAL SERIAL8 BIT VARBIT BOOLEAN BOOL BOX BYTEA CHARACTER CHAR VARCHAR CIDR CIRCLE DATE DOUBLE FLOAT FLOAT8 INET INTEGER INT INT4 INTERVAL JSON JSONB LINE LSEG MACADDR MACADDR8 MONEY NUMERIC DECIMAL PATH PG_LSN PG_SNAPSHOT POINT POLYGON REAL FLOAT4 SMALLINT INT2 SMALLSERIAL SERIAL2 SERIAL SERIAL4 TEXT TIME TIMETZ TIMESTAMP TIMESTAMPTZ TSQUERY TSVECTOR TXID_SNAPSHOT UUID XML")
 
 func classifyAction(a []string, d Dialect) []finding {
 	if len(a) == 0 {
@@ -664,6 +711,26 @@ func classifyAction(a []string, d Dialect) []finding {
 	case "VALIDATE":
 		if d == Postgres && at(a, 1) == "CONSTRAINT" {
 			return nil
+		}
+	case "SET":
+		if d != Postgres {
+			return unknownStatement
+		}
+		switch at(a, 1) {
+		case "LOGGED", "UNLOGGED":
+			return []finding{{Blocking, "set-logged", "ALTER TABLE holds ACCESS EXCLUSIVE unless its form says otherwise, and this one does not (" + pgAlter + "); on PostgreSQL 18 the table was seen to be rewritten"}}
+		case "TABLESPACE":
+			return []finding{{Blocking, "set-tablespace", "the table's data files are moved to the new tablespace under ACCESS EXCLUSIVE (" + pgAlter + ")"}}
+		case "SCHEMA":
+			return []finding{{Incompatible, "set-schema", whyOldCode + ": it names the table where it was"}}
+		}
+	case "ENABLE", "FORCE":
+		if d == Postgres && has(a, "ROW", "LEVEL") {
+			return []finding{{Incompatible, "row-security", whyOldCode + ": with row security on and no policy for it, no row is visible or can be modified (postgresql.org/docs/current/ddl-rowsecurity.html)"}}
+		}
+	case "ATTACH":
+		if d == Postgres && at(a, 1) == "PARTITION" {
+			return []finding{{Blocking, "attach-partition", "the table attached is locked ACCESS EXCLUSIVE and scanned in full to check its rows against the partition's bounds (" + pgAlter + ")"}}
 		}
 	case "ALTER":
 		if d != Postgres {
@@ -767,37 +834,70 @@ func classifyAdd(a []string, d Dialect) []finding {
 	if has(col, "NOT", "NULL") && def < 0 && !generated && !serial {
 		found = append(found, finding{Incompatible, "add-not-null", whyOldCode + ": its INSERT names no value for a column that takes no NULL and has no default (sqlite refuses the statement itself: " + liteAlter + ")"})
 	}
+	// a constraint written with the column is the table's own, under the
+	// same lock
+	for j, t := range col {
+		if j < 2 {
+			continue
+		}
+		depth := 0
+		for _, before := range col[:j] {
+			switch before {
+			case "(":
+				depth++
+			case ")":
+				depth--
+			}
+		}
+		if depth != 0 {
+			continue
+		}
+		switch {
+		case d == Postgres && (t == "UNIQUE" || t == "PRIMARY"):
+			found = append(found, finding{Blocking, "add-constraint", "the index of a UNIQUE or PRIMARY KEY written with the column is built under the table's ACCESS EXCLUSIVE lock (" + pgAlter + ")"}, finding{Incompatible, "add-constraint", whyOldCode + ": it may write a row this constraint refuses"})
+		case d == Postgres && (t == "REFERENCES" || t == "CHECK"):
+			found = append(found, finding{Blocking, "add-constraint", "the table is scanned to verify every row against the constraint written with the column (" + pgAlter + ")"}, finding{Incompatible, "add-constraint", whyOldCode + ": it may write a row this constraint refuses"})
+		case d == SQLite && (t == "CHECK" || t == "GENERATED" && has(col, "NOT", "NULL")):
+			found = append(found, finding{Blocking, "add-constraint", "a CHECK, or a NOT NULL on a generated column, is tested against all preexisting rows of the table, holding the database's one write lock (" + liteAlter + ")"})
+		}
+	}
 	if d != Postgres {
 		return found
+	}
+	if kind := strings.TrimPrefix(strings.TrimRight(col[1], "[]"), "PG_CATALOG."); !builtinTypes[kind] {
+		found = append(found, finding{Unknown, "add-column-type", "the column's type is none of postgres's own: if it is a domain with a constraint, the entire table and its indexes are rewritten (" + pgAlter + ", notes), and the file does not say what it is"})
 	}
 	rewrite := "the entire table and its indexes are rewritten under ACCESS EXCLUSIVE (" + pgAlter + ", notes)"
 	switch {
 	case serial:
-		found = append(found, finding{Unknown, "add-serial", "a serial column's default is nextval(): if postgres takes it as volatile, as it does a function that changes within a statement, " + rewrite})
+		found = append(found, finding{Blocking, "add-serial", "a serial column's default is nextval() (postgresql.org/docs/current/datatype-numeric.html), which is volatile: " + rewrite + " - seen on PostgreSQL 18"})
 	case generated && (contains(col, "STORED") || contains(col, "IDENTITY")):
 		found = append(found, finding{Blocking, "add-generated", "a stored generated column or an identity column: " + rewrite})
 	}
 	if def >= 0 {
+		// every function the default calls: one that is volatile rewrites, one
+		// the reader does not know may
 		depth = 0
+		volatile, strange := false, ""
 	scan:
 		for j := def + 1; j < len(col); j++ {
 			switch col[j] {
 			case "(":
 				depth++
-				name := col[j-1]
-				if j-1 == def || name == "(" || name == "," || !identStart(name[0]) {
+				name := lastWord(col[j-1])
+				if col[j-1] == "Q" {
+					strange = "a quoted name"
 					continue
 				}
-				if dot := strings.LastIndexByte(name, '.'); dot >= 0 {
-					name = name[dot+1:]
+				if j-1 == def || name == "" || !identStart(name[0]) {
+					continue
 				}
+				name = strings.TrimPrefix(name, "PG_CATALOG.")
 				switch {
 				case volatileDefaults[name]:
-					found = append(found, finding{Blocking, "volatile-default", "a volatile default is evaluated for every row: " + rewrite})
-					break scan
-				case !steadyDefaults[name]:
-					found = append(found, finding{Unknown, "default-function", "the default calls a function the reader does not know: if it is volatile, the entire table is rewritten (" + pgAlter + ", notes)"})
-					break scan
+					volatile = true
+				case !steadyDefaults[name] && !listedPostgres[name] || name == "STATEMENT_TIMESTAMP":
+					strange = strings.ToLower(name)
 				}
 			case ")":
 				depth--
@@ -806,6 +906,12 @@ func classifyAdd(a []string, d Dialect) []finding {
 					break scan
 				}
 			}
+		}
+		switch {
+		case volatile:
+			found = append(found, finding{Blocking, "volatile-default", "a volatile default is evaluated for every row: " + rewrite})
+		case strange != "":
+			found = append(found, finding{Unknown, "default-function", "the default calls " + strange + ", a function the reader does not know: if it is volatile, the entire table is rewritten (" + pgAlter + ", notes)"})
 		}
 	}
 	return found

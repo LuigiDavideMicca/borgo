@@ -18,11 +18,11 @@ func TestABackslashEscapesOnlyWherePostgresReadsIt(t *testing.T) {
 		return strings.Join(out, " | ")
 	}
 	hidden := `insert into zz select e'\' from zz; drop table users; --';`
-	if got := words(hidden, false); got != "INSERT INTO ZZ SELECT E Q FROM ZZ | DROP TABLE USERS" {
+	if got := words(hidden, false); got != "INSERT INTO ZZ SELECT E ' FROM ZZ | DROP TABLE USERS" {
 		t.Errorf("sqlite: %s", got)
 	}
 	// postgres reads \' as a quote inside the string, which goes on to the last one
-	if got := words(hidden, true); got != "INSERT INTO ZZ SELECT E Q" {
+	if got := words(hidden, true); got != "INSERT INTO ZZ SELECT E '" {
 		t.Errorf("postgres: %s", got)
 	}
 	for _, sql := range []string{

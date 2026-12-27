@@ -38,7 +38,7 @@ func TestTheThirdReviewsFilesAreRefused(t *testing.T) {
 // statement the reader hands on is the one the database runs
 func TestADollarTagMayHoldALetterOutsideASCII(t *testing.T) {
 	got := split("select $é$--$é$ from users; select 2", true)
-	if len(got) != 2 || strings.Join(got[0].words, " ") != "SELECT Q FROM USERS" {
+	if len(got) != 2 || strings.Join(got[0].words, " ") != "SELECT ' FROM USERS" {
 		t.Fatalf("statements = %+v", got)
 	}
 }

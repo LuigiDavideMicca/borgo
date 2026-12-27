@@ -96,6 +96,9 @@ type Migrator struct {
 	// before anything is applied, unless the file acknowledges them:
 	// ErrGate. Nothing when empty, which is how 1.x ran. Provisional in 2.0
 	Gate []Class
+	// TrialTimeout is how long one statement of a trial on Postgres may run
+	// (migrate check --try). Zero is a minute.
+	TrialTimeout time.Duration
 }
 
 // New is a Migrator of the files at the root of fsys, for db.

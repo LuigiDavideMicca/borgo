@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -75,6 +76,11 @@ type CheckReport struct {
 type Checked struct {
 	Name    string `json:"name"`
 	Outside bool   `json:"outside"`
+	// the package the file is of, "" for the app's own. A package's file is
+	// read like any other and shown, and no gate stops on it: its hash is
+	// locked, so the app cannot write an acknowledgment into it, and it was
+	// judged by the package grammar when the package was accepted
+	Package string `json:"package,omitempty"`
 	Review
 }
 
@@ -199,8 +205,12 @@ func (m *Migrator) Check(ctx context.Context, opts CheckOptions) (CheckReport, e
 		}
 	}
 	links := symlinks(m.FS)
+	loose := !opts.Offline && m.loose(ctx)
 	for _, f := range pending {
-		c := Checked{Name: f.name, Outside: f.outside, Review: review(f, m.Dialect, links)}
+		c := Checked{Name: f.name, Outside: f.outside, Package: f.source, Review: review(f, m.Dialect, links, loose)}
+		if c.Ignored == nil {
+			c.Ignored = []Ignored{}
+		}
 		if c.Findings == nil {
 			c.Findings = []Finding{}
 		}
@@ -216,6 +226,8 @@ func (m *Migrator) Check(ctx context.Context, opts CheckOptions) (CheckReport, e
 		report.Trial.Reason = "nothing is pending"
 	case opts.Try == TryNever:
 		report.Trial.Reason = "asked not to"
+	case reaches(pending, m.Dialect) != "":
+		report.Trial.Reason = "not tried: " + reaches(pending, m.Dialect)
 	case m.Dialect == SQLite:
 		report.Trial = m.trySQLite(ctx, opts.Try == TryAlways)
 	case opts.Try != TryAlways:
@@ -271,16 +283,29 @@ func (m *Migrator) trySQLite(ctx context.Context, whateverItsSize bool) Trial {
 		conn.Close()
 		return not("the database is %d MiB, and a trial copies it: --try does it all the same", pages*size>>20)
 	}
+	// in a rollback journal a reader keeps every writer waiting, and the
+	// copy reads the whole file (sqlite.org/lockingv3.html); in WAL it does not
+	var mode string
+	rollback := ""
+	if err := conn.QueryRowContext(ctx, `PRAGMA journal_mode`).Scan(&mode); err == nil && !strings.EqualFold(mode, "wal") {
+		rollback = "; journal_mode is " + mode + ", not wal: writes waited, or were refused, while the copy was read"
+	}
 	dir, path, err := newScratch()
 	if err != nil {
 		conn.Close()
 		return not("%v", err)
 	}
 	defer os.RemoveAll(dir)
-	defer removeOnSignal(dir)()
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stop, interrupted := removeOnSignal(dir, cancel)
+	defer stop()
 	_, err = conn.ExecContext(ctx, `VACUUM INTO ?1`, path)
 	conn.Close()
 	if err != nil {
+		if interrupted() {
+			return not("interrupted: the copy was removed")
+		}
 		return not("the database could not be copied: %v", err)
 	}
 	scratch := sql.OpenDB(fileConnector{driver: m.DB.Driver(), path: path})
@@ -302,6 +327,9 @@ func (m *Migrator) trySQLite(ctx context.Context, whateverItsSize bool) Trial {
 	done, err := trial.Up(ctx)
 	// closed before the folder is removed: windows deletes no open file
 	scratch.Close()
+	if interrupted() {
+		return not("interrupted: the copy was removed")
+	}
 	if err != nil {
 		t := Trial{State: TrialFailed, Reason: err.Error()}
 		// the first file that is not among those applied
@@ -321,7 +349,7 @@ func (m *Migrator) trySQLite(ctx context.Context, whateverItsSize bool) Trial {
 		}
 		return t
 	}
-	return Trial{State: TrialPassed, Reason: fmt.Sprintf("%d applied to a copy of the database, which was then removed", len(done))}
+	return Trial{State: TrialPassed, Reason: fmt.Sprintf("%d applied to a copy of the database, which was then removed%s", len(done), rollback)}
 }
 
 // fileConnector opens a sqlite file by its path with the driver the app's
@@ -347,15 +375,27 @@ func (m *Migrator) tryPostgres(ctx context.Context, pending []file) Trial {
 	if err != nil {
 		return Trial{State: TrialNotTried, Reason: err.Error()}
 	}
-	defer conn.Close()
+	// the session is ended with the trial, not handed back to the pool: a
+	// rollback does not release an advisory lock a session took
+	// (explicit-locking, advisory locks), and nothing a file SET is left for
+	// the app's next query
+	defer func() {
+		conn.Raw(func(any) error { return driver.ErrBadConn })
+		conn.Close()
+	}()
 	tx, err := conn.BeginTx(ctx, nil)
 	if err != nil {
 		return Trial{State: TrialNotTried, Reason: err.Error()}
 	}
 	defer tx.Rollback()
 	// a lock another session holds is not waited for behind the app's own
-	// queries for longer than this
-	if _, err := tx.ExecContext(ctx, `set local lock_timeout = '3s'`); err != nil {
+	// queries for longer than this, and no statement runs for longer than
+	// that. A file that sets either itself is not tried (reaches)
+	limit := m.TrialTimeout
+	if limit <= 0 {
+		limit = time.Minute
+	}
+	if _, err := tx.ExecContext(ctx, fmt.Sprintf(`set local lock_timeout = '3s'; set local statement_timeout = '%dms'`, limit.Milliseconds())); err != nil {
 		return Trial{State: TrialNotTried, Reason: err.Error()}
 	}
 	for _, f := range pending {
@@ -363,14 +403,71 @@ func (m *Migrator) tryPostgres(ctx context.Context, pending []file) Trial {
 			return Trial{State: TrialFailed, Failed: f.name, Reason: fmt.Sprintf("migrate: %s: %v", f.name, err)}
 		}
 	}
-	return Trial{State: TrialPassed, Reason: fmt.Sprintf("%d applied in a transaction that was rolled back; a sequence it advanced stays advanced", len(pending))}
+	return Trial{State: TrialPassed, Reason: fmt.Sprintf("%d applied in a transaction that was rolled back, on a session that was then ended. Not undone: a sequence an INSERT advanced stays advanced, and what a function did outside the database - a file written, another server called - stays done", len(pending))}
+}
+
+// reaches is why the pending files are not tried, or "": a trial runs them,
+// and a rollback, or the removal of a copy, undoes only what they did to the
+// database they were run on.
+//
+// On SQLite a file that attaches or detaches a database, writes a copy with
+// VACUUM INTO or loads an extension reaches a file that is not the copy. On
+// Postgres setval is not undone by a rollback and nextval is not reclaimed
+// (functions-sequence), a session's advisory lock outlives it, and a file
+// that sets lock_timeout or statement_timeout lifts the limits the trial
+// runs under.
+func reaches(pending []file, d Dialect) string {
+	for _, f := range pending {
+		for _, st := range split(strings.TrimPrefix(f.body, bom), d == Postgres) {
+			tok := cut(st.words)
+			if d == SQLite {
+				switch {
+				case tok[0] == "ATTACH" || tok[0] == "DETACH":
+					return f.name + " reaches outside the database: it attaches or detaches another"
+				case tok[0] == "VACUUM" && contains(tok, "INTO"):
+					return f.name + " reaches outside the database: VACUUM INTO writes a copy where the file says"
+				}
+			}
+			for i, t := range tok {
+				name := lastWord(t)
+				if at(tok, i+1) != "(" && d == SQLite {
+					continue
+				}
+				switch {
+				case d == SQLite && (name == "LOAD_EXTENSION" || name == "WRITEFILE" || name == "READFILE" || name == "EDIT"):
+					return f.name + " reaches outside the database: it calls " + strings.ToLower(name)
+				case d == Postgres && (name == "SETVAL" || name == "NEXTVAL" || name == "PG_CATALOG.SETVAL" || name == "PG_CATALOG.NEXTVAL") && at(tok, i+1) == "(":
+					return f.name + " calls " + strings.ToLower(name) + ", which a rollback does not undo: a trial would move the sequence"
+				case d == Postgres && (name == "LOCK_TIMEOUT" || name == "STATEMENT_TIMEOUT" || name == "SET_CONFIG" || name == "PG_CATALOG.SET_CONFIG" || name == "TRANSACTION_TIMEOUT"):
+					return f.name + " sets a timeout, or may: a trial runs under limits of its own, which the file would lift"
+				case d == Postgres && strings.Contains(name, "PG_ADVISORY") || d == Postgres && strings.Contains(name, "PG_TRY_ADVISORY"):
+					return f.name + " takes an advisory lock, which a rollback does not release"
+				}
+			}
+		}
+	}
+	return ""
+}
+
+// loose says whether the server reads a backslash in an ordinary string as an
+// escape (standard_conforming_strings = off, sql-syntax-lexical): the reader
+// does not, and the two then part on where such a string ends
+func (m *Migrator) loose(ctx context.Context) bool {
+	if m.Dialect != Postgres || m.DB == nil {
+		return false
+	}
+	var is string
+	return m.DB.QueryRowContext(ctx, `show standard_conforming_strings`).Scan(&is) == nil && is == "off"
 }
 
 // review is Classify of a file, and whether the file is one at all: a
 // symbolic link is whatever it points at when the app is built, and no line
 // in what it points at acknowledges that
-func review(f file, dialect Dialect, links map[string]bool) Review {
+func review(f file, dialect Dialect, links map[string]bool, loose bool) Review {
 	r := Classify([]byte(f.body), dialect)
+	if loose && strings.Contains(f.body, `\\`) {
+		r.Findings = append([]Finding{{Class: Unknown, Rule: "backslash", Line: 1 + strings.Count(f.body[:strings.Index(f.body, `\\`)], "\n"), Why: "this database has standard_conforming_strings off, and reads a backslash in an ordinary string as an escape: where a string of this file ends is not what the reader read. No comment acknowledges this one: write the string as E'...' or without the backslash, or turn the setting on"}}, r.Findings...)
+	}
 	if f.source == "" && links[f.name] {
 		r.Findings = append([]Finding{{Class: Unknown, Rule: "symlink", Line: 1, Why: "the file is a symbolic link: what runs is whatever it points at when the app is built. No comment acknowledges this one: make it a file"}}, r.Findings...)
 	}
@@ -382,7 +479,7 @@ func (m *Migrator) gate(files []file, applied map[string]record) error {
 	if len(m.Gate) == 0 {
 		return nil
 	}
-	return gated(m.Gate, m.Dialect, files, applied, symlinks(m.FS))
+	return gated(m.Gate, m.Dialect, files, applied, symlinks(m.FS), m.loose(context.Background()))
 }
 
 // judged is the classes a gate stops on: its own, and - for a gate on what a
@@ -401,7 +498,7 @@ func judged(gate []Class) []Class {
 	return out
 }
 
-func gated(gate []Class, dialect Dialect, files []file, applied map[string]record, links map[string]bool) error {
+func gated(gate []Class, dialect Dialect, files []file, applied map[string]record, links map[string]bool, loose ...bool) error {
 	if len(gate) == 0 {
 		return nil
 	}
@@ -410,7 +507,11 @@ func gated(gate []Class, dialect Dialect, files []file, applied map[string]recor
 		if _, ok := applied[f.name]; ok {
 			continue
 		}
-		review := review(f, dialect, links)
+		// a package's file is not the app's to acknowledge (see Checked)
+		if f.source != "" {
+			continue
+		}
+		review := review(f, dialect, links, len(loose) > 0 && loose[0])
 		for _, class := range judged(gate) {
 			for _, found := range review.Findings {
 				if found.Class != class || found.Acknowledged != "" {
@@ -419,6 +520,8 @@ func gated(gate []Class, dialect Dialect, files []file, applied map[string]recor
 				switch {
 				case found.Rule == "symlink":
 					said = append(said, fmt.Sprintf("%s is a symbolic link", f.name))
+				case found.Rule == "backslash" || found.Rule == "nul":
+					said = append(said, fmt.Sprintf("%s, line %d: %s", f.name, found.Line, found.Why))
 				case class == Unknown:
 					said = append(said, fmt.Sprintf("%s, line %d, could not be read, so the gate did not judge it (%s)", f.name, found.Line, found.Statement))
 				default:
@@ -431,7 +534,7 @@ func gated(gate []Class, dialect Dialect, files []file, applied map[string]recor
 	if len(said) == 0 {
 		return nil
 	}
-	return fmt.Errorf("%w: %s - nothing was applied. Acknowledge each in its file with a first line `-- borgo: <class>, <reason>` - `-- borgo: unknown, <what it does>` for one that could not be read -, or see what `migrate check` says [BORGO_E9078]", ErrGate, strings.Join(said, "; "))
+	return fmt.Errorf("%w: %s - no migration was applied. Acknowledge each with a comment line directly above its statement, `-- borgo: <class>, <reason>` - `-- borgo: unknown, <what it does>` for one that could not be read -, or see what `migrate check` says [BORGO_E9078]", ErrGate, strings.Join(said, "; "))
 }
 
 // classesOf reads a --fail-on list
@@ -456,7 +559,7 @@ func (r CheckReport) failed(gate []Class, order bool) []string {
 	out := []string{}
 	for _, class := range judged(gate) {
 		for _, c := range r.Migrations {
-			if c.Has(class) {
+			if c.Package == "" && c.Has(class) {
 				out = append(out, string(class))
 				break
 			}
@@ -505,22 +608,30 @@ func newScratch() (dir, path string, err error) {
 const scratchPrefix = "borgo-migrate-check-"
 
 // removeOnSignal removes dir when the process is interrupted or told to end
-// while a trial runs, and then ends it: the copy does not outlive a Ctrl-C.
-// The function returned puts the signals back as they were
-func removeOnSignal(dir string) func() {
+// while a trial runs, and cancels the trial: the copy does not outlive a
+// Ctrl-C. It does not end the process, which is the app's: the signal is
+// then given back - handlers the app registered have had it too, and where
+// there is none the process ends as it would have (see raise; on windows the
+// trial ends and the caller goes on). stop puts the signals back as they
+// were, and interrupted says whether one came
+func removeOnSignal(dir string, cancel func()) (stop func(), interrupted func() bool) {
 	told := make(chan os.Signal, 1)
 	done := make(chan struct{})
+	var came atomic.Bool
 	signal.Notify(told, endSignals...)
 	go func() {
 		select {
-		case <-told:
+		case sig := <-told:
+			came.Store(true)
+			cancel()
 			os.RemoveAll(dir)
-			os.Exit(1)
+			signal.Stop(told)
+			raise(sig)
 		case <-done:
 		}
 	}()
 	return func() {
 		signal.Stop(told)
 		close(done)
-	}
+	}, came.Load
 }

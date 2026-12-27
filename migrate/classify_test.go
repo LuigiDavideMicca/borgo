@@ -43,7 +43,9 @@ func TestClassifyReadsWhatAStatementDoes(t *testing.T) {
 		{`delete from a where id in (select id from b)`, both, ""},
 		{`create index concurrently a_name on a (name)`, pg, ""},
 		{`create index a_name on a (name)`, lite, ""},
-		{`drop index a_name`, both, ""},
+		{`drop index a_name`, pg, "blocking,unknown"},
+		{`drop index concurrently a_name`, pg, "unknown"},
+		{`drop index a_name`, lite, "unknown"},
 		{`alter table a alter column name set default 'x'`, pg, ""},
 		{`alter table a alter column name drop not null`, pg, ""},
 		{`alter table a validate constraint a_check`, pg, ""},
@@ -107,16 +109,17 @@ func TestClassifyReadsWhatAStatementDoes(t *testing.T) {
 		{`pragma writable_schema = on`, lite, "unknown"},
 		{`alter table a drop constraint a_check`, pg, "unknown"},
 		{`alter table a alter column n drop default`, pg, "unknown"},
-		{`alter table a set unlogged`, pg, "unknown"},
+		{`alter table a set unlogged`, pg, "blocking"},
 		{`replace into a (id) values (1)`, lite, "unknown"},
 		{`insert or replace into a (id) values (1)`, lite, "unknown"},
 		{`insert into a (id) values (1) on conflict (id) do update set name = excluded.name`, both, "unknown"},
 		{`insert into a (id) values (1) on conflict do nothing`, both, ""},
-		{`grant all on a to public`, pg, "unknown"},
+		{`grant all on a to public`, pg, ""},
+		{`revoke all on a from public`, pg, "incompatible"},
 		{`vacuum`, lite, "unknown"},
 		{`truncate a`, lite, "unknown"},
 		{`frobnicate the database`, both, "unknown"},
-		{`create trigger t after insert on a begin delete from b; end`, lite, "unknown"},
+		{`create trigger t after insert on a begin delete from b; end`, lite, "incompatible"},
 	} {
 		for _, d := range c.on {
 			if got := classes(c.sql, d); got != c.want {
@@ -141,8 +144,12 @@ func TestClassifyStepsOverCommentsStringsAndBodies(t *testing.T) {
 			}
 		}
 	}
-	// a body is not read, and so is not called safe either
-	if got := classes("create function f() returns void language plpgsql as $body$ begin drop table a; end $body$;", Postgres); got != "unknown" {
+	// a body is not read: defining it runs nothing, and what calls it is
+	// not called safe
+	if got := classes("create function f() returns void language plpgsql as $body$ begin drop table a; end $body$;", Postgres); got != "" {
+		t.Errorf("a function defined: %q", got)
+	}
+	if got := classes("create function f() returns void language plpgsql as $body$ begin drop table a; end $body$; insert into log select f();", Postgres); got != "unknown" {
 		t.Errorf("a dollar-quoted body: %q", got)
 	}
 	// and a statement after a comment that looks like the end of one is read
@@ -175,7 +182,7 @@ func TestASQLiteRebuildIsNotCalledADropAndNotCalledSafe(t *testing.T) {
 insert into new_a (id, name) select id, name from a;
 drop table a;
 alter table new_a rename to a;`
-	if got := classes(rebuild, SQLite); got != "unknown" {
+	if got := classes(rebuild, SQLite); got != "incompatible,unknown" {
 		t.Errorf("a rebuild: %q", got)
 	}
 	// with nothing copied across it is a table lost, whatever takes its name
@@ -196,7 +203,7 @@ alter table new_a rename to a;`
 	}
 }
 
-func TestAnAcknowledgmentIsWrittenAtTheTopOfTheFileWithAReason(t *testing.T) {
+func TestAnAcknowledgmentIsWrittenAboveItsStatementWithAReason(t *testing.T) {
 	acknowledged := "-- borgo: destructive, nothing reads legacy since 0041\n-- borgo: incompatible, the release before never named it\ndrop table legacy;\n"
 	r := Classify([]byte(acknowledged), Postgres)
 	if got := classes(acknowledged, Postgres); got != "" {
@@ -209,7 +216,7 @@ func TestAnAcknowledgmentIsWrittenAtTheTopOfTheFileWithAReason(t *testing.T) {
 		"no reason":          "-- borgo: destructive\ndrop table legacy;",
 		"an empty reason":    "-- borgo: destructive,   \ndrop table legacy;",
 		"another class":      "-- borgo: blocking, it is small\ndrop table legacy;",
-		"after a statement":  "create table x (id integer);\n-- borgo: destructive, because\ndrop table legacy;",
+		"beside a statement": "create table x (id integer); -- borgo: destructive, because\ndrop table legacy;",
 		"in a block comment": "/*\n-- borgo: destructive, because\n*/\ndrop table legacy;",
 		"in a string":        "insert into t values ('\n-- borgo: destructive, because\n'); drop table legacy;",
 		"a class not known":  "-- borgo: everything, because\ndrop table legacy;",

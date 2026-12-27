@@ -89,7 +89,7 @@ func TestARebuildCopiesEveryRow(t *testing.T) {
 		return "create table new_a (id integer primary key);\n" + copy + ";\ndrop table a;\nalter table new_a rename to a;"
 	}
 	for _, whole := range []string{`insert into new_a (id) select id from a`, `insert into new_a select * from a order by id`, `INSERT INTO new_a(id) SELECT id FROM a`} {
-		if got := classes(rebuild(whole), SQLite); got != "unknown" {
+		if got := classes(rebuild(whole), SQLite); got != "incompatible,unknown" {
 			t.Errorf("%q: %q", whole, got)
 		}
 	}
@@ -120,10 +120,15 @@ func TestADefaultIsJudgedByWhatTheDocumentationSays(t *testing.T) {
 		`alter table a add column at timestamptz default clock_timestamp()`:       "blocking",
 		`alter table a add column r float8 default random()`:                      "blocking",
 		`alter table a add column t text default timeofday()`:                     "blocking",
-		`alter table a add column id2 uuid default gen_random_uuid()`:             "unknown",
-		`alter table a add column n bigint default nextval('s')`:                  "unknown",
-		`alter table a add column n bigserial`:                                    "unknown",
-		`alter table a add column t text default lower('X')`:                      "unknown",
+		`alter table a add column id2 uuid default gen_random_uuid()`:             "blocking",
+		`alter table a add column n bigint default nextval('s')`:                  "blocking",
+		`alter table a add column n bigserial`:                                    "blocking",
+		`alter table a add column t text default lower('X')`:                      "",
+		`alter table a add column t text default my_lower('X')`:                   "unknown",
+		`alter table a add column c int default 1 + floor(random()*10)::int`:      "blocking",
+		`alter table a add column c posint`:                                       "unknown",
+		`alter table a add column c int unique`:                                   "blocking,incompatible",
+		`alter table a add column c int references u`:                             "blocking,incompatible",
 		`alter table a add column n bigint generated always as identity`:          "blocking",
 	} {
 		if got := classes(sql, Postgres); got != want {
