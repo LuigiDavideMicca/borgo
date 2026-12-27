@@ -312,7 +312,8 @@ var errPanicked = errors.New("borgo: the handler panicked after part of the resp
 // cutResponse marks a response as cut where a writer underneath can: the
 // deadline writer of the public port (front_deadlines.go cut)
 func cutResponse(w http.ResponseWriter, err error) {
-	for w != nil {
+	// a bound: an Unwrap that returns its own writer would walk for ever
+	for depth := 0; w != nil && depth < 32; depth++ {
 		if c, ok := w.(interface{ cut(error) }); ok {
 			c.cut(err)
 			return
