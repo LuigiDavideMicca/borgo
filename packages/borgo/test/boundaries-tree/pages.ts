@@ -4,7 +4,7 @@
 // @ts-nocheck
 import { Component, Fragment, Suspense, StrictMode, createElement as h, useId } from "react";
 import { grammar } from "./grammar";
-import { PassShell, PageFailed, Redraw, KlassPeek, LateWays, SlowPeek, FormBtn, FormCard, FormIn, Kinds, LateDump, LateDraw, Theme, Again, PeekLate, Census, CloneDeep, Deep, MapDeep, Inject, Peek, Pick, Tab, Tabs, Twice, Wrap, Toggle, Btn, Bomb, Catch, ClickCard, Counter, Deferred, Driver, Hider, IdBox, Popper, Probe, Provider, StoreView, StrictShell, Sus, T, Themed, Wait, effects, ids, release, snap } from "./client";
+import { FormGone, PassShell, PageFailed, Redraw, KlassPeek, LateWays, SlowPeek, FormBtn, FormCard, FormIn, Kinds, LateDump, LateDraw, Theme, Again, PeekLate, Census, CloneDeep, Deep, MapDeep, Inject, Peek, Pick, Tab, Tabs, Twice, Wrap, Toggle, Btn, Bomb, Catch, ClickCard, Counter, Deferred, Driver, Hider, IdBox, Popper, Probe, Provider, StoreView, StrictShell, Sus, T, Themed, Wait, effects, ids, release, snap } from "./client";
 
 const two = (kind, slow) => () => h("main", null, h("p", null, h(Counter, { name: "A" })), h("p", null, h(Counter, { name: "B", slow })), h(Driver, { kind, targets: ["A", "B"] }));
 
@@ -793,6 +793,69 @@ for (const field of FORM_NAMES) {
       log("end " + [".cf-go", ".fcard > u", ".fb-inner", ".fb-late"].map((q) => q + "=" + document.querySelector(q).textContent).join(" "));
     },
   });
+}
+
+// The same of METHODS (security review 4, B4-1 to B4-3): a control named as a method the runtime calls on a node
+// answers form.remove, form.cloneNode... with itself. A client component takes away a form it drew; a slot that
+// holds a server form is hidden, shown and hidden again; such a slot is drawn in two places; and the page's
+// client component throws, with such a form in the page: the notice once, onClientError once
+// (not appendChild: React itself calls it on the form, and the page is gone under React too)
+export const METHOD_NAMES = ["remove", "cloneNode", "insertBefore", "removeChild", "before", "content", "textContent", "append", "replaceChildren"];
+for (const field of METHOD_NAMES) {
+  scenarios.push({
+    id: "method-named-" + field,
+    title: `a form whose control is named ${field}: taken away, hidden twice, drawn twice - as under React`,
+    Page: () =>
+      h(
+        "main",
+        null,
+        h(FormGone, { field }),
+        // (each form the first node of a slot: what the runtime itself moves, copies and takes away)
+        h(Toggle, null, h("div", null, h("form", { className: "hid" }, h("input", { name: field }), h("b", null, "hidden form")))),
+        h(Twice, null, h("div", null, h("form", { className: "tw" }, h("input", { name: field }), h("i", null, "twice")))),
+        h(Counter, { name: "M" }),
+        h(Driver, { kind: "plain", targets: ["M"] }),
+      ),
+    async run({ click, log }) {
+      await click(".fg-go");
+      await click(".toggle");
+      await click(".toggle");
+      await click(".toggle");
+      await click(".go");
+      log("end forms=" + document.querySelectorAll("form").length + " client=" + document.querySelectorAll("form.fgf").length + " hidden=" + document.querySelectorAll("form.hid").length + " twice=" + document.querySelectorAll("form.tw").length + " [" + snap() + "]");
+    },
+  });
+  scenarios.push({
+    id: "error-page-named-" + field,
+    title: `a client component of the page throws, and the page holds a form whose control is named ${field}: the plain notice, onClientError told once`,
+    Layout: Shell,
+    // (the form stands directly where the page does: one of the nodes the notice takes the place of)
+    Page: () => [h("form", { key: "f" }, h("input", { name: field }), h("em", null, "server form")), h("p", { key: "p" }, h(Bomb, { when: "render" })), h(Counter, { key: "c", name: "inpage" })],
+    async run({ click, log, settle }) {
+      await click(".bomb");
+      await settle(100);
+      const main = document.querySelector(".shell > main");
+      log("in place of the page: " + (main ? main.innerHTML.replace(/<!--.*?-->/g, "") : "NO MAIN"));
+    },
+  });
+}
+// and of the DOCUMENT: document.createTreeWalker is the <img> or the <form> of that name
+// (not createElement: the page did not come up on any of the four ways - which side stops was not looked into)
+export const DOCUMENT_NAMES = ["createTreeWalker", "createComment", "createDocumentFragment", "body"];
+for (const name of DOCUMENT_NAMES) {
+  for (const tag of ["img", "form"]) {
+    scenarios.push({
+      id: `doc-named-${tag}-${name}`,
+      title: `an <${tag}> named ${name} in the document: the page hydrates, a slot is hidden and shown, a click is heard`,
+      Page: () => h("main", null, h(tag, { name }), h(Toggle, null, h("p", null, h("b", null, "server"))), h(Twice, null, h("u", null, "two")), h(Counter, { name: "D" }), h(Driver, { kind: "plain", targets: ["D"] })),
+      async run({ click, log }) {
+        await click(".toggle");
+        await click(".toggle");
+        await click(".go");
+        log("end p=" + document.querySelectorAll("main p").length + " u=" + document.querySelectorAll("main u").length + " [" + snap() + "]");
+      },
+    });
+  }
 }
 
 // the generated pages: every value that draws nothing, everywhere a child can stand (grammar.ts)

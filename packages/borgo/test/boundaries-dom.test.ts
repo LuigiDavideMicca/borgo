@@ -1280,3 +1280,32 @@ describe("a server component among the children is called as often as React woul
     expect({ react: reactHeld, borgo: calls.plain }).toEqual({ react: 1, borgo: 1 });
   });
 });
+
+// Security review 4, B4-4 and B4-5: a record somebody changed. A reference is a place of the page's table and
+// never a name every list answers to; a number by its name is one of three names; a kind nobody writes is refused
+test("a record that names what the table does not hold itself, a number by another name, or a kind nobody writes, costs that boundary and makes nothing", async () => {
+  const Page = () => h("main", null, h(Card, { title: "t" }, h(Like, { start: 1 }), h(Like, { start: 2 })));
+  for (const [what, change] of [
+    ["a reference that is a name of every list", (r: unknown[][]) => void (r[2] = ["constructor"])],
+    ["a reference into a member that is no table", (r: unknown[][]) => void (r[2] = [["constructor", "name"]])],
+    ["a number by a name that is none of the three", (r: unknown[][]) => void (r[2] = [r[2]![0], 0, 0, [[[12, "0x41"], "children"]]])],
+    ["a kind nobody writes", (r: unknown[][]) => void (r[2] = [r[2]![0], 0, 0, [[[99, ["x"]], "children"]]])],
+  ] as [string, (r: unknown[][]) => void][]) {
+    const { html, records } = serve(Page);
+    errors.length = 0;
+    document.body.innerHTML = html;
+    const broken = JSON.parse(JSON.stringify(records));
+    change(broken);
+    (globalThis as { __b?: unknown }).__b = broken;
+    forget();
+    await React.act(async () => boot(table));
+    for (let i = 0; i < 4; i++) await React.act(async () => void (await Bun.sleep(1)));
+    const [dead, live] = [...document.querySelectorAll("[data-like]")];
+    // the changed boundary stays the server's markup: nothing was made of the record
+    expect([what, dead!.textContent]).toEqual([what, "likes 1"]);
+    await click(dead!);
+    expect([what, dead!.textContent]).toEqual([what, "likes 1"]);
+    await click(live!);
+    expect([what, live!.textContent]).toEqual([what, "likes 3"]);
+  }
+});

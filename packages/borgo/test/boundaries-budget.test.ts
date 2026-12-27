@@ -52,7 +52,12 @@ import { join } from "node:path";
 import { boundaryEntrySource } from "../src/boundaries";
 
 const MARGIN = 24;
-const BUDGET = { opaque: 3446 + MARGIN, elements: 4659 + MARGIN };
+// (27/12: 3,606 and 5,008 measured. Without elements +156 B: every method the runtime calls on a node that may be
+// a form, or on the document, goes through the node's prototype, a reference is an own place of the table, and
+// the notice is placed even where clearing fails - security review 4, B4-1 to B4-5. With elements the rest of
+// the rise is the BOUNDARY_EAGER prototype, which still stands beside the late read it is to replace: this
+// figure is not the one eager is to be judged by)
+const BUDGET = { opaque: 3606 + MARGIN, elements: 5008 + MARGIN };
 
 const dir = mkdtempSync(join(tmpdir(), "borgo-entry-budget-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));

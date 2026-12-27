@@ -418,8 +418,14 @@ export function FormBtn({ name }) {
   return h("button", { type: "button", className: "fb-" + name, onClick: () => (L(`button ${name}: click heard, n=${n + 1}`), set(n + 1)) }, n);
 }
 // draws what it was handed in two places
+// a form a client component draws and takes away again
+export function FormGone({ field }) {
+  const [there, set] = useState(true);
+  // (the form is a node of the boundary itself, not of an element in it)
+  return [h("button", { key: "b", className: "fg-go", onClick: () => set(!there) }, "gone"), there ? h("form", { key: "f", className: "fgf" }, h("input", { name: field, defaultValue: "" }), h("b", null, "client form")) : null];
+}
 export function Twice({ children }) {
   return h("div", null, h("div", { "data-v": "first" }, children), h("div", { "data-v": "second" }, children));
 }
 
-export const table = [PassShell, PageFailed, Redraw, KlassPeek, LateWays, SlowPeek, FormIn, FormCard, FormBtn, Gram, GBox, Kinds, LateDump, LateDraw, Counter, Driver, StoreView, Catch, Wait, Bomb, Sus, Provider, Themed, Deferred, Hider, IdBox, ClickCard, Btn, Popper, StrictShell, Probe, Toggle, Wrap, Inject, Tab, Tabs, Pick, Peek, Twice, Deep, CloneDeep, MapDeep, Census, Again, PeekLate];
+export const table = [FormGone, PassShell, PageFailed, Redraw, KlassPeek, LateWays, SlowPeek, FormIn, FormCard, FormBtn, Gram, GBox, Kinds, LateDump, LateDraw, Counter, Driver, StoreView, Catch, Wait, Bomb, Sus, Provider, Themed, Deferred, Hider, IdBox, ClickCard, Btn, Popper, StrictShell, Probe, Toggle, Wrap, Inject, Tab, Tabs, Pick, Peek, Twice, Deep, CloneDeep, MapDeep, Census, Again, PeekLate];

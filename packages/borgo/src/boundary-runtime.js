@@ -48,7 +48,13 @@ let table, wrap, tops, anew, Stopped, told;
 // control of that name, before anything of its own - and the name of a control is data (name="parentNode",
 // name="nextSibling"). For the same reason nothing of the runtime's is kept on an element: its marks are on the
 // comments it reads, and which boundary a node belongs to is in `owns`
-const real = (name, of = Node) => Object.getOwnPropertyDescriptor(of.prototype, name).get;
+const real = (name, of = Node, how = "get") => {
+  // (on the prototype that has it, or the nearest above it)
+  for (let p = of.prototype; p; p = Object.getPrototypeOf(p)) {
+    const d = Object.getOwnPropertyDescriptor(p, name);
+    if (d) return d[how];
+  }
+};
 const sib = real("nextSibling");
 const before = real("previousSibling");
 const up = real("parentNode");
@@ -59,6 +65,24 @@ const named = real("localName", Element);
 const tagName = real("tagName", Element);
 const space = real("namespaceURI", Element);
 const holds = Node.prototype.contains;
+// AND EVERY METHOD the runtime calls on a node that may be a form, or on the document, is its prototype's, never
+// the node's own member: a form answers form.remove with its control of that name, the document answers
+// document.createComment with its <img> or <form> of that name (security review 4, B4-1 to B4-3) - and neither
+// answers so for its prototype. What is called as a member below is a comment's, a text's, a template's, a
+// fragment's, a walker's: none of them has names
+const call = (n, method, ...given) => Object.getPrototypeOf(n)[method].call(n, ...given);
+const drop = (n) => {
+  const p = up.call(n);
+  if (p) call(p, "removeChild", n);
+};
+const clear = real("textContent", Element, "set");
+const comment = () => call(document, "createComment", "");
+const fragment = () => call(document, "createDocumentFragment");
+const body = real("body", Document);
+const inside = real("content", HTMLTemplateElement);
+// (a reference is a place the page's table holds itself: never `constructor`, which every list answers to)
+const own = (t, i) => (t && Object.hasOwn(t, i) ? t[i] : void 0);
+const named$ = (b) => (b.pop ? own(own(table, b[0]), b[1]) : own(table, b));
 const owns = new WeakMap();
 // The comment `c` answers `nextSibling` with `to`, for as long as `hops` keeps it (unlead) - and only while what
 // stood before it stands there still: React asks the same of a comment when it takes away a Suspense it gave up
@@ -169,7 +193,7 @@ function Heap({ t, x = t.p }) {
 // them as they are; otherwise React makes its own, which wait in a fragment until the layout of the commit
 // (placed) - by then the two comments are where they belong, and what stood between them goes
 function box(s, e, hydrating) {
-  let made = hydrating ? 0 : document.createDocumentFragment();
+  let made = hydrating ? 0 : fragment();
   // (what the element the boundary stands in says of itself; a template's content, where it waits in one, nothing)
   const of = (get, none) => e.parentNode && (kind.call(e.parentNode) === 1 ? get.call(e.parentNode) : none);
   const f = {
@@ -180,16 +204,16 @@ function box(s, e, hydrating) {
     // (never a name whose element React clears by walking its siblings to the end)
     get tagName() { const name = of(tagName, "#") || "DIV"; return /^(HTML|HEAD|BODY)$/.test(name) ? "DIV" : name; },
     get nodeName() { return f.tagName; },
-    get namespaceURI() { return of(space) || document.body.namespaceURI; },
+    get namespaceURI() { return of(space) || space.call(body.call(document)); },
     appendChild(n) { return f.insertBefore(n); },
     insertBefore(n, before) {
       // (a node the boundary hydrated is where it belongs: moving it would cost it its focus)
       if (hydrating && up.call(n) === e.parentNode) return n;
       owns.set(n, f);
-      return before ? up.call(before).insertBefore(n, before) : made ? made.appendChild(n) : e.parentNode.insertBefore(n, e);
+      return before ? call(up.call(before), "insertBefore", n, before) : made ? made.appendChild(n) : call(e.parentNode, "insertBefore", n, e);
     },
     // (a node that went with the server children it stood among is gone already)
-    removeChild(n) { n.remove(); },
+    removeChild(n) { drop(n); },
     // every container asks for the same listeners: one real listener per event, on the document. The innermost
     // boundary around the target hears it, and React takes it from there to every component above, in this
     // boundary or around it. (Twice where hearing it made React hydrate, there and then, the Suspense the target
@@ -197,7 +221,7 @@ function box(s, e, hydrating) {
     addEventListener(type, listener, options) {
       const key = type + (options === true || (options && options.capture) ? 1 : 0);
       f.L[key] = listener;
-      heard[key] ||= (document.addEventListener(type, (event) => {
+      heard[key] ||= (call(document, "addEventListener", type, (event) => {
         const first = around(event.target);
         const then = first && (first.L[key]?.(event), around(event.target));
         if (then !== first) then.L[key]?.(event);
@@ -210,7 +234,7 @@ function box(s, e, hydrating) {
     // to the innermost container, and lets go of one that comes to a container further out
     placed() {
       if (made) {
-        for (let n; (n = sib.call(s)) && n !== e; ) n.remove();
+        for (let n; (n = sib.call(s)) && n !== e; ) drop(n);
         e.before(made);
       } else for (let n = sib.call(s); n && n !== e; n = sib.call(n)) if (!owns.get(n) || owns.get(n) === owns.get(s)) owns.set(n, f);
       made = hydrating = 0;
@@ -249,8 +273,8 @@ function place(k) {
   const f = slots[k] || (slots[k] = { n: [], q: {}, l: [] });
   running ||= (queueMicrotask(() => void (run++, (running = 0))), 1);
   for (const p of [f, ...(f.x || [])]) if (!p.c && p.u !== run) return (p.u = run), p;
-  const p = { n: [document.createComment(""), ...(f.t ? [...f.t.content.childNodes] : f.n.slice(1, -1)).map((n) => n.cloneNode(true)), document.createComment("")], q: {}, l: [], h: 1, u: run };
-  const all = document.createDocumentFragment();
+  const p = { n: [comment(), ...(f.t ? [...f.t.content.childNodes] : f.n.slice(1, -1)).map((n) => call(n, "cloneNode", true)), comment()], q: {}, l: [], h: 1, u: run };
+  const all = fragment();
   all.append(...p.n);
   scan(all, p.q);
   (f.x ||= []).push(p);
@@ -265,7 +289,7 @@ function Slot({ k }) {
   const [adopted] = useState(() => {
     if (m.t) {
       // not drawn by the server: its nodes wait in a template, and are put in place when it is shown
-      m.n = [document.createComment(""), ...m.t.content.childNodes, document.createComment("")];
+      m.n = [comment(), ...m.t.content.childNodes, comment()];
       // (i: an island among them was not in the document when the islands' entry looked for its own)
       m.t = 0;
       m.i = 1;
@@ -293,7 +317,7 @@ function Slot({ k }) {
   // islands, is asked to look for its own again: self.__bi, which that entry leaves - boundaries.ts,
   // islandsShownLater. In a try: an element of the app's own HTML with that id is what a browser answers by that
   // name while no entry has set it, and a call that throws here would take the page's tree with it)
-  return h(Fragment, null, adopted || h("template", { ref: (t) => { if (t) { for (const n of m.n) owns.set(n, owns.get(t)); t.before(...m.n); if (m.i) try { m.i = self.__bi?.(); } catch {} } else for (const n of m.n) n.remove(); } }), m.q.p && h(Heap, { t: m.q }));
+  return h(Fragment, null, adopted || h("template", { ref: (t) => { if (t) { for (const n of m.n) owns.set(n, owns.get(t)); t.before(...m.n); if (m.i) try { m.i = self.__bi?.(); } catch {} } else for (const n of m.n) drop(n); } }), m.q.p && h(Heap, { t: m.q }));
 }
 
 // <elements>
@@ -329,8 +353,13 @@ function build(d, s) {
   // nothing there, in a list (5); a Set (6); what is gone through once (7); a Map (10); any other that is gone
   // through, as often as it is asked (11)
   if (t === 5) return;
-  // a number JSON has no word for, by its name
-  if (t === 12) return +a;
+  // a number JSON has no word for, by its name: one of three, and nothing else is made a number of
+  if (t === 12) {
+    if (!/^(NaN|-?Infinity)$/.test(a)) throw 0;
+    return +a;
+  }
+  // (a kind nobody writes is refused, and costs its boundary: never read as something that can be gone through)
+  if (t > 12) throw 0;
   if (t > 5 && t !== 8 && t !== 9) {
     const l = a.map((x) => build(x));
     return t < 7 ? new Set(l) : t < 8 ? l.values() : t < 11 ? new Map(l) : { [Symbol.iterator]: () => l.values() };
@@ -356,7 +385,7 @@ function build(d, s) {
   if (t === 1) return d.length < 3 ? h(Fragment, p) : h(Fragment, p, build(b, s));
   if (t === 4) return h(Suspense, Object.assign(p, { fallback: build(b) }), build(c));
   if (t === 3) {
-    const type = b.pop ? (table[b[0]] || 0)[b[1]] : table[b];
+    const type = named$(b);
     return type ? h(reads(type), Object.assign(fill(fill(c || {}, d[4], aSlot), d[5], build), p)) : null;
   }
   // beside a slot: the next element among the nodes, or the next client component, is the one meant
@@ -501,7 +530,7 @@ function element(s) {
   const record = self.__b[k];
   if (!Array.isArray(record)) return;
   const ref = record[0];
-  const type = ref.pop ? (table[ref[0]] || 0)[ref[1]] : table[ref];
+  const type = named$(ref);
   if (!type) return;
   const props = record[1] || {};
   for (const [k, ...path] of record[2] || []) {
@@ -530,7 +559,7 @@ function tried(s) {
 // see drawn. Every slot is remembered, and what stands in each holder - a slot, a StrictMode, the page (`q`, or
 // that template's slot) - is put in its heap
 function scan(root, q) {
-  const walker = document.createTreeWalker(root, 128);
+  const walker = call(document, "createTreeWalker", root, 128);
   const open = [];
   for (let c; (c = walker.nextNode()); ) {
     const d = c.data;
@@ -548,7 +577,8 @@ function scan(root, q) {
       if (x === "l" || x === "f") {
         const t = c.nextSibling;
         const key = x === "f" ? x + k : k;
-        if (!slots[key] && t && t.content) scan(t.content, (slots[key] = { t, q: {}, l: [] }).q);
+        // (a template, and its content: never the control a form has under that name)
+        if (!slots[key] && t && kind.call(t) === 1 && named.call(t) === "template") scan(inside.call(t), (slots[key] = { t, q: {}, l: [] }).q);
       } else open.push(c);
     } else {
       // the server writes the two comments of a pair under one parent: any other closing comment closes nothing
@@ -586,7 +616,7 @@ function InPage({ s }) {
   // (its record: [-1, [the reference of the page's ErrorBoundary export]], the reference read as a component's is)
   const f = (self.__b[s.$k] || 0)[1];
   const b = f && f[0];
-  return h(Stopped || Fragment, Stopped && { s, fallback: (f && (b.pop ? (table[b[0]] || 0)[b[1]] : table[b])) || void 0, report: told }, h(Heap, { t: s.$t }));
+  return h(Stopped || Fragment, Stopped && { s, fallback: (f && named$(b)) || void 0, report: told }, h(Heap, { t: s.$t }));
 }
 // What is shown in the page's stead, between the page's two comments. What stood there - the server's markup, and
 // what the page's client components drew - goes when the first node of it is put there: in the commit that takes
@@ -595,7 +625,17 @@ function Fallen({ s, children }) {
   const [b] = useState(() => {
     const b = box(s, s.$e);
     const put = b.insertBefore;
-    b.insertBefore = (n, before) => (b.placed(), put(n, before));
+    // (what stood there goes with the first node put; if that fails it is said once, and the notice is placed all
+    // the same: an error thrown from here would be this boundary's own again, without end)
+    let said;
+    b.insertBefore = (n, before) => {
+      try {
+        b.placed();
+      } catch (e) {
+        said ||= (reportError(e), 1);
+      }
+      return put(n, before);
+    };
     return b;
   });
   return createPortal(children, b);
@@ -608,7 +648,7 @@ function Page() {
   // boundary of the app, not the page's own boundary above: one thrown by a client component of a layout. What
   // the server components wrote goes with the client components, from the element the page is the content of,
   // and in its place is the plain notice, see boot)
-  useLayoutEffect(() => (unlead(led), () => void (root.textContent = "")), []);
+  useLayoutEffect(() => (unlead(led), () => void clear.call(root, "")), []);
   return h(Heap, { t: tops });
 }
 
@@ -627,14 +667,14 @@ export function boot(components, wrapped = (element) => element, stopped, report
   if (!tops.p) return;
   // The element the page is the content of: the outermost one with that id AROUND the first client component the
   // runtime found by its own marker - never whatever element of the document answers to the id, which data may be
-  root = document.body;
+  root = body.call(document);
   // (asked of the element's attributes, not of the element: a form answers `id` with its control of that name)
   for (let n = up.call(order(tops)[0]); n && kind.call(n) === 1; n = up.call(n)) if (attr.call(n, "id") === "root") root = n;
   Stopped = stopped && stopped(Component, h, (shown, me) => h(Fallen, { s: me.props.s }, shown), () => location.reload());
   // the root's own container: nothing is in it but the way to the first boundary
-  const first = document.createComment("");
+  const first = comment();
   const nothing = () => {};
-  const container = { nodeType: 1, tagName: "DIV", nodeName: "DIV", namespaceURI: document.body.namespaceURI, ownerDocument: document, parentNode: null, firstChild: first, addEventListener: nothing, removeEventListener: nothing };
+  const container = { nodeType: 1, tagName: "DIV", nodeName: "DIV", namespaceURI: space.call(body.call(document)), ownerDocument: document, parentNode: null, firstChild: first, addEventListener: nothing, removeEventListener: nothing };
   const options = { identifierPrefix: "b" };
   const all = stopped ? h(stopped(Component, h, (notice) => createPortal(notice, root)), { report: told }, h(Page)) : h(Page);
   if (anew) createRoot(container, options).render(all);
