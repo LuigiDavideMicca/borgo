@@ -829,7 +829,7 @@ A request travels from the client, so the new api must take everything the old o
 | a field loses `readOnly` | the field is part of the request now: as a field added (breaking when required) | no change |
 | a field becomes `writeOnly` | no change | the field is no longer part of the answer: breaking |
 | a field loses `writeOnly` | no change | as a field added |
-| `default` changed, added or removed | info | info |
+| `default` changed, added or removed | unknown, said as a behaviour change: [why](#a-default-that-changes) | info |
 | any other keyword that differs (`contentEncoding`, `items` written as a list, `nullable` with no `type` or in a 3.1 document, a keyword of a later draft) | unknown | unknown |
 
 `readOnly` and `writeOnly` are read on the field itself, straight or through its `$ref`. A required `readOnly` field is not asked of a request, so adding one is no change there.
@@ -858,7 +858,10 @@ And for an operation:
 | a 2xx status removed | breaking |
 | a 2xx status added | unknown: a client that reads only the old ones meets a success it does not know |
 | a range that became its codes (`2XX` to `200` and `201`) | non-breaking, and each is compared with what the range answered |
-| another status added or removed | non-breaking |
+| a 4xx or 5xx status added or removed | non-breaking: [why](#an-answer-that-is-gone) |
+| a 3xx status added or removed | unknown |
+| `default` added or removed, beside a 2xx that is written | non-breaking |
+| `default` added or removed, where no 2xx is written | removed: breaking; added: unknown - it stood for the success too |
 | `security`: a caller the old document let in is no longer let in - a credential asked where none was, a scope added, a second scheme asked together with the first, one of two ways taken away | breaking |
 | `security`: asks no more than it did - none asked any more, a scope dropped, one more way to call | info |
 | a security scheme the old document uses changes how the credential is presented: its `type`, its `in`, its `name`, its `scheme` | breaking |
@@ -890,13 +893,25 @@ A document made to be expensive costs a bounded amount of work, and a comparison
 - 64 levels of nesting: what is below is not read, the rest is;
 - 20,000 values written out to tell one schema from another (an alternative of an `anyOf`, a composition), and 2,000,000 across the run. A schema reached by reference is written out once for each document, however many places use it.
 
+### A default that changes
+
+A `default` in a request - of a field of the body, of a parameter - is what the server does for a client that leaves the value out. When it changes, is added or is taken away, that client sends the same bytes and is served another way: ten results became a thousand. It is a change of behaviour, and no document says whether any client relied on it, so the comparison does not call it breaking and does not pass it either: it is `unknown`, rule `request-default-changed`, with "behaviour change" in its message, and fails the comparison like every `unknown` until you have read it (`--allow-unknown`). There is no class of its own for it: a third verdict would need a third flag and a new version of the report, to say what `unknown` already says - a person has to decide. In a response a `default` is a note about the value, and stays `info`.
+
+### An answer that is gone
+
+- **A 2xx that is gone is breaking.** A client written against the old document reads that answer: its body, or its being the success.
+- **A 4xx or 5xx that is gone is non-breaking**, and so is one that is new. A client that was told of a `404` and no longer meets it has a branch that never runs; nothing it does fails. A client must already live with errors a document does not list - a proxy's `502`, a `429` - so a new one changes nothing it could rely on. What is lost is information, and the line says so.
+- **A 3xx, added or gone, is `unknown`.** A client that followed the redirect, or read its `Location`, has lost a step; one that does not follow redirects - borgo's own client does not - meets, in a new one, an answer that is neither its success nor an error. Which it is depends on the client.
+- **`default`** stands for every status the operation does not write. Beside a 2xx that is written it is the errors' shape, and is treated as an error status. Where no 2xx is written it was the success too: gone, it is breaking; new, it is `unknown`, as a new success is.
+- **A range** (`2XX`, `4XX`) is read as its first digit says; one that became its codes is compared code by code.
+
 ### What it cannot judge
 
 It says `unknown`, with the reason, rather than a verdict it cannot stand behind - and `unknown` fails the comparison unless `--allow-unknown` is given:
 
 - **`allOf`, `oneOf`, `not`, `if`/`then`/`else`, `patternProperties`, `prefixItems`, `discriminator`.** Where the two sides are the same once their references are followed, nothing is said of them; where they differ, the change is `unknown`. `anyOf` alone is compared, as a set of alternatives: it is how borgo writes a union, and a list of types (`type: [string, number]`) is read as that many alternatives, so `string | number` that becomes `string` is one alternative taken out however the two sides write it. A field, a `required` or a `readOnly` written *inside* an `allOf` is not read as a field of the object: where it changes, the `allOf` differs and the verdict is `unknown`, never "no change".
 - **A document that is not of OpenAPI's shape is not compared at all.** A `paths`, a path item, an operation, a request body, a response, a `content`, a `parameters` or a schema (with its `properties`, `items`, `allOf`…) that is there and is of another JSON type - `paths` a list, `get: "one"`, `requestBody: 5`, `schema: "garbage"` - is refused with the place named, exit `2`: it is not read as "nothing there", which would make a removed api look like no change. This checks those places and no others: it is not a validator of OpenAPI, and a document can be wrong in many ways it does not see (a `responses` with no status, a parameter with no `name`, a `type` that is no type).
-- **A key written twice.** A JSON document that writes one key twice in one object is refused, exit `2`: a JSON reader keeps the last and says nothing, and which of the two the author meant is not in the file. **A YAML document is not checked for this**: the YAML reader keeps the last of two keys silently, and so does this. Write the document `borgo openapi` emits (JSON), or lint the YAML first.
+- **A key written twice.** A document that writes one key twice in one object is refused, exit `2`, with the key and, for YAML, the line of the second: a reader keeps the last and says nothing, and which of the two the author meant is not in the file. JSON is checked on its text. YAML is checked by a scan of its own after the YAML reader has accepted it: block mappings by their indentation, flow mappings (`{ }`) by their braces, over several lines too; a block text (`|`, `>`), a quoted text and a comment are passed over; a key is compared as the text it reads to, so `200` and `"200"` are one key; the merge key `<<` may be written more than once. What the scan does not read, stated: a key written in the `? ` form, a key that is itself a mapping or a list, and two spellings of one plain value that YAML reads alike and that are not the same text (`0x10` and `16`, `~` and `null`) - none is a name OpenAPI has. Flow collections nested more than 256 deep are refused, not passed by.
 - **A keyword it does not read** and that differs is `unknown`, by name. It reads `type`, `enum`, `const`, `properties`, `required`, `additionalProperties`, `items`, `anyOf`, the bounds, and the four of the table; descriptions, titles, examples and `x-` extensions are passed over.
 - **A reference that leaves the document** - another file, an address - is never opened or fetched. The same text on both sides is not a change, and is said once as `info` (`…-reference-not-opened`): what it names was not read, so "no change" there is not "compared". Anything else is `unknown`. So is a reference that names nothing, or leads back to itself.
 - **A removed field and an added one are two changes**, never a rename. A parameter renamed is one removed and one added.

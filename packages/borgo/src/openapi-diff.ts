@@ -516,9 +516,15 @@ class Comparison {
     }
     if (differing.length) this.add("unknown", `${dir}-keyword-not-understood`, where, `${differing.slice(0, 8).join(", ")}${differing.length > 8 ? ` and ${differing.length - 8} more` : ""}: not the same on both sides, and not ${differing.length === 1 ? "a keyword" : "keywords"} this comparison reads`);
 
-    // the value taken when none is sent, or given: said, not judged
+    // The value taken when none is sent. In a request it is what the server does for a client
+    // that leaves the field out: the client's bytes are the same and the outcome is not. No
+    // document says whether a client relied on it, so it is not a verdict: it is put to the
+    // reader, and fails the comparison until they say. In an answer it is a note, and said
     if (Object.hasOwn(o, "default") || Object.hasOwn(n, "default")) {
-      if (this.differ(own(o, "default"), own(n, "default"), where, Infinity) || Object.hasOwn(o, "default") !== Object.hasOwn(n, "default")) this.add("info", `${dir}-default-changed`, where, "the default value changed: a client that relied on it gets another");
+      if (this.differ(own(o, "default"), own(n, "default"), where, Infinity) || Object.hasOwn(o, "default") !== Object.hasOwn(n, "default")) {
+        if (dir === "request") this.add("unknown", "request-default-changed", where, "behaviour change: the default value changed, so a client that leaves this out is served another way than before - whether one relied on it is not in the documents");
+        else this.add("info", `${dir}-default-changed`, where, "the default value changed: a client that relied on it gets another");
+      }
     }
 
     // types
@@ -1101,6 +1107,8 @@ function operation(cmp: Comparison, oldDoc: Dict, newDoc: Dict, label: string, o
     return out;
   };
   const success = (status: string) => status.startsWith("2");
+  const redirect = (status: string) => status.startsWith("3");
+  const wroteSuccess = (answers: Map<string, Dict>) => [...answers.keys()].some(success);
   const before = responses(oldDoc, old.op);
   const after = responses(newDoc, now.op);
   // 2XX that became 200 and 201: each is an answer the old document already gave
@@ -1121,6 +1129,11 @@ function operation(cmp: Comparison, oldDoc: Dict, newDoc: Dict, label: string, o
         answer(s, response, after.get(s)!);
       }
     } else if (success(status)) cmp.add("breaking", "response-success-removed", label, `the answer ${code} is gone`);
+    // default stands for every status not written: where no success was written, it was the success
+    else if (status === "DEFAULT" && !wroteSuccess(before)) cmp.add("breaking", "response-success-removed", label, "the answer default is gone, and it was the only one written for a success");
+    // a redirect is neither: a client that followed it, or read its Location, has lost a step
+    else if (redirect(status)) cmp.add("unknown", "response-redirect-removed", label, `the answer ${code} is gone: a client that followed it no longer gets it`);
+    // an error a client was told of and no longer meets: its handling of it is dead code, and nothing it does fails
     else cmp.add("non-breaking", "response-status-removed", label, `the answer ${code} is no longer given`);
   }
   function answer(code: string, response: Dict, next: Dict): void {
@@ -1158,6 +1171,8 @@ function operation(cmp: Comparison, oldDoc: Dict, newDoc: Dict, label: string, o
     if (before.has(status) || narrowed.has(status)) continue;
     const code = status.slice(0, 12);
     if (success(status)) cmp.add("unknown", "response-success-added", label, `the answer ${code} is new: a client that reads only the old ones meets a success it does not know`);
+    else if (status === "DEFAULT" && !wroteSuccess(after)) cmp.add("unknown", "response-success-added", label, "the answer default is new, and no success is written beside it: it stands for the success too");
+    else if (redirect(status)) cmp.add("unknown", "response-redirect-added", label, `the answer ${code} is new: a client that does not follow a redirect meets an answer that is neither its success nor an error`);
     else cmp.add("non-breaking", "response-status-added", label, `the answer ${code} is new`);
   }
 
@@ -1236,6 +1251,10 @@ export function readDocument(root: string, file: string, maxBytes = DIFF_LIMITS.
     } catch {
       throw unread(file, "parses neither as JSON nor as YAML");
     }
+    // the YAML reader keeps the last of two keys of one name, as the JSON one does
+    const twice = yamlDuplicateKey(text);
+    if (twice?.unread) throw unread(file, `holds flow collections nested more than 256 deep (line ${twice.line}): whether a key is written twice in them is not read`);
+    if (twice) throw unread(file, `does not say one thing: the key ${clean(JSON.stringify(twice.key), 80)} is written twice in one mapping (the second at line ${twice.line})`);
   }
   if (!isObj(doc)) throw unread(file, "is not an OpenAPI document: it is not an object");
   // YAML reads an unquoted 3.1 as a number
@@ -1282,6 +1301,223 @@ export function duplicateKey(text: string): string | null {
     }
   }
   return null;
+}
+
+/**
+ * The first key written twice in one mapping of a YAML text, with its line,
+ * or null. The text has parsed as YAML, so this does not judge it: it walks
+ * the block mappings by their indentation and the flow ones ({ }) by their
+ * braces, and passes over what is text - a block scalar, a quoted scalar,
+ * a comment. A key is compared as the text it reads to, so 200 and "200"
+ * are one key, as they are one name in the document that comes out. The
+ * merge key << may be written more than once. Not read: a key written with
+ * the ? form, and a key that is itself a mapping or a list - neither is a
+ * name OpenAPI has.
+ */
+export function yamlDuplicateKey(text: string): { key: string; line: number; unread?: true } | null {
+  const lines: number[] = [0];
+  for (let i = 0; i < text.length; i++) if (text.charCodeAt(i) === 0x0a) lines.push(i + 1);
+  const lineOf = (at: number) => {
+    let lo = 0;
+    let hi = lines.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      if (lines[mid]! <= at) lo = mid;
+      else hi = mid - 1;
+    }
+    return lo;
+  };
+  const space = (ch: string | undefined) => ch === " " || ch === "\t";
+  const ends = (ch: string | undefined) => ch === undefined || ch === "\n" || ch === "\r";
+  // a quoted scalar from its opening quote: the text it reads to, and where it ends (after the closing quote)
+  const quoted = (at: number): { value: string; end: number } => {
+    const quote = text[at]!;
+    let value = "";
+    let i = at + 1;
+    for (; i < text.length; i++) {
+      const ch = text[i]!;
+      if (quote === "'") {
+        if (ch !== "'") value += ch;
+        else if (text[i + 1] === "'") {
+          value += "'";
+          i++;
+        } else break;
+      } else if (ch === "\\") {
+        const next = text[i + 1] ?? "";
+        const hex = next === "x" ? 2 : next === "u" ? 4 : next === "U" ? 8 : 0;
+        if (hex) {
+          const code = Number.parseInt(text.slice(i + 2, i + 2 + hex), 16);
+          value += Number.isNaN(code) || code > 0x10ffff ? "" : String.fromCodePoint(code);
+          i += 1 + hex;
+        } else {
+          value += ({ n: "\n", t: "\t", r: "\r", "0": "\0", " ": " ", "/": "/" } as Record<string, string>)[next] ?? next;
+          i++;
+        }
+      } else if (ch === '"') break;
+      else value += ch;
+    }
+    return { value, end: i + 1 };
+  };
+  // the properties before a node - an anchor, a tag - are not of its text
+  const properties = (at: number): number => {
+    for (;;) {
+      if (text[at] !== "&" && text[at] !== "!") return at;
+      while (!space(text[at]) && !ends(text[at])) at++;
+      while (space(text[at])) at++;
+    }
+  };
+  const blanks = (at: number): number => {
+    for (;;) {
+      while (at < text.length && (space(text[at]) || text[at] === "\n" || text[at] === "\r")) at++;
+      // a comment begins at a # that starts a line or follows a blank
+      if (text[at] === "#" && (at === 0 || space(text[at - 1]) || text[at - 1] === "\n")) while (!ends(text[at])) at++;
+      else return at;
+    }
+  };
+  let found: { key: string; line: number; unread?: true } | null = null;
+  const seen = (keys: Set<string>, key: string, at: number) => {
+    if (key === "<<") return;
+    if (keys.has(key)) found ??= { key, line: lineOf(at) + 1 };
+    keys.add(key);
+  };
+  // A flow collection from its { or [: where it ends. Bounded by the text: each step moves on
+  const flow = (start: number, depth = 0): number => {
+    // deeper than a document is read: not looked into, and said, since a key twice may be below
+    if (depth > 256) {
+      found ??= { key: "", line: lineOf(start) + 1, unread: true };
+      return text.length;
+    }
+    const map = text[start] === "{";
+    const close = map ? "}" : "]";
+    const keys = new Set<string>();
+    // a node of a flow collection: its text when it is a scalar, null when it is a collection
+    const node = (at: number): { value: string | null; end: number } => {
+      at = properties(at);
+      const ch = text[at];
+      if (ch === "{" || ch === "[") return { value: null, end: flow(at, depth + 1) };
+      if (ch === '"' || ch === "'") return quoted(at);
+      let i = at;
+      for (; i < text.length; i++) {
+        const c = text[i]!;
+        if (c === "," || c === "}" || c === "]") break;
+        if (c === ":" && (space(text[i + 1]) || ends(text[i + 1]) || text[i + 1] === "," || text[i + 1] === "}" || text[i + 1] === "]")) break;
+        if (c === "#" && space(text[i - 1])) break;
+      }
+      return { value: text.slice(at, i).trim().replace(/\s*\r?\n\s*/g, " "), end: i };
+    };
+    let at = start + 1;
+    while (at < text.length) {
+      at = blanks(at);
+      if (text[at] === close) return at + 1;
+      if (text[at] === ",") {
+        at++;
+        continue;
+      }
+      const from = at;
+      const key = node(at);
+      at = blanks(key.end);
+      if (text[at] === ":") {
+        at = blanks(at + 1);
+        if (text[at] !== "," && text[at] !== close) at = node(at).end;
+      }
+      // in a list, a: 1 is a mapping of its own, of one key
+      if (map && key.value !== null) seen(keys, key.value, from);
+      if (at <= from) at = from + 1;
+    }
+    return at;
+  };
+
+  // the block mappings open at this line: the column their keys are written at, and the keys seen
+  const open: { indent: number; keys: Set<string> }[] = [];
+  let li = 0;
+  // go on at the line after the one a text or a flow collection ended on: what follows it there is a comment
+  const after = (end: number) => {
+    li = lineOf(Math.max(0, Math.min(end, text.length) - 1)) + 1;
+  };
+  while (li < lines.length && !found) {
+    const start = lines[li]!;
+    const stop = li + 1 < lines.length ? lines[li + 1]! : text.length;
+    let at = start;
+    while (text[at] === " ") at++;
+    li++;
+    if (at >= stop || ends(text[at]) || text[at] === "#" || text[at] === "%") continue;
+    if ((text.startsWith("---", start) || text.startsWith("...", start)) && (space(text[start + 3]) || ends(text[start + 3]))) {
+      open.length = 0;
+      continue;
+    }
+    // the items of a list: each - opens what follows it at its own column
+    let parent = at - start - 1;
+    while (text[at] === "-" && (space(text[at + 1]) || ends(text[at + 1]))) {
+      const column = at - start;
+      while (open.length && open[open.length - 1]!.indent > column) open.pop();
+      parent = column;
+      at++;
+      while (text[at] === " ") at++;
+    }
+    if (ends(text[at]) || text[at] === "#") continue;
+    const column = at - start;
+    // what stands here: a key and its value, or a value alone
+    let key: string | null = null;
+    let value = at;
+    const begin = properties(at);
+    if (text[begin] === "{" || text[begin] === "[") {
+      after(flow(begin));
+      continue;
+    }
+    if (text[begin] === '"' || text[begin] === "'") {
+      const q = quoted(begin);
+      let i = q.end;
+      while (space(text[i])) i++;
+      if (text[i] === ":" && (space(text[i + 1]) || ends(text[i + 1])) && lineOf(q.end - 1) === li - 1) {
+        key = q.value;
+        value = i + 1;
+      } else {
+        // a text alone, perhaps over several lines
+        after(q.end);
+        continue;
+      }
+    } else if (text[begin] === "?" && (space(text[begin + 1]) || ends(text[begin + 1]))) continue;
+    else if ((text[begin] === "|" || text[begin] === ">") && /^[|>][-+0-9]*\s*(#.*)?$/.test(text.slice(begin, stop).trimEnd())) {
+      // a block text as an item of a list: its lines are more indented than the -
+      while (li < lines.length) {
+        let i = lines[li]!;
+        while (text[i] === " ") i++;
+        if (!ends(text[i]) && i - lines[li]! <= parent) break;
+        li++;
+      }
+      continue;
+    } else {
+      for (let i = begin; i < stop; i++) {
+        const c = text[i]!;
+        if (c === "#" && space(text[i - 1])) break;
+        if (c === ":" && (space(text[i + 1]) || ends(text[i + 1]))) {
+          key = text.slice(begin, i).trim();
+          value = i + 1;
+          break;
+        }
+      }
+      if (key === null) continue;
+    }
+    while (open.length && open[open.length - 1]!.indent > column) open.pop();
+    if (!open.length || open[open.length - 1]!.indent < column) open.push({ indent: column, keys: new Set() });
+    seen(open[open.length - 1]!.keys, key, begin);
+    // the value, where it is written on the key's line
+    while (space(text[value])) value++;
+    value = properties(value);
+    const ch = text[value];
+    if (ch === "{" || ch === "[") after(flow(value));
+    else if (ch === '"' || ch === "'") after(quoted(value).end);
+    else if ((ch === "|" || ch === ">") && /^[|>][-+0-9]*\s*(#.*)?$/.test(text.slice(value, stop).trimEnd())) {
+      // a block text: every line more indented than the key, and the empty ones between
+      while (li < lines.length) {
+        let i = lines[li]!;
+        while (text[i] === " ") i++;
+        if (!ends(text[i]) && i - lines[li]! <= column) break;
+        li++;
+      }
+    }
+  }
+  return found;
 }
 
 export const DIFF_USAGE = `usage: borgo openapi diff <old> [<new>] [--json] [--allow-unknown] [--timeout <seconds>]

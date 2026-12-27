@@ -996,7 +996,7 @@ describe("a keyword this does not understand is never passed over", () => {
     { name: "a keyword nobody wrote down", old: doc(str, null), new: doc({ type: "string", minContains: 2 }, null), rules: ["unknown:request-keyword-not-understood"] },
     { name: "the same unknown keyword on both sides", old: doc({ type: "string", contentEncoding: "base64" }, null), new: doc({ type: "string", contentEncoding: "base64", maxLength: 3 }, null), rules: ["breaking:request-constraint-tightened"] },
     { name: "an extension, a description, an example", old: doc({ type: "string", "x-a": 1, description: "a", example: "e" }, null), new: doc({ type: "string", "x-a": 2, description: "b", example: "f" }, null), rules: [] },
-    { name: "a default that changes is said, not judged", old: doc(obj({ n: { type: "integer", default: 10 } }), null), new: doc(obj({ n: { type: "integer", default: 1000 } }), null), rules: ["info:request-default-changed"] },
+    { name: "a default of a request that changes is put to the reader", old: doc(obj({ n: { type: "integer", default: 10 } }), null), new: doc(obj({ n: { type: "integer", default: 1000 } }), null), rules: ["unknown:request-default-changed"] },
     { name: "a default taken away", old: doc(null, obj({ n: { type: "integer", default: 10 } })), new: doc(null, obj({ n: { type: "integer" } })), rules: ["info:response-default-changed"] },
   ];
   for (const row of ROWS) test(row.name, () => expect(rulesOf(diffDocuments(row.old, row.new))).toEqual(row.rules));
@@ -1676,4 +1676,129 @@ describe("a comparison ends in bounded time", () => {
       rmSync(tmp, { recursive: true, force: true });
     }
   }, 60_000);
+});
+
+describe("round six: a key written twice in YAML, a default that changes, an answer that is gone", () => {
+  const tmp = mkdtempSync(join(tmpdir(), "borgo-diff-six-"));
+  afterAll(() => rmSync(tmp, { recursive: true, force: true }));
+  let n = 0;
+  const file = (text: string, ext = "yaml") => {
+    const name = `s${n++}.${ext}`;
+    writeFileSync(join(tmp, name), text);
+    return name;
+  };
+  const run = (argv: string[]) => {
+    const out: string[] = [];
+    const err: string[] = [];
+    const code = diffCommand(argv, tmp, { out: (t) => out.push(t), err: (t) => err.push(t) });
+    return { code, out: out.join("\n"), err: err.join("\n") };
+  };
+  const head = 'openapi: 3.0.3\ninfo: {title: t, version: "1"}\n';
+  const answer = (schema: string, status = '"200"') => `  /t:\n    get:\n      responses:\n        ${status}:\n          description: ok\n          content:\n            application/json:\n              ${schema}\n`;
+  const ya = `${head}paths:\n${answer("schema: {type: string}")}`;
+
+  // the four of the review: the first of the two says a break, the last says what the old document says
+  const TWICE: [string, string, RegExp][] = [
+    ["paths, at the top", `${head}paths:\n${answer("schema: {type: integer}")}paths:\n${answer("schema: {type: string}")}`, /"paths" is written twice.*line 12/],
+    ["schema, deep in a block", `${head}paths:\n${answer("schema: {type: integer}\n              schema: {type: string}")}`, /"schema" is written twice.*line 12/],
+    ["type, in a flow mapping", `${head}paths:\n${answer("schema: {type: integer, type: string}")}`, /"type" is written twice.*line 11/],
+    ["200 and \"200\"", `${head}paths:\n${answer("schema: {type: integer}", "200")}${answer("schema: {type: string}").split("\n").slice(3).join("\n")}`, /"200" is written twice.*line 12/],
+    ["a quoted key and a plain one", `${head}paths: {}\n'x-a': 1\n"x-a": 2\n`, /"x-a" is written twice/],
+    ["in an item of a list", `${head}paths: {}\nx-list:\n  - name: a\n    name: b\n`, /"name" is written twice/],
+    ["in a list written at the key's own indent", `${head}paths: {}\nx-list:\n- name: a\n  in: query\n  name: b\n`, /"name" is written twice/],
+    ["in a flow mapping over several lines", `${head}paths: {}\nx-a: {\n  b: 1, # one\n  "c": [1, {d: 1}],\n  b: 2\n}\n`, /"b" is written twice/],
+    ["in a flow mapping inside a flow list", `${head}paths: {}\nx-a: [1, {b: 1, 'b': 2}]\n`, /"b" is written twice/],
+    ["after a block text", `${head}paths: {}\nx-a: |\n  a: 1\n  a: 2\nx-b: 1\nx-b: 2\n`, /"x-b" is written twice/],
+    ["after a quoted text over two lines", `${head}paths: {}\nx-a: "one\n  x-b: 1"\nx-b: 1\nx-b: 2\n`, /"x-b" is written twice/],
+    ["under an anchor", `${head}paths: {}\nx-a: &a\n  k: 1\n  k: 2\n`, /"k" is written twice/],
+    ["a key with a quote written twice in it", `${head}paths: {}\n'it''s': 1\n"it's": 2\n`, /"it's" is written twice/],
+    ["a key with a tag", `${head}paths: {}\nx-a:\n  !!str k: 1\n  k: 2\n`, /"k" is written twice/],
+  ];
+  for (const [name, text, said] of TWICE) {
+    test(`a YAML document that writes a key twice is refused: ${name}`, () => {
+      const bad = file(text);
+      for (const argv of [[file(ya), bad], [bad, file(ya)]]) {
+        const r = run(argv);
+        expect([name, r.code, said.test(r.err.replaceAll("\n", " ")), r.err.includes("BORGO_E5004")]).toEqual([name, 2, true, true]);
+        expect(r.out).toBe("");
+      }
+    });
+  }
+
+  test("what only looks like a key twice is read", () => {
+    const fine = [
+      // the same name in two mappings, in two items of a list, in a text, in a comment
+      `${head}paths:\n  /a:\n    get:\n      responses:\n        "200": {description: a}\n  /b:\n    get:\n      responses:\n        "200": {description: a}\n`,
+      `${head}paths: {}\nx-list:\n  - name: a\n    in: query\n  - name: b\n    in: query\n  -\n    name: c\n`,
+      `${head}paths: {}\nx-list:\n- name: a\n- name: b\nx-other:\n- - name: a\n  - name: a\n`,
+      `${head}paths: {}\nx-a: |\n  k: 1\n  k: 2\nx-b: >-\n  k: 1\n\n  k: 2\nx-c:\n  - |\n    k: 1\n    k: 2\n  - k: 3\n`,
+      `${head}paths: {}\nx-a: "k: 1\n  k: 2"\nx-b: 'it''s k: 1\n  k: 2'\nx-c: 1 # x-c: 2\n# x-c: 3\n`,
+      `${head}paths: {}\nx-a: [{k: 1}, {k: 2}, [k: 1, k: 2]]\nx-b: {a: {k: 1}, b: {k: 2}, c: "k: 1, k: 2", d: [k, k]}\n`,
+      `${head}paths: {}\nx-a: {url: http://a.example/x, at: 12:30, k: "}", j: '{'}\nx-b: http://a.example/x\nx-c: 12:30\n`,
+      // a merge key may be written more than once; a value that is a text over several lines
+      `${head}paths: {}\nx-base: &base {a: 1}\nx-more: &more {b: 2}\nx-a:\n  <<: *base\n  <<: *more\n  c: 3\n`,
+      `${head}paths: {}\nx-a: one\n  two\n  three\nx-b:\n  four\n  five\n`,
+      `${head}paths: {}\nx-a: "k: 1\n  k: 2\n  k: 3"\nx-b: 'k: 1\n  k: 2\n  k: 3'\n`,
+      `--- # the document\n${head}paths: {}\n...\n`,
+      `${head}paths: {}\nx-a:\n  "k": 1\n  K: 2\n  k : 3\n`.replace("  k : 3\n", ""),
+    ];
+    for (const text of fine) {
+      const a = file(text);
+      const r = run([a, a]);
+      expect([text, r.code, r.err]).toEqual([text, 0, ""]);
+    }
+  });
+
+  test("the documents this suite already reads as YAML, and the one borgo openapi writes, are not refused", () => {
+    const yaml = file('openapi: "3.0.3"\ninfo: { title: t, version: "1" }\npaths:\n  /things:\n    get:\n      parameters:\n        - { name: q, in: query, schema: { type: string, enum: [a, b] } }\n        - name: r\n          in: query\n          schema:\n            type: string\n      responses:\n        "200": { description: ok }\n        "404": { description: no }\n');
+    expect(run([yaml, yaml]).code).toBe(0);
+    const emitted = file(JSON.stringify({ openapi: "3.1.0", info: { title: "t", version: "1" }, paths: { "/t": { get: { responses: { "200": { description: "" } } } } } }, null, 2), "json");
+    expect(run([emitted, emitted]).code).toBe(0);
+  });
+
+  // a default is what the server does for a client that sends nothing: it is behaviour, not a note
+  const str = { type: "string" };
+  const obj = (properties: Json): Json => ({ type: "object", properties });
+  const body = (schema: Json): Json => ({ openapi: "3.0.3", info: { title: "t", version: "1" }, paths: { "/t": { post: { requestBody: { required: true, content: { "application/json": { schema } } }, responses: { "200": { description: "ok" } } } } } });
+  const query = (schema: Json): Json => ({ openapi: "3.0.3", info: { title: "t", version: "1" }, paths: { "/t": { post: { parameters: [{ name: "limit", in: "query", schema }], responses: { "200": { description: "ok" } } } } } });
+  const answers = (responses: Json): Json => ({ openapi: "3.0.3", info: { title: "t", version: "1" }, paths: { "/t": { post: { responses } } } });
+  const J = (schema: Json): Json => ({ description: "ok", content: { "application/json": { schema } } });
+  const rules = (a: Json, b: Json) => diffDocuments(a, b).map((c) => `${c.class}:${c.rule}`).sort();
+  const int = (more: Json = {}): Json => ({ type: "integer", ...more });
+  // old → new, and the same pair read the other way
+  const ROWS: [string, Json, Json, string[], string[]][] = [
+    ["p17: the default of a request field, 10 to 1000", body(obj({ n: int({ default: 10 }) })), body(obj({ n: int({ default: 1000 }) })), ["unknown:request-default-changed"], ["unknown:request-default-changed"]],
+    ["p18: the default of a query parameter, 10 to 1000", query(int({ default: 10 })), query(int({ default: 1000 })), ["unknown:request-default-changed"], ["unknown:request-default-changed"]],
+    ["a default of a request field taken away, or written where none was", body(obj({ n: int({ default: 10 }) })), body(obj({ n: int() })), ["unknown:request-default-changed"], ["unknown:request-default-changed"]],
+    ["the default of a field of an answer", answers({ "200": J(obj({ n: int({ default: 10 }) })) }), answers({ "200": J(obj({ n: int({ default: 1000 }) })) }), ["info:response-default-changed"], ["info:response-default-changed"]],
+    ["p8: a 404 that was written, gone", answers({ "200": J(str), "404": J(str) }), answers({ "200": J(str) }), ["non-breaking:response-status-removed"], ["non-breaking:response-status-added"]],
+    ["a 500 and a 5XX gone", answers({ "200": J(str), "500": J(str), "5XX": J(str) }), answers({ "200": J(str) }), ["non-breaking:response-status-removed", "non-breaking:response-status-removed"], ["non-breaking:response-status-added", "non-breaking:response-status-added"]],
+    ["a 201 gone", answers({ "200": J(str), "201": J(str) }), answers({ "200": J(str) }), ["breaking:response-success-removed"], ["unknown:response-success-added"]],
+    ["a 204 gone, the only success", answers({ "204": { description: "" }, "404": J(str) }), answers({ "404": J(str) }), ["breaking:response-success-removed"], ["unknown:response-success-added"]],
+    ["a redirect gone", answers({ "200": J(str), "302": { description: "" } }), answers({ "200": J(str) }), ["unknown:response-redirect-removed"], ["unknown:response-redirect-added"]],
+    ["default gone, beside a success that is written", answers({ "200": J(str), default: J(str) }), answers({ "200": J(str) }), ["non-breaking:response-status-removed"], ["non-breaking:response-status-added"]],
+    ["default gone, where it was the only answer written: it was the success too", answers({ default: J(str), "404": J(str) }), answers({ "404": J(str) }), ["breaking:response-success-removed"], ["unknown:response-success-added"]],
+  ];
+  for (const [name, a, b, forward, back] of ROWS) {
+    test(`${name}`, () => {
+      expect([name, rules(a, b)]).toEqual([name, forward]);
+      expect([`${name}, read the other way`, rules(b, a)]).toEqual([`${name}, read the other way`, back]);
+    });
+  }
+
+  test("flow collections nested deeper than this reads are refused, not passed by", () => {
+    const deep = file(`${head}paths: {}\nx-a: ${"[".repeat(300)}${"]".repeat(300)}\nx-b: 1\nx-b: 2\n`);
+    const r = run([deep, deep]);
+    expect([r.code, /nested/.test(r.err), r.err.includes("BORGO_E5004")]).toEqual([2, true, true]);
+  });
+
+  test("a changed default fails the comparison, says behaviour, and --allow-unknown lets it by", () => {
+    const a = file(JSON.stringify(query(int({ default: 10 }))), "json");
+    const b = file(JSON.stringify(query(int({ default: 1000 }))), "json");
+    const r = run([a, b]);
+    expect([r.code, /behaviour/.test(r.out), /limit/.test(r.out)]).toEqual([1, true, true]);
+    const json = JSON.parse(run([a, b, "--json"]).out) as { ok: boolean; changes: Change[] };
+    expect([json.ok, json.changes.map((c) => `${c.class}:${c.rule}`)]).toEqual([false, ["unknown:request-default-changed"]]);
+    expect(run([a, b, "--allow-unknown"]).code).toBe(0);
+  });
 });
