@@ -107,7 +107,10 @@ const MARGIN = 24;
 //          notice, the hardening and the slot's own nodes in: those three are about 900 B
 //   27/12  4,017 B and 5,393 B: +8 and +9. The notice of a failed page is placed also where a node of the page
 //          cannot be taken away (it stayed in a fragment nobody saw: the guard's own test found it)
-const BUDGET = { opaque: 4017 + MARGIN, elements: 5393 + MARGIN };
+//   27/12  4,064 B and 5,444 B: +47 and +51. A hydrated slot with a client component directly among its nodes
+//          moves whole when the component around turns its children: React moved the nodes it knows and the
+//          client component's stayed (page kept-optout, red before). The dev word for <Kept> costs 0 here.
+const BUDGET = { opaque: 4064 + MARGIN, elements: 5444 + MARGIN };
 
 const dir = mkdtempSync(join(tmpdir(), "borgo-entry-budget-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));

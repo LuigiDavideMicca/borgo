@@ -120,7 +120,11 @@ function adopt(m) {
         hop(m.l, n, sib.call(n.$e));
         i = m.n.indexOf(n.$e);
       }
-    } else if (is !== 1) out.push(n.data);
+      continue;
+    }
+    // (see below: a node React knows of a slot that holds a boundary)
+    if (inside[0]) rides.set(n, m);
+    if (is !== 1) out.push(n.data);
     else {
       const tag = named.call(n);
       const p = { key: i, suppressHydrationWarning: true };
@@ -136,6 +140,14 @@ function adopt(m) {
     }
   }
   lead(m.l, m.n[last], inside);
+  // A boundary directly among them is not React's to move with them: a component that turns its children around
+  // moves the nodes React knows, one by one, and the boundary's stayed where they stood. So with each node React
+  // knows of such a slot the slot moves (into), in a boundary and in the element they stand in - until the slot
+  // is taken away, from when it is drawn by a template of its own
+  if (inside[0]) {
+    m.r = 1;
+    answer(m.n[0]);
+  }
 }
 
 // Where a boundary is drawn in React's tree: under the lists of children React passed on its way to it, each as
@@ -305,22 +317,28 @@ function place(k) {
 // are answered here from then on
 const outs = new WeakMap();
 const stead = (x, m = x && outs.get(x)) => (m ? m.n[0] && up.call(m.n[0]) && m.n[0] : x);
+const rides = new WeakMap();
 const into = (p, n, before) => {
-  const m = outs.get(n);
+  let m = outs.get(n);
+  if (!m && (m = rides.get(n)) && !m.r) m = 0;
   if (!m) return call(p, "insertBefore", n, before);
   now(m);
   for (const x of m.n) call(p, "insertBefore", x, before);
   return n;
 };
-const out = (t, m) => {
+// the element `t` stands in answers React's two calls from here on
+const answer = (t) => {
   const p = up.call(t);
-  outs.set(t, m);
   // (in a boundary the methods React calls are the box's)
   if (!owns.get(t) && !outs.has(p)) {
     outs.set(p, 0);
     p.insertBefore = (n, before) => into(p, n, stead(before) || null);
     p.appendChild = (n) => into(p, n, null);
   }
+};
+const out = (t, m) => {
+  outs.set(t, m);
+  answer(t);
   drop(t);
 };
 // The nodes of a slot, now: the ones it had, and what a boundary that stands directly among them has put between
@@ -374,7 +392,7 @@ function Slot({ k }) {
     m.h = m.c = 1;
     // when it is taken away, what stands between its two comments now is what is shown the next time
     return () => {
-      m.c = 0;
+      m.c = m.r = 0;
       now(m);
     };
   }, []);
@@ -438,6 +456,7 @@ const CAUSES = {
   c: ["is a class", "Write it as a function, or wrap it in an element of the page's own, whose props can be read"],
   s: ["stands under a Suspense of the server and comes when it has settled", "Wait for its data above the Suspense, or do not read what the Suspense holds"],
   i: ["holds a server component that calls a hook or is a class, a Suspense or a context provider of the server's", "Read the element itself and not what it holds, or see what stands in it: a hook goes into a client component, a class is written as a function, data is waited for above the Suspense"],
+  k: ["is wrapped in <Kept> by the page", "Take the <Kept> away if the component is to read what it holds"],
   o: ["is the page renderer's to render (a context provider, memo, lazy, a component that threw, or props that cannot be written)", "Wrap it in an element of the page's own, whose props can be read"],
 };
 const watched = (e, why) => {

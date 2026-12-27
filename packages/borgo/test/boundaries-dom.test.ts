@@ -9,6 +9,7 @@ import * as ReactDOM from "react-dom";
 import { PageHolder, boundaryLayers, referenceTable, type BoundaryRecord } from "../src/boundaries";
 import { makeRouteBoundary } from "../src/route-boundary";
 import { OnlyIfDrawn } from "../src/only-if-drawn";
+import { Kept } from "../src/kept";
 import { scriptJson } from "../src/util";
 // @ts-ignore javascript
 import { createEngine } from "../src/ssr-string/engine.js";
@@ -1703,5 +1704,46 @@ describe("no URL the page did not send is in what a client component is handed, 
     for (const row of rows) expect(keys.map((k) => "/r/" + k)).toContain(row.split(" <- ")[0]!);
     const crossed = rows.filter((row) => !row.endsWith(row.split(" <- ")[0]!.slice(3)));
     expect(crossed.length).toBeGreaterThan(0);
+  });
+});
+
+// <Kept>: the author's word for it. Server children wrapped in it are markup the browser places and never
+// reads - nothing is written of them beside the markup, nothing is built of their nodes - whatever they hold: the
+// one way to hand a client component five thousand rows it only passes on, at the cost of the markup alone. They
+// are sent whether or not they are drawn (that is <OnlyIfDrawn>'s to change), and drawn they are whole
+describe("<Kept>: server children the browser is to place and not read", () => {
+  const rows = () => h("ul", { className: "rows" }, ["a", "b", "c"].map((k) => h("li", { key: k, className: "row" }, h("a", { href: "/r/" + k }, "open ", k))));
+  const run = async (page: () => unknown) => {
+    asElements = 1;
+    try {
+      return await load(page);
+    } finally {
+      asElements = 0;
+    }
+  };
+  test("directly in the prop: one slot, nothing written of what it holds, and the page draws it whole, also after it was hidden", async () => {
+    const { records, html } = await run(() => h("main", null, h(Gate, { allowed: true }, h(Kept, null, rows())), h(Holds, null, h(Kept, null, rows()))));
+    expect(errors).toEqual([]);
+    const script = scriptJson(records);
+    expect(script).not.toContain("/r/a");
+    expect(script).not.toContain("row");
+    expect(html.split('href="/r/a"').length - 1).toBe(2);
+    // what the component is handed is one thing that stands for the markup: no <ul> to read
+    expect(typeof held!.type).toBe("function");
+    expect(document.querySelectorAll(".holds a").length).toBe(3);
+    expect([...document.querySelectorAll(".holds a")].map((a) => a.getAttribute("href"))).toEqual(["/r/a", "/r/b", "/r/c"]);
+  });
+  test("below an element of the page: the element is read, what <Kept> holds in it is not", async () => {
+    const { records } = await run(() => h("main", null, h(Holds, null, h("section", { className: "outer", title: "t" }, h("h2", null, "head"), h(Kept, null, rows())))));
+    expect(errors).toEqual([]);
+    expect(scriptJson(records)).not.toContain("/r/a");
+    expect(held!.type).toBe("section");
+    expect((held!.props as { title?: string }).title).toBe("t");
+    expect(document.querySelectorAll("section.outer .rows a").length).toBe(3);
+  });
+  test("children that are not drawn are sent all the same, hidden: it is not <OnlyIfDrawn>", async () => {
+    const { html } = await run(() => h("main", null, h(Gate, { allowed: false }, h(Kept, null, rows()))));
+    expect(html).toContain('href="/r/a"');
+    expect(document.querySelectorAll("main > ul.rows").length).toBe(0);
   });
 });

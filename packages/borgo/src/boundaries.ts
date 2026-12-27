@@ -12,6 +12,7 @@
 //
 // Nothing here runs without the switch: build.ts and server.ts ask for it behind islandScopeBuild.
 import { BorgoError } from "./errors";
+import { Kept } from "./kept";
 import { OnlyIfDrawn } from "./only-if-drawn";
 
 // ---------------------------------------------------------------- one module
@@ -545,7 +546,8 @@ export function crossProps(props: unknown, slot: SlotFn, component = "Component"
       return 1;
     }
     const o = v as Record<string, unknown>;
-    if (o.$$typeof === ELEMENT && describe && o.type !== OnlyIfDrawn) {
+    // (<Kept>: what it holds is one slot, as where no element crosses as one - the author's word)
+    if (o.$$typeof === ELEMENT && describe && o.type !== OnlyIfDrawn && o.type !== Kept) {
       // the element itself crosses: the browser makes an element of what is written of it
       const d = describe(v, slot);
       // (React's development build asks the elements of a list for keys unless the list was written out, child by
@@ -559,7 +561,7 @@ export function crossProps(props: unknown, slot: SlotFn, component = "Component"
       return 2;
     }
     if (o.$$typeof === ELEMENT) {
-      const [k, element] = o.type === OnlyIfDrawn ? slot((o.props as { children?: unknown } | null)?.children, true) : slot(v);
+      const [k, element] = o.type === OnlyIfDrawn ? slot((o.props as { children?: unknown } | null)?.children, true) : o.type === Kept ? slot((o.props as { children?: unknown } | null)?.children) : slot(v);
       slots.push([k, ...keys]);
       // in a list its place is kept (0); under a key nothing is written
       out.w = 0;
@@ -952,7 +954,8 @@ export function describer(table: WeakMap<object, BoundaryRef>, React: DescriberR
   // One slot: markup the browser places and does not read. What stands for an element - a server component that
   // is the renderer's to render - has that element's key and no other, on both sides: [2, k] where it has none, [2, k, key]
   // (`cause`, written only where the server was asked why - development: "<name>|<letter>", the letter h: it
-  // calls a hook; c: it is a class; s: it stands under a Suspense and is waited for there; o: any other)
+  // calls a hook; c: it is a class; s: it stands under a Suspense and is waited for there; k: the page wrapped
+  // it in <Kept>; o: any other)
   const opaque = (v: unknown, slot: SlotFn, given: unknown = v, cause = "o"): Described => {
     const [k, element] = slot(given);
     const of = v as { $$typeof?: unknown; key?: unknown; type?: unknown } | null;
@@ -1205,7 +1208,7 @@ export function describer(table: WeakMap<object, BoundaryRef>, React: DescriberR
       if (typeof type === "string" || type === FRAGMENT) {
         const below = expand(o.props.children, calls, under);
         if (below !== o.props.children) made = h(type as string, { ...o.props, ...keyed, children: below });
-      } else if (typeof type === "function" && type !== OnlyIfDrawn && calls < MAX_CALLS && !table.has(type) && !(type.prototype && (type.prototype as { isReactComponent?: unknown }).isReactComponent)) {
+      } else if (typeof type === "function" && type !== OnlyIfDrawn && type !== Kept && calls < MAX_CALLS && !table.has(type) && !(type.prototype && (type.prototype as { isReactComponent?: unknown }).isReactComponent)) {
         const out = call(type as (props: unknown) => unknown, o.props, o, !under);
         if (waited) {
           const p = waited;
@@ -1388,6 +1391,8 @@ export function describer(table: WeakMap<object, BoundaryRef>, React: DescriberR
       }
       return { w, l: h(type, { ...inner.local, ...keyed }) };
     }
+    // <Kept>, among the children at any level: what it holds is kept, and nothing of it is called or written here
+    if (type === Kept) return opaque(v, slot, o.props.children, "k");
     if (typeof type === "function" && type !== OnlyIfDrawn && calls < MAX_CALLS && !(type.prototype && (type.prototype as { isReactComponent?: unknown }).isReactComponent)) {
       const out = call(type as (props: unknown) => unknown, o.props, o, !under);
       // (thrown outside the call: what the call itself throws is the component's own, and is told apart there)

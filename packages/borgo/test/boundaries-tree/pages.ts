@@ -3,6 +3,7 @@
 // the components log is compared between plain React and borgo, in a browser (e2e/boundaries-tree.e2e.ts).
 // @ts-nocheck
 import { Component, Fragment, Suspense, StrictMode, createElement as h, useId } from "react";
+import { Kept } from "../../src/kept";
 import { grammar } from "./grammar";
 import { FormGone, PassShell, PageFailed, Redraw, KlassPeek, LateWays, SlowPeek, FormBtn, FormCard, FormIn, Kinds, LateDump, LateRead, Around, Framed, LateDraw, Theme, Again, PeekLate, Census, CloneDeep, Deep, MapDeep, Inject, Peek, Pick, Tab, Tabs, Twice, Wrap, Toggle, Btn, Bomb, Catch, ClickCard, Counter, Deferred, Driver, Hider, IdBox, Popper, Probe, Provider, StoreView, StrictShell, Sus, T, Themed, Wait, effects, ids, release, snap } from "./client";
 
@@ -1214,3 +1215,33 @@ scenarios.push({
     log("themes: s=" + document.querySelector("[data-v=s]").textContent + " c=" + document.querySelector("[data-v=c]").textContent);
   },
 });
+// <Kept>, the author's word: what it holds is markup the browser places and does not read. Compared with a plain
+// React page in which one component stands where the kept children stand - which is what the docs say the
+// client component is handed. Drawn, hidden, drawn again, an element put before, turned around; a client
+// component inside answers; below an element of the page the element is read and its inside is not
+const keptRows = () => ["a", "b", "c"].map((k) => h("li", { key: k, className: "row" }, h("a", { href: "/r/" + k }, "open ", k)));
+scenarios.push(
+  {
+    id: "kept-optout",
+    title: "<Kept>: server children the page says are markup - counted as one, drawn whole, hidden and drawn again, turned around, with a client component inside",
+    Server: () => h("main", null, h(Around, null, h(Kept, { key: "k" }, h("ul", { className: "rows" }, keptRows()), h(Counter, { name: "in" })), h("p", { key: "p" }, "beside")), h(Census, null, h(Kept, null, h("b", null, "one"), h("i", null, "two")), h("section", { title: "read" }, h(Kept, null, h("u", null, "inside"))))),
+    Page: () => h("main", null, h(Around, null, h(Stands, { key: "k" }, h("ul", { className: "rows" }, keptRows()), h(Counter, { name: "in" })), h("p", { key: "p" }, "beside")), h(Census, null, h(Stands, null, h("b", null, "one"), h("i", null, "two")), h("section", { title: "read" }, h(Stands, null, h("u", null, "inside"))))),
+    async run({ click, drive, log }) {
+      const order = () => [...document.querySelectorAll("[data-v=around] > *")].map((e) => e.localName + ":" + e.textContent).join(" ") + " links=" + [...document.querySelectorAll("[data-v=around] a")].map((a) => a.getAttribute("href")).join(",");
+      log("first: " + order());
+      for (const step of ["turned", "extra", "shown", "shown", "turned"]) {
+        await click("." + step);
+        log(step + ": " + order() + " [" + snap() + "]");
+      }
+    },
+  },
+  {
+    id: "time-shell-5000-kept",
+    title: "a client component that only passes on five thousand rows a server component wrote, the rows in <Kept> (timed)",
+    Server: () => h("main", null, h(PassShell, null, h(Kept, null, h("ul", null, Array.from({ length: 5000 }, (_, i) => h("li", { key: "r" + i, className: "row" }, h("b", null, i), " row ", h("i", null, "of five thousand"))))))),
+    Page: () => h("main", null, h(PassShell, null, h(Stands, null, h("ul", null, Array.from({ length: 5000 }, (_, i) => h("li", { key: "r" + i, className: "row" }, h("b", null, i), " row ", h("i", null, "of five thousand"))))))),
+    async run({ log }) {
+      log("rows: " + document.querySelectorAll("li.row").length);
+    },
+  },
+);

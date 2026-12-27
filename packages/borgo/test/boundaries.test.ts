@@ -634,6 +634,10 @@ describe("a build without the switch", () => {
     const exports = (await Bun.file(join(root, "package.json")).json()).exports as Record<string, string>;
     expect(exports["./only-if-drawn"]).toBe("./src/only-if-drawn.ts");
     expect(Object.keys(await import("../src/only-if-drawn"))).toEqual(["OnlyIfDrawn"]);
+    // ...and <Kept> is borgo-framework/kept, a module of its own the same way
+    expect(/from "\.\/kept"/.test(index)).toBe(false);
+    expect(exports["./kept"]).toBe("./src/kept.ts");
+    expect(Object.keys(await import("../src/kept"))).toEqual(["Kept"]);
   });
 });
 
