@@ -642,9 +642,48 @@ test("children wrapped in <OnlyIfDrawn> are not rendered and not sent unless the
   expect(sameNodes(drawn.before)).toBe(true);
 });
 
-test("<OnlyIfDrawn> anywhere but directly in a prop of a client component is an error, not children sent in silence", () => {
+// (security review, note 51, O-1: beside a sibling and in a list the guard was BORGO_E4152 once a list was described
+// as one - it had worked while each child of a list crossed on its own. It guards wherever it stands among the
+// children that are described: what it holds is a kept slot that is drawn where the component draws it, or not sent)
+const HookedHolder = ({ children }: { children?: unknown }) => h("section", { "data-id": React.useId() }, children as never);
+test("<OnlyIfDrawn> beside a sibling, in a keyed list, in a Fragment, inside an element and under a server component among the children guards what it holds", async () => {
+  const guard = (key?: string) => h(OnlyIfDrawn, key ? { key } : null, h(AdminSecrets), h("em", null, "more"));
+  const places: Record<string, () => unknown> = {
+    "beside a sibling": () => [guard("g"), h("p", { key: "p" }, "beside")],
+    "after a sibling": () => [h("p", { key: "p" }, "beside"), guard("g")],
+    "in a keyed list": () => ["a", "b"].map((k) => (k === "b" ? guard(k) : h("p", { key: k }, k))),
+    "in a Fragment": () => h(React.Fragment, null, guard(), h("p", null, "beside")),
+    "in an element": () => h("div", { className: "holds" }, guard(), h("p", null, "beside")),
+    "under a server component whose markup is kept": () => h(HookedHolder, null, guard(), h("p", null, "beside")),
+    "under a server component in a list": () => [h("p", { key: "p" }, "beside"), h(HookedHolder, { key: "h" }, h("span", null, guard()))],
+    "in an element in a list": () => [h("p", { key: "p" }, "beside"), h("div", { key: "d" }, h("span", null, guard()))],
+  };
+  for (const [name, children] of Object.entries(places)) {
+    secretsRan = 0;
+    const Page = (allowed: boolean) => () => h("main", null, h(Gate, { allowed }, children() as never), h(Like, { start: 1 }));
+    const { html, records } = await load(Page(false));
+    expect(secretsRan, name).toBe(0);
+    expect(html, name).not.toContain("sk_live");
+    expect(scriptJson(records), name).not.toContain("sk_live");
+    expect(errors, name).toEqual([]);
+    await click(document.querySelector(".unlock"));
+    expect(document.querySelector(".gate .secret"), name).toBeNull();
+    const like = document.querySelector("[data-like]")!;
+    await click(like);
+    expect(like.textContent, name).toBe("likes 2");
+    expect(errors, name).toEqual([]);
+    // drawn on the server: there, once, and the page hydrates on the server's nodes
+    const drawn = await load(Page(true));
+    expect(secretsRan, name).toBe(1);
+    expect(drawn.html, name).toContain('<pre class="secret">API_KEY=sk_live_123</pre><em>more</em>');
+    expect(errors, name).toEqual([]);
+    expect(sameNodes(drawn.before), name).toBe(true);
+  }
+});
+
+test("<OnlyIfDrawn> that stands among no client component's children is an error, not children sent in silence", () => {
   for (const page of [
-    () => h("main", null, h(Gate, { allowed: false }, h("div", null, h(OnlyIfDrawn, null, h(AdminSecrets))))),
+    () => h("main", null, h(HookedHolder, null, h(OnlyIfDrawn, null, h(AdminSecrets)))),
     () => h("main", null, h(OnlyIfDrawn, null, h(AdminSecrets))),
   ]) {
     let thrown: unknown;

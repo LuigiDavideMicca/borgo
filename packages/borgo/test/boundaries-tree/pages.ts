@@ -5,7 +5,8 @@
 import { Component, Fragment, Suspense, StrictMode, createElement as h, useId } from "react";
 import { Kept } from "../../src/kept";
 import { grammar } from "./grammar";
-import { Bare, FormGone, PassShell, PageFailed, Redraw, KlassPeek, LateWays, SlowPeek, FormBtn, FormCard, FormIn, Kinds, LateDump, LateRead, Around, Framed, LateDraw, Theme, Again, PeekLate, Census, CloneDeep, Deep, MapDeep, Inject, Peek, Pick, Tab, Tabs, Twice, Wrap, Toggle, Btn, Bomb, Catch, ClickCard, Counter, Deferred, Driver, Hider, IdBox, Popper, Probe, Provider, StoreView, StrictShell, Sus, T, Themed, Wait, effects, ids, release, snap } from "./client";
+import { OnlyIfDrawn as GUARD } from "../../src/only-if-drawn";
+import { Bare, GateBox, FormGone, PassShell, PageFailed, Redraw, KlassPeek, LateWays, SlowPeek, FormBtn, FormCard, FormIn, Kinds, LateDump, LateRead, Around, Framed, LateDraw, Theme, Again, PeekLate, Census, CloneDeep, Deep, MapDeep, Inject, Peek, Pick, Tab, Tabs, Twice, Wrap, Toggle, Btn, Bomb, Catch, ClickCard, Counter, Deferred, Driver, Hider, IdBox, Popper, Probe, Provider, StoreView, StrictShell, Sus, T, Themed, Wait, effects, ids, release, snap } from "./client";
 
 const two = (kind, slow) => () => h("main", null, h("p", null, h(Counter, { name: "A" })), h("p", null, h(Counter, { name: "B", slow })), h(Driver, { kind, targets: ["A", "B"] }));
 
@@ -1417,4 +1418,32 @@ for (const [name, raw] of Object.entries({ closer: "<div>x</div><!--~/-->", clos
       log("later: " + document.querySelector(".card-later i[data-v]").textContent);
     },
   });
+}
+
+// <OnlyIfDrawn> WHEREVER IT STANDS AMONG THE CHILDREN of a client component - beside a sibling, in a keyed list, in
+// a Fragment, in an element, under a server component: where the component draws its children the page is what
+// React draws, and where it does not, what the guard holds is in no part of the document (the spec reads it)
+const GuardSecret = () => h("pre", { className: "secret" }, "API_KEY=sk_live_123");
+const guardOf = (key) => h(GUARD, key ? { key } : null, h(GuardSecret), h("em", null, "more"));
+const GUARD_PLACES = {
+  sibling: () => [guardOf("g"), h("p", { key: "p" }, "beside")],
+  list: () => ["a", "b", "c"].map((k) => (k === "b" ? guardOf(k) : h("p", { key: k }, k))),
+  fragment: () => h(Fragment, null, guardOf(), h("p", null, "beside")),
+  element: () => h("div", { className: "holds" }, guardOf(), h("p", null, "beside")),
+  hooked: () => h(WithId, null, guardOf(), h("p", null, "beside")),
+  deep: () => [h("p", { key: "p" }, "beside"), h("div", { key: "d" }, h("span", null, guardOf()))],
+};
+for (const [place, make] of Object.entries(GUARD_PLACES)) {
+  for (const open of [true, false]) {
+    scenarios.push({
+      id: `guard-${place}-${open ? "drawn" : "undrawn"}`,
+      title: `<OnlyIfDrawn> ${place} among the children of a client component that ${open ? "draws" : "does not draw"} them`,
+      Page: () => h("main", null, h(GateBox, { open }, make()), h(ClickCard, { name: "later" })),
+      async run({ click, log }) {
+        log("secret in the page: " + document.querySelectorAll(".secret").length + ", beside: " + [...document.querySelectorAll(".gatebox p")].map((e) => e.textContent).join(","));
+        await click(".card-later");
+        log("later: " + document.querySelector(".card-later i[data-v]").textContent);
+      },
+    });
+  }
 }

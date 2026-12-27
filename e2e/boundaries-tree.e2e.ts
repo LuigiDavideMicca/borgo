@@ -52,7 +52,7 @@ async function visit(page: Page, id: string, r: "react" | "borgo", env: string, 
 }
 
 test("the comparison pages were read", () => {
-  expect(PAGES.length).toBe(259);
+  expect(PAGES.length).toBe(271);
 });
 
 // The ids themselves, printed: what the server wrote on the element and what useId gave in the browser, for a
@@ -160,6 +160,12 @@ for (const [env, via] of [["production", "engine"], ["development", "engine"], [
           expect(react.said.some((line) => line.includes(`In HTML, %s cannot be a ${how} of <%s>.`) && line.includes(`${tag} ${under}`)), `React says ${tag} cannot be a ${how} of <${under}>`).toBe(true);
         }
         borgo.said = react.said = [];
+      }
+      // (<OnlyIfDrawn> among children that were not drawn: what it holds is nowhere in the document)
+      if (/^guard-.*-undrawn$/.test(one.id)) {
+        const sent = await (await fetch(`${base}/page?page=${encodeURIComponent(one.id)}&r=borgo&env=${env}&via=${via}`)).text();
+        expect(sent).toContain("gatebox");
+        expect(sent).not.toContain("sk_live");
       }
       expect(borgo.log, "what was logged after the page was hydrated").toEqual(react.log);
       if (one.id === "error-uncaught") {

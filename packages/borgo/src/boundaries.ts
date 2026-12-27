@@ -719,6 +719,8 @@ export function boundaryLayers(
     // the HTML is whole, and where it is not - an end tag too many, something left open - the HTML in an attribute
     // and nothing in the element, so that it closes and takes in nothing of the page (nesting.ts)
     raw: (type: string, props: Record<string, unknown>): Record<string, unknown> => rawProps(type, props, raws, token),
+    // is it the guard: what it holds is rendered only where a client component draws it
+    guard: (type: unknown): boolean => type === OnlyIfDrawn,
     // is it a client component of the page
     has: (type: unknown): boolean => type !== null && (typeof type === "function" || typeof type === "object") && table.has(type),
     // a client component of the page's table: recorded with what crosses, and rendered with what the browser
@@ -967,8 +969,8 @@ export function describer(table: WeakMap<object, BoundaryRef>, React: DescriberR
   // (`cause`, written only where the server was asked why - development: "<name>|<letter>", the letter h: it
   // calls a hook; c: it is a class; s: it stands under a Suspense and is waited for there; k: the page wrapped
   // it in <Kept>; o: any other)
-  const opaque = (v: unknown, slot: SlotFn, given: unknown = v, cause = "o"): Described => {
-    const [k, element] = slot(given);
+  const opaque = (v: unknown, slot: SlotFn, given: unknown = v, cause = "o", guarded?: boolean): Described => {
+    const [k, element] = guarded ? slot(given, true) : slot(given);
     const of = v as { $$typeof?: unknown; key?: unknown; type?: unknown } | null;
     const stands = element as { $$typeof?: unknown; type: unknown; props: object } | null;
     if (of === null || typeof of !== "object" || of.$$typeof !== ELEMENT || stands === null || typeof stands !== "object" || stands.$$typeof !== ELEMENT) return { w: [2, k], l: element };
@@ -1410,6 +1412,9 @@ export function describer(table: WeakMap<object, BoundaryRef>, React: DescriberR
     }
     // <Kept>, among the children at any level: what it holds is kept, and nothing of it is called or written here
     if (type === Kept) return opaque(v, slot, o.props.children, "k");
+    // <OnlyIfDrawn>, among the children at any level - beside a sibling, in a list, in a Fragment, in an element:
+    // what it holds is kept too, and guarded - rendered and sent only where the component draws it on the server
+    if (type === OnlyIfDrawn) return opaque(v, slot, o.props.children, "k", true);
     if (typeof type === "function" && type !== OnlyIfDrawn && calls < MAX_CALLS && !(type.prototype && (type.prototype as { isReactComponent?: unknown }).isReactComponent)) {
       const out = call(type as (props: unknown) => unknown, o.props, o, !under);
       // (thrown outside the call: what the call itself throws is the component's own, and is told apart there)

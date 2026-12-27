@@ -1329,14 +1329,26 @@ function renderUndrawn(slots, type) {
     sent = true;
     out += "<!--~l" + sl.k + sl.t + "--><template>"; lastText = false; rowSlot = -1;
     const pIn = inSlot;
+    const pUn = inUndrawn;
     inSlot = sl.b === true ? 2 : 1;
-    try { renderNode(sl.node); } finally { inSlot = pIn; }
+    inUndrawn = true;
+    try { renderNode(sl.node); } finally { inSlot = pIn; inUndrawn = pUn; }
     out += "</template>"; lastText = false;
   }
   if (sent && req.undrawn !== null) req.undrawn(type);
 }
+// (whether what is being rendered is children a client component did not draw, on their way into a template. A
+// guard among the server children of a client component, wherever it stands in them - beside a sibling, in a
+// list, under an element or a server component - holds what is rendered where the component drew the children it
+// stands in, and neither rendered nor sent where it did not. Outside every such child it guards nothing, and the
+// framework says so: layers.bound)
+let inUndrawn = false;
 const EMPTY_PROPS = {};
 function renderComponent(node, type, props) {
+  if (inSlot && req.guard !== null && req.guard(type)) {
+    if (!inUndrawn) renderNode(props.children);
+    return;
+  }
   if (layer === 1 && req.page !== null) {
     // (the page between its layouts: a holder in the browser's tree, as a StrictMode of the server is)
     const pn = req.page(type);
@@ -2410,6 +2422,7 @@ function createRequest(options) {
     nav: !!(options && options.layers && options.layers.nav),
     plain: !!(options && options.layers && options.layers.plain),
     raw: (options && options.layers && options.layers.raw) || null,
+    guard: (options && options.layers && options.layers.guard) || null,
     layered: !!(options && options.layers),
     doc: !!(options && options.document),
     cache: null,

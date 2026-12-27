@@ -228,6 +228,12 @@ export function reactBoundaries(
   const around = (says: string, child: unknown) => h("borgo-" + layers.token, { m: says }, child);
   let slotNumber = 0;
   const At = React.createContext<Where>(APART);
+  // whether what is rendered is a server child of a client component, and whether the component drew it (1) or
+  // it is on its way into a template (2): a guard among the children - <OnlyIfDrawn> beside a sibling, in a list,
+  // under an element or a server component - holds what is rendered in the first, and neither rendered nor sent in
+  // the second. Outside every such child (0) it guards nothing, and that is said
+  const InChild = React.createContext(0);
+  const Drawn = ({ children }: { children?: unknown }) => h(InChild, { value: use(InChild) === 2 ? 2 : 1 }, children as never);
   const MAIN: Where = { r: [], a: [] };
   // an id React gave was not the one computed for its place: no place of this document is trusted
   let astray = false;
@@ -271,8 +277,8 @@ export function reactBoundaries(
     // steps are counted anew, and the ones since the root are not known: a client component's own are between)
     // (built: the browser makes elements of these children, and what stands among them is where it stands. Kept:
     // the slot's own two, as ever - boundaries.ts, BUILT OR KEPT)
-    if (s.b) return around("s" + s.k, h(At, { value: INSIDE }, rewrite(s.node, INSIDE, INSIDE)));
-    return h(React.Fragment, null, mark("s" + s.k + token), h(At, { value: APART }, rewrite(s.node, APART, APART)), mark("/" + token));
+    if (s.b) return around("s" + s.k, h(Drawn, null, h(At, { value: INSIDE }, rewrite(s.node, INSIDE, INSIDE))));
+    return h(React.Fragment, null, mark("s" + s.k + token), h(Drawn, null, h(At, { value: APART }, rewrite(s.node, APART, APART))), mark("/" + token));
   }
   // Whether a component is being rendered by react-dom/server right now: a hook that keeps nothing answers
   // inside a function component and throws anywhere else. A class has no hooks: a client component that is one is
@@ -376,8 +382,11 @@ export function reactBoundaries(
       };
     } else if (type === OnlyIfDrawn) {
       // (one that stood directly in a prop of a client component never comes here: crossProps took it)
-      stand = () => {
-        throw new BoundaryGuardError();
+      stand = ({ children }: { children?: unknown }) => {
+        const child = use(InChild);
+        if (!child) throw new BoundaryGuardError();
+        const w = use(At) as Where;
+        return child === 2 ? null : rewrite(children, w, w);
       };
     } else if (layers.has(type)) {
       stand = named((props: unknown) => bound(type, props), type);
@@ -545,7 +554,7 @@ export function reactBoundaries(
       let html = "";
       const apart = async (node: unknown, cs: unknown[], vs: unknown[], prefix: string) => {
         const part = swap();
-        return part.push(await render(cs.reduce((inside, context, at) => h(context, { value: vs[at] }, inside), rewrite(node, APART, APART)), prefix)) + part.end();
+        return part.push(await render(cs.reduce((inside, context, at) => h(context, { value: vs[at] }, inside), h(InChild, { value: 2 }, rewrite(node, APART, APART))), prefix)) + part.end();
       };
       for (let i = 0, j = 0; i < given.length || j < regions.length; ) {
         for (; i < given.length; i++) {
