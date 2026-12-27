@@ -10,7 +10,7 @@ import { renderToReadableStream, renderToString } from "react-dom/server";
 import { reactBoundaries } from "../../src/boundaries-react";
 import { makeRouteBoundary } from "../../src/router";
 import { PageHolder, boundaryLayers, referenceTable, type BoundaryRecord } from "../../src/boundaries";
-import { scriptJson } from "../../src/util";
+import { recordsLiteral, scriptJson } from "../../src/util";
 import { survivor } from "../../src/nesting";
 // @ts-ignore javascript
 import { createEngine } from "../../src/ssr-string/engine.js";
@@ -112,7 +112,7 @@ const server = Bun.serve({
       const part = survivor({ raws, token: () => String(records[0]), dev: env === "development" });
       html = part.push(html) + part.end();
       // (in the element a page of the app is the content of, as index.html has it)
-      body = `<div id="root">${html}</div><script>self.__b=${scriptJson(records)}</script>`;
+      body = `<div id="root">${html}</div><script>self.__b=${recordsLiteral(records)}</script>`;
     }
     const start = `<script>window.__PAGE=${JSON.stringify(scenario.id)};window.__MODE=${JSON.stringify(mode)}</script><script type="module" src="/bundle-${env}.js"></script>`;
     return new Response(`<!doctype html><html><head><meta charset="utf-8"><title>${scenario.id}</title></head><body>${body}${start}</body></html>`, { headers: { "content-type": "text/html; charset=utf-8" } });

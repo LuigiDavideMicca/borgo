@@ -457,6 +457,9 @@ export class BoundaryPropError extends BorgoError {
 // and a browser refuses a script whose literal nests too deep - Chromium at 988 levels, Firefox near 1,000
 // (measured, 27/12) - which is every client component of the page dead. 128 for the data of one prop, NEST for
 // what is written of server children around it: together under half of what a browser reads
+// (NEST counts a client component among children as one level and it is written as three: the two limits do not
+// keep the literal under what a browser reads. What does is util.ts, recordsLiteral, which measures what was
+// written and hands a deep one to JSON.parse)
 const MAX_DEPTH = 128;
 const NEST = 300;
 // how many server components may call one another before the renderer is left the rest

@@ -109,3 +109,26 @@ test("a key of 100,000 digits and a letter is walked in the time of any other ke
   for (let i = 0; i < 20; i++) next("1".repeat(N) + "x");
   expect(performance.now() - t).toBeLessThan(BUDGET_MS);
 });
+
+// The records in the page's script: a literal as far as a browser reads one, a text for JSON.parse past that
+test("records that nest deeper than a browser reads in a script are written as a text JSON.parse reads, and say the same", async () => {
+  const { recordsLiteral, literalDepth, LITERAL_DEPTH } = await import("../src/util");
+  const nested = (n: number) => { let v: unknown = { end: 'a "quoted" </script><!-- [[[ {{{ \\ \u2028 text' }; for (let i = 0; i < n; i++) v = i % 2 ? [v] : { in: v }; return v; };
+  expect(literalDepth('["[[[{{{\\"[[",{"a":[1,[2]]}]')).toBe(4);
+  const shallow = ["tok", [0, nested(LITERAL_DEPTH - 4)]];
+  expect(recordsLiteral(shallow).startsWith('["tok"')).toBe(true);
+  for (const depth of [LITERAL_DEPTH, 1_024, 5_000]) {
+    const records = ["tok", [0, nested(depth)]];
+    const text = recordsLiteral(records, (t) => t.replaceAll("quoted", "redacted"));
+    expect(text.startsWith('JSON.parse("')).toBe(true);
+    // (nothing nests in the script, nothing in it ends the script or begins a comment, and it is the records)
+    expect(literalDepth(text)).toBe(0);
+    expect(text).not.toMatch(/<|\u2028/);
+    expect(JSON.stringify((0, eval)(text))).toBe(JSON.stringify(records).replaceAll("quoted", "redacted"));
+  }
+  // (and the measuring is no cost to speak of: 2 MB of records)
+  const big = JSON.stringify(Array.from({ length: 20_000 }, (_, i) => ["li", "k" + i, { href: "/r/" + i, title: 'a "b" c' }, [9]]));
+  const t = performance.now();
+  literalDepth(big);
+  expect(performance.now() - t).toBeLessThan(BUDGET_MS);
+});
