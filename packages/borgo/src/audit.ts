@@ -113,12 +113,15 @@ export type AuditEnv = {
   which: (cmd: string) => string | null;
   // run in the app's root, with an environment of allowed names and the ones
   // pinned; null when it could not be started
-  exec: (cmd: string[], timeoutMs: number, pinned?: Record<string, string>, pass?: readonly string[]) => { code: number; out: string } | null;
+  // err: what the program wrote on its error stream, where it was kept
+  exec: (cmd: string[], timeoutMs: number, pinned?: Record<string, string>, pass?: readonly string[]) => { code: number; out: string; err?: string } | null;
   today: () => string;
   // whether a path of the app is a link, which is not followed out of it
   isLink?: (path: string) => boolean;
   // the names of the files of one folder of the app, and not of the ones below it
   listDir?: (dir: string) => string[];
+  // the paths this reader was asked for and did not read, because they lead out of the folder
+  outside?: () => string[];
   // the salt of a new acceptance, 32 hex: random where this is not given
   salt?: () => string;
   // the links met under a folder when it was listed, or the folder itself when it is one: not followed, and to be said
@@ -166,7 +169,16 @@ export function decodeText(bytes: Uint8Array): string {
 }
 
 export const realAuditEnv = (root: string = process.cwd()): AuditEnv => {
-  const inside = (path: string) => (isAbsolute(path) ? path : containedPath(root, path));
+  // Every read of this reader goes through here. A path of the app is one that is still inside the app's
+  // real folder once its links are followed (containedPath): one that a link, a junction or a ".." takes
+  // elsewhere is not read, and is kept to be said. An absolute path is only ever the one --env was given
+  const escaped = new Set<string>();
+  const inside = (path: string) => {
+    if (isAbsolute(path)) return path;
+    const full = containedPath(root, path);
+    if (full === null) escaped.add(path.replaceAll("\\", "/"));
+    return full;
+  };
   // git is started only in a work tree found by reading, and then with every
   // setting that names a program off and an environment of allowed names
   const linksSeen = new Map<string, string[]>();
@@ -288,13 +300,14 @@ export const realAuditEnv = (root: string = process.cwd()): AuditEnv => {
       const program = programOutside(root, cmd[0]!);
       if (program === null) return null;
       try {
-        const proc = Bun.spawnSync({ cmd: [program, ...cmd.slice(1)], cwd: root, stdout: "pipe", stderr: "ignore", timeout: timeoutMs, maxBuffer: 32 * 1024 * 1024, env: allowedEnv(root, pass, pinned) });
-        return { code: proc.exitCode ?? 1, out: proc.stdout.toString() };
+        const proc = Bun.spawnSync({ cmd: [program, ...cmd.slice(1)], cwd: root, stdout: "pipe", stderr: "pipe", timeout: timeoutMs, maxBuffer: 32 * 1024 * 1024, env: allowedEnv(root, pass, pinned) });
+        return { code: proc.exitCode ?? 1, out: proc.stdout.toString(), err: proc.stderr.toString().slice(0, 8000) };
       } catch {
         return null;
       }
     },
     today: () => new Date().toISOString().slice(0, 10),
+    outside: () => [...escaped],
     isLink: (path) => {
       if (isAbsolute(path) || path.split(/[\\/]/).includes("..")) return false;
       try {
@@ -1117,19 +1130,19 @@ export function encodedForms(value: string): { form: string; text: string }[] {
 const DB_URL = /\b(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|rediss?|amqps?|mssql|sqlserver):\/\/([^\s:@/"'\x60]+):([^\s@/"'\x60]+)@[^\s"'\x60/?]+/i;
 const TOKEN_SHAPES: [string, RegExp, ((m: RegExpExecArray) => boolean)?][] = [
   ["an AWS secret access key", /aws_?secret_?access_?key["']?\s*[=:]\s*["']?[A-Za-z0-9/+]{40}(?![A-Za-z0-9/+=])/i],
-  ["a Google API key", /(?<![A-Za-z0-9_-])AIza[0-9A-Za-z_-]{35}(?![A-Za-z0-9_-])/],
+  ["a Google API key", /(?<![A-Za-z0-9_-])AIza[0-9A-Za-z_-]{30,}/],
   ["a GitLab token", /(?<![A-Za-z0-9_-])gl(?:pat|dt|rt|cbt|ptt|soat)-[A-Za-z0-9_-]{20,}/],
   ["a Slack webhook address", /https:\/\/hooks\.slack\.com\/services\/T[A-Za-z0-9]+\/B[A-Za-z0-9]+\/[A-Za-z0-9]{20,}/],
-  ["a Stripe webhook secret", /(?<![A-Za-z0-9_])whsec_[A-Za-z0-9]{32,}/],
-  ["an npm token", /(?<![A-Za-z0-9_])npm_[A-Za-z0-9]{36}(?![A-Za-z0-9])/],
+  ["a Stripe webhook secret", /(?<![A-Za-z0-9_])whsec_[A-Za-z0-9]{24,}/],
+  ["an npm token", /(?<![A-Za-z0-9_])npm_[A-Za-z0-9]{30,}/],
   ["a SendGrid key", /(?<![A-Za-z0-9_])SG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-])/],
   ["an sk- API key", /(?<![A-Za-z0-9_-])sk-(?:[a-z]+-)?(?:[a-z0-9]+-)?([A-Za-z0-9_-]{40,})/, (m) => classes(m[1]!.replace(/[-_]/g, "")) >= 3],
   ["a JSON web token", /(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{16,}/],
   ["a database address with its password", DB_URL, (m) => m[2]!.length >= 8 && m[2] !== m[1] && !/[$<>{}*%]/.test(m[2]!) && !isPlaceholder(m[2]!)],
   ["a Docker access token", /(?<![A-Za-z0-9_])dckr_pat_[A-Za-z0-9_-]{27,}/],
-  ["a DigitalOcean token", /(?<![A-Za-z0-9_])do[pors]_v1_[a-f0-9]{64}(?![a-f0-9])/],
+  ["a DigitalOcean token", /(?<![A-Za-z0-9_])do[pors]_v1_[A-Za-z0-9]{40,}/],
   ["an age secret key", /AGE-SECRET-KEY-1[QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L]{50,}/],
-  ["a Telegram bot token", /(?<![0-9])\d{8,10}:AA[A-Za-z0-9_-]{33}(?![A-Za-z0-9_-])/],
+  ["a Telegram bot token", /(?<![0-9A-Za-z])\d{6,10}:([A-Za-z0-9_-]{30,45})(?![A-Za-z0-9_-])/, (m) => classes(m[1]!.replace(/[-_]/g, "")) >= 3],
   ["an Azure storage account key", /AccountKey=[A-Za-z0-9+/]{86,88}={0,2}/],
 ];
 
@@ -1585,6 +1598,20 @@ export const GO_PINNED: Record<string, string> = {
 const GO_PASSED = ["GOPATH", "GOROOT", "GOMODCACHE", "GOCACHE", "GOBIN"];
 const TRUST_FLAG = "--deps-trust-config";
 
+// What a tool wrote on its error stream when it did not do its work, as a
+// sentence of the report: its lines that say something, the folder's own path
+// taken out, as text a terminal may be shown
+function toolSaid(env: AuditEnv, err: string | undefined): string {
+  if (!err) return "";
+  let text = err
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line && !/^(For details on|There are errors with|note:)/.test(line))
+    .join("; ");
+  for (const root of new Set([env.root + sep, env.root.replaceAll("\\", "/") + "/", env.root.replaceAll("/", "\\") + "\\", env.root])) text = text.replaceAll(root, "");
+  return text ? `. It said: ${safe(text, 300)}` : "";
+}
+
 function depChecks(env: AuditEnv, notChecked: NotChecked[], options: AuditOptions): Finding[] {
   const out: Finding[] = [];
   const npm = "npm dependencies (bun audit)";
@@ -1609,7 +1636,7 @@ function depChecks(env: AuditEnv, notChecked: NotChecked[], options: AuditOption
     // bun audit: 0 with {} when it found nothing, 1 with the advisories by package. Anything else is not an answer
     const entries = advisories ? Object.values(advisories) : [];
     const read = answer !== null && advisories !== null && entries.every((e) => Array.isArray(e) && e.every((a) => dict(a) !== null)) && (answer.code === 0 ? entries.length === 0 : answer.code === 1 && entries.length > 0);
-    if (!read || !advisories) notChecked.push({ group: "deps", what: npm, why: `bun audit ${answer === null ? "could not be started" : `ended with ${answer.code} and no answer this reads`}: run it by hand - it needs the registry, and a bun that has the command` });
+    if (!read || !advisories) notChecked.push({ group: "deps", what: npm, why: `bun audit ${answer === null ? "could not be started" : `ended with ${answer.code} and no answer this reads`}${toolSaid(env, answer?.err)}: run it by hand - it needs the registry, and a bun that has the command` });
     else {
       for (const [name, entries] of Object.entries(advisories)) {
         for (const raw of list(entries).slice(0, 50)) {
@@ -1635,7 +1662,7 @@ function depChecks(env: AuditEnv, notChecked: NotChecked[], options: AuditOption
   // first; a run that could not load the code or reach the lists ends otherwise
   const config = dict(messages.find((m) => m && m.config !== undefined)?.config);
   if (answer === null || answer.code !== 0 || !config || typeof config.protocol_version !== "string" || !messages.some((m) => m && m.SBOM !== undefined)) {
-    notChecked.push({ group: "deps", what: go, why: `govulncheck ${answer === null ? "could not be started" : `ended with ${answer.code} and no answer this reads`}: run govulncheck ./... by hand. It is started with go's settings pinned (GOTOOLCHAIN=local, GOFLAGS=-mod=readonly, GOWORK=off, CGO_ENABLED=0, the public proxy and list): an app that needs a newer go than the one installed, a vendor folder, a workspace or a private proxy is not checked here` });
+    notChecked.push({ group: "deps", what: go, why: `govulncheck ${answer === null ? "could not be started" : `ended with ${answer.code} and no answer this reads`}${toolSaid(env, answer?.err)}: run govulncheck ./... by hand. It is started with go's settings pinned (GOTOOLCHAIN=local, GOFLAGS=-mod=readonly, GOWORK=off, CGO_ENABLED=0, the public proxy and list): an app that needs a newer go than the one installed, a vendor folder, a workspace or a private proxy is not checked here` });
     return out;
   }
   const summaries = new Map<string, string>();
@@ -1723,6 +1750,11 @@ export async function runAudit(env: AuditEnv, options: AuditOptions = {}): Promi
     if (options.deps) findings.push(...depChecks(env, notChecked, options));
     else notChecked.push({ group: "deps", what: "known vulnerabilities of the dependencies", why: "not checked: run with --deps, which asks bun audit and govulncheck - and they ask the network" });
   }
+  const out = env.outside?.() ?? [];
+  if (out.length) {
+    const group = AUDIT_GROUPS.find((g) => g === "secrets" && wanted(g)) ?? AUDIT_GROUPS.find(wanted) ?? "secrets";
+    notChecked.push({ group, what: `${out.length} ${out.length === 1 ? "path that leads" : "paths that lead"} out of the audited folder: ${out.slice(0, 8).map((path) => safe(path, 120)).join(", ")}${out.length > 8 ? ` and ${out.length - 8} more` : ""}`, why: "not read: a link, a junction or a name with .. takes it to a place that is not the folder's, and what is there is not this app's to be read" });
+  }
   // the worst first; within a severity, the order found
   const sorted = findings.map((f, i) => ({ f, i })).sort((a, b) => SEVERITIES.indexOf(a.f.severity) - SEVERITIES.indexOf(b.f.severity) || a.i - b.i);
   return { findings: sorted.map(({ f }) => f), notChecked };
@@ -1762,7 +1794,10 @@ export const AUDIT_FILE = "borgo-audit.json";
 // something merge by keeping both entries - no line of the file is shared but
 // the version. 2 had one salt for the file, and is still read.
 export const AUDIT_FILE_VERSION = 3;
-type AcceptedEntry = { reason: string; date: string; salt: string; pins: string[] };
+// count: how many findings of this id in this file the acceptance covered. A
+// pin holds one byte of a secret, so a second secret has the pin of the first
+// one time in 256: the count is what a finding more cannot pass under
+type AcceptedEntry = { reason: string; date: string; salt: string; count?: number; pins: string[] };
 export type Accepted = { entries: Map<string, AcceptedEntry> };
 const SALT = /^[0-9a-f]{32}$/;
 
@@ -1797,10 +1832,12 @@ function readAccepted(env: AuditEnv): Accepted {
     const pins = entry && Object.hasOwn(entry, "pins") && Array.isArray(entry.pins) ? entry.pins : null;
     // an acceptance says why and of what, or it is not one
     const salt = entry && Object.hasOwn(entry, "salt") && typeof entry.salt === "string" && SALT.test(entry.salt) ? entry.salt : fileSalt;
-    if (!entry || salt === null || !Object.hasOwn(entry, "reason") || typeof entry.reason !== "string" || entry.reason.trim() === "" || !pins || !pins.every((p) => typeof p === "string" && /^[0-9a-f]{16}$/.test(p)) || pins.length > 1000) {
+    const counted = entry !== null && Object.hasOwn(entry, "count");
+    const count = counted && typeof entry.count === "number" && Number.isInteger(entry.count) && entry.count >= 1 && entry.count <= 1000 ? entry.count : null;
+    if (!entry || salt === null || (counted && count === null) || !Object.hasOwn(entry, "reason") || typeof entry.reason !== "string" || entry.reason.trim() === "" || !pins || !pins.every((p) => typeof p === "string" && /^[0-9a-f]{16}$/.test(p)) || pins.length > 1000) {
       throw refusal("BORGO_E5003", `${AUDIT_FILE}: the acceptance of ${safe(key, 120)} cannot be read: ${shape}`);
     }
-    entries.set(key, { reason: terminalSafe(entry.reason, 300), date: Object.hasOwn(entry, "date") && typeof entry.date === "string" ? safe(entry.date, 20) : "", salt, pins: pins as string[] });
+    entries.set(key, { reason: terminalSafe(entry.reason, 300), date: Object.hasOwn(entry, "date") && typeof entry.date === "string" ? safe(entry.date, 20) : "", salt, ...(count === null ? {} : { count }), pins: pins as string[] });
   }
   return { entries };
 }
@@ -1809,10 +1846,23 @@ export function auditReport(findings: readonly Finding[], notChecked: readonly N
   // the user and password of an address are not for a report: scheme://***@host
   const scrub = (text: string) => text.replace(/([A-Za-z][A-Za-z0-9+.-]*:\/\/)[^\s/@"'\x60]*@/g, "$1***@");
   const shown = (f: Finding): Finding => ({ ...f, message: scrub(f.message), fix: scrub(f.fix) });
+  // of each key: how many findings there are, and how many of them no pin of its acceptance is of
+  const found = new Map<string, number>();
+  const unpinned = new Map<string, number>();
+  for (const f of findings) {
+    const key = findingKey(f);
+    found.set(key, (found.get(key) ?? 0) + 1);
+    const entry = accepted?.entries.get(key);
+    if (entry && !entry.pins.includes(pinOf(f, entry.salt))) unpinned.set(key, (unpinned.get(key) ?? 0) + 1);
+  }
   const marked = findings.map((original): Finding => {
     const f = shown(original);
     const entry = accepted?.entries.get(findingKey(f));
     if (!entry) return f;
+    const now = found.get(findingKey(f)) ?? 0;
+    // more of them than were accepted, and the pins do not single out the new ones: one is new, and
+    // which one a pin of one byte cannot say - so none of them is accepted
+    if (entry.count !== undefined && now > entry.count && (unpinned.get(findingKey(f)) ?? 0) < now - entry.count) return { ...f, changed: true, message: `${f.message} - an acceptance is written for ${findingKey(f)}, of fewer findings: ${entry.count} was accepted and ${now} are found, so one is new` };
     if (entry.pins.includes(pinOf(original, entry.salt))) return { ...f, accepted: { reason: entry.reason, date: entry.date } };
     return { ...f, changed: true, message: `${f.message} - an acceptance is written for ${findingKey(f)}, and it is of something else: this is new, or what was accepted changed` };
   });
@@ -1961,9 +2011,9 @@ export async function auditCommand(argv: readonly string[], cwd: string = proces
         // every finding with this id in this file, as it is now: the pins say which
         const found = findings.filter((f) => findingKey(f) === key);
         const held = accepted.entries.get(key);
-        if (held && found.every((f) => held.pins.includes(pinOf(f, held.salt)))) continue;
+        if (held && held.count !== undefined && found.length <= held.count && found.every((f) => held.pins.includes(pinOf(f, held.salt)))) continue;
         const salt = env.salt?.() ?? randomBytes(16).toString("hex");
-        accepted.entries.set(key, { reason, date: env.today(), salt, pins: [...new Set(found.map((f) => pinOf(f, salt)))].sort() });
+        accepted.entries.set(key, { reason, date: env.today(), salt, count: found.length, pins: [...new Set(found.map((f) => pinOf(f, salt)))].sort() });
       }
       const path = containedPath(env.root, AUDIT_FILE);
       if (path === null) throw refusal("BORGO_E5003", `${AUDIT_FILE} is a link that leads outside the app, and nothing is written through it`);

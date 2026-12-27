@@ -8,6 +8,7 @@ import {
   AUDIT_GROUPS,
   AUDIT_REPORT_VERSION,
   auditCommand,
+  auditReport,
   auditCsp,
   encodedForms,
   expandReferences,
@@ -25,11 +26,10 @@ import { version as BORGO_VERSION } from "../src/colors";
 import { unknownArg } from "../src/deploy";
 import { FLOORS } from "../src/doctor";
 import { CSP_DEFAULT } from "../src/util";
+import { tempParent } from "./audit-temp";
 
-const dirs: string[] = [];
-afterAll(() => {
-  for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
-});
+const TEMP = tempParent("audit");
+afterAll(() => TEMP.remove());
 
 // The secrets of the fixture are put together here, so that no file of this
 // repository holds a line that reads as one
@@ -47,8 +47,7 @@ const SECRETS = {
 type Fixture = { root: string; tracked: string[]; ignored: string[] };
 
 function app(files: Record<string, string>, tracked: string[], ignored: string[] = []): Fixture {
-  const root = mkdtempSync(join(tmpdir(), "borgo-audit-"));
-  dirs.push(root);
+  const root = TEMP.dir();
   for (const [file, text] of Object.entries(files)) {
     mkdirSync(dirname(join(root, file)), { recursive: true });
     writeFileSync(join(root, file), text);
@@ -330,7 +329,7 @@ describe("accepting a finding", () => {
     const written = JSON.parse(readFileSync(join(fixture.root, AUDIT_FILE), "utf8"));
     expect(written).toEqual({
       version: 3,
-      accepted: { "config/csrf-off@.env.production": { reason: "an api for machines only, no cookie", date: "2026-12-27", salt: expect.stringMatching(/^[0-9a-f]{32}$/), pins: [expect.stringMatching(/^[0-9a-f]{16}$/)] } },
+      accepted: { "config/csrf-off@.env.production": { reason: "an api for machines only, no cookie", date: "2026-12-27", salt: expect.stringMatching(/^[0-9a-f]{32}$/), count: 1, pins: [expect.stringMatching(/^[0-9a-f]{16}$/)] } },
     });
     const report = JSON.parse(accept.out) as AuditReport;
     expect(report.ok).toBe(true);
@@ -820,6 +819,42 @@ describe("an acceptance is of what was found", () => {
     expect([written.version, written.salt]).toEqual([3, undefined]);
   });
 
+  test("an acceptance holds how many findings it covered: one more in the file reopens it, whatever its pin", async () => {
+    const one = "gh" + "p_" + "c".repeat(36);
+    const two = "gh" + "p_" + "e".repeat(36);
+    const fixture = small({ "notes.txt": `old, revoked: ${one}\nnew: ${two}\n` }, ["package.json", "notes.txt"]);
+    const fixed = { salt: () => SALT };
+    expect((await command(fixture, ["--accept", "secrets/token-in-file@notes.txt", "--reason", "revoked"], fixed)).code).toBe(0);
+    const entry = JSON.parse(fileOf(fixture)).accepted["secrets/token-in-file@notes.txt"];
+    expect([entry.count, entry.pins.length]).toEqual([2, 2]);
+    // the case a second secret is in one time in 256, made by hand: one finding was accepted,
+    // and the pin of the second is one the acceptance already holds
+    writeFileSync(join(fixture.root, AUDIT_FILE), fileOf(fixture).replace('"count":2', '"count":1'));
+    const later = await command(fixture, ["--json"], fixed);
+    const report = JSON.parse(later.out) as AuditReport;
+    expect([later.code, report.findings.map((f) => (f.accepted ? "accepted" : f.changed ? "changed" : "open"))]).toEqual([1, ["changed", "changed"]]);
+    expect(report.findings[0]!.message).toContain("1 was accepted and 2 are found");
+    // accepted again it covers two; one of them taken away is still accepted
+    expect((await command(fixture, ["--accept", "secrets/token-in-file@notes.txt", "--reason", "both revoked"], fixed)).code).toBe(0);
+    expect(JSON.parse(fileOf(fixture)).accepted["secrets/token-in-file@notes.txt"].count).toBe(2);
+    expect((await command(fixture, [], fixed)).code).toBe(0);
+    writeFileSync(join(fixture.root, "notes.txt"), `old, revoked: ${one}\n`);
+    expect((await command(fixture, [], fixed)).code).toBe(0);
+    // a count that is no count is not read as none
+    writeFileSync(join(fixture.root, AUDIT_FILE), fileOf(fixture).replace('"count":2', '"count":"many"'));
+    expect((await command(fixture, [], fixed)).code).toBe(2);
+  });
+
+  test("an acceptance written before the count was kept is read as it was", async () => {
+    const one = "gh" + "p_" + "d".repeat(36);
+    const fixture = small({ "notes.txt": `old, revoked: ${one}\n` }, ["package.json", "notes.txt"]);
+    const fixed = { salt: () => SALT };
+    expect((await command(fixture, ["--accept", "secrets/token-in-file@notes.txt", "--reason", "revoked"], fixed)).code).toBe(0);
+    writeFileSync(join(fixture.root, AUDIT_FILE), fileOf(fixture).replace(/"count":1,?/, ""));
+    expect(fileOf(fixture)).not.toContain("count");
+    expect((await command(fixture, [], fixed)).code).toBe(0);
+  });
+
   test("a secret that is replaced is a new finding, and the file holds nothing of either", async () => {
     const fixture = small({ ".env.production": `SESSION_SECRET=${SECRETS.weakSession}\n` });
     const fixed = { salt: () => SALT };
@@ -836,7 +871,7 @@ describe("an acceptance is of what was found", () => {
       }
       // the keys of the file, and no other
       expect(Object.keys(JSON.parse(text)).sort()).toEqual(["accepted", "version"]);
-      expect(Object.keys(JSON.parse(text).accepted["config/session-secret-weak@.env.production"]).sort()).toEqual(["date", "pins", "reason", "salt"]);
+      expect(Object.keys(JSON.parse(text).accepted["config/session-secret-weak@.env.production"]).sort()).toEqual(["count", "date", "pins", "reason", "salt"]);
     }
   });
 
@@ -923,7 +958,7 @@ describe("--deps, on what the tools really answer", () => {
   const bunReal = readFileSync(join(fixtures, "bun-audit.json"), "utf8");
   const goReal = readFileSync(join(fixtures, "govulncheck.json"), "utf8");
   const fixture = small({ "go.mod": `module a\n\ngo ${FLOORS.go}\n` });
-  const run = (bun: { code: number; out: string } | null, go: { code: number; out: string } | null) =>
+  const run = (bun: { code: number; out: string; err?: string } | null, go: { code: number; out: string; err?: string } | null) =>
     ids(fixture, { which: (cmd) => cmd, exec: (cmd) => (cmd[0] === "bun" ? bun : go) }, { deps: true, only: ["deps"] }).then(async (r) => ({ ...r, notChecked: (await runAudit(envOf(fixture, { which: (cmd) => cmd, exec: (cmd) => (cmd[0] === "bun" ? bun : go) }), { deps: true, only: ["deps"] })).notChecked }));
 
   test("the captured answers hold nothing of the machine they were captured on", () => {
@@ -962,6 +997,31 @@ describe("--deps, on what the tools really answer", () => {
     }
     const clean = await run({ code: 0, out: "{}\n" }, { code: 0, out: goReal.slice(0, goReal.indexOf('"finding"') - 4) });
     expect([clean.findings.length, clean.notChecked]).toEqual([0, []]);
+  });
+
+  test("a tool that could not do its work says why on its error stream: the sentence is in the report, and the answer is never a clean one", async () => {
+    // what govulncheck 1.10 and bun 1.5 really wrote, each on a throwaway module made for it
+    const config = '{\n  "config": {\n    "protocol_version": "v1.0.0",\n    "scanner_name": "govulncheck",\n    "scanner_version": "v1.10.0",\n    "db": "https://vuln.go.dev",\n    "db_last_modified": "2026-12-16T21:59:06Z",\n    "go_version": "go1.27.4",\n    "scan_level": "symbol",\n    "scan_mode": "source"\n  }\n}\n';
+    const here = fixture.root;
+    const cases: [string, number, string, string][] = [
+      ["a go.mod that asks a newer go", 1, "govulncheck: loading packages: err: exit status 1: stderr: go: go.mod requires go >= 1.99 (running go 1.27.4; GOTOOLCHAIN=local)\n", "go.mod requires go >= 1.99 (running go 1.27.4; GOTOOLCHAIN=local)"],
+      ["the same, had it ended with 0", 0, "govulncheck: loading packages: err: exit status 1: stderr: go: go.mod requires go >= 1.99 (running go 1.27.4; GOTOOLCHAIN=local)\n", "go.mod requires go >= 1.99"],
+      ["no Go file", 2, "govulncheck: no packages matched the provided patterns\n", "no packages matched the provided patterns"],
+      ["code that does not build", 1, `govulncheck: loading packages: \nThere are errors with the provided package patterns:\n\n${here}\\main.go:2:15: undefined: undefined_thing\n\nFor details on package patterns, see https://pkg.go.dev/cmd/go#hdr-Package_lists_and_patterns.\n`, "main.go:2:15: undefined: undefined_thing"],
+      ["a module that cannot be fetched", 1, `govulncheck: loading packages: \nThere are errors with the provided package patterns:\n\nmain.go:2:8: module lookup disabled by GOPROXY=off\n${here}\\main.go:2:8: could not import golang.org/x/text/language (invalid package name: "")\n`, "module lookup disabled by GOPROXY=off"],
+    ];
+    for (const [name, code, err, sentence] of cases) {
+      const r = await run({ code: 0, out: "{}\n" }, { code, out: config, err });
+      const why = r.notChecked.filter((n) => n.what === "Go modules (govulncheck)").map((n) => n.why).join("");
+      expect([name, r.findings.length, why.includes(sentence), why.includes(here)]).toEqual([name, 0, true, false]);
+    }
+    const bun = await run({ code: 1, out: "", err: "error: missing lockfile, nothing to audit\nnote: run 'bun install' first\n" }, { code: 0, out: goReal });
+    expect(bun.notChecked.filter((n) => n.what === "npm dependencies (bun audit)").map((n) => n.why).join("")).toContain("missing lockfile, nothing to audit");
+    // what a tool says is shown as text of a terminal, and an address in it without its user and password
+    const odd = await run({ code: 1, out: "", err: "error: \x1b[31mGET https://user:hunter2hunter2@registry.example.com/x\x1b[0m failed\n" }, { code: 0, out: goReal });
+    const said = JSON.stringify(auditReport(odd.findings, odd.notChecked, "high"));
+    expect(said).not.toContain("hunter2");
+    expect(said).not.toContain("\\u001b");
   });
 
   test("the command says what --deps sends before it runs them, and the usage says it too", async () => {

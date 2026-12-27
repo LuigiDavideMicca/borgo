@@ -38,7 +38,7 @@ Everything is a file under the app's root, read as text, through an injectable `
 
 **The threat model.** Audit is written for one's own app, and the first version said "it runs no code of the app". A review showed three ways that was false - git reading the folder's config, the tools of `--deps` reading the folder's registry settings with the caller's whole environment, and bun itself loading the folder's `bunfig.toml` and `.env` before borgo starts. "Look at a project before running it" is the obvious second use of a command with this name, so the rule is now: **the audited folder chooses no program, no host and no variable of the caller's**, wherever the CLI can make that true, and the one place it cannot - bun's own loading, when the command is started inside the folder - is said in the output and avoided by `borgo audit <path>` from another folder.
 
-One module holds it, `child-env.ts`: `gitWorkTree` (is this a repository audit will start git in), `hardenedGit` (the one way audit starts git), `allowedEnv` (the environment of every child: an allow list, never `process.env`) and `withoutAppEnv` (for `deploy push`, which works in the developer's own repository and keeps their settings: only the `GIT_*` names the app's `.env` gave this process are left out).
+One module holds it, `child-env.ts`: `gitWorkTree` (is this a repository audit will start git in), `hardenedGit` (the one way audit starts git), `allowedEnv` (the environment of every child: an allow list, never `process.env`) and `withoutAppEnv` (for `deploy push`, which works in the developer's own repository and keeps their settings: only the `GIT_*` names the app's `.env` gave this process are left out). bun has merged the `.env` into the process before borgo's first line, so the two are told apart by value: a name whose value is the very one a `.env` file of the folder writes is taken as the file's. A `GIT_SSH_COMMAND` exported in the shell wins over the file's in bun, differs from it, and is kept; one exported with exactly the value the file writes cannot be told from it and is dropped - the price of not passing the file's. Everything that is not `GIT_*` - `SSH_AUTH_SOCK`, the proxies, `HOME` - reaches deploy push's git untouched. `borgo upgrade` and its helper are not changed by this module: they are as on the release branch.
 
 What was checked about git, for the two subcommands used (git 2.54; `git help config`, `ls-files`, `check-ignore`):
 
@@ -56,7 +56,7 @@ What was checked about git, for the two subcommands used (git 2.54; `git help co
 | `.git` as a file with `gitdir:` elsewhere | git would read that place's `config` | refused unless inside the folder, or a work tree / submodule entry that names the folder back |
 | `GIT_CONFIG_COUNT`, `GIT_DIR`, `GIT_EXEC_PATH`, `GIT_SSH*`, `GIT_ASKPASS`, `GIT_EXTERNAL_DIFF`, `PAGER` | yes, from the caller's shell or the app's `.env` | none is passed: the environment is an allow list |
 
-`GIT_CONFIG_NOSYSTEM` and `GIT_CONFIG_GLOBAL` are left alone: the user's own global config is where `safe.directory` lives, and it is the user's - an fsmonitor they chose there is still switched off by the command line. The repository's `core.worktree` and `core.excludesFile` are honoured: they change which names are listed and ignored, and every file is then read through the same containment check as before.
+`GIT_CONFIG_NOSYSTEM` and `GIT_CONFIG_GLOBAL` are left alone: the user's own global config is where `safe.directory` lives, and it is the user's - an fsmonitor they chose there is still switched off by the command line. A repository git takes as another user's is refused by git itself, hardened or not (exit 128, "dubious ownership"; tested with git's own `GIT_TEST_ASSUME_DIFFERENT_OWNER`, since a folder of another owner cannot be made without an administrator), and the run then says the tracked files were not read - it is never a clean answer. The repository's `core.worktree` and `core.excludesFile` are honoured: they change which names are listed and ignored, and every file is then read through the same containment check as before.
 
 For `--deps`: `bun audit` runs no `preload` (checked on 1.5.0 with a `bunfig.toml` that names one), but reads `.npmrc`, `bunfig.toml` and the folder's `.env` for its registry - hence `registryRedirects`, which reads the same files first and keeps the tool from starting. `govulncheck` is given go's settings pinned (`GO_PINNED`); `GOTOOLCHAIN=local` was chosen because a `toolchain` line would otherwise download a go and run it. Rejected: running `bun audit` in a temporary copy of `package.json` and `bun.lock` - it would send the names of a private registry's packages to the public one, which is the opposite mistake.
 
@@ -109,7 +109,7 @@ Four severities: `high` (exposed now, or will be), `medium` (a protection off or
 `borgo audit --accept <id>[@<file>] --reason "<text>"` writes `borgo-audit.json` in the app root, a file to commit, as `borgo upgrade --confirm` writes `borgo-upgrade.json` (and through the same `containedPath`, so nothing is written through a link):
 
 ```json
-{ "version": 3, "accepted": { "config/compose-port-public@docker-compose.yml": { "reason": "no proxy: the front is the public port", "date": "2026-12-27", "salt": "<32 hex, random, this acceptance's own>", "pins": ["<16 hex>"] } } }
+{ "version": 3, "accepted": { "config/compose-port-public@docker-compose.yml": { "reason": "no proxy: the front is the public port", "date": "2026-12-27", "salt": "<32 hex, random, this acceptance's own>", "count": 1, "pins": ["<16 hex>"] } } }
 ```
 
 A finding with a file is accepted for that file only - `id@file`, never the id alone - so the acceptance of one place does not hide the next. And it is of what was found: each acceptance holds a pin per finding, `sha256(salt, id, file, evidence)` cut to 16 hex, where the evidence is text with no secret in it (the policy, the name, the image, the kind of token) and never a line number. A finding whose pin is not there is open again and says an acceptance was there. Where the evidence is a secret value, the pin takes one byte of `scrypt(value, salt)` and nothing else of it: enough to see 255 replaced secrets of 256, too little to confirm a guess - a committed file must not be an oracle for a short secret. Rejected: a full hash of the value (an offline oracle), and no binding to the value at all (a real key in place of an accepted test key would stay accepted). A reason is required. An accepted finding stays in the report, marked, and out of the exit code.
@@ -118,28 +118,30 @@ A finding with a file is accepted for that file only - `id@file`, never the id a
 
 ### Token shapes, and where each comes from
 
-| Kind | Pattern | Source |
-| --- | --- | --- |
-| AWS access key id | `AKIA` / `ASIA` + 16 upper-case alphanumerics | AWS IAM user guide, "IAM identifiers: unique identifiers" |
-| AWS secret access key | 40 base64 characters after a name `aws_secret_access_key` | AWS CLI configuration file format; the value has no prefix, so it is read only beside its name |
-| Google API key | `AIza` + 35 of `[0-9A-Za-z_-]` | Google Cloud "API keys" documentation and its secret scanning partner format |
-| GitHub tokens | `ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_` + 36; `github_pat_` + 82 | GitHub docs, "About authentication to GitHub: token formats" |
-| GitLab tokens | `glpat-` (and `gldt-`, `glrt-`, `glcbt-`, `glptt-`, `glsoat-`) + 20 or more | GitLab docs, "Token overview: token prefixes" |
-| Slack tokens | `xoxb-`, `xoxp-`, `xoxa-`, `xoxr-`, `xoxs-` | Slack API docs, "Token types" |
-| Slack webhook | `https://hooks.slack.com/services/T…/B…/…` | Slack API docs, "Sending messages using incoming webhooks" |
-| Stripe live keys | `sk_live_`, `rk_live_` | Stripe docs, "API keys" |
-| Stripe webhook secret | `whsec_` + 32 or more | Stripe docs, "Webhooks: verify signatures" |
-| npm token | `npm_` + 36 alphanumerics | npm docs, "About access tokens"; GitHub blog on the 2021 npm token format |
-| SendGrid key | `SG.` + 22 + `.` + 43 | SendGrid docs, "API keys"; the length is the one GitHub secret scanning lists |
-| `sk-` API key | `sk-`, an optional short lower-case label or two, then 40 or more of `[A-Za-z0-9_-]` with digits and both cases | the key format several API vendors publish in their authentication docs; the mixed-case rule keeps CSS class names out |
-| JSON web token | three base64url parts, the first two beginning `eyJ` | RFC 7519 with RFC 7515 compact serialization: a JSON object in base64url begins `eyJ` |
-| Private key block | `-----BEGIN … PRIVATE KEY-----` | RFC 7468; OpenSSH key format |
-| Database address with a password | `postgres://user:password@host` and the same for mysql, mariadb, mongodb(+srv), redis(s), amqp(s), mssql | each driver's connection URI documentation (libpq "Connection URIs", MongoDB "Connection strings"); kept quiet when the password is a placeholder, a reference, shorter than 8 or equal to the user |
-| Docker access token | `dckr_pat_` + 27 | Docker docs, "Personal access tokens" |
-| DigitalOcean token | `dop_v1_`, `doo_v1_`, `dor_v1_` + 64 hex | DigitalOcean docs, "API: token formats" |
-| age secret key | `AGE-SECRET-KEY-1` + 58 bech32 characters | the age specification (C2SP) |
-| Telegram bot token | 8 to 10 digits, `:AA`, 33 of `[A-Za-z0-9_-]` | Telegram Bot API docs, "Authorizing your bot" |
-| Azure storage key | `AccountKey=` + 86 base64 characters + `==` | Azure docs, "Configure connection strings" |
+| Kind | Pattern | What the vendor's page states | Page |
+| --- | --- | --- | --- |
+| AWS access key id | `AKIA` / `ASIA` + 16 upper-case alphanumerics | prefix stated; the length is the example's (the API says 16 to 128 word characters) | https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_identifiers.html |
+| AWS secret access key | 30 or more base64 characters after a name `aws_secret_access_key` | no format is published: the example has 40; read only beside its name | https://docs.aws.amazon.com/IAM/latest/UserGuide/id_credentials_access-keys.html |
+| Google API key | `AIza` + 30 or more of `[0-9A-Za-z_-]` | by the example only (39 characters); no rule is published | https://docs.cloud.google.com/docs/authentication/api-keys |
+| GitHub tokens | `ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_` + 36; `github_pat_` + 82 | prefixes stated; the lengths are not, and installation tokens (`ghs_`) are moving to a longer form that + 36 misses | https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/about-authentication-to-github |
+| GitLab tokens | `glpat-` (and `gldt-`, `glrt-`, `glcbt-`, `glptt-`, `glsoat-`) + 20 or more | prefixes stated; 20 stated for `glpat-` only. An instance may set its own prefix: not found then | https://docs.gitlab.com/security/tokens/ |
+| Slack tokens | `xoxb-`, `xoxp-`, `xoxa-`, `xoxr-`, `xoxs-` | `xoxb-` and `xoxp-` stated; the other three are of retired kinds of app and are on no current page | https://docs.slack.dev/authentication/tokens/ |
+| Slack webhook | `https://hooks.slack.com/services/T…/B…/…` | by the example | https://docs.slack.dev/messaging/sending-messages-using-incoming-webhooks/ |
+| Stripe live keys | `sk_live_`, `rk_live_` | prefixes stated; no length | https://docs.stripe.com/keys |
+| Stripe webhook secret | `whsec_` + 24 or more | prefix stated; no length | https://docs.stripe.com/webhooks |
+| npm token | `npm_` + 30 or more alphanumerics | prefix and alphabet (base62) stated; no length | https://blog.github.com/changelog/2021-09-23-npm-has-a-new-access-token-format/ |
+| SendGrid key | `SG.` + 22 + `.` + 43 | three parts and 69 characters in all stated; the 22/43 split is the one that adds up to it | https://www.twilio.com/docs/verify/email |
+| `sk-` API key | `sk-`, an optional short lower-case label or two, then 40 or more of `[A-Za-z0-9_-]` with digits and both cases | no vendor publishes it: a shape seen in use, kept as a guess and named as one; the mixed-case rule keeps CSS class names out | none |
+| JSON web token | three base64url parts, the first two beginning `eyJ` | stated (JWS compact serialization); an encrypted one, of five parts, is not found | https://www.rfc-editor.org/rfc/rfc7519.html , https://www.rfc-editor.org/rfc/rfc7515.html |
+| Private key block | `-----BEGIN … PRIVATE KEY-----` | stated for `PRIVATE KEY` and `ENCRYPTED PRIVATE KEY`; the RSA, EC and OPENSSH labels are older conventions of OpenSSL and OpenSSH | https://www.rfc-editor.org/rfc/rfc7468.html |
+| Database address with a password | `postgres://user:password@host` and the same for mysql, mariadb, mongodb(+srv), redis(s), amqp(s), mssql | the URI form of each driver; kept quiet when the password is a placeholder, a reference, shorter than 8 or equal to the user | not read again this time: libpq "Connection URIs", MongoDB "Connection strings" |
+| Docker access token | `dckr_pat_` + 27 or more | not on Docker's page of access tokens: the prefix is the one its tokens are seen with, kept as a guess | none (https://docs.docker.com/security/access-tokens/ shows no token) |
+| DigitalOcean token | `dop_v1_`, `doo_v1_`, `dor_v1_` + 40 or more alphanumerics | prefixes stated; no length or alphabet | https://www.digitalocean.com/blog/updated-api-tokens-new-management-features |
+| age secret key | `AGE-SECRET-KEY-1` + 50 or more bech32 characters | stated: 32 bytes in Bech32 under that prefix (58 characters) | https://raw.githubusercontent.com/C2SP/C2SP/main/age.md |
+| Telegram bot token | 6 to 10 digits, `:`, 30 to 45 of `[A-Za-z0-9_-]` with digits and both cases | by the example only | https://core.telegram.org/bots/api |
+| Azure storage key | `AccountKey=` + 86 to 88 base64 characters | stated: the connection string's form, and a key of 512 bits | https://learn.microsoft.com/en-us/azure/storage/common/storage-configure-connection-string |
+
+The pages were read on 27 December 2026. Where a page states a prefix and no length, the length here is a lower bound under the one the vendor's example has, so that a token of another length is still one; the two rows with no page are guesses, and are said to be.
 
 The first six of these with a prefix, and the key file names, are `deploy-secrets.ts`'s - one list for what `deploy push` refuses and what audit reports; the others are audit's own (`TOKEN_SHAPES`), so that a push is not refused on a shape that is wrong more often. Left out because they match too much: Stripe test keys, a bare 64-character hex string, a Twilio `SK` key, a Cloudflare token.
 

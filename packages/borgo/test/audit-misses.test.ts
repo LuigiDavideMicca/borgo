@@ -6,11 +6,10 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { auditCommand, auditCsp, expandReferences, realAuditEnv, type AuditReport } from "../src/audit";
 import { version as BORGO_VERSION } from "../src/colors";
+import { tempParent } from "./audit-temp";
 
-const dirs: string[] = [];
-afterAll(() => {
-  for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
-});
+const TEMP = tempParent("misses");
+afterAll(() => TEMP.remove());
 
 type Files = Record<string, string | Uint8Array>;
 const PKG = (more: Record<string, unknown> = {}, deps: Record<string, string> = {}) => JSON.stringify({ name: "x", ...more, dependencies: { "borgo-framework": `^${BORGO_VERSION}`, ...deps } });
@@ -18,8 +17,7 @@ const STRONG = "Zk9xQ2pLd1RtN3ZCeFlo" + "UGE0c0dXZVJ1SWZOMGJEeUhNY1Y4";
 const utf16 = (text: string, bom = true) => new Uint8Array(Buffer.from((bom ? "\ufeff" : "") + text, "utf16le"));
 
 async function audit(files: Files, options: { git?: boolean; argv?: string[] } = {}): Promise<{ ids: string[]; at: string[]; notChecked: string[]; text: string; code: number; root: string }> {
-  const root = mkdtempSync(join(tmpdir(), "borgo-audit-miss-"));
-  dirs.push(root);
+  const root = TEMP.dir();
   for (const [file, body] of Object.entries({ "package.json": PKG(), ...files })) {
     mkdirSync(dirname(join(root, file)), { recursive: true });
     writeFileSync(join(root, file), body);
@@ -227,6 +225,13 @@ const TOKENS: [string, string][] = [
   ["a Stripe restricted live key", "rk_live_" + "4eC39HqLyjWDarjtT1zdp7dc"],
   ["a Stripe webhook secret", "whsec_" + "abcdefghijklmnopqrstuvwxyz012345"],
   ["an npm token", "npm_" + "a1B2".repeat(9)],
+  // the lengths below are the vendors' examples, not their rule: a token of another length is one too
+  ["an npm token", "npm_" + "a1B2".repeat(11)],
+  ["a Google API key", "AIza" + "SyA1234567890abcdefghijklmnopqrstuvwxyz"],
+  ["a Stripe webhook secret", "whsec_" + "abcdefghijklmnopqrstuvwx"],
+  ["a DigitalOcean token", "dop_v1_" + "0123456789abcdefGHIJ".repeat(3)],
+  ["a Telegram bot token", "123456:ABC-DEF1234ghIkl-zyx57W2v1u123ew11".replace("ABC", "AB" + "C")],
+  ["a GitLab token", "glpat-" + "a1B2c3D4e5F6g7H8i9J0" + ".01.0a1b2c3d4"],
   ["a SendGrid key", "SG." + "a1B2c3D4e5F6g7H8i9J0kL" + "." + "a1B2".repeat(10) + "abc"],
   ["an sk- API key", "sk-proj-" + "a1B2".repeat(12)],
   ["a JSON web token", "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9" + "." + "eyJyb2xlIjoic2VydmljZV9yb2xlIn0" + "." + "c2lnbmF0dXJlc2lnbmF0dXJlc2lnbmF0dXJl"],

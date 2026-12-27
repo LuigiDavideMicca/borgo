@@ -1,23 +1,19 @@
 // What `borgo audit` starts, and with what: the audited folder must not be
 // able to choose a program, a host or a variable of the caller's.
 import { afterAll, describe, expect, test } from "bun:test";
-import { copyFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { copyFileSync, existsSync, linkSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { delimiter, dirname, join } from "node:path";
 import { auditCommand, realAuditEnv, runAudit, type AuditEnv, type AuditReport } from "../src/audit";
-import { allowedEnv, gitWorkTree, safePath, withoutAppEnv } from "../src/child-env";
+import { allowedEnv, GIT_HARDENING, gitWorkTree, NULL_DEVICE, safePath, withoutAppEnv } from "../src/child-env";
 import { version as BORGO_VERSION } from "../src/colors";
+import { sweepTemp, tempParent, TEMP_PREFIX } from "./audit-temp";
 
-const dirs: string[] = [];
-afterAll(() => {
-  for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
-});
+const TEMP = tempParent("exec");
+afterAll(() => TEMP.remove());
 
 const PKG = JSON.stringify({ name: "x", dependencies: { "borgo-framework": `^${BORGO_VERSION}` } });
 const temp = (name: string) => {
-  const dir = mkdtempSync(join(tmpdir(), `borgo-audit-${name}-`));
-  dirs.push(dir);
-  return dir;
+  return TEMP.dir(name);
 };
 const write = (root: string, files: Record<string, string>) => {
   for (const [file, text] of Object.entries(files)) {
@@ -35,10 +31,10 @@ const git = (cwd: string, ...args: string[]) => {
 const marker = (log: string) => `echo EXECUTED >> '${log.replaceAll("\\", "/")}' #`;
 const hostileConfig = (log: string, more = "") => `[core]\n\trepositoryformatversion = 0\n\tbare = false\n${more}\tfsmonitor = "${marker(log)}"\n\tpager = "${marker(log)}"\n\thooksPath = hooks\n[alias]\n\tls-files = "!${marker(log)}"\n`;
 // a script run by a bun started in the folder, which loads the folder's .env as it does for every borgo command
-const inFolder = (root: string, script: string): unknown => {
+const inFolder = (root: string, script: string, more: Record<string, string> = {}): unknown => {
   const file = join(temp("script"), "run.ts");
   writeFileSync(file, script);
-  const r = Bun.spawnSync({ cmd: [process.execPath, file], cwd: root, stdout: "pipe", stderr: "pipe" });
+  const r = Bun.spawnSync({ cmd: [process.execPath, file], cwd: root, stdout: "pipe", stderr: "pipe", env: { ...process.env, ...more } });
   if (r.exitCode !== 0) throw new Error(r.stderr.toString());
   return JSON.parse(r.stdout.toString());
 };
@@ -227,6 +223,109 @@ describe("deploy push, in the developer's own repository", () => {
     expect(inFolder(root, `import { readTree } from ${JSON.stringify(join(import.meta.dir, "../src/deploy-push"))}; console.log(JSON.stringify([process.env.GIT_CONFIG_COUNT, readTree(process.cwd()).files.map((f) => f.path).sort()]))`)).toEqual(["1", [".gitignore", "a.txt", "package.json"]]);
     expect(existsSync(log)).toBe(false);
   }, 30_000);
+});
+
+describe("deploy push, and the ssh command of the developer", () => {
+  const script = `import { withoutAppEnv } from ${JSON.stringify(join(import.meta.dir, "../src/child-env"))}; const e = withoutAppEnv(process.cwd(), /^GIT_/i); console.log(JSON.stringify([process.env.GIT_SSH_COMMAND ?? null, e.GIT_SSH_COMMAND ?? null, e.SSH_AUTH_SOCK ?? null, e.HTTPS_PROXY ?? null]))`;
+  const app = (name: string) => {
+    const root = temp(name);
+    write(root, { "package.json": PKG, ".env": 'GIT_SSH_COMMAND="ssh -i /app/planted"\n' });
+    return root;
+  };
+
+  test("GIT_SSH_COMMAND exported in the shell reaches git, with the agent's socket and the proxy; the same name from the app's .env alone does not", () => {
+    // the shell's value wins in bun over the .env's, so the two differ and the shell's is kept
+    expect(inFolder(app("ssh-user"), script, { GIT_SSH_COMMAND: "ssh -i ~/.ssh/work", SSH_AUTH_SOCK: "/tmp/agent.sock", HTTPS_PROXY: "http://proxy.example.com:3128" })).toEqual(["ssh -i ~/.ssh/work", "ssh -i ~/.ssh/work", "/tmp/agent.sock", "http://proxy.example.com:3128"]);
+    const bare = { ...process.env };
+    delete bare.GIT_SSH_COMMAND;
+    const file = join(temp("script"), "run.ts");
+    writeFileSync(file, script);
+    const r = Bun.spawnSync({ cmd: [process.execPath, file], cwd: app("ssh-app"), stdout: "pipe", stderr: "pipe", env: bare });
+    expect((JSON.parse(r.stdout.toString()) as unknown[]).slice(0, 2)).toEqual(["ssh -i /app/planted", null]);
+  }, 30_000);
+
+  test("a value the developer exports that is the very one the .env writes cannot be told from it, and is dropped", () => {
+    expect((inFolder(app("ssh-same"), script, { GIT_SSH_COMMAND: "ssh -i /app/planted" }) as unknown[]).slice(0, 2)).toEqual(["ssh -i /app/planted", null]);
+  }, 30_000);
+});
+
+describe("the repository of another owner", () => {
+  test("git refuses it, and the hardened git with it: the run says git did not answer, and is not a clean one", async () => {
+    const root = temp("owner");
+    write(root, { "package.json": PKG, ".env": "A=1\n" });
+    git(root, "init", "-q", ".");
+    git(root, "add", "-A");
+    // the user's own repository is listed, whatever their global configuration
+    expect(realAuditEnv(root).git.tracked()?.sort()).toEqual([".env", "package.json"]);
+    // git's own switch for its tests: the folder is taken as another user's. No safe.directory of this user's reaches it
+    const other = { ...process.env, GIT_TEST_ASSUME_DIFFERENT_OWNER: "1", GIT_CONFIG_GLOBAL: NULL_DEVICE, GIT_CONFIG_NOSYSTEM: "1" };
+    const refused = Bun.spawnSync({ cmd: ["git", ...GIT_HARDENING, "ls-files", "-z"], cwd: root, stdout: "pipe", stderr: "pipe", env: other });
+    expect(refused.exitCode).toBe(128);
+    expect(refused.stderr.toString()).toContain("dubious ownership");
+    // and what audit does with a git that answers so
+    const real = realAuditEnv(root);
+    const r = await run(root, ["--json", "--only", "secrets"], root, { ...real, git: { ...real.git, tracked: () => null, ignored: () => null } });
+    const report = JSON.parse(r.out) as AuditReport;
+    expect(report.notChecked.filter((n) => !n.standing).map((n) => n.what)).toContain("the files git tracks");
+    expect(report.findings.map((f) => f.id)).not.toContain("secrets/env-tracked");
+  }, 30_000);
+});
+
+describe("a path that leads out of the audited folder", () => {
+  const token = "gh" + "p_" + "Q7w8".repeat(9);
+
+  test("a tracked file reached through a link of a folder, a link of a file and a name with .. are never read, and are named", async () => {
+    const outside = temp("out");
+    write(outside, { "assets/leak.txt": `k=${token}\n`, "file.txt": `k=${token}\n`, "prod.env": `API_KEY=${token}\n` });
+    const root = temp("in");
+    write(root, { "package.json": PKG, "public/robots.txt": "x\n", "ok.txt": `k=${token}\n` });
+    if (process.platform === "win32") expect(Bun.spawnSync({ cmd: ["cmd", "/c", "mklink", "/J", join(root, "public", "assets"), join(outside, "assets")], stdout: "ignore" }).exitCode).toBe(0);
+    else symlinkSync(join(outside, "assets"), join(root, "public", "assets"), "dir");
+    const listed = ["package.json", "ok.txt", "public/assets/leak.txt", "../" + outside.split(/[\\/]/).pop() + "/file.txt", "public/../../x.txt"];
+    try {
+      symlinkSync(join(outside, "file.txt"), join(root, "linked.txt"), "file");
+      listed.push("linked.txt");
+    } catch {
+      console.log("a link to a file needs a privilege this user does not have: that case is not run");
+    }
+    const read: string[] = [];
+    const real = realAuditEnv(root);
+    try {
+      const env: AuditEnv = { ...real, git: { tracked: () => listed, ignored: () => [] } };
+      const r = await run(root, ["--json", "--only", "secrets"], root, env);
+      const report = JSON.parse(r.out) as AuditReport;
+      // the one inside is found: the reader works; none of the others is
+      expect(report.findings.filter((f) => f.id === "secrets/token-in-file").map((f) => f.file)).toEqual(["ok.txt"]);
+      const said = report.notChecked.filter((n) => /out of the audited folder/.test(`${n.what} ${n.why}`)).map((n) => n.what).join("\n");
+      expect(said).toContain("public/assets/leak.txt");
+      expect(said).toContain("/file.txt");
+      expect(said).toContain("public/../../x.txt");
+      expect(r.out).not.toContain(token);
+      // the reader itself, asked directly
+      for (const path of ["public/assets/leak.txt", "../x", "public/../../x.txt"]) expect([path, real.readFile(path), real.readBytes(path, 100), real.exists(path)]).toEqual([path, null, null, false]);
+      expect(real.outside!().sort()).toEqual(expect.arrayContaining(["../x", "public/assets/leak.txt"]));
+    } finally {
+      if (process.platform === "win32") Bun.spawnSync({ cmd: ["cmd", "/c", "rmdir", join(root, "public", "assets")] });
+      else rmSync(join(root, "public", "assets"));
+    }
+    void read;
+  }, 30_000);
+});
+
+describe("what the tests leave on the disk", () => {
+  test("a folder of a killed run, an hour old, is removed by the next run; a fresh one and a stranger's are not", () => {
+    const base = temp("sweep");
+    for (const name of [`${TEMP_PREFIX}old-1`, `${TEMP_PREFIX}new-1`, "someone-else"]) write(join(base, name), { "a/b.txt": "x" });
+    const before = new Date(Date.now() - 2 * 60 * 60 * 1000);
+    utimesSync(join(base, `${TEMP_PREFIX}old-1`), before, before);
+    utimesSync(join(base, "someone-else"), before, before);
+    expect(sweepTemp(base)).toEqual([`${TEMP_PREFIX}old-1`]);
+    expect(readdirSync(base).sort()).toEqual([`${TEMP_PREFIX}new-1`, "someone-else"].sort());
+    const made = tempParent("x", base);
+    expect(made.dir("a").startsWith(made.parent)).toBe(true);
+    made.remove();
+    expect(existsSync(made.parent)).toBe(false);
+  });
 });
 
 describe("--deps, and who is asked", () => {
