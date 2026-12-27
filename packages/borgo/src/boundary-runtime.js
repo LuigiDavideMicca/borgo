@@ -332,8 +332,14 @@ const answer = (t) => {
   // (in a boundary the methods React calls are the box's)
   if (!owns.get(t) && !outs.has(p)) {
     outs.set(p, 0);
-    p.insertBefore = (n, before) => into(p, n, stead(before) || null);
-    p.appendChild = (n) => into(p, n, null);
+    // (a <form> with a control of that name will not take a member under it - the name is the control's, and
+    // React's own call on it meets the control too. Each on its own: the other is still answered)
+    try {
+      p.insertBefore = (n, before) => into(p, n, stead(before) || null);
+    } catch {}
+    try {
+      p.appendChild = (n) => into(p, n, null);
+    } catch {}
   }
 };
 const out = (t, m) => {

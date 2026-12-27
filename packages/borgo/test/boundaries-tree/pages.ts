@@ -1377,3 +1377,25 @@ scenarios.push({
     log("counters: " + [...document.querySelectorAll("i[data-v]")].map((e) => e.getAttribute("data-v") + "=" + e.textContent).join(" "));
   },
 });
+
+// A FORM BUILT OF THE SERVER'S DESCRIPTION, WITH A KEPT CHILD, whose control is named as one of the two methods
+// React calls on it: a form answers such a name with the control, and will not take a member of its own under it.
+// Hidden and shown again, the page fell to the notice (security review, note 51, E-1)
+for (const name of ["insertBefore", "appendChild", "q"]) {
+  if (name === "appendChild") continue; // (React's own call fails on that form: on both sides the page is the notice)
+  scenarios.push({
+    id: "form-named-" + name,
+    title: `a form among server children with a kept child and a control named ${name}, hidden and shown again: the form is back, nothing thrown`,
+    Page: () => h("main", null, h(Toggle, null, h("form", { action: "/go" }, h("input", { name, defaultValue: "v" }), h(WithId, null, h("u", null, "kept in the form")), h("b", null, "in form"))), h(ClickCard, { name: "later" })),
+    async run({ click, log }) {
+      const form = () => { const f = document.querySelector("form"); return f ? [...f.querySelectorAll("*")].map((e) => e.localName + (e.getAttribute("name") ? "[" + e.getAttribute("name") + "]" : "")).join(" ") + " | " + f.textContent : "no form"; };
+      log("at first: " + form());
+      await click(".toggle");
+      log("hidden: " + form());
+      await click(".toggle");
+      log("shown again: " + form());
+      await click(".card-later");
+      log("notice: " + (document.querySelector("[data-borgo-error]") ? "yes" : "no"));
+    },
+  });
+}
