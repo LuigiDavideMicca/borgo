@@ -221,6 +221,8 @@ type flaky struct {
 	mu   sync.Mutex
 	// told each statement; an error is what the caller gets
 	before, after func(query string) error
+	// told each statement that reads, when it is set
+	asked func(query string)
 }
 
 func flakyOver(t *testing.T, b backend, db *sql.DB) (*flaky, *sql.DB) {
@@ -280,6 +282,12 @@ type flakyConn struct {
 }
 
 func (c flakyConn) QueryContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
+	c.f.mu.Lock()
+	asked := c.f.asked
+	c.f.mu.Unlock()
+	if asked != nil {
+		asked(query)
+	}
 	return c.Conn.(driver.QueryerContext).QueryContext(ctx, query, args)
 }
 

@@ -169,7 +169,43 @@ Measured on Postgres 18.7 with 1,000,000 done jobs, 20,000 ready, 100,000 waitin
 
 The first version of this table said "`borgo_jobs_waiting`, then primary keys" of the reaper's statement; the plans did not, and it is what the first review measured (F3). The second version asked for what waits for a job that ended lately, with a whole scan every thirtieth `Reap` behind it, and the second review found what falls between the two (below). What is true now is above: nothing that runs every `Poll`, every claim or every `Reap` reads a table whole; one statement does, once in thirty `Reap`s.
 
-An app that never enqueues after anything: the poll is the same statement; a claim and the end of a run each look once into an empty `borgo_job_deps`; after every `Reap` one statement reads the empty index of the waiting, one per kind the index of the due, and one the index of the finished.
+An app that never enqueues after anything sends none of the statements of this table: see the next section.
+
+### A queue that has seen no job that waits
+
+The rule was "an app that never uses this pays nothing", and an independent run measured that it paid: the test with two queues and 300 plain jobs on one SQLite file took 0.46 s before the feature and 0.54 s with it on Windows, 0.21 s and 0.27 s on Linux. Each suspect was switched off alone in a scratch build and the drain of 1,500 plain jobs by two queues on one SQLite file timed, base and variants in turn (Linux, the machine in use by others, least and median of seven to nine runs):
+
+| | least | median |
+|---|---|---|
+| before the feature | 0.81 to 0.96 s | 0.96 to 1.17 s |
+| with it, before this change | 1.12 to 1.28 s | 1.27 to 1.70 s |
+| the end of a run without `returning exists (...)`, alone | 1.13 s | 1.28 s |
+| the reaper in the loop that claims and not beside it, alone | 1.07 s | 1.21 s |
+| both | 1.00 s | 1.40 s |
+| those two, and the reaper's three statements, the statement after an empty claim and the claim's two conditions | 0.99 s | 1.02 s |
+| now | 0.81 s | 0.97 s |
+
+Two things cost in that test. The statement that ends a run returned whether another job waits for it, and on SQLite a statement that returns is slower beside other writers than one that does not, by about a tenth of a millisecond a job here. And the reaper, moved off the loop that claims, had become one more writer for the file's one lock: each meeting of two writers on SQLite is a sleep of a millisecond or more for one of them. The claim's `waiting = 0` and `not exists`, switched off, moved nothing that could be told from the noise.
+
+What is done: a queue keeps one bit, **has this process seen a job that waits for another**. It is set, for the life of the process, when the process enqueues one (before the first row is written), settles one, ends a run that one waited for, or reads that there is one; and that read - `select exists (select 1 from borgo_job_deps) or exists (select 1 from borgo_jobs where waiting = 1)`, the first row of a table and of the index of the waiting - is made once a `Reap` for as long as the bit is not set, and never after. While it is not set:
+
+| | SQLite | Postgres |
+|---|---|---|
+| each look | the poll, as in 1.7 | the same |
+| each claim | 1.x's statement with `and waiting = 0` and `and not exists (a row of borgo_job_deps)`; nothing after a claim that took no job | the same |
+| each end of a run | 1.x's statement, to the letter | 1.x's statement with `returning exists (...)`: no other statement |
+| each `Reap` | the read above; 1.x's reap per kind; 1.x's sweep with `not exists (a row of borgo_job_deps)` for the done - in the loop that claims, where 1.x ran them | the same |
+| `Start` | two reads of no row, that the column and the table are there | the same |
+
+Once it is set the queue does what the table of the section above says, the reaper beside the loop. On SQLite, then, the statement that puts a stray back to waiting is sent only after a read found one: as an `update` it took the file's lock, and visited every due job of the kind under it, to find none.
+
+**Why nothing can run early for it.** What keeps a waiting job from running is not in this bit: it is the row, `waiting = 1` and due at a time that does not come, and the claim's `not exists`, which every claim carries whatever the queue has seen. The bit decides only whether four things are done, and each of them, left undone, makes a job later and none sooner: putting a stray back to waiting (the claim refuses it meanwhile, and the look finds it due until the next `Reap`); deleting rows of `borgo_job_deps` (left a `Reap` longer, they hold their jobs back); the pass (the jobs it would let go wait for the next); and, on SQLite, the question at the end of a run.
+
+**Why the bound holds.** The one case: process P has seen none, another process enqueues D after a job P is running, P ends it with the statement that does not ask. D is then where a job is whose dependency's process died after writing `done`: waiting, with a row, the job it waits for done. P's next read, at most a `Reap` later, sees the row or the waiting job; the pass of that `Reap` lets D go; and from there P asks at every end. So D is late by one `Reap` and the time of the pass - the bound already given, by the mechanism already there - and it happens once in the life of a process, on SQLite. A stray or a waiting job that is there while the bit is not set is found the same way, one read later. The process that enqueued D loses nothing: its bit was set before it wrote. A read that fails is taken for a yes, for that `Reap`.
+
+Rejected: reading the bit's truth at every look (a statement per `Poll` is not nothing); asking in the claim, on SQLite, whether a job that waits names the one claimed (it would catch a graph enqueued whole by another process, at the price of a look per claimed job for every app, and not a job enqueued after one already running); clearing the bit when the tables empty (an app that enqueues after others does it again, and each clearing would open the late case anew).
+
+On Postgres the same drain, 600 jobs, two queues: 3.41 s before the feature and 3.49 s now (least of six; medians 3.52 and 3.67), inside what the runs differ by among themselves. The claim's statement is the one the plans above were made of, unchanged.
 
 ### The pass over the waiting jobs
 

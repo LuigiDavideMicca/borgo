@@ -79,6 +79,10 @@ type afterQueries struct {
 	dropDeps, waitedFor string
 	// the waiting jobs, a thousand at a time, and whether a settle would move each
 	settleable string
+	// whether there is a job that waits, or a row of what one waits for
+	anyWaits string
+	// sqlite's: whether rewait would find a job, read before it is sent
+	rewaitable string
 	// sqlite's: what a transaction that reads and then writes begins with
 	first string
 	// how many of n ids are jobs; what n jobs of a page wait for
@@ -101,6 +105,7 @@ func afterIn(spell func(string) string) *afterQueries {
 	// order a settle takes them: a settle that deleted those rows a moment ago
 	// is seen, the row it deleted being no row to lock, and the job is left
 	// as the settle left it
+	rewaitable := ""
 	rewait := `with s as materialized (select j.id from borgo_jobs j
 	      where j.state = 'ready' and j.waiting = 0 and j.kind = $1 and j.run_at <= now()
 	        and exists (select 1 from borgo_job_deps d where d.job_id = j.id) for update of j skip locked),
@@ -119,6 +124,10 @@ func afterIn(spell func(string) string) *afterQueries {
 		rewait = `update borgo_jobs set waiting = 1, run_at = ` + never + `, updated_at = now()
 		  where state = 'ready' and waiting = 0 and kind = $1 and run_at <= now()
 		    and exists (select 1 from borgo_job_deps d where d.job_id = borgo_jobs.id) returning id`
+		// and it takes that lock, and waits for it, to find no job: a read
+		// that takes none says first whether there is one
+		rewaitable = `select 1 from borgo_jobs where state = 'ready' and waiting = 0 and kind = $1 and run_at <= now()
+		    and exists (select 1 from borgo_job_deps d where d.job_id = borgo_jobs.id) limit 1`
 	}
 	marks := func(n int) string {
 		var b strings.Builder
@@ -171,7 +180,11 @@ func afterIn(spell func(string) string) *afterQueries {
 		                      in ('done', 'dead', 'gone') then 1 else 0 end) = 1
 		                  from borgo_job_deps d where d.job_id = w.id)
 		    from w order by w.id`),
-		rewait: spell(rewait),
+		rewait:     spell(rewait),
+		rewaitable: spell(rewaitable),
+		// the first row of each, and no more: borgo_job_deps by its key, the
+		// jobs by the index of the waiting, which holds no other
+		anyWaits: spell(`select exists (select 1 from borgo_job_deps) or exists (select 1 from borgo_jobs where waiting = 1)`),
 		first:  spell(first),
 		swept: spell(`delete from borgo_job_deps where job_id in
 		    (select id from borgo_jobs where state = 'dead' and finished_at < ` + since + `)`),
@@ -461,6 +474,9 @@ func (q *Queue) writeJob(ctx context.Context, sq *queries, tx querier, w *writin
 	after := unique(w.after)
 	insert := sq.after.enqueueID
 	if len(after) > 0 {
+		// before the first row is written: no run of this process ends without
+		// asking who waits for it once one may
+		q.waits.Store(true)
 		insert = sq.after.enqueueWaiting
 		if sq.after.first != "" {
 			if _, err := tx.ExecContext(ctx, sq.after.first); err != nil {

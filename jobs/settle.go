@@ -127,6 +127,7 @@ func settleIn(ctx context.Context, sq *queries, tx querier, id int64) (settled, 
 
 // settle is settleIn in a transaction of its own, with a deadline of its own
 func (q *Queue) settle(ctx context.Context, sq *queries, id int64) (settled, error) {
+	q.waits.Store(true)
 	ctx, cancel := context.WithTimeout(ctx, statementDeadline)
 	defer cancel()
 	tx, err := q.db.BeginTx(ctx, nil)
@@ -343,6 +344,19 @@ func (q *Queue) settleWaiting(ctx context.Context, until time.Time) {
 // rewait puts back to waiting the due jobs of a kind that still have a row
 // of what they wait for, and has them looked at
 func (q *Queue) rewait(ctx context.Context, kind string) {
+	if q.sq.after.rewaitable != "" {
+		var one int
+		err := q.db.QueryRowContext(ctx, q.sq.after.rewaitable, kind).Scan(&one)
+		if errors.Is(err, sql.ErrNoRows) {
+			return
+		}
+		if err != nil {
+			if ctx.Err() == nil {
+				q.Logf("borgo jobs: the jobs of %s made ready with what they wait for not over: %v", kind, err)
+			}
+			return
+		}
+	}
 	ids, err := q.ids(ctx, q.sq.after.rewait, kind)
 	if err != nil {
 		if ctx.Err() == nil {
