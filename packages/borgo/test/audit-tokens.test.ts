@@ -5,7 +5,7 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { auditCommand, realAuditEnv, type AuditReport } from "../src/audit";
+import { auditCommand, pemIsPublicOnly, realAuditEnv, type AuditReport } from "../src/audit";
 import { version as BORGO_VERSION } from "../src/colors";
 import { tempParent } from "./audit-temp";
 
@@ -323,5 +323,207 @@ describe("a key where a program or a note writes it", () => {
     const plain = await audit({ "a.txt": `ghp_${of(ALNUM, 36)}\n` });
     expect(plain.found.length).toBe(1);
     expect(plain.found[0]).not.toContain("checksum");
+  });
+});
+
+describe("a second pair, held out: the fourth review's thirty lines and its hundred ordinary files", () => {
+  // made here at every run from the same numbers; nothing below was issued by anybody
+  let state = 0x48e1d0ff;
+  const fair = () => {
+    state = (state + 0x6d2b79f5) | 0;
+    let x = Math.imul(state ^ (state >>> 15), 1 | state);
+    x = (x + Math.imul(x ^ (x >>> 7), 61 | x)) ^ x;
+    return ((x ^ (x >>> 14)) >>> 0) / 4294967296;
+  };
+  const A62 = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+  const UPD = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+  const B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  const URLSAFE = B64.slice(0, 62) + "_-";
+  const rnd = (n: number, alphabet = A62) => Array.from({ length: n }, () => alphabet[Math.floor(fair() * alphabet.length)]).join("");
+  const hx = (n: number) => rnd(n, "0123456789abcdef");
+  const b64 = (n: number) => Buffer.from(Array.from({ length: n }, () => Math.floor(fair() * 256))).toString("base64");
+  const uuid = () => `${hx(8)}-${hx(4)}-4${hx(3)}-a${hx(3)}-${hx(12)}`;
+  // GitHub's form: thirty characters and the CRC-32 of them on six, in base 62
+  const gh = (prefix: string, good = true) => {
+    const body = rnd(30);
+    let n = Bun.hash.crc32(body);
+    let digits = "";
+    for (; n > 0; n = Math.floor(n / 62)) digits = A62[n % 62] + digits;
+    digits = digits.padStart(6, "0");
+    const turned = digits.split("").reverse().join("");
+    return `${prefix}_${body}${good ? digits : turned === digits ? rnd(6) : turned}`;
+  };
+  const jwt = (exp: number) => `${b64json({ alg: "HS256", typ: "JWT" })}.${b64json({ sub: "svc-deploy", role: "admin", exp })}.${rnd(43)}`;
+  const pem = (kind: string, sep = "\n") => `-----BEGIN ${kind}-----${sep}${[0, 1, 2, 3, 4, 5].map(() => b64(48)).join(sep)}${sep}-----END ${kind}-----`;
+  const tg = () => `7${rnd(9, "0123456789")}:AA${rnd(33, URLSAFE)}`;
+
+  const leaks: [string, string][] = [
+    [".env.staging", `AWS_ACCESS_KEY_ID=AKIA${rnd(16, UPD)}\nAWS_SECRET_ACCESS_KEY=${rnd(40, B64)}\n`],
+    ["config/app.yaml", `stripe:\n  publishable: pk_live_${rnd(30)}\n  secret: sk_live_${rnd(50)}\n`],
+    ["config/pay.json", `{"stripe": {"restricted": "rk_live_${rnd(50)}"}}\n`],
+    ["config/settings.toml", `[github]\ntoken = "${gh("ghp")}"\n`],
+    ["src/gh.ts", `const octokit = new Octokit({ auth: "github_pat_${rnd(22)}_${rnd(59)}" });\n`],
+    ["cmd/main.go", `\tclient := slack.New("xoxb-${rnd(12, "0123456789")}-${rnd(13, "0123456789")}-${rnd(24)}")\n`],
+    ["scripts/sync.py", `GH = "${gh("gho", false)}"\nr = requests.get(url, headers={"Authorization": "token " + GH})\n`],
+    ["lib/mail.rb", `sg = SendGrid::API.new(api_key: 'SG.${rnd(22)}.${rnd(43)}')\n`],
+    ["deploy/push.sh", `curl -sS -H "Authorization: Bearer ${jwt(2145916800)}" https://api.corp-internal.net/v2/deploy\n`],
+    ["docker/Dockerfile", `FROM oven/bun:1\nARG NPM_TOKEN=npm_${rnd(36)}\nRUN bun install\n`],
+    ["docker/Dockerfile.worker", `FROM oven/bun:1\nENV TWILIO_ACCOUNT_SID AC${hx(32)}\nENV TWILIO_AUTH_TOKEN ${hx(32)}\n`],
+    [".github/workflows/deploy.yml", `jobs:\n  notify:\n    runs-on: ubuntu-latest\n    env:\n      TELEGRAM_BOT_TOKEN: ${tg()}\n    steps: []\n`],
+    ["scripts/hook.sh", `curl -X POST -d '{"text":"deployed"}' https://hooks.slack.com/services/T${rnd(10, UPD)}/B${rnd(10, UPD)}/${rnd(24)}\n`],
+    ["src/db.ts", `export const pool = new Pool({ connectionString: "postgres://svc_orders:${rnd(24)}@db-prod.internal.corp.net:5432/orders" });\n`],
+    ["src/key.ts", `export const DEPLOY_KEY = \`${pem("OPENSSH PRIVATE KEY")}\`;\n`],
+    ["config/maps.py", `GEOCODE_KEY = "AIza${rnd(35, URLSAFE)}"\n`],
+    ["terraform/main.tf", `provider "aws" {\n  access_key = "AKIA${rnd(16, UPD)}"\n  secret_key = "${rnd(40, B64)}"\n}\n`],
+    ["k8s/secret.yaml", `apiVersion: v1\nkind: Secret\nstringData:\n  password: "${rnd(18)}"\n`],
+    ["src/openai.py", `client = OpenAI(api_key="sk-proj-${rnd(48)}T3BlbkFJ${rnd(48)}")\n`],
+    ["notes/todo.md", `- prod stripe: sk_live_${rnd(50)} (rotate after launch)\n`],
+    ["config/redis.yaml", `cache:\n  url: redis://default:${rnd(22)}@redis-prod.corp.net:6379/0\n`],
+    [".npmrc", `//registry.npmjs.org/:_authToken=npm_${rnd(36)}\n`],
+    ["src/anthropic.ts", `const k = "sk-ant-api03-${rnd(93, URLSAFE)}AA";\n`],
+    ["lib/sms.rb", `client = Twilio::REST::Client.new("AC${hx(32)}", "${hx(32)}")\n`],
+    ["scripts/mail.sh", `curl -s --user "api:key-${hx(32)}" https://api.mailgun.net/v3/mg.corp.net/messages -F to=ops@corp.net\n`],
+    ["config/gitlab.yml", `gitlab:\n  token: glpat-${rnd(20)}\n`],
+    ["src/tg.go", `\tbot, err := tgbotapi.NewBotAPI("${tg()}")\n`],
+    ["ci/Jenkinsfile", `sh "docker login -u ci-bot -p dckr_pat_${rnd(27)}"\n`],
+    ["src/url.ts", `const res = await fetch("https://deploy:${rnd(20)}@artifacts.corp.net/api/v1/releases");\n`],
+    ["config/google.json", `{"type": "service_account", "project_id": "corp-prod", "private_key": "${pem("PRIVATE KEY", "\\n")}\\n", "client_email": "svc@corp-prod.iam.gserviceaccount.com"}\n`],
+  ];
+
+  const ordinary: [string, string][] = [];
+  const add = (ext: string, text: string) => ordinary.push([`src/o${String(ordinary.length).padStart(3, "0")}.${ext}`, `${text}\n`]);
+  for (let i = 0; i < 10; i++) add("yaml", `artifacts:\n  - name: app-${i}.tar.gz\n    sha256: ${hx(64)}`);
+  for (let i = 0; i < 10; i++) add("json", `{"id": "${uuid()}", "tenant": "${uuid()}", "kind": "order"}`);
+  for (let i = 0; i < 5; i++) add("yml", `steps:\n  - uses: actions/checkout@${hx(40)} # v4\n  - uses: oven-sh/setup-bun@${hx(40)}`);
+  for (let i = 0; i < 5; i++) add("txt", `${hx(40)} refs/heads/main\n${hx(40)}\trefs/tags/v1.${i}.0`);
+  for (let i = 0; i < 10; i++) add("json", `{"node_modules/pkg-${i}": {"version": "1.${i}.0", "resolved": "https://registry.npmjs.org/pkg-${i}/-/pkg-${i}-1.${i}.0.tgz", "integrity": "sha512-${b64(64)}"}}`);
+  for (let i = 0; i < 10; i++) add(i % 2 ? "css" : "html", i % 2 ? `.logo{background:url(data:image/png;base64,iVBORw0KGgo${b64(300)})}` : `<img alt="" src="data:image/png;base64,iVBORw0KGgo${b64(300)}">`);
+  for (let i = 0; i < 10; i++) {
+    add("js", `!function(e,t){"use strict";var n=${JSON.stringify(rnd(8))},r={"chunk-${hx(8)}":"${hx(20)}","vendors~main":"${hx(20)}"};e.__webpack_require__=function(o){return t[o]||(t[o]={i:o,l:!1,exports:{}}),r[n+o]};var sk_live_handler=function(a){return a.token_type+":"+a.access_token_expires_in},AKIAHelper=${i};}(window,{});`);
+  }
+  const written = [
+    "API_KEY=your-api-key-here",
+    `STRIPE_SECRET_KEY=sk_test_${rnd(24)}`,
+    `const token = "ghp_${"x".repeat(36)}"; // example`,
+    "AWS_ACCESS_KEY_ID=" + "AKIA" + "IOSFODNN7EXAMPLE" + "\nAWS_SECRET_ACCESS_KEY=" + "wJalrXUtnFEMI/K7MDENG/" + "bPxRfiCYEXAMPLEKEY",
+    "DATABASE_URL=postgres://user:password@localhost:5432/app_dev",
+    "SECRET_KEY=changeme",
+    "env:\n  GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}",
+    "password: <your-password>",
+    'curl -H "Authorization: Bearer $TOKEN" https://api.example.com/v1/me',
+    'expect(mask("sk_live_example")).toBe("sk_live_***")',
+  ];
+  written.forEach((text, i) => add(["env.example", "env.sample", "ts", "md", "md", "md", "yml", "yaml", "sh", "ts"][i]!, text));
+  for (let i = 0; i < 10; i++) {
+    add(
+      "css",
+      [
+        `.sk-spinner-wave-rect${i}{animation:sk-wave-stretch-delay 1.2s infinite ease-in-out}`,
+        `.token-${hx(6)}{color:#${hx(6)};--secret-shadow:0 0 ${i}px rgba(0,0,0,.4)}`,
+        ".md\\:hover\\:bg-gradient-to-r.from-indigo-500.via-purple-500.to-pink-500{--tw-gradient-stops:var(--tw-gradient-from),var(--tw-gradient-to)}",
+        `@font-face{font-family:Inter;src:url(/fonts/inter-${hx(16)}.woff2) format("woff2")}`,
+        `.css-${rnd(7, "abcdefghijklmnopqrstuvwxyz0123456789")}-MuiButtonBase-root-MuiButton-root{padding:${i}px}`,
+      ][i % 5]!,
+    );
+  }
+  const misc = [
+    `<meta http-equiv="Content-Security-Policy" content="script-src 'self' 'sha256-${b64(32)}' 'nonce-${b64(16)}'">`,
+    `<script src="https://cdn.jsdelivr.net/npm/lib@1/dist/lib.min.js" integrity="sha384-${b64(48)}" crossorigin="anonymous"></script>`,
+    '<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600&display=swap" rel="stylesheet">',
+    `const firebaseConfig = { apiKey: "AIza${rnd(35)}", authDomain: "corp-app.firebaseapp.com", projectId: "corp-app", messagingSenderId: "${rnd(12, "0123456789")}" };`,
+    `<script async src="https://maps.googleapis.com/maps/api/js?key=AIza${rnd(35)}&callback=initMap"></script>`,
+    `<div class="g-recaptcha" data-sitekey="6L${rnd(38)}"></div>`,
+    `const stripe = Stripe("pk_live_${rnd(40)}");`,
+    `Sentry.init({ dsn: "https://${hx(32)}@o${rnd(6, "0123456789")}.ingest.sentry.io/${rnd(7, "0123456789")}" });`,
+    `// old session, expired: ${jwt(1500000000)}`,
+    pem("PUBLIC KEY"),
+  ];
+  misc.forEach((text, i) => add(["html", "html", "html", "ts", "html", "html", "ts", "ts", "ts", "pem"][i]!, text));
+  const more = [
+    `"pkg-a@1.2.3": ["pkg-a@1.2.3", "", {}, "sha512-${b64(64)}"],`,
+    `github.com/corp/lib v1.4.2 h1:${b64(32)}\ngithub.com/corp/lib v1.4.2/go.mod h1:${b64(32)}`,
+    `[[package]]\nname = "serde"\nversion = "1.0.0"\nchecksum = "${hx(64)}"`,
+    `services:\n  web:\n    image: nginx@sha256:${hx(64)}`,
+    `ETag: "W/${hx(32)}"\nX-Request-Id: ${uuid()}`,
+    `metadata:\n  uid: ${uuid()}\n  resourceVersion: "${rnd(9, "0123456789")}"`,
+    'production:\n  secret_key_base: <%= ENV["SECRET_KEY_BASE"] %>',
+    "database:\n  password: ${DB_PASSWORD}\n  user: app",
+    "session_secret_length: 32\ntoken_ttl_seconds: 3600\npassword_min_length: 12",
+    '{"password": "Password", "token": "Token", "secret_question": "Secret question", "api_key_label": "API key"}',
+  ];
+  more.forEach((text, i) => add(["lock", "sum", "lock", "yaml", "txt", "yaml", "yml", "yaml", "yaml", "json"][i]!, text));
+
+  const secrets = (r: Awaited<ReturnType<typeof audit>>) => r.report.findings.filter((f) => f.group === "secrets");
+
+  test("the thirty lines: every file has its finding", async () => {
+    expect(leaks.length).toBe(30);
+    const r = await audit(Object.fromEntries(leaks));
+    const files = new Set(secrets(r).map((f) => f.file));
+    expect(leaks.map(([file]) => file).filter((file) => !files.has(file))).toEqual([]);
+    // and no value of one is in what is printed
+    for (const [, body] of leaks) for (const value of body.match(/[A-Za-z0-9_+/=-]{24,}/g) ?? []) expect(r.text).not.toContain(value);
+  });
+
+  test("the four the review found missed, each by its own rule", async () => {
+    const r = await audit(Object.fromEntries(leaks.filter(([file]) => ["docker/Dockerfile.worker", "lib/sms.rb", "scripts/mail.sh", "src/url.ts"].includes(file))));
+    expect(secrets(r).map((f) => `${f.id} ${f.file}:${f.line} ${f.message.replace(/^holds what reads as /, "").replace(/ is given a literal value.*/, "")}`).sort()).toEqual([
+      "secrets/named-value docker/Dockerfile.worker:3 TWILIO_AUTH_TOKEN",
+      "secrets/token-in-file docker/Dockerfile.worker:2 a Twilio account SID with its auth token",
+      "secrets/token-in-file lib/sms.rb:1 a Twilio account SID with its auth token",
+      "secrets/token-in-file scripts/mail.sh:1 a Mailgun key",
+      "secrets/token-in-file src/url.ts:1 a web address with its password",
+    ]);
+  });
+
+  test("what only looks like one of the four is no finding", async () => {
+    const r = await audit({
+      Dockerfile: "FROM oven/bun:1\nENV NODE_ENV production\nENV PATH /usr/local/bin:$PATH\nENV API_TOKEN_FILE /run/secrets/token\nENV SESSION_SECRET ${SESSION_SECRET}\nENV SECRET_KEY changeme\nENV JWT_SECRET_ALGORITHM HS256\n",
+      "a.ts": `fetch("https://user:password@proxy.corp.net:8080/x");\nfetch("https://USERNAME:PASSWORD@host.corp.net/");\nfetch(\`https://\${user}:\${pass}@host.corp.net/\`);\nfetch("https://x-access-token:$GITHUB_TOKEN@github.com/corp/repo.git");\nfetch("https://admin:admin12345@localhost:8443/");\nfetch("https://host.corp.net:8443/a@b");\nfetch("https://ci:hunter2@artifacts.corp.net/");\nSentry.init({ dsn: "https://${hx(32)}@o1.ingest.sentry.io/2" });\n`,
+      "b.sh": `# the account alone opens nothing\nSID=AC${hx(32)}\ncurl https://api.twilio.com/2010-04-01/Accounts/AC${hx(32)}/Messages.json\n`,
+      "c.css": `.cache-key-${hx(32)}{color:red}\n#key-${hx(40)}{top:0}\n.key-${hx(31)}{top:0}\n`,
+      "d.yaml": `build:\n  commit: ${hx(40)}\n  account: AC-${hx(8)}\n  digest: ${hx(32)}\n`,
+    });
+    expect(secrets(r).map((f) => `${f.id} ${f.file}:${f.line}`)).toEqual([]);
+  });
+
+  test("the hundred ordinary files: no finding of the secrets group but the key file named by its extension", async () => {
+    expect(ordinary.length).toBe(100);
+    const r = await audit(Object.fromEntries(ordinary));
+    expect(secrets(r).filter((f) => !f.file?.endsWith(".pem")).map((f) => `${f.id} ${f.file}:${f.line} ${f.message.slice(0, 60)}`)).toEqual([]);
+  });
+
+  // The loop of the tracked files does not yet ask pemIsPublicOnly: once it does, this passes as written -
+  // take the word "failing" away then
+  test.failing("a file named .pem that holds only a public key is no finding", async () => {
+    const r = await audit(Object.fromEntries(ordinary.filter(([file]) => file.endsWith(".pem"))));
+    expect(secrets(r).map((f) => f.id)).toEqual([]);
+  });
+
+  test("what the blocks of a key file say it is", () => {
+    const block = (kind: string) => pem(kind);
+    const table: [string, string, boolean][] = [
+      ["a public key", block("PUBLIC KEY"), true],
+      ["an RSA public key", block("RSA PUBLIC KEY"), true],
+      ["a certificate", block("CERTIFICATE"), true],
+      ["a chain of certificates", `${block("CERTIFICATE")}\n${block("CERTIFICATE")}\n`, true],
+      ["a certificate and its public key, with text between", `subject=CN=x\n${block("CERTIFICATE")}\n# and\r\n${block("PUBLIC KEY")}`, true],
+      ["a certificate request", block("CERTIFICATE REQUEST"), true],
+      ["a private key", block("PRIVATE KEY"), false],
+      ["an RSA private key", block("RSA PRIVATE KEY"), false],
+      ["an EC private key", block("EC PRIVATE KEY"), false],
+      ["an OpenSSH private key", block("OPENSSH PRIVATE KEY"), false],
+      ["an encrypted private key", block("ENCRYPTED PRIVATE KEY"), false],
+      ["a certificate with its private key", `${block("CERTIFICATE")}\n${block("PRIVATE KEY")}`, false],
+      ["a private key after a public one", `${block("PUBLIC KEY")}\n${block("EC PRIVATE KEY")}`, false],
+      ["a block of a kind this does not know", block("PGP PRIVATE KEY BLOCK"), false],
+      ["a header with no end", "-----BEGIN PUBLIC KEY-----\nMIIB", false],
+      ["no block at all", "just words\n", false],
+      ["nothing", "", false],
+    ];
+    for (const [name, text, expected] of table) expect([name, pemIsPublicOnly(Buffer.from(text, "latin1"))]).toEqual([name, expected]);
+    // the binary form has no header to read: it stays what its name says
+    expect(pemIsPublicOnly(new Uint8Array([0x30, 0x82, 0x01, 0x22, 0x30, 0x0d, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x00, 0xff]))).toBe(false);
+    // as much of the file as is read may end inside a block: only what is whole is believed
+    expect(pemIsPublicOnly(Buffer.from(`${block("PUBLIC KEY")}\n-----BEGIN PRIVATE KEY-----\nMIIE`, "latin1"))).toBe(false);
   });
 });

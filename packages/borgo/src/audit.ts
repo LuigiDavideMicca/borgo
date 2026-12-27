@@ -1432,6 +1432,33 @@ export function encodedForms(value: string): { form: string; text: string }[] {
 // is one that is a secret almost every time it matches.
 const DB_URL = /\b(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|rediss?|amqps?|mssql|sqlserver):\/\/([^\s:@/"'\x60]+):([^\s@/"'\x60]+)@(\[[^\]\s]*\]|[^\s"'\x60/?:]+)[^\s"'\x60/?]*/i;
 const DB_KIND = "a database address with its password";
+// the same of a web address: a user, a password written out, a host. A key alone before the @ - a Sentry DSN - is none
+const WEB_URL = /\bhttps?:\/\/([^\s:@/"'\x60]+):([^\s@/"'\x60]+)@(\[[^\]\s]*\]|[^\s"'\x60/?:]+)/i;
+const WEB_KIND = "a web address with its password";
+// ENV NAME value, the form of a Dockerfile with a space where the others have a sign
+const DOCKER_ENV = /^\s*ENV\s+([A-Za-z_][A-Za-z0-9_]*)\s+["']?([^"'\s#]+)["']?\s*$/;
+const DOCKERFILE = /(^|\/)Dockerfile[^/]*$/i;
+
+// What the blocks of a key file say it holds: true when every block is a
+// public key or a certificate, each whole, and nothing in the text names a
+// private key. No block at all - the binary form, an empty file, a block cut
+// short - is not known to be public, and the file stays what its name says
+const PUBLIC_BLOCK = /^(?:(?:RSA |EC )?PUBLIC KEY|(?:TRUSTED |X509 )?CERTIFICATE|(?:NEW )?CERTIFICATE REQUEST)$/;
+export function pemIsPublicOnly(bytes: Uint8Array): boolean {
+  const text = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.length).toString("latin1");
+  if (/PRIVATE KEY/.test(text)) return false;
+  let blocks = 0;
+  let rest = text;
+  for (let at = rest.indexOf("-----BEGIN "); at >= 0; at = rest.indexOf("-----BEGIN ")) {
+    const begin = /^-----BEGIN ([A-Z0-9 ]{1,40})-----/.exec(rest.slice(at, at + 64));
+    if (!begin || !PUBLIC_BLOCK.test(begin[1]!)) return false;
+    const end = rest.indexOf(`-----END ${begin[1]}-----`, at);
+    if (end < 0) return false;
+    blocks++;
+    rest = rest.slice(end + begin[1]!.length + 14);
+  }
+  return blocks > 0;
+}
 
 // A value written to stand for one: a run of x, a word that says so, or the
 // example a vendor's own documentation prints - which is in a thousand
@@ -1523,6 +1550,10 @@ const TOKEN_SHAPES: [string, RegExp, ShapeAlso?][] = [
   ["an age secret key", /AGE-SECRET-KEY-1[QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L]{50,}/],
   ["a Telegram bot token", /(?:(?<![0-9A-Za-z])|(?<=\/bot))\d{6,10}:([A-Za-z0-9_-]{30,45})(?![A-Za-z0-9_-])/, (m, at) => classes(m[1]!.replace(/[-_]/g, "")) >= 3 && (/telegram|bot[_-]?token|\/bot\d/.test(at.file) || /^\d{8,10}:AA[A-Za-z0-9_-]{33}$/.test(m[0]))],
   ["an Azure storage account key", /AccountKey=[A-Za-z0-9+/]{86,88}={0,2}/],
+  [WEB_KIND, WEB_URL, (m) => m[2]!.length >= 8 && m[2] !== m[1] && !/[$<>{}*%]/.test(m[2]!) && !isPlaceholder(m[2]!) && !(LOOPBACK_HOST.test(m[3]!.toLowerCase()) && (DEV_PASSWORD.test(m[2]!) || m[2]!.toLowerCase().includes(m[1]!.toLowerCase())))],
+  // the account's name opens nothing alone: it is one with the thirty-two of its token on its line or the next
+  ["a Twilio account SID with its auth token", /(?<![A-Za-z0-9])AC[0-9a-f]{32}(?![A-Za-z0-9])[^\n]*\n?[^\n]*?(?<![A-Za-z0-9])[0-9a-f]{32}(?![A-Za-z0-9])/],
+  ["a Mailgun key", /(?<![A-Za-z0-9_-])key-[0-9a-f]{32}(?![A-Za-z0-9])/, written],
 ];
 
 const EVERY_SHAPE = TOKEN_SHAPES.map(([kind, shape, also]) => [kind, new RegExp(shape.source, shape.flags.includes("g") ? shape.flags : `${shape.flags}g`), also] as const);
@@ -1540,7 +1571,7 @@ function tokenShape(bytes: Uint8Array, file?: string): { kind: string; line: num
       const start = text.lastIndexOf("\n", m.index - 1) + 1;
       const end = text.indexOf("\n", m.index);
       const line = text.slice(start, end < 0 ? text.length : end);
-      if (kind !== DB_KIND && kind !== GITHUB_ISSUED && madeUp(m[0])) continue;
+      if (kind !== DB_KIND && kind !== WEB_KIND && kind !== GITHUB_ISSUED && madeUp(m[0])) continue;
       if (also && !also(m, { before: text.slice(start, m.index), line, file: whole })) continue;
       return { kind, line: text.slice(0, m.index).split("\n").length };
     }
@@ -1765,7 +1796,7 @@ function secretChecks(env: AuditEnv, all: Source[], notChecked: NotChecked[]): F
       // a line of a minified file is not a setting
       if (lines[i]!.length > 1000) continue;
       // NAME: value or NAME=value, alone on its line - a comma or a comment may follow - or, in a script, NAME=value in front of a command
-      const set = /^\s*(?:-\s*)?(?:export\s+|ENV\s+|Environment=)?["']?([A-Za-z_][A-Za-z0-9_]*)["']?\s*[:=]\s*["']?([^"'\s#]+)["']?\s*,?\s*(?:#.*)?$/.exec(lines[i]!) ?? (/\.sh$/i.test(path) ? /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=["']?([^"'\s#]+)["']?\s+[^\s#]/.exec(lines[i]!) : null);
+      const set = /^\s*(?:-\s*)?(?:export\s+|ENV\s+|Environment=)?["']?([A-Za-z_][A-Za-z0-9_]*)["']?\s*[:=]\s*["']?([^"'\s#]+)["']?\s*,?\s*(?:#.*)?$/.exec(lines[i]!) ?? (/\.sh$/i.test(path) ? /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=["']?([^"'\s#]+)["']?\s+[^\s#]/.exec(lines[i]!) : null) ?? (DOCKERFILE.test(path) ? DOCKER_ENV.exec(lines[i]!) : null);
       const m = set === null ? null : ([set[0], set[1]!, set[2]!.replace(/,$/, "")] as const);
       // a name that ends as what describes a secret - its header, its algorithm, its endpoint - names none; a test key of Stripe opens nothing
       if (!m || !SECRET_NAME.test(m[1]) || /PUBLIC/i.test(m[1]) || NOT_A_SECRET_NAME.test(m[1]) || /^[srp]k_test_/.test(m[2]) || !literalSecret(m[2])) continue;
