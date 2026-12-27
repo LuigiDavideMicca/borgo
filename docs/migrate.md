@@ -296,10 +296,13 @@ With a `Gate`, `Up` refuses - before anything is applied, the files before it in
 Exit `0` only when all of it agrees; otherwise `1`, and the file is removed. The output says what "verified" was said of, and of what it was not:
 
 ```text
-verified /data/backups/before-0012.db: 40960 bytes, sqlite's integrity check passed; 3 tables (5 rows) and 2 migrations
+verified /data/backups/before-0012.db: 28672 bytes, sqlite's integrity check passed; 4 tables (1 rows) and 1 migrations
 compared with the source and the same: sqlite's integrity check of the file; the schema: every table, index, view and trigger as sqlite_master states it; row counts of every table; the migrations recorded, name and checksum
 not compared: row content: the rows were counted, not read (--content reads them); foreign keys, which the integrity check does not look at; user_version, application_id and the other values of the file's header
+this is one backup, at one moment: not a schedule, and not a copy kept elsewhere
 ```
+
+That is a run's output, on a small database, with the path changed.
 
 `--json` prints `path`, `verified`, `held`, `tables`, `rows`, `migrations`, `bytes`, `compared` and `notCompared`. `Backup(ctx, path, migrate.BackupOptions{Content: true})` is the same as a function.
 
