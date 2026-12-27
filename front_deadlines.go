@@ -175,9 +175,13 @@ func (p *progressWriter) progress() {
 // on, no deadline is armed and no socket option changes.
 var errEnded = errors.New("borgo: the response was written to after its handler returned")
 
-// lull is the time between two writes: on HTTP/2 no deadline stands in it
+// lull is the time between two writes: on HTTP/2 no deadline stands in it.
+// An event stream is left alone: the deadline on it is its own - borgo.SSE
+// arms ten seconds around each of its writes and the flush after them - and
+// clearing it here, after the write and before that flush, left a stream to
+// a client that stopped reading with nothing to end it
 func (p *progressWriter) lull() {
-	if p.timer && !p.taken && p.failed == nil {
+	if p.timer && !p.taken && p.failed == nil && !(p.decided && p.stream) {
 		p.rc.SetWriteDeadline(time.Time{})
 	}
 }

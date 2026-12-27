@@ -422,6 +422,8 @@ func TestAHandlerSilentForLongerThanTheWriteTimeoutLosesNothing(t *testing.T) {
 func TestAHandlerSilentForLongerThanTheWriteTimeoutOverTLS(t *testing.T) {
 	const timeout, silence = 300 * time.Millisecond, 450 * time.Millisecond
 	body := bytes.Repeat([]byte("b"), 3000)
+	name := filepath.Join(t.TempDir(), "file.bin")
+	os.WriteFile(name, bytes.Repeat([]byte("f"), 102_400), 0o600)
 	for name, h := range map[string]http.HandlerFunc{
 		"silent then returns": func(w http.ResponseWriter, r *http.Request) {
 			w.Write(body)
@@ -431,14 +433,50 @@ func TestAHandlerSilentForLongerThanTheWriteTimeoutOverTLS(t *testing.T) {
 			time.Sleep(silence)
 			w.Write(body)
 		},
+		"a file served, then silent": func(w http.ResponseWriter, r *http.Request) {
+			http.ServeFile(w, r, name)
+			time.Sleep(silence)
+		},
+		"a file copied under a limit, then silent": func(w http.ResponseWriter, r *http.Request) {
+			f, err := os.Open(name)
+			if err != nil {
+				return
+			}
+			defer f.Close()
+			w.Header().Set("Content-Type", "application/octet-stream")
+			io.CopyN(w, f, 102_400)
+			time.Sleep(silence)
+		},
 	} {
+		want := len(body)
+		if strings.Contains(name, "file") {
+			want = 102_400
+		}
 		for _, h2 := range []bool{false, true} {
-			srv := httptest.NewUnstartedServer(progressDeadlines(Middleware(h)))
+			var served http.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/warm" {
+					h(w, r)
+				}
+			})
+			// the files go to the deadline writer itself, by its ReadFrom,
+			// under the writer of the public port as borgo.Serve stacks them
+			if !strings.Contains(name, "file") {
+				served = Middleware(served)
+			}
+			srv := httptest.NewUnstartedServer(observeRequests(nil, false, observation{}, progressDeadlines(served)))
 			srv.Config.WriteTimeout = timeout
 			srv.EnableHTTP2 = h2
 			srv.StartTLS()
 			// no gzip: its writer holds a small body until the handler's end
 			srv.Client().Transport.(*http.Transport).DisableCompression = true
+			// the handshake first, on its own request: net/http bounds it by
+			// the smallest timeout of the server, the write timeout here,
+			// and a handshake slower than that on a busy machine is not
+			// what this test is about. The timed requests reuse the connection
+			if res, err := srv.Client().Get(srv.URL + "/warm"); err == nil {
+				io.Copy(io.Discard, res.Body)
+				res.Body.Close()
+			}
 			for i := 0; i < 10; i++ {
 				res, err := srv.Client().Get(srv.URL)
 				var got []byte
@@ -446,8 +484,8 @@ func TestAHandlerSilentForLongerThanTheWriteTimeoutOverTLS(t *testing.T) {
 					got, err = io.ReadAll(res.Body)
 					res.Body.Close()
 				}
-				if err != nil || len(got) != len(body) || (res.ProtoMajor == 2) != h2 {
-					t.Errorf("%s, HTTP/2 %v, run %d: %d of %d bytes, %v", name, h2, i, len(got), len(body), err)
+				if err != nil || len(got) != want || (res.ProtoMajor == 2) != h2 {
+					t.Errorf("%s, HTTP/2 %v, run %d: %d of %d bytes, %v", name, h2, i, len(got), want, err)
 					break
 				}
 			}
@@ -500,5 +538,82 @@ func TestCuttingAResponseStopsAtAWriterThatUnwrapsToItself(t *testing.T) {
 	case <-done:
 	case <-time.After(2 * time.Second):
 		t.Fatal("cutResponse is still walking a writer that unwraps to itself")
+	}
+}
+
+// An event stream over HTTP/2 to a client that stops reading: borgo.SSE
+// bounds each of its writes at sseWriteTimeout, the stream is reset there and
+// the handler's goroutine ends. The lull between two writes of a page clears
+// a deadline; it must leave the stream's own alone
+func TestAStalledEventStreamOverHTTP2IsCutAtItsOwnDeadline(t *testing.T) {
+	ended := make(chan time.Duration, 1)
+	srv := httptest.NewUnstartedServer(progressDeadlines(Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		began := time.Now()
+		defer func() { ended <- time.Since(began) }()
+		s, err := SSE(w, r)
+		if err != nil {
+			return
+		}
+		// frames smaller than HTTP/2's 4 kB buffer: each is only buffered
+		// by its write, and it is the flush after it that waits for the client
+		event := strings.Repeat("e", 1024)
+		for s.Send("tick", event) == nil {
+		}
+	}))))
+	srv.Config.WriteTimeout = time.Minute
+	srv.EnableHTTP2 = true
+	srv.StartTLS()
+	defer srv.Close()
+	res, err := srv.Client().Get(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	if res.ProtoMajor != 2 {
+		t.Fatalf("answered over %s", res.Proto)
+	}
+	// the body is never read: the windows fill and the server's write waits
+	select {
+	case took := <-ended:
+		if took < sseWriteTimeout-time.Second || took > sseWriteTimeout+4*time.Second {
+			t.Errorf("the handler ended after %v: want the stream's own %v", took.Round(100*time.Millisecond), sseWriteTimeout)
+		}
+	case <-time.After(sseWriteTimeout + 6*time.Second):
+		t.Errorf("the handler is still writing %v after the client stopped reading: nothing bounds the stream", sseWriteTimeout+6*time.Second)
+	}
+}
+
+// A goroutine the handler left behind flushes after the handler panicked:
+// the writer is closed to it then too, and net/http's flush - a nil pointer
+// after the response is over - is never reached
+func TestAFlushAfterAPanicReachesNothing(t *testing.T) {
+	late := make(chan error, 1)
+	addr := servedByNewServer(t, progressDeadlines(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write(bytes.Repeat([]byte("p"), 3000))
+		w.(http.Flusher).Flush()
+		go func() {
+			time.Sleep(100 * time.Millisecond)
+			late <- http.NewResponseController(w).Flush()
+		}()
+		panic(http.ErrAbortHandler)
+	})))
+	rawBytes(t, addr, get11)
+	select {
+	case err := <-late:
+		if err == nil {
+			t.Error("the flush after the panic was passed on")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the goroutine left behind never flushed")
+	}
+}
+
+// One byte of a frame that belongs to no stream waits no longer than a
+// write of a response does
+func TestTheHTTP2ByteTimeoutIsNoLongerThanTheWriteTimeout(t *testing.T) {
+	for write, want := range map[time.Duration]time.Duration{0: h2PingAfter, 5 * time.Second: 5 * time.Second, time.Minute: h2PingAfter} {
+		if got := h2WriteByteTimeout(write); got != want {
+			t.Errorf("a write timeout of %v gives %v, want %v", write, got, want)
+		}
 	}
 }
