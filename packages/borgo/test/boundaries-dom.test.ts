@@ -1489,3 +1489,83 @@ describe("a client component that reads a kept child is told so in development",
     expect(JSON.stringify(records)).not.toContain("hook");
   });
 });
+
+// What the page's script may hold is not without end: Chromium refuses a script whose literal nests 988 levels
+// deep (Firefox near there), and the records are one literal - a script that is refused is every client component
+// of the page dead. So what is written of server children stops well before: below 100 levels of elements a child
+// is kept - markup, drawn whole - whether the component looked that deep or a link stands that deep
+describe("server children nested deeper than a script may hold are kept from there on, and the page lives", () => {
+  const nesting = (json: string) => {
+    let depth = 0;
+    let max = 0;
+    let inString = false;
+    for (let i = 0; i < json.length; i++) {
+      const c = json[i];
+      if (inString) {
+        if (c === "\\") i++;
+        else if (c === '"') inString = false;
+      } else if (c === '"') inString = true;
+      else if (c === "[" || c === "{") max = Math.max(max, ++depth);
+      else if (c === "]" || c === "}") depth--;
+    }
+    return max;
+  };
+  const tower = (levels: number, bottom: React.ReactNode): React.ReactNode => (levels ? h("div", null, tower(levels - 1, bottom)) : bottom);
+  for (const [said, Around] of [["only drawn", Holds], ["looked into at every level", Walks]] as const)
+    test(`400 levels of elements with a link at the bottom, ${said}: the script nests less than 400 deep, and the link is in the page with its href`, async () => {
+      asElements = 1;
+      let loaded;
+      try {
+        loaded = await load(() => h("main", null, h(Around as React.FC<{ children?: React.ReactNode }>, null, tower(400, h("a", { href: "/deep", className: "bottom" }, "deep")))));
+      } finally {
+        asElements = 0;
+      }
+      expect(errors).toEqual([]);
+      expect(nesting(scriptJson(loaded.records))).toBeLessThan(400);
+      expect(document.querySelector("a.bottom")!.getAttribute("href")).toBe("/deep");
+      expect(document.querySelectorAll("main div").length).toBeGreaterThanOrEqual(400);
+    });
+});
+
+// S4-2. A text that is all an element holds was written in the element's description, whatever its length: a
+// paragraph a client component is handed stood in the page twice, once as markup and once in the script (1 MB of
+// text: 1 MB of script). A text is what a node says: past a few characters it is written once, in the markup, and
+// the browser reads it there. A short one stays where it was (the comment that marks a slot is longer than it),
+// and so does the text of an element whose node is not what was written (a textarea, a pre, a title)
+describe("a long text that is all an element holds is written once", () => {
+  const long = "A paragraph of the page, long enough that writing it twice is a waste: " + "word ".repeat(40);
+  const once = async (page: () => unknown) => {
+    asElements = 1;
+    try {
+      return await load(page);
+    } finally {
+      asElements = 0;
+    }
+  };
+  test("in the markup and not in the script, and the component reads the same text", async () => {
+    const { records, html } = await once(() => h("main", null, h(Holds, null, h("p", { className: "prose" }, long))));
+    expect(errors).toEqual([]);
+    expect(html.split("long enough that writing it twice").length - 1).toBe(1);
+    expect(scriptJson(records)).not.toContain("long enough");
+    expect(held!.type).toBe("p");
+    expect(held!.props.children).toBe(long);
+    expect(document.querySelector("p.prose")!.textContent).toBe(long);
+  });
+  test("a text and a number, long together: once, and read as a text and a number", async () => {
+    const { records } = await once(() => h("main", null, h(Holds, null, h("p", null, long, 42))));
+    expect(errors).toEqual([]);
+    expect(scriptJson(records)).not.toContain("long enough");
+    expect(held!.props.children).toEqual([long, 42]);
+  });
+  test("a short text is written as it was, and a long one in a pre too", async () => {
+    const short = await once(() => h("main", null, h(Holds, null, h("p", null, "short"))));
+    expect(scriptJson(short.records)).toContain('"short"');
+    expect(short.html).not.toContain("<!--~e");
+    for (const tag of ["pre"]) {
+      const kept = await once(() => h("main", null, h(Holds, null, h(tag, null, long))));
+      expect(errors).toEqual([]);
+      expect(scriptJson(kept.records), tag).toContain("long enough");
+      expect(held!.props.children).toBe(long);
+    }
+  });
+});

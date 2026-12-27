@@ -352,8 +352,6 @@ describe("what crosses a boundary", () => {
       [{ list: [1, undefined] }, /undefined in a list.*props\.list\[1\]/],
       [{ list: [, 1] }, /undefined in a list.*props\.list\[0\]/],
       [{ self }, /an object that holds itself.*props\.self\.me/],
-      [{ row: JSON.parse('{"__proto__":{"dangerouslySetInnerHTML":{"__html":"x"}}}') }, /a key named __proto__.*props\.row\.__proto__/],
-      [JSON.parse('{"__proto__":{"x":1}}'), /a key named __proto__.*props\.__proto__ of/],
     ];
     for (const [props, message] of refused) {
       let thrown: unknown;
@@ -362,19 +360,37 @@ describe("what crosses a boundary", () => {
       expect((thrown as BoundaryPropError).message).toMatch(message);
       expect((thrown as BoundaryPropError).code).toBe("BORGO_E4151");
     }
+    // A KEY NAMED __proto__ IN DATA IS DROPPED, on both sides (S4-1: it was refused, and a page whose data held
+    // one - JSON.parse('{"__proto__":{}}') - answered 500). It is what React's own server components do: their
+    // client never assigns that key. Not written, not handed to the component on the server, and nothing is
+    // given a prototype by it
+    for (const props of [{ row: JSON.parse('{"__proto__":{"dangerouslySetInnerHTML":{"__html":"x"}},"a":1}') }, JSON.parse('{"__proto__":{"x":1},"row":{"a":1}}')]) {
+      const crossed = cross(props);
+      expect(JSON.stringify(crossed.wire)).toBe('{"row":{"a":1}}');
+      expect(JSON.stringify(crossed.wire)).not.toContain("__proto__");
+      const row = crossed.local.row as Record<string, unknown>;
+      expect(Object.keys(row)).toEqual(["a"]);
+      expect(Object.getPrototypeOf(row)).toBe(Object.prototype);
+      expect(Object.getPrototypeOf(crossed.local)).toBe(Object.prototype);
+      expect((crossed.local as { x?: unknown }).x).toBeUndefined();
+      expect((row as { dangerouslySetInnerHTML?: unknown }).dangerouslySetInnerHTML).toBeUndefined();
+    }
     // depth: far above what a component is given, far below what the walk's own stack holds. Data a request can
     // shape (parsed JSON) is refused as this request's error, whatever its depth, and never as the renderer's
     const nest = (levels: number) => JSON.parse("[".repeat(levels) + "]".repeat(levels));
-    expect(JSON.stringify(cross({ d: nest(64) }).wire)).toBe(`{"d":${JSON.stringify(nest(64))}}`);
-    for (const levels of [65, 5_000, 200_000]) {
+    // (S4-1: 64 it was, and a page whose data was 65 deep answered 500. 128 it is: what a script may hold is not
+    // without end - Chromium refuses a script whose literal nests 988 deep, Firefox near there - and the
+    // record is one literal for the page, with the elements written around the data)
+    expect(JSON.stringify(cross({ d: nest(128) }).wire)).toBe(`{"d":${JSON.stringify(nest(128))}}`);
+    for (const levels of [129, 5_000, 200_000]) {
       let thrown: unknown;
       try { cross({ d: nest(levels) }); } catch (e) { thrown = e; }
       expect(thrown).toBeInstanceOf(BoundaryPropError);
-      expect((thrown as BoundaryPropError).message).toMatch(/^a value nested more than 64 levels deep cannot be passed.*props\.d(\[0\]){64} of <Card> \[BORGO_E4151\]$/);
+      expect((thrown as BoundaryPropError).message).toMatch(/^a value nested more than 128 levels deep cannot be passed.*props\.d(\[0\]){128} of <Card> \[BORGO_E4151\]$/);
     }
     const deepObject: Record<string, unknown> = {};
     let at = deepObject;
-    for (let i = 0; i < 70; i++) at = at.k = {};
+    for (let i = 0; i < 140; i++) at = at.k = {};
     expect(() => cross({ deepObject })).toThrow(BoundaryPropError);
     // the same object twice is not an object that holds itself
     const shared = { a: 1 };
@@ -707,7 +723,7 @@ describe("server children as elements", () => {
 
   test("a list holds undefined where React's holds it, and what can be gone through crosses as what it is: a Set a Set, a generator's result something gone through once - each member written as any child is, data and never markup", () => {
     function* gen() {
-      yield h("b", { key: "g" }, "</script><script>alert(1)</script>");
+      yield h("b", { key: "g" }, "</script><script>x()</script>");
       yield undefined;
     }
     const g = given({ children: [undefined, "a", [undefined, null], new Set([h("i", { key: "s" }, "s"), "-->"]), gen()], rows: [1, undefined, { deep: [undefined] }] });
@@ -717,7 +733,7 @@ describe("server children as elements", () => {
       ["a", "children", 1],
       [[0, [[5], null]], "children", 2],
       [[6, [["i", "s", 0, "s"], "-->"]], "children", 3],
-      [[7, [["b", "g", 0, "</script><script>alert(1)</script>"], [5]]], "children", 4],
+      [[7, [["b", "g", 0, "</script><script>x()</script>"], [5]]], "children", 4],
       [[5], "rows", 1],
       [[5], "rows", 2, "deep", 0],
     ]);
@@ -891,7 +907,8 @@ describe("server children as elements", () => {
     expect(script).not.toContain("<");
     expect(script).not.toContain("\u2028");
     const back = (0, eval)(`(${script})`);
-    expect(back[1][3][0][0][1][0]).toEqual(["a", bad, { title: bad, [bad]: bad }, bad]);
+    // (the text of the <a> is longer than what is written twice: it is the element's slot, in the markup alone)
+    expect(back[1][3][0][0][1][0]).toEqual(["a", bad, { title: bad, [bad]: bad }, [2, 0]]);
   });
 
   test("the entry holds what makes elements of them only when it is asked to: without, it is the entry of before", async () => {
