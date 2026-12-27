@@ -92,8 +92,11 @@ exchanged, as only a script can…", "the account and boot never throw…").
 **What the rule costs.** A slot is two comments with its number where it
 was one, or two without. On 500 rows of one slot each the document grows by
 about 4 B gzip a row, and such a page is now larger than the same page
-hydrated whole from props (`rows-seq` 4,445 B against 3,812; figures in the
-study note). The rule is not traded for those bytes.
+hydrated whole from props (`rows-seq` 4,445 B against 3,812; 500 rows that
+are links with their own URL 6,828 B against 4,753, where it was 4,513;
+figures in the study note). The numbers are written in decimal: in base 36
+the same document measured 262 B larger, since the digits of a row's number
+are often in the row already. The rule is not traded for those bytes.
 
 ## The pieces
 

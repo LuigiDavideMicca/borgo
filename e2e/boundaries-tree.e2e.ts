@@ -158,9 +158,11 @@ for (const [env, via] of [["production", "engine"], ["development", "engine"], [
           // it, whose own two comments are whole, is drawn where it stands and works. And Firefox's parser
           // does the same to one more, in nest-svg-drawn, that Chromium's and WebKit's leave together: with
           // either renderer, in production and in development)
-          const inner = via === "react" && ["nest-host-drawn", "nest-host-redraw", "nest-host-read", "nest-list-drawn", "nest-suspense-drawn", "nest-svg-drawn", "nest-table-drawn", "nest-waiting-drawn"].includes(one.id);
-          expect(borgo.log.at(-1)).toMatch(inner ? /^counters: nested=0 later=1 \|/ : /^counters: nested=1 later=1 \|/);
           const parted = one.id === "nest-form-drawn" || (one.id === "nest-svg-drawn" && test.info().project.name.includes("firefox"));
+          // (where the wrapper itself is left - Firefox's svg page - the counter inside it, whose own two comments
+          // are whole, is drawn where it stands: so it is with the <form> page in every browser)
+          const inner = via === "react" && !parted && ["nest-host-drawn", "nest-host-redraw", "nest-host-read", "nest-list-drawn", "nest-suspense-drawn", "nest-svg-drawn", "nest-table-drawn", "nest-waiting-drawn"].includes(one.id);
+          expect(borgo.log.at(-1)).toMatch(inner ? /^counters: nested=0 later=1 \|/ : /^counters: nested=1 later=1 \|/);
           const lines = env === "production" ? left : reported.filter((line) => line.includes("the browser moved nodes"));
           if (one.id === "nest-form-drawn") expect(lines.some((line) => (env === "production" ? /of <\w+>, left/.test(line) : line.includes("in or around <Wrap>"))), lines.join(" | ")).toBe(true);
           expect(lines.length, lines.join(" | ")).toBe((inner ? 1 : 0) + (parted ? 1 : 0));
