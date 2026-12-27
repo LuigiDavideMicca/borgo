@@ -52,7 +52,7 @@ async function visit(page: Page, id: string, r: "react" | "borgo", env: string, 
 }
 
 test("the comparison pages were read", () => {
-  expect(PAGES.length).toBe(189);
+  expect(PAGES.length).toBe(190);
 });
 
 // The ids themselves, printed: what the server wrote on the element and what useId gave in the browser, for a
@@ -92,6 +92,20 @@ for (const [env, via] of [["production", "engine"], ["development", "engine"], [
       // MOVED: the pages whose markup a parser does not leave as it was written. Plain React cannot hydrate them
       // (it says so and draws the page anew), so there is nothing of React's to be equal to: what is asked is that
       // what borgo builds of the nodes hands the component nothing misplaced
+      // THE ONE PAGE THAT IS ASKED TO DIFFER, and how: a provider a server component wrote is the server's. The
+      // document says "dark" under it, written while the server rendered; the client component, hydrated, reads
+      // the context's default - where a page hydrated whole reads "dark" in the browser too. A provider in a
+      // client component reaches it on both (docs/client-navigation.md, "Context crosses server children")
+      if (one.id === "server-provider") {
+        const html = await (await fetch(`${base}/page?page=server-provider&r=borgo&env=${env}&via=${via}`)).text();
+        expect(html).toContain('<i data-v="s">dark</i>');
+        expect(html).toContain('<i data-v="c">dark</i>');
+        const whole = await visit(page, one.id, "react", env);
+        const ours = await visit(page, one.id, "borgo", env, via);
+        expect(whole.log.find((line) => line.startsWith("themes:"))).toBe("themes: s=dark c=dark");
+        expect(ours.log.find((line) => line.startsWith("themes:"))).toBe("themes: s=light c=dark");
+        return;
+      }
       if (one.id.startsWith("moved-")) {
         const alone = await visit(page, one.id, "borgo", env, via);
         expect(alone.log.filter((line) => / (text|tag it was not written under): (true|false)$/.test(line))).toEqual(["an href on an element that holds another text: false", "a text under a tag it was not written under: false"]);

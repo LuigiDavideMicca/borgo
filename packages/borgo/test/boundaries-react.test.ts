@@ -773,3 +773,47 @@ describe("what stands in no client boundary is react-dom/server's bytes", () => 
     expect(w.ours.length - w.react.length).toBeLessThan(40);
   });
 });
+
+// AN ASYNC SERVER COMPONENT THAT NEVER SETTLES, with no Suspense around it. React holds the page: react-dom/server
+// does not write the first byte of a document while a component of its shell waits, and waits as long as the
+// promise does (a server gives up by its own deadline). borgo waits for a server child before it renders the
+// client component it is handed to, so that the component reads what the child drew - and holds the same page
+// the same way: nothing is written. With a Suspense of the page around it, both write the page with the
+// fallback at once. Pinned as EQUAL
+describe("an async server component that never settles", () => {
+  const Never = async () => {
+    await new Promise(() => {});
+    return h("p", null, "never");
+  };
+  const started = async (make: () => Promise<unknown>): Promise<"held" | "written"> => {
+    let state: "held" | "written" = "held";
+    void make().then(() => (state = "written"), () => (state = "written"));
+    await Bun.sleep(250);
+    return state;
+  };
+  const quiet = { onError() {} };
+  const react = (tree: unknown) => () => renderToReadableStream(tree as React.ReactNode, quiet);
+  const borgo = (tree: unknown) => () => {
+    const records: (string | BoundaryRecord | 0)[] = [];
+    const apart = async (element: unknown, identifierPrefix: string) => new native.Response(await renderToReadableStream(element as React.ReactNode, { identifierPrefix, ...quiet })).text();
+    const made = reactBoundaries(React, tree, boundaryLayers(refs, records, {}, elements), records, apart);
+    return renderToReadableStream(made.element as React.ReactNode, { ...quiet, identifierPrefix: "b" });
+  };
+  test("outside a Suspense: react-dom/server holds the whole page, and so does borgo, with the component among a client component's children", async () => {
+    // (what plain React is given: the same tree, the client component an ordinary component of it)
+    expect(await started(react(h("main", null, h(Disclosure, { title: "d" }, h(Never))))), "react-dom/server").toBe("held");
+    expect(await started(borgo(h("main", null, h(Disclosure, { title: "d" }, h(Never))))), "borgo, on react-dom/server").toBe("held");
+    // (and not held by anything else: the same page without the component is written at once, by both)
+    expect(await started(react(h("main", null, h(Disclosure, { title: "d" }, h("p", null, "now")))))).toBe("written");
+    expect(await started(borgo(h("main", null, h(Disclosure, { title: "d" }, h("p", null, "now")))))).toBe("written");
+  });
+  test("inside a Suspense of the page: both write the page with the fallback, and wait for nothing", async () => {
+    const tree = () => h("main", null, h(Disclosure, { title: "d" }, h(React.Suspense, { fallback: h("i", null, "wait") }, h(Never))));
+    expect(await started(react(tree()))).toBe("written");
+    expect(await started(borgo(tree()))).toBe("written");
+  });
+  test("borgo's own renderer holds it too: the child is waited for before the client component is rendered", async () => {
+    expect(await started(() => byEngine(() => h("main", null, h(Disclosure, { title: "d" }, h(Never)))))).toBe("held");
+    expect(await started(() => byEngine(() => h("main", null, h(Disclosure, { title: "d" }, h("p", null, "now")))))).toBe("written");
+  });
+});

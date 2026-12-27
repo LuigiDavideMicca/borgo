@@ -1198,3 +1198,19 @@ scenarios.push(
     },
   },
 );
+// E8. What a SERVER component provides is read while the server renders, by server and client components alike,
+// and is not sent: in the browser a client component finds that context's default (docs/client-navigation.md,
+// "Context crosses server children"). Shown here, across a server component: the server wrote "dark" under the
+// provider it drew, and the client component, hydrated, reads "light" - where a provider in a CLIENT component
+// reaches the client component across the same server component. Not equal to a page hydrated whole, by design:
+// the spec asks for exactly this difference and no other
+const UnderIt = ({ name }) => h("p", { className: "under" }, "under: ", h(Themed, { name }));
+scenarios.push({
+  id: "server-provider",
+  title: "a provider a server component wrote does not reach a client component across a server component in the browser; a provider in a client component does",
+  Server: () => h("main", null, h(Theme.Provider, { value: "dark" }, h(UnderIt, { name: "s" })), h(Provider, null, h(UnderIt, { name: "c" }))),
+  Page: () => h("main", null, h(Theme.Provider, { value: "dark" }, h(UnderIt, { name: "s" })), h(Provider, null, h(UnderIt, { name: "c" }))),
+  async run({ log }) {
+    log("themes: s=" + document.querySelector("[data-v=s]").textContent + " c=" + document.querySelector("[data-v=c]").textContent);
+  },
+});
