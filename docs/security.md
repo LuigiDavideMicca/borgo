@@ -601,6 +601,8 @@ There are two modes and nothing between them. Which one a run is in is decided o
 | `secrets/client-bundle-name` | medium | the name of a secret variable is in a file of public/assets or public/ |
 | `secrets/named-value` | medium | a tracked configuration file gives a variable named as a secret a literal value |
 | `secrets/env-not-ignored` | medium | an environment file is neither tracked nor ignored by git |
+| `secrets/env-present` | medium | a folder audited from outside holds an environment file with values that read as secrets; whether git tracks it was not checked |
+| `secrets/file-present` | medium | a folder audited from outside holds a file that by its name holds keys or sign-ins; whether git tracks it was not checked |
 | `csp/script-unrestricted` | high | BORGO_CSP has neither script-src nor default-src |
 | `csp/script-unsafe-inline` | high | scripts are allowed 'unsafe-inline' with no nonce or hash beside it |
 | `csp/script-unsafe-eval` | high | scripts are allowed 'unsafe-eval' |

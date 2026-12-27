@@ -9,9 +9,9 @@
 // In a folder audited from outside nothing is started at all: none of this
 // module's programs runs there.
 // (docs/design/audit.md, "Two modes")
-import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, readlinkSync, realpathSync, statSync } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
-import { delimiter, dirname, isAbsolute, join, resolve, sep } from "node:path";
+import { delimiter, dirname, isAbsolute, join, parse, relative, resolve, sep } from "node:path";
 
 export const NULL_DEVICE = process.platform === "win32" ? "NUL" : "/dev/null";
 
@@ -30,9 +30,11 @@ export function pathRefused(path: string): string | null {
   if (/^[A-Za-z]:/.test(path)) return "it begins with a drive letter";
   const segments = path.split(/[\\/]/);
   if (segments.includes("..")) return "it holds a .. segment";
+  // Windows drops the dots and spaces a name ends with: ".. " and "sub." are then other names than the ones written
+  if (segments.some((segment) => segment !== "." && /[. ]$/.test(segment))) return "a name in it ends with a dot or a space";
   // a colon inside a name is a stream of a file or a drive; a device name opens the device wherever it is written
   if (segments.some((segment) => segment.includes(":"))) return "a name in it holds a colon";
-  if (segments.some((segment) => /^(con|prn|aux|nul|com[0-9]|lpt[0-9]|conin\$|conout\$)(\.[^\\/]*)?\s*$/i.test(segment))) return "a name in it is a device's";
+  if (segments.some((segment) => /^(con|prn|aux|nul|com[0-9\u00b9\u00b2\u00b3]|lpt[0-9\u00b9\u00b2\u00b3]|conin\$|conout\$)\s*(\..*)?$/i.test(segment))) return "a name in it is a device's";
   return null;
 }
 
@@ -208,4 +210,67 @@ export function hardenedGit(root: string, args: readonly string[], timeoutMs = 2
   } catch {
     return null;
   }
+}
+
+/**
+ * The folder a run audits and how far it is trusted, decided from the TEXT of
+ * the path the user typed and from a walk of its names that follows nothing.
+ *
+ * - no path: the folder the command was started in, one's own.
+ * - a path that, written out against that folder, is the folder itself or one
+ *   above it (`.`, `..`): one's own - those names are the user's own way here.
+ * - any other path: untrusted. Each name the path adds below the last folder
+ *   it shares with the working directory is read with lstat and readlink,
+ *   never resolved: a link, a junction or a mount point at any of them is
+ *   refused by name. A folder must not decide, by what it puts at a name,
+ *   which folder was typed - or that it is the caller's own.
+ *
+ * Nothing here resolves a path: where a name really leads is never asked.
+ */
+export type TypedRoot =
+  | { root: string; trust: "own" | "untrusted"; atRoot: boolean; belowCwd: boolean }
+  | { refused: string }
+  | { missing: string };
+
+export function typedRoot(
+  cwd: string,
+  given: string | undefined,
+  fs: { lstatSync: (path: string) => { isSymbolicLink(): boolean; isDirectory(): boolean }; readlinkSync: (path: string) => string } = { lstatSync, readlinkSync },
+): TypedRoot {
+  const here = resolve(cwd);
+  if (given === undefined) return { root: here, trust: "own", atRoot: true, belowCwd: false };
+  if (given === "" || given.includes("\0")) return { refused: "the path is empty or holds a NUL" };
+  const full = resolve(here, given);
+  const up = relative(full, here);
+  // the folder itself, or one above it: by the text alone
+  if (up === "" || (!up.startsWith("..") && !isAbsolute(up))) return { root: full, trust: "own", atRoot: up === "", belowCwd: false };
+  const windows = process.platform === "win32";
+  const fold = (text: string) => (windows ? text.toLowerCase() : text);
+  const top = parse(full).root;
+  const names = full.slice(top.length).split(sep).filter(Boolean);
+  const mine = fold(parse(here).root) === fold(top) ? here.slice(top.length).split(sep).filter(Boolean) : null;
+  // the names shared with the working directory are the user's own way here, links of theirs included
+  let shared = 0;
+  if (mine !== null) while (shared < names.length && shared < mine.length && fold(names[shared]!) === fold(mine[shared]!)) shared++;
+  let at = mine === null ? top : join(top, ...names.slice(0, shared));
+  for (let i = shared; i < names.length; i++) {
+    at = join(at, names[i]!);
+    let stat: { isSymbolicLink(): boolean; isDirectory(): boolean };
+    try {
+      stat = fs.lstatSync(at);
+    } catch {
+      return { missing: at };
+    }
+    let isLink = stat.isSymbolicLink();
+    if (!isLink && windows) {
+      try {
+        fs.readlinkSync(at);
+        isLink = true;
+      } catch {}
+    }
+    if (isLink) return { refused: `${names[i]} is a link (${at}): audit the folder it points to by its own path` };
+    if (!stat.isDirectory()) return { missing: at };
+  }
+  const down = relative(here, full);
+  return { root: full, trust: "untrusted", atRoot: false, belowCwd: !down.startsWith("..") && !isAbsolute(down) };
 }

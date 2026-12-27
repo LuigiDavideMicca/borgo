@@ -184,7 +184,8 @@ describe("an app with every mistake", () => {
   test("every check of the catalogue but the two of --deps finds its mistake", async () => {
     const { findings } = await runAudit(envOf(fixture), {});
     const found = [...new Set(findings.map((f) => f.id))].sort();
-    expect(found).toEqual(Object.keys(AUDIT_CHECKS).filter((id) => !id.startsWith("deps/")).sort());
+    // the two "present" checks are of a folder audited from outside, where git is not asked: test/audit-typed-path.test.ts
+    expect(found).toEqual(Object.keys(AUDIT_CHECKS).filter((id) => !id.startsWith("deps/") && !id.endsWith("-present")).sort());
     for (const finding of findings) {
       expect(finding.severity).toBe(AUDIT_CHECKS[finding.id]!.severity as typeof finding.severity);
       expect(finding.group).toBe(finding.id.split("/")[0] as typeof finding.group);

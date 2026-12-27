@@ -66,7 +66,8 @@ function guard(root: string) {
     readFileSync: on(fs.readFileSync as (path: string) => Buffer),
     readdirSync: on((path: string) => fs.readdirSync(path, { withFileTypes: true })),
     realpathSync: on((path: string) => {
-      if (resolve(path).toLowerCase() !== resolve(root).toLowerCase() && resolve(path).toLowerCase() !== top) resolved.push(path);
+      // from outside nothing is resolved, the folder itself included
+      resolved.push(path);
       return fs.realpathSync(path);
     }),
     readlinkSync: on((path: string) => fs.readlinkSync(path), true),
@@ -186,10 +187,12 @@ describe("a folder audited from outside", () => {
   test("git is not asked, and the checks that need it are named as not done here", async () => {
     const root = write(TEMP.dir("nogit"), { "package.json": PKG, ...gitFiles("[core]\n"), "notes.txt": `k=${TOKEN}\n`, ".env.production": "A=1\n" });
     const r = await fromOutside(root);
-    const said = r.report!.notChecked.filter((n) => n.what === "the files git tracks").map((n) => n.why).join(" ");
-    for (const id of ["secrets/token-in-file", "secrets/env-tracked", "secrets/file-tracked", "secrets/named-value", "secrets/env-not-ignored"]) expect(said).toContain(id);
+    // the files that are there are read in git's place, and what only git can say is named as not done
+    const said = r.report!.notChecked.filter((n) => n.what === "what git tracks and ignores").map((n) => n.why).join(" ");
+    for (const id of ["secrets/env-tracked", "secrets/file-tracked", "secrets/env-not-ignored"]) expect(said).toContain(id);
     expect(said).toContain("inside the project");
-    expect(r.report!.findings.map((f) => f.id)).not.toContain("secrets/token-in-file");
+    expect(r.report!.findings.filter((f) => f.id === "secrets/token-in-file").map((f) => f.file)).toEqual(["notes.txt"]);
+    expect(r.code).toBe(1);
   });
 
   test("--deps starts neither tool, says why, and the run is not ok", async () => {
@@ -252,7 +255,7 @@ describe("a folder audited from outside", () => {
 describe("a path that a file of the folder names", () => {
   test("is refused by its text, before the disk is asked", () => {
     for (const path of ["", "/etc/passwd", "\\x", "//host/share/x", "\\\\host\\share\\x", "\\\\.\\pipe\\x", "\\\\?\\C:\\x", "C:/x", "c:x", "C:\\x", "../x", "a/../../x", "a\\..\\x", "a/b:stream", "NUL", "sub/CON", "aux.txt", "a/COM1.log", "x\0y"]) expect([path, pathRefused(path) !== null]).toEqual([path, true]);
-    for (const path of ["a", "a/b.txt", ".env", "sub\\x.yml", "console.log", "nulls.txt", "a..b/c", "...", "com10.txt"]) expect([path, pathRefused(path)]).toEqual([path, null]);
+    for (const path of ["a", "a/b.txt", ".env", "sub\\x.yml", "console.log", "nulls.txt", "a..b/c", "com10.txt"]) expect([path, pathRefused(path)]).toEqual([path, null]);
   });
 
   test("the reader has no way in for an absolute path, in either mode; the file --env names is the user's and is read through another door", () => {
