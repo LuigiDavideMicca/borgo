@@ -578,7 +578,9 @@ function build(d, s) {
   if (is) said(n, p);
   Object.assign(p, b);
   if (d.length < 4) return h(t, p);
-  if (s) return (c || 0)[0] === 9 ? holding(t, p, every(is && head.call(n))) : h(t, p, level(c, is && head.call(n)));
+  // (one text that is all it holds, written: nothing in there is matched to a node - a <pre> lost its first line
+  // break, a <title> was lifted away - and React holds it against the element's text itself)
+  if (s) return (c || 0)[0] === 9 ? holding(t, p, every(is && head.call(n))) : h(t, p, typeof c === "string" ? c : level(c, is && head.call(n)));
   // What it holds is a slot the server wrote all of - beside it (d[4]), or nothing, where its nodes say all:
   // the slot's own nodes, with what was written beside them, are the element's children from the start. React
   // hydrates them as its own, a client component among them where it stands, and no slot is drawn for them (E:

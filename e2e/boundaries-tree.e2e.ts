@@ -52,7 +52,7 @@ async function visit(page: Page, id: string, r: "react" | "borgo", env: string, 
 }
 
 test("the comparison pages were read", () => {
-  expect(PAGES.length).toBe(250);
+  expect(PAGES.length).toBe(253);
 });
 
 // The ids themselves, printed: what the server wrote on the element and what useId gave in the browser, for a

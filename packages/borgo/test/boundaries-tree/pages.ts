@@ -1104,7 +1104,8 @@ scenarios.push(
 // (server elements in props that are not `children` are built as children are; and a kept child under a key,
 // inside an element the component looks into while the server renders it, is one child under that key)
 const framedInside = (kept) => h("div", { key: "d", className: "in" }, [kept("a", "A"), h("u", { key: "b", title: "t" }, "B"), kept("c", "C")]);
-const rowOf = (i) => h("li", { key: "r" + i, className: "row" }, h("b", null, i), " row ", h("a", { href: "/r/" + i }, "open"));
+// (a <div>: the client component draws an <li> around each child, and an <li> in an <li> is markup a parser moves)
+const rowOf = (i) => h("div", { key: "r" + i, className: "row" }, h("b", null, i), " row ", h("a", { href: "/r/" + i }, "open"));
 scenarios.push(
   {
     id: "props-header-footer",
@@ -1124,7 +1125,7 @@ scenarios.push(
     Server: () => h("main", null, h(Wrap, null, ...[0, 1, 2, 3].map(rowOf), h(Suspense, { fallback: h("i", null, "wait") }, h(Late, { ms: 30 }, h("ul", null, ...[4, 5, 6, 7].map((i) => h(Wrap, { key: i }, rowOf(i)))))))),
     Page: () => h("main", null, h(Wrap, null, ...[0, 1, 2, 3].map(rowOf), h(Suspense, { fallback: h("i", null, "wait") }, h("ul", null, ...[4, 5, 6, 7].map((i) => h(Wrap, { key: i }, rowOf(i))))))),
     async run({ log }) {
-      log("rows: " + [...document.querySelectorAll("li.row")].map((e) => e.textContent + "@" + e.querySelector("a").getAttribute("href")).join(" | "));
+      log("rows: " + [...document.querySelectorAll("div.row")].map((e) => e.textContent + "@" + e.querySelector("a").getAttribute("href")).join(" | "));
     },
   },
 );
@@ -1174,7 +1175,7 @@ scenarios.push({
   Server: () => h("main", null, h(Suspense, { fallback: h("i", null, "wait") }, h(Late, { ms: 30 }, h(Wrap, null, ...[0, 1, 2, 3].map(rowOf))))),
   Page: () => h("main", null, h(Suspense, { fallback: h("i", null, "wait") }, h(Wrap, null, ...[0, 1, 2, 3].map(rowOf)))),
   async run({ log }) {
-    log("rows: " + [...document.querySelectorAll("li.row")].map((e) => e.textContent + "@" + e.querySelector("a").getAttribute("href")).join(" | "));
+    log("rows: " + [...document.querySelectorAll("div.row")].map((e) => e.textContent + "@" + e.querySelector("a").getAttribute("href")).join(" | "));
   },
 });
 // S4-6. The comment that closes a marker carries no token: <!--~/-->. Raw HTML of the app may hold that text - and
@@ -1333,11 +1334,13 @@ const ODD_PLACES = {
   last: (t) => h("p", { className: "crumbs" }, "You are here: ", ...oddLinks(), "bye\r\n", t),
   between: (t) => h("p", { className: "crumbs" }, "You are here: ", oddLinks()[0], t, oddLinks()[1], "bye\r\n"),
   buttons: (t) => h("p", { className: "crumbs" }, t, "Signed in as mallory. ", h("button", { name: "action", value: "delete" }, "Delete my account"), h("button", null, "Cancel"), "bye\r\n"),
+  pre: (t) => h("div", { className: "crumbs" }, h("pre", null, "\n" + t), h("textarea", { defaultValue: "\n" + t }), ...oddLinks(), h("pre", null, "\nfirst line break")),
   rows: (t) => h("p", { className: "crumbs" }, t, "Pages: ", [1, 2, 3].map((n) => h("a", { key: n, href: "/admin/page/" + n }, "page " + n)), h("a", { className: "current" }, "4 (you are here)"), "bye\r\n"),
 };
 for (const [kind, text] of Object.entries(ODD_TEXTS)) {
   for (const [place, make] of Object.entries(ODD_PLACES)) {
     if ((place === "buttons" || place === "rows") && kind !== "nul" && kind !== "nul-cr") continue;
+    if (place === "pre" && kind !== "nul" && kind !== "crlf" && kind !== "space") continue;
     scenarios.push({
       id: `text-${kind}-${place}`,
       title: `a text a parser does not leave as written (${kind}), ${place} in an element among server children: every URL and name stays on the element it was written for`,
@@ -1349,7 +1352,7 @@ for (const [kind, text] of Object.entries(ODD_TEXTS)) {
         await click("[data-v=latedraw] .look");
         log("read: " + links(".read"));
         log("drawn: " + links("[data-v=latedraw]"));
-        log("text: " + JSON.stringify(document.querySelector("[data-v=latedraw] p").textContent));
+        log("text: " + JSON.stringify(document.querySelector("[data-v=latedraw] .crumbs").textContent));
         await click(".card-later");
         log("later: " + document.querySelector(".card-later i[data-v]").textContent);
       },
