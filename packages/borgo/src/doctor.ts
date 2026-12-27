@@ -252,6 +252,9 @@ const MIN_BUN = "1.5.0";
 const MIN_GO = "1.27.5";
 // the peer range of react and react-dom in borgo-framework's package.json
 const MIN_REACT = "19.3.1";
+// the one copy of the three numbers: borgo audit holds what an app declares
+// and ships on to the same floors (audit.ts)
+export const FLOORS = { bun: MIN_BUN, go: MIN_GO, react: MIN_REACT } as const;
 // enough for node_modules, a go build cache and the emitted bundle
 const MIN_FREE_BYTES = 512 * 1024 * 1024;
 

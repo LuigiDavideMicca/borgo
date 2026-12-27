@@ -548,6 +548,242 @@ With [`BORGO_TLS_CERT` and `BORGO_TLS_KEY`](deploy.md#tls-and-http2-at-the-front
 - **A request that names no path is answered `400` at the front.** `CONNECT`, a request-target of `*`, and `PRI` - the first line of the HTTP/2 preface, from a client that takes the plain port for h2c - never reach the render service or a handler, on the plain port and on the TLS one, and on a mirror; over HTTP/1.1 the connection is closed with the answer. Until 2.0 they travelled on as the path `*`.
 - **What a handshake costs.** A client that connects and stalls is cut by the header timeout (5 s); failures are counted by reason and logged at most once a second. There is no per-client limit on handshakes: a flood of them is CPU the box pays, and a provider's network filter or a proxy is the answer to that, as it is for any TLS server.
 
+## borgo audit
+
+New in 2.0, [provisional](api-stability.md). `bunx borgo audit`, run in the app, reads what the app declares, commits and ships, and lists the mistakes it knows by name: a protection switched off in a file a production server reads, a secret committed or shipped to the browser, a policy written wide, a version below a floor. It is a linter for known mistakes, not a scanner - [what it does not find](#what-it-does-not-find) is as much a part of it as the list.
+
+```bash
+bunx borgo audit                    # the findings, the worst first; exit 1 on a high one, 2 when it cannot run
+bunx borgo audit --fail-on medium   # where the exit code's line is: high (default), medium or low
+bunx borgo audit --only csp,secrets # or --skip: the groups are config, secrets, csp, images, versions, deps
+bunx borgo audit --deps             # in your own project: also asks bun audit and govulncheck, which ask the network
+bunx borgo audit ../their-app       # a folder you do not trust, from outside it: read as text, nothing started
+bunx borgo audit --env /etc/app/production.env   # an environment file kept outside the tree
+bunx borgo audit --json             # the report as one JSON object
+```
+
+Where [`borgo doctor`](dev-experience.md#borgo-doctor) asks the machine whether the app will run, `borgo audit` asks the files whether it is safe to expose. It reads files, and the same tree gives the same report on a laptop and in CI. What it starts and whom it asks is a short list in two modes, [written out below](#what-it-executes-and-whom-it-asks): in your own project, without `--deps`, one program, git, and no connection; on a folder named from outside, nothing at all.
+
+**What it reads.** `.env`, `.env.production`, `.env.local` and `.env.production.local`, the `environment:` of the compose file, and any file named with `--env`: the environment of a production server, as far as files say it. The environment of the shell the command runs in is not read - a CI job's is not the server's. `docker-compose.yml`, `Dockerfile`, `package.json`, `go.mod`, `bun.lock`, `packages.lock.json`. What the last `borgo build` wrote: `public/assets/`, and `.borgo/images.json` for `runtime.remote` - `images.ts` is code, and none is run. And, in your own project, git, asked two local questions: which files are tracked, and whether an environment file is ignored. A check that lacks what it reads - no build, no git - is listed as **not checked**, with the reason, and never as passing.
+
+### What it executes, and whom it asks
+
+There are two modes and nothing between them. Which one a run is in is decided once, at its start, **from the text of the path you typed** - never from where that path really leads - and the report says it (`trust` in the JSON, a line in the text). With no path, the folder is the one the command was started in, and yours. A path that, written out against that folder, is the folder itself or one above it (`.`, `..`) is yours too - **by the exact text**, after the separators and the `.` and `..` are written out, and never with upper and lower case taken as the same: on an ordinary Windows volume `borgo audit ..\APP` from `app\sub` is your folder, and the run still takes it as one it does not trust, because on a folder that tells case apart it is another one. That is strict, and the report says so: "to audit your own project run borgo audit inside it". **Every other path is a folder you do not trust**, whatever it turns out to be. The names such a path adds are read one at a time, without following anything, before any other call: if one of them is a link - a symbolic link, a junction, a mount point - the command stops, exit 2 ([BORGO_E5005](errors.md#borgo_e5005)), names it, and says to audit the folder it points to by its own path. Otherwise the tree you are looking at would decide what you typed: a link at `apps/web` sends every read to another folder or to a share, and a link back to your own folder would make the run your own.
+
+| | **Your own project**: `borgo audit`, `borgo audit .` or `borgo audit ..` - the folder the command was started in, or one above it | **A folder you do not trust**: `borgo audit <any other path>`, with no link on the way |
+| --- | --- | --- |
+| How far the folder is trusted | as far as running `bun` or `git` in it trusts it: fully | not at all: it is read as text |
+| Code of the folder that runs | the `preload` of the `bunfig.toml` of the folder the command was started in, by bun, before borgo's first line; its `.env` files are in the process (`config/bunfig-preload` says which preload already ran) | none **of the audited folder**. What bun loaded is the configuration of the folder the command was started in, which from outside is never the audited one: when that folder - above the audited one (`cd their-repo && borgo audit apps/web`), beside it (`cd their-repo/tools && borgo audit ../apps/web`) or anywhere else - holds a `bunfig.toml`, a `.env*` or a `package.json`, bun read them before the audit began: the report says so, names the preload, never says "nothing started", and the run exits 1 unless `--trust-cwd` says that folder is yours. A folder with none of those files adds no line |
+| Programs started | git (`ls-files`, `check-ignore`), hardened as below | **none**, whatever the flags |
+| Paths opened | files of the folder; a link is followed only when it stays inside the folder; **git opens what the repository's config names** (`core.excludesFile`, `include.path`, a `gitdir:`), as git does | **the folder and below, and nothing else**: a path a file of the folder names is refused by its text before the disk is asked, and no link is followed or resolved |
+| Hosts asked | none without `--deps` | none |
+| `--deps` | `bun audit --json` and, with a `go.mod`, `govulncheck -json ./...` and `go env`, **under the project's own configuration and your environment**, as if you typed them; the report says who was asked | neither is started; the group is *not checked* and the run exits 1 |
+| The folder's `borgo-audit.json` | applied | **not applied**: every finding is open, and one line says how many the file would have accepted |
+| `--accept` | writes `borgo-audit.json` | refused, exit 2: a folder audited from outside is not changed |
+| The checks that need git | run | done without git where they can be, by a walk of the folder with one rule, written out below: **every file that is there** is read for tokens and named values, what a build wrote included, and a finding says "present in the folder; whether git tracks it was not checked". `secrets/env-tracked` and `secrets/file-tracked` become `secrets/env-present` and `secrets/file-present`, one level lower; `secrets/env-not-ignored` is not done, and is named. More files than the walk reads (20,000) is exit 1 |
+| Variables of your shell | not read by the checks; git gets a short list of names and a home taken from the system; the tools of `--deps` get your environment whole | not read: `${VAR}` in a file of the folder is text |
+
+**Your own project is trusted, and that is said without hedging.** bun reads the folder's `bunfig.toml` and `.env` before borgo's first line: a `preload` is code that has already run, and no flag of borgo's can undo it (on bun 1.5.0 `--config=<an empty file> --no-env-file` stops both, and a `borgo` started through its own launcher can carry neither). A folder that is yours while you look at a colleague's branch is this mode too, and trusted the same. **To look at code you do not trust, audit it from outside**: `borgo audit <path>` from another folder - your own app's, where borgo is installed.
+
+**A folder audited from outside.** The rules are few enough to check by reading the code (`realAuditEnv` in `audit.ts`, `pathRefused` in `child-env.ts`):
+
+- **No child process.** Not git, not `bun audit`, not `govulncheck`. What git would have listed is replaced by a bounded walk of the folder itself, so a token in a file, a key under a name, an environment file with secrets in it are still found - as present, not as tracked.
+- **The walk has one rule.** From outside, every regular file of the folder is read whole, up to 8 MiB a file, and searched **as the bytes it is, always** - and, when it holds a mark of UTF-16 or a single NUL anywhere, in three more readings as well: UTF-16 of each order, and the bytes with the mark and the NULs taken out; what any reading holds is found, once. The first bytes of a file never decide alone how it is read: a mark of UTF-16 in front of an ordinary script does not turn it into text nobody searches (your own project is read the same way). This holds under `dist/`, `build/`, `.next/` and every other folder a build writes too, with a NUL in it, under a name that is a device's on Windows (`con.yaml`, `src/aux/`: a name the system listed is a file's name, and is opened as written). Never read, and said by path in every run, are only `node_modules`, the histories of version control (`.git`, `.hg`, `.svn`) - installed or recorded, not written, and too large to read on every run - and a file that is a picture, a font, an archive, a document or a program **by its name and by its first bytes alike** (a script that begins with a picture's bytes is read, and so is text under a picture's name). **Anything else that is not read fails the run**, exit 1, named with its reason: a link, a folder that could not be listed, a file that could not be opened or is over 8 MiB, an entry that is no regular file (a pipe, a socket, a device), a file with a second name, whatever lies past the bounds (20,000 files, 40 levels, 20 seconds - the clock is looked at between files and inside one, between one shape and the next: "ran out of time in <file>") - and a run that read no file at all. The JSON lists every one of them, however many (`notRead`: path, reason, `asked`, `folder`); the text names every folder left out by its path, because a folder hides whatever is below it, and counts the files by their reason. A file of settings that cannot be read is not taken as absent either: a compose file, `packages.lock.json` or `.borgo/images.json` that does not parse, and an environment file whose encoding cannot be told (NULs beside plain bytes), are each named and fail the run. With `--only` or `--skip` leaving the secrets group out, the folder's files are not read for secrets at all: the run says "not run (--only csp)" and does not end on the green line.
+- **Every path is the folder's.** One function, `inside()`, is the way to every file, and it has no branch for an absolute path. A path that came from the folder - an `env_file` of the compose file, a name in a lock - is refused **by its text, before any call on the disk**, when it is absolute, begins with two slashes (a share: on Windows, opening `\\host\share` signs in to that host), has a drive letter or a device prefix (`\\.\`, `\\?\`), a colon, a device name (`NUL`, `CON`), or a `..`, or a name that ends with a dot or a space (Windows drops those, and the name becomes another). What is left is walked one name at a time with `lstat` and `readlink`, which read the name and never the place it leads to: a link or a junction is not followed and is listed. Nothing is ever resolved, the folder itself included: its path is the text the walk of what you typed approved. `.git` is not opened at all.
+- **`--env <file>` is yours**, typed by you: it is read from where you typed it - the folder the command was started in, never the audited one - and may be anywhere, in both modes. From outside, every name the path adds to the folder the command was started in is read with `lstat` before the file is opened, however the path is spelled - a share, a short name, `\\?\`, another case: a link at any of them, or a file with a second name, is refused, and the command exits 2.
+- **A file with a second name is not read.** From outside, a regular file whose link count is over one (a hard link) is not read and is listed, and the run exits 1: a hard link shows the content of a file that may be anywhere on the volume. A copy of the folder has one name a file.
+- **The folder's own acceptances are not believed.** Whoever ships a folder ships its `borgo-audit.json`: findings stay open, the report holds `acceptance: { applied: false, wouldAccept: N }`, and the text says "this folder's acceptance file would accept N of them - not applied to a folder you audit from outside".
+- **A file too large to read is not a quiet pass** - in either mode. An environment file, a compose file, a Dockerfile or a record of the build over 2 MiB (8 MiB for a file served under `public/`, which has its own line) is listed as *not checked: too large*, by name, and the run exits 1: padding a file past the size would otherwise switch its checks off.
+
+**Your own project: git.**
+
+- git is started only in a work tree found by reading the folders, not by asking git: a `.git` directory here or above. A folder that itself holds `HEAD`, `objects` and `refs` is what git would take for a repository of its own: git is not started there. A `.git` *file* whose `gitdir:` leads out of the folder is refused by name, unless the place it names is a work tree or submodule entry that names this folder back; one that names a share (two leading slashes) is refused by its text, and the share is not asked. Each refusal is a line under *not checked*.
+- git gets `--no-pager --no-optional-locks` and, on the command line where they win over every config file and `GIT_CONFIG_COUNT`: `core.fsmonitor=false`, `core.untrackedCache=false`, `core.hooksPath=<the null device>`, `safe.bareRepository=explicit`, `core.pager=cat`, `core.sshCommand=false`, `core.gitProxy=`, `core.askPass=`, `credential.helper=`, `protocol.allow=never`. This is cheap and harmless, and it is **not a wall**: the repository's config still says which files are ignored and may name files for git to open, anywhere. That is what trusting the folder means.
+- git's environment is a list of names - `PATH`, the temporary and system folders of Windows - with `HOME` and `USERPROFILE` **taken from the system's record of the user, not from the environment**, and no `GIT_*` and no `XDG_CONFIG_HOME` at all. Nothing is decided by comparing values with the folder's `.env`.
+- Programs are found on a `PATH` with the audited folder taken out of it: an entry inside the folder (its `node_modules/.bin`) or a relative one is dropped.
+- A name git lists that is not a path inside the folder is not read, and is listed.
+
+**Your own project: `--deps`.**
+
+- The two tools run as they would if you typed them: your environment whole, the project's `.npmrc` and `bunfig.toml`, your `GOPROXY`, `GOPRIVATE`, `GOFLAGS`. Audit does not read those files to decide whether to start, and does not guess whether a registry is the public one. (An earlier version did, and each spelling it did not know was a way past it.)
+- **Two settings of go are written over yours, and only two**: `GOTOOLCHAIN=local`, so that a `toolchain` line in `go.mod` does not download a go and run it during an audit, and `CGO_ENABLED=0`, so that no C compiler is started. With them, an app that needs a newer go than the one installed, or code only built with cgo, is *not checked*, and says so.
+- **The report says who was asked** (`asked` in the JSON, `asked:` lines in the text). For go: the vulnerability list as govulncheck itself reports it, and the values of `GOPROXY`, `GONOSUMDB`, `GOPRIVATE` and `GOFLAGS` as `go env` gives them. For bun, which does not report the host it used: the lines of the project's `.npmrc` and `bunfig.toml` that name a registry, as written less the credentials, or "registry.npmjs.org, unless `BUN_CONFIG_REGISTRY`, `NPM_CONFIG_REGISTRY` or a `.npmrc` of the home folder names another". These lines are what decides the host; they are not a proof of which host answered.
+- **A tool that could not do its work is "not checked", with what it said, and the run exits 1.** `govulncheck` that cannot load the module, `bun audit` with no lockfile, a tool that is not installed, an answer without the list of modules: never counted as clean, whatever the exit code. A registry that answers "nothing found" *is* taken as an answer: which registry that was is yours to read in the `asked` lines.
+- `govulncheck` loads and type-checks the Go code with the go tool: it compiles nothing of the app and runs no `go generate`. It does follow `go.mod`: a module is fetched from the host its path names when your `GOPROXY` says `direct`, and a `replace` is opened wherever it leads, a share included. That is go's own behaviour in a folder you trust, and the reason the other mode starts neither tool.
+
+**What the last line says.** "None of the mistakes this command knows" is printed only for a run with no finding, nothing accepted and nothing left unchecked. Any other run with no open finding ends on "no open finding: N accepted, M not checked", and one that could not do something it was asked to do - a file too large, a tool of `--deps` that did not answer - is not `ok`.
+
+**A run of some groups says which.** `--only` and `--skip` make a partial run: the last lines of the text and `groups: { ran, notRun }` in the JSON name the groups that ran and the ones that did not, and "none of the mistakes this command knows" is said of the groups that ran only, and only when nothing was accepted and nothing left unchecked. `deps` is among the groups not run unless `--deps` is given. A run that leaves no group is a usage error, exit 2.
+
+### What it checks
+
+| Id | Severity | What it finds |
+| --- | --- | --- |
+| `config/bunfig-preload` | info | bunfig.toml preloads files: bun runs them before every command started in the folder, borgo's included |
+| `config/session-secret-weak` | high | SESSION_SECRET is written in a file and is shorter than 32 bytes, or a placeholder |
+| `config/dev-switch` | high | BORGO_DEV is on in a file a production server reads |
+| `config/csrf-off` | high | BORGO_CSRF switches both CSRF checks off |
+| `config/cookie-not-secure` | high | SESSION_SECURE is off: the session cookie travels over plain http |
+| `config/trusted-proxies-all` | high | BORGO_TRUSTED_PROXIES trusts every address |
+| `config/compose-service-public` | high | the compose file publishes a service that is not the app on every interface |
+| `config/origin-not-https` | medium | BORGO_ORIGIN is an http:// address that is not this machine |
+| `config/security-headers-off` | medium | BORGO_SECURITY_HEADERS drops the security headers and the policy |
+| `config/ws-no-origin` | medium | BORGO_WS_ALLOW_NO_ORIGIN admits every WebSocket caller that sends no Origin |
+| `config/metrics-open` | medium | BORGO_METRICS is on and the same server is given no BORGO_METRICS_TOKEN |
+| `config/metrics-token-weak` | medium | BORGO_METRICS_TOKEN is shorter than 16 bytes, or a placeholder |
+| `config/trusted-proxies-wide` | medium | BORGO_TRUSTED_PROXIES trusts a range of more than 65,536 addresses in IPv4 (wider than /16), or more than 65,536 networks in IPv6 (wider than /48) |
+| `config/trusted-proxies-private` | low | BORGO_TRUSTED_PROXIES trusts every private address |
+| `config/compose-port-public` | low | the compose file publishes the app's port on every interface |
+| `secrets/client-bundle-value` | high | the value of a server variable is in a file of public/ |
+| `secrets/env-tracked` | high | an environment file is tracked by git |
+| `secrets/file-tracked` | high | a file that holds keys or sign-ins by its name is tracked by git |
+| `secrets/token-in-file` | high | a tracked file holds a private key or a token of a known shape |
+| `secrets/client-bundle-name` | medium | the name of a secret variable is in a file of public/assets or public/ |
+| `secrets/named-value` | medium | a tracked configuration file gives a variable named as a secret a literal value |
+| `secrets/env-not-ignored` | medium | an environment file is neither tracked nor ignored by git |
+| `secrets/env-present` | medium | a folder audited from outside holds an environment file with values that read as secrets; whether git tracks it was not checked |
+| `secrets/file-present` | medium | a folder audited from outside holds a file that by its name holds keys or sign-ins; whether git tracks it was not checked |
+| `csp/script-unrestricted` | high | BORGO_CSP has neither script-src nor default-src |
+| `csp/script-unsafe-inline` | high | scripts are allowed 'unsafe-inline' with no nonce or hash beside it |
+| `csp/script-unsafe-eval` | high | scripts are allowed 'unsafe-eval' |
+| `csp/script-wildcard` | high | scripts are allowed from * or from a whole scheme |
+| `csp/script-data` | high | scripts are allowed from data: or blob: |
+| `csp/off` | medium | BORGO_CSP switches the policy off |
+| `csp/wildcard` | medium | a directive allows * or a whole scheme |
+| `csp/http-source` | medium | a source is fetched in clear text |
+| `csp/missing-object-src` | medium | the policy has no object-src and no default-src |
+| `csp/missing-base-uri` | medium | the policy has no base-uri |
+| `csp/missing-frame-ancestors` | low | the policy has no frame-ancestors |
+| `csp/script-host-wildcard` | low | scripts are allowed from every name under a domain |
+| `csp/wildcard-passive` | low | images, media or fonts are allowed from * or a whole scheme |
+| `csp/package-origins` | info | the origins a package adds to the policy, from packages.lock.json |
+| `csp/page-origins` | info | the origins a page or a layout adds to the policy of its pages, as far as its csp export is written out |
+| `images/remote-http` | medium | runtime.remote fetches pictures in clear text |
+| `images/remote-wildcard` | medium | runtime.remote allows every name under a domain |
+| `images/remote-private-host` | medium | runtime.remote names a host of a private network or this machine |
+| `versions/bun-image` | medium | the Dockerfile builds or runs on a bun below borgo's floor |
+| `versions/go-image` | medium | the Dockerfile builds on a go below borgo's floor |
+| `versions/react-floor` | medium | the app asks for a react below borgo's floor |
+| `versions/borgo-major-behind` | medium | the app asks for a major of borgo-framework that no longer gets fixes |
+| `versions/borgo-halves-differ` | medium | package.json and go.mod name two different releases of borgo |
+| `versions/go-directive` | low | the go line of go.mod is below borgo's floor |
+| `versions/image-unpinned` | low | the Dockerfile builds from an image with no tag, with latest, or with a tag only a build argument says |
+| `deps/npm` | as the tool says | a known vulnerability of an npm dependency, as bun audit reports it (--deps) |
+| `deps/go` | as the tool says | a known vulnerability of a Go module, as govulncheck reports it (--deps) |
+
+Four severities: **high** is exposed now or will be at the next deploy, **medium** is a protection off or weakened, **low** is worth a look, **info** is listed and never counted. A release may add a check; an id keeps its meaning.
+
+A few of the rules, where the line is not obvious:
+
+- **`SESSION_SECRET` absent is not a finding.** No file can show it - the key belongs on the host - and an app that uses sessions [refuses to start without it](#cookies-and-sessions). What is found is a key *written in a file* that is short or a placeholder.
+- **The policy audited is the one the app would send.** A value of `BORGO_CSP` in a file is read with the function the server reads it with: a switch word is the switch, a bare word the server refuses at start is said under *not checked*, anything else is the policy. With no file setting it, the policy is [borgo's own](#content-security-policy), and that one is audited too; its `style-src 'unsafe-inline'` and `img-src data: blob:` are explained above and are not findings. `'unsafe-inline'` in `script-src` beside a `{nonce}` or a hash is not one either: browsers ignore it there. [A page's own sources](#a-pages-own-sources) are read from the text of its `csp` export, never run: the origins written out there are listed (`csp/page-origins`), one fetched in clear text is a finding, and an export that is code with no source written in it is named under *not checked* - the build is what refuses `'unsafe-*'` and a bare wildcard there.
+- **A value given by reference** - `${NAME}`, `$NAME`, `${NAME:-default}` - is resolved from the same files where they set the name, and a default is read as the value a host that sets nothing runs on. Only a reference no file resolves is passed over, and each is listed under *not checked* with the variable it waits for. A `$` in single quotes, or one that names nothing, is a character.
+- **`/metrics`.** The token that counts is the one the same server is started with: the app's own environment files together, or one compose service with its `env_file`. A token given to another service guards nothing here, an empty one is unset, a short one is `config/metrics-token-weak`.
+- **Trusted proxies** are measured: `0.0.0.0/0`, `::/0` and the IPv4 range written in IPv6 are high; an IPv4 range wider than a /16 or an IPv6 one wider than a /48 is a finding that says how many addresses it is. Ranges are also added up: `0.0.0.0/1,128.0.0.0/1` is every address written in two halves, and is high as `0.0.0.0/0` is.
+- **A server value in the bundle.** Every value of an environment file that reads as a secret - by its name, as a URL with a password, or as a long mixed string - is searched for in `public/assets/`, with the names of the secret variables: [the sentinel check](environment.md) CI runs on borgo, with your values. Each value is looked for as it is and as base64, base64url, hex, URL-encoded and JSON-escaped text, in every file under `public/` whatever its extension, UTF-16 included; a file larger than 8 MiB is not read, and is named under *not checked*. A value cut in two, reversed, encrypted, or encoded inside a longer text is none of those, and passes. Run it after `borgo build`. The names a value is searched under: the ones with `SECRET`, `TOKEN`, `PASSWORD`, `PASSWD`, `PASSPHRASE`, `API_KEY`, `PRIVATE_KEY`, `ACCESS_KEY` or `CREDENTIAL` in them, and the ones with `PASS`, `PWD`, `KEY` or `SIGNING` as a whole word (`ADMIN_PASS`, `DB_PWD`, `JWT_KEY`) - never one with `PUBLIC` in it. A value shorter than 12 characters is not searched for, under any name: it is too likely to be a word of the page; nor is one of fewer than six different characters, which is taken as a placeholder.
+- **Secrets in tracked files** are found by name and by shape: an environment file, a key file, a private key block, an AWS, GitHub, Slack or Stripe token - the lists [`borgo deploy push`](deploy.md#borgo-deploy-push) refuses by - then the published formats of an AWS secret access key (beside its name), a Google API key, a GitLab token, a Slack webhook address, a Stripe webhook secret, an npm token, a SendGrid key, an `sk-` API key, a JSON web token, a database address with a password in it, a web address with a password in it (`https://user:password@host`), a Twilio account SID with its auth token beside it, a Mailgun `key-` key, a Docker, DigitalOcean or Telegram token, an age key and an Azure storage key, and a variable named as a secret (`…SECRET`, `…TOKEN`, `…PASSWORD`, `…API_KEY`) given a long literal value in a configuration file. No file is judged by how random it looks. Every line of a file that holds a token is a finding, up to five a file, with the count of the rest. The first MiB of a file is read, the first 20,000 tracked files, for 20 seconds at most, and a link is never followed: each of those limits, when it cuts something, says what under *not checked*. Every place a shape matches in a file is tried, so an example in a comment does not hide the real value under it. What only looks like a token is not reported: a run of `x` or zeros, a word such as `example`, `your-`, `dummy` or `placeholder` in it, the examples the vendors' own pages print (AWS's `…EXAMPLE` pair, Telegram's, the token of jwt.io, the key every Azurite has), a web token that has expired or is of the `anon` role, a Google key in a Firebase web configuration or a Maps script (public by design), a test key of Stripe, and the password of a database on `localhost` that is a developer's word (`app_dev_pw`, `test1234`) - a strong password to `localhost` is still reported. Three shapes mean something only by what stands beside them: a Google key and an `sk-` key are reported where a name of a key, a token or a secret stands before them on the line or they are what a name is set to (`sk-proj-` and `sk-ant-` keys always); a Telegram token (digits, a colon, 30 to 45 characters) where the file speaks of Telegram or of a bot's token, and otherwise only in the form the real ones are seen in - eight to ten digits, `:AA`, thirty-three more. A name given a value is read alone on its line, with a comma or a comment after it, in a `kubeconfig`, in a Dockerfile also as `ENV NAME value`, and in a `.sh` file also in front of a command (`API_TOKEN=… ./run`); a name that ends as what describes a secret (`_header`, `_algorithm`, `_endpoint`, `_name`) names none.
+- **Where else an environment is written.** Every compose file of the root is read - `compose.yaml`, `docker-compose.yml`, an override, `docker-compose.prod.yml` - except one named for development or tests (`dev`, `local`, `test`, `ci`, `example`); when there are several, the report says that which of them one server is started from is not written anywhere. The same variables are read from the `ENV` of a Dockerfile (an `ARG` only as the default a later `ENV` carries: a build argument is not in the container's environment) and its `CMD` and `ENTRYPOINT`, the `command:` and `entrypoint:` of a compose service, the `start` script of `package.json`, and - among the files git tracks - systemd units, a `Procfile`, start scripts (`start*.sh`, `entrypoint*.sh`, `run*.sh`, `deploy*.sh`) and kubernetes manifests (`- name:` / `value:`). Only the plain `NAME=value` forms are read: a watched name written another way - a `valueFrom`, a `$(command)`, a line of code - is listed under *not checked* with its file. A file in UTF-16, with or without its mark, is read as the text it is.
+- **A policy's wide forms.** `*` with a scheme or a port (`https://*`, `*:443`, `https://*:*`) is a wildcard; `script-src-elem` and `script-src-attr` are judged as `script-src` is; `'unsafe-hashes'` is reported with `'unsafe-inline'`. A page's `export const|let|var csp` is read as text; one that is a function, a re-export, or built with a template is listed under *not checked* by file.
+- **Hosts of pictures** are first made the address they are - `0177.0.0.1`, `127.1`, `2130706433`, `[::ffff:7f00:1]`, a name with a last dot - and then judged.
+- **Versions as ranges.** For react without a `bun.lock`, the lowest version the range takes is the one compared: `>=18`, `^18`, `18.x`, `<19`, an `npm:` alias, the lowest branch of `a || b`; a tag or a workspace reference is *not checked*. `go 1.21 // note` and `go 1.21rc1` are read. An image tag that moves and names no version (`alpine`, `canary`, `slim`, `lts`) is `versions/image-unpinned`.
+- **An address is printed without its user and password**: `scheme://***@host`, wherever it came from.
+- **Ports of the compose file.** A service that is not the app, published on every interface, is high: a database answering the internet. The app's own port is low: with no proxy in front it is the design. The files a compose file names - `include`, `extends.file`, `env_file` - are read too when they are inside the app's folder; one outside it, or one only the host can name, is listed under *not checked*.
+- **Versions** are the ones the app declares and ships on - the Dockerfile's `golang:` and `oven/bun:` tags, the `go` line, the react `bun.lock` holds, the two halves of borgo - against the floors `borgo doctor` holds this machine to. An image with no tag, with `latest`, or with a tag only a build argument gives is `versions/image-unpinned`: nothing below it can be read.
+- **`--deps` delegates.** borgo keeps no list of vulnerabilities. With the flag, in your own project, `bun audit --json` and `govulncheck -json ./...` are run where installed and their findings folded in, with the severity each tool gives (for Go: high when the app calls the vulnerable code, medium when it only requires the module). **What leaves the machine, said before it does:** `bun audit` sends the names and versions of the installed npm packages to the registry the project's configuration names - the public npm registry when it names none; `govulncheck` reads the Go code, may fetch the modules `go.mod` names through your `GOPROXY`, and asks the list of vulnerabilities for their entries, by module path. Both run under the project's own configuration with your environment, as if you typed them, and the report says who was asked ([what it executes](#what-it-executes-and-whom-it-asks)). `borgo audit` itself sends nothing - no source, no path, no name of the app - and prints this notice on stderr before it starts them. A tool that is missing, that ends with an error, or whose answer is not the shape this reads is named under *not checked*, is never a clean answer, and makes the run exit 1. On a folder audited from outside neither is started.
+
+**A secret is never printed.** A finding shows the file, the line, the variable's name and the class its length is in (`(16 to 31 characters)`) - no character of the value - in the text and in the JSON alike. A name, a path or a tool's answer is printed as printable ASCII: a control character, an escape or a mark that turns the direction of the line is a `?`. A path given with `--env` is printed as it was typed.
+
+### The report as JSON
+
+`borgo audit --json` prints one object on stdout, with the same exit code:
+
+```text
+{
+  version: 1,
+  ok: boolean,                 // no finding at or above failOn that is not accepted, and nothing asked of the run that it could not do
+  failOn: "high" | "medium" | "low",
+  counts: {
+    high: number, medium: number, low: number, info: number,   // open findings
+    accepted: number,                                           // by an acceptance file that was applied
+    acceptedBy: { high: number, medium: number, low: number, info: number },
+    notChecked: number,                                         // the lines of notChecked that are not standing
+  },
+  findings: Array<{
+    id: string,                // "config/dev-switch": one of the table above
+    group: "config" | "secrets" | "csp" | "images" | "versions" | "deps",
+    severity: "high" | "medium" | "low" | "info",
+    file?: string,
+    line?: number,
+    message: string,
+    fix: string,
+    accepted?: { reason: string, date: string },
+  }>,
+  notChecked: Array<{ group: string, what: string, why: string,
+    standing?: true,           // a limit of the check itself, the same in every run
+    asked?: true,              // something this run was told to do and could not: the run is then not ok
+  }>,
+  groups: { ran: string[], notRun: string[] },   // "ok" is of the groups that ran
+  root: string,                                  // the folder that was audited, as text: the typed path written out
+  trust: "own" | "untrusted",                    // untrusted: given the folder as a path, from another one
+  notRead?: Array<{ path: string, reason: string,          // from outside: every entry of the folder that was not read,
+    asked: boolean, folder: boolean }>,                     // however many. asked: it made the run not ok
+  asked: string[],                               // with --deps in your own project: who the tools asked
+  acceptance?: { applied: false, wouldAccept: number },   // an untrusted folder that ships borgo-audit.json
+}
+```
+
+The exit code is `0`; `1` when a finding that is not accepted is at or above `--fail-on`, or when something the run was asked to do was not done (a file too large to read, a tool of `--deps` that did not answer or, on a folder audited from outside, was not started; from outside, anything of the folder that was not read and is not on the short list of what never is); and `2` when the command could not run - a flag it does not know, a folder that is not an app or an `--env` file it cannot read ([BORGO_E5002](errors.md#borgo_e5002)), a `borgo-audit.json` it cannot read ([BORGO_E5003](errors.md#borgo_e5003)) - then the object is `{ version, ok: false, error, code }`. CI can tell "unsafe" from "did not run", as with [`borgo openapi diff`](typed-bridge.md#comparing-two-documents-borgo-openapi-diff). A finding may carry `changed: true`: an acceptance is written for its id and file, and it is of something else.
+
+### Accepting a finding
+
+A finding that is a decision, not a mistake, is accepted in writing, so that CI can be strict without being noisy:
+
+```bash
+bunx borgo audit --accept config/compose-port-public@docker-compose.yml --reason "no proxy: the front is the public port"
+```
+
+That writes `borgo-audit.json` in the app's root, a file to commit, as `borgo upgrade --confirm` writes `borgo-upgrade.json`:
+
+```json
+{
+  "version": 3,
+  "accepted": {
+    "config/compose-port-public@docker-compose.yml": {"reason":"no proxy: the front is the public port","date":"2026-12-27","salt":"9f2c61d0a4b7e3185c0d2e6f7a8b9c01","count":1,"pins":["5d0c9a1b7e3f2a64"]}
+  }
+}
+```
+
+A finding with a file is accepted for that file - `id@file`, as the report prints them - so accepting one place does not hide the next. The reason is required. An accepted finding stays in the report, marked with its reason, and out of the exit code. In CI: `bunx borgo audit --fail-on medium` after the build. `--accept` works in your own project only, and the file is applied there only: [a folder audited from outside](#what-it-executes-and-whom-it-asks) has its acceptances counted and not believed.
+
+**An acceptance is of what was found, not of the id.** Each carries a pin for every finding it accepted: a short hash of the finding's evidence - the policy as written, the variable's name, the image, the kind of token, never a line number - under a random salt of its own. For a tracked environment file (`secrets/env-tracked`) the evidence is what the file holds: a line added to it later opens the finding again. A policy that changes after it was accepted, a second token in the same file, another weak secret in place of the accepted one: each is open again, with a message that says an acceptance was there, and `--accept` once more accepts it as it now is. A line that only moves stays accepted.
+
+**The file holds nothing of a secret, and cannot be used to test guesses of one.** Where the evidence is a secret value, the pin takes one byte of a salted scrypt of it and nothing else: whoever reads the committed file can rule out 255 guesses of 256 and can confirm none. The cost is that one replaced secret in 256 goes unseen. A secret *added* does not: an acceptance also holds `count`, how many findings of that check in that file it covered, and one finding more reopens it - all of them, where the pins cannot say which one is new. So a second secret in an accepted file is always seen; a secret put in the place of an accepted one (the same count, the same check) still passes one time in 256. The count is of every finding of that check in the file, the ones past the five a report lists included. **An entry that says less than `--accept` writes is not an acceptance**: one with no `count`, with more pins than its count, with a field this does not know or a date that is not text is refused, with the file - a pin is of one finding, and a list of every possible pin would otherwise accept anything. A file of another shape - a hand-edited one, one of a version this does not know - is refused whole ([BORGO_E5003](errors.md#borgo_e5003), exit 2).
+
+**Two branches, one file.** Each acceptance is one line with its own salt, and nothing else in the file is shared: when two branches each accept something, the merge keeps both lines - git does it alone unless the two lines touch, and then the resolution is "both". Neither side's pins depend on the other's. A file of the earlier shape, `"version": 2`, is refused: the command was never released with it.
+
+### What it does not find
+
+- **Anything in your code.** An injection, a missing authorization check, a loader that returns too much: nothing reads `pages/` or `api/`. [`borgo routes`](dev-experience.md#borgo-routes) shows which routes are guarded; the rest is review and tests.
+- **The environment of the running server.** Only files are read. A variable set in a unit file, a platform's dashboard or a shell is invisible unless it is in a file given with `--env`.
+- **A weak secret that is long enough.** A `SESSION_SECRET` of 32 bytes made of dictionary words or a keyboard walk passes, as does a 16-byte metrics token of one repeated word: there is no entropy rule. An environment file of another name (`.env.prod`, `prod.env`) that no compose file names is not read - it is listed by name, to give with `--env`.
+- **A secret of a shape it does not know**, in a file whose name says nothing: a password in a source file, a token with no known prefix under an innocent name, a value the host gives by reference. And nothing of git's history: a secret removed in a later commit is still published.
+- **Vulnerable dependencies, without `--deps`**; with it, what `bun audit` and `govulncheck` know, and nothing about the base image.
+- **Whether a version is still supported upstream.** The floors are borgo's; Go's and Bun's own end-of-life dates need the network.
+- **The proxy in front**: TLS, its headers, its limits. borgo reads no TLS key, so there is no key file to check.
+- **A page's or a package's additions to the policy** beyond listing the origins: a package's from the lock, a page's from the text of its `csp` export. A policy a page builds in code is not read, and neither is one a proxy adds or replaces.
+- **A server value in the bundle that was transformed**: split across strings, reversed, encrypted, compressed, or encoded as part of a longer text. And one in a served file larger than 8 MiB, or past the first 2,000 files of `public/`: both are said in the run.
+- **Which compose files run together.** A `-f` chain is typed on a command line, not written in a file: each compose file is read as if it ran, none as overriding another, so a value one file sets and another unsets is reported. A compose file, Dockerfile or script named for development or tests is not read as production, whatever it is used for.
+- **An environment written as code.** A value a script computes, a `valueFrom` of kubernetes, a Helm template, a Terraform or Ansible file, a CI workflow's `env:`, a `docker run -e` in a script outside the names above: the watched names found in the files that are read are listed under *not checked*; the other files are not opened for this.
+- **Token shapes left out on purpose**, because they match too much that is not a secret: Stripe *test* keys, a bare 64-character hex string, a Twilio `SK…` key, a Cloudflare token (40 mixed characters with no prefix), a password in a source file under an innocent name. A Twilio auth token is 32 hex characters, as every MD5 is: it is found only with its account SID (`AC…`) before it on the same line or the line above, not alone, not first, not two lines away. A Mailgun key is found in its older `key-…` form only. A password in a web address is not found when it is shorter than 8 characters, percent-encoded, or the same as the user. A file named `.pem` or `.key` whose blocks are all public keys or certificates is not reported by its name; one in the binary form is, since it has no header to read.
+- **A token written to look like an example.** The rules above that keep a README's placeholders quiet also keep quiet a real key that holds `example` or eight `x` in a row, a real Google key written as the `apiKey` of a Firebase web configuration or in the address of a Maps script, and a web token whose `exp` has passed. An `sk-` key or a Google key that is an argument of a call, an item of a list or a line of notes is found by its shape alone; what is still not found is one written as part of something longer - after a `/`, a `.` or a `#`, or as the stem of a file's name - an `sk-` key with no vendor label that happens to read like words and has no name of a key before it, and a Google key of a length other than 39 with no name before it.
+- **A bun or a go that is not in the image's tag.** `FROM oven/bun:1` and `FROM golang:1-alpine` name a major version only: they are listed under *not checked*, since which release they are changes with every pull. An image of another name that carries bun (`imbios/bun-node:1.0.0-18`) and a bun installed by a `RUN curl … bun.sh/install | bash -s bun-v1.0.0` are not read at all: only the tags of `oven/bun` and `golang` are compared with the floors.
+- **What a link names.** A symbolic link or a junction under `public/` or `pages/` is not followed - the server does serve what it names - and each is listed under *not checked* by name. A tracked link is listed the same way. Every file is read through one check: its path, with its links followed, has to be inside the audited folder. A name git lists through a junction (git on Windows does), or one with `..` in it, is not read and is listed as "paths that lead out of the audited folder".
+- **A file whose name does not say what it is**: an environment file kept as `env.bak` or `dotenv`, a database dump, an archive. And a public DNS name that resolves to a private address (`10.0.0.1.nip.io`) among the hosts of pictures: nothing is resolved.
+- **The files the tracked-files checks stop at**: in your own project, past the first MiB of a file, past 20,000 tracked files, past 20 seconds, through a link - each is said in the run. From outside the same bounds fail the run, and what is never read is the short list of "the walk has one rule" above: a token inside a picture, an archive or `node_modules` is not found. An alternate data stream of a file (NTFS: `README.md:secret.env`) is not a name the walk can list, and is not read. UTF-32 and other encodings are not decoded.
+- **Whether the audited folder was honest about itself, when the command is started inside it**: see [what it executes](#what-it-executes-and-whom-it-asks).
+
+A clean run is "none of the mistakes on this list", and no more.
+
 ## What borgo does not do
 
 Deliberate omissions. Each is a policy decision that belongs to your app or your infrastructure, and pretending otherwise would be worse than the gap:
@@ -558,7 +794,7 @@ Deliberate omissions. Each is a policy decision that belongs to your app or your
 - **No policy about accounts.** `borgo.Auth` gives you the mechanics — hashing, session issuance, guards — over *your* user store, and the packages beside it give the rest as mechanics too: sign-in through a provider ([`oidc`](auth-and-sessions.md#signing-in-through-a-provider-borgooidc), [`saml`](auth-and-sessions.md#signing-in-through-a-saml-provider-borgosaml), [`ldap`](auth-and-sessions.md#signing-in-against-a-directory-borgoldap)) and, since 2.0, [a password reset and a confirmed address](account.md), [codes from an authenticator app](totp.md) and [passkeys](passkey.md). Which of them an account must have, and what each may bypass, is yours. See [auth and sessions](auth-and-sessions.md).
 - **No secret management.** `SESSION_SECRET` and friends come from the environment; use your platform's secret store.
 - **No audit log of its own.** `/metrics` counts requests by route and status; it is not an audit trail. [`Auth.OnEvent`](#an-audit-trail-authonevent) tells your code of every sign-in, and where that is written is yours.
-- **No dependency scanning of your app.** The `borgo` package your binary links imports nothing outside the Go standard library (the module's one requirement, `golang.org/x/tools`, belongs to `borgogen`, a build-time tool), and the npm surface is small: that is the part borgo can control.
+- **No dependency scanning of its own.** [`borgo audit --deps`](#borgo-audit) runs `bun audit` and `govulncheck` where they are installed and reports what they answer; borgo keeps no list of vulnerabilities. The `borgo` package your binary links imports nothing outside the Go standard library (the module's one requirement, `golang.org/x/tools`, belongs to `borgogen`, a build-time tool), and the npm surface is small: that is the part borgo can control.
 
 ## Before you go live
 
@@ -570,5 +806,6 @@ Deliberate omissions. Each is a policy decision that belongs to your app or your
 - Rate limiting for `/register` and anything expensive: in the proxy, or `borgo.Limit` on the route.
 - `/healthz` wired to your monitor and `/readyz` to your balancer; if you enable `/metrics`, `BORGO_METRICS_TOKEN` set unless the port is reachable only from your own network.
 - A backup and restore you have actually tested for whatever `DB_PATH` points at.
+- [`bunx borgo audit`](#borgo-audit) after the build, for the items of this list a file can show; the others are still yours.
 
 See [deploy](deploy.md) for the environment reference and the deployment layouts, and [auth and sessions](auth-and-sessions.md) for building login on top of this.

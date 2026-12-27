@@ -1,0 +1,375 @@
+{
+  "config": {
+    "protocol_version": "v1.0.0",
+    "scanner_name": "govulncheck",
+    "scanner_version": "v1.10.0",
+    "db": "https://vuln.go.dev",
+    "db_last_modified": "2026-12-16T21:59:06Z",
+    "go_version": "go1.27.4",
+    "scan_level": "symbol",
+    "scan_mode": "source"
+  }
+}
+{
+  "SBOM": {
+    "go_version": "go1.27.4",
+    "modules": [
+      {
+        "path": "scratch"
+      },
+      {
+        "path": "golang.org/x/text",
+        "version": "v0.3.5"
+      },
+      {
+        "path": "stdlib",
+        "version": "v1.27.4"
+      }
+    ],
+    "roots": [
+      "scratch"
+    ]
+  }
+}
+{
+  "progress": {
+    "message": "Fetching vulnerabilities from the database..."
+  }
+}
+{
+  "osv": {
+    "id": "GO-2026-7037",
+    "summary": "Excessive allocations in media type parsing in net/http, net/http/httputil, and mime/multipart",
+    "aliases": [
+      "CVE-2026-97048"
+    ]
+  }
+}
+{
+  "osv": {
+    "id": "GO-2026-7038",
+    "summary": "Excessive memory consumption from unused JSON errors in decoding in encoding/json",
+    "aliases": [
+      "CVE-2026-97050"
+    ]
+  }
+}
+{
+  "osv": {
+    "id": "GO-2026-7038",
+    "summary": "Excessive memory consumption from unused JSON errors in decoding in encoding/json",
+    "aliases": [
+      "CVE-2026-97050"
+    ]
+  }
+}
+{
+  "osv": {
+    "id": "GO-2026-7039",
+    "summary": "Small field names can pin large Content-Disposition headers in memory in mime/multipart",
+    "aliases": [
+      "CVE-2026-97049"
+    ]
+  }
+}
+{
+  "osv": {
+    "id": "GO-2026-7049",
+    "summary": "HTTPS proxy HTTP/2 connection pooled under target authority in net/http",
+    "aliases": [
+      "CVE-2026-97053"
+    ]
+  }
+}
+{
+  "osv": {
+    "id": "GO-2026-7051",
+    "summary": "Excessive CPU consumption in IDNA processing in net/http",
+    "aliases": [
+      "CVE-2026-97044"
+    ]
+  }
+}
+{
+  "osv": {
+    "id": "GO-2026-7051",
+    "summary": "Excessive CPU consumption in IDNA processing in net/http",
+    "aliases": [
+      "CVE-2026-97044"
+    ]
+  }
+}
+{
+  "osv": {
+    "id": "GO-2026-7052",
+    "summary": "Excessive CPU usage in ReverseProxy when forwarding many trailers in net/http/httputil",
+    "aliases": [
+      "CVE-2026-97047"
+    ]
+  }
+}
+{
+  "osv": {
+    "id": "GO-2026-7052",
+    "summary": "Excessive CPU usage in ReverseProxy when forwarding many trailers in net/http/httputil",
+    "aliases": [
+      "CVE-2026-97047"
+    ]
+  }
+}
+{
+  "osv": {
+    "id": "GO-2021-0113",
+    "summary": "Out-of-bounds read in golang.org/x/text/language",
+    "aliases": [
+      "CVE-2021-38561",
+      "GHSA-ppp9-7jff-5vj2"
+    ]
+  }
+}
+{
+  "osv": {
+    "id": "GO-2022-1059",
+    "summary": "Denial of service via crafted Accept-Language header in golang.org/x/text/language",
+    "aliases": [
+      "CVE-2022-32149",
+      "GHSA-69ch-w2m2-3vjp"
+    ]
+  }
+}
+{
+  "osv": {
+    "id": "GO-2026-5970",
+    "summary": "Infinite loop on invalid input in golang.org/x/text",
+    "aliases": [
+      "CVE-2026-56852"
+    ]
+  }
+}
+{
+  "osv": {
+    "id": "GO-2026-6629",
+    "summary": "Panic parsing crafted input in x/text/secure/precis in golang.org/x/text",
+    "aliases": [
+      "CVE-2026-56851"
+    ]
+  }
+}
+{
+  "progress": {
+    "message": "Checking the code against the vulnerabilities..."
+  }
+}
+{
+  "finding": {
+    "osv": "GO-2026-7037",
+    "fixed_version": "v1.27.5",
+    "trace": [
+      {
+        "module": "stdlib",
+        "version": "v1.27.4"
+      }
+    ]
+  }
+}
+{
+  "finding": {
+    "osv": "GO-2026-7038",
+    "fixed_version": "v1.27.5",
+    "trace": [
+      {
+        "module": "stdlib",
+        "version": "v1.27.4"
+      }
+    ]
+  }
+}
+{
+  "finding": {
+    "osv": "GO-2026-7038",
+    "fixed_version": "v1.27.5",
+    "trace": [
+      {
+        "module": "stdlib",
+        "version": "v1.27.4"
+      }
+    ]
+  }
+}
+{
+  "finding": {
+    "osv": "GO-2026-7039",
+    "fixed_version": "v1.27.5",
+    "trace": [
+      {
+        "module": "stdlib",
+        "version": "v1.27.4"
+      }
+    ]
+  }
+}
+{
+  "finding": {
+    "osv": "GO-2026-7049",
+    "fixed_version": "v1.27.5",
+    "trace": [
+      {
+        "module": "stdlib",
+        "version": "v1.27.4"
+      }
+    ]
+  }
+}
+{
+  "finding": {
+    "osv": "GO-2026-7051",
+    "fixed_version": "v1.27.5",
+    "trace": [
+      {
+        "module": "stdlib",
+        "version": "v1.27.4"
+      }
+    ]
+  }
+}
+{
+  "finding": {
+    "osv": "GO-2026-7051",
+    "fixed_version": "v1.27.5",
+    "trace": [
+      {
+        "module": "stdlib",
+        "version": "v1.27.4"
+      }
+    ]
+  }
+}
+{
+  "finding": {
+    "osv": "GO-2026-7052",
+    "fixed_version": "v1.27.5",
+    "trace": [
+      {
+        "module": "stdlib",
+        "version": "v1.27.4"
+      }
+    ]
+  }
+}
+{
+  "finding": {
+    "osv": "GO-2026-7052",
+    "fixed_version": "v1.27.5",
+    "trace": [
+      {
+        "module": "stdlib",
+        "version": "v1.27.4"
+      }
+    ]
+  }
+}
+{
+  "finding": {
+    "osv": "GO-2021-0113",
+    "fixed_version": "v0.3.7",
+    "trace": [
+      {
+        "module": "golang.org/x/text",
+        "version": "v0.3.5"
+      }
+    ]
+  }
+}
+{
+  "finding": {
+    "osv": "GO-2022-1059",
+    "fixed_version": "v0.3.8",
+    "trace": [
+      {
+        "module": "golang.org/x/text",
+        "version": "v0.3.5"
+      }
+    ]
+  }
+}
+{
+  "finding": {
+    "osv": "GO-2026-5970",
+    "fixed_version": "v0.39.0",
+    "trace": [
+      {
+        "module": "golang.org/x/text",
+        "version": "v0.3.5"
+      }
+    ]
+  }
+}
+{
+  "finding": {
+    "osv": "GO-2026-6629",
+    "fixed_version": "v0.41.0",
+    "trace": [
+      {
+        "module": "golang.org/x/text",
+        "version": "v0.3.5"
+      }
+    ]
+  }
+}
+{
+  "finding": {
+    "osv": "GO-2021-0113",
+    "fixed_version": "v0.3.7",
+    "trace": [
+      {
+        "module": "golang.org/x/text",
+        "version": "v0.3.5",
+        "package": "golang.org/x/text/language"
+      }
+    ]
+  }
+}
+{
+  "finding": {
+    "osv": "GO-2022-1059",
+    "fixed_version": "v0.3.8",
+    "trace": [
+      {
+        "module": "golang.org/x/text",
+        "version": "v0.3.5",
+        "package": "golang.org/x/text/language"
+      }
+    ]
+  }
+}
+{
+  "finding": {
+    "osv": "GO-2021-0113",
+    "fixed_version": "v0.3.7",
+    "trace": [
+      {
+        "module": "golang.org/x/text",
+        "version": "v0.3.5",
+        "package": "golang.org/x/text/language",
+        "function": "Parse",
+        "position": {
+          "filename": "parse.go",
+          "offset": 1121,
+          "line": 33,
+          "column": 6
+        }
+      },
+      {
+        "module": "scratch",
+        "package": "scratch",
+        "function": "main",
+        "position": {
+          "filename": "main.go",
+          "offset": 101,
+          "line": 10,
+          "column": 24
+        }
+      }
+    ]
+  }
+}

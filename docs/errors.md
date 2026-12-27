@@ -326,6 +326,22 @@ The page renderer met something it does not take after the first bytes of a page
 
 `borgo upgrade` was run outside the root of a borgo app: no `borgo-framework` in `package.json` and no borgo module in `go.mod`. Run it where `package.json` is. [borgo upgrade](dev-experience.md#borgo-upgrade).
 
+## BORGO_E5002
+
+`borgo audit` was run where it cannot read an app: no `package.json` that names `borgo-framework`, or a file given with `--env` that is not there. Run it in the app's root. The command exits `2`, apart from the `1` of a finding. [borgo audit](security.md#borgo-audit).
+
+## BORGO_E5003
+
+`borgo audit --accept` was refused, or `borgo-audit.json` cannot be read. An acceptance names a finding the app has now, as the report prints it - `config/compose-port-public@docker-compose.yml`, the id and the file - and says why with `--reason "<text>"`. The file is `{ "version": 3, "accepted": { "<id>@<file>": { "reason": "...", "date": "...", "salt": "<32 hex>", "count": 1, "pins": ["<16 hex>"] } } }`, as `--accept` writes it, and the command exits `2`; one that does not parse, or an entry with no count, more pins than its count or a field `--accept` does not write, is refused rather than read as "nothing accepted". `--accept` is also refused for a folder audited from outside: an acceptance is written in the project itself. [Accepting a finding](security.md#accepting-a-finding).
+
+## BORGO_E5005
+
+`borgo audit <path>` was given a path that is, or passes through, a link: a symbolic link, a junction or a mount point at one of the names the path adds below the folder the command was started in. The message names it. Which folder a run audits, and whether it is taken as your own, is decided from the text of the path you typed; a link at one of its names would let the tree you are looking at decide both - send the reads to another folder or to a share, or make its own folder pass for yours. Audit the folder the link points to by its own path. The command exits `2` and reads nothing. [What it executes, and whom it asks](security.md#what-it-executes-and-whom-it-asks).
+
+## BORGO_E5004
+
+A file given to `borgo openapi diff` is not a document it can compare: it is not there, is over 16 MiB, parses neither as JSON nor as YAML, writes a key twice, in JSON or in YAML (a contract is not read by picking one), is not OpenAPI 3.x - a Swagger 2.0 document is converted first, by the tool of your choice - or has a `paths`, a path item, an operation, a body or a schema of the wrong JSON type, which is named. The command exits `2`; `1` is a breaking change or one it could not judge, and `2` is also a comparison that stopped at one of its bounds. [borgo openapi diff](typed-bridge.md#comparing-two-documents-borgo-openapi-diff).
+
 ## BORGO_E6001
 
 `react` or `react-dom` is older than the floor `borgo-framework` asks for. `borgo doctor` prints the command: `bun add react@^19.3.1 react-dom@^19.3.1`. [Upgrading](upgrading.md#floors-and-dependencies).
