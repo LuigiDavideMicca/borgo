@@ -26,13 +26,21 @@ if (scenario.prepare) scenario.prepare();
 const before = [...document.body.querySelectorAll("*")].filter((el) => el.tagName !== "SCRIPT");
 // the document as a visitor has it: every element with its attributes and every text, in their order, comments
 // and scripts left out - before any of the page's code ran (what a visitor without scripts has), and after it
+// (asked of the prototypes: a form answers `attributes`, `childNodes`, `nodeType` with its control of that name)
+const ask = <T,>(of: object, name: string) => Object.getOwnPropertyDescriptor(of, name)!.get as (this: unknown) => T;
+const kindOf = ask<number>(Node.prototype, "nodeType");
+const valueOf = ask<string | null>(Node.prototype, "nodeValue");
+const childrenOf = ask<NodeListOf<ChildNode>>(Node.prototype, "childNodes");
+const nameOf = ask<string>(Element.prototype, "localName");
+const attributesOf = ask<NamedNodeMap>(Element.prototype, "attributes");
+const contentOf = ask<DocumentFragment>(HTMLTemplateElement.prototype, "content");
 const shot = (node: Node = document.body): string => {
-  if (node.nodeType === 3) return node.nodeValue || "";
-  if (node.nodeType !== 1) return "";
-  const el = node as Element;
-  if (el.tagName === "SCRIPT") return "";
-  const inside = el.tagName === "TEMPLATE" ? (el as HTMLTemplateElement).content : el;
-  return `<${el.localName}${[...el.attributes].map((a) => ` ${a.name}="${a.value}"`).sort().join("")}>${[...inside.childNodes].map(shot).join("")}</${el.localName}>`;
+  if (kindOf.call(node) === 3) return valueOf.call(node) || "";
+  if (kindOf.call(node) !== 1) return "";
+  const name = nameOf.call(node);
+  if (name === "script") return "";
+  const inside = node instanceof HTMLTemplateElement ? contentOf.call(node) : node;
+  return `<${name}${[...attributesOf.call(node)].map((a) => ` ${a.name}="${a.value}"`).sort().join("")}>${[...childrenOf.call(inside)].map((n) => shot(n)).join("")}</${name}>`;
 };
 const sent = shot();
 // a clock that ticks once per task: two layout effects with different ticks ran in different tasks, and the

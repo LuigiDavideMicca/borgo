@@ -474,37 +474,62 @@ the `<p>` at the `<div>` and moves the comment beside the markers. Such a
 comment closes nothing now (unit test, red without the check; pages
 `closer-hoisted-*`, `raw-stray-markers`).
 
-**Markup a parser moves, and raw HTML that is not whole (nesting.ts).** The
-page's markup is read once as it leaves the server, against the table React
-checks nesting with in development. A part that holds a nesting a parser
-would move (`<div>` in `<p>`, a row without its `<tbody>`, `<a>` in `<a>`,
-`<li>` in `<li>`, a `<form>` in a `<form>`, an `<option>` outside a
-`<select>`) is followed by an inline script, under the page's nonce, that
-removes what the parser made of that part and makes it again by DOM calls
-from a tree written as script-safe JSON (`<` is `\u003c`): `createElement`
-with the names the server wrote, `setAttribute` with the values, text nodes
-for texts. Nothing in that tree is evaluated; a `<script>` in it is made the
-way React makes one, so it does not run a second time; raw HTML the server
-saw at the source is set by `innerHTML`, as React sets it. The part is made
-whole first and exchanged after: a name the DOM refuses leaves the document
-as it was. Raw HTML with an end tag too many, or an element left open, is not
-written into the markup: the element is written empty with the HTML in an
-attribute named with the render's token (`data-borgo-raw-<token>`), and the
-script sets it. An attribute of that kind under any other name — one that
-sanitised HTML of a visitor's carries — is nothing: the script asks for this
-render's name only. What a hostile raw string can do is what it could do as
-`dangerouslySetInnerHTML` under React: be HTML inside its element. What it
-cannot do: close an ancestor, take the rest of the page out of its element,
-or lose a client component after it (page `raw-unbalanced`: React leaves a
-second copy of the displaced nodes outside the root, borgo nothing).
-Where the reading is not sure it is silent or says so, and never rebuilds by
-a guess: a tag HTML reads as text or one a parser takes out of an `<svg>`
-inside an `<svg>` or `<math>`, CDATA there, optional end tags left out
-outside known raw HTML. Limits, named: (1) raw HTML that is not whole is
-absent from the page without scripts; (2) a client component's own raw HTML
-on the react-dom/server path is not seen at the source, so if it is not whole
-it is said in development and passes as it is — the page of note 40 stands
-there; (3) a part that is "not sure" is not put back, only named.
+**What we do not do: re-read our own HTML.** For a short while (round 13 of
+the eager work) the server read every page's markup back as it left - its
+own HTML reader, checking the nesting a parser would move - and a part that
+held such a nesting left followed by a script that rebuilt it with
+`createElement` and `setAttribute` from what the reader had seen. Wherever
+that reader saw a tag where a browser's parser sees a text, bytes of the
+page's data became live elements under the page's nonce: JSON-LD in a
+`<script>`, escaped with the usual `</script>` replace, holding
+`x</script\u00a0><p><div></div></p><img src=x onerror=…>` ran its handler
+(second security review, N-1: four disagreements with the parser found, 11
+of 38 hostile strings made live, on both renderers). A reader of HTML that
+must agree with every browser's parser byte for byte is not made safe by
+fixing the disagreements found; the next one is always there. So the rule,
+which the tests hold (`test/nesting.test.ts`: the names of the removed
+pieces are in no file of the renderers, and the browser's half never sets
+markup): **no code of borgo's makes a node out of bytes it read back, and
+nothing in a render reads the page's HTML.** Raw HTML
+(`dangerouslySetInnerHTML`) is written into the document as the app gave it,
+whole or not, as before that work (`test/boundaries-raw.test.ts`): a reader
+without scripts, and a crawler, has it.
+
+**The floor in production, for markup a parser moves.** It is decided by the
+browser's half alone, from what it already walks - its own comments, each
+with the render's token, in pairs under one parent. (1) Nodes moved between
+the two comments of a server child (a `<div>` in a `<p>` among the
+children): the child is KEPT, markup React places and never reads; the
+client component works. (2) A pair the parser parted (the comment that
+closes is no longer under the parent of the one that opens: raw HTML with an
+end tag too many, a `<div>` in a `<p>` the component itself draws around its
+children): the client component it belongs to is LEFT AS THE BROWSER PARSED
+IT - not drawn, not hydrated, no node moved, none taken away, which is the
+page a visitor without scripts has - with one `console.error` that names it,
+and the scan goes on: the client components after it are drawn as on any
+page. A client component without its code is the accepted price of markup
+the developer was told about; lost content is not, and there is none (the
+comparison pages `nest-*`, `raw-unbalanced`, `closer-hoisted-*` assert the
+document after the page ran is, element for element and text for text, the
+document before any code ran). Known gap: on a document react-dom/server
+wrote, a client component INSIDE children that are kept for this reason is
+left without its code and nothing says so (named in the spec).
+
+**The errors in development.** (a) While the page is written: every element
+the renderer itself writes is held, as it opens, against React's closed
+table of parent and child (`validateDOMNesting`, react-dom 19.3.1) - tags
+the renderer is writing, never bytes read back - and a nesting is said once
+per page in React's words, with the elements it stands in, in the terminal
+and (through the page's last script, `self.__bn`, development only) in the
+browser, where borgo dev shows its overlay. On borgo's renderer the open
+elements are known through server components; after a component that waited
+they are not, and nothing is said of what they would forbid. On the
+react-dom/server path they are known within one component's own elements
+only. (b) Raw HTML, whose inside no renderer knows: the browser's half says
+it when it finds a pair parted - "the browser moved nodes out of <Name>'s
+children: the HTML is not valid where it stands (often raw HTML with an
+unclosed or extra tag ...)". A production entry holds one short line and
+none of these words (`test/boundaries-budget.test.ts`).
 
 **The records in the script (review D-2).** Past 400 levels of nesting the
 records are written as a string for `JSON.parse`, which nests nothing in the
