@@ -88,7 +88,8 @@ describe("render mode is wired where it must be", () => {
 
   test("render mode binds loopback, not every interface", () => {
     expect(server).toContain('const hostname = render ? "127.0.0.1" : process.env.BORGO_HOST || undefined;');
-    expect(server).toContain("...(hostname ? { hostname } : {}),");
+    // (2.0) joined to its front by a directory (BORGO_LINK_DIR) it listens on the socket there and on no port at all
+    expect(server).toContain("...(link ? { unix: link.render } : { port, ...(hostname ? { hostname } : {}) }),");
   });
 
   // there is no cache in this process any more: the front asks for the copy
@@ -181,7 +182,10 @@ describe("the orchestrators wire the topology", () => {
   test("every launcher resolves the render port before building the topology", () => {
     const before = (source: string, first: string, then: string) =>
       source.indexOf(first) >= 0 && source.indexOf(first) < source.indexOf(then);
-    expect(before(cli, "await resolveRenderPort(process.env)", "const topology = frontTopology(process.env)")).toBe(true);
+    // (2.0) start's is assigned in a try, a refusal of the link's key being said as the port's is; a render
+    // service alone (--render) has the directory's socket and no port to resolve
+    expect(before(cli, "await resolveRenderPort(process.env)", "topology = frontTopology(process.env);")).toBe(true);
+    expect(cli).not.toContain("const topology = frontTopology(");
     expect(before(dev, "await pickRenderPort(process.env)", "const topology = frontTopology(process.env)")).toBe(true);
     expect(before(exp, "process.env.BORGO_RENDER_PORT = String(renderPort)", "const topology = frontTopology(process.env)")).toBe(true);
   });
@@ -212,7 +216,8 @@ describe("the orchestrators wire the topology", () => {
     expect(exp).toContain("const probe = `http://127.0.0.1:${apiPort}/`;");
     expect(exp).not.toContain("goFrontEnv");
     // the flag is gone: nothing in the three commands asks whether to do this
-    for (const src of [cli, dev, exp]) expect(src).not.toContain("BORGO_FRONT");
+    // (BORGO_FRONT_DOWN_EXIT is another thing: the exit code of a render service whose front went)
+    for (const src of [cli, dev, exp]) expect(src).not.toMatch(/BORGO_FRONT(?!_DOWN_EXIT\b)/);
   });
 });
 
