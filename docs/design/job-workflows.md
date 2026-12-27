@@ -193,7 +193,7 @@ What is done: a queue keeps one bit, **has this process seen a job that waits fo
 | each look | the poll, as in 1.7 | the same |
 | each claim | 1.x's statement with `and waiting = 0` and `and not exists (a row of borgo_job_deps)`; nothing after a claim that took no job | the same |
 | each end of a run | 1.x's statement, to the letter | 1.x's statement with `returning exists (...)`: no other statement |
-| each `Reap` | the read above; 1.x's reap per kind; 1.x's sweep with `not exists (a row of borgo_job_deps)` for the done - in the loop that claims, where 1.x ran them | the same |
+| each `Reap` | the read above; 1.x's reap per kind; 1.x's sweep with `not exists (a row of borgo_job_deps)` for the done - in the loop that claims, where 1.x ran them | the same three statements, the read in the loop and the other two beside it: on Postgres a row the reaper wants can be locked by another transaction, and must hold the reaper and not the claims (the first review's F-finding, and a test); SQLite has no such lock, only the file's, for which the claim waits as well |
 | `Start` | two reads of no row, that the column and the table are there | the same |
 
 Once it is set the queue does what the table of the section above says, the reaper beside the loop. On SQLite, then, the statement that puts a stray back to waiting is sent only after a read found one: as an `update` it took the file's lock, and visited every due job of the kind under it, to find none.
@@ -204,7 +204,7 @@ Once it is set the queue does what the table of the section above says, the reap
 
 Rejected: reading the bit's truth at every look (a statement per `Poll` is not nothing); asking in the claim, on SQLite, whether a job that waits names the one claimed (it would catch a graph enqueued whole by another process, at the price of a look per claimed job for every app, and not a job enqueued after one already running); clearing the bit when the tables empty (an app that enqueues after others does it again, and each clearing would open the late case anew).
 
-On Postgres the same drain, 600 jobs, two queues: 3.41 s before the feature and 3.49 s now (least of six; medians 3.52 and 3.67), inside what the runs differ by among themselves. The claim's statement is the one the plans above were made of, unchanged.
+On Postgres the same drain, 600 jobs, two queues: least of twelve runs in turn 0.95 s before the feature and 0.94 s now, medians 1.47 and 1.63, the runs of each differing among themselves from 0.9 to 3.3 s on a machine in use by others: no difference that could be told. The claim's statement is the one the plans above were made of, unchanged.
 
 ### The pass over the waiting jobs
 

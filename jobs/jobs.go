@@ -503,23 +503,26 @@ func (q *Queue) keep(ctx context.Context, due bool) {
 	}
 	q.mu.Unlock()
 	switch {
-	case reap && waits:
+	// beside the loop: a row of a job the reaper wants, locked by another
+	// transaction, holds the reaper and not the claims. On postgres always
+	case reap && (waits || q.Backend != SQLite):
 		q.keepers.Add(1)
 		go func() {
 			defer q.keepers.Done()
 			// the jobs that wait are looked at after every reap
-			defer q.passOver("the reaper", &q.reaping, true)
+			defer q.passOver("the reaper", &q.reaping, waits)
 			// said here, where a Logf that panics ends a pass and not the process
 			if unread != nil && ctx.Err() == nil {
 				q.Logf("borgo jobs: whether a job waits for another: %v", unread)
 			}
-			q.reap(ctx, true)
-			q.sweep(ctx, true, rare)
+			q.reap(ctx, waits)
+			q.sweep(ctx, waits, rare)
 		}()
 	case reap:
-		// no job waits: 1.x's reaper, its two statements, where 1.x ran them.
-		// On sqlite a reaper beside the loop is one more writer for the file's
-		// one lock, and each meeting is a wait of a millisecond or more
+		// sqlite, and no job waits: 1.x's reaper, its two statements, where
+		// 1.x ran them. There is no row to lock there, only the file, which
+		// the claim waits for as well; and a reaper beside the loop is one
+		// more writer for it, each meeting a wait of a millisecond or more
 		func() {
 			defer q.passOver("the reaper", &q.reaping, false)
 			q.reap(ctx, false)
