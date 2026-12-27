@@ -140,8 +140,8 @@ func renderURL() (*url.URL, error) {
 // renderValueShown is a value of BORGO_RENDER_URL as a refusal may print
 // it: where it points, and nothing that may be a secret. The error goes to
 // the journal, and the value is refused often because of the credentials
-// in it. A clean URL keeps its scheme, host and path; the user, the
-// password, the query and the fragment are never printed. Of anything else
+// in it. A clean URL keeps its scheme and its host; the user, the
+// password, the path, the query and the fragment are never printed. Of anything else
 // - the scheme forgotten, one slash, a space - only the scheme, if one is
 // written, and what reads as a host and a port after the last @.
 var (
