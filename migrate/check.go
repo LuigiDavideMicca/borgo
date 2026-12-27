@@ -465,8 +465,8 @@ func (m *Migrator) loose(ctx context.Context) bool {
 // in what it points at acknowledges that
 func review(f file, dialect Dialect, links map[string]bool, loose bool) Review {
 	r := Classify([]byte(f.body), dialect)
-	if loose && strings.Contains(f.body, `\\`) {
-		r.Findings = append([]Finding{{Class: Unknown, Rule: "backslash", Line: 1 + strings.Count(f.body[:strings.Index(f.body, `\\`)], "\n"), Why: "this database has standard_conforming_strings off, and reads a backslash in an ordinary string as an escape: where a string of this file ends is not what the reader read. No comment acknowledges this one: write the string as E'...' or without the backslash, or turn the setting on"}}, r.Findings...)
+	if loose && strings.Contains(f.body, `\`) {
+		r.Findings = append([]Finding{{Class: Unknown, Rule: "backslash", Line: 1 + strings.Count(f.body[:strings.Index(f.body, `\`)], "\n"), Why: "this database has standard_conforming_strings off, and reads a backslash in an ordinary string as an escape: where a string of this file ends is not what the reader read. No comment acknowledges this one: write the string as E'...' or without the backslash, or turn the setting on"}}, r.Findings...)
 	}
 	if f.source == "" && links[f.name] {
 		r.Findings = append([]Finding{{Class: Unknown, Rule: "symlink", Line: 1, Why: "the file is a symbolic link: what runs is whatever it points at when the app is built. No comment acknowledges this one: make it a file"}}, r.Findings...)

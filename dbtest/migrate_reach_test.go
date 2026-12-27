@@ -1,6 +1,7 @@
 package dbtest
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"errors"
@@ -122,9 +123,24 @@ func TestAPostgresTrialLeavesNoSessionBehind(t *testing.T) {
 // not to have been read, and a gate stops on it.
 func TestAServerThatReadsBackslashesInOrdinaryStrings(t *testing.T) {
 	b := postgresBackend
-	db := b.open(t)
-	db.SetMaxOpenConns(1)
-	if _, err := db.Exec(`set standard_conforming_strings = off; set escape_string_warning = off; create table users (id integer)`); err != nil {
+	// a database of this test's own, so that the setting is its and nobody
+	// else's: every session of it starts with the setting off
+	first, address := ownDatabase(t, "scs")
+	var name string
+	if err := first.QueryRow(`select current_database()`).Scan(&name); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := first.Exec(`alter database "` + name + `" set standard_conforming_strings = off`); err != nil {
+		t.Fatal(err)
+	}
+	first.Close()
+	db, err := sql.Open("pgx", address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(4)
+	if _, err := db.Exec(`create table users (id integer)`); err != nil {
 		t.Fatal(err)
 	}
 	hidden := `select 'a\' || '; drop table users; --';`
@@ -147,5 +163,47 @@ func TestAServerThatReadsBackslashesInOrdinaryStrings(t *testing.T) {
 	}
 	if _, err := db.Exec(`select 1 from users`); err == nil {
 		t.Error("the server kept the table: the two readings do not part here")
+	}
+}
+
+func TestABackupSaysWhatItComparedAndKeepsNoHalfFile(t *testing.T) {
+	b := sqliteBackend
+	db := b.open(t)
+	fsys := files(map[string]string{"0001_a.sql": `create table a (id integer primary key, name text); insert into a (id, name) values (1, 'x'), (2, 'x');
+create table pairs (a text, b text, primary key (a, b)) without rowid; insert into pairs values ('x', 'y');`})
+	if _, err := up(t, b, db, fsys); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	m := migrate.New(db, fsys, b.migrate)
+	report, err := m.Backup(context.Background(), filepath.Join(dir, "plain.db"))
+	if err != nil || !report.Verified {
+		t.Fatalf("%+v %v", report, err)
+	}
+	if not := strings.Join(report.NotCompared, "; "); !strings.Contains(not, "row content") || !strings.Contains(strings.Join(report.Compared, "; "), "row counts") {
+		t.Errorf("compared %v, not compared %v", report.Compared, report.NotCompared)
+	}
+	report, err = m.Backup(context.Background(), filepath.Join(dir, "content.db"), migrate.BackupOptions{Content: true})
+	if err != nil || !report.Verified || !strings.Contains(strings.Join(report.Compared, "; "), "row content") || strings.Contains(strings.Join(report.NotCompared, "; "), "row content") {
+		t.Errorf("with the content: %+v %v", report, err)
+	}
+	if left, _ := filepath.Glob(filepath.Join(dir, "*.partial")); len(left) != 0 {
+		t.Errorf("left behind: %v", left)
+	}
+	// a half-written file of an earlier run, killed, is not a backup's name:
+	// the name asked for is free, and the half file is in the way of nothing
+	// but itself
+	if err := os.WriteFile(filepath.Join(dir, "again.db.partial"), []byte("half"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Backup(context.Background(), filepath.Join(dir, "again.db")); err == nil {
+		t.Error("a half file of the same name was written over")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "again.db")); err == nil {
+		t.Error("a backup was kept that was not made")
+	}
+	var out bytes.Buffer
+	if code := m.Command(context.Background(), []string{"backup", filepath.Join(dir, "said.db"), "--content"}, &out); code != 0 || !strings.Contains(out.String(), "not compared: ") || !strings.Contains(out.String(), "compared with the source and the same: ") {
+		t.Errorf("%d %s", code, out.String())
 	}
 }

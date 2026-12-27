@@ -189,6 +189,11 @@ func TestTwoRunnersRaceUnderTheGate(t *testing.T) {
 
 // nothing the commands print holds the password, whatever fails
 func TestNoOutputHoldsThePassword(t *testing.T) {
+	// it makes two roles, which are the server's and not a database's: only
+	// on a server where that was said to be fine
+	if os.Getenv("BORGO_TEST_MAY_CREATE_ROLES") == "" {
+		t.Skip("BORGO_TEST_MAY_CREATE_ROLES is not set: no role is made on this server")
+	}
 	password(t)
 	// a role of the test's own, with a password that is part of no other word
 	admin := postgresBackend.open(t)
@@ -281,7 +286,13 @@ func TestAPostgresBackupIsRestoredIntoAScratchDatabaseAndCompared(t *testing.T) 
 create table "odd "" name" (id integer);
 create index a_name on a (name);
 insert into a (id, name) values (1, 'x'), (2, 'y'), (3, 'z');
-insert into "odd "" name" (id) values (1);`})
+insert into "odd "" name" (id) values (1);
+grant select on a to public;
+create sequence counted; select setval('counted', 41);
+create view named as select name from a;
+create function touched() returns trigger language plpgsql as $$ begin return new; end $$;
+create trigger a_touched before update on a for each row execute function touched();
+create type mood as enum ('fine', 'better');`})
 	if _, err := migrate.New(source, fsys, migrate.Postgres).Up(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -294,6 +305,36 @@ insert into "odd "" name" (id) values (1);`})
 	}
 	if !report.Verified || report.Tables != 3 || report.Rows != 5 || report.Migrations != 1 || !report.Held {
 		t.Errorf("%+v", report)
+	}
+	// the file is the whole logical backup: the grant is in it, and - the
+	// scratch role being a superuser of a server that has the roles - was
+	// restored and compared
+	var acl string
+	if err := scratch.QueryRow(`select coalesce(relacl::text, '') from pg_class where relname = 'a'`).Scan(&acl); err != nil || !strings.Contains(acl, "=r/") {
+		t.Errorf("the grant to public in what was restored: %q %v", acl, err)
+	}
+	said := strings.Join(report.Compared, "; ")
+	for _, what := range []string{"row counts", "views", "functions", "triggers", "sequence values", "owners and grants"} {
+		if !strings.Contains(said, what) {
+			t.Errorf("compared, and not said: %s (%s)", what, said)
+		}
+	}
+	if not := strings.Join(report.NotCompared, "; "); !strings.Contains(not, "row content") || report.RestoredWithoutOwners {
+		t.Errorf("not compared: %s; without owners: %v", not, report.RestoredWithoutOwners)
+	}
+	var seq int64
+	if err := scratch.QueryRow(`select last_value from counted`).Scan(&seq); err != nil || seq != 41 {
+		t.Errorf("the sequence restored: %d %v", seq, err)
+	}
+	if left, _ := filepath.Glob(filepath.Join(dir, "*.partial")); len(left) != 0 {
+		t.Errorf("left behind: %v", left)
+	}
+	// and with the content: every row of every table, by a checksum
+	withContent, contentURL := ownDatabase(t, "dst3")
+	_ = withContent
+	report, err = m.BackupPostgres(context.Background(), filepath.Join(dir, "content.dump"), migrate.PostgresBackup{Source: sourceURL, RestoreInto: contentURL, Content: true})
+	if err != nil || !strings.Contains(strings.Join(report.Compared, "; "), "row content") || strings.Contains(strings.Join(report.NotCompared, "; "), "row content") {
+		t.Errorf("with the content: %+v %v", report, err)
 	}
 	if info, err := os.Stat(path); err != nil || info.Size() == 0 || info.Mode().Perm() != 0o600 {
 		t.Errorf("the dump: %v %v", info, err)
@@ -337,7 +378,7 @@ insert into "odd "" name" (id) values (1);`})
 	out.Reset()
 	bad := strings.Replace(thirdURL, "@", "x@", 1)
 	t.Setenv("BORGO_TEST_SOURCE", bad)
-	code = m.Command(context.Background(), []string{"backup", filepath.Join(dir, "fourth.dump"), "--source", "env:BORGO_TEST_SOURCE", "--restore-into", scratchURL, "--allow-not-empty", "--json"}, &out)
+	code = m.Command(context.Background(), []string{"backup", filepath.Join(dir, "fourth.dump"), "--source", "env:BORGO_TEST_SOURCE", "--restore-into", scratchURL, "--json"}, &out)
 	if code != 1 {
 		t.Errorf("a wrong password for pg_dump: %d %s", code, out.String())
 	}

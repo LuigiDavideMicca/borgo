@@ -2,9 +2,11 @@ package migrate
 
 import (
 	"context"
+	"database/sql/driver"
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 )
 
@@ -16,7 +18,7 @@ var ErrNotVerified = errors.New("migrate: not verified")
 // backup and prove it restores, to be run by a person, with the addresses
 // in variables and never in the text.
 const PostgresByHand = `on postgres a backup is taken and proved only with pg_dump and pg_restore on PATH and a scratch database to restore into: migrate backup <file> --restore-into env:RESTORE_CHECK_URL (the source's address is read from $DATABASE_URL, or --source env:NAME). By hand, with the addresses in variables:
-  pg_dump --format=custom --no-owner --file=backup.dump "$DATABASE_URL"
+  pg_dump --format=custom --file=backup.dump "$DATABASE_URL"
   createdb restore_check        # an empty database, on a server that is not the one that serves
   pg_restore --no-owner --exit-on-error --dbname="$RESTORE_CHECK_URL" backup.dump
   psql "$RESTORE_CHECK_URL" -c 'select count(*) from schema_migrations'
@@ -38,6 +40,21 @@ type BackupReport struct {
 	Rows       int64 `json:"rows"`
 	Migrations int   `json:"migrations"`
 	Bytes      int64 `json:"bytes"`
+	// what was compared with the source and found the same, and what was
+	// not compared: Verified is said of the first list and of nothing else
+	Compared    []string `json:"compared"`
+	NotCompared []string `json:"notCompared"`
+	// postgres: the scratch role could not be the owners, so the file was
+	// restored with --no-owner --no-privileges. It holds them all the same
+	RestoredWithoutOwners bool `json:"restoredWithoutOwners,omitempty"`
+}
+
+// BackupOptions is what a backup may be asked besides its path. Provisional
+// in 2.0.
+type BackupOptions struct {
+	// compare the content of every table too, row for row: every row of the
+	// source and of the file is read, under the write lock
+	Content bool
 }
 
 // Backup writes a backup of a SQLite database to path and proves that it
@@ -53,8 +70,12 @@ type BackupReport struct {
 //
 // On Postgres it writes nothing and returns ErrNotVerified: PostgresByHand
 // is how.
-func (m *Migrator) Backup(ctx context.Context, path string) (BackupReport, error) {
-	report := BackupReport{Path: path}
+func (m *Migrator) Backup(ctx context.Context, path string, options ...BackupOptions) (BackupReport, error) {
+	report := BackupReport{Path: path, Compared: []string{}, NotCompared: []string{}}
+	var opts BackupOptions
+	if len(options) > 0 {
+		opts = options[0]
+	}
 	if err := m.check(); err != nil {
 		return report, err
 	}
@@ -67,12 +88,24 @@ func (m *Migrator) Backup(ctx context.Context, path string) (BackupReport, error
 	// made here, so that it is this process's and nobody else's to read, and
 	// so that a file that is there is never written over: sqlite takes an
 	// empty file as it would none
+	//
+	// Under another name, and given its own when it is proved: a run that is
+	// killed leaves no file that reads as a backup
+	final := path
+	if _, err := os.Lstat(final); err == nil {
+		return report, fmt.Errorf("migrate: backup: %s is there already: a backup is never written over a file", filepath.Base(final))
+	}
+	path = final + ".partial"
 	made, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return report, fmt.Errorf("migrate: backup: %w", err)
 	}
 	made.Close()
-	if err := m.backupSQLite(ctx, path, &report); err != nil {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stop, _ := removeOnSignal(path, cancel)
+	defer stop()
+	if err := m.backupSQLite(ctx, path, &report, opts); err != nil {
 		os.Remove(path)
 		report.Verified = false
 		return report, err
@@ -80,11 +113,22 @@ func (m *Migrator) Backup(ctx context.Context, path string) (BackupReport, error
 	if info, err := os.Stat(path); err == nil {
 		report.Bytes = info.Size()
 	}
+	if err := keep(path, final); err != nil {
+		os.Remove(path)
+		return report, fmt.Errorf("migrate: backup: %w", err)
+	}
+	report.Compared = []string{"sqlite's integrity check of the file", "the schema: every table, index, view and trigger as sqlite_master states it", "row counts of every table", "the migrations recorded, name and checksum"}
+	if opts.Content {
+		report.Compared = append(report.Compared, "row content of every table, row for row")
+	} else {
+		report.NotCompared = []string{"row content: the rows were counted, not read (--content reads them)"}
+	}
+	report.NotCompared = append(report.NotCompared, "foreign keys, which the integrity check does not look at", "user_version, application_id and the other values of the file's header")
 	report.Verified = true
 	return report, nil
 }
 
-func (m *Migrator) backupSQLite(ctx context.Context, path string, report *BackupReport) error {
+func (m *Migrator) backupSQLite(ctx context.Context, path string, report *BackupReport, opts BackupOptions) error {
 	// with a second connection the source is held still by the first. A pool
 	// of one has none to spare
 	if m.DB.Stats().MaxOpenConnections != 1 {
@@ -110,8 +154,12 @@ func (m *Migrator) backupSQLite(ctx context.Context, path string, report *Backup
 	if _, err := conn.ExecContext(ctx, `ATTACH DATABASE ?1 AS borgo_backup`, path); err != nil {
 		return fmt.Errorf("migrate: backup: open what was written: %w", err)
 	}
-	// the connection goes back to the app's pool as it came
-	defer conn.ExecContext(context.Background(), `DETACH DATABASE borgo_backup`)
+	// the connection goes back to the app's pool as it came, or not at all
+	defer func() {
+		if _, err := conn.ExecContext(context.Background(), `DETACH DATABASE borgo_backup`); err != nil {
+			conn.Raw(func(any) error { return driver.ErrBadConn })
+		}
+	}()
 
 	rows, err := conn.QueryContext(ctx, `PRAGMA borgo_backup.integrity_check`)
 	if err != nil {
@@ -175,6 +223,23 @@ func (m *Migrator) backupSQLite(ctx context.Context, path string, report *Backup
 		}
 		if a != b {
 			return fmt.Errorf("migrate: backup: %s has %d rows in the source and %d in the file written", name, a, b)
+		}
+		if opts.Content {
+			// with its rowid a row is one of a kind, so that two sets that
+			// are the same are the same rows; a table WITHOUT ROWID has a
+			// primary key that makes it so
+			differ := -1
+			for _, columns := range []string{"rowid, *", "*"} {
+				if err = conn.QueryRowContext(ctx, `select count(*) from (select `+columns+` from main.`+quoted+` except select `+columns+` from borgo_backup.`+quoted+`)`).Scan(&differ); err == nil {
+					break
+				}
+			}
+			if err != nil {
+				return fmt.Errorf("migrate: backup: compare the rows of %s: %w", name, err)
+			}
+			if differ != 0 {
+				return fmt.Errorf("migrate: backup: %s has the source's number of rows and %d of them are not in the file written", name, differ)
+			}
 		}
 		report.Tables++
 		report.Rows += a

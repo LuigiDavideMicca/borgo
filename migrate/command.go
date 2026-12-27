@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"strings"
 	"time"
@@ -148,7 +149,7 @@ func (m *Migrator) Command(ctx context.Context, args []string, out io.Writer) in
 	}
 }
 
-const usageLine = "migrate status | migrate up [--dry-run] [--fail-on <classes>] | migrate check [--json] [--fail-on <classes>] [--try|--no-try] [--offline [--since <file>]] | migrate backup <file> [--json] [--restore-into <url|env:NAME> [--source <url|env:NAME>] [--allow-not-empty]]"
+const usageLine = "migrate status | migrate up [--dry-run] [--fail-on <classes>] | migrate check [--json] [--fail-on <classes>] [--try|--no-try] [--offline [--since <file>]] | migrate backup <file> [--json] [--content] [--restore-into <url|env:NAME> [--source <url|env:NAME>]]"
 
 func (m *Migrator) checkCommand(ctx context.Context, args []string, out io.Writer, usage func(string) int) int {
 	var opts CheckOptions
@@ -273,14 +274,14 @@ func (m *Migrator) checkCommand(ctx context.Context, args []string, out io.Write
 
 func (m *Migrator) backupCommand(ctx context.Context, args []string, out io.Writer, usage func(string) int) int {
 	path, asJSON := "", false
-	source, into, allow := "env:DATABASE_URL", "", false
+	source, into, content := "env:DATABASE_URL", "", false
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		switch {
 		case a == "--json":
 			asJSON = true
-		case a == "--allow-not-empty":
-			allow = true
+		case a == "--content":
+			content = true
 		case a == "--source" || a == "--restore-into":
 			if i+1 >= len(args) {
 				return usage(a + " needs an address, or env:NAME for the variable that holds it")
@@ -290,6 +291,13 @@ func (m *Migrator) backupCommand(ctx context.Context, args []string, out io.Writ
 				source = args[i]
 			} else {
 				into = args[i]
+			}
+			// an address written out is in the process list and the shell's
+			// history, password and all
+			if u, err := url.Parse(args[i]); err == nil && u.User != nil {
+				if _, has := u.User.Password(); has && !asJSON {
+					fmt.Fprintf(out, "note: the address given to %s holds a password, and an argument is in the process list and the shell's history: env:NAME takes it from a variable\n", a)
+				}
 			}
 		case strings.HasPrefix(a, "--"):
 			return usage(fmt.Sprintf("unknown option %q", a))
@@ -302,8 +310,8 @@ func (m *Migrator) backupCommand(ctx context.Context, args []string, out io.Writ
 	if path == "" {
 		return usage("backup needs the path of a file to write")
 	}
-	if m.Dialect != Postgres && (into != "" || allow || source != "env:DATABASE_URL") {
-		return usage("--source, --restore-into and --allow-not-empty are for postgres: a sqlite backup is verified where it is written")
+	if m.Dialect != Postgres && (into != "" || source != "env:DATABASE_URL") {
+		return usage("--source and --restore-into are for postgres: a sqlite backup is verified where it is written")
 	}
 	var report BackupReport
 	var err error
@@ -316,9 +324,9 @@ func (m *Migrator) backupCommand(ctx context.Context, args []string, out io.Writ
 			}
 			return v
 		}
-		report, err = m.BackupPostgres(ctx, path, PostgresBackup{Source: fromEnv(source), RestoreInto: fromEnv(into), AllowNotEmpty: allow})
+		report, err = m.BackupPostgres(ctx, path, PostgresBackup{Source: fromEnv(source), RestoreInto: fromEnv(into), Content: content})
 	} else {
-		report, err = m.Backup(ctx, path)
+		report, err = m.Backup(ctx, path, BackupOptions{Content: content})
 	}
 	if asJSON {
 		said := struct {
@@ -353,8 +361,13 @@ func (m *Migrator) backupCommand(ctx context.Context, args []string, out io.Writ
 		if m.Dialect == Postgres {
 			how = "pg_restore took it into the scratch database, which is left as restored"
 		}
-		fmt.Fprintf(out, "verified %s: %d bytes, %s, and the schema, the rows of %d tables (%d) and %d migrations are the source's\n", report.Path, report.Bytes, how, report.Tables, report.Rows, report.Migrations)
-		if !report.Held {
+		fmt.Fprintf(out, "verified %s: %d bytes, %s; %d tables (%d rows) and %d migrations\n", report.Path, report.Bytes, how, report.Tables, report.Rows, report.Migrations)
+		fmt.Fprintf(out, "compared with the source and the same: %s\n", strings.Join(report.Compared, "; "))
+		fmt.Fprintf(out, "not compared: %s\n", strings.Join(report.NotCompared, "; "))
+		if report.RestoredWithoutOwners {
+			fmt.Fprintln(out, "restored without owners and grants; not compared")
+		}
+		if !report.Held && m.Dialect != Postgres {
 			fmt.Fprintln(out, "the pool has one connection, so the source was not held still while it was compared")
 		}
 		fmt.Fprintln(out, "this is one backup, at one moment: not a schedule, and not a copy kept elsewhere")

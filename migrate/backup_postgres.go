@@ -10,7 +10,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"time"
 )
 
 // PostgresBackup is what BackupPostgres needs that a Migrator does not have:
@@ -22,14 +24,22 @@ type PostgresBackup struct {
 	// the address of a scratch database to restore into: empty, and not the
 	// source. Nothing in it is dropped, before or after
 	RestoreInto string
-	// restore into a scratch database that already holds something
-	AllowNotEmpty bool
+	// compare the content of every table too, by a checksum of its rows:
+	// every row of the source and of the scratch database is read once
+	Content bool
 }
 
 // BackupPostgres dumps a Postgres database with pg_dump and proves the dump
-// restores: pg_restore into the scratch database the caller names, then the
-// schema, the number of rows of every table and the table of migrations are
-// compared with the source as it was at the dump's own snapshot. It needs
+// restores: pg_restore into the scratch database the caller names, then what
+// BackupReport.Compared lists is compared with the source as it was at the
+// dump's own snapshot, and what it did not compare is in NotCompared.
+//
+// The file is a full logical backup of the database, owners and privileges
+// in it. It is restored with them where the scratch role is a superuser of a
+// server that has the roles the source names; anywhere else it is restored
+// with --no-owner --no-privileges, and the report says so
+// (RestoredWithoutOwners): the file still holds them, and they were not
+// proved to restore. It needs
 // pg_dump and pg_restore on PATH, and returns ErrNotVerified without them.
 //
 // It refuses a scratch database that is the source, under whatever spelling
@@ -42,7 +52,7 @@ type PostgresBackup struct {
 //
 // It verifies one backup at one moment.
 func (m *Migrator) BackupPostgres(ctx context.Context, path string, opts PostgresBackup) (BackupReport, error) {
-	report := BackupReport{Path: path}
+	report := BackupReport{Path: path, Compared: []string{}, NotCompared: []string{}}
 	if err := m.check(); err != nil {
 		return report, err
 	}
@@ -98,13 +108,43 @@ func (m *Migrator) BackupPostgres(ctx context.Context, path string, opts Postgre
 	if there == here || source.same(scratch) {
 		return fail("the scratch database is the database the backup is taken of: nothing is restored over it")
 	}
-	if !opts.AllowNotEmpty {
-		var holds int
-		if err := target.QueryRowContext(ctx, `select count(*) from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname <> 'information_schema' and n.nspname !~ '^pg_' and c.relkind in ('r', 'p', 'v', 'm', 'S', 'f')`).Scan(&holds); err != nil {
-			return fail("read the scratch database: %v", err)
+	// empty: no table, view, sequence, function or type of anybody's, and no
+	// schema but public. What an extension brought is counted too
+	var holds int
+	if err := target.QueryRowContext(ctx, `select
+		(select count(*) from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname <> 'information_schema' and n.nspname !~ '^pg_' and c.relkind in ('r', 'p', 'v', 'm', 'S', 'f'))
+		+ (select count(*) from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname <> 'information_schema' and n.nspname !~ '^pg_')
+		+ (select count(*) from pg_type t join pg_namespace n on n.oid = t.typnamespace where n.nspname <> 'information_schema' and n.nspname !~ '^pg_' and t.typtype in ('e', 'd', 'r'))
+		+ (select count(*) from pg_namespace n where n.nspname <> 'information_schema' and n.nspname !~ '^pg_' and n.nspname <> 'public')`).Scan(&holds); err != nil {
+		return fail("read the scratch database: %v", err)
+	}
+	if holds > 0 {
+		return fail("the scratch database is not empty (%d tables, views, sequences, functions, types or schemas): name an empty one", holds)
+	}
+	// can the scratch role be the owners: a superuser, of a server that has
+	// every role the source's objects are owned by or granted to
+	var super bool
+	if err := target.QueryRowContext(ctx, `select rolsuper from pg_roles where rolname = current_user`).Scan(&super); err != nil {
+		return fail("read the scratch role: %v", err)
+	}
+	const named = `select coalesce(string_agg(distinct r.rolname, chr(30)), '') from pg_roles r where r.oid in (
+		select c.relowner from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname <> 'information_schema' and n.nspname !~ '^pg_'
+		union select p.proowner from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname <> 'information_schema' and n.nspname !~ '^pg_'
+		union select n.nspowner from pg_namespace n where n.nspname <> 'information_schema' and n.nspname !~ '^pg_'
+		union select (aclexplode(c.relacl)).grantee from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname <> 'information_schema' and n.nspname !~ '^pg_'
+		union select (aclexplode(n.nspacl)).grantee from pg_namespace n where n.nspname <> 'information_schema' and n.nspname !~ '^pg_')`
+	var roles string
+	if err := m.DB.QueryRowContext(ctx, named).Scan(&roles); err != nil {
+		return fail("read the source's roles: %v", err)
+	}
+	withOwners, whyNot := super, "the scratch role is not a superuser, and only one can make another role the owner"
+	if super && roles != "" {
+		var missing int
+		if err := target.QueryRowContext(ctx, `select count(*) from unnest(string_to_array($1, chr(30))) as wanted(name) where not exists (select 1 from pg_roles r where r.rolname = wanted.name)`, roles).Scan(&missing); err != nil {
+			return fail("read the scratch server's roles: %v", err)
 		}
-		if holds > 0 {
-			return fail("the scratch database is not empty (%d tables, views or sequences): name an empty one, or say that it may hold something", holds)
+		if missing > 0 {
+			withOwners, whyNot = false, fmt.Sprintf("the scratch server lacks %d of the roles the source's objects are owned by or granted to", missing)
 		}
 	}
 
@@ -125,23 +165,50 @@ func (m *Migrator) BackupPostgres(ctx context.Context, path string, opts Postgre
 		return fail("export a snapshot: %v", err)
 	}
 
+	// a sequence is outside every snapshot: its value is read before the dump
+	// and after it, and the one restored must lie between the two
+	const sequences = `select coalesce(string_agg(schemaname || '.' || sequencename || chr(31) || coalesce(last_value, 0)::text, chr(30) order by schemaname, sequencename), '') from pg_sequences where schemaname <> 'information_schema' and schemaname !~ '^pg_'`
+	var before, after string
+	if err := m.DB.QueryRowContext(ctx, sequences).Scan(&before); err != nil {
+		return fail("read the sequences: %v", err)
+	}
+
+	// written under another name, and given its own when it is proved: a
+	// run that is killed leaves no file that reads as a backup
+	final := path
+	if _, err := os.Lstat(final); err == nil {
+		return fail("%s is there already: a backup is never written over a file", filepath.Base(final))
+	}
+	path = final + ".partial"
 	made, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return fail("%v", err)
 	}
 	made.Close()
 	verified := false
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stop, _ := removeOnSignal(path, cancel)
+	defer stop()
 	defer func() {
 		if !verified {
 			os.Remove(path)
 		}
 	}()
-	if out, err := runTool(ctx, source, "pg_dump", "--format=custom", "--no-owner", "--no-privileges", "--snapshot="+snapshot, "--file="+path); err != nil {
+	if out, err := runTool(ctx, source, "pg_dump", "--format=custom", "--snapshot="+snapshot, "--file="+path); err != nil {
 		return fail("pg_dump: %v: %s", err, out)
 	}
-	if out, err := runTool(ctx, scratch, "pg_restore", "--no-owner", "--no-privileges", "--exit-on-error", "--dbname="+scratch.database, path); err != nil {
+	if err := m.DB.QueryRowContext(ctx, sequences).Scan(&after); err != nil {
+		return fail("read the sequences: %v", err)
+	}
+	restore := []string{"--exit-on-error", "--single-transaction", "--dbname=" + scratch.database}
+	if !withOwners {
+		restore = append(restore, "--no-owner", "--no-privileges")
+	}
+	if out, err := runTool(ctx, scratch, "pg_restore", append(restore, path)...); err != nil {
 		return fail("pg_restore: %v: %s", err, out)
 	}
+	report.RestoredWithoutOwners = !withOwners
 
 	restored, err := target.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
@@ -174,13 +241,27 @@ func (m *Migrator) BackupPostgres(ctx context.Context, path string, opts Postgre
 		report.Migrations = a
 	}
 	// then every name in full, the same way in both sessions
+	const owners = `
+		union all select 'owner ' || n.nspname || '.' || c.relname || ' ' || pg_get_userbyid(c.relowner) || ' ' || coalesce((select string_agg(pg_get_userbyid(a.grantee) || '=' || a.privilege_type || '/' || pg_get_userbyid(a.grantor), ',' order by a.grantee, a.privilege_type, a.grantor) from aclexplode(c.relacl) a), '')
+			from pg_class c join pg_namespace n on n.oid = c.relnamespace where c.relkind in ('r', 'p', 'v', 'm', 'S') and n.nspname <> 'information_schema' and n.nspname !~ '^pg_'`
 	const schema = `select coalesce(string_agg(l, chr(30) order by l), '') from (
 		select 'column ' || table_schema || '.' || table_name || '.' || column_name || ' ' || data_type || ' ' || is_nullable || ' ' || coalesce(column_default, '') as l
 			from information_schema.columns where table_schema <> 'information_schema' and table_schema !~ '^pg_'
 		union all select 'index ' || schemaname || '.' || indexname || ' ' || indexdef from pg_indexes where schemaname <> 'information_schema' and schemaname !~ '^pg_'
 		union all select 'constraint ' || n.nspname || '.' || c.relname || ' ' || k.conname || ' ' || pg_get_constraintdef(k.oid)
 			from pg_constraint k join pg_class c on c.oid = k.conrelid join pg_namespace n on n.oid = c.relnamespace
-			where n.nspname <> 'information_schema' and n.nspname !~ '^pg_') s`
+			where n.nspname <> 'information_schema' and n.nspname !~ '^pg_'
+		union all select 'view ' || schemaname || '.' || viewname || ' ' || definition from pg_views where schemaname <> 'information_schema' and schemaname !~ '^pg_'
+		union all select 'matview ' || schemaname || '.' || matviewname || ' ' || definition from pg_matviews where schemaname <> 'information_schema' and schemaname !~ '^pg_'
+		union all select 'function ' || n.nspname || '.' || p.proname || ' ' || pg_get_function_identity_arguments(p.oid) || ' ' || pg_get_functiondef(p.oid)
+			from pg_proc p join pg_namespace n on n.oid = p.pronamespace where p.prokind in ('f', 'p') and n.nspname <> 'information_schema' and n.nspname !~ '^pg_'
+		union all select 'trigger ' || n.nspname || '.' || c.relname || ' ' || pg_get_triggerdef(t.oid)
+			from pg_trigger t join pg_class c on c.oid = t.tgrelid join pg_namespace n on n.oid = c.relnamespace where not t.tgisinternal and n.nspname <> 'information_schema' and n.nspname !~ '^pg_'
+		union all select 'enum ' || n.nspname || '.' || t.typname || ' ' || e.enumsortorder::text || ' ' || e.enumlabel
+			from pg_enum e join pg_type t on t.oid = e.enumtypid join pg_namespace n on n.oid = t.typnamespace
+		union all select 'extension ' || extname || ' ' || extversion from pg_extension
+		union all select 'policy ' || schemaname || '.' || tablename || ' ' || policyname || ' ' || cmd || ' ' || coalesce(qual, '') || ' ' || coalesce(with_check, '') from pg_policies
+		%s) s`
 	const tables = `select n.nspname, c.relname from pg_class c join pg_namespace n on n.oid = c.relnamespace where c.relkind in ('r', 'p') and n.nspname <> 'information_schema' and n.nspname !~ '^pg_' order by 1, 2`
 	var mine, theirs string
 	for _, side := range []struct {
@@ -190,12 +271,34 @@ func (m *Migrator) BackupPostgres(ctx context.Context, path string, opts Postgre
 		if _, err := side.tx.ExecContext(ctx, `set local search_path = pg_catalog`); err != nil {
 			return fail("%v", err)
 		}
-		if err := side.tx.QueryRowContext(ctx, schema).Scan(side.out); err != nil {
+		// and one way of writing a value, for the checksums
+		if _, err := side.tx.ExecContext(ctx, `set local datestyle = 'ISO, YMD'; set local timezone = 'UTC'; set local intervalstyle = 'postgres'; set local extra_float_digits = 3; set local bytea_output = 'hex'`); err != nil {
+			return fail("%v", err)
+		}
+		with := ""
+		if withOwners {
+			with = owners
+		}
+		if err := side.tx.QueryRowContext(ctx, fmt.Sprintf(schema, with)).Scan(side.out); err != nil {
 			return fail("read the schema: %v", err)
 		}
 	}
 	if mine != theirs {
-		return fail("the schema of what was restored is not the source's")
+		return fail("the schema of what was restored is not the source's: %s", firstDifference(mine, theirs))
+	}
+	var restoredSequences string
+	if err := restored.QueryRowContext(ctx, sequences).Scan(&restoredSequences); err != nil {
+		return fail("read the sequences restored: %v", err)
+	}
+	if err := between(before, after, restoredSequences); err != nil {
+		return fail("%v", err)
+	}
+	report.Compared = []string{"the migrations recorded, name and checksum", "columns, indexes and constraints", "views and materialized views, by their definition", "functions and procedures, by their definition", "triggers", "enum types, extensions and row security policies", "sequence values", "row counts of every table"}
+	report.NotCompared = []string{"comments, large objects, event triggers, publications and subscriptions", "grants on functions, types and schemas, and default privileges", "roles and tablespaces, which no pg_dump of a database holds"}
+	if withOwners {
+		report.Compared = append(report.Compared, "owners and grants of tables, views and sequences")
+	} else {
+		report.NotCompared = append([]string{"owners and grants: restored without them (" + whyNot + "); the file holds them"}, report.NotCompared...)
 	}
 	rows, err := tx.QueryContext(ctx, tables)
 	if err != nil {
@@ -225,12 +328,36 @@ func (m *Migrator) BackupPostgres(ctx context.Context, path string, opts Postgre
 		if a != b {
 			return fail("%s has %d rows in the source and %d in what was restored", name, a, b)
 		}
+		if opts.Content {
+			// a sum over the rows of a hash of each, so that their order
+			// does not count and none is kept in memory
+			sum := `select coalesce(sum(('x' || substr(md5(t::text), 1, 16))::bit(64)::bigint::numeric), 0)::text from ` + name + ` t`
+			var mine, theirs string
+			if err := tx.QueryRowContext(ctx, sum).Scan(&mine); err != nil {
+				return fail("checksum %s: %v", name, err)
+			}
+			if err := restored.QueryRowContext(ctx, sum).Scan(&theirs); err != nil {
+				return fail("checksum %s in what was restored: %v", name, err)
+			}
+			if mine != theirs {
+				return fail("%s has the source's number of rows and not their content", name)
+			}
+		}
 		report.Tables++
 		report.Rows += a
+	}
+	if opts.Content {
+		report.Compared = append(report.Compared, "row content of every table, by a checksum of its rows")
+	} else {
+		report.NotCompared = append([]string{"row content: the rows were counted, not read (--content reads them)"}, report.NotCompared...)
 	}
 	if info, err := os.Stat(path); err == nil {
 		report.Bytes = info.Size()
 	}
+	if err := keep(path, final); err != nil {
+		return fail("%v", err)
+	}
+	path = final
 	report.Path = path
 	report.Held = true
 	report.Verified = true
@@ -289,16 +416,97 @@ func (a pgAddress) same(b pgAddress) bool {
 }
 
 // mask takes every address and every password out of a text that is about
-// to be shown
+// to be shown. A password is taken out where it stands as a word of its own:
+// one that is also part of a longer name - of a database, say - is left
+// there, since cutting it out of the name is what would show it
 func mask(text string, addresses []pgAddress) string {
 	for _, a := range addresses {
-		for _, secret := range []string{a.raw, a.password, url.QueryEscape(a.password), url.PathEscape(a.password)} {
-			if secret != "" {
-				text = strings.ReplaceAll(text, secret, "***")
+		if a.raw != "" {
+			text = strings.ReplaceAll(text, a.raw, "***")
+		}
+		for _, secret := range []string{a.password, url.QueryEscape(a.password), url.PathEscape(a.password)} {
+			if secret == "" {
+				continue
+			}
+			for from := 0; ; {
+				i := strings.Index(text[from:], secret)
+				if i < 0 {
+					break
+				}
+				i += from
+				end := i + len(secret)
+				if (i > 0 && wordByte(text[i-1])) || (end < len(text) && wordByte(text[end])) {
+					from = i + 1
+					continue
+				}
+				text = text[:i] + "***" + text[end:]
+				from = i + 3
 			}
 		}
 	}
 	return text
+}
+
+// keep gives a backup that was proved its own name, and never writes over a
+// file that came to be there meanwhile: a link fails where a rename would
+// replace. Where the file system has no links the name is looked for first
+func keep(partial, final string) error {
+	if err := os.Link(partial, final); err == nil {
+		return os.Remove(partial)
+	} else if os.IsExist(err) {
+		return fmt.Errorf("%s came to be there while the backup was written: it was not written over", filepath.Base(final))
+	}
+	if _, err := os.Lstat(final); err == nil {
+		return fmt.Errorf("%s came to be there while the backup was written: it was not written over", filepath.Base(final))
+	}
+	return os.Rename(partial, final)
+}
+
+// firstDifference names the first line one schema has and the other lacks,
+// shortened: which object, not the whole of it
+func firstDifference(mine, theirs string) string {
+	has := map[string]bool{}
+	for _, l := range strings.Split(theirs, "\x1e") {
+		has[l] = true
+	}
+	for _, l := range strings.Split(mine, "\x1e") {
+		if !has[l] {
+			return "the source's " + shorten(l)
+		}
+	}
+	return "what was restored holds more than the source"
+}
+
+// between checks every sequence restored against the value read in the source
+// before the dump and after it
+func between(before, after, restored string) error {
+	read := func(s string) map[string]string {
+		out := map[string]string{}
+		for _, l := range strings.Split(s, "\x1e") {
+			if name, value, ok := strings.Cut(l, "\x1f"); ok {
+				out[name] = value
+			}
+		}
+		return out
+	}
+	lo, hi, got := read(before), read(after), read(restored)
+	for name, a := range lo {
+		b, still := hi[name]
+		value, there := got[name]
+		if !still {
+			continue
+		}
+		if !there {
+			return fmt.Errorf("the sequence %s is not in what was restored", name)
+		}
+		x, _ := strconv.ParseInt(a, 10, 64)
+		y, _ := strconv.ParseInt(b, 10, 64)
+		v, _ := strconv.ParseInt(value, 10, 64)
+		if v < min(x, y) || v > max(x, y) {
+			return fmt.Errorf("the sequence %s is at %s in what was restored, and was between %s and %s in the source", name, value, a, b)
+		}
+	}
+	return nil
 }
 
 // runTool runs pg_dump or pg_restore against one address. What identifies
@@ -306,11 +514,25 @@ func mask(text string, addresses []pgAddress) string {
 // in a folder of this process's own, which libpq reads (PGPASSFILE) and no
 // process list shows. Returns what the tool said, shortened
 func runTool(ctx context.Context, a pgAddress, tool string, args ...string) (string, error) {
+	// folders an earlier run left behind - a process killed while a tool ran
+	// - hold a password: removed here once they are a day old
+	if left, err := filepath.Glob(filepath.Join(os.TempDir(), "borgo-migrate-pass-*")); err == nil {
+		for _, old := range left {
+			if info, err := os.Lstat(old); err == nil && info.IsDir() && time.Since(info.ModTime()) > 24*time.Hour {
+				os.RemoveAll(old)
+			}
+		}
+	}
 	dir, err := os.MkdirTemp("", "borgo-migrate-pass-")
 	if err != nil {
 		return "", err
 	}
 	defer os.RemoveAll(dir)
+	// and an interrupt while the tool runs ends the tool and removes it
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stop, _ := removeOnSignal(dir, cancel)
+	defer stop()
 	env := []string{}
 	for _, kv := range os.Environ() {
 		// nothing of the caller's own libpq settings reaches the tool
@@ -341,5 +563,10 @@ func runTool(ctx context.Context, a pgAddress, tool string, args ...string) (str
 	var said bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &said, &said
 	err = cmd.Run()
-	return shorten(mask(said.String(), []pgAddress{a})), err
+	// the end of what the tool said: that is where it names what failed
+	text := strings.Join(strings.Fields(mask(said.String(), []pgAddress{a})), " ")
+	if len(text) > 500 {
+		text = "..." + text[len(text)-500:]
+	}
+	return text, err
 }
