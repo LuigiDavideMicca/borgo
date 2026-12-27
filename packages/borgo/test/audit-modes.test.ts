@@ -348,7 +348,8 @@ describe("one's own project", () => {
     const r = await own(root, { ...realAuditEnv(root), git: { tracked: () => ["package.json", "ok.txt", abs, `${UNC}/secret.txt`], ignored: () => [] } }, ["--only", "secrets"]);
     expect(r.report.findings.filter((f) => f.id === "secrets/token-in-file").map((f) => f.file)).toEqual(["ok.txt"]);
     const said = r.report.notChecked.map((n) => n.what).join("\n");
-    expect(said).toContain(abs);
+    // as much of it as a line of the report shows
+    expect(said).toContain(abs.slice(0, 100));
     expect(said).toContain("borgo-audit-nowhere");
   });
 });
