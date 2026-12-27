@@ -383,7 +383,6 @@ function Slot({ k }) {
 }
 
 // <elements>
-import { __CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE as internals } from "react";
 // A server child that crossed as an element (boundaries.ts, describer): what the server wrote of it, as the React
 // element the component is given - a host element with its own props, a client component of the page's table, a
 // Fragment, a Suspense, a list - and where the description stops, a slot. The component reads it as it reads any
@@ -477,7 +476,7 @@ function build(d, s) {
   if (t === 4) return h(Suspense, Object.assign(p, { fallback: build(b) }), build(c));
   if (t === 3) {
     const type = named$(b);
-    return type ? h(reads(type), Object.assign(fill(fill(c || {}, d[4], aSlot), d[5], build), p)) : null;
+    return type ? h(type, Object.assign(fill(fill(c || {}, d[4], aSlot), d[5], build), p)) : null;
   }
   // beside a slot: the next element among the nodes, or the next client component, is the one meant
   const n = s && comes(s.n, s.e);
@@ -500,60 +499,42 @@ function build(d, s) {
   Object.assign(p, b);
   if (d.length < 4) return h(t, p);
   if (s) return (c || 0)[0] === 9 ? holding(t, p, every(is && head.call(n))) : h(t, p, level(c, is && head.call(n)));
-  // what it holds is a slot, and may be looked into
-  if ((c || 0)[0] === 2 && d[4] !== 0 && !c[2]) {
-    // PROTOTYPE (self.__EAGER, note 36): the slot's own nodes, with what was written beside them, are the element's
-    // children from the start - React hydrates them as its own, a client component among them where it stands -
-    // and no slot is drawn for them (E: boot leads React nowhere among them). Where the nodes are not what was
-    // written (level gives up), the slot as before
-    const f = self.__EAGER && slots[c[1]];
-    if (f) {
-      try {
-        const got = holding(t, p, d[4] ? level(d[4][0], f.t ? f.t.content.firstChild : f.n[1], f.t ? null : f.n[f.n.length - 1]) : every(f.t ? f.t.content.firstChild : f.n[1], f.t ? null : f.n[f.n.length - 1]));
-        f.E = 1;
-        self.__WENT = (self.__WENT || 0) + 1;
-        return got;
-      } catch {
-        self.__GAVE = (self.__GAVE || 0) + 1;
-      }
-    } else if (self.__EAGER) self.__KEPT = (self.__KEPT || 0) + 1;
-    return late(h(t, p), aSlot(c[1], 0), c[1], d[4]);
-  }
+  // What it holds is a slot the server wrote all of - beside it (d[4]), or nothing, where its nodes say all:
+  // the slot's own nodes, with what was written beside them, are the element's children from the start. React
+  // hydrates them as its own, a client component among them where it stands, and no slot is drawn for them (E:
+  // boot leads React nowhere among them). Where the server could not write all of it (0), and where the nodes
+  // are not what was written (level gives up: a parser moved them, something changed them), the slot is KEPT:
+  // markup React places and never reads
+  const f = (c || 0)[0] === 2 && d[4] !== 0 && !c[2] && slots[c[1]];
+  if (f)
+    try {
+      const got = holding(t, p, d[4] ? level(d[4][0], ...nodes(f)) : every(...nodes(f)));
+      f.E = 1;
+      return got;
+    } catch (e) {
+      gaveUp(e);
+    }
   return h(t, p, build(c));
 }
 
-// A component that looks into a slot for the first time here, and not while the server rendered it (after a
-// click: `child.props.children`), is given what React would hand it: elements, made now of the slot's own nodes -
-// a tag, the attributes that are a string in both (FROM), its texts, a client component by its record - and of
-// what the server wrote beside the slot for what the nodes do not say (boundaries.ts, sidecar: a key, a prop that
-// is no such attribute, a number, a place that holds nothing). React's own reading, while it renders the element,
-// is given the slot, and places the server's nodes as it always did: it is told apart by React being at work on
-// a render (A) and having out the hooks it has between components, which are all one function that throws.
-// A class has no hooks out while it renders: a client component of the page that is a class says so itself, its
-// render wrapped once (reads). One that is not a client component of the page - a class one of them draws, and
-// hands its children on to - is not known, and what it reads late in its render is the slot.
+// WHAT THE NODES OF A SLOT MAKE. A server child the server wrote all of is elements from the start, made of the
+// slot's own nodes - a tag, the attributes that are a string on both sides (FROM), its texts, a client component
+// by its record - and of what the server wrote beside the slot for what the nodes do not say (boundaries.ts,
+// sidecar: a key, a prop that is no such attribute, a number, a place that holds nothing).
 // NOTHING OF THE NODES BECOMES MORE THAN A TEXT: a tag's name, the value of an attribute on the list, a text. A
 // node is never a component, a ref, a function or dangerouslySetInnerHTML - those come from the server's script
 // (a record, the sidecar) or from nowhere, whatever a script or an extension made of the document since.
 // NOR IS A NODE EVER MADE INTO one of the tags that do something by being there (NEVER): the server writes each
 // of those beside the slot, and one that is only among the nodes was put there by something else.
-// AND THE READ GIVES UP, and the component is handed the slot as before, where the nodes are not what the server
+// AND THE BUILD GIVES UP, and the component is handed the slot - markup it draws and does not read - where the nodes are not what the server
 // wrote beside them: an element of another tag, one missing, one too many (a parser moved them - a <div> in a <p> -
 // or something changed them). Never a prop the server wrote on an element that holds another node's text.
-let inClass = 0;
-const reads = (type) => {
-  const p = type && type.prototype;
-  const render = p && p.isReactComponent && p.render;
-  if (render && !render.$)
-    (p.render = function () {
-      inClass++;
-      try {
-        return render.call(this);
-      } finally {
-        inClass--;
-      }
-    }).$ = 1;
-  return type;
+// (the nodes of a slot: its first, and where they end - the content of its template, where it was not drawn)
+const nodes = (f) => (f.t ? [head.call(inside.call(f.t)), null] : [f.n[1], f.n[f.n.length - 1]]);
+// (said by a development entry only: a production entry holds nothing of it - the bundler is told the condition,
+// and the line is gone. `e`: the name of a tag that is never made of a node, where it gave up for one)
+const gaveUp = (e) => {
+  if (process.env.NODE_ENV !== "production") console.warn("borgo: server children are given to their component as markup it can draw and cannot read: " + (typeof e === "string" ? "they hold a <" + e + ">, which the browser never makes of a node" : "their nodes are not what the server wrote (a parser moved them - a <div> in a <p>, a <tr> outside a <tbody> - or something changed the page)"));
 };
 const FROM = /^(class|id|title|lang|dir|role|(data|aria)-[a-z0-9-]+)$/;
 const NEVER = /^(script|style|iframe|object|embed|base|meta|link|form)$/;
@@ -582,7 +563,7 @@ const said = (n, p) => {
 // one node: an element, or the client component a marker opens
 function ofNode(n) {
   if (kind.call(n) !== 1) return n.$l;
-  if (NEVER.test(named.call(n))) throw 0;
+  if (NEVER.test(named.call(n))) throw named.call(n);
   return holding(named.call(n), said(n, {}), every(head.call(n)));
 }
 // all of them, from n: one, a list, or nothing (a text a parser cut in two is one text)
@@ -594,29 +575,6 @@ function every(n, end) {
     else if (((text = 0), kind.call(n) === 1 || marked(n))) out.push(made(ofNode(n)));
   }
   return out.length > 1 ? out : out[0];
-}
-function late(e, stand, k, w) {
-  let got;
-  const children = {
-    enumerable: true,
-    get() {
-      if (got) return got[0];
-      const f = slots[k];
-      if (!internals || !f || (!inClass && internals.A && internals.H.useState === internals.H.useEffect)) return stand;
-      const first = f.t ? f.t.content.firstChild : f.n[1];
-      const end = f.t ? null : f.n[f.n.length - 1];
-      try {
-        got = [w ? level(w[0], first, end) : every(first, end)];
-      } catch {
-        got = [stand];
-      }
-      return got[0];
-    },
-  };
-  // (React's production build leaves an element's props open, and the element is as it made it; its development
-  // build freezes both, and the element is made again around props of its own)
-  if (!Object.isFrozen(e.props)) return Object.defineProperty(e.props, "children", children), e;
-  return Object.create(Object.getPrototypeOf(e), { ...Object.getOwnPropertyDescriptors(e), props: { value: Object.defineProperty({ ...e.props }, "children", children), enumerable: true } });
 }
 // </elements>
 
@@ -640,7 +598,6 @@ function element(s) {
   }
   // <elements>
   fill(props, record[3], build);
-  reads(type);
   // </elements>
   return wrap(h(type, props));
 }

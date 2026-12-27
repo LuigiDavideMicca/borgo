@@ -274,7 +274,8 @@ for (const name of Object.keys(pages)) {
     const placed = await byReact(pages[name]!, "b");
     const places = placed.records.slice(1).filter(Array.isArray).map((r) => (r as unknown[])[4]);
     expect(places.length).toBeGreaterThan(0);
-    for (const place of places) expect(place).toMatch(/^\d+(\.\d+)+$/);
+    // ("i": one that stands among server children the browser builds is drawn where its nodes are)
+    for (const place of places) expect(place).toMatch(/^(i|\d+(\.\d+)+)$/);
     for (const r of theirs.records.slice(1)) if (Array.isArray(r)) expect(r.length).toBeLessThan(5);
     const bare = (r: Served) => r.records.slice(1).filter(Array.isArray).map((x) => JSON.stringify((x as unknown[]).slice(0, 4).filter((v, i, all) => all.slice(i).some(Boolean)))).sort();
     expect(bare(placed)).toEqual(bare(theirs));

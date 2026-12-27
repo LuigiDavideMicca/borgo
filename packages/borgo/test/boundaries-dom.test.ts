@@ -171,7 +171,8 @@ afterAll(async () => {
 });
 
 // the document as a browser has it once the entry runs: the body parsed, self.__b set by the page's script
-async function load(page: () => unknown, change?: (records: (string | BoundaryRecord | 0)[]) => void) {
+// (tamper: what something else did to the document before the page's entry ran)
+async function load(page: () => unknown, change?: ((records: (string | BoundaryRecord | 0)[]) => void) | null, tamper?: () => void) {
   const { html, records } = serve(page);
   change?.(records);
   errors.length = 0;
@@ -180,6 +181,7 @@ async function load(page: () => unknown, change?: (records: (string | BoundaryRe
   // through the escaping the document uses for it, and back as a script would read it
   (globalThis as { __b?: unknown }).__b = (0, eval)(`(${scriptJson(records)})`);
   const before = [...document.body.querySelectorAll("*")];
+  tamper?.();
   forget();
   await React.act(async () => boot(table));
   // the boundaries inside server children hydrate after their parent, each in a task of its own
@@ -829,55 +831,6 @@ test("an error no error boundary of the app caught costs the page and not its la
 // ---- server children as elements (boundaryLayers, elements): what the page comparison in a browser
 // (e2e/boundaries-tree.e2e.ts) does not hold - server components among the children, children not drawn, and
 // what a visitor's data can and cannot become
-// The runtime tells a component's reading of `child.props.children` from React's own by two things React does
-// not document (boundary-runtime.js, late), and boundaries.ts and boundaries-react.ts swap the same `H` on the
-// server. A React that renames them, or stops setting them as it does, would bring the slot back in silence where
-// a component looks late: this is where it is said instead, by name. (Supported: react and react-dom 19.3.x, the
-// range the package asks for; the weekly react-release job runs this file on latest, next and canary.)
-test("React's internals are what the late read takes them to be: A is set while React is at work, H is the hooks inside a function component and one function that throws between components, and A is not set in an effect or a handler", async () => {
-  expect(React.version).toMatch(/^19\./);
-  const internals = (React as unknown as Record<string, { H: null | Record<string, unknown>; A: unknown } | undefined>).__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE;
-  expect(internals, "React.__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE").toBeDefined();
-  expect("H" in internals! && "A" in internals!, "its H (the hooks) and its A (set while React works)").toBe(true);
-  const state = () => `${internals!.A ? "at work" : "idle"}, ${!internals!.H ? "no hooks" : internals!.H.useState === internals!.H.useEffect ? "hooks that throw" : "hooks"}`;
-  expect(state()).toMatch(/^idle, /);
-  const seen: Record<string, string> = {};
-  // an element whose children React itself reads, as it reads the ones the runtime makes
-  const made = h("p", null) as unknown as object;
-  const child = Object.create(Object.getPrototypeOf(made), { ...Object.getOwnPropertyDescriptors(made), props: { enumerable: true, value: Object.defineProperty({}, "children", { enumerable: true, get: () => ((seen.react ??= state()), "text") }) } });
-  class Klass extends React.Component<{ children?: React.ReactNode }> {
-    render() {
-      seen.klass = state();
-      return this.props.children;
-    }
-  }
-  function Fn() {
-    seen.fn = state();
-    seen.memo = React.useMemo(state, []);
-    React.useLayoutEffect(() => void (seen.layout = state()), []);
-    React.useEffect(() => void (seen.effect = state()), []);
-    return h("div", { onClick: () => void (seen.handler = state()) }, h(Klass, null, child));
-  }
-  const { createRoot } = await import("react-dom/client");
-  document.body.innerHTML = "<div id=at></div>";
-  const root = createRoot(document.getElementById("at")!);
-  await React.act(async () => root.render(h(Fn)));
-  await click(document.querySelector("#at div"));
-  await React.act(async () => root.unmount());
-  expect(seen).toEqual({
-    fn: "at work, hooks",
-    memo: "at work, hooks",
-    // (a class's render is not told from React's own reading by these two: the runtime wraps the render of a
-    // client component that is a class, and a class it does not know reads the slot)
-    klass: "at work, hooks that throw",
-    react: "at work, hooks that throw",
-    // (once React has rendered, H stays the hooks that throw: what says a handler or an effect is A)
-    layout: "idle, hooks that throw",
-    effect: "idle, hooks that throw",
-    handler: "idle, hooks that throw",
-  });
-});
-
 describe("server children as elements", () => {
   const asElementsAt = async (depth: number, page: () => unknown) => {
     asElements = depth;
@@ -928,7 +881,7 @@ describe("server children as elements", () => {
     return out;
   };
 
-  test("read late: the server writes beside a slot only what its nodes do not say - nothing for tags, classes and texts; a key, a prop that is no attribute, a number; and 0 where a server component the renderer must call stands in it", async () => {
+  test("beside a slot the server writes only what its nodes do not say - nothing for tags, classes and texts; a key, a prop that is no attribute, a number; and 0 where a server component the renderer must call stands in it", async () => {
     const Srv = () => h("s", null, "server");
     const record = (child: unknown) => {
       asElements = 1;
@@ -953,7 +906,10 @@ describe("server children as elements", () => {
     expect(record(h("p", null, h("b", { "data-x": "a\0b" }, "x")))).toContain('{"data-x":"a\\u0000b"}');
     // a tag the browser never makes of a node is written, with what it holds left to the nodes
     expect(record(h("div", null, h("form", null, h("b", null, "x"))))).toBe('[[["div",0,0,[2,0],[["form",0,0,[9]]]],"children"]]');
-    for (const tag of ["object", "embed", "base", "meta", "link"]) expect(record(h("div", null, h(tag)))).toBe(`[[["div",0,0,[2,0],[["${tag}"]]],"children"]]`);
+    for (const tag of ["object", "embed", "base", "link"]) expect(record(h("div", null, h(tag)))).toBe(`[[["div",0,0,[2,0],[["${tag}"]]],"children"]]`);
+    // (a tag React moves to the head - a meta, a title - among children the browser builds is React's to move
+    // there: borgo's renderer hands the page to react-dom/server, as it does for one inside a client component)
+    expect(() => record(h("div", null, h("meta")))).toThrow("hoisted");
     // a server component in it: not to be made of the nodes
     // (a server component in it is called first, and what it drew is what is written of: its nodes say all here)
     expect(record(h("p", null, h("b", null, "x"), h(Srv)))).toBe('[[["p",0,0,[2,0]],"children"]]');
@@ -964,24 +920,25 @@ describe("server children as elements", () => {
     expect(record(h("p", null, h("b", { "data-ok": "1", ...JSON.parse('{"__proto__":"x"}') }, "x")))).not.toContain("__proto__");
   });
 
-  test("read late, after the document was changed by something else: a node gives a tag, a listed attribute and a text and nothing more - never a component, a ref, a key, a function, a style or dangerouslySetInnerHTML the server did not write", async () => {
+  test("made of nodes that something else changed before the entry ran: a node gives a tag, a listed attribute and a text and nothing more - never a component, a ref, a key, a function, a style or dangerouslySetInnerHTML the server did not write", async () => {
     const Page = () =>
       h("main", null, h(Holds, null, h("ul", null, h("li", { className: "plain" }, h("b", null, "x"), " text"), h("li", null, h("a", { href: "/safe", title: "t" }, "link"), h("span", { dangerouslySetInnerHTML: { __html: "<em>server</em>" } })), h("li", null, h(Like, { start: 1 })))));
+    // what a script or an extension may have done to the document before the page's entry reads it
+    const tamper = () => {
+      const plain = document.querySelector("li.plain")!;
+      for (const [name, value] of [["onclick", "alert(1)"], ["ref", "r"], ["key", "forged"], ["style", "color:red"], ["is", "x-evil"], ["dangerouslysetinnerhtml", "<img>"], ["children", "c"], ["__proto__", "p"], ["constructor", "c"], ["href", "javascript:alert(1)"], ["data-added", "seen"]] as const) plain.setAttribute(name, value);
+      plain.querySelector("b")!.textContent = "changed";
+      document.querySelector("a")!.setAttribute("href", "javascript:alert(2)");
+      document.querySelector("span")!.innerHTML = "<img src=x onerror=alert(3)>";
+    };
     asElements = 1;
     let loaded;
     try {
-      loaded = await load(Page);
+      loaded = await load(Page, null, tamper);
     } finally {
       asElements = 0;
     }
-    expect(errors).toEqual([]);
     const token = (globalThis as unknown as { __b: unknown[] }).__b[0] as string;
-    // what a script or an extension may have done to the document since
-    const plain = document.querySelector("li.plain")!;
-    for (const [name, value] of [["onclick", "alert(1)"], ["ref", "r"], ["key", "forged"], ["style", "color:red"], ["is", "x-evil"], ["dangerouslysetinnerhtml", "<img>"], ["children", "c"], ["__proto__", "p"], ["constructor", "c"], ["href", "javascript:alert(1)"], ["data-added", "seen"]] as const) plain.setAttribute(name, value);
-    plain.querySelector("b")!.textContent = "changed";
-    document.querySelector("a")!.setAttribute("href", "javascript:alert(2)");
-    document.querySelector("span")!.innerHTML = "<img src=x onerror=alert(3)>";
     const read = all(held!.props.children);
     // a type is a tag's name, or a client component the server recorded
     for (const type of read.types) expect(typeof type === "string" || type === Like).toBe(true);
@@ -998,7 +955,7 @@ describe("server children as elements", () => {
     void token;
     // A tag that does something by being there is never made of a node; and where the nodes are not the ones the
     // server wrote beside them - one more, one less, another tag - nothing is paired with anything: the component
-    // is handed the slot, as it was before there was a late read
+    // is handed the slot: markup it draws and does not read
     const changes: [string, () => void][] = [
       ["a script among the nodes", () => document.querySelector("li.plain")!.append(document.createElement("script"))],
       ["a style", () => document.querySelector("li.plain b")!.append(document.createElement("style"))],
@@ -1011,11 +968,10 @@ describe("server children as elements", () => {
     for (const [said, change] of changes) {
       asElements = 1;
       try {
-        await load(Page);
+        await load(Page, null, change);
       } finally {
         asElements = 0;
       }
-      change();
       const got = all(held!.props.children);
       expect(got.types.filter((type) => typeof type === "string"), said).toEqual([]);
       expect(got.types.length, said).toBe(1);

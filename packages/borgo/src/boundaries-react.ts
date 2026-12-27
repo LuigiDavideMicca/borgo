@@ -171,7 +171,6 @@ const step = (w: Where, total: number, index: number): Where => ({ r: w.r && [..
 const APART: Where = { r: [], a: null };
 const INSIDE: Where = { r: [], a: null, e: true };
 // PROTOTYPE switch (note 36), as the engine's
-const EAGER = typeof process !== "undefined" && process.env.BOUNDARY_EAGER === "1";
 
 // the tree part of an id, from the steps (getTreeId of ReactFizzTreeContext after as many pushTreeContext)
 export function treeIdOf(path: readonly number[]): string {
@@ -272,7 +271,7 @@ export function reactBoundaries(
     // steps are counted anew, and the ones since the root are not known: a client component's own are between)
     // (built: the browser makes elements of these children, and what stands among them is where it stands. Kept:
     // the slot's own two, as ever - boundaries.ts, BUILT OR KEPT)
-    if (EAGER && s.b) return around("s" + s.k, h(At, { value: INSIDE }, rewrite(s.node, INSIDE, INSIDE)));
+    if (s.b) return around("s" + s.k, h(At, { value: INSIDE }, rewrite(s.node, INSIDE, INSIDE)));
     return h(React.Fragment, null, mark("s" + s.k + token), h(At, { value: APART }, rewrite(s.node, APART, APART)), mark("/" + token));
   }
   // Whether a component is being rendered by react-dom/server right now: a hook that keeps nothing answers

@@ -345,6 +345,118 @@ the document with its markers removed by their exact grammar equals React's
 document; every boundary's props decode to the values passed; the bytes
 inside a boundary equal `react-dom/server`'s for that component).
 
+### Server children the browser builds from the document's nodes
+
+**The rule.** A server child is built as elements ONLY where the server wrote
+a complete description of it; wherever it did not, the child is a *kept slot* —
+markup React places and never reads, lossless when drawn. Never is anything
+built from nodes alone beyond what the closed list below allows AND the page
+could have lost nothing by it.
+
+"Complete" has two forms, both decided on the server (`boundaries.ts`,
+`describe`, *BUILT OR KEPT*): what the nodes do not say stands beside the slot
+in the page's script (the *sidecar*), or nothing is written because the nodes
+say all of it (tags, the listed attributes, texts). Kept are: what a server
+component drew that only the renderer can call (it calls a hook, it is a
+class), what a provider of the server's holds, what a `<Suspense>` holds below
+the first level or after the first flush, a child with a handler or an element
+in its own props, what stands in `<OnlyIfDrawn>`, and any slot whose nodes are
+not what was written beside them when the page's entry reads them.
+
+What the entry does, before any app code and after any other script or
+extension: for every built slot it reads the slot's nodes
+(`boundary-runtime.js`, `ofNode`, `level`, `every`) and makes React elements.
+
+- **C1. The list of what a node may yield is closed.** A tag name — never
+  `script`, `style`, `iframe`, `object`, `embed`, `base`, `meta`, `link`,
+  `form` (`NEVER`): each of those exists as an element only if the server's
+  script wrote it. The string value of `class`, `id`, `title`, `lang`, `dir`,
+  `role`, `data-*`, `aria-*` (`FROM`). A text. Nothing else: no component, no
+  function, no ref, no key, no `dangerouslySetInnerHTML`, no `href`, `src`,
+  `srcdoc`, `action`, `formaction`, `style`, `on*`. Every other prop is the
+  server's, from the script. *Held by:* `boundaries-dom.test.ts`, "made of
+  nodes that something else changed before the entry ran" (eleven forged
+  attributes on a node, a changed text, a changed `href`, changed inner HTML:
+  the props are the listed ones and the server's, the types are tag names and
+  the one recorded component).
+- **C2. An unchanged document yields only what the server escaped**: a text or
+  a listed attribute value. The builder never serialises to HTML; React
+  creates what it later redraws with `createElement`, `setAttribute` and text
+  nodes.
+- **C3. What a changed document can do**: make a component receive, at boot
+  and without ever looking, a text or a listed attribute value the server did
+  not write, which React then owns. Whoever can change the document before the
+  entry runs can run script already, or is an extension; the claim is that
+  building gives them nothing they could not do directly. It gives them no
+  element type, module reference, handler or URL-bearing attribute (C1).
+- **C4. A shape that is not what was written fails closed, per slot**: one
+  element more, one less, another tag, a `NEVER` tag among the nodes — nothing
+  is paired with anything and the slot is kept (same test, seven changes).
+  A record that cannot be read costs its own boundary.
+- **C5. Unchanged**: the render's token on every marker, records looked up as
+  own entries of a list, prototype keys refused in records.
+
+**The marks that save bytes**, each a thing the place says so that it is not
+written: a text mark and a number mark in the sidecar (`1`, `2`: "the next
+node as it stands", "the next text is a number"); key marks (the key follows
+the one before it, or is the node's `id`, `data-key`, `data-id`); `<!--~e…-->`
+(a slot that is all its element holds has no closing comment: the entry puts
+one last in the element); a slot comment with no number (one more than the
+slot that ended last, with no other marker of the render between); `[2]` in
+a list (the slot after the previous element's). What they add to C3: **a
+changed document can renumber slots, handing a boundary another slot's
+server-drawn nodes of the same page; it yields no element type, module
+reference, handler or URL-bearing attribute the page did not send.** Clause
+by clause: *another slot's nodes of the same page* — a numberless comment is
+read only directly after a slot's end, and a number is only ever a slot of
+this render (token); test "a slot with no number that does not follow the end
+of a slot … is no marker". *No element type* — C1: tag names of the nodes that
+are there, minus `NEVER`. *No module reference* — a component is made only of
+a marker with the token whose number names a record of the page's script, and
+of the entry's own table (tests "a forged pair of markers…", "a record that
+names what the table does not hold…"). *No handler* — no path from a node or a
+record to a function (records are JSON). *No URL-bearing attribute the page
+did not send* — by reading, not by a test of its own: `href`, `src`, `action`
+come only from the sidecar; paired with the wrong slot's nodes of the same
+shape, a URL the server wrote for one `<a>` of the page can stand on another
+`<a>` of the page. It cannot be a URL the page did not send.
+
+**A cached page's token is public (B4-6).** Whoever can write markup into a
+slot that is re-drawn (raw HTML of the app's own, `dangerouslySetInnerHTML`)
+and knows the token of a cached page can forge a marker there. What it can
+mount: a component the page already sent, by a record the page already
+carries, with the props the server wrote in that record — a second copy of
+something the visitor was given, where the forger could already put markup.
+Not a component of another page, not props of the forger's.
+
+**What is in scope of the prototype lookups, and what is not.** The runtime
+reads `parentNode`, `nextSibling`, `firstChild`, `localName`, attributes and
+calls `insertBefore` and the like through the prototypes' own getters and
+methods, because a form control's NAME is data: `<input name="parentNode">`
+makes `form.parentNode` the input, and a visitor's field name must not steer
+the runtime. A page script that replaces `Node.prototype.insertBefore` before
+the entry runs is out of scope: it is the page's own script, and can do
+anything the runtime can.
+One exception is written down because it is new: an element in which a slot
+is drawn when React is not hydrating gets two own methods, `insertBefore` and
+`appendChild` (`boundary-runtime.js`, `out`), so that React's calls that name
+the slot's `<template>` — which has left the document — reach the slot's
+nodes. They are set on an element React made, close over the slot and call
+the prototypes' methods; a form whose control is named `insertBefore` answers
+React with its control there, as it does on any page React renders.
+
+**For the reviewer to attack**: C3 (is there a listed attribute — `id`,
+`class`, `data-*` — that a library turns into behaviour once it is a prop?);
+the pairing of a sidecar with the nodes of a slot drawn twice; the two own
+methods above (can markup make React call them with a node of the forger's
+choosing, and does `into` then move a slot's nodes somewhere they were not?);
+the server component that is waited for (`describe`, *WAITED FOR*: what it
+drew is kept per element for the render — can one visitor's promise be read
+by another's render? It is per `boundaryLayers`, one per render, by reading);
+a slot's nodes read between its two comments (`now`): a node of the component
+around that React put between them is told from the slot's by not having been
+in its list.
+
 ## Where it is not React's code path
 
 The places where the renderer runs code of its own or decides something

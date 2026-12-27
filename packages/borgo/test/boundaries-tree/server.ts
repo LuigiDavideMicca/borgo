@@ -29,7 +29,7 @@ const bundles: Record<string, string> = {};
 for (const env of ["production", "development"]) {
   const build = await Bun.build({
     entrypoints: [fileURLToPath(new URL(libraries ? "./libraries/entry.ts" : "./browser.ts", import.meta.url))],
-    define: { "process.env.NODE_ENV": JSON.stringify(env), "process.env.BOUNDARY_EAGER": JSON.stringify(process.env.BOUNDARY_EAGER ?? "0") },
+    define: { "process.env.NODE_ENV": JSON.stringify(env) },
     // (minified where an app's bundle is: what the runtime reads of an element by name must outlive it)
     minify: env === "production",
     target: "browser",
@@ -108,7 +108,7 @@ const server = Bun.serve({
       // (in the element a page of the app is the content of, as index.html has it)
       body = `<div id="root">${html}</div><script>self.__b=${scriptJson(records)}</script>`;
     }
-    const start = `<script>window.__PAGE=${JSON.stringify(scenario.id)};window.__MODE=${JSON.stringify(mode)};window.__EAGER=${process.env.BOUNDARY_EAGER === "1" ? 1 : 0}</script><script type="module" src="/bundle-${env}.js"></script>`;
+    const start = `<script>window.__PAGE=${JSON.stringify(scenario.id)};window.__MODE=${JSON.stringify(mode)}</script><script type="module" src="/bundle-${env}.js"></script>`;
     return new Response(`<!doctype html><html><head><meta charset="utf-8"><title>${scenario.id}</title></head><body>${body}${start}</body></html>`, { headers: { "content-type": "text/html; charset=utf-8" } });
   },
 });

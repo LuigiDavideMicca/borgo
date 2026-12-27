@@ -83,33 +83,15 @@ for (const [env, via] of [["production", "engine"], ["development", "engine"], [
       // (in CI the folder is installed by the job, .github/workflows/ci.yml: missing there is a failure, not a skip)
       if (LIBRARIES.includes(one) && process.env.CI) expect(installed, "packages/borgo/test/boundaries-tree/libraries is not installed: bun install --omit=peer there").toBe(true);
       test.skip(LIBRARIES.includes(one) && !installed, "packages/borgo/test/boundaries-tree/libraries is not installed");
-      // ONE PAGE DIFFERS, AND IS EXPECTED TO: a form a server component wrote among server children, with a control
-      // named `nodeName`. A click on the server's markup inside it is not heard by the client component around it.
-      // React itself asks the element it knows closest to the target for `nodeName` (its change-event plugin), and
-      // that element is the form, which answers with its control: React's own listener throws. Under plain React
-      // the target is an element React made, and it asks that one; it throws the same way when the form itself is
-      // clicked. Nothing hangs, and every other click of the page is heard
-      // WHAT DIFFERS: after the click on the server's <b> inside the form the client component's count is 0 where
-      // plain React's is 1, and the console has React's own TypeError. Nothing of the page's content or attributes
-      // is lost. Only without BOUNDARY_EAGER: under it the form's inside is elements React made, and it is equal
-      test.fail(process.env.BOUNDARY_EAGER !== "1" && one.id === "form-named-nodeName", "React reads nodeName of the form, which answers with its control");
-      // ONE MORE, AND ONLY WITHOUT BOUNDARY_EAGER (the path that is being replaced; under the flag it is equal).
-      // redraw-late: a component looks into its child for the first time in the browser and then DRAWS what it
-      //   found. WHAT DIFFERS: the counter inside the child is back at 0 and the server's <li> is no longer the
-      //   node in the document - without the flag React was told of the child's inside as a slot, the elements
-      //   handed at the read are new ones at the slot's place, so React takes the slot away and mounts the client
-      //   component anew. It is a LOSS (state), not an accepted difference: it is the reason the default path
-      //   goes, and the mark goes with the flag.
-      // (BOUNDARY_NO_EXPECT=1 runs every page unmarked, to see what differs)
-      const eager = process.env.BOUNDARY_EAGER === "1";
-      if (!process.env.BOUNDARY_NO_EXPECT) test.fail(!eager && one.id === "redraw-late", "without BOUNDARY_EAGER a late read that is drawn mounts the client component inside anew: its state is lost");
-      // (no other page is marked. late-below - a server component below the first level - is what it drew, equal.
-      // What is left of it is a page of its own, kept-below: a child that holds a Suspense or a provider of the
-      // server's is kept, and a component that reads into it is handed what stands for the markup - compared
-      // with a plain React page that has a component standing there, which is what the docs say it is given)
+      // NO PAGE IS MARKED AS EXPECTED TO DIFFER. The three that were - a form with a control named nodeName, a late
+      // read below the first level, a late read that is drawn - differed on the path that is gone (server children
+      // as slots React was never told the inside of, read late); they are equal now. What is left of the second
+      // is a page of its own, kept-below: a child that holds a Suspense or a provider of the server's is kept, and
+      // a component that reads into it is handed what stands for the markup - compared with a plain React page
+      // that has a component standing there, which is what the docs say it is given (docs/client-navigation.md)
       // MOVED: the pages whose markup a parser does not leave as it was written. Plain React cannot hydrate them
       // (it says so and draws the page anew), so there is nothing of React's to be equal to: what is asked is that
-      // borgo's late read hands the component nothing misplaced
+      // what borgo builds of the nodes hands the component nothing misplaced
       if (one.id.startsWith("moved-")) {
         const alone = await visit(page, one.id, "borgo", env, via);
         expect(alone.log.filter((line) => / (text|tag it was not written under): (true|false)$/.test(line))).toEqual(["an href on an element that holds another text: false", "a text under a tag it was not written under: false"]);

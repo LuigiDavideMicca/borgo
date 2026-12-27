@@ -75,22 +75,34 @@ const MARGIN = 24;
 // list of such slots turned around did not move them, and two of three were lost when the list was hidden and
 // shown - pages around-kept and gen-*-redraw. The template leaves the document, React's two calls that name it
 // are answered for the slot's nodes, and a slot's nodes are read soundly where React moved them)
-const BUDGET = { opaque: 4009 + MARGIN, elements: 5688 + MARGIN };
+// (round 11, one path: with elements 5,325 measured, -363 B. The late read, its guess of who is reading (React's
+// internals), the wrap of a class's render and the prototype's switch are gone: server children are built from
+// their nodes at the start, or kept. Without elements nothing changed: 4,009)
+const BUDGET = { opaque: 4009 + MARGIN, elements: 5325 + MARGIN };
 
 const dir = mkdtempSync(join(tmpdir(), "borgo-entry-budget-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
 const runtime = readFileSync(join(import.meta.dir, "../src/boundary-runtime.js"), "utf8").replaceAll("\r\n", "\n");
 
-async function weigh(elements: boolean): Promise<{ minified: number; gzip: number }> {
+async function weigh(elements: boolean, env = "production"): Promise<{ minified: number; gzip: number; out: string }> {
   const component = join(dir, "c.js").replaceAll("\\", "/");
   writeFileSync(component, "export const C = () => null;\n");
   const entry = join(dir, elements ? "with.js" : "without.js");
   writeFileSync(entry, boundaryEntrySource({ modules: [{ file: component, names: ["C"] }], borgo: false }, runtime, (file) => file, { islands: true, elements, stopped: join(import.meta.dir, "../src/route-boundary.ts").replaceAll("\\", "/") }));
-  const built = await Bun.build({ entrypoints: [entry], minify: true, target: "browser", external: ["react", "react-dom", "react-dom/client"], define: { "process.env.NODE_ENV": '"production"' } });
+  const built = await Bun.build({ entrypoints: [entry], minify: true, target: "browser", external: ["react", "react-dom", "react-dom/client"], define: { "process.env.NODE_ENV": JSON.stringify(env) } });
   if (!built.success) throw new Error("the entry did not build: " + built.logs.join("\n"));
   const out = await built.outputs[0]!.text();
-  return { minified: out.length, gzip: Bun.gzipSync(Buffer.from(out), { level: 9 }).length };
+  return { minified: out.length, gzip: Bun.gzipSync(Buffer.from(out), { level: 9 }).length, out };
 }
+
+// What the runtime says when server children could not be built of their nodes is for the one who writes the
+// page: a development entry says it, and a production entry does not hold a byte of it
+test("the line a development entry says when server children are kept as markup is not in a production entry", async () => {
+  const line = "as markup it can draw and cannot read";
+  expect((await weigh(true, "development")).out).toContain(line);
+  expect((await weigh(true)).out).not.toContain(line);
+  expect((await weigh(true)).out).not.toContain("a parser moved them");
+});
 
 for (const [name, elements] of [["opaque", false], ["elements", true]] as const) {
   test(`the entry of a server page ${elements ? "with" : "without"} the elements piece is within its budget of ${BUDGET[name]} B gzip`, async () => {

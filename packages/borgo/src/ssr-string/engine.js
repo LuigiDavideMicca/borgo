@@ -403,12 +403,9 @@ function enterCtx(node) {
   c[CTX_DEPTH] = (c[CTX_DEPTH] | 0) + 1;
 }
 
-// PROTOTYPE (note 36): texts side by side on the server layer are written apart, as react-dom/server writes them,
-// so that React can hydrate them as the texts they were
 // (texts side by side are written apart on every layer, as react-dom/server writes them: the browser reads each
-// as the text it was. What else the prototype changes - a client component inside a slot stays where it stands -
-// is still behind the flag)
-const SEPARATE = typeof process !== "undefined" && process.env.BOUNDARY_EAGER === "1";
+// as the text it was. A client component inside a slot the browser builds - sl.b, boundaries.ts BUILT OR KEPT -
+// stays where it stands; inside a kept slot it is drawn from the slot's heap)
 function pushText(text) {
   if (text === "") return;
   out += lastText ? "<!-- -->" + esc(text) : esc(text);
@@ -1265,7 +1262,7 @@ function renderSlot(sl, ends) {
   treeId = pId; treeOverflow = pOv;
   // (inSlot 2: among children the browser builds as elements - the framework said so of this slot, `b`. 1: in a slot
   // that is kept, markup React places and never reads, a boundary is drawn by the slot from its heap, as ever)
-  layer = 1; idScope = null; inSlot = SEPARATE && sl.b === true ? 2 : 1;
+  layer = 1; idScope = null; inSlot = sl.b === true ? 2 : 1;
   try {
     renderNode(sl.node);
   } finally {
@@ -1332,7 +1329,7 @@ function renderUndrawn(slots, type) {
     sent = true;
     out += "<!--~l" + sl.k + sl.t + "--><template>"; lastText = false; rowSlot = -1;
     const pIn = inSlot;
-    inSlot = SEPARATE && sl.b === true ? 2 : 1;
+    inSlot = sl.b === true ? 2 : 1;
     try { renderNode(sl.node); } finally { inSlot = pIn; }
     out += "</template>"; lastText = false;
   }
