@@ -204,3 +204,13 @@ func TestTheScratchFolderOfATrial(t *testing.T) {
 		}
 	}
 }
+
+// A password that is also part of a longer name is left in the name: cut out
+// of it, the name would show where the password stood
+func TestAPasswordInsideANameIsNotCutOutOfIt(t *testing.T) {
+	a := pgAddress{raw: "postgres://app:bk@db.internal:5432/shop_bknone", password: "bk"}
+	said := mask(`connection to "shop_bknone" failed for app: bk is not the password (postgres://app:bk@db.internal:5432/shop_bknone)`, []pgAddress{a})
+	if said != `connection to "shop_bknone" failed for app: *** is not the password (***)` {
+		t.Errorf("%s", said)
+	}
+}
