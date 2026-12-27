@@ -454,11 +454,15 @@ func (m *Migrator) tryPostgres(ctx context.Context, pending []file) Trial {
 	// process, a little past the server's own so that the server's message
 	// is the one shown while its timeout stands
 	before := sequences(ctx, tx)
-	var moved []string
+	start := before
+	type move struct {
+		file, name, was, is string
+		// an insert's doing, as far as can be told
+		benign bool
+	}
+	var moves []move
+	steps := map[string]int64{}
 	unread := false
-	// whether every move is an insert's: forward, on a sequence a column
-	// owns, in a file the reader read all of
-	benign := true
 	k, _ := m.known(ctx, tx)
 	for _, f := range pending {
 		if err := sendWithin(ctx, tx, f, Postgres, limit+limit/4+time.Second); err != nil {
@@ -470,36 +474,59 @@ func (m *Migrator) tryPostgres(ctx context.Context, pending []file) Trial {
 		// the sequence on meanwhile
 		after := sequences(ctx, tx)
 		unread = unread || after == nil
-		var here []string
+		var here []move
 		for name, was := range before {
 			if is, ok := after[name]; ok && is != was {
-				here = append(here, fmt.Sprintf("%s moved %s from %s to %s", f.name, name, was, is))
-				from, _ := strconv.ParseInt(was, 10, 64)
-				to, err := strconv.ParseInt(is, 10, 64)
-				benign = benign && err == nil && (was == "unused" || to > from) && owned(ctx, tx, name)
+				steps[name] += stepsOf(ctx, tx, name, was, is)
+				here = append(here, move{f.name, name, was, is, steps[name] > 0 && owned(ctx, tx, name) && steps[name] <= max(insertedBeside(ctx, tx, name), spare)})
 			}
 		}
 		if len(here) > 0 {
 			for _, found := range review(f, Postgres, nil, k).Findings {
-				benign = benign && found.Class != Unknown
+				if found.Class == Unknown {
+					for i := range here {
+						here[i].benign = false
+					}
+				}
 			}
 		}
-		sort.Strings(here)
-		moved = append(moved, here...)
+		sort.Slice(here, func(i, j int) bool { return here[i].name < here[j].name })
+		moves = append(moves, here...)
 		if after != nil {
 			before = after
 		}
 	}
+	// What is said is where each sequence stands now, after the rollback:
+	// setval and nextval are not undone by it, ALTER SEQUENCE is
+	// (sql-altersequence: "nextval and setval are never rolled back", while
+	// the command's own changes are a transaction's like any other)
+	tx.Rollback()
+	now := sequences(ctx, conn)
+	unread = unread || now == nil
+	var moved, back []string
+	benign := true
+	for _, mv := range moves {
+		if at, ok := now[mv.name]; ok && at == start[mv.name] {
+			back = append(back, fmt.Sprintf("%s set %s to %s inside the trial and that went back with the rollback: it is at %s now, as before", mv.file, mv.name, mv.is, at))
+			continue
+		}
+		moved = append(moved, fmt.Sprintf("%s moved %s from %s to %s", mv.file, mv.name, mv.was, mv.is))
+		benign = benign && mv.benign
+	}
+	restored := "No sequence moved"
+	if len(back) > 0 {
+		restored = "No sequence is elsewhere than it was: " + strings.Join(back, "; ")
+	}
 	undone := "Not undone: what a function did outside the database - a file written, another server called - stays done"
 	switch {
 	case len(moved) > 0 && benign:
-		return Trial{State: TrialGaps, Moved: moved, Reason: fmt.Sprintf("%d applied in a transaction that was rolled back, on a session that was then ended. %s: %s. Each of these sequences belongs to a column and moved forward, and the files hold nothing that could not be read, so this is what an INSERT does: the next rows of those tables skip the ids the trial used. %s", len(pending), onLive, strings.Join(moved, "; "), undone)}
+		return Trial{State: TrialGaps, Moved: moved, Reason: fmt.Sprintf("%d applied in a transaction that was rolled back, on a session that was then ended. %s: %s. Each of these sequences belongs to a column and moved forward by no more than the rows the trial put into that column's table (or by %d values at most, for the rows that took a value and were not inserted), and the files hold nothing that could not be read, so this is what an INSERT does: the next rows of those tables skip the ids the trial used. %s", len(pending), onLive, strings.Join(moved, "; "), spare, undone)}
 	case len(moved) > 0:
-		return Trial{State: TrialUnknown, Moved: moved, Reason: fmt.Sprintf("%d applied in a transaction that was rolled back, on a session that was then ended - and a sequence moved, which no rollback moves back: %s. It stays where it is now, and was not set back, since the app may have used it meanwhile. It is not known to be an INSERT's doing: the sequence belongs to no column, or moved back, or the file holds a statement that could not be read - a setval is not harmless. %s. %s", len(pending), strings.Join(moved, "; "), onLive, undone)}
+		return Trial{State: TrialUnknown, Moved: moved, Reason: fmt.Sprintf("%d applied in a transaction that was rolled back, on a session that was then ended - and a sequence moved, which no rollback moves back: %s. It stays where it is now, and was not set back, since the app may have used it meanwhile. It is not known to be an INSERT's doing: the sequence belongs to no column, or moved back, or moved further than the rows the trial put into its column's table (and further than %d values), or the file holds a statement that could not be read - a setval is not harmless. %s. %s", len(pending), strings.Join(moved, "; "), spare, onLive, undone)}
 	case unread:
 		return Trial{State: TrialUnknown, Reason: fmt.Sprintf("%d applied in a transaction that was rolled back, and the sequences could not be read afterwards: whether one moved is not known. %s. %s", len(pending), onLive, undone)}
 	}
-	return Trial{State: TrialPassed, Reason: fmt.Sprintf("%d applied in a transaction that was rolled back, on a session that was then ended. No sequence moved. %s. %s", len(pending), onLive, undone)}
+	return Trial{State: TrialPassed, Reason: fmt.Sprintf("%d applied in a transaction that was rolled back, on a session that was then ended. %s. %s. %s", len(pending), restored, onLive, undone)}
 }
 
 // written is the tables the statements of a file write rows to, by name, in
@@ -600,6 +627,51 @@ func owned(ctx context.Context, ex querier, name string) bool {
 		join pg_catalog.pg_depend d on d.objid = c.oid and d.classid = 'pg_catalog.pg_class'::regclass and d.refclassid = 'pg_catalog.pg_class'::regclass and d.refobjsubid > 0 and d.deptype in ('a', 'i')
 		where c.relkind = 'S' and n.nspname || '.' || c.relname = $1`, name).Scan(&n)
 	return err == nil && n > 0
+}
+
+// spare is how far a sequence may move past the rows inserted and still be
+// an INSERT's doing: a row refused by ON CONFLICT DO NOTHING, or skipped by a
+// trigger, took its value all the same. A thousand values is under a
+// millionth of the smallest range a serial column has (2147483647,
+// datatype-numeric); a setval that throws a sequence anywhere that matters is
+// further than that.
+const spare = 1000
+
+// stepsOf is how many values a sequence went through from was to is, in its
+// own direction: below nothing where it went back, or could not be told
+func stepsOf(ctx context.Context, ex querier, name, was, is string) int64 {
+	var by, first int64
+	if err := ex.QueryRowContext(ctx, `select increment_by, start_value from pg_catalog.pg_sequences where schemaname || '.' || sequencename = $1`, name).Scan(&by, &first); err != nil || by == 0 {
+		return -1
+	}
+	to, err := strconv.ParseInt(is, 10, 64)
+	if err != nil {
+		return -1
+	}
+	if was == "unused" {
+		return (to-first)/by + 1
+	}
+	from, err := strconv.ParseInt(was, 10, 64)
+	if err != nil {
+		return -1
+	}
+	return (to - from) / by
+}
+
+// insertedBeside is the rows this transaction has inserted so far into the
+// table whose column owns the sequence (pg_stat_xact_all_tables counts
+// "actions taken so far within the current transaction", monitoring-stats)
+func insertedBeside(ctx context.Context, ex querier, name string) int64 {
+	var n int64
+	err := ex.QueryRowContext(ctx, `select coalesce(sum(s.n_tup_ins), 0)::bigint from pg_catalog.pg_class c
+		join pg_catalog.pg_namespace n on n.oid = c.relnamespace
+		join pg_catalog.pg_depend d on d.objid = c.oid and d.classid = 'pg_catalog.pg_class'::regclass and d.refclassid = 'pg_catalog.pg_class'::regclass and d.refobjsubid > 0 and d.deptype in ('a', 'i')
+		join pg_catalog.pg_stat_xact_all_tables s on s.relid = d.refobjid
+		where c.relkind = 'S' and n.nspname || '.' || c.relname = $1`, name).Scan(&n)
+	if err != nil {
+		return 0
+	}
+	return n
 }
 
 // sequences is every sequence the session sees and where it stands, or nil
