@@ -83,6 +83,22 @@ func TestEveryEntryPointReturnsOnAPoolOfOneConnection(t *testing.T) {
 				}
 				return err
 			})
+			// and on a pool of two with one in use: the backup wants a second
+			// connection to hold the source still, and does without it
+			// sooner than wait for it
+			db.SetMaxOpenConns(2)
+			busy, err := db.Conn(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer busy.Close()
+			within(t, "backup on a pool of two, one in use", func(ctx context.Context) error {
+				r, err := migrate.New(db, fsys, b.migrate).Backup(ctx, filepath.Join(t.TempDir(), "two.db"))
+				if err == nil && (!r.Verified || r.Held) {
+					t.Errorf("the backup: %+v", r)
+				}
+				return err
+			})
 		}
 	})
 	// postgres's backup, which holds a snapshot open while it reads more

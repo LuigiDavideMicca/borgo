@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 // ErrNotVerified is Backup's answer where it takes no backup it could prove:
@@ -132,25 +133,32 @@ func (m *Migrator) Backup(ctx context.Context, path string, options ...BackupOpt
 }
 
 func (m *Migrator) backupSQLite(ctx context.Context, path string, report *BackupReport, opts BackupOptions) error {
-	// with a second connection the source is held still by the first. A pool
-	// of one has none to spare
-	if m.DB.Stats().MaxOpenConnections != 1 {
-		holder, err := m.DB.Conn(ctx)
-		if err != nil {
-			return fmt.Errorf("migrate: backup: %w", err)
-		}
-		defer holder.Close()
-		if _, err := holder.ExecContext(ctx, `BEGIN IMMEDIATE`); err != nil {
-			return fmt.Errorf("migrate: backup: take the write lock: %w", err)
-		}
-		defer holder.ExecContext(context.Background(), `ROLLBACK`)
-		report.Held = true
-	}
+	// the connection that does the work first: the backup needs no other
 	conn, err := m.DB.Conn(ctx)
 	if err != nil {
 		return fmt.Errorf("migrate: backup: %w", err)
 	}
 	defer conn.Close()
+	// with a second connection the source is held still by it. A pool of
+	// one has none to spare, and a pool whose others are all in use has none
+	// now: it is asked for a second and no more, and the backup goes on
+	// without it - VACUUM INTO cannot run inside a transaction of its own
+	// connection, so one connection cannot do both
+	if m.DB.Stats().MaxOpenConnections != 1 {
+		wait, cancel := context.WithTimeout(ctx, time.Second)
+		holder, err := m.DB.Conn(wait)
+		cancel()
+		if err == nil {
+			defer holder.Close()
+			if _, err := holder.ExecContext(ctx, `BEGIN IMMEDIATE`); err != nil {
+				return fmt.Errorf("migrate: backup: take the write lock: %w", err)
+			}
+			defer holder.ExecContext(context.Background(), `ROLLBACK`)
+			report.Held = true
+		} else if ctx.Err() != nil {
+			return fmt.Errorf("migrate: backup: %w", ctx.Err())
+		}
+	}
 	if _, err := conn.ExecContext(ctx, `VACUUM INTO ?1`, path); err != nil {
 		return fmt.Errorf("migrate: backup: %w", err)
 	}

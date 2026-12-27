@@ -374,7 +374,7 @@ func (m *Migrator) backupCommand(ctx context.Context, args []string, out io.Writ
 			fmt.Fprintln(out, "restored without owners and grants; not compared")
 		}
 		if !report.Held && m.Dialect != Postgres {
-			fmt.Fprintln(out, "the pool has one connection, so the source was not held still while it was compared")
+			fmt.Fprintln(out, "the pool had no second connection free, so the source was not held still while it was compared")
 		}
 		fmt.Fprintln(out, "this is one backup, at one moment: not a schedule, and not a copy kept elsewhere")
 	}
