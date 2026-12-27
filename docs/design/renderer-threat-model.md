@@ -434,9 +434,10 @@ the *text* of another row's link (`/r/751764` under "open 465938"). So is it
 with no renumbering at all: a text is the node's by design (that is what keeps
 the page's text out of the script), and whoever can move a comment can move
 the text. What it takes: writing to the DOM before the entry runs, which is a
-script running in the page or an extension — raw HTML in data cannot do it,
-since a marker needs the render's token and a comment without it is the
-app's own. What it gains over what that position has already: nothing new. It
+script running in the page or an extension. Raw HTML in data cannot do it: a
+marker needs the render's token, the comment that closes one too, and a
+comment without it is the app's own. Data alone could, once, and no longer
+can — see "A text a parser does not leave as written" below. What it gains over what that position has already: nothing new. It
 is not open-redirect class — the URL is one this page's server wrote, never
 one of the attacker's choosing — and as phishing ("Cancel" over the URL of
 "Delete") it is something that position does directly, on any page, by
@@ -450,19 +451,65 @@ stop only an attacker who cannot also change the record — and one who scripts
 the page changes `self.__b` before the entry reads it. The complete fix is to
 write every text in the record, which is the page twice. Left as it is.
 
-**Unbalanced raw HTML (S4-6, run in Chromium).** The closing comment carries
-no token. Raw HTML of the app that holds its text, and the text of opening
-markers without this render's token, inside an element of its own: closes and
-opens nothing (page `raw-stray-markers`, equal to React). Raw HTML with an end
-tag too many (`<b>x</b></div>…` in a `dangerouslySetInnerHTML`) was run with
-and without the closing marker's text after it: the outcome is the same, so
-the token on the closer would change nothing there. What breaks that page is
-the end tag itself — the parser closes an ancestor, and the rest of the page
-stands outside its element. React notices the mismatch and draws the page
-anew from its components; borgo has no server component in the browser to
-draw from, keeps the server's nodes where the parser put them, and the client
-components that stood after the raw HTML are not found. A difference from
-React, for a document that is not what the server meant: named, not fixed.
+**A text a parser does not leave as written (security review A-1).** A text
+that is only NUL characters has no node once the document is parsed. Written
+beside a slot as itself, its entry took the next text's node, and every entry
+after it its neighbour's: the `href` the record wrote for one link stood on
+the element after it. Data alone did that. What holds now: a written text is
+matched to its node by content — what a parser makes of it (NUL dropped, CR
+and CRLF an LF, half a surrogate pair U+FFFD) must be what the node holds, a
+text a parser makes nothing of takes no node, and on any other node the slot
+is kept. The server writes every such text (and such attribute values), so
+none is left to "the next node as it stands". One text that is all its
+element holds is matched to nothing and left to React, which holds it against
+the element as on any page. 52 pages `text-*` in Chromium, each such text
+alone, first, last, between elements with record props, in a `<pre>` and a
+`<textarea>`. Not matched by content: a text the server did not write (mark
+`1`), which is exactly one node by the rule above.
+
+**The closing comment carries the token (S4-6, review B-1).** `<!--~/.<token>-->`,
+on both renderers; the browser takes no other. A `<p>` holding raw HTML of a
+`<div>` and `<!--~/-->` used to end a client component early: the parser ends
+the `<p>` at the `<div>` and moves the comment beside the markers. Such a
+comment closes nothing now (unit test, red without the check; pages
+`closer-hoisted-*`, `raw-stray-markers`).
+
+**Markup a parser moves, and raw HTML that is not whole (nesting.ts).** The
+page's markup is read once as it leaves the server, against the table React
+checks nesting with in development. A part that holds a nesting a parser
+would move (`<div>` in `<p>`, a row without its `<tbody>`, `<a>` in `<a>`,
+`<li>` in `<li>`, a `<form>` in a `<form>`, an `<option>` outside a
+`<select>`) is followed by an inline script, under the page's nonce, that
+removes what the parser made of that part and makes it again by DOM calls
+from a tree written as script-safe JSON (`<` is `\u003c`): `createElement`
+with the names the server wrote, `setAttribute` with the values, text nodes
+for texts. Nothing in that tree is evaluated; a `<script>` in it is made the
+way React makes one, so it does not run a second time; raw HTML the server
+saw at the source is set by `innerHTML`, as React sets it. The part is made
+whole first and exchanged after: a name the DOM refuses leaves the document
+as it was. Raw HTML with an end tag too many, or an element left open, is not
+written into the markup: the element is written empty with the HTML in an
+attribute named with the render's token (`data-borgo-raw-<token>`), and the
+script sets it. An attribute of that kind under any other name — one that
+sanitised HTML of a visitor's carries — is nothing: the script asks for this
+render's name only. What a hostile raw string can do is what it could do as
+`dangerouslySetInnerHTML` under React: be HTML inside its element. What it
+cannot do: close an ancestor, take the rest of the page out of its element,
+or lose a client component after it (page `raw-unbalanced`: React leaves a
+second copy of the displaced nodes outside the root, borgo nothing).
+Where the reading is not sure it is silent or says so, and never rebuilds by
+a guess: a tag HTML reads as text or one a parser takes out of an `<svg>`
+inside an `<svg>` or `<math>`, CDATA there, optional end tags left out
+outside known raw HTML. Limits, named: (1) raw HTML that is not whole is
+absent from the page without scripts; (2) a client component's own raw HTML
+on the react-dom/server path is not seen at the source, so if it is not whole
+it is said in development and passes as it is — the page of note 40 stands
+there; (3) a part that is "not sure" is not put back, only named.
+
+**The records in the script (review D-2).** Past 400 levels of nesting the
+records are written as a string for `JSON.parse`, which nests nothing in the
+script: 300 nested client components with a prop 120 deep were 1,024 levels,
+and Chromium did not read the script.
 
 **A cached page's token is public (B4-6).** Whoever can write markup into a
 slot that is re-drawn (raw HTML of the app's own, `dangerouslySetInnerHTML`)
