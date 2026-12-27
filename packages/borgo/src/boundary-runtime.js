@@ -361,7 +361,22 @@ function build(d, s) {
   if (d.length < 4) return h(t, p);
   if (s) return (c || 0)[0] === 9 ? holding(t, p, every(is && head.call(n))) : h(t, p, level(c, is && head.call(n)));
   // what it holds is a slot, and may be looked into
-  return (c || 0)[0] === 2 && d[4] !== 0 && !c[2] ? late(h(t, p), aSlot(c[1], 0), c[1], d[4]) : h(t, p, build(c));
+  if ((c || 0)[0] === 2 && d[4] !== 0 && !c[2]) {
+    // PROTOTYPE (self.__EAGER, note 36): the slot's own nodes, with what was written beside them, are the element's
+    // children from the start - React hydrates them as its own, a client component among them where it stands -
+    // and no slot is drawn for them (E: boot leads React nowhere among them). Where the nodes are not what was
+    // written (level gives up), the slot as before
+    const f = self.__EAGER && slots[c[1]];
+    if (f && !f.x) {
+      try {
+        const got = holding(t, p, d[4] ? level(d[4][0], f.t ? f.t.content.firstChild : f.n[1], f.t ? null : f.n[f.n.length - 1]) : every(f.t ? f.t.content.firstChild : f.n[1], f.t ? null : f.n[f.n.length - 1]));
+        f.E = 1;
+        return got;
+      } catch {}
+    }
+    return late(h(t, p), aSlot(c[1], 0), c[1], d[4]);
+  }
+  return h(t, p, build(c));
 }
 
 // A component that looks into a slot for the first time here, and not while the server rendered it (after a
@@ -607,7 +622,7 @@ export function boot(components, wrapped = (element) => element, stopped, report
   else {
     lead(led, first, order(tops));
     // (a slot in a template, or in one, is not in the document: it is never hydrated)
-    for (const k in slots) for (const p of [slots[k], ...(slots[k].x || [])]) if (p.n && p.n[0].isConnected) adopt(p);
+    for (const k in slots) for (const p of [slots[k], ...(slots[k].x || [])]) if (!slots[k].E && p.n && p.n[0].isConnected) adopt(p);
     hydrateRoot(container, all, options);
   }
 }

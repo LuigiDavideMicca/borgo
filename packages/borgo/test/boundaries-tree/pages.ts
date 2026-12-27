@@ -4,7 +4,7 @@
 // @ts-nocheck
 import { Component, Fragment, Suspense, StrictMode, createElement as h, useId } from "react";
 import { grammar } from "./grammar";
-import { PageFailed, Redraw, KlassPeek, LateWays, SlowPeek, FormBtn, FormCard, FormIn, Kinds, LateDump, LateDraw, Theme, Again, PeekLate, Census, CloneDeep, Deep, MapDeep, Inject, Peek, Pick, Tab, Tabs, Twice, Wrap, Toggle, Btn, Bomb, Catch, ClickCard, Counter, Deferred, Driver, Hider, IdBox, Popper, Probe, Provider, StoreView, StrictShell, Sus, T, Themed, Wait, effects, ids, release, snap } from "./client";
+import { PassShell, PageFailed, Redraw, KlassPeek, LateWays, SlowPeek, FormBtn, FormCard, FormIn, Kinds, LateDump, LateDraw, Theme, Again, PeekLate, Census, CloneDeep, Deep, MapDeep, Inject, Peek, Pick, Tab, Tabs, Twice, Wrap, Toggle, Btn, Bomb, Catch, ClickCard, Counter, Deferred, Driver, Hider, IdBox, Popper, Probe, Provider, StoreView, StrictShell, Sus, T, Themed, Wait, effects, ids, release, snap } from "./client";
 
 const two = (kind, slow) => () => h("main", null, h("p", null, h(Counter, { name: "A" })), h("p", null, h(Counter, { name: "B", slow })), h(Driver, { kind, targets: ["A", "B"] }));
 
@@ -524,6 +524,14 @@ export const scenarios = [
     async run({ click, log }) {
       await click(".flip");
       log("end [" + snap() + "]");
+    },
+  },
+  {
+    id: "time-shell-5000",
+    title: "PROTOTYPE (note 36): a client component that only passes on five thousand rows a server component wrote (timed)",
+    Page: () => h("main", null, h(PassShell, null, h("ul", null, Array.from({ length: 5000 }, (_, i) => h("li", { key: "r" + i, className: "row" }, h("b", null, i), " row ", h("i", null, "of five thousand")))))),
+    async run({ log }) {
+      log("end " + document.querySelectorAll("[data-v=shell] > ul > li.row > b").length + " rows, last: " + document.querySelector("[data-v=shell] > ul > li:last-child").textContent);
     },
   },
   {

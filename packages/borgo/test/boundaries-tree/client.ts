@@ -337,6 +337,11 @@ export function Redraw({ early, children }) {
   useLayoutEffect(() => void (n && L(`redraw: n=${n} sees [${snap()}]`)), [n]);
   return h("div", { "data-v-redraw": n }, h("button", { className: "redraw", onClick: () => set(n + 1) }, "redraw"), n ? cloneElement(child, { "data-n": n }, child.props.children) : child);
 }
+// PROTOTYPE (note 36): a client component that only passes on what it is given - "the layout is a client component"
+export function PassShell({ children }) {
+  useLayoutEffect(() => void L("shell: mounted"), []);
+  return h("div", { "data-v": "shell" }, children);
+}
 // what a page shows in its own stead when it failed: its ErrorBoundary export, a client component
 export function PageFailed({ error, reset }) {
   return h("section", { className: "failed", "data-v": "failed" }, "the page failed: " + error.message, h("button", { className: "again", onClick: reset }, "again"));
@@ -417,4 +422,4 @@ export function Twice({ children }) {
   return h("div", null, h("div", { "data-v": "first" }, children), h("div", { "data-v": "second" }, children));
 }
 
-export const table = [PageFailed, Redraw, KlassPeek, LateWays, SlowPeek, FormIn, FormCard, FormBtn, Gram, GBox, Kinds, LateDump, LateDraw, Counter, Driver, StoreView, Catch, Wait, Bomb, Sus, Provider, Themed, Deferred, Hider, IdBox, ClickCard, Btn, Popper, StrictShell, Probe, Toggle, Wrap, Inject, Tab, Tabs, Pick, Peek, Twice, Deep, CloneDeep, MapDeep, Census, Again, PeekLate];
+export const table = [PassShell, PageFailed, Redraw, KlassPeek, LateWays, SlowPeek, FormIn, FormCard, FormBtn, Gram, GBox, Kinds, LateDump, LateDraw, Counter, Driver, StoreView, Catch, Wait, Bomb, Sus, Provider, Themed, Deferred, Hider, IdBox, ClickCard, Btn, Popper, StrictShell, Probe, Toggle, Wrap, Inject, Tab, Tabs, Pick, Peek, Twice, Deep, CloneDeep, MapDeep, Census, Again, PeekLate];

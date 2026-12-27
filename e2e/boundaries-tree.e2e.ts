@@ -52,7 +52,7 @@ async function visit(page: Page, id: string, r: "react" | "borgo", env: string, 
 }
 
 test("the comparison pages were read", () => {
-  expect(PAGES.length).toBe(114);
+  expect(PAGES.length).toBe(115);
 });
 
 // via: who writes the document of the page under borgo - its own renderer ("engine"; a page it does not take, one
@@ -87,7 +87,8 @@ for (const [env, via] of [["production", "engine"], ["development", "engine"], [
       //   takes the slot away, the server's nodes with it, and a client component inside is mounted anew - its
       //   state is lost, where under React (and under borgo when the component looked from its first render:
       //   redraw-early, equal) it is kept. A second redraw keeps it.
-      test.fail(one.id === "late-below" || one.id === "redraw-late", "a late read is made of a slot React was never told the inside of");
+      // (PROTOTYPE: BOUNDARY_NO_EXPECT=1 runs them as any other page, to see what differs)
+      if (!process.env.BOUNDARY_NO_EXPECT) test.fail(one.id === "late-below" || one.id === "redraw-late", "a late read is made of a slot React was never told the inside of");
       // MOVED: the pages whose markup a parser does not leave as it was written. Plain React cannot hydrate them
       // (it says so and draws the page anew), so there is nothing of React's to be equal to: what is asked is that
       // borgo's late read hands the component nothing misplaced

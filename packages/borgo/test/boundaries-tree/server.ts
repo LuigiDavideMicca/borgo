@@ -71,7 +71,7 @@ const server = Bun.serve({
       // (...and under borgo the page in its holder, as server.ts composes a server page)
       const drawn = (scenario as { Server?: () => unknown }).Server ?? scenario.Page;
       const tree = layout ? () => h(layout as never, null, h(PageHolder as never, null, h(drawn as never))) : drawn;
-      const layers = () => boundaryLayers(refs, records, layout ? { page: { fallback } } : {}, elements ? { React, depth: elements === true ? 1 : elements } : undefined);
+      const layers = () => boundaryLayers(refs, records, layout ? { page: { fallback } } : {}, elements ? { React, depth: Number(process.env.BOUNDARY_DEPTH) || (elements === true ? 1 : elements) } : undefined);
       // the page as react-dom/server writes it, with the same records and markers (boundaries-react.ts): what
       // server.ts hands a page to when the renderer does not take it - a part still waited for after the first -
       // and every page of `borgo dev` with BORGO_SSR=react (via=react asks for it)
@@ -108,7 +108,7 @@ const server = Bun.serve({
       // (in the element a page of the app is the content of, as index.html has it)
       body = `<div id="root">${html}</div><script>self.__b=${scriptJson(records)}</script>`;
     }
-    const start = `<script>window.__PAGE=${JSON.stringify(scenario.id)};window.__MODE=${JSON.stringify(mode)}</script><script type="module" src="/bundle-${env}.js"></script>`;
+    const start = `<script>window.__PAGE=${JSON.stringify(scenario.id)};window.__MODE=${JSON.stringify(mode)};window.__EAGER=${process.env.BOUNDARY_EAGER === "1" ? 1 : 0}</script><script type="module" src="/bundle-${env}.js"></script>`;
     return new Response(`<!doctype html><html><head><meta charset="utf-8"><title>${scenario.id}</title></head><body>${body}${start}</body></html>`, { headers: { "content-type": "text/html; charset=utf-8" } });
   },
 });
