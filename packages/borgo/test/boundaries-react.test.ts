@@ -651,3 +651,16 @@ describe("a page with an island and a boundary", () => {
     }
   });
 });
+
+test("a marker that stands around what it marks is the same two comments, only under this render's token, and cut anywhere", () => {
+  const whole = '<ul><borgo-ab12cd34 m="s0"><li title="</borgo-zz99zz99><borgo-zz99zz99 m=&quot;c9&quot;>">a</li><borgo-ab12cd34 m="c3"><b>x</b></borgo-ab12cd34></borgo-ab12cd34></ul><borgo-ab12cd34 m="x1">';
+  const wanted = '<ul><!--~s0.ab12cd34--><li title="</borgo-zz99zz99><borgo-zz99zz99 m=&quot;c9&quot;>">a</li><!--~c3.ab12cd34--><b>x</b><!--~/--><!--~/--></ul><borgo-ab12cd34 m="x1">';
+  const met: string[] = [];
+  const one = swapMarkers("ab12cd34", (kind, n) => void met.push(`${kind}${n}`));
+  expect(one.push(whole) + one.end()).toBe(wanted);
+  expect(met).toEqual(["s0", "c3"]);
+  for (let cut = 1; cut < whole.length; cut++) {
+    const swap = swapMarkers("ab12cd34");
+    expect(swap.push(whole.slice(0, cut)) + swap.push(whole.slice(cut)) + swap.end()).toBe(wanted);
+  }
+});

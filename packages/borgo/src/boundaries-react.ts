@@ -104,7 +104,25 @@ export function swapMarkers(token: string, met: (kind: string, n: number) => voi
     }
     return out + s.slice(from, end);
   };
-  return { push: (text: string) => swap(text, false), end: () => swap("", true) };
+  // ...and a marker that is AROUND what it marks - <borgo-<token> m="c3"> ... </borgo-<token>>, see `around` - is
+  // exchanged for the same two comments. Its name holds the token of this render, the closing one's too, so no
+  // text written before the render began is one. What is held back is an unfinished tag at the end of a piece
+  const opens = new RegExp(`<borgo-${token} m="([cs])(\\d+)">`, "g");
+  const closes = `</borgo-${token}>`;
+  let tail = "";
+  const unwrap = (text: string, last: boolean): string => {
+    let s = tail + text;
+    tail = "";
+    if (!last) {
+      const lt = s.lastIndexOf("<");
+      if (lt >= 0 && s.length - lt < 80 && s.indexOf(">", lt) < 0) {
+        tail = s.slice(lt);
+        s = s.slice(0, lt);
+      }
+    }
+    return s.replace(opens, (_all, kind: string, n: string) => (met(kind, Number(n)), `<!--~${kind}${n}.${token}-->`)).replaceAll(closes, "<!--~/-->");
+  };
+  return { push: (text: string) => unwrap(swap(text, false), false), end: () => unwrap(swap("", true), true) };
 }
 
 // WHERE. React gives useId a value made of the place of the component in the tree: one step for every list of
@@ -114,9 +132,14 @@ export function swapMarkers(token: string, met: (kind: string, n: number) => voi
 // of the server's - which is what the record carries; `a`: the steps since the root of the render, where every
 // one of them is known, by which what React really gave is checked (treeIdOf). null: not known.
 // f: in the fallback of this Suspense of the server's, where no place is known
-type Where = { r: number[] | null; a: number[] | null; f?: { k: number } };
-const step = (w: Where, total: number, index: number): Where => ({ r: w.r && [...w.r, total, index], a: w.a && [...w.a, total, index] });
+// e: among the server children of a client component that are built as elements in the browser (eager): what
+// stands there is drawn where it stands, and its place is React's own on both sides
+type Where = { r: number[] | null; a: number[] | null; f?: { k: number }; e?: boolean };
+const step = (w: Where, total: number, index: number): Where => ({ r: w.r && [...w.r, total, index], a: w.a && [...w.a, total, index], e: w.e });
 const APART: Where = { r: [], a: null };
+const INSIDE: Where = { r: [], a: null, e: true };
+// PROTOTYPE switch (note 36), as the engine's
+const EAGER = typeof process !== "undefined" && process.env.BOUNDARY_EAGER === "1";
 
 // the tree part of an id, from the steps (getTreeId of ReactFizzTreeContext after as many pushTreeContext)
 export function treeIdOf(path: readonly number[]): string {
@@ -169,6 +192,9 @@ export function reactBoundaries(
   const h = React.createElement as (type: unknown, props?: unknown, ...children: unknown[]) => unknown;
   const token = "." + layers.token;
   const mark = (says: string) => h("template", { "data-borgo-m": says });
+  // a marker around what it marks, where two beside it would be a list of three and a step more in every id below:
+  // an element of a name only this render knows, exchanged for the two comments on the way out (swapMarkers)
+  const around = (says: string, child: unknown) => h("borgo-" + layers.token, { m: says }, child);
   let slotNumber = 0;
   const At = React.createContext<Where>(APART);
   const MAIN: Where = { r: [], a: [] };
@@ -212,6 +238,7 @@ export function reactBoundaries(
     s.r = true;
     // (the browser's Slot is the second of two where this is the second of three: the same step. From here the
     // steps are counted anew, and the ones since the root are not known: a client component's own are between)
+    if (EAGER) return around("s" + s.k, h(At, { value: INSIDE }, rewrite(s.node, INSIDE, INSIDE)));
     return h(React.Fragment, null, mark("s" + s.k + token), h(At, { value: APART }, rewrite(s.node, APART, APART)), mark("/" + token));
   }
   // Whether a component is being rendered by react-dom/server right now: a hook that keeps nothing answers
@@ -280,6 +307,11 @@ export function reactBoundaries(
     if (slots.length || r.own) {
       const cs = [...provided];
       given.push({ type, slots, cs, vs: cs.map(use) });
+    }
+    if (w.e) {
+      // (drawn inline by the browser, where its nodes are: "i" is all the record says of its place)
+      places.set(r.n, "i");
+      return around("c" + r.n, h(reader(type) as never, r.props));
     }
     // the third of four: where the browser is told it stands. (The second asks React what it gave there)
     placed(r.n, w, 4, 2);

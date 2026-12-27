@@ -1280,7 +1280,9 @@ function renderBound(type, r, slots) {
   out += "<!--~b" + r.n + req.tk + "-->";
   const pLayer = layer, pScope = idScope, pId = treeId, pOv = treeOverflow, spawned = req.spawns;
   layer = 2; idScope = "bR_"; lastText = false;
-  intoHeap(r.n);
+  // (among the server children of another client component it is drawn where it stands, a child of the elements
+  // around it: its place is the one it has here, as in one React tree)
+  if (!inSlot || !SEPARATE) intoHeap(r.n);
   try {
     renderNode(React.createElement(type, r.props));
   } finally {
@@ -1912,7 +1914,7 @@ function renderSpecial(info, type, props) {
       s += ">";
       break;
     case T_TITLE: {
-      if (layer !== 1 && !req.inHead && !(fmt.mode === 4 || fmt.scope & 1 || props.itemProp != null)) unsupported("hoisted <title>");
+      if ((layer !== 1 || (inSlot && SEPARATE)) && !req.inHead && !(fmt.mode === 4 || fmt.scope & 1 || props.itemProp != null)) unsupported("hoisted <title>");
       for (const key in props) {
         if (!hasOwn.call(props, key)) continue;
         const v = props[key];
@@ -1931,7 +1933,7 @@ function renderSpecial(info, type, props) {
     }
     case T_LINK: {
       const rel = props.rel, href = props.href;
-      if (layer !== 1 && !req.inHead && !(fmt.mode === 4 || fmt.scope & 1 || props.itemProp != null || typeof rel !== "string" || typeof href !== "string" || href === ""))
+      if ((layer !== 1 || (inSlot && SEPARATE)) && !req.inHead && !(fmt.mode === 4 || fmt.scope & 1 || props.itemProp != null || typeof rel !== "string" || typeof href !== "string" || href === ""))
         unsupported("hoistable <link>");
       for (const key in props) {
         if (!hasOwn.call(props, key)) continue;
@@ -1947,7 +1949,7 @@ function renderSpecial(info, type, props) {
     }
     case T_SCRIPT: {
       const a = props.async;
- if (layer !== 1 && !req.inHead && !(typeof props.src !== "string" || !props.src || !a || typeof a === "function" || typeof a === "symbol" || props.onLoad || props.onError || fmt.mode === 4 || fmt.scope & 1 || props.itemProp != null))
+ if ((layer !== 1 || (inSlot && SEPARATE)) && !req.inHead && !(typeof props.src !== "string" || !props.src || !a || typeof a === "function" || typeof a === "symbol" || props.onLoad || props.onError || fmt.mode === 4 || fmt.scope & 1 || props.itemProp != null))
         unsupported("hoistable async <script>");
       for (const key in props) {
         if (!hasOwn.call(props, key)) continue;
@@ -1966,7 +1968,7 @@ function renderSpecial(info, type, props) {
     }
     case T_STYLE: {
       const precedence = props.precedence, href = props.href;
-      if (layer !== 1 && !req.inHead && !(fmt.mode === 4 || fmt.scope & 1 || props.itemProp != null || typeof precedence !== "string" || typeof href !== "string" || href === ""))
+      if ((layer !== 1 || (inSlot && SEPARATE)) && !req.inHead && !(fmt.mode === 4 || fmt.scope & 1 || props.itemProp != null || typeof precedence !== "string" || typeof href !== "string" || href === ""))
         unsupported("hoistable <style>");
       for (const key in props) {
         if (!hasOwn.call(props, key)) continue;
@@ -1986,7 +1988,7 @@ function renderSpecial(info, type, props) {
       return;
     }
     case T_META:
-      if (layer !== 1 && !req.inHead && !(fmt.mode === 4 || fmt.scope & 1 || props.itemProp != null)) unsupported("hoisted <meta>");
+      if ((layer !== 1 || (inSlot && SEPARATE)) && !req.inHead && !(fmt.mode === 4 || fmt.scope & 1 || props.itemProp != null)) unsupported("hoisted <meta>");
       for (const key in props) {
         if (!hasOwn.call(props, key)) continue;
         const v = props[key];
