@@ -210,7 +210,15 @@ function box(s, e, hydrating) {
       // (a node the boundary hydrated is where it belongs: moving it would cost it its focus)
       if (hydrating && up.call(n) === e.parentNode) return n;
       owns.set(n, f);
-      return before ? call(up.call(before), "insertBefore", n, before) : made ? made.appendChild(n) : call(e.parentNode, "insertBefore", n, e);
+      if (before) return call(up.call(before), "insertBefore", n, before);
+      // Among the nodes of a slot that are not in the document now and are about to be put back (Slot gathers
+      // them in a fragment): the first node React makes here goes between the boundary's two comments there, in
+      // the commit's own mutation, and what stood between them goes - the boundary comes into the document with the
+      // slot's nodes, and a layout effect of the component finds its nodes there, as under React. (In the
+      // document the nodes wait until the layout of the commit, as ever: what stands around the two comments may
+      // be put back by a slot from a list made before, and is first then where it belongs)
+      if (made && e.parentNode && !e.isConnected) f.placed();
+      return made ? made.appendChild(n) : call(e.parentNode, "insertBefore", n, e);
     },
     // (a node that went with the server children it stood among is gone already)
     removeChild(n) { drop(n); },
@@ -281,12 +289,21 @@ function place(k) {
   return p;
 }
 
+// what stands between a slot's two comments now, where they are somewhere (in the document, in a fragment): a
+// boundary among them may have put its nodes there since the list was made
+const now = (m) => {
+  if (!m.n[0] || !up.call(m.n[0])) return;
+  const n = [];
+  for (let x = m.n[0]; x; x = x === m.n[m.n.length - 1] ? 0 : sib.call(x)) n.push(x);
+  m.n = n;
+};
 // a server child, where the client component draws it
 function Slot({ k }) {
   const at = useRef();
   const m = (at.current ||= place(k));
   const hydrating = useHydrating();
   const [adopted] = useState(() => {
+    const gather = m.t;
     if (m.t) {
       // not drawn by the server: its nodes wait in a template, and are put in place when it is shown
       m.n = [comment(), ...m.t.content.childNodes, comment()];
@@ -298,6 +315,11 @@ function Slot({ k }) {
     // hydration: they are moved, not described, and lead nowhere
     if (!m.h && hydrating && m.a) return m.a;
     unlead(m.l);
+    // Not in the document now - they waited in a template, they are a copy, or they were taken away with this
+    // slot before: the nodes are gathered in one fragment until they are put in place (the template's ref,
+    // below), so that a boundary among them, drawn in the same commit, puts its nodes between its two comments
+    // there, and comes into the document with them - before any layout effect
+    if (gather || m.h) (m.f = fragment()).append(...m.n);
   });
   useLayoutEffect(() => {
     unlead(m.l);
@@ -305,9 +327,7 @@ function Slot({ k }) {
     // when it is taken away, what stands between its two comments now is what is shown the next time
     return () => {
       m.c = 0;
-      const n = [];
-      for (let x = m.n[0]; x; x = x === m.n[m.n.length - 1] ? 0 : sib.call(x)) n.push(x);
-      m.n = n;
+      now(m);
     };
   }, []);
   // the same nodes, in front of one marker React owns; then the boundaries among them, each a portal drawn from
@@ -317,7 +337,7 @@ function Slot({ k }) {
   // islands, is asked to look for its own again: self.__bi, which that entry leaves - boundaries.ts,
   // islandsShownLater. In a try: an element of the app's own HTML with that id is what a browser answers by that
   // name while no entry has set it, and a call that throws here would take the page's tree with it)
-  return h(Fragment, null, adopted || h("template", { ref: (t) => { if (t) { for (const n of m.n) owns.set(n, owns.get(t)); t.before(...m.n); if (m.i) try { m.i = self.__bi?.(); } catch {} } else for (const n of m.n) drop(n); } }), m.q.p && h(Heap, { t: m.q }));
+  return h(Fragment, null, adopted || h("template", { ref: (t) => { if (t) { now(m); m.f = 0; for (const n of m.n) owns.set(n, owns.get(t)); t.before(...m.n); if (m.i) try { m.i = self.__bi?.(); } catch {} } else for (const n of m.n) drop(n); } }), m.q.p && h(Heap, { t: m.q }));
 }
 
 // <elements>

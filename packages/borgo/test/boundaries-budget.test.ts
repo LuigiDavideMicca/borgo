@@ -66,7 +66,10 @@ const MARGIN = 24;
 // (27/12, round 9, later: 3,707 and 5,443 measured, +48 and +44 B: a slot comment with no number is the one
 // after the slot that ended last. 940 B gzip less on a 500-row page, which is then smaller than the same page
 // by classic SSR whatever its keys are)
-const BUDGET = { opaque: 3707 + MARGIN, elements: 5443 + MARGIN };
+// (27/12, round 11: 3,769 and 5,504 measured, +62 B: a boundary among the nodes of a slot that are put back - a
+// kept child drawn again - places its nodes in the commit's mutation, among the nodes gathered in a fragment, so
+// that a layout effect of its component finds them in the document, as under React)
+const BUDGET = { opaque: 3769 + MARGIN, elements: 5504 + MARGIN };
 
 const dir = mkdtempSync(join(tmpdir(), "borgo-entry-budget-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
