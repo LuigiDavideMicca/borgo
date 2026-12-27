@@ -1696,6 +1696,10 @@ function versionChecks(env: AuditEnv, notChecked: NotChecked[] = []): Finding[] 
       }
       const bun = /(?:^|\/)oven\/bun:(\d+(?:\.\d+){0,2})/.exec(image)?.[1];
       const go = /(?:^|\/)golang:(\d+(?:\.\d+){0,2})/.exec(image)?.[1];
+      // "1", "1-alpine": a major only. It is not below the floor's major, and which release it is nobody can say from the file
+      for (const [name, version, floor] of [["bun", bun, FLOORS.bun], ["go", go, FLOORS.go]] as const) {
+        if (version && !version.includes(".") && !tagBelow(version, floor)) notChecked.push({ group: "versions", what: `the ${name} of the image ${safe(image, 80)}`, why: `the tag names a major version only: which release it is changes with every pull, and it is not compared with the floor ${floor}` });
+      }
       if (bun && tagBelow(bun, FLOORS.bun)) out.push(finding("versions/bun-image", `the image ${safe(image, 80)} is bun ${bun}, below borgo's floor ${FLOORS.bun}: the render service of production would run on it`, `oven/bun:${FLOORS.bun.split(".").slice(0, 2).join(".")} or later`, { file: "Dockerfile", line: i + 1 }));
       if (go && tagBelow(go, FLOORS.go)) out.push(finding("versions/go-image", `the image ${safe(image, 80)} is go ${go}, below borgo's floor ${FLOORS.go}: the front would be built with a go that no longer gets its fixes`, `golang:${FLOORS.go.split(".").slice(0, 2).join(".")} or later`, { file: "Dockerfile", line: i + 1 }));
     }

@@ -255,6 +255,19 @@ const TOKENS: [string, string][] = [
   ["an Azure storage account key", "DefaultEndpointsProtocol=https;AccountName=x;AccountKey=" + "a1B2".repeat(21) + "a1==" ],
 ];
 
+describe("an image whose tag names a major version only", () => {
+  for (const image of ["oven/bun:1-alpine", "golang:1", "docker.io/oven/bun:1"]) {
+    test(`${image} is said: which release it is changes with every pull`, async () => {
+      const r = await audit({ Dockerfile: `FROM ${image}\n` }, { argv: ["--only", "versions"] });
+      expect(r.notChecked.filter((n) => n.includes("names a major version only")).length).toBe(1);
+    });
+  }
+  test("a tag with a minor version is compared, and is not said", async () => {
+    const r = await audit({ Dockerfile: "FROM oven/bun:1.5-alpine\nFROM golang:1.27\n" }, { argv: ["--only", "versions"] });
+    expect(r.notChecked.filter((n) => n.includes("names a major version only"))).toEqual([]);
+  });
+});
+
 describe("the shapes of a token in a tracked file", () => {
   for (const [kind, token] of TOKENS) {
     test(`${kind} (${token.slice(0, 9)}...)`, async () => {
