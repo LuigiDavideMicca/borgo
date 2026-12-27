@@ -315,8 +315,10 @@ func TestAnOpenEnqueueHoldsUpOnlyItsOwnJob(t *testing.T) {
 	each(t, func(t *testing.T, b backend) {
 		db := withJobs(t, b)
 		q := quick(db, b)
-		q.Reap = time.Hour
+		q.Reap = time.Second
 		inRun, goOn := make(chan struct{}), make(chan struct{})
+		var once sync.Once
+		release := func() { once.Do(func() { close(goOn) }) }
 		var early, others atomic.Int32
 		q.Register(jobs.Kind{Name: "dep", Attempts: 1, Run: func(context.Context, jobs.Job) error { close(inRun); <-goOn; return nil }})
 		q.Register(jobs.Kind{Name: "other", Run: func(context.Context, jobs.Job) error { others.Add(1); return nil }})
@@ -331,6 +333,7 @@ func TestAnOpenEnqueueHoldsUpOnlyItsOwnJob(t *testing.T) {
 		ctx := context.Background()
 		dep, _, _ := q.EnqueueAfter(ctx, nil, "dep", "d", "", jobs.After{})
 		start(t, q)
+		t.Cleanup(release)
 		<-inRun
 		if b.name == "sqlite" {
 			// one writer: an open transaction that has written holds every
@@ -341,7 +344,7 @@ func TestAnOpenEnqueueHoldsUpOnlyItsOwnJob(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			close(goOn)
+			release()
 			time.Sleep(200 * time.Millisecond)
 			tx.Commit()
 			eventually(t, "the dependant runs with no reaper", func() bool { return stateOf(t, q, after) == jobs.StateDone })
@@ -355,7 +358,7 @@ func TestAnOpenEnqueueHoldsUpOnlyItsOwnJob(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		close(goOn)
+		release()
 		// the run has succeeded: it is written, the enqueuer's transaction open or not
 		for deadline := time.Now().Add(2 * time.Second); ; time.Sleep(20 * time.Millisecond) {
 			var s string
@@ -375,8 +378,9 @@ func TestAnOpenEnqueueHoldsUpOnlyItsOwnJob(t *testing.T) {
 			t.Fatal("the dependant is seen before its transaction commits")
 		}
 		tx.Commit()
-		q.Wake()
-		eventually(t, "the dependant runs with no reaper", func() bool { return stateOf(t, q, after) == jobs.StateDone })
+		// the end of the dependency and the commit saw nothing of each other:
+		// the next pass over the jobs that wait does
+		eventually(t, "the dependant runs at the next pass", func() bool { return stateOf(t, q, after) == jobs.StateDone })
 		if early.Load() != 0 {
 			t.Fatal("early")
 		}
@@ -384,32 +388,36 @@ func TestAnOpenEnqueueHoldsUpOnlyItsOwnJob(t *testing.T) {
 }
 
 // the other order, held open on two connections: the dependency dies while
-// the enqueue after it is open, and the dependant is cancelled at the commit
-func TestADependencyThatDiesDuringAnOpenEnqueueCancelsAtTheCommit(t *testing.T) {
+// the enqueue after it is open, and the dependant is cancelled by the pass
+// that follows the commit, a Reap away at most
+func TestADependencyThatDiesDuringAnOpenEnqueueCancelsAtTheNextPass(t *testing.T) {
 	each(t, func(t *testing.T, b backend) {
 		if b.name == "sqlite" {
 			t.Skip("one writer: the two cannot be open together")
 		}
 		db := withJobs(t, b)
 		q := quick(db, b)
-		q.Reap = time.Hour
+		q.Reap = time.Second
 		inRun, goOn := make(chan struct{}), make(chan struct{})
+		var once sync.Once
+		release := func() { once.Do(func() { close(goOn) }) }
 		var ran atomic.Int32
 		q.Register(jobs.Kind{Name: "dep", Attempts: 1, Run: func(context.Context, jobs.Job) error { close(inRun); <-goOn; return errors.New("no") }})
 		q.Register(jobs.Kind{Name: "after", Run: func(context.Context, jobs.Job) error { ran.Add(1); return nil }})
 		ctx := context.Background()
 		dep, _, _ := q.EnqueueAfter(ctx, nil, "dep", "d", "", jobs.After{})
 		start(t, q)
+		t.Cleanup(release)
 		<-inRun
 		tx, _ := db.Begin()
 		after, _, err := q.EnqueueAfter(ctx, tx, "after", "a", "", jobs.After{Jobs: []int64{dep}})
 		if err != nil {
 			t.Fatal(err)
 		}
-		close(goOn)
+		release()
 		eventually(t, "the dependency is dead", func() bool { return stateOf(t, q, dep) == jobs.StateDead })
 		tx.Commit()
-		eventually(t, "the dependant is cancelled with no reaper", func() bool { return stateOf(t, q, after) == jobs.StateDead })
+		eventually(t, "the dependant is cancelled by the next pass", func() bool { return stateOf(t, q, after) == jobs.StateDead })
 		if ran.Load() != 0 {
 			t.Fatal("it ran")
 		}
