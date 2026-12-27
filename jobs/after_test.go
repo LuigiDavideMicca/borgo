@@ -55,7 +55,7 @@ func TestTheStatementsOfWaitingAreSpelledForEachBackend(t *testing.T) {
 		"enqueueID": {pg.enqueueID, lite.enqueueID}, "enqueueWaiting": {pg.enqueueWaiting, lite.enqueueWaiting}, "idOf": {pg.idOf, lite.idOf},
 		"addDep": {pg.addDep, lite.addDep}, "dependants": {pg.dependants, lite.dependants}, "lock": {pg.lock, lite.lock},
 		"dropMet": {pg.dropMet, lite.dropMet}, "failedDep": {pg.failedDep, lite.failedDep}, "cancelIt": {pg.cancelIt, lite.cancelIt},
-		"letGo": {pg.letGo, lite.letGo}, "settleable": {pg.settleable, lite.settleable}, "rewait": {pg.rewait, lite.rewait}, "swept": {pg.swept, lite.swept}, "orphans": {pg.orphans, lite.orphans},
+		"letGo": {pg.letGo, lite.letGo}, "settleable": {pg.settleable, lite.settleable}, "rewait": {pg.rewait, lite.rewait}, "anyWaits": {pg.anyWaits, lite.anyWaits}, "orphans": {pg.orphans, lite.orphans},
 		"dropDeps": {pg.dropDeps, lite.dropDeps}, "waitedFor": {pg.waitedFor, lite.waitedFor},
 		"exist": {pg.exist(3), lite.exist(3)}, "waitsFor": {pg.waitsFor(3), lite.waitsFor(3)},
 		"retry": {postgresQueries.retry, sqliteQueries.retry}, "sweep": {postgresQueries.sweep, sqliteQueries.sweep},

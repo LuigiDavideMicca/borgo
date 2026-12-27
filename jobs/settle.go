@@ -48,6 +48,8 @@ type settled struct {
 	released bool
 	// it was cancelled, and other jobs wait for it in their turn
 	died, awaited bool
+	// cancelled for a job that is no longer there, and not for one that failed
+	gone bool
 	// it is there and neither: it waits still, or never did
 	waits bool
 }
@@ -69,7 +71,7 @@ func named(s string) string {
 
 func notRun(id int64, kind, key string, gone bool) string {
 	if gone {
-		return fmt.Sprintf("not run: the job it waited for (job %d) was cancelled or deleted before it succeeded; a retry of this job waits for it again and ends here again: discard it and enqueue it again", id)
+		return fmt.Sprintf("not run: the job it waited for (job %d) was no longer there to be checked - cancelled, deleted, or swept; a retry of this job waits for it again and ends here again: discard it and enqueue it again", id)
 	}
 	return fmt.Sprintf("not run: the job it waited for, %s %s (job %d), failed", named(kind), named(key), id)
 }
@@ -110,7 +112,7 @@ func settleIn(ctx context.Context, sq *queries, tx querier, id int64) (settled, 
 		if err != nil {
 			return s, err
 		}
-		s.died = true
+		s.died, s.gone = true, gone
 		return s, nil
 	case !errors.Is(err, sql.ErrNoRows):
 		return s, err
@@ -223,7 +225,7 @@ func (q *Queue) ended(id int64) {
 // the table, and not at its next Reap
 func (q *Queue) owe() {
 	q.mu.Lock()
-	q.owed = true
+	q.owed, q.round = true, true
 	q.mu.Unlock()
 	q.Wake()
 }
@@ -232,7 +234,10 @@ func (q *Queue) owe() {
 // a job that waits is always newer than the jobs it waits for
 func (q *Queue) oweFrom(id int64) {
 	q.mu.Lock()
-	q.owed, q.scanFrom = true, id
+	if !q.extra || id < q.extraFrom {
+		q.extraFrom = id
+	}
+	q.owed, q.extra = true, true
 	q.mu.Unlock()
 	q.Wake()
 }
@@ -274,16 +279,37 @@ func (q *Queue) waitingAfter(ctx context.Context, from int64) (ids []int64, move
 // once in the next; one that found nothing waits for the next Reap.
 func (q *Queue) settleWaiting(ctx context.Context, until time.Time) {
 	q.mu.Lock()
-	from := q.scanFrom
+	extra, from, round := q.extra, q.extraFrom, q.round
+	q.extra, q.round = false, false
+	at := q.scanFrom
 	q.mu.Unlock()
+	if extra {
+		q.pass(ctx, until, from, false)
+	}
+	if round {
+		q.pass(ctx, until, at, true)
+	}
+}
+
+// pass reads the waiting jobs after the id given, scanMost of them at most,
+// and settles those that can move. The round goes on from the last of them to
+// the first and remembers where it stopped; a pass from where a call left off
+// ends at the last, and moves nothing of the round's: with one cursor for
+// both, a place asked for once a Reap kept the round from the jobs between
+// its second ten thousand and the end for as long as it was asked for
+func (q *Queue) pass(ctx context.Context, until time.Time, from int64, whole bool) {
 	start, wrapped, round := from, false, false
 	read, moved := 0, 0
-	// where the next pass begins, unless a chain left off meanwhile says where
+	// where the next begins
 	stop := func(at int64, again bool) {
-		q.mu.Lock()
-		if q.scanFrom == start {
-			q.scanFrom = at
+		if !whole {
+			if again {
+				q.oweFrom(at)
+			}
+			return
 		}
+		q.mu.Lock()
+		q.scanFrom = at
 		q.mu.Unlock()
 		if again {
 			q.owe()
@@ -331,7 +357,7 @@ func (q *Queue) settleWaiting(ctx context.Context, until time.Time) {
 		}
 		if len(ids) < scanBatch && !round {
 			// the last of them: round to the first, once
-			if wrapped || start == 0 {
+			if !whole || wrapped || start == 0 {
 				from, round = 0, true
 				break
 			}

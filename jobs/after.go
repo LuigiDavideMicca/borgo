@@ -74,9 +74,9 @@ type afterQueries struct {
 	enqueueID, enqueueWaiting, idOf, addDep string
 	dependants, lock, dropMet, failedDep    string
 	cancelIt, letGo, orphans, rewait        string
-	// the rows of the dead jobs the sweep is about to delete
-	swept               string
-	dropDeps, waitedFor string
+	dropDeps, waitedFor                     string
+	// the job an enqueue has just written, taken back
+	unwrite string
 	// the waiting jobs, a thousand at a time, and whether a settle would move each
 	settleable string
 	// whether there is a job that waits, or a row of what one waits for
@@ -98,7 +98,7 @@ func sqliteSpelling(s string) string {
 // afterIn spells the statements, written once in postgres's way
 func afterIn(spell func(string) string) *afterQueries {
 	lite := spell("now()") != "now()"
-	never, lock, since, first := postgresNever, `select id from borgo_jobs where id = $1 for update`, `now() - make_interval(secs => $1)`, ""
+	never, lock, first := postgresNever, `select id from borgo_jobs where id = $1 for update`, ""
 	// a job that is ready and due and still has a row of what it waits for -
 	// 1.x's Retry of a cancelled one makes it so - waits again. On postgres
 	// the job's row is locked and then the rows of what it waits for, in the
@@ -115,7 +115,7 @@ func afterIn(spell func(string) string) *afterQueries {
 	if lite {
 		// sqlite has one lock, the file's, taken by the first statement that
 		// writes: this one writes nothing new, to be that statement
-		never, lock, since = sqliteNever, `update borgo_jobs set waiting = waiting where id = $1`, `now() - $1`
+		never, lock = sqliteNever, `update borgo_jobs set waiting = waiting where id = $1`
 		// a transaction that reads and then writes is refused at once when
 		// another connection writes meanwhile - sqlite waits busy_timeout only
 		// for one that has read nothing yet - so it begins with a write
@@ -185,11 +185,10 @@ func afterIn(spell func(string) string) *afterQueries {
 		// the first row of each, and no more: borgo_job_deps by its key, the
 		// jobs by the index of the waiting, which holds no other
 		anyWaits: spell(`select exists (select 1 from borgo_job_deps) or exists (select 1 from borgo_jobs where waiting = 1)`),
-		first:  spell(first),
-		swept: spell(`delete from borgo_job_deps where job_id in
-		    (select id from borgo_jobs where state = 'dead' and finished_at < ` + since + `)`),
+		first:    spell(first),
 		orphans:  spell(`delete from borgo_job_deps where not exists (select 1 from borgo_jobs j where j.id = borgo_job_deps.job_id)`),
 		dropDeps: spell(`delete from borgo_job_deps where job_id = $1`),
+		unwrite:  spell(`delete from borgo_jobs where id = $1`),
 		waitedFor: spell(`select d.after_id, coalesce(a.kind, ''), coalesce(a.key, ''), coalesce(` + shownState("now()") + `, '')
 		   from borgo_job_deps d left join borgo_jobs a on a.id = d.after_id where d.job_id = $1 order by d.after_id`),
 		waitsFor: func(n int) string {
@@ -535,8 +534,22 @@ func (q *Queue) writeJob(ctx context.Context, sq *queries, tx querier, w *writin
 	if !w.settle {
 		return nil
 	}
-	_, err := settleIn(ctx, sq, tx, w.id)
-	return err
+	s, err := settleIn(ctx, sq, tx, w.id)
+	if err != nil || !s.gone {
+		return err
+	}
+	// every id was a job a statement ago, and one is none now: a done job
+	// swept in this instant, or a job cancelled in it. The answer is the one
+	// an instant later would get, and not a job handed back dead with an
+	// error that says more than is known; what was written of it is taken
+	// back, the transaction being perhaps the caller's to commit
+	if _, err := tx.ExecContext(ctx, sq.after.dropDeps, w.id); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, sq.after.unwrite, w.id); err != nil {
+		return err
+	}
+	return fmt.Errorf("%w: %s %s was to run after %v, and one of them went while it was written", ErrNoSuchJob, w.kind, w.key, after)
 }
 
 func unique(ids []int64) []int64 {

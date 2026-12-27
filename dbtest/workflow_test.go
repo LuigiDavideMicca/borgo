@@ -241,7 +241,7 @@ func TestCancelOfAJobOthersWaitForSettlesThem(t *testing.T) {
 			t.Fatalf("cancel: %v %v", done, err)
 		}
 		r := read(t, b, db, "step", "strict")
-		if r.state != "dead" || !strings.HasPrefix(r.lastError, fmt.Sprintf("not run: the job it waited for (job %d) was cancelled or deleted before it succeeded; ", first)) {
+		if r.state != "dead" || !strings.HasPrefix(r.lastError, fmt.Sprintf("not run: the job it waited for (job %d) was no longer there to be checked - cancelled, deleted, or swept; ", first)) {
 			t.Fatalf("strict: %+v", r)
 		}
 		if s := stateOf(t, q, last); s != jobs.StateDead {

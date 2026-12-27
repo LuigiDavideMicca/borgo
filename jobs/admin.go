@@ -131,6 +131,11 @@ func (q *Queue) Discard(ctx context.Context, id int64) (bool, error) {
 		return false, err
 	}
 	_ = awaited
+	// the job is gone, and its rows of what it waited for after it, never
+	// before: a job with no row is one a Retry would make ready
+	if _, err := q.db.ExecContext(ctx, sq.after.dropDeps, id); err != nil {
+		q.logf("borgo jobs: what the discarded job %d waited for: %v", id, err)
+	}
 	q.settleAfter(ctx, sq, id, time.Now().Add(inlineBudget))
 	return true, nil
 }

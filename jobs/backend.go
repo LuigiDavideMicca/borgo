@@ -53,8 +53,8 @@ type queries struct {
 	// it: 1.x's statement, for a queue that has seen no job that waits. The
 	// one that returns was measured slower there beside other writers, by a
 	// tenth of a millisecond a job with two queues on one file
-	finishAlone, dieAlone string
-	counts, dead, retry, discard                                              string
+	finishAlone, dieAlone        string
+	counts, dead, retry, discard string
 	// a job for a time, and for a wait from now on the database's clock
 	enqueueAt, enqueueIn string
 	// what 2.0 added to the table, read alone: a 1.x table fails it

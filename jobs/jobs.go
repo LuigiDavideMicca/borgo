@@ -154,8 +154,15 @@ type Queue struct {
 	keeping, owed     bool
 	keepers           sync.WaitGroup
 	reaps             int
-	// the id after which the next pass over the waiting jobs begins
+	// the id after which the round over the waiting jobs goes on: moved by
+	// the round and by nothing else, or what moved it could keep the round
+	// from a part of them
 	scanFrom int64
+	// what the pass that is owed is to do: go on with the round, and, or,
+	// read from the id a call left off at - a pass of its own, which leaves
+	// the round where it is
+	round, extra bool
+	extraFrom    int64
 	// this process has seen a job that waits for another: it enqueued one,
 	// settled one, ended a run that one waited for, or its reaper read that
 	// there is one. Until then the queue sends what 1.x sent and that read,
@@ -468,24 +475,33 @@ func (q *Queue) serve(ctx context.Context) {
 // settling, so what a dead process held is given back every Reap whatever
 // else is going on. A Reap that comes due while the reaper is still at the
 // one before is not lost: it is remembered, and begins when that one ends
-func (q *Queue) keep(ctx context.Context, reap bool) {
+func (q *Queue) keep(ctx context.Context, due bool) {
 	q.mu.Lock()
-	q.reapOwed = q.reapOwed || reap
-	reap = q.reapOwed && !q.reaping
+	q.reapOwed = q.reapOwed || due
+	reap := q.reapOwed && !q.reaping
 	if reap {
 		q.reapOwed, q.reaping = false, true
 		q.reaps++
 	}
 	rare := q.reaps%orphansEvery == 1
+	q.mu.Unlock()
+	waits, unread := q.waits.Load(), error(nil)
+	if reap {
+		waits, unread = q.seesWaiting(ctx)
+	}
+	q.mu.Lock()
+	// the round is owed when the Reap falls due, and not when the reaper has
+	// ended: a reaper held by a row another transaction has locked, or by a
+	// week of rows to sweep, holds no waiting job. The reaper owes one more
+	// at its end, for what it buried
+	if due && waits {
+		q.owed, q.round = true, true
+	}
 	settle := q.owed && !q.keeping
 	if settle {
 		q.owed, q.keeping = false, true
 	}
 	q.mu.Unlock()
-	waits, unread := true, error(nil)
-	if reap {
-		waits, unread = q.seesWaiting(ctx)
-	}
 	switch {
 	case reap && waits:
 		q.keepers.Add(1)
@@ -561,7 +577,7 @@ func (q *Queue) passOver(what string, going *bool, settle bool) {
 	p := recover()
 	q.mu.Lock()
 	*going = false
-	q.owed = q.owed || settle
+	q.owed, q.round = q.owed || settle, q.round || settle
 	again := q.owed || q.reapOwed
 	q.mu.Unlock()
 	if again {
@@ -873,17 +889,13 @@ func (q *Queue) reap(ctx context.Context, waits bool) {
 
 // sweep deletes what is old enough to go. A job that is done and still
 // waited for is not old enough, whatever its age: the statement asks, so what
-// waits for it is let go while it is still there to be read. A dead job's
-// rows of borgo_job_deps go just before it, by the index of the finished. The
-// statement that reads both tables whole for the rows of jobs that are gone -
-// a Cancel cut short leaves some - is run at the start and every thirtieth
-// time
+// waits for it is let go while it is still there to be read. A job's rows of
+// borgo_job_deps are never deleted before the job: with the rows gone and
+// the job still there, a Retry of a job cancelled for another made it ready
+// with nothing to wait for. They are left, rows of a job that is gone, to the
+// statement that reads both tables whole for such rows, which is run at the
+// start and every thirtieth time by a queue that has seen a job that waits
 func (q *Queue) sweep(ctx context.Context, waits, rare bool) {
-	if waits {
-		if _, err := q.timed(ctx, q.sq.after.swept, q.sq.dur(q.KeepDead)); err != nil && ctx.Err() == nil {
-			q.Logf("borgo jobs: the rows of the dead jobs to sweep: %v", err)
-		}
-	}
 	if _, err := q.timed(ctx, q.sq.sweep, q.sq.dur(q.KeepDone), q.sq.dur(q.KeepDead)); err != nil && ctx.Err() == nil {
 		q.Logf("borgo jobs: sweep: %v", err)
 	}
