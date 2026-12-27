@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { compareDocuments, DIFF_LIMITS, DIFF_REPORT_VERSION, DIFF_USAGE, diffCommand, diffDocuments, diffReport, readDocument, type Change } from "../src/openapi-diff";
@@ -1097,46 +1097,159 @@ describe("what is said and not judged, and two verdicts that were too strict", (
   });
 });
 
-describe("the documents borgo openapi wrote for the example app, before and after edits of its Go types", () => {
-  // examples/tasks, and the same with five edits in api/tasks.go: Task.Body no longer
-  // encoded, Task.Title a *string, TaskCreate.Title an int, DELETE /api/tasks/{id} behind
-  // borgo.Authed, Deleted with one more field. Each document is what `go tool borgogen`
-  // and then `borgo openapi` wrote; the edits are in docs/typed-bridge.md
-  const fixtures = join(import.meta.dir, "fixtures/openapi-diff");
-  const before = readDocument(fixtures, "tasks-before.json");
-  const after = readDocument(fixtures, "tasks-after.json");
-  const changes = diffDocuments(before, after);
-  const find = (rule: string, where: string) => changes.find((c) => c.rule === rule && c.where === where);
+describe("round four: a union written as borgo writes it, headers on the wire, and what is inside an allOf", () => {
+  const nul = { type: "null" };
+  // borgo writes "string | number", nullable, as anyOf [ { type: [string, number] }, { type: null } ], and "string", nullable, as type: [string, null]
+  const both = { anyOf: [{ type: ["string", "number"] }, nul] };
+  const one = { type: ["string", "null"] };
+  const field = (schema: Json) => obj({ priority: schema });
+  const unions: { name: string; old: Json; new: Json; request: string[]; response: string[] }[] = [
+    { name: "a union that loses a member, and is no longer written as a union", old: both, new: one, request: ["breaking:request-type-narrowed"], response: ["non-breaking:response-type-narrowed"] },
+    { name: "a type that becomes a union of two", old: one, new: both, request: ["non-breaking:request-type-widened"], response: ["breaking:response-type-widened"] },
+    { name: "the same types, as a list or as alternatives", old: { anyOf: [str, num, nul] }, new: { type: ["string", "number", "null"] }, request: [], response: [] },
+    { name: "a list of types that loses one", old: { anyOf: [{ type: ["string", "number", "boolean"] }, nul] }, new: both, request: ["breaking:request-type-narrowed"], response: ["non-breaking:response-type-narrowed"] },
+    { name: "one member gone and another new", old: both, new: { anyOf: [{ type: ["string", "boolean"] }, nul] }, request: ["breaking:request-type-narrowed"], response: ["breaking:response-type-widened"] },
+  ];
+  for (const row of unions) {
+    test(`${row.name}: in a request`, () => {
+      expect(rulesOf(diffDocuments(doc(field(row.old), null), doc(field(row.new), null)))).toEqual(row.request);
+    });
+    test(`${row.name}: in an answer`, () => {
+      expect(rulesOf(diffDocuments(doc(null, field(row.old)), doc(null, field(row.new))))).toEqual(row.response);
+    });
+  }
 
-  test("a field no longer in the answer is a break, said once with the three operations that answer it", () => {
-    const c = find("response-property-removed", "#/components/schemas/Task.body")!;
-    expect(c.class).toBe("breaking");
-    expect(c.operations!.length).toBe(3);
+  const answer = (headers: Json): Json => ({ openapi: "3.1.0", info: { title: "t", version: "1" }, paths: { "/things": { get: { responses: { "200": { description: "OK", headers } } } } } });
+  const list = { type: "array", items: str };
+  const headers: { name: string; old: Json; new: Json; rules: string[] }[] = [
+    { name: "explode set on a header", old: { schema: list }, new: { schema: list, explode: true }, rules: ["unknown:response-header-serialization-changed"] },
+    { name: "explode taken from a header", old: { schema: list, explode: true }, new: { schema: list }, rules: ["unknown:response-header-serialization-changed"] },
+    { name: "a style that is not a header's", old: { schema: list }, new: { schema: list, style: "form" }, rules: ["unknown:response-header-serialization-changed"] },
+    { name: "the defaults written out", old: { schema: list }, new: { schema: list, style: "simple", explode: false }, rules: [] },
+    { name: "a header carried in content, not in a schema", old: { schema: str }, new: { content: { "text/plain": { schema: str } } }, rules: ["unknown:response-header-serialization-changed"] },
+  ];
+  for (const row of headers) {
+    test(`a response header: ${row.name}`, () => {
+      expect(rulesOf(diffDocuments(answer({ "X-Tags": row.old }), answer({ "X-Tags": row.new })))).toEqual(row.rules);
+    });
+  }
+
+  // what is written inside an allOf is not read as fields: where it differs, the verdict is "could not tell"
+  const base = obj({ id: str, note: str });
+  const inside: { name: string; old: Json; new: Json }[] = [
+    { name: "a required written inside", old: { allOf: [base] }, new: { allOf: [obj({ id: str, note: str }, ["note"])] } },
+    { name: "a readOnly written inside", old: { allOf: [base] }, new: { allOf: [obj({ id: { ...str, readOnly: true }, note: str })] } },
+    { name: "a writeOnly written inside", old: { allOf: [base] }, new: { allOf: [obj({ id: { ...str, writeOnly: true }, note: str })] } },
+    { name: "a field taken out inside", old: { allOf: [base] }, new: { allOf: [obj({ id: str })] } },
+  ];
+  for (const row of inside) {
+    for (const [dir, make] of [["request", (s: Json) => doc(s, null)], ["response", (s: Json) => doc(null, s)]] as [string, (s: Json) => Json][]) {
+      test(`inside an allOf, ${row.name}: unknown in a ${dir}, either way`, () => {
+        expect(rulesOf(diffDocuments(make(row.old), make(row.new)))).toEqual([`unknown:${dir}-composition`]);
+        expect(rulesOf(diffDocuments(make(row.new), make(row.old)))).toEqual([`unknown:${dir}-composition`]);
+      });
+    }
+  }
+  test("inside an allOf, through a reference written the same on both sides: the changed target is unknown", () => {
+    const through = { allOf: [{ $ref: "#/components/schemas/Base" }] };
+    const before = doc(through, through, {}, { Base: base });
+    const after = doc(through, through, {}, { Base: obj({ id: str, note: str }, ["note"]) });
+    expect(rulesOf(diffDocuments(before, after))).toEqual(["unknown:request-composition", "unknown:response-composition"]);
   });
-  test("a field of the answer that may now be null is a break", () => {
-    expect(find("response-type-widened", "#/components/schemas/Task.title")!.class).toBe("breaking");
-  });
-  test("a field of the request that changes its type is a break", () => {
-    expect(find("request-type-narrowed", "#/components/schemas/TaskCreate.Request.title")!.class).toBe("breaking");
-  });
-  test("a route that now asks for a session is a break", () => {
-    expect(find("security-tightened", "DELETE /api/tasks/{id}")!.class).toBe("breaking");
-  });
-  test("a field added to an answer is not, and nothing else is reported", () => {
-    expect(rulesOf(changes)).toEqual([
-      "breaking:request-type-narrowed",
-      "breaking:response-property-removed",
-      "breaking:response-type-widened",
-      "breaking:security-tightened",
-      "non-breaking:response-property-added",
-      "non-breaking:response-status-added",
-    ]);
-    expect(diffReport(changes)).toMatchObject({ ok: false, complete: true, counts: { breaking: 4, unknown: 0 } });
-  });
-  test("the document of the app against itself is no change", () => {
-    expect(diffDocuments(before, before)).toEqual([]);
-    expect(diffDocuments(after, after)).toEqual([]);
-  });
+});
+
+
+describe("the example app: borgo openapi, an edit of its Go types, borgo openapi again, and the diff", () => {
+  // nothing committed and nothing written into examples/tasks: a copy, generated here
+  const repo = join(import.meta.dir, "..", "..", "..");
+  const parent = mkdtempSync(join(tmpdir(), "borgo-openapi-e2e-"));
+  afterAll(() => rmSync(parent, { recursive: true, force: true }));
+  const go = Bun.which("go");
+
+  test.skipIf(!go)(
+    go ? "four edits that break a client are each said as breaking, and the two that do not are not" : "SKIPPED, go is not installed: the edits of the example app were not generated or compared",
+    () => {
+      const app = join(parent, "tasks");
+      for (const name of ["api", "db", "env", "go.mod", "go.sum", "main.go", "package.json"]) cpSync(join(repo, "examples", "tasks", name), join(app, name), { recursive: true });
+      const slash = (path: string) => path.replaceAll("\\", "/");
+      // the module is replaced by the checkout, as in the example: the copy names it whole
+      const mod = readFileSync(join(app, "go.mod"), "utf8");
+      const moved = mod.replace("=> ../../imagecodec", `=> ${slash(join(repo, "imagecodec"))}`).replace("=> ../..", `=> ${slash(repo)}`);
+      expect(moved).not.toBe(mod);
+      writeFileSync(join(app, "go.mod"), moved);
+      const source = join(app, "api", "tasks.go");
+      writeFileSync(source, readFileSync(source, "utf8").replaceAll("\r\n", "\n"));
+
+      let n = 0;
+      const generate = (): string => {
+        const made = Bun.spawnSync(["go", "tool", "borgogen"], { cwd: app, stdout: "ignore", stderr: "pipe", timeout: 280_000 });
+        expect(`${made.exitCode} ${made.stderr.toString().slice(0, 600)}`).toStartWith("0 ");
+        const name = `openapi-${n++}.json`;
+        expect(openapiCommand(["--out", name], app)).toBe(0);
+        return join(app, name);
+      };
+      const edit = (from: string, to: string) => {
+        const text = readFileSync(source, "utf8");
+        expect(text.split(from).length).toBe(2);
+        writeFileSync(source, text.replace(from, () => to));
+      };
+      // the command itself, as CI runs it: two files, the exit code, the report
+      const diff = (before: string, after: string) => {
+        let out = "";
+        const code = diffCommand([before, after, "--json"], parent, { out: (text) => void (out += text), err: () => {} });
+        const report = JSON.parse(out) as { ok: boolean; complete: boolean; changes: Change[] };
+        return { code, complete: report.complete, changes: report.changes.map((c) => `${c.class}:${c.rule} ${c.where}`).sort() };
+      };
+
+      let last = generate();
+      const step = (edits: [string, string][]) => {
+        for (const [from, to] of edits) edit(from, to);
+        const next = generate();
+        const result = diff(last, next);
+        last = next;
+        return result;
+      };
+      // the same app generated twice is no change: what follows is the edits and nothing else
+      expect(diff(last, generate())).toEqual({ code: 0, complete: true, changes: [] });
+      last = join(app, "openapi-0.json");
+
+      // 1. a field no longer in the answer
+      expect(step([['type Task struct {\n\tgorm.Model\n\tTitle string `json:"title"`\n\tBody  string `json:"body"`', 'type Task struct {\n\tgorm.Model\n\tTitle string `json:"title"`\n\tBody  string `json:"-"`']])).toEqual({
+        code: 1,
+        complete: true,
+        changes: ["breaking:response-property-removed #/components/schemas/Task.body"],
+      });
+      // 2. a type made tighter where the client writes it: a title that was text must be a number
+      expect(
+        step([
+          ['type TaskCreate struct {\n\tTitle string `json:"title"`', 'type TaskCreate struct {\n\tTitle int `json:"title"`'],
+          ['"errors"\n', '"errors"\n\t"strconv"\n'],
+          ["Title: body.Title,", "Title: strconv.Itoa(body.Title),"],
+        ]),
+      ).toEqual({ code: 1, complete: true, changes: ["breaking:request-type-narrowed #/components/schemas/TaskCreate.Request.title"] });
+      // a field more in a request body is not a break in a document of borgo: the decoder asks for no field, and the document says so
+      expect(
+        step([['\tBody  string `json:"body"`\n}\n\ntype TaskList struct', '\tBody  string `json:"body"`\n\tPriority Priority `json:"priority"`\n}\n\n//borgo:type tasks/api.Priority string | number\n\ntype Priority any\n\ntype TaskList struct']]),
+      ).toEqual({ code: 0, complete: true, changes: ["non-breaking:request-property-added #/components/schemas/TaskCreate.Request.priority"] });
+      // 3. a union that loses a member, where the client writes it
+      expect(step([["tasks/api.Priority string | number", "tasks/api.Priority string"]])).toEqual({
+        code: 1,
+        complete: true,
+        changes: ["breaking:request-type-narrowed #/components/schemas/TaskCreate.Request.priority"],
+      });
+      // 4. something new the request must carry: borgo never writes a body field as required, so it is a segment of the path
+      const moved2 = step([["//borgo:route GET /api/tasks\n", "//borgo:route GET /api/tasks/of/{owner}\n"]]);
+      expect(moved2.code).toBe(1);
+      expect(moved2.changes.filter((c) => c.startsWith("breaking:"))).toEqual(["breaking:operation-removed GET /api/tasks"]);
+      // and an edit that breaks nobody: one more field in an answer
+      expect(step([["type Deleted struct {\n\tDeleted bool `json:\"deleted\"`", "type Deleted struct {\n\tDeleted bool `json:\"deleted\"`\n\tAt int64 `json:\"at\"`"]])).toEqual({
+        code: 0,
+        complete: true,
+        changes: ["non-breaking:response-property-added #/components/schemas/Deleted.at"],
+      });
+    },
+    290_000,
+  );
 });
 
 describe("round three: what a changed line of the comparison would have let through", () => {

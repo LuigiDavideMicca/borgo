@@ -485,7 +485,14 @@ class Comparison {
 
   // anyOf as a set of alternatives: one more is wider, one fewer narrower
   private union(o: Dict, n: Dict, dir: Direction, where: string, depth: number): void {
-    const variants = (s: Dict) => (Array.isArray(own(s, "anyOf")) ? (s.anyOf as unknown[]) : [s]);
+    // a list of types is as many alternatives: borgo writes "string | number | null" as
+    // anyOf [ { type: [string, number] }, { type: null } ], and "string | null" as type: [string, null]
+    const apart = (v: unknown): unknown[] => {
+      const plain = normal(v);
+      if (!isObj(plain) || !Array.isArray(own(plain, "type")) || Object.keys(plain).some((k) => k !== "type" && tells(k))) return [v];
+      return (plain.type as unknown[]).map((type) => ({ type }));
+    };
+    const variants = (s: Dict) => (Array.isArray(own(s, "anyOf")) ? (s.anyOf as unknown[]) : [s]).flatMap(apart);
     const olds = variants(o).map((v) => ({ v, key: this.canonOld.text(v) }));
     const news = variants(n).map((v) => ({ v, key: this.canonNew.text(v) }));
     if (olds.some((x) => x.key === null) || news.some((x) => x.key === null)) return this.cut(`${dir}-too-large`, where);
@@ -935,6 +942,8 @@ function operation(cmp: Comparison, oldDoc: Dict, newDoc: Dict, label: string, o
       }
       if (header.required === true && given.required !== true) cmp.add("breaking", "response-header-became-optional", at, "the header was always sent and may now be left out");
       if (header.required !== true && given.required === true) cmp.add("non-breaking", "response-header-became-required", at, "the header was optional and is always sent");
+      // a header is written simple and not exploded unless it says otherwise: a client that splits a,b is not one that reads a=1,b=2
+      if (wireOf(header) !== wireOf(given)) cmp.add("unknown", "response-header-serialization-changed", at, "the header is written another way on the wire (style, explode, or schema against content): whether a client still reads it this comparison does not say");
       cmp.schema(parameterSchema(header), parameterSchema(given), "response", at);
     }
     for (const name of newHeaders.keys()) if (!oldHeaders.has(name)) cmp.add("non-breaking", "response-header-added", `${label} response ${code} header ${name.slice(0, 80)}`, "the header is new in the answer");
