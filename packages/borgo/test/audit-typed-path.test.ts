@@ -30,7 +30,7 @@ const windows = process.platform === "win32";
 const PKG = JSON.stringify({ name: "x", dependencies: { "borgo-framework": `^${BORGO_VERSION}` } });
 const TOKEN = "gh" + "p_" + "R4t5".repeat(9);
 
-const write = (root: string, files: Record<string, string>) => {
+const write = (root: string, files: Record<string, string | Uint8Array>) => {
   for (const [file, body] of Object.entries(files)) {
     fs.mkdirSync(dirname(join(root, file)), { recursive: true });
     fs.writeFileSync(join(root, file), body);
@@ -205,15 +205,15 @@ describe("R3-5: started in a folder above the audited one", () => {
     expect([line?.asked, r.code, r.report!.ok]).toEqual([undefined, 0, true]);
   });
 
-  test("a folder above with none of bun's files, and a folder that is not above, say nothing", async () => {
+  test("a folder above with none of bun's files says nothing; a folder beside with one of them is said too (R4-6)", async () => {
     const plain = write(TEMP.dir("plain"), { "sub/package.json": PKG, "readme.md": "x\n" });
     const below = await run(plain, ["sub", "--json"]);
     expect(below.report!.notChecked.map((n) => n.what)).not.toContain("the folder this command was started in");
     const par = parent();
     const beside = write(TEMP.dir("beside"), { "bunfig.toml": 'preload = ["./mine.ts"]\n' });
     const r = await run(beside, [join(par, "sub"), "--json"]);
-    expect(r.report!.notChecked.map((n) => n.what)).not.toContain("the folder this command was started in");
-    expect(r.code).toBe(0);
+    const line = r.report!.notChecked.find((n) => n.what === "the folder this command was started in");
+    expect([line?.asked, line?.why.includes("./mine.ts"), r.code]).toEqual([true, true, 1]);
   });
 
   test("in one's own project, started below the root: the preload that ran is the one of the folder it was started in", async () => {
@@ -269,17 +269,19 @@ describe("R3-4: from outside, the files that are there are read without git", ()
       "node_modules/x/leak.txt": `k=${TOKEN}\n`,
       ".git/config": `[x]\n\ttoken = ${TOKEN}\n`,
       "dist/out.js": `k="${TOKEN}"\n`,
-      "logo.png": `\x89PNG\r\n\x1a\n\0\0\0${TOKEN}`,
+      "logo.png": Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0]), Buffer.from(TOKEN)]),
     });
 
   test("the reviewer's folder exits 1 with its four findings, and each says what was not checked about git", async () => {
     const r = await run(TEMP.dir("n5"), [gitonly(), "--json"]);
     const found = r.report!.findings.filter((f) => f.group === "secrets").map((f) => `${f.id} ${f.file}`).sort();
-    expect(found).toEqual(["secrets/env-present .env.staging", "secrets/named-value config/prod.yaml", "secrets/named-value deploy.sh", "secrets/token-in-file .env.staging", "secrets/token-in-file config/prod.yaml", "secrets/token-in-file config/prod.yaml"]);
+    expect(found).toEqual(["secrets/env-present .env.staging", "secrets/named-value config/prod.yaml", "secrets/named-value deploy.sh", "secrets/token-in-file .env.staging", "secrets/token-in-file config/prod.yaml", "secrets/token-in-file config/prod.yaml", "secrets/token-in-file dist/out.js"]);
     expect([r.code, r.report!.ok, r.spawned]).toEqual([1, false, []]);
+    // what was not read is said by path, and is only what is never read
+    expect(r.report!.notRead?.map((n) => `${n.path} ${n.asked}`).sort()).toEqual([".git false", "logo.png false", "node_modules false"]);
     for (const f of r.report!.findings.filter((f) => f.id.startsWith("secrets/"))) expect(f.message).toContain("whether git tracks it was not checked");
     const said = r.report!.notChecked.map((n) => `${n.what} ${n.why}`).join("\n");
-    expect(said).toContain("the files of the folder were read");
+    expect(said).toContain("the files of the folder were listed");
     expect(said).toContain("secrets/env-not-ignored");
     // no value in any output
     for (const secret of [TOKEN, "Zq7vN2xLm9Kd4", "k9Xw3mQ7vT2pLs8Z", "4eC39HqLyjWDarjtT1zdp7dc"]) expect(r.text).not.toContain(secret);
@@ -290,7 +292,8 @@ describe("R3-4: from outside, the files that are there are read without git", ()
     const app = write(TEMP.dir("walk"), { "package.json": PKG, "src/ok.txt": "x\n" });
     link(outside, join(app, "src", "shared"));
     const r = await run(TEMP.dir("n7"), [app, "--json"]);
-    expect([r.code, r.report!.findings.filter((f) => f.group === "secrets").map((f) => f.file)]).toEqual([0, []]);
+    // and a link is something of the folder that was not read: said, and the run is not ok
+    expect([r.code, r.report!.findings.filter((f) => f.group === "secrets").map((f) => f.file), r.report!.notRead?.map((n) => `${n.path} ${n.asked}`)]).toEqual([1, [], ["src/shared true"]]);
   });
 
   test("more files than are read is something asked and not done: exit 1", async () => {

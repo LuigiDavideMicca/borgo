@@ -38,7 +38,8 @@ function guard(root: string) {
   const resolved: string[] = [];
   // noFollow: a call that reads the name itself (lstat, readlink) - then it is the folder the name is in that must be the folder's
   const check = (path: unknown, noFollow = false) => {
-    const text = String(path);
+    // a path the system takes as written is the same path: \\?\C:\x is C:\x. A share stays a share
+    const text = String(path).replace(/^\\\\\?\\(?=[A-Za-z]:\\)/, "");
     const full = resolve(text).toLowerCase();
     if (/^[\\/]{2}/.test(text) || !(full === top || full.startsWith(top + sep))) {
       outside.push(text);

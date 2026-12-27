@@ -249,7 +249,7 @@ describe("an app with every mistake", () => {
     expect(report.failOn).toBe("high");
     expect(report.counts.high).toBeGreaterThan(10);
     expect(report.counts.accepted).toBe(0);
-    expect(Object.keys(report).sort()).toEqual(["asked", "counts", "failOn", "findings", "groups", "notChecked", "ok", "trust", "version"]);
+    expect(Object.keys(report).sort()).toEqual(["asked", "counts", "failOn", "findings", "groups", "notChecked", "ok", "root", "trust", "version"]);
     expect(report.notChecked.filter((n) => !n.standing).map((n) => n.group)).toEqual(["deps"]);
     // the limits of the checks themselves are lines of the run too
     expect(report.notChecked.filter((n) => n.standing).map((n) => n.group)).toEqual(["config", "secrets", "secrets"]);

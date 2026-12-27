@@ -228,34 +228,34 @@ export function hardenedGit(root: string, args: readonly string[], timeoutMs = 2
  * Nothing here resolves a path: where a name really leads is never asked.
  */
 export type TypedRoot =
-  | { root: string; trust: "own" | "untrusted"; atRoot: boolean; belowCwd: boolean }
+  // caseOnly: the path is the working directory or a folder above it only when case is ignored
+  | { root: string; trust: "own" | "untrusted"; atRoot: boolean; belowCwd: boolean; caseOnly?: true }
   | { refused: string }
   | { missing: string };
 
-export function typedRoot(
-  cwd: string,
-  given: string | undefined,
-  fs: { lstatSync: (path: string) => { isSymbolicLink(): boolean; isDirectory(): boolean }; readlinkSync: (path: string) => string } = { lstatSync, readlinkSync },
-): TypedRoot {
+type NameReader = { lstatSync: (path: string) => { isSymbolicLink(): boolean; isDirectory(): boolean; isFile(): boolean; nlink?: number }; readlinkSync: (path: string) => string };
+
+/**
+ * The names a typed path adds below the last folder it shares - by the exact
+ * text - with the working directory, read one at a time with lstat and
+ * readlink: the path written out, or the link or the missing name it stopped
+ * at. Nothing is resolved, and nothing is opened.
+ */
+export function walkTyped(cwd: string, given: string, last: "folder" | "file", fs: NameReader = { lstatSync, readlinkSync }): { full: string; nlink: number } | { refused: string } | { missing: string } {
   const here = resolve(cwd);
-  if (given === undefined) return { root: here, trust: "own", atRoot: true, belowCwd: false };
-  if (given === "" || given.includes("\0")) return { refused: "the path is empty or holds a NUL" };
   const full = resolve(here, given);
-  const up = relative(full, here);
-  // the folder itself, or one above it: by the text alone
-  if (up === "" || (!up.startsWith("..") && !isAbsolute(up))) return { root: full, trust: "own", atRoot: up === "", belowCwd: false };
   const windows = process.platform === "win32";
-  const fold = (text: string) => (windows ? text.toLowerCase() : text);
   const top = parse(full).root;
   const names = full.slice(top.length).split(sep).filter(Boolean);
-  const mine = fold(parse(here).root) === fold(top) ? here.slice(top.length).split(sep).filter(Boolean) : null;
+  const mine = parse(here).root === top ? here.slice(top.length).split(sep).filter(Boolean) : null;
   // the names shared with the working directory are the user's own way here, links of theirs included
   let shared = 0;
-  if (mine !== null) while (shared < names.length && shared < mine.length && fold(names[shared]!) === fold(mine[shared]!)) shared++;
+  if (mine !== null) while (shared < names.length && shared < mine.length && names[shared] === mine[shared]) shared++;
   let at = mine === null ? top : join(top, ...names.slice(0, shared));
+  let nlink = 1;
   for (let i = shared; i < names.length; i++) {
     at = join(at, names[i]!);
-    let stat: { isSymbolicLink(): boolean; isDirectory(): boolean };
+    let stat: ReturnType<NameReader["lstatSync"]>;
     try {
       stat = fs.lstatSync(at);
     } catch {
@@ -269,8 +269,54 @@ export function typedRoot(
       } catch {}
     }
     if (isLink) return { refused: `${names[i]} is a link (${at}): audit the folder it points to by its own path` };
-    if (!stat.isDirectory()) return { missing: at };
+    const end = i === names.length - 1;
+    if (end && last === "file" ? !stat.isFile() : !stat.isDirectory()) return { missing: at };
+    if (end) nlink = stat.nlink ?? 1;
   }
-  const down = relative(here, full);
-  return { root: full, trust: "untrusted", atRoot: false, belowCwd: !down.startsWith("..") && !isAbsolute(down) };
+  return { full, nlink };
+}
+
+export function typedRoot(cwd: string, given: string | undefined, fs: NameReader = { lstatSync, readlinkSync }): TypedRoot {
+  const here = resolve(cwd);
+  if (given === undefined) return { root: here, trust: "own", atRoot: true, belowCwd: false };
+  if (given === "" || given.includes("\0")) return { refused: "the path is empty or holds a NUL" };
+  const full = resolve(here, given);
+  // The folder itself, or one above it: by the exact text. A path that is one of these
+  // only when case is ignored is not: on a folder that tells case apart it is another folder
+  const above = full.endsWith(sep) ? full : full + sep;
+  if (full === here || here.startsWith(above)) return { root: full, trust: "own", atRoot: full === here, belowCwd: false };
+  const folded = (text: string) => text.toLowerCase();
+  const caseOnly = folded(full) === folded(here) || folded(here).startsWith(folded(above));
+  const walked = walkTyped(cwd, given, "folder", fs);
+  if (!("full" in walked)) return walked;
+  const below = here.endsWith(sep) ? here : here + sep;
+  return { root: full, trust: "untrusted", atRoot: false, belowCwd: full.startsWith(below), ...(caseOnly ? { caseOnly: true as const } : {}) };
+}
+
+/**
+ * Why a path that the system or git LISTED is not read - a name of a file
+ * that is there, not text a file of the folder wrote. A device's name, a
+ * trailing dot or a space is then a file's name like another (on Windows it
+ * is opened by a path the system takes as written, `\\?\`). What is still
+ * refused is what leads elsewhere: absolute, a share, a drive, a `..`, and on
+ * Windows a colon, which names a stream. null: read it.
+ */
+export function listedRefused(path: string): string | null {
+  if (path === "") return "it is empty";
+  if (path.includes("\0")) return "it holds a NUL";
+  if (/^[\\/]/.test(path) || isAbsolute(path)) return "it is absolute";
+  const windows = process.platform === "win32";
+  if (windows && /^[A-Za-z]:/.test(path)) return "it begins with a drive letter";
+  const segments = path.split(windows ? /[\\/]/ : /\//);
+  if (segments.includes("..")) return "it holds a .. segment";
+  if (windows && segments.some((segment) => segment.includes(":"))) return "a name in it holds a colon";
+  return null;
+}
+
+/** On Windows, the path as the system takes it when it is written out in full: no name in it is a device's, no dot or space is dropped. */
+export function asWritten(path: string): string {
+  if (process.platform !== "win32" || path.startsWith("\\\\?\\")) return path;
+  if (/^[A-Za-z]:\\/.test(path)) return `\\\\?\\${path}`;
+  if (/^\\\\[^?.\\]/.test(path)) return `\\\\?\\UNC\\${path.slice(2)}`;
+  return path;
 }

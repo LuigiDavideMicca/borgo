@@ -12,7 +12,7 @@
 import { createHash, randomBytes, scryptSync } from "node:crypto";
 import { closeSync, existsSync, lstatSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, realpathSync, statSync, writeFileSync, type Dirent, type Stats } from "node:fs";
 import { isAbsolute, join, posix, relative, resolve, sep } from "node:path";
-import { gitWorkTree, hardenedGit, pathRefused, programOutside, typedRoot } from "./child-env";
+import { asWritten, gitWorkTree, hardenedGit, listedRefused, pathRefused, programOutside, typedRoot, walkTyped } from "./child-env";
 import { banner, c, g, version as BORGO_VERSION } from "./colors";
 import { secretFileReason, SNIFFS } from "./deploy-secrets";
 import { declaredFloor, FLOORS, parseVersion, versionAtLeast } from "./doctor";
@@ -47,7 +47,7 @@ export const AUDIT_CHECKS: Record<string, { severity: Severity | "as the tool sa
   "secrets/client-bundle-value": { severity: "high", what: "the value of a server variable is in a file of public/" },
   "secrets/env-tracked": { severity: "high", what: "an environment file is tracked by git" },
   "secrets/file-tracked": { severity: "high", what: "a file that holds keys or sign-ins by its name is tracked by git" },
-  "secrets/token-in-file": { severity: "high", what: "a tracked file holds a private key or a token of a known shape" },
+  "secrets/token-in-file": { severity: "high", what: "a file - tracked by git, or from outside present in the folder - holds a private key or a token of a known shape" },
   "secrets/client-bundle-name": { severity: "medium", what: "the name of a secret variable is in a file of public/assets or public/" },
   "secrets/named-value": { severity: "medium", what: "a tracked configuration file gives a variable named as a secret a literal value" },
   "secrets/env-not-ignored": { severity: "medium", what: "an environment file is neither tracked nor ignored by git" },
@@ -104,7 +104,8 @@ export type AuditEnv = {
   // a file of the app as text, by its path from the root; null when it is not
   // there, is larger than this reads, or its path leads outside the app. Never
   // an absolute path: what a folder names is the folder's, or is not read
-  readFile: (path: string) => string | null;
+  // listed: the path is one the system or git listed, not one a file of the folder wrote
+  readFile: (path: string, listed?: boolean) => string | null;
   // the file the user named with --env, wherever it is: the only read that is not the folder's
   readUserFile: (path: string) => string | null;
   // the files met that are larger than this reads, by path
@@ -112,7 +113,12 @@ export type AuditEnv = {
   // from outside: the regular files met that have more than one name (hard links), which were not read
   secondNames?: () => string[];
   // the first bytes of a file of the app
-  readBytes: (path: string, max: number) => Uint8Array | null;
+  // listed: the path is one the system or git listed, not one a file of the folder wrote
+  // "head": a listed path of which only the start is wanted - nothing is said of it here, the read of the whole says it
+  readBytes: (path: string, max: number, listed?: boolean | "head") => Uint8Array | null;
+  // from outside: what of the folder was not read, each with its reason - asked: it fails the run
+  skip?: (path: string, reason: string, asked?: boolean) => void;
+  skipped?: () => { path: string; reason: string; asked: boolean }[];
   exists: (path: string) => boolean;
   // every file under dir, as paths from dir, up to max of them
   listTree: (dir: string, max: number) => string[];
@@ -120,7 +126,7 @@ export type AuditEnv = {
   // refused: why git was not started, where the folder only looks like a repository
   // present: from outside, where git is not started - the regular files of the folder itself, by a
   // bounded walk that follows no link; more: the walk stopped at its bound with files left
-  git: { tracked: () => string[] | null; ignored: (paths: string[]) => string[] | null; refused?: () => string | null; present?: () => { files: string[]; more: boolean; skipped: string[]; max: number } | null };
+  git: { tracked: () => string[] | null; ignored: (paths: string[]) => string[] | null; refused?: () => string | null; present?: () => { files: string[]; more: boolean; max: number } | null };
   which: (cmd: string) => string | null;
   // run in the app's root, with an environment of allowed names and the ones
   // pinned; null when it could not be started
@@ -129,7 +135,7 @@ export type AuditEnv = {
   exec: (cmd: string[], timeoutMs: number, set?: Record<string, string>) => { code: number; out: string; err?: string } | null;
   today: () => string;
   // whether a path of the app is a link, which is not followed out of it
-  isLink?: (path: string) => boolean;
+  isLink?: (path: string, listed?: boolean) => boolean;
   // the names of the files of one folder of the app, and not of the ones below it
   listDir?: (dir: string) => string[];
   // the paths this reader was asked for and did not read, because they lead out of the folder
@@ -208,8 +214,8 @@ const NODE_FS: FsLayer = {
 };
 
 // the checks that read what git lists, for the line that says they were not done
-// folders that hold what was installed or built, not what was written: left out of the walk of a folder audited from outside
-const NOT_WRITTEN = /^(node_modules|\.git|\.hg|\.svn|dist|build|out|coverage|target|\.borgo|\.cache|\.turbo|\.next)$/;
+// the only folders the walk of a folder audited from outside does not enter: what is installed, and the histories of version control
+const NEVER_READ = /^(node_modules|\.git|\.hg|\.svn)$/;
 const NEEDS_GIT = ["secrets/token-in-file", "secrets/env-tracked", "secrets/file-tracked", "secrets/named-value", "secrets/env-not-ignored"];
 const UNTRUSTED_GIT = `no program is started in a folder audited from outside, git included, so which files are tracked and which are ignored is not known. Not done here: ${NEEDS_GIT.join(", ")}. Run borgo audit inside the project for these - which trusts the project as running git in it does`;
 
@@ -277,16 +283,20 @@ export const realAuditEnv = (root: string = process.cwd(), options: { trust?: Tr
    * and a link is followed only in one's own project and only when it stays
    * inside the folder. null: not read, and kept to be said.
    */
-  const inside = (path: string): string | null => {
+  // listed: the path is one the system or git listed - the name of a file that is there - and
+  // not text a file of the folder wrote. A device's name or a trailing dot is then a name like
+  // another, and on Windows the path is given to the system as written
+  const inside = (path: string, listed = false): string | null => {
     const key = path.replaceAll("\\", "/");
     const no = () => {
       escaped.add(key);
       return null;
     };
-    if (pathRefused(path) !== null) return no();
-    const base = rootReal();
-    if (base === null) return null;
-    const names = path.split(/[\\/]/).filter((name) => name !== "" && name !== ".");
+    if ((listed ? listedRefused(path) : pathRefused(path)) !== null) return no();
+    const real = rootReal();
+    if (real === null) return null;
+    const base = listed ? asWritten(real) : real;
+    const names = path.split(listed && !windows ? /\// : /[\\/]/).filter((name) => name !== "" && name !== ".");
     let at = base;
     for (let i = 0; i < names.length; i++) {
       at = join(at, names[i]!);
@@ -305,7 +315,7 @@ export const realAuditEnv = (root: string = process.cwd(), options: { trust?: Tr
       let ok = !link;
       if (link && trust === "own") {
         try {
-          ok = under(base, fs.realpathSync(at));
+          ok = under(real, fs.realpathSync(at).replace(/^\\\\\?\\/, ""));
         } catch {
           ok = false;
         }
@@ -315,44 +325,60 @@ export const realAuditEnv = (root: string = process.cwd(), options: { trust?: Tr
     }
     return at;
   };
+  // THE SINK. From outside, whatever in the folder is not read goes through here, with its
+  // path and its true reason, and is said in the report: counted, named, and - unless it is
+  // one of the few things never read (asked: false) - it makes the run not ok. A skip that
+  // does not come here is a way for a folder to end on "ok" with its secrets unread.
+  // In one's own project nothing comes here: git says what the files are.
+  const unread = new Map<string, { reason: string; asked: boolean }>();
+  const skip = (path: string, reason: string, asked = true) => {
+    if (trust !== "untrusted") return;
+    const key = windows ? path.replaceAll("\\", "/") : path;
+    if (!unread.has(key)) unread.set(key, { reason, asked });
+  };
   // From outside, in place of git's list: every regular file of the folder, by a walk that
-  // follows no link and leaves out, by name, what is installed or built rather than written
-  let walked: { files: string[]; more: boolean; skipped: string[]; max: number } | undefined;
+  // follows no link. Left out by name are only what is installed (node_modules) and the
+  // histories of version control - never read, and said by path. The names are the ones the
+  // system listed: none is refused for how it is written
+  let walked: { files: string[]; more: boolean; max: number } | undefined;
   const present = () => {
     if (walked !== undefined) return walked;
     const base = rootReal();
     const max = options.maxWalk ?? MAX_TRACKED;
     const files: string[] = [];
-    const skipped = new Set<string>();
     let more = false;
     let folders = 0;
     const walk = (at: string, prefix: string, depth: number) => {
       if (more) return;
+      const here = prefix === "" ? "." : prefix.slice(0, -1);
       if (depth > 40 || ++folders > 50_000) {
         more = true;
+        skip(here, "a folder past the bound of the walk (40 levels, 50,000 folders): not listed");
         return;
       }
       let entries: Dirent[];
       try {
         entries = fs.readdirSync(at);
       } catch {
+        skip(here, "a folder that could not be listed");
         return;
       }
       for (const entry of entries.sort((a, b) => (a.name < b.name ? -1 : 1))) {
         if (more) return;
         const path = `${prefix}${entry.name}`;
-        if (pathRefused(path) !== null || entry.isSymbolicLink() || isLinkAt(join(at, entry.name))) continue;
-        if (entry.isDirectory()) {
-          if (NOT_WRITTEN.test(entry.name) || path === "public/assets") skipped.add(entry.name);
-          else walk(join(at, entry.name), `${path}/`, depth + 1);
+        const full = join(at, entry.name);
+        if (entry.isSymbolicLink() || isLinkAt(full)) skip(path, "a link: not followed, and what it names is not this folder's");
+        else if (entry.isDirectory()) {
+          if (NEVER_READ.test(entry.name)) skip(path, entry.name === "node_modules" ? "installed packages (node_modules): never read" : "the history of a version control system: never read", false);
+          else walk(full, `${path}/`, depth + 1);
         } else if (entry.isFile()) {
           if (files.length >= max) more = true;
           else files.push(path);
-        }
+        } else skip(path, "not a regular file (a pipe, a socket or a device): not opened");
       }
     };
-    if (base !== null) walk(base, "", 0);
-    return (walked = { files, more, skipped: [...skipped].sort(), max });
+    if (base !== null) walk(asWritten(base), "", 0);
+    return (walked = { files, more, max });
   };
   // git is started only in one's own project, in a work tree found by reading,
   // and then with every setting that names a program off
@@ -365,8 +391,8 @@ export const realAuditEnv = (root: string = process.cwd(), options: { trust?: Tr
   };
   return {
     root,
-    readFile: (path) => {
-      const full = inside(path);
+    readFile: (path, listed = false) => {
+      const full = inside(path, listed);
       if (full === null) return null;
       try {
         const stat = fs.statSync(full);
@@ -389,13 +415,19 @@ export const realAuditEnv = (root: string = process.cwd(), options: { trust?: Tr
     readUserFile: (path) => {
       try {
         const full = resolve(options.cwd ?? root, path);
-        const below = relative(resolve(root), full);
-        if (trust === "untrusted" && below !== "" && !below.startsWith("..") && !isAbsolute(below)) {
-          const within = inside(below);
-          if (within === null) return null;
-          const held = fs.statSync(within);
-          if (!held.isFile() || held.size > MAX_ASSET || secondName(below, held)) return null;
-          return decodeText(fs.readFileSync(within));
+        if (trust === "untrusted") {
+          // R4-8: whether the file is in the folder is not asked of the text - a share, a short name, a
+          // device path or another case all spell the same file. Every name the path adds to the folder
+          // this was started in is read with lstat first: a link at any of them is refused, and so is a
+          // file with a second name
+          const below = relative(resolve(root), full);
+          const within = below !== "" && !below.startsWith("..") && !isAbsolute(below);
+          const names = within ? fs : { lstatSync, readlinkSync };
+          const walked = walkTyped(options.cwd ?? root, path, "file", names);
+          if (!("full" in walked) || walked.nlink > 1) return null;
+          const held = names.lstatSync(walked.full);
+          if (!held.isFile() || held.size > MAX_ASSET) return null;
+          return decodeText((within ? fs.readFileSync : readFileSync)(walked.full));
         }
         const stat = statSync(full);
         if (!stat.isFile() || stat.size > MAX_ASSET) return null;
@@ -404,13 +436,27 @@ export const realAuditEnv = (root: string = process.cwd(), options: { trust?: Tr
         return null;
       }
     },
-    readBytes: (path, max) => {
-      const full = inside(path);
-      if (full === null) return null;
+    readBytes: (path, max, how = false) => {
+      const listed = how === true;
+      const full = inside(path, how !== false);
+      if (full === null) {
+        if (listed) skip(path, "its path leads out of the folder or through a link: not read");
+        return null;
+      }
       let fd: number | undefined;
       try {
         const stat = fs.statSync(full);
-        if (!stat.isFile() || secondName(path, stat)) return null;
+        if (!stat.isFile()) {
+          if (listed) skip(path, "not a regular file (a pipe, a socket or a device): not opened");
+          return null;
+        }
+        // said by its own line
+        if (secondName(path, stat)) return null;
+        // asked for whole, and larger than is read: not read in part and passed as read
+        if (listed && trust === "untrusted" && stat.size > max) {
+          skip(path, `too large: over ${max / 1024 / 1024} MiB, not read`);
+          return null;
+        }
         fd = fs.openSync(full);
         // of the file's size where it is smaller: a megabyte zeroed for each tracked file was most of a run
         const size = Math.min(max, stat.size);
@@ -418,6 +464,7 @@ export const realAuditEnv = (root: string = process.cwd(), options: { trust?: Tr
         const read = readSync(fd, buffer, 0, size, 0);
         return buffer.subarray(0, read);
       } catch {
+        if (listed) skip(path, "a file that could not be opened");
         return null;
       } finally {
         if (fd !== undefined) closeSync(fd);
@@ -514,11 +561,13 @@ export const realAuditEnv = (root: string = process.cwd(), options: { trust?: Tr
     outside: () => [...escaped],
     tooLarge: () => [...large],
     secondNames: () => [...twice],
-    isLink: (path) => {
-      if (pathRefused(path) !== null) return false;
+    skip,
+    skipped: () => [...unread].map(([path, held]) => ({ path, ...held })),
+    isLink: (path, listed = false) => {
+      if ((listed ? listedRefused(path) : pathRefused(path)) !== null) return false;
       const base = rootReal();
       try {
-        return base !== null && fs.lstatSync(join(base, path)).isSymbolicLink();
+        return base !== null && fs.lstatSync(join(listed ? asWritten(base) : base, path)).isSymbolicLink();
       } catch {
         return false;
       }
@@ -821,8 +870,8 @@ function inlineSources(env: AuditEnv, composes: Compose[], notChecked: NotChecke
     else if (/\.ya?ml$/i.test(path) && !COMPOSE_NAME.test(path.split("/").pop()!) && manifests.length < MAX_INLINE) manifests.push(path);
   }
   for (const file of [...candidates].filter((name) => !NOT_PRODUCTION.test(name)).slice(0, MAX_INLINE)) {
-    if (env.isLink?.(file)) continue;
-    const text = env.readFile(file);
+    if (env.isLink?.(file, true)) continue;
+    const text = env.readFile(file, true);
     if (text === null || text.length > MAX_TEXT) continue;
     const vars: EnvVars = new Map();
     const unreadable = new Set<string>();
@@ -889,8 +938,8 @@ function inlineSources(env: AuditEnv, composes: Compose[], notChecked: NotChecke
   }
   // kubernetes, whole or in pieces: - name: X / value: Y, for the watched names
   for (const file of manifests) {
-    if (env.isLink?.(file)) continue;
-    const text = env.readFile(file);
+    if (env.isLink?.(file, true)) continue;
+    const text = env.readFile(file, true);
     if (text === null || text.length > MAX_TEXT) continue;
     const vars: EnvVars = new Map();
     for (const m of text.matchAll(/-\s*name:\s*["']?([A-Z][A-Z0-9_]*)["']?[ \t]*\r?\n\s*value:[ \t]*(.*)/g)) {
@@ -1499,6 +1548,51 @@ function tokenShape(bytes: Uint8Array, file?: string): { kind: string; line: num
   return null;
 }
 
+const NOT_TEXT = "by name and by first bytes alike a picture, a font, an archive, a document or a program: never read";
+// name: the endings a format is written under. A file is left out only when both say the same format
+const BINARY_FORMATS: [name: string, endings: RegExp | null, magic: (number[] | string)[], at?: [number, string]][] = [
+  ["png", /^png$/, [[0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]]],
+  ["jpeg", /^jpe?g$/, [[0xff, 0xd8, 0xff]]],
+  ["gif", /^gif$/, ["GIF87a", "GIF89a"]],
+  ["webp", /^webp$/, ["RIFF"], [8, "WEBP"]],
+  ["pdf", /^pdf$/, ["%PDF-"]],
+  ["zip", /^(zip|jar|war|docx|xlsx|pptx|odt|ods|epub|apk|whl|nupkg|vsix)$/, [[0x50, 0x4b, 0x03, 0x04], [0x50, 0x4b, 0x05, 0x06]]],
+  ["gzip", /^(gz|tgz)$/, [[0x1f, 0x8b, 0x08]]],
+  ["woff", /^woff$/, ["wOFF"]],
+  ["woff2", /^woff2$/, ["wOF2"]],
+  ["ico", /^ico$/, [[0x00, 0x00, 0x01, 0x00]]],
+  ["wasm", /^wasm$/, [[0x00, 0x61, 0x73, 0x6d]]],
+  ["sqlite", /^(sqlite3?|db)$/, ["SQLite format 3\0"]],
+  // a program is also written under no ending at all: null stands for that
+  ["elf", /^(so|o|node|elf|bin)$/, [[0x7f, 0x45, 0x4c, 0x46]]],
+  ["pe", /^(exe|dll|node|sys)$/, ["MZ"]],
+  ["mach-o", /^(dylib|node|o|bin)$/, [[0xfe, 0xed, 0xfa, 0xce], [0xfe, 0xed, 0xfa, 0xcf], [0xce, 0xfa, 0xed, 0xfe], [0xcf, 0xfa, 0xed, 0xfe], [0xca, 0xfe, 0xba, 0xbe]]],
+];
+// the names without an ending that a tool reads as text
+const TEXT_BY_NAME = /^(dockerfile|containerfile|makefile|procfile|jenkinsfile|caddyfile|vagrantfile|gemfile|rakefile|brewfile|justfile)/i;
+
+/**
+ * The closed list of what is not text, told by two things that must agree:
+ * the ending of the name and the first bytes. A script that begins with the
+ * bytes of a picture is read; so is a picture's name over text.
+ */
+export function binaryKind(path: string, start: Uint8Array): string | null {
+  const name = path.slice(path.lastIndexOf("/") + 1);
+  const dot = name.lastIndexOf(".");
+  const ending = dot <= 0 ? "" : name.slice(dot + 1).toLowerCase();
+  const bare = dot === -1 && !TEXT_BY_NAME.test(name) && secretFileReason(path) === null;
+  const has = (sig: number[] | string, at = 0) => {
+    const bytes = typeof sig === "string" ? [...Buffer.from(sig, "latin1")] : sig;
+    return start.length >= at + bytes.length && bytes.every((byte, i) => start[at + i] === byte);
+  };
+  for (const [kind, endings, magic, also] of BINARY_FORMATS) {
+    const program = kind === "elf" || kind === "mach-o";
+    if (!(endings!.test(ending) || (program && bare))) continue;
+    if (magic.some((sig) => has(sig)) && (also === undefined || has(also[1], also[0]))) return kind;
+  }
+  return null;
+}
+
 function secretChecks(env: AuditEnv, all: Source[], notChecked: NotChecked[]): Finding[] {
   const out: Finding[] = [];
 
@@ -1576,7 +1670,7 @@ function secretChecks(env: AuditEnv, all: Source[], notChecked: NotChecked[]): F
     notChecked.push({
       group: "secrets",
       what: "what git tracks and ignores",
-      why: `git is not started in a folder audited from outside: the files of the folder were read in its place - ${walked.files.length} of them${walked.skipped.length ? `, leaving out by name ${walked.skipped.map((name) => safe(name, 40)).join(", ")}` : ""}, links and binary files - so a finding is of a file that is present, tracked or not. secrets/env-tracked and secrets/file-tracked are reported as secrets/env-present and secrets/file-present, one level lower; secrets/env-not-ignored is not done: run borgo audit inside the project for it`,
+      why: `git is not started in a folder audited from outside: the files of the folder were listed in its place - ${walked.files.length} of them, what a build wrote included - and what of them was not read is said line by line; so a finding is of a file that is present, tracked or not. secrets/env-tracked and secrets/file-tracked are reported as secrets/env-present and secrets/file-present, one level lower; secrets/env-not-ignored is not done: run borgo audit inside the project for it`,
     });
     if (walked.more) notChecked.push({ group: "secrets", asked: true, what: "the files of the folder", why: `the folder holds more than ${walked.max} files, or folders past the bound of the walk: the first ${walked.files.length} were read and the rest were not - a secret in one of those is not found` });
   }
@@ -1587,19 +1681,21 @@ function secretChecks(env: AuditEnv, all: Source[], notChecked: NotChecked[]): F
   const cut: string[] = [];
   const named = (paths: string[]) => `${paths.slice(0, 5).join(", ")}${paths.length > 5 ? ` and ${paths.length - 5} more` : ""}`;
   let read = 0;
+  let opened = 0;
   for (const raw of tracked.slice(0, MAX_TRACKED)) {
     if (now() - started > TRACKED_MS) {
       notChecked.push({ group: "secrets", what: there ? "the files of the folder" : "the files git tracks", why: `stopped at the bound of ${TRACKED_MS / 1000} seconds: ${read} of ${tracked.length} files were read`, ...(there ? { asked: true as const } : {}) });
       break;
     }
     read++;
-    const path = raw.replaceAll("\\", "/");
+    // a backslash is a separator on Windows only: elsewhere it is a character of a name
+    const path = process.platform === "win32" ? raw.replaceAll("\\", "/") : raw;
     const shown = safe(path);
     const reason = secretFileReason(path);
     if (there) {
       // lower certainty: the file is here, and whether it is in the history is not known
       if (reason === "an environment file") {
-        const text = env.isLink?.(path) ? null : env.readBytes(path, SNIFFED);
+        const text = env.isLink?.(path, true) ? null : env.readBytes(path, SNIFFED, "head");
         const body = text === null ? "" : decodeText(text);
         const secret = body.split(/\r?\n/).some((line) => {
           const set = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*["']?([^"'\s#]*)/.exec(line);
@@ -1611,21 +1707,33 @@ function secretChecks(env: AuditEnv, all: Source[], notChecked: NotChecked[]): F
       }
     } else if (reason === "an environment file") {
       // accepted as it is: the pin is of what the file holds, which every clone holds too
-      const held = env.isLink?.(path) ? null : env.readBytes(path, SNIFFED);
+      const held = env.isLink?.(path, true) ? null : env.readBytes(path, SNIFFED, true);
       out.push(finding("secrets/env-tracked", "an environment file is tracked by git: what it holds is in every clone and stays in the history", `git rm --cached ${shown}, add it to .gitignore, and rotate what it held`, { file: shown, evidence: { said: `env-tracked ${createHash("sha256").update(held ?? new Uint8Array()).digest("hex")}` } }));
     } else if (reason !== null && !/git's own|the build's/.test(reason) && reason !== "a database file") {
       out.push(finding("secrets/file-tracked", `tracked by git, and by its name ${reason}`, `git rm --cached ${shown} and rotate what it held, or accept it with a reason if it is not what its name says`, { file: shown }));
     }
     // a link is a name for another file: what it names is read where it is, if git tracks it, and not through the link
-    if (env.isLink?.(path)) {
+    if (env.isLink?.(path, true)) {
       links.push(shown);
       continue;
     }
-    const head = env.readBytes(path, SNIFFED);
-    if (head === null || head.length === 0) continue;
-    // from outside every file is met, pictures and archives too: one that holds a NUL near its start is not text
-    if (there && !utf16Kind(head) && head.subarray(0, 8000).includes(0)) continue;
-    if (head.length >= SNIFFED) cut.push(shown);
+    let head: Uint8Array | null;
+    if (there) {
+      // From outside every file is met, and every file is read as the bytes it is - a NUL in it
+      // does not make it unread: the shapes looked for are ASCII. Left out is only what is, by
+      // its name AND by its first bytes, a picture, a font, an archive or a program - and it is said
+      const start = env.readBytes(path, 16, "head");
+      if (start !== null && binaryKind(path, start) !== null) {
+        env.skip?.(path, NOT_TEXT, false);
+        continue;
+      }
+      // whole, up to the size read; past it the file is said, and fails the run
+      head = env.readBytes(path, MAX_ASSET, true);
+    } else head = env.readBytes(path, SNIFFED, true);
+    if (head === null) continue;
+    opened++;
+    if (head.length === 0) continue;
+    if (!there && head.length >= SNIFFED) cut.push(shown);
     // two bytes a character: read as the text it is, or no shape below is ever found in it
     const bytes = utf16Kind(head) ? new Uint8Array(Buffer.from(decodeText(head), "utf8")) : head;
     const whole = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.length).toString("latin1").toLowerCase();
@@ -1651,7 +1759,7 @@ function secretChecks(env: AuditEnv, all: Source[], notChecked: NotChecked[]): F
       }
       out.push(...hits);
     }
-    if (!CONFIG_FILE.test(path) || head.length >= SNIFFED) continue;
+    if (!CONFIG_FILE.test(path) || (!there && head.length >= SNIFFED)) continue;
     const lines = Buffer.from(bytes).toString("utf8").split(/\r?\n/);
     for (let i = 0; i < lines.length; i++) {
       // a line of a minified file is not a setting
@@ -1664,8 +1772,11 @@ function secretChecks(env: AuditEnv, all: Source[], notChecked: NotChecked[]): F
       out.push(finding("secrets/named-value", `${safe(m[1]!, 60)} is given a literal value, ${maskSecret(m[2]!)}, ${there ? "in a file of the folder; whether git tracks it was not checked" : "in a tracked file"}`, "set it on the host and name it here by reference (${NAME}), and rotate it if it was real", { file: shown, line: i + 1, evidence: { said: m[1]!, secret: m[2]! } }));
     }
   }
-  if (links.length) notChecked.push({ group: "secrets", what: `${links.length} tracked ${links.length === 1 ? "link" : "links"}: ${named(links)}`, why: "a link is not followed: what it names is read only where git tracks it under its own name" });
+  if (links.length) notChecked.push({ group: "secrets", ...(there ? { asked: true as const } : {}), what: `${links.length} ${there ? "" : "tracked "}${links.length === 1 ? "link" : "links"}: ${named(links)}`, why: "a link is not followed: what it names is read only where git tracks it under its own name" });
   if (cut.length) notChecked.push({ group: "secrets", what: `${cut.length} tracked ${cut.length === 1 ? "file" : "files"} past the first MiB: ${named(cut)}`, why: "the first MiB of a file is read, and the rest of these was not" });
+
+  // a run that read no file of the folder has found nothing because it looked at nothing
+  if (there && opened === 0) notChecked.push({ group: "secrets", asked: true, what: "the files of the folder", why: "no file of the folder was read: nothing can be said of what it holds" });
 
   // 3. an environment file one `git add .` away from the history: git's own question, not asked from outside
   if (there) return out;
@@ -2069,7 +2180,7 @@ function preloadCheck(env: AuditEnv, preloaded: boolean, file: string): Finding[
   return [];
 }
 
-export async function runAudit(env: AuditEnv, options: AuditOptions = {}): Promise<{ findings: Finding[]; notChecked: NotChecked[]; asked: string[] }> {
+export async function runAudit(env: AuditEnv, options: AuditOptions = {}): Promise<{ findings: Finding[]; notChecked: NotChecked[]; asked: string[]; notRead: NotRead[] }> {
   const asked: string[] = [];
   const wanted = (group: AuditGroup) => (options.only?.length ? options.only.includes(group) : true) && !options.skip?.includes(group);
   const findings: Finding[] = [];
@@ -2087,7 +2198,7 @@ export async function runAudit(env: AuditEnv, options: AuditOptions = {}): Promi
   if (wanted("secrets")) {
     findings.push(...secretChecks(env, all, notChecked));
     notChecked.push({ group: "secrets", standing: true, what: "a value that was transformed", why: "not found in what the browser downloads: one cut in two, reversed, encrypted, compressed, written as character codes, or encoded together with a prefix (base64 of \"Bearer \" and the value). Searched for are the values a file gives under a secret's name, as a URL with a password, or as a long mixed string - a short one under another name is not" });
-    notChecked.push({ group: "secrets", standing: true, what: "a secret of a shape or under a name this does not know", why: "not found in the tracked files: a password in a source file, a token with no published prefix, a Stripe test key, a bare hex string; a name given a value is read in configuration files only, not in .ts or .json; nothing of git's history is read" });
+    notChecked.push({ group: "secrets", standing: true, what: "a secret of a shape or under a name this does not know", why: "not found in the files read: a password in a source file, a token with no published prefix, a Stripe test key, a bare hex string; a name given a value is read in configuration files only, not in .ts or .json; nothing of git's history is read" });
   }
   if (wanted("csp")) findings.push(...cspChecks(env, all, notChecked));
   if (wanted("images")) findings.push(...imageChecks(env, notChecked));
@@ -2114,10 +2225,23 @@ export async function runAudit(env: AuditEnv, options: AuditOptions = {}): Promi
     const group = AUDIT_GROUPS.find((g) => g === "config" && wanted(g)) ?? AUDIT_GROUPS.find(wanted) ?? "config";
     notChecked.push({ group, asked: true, what: `${large.length} ${large.length === 1 ? "file" : "files"} too large to read: ${large.slice(0, 8).map((path) => safe(path, 120)).join(", ")}${large.length > 8 ? ` and ${large.length - 8} more` : ""}`, why: `too large: over ${MAX_TEXT / 1024 / 1024} MiB, so what it says was not read and the checks of it were not made - a file padded past the size is one way to hide a line` });
   }
+  // The sink's lines: from outside, everything of the folder that was not read, one line a reason,
+  // counted and named. What is never read stands; every other reason is something this run was
+  // asked to do and did not, and fails it
+  const notRead = env.skipped?.() ?? [];
+  const reasons = new Map<string, NotRead[]>();
+  for (const entry of notRead) reasons.set(`${entry.asked ? "a" : "s"}${entry.reason}`, [...(reasons.get(`${entry.asked ? "a" : "s"}${entry.reason}`) ?? []), entry]);
+  for (const entries of [...reasons.values()].sort((a, b) => Number(b[0]!.asked) - Number(a[0]!.asked))) {
+    const names = `${entries.slice(0, 8).map((entry) => safe(entry.path.replace(/[^\/\s@]*:[^\/\s@]*@/g, "***@"), 120)).join(", ")}${entries.length > 8 ? ` and ${entries.length - 8} more` : ""}`;
+    notChecked.push({ group: "secrets", ...(entries[0]!.asked ? { asked: true as const } : { standing: true as const }), what: `${entries.length} of the folder not read: ${names}`, why: entries[0]!.reason });
+  }
   // the worst first; within a severity, the order found
   const sorted = findings.map((f, i) => ({ f, i })).sort((a, b) => SEVERITIES.indexOf(a.f.severity) - SEVERITIES.indexOf(b.f.severity) || a.i - b.i);
-  return { findings: sorted.map(({ f }) => f), notChecked, asked };
+  return { findings: sorted.map(({ f }) => f), notChecked, asked, notRead };
 }
+
+export type NotRead = { path: string; reason: string; asked: boolean };
+const NOT_READ_LISTED = 500;
 
 // What `borgo audit --json` prints: one object, with a version
 export const AUDIT_REPORT_VERSION = 1;
@@ -2136,6 +2260,12 @@ export type AuditReport = {
   // own: started in the folder, one's own project - git and the tools of --deps may run. untrusted: the
   // folder was named from another one - it is read as text, nothing is started, its acceptances are not applied
   trust: Trust;
+  // the folder that was audited, as text: the typed path written out against the folder the command was started in
+  root?: string;
+  // from outside: every entry of the folder that was not read, with its reason - the first of them, and how many more.
+  // asked: it makes the run not ok. The others are what is never read: installed packages, histories, pictures and programs
+  notRead?: NotRead[];
+  notReadMore?: number;
   // with --deps in one's own project: who the tools asked, as they report it or as the configuration says
   asked: string[];
   // only for an untrusted folder that ships an acceptance file: how many findings it would have accepted
@@ -2243,6 +2373,7 @@ export function auditReport(
   groups: AuditGroups = auditGroups({}),
   trust: Trust = "own",
   asked: readonly string[] = [],
+  more: { root?: string; notRead?: readonly NotRead[] } = {},
 ): AuditReport {
   // the user and password of an address are not for a report: scheme://***@host
   const scrub = (text: string) => text.replace(/([A-Za-z][A-Za-z0-9+.-]*:\/\/)[^\s/@"'\x60]*@/g, "$1***@");
@@ -2278,8 +2409,10 @@ export function auditReport(
     findings: marked,
     notChecked: notChecked.map((n) => ({ ...n, what: scrub(n.what), why: scrub(n.why) })),
     groups,
+    ...(more.root === undefined ? {} : { root: more.root }),
     trust,
     asked: asked.map(scrub),
+    ...(more.notRead?.length ? { notRead: more.notRead.slice(0, NOT_READ_LISTED).map((n) => ({ ...n, path: scrub(n.path) })), ...(more.notRead.length > NOT_READ_LISTED ? { notReadMore: more.notRead.length - NOT_READ_LISTED } : {}) } : {}),
     ...(!applied && accepted && accepted.entries.size ? { acceptance: { applied: false as const, wouldAccept } } : {}),
   };
 }
@@ -2411,7 +2544,7 @@ function startedAbove(cwd: string, trusted: boolean): NotChecked | null {
   return {
     group: "config",
     what: "the folder this command was started in",
-    why: `it is above the audited folder and holds ${names.slice(0, 8).map((n) => safe(n, 60)).join(", ")}: bun loaded that folder's configuration and environment files before the audit began, as it does for every command started there.${ran} Audit started nothing itself. To look at a folder you do not trust, run this from a directory of your own outside it${trusted ? " (--trust-cwd was given: the folder it was started in is taken as yours)" : "; if the folder this was started in is yours, say so with --trust-cwd"}`,
+    why: `it is not the audited folder, and it holds ${names.slice(0, 8).map((n) => safe(n, 60)).join(", ")}: bun loaded that folder's configuration and environment files before the audit began, as it does for every command started there.${ran} Audit started nothing itself. To look at a folder you do not trust, run this from a directory of your own outside it${trusted ? " (--trust-cwd was given: the folder it was started in is taken as yours)" : "; if the folder this was started in is yours, say so with --trust-cwd"}`,
     ...(trusted ? {} : { asked: true as const }),
   };
 }
@@ -2462,10 +2595,12 @@ export async function auditCommand(
     if (args.deps && trust === "own") io.err(`  ${c.dim(DEPS_NOTICE)}`);
     // in one's own project, started below the root: the bunfig.toml bun read is the one of the folder it was started in
     const startedIn = trust === "own" && !atRoot ? relative(root, resolve(cwd)).replaceAll("\\", "/") : undefined;
-    const { findings, notChecked, asked } = await runAudit(env, { only: args.only, skip: args.skip, deps: args.deps, envFiles: args.env, trust, preloaded: atRoot, startedIn });
-    if (trust === "untrusted" && typed.belowCwd) {
+    const { findings, notChecked, asked, notRead } = await runAudit(env, { only: args.only, skip: args.skip, deps: args.deps, envFiles: args.env, trust, preloaded: atRoot, startedIn });
+    // from outside the folder started in is never the audited one: what bun loaded there, it loaded before the audit began
+    if (trust === "untrusted") {
       const above = startedAbove(resolve(cwd), args.trustCwd);
       if (above) notChecked.unshift(above);
+      if (typed.caseOnly) notChecked.unshift({ group: "config", standing: true, what: "the path that was typed", why: "it is the folder this was started in, or one above it, only when upper and lower case are taken as the same: by the text it is another folder, and it was audited as one that is not trusted - to audit your own project run borgo audit inside it" });
     }
     if (args.accept.length) {
       const reason = terminalSafe(args.reason ?? "", 300).trim();
@@ -2492,7 +2627,7 @@ export async function auditCommand(
       const body = sorted.map(([key, entry]) => `    ${JSON.stringify(key)}: ${JSON.stringify(entry)}`).join(",\n");
       writeFileSync(path, `{\n  "version": ${AUDIT_FILE_VERSION},\n  "accepted": {${body ? `\n${body}\n  ` : ""}}\n}\n`);
     }
-    report = auditReport(findings, notChecked, args.failOn, accepted, groups, trust, asked);
+    report = auditReport(findings, notChecked, args.failOn, accepted, groups, trust, asked, { root, notRead });
   } catch (error) {
     if (!(error instanceof BorgoError)) throw error;
     return failed(error);
@@ -2501,7 +2636,7 @@ export async function auditCommand(
     io.out(JSON.stringify(report, null, 2));
     return report.ok ? 0 : 1;
   }
-  const lines = [`\n  ${banner("audit")}\n`];
+  const lines = [`\n  ${banner("audit")} ${c.dim(safe(root, 300))}\n`];
   const mark: Record<Severity, string> = { high: c.red(g.err), medium: c.yellow("!"), low: c.blue(g.dot), info: c.dim(g.dot) };
   for (const f of report.findings) {
     const where = f.file === undefined ? "" : `  ${f.file}${f.line === undefined ? "" : `:${f.line}`}`;
@@ -2523,7 +2658,7 @@ export async function auditCommand(
   const by = (["high", "medium", "low", "info"] as const).filter((severity) => acceptedBy[severity]).map((severity) => `${acceptedBy[severity]} ${severity}`).join(", ");
   const rest = `${accepted} accepted${by ? ` (${by})` : ""}, ${notDone} not checked`;
   const partial = groups.notRun.some((group) => group !== "deps");
-  lines.push(`  ${c.dim(`${trust === "untrusted" ? (report.notChecked.some((n) => n.what === "the folder this command was started in") ? "a folder audited from the folder above it: read as text, its acceptances not applied; audit started nothing, but bun loaded the configuration of the folder this was started in (above)" : "a folder audited from outside: read as text, nothing started, its acceptances not applied") : "your own project: started inside the folder, which is trusted as running bun in it is"} ${g.dot} ran: ${groups.ran.join(", ")}${groups.notRun.length ? ` ${g.dot} not run: ${groups.notRun.join(", ")}` : ""}`)}`);
+  lines.push(`  ${c.dim(`${trust === "untrusted" ? (report.notChecked.some((n) => n.what === "the folder this command was started in") ? "a folder audited from outside: read as text, its acceptances not applied; audit started no program, but bun had already loaded the configuration of the folder this was started in (above)" : "a folder audited from outside: read as text, nothing started, its acceptances not applied") : "your own project: started inside the folder, which is trusted as running bun in it is"} ${g.dot} ran: ${groups.ran.join(", ")}${groups.notRun.length ? ` ${g.dot} not run: ${groups.notRun.join(", ")}` : ""}`)}`);
   if (report.acceptance?.wouldAccept) lines.push(`  ${c.yellow("!")} this folder's acceptance file would accept ${report.acceptance.wouldAccept} of them - not applied to a folder you audit from outside`);
   const listed = info ? c.dim(` (${info} listed)`) : "";
   // the green line is for a run that found nothing, accepted nothing and left nothing unchecked
