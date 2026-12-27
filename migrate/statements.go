@@ -108,8 +108,11 @@ func split(sql string, nested bool) []statement {
 			if c == '[' {
 				closing = ']'
 			}
-			// postgres's E'...' takes a backslash as an escape
-			escapes := c == singleQuote && i > 0 && (sql[i-1] == 'E' || sql[i-1] == 'e') && (i < 2 || !wordByte(sql[i-2]))
+			// postgres's E'...' takes a backslash as an escape. Postgres's alone:
+			// to sqlite e is a name and the quote after it an ordinary string,
+			// which ends at its next quote, backslash or not (lang_expr: "C-style
+			// escapes using the backslash character are not supported")
+			escapes := nested && c == singleQuote && i > 0 && (sql[i-1] == 'E' || sql[i-1] == 'e') && (i < 2 || !wordByte(sql[i-2]))
 			j := i + 1
 			for j < len(sql) {
 				if escapes && sql[j] == '\\' {

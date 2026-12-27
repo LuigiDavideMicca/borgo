@@ -110,11 +110,15 @@ func TestAFileThatOwnsATransactionIsRefused(t *testing.T) {
 		"create function f() returns trigger language plpgsql as $$\nbegin\n  new.n := 1;\n  return new;\nend;\n$$;",
 		"create function g() returns int language plpgsql as $body$ begin return 1; end; $body$;",
 		"do $$ begin perform 1; end $$;",
-		"insert into notes (body) values (E'it\\'s; commit;');",
 	} {
 		if _, err := Names(files(map[string]string{"0001_a.sql": body}), SQLite); err != nil {
 			t.Errorf("%q: %v", body, err)
 		}
+	}
+	// an E string with its backslash is postgres's, and is read so there only
+	escaped := "insert into notes (body) values (E'it\\'s; commit;');"
+	if _, err := Names(files(map[string]string{"0001_a.sql": escaped}), Postgres); err != nil {
+		t.Errorf("%q: %v", escaped, err)
 	}
 }
 
