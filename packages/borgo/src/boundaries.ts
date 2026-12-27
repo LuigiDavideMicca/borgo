@@ -13,7 +13,7 @@
 // Nothing here runs without the switch: build.ts and server.ts ask for it behind islandScopeBuild.
 import { BorgoError } from "./errors";
 import { Kept } from "./kept";
-import { nestingWatch } from "./nesting";
+import { nestingWatch, type NestingWatch } from "./nesting";
 import { OnlyIfDrawn } from "./only-if-drawn";
 
 // ---------------------------------------------------------------- one module
@@ -465,7 +465,10 @@ const NEST = 300;
 // how many server components may call one another before the renderer is left the rest
 const MAX_CALLS = 64;
 
-type SlotFn = (node: unknown, guarded?: boolean) => [number, unknown];
+// (watch: a development server's, on the react-dom/server path - told of the elements that are described here,
+// which that path's own walk never comes to: see describeIn, a host element)
+type SlotFn = ((node: unknown, guarded?: boolean) => [number, unknown]) & { watch?: NestingWatch };
+const watched = new WeakSet<object>();
 // an element that crosses as one: what is written of it (JSON), and what the component is given on the server
 type Described = { w: unknown; l: unknown };
 
@@ -935,7 +938,9 @@ function watching(describe: (node: unknown, slot: SlotFn) => Described, slot: Sl
   return (node, s) => {
     // (one that holds a slot is told of by that slot)
     let slotted = false;
-    const d = describe(node, (n, guarded) => ((slotted = true), s(n, guarded)));
+    const through: SlotFn = (n, guarded) => ((slotted = true), s(n, guarded));
+    through.watch = s.watch;
+    const d = describe(node, through);
     return slotted ? d : { w: d.w, l: watch(d.l) };
   };
 }
@@ -1306,6 +1311,21 @@ export function describer(table: WeakMap<object, BoundaryRef>, React: DescriberR
     const keyed = key === 0 ? {} : { key };
     const type = o.type;
     if (typeof type === "string") {
+      // (a development server on the react-dom/server path: the element is described here and what it holds is
+      // written later, as a slot - the watcher is told of it around its description, and the slots made
+      // meanwhile keep the elements open then: boundaries-react.ts, SlotOut. borgo's renderer writes the
+      // element itself, and tells the watcher there)
+      const watch = slot.watch;
+      if (watch && !watched.has(o)) {
+        watched.add(o);
+        watch(type, o.props, true);
+        try {
+          return describeIn(v, slot, d, calls, looking, under);
+        } finally {
+          watch(type, o.props, false);
+          watched.delete(o);
+        }
+      }
       const { children, ...rest } = o.props;
       // what a host element is given: JSON, as any prop that crosses (a handler, a ref, an element in a prop
       // cannot be written). One that holds what cannot cross is one slot, markup and nothing else, as it was

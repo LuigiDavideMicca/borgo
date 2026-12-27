@@ -111,17 +111,25 @@ const MOVED_TEXT = /[^\t\n\f\r ]/;
 
 // What a renderer calls for every element it writes: watch(type, props, true) as it opens it, watch(type, props,
 // false) when what it holds is written. `say` is told of each nesting once per page, in React's words, with the
-// elements it stands in. The elements open around a part written later (a component that waited) are not known
-// then, and nothing is said of what they would forbid
-export function nestingWatch(say: (message: string) => void): (type: string, props: { children?: unknown }, opens: boolean) => void {
-  const open: string[] = [];
+// elements it stands in. A PART WRITTEN LATER (a component that waited) is written when the elements around it
+// are long over: the renderer asks for them as it sets the part aside - open() - and gives them back as it takes
+// the part up again - resume(them) - so what it writes is held against what stands around it in the document.
+// (One limit: a part that waits a second time, further in, is taken up from there with the elements of its
+// first wait - those opened between the two are not in the list, and what only they forbid is not said.)
+export interface NestingWatch {
+  (type: string, props: { children?: unknown }, opens: boolean): void;
+  open(): string[];
+  resume(open: string[]): void;
+}
+export function nestingWatch(say: (message: string) => void): NestingWatch {
+  let open: string[] = [];
   const told = new Set<string>();
   const tell = (o: Offence | null) => {
     if (!o) return;
     const message = nestingMessage(o) + " A browser moves it when it reads the page: a client component around it may be left without its code.\n    in " + [...open].reverse().map((t) => `<${t}>`).join(" in ");
     if (!told.has(message)) told.add(message), say(message);
   };
-  return (type, props, opens) => {
+  const watch: NestingWatch = (type, props, opens) => {
     if (!opens) return void open.pop();
     tell(offence(type, open));
     open.push(type);
@@ -130,4 +138,7 @@ export function nestingWatch(say: (message: string) => void): (type: string, pro
       for (const child of Array.isArray(children) ? children : [children]) if ((typeof child === "string" || typeof child === "number") && MOVED_TEXT.test(String(child))) tell(offence("#text", open));
     }
   };
+  watch.open = () => open.slice();
+  watch.resume = (was) => void (open = was.slice());
+  return watch;
 }

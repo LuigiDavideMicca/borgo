@@ -195,7 +195,8 @@ export function treeIdOf(path: readonly number[]): string {
 }
 
 type Layers = ReturnType<typeof boundaryLayers>;
-type Slot = { k: number; node: unknown; g: boolean; r: boolean; b?: boolean };
+// (t: in development, the elements that were open around it where it was described - nesting.ts)
+type Slot = { k: number; node: unknown; g: boolean; r: boolean; b?: boolean; t?: string[] };
 // a Suspense a server component wrote: its number, the number of the slot that is what it holds, its fallback,
 // whether a boundary stands in it, the one around it, and the contexts' values at its place
 type Region = { n: number; k: number; fallback: unknown; has: boolean; up: Region | null; cs: unknown[] | null; vs: unknown[] };
@@ -277,8 +278,16 @@ export function reactBoundaries(
     // steps are counted anew, and the ones since the root are not known: a client component's own are between)
     // (built: the browser makes elements of these children, and what stands among them is where it stands. Kept:
     // the slot's own two, as ever - boundaries.ts, BUILT OR KEPT)
-    if (s.b) return around("s" + s.k, h(Drawn, null, h(At, { value: INSIDE }, rewrite(s.node, INSIDE, INSIDE))));
-    return h(React.Fragment, null, mark("s" + s.k + token), h(Drawn, null, h(At, { value: APART }, rewrite(s.node, APART, APART))), mark("/" + token));
+    // (a development server: what is written here is held against the elements that were described around it)
+    const nest = s.t && layers.nest;
+    const was = nest && nest.open();
+    if (nest) nest.resume(s.t!);
+    try {
+      if (s.b) return around("s" + s.k, h(Drawn, null, h(At, { value: INSIDE }, rewrite(s.node, INSIDE, INSIDE))));
+      return h(React.Fragment, null, mark("s" + s.k + token), h(Drawn, null, h(At, { value: APART }, rewrite(s.node, APART, APART))), mark("/" + token));
+    } finally {
+      if (nest) nest.resume(was as string[]);
+    }
   }
   // Whether a component is being rendered by react-dom/server right now: a hook that keeps nothing answers
   // inside a function component and throws anywhere else. A class has no hooks: a client component that is one is
@@ -328,18 +337,22 @@ export function reactBoundaries(
   const bound = (type: unknown, props: unknown) => {
     const w = use(At) as Where;
     const slots: Slot[] = [];
-    const r = layers.bound(
-      type,
-      props,
-      (node, guarded) => {
-        const s: Slot = { k: slotNumber++, node, g: guarded === true, r: false };
-        slots.push(s);
-        // (under a key: several server children are a list, and React's development build asks one of each)
-        return [s.k, h(SlotOut, { key: s.k, s })];
-      },
-      false,
-      inComponent,
-    )!;
+    const slot = (node: unknown, guarded?: boolean): [number, unknown] => {
+      const s: Slot = { k: slotNumber++, node, g: guarded === true, r: false, t: layers.nest && layers.nest.open() };
+      slots.push(s);
+      // (under a key: several server children are a list, and React's development build asks one of each)
+      return [s.k, h(SlotOut, { key: s.k, s })];
+    };
+    // (a development server: the elements described are the watcher's to know - boundaries.ts, describeIn. It
+    // is left as it was found, whatever the description did)
+    slot.watch = layers.nest;
+    const open = layers.nest && layers.nest.open();
+    let r;
+    try {
+      r = layers.bound(type, props, slot, false, inComponent)!;
+    } finally {
+      if (open) layers.nest!.resume(open);
+    }
     // every Suspense of the server's around it holds a boundary now: its fallback is sent
     for (let region = use(Regions) as Region | null; region; region = region.up) region.has = true;
     // (r.own: it may be given server children later, while it renders - when it looks inside a child)

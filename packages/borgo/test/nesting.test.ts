@@ -84,6 +84,25 @@ test("borgo's renderer tells it of every element it writes, through server compo
   expect(prod).not.toContain("<script");
 });
 
+test("a component that waited: what it writes when it is taken up again is held against the elements that were open around it, and said with them", async () => {
+  const engine = createEngine(React, ReactDOM, RC_FN, RX_FN);
+  const Shell = ({ children }: { children?: React.ReactNode }) => h("section", null, children);
+  let ready!: (v: string) => void;
+  const waits = new Promise<string>((r) => void (ready = r));
+  const Late = () => h("div", null, React.use(waits));
+  const said: string[] = [];
+  const records: (string | BoundaryRecord | 0)[] = [];
+  const answer = engine.renderToHtml(h("main", null, h(Shell, null, h("p", null, "in a p ", h(Late))), h("ul", null, h("li", null, "written while it waits"))), { onError(e: unknown) { throw e; }, noClient: true, layers: { plain: true, ...boundaryLayers(referenceTable([Shell]), records, { nest: (m: string) => void said.push(m) }, { React }) } });
+  // (nothing of it is written yet: the <p> is over, and other elements were opened and closed since)
+  expect(said).toEqual([]);
+  ready("a div written later");
+  await answer;
+  for (let i = 0; i < 5 && !said.length; i++) await Bun.sleep(1);
+  expect(said.length).toBe(1);
+  expect(said[0]).toStartWith("In HTML, <div> cannot be a descendant of <p>.");
+  expect(said[0]).toContain("\n    in <p> in <section> in <main>");
+});
+
 test("nothing in the files of the renderers reads HTML back: no reader, no rebuild, no raw HTML kept out of the markup", () => {
   const src = (file: string) => readFileSync(join(import.meta.dir, "..", "src", file), "utf8");
   for (const file of ["nesting.ts", "boundaries.ts", "boundaries-react.ts", "server.ts", "boundary-runtime.js", "ssr-string/engine.js"]) {

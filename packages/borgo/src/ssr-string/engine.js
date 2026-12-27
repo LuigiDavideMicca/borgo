@@ -724,7 +724,8 @@ function spawn(thenable, ts) {
   seg.chunks.push(out, child);
   out = ""; rowSlot = -1;
   lastText = false;
-  const task = { node: curNode, seg: child, boundary: curBoundary, fmt, ctx: ctxTop, treeId, treeOverflow, ts, req, layer, idScope, inSlot, holdId, holdOv };
+  // (nest: the elements open around it now, for a development server's layers.nest - see renderHost)
+  const task = { node: curNode, seg: child, boundary: curBoundary, fmt, ctx: ctxTop, treeId, treeOverflow, ts, req, layer, idScope, inSlot, holdId, holdOv, nest: req.nest === null ? null : req.nest.open() };
   if (curBoundary !== null) curBoundary.pending++;
   else req.pendingRoot++;
   req.pendingAll++;
@@ -2298,6 +2299,7 @@ function runTask(r, task) {
   pendingThenState = task.ts;
   pendingThenNode = task.node;
   curNode = task.node;
+  if (task.nest) r.nest.resume(task.nest);
   try {
     renderDestructive(task.node);
     if (lastText && seg.embedded) out += "<!-- -->";
