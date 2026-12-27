@@ -218,3 +218,49 @@ On SQLite the copy is opened with the app's own driver, and nothing driver-neutr
 - An acknowledgment is a `--` line directly above its statement: no blank line, no other comment, no block comment between or around; and its reason holds at least three letters.
 - A stale `<file>.partial` is named for what it is, with what to do.
 - A backup's "not compared" list now names domains, rules, aggregates, operators, casts, collations, partition bounds, generated expressions, identity and the row-security flag of a table. None of them is compared yet.
+
+## After the third review: what stands behind a gate on each engine
+
+The third review (27/12) found the Postgres line whole - no text that is one command to the server and another to the reader - and the SQLite line broken a third time, by a third byte (a vertical tab after a space: white space to SQLite, a letter to the reader), again through a trigger's `END`. Its judgment was that a reader alone cannot carry a gate, and that SQLite's gate is advisory unless something stands behind it that does not read the text. This section is what was built for that, and what was not.
+
+### The effect check (SQLite)
+
+Postgres gives a refusal for free: it will not prepare two commands. SQLite gives none, and no driver adds one. What SQLite does give, inside the transaction the runner already holds, is the effect: `sqlite_master` before and after a statement, and `total_changes()`, which counts every row changed on the connection. So under a gate the file is sent as the reader's statements, one `Exec` each, and each statement's effect is held against its kind, which is read from its first words - the part of a statement on which a reader and an engine that disagree about its end still agree.
+
+| first words | may | may not |
+|---|---|---|
+| `INSERT`, `UPDATE`, `DELETE`, `REPLACE`, `WITH` | change rows | change the schema in any way |
+| `CREATE ..` | add objects (a virtual table: also rows of its own tables) | take away or alter an object, change a row |
+| `DROP TABLE x`, `DROP VIEW x` | take away `x`, the indexes and triggers on it, a virtual table's own tables | take away anything else, alter or add an object, change a row |
+| `DROP INDEX x`, `DROP TRIGGER x` | take away one object of that kind | anything else |
+| `ALTER TABLE x RENAME TO y` | replace one table by one table, and its `sqlite_autoindex_*`; rewrite what refers to it | take away or add anything else, change a row |
+| `ALTER TABLE x ADD ..` | add to the text of one table | take text out of it, alter another table, change a row |
+| other `ALTER TABLE` | alter one table (a renamed column: also its indexes, triggers, views) | take away or add an object, change a row |
+| anything else | add `sqlite_*` tables (`ANALYZE`) | take away, alter or add an object, change a row |
+
+Facts it rests on, observed on SQLite 3.54.1 through modernc 1.64 and read at sqlite.org: `total_changes()` "returns the number of row changes caused by INSERT, UPDATE or DELETE statements since the current database connection was opened", triggers' and foreign key actions' included (c3ref/total_changes.html); `CREATE TABLE .. AS SELECT`, `DROP TABLE`, `ALTER TABLE` (add, drop and rename a column, rename a table), `CREATE INDEX`, `ANALYZE` and `REINDEX` leave it unchanged (observed, each one); the runner has foreign keys off for the run, so a `DROP TABLE` deletes no child rows.
+
+The proof is the one Postgres has: with the build tag `borgo_old_reader` the reader is taken back - on SQLite to a state in which the holes of all three reviews are open at once - and the texts of M1 (note 33), N4 (note 39) and R2 (note 42) are given to `Up` under a gate on all four classes with the acknowledgments their first statement asks for. The gate passes each; the effect check refuses each with `ErrEffect`, and every table is as it was.
+
+What it is not: a second reader. It does not see rows changed by a statement hidden inside another statement that writes rows, nor a hidden statement with no effect, nor a second object of the same kind behind a `DROP` or a `DROP COLUMN` on the same table, nor a trigger's doing, nor another database. For a file outside a transaction it can only stop: nothing rolls back. It runs only under a gate; without one the file is sent whole, as on 1.x, and nothing regresses for an app that asked for nothing.
+
+Rejected: sending SQLite files a statement at a time always (a reader's mistake in the other direction - one statement cut in two - would then fail a file that 1.x applied, for apps that asked for no gate); counting rows per table before and after (a scan of every table for every statement); the driver's authorizer or update hook, which would see each change as it happens (not reachable through `database/sql`); refusing `-- outside a transaction` files under a gate (they are how `VACUUM` is run, and the check still stops them at the first statement that reaches past its kind).
+
+### The reader, again
+
+- A control byte outside quotes and comments (below 0x20 other than tab, LF, CR, FF; 0x7F) is read as white space and is `unknown/byte` on both engines, not acknowledgeable. No list of the places where an engine takes one for white space is kept.
+- A variable outside quotes is `unknown/bind-variable`, not acknowledgeable: SQLite's `?`, `?NNN`, `:a`, `@a`, `#a`, `$a` with `::` and a `(..)` suffix "containing any text without whitespace" (lang_expr.html, parameters), cut as tokenize.c cuts them; Postgres's `$n` outside a function or procedure definition and `PREPARE`. The brief was to refuse `$1` on Postgres at read: not done, because `RETURN $1`, `BEGIN ATOMIC select $1 + $2` and `PREPARE p AS .. $1` are legal migrations that 1.x applied and that the server prepares (the regression table holds them). Elsewhere `database/sql` itself refuses to run a prepared statement that wants an argument it was not given.
+- `WHEN (..)BEGIN` opens a trigger's body.
+- A file that ends inside `/*` and, on Postgres, `COPY .. FROM STDIN` are refused at read (E9081, E9080).
+
+### One connection
+
+`Up` holds one connection for its run. The gate's questions to the catalog went to the pool with a context of their own, and on a pool of one connection waited for the connection `Up` held, for good. They are asked on that connection now, with `Up`'s context; the Postgres backup reads its sequences on the connection that holds the snapshot. Every entry point is tested on a pool of one, both engines.
+
+### The database's own code
+
+Said in the docs as it is: the gate reads the migration and not the triggers, rules, defaults, domains, operators, casts and views the database already has. Built: `check`, with a database, names the triggers and rules on the tables a pending file writes to. As a note, not a finding: a trigger's body is not read, so a finding could only ever be `unknown`, and the `updated_at` trigger would make every later write to its table stop a gate. The count of such stops on the noise sets was not taken.
+
+### The trial
+
+`passed, with gaps` (`TrialGaps`) when every sequence that moved belongs to a column (`pg_depend`, `a` or `i`), moved forward, and the file that moved it has no `unknown` finding; `unknown` otherwise. Every outcome of a Postgres trial says that it ran on the live database and that sequence values are not given back. `ALTER COLUMN .. TYPE .. USING` is `blocking` and `unknown` under a rule of its own, `alter-type-using`. Postgres's refusal of two commands is recognised by SQLSTATE 42601 with the routine `exec_parse_message`, read from the driver's error by field name, and by the English text where a driver gives only text; no server with another `lc_messages` was at hand to run it against.
