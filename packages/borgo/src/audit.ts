@@ -1722,7 +1722,11 @@ function secretChecks(env: AuditEnv, all: Source[], notChecked: NotChecked[]): F
     // a backslash is a separator on Windows only: elsewhere it is a character of a name
     const path = process.platform === "win32" ? raw.replaceAll("\\", "/") : raw;
     const shown = safe(path);
-    const reason = secretFileReason(path);
+    const byName = secretFileReason(path);
+    // a key file by its name whose every block is a public key or a certificate is not one: its header is read.
+    // One cut at the size read could hold a private block further down, and keeps its name's verdict
+    const keyBytes = byName !== null && /by its extension/.test(byName) && !env.isLink?.(path, true) ? env.readBytes(path, SNIFFED, "head") : null;
+    const reason = keyBytes !== null && keyBytes.length < SNIFFED && pemIsPublicOnly(keyBytes) ? null : byName;
     if (there) {
       // lower certainty: the file is here, and whether it is in the history is not known
       if (reason === "an environment file") {
@@ -2466,14 +2470,17 @@ export const AUDIT_USAGE = `borgo audit [--json] [--deps] [--fail-on high|medium
   no connection unless it is given --deps:
   ${DEPS_NOTICE}.
 
-  A folder you do not trust - borgo audit <path>, for any path that is not
-  the folder you are in or one above it: the folder is read as text. No
-  program is started (no git: the files that are there are read in place of
-  the tracked ones; no tool of --deps), no file is opened outside it, and its
+  A folder you do not trust - borgo audit <path>, for any path that is not,
+  by its exact text, the folder you are in or one above it: the folder is
+  read as text. No program is started (no git: every file that is there is
+  read in place of the tracked ones, and whatever of the folder is not read
+  - but node_modules, a history, a picture or a program - fails the run; no
+  tool of --deps), no file is opened outside it, and its
   own ${"borgo-audit.json"} is not applied. A link on the typed path is
   refused, exit 2: audit the folder it points to by its own path. Started in
-  a folder above the audited one that holds a bunfig.toml, a .env or a
-  package.json, bun has loaded that folder's configuration: the run says so
+  a folder that holds a bunfig.toml, a .env or a package.json - above the
+  audited one, beside it, anywhere - bun has loaded that folder's
+  configuration: the run says so
   and exits 1, unless --trust-cwd says the folder you started in is yours.
 
   --env <file> is read from the folder the command was started in.

@@ -494,7 +494,7 @@ describe("a second pair, held out: the fourth review's thirty lines and its hund
 
   // The loop of the tracked files does not yet ask pemIsPublicOnly: once it does, this passes as written -
   // take the word "failing" away then
-  test.failing("a file named .pem that holds only a public key is no finding", async () => {
+  test("a file named .pem that holds only a public key is no finding", async () => {
     const r = await audit(Object.fromEntries(ordinary.filter(([file]) => file.endsWith(".pem"))));
     expect(secrets(r).map((f) => f.id)).toEqual([]);
   });
