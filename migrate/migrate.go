@@ -309,7 +309,8 @@ func read(dialect Dialect, name string, number uint64, raw []byte) (file, error)
 			return f, fmt.Errorf("%w: %s holds %q beside statements that need a transaction - move it to a file of its own, or begin the file with %q and write it to survive a second run", ErrConcurrently, name, first, Outside)
 		}
 	}
-	if f.outside {
+	// postgres is sent the statements the reader read, one at a time (send)
+	if f.outside || dialect == Postgres {
 		f.statements = statements
 	}
 	return f, nil
@@ -577,7 +578,7 @@ func (m *Migrator) runInTransaction(ctx context.Context, conn *sql.Conn, layout 
 		return fmt.Errorf("migrate: %s: %w", f.name, err)
 	}
 	defer tx.Rollback()
-	if err := send(ctx, tx, f); err != nil {
+	if err := send(ctx, tx, f, m.Dialect); err != nil {
 		return fmt.Errorf("migrate: %s: %w", f.name, err)
 	}
 	if err := m.record(ctx, tx, layout, f); err != nil {
@@ -595,44 +596,147 @@ func (m *Migrator) runInTransaction(ctx context.Context, conn *sql.Conn, layout 
 // that - it begins by dropping what a failed run may have left: an index
 // CONCURRENTLY that failed stays behind, invalid
 func (m *Migrator) runOutside(ctx context.Context, conn *sql.Conn, layout layout, f file) error {
+	if m.Dialect == Postgres {
+		// the strings are read as the reader read them (see send), for this
+		// file and no longer: the session goes back to the pool
+		if _, err := conn.ExecContext(ctx, `set standard_conforming_strings = on`); err != nil {
+			return fmt.Errorf("migrate: %s: %w", f.name, err)
+		}
+		defer conn.ExecContext(context.Background(), `reset standard_conforming_strings`)
+	}
 	for _, s := range f.statements {
 		var err error
-		if f.source != "" {
+		if f.source != "" || m.Dialect == Postgres {
 			err = sendOne(ctx, conn, s.text)
 		} else {
 			_, err = conn.ExecContext(ctx, s.text)
 		}
 		if err != nil {
+			if isSeveral(err) {
+				return fmt.Errorf("migrate: %s, outside a transaction: %w", f.name, several(f, s))
+			}
 			return fmt.Errorf("migrate: %s, outside a transaction, at %q: %w", f.name, shorten(s.text), err)
+		}
+		if m.Dialect == Postgres && settles(s) {
+			if _, err := conn.ExecContext(ctx, `set standard_conforming_strings = on`); err != nil {
+				return fmt.Errorf("migrate: %s: %w", f.name, err)
+			}
 		}
 	}
 	return m.record(ctx, conn, layout, f)
 }
 
-// send runs a file in the transaction its caller holds. The app's own file
-// is sent whole, as it is written. A package's is sent as the statements the
-// check read (owned), one at a time: sent whole, the statements that ran were
-// the ones the database's reader found in the text, and wherever the two
-// readers parted - a quote or a comment one of them ended sooner - a
-// statement nobody had checked ran.
-func send(ctx context.Context, ex querier, f file) error {
-	if f.source == "" {
+// ErrSeveral is postgres finding more than one command in what the reader
+// read as one statement. Nothing of that statement ran.
+var ErrSeveral = errors.New("migrate: the database reads more than one command where borgo read one statement")
+
+// send runs a file in the transaction its caller holds.
+//
+// On Postgres every file is sent as the statements the reader read, one at a
+// time and each prepared first: postgres refuses to prepare a text that holds
+// two commands ("cannot insert multiple commands into a prepared statement"),
+// so wherever the reader and the database part on where a statement ends - a
+// quote, a comment or a body one of them ends sooner - the database refuses
+// the text instead of running a statement nobody read. Sent whole, as 1.x
+// sent the app's own files, the statements that ran were the ones the
+// database's reader found. The refusal is the database's: it holds whether or
+// not the reader is right.
+//
+// And the strings are read as the reader reads them: the runner turns
+// standard_conforming_strings on for the file, again after a statement that
+// may have set it, and looks before the file is recorded.
+//
+// On SQLite the app's own file is sent whole, as it always was: no driver
+// refuses a second statement in a text - one runs them all, another stops
+// after the first and says nothing - so there the reader's cut is the only
+// barrier, and sending by it would add none. A package's file is sent by the
+// statements its grammar checked.
+func send(ctx context.Context, ex querier, f file, d Dialect) error {
+	return sendWithin(ctx, ex, f, d, 0)
+}
+
+// strict is how postgres reads a backslash in an ordinary string: as itself
+const strict = `set local standard_conforming_strings = on`
+
+// sendWithin is send with a limit on each statement, kept by this process:
+// when it passes, the context ends and the driver cancels the query, whatever
+// the session was told about its own timeouts
+func sendWithin(ctx context.Context, ex querier, f file, d Dialect, limit time.Duration) error {
+	if f.source == "" && d != Postgres {
 		_, err := ex.ExecContext(ctx, f.body)
 		return err
 	}
+	one := func(text string) error {
+		if limit <= 0 {
+			return sendOne(ctx, ex, text)
+		}
+		within, cancel := context.WithTimeout(ctx, limit)
+		defer cancel()
+		err := sendOne(within, ex, text)
+		if err != nil && within.Err() != nil && ctx.Err() == nil {
+			return fmt.Errorf("it ran for longer than the limit of %s and was cancelled: %w", limit, err)
+		}
+		return err
+	}
+	if d == Postgres {
+		if _, err := ex.ExecContext(ctx, strict); err != nil {
+			return err
+		}
+	}
 	for _, s := range f.statements {
-		if err := sendOne(ctx, ex, s.text); err != nil {
+		if err := one(s.text); err != nil {
+			if isSeveral(err) {
+				return several(f, s)
+			}
 			return fmt.Errorf("at %q: %w", shorten(s.text), err)
+		}
+		if d == Postgres && settles(s) {
+			if _, err := ex.ExecContext(ctx, strict); err != nil {
+				return err
+			}
+		}
+	}
+	if d == Postgres {
+		var is string
+		if err := ex.QueryRowContext(ctx, `show standard_conforming_strings`).Scan(&is); err != nil {
+			return err
+		}
+		if is != "on" {
+			return fmt.Errorf("the file left standard_conforming_strings %s: the statements after that were read by the database as the reader did not read them", is)
 		}
 	}
 	return nil
 }
 
-// sendOne runs one statement of a package's file, prepared first: postgres
-// refuses to prepare a text that holds two commands, so a text the check
-// read as one statement and the database reads as two is an error there,
-// not a second statement. (A sqlite driver may stop at the first statement
-// or run them all; there the reader's own cut is the whole of the barrier.)
+// settles says whether a statement may have changed a setting of the session:
+// it sets or resets one, runs code the reader does not read, or calls a
+// function that is not on the reader's list
+func settles(s statement) bool {
+	switch s.words[0] {
+	case "SET", "RESET", "DISCARD", "DO", "CALL", "SELECT", "LOAD", "EXECUTE":
+		return true
+	}
+	return unlisted(cut(s.words), Postgres, nil) != ""
+}
+
+func isSeveral(err error) bool {
+	return strings.Contains(err.Error(), "multiple commands into a prepared statement")
+}
+
+// several is ErrSeveral for the statement s of f
+func several(f file, s statement) error {
+	line := 1
+	if at := strings.Index(f.body, s.text); at >= 0 {
+		line += strings.Count(f.body[:at], "\n")
+	}
+	return fmt.Errorf("%w: %s, at the statement that begins on line %d (%q). It was not run. borgo sends a migration to postgres one statement at a time, and postgres found a second command in this one: the two read the text differently, most likely at a quote, a comment or a function body on or after that line. Write it so that both read it alike - a string closed on the line it opens on, one statement per semicolon - and report the text to borgo, whose reader is wrong here [BORGO_E9079]", ErrSeveral, f.name, line, shorten(s.text))
+}
+
+// sendOne runs one statement, prepared first: postgres refuses to prepare a
+// text that holds two commands, so a text the reader read as one statement
+// and the database reads as two is an error there, not a second statement. (A
+// sqlite driver may stop at the first statement or run them all; there the
+// reader's own cut is the whole of the barrier.)
 func sendOne(ctx context.Context, ex querier, text string) error {
 	stmt, err := ex.PrepareContext(ctx, text)
 	if err != nil {
@@ -765,7 +869,7 @@ func (m *Migrator) upSQLite(ctx context.Context, conn *sql.Conn, files []file) (
 					}
 					return nil
 				}
-				if err := send(ctx, conn, f); err != nil {
+				if err := send(ctx, conn, f, m.Dialect); err != nil {
 					return fmt.Errorf("migrate: %s: %w", f.name, err)
 				}
 				if keys == 1 {

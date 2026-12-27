@@ -42,6 +42,9 @@ const (
 	TrialPassed   = "passed"
 	TrialFailed   = "failed"
 	TrialNotTried = "not tried"
+	// the files applied, and something the rollback does not undo was seen
+	// to change
+	TrialUnknown = "unknown"
 )
 
 // the size above which a sqlite database is not copied for a trial unasked
@@ -67,6 +70,10 @@ type CheckReport struct {
 	// what Up would refuse, and what is out of order
 	Problems []Problem `json:"problems"`
 	Trial    Trial     `json:"trial"`
+	// whether the functions the files call were looked up in the database:
+	// "checked", or why not. Unchecked, a keyword or a listed name that the
+	// database gives to a function of the app's is read as the engine's
+	Functions string `json:"functions"`
 	// the classes a gate named that were found unacknowledged; the command
 	// fills it
 	Failed []string `json:"failed"`
@@ -100,6 +107,9 @@ type Trial struct {
 	State  string `json:"state"`
 	Reason string `json:"reason"`
 	Failed string `json:"failed,omitempty"`
+	// postgres: the sequences the trial moved, which the rollback did not
+	// move back
+	Moved []string `json:"moved,omitempty"`
 }
 
 // Refused says whether the report holds something Up would refuse.
@@ -205,9 +215,18 @@ func (m *Migrator) Check(ctx context.Context, opts CheckOptions) (CheckReport, e
 		}
 	}
 	links := symlinks(m.FS)
-	loose := !opts.Offline && m.loose(ctx)
+	k := &known{}
+	report.Functions = "not checked against the database: no database was read"
+	if !opts.Offline {
+		var why error
+		if k, why = m.known(ctx); why != nil {
+			report.Functions = "not checked against the database: " + why.Error()
+		} else {
+			report.Functions = "checked"
+		}
+	}
 	for _, f := range pending {
-		c := Checked{Name: f.name, Outside: f.outside, Package: f.source, Review: review(f, m.Dialect, links, loose)}
+		c := Checked{Name: f.name, Outside: f.outside, Package: f.source, Review: review(f, m.Dialect, links, k)}
 		if c.Ignored == nil {
 			c.Ignored = []Ignored{}
 		}
@@ -398,12 +417,125 @@ func (m *Migrator) tryPostgres(ctx context.Context, pending []file) Trial {
 	if _, err := tx.ExecContext(ctx, fmt.Sprintf(`set local lock_timeout = '3s'; set local statement_timeout = '%dms'`, limit.Milliseconds())); err != nil {
 		return Trial{State: TrialNotTried, Reason: err.Error()}
 	}
-	for _, f := range pending {
-		if err := send(ctx, tx, f); err != nil {
-			return Trial{State: TrialFailed, Failed: f.name, Reason: fmt.Sprintf("migrate: %s: %v", f.name, err)}
+	// a process that is killed leaves its statement running: the server
+	// looks for the client every second where it can (14 and later)
+	var has int
+	if tx.QueryRowContext(ctx, `select count(*) from pg_settings where name = 'client_connection_check_interval'`).Scan(&has) == nil && has == 1 {
+		if _, err := tx.ExecContext(ctx, `set local client_connection_check_interval = '1s'`); err != nil {
+			return Trial{State: TrialNotTried, Reason: err.Error()}
 		}
 	}
-	return Trial{State: TrialPassed, Reason: fmt.Sprintf("%d applied in a transaction that was rolled back, on a session that was then ended. Not undone: a sequence an INSERT advanced stays advanced, and what a function did outside the database - a file written, another server called - stays done", len(pending))}
+	// The two timeouts are the session's, and a file can lift them - reset
+	// all, set_config in a block the reader does not read. The limit that
+	// holds is kept here: each statement runs under a deadline of this
+	// process, a little past the server's own so that the server's message
+	// is the one shown while its timeout stands
+	before := sequences(ctx, tx)
+	var moved []string
+	unread := false
+	for _, f := range pending {
+		if err := sendWithin(ctx, tx, f, Postgres, limit+limit/4+time.Second); err != nil {
+			return Trial{State: TrialFailed, Failed: f.name, Reason: fmt.Sprintf("migrate: %s: %v", f.name, err)}
+		}
+		// setval and nextval are not undone by a rollback
+		// (functions-sequence), and a file reaches them in ways the reader
+		// does not read. They are not written back: the app may have moved
+		// the sequence on meanwhile
+		after := sequences(ctx, tx)
+		unread = unread || after == nil
+		var here []string
+		for name, was := range before {
+			if is, ok := after[name]; ok && is != was {
+				here = append(here, fmt.Sprintf("%s moved %s from %s to %s", f.name, name, was, is))
+			}
+		}
+		sort.Strings(here)
+		moved = append(moved, here...)
+		if after != nil {
+			before = after
+		}
+	}
+	undone := "Not undone: what a function did outside the database - a file written, another server called - stays done"
+	switch {
+	case len(moved) > 0:
+		return Trial{State: TrialUnknown, Moved: moved, Reason: fmt.Sprintf("%d applied in a transaction that was rolled back, on a session that was then ended - and a sequence moved, which no rollback moves back: %s. It stays where it is now, and was not set back, since the app may have used it meanwhile: an INSERT into a serial column does this and is harmless, a setval is not. %s", len(pending), strings.Join(moved, "; "), undone)}
+	case unread:
+		return Trial{State: TrialUnknown, Reason: fmt.Sprintf("%d applied in a transaction that was rolled back, and the sequences could not be read afterwards: whether one moved is not known. %s", len(pending), undone)}
+	}
+	return Trial{State: TrialPassed, Reason: fmt.Sprintf("%d applied in a transaction that was rolled back, on a session that was then ended. No sequence moved. %s", len(pending), undone)}
+}
+
+// sequences is every sequence the session sees and where it stands, or nil
+// where they could not be read
+func sequences(ctx context.Context, ex querier) map[string]string {
+	rows, err := ex.QueryContext(ctx, `select schemaname || '.' || sequencename, coalesce(last_value::text, 'unused') from pg_sequences`)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	out := map[string]string{}
+	for rows.Next() {
+		var name, value string
+		if rows.Scan(&name, &value) != nil {
+			return nil
+		}
+		out[name] = value
+	}
+	return out
+}
+
+// known asks the database which function names are not the engine's own
+// alone. Postgres: every function outside pg_catalog, whatever its schema -
+// the search_path of the session that will call it is not this one's. SQLite:
+// the functions the connection has that are not built in (PRAGMA
+// function_list, sqlite.org/pragma.html: 3.30 and later), which are the ones
+// the app or the driver registered.
+func (m *Migrator) known(ctx context.Context) (*known, error) {
+	k := &known{own: map[string]bool{}}
+	if m.DB == nil {
+		return k, errors.New("no database")
+	}
+	query := `select p.proname from pg_catalog.pg_proc p join pg_catalog.pg_namespace n on n.oid = p.pronamespace where n.nspname <> 'pg_catalog'`
+	if m.Dialect == SQLite {
+		query = `select name from pragma_function_list where builtin = 0`
+	}
+	rows, err := m.DB.QueryContext(ctx, query)
+	if err != nil {
+		return k, fmt.Errorf("the database did not list its functions (%v)", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return k, fmt.Errorf("the database did not list its functions (%v)", err)
+		}
+		k.own[strings.Join(fields(name, false), " ")] = true
+	}
+	if err := rows.Err(); err != nil {
+		return k, fmt.Errorf("the database did not list its functions (%v)", err)
+	}
+	if m.Dialect == Postgres {
+		k.enums, k.domains = map[string]bool{}, map[string]bool{}
+		types, err := m.DB.QueryContext(ctx, `select typname, typtype::text from pg_catalog.pg_type where typtype in ('e', 'd')`)
+		if err != nil {
+			return k, fmt.Errorf("the database did not list its types (%v)", err)
+		}
+		defer types.Close()
+		for types.Next() {
+			var name, kind string
+			if err := types.Scan(&name, &kind); err != nil {
+				return k, fmt.Errorf("the database did not list its types (%v)", err)
+			}
+			name = strings.Join(fields(name, false), " ")
+			if kind == "e" {
+				k.enums[name] = true
+			} else {
+				k.domains[name] = true
+			}
+		}
+	}
+	k.asked = true
+	return k, nil
 }
 
 // reaches is why the pending files are not tried, or "": a trial runs them,
@@ -428,6 +560,11 @@ func reaches(pending []file, d Dialect) string {
 					return f.name + " reaches outside the database: VACUUM INTO writes a copy where the file says"
 				}
 			}
+			// "load_extension"(..): a quoted name before a parenthesis may be
+			// any function
+			if d == SQLite && unlisted(tok, d, nil) == "a quoted name" {
+				return f.name + " calls a function by a quoted name, which may be one that reaches outside the database"
+			}
 			for i, t := range tok {
 				name := lastWord(t)
 				if at(tok, i+1) != "(" && d == SQLite {
@@ -449,25 +586,11 @@ func reaches(pending []file, d Dialect) string {
 	return ""
 }
 
-// loose says whether the server reads a backslash in an ordinary string as an
-// escape (standard_conforming_strings = off, sql-syntax-lexical): the reader
-// does not, and the two then part on where such a string ends
-func (m *Migrator) loose(ctx context.Context) bool {
-	if m.Dialect != Postgres || m.DB == nil {
-		return false
-	}
-	var is string
-	return m.DB.QueryRowContext(ctx, `show standard_conforming_strings`).Scan(&is) == nil && is == "off"
-}
-
 // review is Classify of a file, and whether the file is one at all: a
 // symbolic link is whatever it points at when the app is built, and no line
 // in what it points at acknowledges that
-func review(f file, dialect Dialect, links map[string]bool, loose bool) Review {
-	r := Classify([]byte(f.body), dialect)
-	if loose && strings.Contains(f.body, `\`) {
-		r.Findings = append([]Finding{{Class: Unknown, Rule: "backslash", Line: 1 + strings.Count(f.body[:strings.Index(f.body, `\`)], "\n"), Why: "this database has standard_conforming_strings off, and reads a backslash in an ordinary string as an escape: where a string of this file ends is not what the reader read. No comment acknowledges this one: write the string as E'...' or without the backslash, or turn the setting on"}}, r.Findings...)
-	}
+func review(f file, dialect Dialect, links map[string]bool, k *known) Review {
+	r := classify([]byte(f.body), dialect, k)
 	if f.source == "" && links[f.name] {
 		r.Findings = append([]Finding{{Class: Unknown, Rule: "symlink", Line: 1, Why: "the file is a symbolic link: what runs is whatever it points at when the app is built. No comment acknowledges this one: make it a file"}}, r.Findings...)
 	}
@@ -479,7 +602,10 @@ func (m *Migrator) gate(files []file, applied map[string]record) error {
 	if len(m.Gate) == 0 {
 		return nil
 	}
-	return gated(m.Gate, m.Dialect, files, applied, symlinks(m.FS), m.loose(context.Background()))
+	// the functions the database has: without them a name the app gave to a
+	// function of its own is read as a keyword or as the engine's
+	k, _ := m.known(context.Background())
+	return gated(m.Gate, m.Dialect, files, applied, symlinks(m.FS), k)
 }
 
 // judged is the classes a gate stops on: its own, and - for a gate on what a
@@ -498,7 +624,11 @@ func judged(gate []Class) []Class {
 	return out
 }
 
-func gated(gate []Class, dialect Dialect, files []file, applied map[string]record, links map[string]bool, loose ...bool) error {
+func gated(gate []Class, dialect Dialect, files []file, applied map[string]record, links map[string]bool, more ...*known) error {
+	k := &known{}
+	if len(more) > 0 && more[0] != nil {
+		k = more[0]
+	}
 	if len(gate) == 0 {
 		return nil
 	}
@@ -511,7 +641,7 @@ func gated(gate []Class, dialect Dialect, files []file, applied map[string]recor
 		if f.source != "" {
 			continue
 		}
-		review := review(f, dialect, links, len(loose) > 0 && loose[0])
+		review := review(f, dialect, links, k)
 		for _, class := range judged(gate) {
 			for _, found := range review.Findings {
 				if found.Class != class || found.Acknowledged != "" {
@@ -520,7 +650,7 @@ func gated(gate []Class, dialect Dialect, files []file, applied map[string]recor
 				switch {
 				case found.Rule == "symlink":
 					said = append(said, fmt.Sprintf("%s is a symbolic link", f.name))
-				case found.Rule == "backslash" || found.Rule == "nul":
+				case found.Rule == "byte" || found.Rule == "nul":
 					said = append(said, fmt.Sprintf("%s, line %d: %s", f.name, found.Line, found.Why))
 				case class == Unknown:
 					said = append(said, fmt.Sprintf("%s, line %d, could not be read, so the gate did not judge it (%s)", f.name, found.Line, found.Statement))

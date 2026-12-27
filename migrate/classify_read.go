@@ -1,6 +1,9 @@
 package migrate
 
-import "strings"
+import (
+	"strings"
+	"unicode"
+)
 
 // What Classify reads in every statement, whatever its first word: the
 // functions it calls, a DELETE or an UPDATE it holds, and the acknowledgment
@@ -27,16 +30,26 @@ const lit = "'"
 // and timeofday, which xfunc-volatility names as functions whose value changes. setval is not
 // here: it sets one.
 //
+// And functions-string's split_part, left, right, lpad, rpad, ltrim, rtrim,
+// strpos, initcap, substr and starts_with, functions-formatting's to_char and
+// functions-datetime's date_trunc and date_part: every one of them is marked
+// immutable or stable in pg_proc on 18.7, and such a function cannot modify
+// the database (xfunc-volatility).
+//
 // A name is looked up in pg_catalog first unless the search_path says
 // otherwise, and a function of the app's with one of these names and other
 // argument types is the app's: the reader reads the name.
-var listedPostgres = words("LOWER UPPER LENGTH CHAR_LENGTH REPLACE TRIM BTRIM SUBSTRING CONCAT MD5 ABS FLOOR CEIL ROUND RANDOM COALESCE NULLIF GREATEST LEAST COUNT MAX MIN SUM AVG NOW TRANSACTION_TIMESTAMP STATEMENT_TIMESTAMP CLOCK_TIMESTAMP GEN_RANDOM_UUID UUIDV4 UUIDV7 CURRENT_SETTING NEXTVAL CURRVAL TIMEOFDAY")
+var listedPostgres = words("LOWER UPPER LENGTH CHAR_LENGTH REPLACE TRIM BTRIM SUBSTRING CONCAT MD5 ABS FLOOR CEIL ROUND RANDOM COALESCE NULLIF GREATEST LEAST COUNT MAX MIN SUM AVG NOW TRANSACTION_TIMESTAMP STATEMENT_TIMESTAMP CLOCK_TIMESTAMP GEN_RANDOM_UUID UUIDV4 UUIDV7 CURRENT_SETTING NEXTVAL CURRVAL TIMEOFDAY SPLIT_PART LEFT RIGHT LPAD RPAD LTRIM RTRIM STRPOS INITCAP SUBSTR STARTS_WITH TO_CHAR DATE_TRUNC DATE_PART")
 
 // SQLite: lang_corefunc (abs, coalesce, ifnull, length, lower, upper, nullif,
 // replace, round, substr, trim, random, and max and min of several
 // arguments), lang_aggfunc (count, max, min, sum, avg, total, group_concat).
+// And lang_corefunc's instr, printf, format, hex, quote and typeof, and the
+// seven of lang_datefunc - date, time, datetime, julianday, unixepoch,
+// strftime, timediff - each described as returning a value from its
+// arguments or from the current time, and nothing else.
 // load_extension is on the first page too, and is not here
-var listedSQLite = words("ABS COALESCE IFNULL LENGTH LOWER UPPER NULLIF REPLACE ROUND SUBSTR TRIM RANDOM MAX MIN COUNT SUM AVG TOTAL GROUP_CONCAT")
+var listedSQLite = words("ABS COALESCE IFNULL LENGTH LOWER UPPER NULLIF REPLACE ROUND SUBSTR TRIM RANDOM MAX MIN COUNT SUM AVG TOTAL GROUP_CONCAT INSTR PRINTF FORMAT HEX QUOTE TYPEOF DATE TIME DATETIME JULIANDAY UNIXEPOCH STRFTIME TIMEDIFF")
 
 // the words that stand before a parenthesis and call nothing: keywords, and
 // the types written with a length
@@ -64,7 +77,10 @@ func lastWord(t string) string {
 // or "". A name before a parenthesis is a call unless it is a keyword, a type
 // or the table a statement names there: CREATE TABLE t (, INSERT INTO t (,
 // REFERENCES t (, and in an index ON t ( and USING method (
-func unlisted(tok []string, d Dialect) string {
+func unlisted(tok []string, d Dialect, k *known) string {
+	if k == nil {
+		k = &known{}
+	}
 	listed := listedSQLite
 	if d == Postgres {
 		listed = listedPostgres
@@ -107,6 +123,12 @@ func unlisted(tok []string, d Dialect) string {
 				return name
 			}
 		}
+		// a name the database, or a file read before, says is not the
+		// engine's alone: a keyword or a listed function to the reader, the
+		// app's own function to the engine (hash(), list(), length(int))
+		if k.own[name] || (k.any && (notCalls[name] || listed[name])) {
+			return strings.ToLower(name)
+		}
 		if d == Postgres {
 			name = strings.TrimPrefix(name, "PG_CATALOG.")
 		}
@@ -121,7 +143,7 @@ func unlisted(tok []string, d Dialect) string {
 // everywhere is what a statement holds besides what its first words say: a
 // DELETE or an UPDATE inside it, and a function the reader has not read. had
 // is what the statement's own rule found
-func everywhere(tok []string, d Dialect, had []finding) []finding {
+func everywhere(tok []string, d Dialect, had []finding, k *known) []finding {
 	var found []finding
 	first, second := at(tok, 0), at(tok, 1)
 	if second == "OR" && at(tok, 2) == "REPLACE" {
@@ -159,8 +181,8 @@ func everywhere(tok []string, d Dialect, had []finding) []finding {
 	if defines {
 		return found
 	}
-	if name := unlisted(tok, d); name != "" {
-		found = append(found, finding{Unknown, "calls-function", "the statement calls " + name + ", a function that was not read: what it does is not known. The functions the reader takes as computing a value and no more are a closed list of the engine's own"})
+	if name := unlisted(tok, d, k); name != "" {
+		found = append(found, finding{Unknown, "calls-function", "the statement calls " + name + ", a function that was not read: what it does is not known. The functions the reader takes as computing a value and no more are a closed list of the engine's own, and a name the database or an earlier migration gives to a function of the app's is not one of them"})
 	}
 	return found
 }
@@ -211,6 +233,29 @@ func where(cond []string, d Dialect) int {
 		return unread
 	}
 	lex := lexemes(cond)
+	// a OR b where one side is the same for every row: true or a = 0, 1 or
+	// a = 0. Whether that side is true is not decided, and it is taken as true
+	depth, from := 0, 0
+	var sides [][]string
+	for i, w := range lex {
+		switch {
+		case w == "(":
+			depth++
+		case w == ")":
+			depth--
+		case w == "OR" && depth == 0:
+			sides = append(sides, lex[from:i])
+			from = i + 1
+		}
+	}
+	if len(sides) > 0 {
+		sides = append(sides, lex[from:])
+		for _, side := range sides {
+			if len(side) > 0 && where(side, d) == filtersNothing {
+				return filtersNothing
+			}
+		}
+	}
 	columns := map[string]bool{}
 	quoted := false
 	for i, w := range lex {
@@ -223,6 +268,8 @@ func where(cond []string, d Dialect) int {
 		case w == lit || w == "(" || w == ")" || w == ",":
 		case w[0] >= 0x80:
 			columns[w] = true
+		// IS [NOT] DISTINCT FROM
+		case w == "FROM" && at(lex, i-1) == "DISTINCT":
 		case !identStart(w[0]):
 		case notColumns[w] || at(lex, i+1) == "(":
 		// the letter before a string's quote: E'..', B'..', X'..', N'..', U&'..'
@@ -253,11 +300,20 @@ func where(cond []string, d Dialect) int {
 			}
 		}
 		switch at(lex, i+1) {
-		case "=", "==", ">=", "<=":
-			if at(lex, i+2) == w {
+		case "=", "==", ">=", "<=", "=+", "==+", ">=+", "<=+":
+			// a = a, and a = +a
+			if at(lex, i+2) == w || (at(lex, i+2) == "+" && at(lex, i+3) == w) {
+				return filtersNothing
+			}
+		case "IN":
+			// a IN (a)
+			if at(lex, i+2) == "(" && at(lex, i+3) == w && at(lex, i+4) == ")" {
 				return filtersNothing
 			}
 		case "IS":
+			if strings.HasPrefix(strings.Join(lex[i+1:], " "), "IS NOT DISTINCT FROM "+w) {
+				return filtersNothing
+			}
 			// x IS NULL OR x IS NOT NULL, either way round
 			rest := strings.Join(lex[i+1:], " ")
 			if strings.HasPrefix(rest, "IS NOT NULL OR "+w+" IS NULL") || strings.HasPrefix(rest, "IS NULL OR "+w+" IS NOT NULL") {
@@ -268,14 +324,17 @@ func where(cond []string, d Dialect) int {
 	return filters
 }
 
-// pinned reads the comment lines directly above a statement - above is the
-// text between the statement before it and its first word - for the classes
-// the developer acknowledges: -- borgo: <class>, <reason>. Only lines that
-// begin with --, read upward from the statement to the first line that is
-// neither one of them nor blank: one in a block comment, in a string, or
-// beside the statement before, is text. The lines that read like one and are
-// none are returned with their place.
-func pinned(above string, first bool, line int) (map[Class]string, []Ignored) {
+// pinned reads the lines directly above a statement for the classes the
+// developer acknowledges: -- borgo: <class>, <reason>. Directly above is the
+// lines that end where the statement begins, each of them an acknowledgment:
+// a blank line ends them, and so does any other line - a comment that is not
+// one, a statement commented out. An acknowledgment that stood above a blank
+// line, or above a statement since commented out, once covered whatever came
+// next. One inside a block comment is text, like one in a string or beside
+// the statement before. The lines that read like one and are none are
+// returned with their place.
+func pinned(text string, from, begin int, nested bool, line int) (map[Class]string, []Ignored) {
+	above, first := text[from:begin], from == 0
 	acks := map[Class]string{}
 	var ignored []Ignored
 	lines := strings.Split(above, "\n")
@@ -283,27 +342,40 @@ func pinned(above string, first bool, line int) (map[Class]string, []Ignored) {
 	if strings.TrimSpace(lines[len(lines)-1]) != "" {
 		return acks, strays(lines, 0, len(lines), first, line)
 	}
+	// the lines that begin inside a block comment
+	inside := make([]bool, len(lines))
+	for i, n := 0, 0; i < len(above); i++ {
+		switch {
+		case above[i] == lineFeed:
+			n++
+		case above[i] == '-' && i+1 < len(above) && above[i+1] == '-':
+			for i+1 < len(above) && above[i+1] != lineFeed {
+				i++
+			}
+		case above[i] == '/' && i+1 < len(above) && above[i+1] == '*':
+			end := min(commentEnd(above, i, nested), len(above)-1)
+			for ; i < end; i++ {
+				if above[i] == lineFeed {
+					n++
+					inside[n] = true
+				}
+			}
+		}
+	}
 	top := len(lines) - 1
 	for top > 0 {
-		l := strings.TrimSpace(lines[top-1])
-		if l != "" && !strings.HasPrefix(l, "--") {
-			break
-		}
 		// the first piece is the rest of the line the statement before ends on
-		if top-1 == 0 && !first && l != "" {
+		if _, _, is := acknowledgment(lines[top-1]); !is || inside[top-1] || (top-1 == 0 && !first) {
 			break
 		}
 		top--
 	}
 	for i := top; i < len(lines)-1; i++ {
-		class, reason, is := acknowledgment(lines[i])
-		if !is {
-			continue
-		}
+		class, reason, _ := acknowledgment(lines[i])
 		at := line - (len(lines) - 1 - i)
 		switch {
 		case class == "":
-			ignored = append(ignored, Ignored{Line: at, Text: strings.TrimSpace(lines[i]), Why: "is written `-- borgo: <class>, <reason>`, with a class of destructive, blocking, incompatible or unknown, a comma and a reason"})
+			ignored = append(ignored, Ignored{Line: at, Text: strings.TrimSpace(lines[i]), Why: "is written `-- borgo: <class>, <reason>`, with a class of destructive, blocking, incompatible or unknown, a comma and a reason in words"})
 		default:
 			acks[class] = reason
 		}
@@ -317,7 +389,7 @@ func strays(lines []string, from, to int, first bool, line int) []Ignored {
 	var out []Ignored
 	for i := from; i < to && i < len(lines); i++ {
 		if _, _, is := acknowledgment(lines[i]); is {
-			out = append(out, Ignored{Line: line - (len(lines) - 1 - i), Text: strings.TrimSpace(lines[i]), Why: "is not directly above a statement: an acknowledgment covers the statement that begins on the next line"})
+			out = append(out, Ignored{Line: line - (len(lines) - 1 - i), Text: strings.TrimSpace(lines[i]), Why: "is not directly above a statement: an acknowledgment covers the statement that begins on the next line, with no blank line, no other comment and no block comment between or around them"})
 		}
 	}
 	return out
@@ -338,7 +410,14 @@ func acknowledgment(line string) (class Class, reason string, is bool) {
 	reason = strings.TrimSpace(reason)
 	switch c := Class(strings.ToLower(strings.TrimSpace(word))); c {
 	case Destructive, Blocking, Incompatible, Unknown:
-		if reason != "" {
+		// a reason is words: "." and "ok" say nothing to whoever reads it
+		letters := 0
+		for _, r := range reason {
+			if unicode.IsLetter(r) {
+				letters++
+			}
+		}
+		if letters >= 3 {
 			return c, reason, true
 		}
 	}

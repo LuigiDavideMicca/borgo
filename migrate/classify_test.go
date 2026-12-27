@@ -108,7 +108,7 @@ func TestClassifyReadsWhatAStatementDoes(t *testing.T) {
 		{`call archive()`, pg, "unknown"},
 		{`pragma writable_schema = on`, lite, "unknown"},
 		{`alter table a drop constraint a_check`, pg, "unknown"},
-		{`alter table a alter column n drop default`, pg, "unknown"},
+		{`alter table a alter column n drop default`, pg, "incompatible"},
 		{`alter table a set unlogged`, pg, "blocking"},
 		{`replace into a (id) values (1)`, lite, "unknown"},
 		{`insert or replace into a (id) values (1)`, lite, "unknown"},
@@ -119,7 +119,7 @@ func TestClassifyReadsWhatAStatementDoes(t *testing.T) {
 		{`vacuum`, lite, "unknown"},
 		{`truncate a`, lite, "unknown"},
 		{`frobnicate the database`, both, "unknown"},
-		{`create trigger t after insert on a begin delete from b; end`, lite, "incompatible"},
+		{`create trigger t after insert on a begin delete from b; end`, lite, "incompatible,unknown"},
 	} {
 		for _, d := range c.on {
 			if got := classes(c.sql, d); got != c.want {
@@ -146,7 +146,7 @@ func TestClassifyStepsOverCommentsStringsAndBodies(t *testing.T) {
 	}
 	// a body is not read: defining it runs nothing, and what calls it is
 	// not called safe
-	if got := classes("create function f() returns void language plpgsql as $body$ begin drop table a; end $body$;", Postgres); got != "" {
+	if got := classes("create function f() returns void language plpgsql as $body$ begin drop table a; end $body$;", Postgres); got != "unknown" {
 		t.Errorf("a function defined: %q", got)
 	}
 	if got := classes("create function f() returns void language plpgsql as $body$ begin drop table a; end $body$; insert into log select f();", Postgres); got != "unknown" {

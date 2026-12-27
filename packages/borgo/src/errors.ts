@@ -175,6 +175,7 @@ export const ERRORS: Record<string, ErrorEntry> = {
   BORGO_E9076: { where: "boot", meaning: "A migration of a package holds something that is not of the grammar of a package's migrations." },
   BORGO_E9077: { where: "boot", meaning: "The migrations a package hands over at run time are not the files the build read." },
   BORGO_E9078: { where: "boot", meaning: "A pending migration is of a class the app's gate refuses, and no line above the statement acknowledges it." },
+  BORGO_E9079: { where: "boot", meaning: "Postgres reads more than one command in what the migration runner read as one statement, and refused it." },
 };
 
 export const ERROR_DOCS = "errors.md";

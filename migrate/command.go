@@ -250,6 +250,9 @@ func (m *Migrator) checkCommand(ctx context.Context, args []string, out io.Write
 			fmt.Fprintf(out, "  %-15s line %d  %s\n    it acknowledges nothing: %s\n", "note", l.Line, l.Text, l.Why)
 		}
 	}
+	if report.Functions != "" && report.Functions != "checked" && len(report.Migrations) > 0 {
+		fmt.Fprintf(out, "functions %s. A name the database gives to a function of the app's - hash(), list(), a length(int) - is then read as a keyword or as the engine's own\n", report.Functions)
+	}
 	if !opts.Offline {
 		fmt.Fprintf(out, "trial: %s", report.Trial.State)
 		if report.Trial.Failed != "" {

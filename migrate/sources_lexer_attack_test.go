@@ -214,6 +214,8 @@ func (c *recConn) ExecContext(_ context.Context, q string, _ []driver.NamedValue
 }
 func (c *recConn) QueryContext(_ context.Context, q string, _ []driver.NamedValue) (driver.Rows, error) {
 	switch {
+	case strings.Contains(q, "show standard_conforming_strings"):
+		return &recRows{cols: []string{"v"}, rows: [][]driver.Value{{"on"}}}, nil
 	case strings.Contains(q, "pg_attribute"), strings.Contains(q, "pragma_table_info"):
 		return &recRows{cols: []string{"name"}, rows: [][]driver.Value{{"version"}, {"checksum"}, {"applied_at"}}}, nil
 	case strings.Contains(q, "pg_try_advisory_lock"), strings.Contains(q, "to_regclass"), strings.Contains(q, "sqlite_master"):
@@ -275,11 +277,21 @@ func TestUpSendsAPackagesFileAsTheStatementsThatWereRead(t *testing.T) {
 		}
 		want := []string{
 			"exec: create table tasks (id integer); create table more (id integer);",
+		}
+		// postgres is sent the app's file too one statement at a time, each
+		// prepared: it refuses a text it reads two commands in
+		if dialect == Postgres {
+			want = []string{
+				"prepare: create table tasks (id integer)",
+				"run prepared: create table tasks (id integer)",
+			}
+		}
+		want = append(want, []string{
 			"prepare: create table analytics_views ( path text )",
 			"run prepared: create table analytics_views ( path text )",
 			"prepare: create index analytics_views_path on analytics_views ( path )",
 			"run prepared: create index analytics_views_path on analytics_views ( path )",
-		}
+		}...)
 		if !reflect.DeepEqual(files, want) {
 			t.Errorf("%s: the database was sent\n  %s\nwant\n  %s", dialect, strings.Join(files, "\n  "), strings.Join(want, "\n  "))
 		}

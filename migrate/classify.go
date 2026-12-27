@@ -1,6 +1,7 @@
 package migrate
 
 import (
+	"slices"
 	"strings"
 )
 
@@ -79,10 +80,67 @@ func (r Review) Has(class Class) bool {
 // which leaves the finding in the review, with the reason. It covers that
 // statement and no other: one written into the file later is found again.
 func Classify(body []byte, dialect Dialect) Review {
+	return classify(body, dialect, nil)
+}
+
+// known is what is known of the functions a statement may call beyond the
+// reader's own list: the names a database answered are not the engine's own
+// alone, and the names the pending files read so far define. A call of one
+// of them is a call of code that was not read, whatever word it is.
+type known struct {
+	// a database answered
+	asked bool
+	// upper case, as the reader's words are
+	own map[string]bool
+	// a function was defined under a quoted name, which the reader does not
+	// keep: any name may be it
+	any bool
+	// the types that are enums and the ones that are domains, by the
+	// database and by the files read so far: a column of an enum type is
+	// added like one of any type of postgres's own, one of a domain with a
+	// constraint rewrites the table
+	enums, domains map[string]bool
+}
+
+// defines is the name a statement gives a function, a procedure or an
+// aggregate, "Q" for a quoted one, or ""
+func defines(tok []string) string {
+	i := 1
+	if at(tok, 1) == "OR" && at(tok, 2) == "REPLACE" {
+		i = 3
+	}
+	if at(tok, 0) != "CREATE" || (at(tok, i) != "FUNCTION" && at(tok, i) != "PROCEDURE" && at(tok, i) != "AGGREGATE") {
+		return ""
+	}
+	name := at(tok, i+1)
+	// schema.name is two words and a dot where either is quoted
+	for at(tok, i+2) == "." || strings.HasSuffix(name, ".") {
+		i++
+		name = at(tok, i+1)
+	}
+	if name == "Q" || name == "" {
+		return "Q"
+	}
+	return name[strings.LastIndexByte(name, '.')+1:]
+}
+
+func classify(body []byte, dialect Dialect, k *known) Review {
 	text := strings.TrimPrefix(string(body), bom)
 	review := Review{Ignored: []Ignored{}}
 	nested := dialect == Postgres
 	statements := split(text, nested)
+	if k == nil {
+		k = &known{}
+	}
+	if k.own == nil {
+		k.own = map[string]bool{}
+	}
+	if k.enums == nil {
+		k.enums = map[string]bool{}
+	}
+	if k.domains == nil {
+		k.domains = map[string]bool{}
+	}
 	tokens := make([][]string, len(statements))
 	// a table dropped and another renamed to its name later in the file is
 	// the rebuild sqlite documents, not a table lost
@@ -114,8 +172,34 @@ func Classify(body []byte, dialect Dialect) Review {
 		at = begin
 		tok := tokens[i]
 		found := classifyStatement(tok, dialect)
-		found = append(found, everywhere(tok, dialect, found)...)
-		acks, ignored := pinned(text[s.from:begin], s.from == 0, line)
+		found = append(found, everywhere(tok, dialect, found, k)...)
+		// from here on in the file, and in the files after it, a call of this
+		// name is a call of what was defined here
+		switch name := defines(tok); name {
+		case "":
+		case "Q":
+			k.any = true
+		default:
+			k.own[name] = true
+		}
+		if len(tok) > 4 && tok[0] == "CREATE" && tok[1] == "TYPE" && tok[3] == "AS" && tok[4] == "ENUM" {
+			k.enums[tok[2]] = true
+		}
+		if len(tok) > 2 && tok[0] == "CREATE" && tok[1] == "DOMAIN" {
+			k.domains[tok[2][strings.LastIndexByte(tok[2], '.')+1:]] = true
+		}
+		// the one column added is of a type known to be an enum and no domain
+		if adds := count(tok, "ADD"); adds == 1 {
+			for _, t := range tok {
+				if k.enums[t] && !k.domains[t] {
+					found = slices.DeleteFunc(found, func(f finding) bool { return f.rule == "add-column-type" })
+				}
+			}
+		}
+		acks, ignored := pinned(text, s.from, begin, nested, line)
+		if s.odd != "" {
+			review.Findings = append(review.Findings, Finding{Class: Unknown, Rule: "byte", Line: line, Statement: shorten(statementText(text, begin, s)), Why: "the statement holds " + s.odd + ": what the database makes of it is not what a reader of the file sees. No comment acknowledges this one: take the character out"})
+		}
 		if name := dropTarget(tok); name != "" && name != "Q" {
 			later, ok := renamed[name]
 			first, copied := copies[later.from+"\x00"+name]
@@ -496,11 +580,23 @@ func classifyCreate(tok []string, d Dialect) []finding {
 		// (sql-createfunction: "defines a new function"). What calls it is
 		// read where it is called
 		if d == Postgres && i == 1 && i+1 < len(tok) {
-			return nil
+			return unknown("create-"+strings.ToLower(tok[i]), "its body is code that runs later - when a statement, a default, a trigger or the app calls it - and it is not read: say what it does")
+		}
+	case "AGGREGATE":
+		if d == Postgres && i == 1 && i+1 < len(tok) {
+			return unknown("create-aggregate", "an aggregate runs the functions it names, for every row it is given: they are not read")
+		}
+	case "RULE":
+		if d == Postgres && i == 1 && i+1 < len(tok) {
+			return unknown("create-rule", "from here on a statement on the table is rewritten into the rule's commands, the statements of this migration and of the release still running too (postgresql.org/docs/current/sql-createrule.html): what they then do is not read")
+		}
+	case "EVENT":
+		if d == Postgres && i == 1 && at(tok, i+1) == "TRIGGER" {
+			return unknown("create-event-trigger", "from here on the function it names runs on the commands the event names, those of every later migration too (postgresql.org/docs/current/sql-createeventtrigger.html): it is not read")
 		}
 	case "TRIGGER":
 		if i+1 < len(tok) {
-			return []finding{{Incompatible, "create-trigger", "from here on a write to the table runs the trigger, the writes of the release still running too: what the trigger does is not read (postgresql.org/docs/current/sql-createtrigger.html, sqlite.org/lang_createtrigger.html)"}}
+			return []finding{{Unknown, "create-trigger", "from here on a write to the table runs the trigger - the statements after this one in the migration too: what it does then is not read"}, {Incompatible, "create-trigger", "from here on a write to the table runs the trigger, the writes of the release still running too: what the trigger does is not read (postgresql.org/docs/current/sql-createtrigger.html, sqlite.org/lang_createtrigger.html)"}}
 		}
 	case "POLICY":
 		if d == Postgres && i+1 < len(tok) {
@@ -747,6 +843,8 @@ func classifyAction(a []string, d Dialect) []finding {
 			return nil
 		case at(a, i) == "DROP" && at(a, i+1) == "NOT" && at(a, i+2) == "NULL":
 			return nil
+		case at(a, i) == "DROP" && at(a, i+1) == "DEFAULT" && i+2 == len(a):
+			return []finding{{Incompatible, "drop-default", "an INSERT of the release still running that leaves the column out is given no value for it any more: NULL, or a refusal where the column is NOT NULL. The rows there are do not change (" + pgAlter + ": the default applies to subsequent INSERT and UPDATE commands only)"}}
 		case at(a, i) == "SET" && at(a, i+1) == "NOT" && at(a, i+2) == "NULL":
 			return []finding{
 				{Blocking, "set-not-null", "the whole table is scanned under ACCESS EXCLUSIVE, unless a valid CHECK constraint proves no NULL exists (" + pgAlter + ")"},
@@ -915,4 +1013,14 @@ func classifyAdd(a []string, d Dialect) []finding {
 		}
 	}
 	return found
+}
+
+func count(tok []string, word string) int {
+	n := 0
+	for _, t := range tok {
+		if t == word {
+			n++
+		}
+	}
+	return n
 }

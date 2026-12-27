@@ -74,7 +74,9 @@ func TestATrialLeavesNoLockNoTableAndNoRow(t *testing.T) {
 	db.QueryRow(`select last_value from a_id_seq`).Scan(&before)
 	m := migrate.New(db, fsys, b.migrate)
 	report, err := m.Check(context.Background(), migrate.CheckOptions{Try: migrate.TryAlways})
-	if err != nil || report.Trial.State != migrate.TrialPassed {
+	// the files applied, and the INSERT moved the serial column's sequence,
+	// which the trial saw and says: its state is unknown, not passed
+	if err != nil || report.Trial.State != migrate.TrialUnknown || len(report.Trial.Moved) != 1 || !strings.Contains(report.Trial.Moved[0], "a_id_seq") {
 		t.Fatalf("%+v %v", report.Trial, err)
 	}
 	// a second session: nothing of this schema is locked by anybody

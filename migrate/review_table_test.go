@@ -359,9 +359,12 @@ var ordinary = []string{
 	/*30*/ "select setval('invoice_number', (select coalesce(max(number), 1000) from invoices));",
 }
 
+// one file at a time, each read knowing what the files before it defined, as
+// a gate reads the pending ones: the enum of 07 is the type of 08's column
 func stoppedBy(gate []Class) (stopped []int) {
+	k := &known{}
 	for i, body := range ordinary {
-		if gated(gate, Postgres, []file{{name: fmt.Sprintf("%04d_x.sql", i+1), body: body}}, nil, nil) != nil {
+		if gated(gate, Postgres, []file{{name: fmt.Sprintf("%04d_x.sql", i+1), body: body}}, nil, nil, k) != nil {
 			stopped = append(stopped, i+1)
 		}
 	}
@@ -387,6 +390,67 @@ func TestAGateOnOrdinaryMigrations(t *testing.T) {
 	for i, body := range ordinary {
 		if Classify([]byte(body), Postgres).Has(Destructive) {
 			t.Errorf("%02d is called destructive: %s", i+1, body)
+		}
+	}
+}
+
+// The second review's own ordinary migrations: fifteen for postgres, fifteen
+// for sqlite.
+var ordinarySecond = []string{
+	"alter table users add column nickname text;",
+	"alter table users add column active boolean not null default true;",
+	"create table if not exists invoices (id bigint generated always as identity primary key, user_id uuid not null references users (id), total numeric(12,2) not null default 0, issued_at timestamptz not null default now());",
+	"-- outside a transaction\ncreate index concurrently if not exists invoices_user_idx on invoices (user_id);",
+	"alter table invoices add constraint invoices_user_fk foreign key (user_id) references users (id) not valid;\nalter table invoices validate constraint invoices_user_fk;",
+	"alter table users rename column nickname to display_name;\ncreate view users_v as select id, display_name as nickname from users;",
+	"insert into roles (name) values ('admin'), ('editor'), ('viewer');",
+	"insert into settings (key, value) values ('theme', 'light') on conflict (key) do nothing;",
+	"alter type post_status add value if not exists 'scheduled';",
+	"create extension if not exists \"uuid-ossp\";",
+	"alter table invoices add constraint invoices_total_check check (total >= 0) not valid;",
+	"update users set display_name = split_part(email, '@', 1) where display_name is null and id in (select id from users where display_name is null limit 1000);",
+	"alter table users alter column active drop default;",
+	"comment on column users.display_name is 'shown in the header';",
+	"grant select, insert on invoices to app;",
+}
+
+var ordinarySQLite = []string{
+	"create table users (id integer primary key, email text not null unique, created_at text not null default (datetime('now')));",
+	"alter table users add column nickname text;",
+	"create index users_email_idx on users (email);",
+	"insert into roles (name) values ('admin'), ('editor');",
+	"insert into settings (key, value) values ('theme', 'light') on conflict (key) do nothing;",
+	"create trigger users_touch after update on users begin update users set updated_at = datetime('now') where id = new.id; end;",
+	"update users set nickname = substr(email, 1, instr(email, '@') - 1) where nickname is null;",
+	"create view active_users as select id, email from users where active = 1;",
+	"alter table users add column active integer not null default 1;",
+	"create table posts (id integer primary key, user_id integer not null references users (id) on delete cascade, title text not null, created_at integer not null default (strftime('%s', 'now')));",
+	"create unique index tags_name on tags (lower(name));",
+	"alter table posts rename column title to headline;",
+	"insert into counters (name, n) values ('visits', 0);",
+	"create table if not exists kv (k text primary key, v text) without rowid;",
+	"update posts set headline = trim(headline) where headline <> trim(headline);",
+}
+
+// On them a destructive gate stops nothing on postgres - with the thirty
+// above that is three files in forty-five - and one file in fifteen on sqlite:
+// the trigger, whose body nobody reads.
+func TestAGateOnTheSecondReviewsOrdinaryMigrations(t *testing.T) {
+	for _, c := range []struct {
+		d     Dialect
+		files []string
+		most  int
+	}{{Postgres, ordinarySecond, 0}, {SQLite, ordinarySQLite, 1}} {
+		k := &known{enums: map[string]bool{"POST_STATUS": true}}
+		var stopped []string
+		for i, body := range c.files {
+			if err := gated([]Class{Destructive}, c.d, []file{{name: fmt.Sprintf("%04d_x.sql", i+1), body: body}}, nil, nil, k); err != nil {
+				stopped = append(stopped, fmt.Sprintf("%02d %v", i+1, err)[:120])
+			}
+		}
+		t.Logf("%s: a destructive gate stops %d of %d: %v", c.d, len(stopped), len(c.files), stopped)
+		if len(stopped) > c.most {
+			t.Errorf("%s: a destructive gate stops %d of %d ordinary migrations, more than %d", c.d, len(stopped), len(c.files), c.most)
 		}
 	}
 }

@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
-	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -87,7 +86,7 @@ func TestAPostgresTrialLeavesNoSessionBehind(t *testing.T) {
 	if held != 0 {
 		t.Errorf("the trial's session still holds its advisory lock")
 	}
-	if !strings.Contains(report.Trial.Reason, "sequence") || !strings.Contains(report.Trial.Reason, "outside the database") {
+	if !strings.Contains(report.Trial.Reason, "No sequence moved") || !strings.Contains(report.Trial.Reason, "outside the database") {
 		t.Errorf("what is not undone is not said: %s", report.Trial.Reason)
 	}
 	for name, body := range map[string]string{
@@ -119,8 +118,10 @@ func TestAPostgresTrialLeavesNoSessionBehind(t *testing.T) {
 }
 
 // With standard_conforming_strings off the server reads a backslash in an
-// ordinary string as an escape, and the reader does not: the file is said
-// not to have been read, and a gate stops on it.
+// ordinary string as an escape, and the reader does not: sent as the session
+// finds it, this file drops a table nobody read a DROP of. The runner turns
+// the setting on for the file, so the server reads it as the reader did -
+// whatever the database, the role or a file before it says.
 func TestAServerThatReadsBackslashesInOrdinaryStrings(t *testing.T) {
 	b := postgresBackend
 	// a database of this test's own, so that the setting is its and nobody
@@ -140,24 +141,30 @@ func TestAServerThatReadsBackslashesInOrdinaryStrings(t *testing.T) {
 	}
 	defer db.Close()
 	db.SetMaxOpenConns(4)
-	if _, err := db.Exec(`create table users (id integer)`); err != nil {
+	if _, err := db.Exec(`create table users (id integer); create table kept (id integer)`); err != nil {
 		t.Fatal(err)
 	}
 	hidden := `select 'a\' || '; drop table users; --';`
 	if got := migrate.Classify([]byte(hidden), migrate.Postgres); len(got.Findings) != 1 || got.Findings[0].Rule != "select" {
 		t.Fatalf("the reader alone: %+v", got.Findings)
 	}
-	fsys := files(map[string]string{"0001_a.sql": hidden})
+	// in a transaction, and outside one
+	fsys := files(map[string]string{"0001_a.sql": hidden, "0002_b.sql": "-- outside a transaction\n" + strings.ReplaceAll(hidden, "users", "kept")})
 	m := migrate.New(db, fsys, b.migrate)
-	report, err := m.Check(context.Background(), migrate.CheckOptions{})
-	if err != nil || len(report.Migrations) != 1 || report.Migrations[0].Findings[0].Rule != "backslash" {
-		t.Fatalf("%+v %v", report.Migrations, err)
+	if done, err := m.Up(context.Background()); err != nil || len(done) != 2 {
+		t.Fatalf("applied %v: %v", done, err)
 	}
-	m.Gate = []migrate.Class{migrate.Destructive}
-	if _, err := m.Up(context.Background()); !errors.Is(err, migrate.ErrGate) || !strings.Contains(err.Error(), "standard_conforming_strings") {
-		t.Fatalf("the gate: %v", err)
+	for _, table := range []string{"users", "kept"} {
+		if _, err := db.Exec(`select 1 from ` + table); err != nil {
+			t.Errorf("the runner's own session read the backslash as an escape, and %s is gone: %v", table, err)
+		}
 	}
-	// and it is not for nothing: this server does run the DROP
+	// the session goes back to the pool as the database has it
+	var is string
+	if err := db.QueryRow(`show standard_conforming_strings`).Scan(&is); err != nil || is != "off" {
+		t.Errorf("after the run a session of the pool has the setting %q (%v), want the database's own: off", is, err)
+	}
+	// and it is not for nothing: sent as it is, this server does run the DROP
 	if _, err := db.Exec(hidden); err != nil {
 		t.Fatal(err)
 	}

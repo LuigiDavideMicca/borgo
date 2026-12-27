@@ -21,14 +21,24 @@ func unacknowledged(r Review) string {
 func TestAnAcknowledgmentCoversTheStatementBelowIt(t *testing.T) {
 	for _, c := range []struct{ sql, left string }{
 		{"-- borgo: destructive, one reason\ndrop table a;\ndrop table b;", "incompatible:drop-table destructive:drop-table incompatible:drop-table"},
-		{"-- borgo: destructive, a\n-- borgo: incompatible, b\ndrop table a;", ""},
+		{"-- borgo: destructive, the table is empty\n-- borgo: incompatible, nothing reads it\ndrop table a;", ""},
 		{"create table z (i int);\n\n-- borgo: destructive, late\n-- borgo: incompatible, late\ndrop table a;", ""},
 		{"drop table a; -- borgo: destructive, beside the one before\ndrop table b;", "destructive:drop-table incompatible:drop-table destructive:drop-table incompatible:drop-table"},
 		{"-- borgo: unknown, a trigger function\ncreate or replace function f() returns trigger language plpgsql as $$ begin return new; end $$;\nselect drop_everything();", "unknown:select"},
 		{"/*\n-- borgo: destructive, in a block\n*/\ntruncate a;", "destructive:truncate"},
 		{"/*\n-- borgo: destructive, in a block\n*/ truncate a;", "destructive:truncate"},
-		{"-- borgo: destructive, x\n\n\n  truncate a;", ""},
-		{"-- outside a transaction\n-- borgo: destructive, x\ntruncate a;", ""},
+		{"-- outside a transaction\n-- borgo: destructive, the rows are a cache\ntruncate a;", ""},
+		// directly above: not across a blank line, a statement commented out,
+		// another comment, and not inside a block comment
+		{"-- borgo: destructive, the rows are a cache\n\n\n  truncate a;", "destructive:truncate"},
+		{"-- borgo: destructive, the rows are a cache\n\n-- drop table legacy;\n\n\ntruncate a;", "destructive:truncate"},
+		{"-- borgo: destructive, the rows are a cache\n-- drop table legacy;\ntruncate a;", "destructive:truncate"},
+		{"/* x\n-- borgo: destructive, the rows are a cache\n-- */\ntruncate a;", "destructive:truncate"},
+		{"/* x\n-- borgo: destructive, the rows are a cache\n*/\n-- borgo: incompatible, in the open\ndrop table a;", "destructive:drop-table"},
+		{"/*\n-- borgo: destructive, the rows are a cache\n*/\ntruncate a;", "destructive:truncate"},
+		// a reason is words
+		{"-- borgo: destructive, .\ntruncate a;", "destructive:truncate"},
+		{"-- borgo: destructive, ok\ntruncate a;", "destructive:truncate"},
 		{"\xef\xbb\xbf-- borgo: destructive, bom\r\ntruncate a;\r\n", ""},
 	} {
 		if got := unacknowledged(Classify([]byte(c.sql), Postgres)); got != c.left {
@@ -41,14 +51,14 @@ func TestAnAcknowledgmentCoversTheStatementBelowIt(t *testing.T) {
 // statement below it is not, is said, not passed over
 func TestALineThatAcknowledgesNothingIsNamed(t *testing.T) {
 	for sql, want := range map[string]int{
-		"-- borgo: destructive; no comma\ntruncate a;":           1,
-		"-- borgo: all, x\ntruncate a;":                          1,
-		"-- borgo: destructive\ntruncate a;":                     1,
-		"-- borgo: blocking, it is not\ntruncate a;":             1,
-		"-- borgo: destructive, x\ncreate table a (i int);":      1,
-		"truncate a;\n-- borgo: destructive, after it all\n":     1,
-		"-- borgo: destructive, x\ntruncate a;":                  0,
-		"-- a note about borgo: nothing\ncreate table a (i int)": 0,
+		"-- borgo: destructive; no comma\ntruncate a;":              1,
+		"-- borgo: all, x\ntruncate a;":                             1,
+		"-- borgo: destructive\ntruncate a;":                        1,
+		"-- borgo: blocking, it is not\ntruncate a;":                1,
+		"-- borgo: destructive, it is not\ncreate table a (i int);": 1,
+		"truncate a;\n-- borgo: destructive, after it all\n":        1,
+		"-- borgo: destructive, a cache\ntruncate a;":               0,
+		"-- a note about borgo: nothing\ncreate table a (i int)":    0,
 	} {
 		r := Classify([]byte(sql), Postgres)
 		if len(r.Ignored) != want {
