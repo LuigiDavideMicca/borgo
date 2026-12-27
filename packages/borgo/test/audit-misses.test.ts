@@ -218,24 +218,25 @@ test("digits, a colon and a run of one case are not a Telegram token: a time and
 });
 
 const TOKENS: [string, string][] = [
-  ["an AWS access key id", "AKIA" + "IOSFODNN7EXAMPLE"],
-  ["an AWS secret access key", "aws_secret_access_key = " + "wJalrXUtnFEMI/K7MDENG/" + "bPxRfiCYEXAMPLEKEY"],
-  ["a Google API key", "AIza" + "SyA1234567890abcdefghijklmnopqrstuv"],
+  // AWS's own documented pair, the one with EXAMPLE in it, is not a finding: see audit-tokens.test.ts
+  ["an AWS access key id", "AKIA" + "Q7RT2MNB4VXC9KLZ"],
+  ["an AWS secret access key", "aws_secret_access_key = " + "q7Rt2mNb4VxC9kLz/" + "H3jP6sW8yA1dF5gU0oIeTrM"],
+  ["a Google API key", "AIza" + "SyQ7Rt2mNb4VxC9kLzH3jP6sW8yA1dF5gU0"],
   ["a GitHub token", "ghp_" + "A1b2".repeat(9)],
   ["a GitHub fine-grained token", "github_pat_" + "A1b2C3d4E5f6G7h8I9j0K1" + "_" + "A1b2".repeat(14) + "abc"],
   ["a GitLab token", "glpat-" + "a1B2c3D4e5F6g7H8i9J0"],
   ["a Slack token", "xoxb-" + "1234567890-1234567890-" + "abcdefghijklmnopqrstuvwx"],
-  ["a Slack webhook address", "https://hooks.slack.com/services/" + "T00000000/B00000000/" + "abcdefghijklmnopqrstuvwx"],
+  ["a Slack webhook address", "https://hooks.slack.com/services/" + "T04Q7RT2M/B05NB4VXC/" + "abcdefghijklmnopqrstuvwx"],
   ["a Stripe live key", "sk_live_" + "4eC39HqLyjWDarjtT1zdp7dc"],
   ["a Stripe restricted live key", "rk_live_" + "4eC39HqLyjWDarjtT1zdp7dc"],
   ["a Stripe webhook secret", "whsec_" + "abcdefghijklmnopqrstuvwxyz012345"],
   ["an npm token", "npm_" + "a1B2".repeat(9)],
   // the lengths below are the vendors' examples, not their rule: a token of another length is one too
   ["an npm token", "npm_" + "a1B2".repeat(11)],
-  ["a Google API key", "AIza" + "SyA1234567890abcdefghijklmnopqrstuvwxyz"],
+  ["a Google API key", "AIza" + "SyQ7Rt2mNb4VxC9kLzH3jP6sW8yA1dF5gU0oIeT"],
   ["a Stripe webhook secret", "whsec_" + "abcdefghijklmnopqrstuvwx"],
   ["a DigitalOcean token", "dop_v1_" + "0123456789abcdefGHIJ".repeat(3)],
-  ["a Telegram bot token", "123456:ABC-DEF1234ghIkl-zyx57W2v1u123ew11".replace("ABC", "AB" + "C")],
+  ["a Telegram bot token", "123456:" + "QRS-TUV5678mnOpq-" + "cba24X9y8z765fg22"],
   ["a GitLab token", "glpat-" + "a1B2c3D4e5F6g7H8i9J0" + ".01.0a1b2c3d4"],
   ["a SendGrid key", "SG." + "a1B2c3D4e5F6g7H8i9J0kL" + "." + "a1B2".repeat(10) + "abc"],
   ["an sk- API key", "sk-proj-" + "a1B2".repeat(12)],
@@ -257,7 +258,9 @@ const TOKENS: [string, string][] = [
 describe("the shapes of a token in a tracked file", () => {
   for (const [kind, token] of TOKENS) {
     test(`${kind} (${token.slice(0, 9)}...)`, async () => {
-      const r = await audit({ "src/config.ts": `export const k = "${token}";\n` }, { git: true });
+      // a key of Google or an sk- one is read beside a name that says key; a Telegram token where the file speaks of Telegram
+      const name = /Google|sk-/.test(kind) ? "apiKey" : /Telegram/.test(kind) ? "telegramBot" : "k";
+      const r = await audit({ "src/config.ts": `export const ${name} = "${token}";\n` }, { git: true });
       expect(r.at).toContain("secrets/token-in-file@src/config.ts");
       // never the value: the secret part of each is in none of what is printed
       expect(r.text).not.toContain(token.slice(-20));

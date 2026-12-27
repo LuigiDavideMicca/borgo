@@ -15,7 +15,7 @@ import { homedir } from "node:os";
 import { dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
 import { gitWorkTree, hardenedGit, pathRefused, programOutside } from "./child-env";
 import { banner, c, g, version as BORGO_VERSION } from "./colors";
-import { secretFileReason, sniffSecret } from "./deploy-secrets";
+import { secretFileReason, SNIFFS } from "./deploy-secrets";
 import { declaredFloor, FLOORS, parseVersion, versionAtLeast } from "./doctor";
 import { BorgoError } from "./errors";
 import { terminalSafe } from "./packages-conventions";
@@ -949,6 +949,45 @@ export function prefixBits(entry: string): { family: 4 | 6; bits: number } | nul
   return prefix > 32 ? null : { family: 4, bits: 32 - prefix };
 }
 
+// Whether the ranges of a list are, together, every address of a family: two
+// halves written apart trust as much as 0.0.0.0/0 does. The ranges are laid end
+// to end in order, and all is covered when none leaves a gap
+export function coversEvery(entries: readonly string[]): 4 | 6 | null {
+  const spans: Record<4 | 6, [bigint, bigint][]> = { 4: [], 6: [] };
+  for (const entry of entries) {
+    const size = prefixBits(entry);
+    if (size === null) continue;
+    let address = entry.trim().toLowerCase().split("/")[0]!;
+    let value = 0n;
+    if (size.family === 4) {
+      // the last four numbers, also of ::ffff:a.b.c.d
+      const parts = address.slice(address.lastIndexOf(":") + 1).split(".").map(Number);
+      if (parts.length !== 4 || parts.some((n) => !(n >= 0 && n <= 255))) continue;
+      for (const n of parts) value = (value << 8n) | BigInt(n);
+    } else {
+      if (address.includes(".")) continue;
+      const [head, tail] = address.includes("::") ? address.split("::") : [address, null];
+      const left = head ? head.split(":") : [];
+      const right = tail ? tail.split(":") : [];
+      const groups = tail === null ? left : [...left, ...Array<string>(Math.max(0, 8 - left.length - right.length)).fill("0"), ...right];
+      if (groups.length !== 8 || groups.some((group) => !/^[0-9a-f]{1,4}$/.test(group))) continue;
+      for (const group of groups) value = (value << 16n) | BigInt(parseInt(group, 16));
+    }
+    const count = 1n << BigInt(size.bits);
+    const start = (value / count) * count;
+    spans[size.family].push([start, start + count]);
+  }
+  for (const family of [4, 6] as const) {
+    let reached = 0n;
+    for (const [start, end] of spans[family].sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))) {
+      if (start > reached) break;
+      if (end > reached) reached = end;
+    }
+    if (reached >= 1n << (family === 4 ? 32n : 128n)) return family;
+  }
+  return null;
+}
+
 // Go's strconv.ParseBool, which is how both halves read a switch
 const TRUE = ["1", "t", "T", "true", "TRUE", "True"];
 const FALSE = ["0", "f", "F", "false", "FALSE", "False"];
@@ -1034,7 +1073,10 @@ function configChecks(all: Source[], composes: Compose[]): Finding[] {
       const wide = sized.filter(({ size }) => (size.family === 4 ? size.bits > 16 : size.bits > 80));
       const count = (size: { family: 4 | 6; bits: number }) => (size.bits <= 32 ? (2 ** size.bits).toLocaleString("en-US") : `2^${size.bits}`);
       const unread = entries.filter((e) => e !== "private" && e !== "none" && prefixBits(e) === null);
-      if (everyone) {
+      const together = everyone ? null : coversEvery(entries);
+      if (together !== null) {
+        out.push(finding("config/trusted-proxies-all", `BORGO_TRUSTED_PROXIES holds ranges that are, together, every ${together === 4 ? "IPv4" : "IPv6"} address: every visitor is believed about its own address, which is what limits and logs count by`, "name the proxies in front of the app, by address", at("BORGO_TRUSTED_PROXIES", { said: v })));
+      } else if (everyone) {
         out.push(finding("config/trusted-proxies-all", `BORGO_TRUSTED_PROXIES holds ${safe(everyone.e, 40)}, which is every ${everyone.size.family === 4 ? "IPv4" : "IPv6"} address: every visitor is believed about its own address, which is what limits and logs count by`, "name the proxies in front of the app, by address", at("BORGO_TRUSTED_PROXIES", { said: v })));
       } else if (wide.length) {
         out.push(finding("config/trusted-proxies-wide", `BORGO_TRUSTED_PROXIES holds ${wide.slice(0, 4).map(({ e, size }) => `${safe(e, 40)} (${count(size)} addresses)`).join(", ")}: whoever sends from any of them is believed about the visitor's address`, "name the proxies in front of the app, by address, or by the one network they are on", at("BORGO_TRUSTED_PROXIES", { said: v })));
@@ -1212,6 +1254,9 @@ function cspChecks(env: AuditEnv, all: Source[], notChecked: NotChecked[]): Find
 // secrets
 
 const SECRET_NAME = /(SECRET|TOKEN|PASSWORD|PASSWD|PASSPHRASE|API_?KEY|PRIVATE_?KEY|ACCESS_?KEY|CREDENTIAL)/i;
+// names a value is also searched under in what the browser downloads, where the value itself has to be there: whole words only
+const SECRET_WORD = /(^|_)(PASS|PWD|KEY|SIGNING)(_|$)/i;
+const NOT_A_SECRET_NAME = /(header|name|algorithm|algo|endpoint|url|uri|path|file|length|expiry|ttl|type|prefix|field|param)$/i;
 const CREDENTIALS_URL = /:\/\/[^/\s:@]+:[^/\s@]+@/;
 const BORGO_SECRET_NAMES = ["SESSION_SECRET", "SESSION_SECRET_PREVIOUS", "BORGO_INTERNAL_KEY", "BORGO_METRICS_TOKEN", "BORGO_REALTIME_BUS_KEY", "BORGO_DEV_SECRET"];
 
@@ -1225,7 +1270,7 @@ function literalSecret(value: string, min = 16): boolean {
   return classes(value) >= 3 || (value.length >= 32 && classes(value) >= 2);
 }
 
-const CONFIG_FILE = /(^|\/)(\.env\.(example|sample|template|dist)|[^/]+\.(ya?ml|toml|ini|conf|cfg|service|sh|properties)|Dockerfile[^/]*)$/i;
+const CONFIG_FILE = /(^|\/)(kubeconfig|\.kube\/config|\.env\.(example|sample|template|dist)|[^/]+\.(ya?ml|toml|ini|conf|cfg|service|sh|properties)|Dockerfile[^/]*)$/i;
 const ASSET_TEXT = /\.(m?js|css|html?|json|map|txt|xml|svg|webmanifest)$/i;
 const ENV_FILE = /(^|\/)(\.env(\..+)?|\.envrc|[^/]+\.env)$/i;
 
@@ -1251,30 +1296,75 @@ export function encodedForms(value: string): { form: string; text: string }[] {
 // The shapes of a token beyond the ones borgo deploy push refuses by: each is
 // the format its vendor publishes (docs/design/audit.md lists where), and each
 // is one that is a secret almost every time it matches.
-const DB_URL = /\b(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|rediss?|amqps?|mssql|sqlserver):\/\/([^\s:@/"'\x60]+):([^\s@/"'\x60]+)@[^\s"'\x60/?]+/i;
-const TOKEN_SHAPES: [string, RegExp, ((m: RegExpExecArray) => boolean)?][] = [
+const DB_URL = /\b(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|rediss?|amqps?|mssql|sqlserver):\/\/([^\s:@/"'\x60]+):([^\s@/"'\x60]+)@(\[[^\]\s]*\]|[^\s"'\x60/?:]+)[^\s"'\x60/?]*/i;
+const DB_KIND = "a database address with its password";
+
+// A value written to stand for one: a run of x, a word that says so, or the
+// example a vendor's own documentation prints - which is in a thousand
+// repositories and opens nothing. The examples are written in two pieces, so
+// that this file is not itself a finding of a scanner
+const MADE_UP_RUN = /([xX*#.?0])\1{7,}/;
+const MADE_UP_WORD = /example|dummy|your[-_]|[-_]here|placeholder|changeme|paste|sample|redacted|1234567890abcdef/i;
+const DOCUMENTED = ["ABC-DEF1234ghIkl-" + "zyx57W2v1u123ew11", "SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_" + "adQssw5c", "Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/" + "K1SZFPTOtr/KBHBeksoGMGw=="];
+const madeUp = (text: string) => MADE_UP_RUN.test(text) || MADE_UP_WORD.test(text) || DOCUMENTED.some((example) => text.includes(example));
+
+// the password a developer gives the database of their own machine
+const DEV_PASSWORD = /dev|test|local|pass|pw|admin|root|postgres|mysql|mongo|redis|secret|demo/i;
+// a name beside a value that says it is a key: before it, on its line
+const KEY_NAME = /key|token|secret|bearer|auth|credential|passw/i;
+// a Google key the browser is given on purpose: a Firebase web configuration, a Maps or reCAPTCHA script
+const PUBLIC_GOOGLE = /firebase|authDomain|maps\.googleapis|maps\/api|recaptcha|gtag/i;
+// a web token that opens nothing: expired, or of the role every visitor has
+function spentWebToken(token: string): boolean {
+  try {
+    const payload = JSON.parse(Buffer.from(token.split(".")[1]!, "base64url").toString("utf8")) as Record<string, unknown>;
+    return (typeof payload.exp === "number" && payload.exp * 1000 < Date.now()) || payload.role === "anon";
+  } catch {
+    return false;
+  }
+}
+
+// m: the match; before: its line up to it; line: its whole line; file: the whole text, in lower case
+type ShapeAlso = (m: RegExpExecArray, at: { before: string; line: string; file: string }) => boolean;
+const TOKEN_SHAPES: [string, RegExp, ShapeAlso?][] = [
+  ["a private key", SNIFFS.find(([kind]) => kind === "a private key")![1], (m, at) => !madeUp(at.line.slice(at.before.length + m[0].length))],
+  ...SNIFFS.filter(([kind]) => kind !== "a private key"),
   ["an AWS secret access key", /aws_?secret_?access_?key["']?\s*[=:]\s*["']?[A-Za-z0-9/+]{40}(?![A-Za-z0-9/+=])/i],
-  ["a Google API key", /(?<![A-Za-z0-9_-])AIza[0-9A-Za-z_-]{30,}/],
+  ["a Google API key", /(?<![A-Za-z0-9_-])AIza[0-9A-Za-z_-]{30,}/, (_m, at) => KEY_NAME.test(at.before) && !PUBLIC_GOOGLE.test(at.line)],
   ["a GitLab token", /(?<![A-Za-z0-9_-])gl(?:pat|dt|rt|cbt|ptt|soat)-[A-Za-z0-9_-]{20,}/],
   ["a Slack webhook address", /https:\/\/hooks\.slack\.com\/services\/T[A-Za-z0-9]+\/B[A-Za-z0-9]+\/[A-Za-z0-9]{20,}/],
   ["a Stripe webhook secret", /(?<![A-Za-z0-9_])whsec_[A-Za-z0-9]{24,}/],
   ["an npm token", /(?<![A-Za-z0-9_])npm_[A-Za-z0-9]{30,}/],
   ["a SendGrid key", /(?<![A-Za-z0-9_])SG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-])/],
-  ["an sk- API key", /(?<![A-Za-z0-9_-])sk-(?:[a-z]+-)?(?:[a-z0-9]+-)?([A-Za-z0-9_-]{40,})/, (m) => classes(m[1]!.replace(/[-_]/g, "")) >= 3],
-  ["a JSON web token", /(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{16,}/],
-  ["a database address with its password", DB_URL, (m) => m[2]!.length >= 8 && m[2] !== m[1] && !/[$<>{}*%]/.test(m[2]!) && !isPlaceholder(m[2]!)],
+  ["an sk- API key", /(?<![A-Za-z0-9_-])sk-(?:[a-z]+-)?(?:[a-z0-9]+-)?([A-Za-z0-9_-]{40,})/, (m, at) => classes(m[1]!.replace(/[-_]/g, "")) >= 3 && KEY_NAME.test(at.before)],
+  ["a JSON web token", /(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{16,}/, (m) => !spentWebToken(m[0])],
+  [DB_KIND, DB_URL, (m) => m[2]!.length >= 8 && m[2] !== m[1] && !/[$<>{}*%]/.test(m[2]!) && !isPlaceholder(m[2]!) && !(LOOPBACK_HOST.test(m[3]!.toLowerCase()) && (DEV_PASSWORD.test(m[2]!) || m[2]!.toLowerCase().includes(m[1]!.toLowerCase())))],
   ["a Docker access token", /(?<![A-Za-z0-9_])dckr_pat_[A-Za-z0-9_-]{27,}/],
   ["a DigitalOcean token", /(?<![A-Za-z0-9_])do[pors]_v1_[A-Za-z0-9]{40,}/],
   ["an age secret key", /AGE-SECRET-KEY-1[QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L]{50,}/],
-  ["a Telegram bot token", /(?<![0-9A-Za-z])\d{6,10}:([A-Za-z0-9_-]{30,45})(?![A-Za-z0-9_-])/, (m) => classes(m[1]!.replace(/[-_]/g, "")) >= 3],
+  ["a Telegram bot token", /(?:(?<![0-9A-Za-z])|(?<=\/bot))\d{6,10}:([A-Za-z0-9_-]{30,45})(?![A-Za-z0-9_-])/, (m, at) => classes(m[1]!.replace(/[-_]/g, "")) >= 3 && /telegram|bot[_-]?token|\/bot\d/.test(at.file)],
   ["an Azure storage account key", /AccountKey=[A-Za-z0-9+/]{86,88}={0,2}/],
 ];
 
-function tokenShape(bytes: Uint8Array): { kind: string; line: number } | null {
+const EVERY_SHAPE = TOKEN_SHAPES.map(([kind, shape, also]) => [kind, new RegExp(shape.source, shape.flags.includes("g") ? shape.flags : `${shape.flags}g`), also] as const);
+
+// The first thing in these bytes that reads as a token: the kind and the line.
+// Every match of a shape is tried, in order, until one is a token: a first one
+// that is an example or a class of a stylesheet does not hide the next. file is
+// the whole text the bytes are a part of, in lower case, for the shapes that
+// mean something only by what the file speaks of
+function tokenShape(bytes: Uint8Array, file?: string): { kind: string; line: number } | null {
   const text = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.length).toString("latin1");
-  for (const [kind, shape, also] of TOKEN_SHAPES) {
-    const m = shape.exec(text);
-    if (m && (!also || also(m))) return { kind, line: text.slice(0, m.index).split("\n").length };
+  const whole = file ?? text.toLowerCase();
+  for (const [kind, shape, also] of EVERY_SHAPE) {
+    for (const m of text.matchAll(shape)) {
+      const start = text.lastIndexOf("\n", m.index - 1) + 1;
+      const end = text.indexOf("\n", m.index);
+      const line = text.slice(start, end < 0 ? text.length : end);
+      if (kind !== DB_KIND && madeUp(m[0])) continue;
+      if (also && !also(m, { before: text.slice(start, m.index), line, file: whole })) continue;
+      return { kind, line: text.slice(0, m.index).split("\n").length };
+    }
   }
   return null;
 }
@@ -1293,7 +1383,7 @@ function secretChecks(env: AuditEnv, all: Source[], notChecked: NotChecked[]): F
         if (/^BORGO_PUBLIC_/.test(name)) continue;
         if (SECRET_NAME.test(name) && name.length >= 8) names.add(name);
         if (v.value.length < 12 || v.unresolved) continue;
-        if ((SECRET_NAME.test(name) && !isPlaceholder(v.value)) || CREDENTIALS_URL.test(v.value) || literalSecret(v.value, 24)) values.push({ name, value: v.value, file, line: v.line });
+        if (((SECRET_NAME.test(name) || (SECRET_WORD.test(name) && !/PUBLIC/i.test(name))) && !isPlaceholder(v.value)) || CREDENTIALS_URL.test(v.value) || literalSecret(v.value, 24)) values.push({ name, value: v.value, file, line: v.line });
       }
     }
     const word = [...names].map((name) => ({ name, re: new RegExp(`(?<![A-Za-z0-9_])${escapeRe(name)}(?![A-Za-z0-9_])`) }));
@@ -1380,7 +1470,8 @@ function secretChecks(env: AuditEnv, all: Source[], notChecked: NotChecked[]): F
     if (head.length >= SNIFFED) cut.push(shown);
     // two bytes a character: read as the text it is, or no shape below is ever found in it
     const bytes = utf16Kind(head) ? new Uint8Array(Buffer.from(decodeText(head), "utf8")) : head;
-    const sniff = (name: string, part: Uint8Array) => sniffSecret(name, part) ?? tokenShape(part);
+    const whole = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.length).toString("latin1").toLowerCase();
+    const sniff = (_name: string, part: Uint8Array) => tokenShape(part, whole);
     const first = sniff(path, bytes);
     if (first) {
       // every line that holds one, up to a few: one key taken out must not leave the next unseen
@@ -1407,8 +1498,11 @@ function secretChecks(env: AuditEnv, all: Source[], notChecked: NotChecked[]): F
     for (let i = 0; i < lines.length; i++) {
       // a line of a minified file is not a setting
       if (lines[i]!.length > 1000) continue;
-      const m = /^\s*(?:-\s*)?(?:export\s+|ENV\s+|Environment=)?["']?([A-Za-z_][A-Za-z0-9_]*)["']?\s*[:=]\s*["']?([^"'\s#]+)["']?\s*(?:#.*)?$/.exec(lines[i]!);
-      if (!m || !SECRET_NAME.test(m[1]!) || /PUBLIC/i.test(m[1]!) || !literalSecret(m[2]!)) continue;
+      // NAME: value or NAME=value, alone on its line - a comma or a comment may follow - or, in a script, NAME=value in front of a command
+      const set = /^\s*(?:-\s*)?(?:export\s+|ENV\s+|Environment=)?["']?([A-Za-z_][A-Za-z0-9_]*)["']?\s*[:=]\s*["']?([^"'\s#]+)["']?\s*,?\s*(?:#.*)?$/.exec(lines[i]!) ?? (/\.sh$/i.test(path) ? /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=["']?([^"'\s#]+)["']?\s+[^\s#]/.exec(lines[i]!) : null);
+      const m = set === null ? null : ([set[0], set[1]!, set[2]!.replace(/,$/, "")] as const);
+      // a name that ends as what describes a secret - its header, its algorithm, its endpoint - names none; a test key of Stripe opens nothing
+      if (!m || !SECRET_NAME.test(m[1]) || /PUBLIC/i.test(m[1]) || NOT_A_SECRET_NAME.test(m[1]) || /^[srp]k_test_/.test(m[2]) || !literalSecret(m[2])) continue;
       out.push(finding("secrets/named-value", `${safe(m[1]!, 60)} is given a literal value, ${maskSecret(m[2]!)}, in a tracked file`, "set it on the host and name it here by reference (${NAME}), and rotate it if it was real", { file: shown, line: i + 1, evidence: { said: m[1]!, secret: m[2]! } }));
     }
   }
