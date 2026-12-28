@@ -248,13 +248,13 @@ func previousSecretsRefusal() error {
 // current key or one that came before it. Each comparison takes the same
 // time whatever the signature; how many keys there are is not a secret.
 //
-// signed is what the signature is over: sessionSigned
-func signedByAny(payload, sig, secret string) bool {
-	if hmac.Equal([]byte(sessionSign(payload, secret)), []byte(sig)) {
+// of is what is signed after the payload: sessionFor
+func signedByAny(payload, of, sig, secret string) bool {
+	if hmac.Equal([]byte(sessionSign(payload, of, secret)), []byte(sig)) {
 		return true
 	}
 	for _, old := range previousSecrets() {
-		if hmac.Equal([]byte(sessionSign(payload, old)), []byte(sig)) {
+		if hmac.Equal([]byte(sessionSign(payload, of, old)), []byte(sig)) {
 			return true
 		}
 	}
@@ -276,13 +276,13 @@ var sessionSigners sync.Pool
 // process state can disagree with the caller's check, and with an empty
 // secret hmac.Equal on two empty slices is TRUE - a cookie shaped "<payload>."
 // verified. The caller is responsible for having refused an unusable key.
-func sessionSign(payload, secret string) string {
+func sessionSign(payload, of, secret string) string {
 	s, _ := sessionSigners.Get().(*sessionSigner)
 	if s == nil || s.secret != secret {
 		s = &sessionSigner{secret: secret, mac: hmac.New(sha256.New, []byte(secret))}
 	}
 	s.mac.Reset()
-	s.buf = append(s.buf[:0], payload...)
+	s.buf = append(append(s.buf[:0], payload...), of...)
 	s.mac.Write(s.buf)
 	s.sum = s.mac.Sum(s.sum[:0])
 	sig := base64.RawURLEncoding.EncodeToString(s.sum)
@@ -290,21 +290,21 @@ func sessionSign(payload, secret string) string {
 	return sig
 }
 
-// sessionSigned is what a session's signature is over: the payload, and in an
+// sessionFor is what a session's signature is over after its payload: in an
 // app with tenants whose it is, so that a cookie carried from one tenant's
 // name to another's is no session there. A dot is in neither half, and a
 // payload with no tenant after it is another message.
 //
 // host is the __Host- name, and is signed as well: a session issued under it
 // is none under the name a sibling can set
-func sessionSigned(payload, tenantID string, host bool) string {
+func sessionFor(tenantID string, host bool) string {
 	if host {
-		return payload + ".." + tenantID
+		return ".." + tenantID
 	}
 	if tenantID == "" {
-		return payload
+		return ""
 	}
-	return payload + "." + tenantID
+	return "." + tenantID
 }
 
 // SetSession stores v, JSON-encoded and HMAC-signed with SESSION_SECRET, in
@@ -350,7 +350,7 @@ func SetSession(w http.ResponseWriter, v any, maxAge time.Duration) error {
 	if cookie.Secure {
 		cookie.Name = hostSessionCookie
 	}
-	cookie.Value = payload + "." + sessionSign(sessionSigned(payload, of, cookie.Secure), secret)
+	cookie.Value = payload + "." + sessionSign(payload, sessionFor(of, cookie.Secure), secret)
 	// -1 is what net/http serializes as Max-Age=0, the deletion; a MaxAge of 0
 	// omits the attribute, a browser-session cookie, so no non-positive age
 	// may reach it - a sub-second age would truncate to that same 0, and a
@@ -469,6 +469,7 @@ func sessionPayload(r *http.Request) (string, bool) {
 		}
 		of = t.ID
 	}
+	whose := sessionFor(of, host)
 	var found string
 	var valid int
 	for _, cookie := range cookies {
@@ -482,7 +483,7 @@ func sessionPayload(r *http.Request) (string, bool) {
 			continue
 		}
 		payload, sig := cookie.Value[:dot], cookie.Value[dot+1:]
-		if !signedByAny(sessionSigned(payload, of, host), sig, secret) {
+		if !signedByAny(payload, whose, sig, secret) {
 			continue
 		}
 		if valid++; valid > 1 {

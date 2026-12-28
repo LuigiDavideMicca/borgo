@@ -110,7 +110,7 @@ func TestATenantOverHTTPSReadsNoCookieASiblingCouldSet(t *testing.T) {
 		t.Fatalf("%v", set)
 	}
 	old := &http.Cookie{Name: "borgo_session", Value: strings.SplitN(now.Value, ".", 2)[0]}
-	old.Value += "." + sessionSign(sessionSigned(old.Value, of.ID, false), sessionSecret())
+	old.Value += "." + sessionSign(old.Value, sessionFor(of.ID, false), sessionSecret())
 	read := func(c *http.Cookie) bool {
 		r := httptest.NewRequest("GET", "https://a.example/", nil).WithContext(a)
 		r.AddCookie(c)
