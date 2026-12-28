@@ -112,8 +112,9 @@ type tenantLookup struct {
 }
 
 type tenantFlight struct {
-	// asked when its turn has come, done when it is answered
-	asked, done chan struct{}
+	// slow when it is to wait with a flood's, asked when its turn has come,
+	// done when it is answered
+	slow, asked, done chan struct{}
 	t           *tenant.T
 	err         error
 }
@@ -162,11 +163,16 @@ func HandleTenantsByID[Public, Private any](ask func(ctx context.Context, id str
 	byID := tenantAsker(ask)
 	l.byID = byID
 	find := func(ctx context.Context, id string) (*tenant.T, error) {
+		age := tenantAge()
 		t, err := askTenant(ctx, byID, id)
-		if err == nil && t.ID != id {
+		if err != nil {
+			return nil, err
+		}
+		if t.ID != id {
 			return nil, fmt.Errorf("borgo: //borgo:tenant-by-id was asked for the tenant %q and answered %q", id, t.ID)
 		}
-		return t, err
+		t.Age = age
+		return t, nil
 	}
 	tenant.ByID.Store(&find)
 	recordOwner("tenant lookup by id", "HandleTenantsByID", "")
@@ -297,10 +303,23 @@ var errTenantUndecided = errors.New("the tenant could not be decided")
 // it could not be decided. client is who asked, for the bound on names never
 // seen; "" is under none of its own.
 func (l *tenantLookup) resolve(ctx context.Context, host, client string) (*tenant.T, error) {
+	for {
+		t, err := l.resolveOnce(ctx, host, client)
+		if err != errTenantAskAgain {
+			return t, err
+		}
+	}
+}
+
+// errTenantAskAgain: the question this visitor had joined went to the slow
+// lane of whoever began it
+var errTenantAskAgain = errors.New("ask again")
+
+func (l *tenantLookup) resolveOnce(ctx context.Context, host, client string) (*tenant.T, error) {
 	now := l.now()
 	l.mu.Lock()
 	known := l.known.get(host)
-	if known != nil && now.Before(known.until) {
+	if known != nil && now.Before(known.until) && !staleTenant(known.t) {
 		l.mu.Unlock()
 		return known.t, nil
 	}
@@ -311,14 +330,24 @@ func (l *tenantLookup) resolve(ctx context.Context, host, client string) (*tenan
 		}
 	}
 	flight := l.flights[host]
+	// a visitor within its budget does not wait where a flood does: its own
+	// question takes the place of that one, which goes on for who began it
+	var slow chan struct{}
+	if flight != nil && !isClosed(flight.asked) && !l.lanes.over(client) {
+		if slow = flight.slow; isClosed(slow) {
+			flight = nil
+		}
+	}
 	if flight == nil {
-		flight = &tenantFlight{asked: make(chan struct{}), done: make(chan struct{})}
+		flight, slow = &tenantFlight{slow: make(chan struct{}), asked: make(chan struct{}), done: make(chan struct{})}, nil
 		l.flights[host] = flight
 		go l.fly(flight, host, client, known != nil)
 	}
 	l.mu.Unlock()
 	select {
 	case <-flight.asked:
+	case <-slow:
+		return nil, errTenantAskAgain
 	case <-ctx.Done():
 		return nil, fmt.Errorf("%w: %w", errTenantUndecided, ctx.Err())
 	}
@@ -334,10 +363,19 @@ func (l *tenantLookup) resolve(ctx context.Context, host, client string) (*tenan
 	}
 }
 
+func isClosed(c <-chan struct{}) bool {
+	select {
+	case <-c:
+		return true
+	default:
+		return false
+	}
+}
+
 // fly asks the app about one name, and remembers the answer unless the name
 // was forgotten meanwhile
 func (l *tenantLookup) fly(flight *tenantFlight, host, client string, known bool) {
-	lane := l.lanes.enter(known, client)
+	lane := l.lanes.enter(known, client, flight.slow)
 	close(flight.asked)
 	if lane == nil {
 		flight.err = fmt.Errorf("%w: too many names are waiting to be asked about", errTenantUndecided)
@@ -349,11 +387,20 @@ func (l *tenantLookup) fly(flight *tenantFlight, host, client string, known bool
 	}
 	now := l.now()
 	l.mu.Lock()
-	moved := false
+	// the number of what is open under the name, when it was let in for
+	// somebody else
+	moved := uint64(0)
 	if l.flights[host] == flight {
 		delete(l.flights, host)
 		if was := l.known.get(host); was != nil {
-			moved = flight.t != nil && flight.t.ID != was.t.ID || errors.Is(flight.err, ErrNoTenant)
+			if flight.t != nil && flight.t.ID != was.t.ID || errors.Is(flight.err, ErrNoTenant) {
+				moved = ageTenant(host)
+				if flight.t != nil {
+					// this answer is the one that says so: a ForgetTenant since
+					// it was asked for would have ended the flight
+					flight.t.Age = moved
+				}
+			}
 		}
 		switch {
 		case flight.err == nil:
@@ -365,10 +412,8 @@ func (l *tenantLookup) fly(flight *tenantFlight, host, client string, known bool
 		}
 	}
 	l.mu.Unlock()
-	if moved {
-		// what is open under the name was let in for somebody else
-		ageTenant(host)
-		endForgotten()
+	if moved > 0 {
+		endForgotten(host, moved)
 	}
 	if errors.Is(flight.err, ErrNoTenant) && !known && client != "" {
 		if l.lanes.misses.failed(client); l.lanes.misses.wait(client) > 0 {
@@ -789,8 +834,7 @@ func forgetTenantHere(name string) {
 	if l := tenants.Load(); l != nil {
 		l.forget(name)
 	}
-	ageTenant(name)
-	defer endForgotten()
+	defer endForgotten(name, ageTenant(name))
 	if tenant.Refusal(name) != "" {
 		return
 	}

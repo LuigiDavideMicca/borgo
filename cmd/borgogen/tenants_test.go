@@ -97,8 +97,8 @@ func TestWorkForATenantByItsIDNeedsTheFunction(t *testing.T) {
 	for name, c := range map[string]struct {
 		body, work, at string
 	}{
-		"a helper of the app names none":    {byID, "package work\n\nimport b \"github.com/LuigiDavideMicca/borgo\"\n\nfunc Of() { b.Revalidate(\"/\") }\n", "work.go:5"},
-		"a hub in a helper of the app":      {byID, "package work\n\nimport \"github.com/LuigiDavideMicca/borgo\"\n\nfunc Of(h *borgo.SSEHub) { h.Publish(\"a\", 1) }\n", "work.go:5"},
+		"a helper of the app names none":   {byID, "package work\n\nimport b \"github.com/LuigiDavideMicca/borgo\"\n\nfunc Of() { b.Revalidate(\"/\") }\n", "work.go:5"},
+		"a hub in a helper of the app":     {byID, "package work\n\nimport \"github.com/LuigiDavideMicca/borgo\"\n\nfunc Of(h *borgo.SSEHub) { h.Publish(\"a\", 1) }\n", "work.go:5"},
 		"in api/":                          {inAPI, "", "api.go:"},
 		"in api/, with it":                 {inAPI + byID, "", ""},
 		"jobs in another package":          {"", jobs, "work.go:3"},
@@ -125,6 +125,65 @@ func TestWorkForATenantByItsIDNeedsTheFunction(t *testing.T) {
 					t.Fatal(err)
 				}
 				if err := os.WriteFile(file, []byte(source), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			err = run(root)
+			if c.at == "" {
+				if err != nil {
+					t.Errorf("refused: %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), c.at) || !strings.Contains(err.Error(), "[BORGO_E701") {
+				t.Errorf("want a refusal at %s with its code, got %v", c.at, err)
+			}
+		})
+	}
+}
+
+// main.go is where a program starts its goroutines, and a command under cmd/
+// that has the app's api/ in it has its tenants too. One that has not is a
+// program with no tenants, where the plain calls are the right ones.
+func TestTheCommandsOfAnAppAreReadToo(t *testing.T) {
+	const api = "package api\n\nimport (\n\t\"context\"\n\n\t\"github.com/LuigiDavideMicca/borgo\"\n)\n\ntype P struct{}\ntype S struct{}\n\n" +
+		"//borgo:tenant\nfunc ByHost(ctx context.Context, host string) (borgo.Tenant[P, S], error) { return borgo.Tenant[P, S]{}, nil }\n"
+	const byID = "//borgo:tenant-by-id\nfunc ByID(ctx context.Context, id string) (borgo.Tenant[P, S], error) { return borgo.Tenant[P, S]{}, nil }\n"
+	const own = "github.com/LuigiDavideMicca/borgo/cmd/borgogen/testdata/ROOT/"
+	const with = "package main\n\nimport (\n\t\"context\"\n\n\t\"github.com/LuigiDavideMicca/borgo\"\n\t_ \"" + own + "api\"\n)\n\nvar _ context.Context\n\nfunc main() { "
+	const without = "package main\n\nimport \"github.com/LuigiDavideMicca/borgo\"\n\nfunc main() { "
+	for name, c := range map[string]struct {
+		api   string
+		files map[string]string
+		at    string
+	}{
+		"main.go names none":   {byID, map[string]string{"main.go": with + "borgo.Revalidate(\"/\") }\n"}, "main.go:12"},
+		"a command names none": {byID, map[string]string{"cmd/x/main.go": with + "borgo.Push(\"a\", \"b\", 1) }\n"}, "main.go:12"},
+		"a package only main.go imports": {byID, map[string]string{
+			"main.go":      "package main\n\nimport (\n\t_ \"" + own + "api\"\n\t\"" + own + "work\"\n)\n\nfunc main() { work.Of() }\n",
+			"work/work.go": "package work\n\nimport \"github.com/LuigiDavideMicca/borgo\"\n\nfunc Of() { borgo.Revalidate(\"/\") }\n",
+		}, "work.go:5"},
+		"main.go names one by id":               {"", map[string]string{"main.go": with + "borgo.InTenant(context.Background(), \"a\") }\n"}, "main.go:12"},
+		"main.go names one by id, with it":      {byID, map[string]string{"main.go": with + "borgo.InTenant(context.Background(), \"a\") }\n"}, ""},
+		"main.go names one in its calls":        {byID, map[string]string{"main.go": with + "borgo.RevalidateIn(borgo.AcrossTenants(context.Background(), \"a deploy\"), \"/\") }\n"}, ""},
+		"a command with no tenants":             {byID, map[string]string{"main.go": with + "borgo.Serve() }\n", "cmd/x/main.go": without + "borgo.Revalidate(\"/\") }\n"}, ""},
+		"jobs across tenants, wired in main.go": {"", map[string]string{"main.go": "package main\n\nimport (\n\t_ \"" + own + "api\"\n\t\"github.com/LuigiDavideMicca/borgo/jobs\"\n)\n\nvar _ jobs.Backend\n\nfunc main() {}\n"}, ""},
+		"a command that does not compile":       {byID, map[string]string{"cmd/x/main.go": with + "nothing.Here() }\n"}, ""},
+		"an own function of the same name":      {byID, map[string]string{"main.go": with + "Revalidate(\"/\") }\n\nfunc Revalidate(string) { borgo.Serve() }\n"}, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root, err := os.MkdirTemp("testdata", "tenant-")
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { os.RemoveAll(root) })
+			c.files["api/api.go"] = api + c.api
+			for file, source := range c.files {
+				file = filepath.Join(root, filepath.FromSlash(file))
+				if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(file, []byte(strings.ReplaceAll(source, "ROOT", filepath.Base(root))), 0o644); err != nil {
 					t.Fatal(err)
 				}
 			}

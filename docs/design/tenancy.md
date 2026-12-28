@@ -45,13 +45,13 @@ An app has one or the other. Both would be two answers to "whose origin is this 
 
 ## The lookup
 
-The answer is kept for `BORGO_TENANT_TTL` (30 seconds), a refusal for a third of it, an error not at all. Two memories: 10,000 names that have a tenant, 10,000 that have none, the oldest going first. One question per name is in flight at a time, and the function has 3 seconds.
+The answer is kept for `BORGO_TENANT_TTL` (30 seconds), a refusal for a third of it, an error not at all. Two memories: 10,000 names that have a tenant, 10,000 that have none, the oldest going first. One question per name is in flight at a time, and the function has 3 seconds. A visitor within its budget does not wait in the slow lane with a question a flood began: it asks its own, which takes that one's place.
 
 Whether a name is invented is known only by its answer, so nobody is refused for asking; what is bounded is the outcome. A name that has a tenant costs its asker nothing. One that has none counts against the address it came from, and past 120 in a minute what that address asks about names never seen goes through a slow lane: 4 at once, one every 20 ms, the newest first, 400 waiting, which is what it begins in the 8 seconds a question waits. Everybody else's goes through another, 32 at once with 2,048 waiting. A name that had a tenant - its answer has aged, or `ForgetTenant` named it - has a third lane, 32 at once, that no invented name enters. `/_tenant/ask` has a slow lane of its own. A question that had no turn in 8 seconds is undecided, a 503. So a restart with a thousand tenants and nothing in memory answers them all, and a flood reaches the app's store 50 times a second at worst.
 
 Behind a proxy that `BORGO_TRUSTED_PROXIES` does not name, every visitor is one address: a flood then makes the first request of a tenant never seen wait, and a flood faster than the slow lane can make it a 503. The boot says so, and the log when an address passes its budget.
 
-`borgo.ForgetTenant(idOrHost)` drops what is known, in this process at once and in the others through `borgo.FanOutTenants`, the bus every other thing of [several instances](../more-than-one-instance.md) uses. With an id it drops the tenant's page copies too, here and at the CDN. Each call has a number, and an answer of the lookup carries the one before it was asked for: whatever is about to be kept for longer than a request - the answer itself, a page's copy, a header that lets a CDN keep one, a websocket that joins, an event stream that opens - compares the two, and one of before is not kept. Then what is open for an answer of before is closed, sockets and streams, by id or by the name it was opened under, and comes back to be judged afresh. Without a bus the other instances learn at the end of the TTL.
+`borgo.ForgetTenant(idOrHost)` drops what is known, in this process at once and in the others through `borgo.FanOutTenants`, the bus every other thing of [several instances](../more-than-one-instance.md) uses. With an id it drops the tenant's page copies too, here and at the CDN. Each call has a number, and an answer of the lookup carries the one before it was asked for: whatever is about to be kept for longer than a request - the answer itself, a page's copy, a header that lets a CDN keep one, a websocket that joins, an event stream that opens - compares the two, and one of before is not kept. Then what is open for an answer of before is closed, sockets and streams, by id or by the name it was opened under, and comes back to be judged afresh. Without a bus the other instances learn at the end of the TTL. The numbers of the last 10,000 names are kept: an answer from before the last one let go of may have been of that name, and is asked for again, while what is open ends for its own name alone, however many are forgotten.
 
 ## Every store, and what separates it
 
@@ -102,15 +102,15 @@ A thing written by one request and spent by another is where a tenant of the fir
 
 | What is written | Where | Bound to, and compared at |
 | --- | --- | --- |
-| SAML: the request a browser waits for (`borgo_saml`, a cookie) | `saml/flow.go:190` | sealed: tenant, `EntityID`, `ACSURL`, 10 minutes. Opened at `saml/flow.go:264` |
-| SAML: the accepted answer, waiting for its browser | `saml/flow.go:245` | key: tenant, `EntityID`, `ACSURL`, token. Value: the same three, compared at `saml/flow.go:291` |
+| SAML: the request a browser waits for (`borgo_saml`, a cookie) | `saml/flow.go:191` | sealed: tenant, `EntityID`, `ACSURL`, 10 minutes. Opened at `saml/flow.go:265` |
+| SAML: the accepted answer, waiting for its browser | `saml/flow.go:246` | key: tenant, `EntityID`, `ACSURL`, token. Value: the same three, compared at `saml/flow.go:292` |
 | SAML: the assertions already used | `saml/saml.go:479` | key: tenant, `EntityID`, `ACSURL`, issuer, id: a provider spends only its own ids |
 | SAML: `RelayState` | nowhere | never read, never sent |
 | SAML: the name the answer is posted under | `saml/flow.go:116` | in an app with tenants the host must be the one of `ACSURL`: an app that picks the wrong provider signs nobody in |
 | SAML: logout | none | borgo has no SAML logout |
-| OIDC: state, nonce, verifier (`borgo_oidc`, a cookie) | `oidc/flow.go:222` | sealed: tenant, issuer, client, callback, 10 minutes. The value has the tenant too, compared at `oidc/flow.go:245` |
-| OIDC: what `Then` keeps between `Callback` and `Finish` | `oidc/flow.go:295` | the app's: a session of its own is of its tenant |
-| OIDC: logout tokens already used | `oidc/flow.go:427` | key: tenant, issuer, client, id |
+| OIDC: state, nonce, verifier (`borgo_oidc`, a cookie) | `oidc/flow.go:229` | sealed: tenant, issuer, client, callback, 10 minutes. The value has the tenant too, compared at `oidc/flow.go:252` |
+| OIDC: what `Then` keeps between `Callback` and `Finish` | `oidc/flow.go:302` | the app's: a session of its own is of its tenant |
+| OIDC: logout tokens already used | `oidc/flow.go:434` | key: tenant, issuer, client, id |
 | LDAP | nothing | a name and a password are answered in the request that brought them |
 | Reset and confirmation links | `account/account.go:199` | the kept hash holds the tenant; the row's own is compared at `account/account.go:245` |
 | Invitations, links to sign in with | none | borgo has none; an app that makes one puts the tenant in its row |
@@ -142,7 +142,7 @@ borgo has no ORM and does not own them, so it cannot separate them, and says so.
 - **`sites.ts` and tenants in one app**: two answers to one question.
 - **A default tenant**, and the last known answer when the store is down: both are a wrong tenant at the worst moment.
 - **The private configuration in a loader.** What a loader needs of it is an API call or an export away.
-- **`borgo.Push`, `Revalidate`, `RevalidateTag` and the others that take no context**, in an app with tenants: an error of borgogen, wherever `api/` or a package of the app's own module it reaches names one, and one at run time - the only guard in a package of another module - that names the one that takes it (`PushIn`, `RevalidateIn`). Finding the tenant by goroutine would be guessing.
+- **`borgo.Push`, `Revalidate`, `RevalidateTag` and the others that take no context**, in an app with tenants: an error of borgogen, wherever `api/`, a command that has it in - `main.go`, `cmd/` - or a package of the app's own module they reach names one, and one at run time - the only guard in a package of another module, behind a build tag, an interface or reflection - that names the one that takes it (`PushIn`, `RevalidateIn`). Finding the tenant by goroutine would be guessing.
 - **`borgo export`**: a static host has no lookup.
 - **A tenant per metric label, a rate per tenant, a quota, turns between tenants' jobs**: useful, and not isolation. Turns need the tenants that have a job due at every claim: a second look at the index for each tenant, or a window over the jobs due that every worker then competes for. A kind of its own for what is urgent does it with neither.
 

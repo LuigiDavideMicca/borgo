@@ -135,7 +135,9 @@ One for everybody, since the build makes it: the pages and their code, `public/`
 | `hub.Publish`, `hub.Subscribers`, `hub.Forget` on an `SSEHub` | `hub.PublishIn`, `hub.SubscribersIn`, `hub.ForgetIn` |
 | `Config` of [passkeys](auth-and-sessions.md) | `config.For(ctx)` |
 
-Each ends or reads what is of the tenant of `ctx`. **With `borgo.AcrossTenants(ctx, why)`** `DisconnectIn`, `ForgetForIn`, `ForgetReadersIn`, `RevalidateIn`, `RevalidateTagIn` and the hub's three act on every tenant; a push and a topic's history are one tenant's, always. The name without `In` does nothing in an app with tenants, and is an error or a line in the log at run time as well: account 7 of one customer is not account 7 of another. borgogen refuses it however it is written, a value handed on included, in `api/` and in every package of your own module that `api/` imports. It does not read a package of another module: there the refusal at run time is the guard, so look at the log of the first requests.
+Each ends or reads what is of the tenant of `ctx`. **With `borgo.AcrossTenants(ctx, why)`** `DisconnectIn`, `ForgetForIn`, `ForgetReadersIn`, `RevalidateIn`, `RevalidateTagIn` and the hub's three act on every tenant; a push and a topic's history are one tenant's, always. The name without `In` does nothing in an app with tenants, and is an error or a line in the log at run time as well: account 7 of one customer is not account 7 of another. borgogen refuses it however it is written, a value handed on included, in `api/`, in `main.go`, in the commands under `cmd/` that import `api/`, and in every package of your own module that these import. A command that does not import `api/` has no tenants, and there the plain names are right.
+
+What borgogen does not see: a package of another module, a file a build tag leaves out, a command kept somewhere else than `main.go` and `cmd/`, and a call through an interface or by reflection. There the refusal at run time is the guard - the call does nothing, for anybody - so look at the log of the first requests.
 
 ## Work with no request
 
@@ -250,11 +252,11 @@ if movedLately(r.Host) {
 }
 ```
 
-It sends `Clear-Site-Data: "storage"` once to each browser, over https alone. Two limits: a service worker that answers from its own cache keeps the header away until something it lets through comes back - at the latest its own script, which a browser asks for again within a day of use, so the middleware must cover that path - and not every browser honours the header.
+It sends `Clear-Site-Data: "storage"` once to each browser, over https alone. Three limits. Requests that leave together before the first answer is back are each told to clear, so what the new customer's page has just written to `localStorage` can go once with the rest: a page should not count on what it wrote in the first seconds of a first visit. A service worker that answers from its own cache keeps the header away until something it lets through comes back - at the latest its own script, which a browser asks for again within a day of use, so the middleware must cover that path. And not every browser honours the header.
 
 **What borgo does not do**: watch a domain after it was verified - ask again now and then, since a name that lapses is somebody else's to register; or notice a customer whose DNS still points at you after they left.
 
-Two tenants under one domain, `acme.example.com` and `globex.example.com`, are one site to a browser. borgo's cookies are host-only and signed for their tenant, and a post from a sibling's page is refused, with a CSRF cookie it planted as well: where a request comes from is looked at first. Over https the names are `__Host-`, which no sibling can set; over plain http one can, and sign a visitor in as somebody else or out. **An app that lets a customer write script into their pages** should give each a domain on the [public suffix list](https://publicsuffix.org), as hosting services do.
+Two tenants under one domain, `acme.example.com` and `globex.example.com`, are one site to a browser. borgo's cookies are host-only and signed for their tenant, and a post from a sibling's page is refused, with a CSRF cookie it planted as well: where a request comes from is looked at first. Over https the names are `__Host-borgo_session` and `__Host-borgo_csrf`, which no sibling can set, and a tenant reads no other: a visitor whose session was made before the app had tenants, or by borgo 1.x, signs in again. Over plain http the names are `borgo_session` and `borgo_csrf`, which a sibling can set, and so sign a visitor in as somebody else or out. **An app that lets a customer write script into their pages** should give each a domain on the [public suffix list](https://publicsuffix.org), as hosting services do.
 
 ## When it goes wrong
 

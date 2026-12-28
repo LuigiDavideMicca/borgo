@@ -117,7 +117,9 @@ const siteClearedCookie = "borgo_cleared"
 // name before left in it: localStorage, IndexedDB, the service worker and its
 // caches (Clear-Site-Data: "storage"). It asks each browser once for each
 // tenant a name has had, with a cookie to remember it by, and reports whether
-// it asked now. Cookies are left: a session of the customer before is nobody's.
+// it asked now. Requests that leave together before the first answer is back
+// are each told so, and what the new customer's page wrote meanwhile goes too.
+// Cookies are left: a session of the customer before is nobody's.
 //
 // Call it from api/middleware.go for the names that moved, for as long as a
 // visitor of before may come back. Not for the others: the storage of a

@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -113,7 +114,7 @@ func TestASignInThroughTheFlow(t *testing.T) {
 	f := flowOf(r)
 	b := &browser{t: t}
 	request := b.starts(f, "/invoices?page=2")
-	c := b.cookies["__Host-"+cookieName]
+	c := b.cookies[f.cookieName()]
 	if c == nil || !c.HttpOnly || !c.Secure || c.SameSite != http.SameSiteLaxMode || c.Path != "/" {
 		t.Fatalf("the cookie: %+v", c)
 	}
@@ -356,5 +357,33 @@ func TestMountedInAnApp(t *testing.T) {
 	goesTo(t, "callback", res, "/in")
 	if !signedIn(res) {
 		t.Errorf("no session: %v", res.Cookies())
+	}
+}
+
+// Two providers in two tabs: over https the cookie is of the whole host, and
+// one sign-in does not write over the other's.
+func TestSignInsWithTwoProvidersInTwoTabs(t *testing.T) {
+	names := map[string]bool{}
+	for _, at := range []string{"okta", "entra"} {
+		r := newRig(t, false)
+		file := filepath.Join(t.TempDir(), "idp.xml")
+		if err := os.WriteFile(file, r.idp.Metadata(), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		sp, err := New(Config{EntityID: spID, ACSURL: "https://app.example.com/api/" + at + "/acs", MetadataFile: file})
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.sp = sp
+		w := httptest.NewRecorder()
+		flowOf(r).Start(w, httptest.NewRequest("GET", "https://app.example.com/api/"+at+"/start", nil))
+		set := w.Result().Cookies()
+		if len(set) != 1 || !strings.HasPrefix(set[0].Name, "__Host-borgo_saml") {
+			t.Fatalf("%s: %v", at, set)
+		}
+		names[set[0].Name] = true
+	}
+	if len(names) != 2 {
+		t.Errorf("one sign-in ends another: %v", names)
 	}
 }

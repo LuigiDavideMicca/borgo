@@ -40,12 +40,15 @@ func bound(ctx context.Context, purpose string, of []string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	var out []byte
-	for _, part := range append([]string{purpose, scope}, of...) {
+	return parts(append([]string{purpose, scope}, of...)), nil
+}
+
+func parts(of []string) (out []byte) {
+	for _, part := range of {
 		out = binary.BigEndian.AppendUint32(out, uint32(len(part)))
 		out = append(out, part...)
 	}
-	return out, nil
+	return out
 }
 
 func sign(secret string, about []byte, body string) []byte {
@@ -119,4 +122,13 @@ func Key(ctx context.Context, purpose string, of ...string) (string, error) {
 	}
 	sum := sha256.Sum256(about)
 	return hex.EncodeToString(sum[:]), nil
+}
+
+// Suffix tells apart the cookies of two sign-ins that are on their way in one
+// browser, each with a provider of its own: a __Host- cookie has no path to do
+// it with. It is no secret, and nothing is believed for it: what the cookie
+// holds is sealed for the same of.
+func Suffix(of ...string) string {
+	sum := sha256.Sum256(parts(of))
+	return "_" + hex.EncodeToString(sum[:5])
 }

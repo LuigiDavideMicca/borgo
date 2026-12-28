@@ -97,7 +97,10 @@ type Flow[U any] struct {
 	LoggedOut string
 	// the name of the cookie a sign-in in progress is kept in:
 	// "borgo_oidc" when unset. Over https it is written with __Host- before
-	// it, which no page of a sibling subdomain can set
+	// it, which no page of a sibling subdomain can set, and the unset one with
+	// ten characters of the provider's after it, so that sign-ins with two
+	// providers can be on their way at once; two Flows given one Cookie end
+	// each other's
 	Cookie string
 
 	seen seenLogouts
@@ -155,12 +158,16 @@ func (f *Flow[U]) cookieName() string {
 	if name == "" {
 		name = "borgo_oidc"
 	}
-	// over https the name is one no page of a sibling subdomain can set,
-	// which a browser grants to a cookie of the whole host alone
-	if len(f.Provider.RedirectURL) > 8 && strings.EqualFold(f.Provider.RedirectURL[:8], "https://") && !strings.HasPrefix(name, "__Host-") {
-		return "__Host-" + name
+	if len(f.Provider.RedirectURL) <= 8 || !strings.EqualFold(f.Provider.RedirectURL[:8], "https://") {
+		return name
 	}
-	return name
+	// over https the name is one no page of a sibling subdomain can set,
+	// which a browser grants to a cookie of the whole host alone. With no path
+	// to tell one provider's from another's, the name does it
+	if f.Cookie == "" {
+		name += sealed.Suffix(f.client()...)
+	}
+	return "__Host-" + strings.TrimPrefix(name, "__Host-")
 }
 
 // the cookie is of the whole host over https, and of the callback's path
