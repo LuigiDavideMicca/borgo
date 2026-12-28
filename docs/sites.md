@@ -2,6 +2,8 @@
 
 How one borgo app serves several sites - each under its own names and origin, with its own sitemap, `robots.txt`, feeds, cards, `llms.txt`, canonical links, analytics and look - from one process: which site a request is for and who decides it, what a page and a handler read of it, what is kept apart per site in the page cache and at a CDN, and what a name no site answers under gets. New in 1.4, and stable.
 
+Customers that sign up and leave while the app runs, each with sessions and files of its own, are [tenants](tenancy.md#tenants-or-sites) and not sites.
+
 ## sites.ts
 
 One file at the root of the app names the sites:

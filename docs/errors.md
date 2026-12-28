@@ -506,6 +506,10 @@ An app has one function that decides, with `//borgo:permit` right above it and t
 
 An action is a package-level variable of `api/`, made with a constant name that no other action has: `var DeleteTask = borgo.NewActionOn("tasks.delete")`. One made inside a function, in a map or with a computed name could not be mounted, nor typed in TypeScript. [Permissions](permissions.md).
 
+## BORGO_E7013
+
+An app with [tenants](tenancy.md) has one function that says whose a host is, with `//borgo:tenant` right above it and the signature `func(ctx context.Context, host string) (borgo.Tenant[Public, Private], error)`, and at most one with `//borgo:tenant-by-id`, which takes the id and answers the same type. The run stops when one has another shape, when there are two of one, when the directive is attached to no function or a mounted package brings one - and when `api/` calls `borgo.Push`, `borgo.Revalidate` or another function that names no tenant: the message names the one that takes a context. [Many customers from one app](tenancy.md).
+
 ## BORGO_E8001
 
 `borgo deploy push` was run in a folder that is not in a git repository, or in one with no commit. A push uploads the files git tracks, so that what runs on the box is a commit and what git ignores stays on this machine: `git init`, commit, and push again. [Deploy](deploy.md#borgo-deploy-push).

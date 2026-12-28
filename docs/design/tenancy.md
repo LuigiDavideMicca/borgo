@@ -29,7 +29,7 @@ An app has one or the other. Both would be two answers to "whose origin is this 
 
 - **I1. Decided once, in Go, from the Host.** No header, query, cookie, path or body chooses a tenant. `X-Borgo-Tenant` is deleted at the door; `X-Forwarded-Host` is not read, from anybody: a proxy passes the Host on, as for sites.
 - **I2. Unknown is 404, undecided is 503.** Neither renders, neither is cached by anything further out, and neither ever becomes another tenant or a default one.
-- **I3. By construction.** A key borgo writes holds the tenant. A new store without a decision turns a test red (`TestTenantStoresAreDecided`).
+- **I3. By construction.** A key borgo writes holds the tenant. A new store without a decision turns a test red (`TestTenantStoresAreDecided`, which reads the source for what can keep and `testdata/tenant-stores.txt` for the decision).
 - **I4. Missing is an error.** Work outside a request names one tenant or says it is across them. No function reads "no tenant" as "all".
 - **I5. A session is of one tenant.** Its signature covers the tenant, so a cookie moved, copied or tossed from another is a cookie nobody signed.
 - **I6. The private configuration stays in Go.** The render service is never sent it, so no loader can hand it on by mistake.
@@ -85,23 +85,26 @@ The scope is `tenant:<id>`. "Own" is a store that exists once per tenant.
 | Access log | names the tenant of each request |
 | Migrations, leases, deploy state | shared: the app's |
 | Lookup memory | keyed by host |
+| In the render service: shell with the theme, files, feeds, cards, languages of a tenant | made from what the front stated of the tenant and kept under that text, 512 at most |
+| In the render service: a card that failed to be drawn | the same text is in the key |
 
 ## The app's own tables
 
-borgo has no ORM and does not own them, so it cannot separate them, and says so. It gives the patterns with their SQL ([tenancy](../tenancy.md#your-own-tables)); `borgo.TenantTx(ctx, db, fn)`, a transaction with `borgo.tenant` set in it for row level security, local to the transaction so a pooled connection carries nothing on; and `borgotest.Tenants`, which makes the same request as two tenants and fails when an answer holds the other's data.
+borgo has no ORM and does not own them, so it cannot separate them, and says so. It gives the patterns with their SQL ([tenancy](../tenancy.md#your-own-tables)); `tenantpg.Tx(ctx, db, fn)`, a transaction with `borgo.tenant` set in it for row level security, local to the transaction so a pooled connection carries nothing on; and `borgotest.Tenants`, which makes the same request as two tenants and fails when an answer holds the other's data.
 
 ## Custom domains
 
 - **Whose it is.** `borgo.DomainProof(tenantID, host)` is a TXT record, `_borgo.<host>`, whose value is an HMAC of the tenant and the name; `borgo.CheckDomain` looks it up. Bound to the tenant, so a record made for A proves nothing for B. The app marks the row verified, and its function answers verified names only.
-- **TLS** is the proxy's. `GET /_tenant/ask?domain=...&key=...` answers a proxy that issues certificates on demand: 200, 404, 503. It exists only when `BORGO_TENANT_ASK_KEY` is set, and to a caller without the key or from a peer that is not a [declared proxy](../environment.md) it is the 404 of any unknown address, whatever the domain: no oracle. It uses the lookup and its memories, under a bound of its own.
+- **TLS** is the proxy's. `GET /_tenant/ask?domain=...&key=...` answers a proxy that issues certificates on demand: 200, 404, 503. It exists only when `BORGO_TENANT_ASK_KEY` is set, and to a caller without the key or from a peer that is not a [declared proxy](../deploy.md#reverse-proxy) it is the 404 of any unknown address, whatever the domain: no oracle. It uses the lookup and its memories, under a bound of its own.
 - **Not done**: borgo issues no certificate, does not watch a domain after it was verified (a customer who lets it lapse should be asked again), and cannot see a DNS record that still points here after the customer left.
 
 ## Refused, and why
 
 - **A tenant from a path, a header or a claim.** `/t/acme/...` shares one origin: cookies, storage, service workers and script between customers. No key separates that.
+- **`sites.ts` and tenants in one app**: two answers to one question.
 - **A default tenant**, and the last known answer when the store is down: both are a wrong tenant at the worst moment.
 - **The private configuration in a loader.** What a loader needs of it is an API call or an export away.
-- **`borgo.Push`, `Revalidate`, `RevalidateTag`, `Uploads.Save` and the others that take no context**, in an app with tenants: an error that names the one that takes it. Finding the tenant by goroutine would be guessing.
+- **`borgo.Push`, `Revalidate`, `RevalidateTag` and the others that take no context**, in an app with tenants: an error of borgogen, and one at run time, that names the one that takes it (`PushIn`, `RevalidateIn`). Finding the tenant by goroutine would be guessing.
 - **`borgo export`**: a static host has no lookup.
 - **A tenant per metric label, a rate per tenant, a quota**: useful, and not isolation.
 
