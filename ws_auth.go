@@ -100,7 +100,16 @@ func Disconnect[T any](match func(session T, topics []string) bool) int {
 	if relay == nil {
 		return 0
 	}
-	return relay.disconnect(func(raw json.RawMessage, topics []string) bool {
+	n := 0
+	for _, own := range relay.everyRelay() {
+		n += own.disconnect(matching(match))
+	}
+	return n
+}
+
+// matching is the app's match on a session as it is kept
+func matching[T any](match func(session T, topics []string) bool) func(json.RawMessage, []string) bool {
+	return func(raw json.RawMessage, topics []string) bool {
 		// no session, or one stored as null, which would decode into any T
 		if len(raw) == 0 || string(raw) == "null" {
 			return false
@@ -110,7 +119,7 @@ func Disconnect[T any](match func(session T, topics []string) bool) int {
 			return false
 		}
 		return match(session, topics)
-	})
+	}
 }
 
 // Subscribers reports who holds a topic right now: the session of every
@@ -131,9 +140,13 @@ func Disconnect[T any](match func(session T, topics []string) bool) int {
 //	}
 func Subscribers[T any](topic string) []T {
 	relay := processRelay.Load()
-	if relay == nil {
+	if relay == nil || unnamedTenant("Subscribers", "SubscribersIn") {
 		return nil
 	}
+	return subscribersOf[T](relay, topic)
+}
+
+func subscribersOf[T any](relay *wsRelay, topic string) []T {
 	var out []T
 	for _, raw := range relay.sessionsOn(topic) {
 		// no session, or one stored as null, which would decode into any T
@@ -155,7 +168,7 @@ func Subscribers[T any](topic string) []T {
 // process it is zero.
 func SubscriberCount(topic string) int {
 	relay := processRelay.Load()
-	if relay == nil {
+	if relay == nil || unnamedTenant("SubscriberCount", "SubscriberCountIn") {
 		return 0
 	}
 	return relay.holds(topic)

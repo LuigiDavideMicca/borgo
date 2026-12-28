@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+
+	"github.com/LuigiDavideMicca/borgo/internal/tenant"
 )
 
 // More than one site from one process: sites.ts names each site, the host
@@ -253,6 +255,9 @@ func (f *front) serveSite(w http.ResponseWriter, r *http.Request) (*http.Request
 
 // siteTags is a shared answer's tags with its site's
 func siteTags(r *http.Request, tags []string) []string {
+	if t := tenant.From(r.Context()); t != nil {
+		return tenantTags(t, tags)
+	}
 	id := Site(r)
 	if id == "" {
 		return tags
@@ -274,6 +279,11 @@ type sitePolicyKey struct {
 }
 
 func sitePolicy(r *http.Request, policy *isrPolicy) *isrPolicy {
+	if policy != nil {
+		if t := tenant.From(r.Context()); t != nil {
+			return tenantPolicy(t, policy)
+		}
+	}
 	id := Site(r)
 	if policy == nil || id == "" {
 		return policy

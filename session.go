@@ -17,6 +17,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/LuigiDavideMicca/borgo/internal/tenant"
 )
 
 const (
@@ -196,6 +198,8 @@ func previousSecretsRefusal() error {
 // signedByAny reports whether sig is the signature of payload under the
 // current key or one that came before it. Each comparison takes the same
 // time whatever the signature; how many keys there are is not a secret.
+//
+// signed is what the signature is over: sessionSigned
 func signedByAny(payload, sig, secret string) bool {
 	if hmac.Equal([]byte(sessionSign(payload, secret)), []byte(sig)) {
 		return true
@@ -237,6 +241,17 @@ func sessionSign(payload, secret string) string {
 	return sig
 }
 
+// sessionSigned is what a session's signature is over: the payload, and in an
+// app with tenants whose it is, so that a cookie carried from one tenant's
+// name to another's is no session there. A dot is in neither half, and a
+// payload with no tenant after it is another message
+func sessionSigned(payload, tenantID string) string {
+	if tenantID == "" {
+		return payload
+	}
+	return payload + "." + tenantID
+}
+
 // SetSession stores v, JSON-encoded and HMAC-signed with SESSION_SECRET, in
 // an http-only cookie. The expiry is signed too, so a client cannot extend
 // it. Set SESSION_SECURE=1 (or "true") to add the Secure attribute behind
@@ -268,7 +283,15 @@ func SetSession(w http.ResponseWriter, v any, maxAge time.Duration) error {
 		return err
 	}
 	payload := base64.RawURLEncoding.EncodeToString(envelope)
-	cookie.Value = payload + "." + sessionSign(payload, secret)
+	of := ""
+	if tenant.On() {
+		t := writerTenant(w)
+		if t == nil {
+			return fmt.Errorf("borgo.SetSession: the answer is for no tenant, and a session signed for none would be read by none: %w", ErrTenantMissing)
+		}
+		of = t.ID
+	}
+	cookie.Value = payload + "." + sessionSign(sessionSigned(payload, of), secret)
 	// -1 is what net/http serializes as Max-Age=0, the deletion; a MaxAge of 0
 	// omits the attribute, a browser-session cookie, so no non-positive age
 	// may reach it - a sub-second age would truncate to that same 0, and a
@@ -375,6 +398,14 @@ func sessionPayload(r *http.Request) (string, bool) {
 	if secret == "" {
 		return "", false
 	}
+	of := ""
+	if tenant.On() {
+		t := tenant.From(r.Context())
+		if t == nil {
+			return "", false
+		}
+		of = t.ID
+	}
 	var found string
 	var valid int
 	for _, cookie := range cookies {
@@ -388,7 +419,7 @@ func sessionPayload(r *http.Request) (string, bool) {
 			continue
 		}
 		payload, sig := cookie.Value[:dot], cookie.Value[dot+1:]
-		if !signedByAny(payload, sig, secret) {
+		if !signedByAny(sessionSigned(payload, of), sig, secret) {
 			continue
 		}
 		if valid++; valid > 1 {

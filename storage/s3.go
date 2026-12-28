@@ -195,6 +195,15 @@ const emptyHash = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b
 // from there, so a large upload is never held in memory. One request: up to
 // 5 GiB, the most a bucket takes in one.
 func (s *S3) Put(ctx context.Context, key string, r io.Reader, size int64, opts PutOptions) (Info, error) {
+	at, err := place(ctx, key)
+	if err != nil {
+		return Info{}, err
+	}
+	info, err := s.put(ctx, at, r, size, opts)
+	return named(info, key), err
+}
+
+func (s *S3) put(ctx context.Context, key string, r io.Reader, size int64, opts PutOptions) (Info, error) {
 	if !ValidKey(key) {
 		return Info{}, invalid(key)
 	}
@@ -286,6 +295,15 @@ func (s *S3) prepare(ctx context.Context, r io.Reader, size, max int64) (io.Read
 }
 
 func (s *S3) Stat(ctx context.Context, key string) (Info, error) {
+	at, err := place(ctx, key)
+	if err != nil {
+		return Info{}, err
+	}
+	info, err := s.stat(ctx, at)
+	return named(info, key), err
+}
+
+func (s *S3) stat(ctx context.Context, key string) (Info, error) {
 	if !ValidKey(key) {
 		return Info{}, invalid(key)
 	}
@@ -321,16 +339,21 @@ func (s *S3) Stat(ctx context.Context, key string) (Info, error) {
 }
 
 func (s *S3) Open(ctx context.Context, key string) (Object, error) {
-	info, err := s.Stat(ctx, key)
+	at, err := place(ctx, key)
 	if err != nil {
 		return nil, err
 	}
-	return &s3Object{s: s, ctx: ctx, info: info}, nil
+	info, err := s.stat(ctx, at)
+	if err != nil {
+		return nil, err
+	}
+	return &s3Object{s: s, ctx: ctx, at: at, info: named(info, key)}, nil
 }
 
 func (s *S3) Delete(ctx context.Context, key string) error {
-	if !ValidKey(key) {
-		return invalid(key)
+	key, err := place(ctx, key)
+	if err != nil {
+		return err
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, s.objectURL(key).String(), nil)
 	if err != nil {
@@ -394,8 +417,9 @@ func (s *S3) Public(ctx context.Context) bool {
 // query string), valid for ttl, at most MaxSignedTTL. Nothing is sent to the
 // bucket to make it, so a key with no file gets an address that answers 404.
 func (s *S3) SignedURL(ctx context.Context, key string, ttl time.Duration, opts SignOptions) (string, error) {
-	if !ValidKey(key) {
-		return "", invalid(key)
+	key, err := place(ctx, key)
+	if err != nil {
+		return "", err
 	}
 	if ttl < time.Second || ttl > MaxSignedTTL {
 		return "", fmt.Errorf("storage: a signed address lives from 1 second to %s, not %s", MaxSignedTTL, ttl)
@@ -611,8 +635,10 @@ func canonicalQuery(q url.Values) string {
 // elsewhere begins another: a video that is skipped through asks for the
 // bytes it needs, and not the whole file again
 type s3Object struct {
-	s    *S3
-	ctx  context.Context
+	s   *S3
+	ctx context.Context
+	// where the bucket has it: info.Key is what the caller asked for
+	at   string
 	info Info
 	off  int64
 	body io.ReadCloser
@@ -625,7 +651,7 @@ func (o *s3Object) Read(p []byte) (int, error) {
 		return 0, io.EOF
 	}
 	if o.body == nil {
-		req, err := http.NewRequestWithContext(o.ctx, http.MethodGet, o.s.objectURL(o.info.Key).String(), nil)
+		req, err := http.NewRequestWithContext(o.ctx, http.MethodGet, o.s.objectURL(o.at).String(), nil)
 		if err != nil {
 			return 0, err
 		}
@@ -646,7 +672,7 @@ func (o *s3Object) Read(p []byte) (int, error) {
 			want = http.StatusPartialContent
 		}
 		if res.StatusCode != want {
-			err := o.s.failure("get", o.info.Key, res)
+			err := o.s.failure("get", o.at, res)
 			res.Body.Close()
 			return 0, err
 		}

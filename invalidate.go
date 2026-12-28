@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 
 	"github.com/LuigiDavideMicca/borgo/internal/tagwatch"
+	"github.com/LuigiDavideMicca/borgo/internal/tenant"
 )
 
 // What a mutation tells the browser that sent it (docs/design/mutations.md).
@@ -57,11 +58,19 @@ func InvalidateTags(w http.ResponseWriter, r *http.Request, tags ...string) erro
 		}
 	}
 	for _, tag := range dropped {
-		if err := RevalidateTag(tag); err != nil {
+		if err := RevalidateTagIn(r.Context(), tag); err != nil {
 			return err
 		}
 	}
 	tagwatch.Note(r.Context(), dropped)
+	// a page's tags are compared as the tenant's own, as they are kept
+	if t := tenant.From(r.Context()); t != nil {
+		scoped := make([]string, len(dropped))
+		for i, tag := range dropped {
+			scoped[i] = tenant.ScopeOf(t.ID) + tag
+		}
+		dropped = scoped
+	}
 	if held := r.Header.Get(heldHeader); held != "" {
 		w.Header().Set(staleHeader, joinStale(w.Header().Get(staleHeader), stalePages(r, held, dropped)))
 	}

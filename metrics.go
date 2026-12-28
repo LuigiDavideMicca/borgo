@@ -14,6 +14,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/LuigiDavideMicca/borgo/internal/tenant"
 )
 
 // Prometheus text exposition on the go front, enabled with BORGO_METRICS=1:
@@ -160,6 +162,8 @@ type routeLabel struct {
 	mirror string
 	// the site of sites.ts it was for; "" without one
 	site string
+	// the tenant's id, in an app with tenants
+	tenant string
 	// a handler took the connection: hijack.go
 	hijacked bool
 }
@@ -207,6 +211,8 @@ type statusWriter struct {
 	// the connection was taken (hijack.go); hijacked when by a handler,
 	// which is recorded as a 101
 	taken, hijacked bool
+	// whose the answer is, in an app with tenants
+	tenant *tenant.T
 }
 
 func (s *statusWriter) commit(code int) {

@@ -127,7 +127,12 @@ func (h *SSEHub) Keep(opts KeepOptions) {
 //
 // The cut is of this process: with more than one instance, call it on each.
 // On a hub that is not kept it does nothing.
+//
+// In an app with tenants it cuts every tenant's.
 func (h *SSEHub) Forget() {
+	for _, own := range h.everyHub() {
+		own.Forget()
+	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if k := h.kept; k != nil {

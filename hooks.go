@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/LuigiDavideMicca/borgo/internal/tenant"
 )
 
 // ---------------------------------------------------------------------------
@@ -456,5 +458,9 @@ const limitStoreTimeout = 2 * time.Second
 func takeWithin(ctx context.Context, store LimitStore, key string, most int, per time.Duration) (time.Duration, error) {
 	ctx, cancel := context.WithTimeout(ctx, limitStoreTimeout)
 	defer cancel()
-	return store.Take(ctx, key, most, per)
+	scope, err := tenant.Scope(ctx)
+	if err != nil {
+		return 0, err
+	}
+	return store.Take(ctx, scope+key, most, per)
 }

@@ -26,11 +26,11 @@ type Dir struct {
 // alone: a letter in development holds what one in production holds. The
 // blind copies, which no message names, are a first line of the file,
 // X-Borgo-Bcc, for the developer to see.
-func (d Dir) Send(_ context.Context, m Message) error {
+func (d Dir) Send(ctx context.Context, m Message) error {
 	if d.Path == "" {
 		return errors.New("mail: a Dir transport with no Path")
 	}
-	e, err := Compose(withFrom(m, d.From))
+	e, err := Compose(withFrom(ctx, m, d.From))
 	if err != nil {
 		return err
 	}

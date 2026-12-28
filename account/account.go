@@ -31,6 +31,7 @@ import (
 	"time"
 
 	"github.com/LuigiDavideMicca/borgo"
+	"github.com/LuigiDavideMicca/borgo/internal/tenant"
 	"github.com/LuigiDavideMicca/borgo/jobs"
 	"github.com/LuigiDavideMicca/borgo/mail"
 )
@@ -78,9 +79,12 @@ type Store interface {
 }
 
 // MemoryStore is a Store in this process's memory.
+//
+// In an app with tenants a link is kept with the tenant of the context, as a
+// table of the app's keeps it with a tenant_id.
 type MemoryStore struct {
 	mu     sync.Mutex
-	tokens map[string]Token // purpose + NUL + hash
+	tokens map[string]Token // the tenant's scope + purpose + NUL + hash
 	now    func() time.Time
 }
 
@@ -90,28 +94,40 @@ func NewMemoryStore() *MemoryStore {
 }
 
 // Put is Store's.
-func (s *MemoryStore) Put(_ context.Context, t Token) error {
+func (s *MemoryStore) Put(ctx context.Context, t Token) error {
+	scope, err := tenant.Scope(ctx)
+	if err != nil {
+		return err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for key, old := range s.tokens {
 		// the ones past their time go too: nothing else sweeps this map
+		if of, _ := tenant.Split(key); tenant.ScopeOf(of) != scope && scope != "" && old.Expires.After(s.now()) {
+			continue
+		}
 		if old.Purpose == t.Purpose && old.Account == t.Account || !old.Expires.After(s.now()) {
 			delete(s.tokens, key)
 		}
 	}
-	s.tokens[t.Purpose+"\x00"+t.Hash] = t
+	s.tokens[scope+t.Purpose+"\x00"+t.Hash] = t
 	return nil
 }
 
 // Take is Store's.
-func (s *MemoryStore) Take(_ context.Context, purpose, hash string) (Token, bool, error) {
+func (s *MemoryStore) Take(ctx context.Context, purpose, hash string) (Token, bool, error) {
+	scope, err := tenant.Scope(ctx)
+	if err != nil {
+		return Token{}, false, err
+	}
+	key := scope + purpose + "\x00" + hash
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	t, ok := s.tokens[purpose+"\x00"+hash]
+	t, ok := s.tokens[key]
 	if !ok {
 		return Token{}, false, nil
 	}
-	delete(s.tokens, purpose+"\x00"+hash)
+	delete(s.tokens, key)
 	if !t.Expires.After(s.now()) {
 		return Token{}, false, nil
 	}
@@ -119,11 +135,15 @@ func (s *MemoryStore) Take(_ context.Context, purpose, hash string) (Token, bool
 }
 
 // Revoke is Store's.
-func (s *MemoryStore) Revoke(_ context.Context, purpose, account string) error {
+func (s *MemoryStore) Revoke(ctx context.Context, purpose, account string) error {
+	scope, err := tenant.Scope(ctx)
+	if err != nil {
+		return err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for key, t := range s.tokens {
-		if t.Purpose == purpose && t.Account == account {
+		if t.Purpose == purpose && t.Account == account && strings.HasPrefix(key, scope) {
 			delete(s.tokens, key)
 		}
 	}
@@ -173,10 +193,48 @@ func hashToken(token string) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// hashIn is a token's hash as it is kept: in an app with tenants, with whose
+// it is inside, so that a link of one is no link at another's name even where
+// the app's table forgot to ask whose the row is
+func hashIn(ctx context.Context, hash string) (string, error) {
+	scope, err := tenant.Scope(ctx)
+	if err != nil || scope == "" {
+		return hash, err
+	}
+	sum := sha256.Sum256([]byte(scope + hash))
+	return hex.EncodeToString(sum[:]), nil
+}
+
+// under is an address of Reset.URL and Verify.URL as the tenant of ctx has it:
+// the page is the same, and the name is the tenant's own
+func under(ctx context.Context, what, raw string) (string, error) {
+	if !tenant.On() {
+		return raw, nil
+	}
+	t := tenant.From(ctx)
+	if t == nil {
+		return "", tenant.ErrNone
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "", err
+	}
+	origin, err := url.Parse(t.Origin)
+	if err != nil || origin.Host == "" {
+		return "", fmt.Errorf("account: the link of %s is under the tenant's own name, and nothing says what it is for %s: a letter sent outside a request needs //borgo:tenant-by-id and an Origin", what, t.ID)
+	}
+	u.Scheme, u.Host = origin.Scheme, origin.Host
+	return u.String(), usableURL(what, u.String())
+}
+
 func take(ctx context.Context, store Store, purpose, token string, now time.Time) (Token, error) {
 	hash := hashToken(token)
 	if hash == "" {
 		return Token{}, ErrToken
+	}
+	hash, err := hashIn(ctx, hash)
+	if err != nil {
+		return Token{}, err
 	}
 	t, ok, err := store.Take(ctx, purpose, hash)
 	if err != nil {
@@ -237,6 +295,11 @@ type limits struct {
 // three times each for enough addresses would have stopped everybody's
 // letter.
 func (l *limits) letter(ctx context.Context, store borgo.LimitStore, key string, now time.Time) (bool, error) {
+	scope, err := tenant.Scope(ctx)
+	if err != nil {
+		return false, err
+	}
+	key = scope + key
 	if store != nil {
 		wait, err := store.Take(ctx, key, lettersPerAddress, lettersWindow)
 		return wait <= 0, err
@@ -306,7 +369,11 @@ func (l *limits) take(ctx context.Context, store borgo.LimitStore, key string, m
 		l.once.Do(func() { l.memory = borgo.NewMemoryLimitStore() })
 		store = l.memory
 	}
-	return store.Take(ctx, key, most, per)
+	scope, err := tenant.Scope(ctx)
+	if err != nil {
+		return 0, err
+	}
+	return store.Take(ctx, scope+key, most, per)
 }
 
 // the key of an address in the limits' store: its hash, so that the store
@@ -372,6 +439,11 @@ type turn struct {
 // take waits for the account's turn and returns what gives it back, or the
 // context's error when it ended first.
 func (t *turns) take(ctx context.Context, account string) (func(), error) {
+	scope, err := tenant.Scope(ctx)
+	if err != nil {
+		return nil, err
+	}
+	account = scope + account
 	t.mu.Lock()
 	if t.held == nil {
 		t.held = map[string]*turn{}
@@ -590,6 +662,10 @@ func (x *Reset) Request(ctx context.Context, email string) error {
 	if err := x.Usable(); err != nil {
 		return err
 	}
+	page, err := under(ctx, "Reset", x.URL)
+	if err != nil {
+		return err
+	}
 	email, ok := oneAddress(email)
 	if !ok {
 		return nil
@@ -622,6 +698,9 @@ func (x *Reset) Request(ctx context.Context, email string) error {
 	if err != nil {
 		return err
 	}
+	if hash, err = hashIn(ctx, hash); err != nil {
+		return err
+	}
 	// stored and sent in one turn of the account's: the letter that leaves
 	// last is the one whose link works
 	done, err := x.turns.take(ctx, id)
@@ -632,7 +711,7 @@ func (x *Reset) Request(ctx context.Context, email string) error {
 	if err := x.Store.Put(ctx, Token{Purpose: purposeReset, Account: id, Email: email, Hash: hash, Expires: x.clock().Add(x.ttl())}); err != nil {
 		return fmt.Errorf("account: the store of links: %w", err)
 	}
-	link := linkTo(x.URL, token)
+	link := linkTo(page, token)
 	var m mail.Message
 	if x.Letter != nil {
 		m = x.Letter(email, link)
@@ -934,16 +1013,23 @@ func (v *Verify) Send(ctx context.Context, id, email string) error {
 	if err := v.Usable(); err != nil {
 		return err
 	}
+	page, err := under(ctx, "Verify", v.URL)
+	if err != nil {
+		return err
+	}
 	email = strings.TrimSpace(email)
 	token, hash, err := newToken()
 	if err != nil {
+		return err
+	}
+	if hash, err = hashIn(ctx, hash); err != nil {
 		return err
 	}
 	ttl := v.TTL
 	if ttl <= 0 {
 		ttl = 24 * time.Hour
 	}
-	link := linkTo(v.URL, token)
+	link := linkTo(page, token)
 	var m mail.Message
 	if v.Letter != nil {
 		m = v.Letter(email, link)

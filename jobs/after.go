@@ -239,7 +239,7 @@ func (q *Queue) EnqueueAfter(ctx context.Context, tx *sql.Tx, kind, key, payload
 		}
 	}
 	w := writing{kind: kind, key: key, payload: payload, after: after.Jobs, runAnyway: after.IfFailed == RunAnyway, settle: true}
-	if err := q.sealed(&w); err != nil {
+	if err := q.sealed(ctx, &w); err != nil {
 		return 0, false, err
 	}
 	err := q.inTx(ctx, tx, func(sq *queries, tx querier) error { return q.writeJob(ctx, sq, tx, &w) })
@@ -282,7 +282,7 @@ func (q *Queue) EnqueueGraph(ctx context.Context, tx *sql.Tx, steps []Step) ([]E
 		}
 		keys[[2]string{s.Kind, s.Key}] = true
 		jobs[i] = writing{kind: s.Kind, key: s.Key, payload: s.Payload, runAnyway: s.IfFailed == RunAnyway}
-		if err := q.sealed(&jobs[i]); err != nil {
+		if err := q.sealed(ctx, &jobs[i]); err != nil {
 			return nil, err
 		}
 	}
@@ -396,7 +396,7 @@ type writing struct {
 
 // sealed refuses what Enqueue refuses, before anything is written, and seals
 // what the job carries
-func (q *Queue) sealed(w *writing) error {
+func (q *Queue) sealed(ctx context.Context, w *writing) error {
 	q.mu.Lock()
 	_, known := q.kinds[w.kind]
 	q.mu.Unlock()
@@ -405,6 +405,10 @@ func (q *Queue) sealed(w *writing) error {
 	}
 	if w.key == "" {
 		return errors.New("jobs: a job needs a key: two jobs with none would be one")
+	}
+	var err error
+	if w.key, err = rowKey(ctx, w.key); err != nil {
+		return err
 	}
 	if q.Seal != nil {
 		sealed, err := q.Seal(w.kind, w.key, w.payload)
@@ -487,7 +491,17 @@ func (q *Queue) writeJob(ctx context.Context, sq *queries, tx querier, w *writin
 			args[i] = id
 		}
 		var n int
-		if err := tx.QueryRowContext(ctx, sq.after.exist(len(after)), args...).Scan(&n); err != nil {
+		// another tenant's job is no job to wait for, as one that never was
+		exist := sq.after.exist(len(after))
+		of, err := mine(ctx)
+		if err != nil {
+			return err
+		}
+		if of != "" {
+			args = append(args, of+"%")
+			exist += " and key like " + sq.mark(len(args))
+		}
+		if err := tx.QueryRowContext(ctx, exist, args...).Scan(&n); err != nil {
 			return err
 		}
 		if n != len(after) {

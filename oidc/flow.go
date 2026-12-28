@@ -129,6 +129,13 @@ type trip struct {
 	Nonce    string `json:"n"`
 	Verifier string `json:"v"`
 	Next     string `json:"x"`
+	// whose name the sign-in began under, in an app with tenants
+	Tenant string `json:"t,omitempty"`
+}
+
+func tenantOf(r *http.Request) string {
+	t, _ := borgo.TenantOf(r)
+	return t.ID
 }
 
 const tripAge = 10 * time.Minute
@@ -187,7 +194,7 @@ func (f *Flow[U]) next(raw string) string {
 // Start sends the browser to the provider. ?next=/path says where to go
 // once signed in: a path of this site, or the Flow's Next.
 func (f *Flow[U]) Start(w http.ResponseWriter, r *http.Request) {
-	t := trip{State: random(24), Nonce: random(24), Verifier: random(48), Next: f.next(r.URL.Query().Get("next"))}
+	t := trip{State: random(24), Nonce: random(24), Verifier: random(48), Next: f.next(r.URL.Query().Get("next")), Tenant: tenantOf(r)}
 	to, err := f.Provider.AuthURL(r.Context(), t.State, t.Nonce, t.Verifier)
 	if err != nil {
 		borgo.Log(r).Error("oidc: the provider could not be reached", "err", err)
@@ -214,7 +221,7 @@ func (f *Flow[U]) Callback(w http.ResponseWriter, r *http.Request) {
 	// the half of the sign-in this browser kept is spent, whatever happens
 	http.SetCookie(w, f.cookie("", -1))
 	q := r.URL.Query()
-	if t.State == "" || subtle.ConstantTimeCompare([]byte(t.State), []byte(q.Get("state"))) != 1 {
+	if t.State == "" || t.Tenant != tenantOf(r) || subtle.ConstantTimeCompare([]byte(t.State), []byte(q.Get("state"))) != 1 {
 		f.fail(w, r, ErrState)
 		return
 	}

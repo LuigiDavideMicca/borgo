@@ -33,6 +33,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/LuigiDavideMicca/borgo/internal/tenant"
 )
 
 type forgetFanOutFunc func(cut json.RawMessage) error
@@ -82,8 +84,25 @@ func DeliverForget(cut json.RawMessage) error {
 	if err != nil {
 		return err
 	}
-	if relay := processRelay.Load(); relay != nil {
-		relay.forget(m.From, m.Topics, readers, m.Held, m.Streams)
+	base := processRelay.Load()
+	if base == nil {
+		return nil
+	}
+	if !tenant.On() {
+		base.forget(m.From, m.Topics, readers, m.Held, m.Streams)
+		return nil
+	}
+	// a tenant's own cut is for its relay, made when there is none so that a
+	// handshake on its way finds the mark; one of no tenant is for them all
+	if m.Tenant != "" {
+		if tenant.Refusal(m.Tenant) != "" {
+			return fmt.Errorf("borgo.DeliverForget: not a revocation as borgo.FanOutForget hands them on: its tenant does not read")
+		}
+		base.tenantRelay(m.Tenant, true).forget(m.From, m.Topics, readers, m.Held, m.Streams)
+		return nil
+	}
+	for _, own := range base.everyRelay() {
+		own.forget(m.From, m.Topics, readers, m.Held, m.Streams)
 	}
 	return nil
 }
@@ -218,7 +237,10 @@ func forgetNameSize(name string) int {
 type forgetMessage struct {
 	V int `json:"v"`
 	// the instance that revoked, which passes its own message over
-	From    string   `json:"from"`
+	From string `json:"from"`
+	// the tenant whose topics and readers these are; "" for every one, and
+	// in an app without tenants
+	Tenant  string   `json:"tenant,omitempty"`
 	Topics  []string `json:"topics,omitempty"`
 	Readers []string `json:"readers,omitempty"`
 	// the topics the sockets of those readers held when they were closed:
@@ -311,7 +333,7 @@ func (h *wsRelay) tell(cut revoked) error {
 		return nil
 	}
 	var first error
-	m := forgetMessage{V: forgetMessageVersion, From: h.id, Streams: cut.streams}
+	m := forgetMessage{V: forgetMessageVersion, From: h.id, Tenant: h.of, Streams: cut.streams}
 	size := 0
 	inHeld := map[string]bool{}
 	key := forgetBusKey()
@@ -495,6 +517,14 @@ func ForgetFor[T any](match func(session T) bool) int {
 		relay.mu.Lock()
 		mark = relay.markNow()
 		relay.mu.Unlock()
+		// past the clock of every tenant's relay too: each gives its own words
+		if tenant.On() {
+			for _, own := range relay.everyRelay() {
+				own.mu.Lock()
+				mark = max(mark, own.markNow())
+				own.mu.Unlock()
+			}
+		}
 	}
 	forgetFors.mu.Lock()
 	// a new list each time: a handshake reads the one it took without the lock
@@ -523,7 +553,11 @@ func ForgetFor[T any](match func(session T) bool) int {
 	}
 	// and the sockets of those sessions, which also sends back the
 	// handshakes in flight: one judged before the change is not let in on it
-	return relay.disconnect(func(raw json.RawMessage, _ []string) bool { return accepts(raw) })
+	n := 0
+	for _, own := range relay.everyRelay() {
+		n += own.disconnect(func(raw json.RawMessage, _ []string) bool { return accepts(raw) })
+	}
+	return n
 }
 
 // forgottenFor is the moment up to which the tokens of this session ended
@@ -687,7 +721,9 @@ func ForgetReaders(keys ...string) error {
 	}
 	slices.Sort(names)
 	names = slices.Compact(names)
-	relay.forgetReaders(names, nil, true)
+	for _, own := range relay.everyRelay() {
+		own.forgetReaders(names, nil, true)
+	}
 	if err := relay.tell(revoked{readers: names, streams: true}); err != nil {
 		return fmt.Errorf("borgo.ForgetReaders: revoked in this process, and borgo.FanOutForget could not tell the other instances: %w", err)
 	}

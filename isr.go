@@ -29,6 +29,8 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+
+	"github.com/LuigiDavideMicca/borgo/internal/tenant"
 )
 
 // ISR on the go front: a shared html cache for pages that declare themselves
@@ -869,9 +871,9 @@ func (c *pageCache) remove(key string, notify bool) {
 	}
 }
 
-func (c *pageCache) invalidatePath(path string) int {
+func (c *pageCache) invalidatePath(scope, path string) int {
 	dropped := 0
-	matches := pathMatcher(path)
+	matches := pathMatcherOf(scope, path)
 	for key := range c.pages {
 		if matches(key) {
 			c.remove(key, true)
@@ -1066,7 +1068,11 @@ func cacheKeyWith(r *http.Request, anyHost bool, query string) string {
 	// the path as written, in its one spelling: decoded, an escaped "?" would
 	// read as the start of the query and share a key with it
 	key := scheme + "://" + cacheHost(r.Host, scheme) + keyHostSep + canonicalPath(r.URL.EscapedPath())
-	if anyHost {
+	if t := tenant.From(r.Context()); t != nil {
+		// before anyHost: a page that is the same under every name is still
+		// not the same for every customer
+		key = tenantKeyHost(t, anyHost) + keyHostSep + canonicalPath(r.URL.EscapedPath())
+	} else if anyHost {
 		key = keyHostSep + canonicalPath(r.URL.EscapedPath())
 	} else if id := Site(r); id != "" {
 		// sites.ts: the site, not the name it was asked under - every name of
@@ -1219,6 +1225,46 @@ func pathMatcher(path string) func(key string) bool {
 		key = keyPath(key)
 		return asWritten(key) || asDecoded(decoded(key))
 	}
+}
+
+// pathMatcherOf is pathMatcher among the keys that start with scope
+func pathMatcherOf(scope, path string) func(key string) bool {
+	matches := pathMatcher(path)
+	if scope == "" {
+		return matches
+	}
+	return func(key string) bool { return strings.HasPrefix(key, scope) && matches(key) }
+}
+
+// tagsOfTenants is a tag as every tenant that has a copy, a refusal or a
+// render under way with it has it
+func (i *isr) tagsOfTenants(tag string) []string {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	found := map[string]bool{}
+	see := func(t string) {
+		if _, own := tenant.Split(t); own == tag && own != t {
+			found[t] = true
+		}
+	}
+	for t := range i.cache.byTag {
+		see(t)
+	}
+	for _, ref := range i.refused {
+		for _, t := range ref.tags {
+			see(t)
+		}
+	}
+	for _, meta := range i.inflight {
+		for _, t := range meta.tags {
+			see(t)
+		}
+	}
+	out := make([]string, 0, len(found))
+	for t := range found {
+		out = append(out, t)
+	}
+	return out
 }
 
 // isPathOf: k is the path p, or a query of it
@@ -1573,6 +1619,11 @@ func (i *isr) regenerate(key string, r *http.Request, policy *isrPolicy, backgro
 	// render: the host is in the key, and the site follows from the host
 	if id := Site(r); id != "" {
 		anon.Header.Set(siteHeader, id)
+	}
+	// and the tenant, which is in the key as well: decided for the request
+	// that asked, and not again for a render that outlives it
+	if t := tenant.From(r.Context()); t != nil {
+		anon = anon.WithContext(tenant.With(anon.Context(), t))
 	}
 	if language := keyLanguage(key); language != "" {
 		// the one thing the render is told about who asked: which of the
@@ -2019,15 +2070,19 @@ func (i *isr) respond(w http.ResponseWriter, r *http.Request, entry *cachedPage,
 	}
 }
 
-func (i *isr) invalidatePath(path string) int {
+func (i *isr) invalidatePath(path string) int { return i.invalidatePathOf("", path) }
+
+// invalidatePathOf is invalidatePath among the copies of one tenant, whose
+// scope its keys start with; "" is every copy
+func (i *isr) invalidatePathOf(scope, path string) int {
 	path = revalidatePath(path)
 	i.mu.Lock()
 	defer i.drain()
 	defer i.mu.Unlock()
-	dropped := i.cache.invalidatePath(path)
+	dropped := i.cache.invalidatePath(scope, path)
 	// a refusal is state about the data too: the operator saying "this
 	// changed" is what lets a page turned personal be tried again
-	matches := pathMatcher(path)
+	matches := pathMatcherOf(scope, path)
 	for key := range i.refused {
 		if matches(key) {
 			delete(i.refused, key)

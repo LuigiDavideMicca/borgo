@@ -14,6 +14,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/LuigiDavideMicca/borgo/internal/tenant"
 )
 
 // The page cache's two conversations with the render service: the policy
@@ -354,6 +356,17 @@ func (c *renderClient) shared(anon *http.Request) (int, http.Header, string, err
 	}
 	req.Host = anon.Host
 	c.forward(anon, req.Header)
+	// held for as long as this render, whose api calls name it
+	named, answered := openTenant(anon)
+	defer answered()
+	stateTenant(named.Context(), req.Header)
+	if t := tenant.From(anon.Context()); t != nil && !t.ByHost {
+		if u, err := url.Parse(t.Origin); err == nil {
+			req.Host = u.Host
+			req.Header.Set("X-Forwarded-Host", u.Host)
+			req.Header.Set("X-Forwarded-Proto", u.Scheme)
+		}
+	}
 	// sites.ts: the copy is the site's, for every name it answers under, so
 	// it is rendered under the site's origin and never under the name that
 	// happened to ask first

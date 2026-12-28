@@ -74,6 +74,10 @@ type wsRelay struct {
 	forgotten [forgetsRemembered][]string
 	// how many marks of readers there were: written with mu held
 	marks atomic.Uint64
+	// the tenant whose relay this is, "" for the process's own; and in that
+	// one, the relay of each tenant (tenants_realtime.go)
+	of      string
+	tenants tenantRelays
 }
 
 // wsJudged counts the Disconnect calls, so a handshake that was checked
@@ -254,6 +258,20 @@ func wsEventFrame(topic string, event, data json.RawMessage) ([]byte, error) {
 // ServeHTTP answers /ws in bun's order: the origin, then the topics, then the
 // handshake itself.
 func (h *wsRelay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if !h.serveTenant(w, r) {
+		h.serve(w, r, func() {})
+	}
+}
+
+// serve is ServeHTTP in the relay the request is for; left is called when
+// the handshake was refused, or its socket has ended
+func (h *wsRelay) serve(w http.ResponseWriter, r *http.Request, left func()) {
+	joined := false
+	defer func() {
+		if !joined {
+			left()
+		}
+	}()
 	// one check of the session for the whole handshake, whoever mounted the
 	// relay: Serve's chain puts this on every request, an embedder's need
 	// not, and 32 topics were 32 reads of the store behind CheckSession
@@ -440,13 +458,14 @@ func (h *wsRelay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// a refused publish is said once for the socket: a page publishing where
 	// it may only read is a bug in the page, and must not flood the log
 	var refusedOnce atomic.Bool
-	kept = true
+	kept, joined = true, true
 	c.serveAsync(stopping,
 		func(payload []byte) { topics = h.fromClient(c, r, topics, &refusedOnce, payload) },
 		func() {
 			h.leave(c)
 			wsSockets.release()
 			freeClient()
+			left()
 		})
 }
 

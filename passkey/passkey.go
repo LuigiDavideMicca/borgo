@@ -24,6 +24,7 @@
 package passkey
 
 import (
+	"context"
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/rand"
@@ -40,6 +41,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/LuigiDavideMicca/borgo/internal/tenant"
 )
 
 var (
@@ -105,6 +108,8 @@ type Config struct {
 	Timeout time.Duration
 	// takes an answer given in a frame of another site's: refused unless set
 	CrossOrigin bool
+	// the tenant For made it for
+	of string
 	// UsernamelessWithoutVerification takes a sign-in with no username -
 	// BeginLogin with no credentials - from an authenticator that did not
 	// verify the person. Such a sign-in is the passkey and nothing else, so
@@ -115,8 +120,33 @@ type Config struct {
 	UsernamelessWithoutVerification bool
 }
 
+// For is c for the tenant of ctx, in an app with tenants: the RPID and the one
+// origin are the tenant's own name, so a passkey made at one tenant's is
+// neither offered nor accepted at another's, which one RPID above them all
+// would allow. Every Begin and Finish of such an app is on what it returns.
+// In an app without tenants it is c.
+func (c *Config) For(ctx context.Context) (*Config, error) {
+	if !tenant.On() {
+		return c, nil
+	}
+	t := tenant.From(ctx)
+	if t == nil {
+		return nil, tenant.ErrNone
+	}
+	u, err := url.Parse(t.Origin)
+	if err != nil || u.Host == "" {
+		return nil, fmt.Errorf("passkey: nothing says what name the tenant %s is under", t.ID)
+	}
+	own := *c
+	own.RPID, own.Origins, own.of = u.Hostname(), []string{t.Origin}, t.ID
+	return &own, nil
+}
+
 // Usable says what is wrong with the settings, or nil.
 func (c *Config) Usable() error {
+	if c.of == "" && tenant.On() {
+		return errors.New("passkey: this app has tenants, and the Config is of none: call these on what c.For(r.Context()) returns")
+	}
 	if c.RPID == "" || c.RPID != strings.ToLower(c.RPID) || strings.ContainsAny(c.RPID, ":/@ ") || net.ParseIP(c.RPID) != nil {
 		return fmt.Errorf("passkey: the RPID %q is not a domain: lower case, no scheme, no port, not an address", c.RPID)
 	}

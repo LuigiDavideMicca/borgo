@@ -46,7 +46,7 @@ func (h *HTTP) Send(ctx context.Context, m Message) error {
 	if h.Provider == nil {
 		return errors.New("mail: an HTTP transport with no Provider")
 	}
-	m = withFrom(m, h.From)
+	m = withFrom(ctx, m, h.From)
 	e, err := Compose(m)
 	if err != nil {
 		return err

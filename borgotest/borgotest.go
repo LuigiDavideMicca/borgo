@@ -23,6 +23,7 @@ import (
 
 	"github.com/LuigiDavideMicca/borgo"
 	"github.com/LuigiDavideMicca/borgo/internal/tagwatch"
+	"github.com/LuigiDavideMicca/borgo/internal/tenant"
 )
 
 // Request is a request as the generated client sends it: target is
@@ -80,7 +81,11 @@ func Do(t testing.TB, h http.Handler, r *http.Request) *Answer {
 	t.Helper()
 	w := httptest.NewRecorder()
 	ctx, tags := tagwatch.With(r.Context())
-	borgo.Middleware(h).ServeHTTP(w, r.WithContext(ctx))
+	var to http.ResponseWriter = w
+	if of := tenant.From(ctx); of != nil {
+		to = &tenantWriter{w, of}
+	}
+	borgo.Middleware(h).ServeHTTP(to, r.WithContext(ctx))
 	return &Answer{ResponseRecorder: w, tags: tags}
 }
 
@@ -202,4 +207,72 @@ func whoIs(session any) string {
 
 func asked(action borgo.Action, resource []string) string {
 	return strings.Join(append([]string{action.Name()}, resource...), " ")
+}
+
+// InTenant is r as a request of the tenant with this ID, for a handler of an
+// app with //borgo:tenant. The tenant is looked up as borgo.InTenant does.
+func InTenant(t testing.TB, r *http.Request, id string) *http.Request {
+	t.Helper()
+	ctx, err := borgo.InTenant(r.Context(), id)
+	if err != nil {
+		t.Fatalf("borgotest.InTenant: %v", err)
+	}
+	return r.WithContext(ctx)
+}
+
+// tenantWriter says whose the answer is, as the front's writer does:
+// borgo.SetSession asks it
+type tenantWriter struct {
+	*httptest.ResponseRecorder
+	of *tenant.T
+}
+
+func (w *tenantWriter) BorgoTenant() *tenant.T { return w.of }
+
+// Tenants sends the same request as each tenant, and fails when an answer
+// holds what is another's: a query without its tenant_id, a cache of the
+// app's own with one tenant's rows under a key that names none. marks is, for
+// each tenant, words that are in its data and in nobody else's - seed them:
+//
+//	borgotest.Tenants(t, handler, func() *http.Request {
+//		return borgotest.Request(t, "GET /api/invoices", nil)
+//	}, map[string][]string{"acme": {"ACME-SECRET"}, "globex": {"GLOBEX-SECRET"}})
+//
+// The tenants are asked in turn, twice over, so the second time finds whatever
+// the first left behind. An answer of 2xx that holds none of its own tenant's
+// words fails too: it would prove nothing. A tenant whose marks are empty may
+// answer anything but the others' words.
+func Tenants(t testing.TB, h http.Handler, request func() *http.Request, marks map[string][]string) {
+	t.Helper()
+	ids := make([]string, 0, len(marks))
+	for id := range marks {
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
+	if len(ids) < 2 {
+		t.Fatal("borgotest.Tenants: two tenants at least: one alone reads nobody else's data")
+	}
+	for range 2 {
+		for _, id := range ids {
+			a := Do(t, h, InTenant(t, request(), id))
+			said := a.Body.String()
+			for name, values := range a.Header() {
+				said += "\n" + name + ": " + strings.Join(values, ", ")
+			}
+			for _, other := range ids {
+				for _, mark := range marks[other] {
+					if other != id && strings.Contains(said, mark) {
+						t.Errorf("borgotest.Tenants: the answer to %s (%d) holds %q, which is %s's", id, a.Code, mark, other)
+					}
+				}
+			}
+			own := len(marks[id]) == 0 || a.Code < 200 || a.Code > 299
+			for _, mark := range marks[id] {
+				own = own || strings.Contains(said, mark)
+			}
+			if !own {
+				t.Errorf("borgotest.Tenants: the answer to %s (%d) holds none of its own words %q: nothing was shown of the others'", id, a.Code, marks[id])
+			}
+		}
+	}
 }

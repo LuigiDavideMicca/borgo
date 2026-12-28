@@ -73,6 +73,7 @@ func notRun(id int64, kind, key string, gone bool) string {
 	if gone {
 		return fmt.Sprintf("not run: the job it waited for (job %d) was no longer there to be checked - cancelled, deleted, or swept; a retry of this job waits for it again and ends here again: discard it and enqueue it again", id)
 	}
+	_, key = ofRow(key)
 	return fmt.Sprintf("not run: the job it waited for, %s %s (job %d), failed", named(kind), named(key), id)
 }
 
