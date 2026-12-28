@@ -678,7 +678,7 @@ describe("the runtime images of images.ts are there before the go side starts", 
     const dev = readFileSync(join(import.meta.dir, "../src/dev.ts"), "utf8");
     const wrote = dev.indexOf(".writeRuntimeImages(");
     expect(wrote).toBeGreaterThan(0);
-    expect(wrote).toBeLessThan(dev.indexOf("if (await startGo()) await startFront();"));
+    expect(wrote).toBeLessThan(dev.indexOf("if (await startGo()) {"));
   });
 });
 
