@@ -27,7 +27,7 @@ import type * as ReactTypes from "react";
 import { PageHolder, BoundaryGuardError, type boundaryLayers } from "./boundaries";
 import { OnlyIfDrawn } from "./only-if-drawn";
 // @ts-ignore javascript
-import { drawingOf, drawnAs, inside, kept } from "./ssr-string/drawing.js";
+import { drawingOf, drawnAs, inside, kept, within } from "./ssr-string/drawing.js";
 
 const ELEMENT = Symbol.for("react.transitional.element");
 const MEMO = Symbol.for("react.memo");
@@ -174,8 +174,9 @@ export function swapMarkers(token: string, met: (kind: string, n: number) => voi
 // f: in the fallback of this Suspense of the server's, where no place is known
 // e: among the server children of a client component that are built as elements in the browser (eager): what
 // stands there is drawn where it stands, and its place is React's own on both sides
-type Where = { r: number[] | null; a: number[] | null; f?: { k: number }; e?: boolean };
-const step = (w: Where, total: number, index: number): Where => ({ r: w.r && [...w.r, total, index], a: w.a && [...w.a, total, index], e: w.e });
+// h: the holder the steps of `r` are counted from, as its comment says it (s5, m2, p1) - none: the page, or a template
+type Where = { r: number[] | null; a: number[] | null; f?: { k: number }; e?: boolean; h?: string };
+const step = (w: Where, total: number, index: number): Where => ({ r: w.r && [...w.r, total, index], a: w.a && [...w.a, total, index], e: w.e, h: w.h });
 const APART: Where = { r: [], a: null };
 const INSIDE: Where = { r: [], a: null, e: true };
 // PROTOTYPE switch (note 36), as the engine's
@@ -260,7 +261,7 @@ export function reactBoundaries(
   }
   const placed = (n: number, w: Where, total: number, index: number): void => {
     if (!w.r) return void lost.set(n, w.f);
-    places.set(n, [...w.r, total, index].join("."));
+    places.set(n, (w.h ? w.h + ":" : "") + [...w.r, total, index].join("."));
   };
   const places = new Map<number, string>();
   const internals = (React as unknown as Record<string, { H: unknown } | undefined>).__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE;
@@ -296,10 +297,11 @@ export function reactBoundaries(
     const nest = s.t && layers.nest;
     const was = nest && nest.open();
     if (nest) nest.resume(s.t!);
+    const apart: Where = { ...APART, h: "s" + s.k };
     const told = (held: unknown) => (s.d ? h(In, { value: s.d }, held) : held);
     try {
       if (s.b) return around("s" + s.k, h(Drawn, null, told(h(At, { value: INSIDE }, rewrite(s.node, INSIDE, INSIDE)))));
-      return h(React.Fragment, null, mark("s" + s.k + token), h(Drawn, null, told(h(At, { value: APART }, rewrite(s.node, APART, APART)))), mark("/s" + s.k + token));
+      return h(React.Fragment, null, mark("s" + s.k + token), h(Drawn, null, told(h(At, { value: apart }, rewrite(s.node, apart, apart)))), mark("/s" + s.k + token));
     } finally {
       if (nest) nest.resume(was as string[]);
     }
@@ -523,7 +525,7 @@ export function reactBoundaries(
         // browser's tree, where the steps are counted anew
         placed(region.n, w, 3, 1);
       }
-      const inner: Where = { r: [], a: w.a && [...w.a, 3, 1, 3, 1] };
+      const inner: Where = { r: [], a: w.a && [...w.a, 3, 1, 3, 1], h: "s" + region.k };
       const fallback = el.props.fallback === undefined ? undefined : rewrite(el.props.fallback, { r: null, a: null, f: region }, w0);
       next = h(
         React.Fragment,
@@ -540,7 +542,7 @@ export function reactBoundaries(
         strictOf.set(el, (n = strict ? layers.place() : layers.page!(type)!));
         placed(n, w, 3, 1);
       }
-      next = h(React.Fragment, el.key === null ? null : { key: el.key }, mark((strict ? "m" : "p") + n + token), h(strict ? React.StrictMode : React.Fragment, null, rewrite(el.props.children, { r: [], a: w.a && [...w.a, 3, 1] }, w0)), mark("/" + (strict ? "m" : "p") + n + token)) as Element;
+      next = h(React.Fragment, el.key === null ? null : { key: el.key }, mark((strict ? "m" : "p") + n + token), h(strict ? React.StrictMode : React.Fragment, null, rewrite(el.props.children, { r: [], a: w.a && [...w.a, 3, 1], h: (strict ? "m" : "p") + n }, w0)), mark("/" + (strict ? "m" : "p") + n + token)) as Element;
     } else if (typeof type === "string" || typeof type === "symbol" || kind === CONTEXT || kind === CONSUMER) {
       // an element, a fragment, a Suspense, a provider: what it holds
       if (kind === CONTEXT) provided.add(type);
@@ -605,7 +607,7 @@ export function reactBoundaries(
         // (a fallback that draws nothing is none; children that draw nothing are said all the same)
         if (!text && says[1] === "f") return "";
         const [open, close] = kept(says, "html", named || drawnAs(text, at) || at);
-        return before + open + text + close;
+        return before + open + within(text, says) + close;
       };
       for (let i = 0, j = 0; i < given.length || j < regions.length; ) {
         for (; i < given.length; i++) {

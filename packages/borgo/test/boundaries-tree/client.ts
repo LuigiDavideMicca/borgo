@@ -470,7 +470,7 @@ export function Hand({ name, as = "div", children }) {
 export function Shows({ children }) {
   return h("span", { className: "shows" }, children);
 }
-export const table = [Hand, Shows, Zeros, TurnInside, Bare, GateBox, LateRead, Around, Framed, FormGone, PassShell, PageFailed, Redraw, KlassPeek, LateWays, SlowPeek, FormIn, FormCard, FormBtn, Gram, GBox, Kinds, LateDump, LateDraw, Counter, Driver, StoreView, Catch, Wait, Bomb, Sus, Provider, Themed, Deferred, Hider, IdBox, ClickCard, Btn, Popper, StrictShell, Probe, Toggle, Wrap, Inject, Tab, Tabs, Pick, Peek, Twice, Deep, CloneDeep, MapDeep, Census, Again, PeekLate, GateIn, CountIn, OwnIn, SusIn, RowGate];
+export const table = [Hand, Shows, Zeros, TurnInside, Bare, GateBox, LateRead, Around, Framed, FormGone, PassShell, PageFailed, Redraw, KlassPeek, LateWays, SlowPeek, FormIn, FormCard, FormBtn, Gram, GBox, Kinds, LateDump, LateDraw, Counter, Driver, StoreView, Catch, Wait, Bomb, Sus, Provider, Themed, Deferred, Hider, IdBox, ClickCard, Btn, Popper, StrictShell, Probe, Toggle, Wrap, Inject, Tab, Tabs, Pick, Peek, Twice, Deep, CloneDeep, MapDeep, Census, Again, PeekLate, GateIn, CountIn, OwnIn, SusIn, RowGate, Gives, Needs];
 // returns its children bare: no element of its own stands around them
 export function Bare({ children }) {
   return children;
@@ -522,4 +522,15 @@ export function Zeros({ children }) {
   look(children);
   useLayoutEffect(() => L("zeros: " + seen.join(" ")), []);
   return h("section", { "data-v": "zeros" }, children);
+}
+// what a library's part is: under its own provider, or an error
+const Needed = createContext(null);
+export function Gives({ children }) {
+  return h(Needed, { value: "given" }, children);
+}
+export function Needs({ name }) {
+  const v = use(Needed);
+  if (!v) throw new Error("<Needs> stands outside <Gives>");
+  const [n, set] = useState(0);
+  return h("button", { className: "needs-" + name, onClick: () => set(n + 1) }, "needs " + v + " ", h("i", null, n));
 }

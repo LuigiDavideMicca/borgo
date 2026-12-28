@@ -4,7 +4,7 @@
 // A factory over the APP's react and react-dom: borgo resolves both from the app.
 // test/ssr-string compares it with react-dom/server byte for byte; a react version that is not listed in
 // PINNED_REACT (pinned.js) leaves it off (index.ts).
-import { drawingOf, drawnAs, kept } from "./drawing.js";
+import { drawingOf, drawnAs, kept, within } from "./drawing.js";
 import { PINNED_REACT, pinReason } from "./pinned.js";
 import { StaticHtml, Template } from "./static-runtime.js";
 // React writes a host element's OWN props and a style object's own names (hasOwnProperty in every loop of
@@ -1332,6 +1332,14 @@ function renderBound(type, r, slots) {
 // The server children a client component was given and did not draw: after it, each in a template - the browser
 // may show them later, so they are rendered and SENT. The framework is told (layers.undrawn), once per boundary.
 // Except the ones it was asked to send only where they are drawn: those are not rendered at all
+// (what a template holds, in pieces: each marker in it says which template when all of it is written out)
+function whole(chunks, says) {
+  const held = newSeg(false, false), s = newSeg(false, false);
+  held.chunks = chunks;
+  s.chunks = [held];
+  s.make = () => within(flushSeg(held), says);
+  return s;
+}
 function renderUndrawn(slots, type) {
   let sent = false;
   for (const sl of slots) {
@@ -1368,9 +1376,11 @@ function renderUndrawn(slots, type) {
     if (un !== null) un.kind = kind;
     if (kind !== "" && place !== "") {
       const [open, close] = kept(says, place, kind);
-      if (into.length > parts) into[parts] = before + open + into[parts];
-      else out = before + open + out;
-      out += close;
+      if (into.length === parts) out = before + open + within(out, says) + close;
+      else {
+        into.push(before + open, whole([...into.splice(parts), out], says));
+        out = close;
+      }
     } else {
       const held = [...into.splice(parts), out];
       let close = "";
@@ -1384,7 +1394,7 @@ function renderUndrawn(slots, type) {
         return open;
       };
       closes.make = () => close;
-      into.push(before, opens, ...held, closes);
+      into.push(before, opens, whole(held, says), closes);
       out = "";
     }
     lastText = false;
@@ -2241,7 +2251,7 @@ function fallbackKept(b, at) {
   if (b.fbs === "") return "";
   const place = drawnIn(b.at);
   const [open, close] = kept("~f" + b.rn + b.rt, at, drawingOf(b.waits, place) || drawnAs(b.fbs, place) || place);
-  return open + b.fbs + close;
+  return open + within(b.fbs, "~f" + b.rn + b.rt) + close;
 }
 function flushPreloads(r) {
   let s = "";

@@ -141,7 +141,12 @@ const MARGIN = 24;
 // its own tag whose they are, never from what stands after a comment; and they are what they were written as in SVG
 // and in MathML - the namespace a client component among them is made in, the wrapper the template says it has, the
 // element a template stands in inside a drawing. Reading them as HTML left every one of them unseen)
-const BUDGET = { opaque: 4816 + MARGIN, elements: 6317 + MARGIN };
+// (28/12: 5,027 and 6,546, +211 and +229. No client component takes, or changes, another's place: a marker written in
+// a template says which and is read nowhere else, a record of react-dom/server's path says the holder its place is
+// counted from, lists that do not agree are not placed; and what is parted from its holder and whole itself is drawn
+// by a root of its own, where it shared the page's tree, moved its neighbours' ids and took the page down with an
+// error of its own. One </template> in raw HTML left a whole page without its code)
+const BUDGET = { opaque: 5027 + MARGIN, elements: 6546 + MARGIN };
 
 const dir = mkdtempSync(join(tmpdir(), "borgo-entry-budget-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));

@@ -6,7 +6,7 @@ import { Component, Fragment, Suspense, StrictMode, createElement as h, useId } 
 import { Kept } from "../../src/kept";
 import { grammar } from "./grammar";
 import { OnlyIfDrawn as GUARD } from "../../src/only-if-drawn";
-import { GateIn, CountIn, OwnIn, SusIn, RowGate, Hand, Shows, Zeros, TurnInside, Bare, GateBox, FormGone, PassShell, PageFailed, Redraw, KlassPeek, LateWays, SlowPeek, FormBtn, FormCard, FormIn, Kinds, LateDump, LateRead, Around, Framed, LateDraw, Theme, Again, PeekLate, Census, CloneDeep, Deep, MapDeep, Inject, Peek, Pick, Tab, Tabs, Twice, Wrap, Toggle, Btn, Bomb, Catch, ClickCard, Counter, Deferred, Driver, Hider, IdBox, Popper, Probe, Provider, StoreView, StrictShell, Sus, T, Themed, Wait, effects, ids, release, snap } from "./client";
+import { GateIn, CountIn, OwnIn, SusIn, RowGate, Gives, Needs, Hand, Shows, Zeros, TurnInside, Bare, GateBox, FormGone, PassShell, PageFailed, Redraw, KlassPeek, LateWays, SlowPeek, FormBtn, FormCard, FormIn, Kinds, LateDump, LateRead, Around, Framed, LateDraw, Theme, Again, PeekLate, Census, CloneDeep, Deep, MapDeep, Inject, Peek, Pick, Tab, Tabs, Twice, Wrap, Toggle, Btn, Bomb, Catch, ClickCard, Counter, Deferred, Driver, Hider, IdBox, Popper, Probe, Provider, StoreView, StrictShell, Sus, T, Themed, Wait, effects, ids, release, snap } from "./client";
 
 const two = (kind, slow) => () => h("main", null, h("p", null, h(Counter, { name: "A" })), h("p", null, h(Counter, { name: "B", slow })), h(Driver, { kind, targets: ["A", "B"] }));
 
@@ -1746,3 +1746,99 @@ scenarios.push({
     log("counted: " + document.querySelector(".countin")?.getAttribute("data-n"));
   },
 });
+
+// <OnlyIfDrawn> the server did not send, directly in the element that shows it: shown it is nothing, and taken away
+// again it takes nothing with it
+for (const beside of [false, true])
+  scenarios.push({
+    id: `undrawn-guard-toggled${beside ? "-beside" : ""}`,
+    title: `<OnlyIfDrawn>${beside ? " beside a sibling" : ""} nobody drew is shown, taken away and shown again: the page is whole`,
+    Server: () => h("main", null, h(GateIn, { as: "p" }, h(GUARD, null, h("b", null, "sk_live")), beside ? h(Hooked, null, h(CountIn, { as: "b" })) : null), h(ClickCard, { name: "later" })),
+    // (plain React is given what the browser has: nothing of it)
+    Page: () => h("main", null, h(GateIn, { as: "p" }, null, beside ? h(Hooked, null, h(CountIn, { as: "b" })) : null), h(ClickCard, { name: "later" })),
+    async run({ click, log }) {
+      for (let i = 0; i < 3; i++) {
+        await click(".gatein");
+        log("toggled: " + shapeOf("main *:not(template)"));
+      }
+      await click(".card-later");
+      log("counters: " + [...document.querySelectorAll("i[data-v]")].map((e) => e.textContent).join(" "));
+    },
+  });
+
+// WHAT IS PARTED FROM ITS HOLDER, AND WHOLE ITSELF, is drawn by a root of its own (boundary-runtime.js, alone): the ones
+// that belong to the page keep their places and with them their ids (IdBox says whether the hook gave the id the server
+// wrote on the element); a component that throws without the provider it was parted from takes nothing else away; and
+// it is drawn once, whatever was to be built of the nodes it stands among
+const PARTED: Record<string, () => unknown> = {
+  ids: () => h(PassShell, null, h("div", { className: "o" }, h("div", { dangerouslySetInnerHTML: { __html: "x</div></div>" } }), h(Hooked, null, h(ClickCard, { name: "in" })))),
+  throws: () => h(Gives, null, h("div", { className: "o" }, h("div", { dangerouslySetInnerHTML: { __html: "x</div></div>" } }), h(Hooked, null, h(Needs, { name: "in" })), h(ClickCard, { name: "in" }))),
+  built: () => h(Hand, { name: "A" }, h("p", { key: "p" }, "a paragraph"), h(Bare, { key: "b" }, h("div", null, h("div", { dangerouslySetInnerHTML: { __html: "x</div></div>" } }), h(Shows, null, h(ClickCard, { name: "in" })))), h("p", { key: "q" }, "after it")),
+  table: () => [h(Hand, { key: "h", name: "A" }, h("div", { key: "t", dangerouslySetInnerHTML: { __html: "<table>" } }), h("p", { key: "q" }, "after it")), h("section", { key: "s" }, h(ClickCard, { name: "in" }))],
+};
+for (const [name, middle] of Object.entries(PARTED))
+  scenarios.push({
+    id: `parted-${name}`,
+    title: `a client component whose own pair is whole, in one that raw HTML parted (${name}): it is drawn on its own, and no other's place, id or error is touched`,
+    Page: () => h("main", null, h(IdBox, { name: "one" }), middle(), h(IdBox, { name: "two" }), h(ClickCard, { name: "later" })),
+    async run({ click, log }) {
+      await click(".card-in");
+      await click(".card-later");
+      log("counters: " + [...document.querySelectorAll("i[data-v]")].map((e) => e.getAttribute("data-v") + "=" + e.textContent).join(" "));
+    },
+  });
+
+// A STRAY </template> IN RAW HTML, AMONG WHAT WAITS IN A TEMPLATE. A parser ends the template there: what was written
+// after it stands in the page, or in another template. Every marker of a template says which it was written in, so
+// none that got out - or in - is read: the client component behind the stray tag is left without its code and
+// said, once; every other is alive at its own place, whichever stands first. What stands behind the stray tag and
+// was sent can be SEEN (`out`): what the page guarded with <OnlyIfDrawn> was never sent
+const STRAY: Record<string, string> = {
+  whole: "",
+  end: "</template>",
+  ends: "</template></template>",
+  "end-open": "</template><template>",
+  "svg-end": "</svg></template>",
+  "desc-end": "</desc></template>",
+  "math-end": "</math></mtext></template>",
+};
+for (const [name, tag] of Object.entries(STRAY)) for (const ns of ["html", "svg", "math"]) for (const where of ["undrawn", "nested", "fallback"]) {
+  const [group, leaf] = ns === "svg" ? ["g", "circle"] : ns === "math" ? ["mrow", "mi"] : ["section", "b"];
+  const drawing = (given: unknown) => (ns === "html" ? given : h(ns, null, given));
+  const gate = (...given: unknown[]) => (ns === "html" ? h(GateBox, null, ...given) : h(GateIn, { as: group }, ...given));
+  const given = () => h(Hooked, null, h(group, { className: "raw", dangerouslySetInnerHTML: { __html: `<${leaf} class="kept"></${leaf}>${tag}<${leaf} class="out"></${leaf}>` } }), h(CountIn, { as: leaf }));
+  const guarded = () => h(GUARD, null, h(leaf, { className: "sk_live" }));
+  const waits = (side: string) => h("div", { className: side }, h(GateBox, null, h(Hooked, null, h(ClickCard, { name: side }))));
+  const r = (k: number) => h("a", { key: "k" + k, href: "/r/" + k, className: "row" }, h("span", null, "row " + k));
+  scenarios.push({
+    id: `stray-${name}-${ns}-${where}`,
+    title: `raw HTML that ends a template (${name}) in ${where === "fallback" ? "the fallback of a server Suspense" : where === "nested" ? "undrawn children of undrawn children" : "undrawn children"}${ns === "html" ? "" : ", in <" + ns + ">"}: every client component but the one behind it is alive, at its own place`,
+    Page: () =>
+      h("main", null, h(ClickCard, { name: "first" }), waits("before"),
+        h("div", { className: "middle" }, drawing(where === "fallback" ? h(Suspense, { fallback: given() }, h(SusIn, { name: "s", as: leaf })) : where === "nested" ? gate(h(Hooked, null, h(CountIn, { as: leaf }), gate(given(), guarded()))) : gate(given(), guarded()))),
+        waits("after"), h(Hand, { name: "B" }, r(1), r(2), r(3)), h(IdBox, { name: "two" }), h(ClickCard, { name: "later" })),
+    async run({ click, log, settle }) {
+      const press = async (el: Element | undefined | null) => (el?.dispatchEvent(new MouseEvent("click", { bubbles: true })), await settle());
+      const counted = () => [...document.querySelectorAll(".countin")].map((e) => e.getAttribute("data-n")).join(" ");
+      const numbers = () => log("counters: " + [...document.querySelectorAll("i[data-v]")].map((e) => e.getAttribute("data-v") + "=" + e.textContent).join(" "));
+      await click(".card-first");
+      await click(".card-later");
+      numbers();
+      log("out: " + document.querySelectorAll(".out").length + " of " + document.querySelectorAll(".countin").length);
+      for (const e of [...document.querySelectorAll(".countin")]) await press(e);
+      log("behind it: " + counted());
+      for (const side of ["after", "before"]) {
+        await click(`.${side} .unlock`);
+        await click(".card-" + side);
+      }
+      for (let i = 0; i < 2; i++) await press([...document.querySelectorAll(".middle .unlock, .middle .gatein")].pop());
+      await press(document.querySelector(".sus-s"));
+      release("s");
+      await settle(450);
+      await click(".card-later");
+      numbers();
+      log("r links: " + [...document.querySelectorAll('a[href^="/r/"]')].map((e) => e.getAttribute("href") + " :: " + e.textContent).join(" | "));
+      log("guarded: " + document.documentElement.outerHTML.includes("sk_live"));
+    },
+  });
+}

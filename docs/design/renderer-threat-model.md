@@ -62,8 +62,9 @@ Where each binding of the browser's half stands under the rule:
 | a slot the server did not see drawn, a Suspense's fallback | the template's own tag: `<template data-b=~l<k>.<token>>`, `~f<n>` for a fallback | the kind, the number and the token of its tag are, whole, those of the comment before it. To stand after the comment proves nothing: a template that says anything else, or nothing, is not taken, and it is said |
 | whether what a template holds is an element of SVG's or MathML's | the same tag: `data-b=~l<k>.<token>+` | the server wrote it, by the names of the page's own elements; the browser never works it out from the content |
 | a Suspense or StrictMode of the server, the page's holder | the number in its opening comment | the pair check (a holder that lost its closer still draws what stands in it, and removes nothing) |
-| where a client component is drawn in React's tree (`useId`) | borgo's renderer: its own number; react-dom/server: the path in its record | — (no node is chosen by it) |
-| which holder draws a client component (the slot, StrictMode or page it stands in: React context) | the innermost pair of comments it stands between | that pair is whole; where it is not, what stood in it is passed to the holder around it and drawn all the same, never dropped |
+| a marker inside a template to that template | what follows its token: `<!--~b7.<token>l3-->` is written in the template of `~l3` | it is read only while the content of that very template is read. Spilled into the page, or swallowed by another template, it is no marker: its client component is left, and said |
+| where a client component is drawn in React's tree (`useId`) | borgo's renderer: its own number, a place no other number has; react-dom/server: the path in its record, and before it the holder it is counted from (`s5:3.1`) | it is placed only in the holder its record says, and only where its lists agree with those of what is placed already. Otherwise it is drawn by a root of its own: no other's place, length of list or id changes |
+| which holder draws a client component (the slot, StrictMode or page it stands in: React context) | the innermost pair of comments it stands between | that pair is whole; where it is not, each client component that stood in it and is whole itself is drawn by a root of its own, never dropped: without the providers it was parted from, and an error of it is its own and takes nothing else of the page |
 | a text or number written beside a slot | the node that follows | its content is the text that was written (as a parser reads it), or the slot is kept |
 | an element written beside a slot | the node that follows | its tag is the one written, none is left over at the end, or the slot is kept |
 | an attribute an element's node says (`class`, `id`, `title`, `lang`, `dir`, `role`, `data-*`, `aria-*`) | read off the node that was bound above, by name | the closed list of names; never a handler, a URL, a component |
@@ -88,6 +89,21 @@ another token or nothing is left, said once, and the rest of the page is
 alive. Its content is not in the page until a client component shows it: no
 script in it runs, no image in it loads.
 
+*Unless raw HTML in it holds a stray `</template>`.* A parser ends the
+template there, whatever is open in it, and what was written after the tag
+stands in the page from the first moment, for everybody the page is sent to,
+with scripts or without: it is seen (or, where borgo's renderer wrote it
+inside a drawing, stays in `<desc>` or `<mtext>`, unseen), its images load, a
+script in it runs. Where a template stands in another the first tag spills into
+the outer one and a second into the page. Nothing can be revealed that was not
+sent to that visitor already: undrawn children are sent (see "Undrawn server
+children are sent", below), and hiding them was never a guard; what
+`<OnlyIfDrawn>` holds is not in the document at all. The rest of the page
+is as it was: the client components behind the tag are left without their
+code and said once each, every other one is alive at its own place, and none
+is handed another's text or URL. Whoever writes a visitor's HTML into a page
+sanitizes it, and a sanitizer that parses drops such a tag.
+
 In SVG and in MathML a parser makes no HTML template, but an element of the
 drawing whose content stands in the page, and where a `<div>` ends the
 drawing. So there the template is written in the one element a parser reads
@@ -106,7 +122,7 @@ or a component that draws nothing on the server, is taken for HTML's where
 nothing else says otherwise: shown, those elements are not seen. That is a
 fault of drawing, not of binding.
 
-Tests: `undrawn-*`, `reshown-*` and `fallback-in-*` of the comparison pages,
+Tests: `undrawn-*`, `reshown-*`, `fallback-in-*`, `stray-*` and `parted-*` of the comparison pages,
 both renderers; `test/boundaries-dom.test.ts` ("a template that says another
 number, another token or nothing is not taken…").
 

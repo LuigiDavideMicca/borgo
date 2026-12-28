@@ -71,6 +71,16 @@ export function drawnAs(html, at) {
 // browser takes that element away before React sees it
 /** @type {Record<Drawing, [string, string]>} */
 const HOLDS = { html: ["", ""], svg: ["<desc>", "</desc>"], math: ["<mtext>", "</mtext>"], "": ["", ""] };
+// EVERY MARKER IN A TEMPLATE SAYS WHICH TEMPLATE, after the token (`within`): a parser that spills one into the page, or
+// swallows one of the page's into a template, moves a comment that says so (boundary-runtime.js, scan). Written on
+// what was just rendered, by the token, which nothing the app renders can hold; what stands in a template of its
+// own in there says that one already
+/** @param {string} html @param {string} says @returns {string} */
+export function within(html, says) {
+  const dot = says.indexOf(".");
+  return html.replaceAll(says.slice(dot) + "-->", says.slice(dot) + says.slice(1, dot) + "-->");
+}
+
 /** What is written before and after content that waits: `says`, the kind, the number and the token; `at`, what the
  * template is parsed in; `kind`, what its content is. The + in the template's own tag: the content is in one wrapper.
  * @param {string} says @param {Drawing} at @param {Drawing} kind @returns {[string, string]} */

@@ -78,6 +78,7 @@ const clear = real("textContent", Element, "set");
 const comment = () => call(document, "createComment", "");
 const fragment = () => call(document, "createDocumentFragment");
 const body = real("body", Document);
+const home = () => space.call(body.call(document));
 const inside = real("content", HTMLTemplateElement);
 // (a reference is a place the page's table holds itself: never `constructor`, which every list answers to)
 const own = (t, i) => (t && Object.hasOwn(t, i) ? t[i] : void 0);
@@ -117,7 +118,8 @@ function adopt(m) {
     const n = m.n[i];
     const is = kind.call(n);
     if (is === 8) {
-      if (inside.includes(n)) {
+      // (or one of a root of its own: alone)
+      if (inside.includes(n) || n.$a) {
         hop(m.l, n, sib.call(n.$e));
         i = m.n.indexOf(n.$e);
       }
@@ -164,13 +166,21 @@ function adopt(m) {
 //
 // A document react-dom/server wrote says the place itself: React rendered the page as one tree, and the ids it
 // gave are those of each boundary's place in it (boundaries-react.ts, WHERE). The record carries the lists
-// ("4.2.3.1": the third of four, then the second of three), and they are in the order of the document.
+// ("4.2.3.1": the third of four, then the second of three), and they are in the order of the document. Before them
+// it says the holder they are counted from ("s5:4.2.3.1": server child 5; none: the page, or a template).
+//
+// NOBODY'S PLACE IS ANOTHER'S TO CHANGE. A list is as long as its holder's own lists say, so a boundary read in a
+// holder it was not written in would lengthen or shorten the lists of the ones that belong there, and take their
+// place or their ids: it is never put there (scan, set). It is drawn by a root of its own (alone). So is one of the
+// holder whose lists do not agree with those of one that is placed - the same place, one under it, a list of another
+// length, no number - which no server of ours writes: put says so (1), and what is placed stays as it is.
+// (where: the lists, then the holder; no lists: borgo's renderer wrote it, or it says nothing of its place)
 const where = (k) => {
   const r = (self.__b || 0)[k];
-  return typeof r === "string" ? r : r && r[4];
+  return `${(typeof r === "string" ? r : r && r[4]) || ""}`.split(":").reverse();
 };
 function put(t, s) {
-  let a = where(s.$k);
+  let a = where(s.$k)[0];
   const n = +s.$k;
   // ("i": react-dom/server wrote it among server children that are elements, and it is drawn where it stands
   // among them - in no heap. `$i`: the heap of the slot it stands in, for the account boot makes: see lost)
@@ -184,30 +194,24 @@ function put(t, s) {
   }
   let x = (t.p ||= {});
   for (let i = 0; i < a.length; i += 2) {
-    x.n = +a[i];
-    x = x[+a[i + 1]] ||= {};
+    const n = +a[i], j = +a[i + 1];
+    if (x.s || (x.n || n) !== n || !(j < n)) return 1;
+    x.n = n;
+    x = x[j] ||= {};
   }
+  if (x.s || x.n) return 1;
   x.s = s;
 }
 // ...in the order React comes to them; a StrictMode the server wrote is what it holds
-// (and after what was put in a heap, what was passed on to it - scan, pass: the client components of a heap
-// nothing draws, `a`; of such a heap the ones that stood among built elements too, `i`)
 function order(t, out = [], x) {
-  if (!x) {
-    if (t.p) order(t, out, t.p);
-    if (t.o) out.push(...(t.i || []));
-    for (const a of t.a || []) order(a, out);
-  } else if (x.s) x.s.$t ? order(x.s.$t, out) : out.push(x.s);
+  if (!x) t.p && order(t, out, t.p);
+  else if (x.s) x.s.$t ? order(x.s.$t, out) : out.push(x.s);
   else for (let i = 0; i < x.n; i++) x[i] && order(t, out, x[i]);
   return out;
 }
 // ...and drawn: nothing where nothing of ours stands
 function Heap({ t, x }) {
-  if (!x) {
-    const own = t.p ? h(Heap, { t, x: t.p }) : null;
-    const more = [...((t.o && t.i) || []).map((s, i) => h(B, { key: "i" + i, s })), ...(t.a || []).map((a, i) => h(Heap, { key: i, t: a }))];
-    return more[0] ? h(Fragment, null, own, more) : own;
-  }
+  if (!x) return t.p ? h(Heap, { t, x: t.p }) : null;
   if (x.s) return x.s.$t ? (x.s.data[1] === "m" ? h(StrictMode, null, h(Heap, { t: x.s.$t })) : h(InPage, { s: x.s })) : h(B, { s: x.s });
   const list = [];
   for (let i = 0; i < x.n; i++) list.push(x[i] ? h(Heap, { key: i, t, x: x[i] }) : false);
@@ -233,7 +237,7 @@ function box(s, e, hydrating) {
     // what is around it is not known, and React's development build is told so: see NOWHERE)
     get tagName() { const name = of(tagName, process.env.NODE_ENV !== "production" ? NOWHERE : "#") || "DIV"; return /^(HTML|HEAD|BODY)$/.test(name) ? "DIV" : name; },
     get nodeName() { return f.tagName; },
-    get namespaceURI() { return of(space) || s.$n || space.call(body.call(document)); },
+    get namespaceURI() { return of(space) || s.$n || home(); },
     appendChild(n) { return f.insertBefore(n); },
     insertBefore(n, before) {
       // (a node the boundary hydrated is where it belongs: moving it would cost it its focus)
@@ -323,7 +327,7 @@ function place(k) {
   const p = { n: [comment(), ...[...(f.t ? f.t.childNodes : f.n.slice(1, -1))].map((n) => call(n, "cloneNode", true)), comment()], q: {}, l: [], h: 1, u: run };
   const all = fragment();
   all.append(...p.n);
-  scan(all, p.q, (p.s = f.s));
+  scan(all, p.q, (p.s = f.s), (p.w = f.w));
   (f.x ||= []).push(p);
   return p;
 }
@@ -416,6 +420,8 @@ function Slot({ k }) {
   useLayoutEffect(() => {
     unlead(m.l);
     m.h = m.c = 1;
+    // (what is drawn on its own among nodes that waited: once they are shown)
+    alone(m.q, 1);
     // when it is taken away, what stands between its two comments now is what is shown the next time
     return () => {
       m.c = m.r = 0;
@@ -660,7 +666,11 @@ const comes = (n, end) => {
   for (; n && n !== end; n = sib.call(n)) if (kind.call(n) !== 8 || marked(n)) return n;
 };
 // (a mark is a comment's: never what an element answers by that name)
-const marked = (n) => kind.call(n) === 8 && n.$l;
+// (one with a root of its own - alone - is nobody's element: the read gives up, and the slot is kept)
+const marked = (n) => {
+  if (n.$a) throw 0;
+  return kind.call(n) === 8 && n.$l;
+};
 const past = (n) => sib.call((kind.call(n) === 8 && n.$e) || n);
 // (an element that holds nothing has no `children` at all)
 const holding = (t, p, c) => (c === void 0 ? h(t, p) : h(t, p, c));
@@ -757,16 +767,28 @@ function tried(s) {
 const TABLE = /^(table|tbody|thead|tfoot|tr)$/;
 // (`ns`: the namespace of what `root`'s nodes stood in, where root is a fragment. Every marker keeps the one it was
 // read in, $n: a client component drawn while its nodes wait in a fragment is an element of SVG's where it was)
-function scan(root, q, ns) {
+// (`w`: the template that root is the content of, "l<k>" or "f<n>"; none for the document. EVERY MARKER WRITTEN IN A
+// TEMPLATE SAYS WHICH, after the token: raw HTML that ends a template early spills what follows it into the page,
+// one that opens another swallows what is not its own - and a marker read anywhere but in the template it was written
+// in is no marker. What it opened is left where it is, and said: boot, the account)
+function scan(root, q, ns, w = "") {
   const walker = call(document, "createTreeWalker", root, 128);
-  const token = (self.__b || 0)[0];
+  const token = (self.__b || 0)[0] + w;
   const open = [];
   // the heap of what stands in `o`: its own, or the one being read
   const heap = (o) => (o ? (o.$t ||= {}) : q);
-  // WHAT STOOD IN SOMETHING THAT IS NOT DRAWN is drawn all the same, from the holder around it and where it
-  // stands in the document: a client component whose own pair is whole is hydrated however deep in markup that
-  // is left (`o`: of such a heap the client components that would have been drawn among built elements too)
-  const pass = (t, o) => t && (heap(o).a ||= []).push(((t.o = 1), t));
+  // WHAT STOOD IN SOMETHING THAT IS NOT DRAWN is drawn all the same, where it stands in the document, by a root of
+  // its own (alone): a client component whose own pair is whole is hydrated however deep in markup that is left -
+  // and no other one's place, ids or errors are touched by it
+  // (`i`: and what stood among elements that were to be built)
+  const pass = (t) => {
+    if (t) for (const s of [...order(t), ...(t.i || [])]) s.$a = (q.a ||= []).push(s);
+  };
+  // `s`, in the heap of `o` - where its record says no other holder
+  const set = (s, o) => {
+    const [at, is = ""] = where(s.$k);
+    if ((/\d/.test(at) && is !== (o ? o.data[1] + o.$k : "")) || put(heap(o), s)) pass({ i: [s] });
+  };
   // left as it stands, and said once
   const leave = (b) => b.$x || ((b.$x = 1), lost(b.$k, 1, /[sr]/.test(b.data[1])));
   // `s` is over - `c`: the comment that closes it, under the parent of the one that opens; or none, where a
@@ -776,14 +798,14 @@ function scan(root, q, ns) {
     const x = s.data[1];
     s.$e = c || s;
     // (the page's holder and a StrictMode are no nodes of their own: what they hold is drawn all the same)
-    if (x === "m" || x === "p") return void (s.$t && put(heap(o), s));
+    if (x === "m" || x === "p") return void (s.$t && set(s, o));
     // parted: the client component it is, or is a child of (a slot, a Suspense of the server's in one), is left
     if (!c) leave((/[bc]/.test(x) ? 0 : open.findLast((b) => /[bc]/.test(b.data[1]))) || s);
     else if (x === "s") {
       const n = [];
       for (let y = s; y !== c; y = sib.call(y)) n.push(y);
       n.push(c);
-      const p = { n, q: s.$t || {}, l: [], s: s.$n };
+      const p = { n, q: s.$t || {}, l: [], s: s.$n, w };
       // (the first place it is drawn in, or one more)
       if (slots[s.$k]) (slots[s.$k].x ||= []).push(p);
       else slots[s.$k] = p;
@@ -794,7 +816,7 @@ function scan(root, q, ns) {
       return;
     } else if (x === "r") {
       // (a Suspense that holds no client component and stands among nodes React is never told of is not drawn)
-      if (!s.$t && s.$s && (o || any(slots[s.$s].q))) return put(heap(o), s);
+      if (!s.$t && s.$s && (o || slots[s.$s].q.p)) return set(s, o);
     } else {
       // A CLIENT COMPONENT IS DRAWN WHERE ITS OWN PAIR IS WHOLE, nothing stands directly in it (`$t`: a server
       // child of it was parted - then it is left already - or stood in no slot at all) and its record can be
@@ -808,14 +830,14 @@ function scan(root, q, ns) {
       const p = up.call(s);
       let bare = c.data[2] !== "e" && kind.call(p) === 1 && TABLE.test(named.call(p));
       for (let n = sib.call(s); bare && n !== c; n = sib.call(n)) bare = kind.call(n) !== 1 && (kind.call(n) !== 3 || !n.data.trim());
-      if (!s.$x && !s.$t && !bare && (s.$l = tried(s))) return put(heap(o), s);
+      if (!s.$x && !s.$t && !bare && (s.$l = tried(s))) return set(s, o);
       if (!s.$x) lost(s.$k, (s.$x = 1) && (bare || s.$t));
     }
-    pass(s.$t, o);
+    pass(s.$t);
     for (const p of s.$h || []) {
       // (never hydrated as a slot: nothing draws it)
       p.g = 1;
-      pass(p.q, o);
+      pass(p.q);
     }
   };
   for (let c; (c = walker.nextNode()); ) {
@@ -841,7 +863,7 @@ function scan(root, q, ns) {
       // (every client component the document holds, by its number, for the account boot makes: see lost)
       if (seen && /[bc]/.test(x)) seen[k] ||= c;
       // (a boundary react-dom/server wrote, and no word of where it stands: nothing of the document is hydrated)
-      if (x === "c" && !where(k)) anew = 1;
+      if (x === "c" && !where(k)[0]) anew = 1;
       if (x === "l" || x === "f") {
         // What waits is in the <template> after this comment - in SVG and in MathML the first thing in the element
         // after it, which is there for a parser to make a template at all - and THE TEMPLATE SAYS ITSELF whose it
@@ -851,8 +873,9 @@ function scan(root, q, ns) {
         const n = !held || held instanceof HTMLTemplateElement ? held : head.call(held);
         const says = n instanceof HTMLTemplateElement && attr.call(n, "data-b");
         const key = x === "f" ? x + k : k;
+        const own = d.slice(0, d.length - w.length);
         if (slots[key]) continue;
-        if (says !== d && says !== d + "+") {
+        if (says !== own && says !== own + "+") {
           lost("?", 1);
           continue;
         }
@@ -861,17 +884,15 @@ function scan(root, q, ns) {
         const t = inside.call(n);
         // (+: elements of SVG's or MathML's, which the server wrote in the one <svg> or <math> that makes them so.
         // It goes, and what it holds stands in its place - with what a parser put after it, where raw HTML ended it)
-        const w = says !== d && head.call(t);
+        const wrapper = says !== own && head.call(t);
         let s;
-        if (w) (s = space.call(w)), w.replaceWith(...w.childNodes);
-        scan(t, (slots[key] = { t, q: {}, l: [], s }).q, s);
+        if (wrapper) (s = space.call(wrapper)), wrapper.replaceWith(...wrapper.childNodes);
+        scan(t, (slots[key] = { t, q: {}, l: [], s, w: x + k }).q, s, x + k);
       } else open.push(c);
     }
   }
   while (open.length) done(open.pop());
 }
-// (whether a heap holds anything to draw)
-const any = (t) => t.p || t.a;
 
 // The page between its layouts (boundaries.ts, PageHolder: `s`, the first of its two comments). The client
 // components of the page are drawn in the boundary a hydrated page is rendered in (Stopped: makeRouteBoundary), so
@@ -934,8 +955,10 @@ const lost = (k, moved, suspense) => {
   } else console.error("borgo: " + (moved ? "the browser moved nodes of " + name : name + " is not drawn") + ", left as the server wrote it");
 };
 // (among children that are kept after all: the slot whose heap it stands in was not made into elements)
+// (or it stands in no slot at all: a parser took it out of its own)
 const orphan = (s) => {
   for (const k in slots) for (const p of [slots[k], ...(slots[k].x || [])]) if (p.q === s.$i) return !slots[k].E;
+  return 1;
 };
 const led = [];
 let root;
@@ -946,6 +969,33 @@ function Page() {
   // and in its place is the plain notice, see boot)
   useLayoutEffect(() => (unlead(led), () => void clear.call(root, "")), []);
   return h(Heap, { t: tops });
+}
+
+// What is drawn on its own (scan: pass, set), each by a root of its own: nothing it is, asks for or throws reaches the
+// page's tree. What was around it is not around it here - it was parted from that - so a component that throws
+// without its provider throws alone, and goes alone: the app is told of the error, as of any
+// (`shown`: its nodes waited in a template: drawn anew, as what waits always is)
+let roots = 0;
+const nothing = () => {};
+// a root whose container holds nothing but the way to the first of `list`, and so on (l: lead, unlead)
+function mount(all, list, l, options, fresh) {
+  const first = comment();
+  const container = { nodeType: 1, tagName: "DIV", nodeName: "DIV", namespaceURI: home(), ownerDocument: document, parentNode: null, firstChild: first, addEventListener: nothing, removeEventListener: nothing };
+  if (fresh || anew) createRoot(container, options).render(all);
+  else {
+    lead(l, first, list);
+    hydrateRoot(container, all, options);
+  }
+}
+function Alone({ s, l }) {
+  useLayoutEffect(() => unlead(l), []);
+  return h(B, { s });
+}
+function alone(q, shown) {
+  for (const s of (q.a || []).splice(0)) {
+    const l = [];
+    mount(h(Alone, { s, l }), [s], l, { identifierPrefix: "b" + ++roots, onUncaughtError: (e) => (told ? told(e, {}) : reportError(e)) }, shown);
+  }
 }
 
 // `stopped`: makeRouteBoundary of router.ts, the boundary a hydrated page of the app is rendered in - an error no
@@ -967,7 +1017,7 @@ export function boot(components, wrapped = (element) => element, stopped, report
   // (a record of any shape, and never a throw: a page whose account failed is drawn all the same)
   for (let k = 1, r, s; k < (self.__b || 0).length; k++)
     try {
-      if (Array.isArray((r = self.__b[k])) && r[0] !== -1 && ((s = own(seen, k)) ? !s.$x && s.$i && !s.$i.o && orphan(s) : 1)) lost(k, 1);
+      if (Array.isArray((r = self.__b[k])) && r[0] !== -1 && ((s = own(seen, k)) ? !s.$x && !s.$a && s.$i && orphan(s) : 1)) lost(k, 1);
     } catch {}
   seen = 0;
   if (process.env.NODE_ENV !== "production") {
@@ -976,6 +1026,10 @@ export function boot(components, wrapped = (element) => element, stopped, report
     if (all.length) say(all.join("\n\n"));
   }
   const firsts = order(tops);
+  // (a slot in a template, or in one, is not in the document: it is never hydrated)
+  // (nor is one inside a boundary that is left as it stands: see left)
+  if (!anew) for (const k in slots) for (const p of [slots[k], ...(slots[k].x || [])]) if (!slots[k].E && p.n && p.n[0].isConnected && !p.g) adopt(p);
+  alone(tops);
   if (!firsts[0]) return;
   // The element the page is the content of: the outermost one with that id AROUND the first client component the
   // runtime found by its own marker - never whatever element of the document answers to the id, which data may be
@@ -983,20 +1037,7 @@ export function boot(components, wrapped = (element) => element, stopped, report
   // (asked of the element's attributes, not of the element: a form answers `id` with its control of that name)
   for (let n = up.call(firsts[0]); n && kind.call(n) === 1; n = up.call(n)) if (attr.call(n, "id") === "root") root = n;
   Stopped = stopped && stopped(Component, h, (shown, me) => h(Fallen, { s: me.props.s }, shown), () => location.reload());
-  // the root's own container: nothing is in it but the way to the first boundary
-  const first = comment();
-  const nothing = () => {};
-  const container = { nodeType: 1, tagName: "DIV", nodeName: "DIV", namespaceURI: space.call(body.call(document)), ownerDocument: document, parentNode: null, firstChild: first, addEventListener: nothing, removeEventListener: nothing };
-  const options = { identifierPrefix: "b" };
-  const all = stopped ? h(stopped(Component, h, (notice) => createPortal(notice, root)), { report: told }, h(Page)) : h(Page);
-  if (anew) createRoot(container, options).render(all);
-  else {
-    lead(led, first, firsts);
-    // (a slot in a template, or in one, is not in the document: it is never hydrated)
-    // (nor is one inside a boundary that is left as it stands: see left)
-    for (const k in slots) for (const p of [slots[k], ...(slots[k].x || [])]) if (!slots[k].E && p.n && p.n[0].isConnected && !p.g) adopt(p);
-    hydrateRoot(container, all, options);
-  }
+  mount(stopped ? h(stopped(Component, h, (notice) => createPortal(notice, root)), { report: told }, h(Page)) : h(Page), firsts, led, { identifierPrefix: "b" });
 }
 
 // for a test that loads one document after another into one runtime; an entry has one document and never calls it

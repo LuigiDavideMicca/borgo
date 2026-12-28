@@ -737,6 +737,27 @@ test("<OnlyIfDrawn> under a server component that waits, among children the comp
 });
 
 // WHAT WAITS IS THE TEMPLATE'S THAT SAYS SO, in its own tag: the comment before it is no proof
+test("whatever place a record claims, no client component loses its own to it: the same place, one under it, a list of another length, no number, another holder - in either order", async () => {
+  const claims: Record<string, string> = { none: "3.1", "the same place": "3.0", "a place under another's": "3.0.2.1", "a list of another length": "7.1", "a list one shorter than its place": "3.3", "no numbers": "x.y", "half a place": "3", "another holder": "s9:3.1", "a holder there is none of": "constructor:3.1" };
+  for (const [name, claim] of Object.entries(claims))
+    for (const last of [false, true]) {
+      likes = 0;
+      const Page = () => h("main", null, h(Like, { start: 1 }), h(Like, { start: 10 }), h(Like, { start: 100 }));
+      const { before } = await load(Page, (records) => {
+        // (the one that claims stands before the two that belong there, or after them)
+        const places = last ? ["3.0", "3.2", claim] : [claim, "3.0", "3.2"];
+        places.forEach((place, i) => ((records[i + 1] as unknown[])[4] = place));
+      });
+      expect([name, last, sameNodes(before)]).toEqual([name, last, true]);
+      const buttons = [...document.querySelectorAll("[data-like]")];
+      expect(buttons.length).toBe(3);
+      for (const button of buttons) await click(button);
+      expect([name, last, ...buttons.map((b) => b.textContent)]).toEqual([name, last, "likes 2", "likes 11", "likes 101"]);
+      // (React says the ids differ: these places are not the ones the server gave its ids by)
+      expect([errors.filter((said) => !String(said).includes("hydration-mismatch")), reported]).toEqual([[], []]);
+    }
+});
+
 test("a template that says another number, another token or nothing is not taken: it is said once, and the page is alive", async () => {
   const Page = () => h("main", null, h(Later, null, h("p", { className: "late" }, "late")), h(Like, { start: 1 }));
   const waits = () => document.querySelector("template")!;

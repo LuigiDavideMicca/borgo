@@ -52,7 +52,7 @@ async function visit(page: Page, id: string, r: "react" | "borgo", env: string, 
 }
 
 test("the comparison pages were read", () => {
-  expect(PAGES.length).toBe(428);
+  expect(PAGES.length).toBe(497);
 });
 
 // The ids themselves, printed: what the server wrote on the element and what useId gave in the browser, for a
@@ -191,6 +191,39 @@ for (const [env, via] of [["production", "engine"], ["development", "engine"], [
         } else expect(borgo.log.at(-1)).toBe("later: 1");
         return;
       }
+      // A STRAY </template> among what waits (pages.ts, stray-*). Plain React is given what the browser is not to be: a
+      // page without the stray tag in its document. The client component behind the tag is left and said once; all else
+      // is alive, in its place, with its own props, and what the page guarded is in nothing that was sent
+      if (one.id.startsWith("stray-")) {
+        const sent = await (await fetch(`${base}/page?page=${encodeURIComponent(one.id)}&r=borgo&env=${env}&via=${via}`)).text();
+        expect([sent.includes("sk_live"), sent.includes("countin")], "sent: what waits, and not what is guarded").toEqual([false, true]);
+        const [tag, ns, where] = /^stray-(.+)-(html|svg|math)-(\w+)$/.exec(one.id)!.slice(1) as [string, string, string];
+        const lines = [...borgo.said, ...borgo.mount.flatMap((line) => line.split("\n\n"))].filter((line) => line.includes("the browser moved nodes"));
+        expect(lines.length, lines.join(" | ")).toBe(tag === "whole" ? 0 : 1);
+        if (tag !== "whole" && env === "development") expect(lines[0]).toContain("in or around <CountIn>");
+        expect(borgo.said.length, borgo.said.join(" | ")).toBe(env === "production" ? lines.length : 0);
+        expect(borgo.log.filter((line) => /^(counters|r links|guarded)/.test(line))).toEqual(["counters: first=1 later=1", "counters: first=1 before=1 after=1 later=2", "r links: " + [1, 2, 3].map((k) => `/r/${k} :: row ${k}`).join(" | "), "guarded: false"]);
+        expect(borgo.mount.filter((line) => /^(hand|id) /.test(line)), "handed its own, under the id the server wrote").toEqual(react.mount.filter((line) => /^(hand|id) /.test(line)));
+        expect(borgo.mount.filter((line) => line.startsWith("id two")).join()).toContain("true");
+        // (WHAT A STRAY TAG REVEALS: what stood behind it, where the tag ended the outermost template - in SVG and MathML
+        // borgo's renderer has the template in the drawing, where <desc> or <mtext> holds what gets out - and never alive)
+        const out = borgo.log.find((line) => line.startsWith("out: "));
+        const hidden = tag === "whole" || tag === "end-open" || (via === "engine" && (ns !== "html" || (where === "nested" && tag !== "ends")));
+        expect(out).toBe(hidden ? "out: 0 of 0" : "out: 1 of 1");
+        expect(borgo.log.find((line) => line.startsWith("behind it: "))).toBe(hidden ? "behind it: " : "behind it: 0");
+        return;
+      }
+      // PARTED FROM ITS HOLDER AND WHOLE ITSELF (pages.ts, parted-*): drawn on its own
+      if (one.id.startsWith("parted-")) {
+        const lines = [...borgo.said, ...borgo.mount.flatMap((line) => line.split("\n\n"))].filter((line) => line.includes("the browser moved nodes"));
+        // (an open <table>: the two after it stand bare in the table, and are left and said too)
+        const table = one.id === "parted-table";
+        expect(lines.length, lines.join(" | ")).toBe(table ? 3 : 1);
+        expect(borgo.log.at(-1)).toBe(`counters: in=1 later=${table ? 0 : 1}`);
+        expect(borgo.mount.filter((line) => line.startsWith("id ")), "each under the id the server wrote").toEqual(["one", ...(table ? [] : ["two"])].map((name) => `id ${name}: the hook's value is an element's id: true`));
+        expect(borgo.mount.filter((line) => line === "onClientError: <Needs> stands outside <Gives>").length, "its error is its own, and told once").toBe(one.id === "parted-throws" ? 1 : 0);
+        return;
+      }
       // A PLACE IS BOUND BY WHAT IT CARRIES (pages.ts, bindx-*; security review, note 53): the oracle is plain
       // React for every client component that is alive - what it is handed, and the links of the second list
       // each on their own text - and the document itself for the rest: nothing the server sent is missing
@@ -287,9 +320,7 @@ for (const [env, via] of [["production", "engine"], ["development", "engine"], [
         expect(big.length).toBe(1);
         expect(big[0]).toMatch(/borgo: <PassShell> was handed 15\d\d\d elements built in \d+\.\d ms\. If it only draws them, wrap them in <Kept>\./);
       }
-      // (undrawn-rows-nested: a client component that draws a <tr> is drawn while its nodes wait in a fragment, where
-      // React's development build is told no table is around it and says so; it stands in the table when it is shown)
-      const heard = (said: string[]) => said.filter((line) => !line.includes("Received NaN for the") && !told.includes(line) && !big.includes(line) && !(one.id === "undrawn-rows-nested" && line.includes("cannot be a child of"))).map((line) => line.slice(0, 60));
+      const heard = (said: string[]) => said.filter((line) => !line.includes("Received NaN for the") && !told.includes(line) && !big.includes(line)).map((line) => line.slice(0, 60));
       expect(heard(borgo.said), "what the console heard").toEqual(heard(react.said));
     });
   }
