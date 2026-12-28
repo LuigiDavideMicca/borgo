@@ -113,7 +113,11 @@ func tenantResult(fn *types.Func) *types.Named {
 var unnamedCalls = map[string]string{
 	"Push": "PushIn", "PushEach": "PushEachIn", "Revalidate": "RevalidateIn", "RevalidateTag": "RevalidateTagIn",
 	"Subscribers": "SubscribersIn", "SubscriberCount": "SubscriberCountIn", "Forget": "ForgetIn",
+	"Disconnect": "DisconnectIn", "ForgetFor": "ForgetForIn", "ForgetReaders": "ForgetReadersIn",
 }
+
+// the same of an SSEHub's methods
+var unnamedHubCalls = map[string]string{"Publish": "PublishIn", "Subscribers": "SubscribersIn", "Forget": "ForgetIn"}
 
 // refuseUnnamedCalls: in an app with tenants these answer an error at run
 // time, or log one; here they are a line to change
@@ -124,9 +128,18 @@ func (t tenantDecl) refuseUnnamedCalls(pkg *packages.Package) {
 	for _, file := range pkg.Syntax {
 		ast.Inspect(file, func(n ast.Node) bool {
 			if call, ok := n.(*ast.CallExpr); ok {
-				name, _ := borgoFunc(pkg.TypesInfo, call)
-				if instead := unnamedCalls[name]; instead != "" {
-					fail("%s: borgo.%s names no tenant, and the app has them: borgo.%s takes the context that does - the request's, borgo.InTenant's or borgo.AcrossTenants' [BORGO_E7013]", pkg.Fset.Position(call.Pos()), name, instead)
+				name, at := borgoFunc(pkg.TypesInfo, call)
+				instead, on := unnamedCalls[name], "borgo."
+				if at != nil {
+					if fn, ok := pkg.TypesInfo.Uses[at].(*types.Func); ok && fn.Signature().Recv() != nil {
+						instead = ""
+						if strings.HasSuffix(fn.Signature().Recv().Type().String(), ".SSEHub") {
+							instead, on = unnamedHubCalls[name], "SSEHub."
+						}
+					}
+				}
+				if instead != "" {
+					fail("%s: %s%s names no tenant, and the app has them: %s%s takes the context that does - the request's, borgo.InTenant's or borgo.AcrossTenants' [BORGO_E7013]", pkg.Fset.Position(call.Pos()), on, name, on, instead)
 				}
 			}
 			return true

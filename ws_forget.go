@@ -427,7 +427,12 @@ var forgetForMost = 256
 // the ForgetFor calls no token has outlived yet, and the moment up to which
 // every token ended when there were more than are remembered
 var forgetFors struct {
-	mu    sync.Mutex
+	mu sync.Mutex
+	// by whose readers they are about: a tenant's, everyTenant's, or ""
+	of map[string]forgetForCalls
+}
+
+type forgetForCalls struct {
 	calls []forgetFor
 	floor int64
 }
@@ -440,7 +445,7 @@ type forgetFor struct {
 
 func clearForgetFors() {
 	forgetFors.mu.Lock()
-	forgetFors.calls, forgetFors.floor = nil, 0
+	forgetFors.of = nil
 	forgetFors.mu.Unlock()
 }
 
@@ -483,7 +488,17 @@ func clearForgetFors() {
 //
 // T is the type the app gives SetSession, decoded as GetSession decodes it.
 // A reader let back in starts from the present.
+//
+// In an app with tenants it revokes nothing and says so in the log:
+// ForgetForIn takes the context that says whose readers.
 func ForgetFor[T any](match func(session T) bool) int {
+	if unnamedTenant("ForgetFor", "ForgetForIn") {
+		return 0
+	}
+	return forgetForOf("", match)
+}
+
+func forgetForOf[T any](of string, match func(session T) bool) int {
 	var said sync.Once
 	accepts := func(raw json.RawMessage) (ended bool) {
 		// no session, or one stored as null, which would decode into any T
@@ -513,25 +528,19 @@ func ForgetFor[T any](match func(session T) bool) int {
 	relay := processRelay.Load()
 	// the moment: after every token the relay gave, and before any it gives
 	mark := time.Now().UnixMilli()
-	if relay != nil {
-		relay.mu.Lock()
-		mark = relay.markNow()
-		relay.mu.Unlock()
-		// past the clock of every tenant's relay too: each gives its own words
-		if tenant.On() {
-			for _, own := range relay.everyRelay() {
-				own.mu.Lock()
-				mark = max(mark, own.markNow())
-				own.mu.Unlock()
-			}
-		}
+	// past the clock of each relay it reaches: each gives its own words
+	for _, own := range relay.relaysOf(of) {
+		own.mu.Lock()
+		mark = max(mark, own.markNow())
+		own.mu.Unlock()
 	}
 	forgetFors.mu.Lock()
+	theirs := forgetFors.of[of]
 	// a new list each time: a handshake reads the one it took without the lock
-	calls := make([]forgetFor, 0, len(forgetFors.calls)+1)
+	calls := make([]forgetFor, 0, len(theirs.calls)+1)
 	// by the wall clock, which is the one a token ends by: mark may be ahead
 	spent := min(mark, time.Now().UnixMilli()) - resumeTokenLife.Milliseconds()
-	for _, call := range forgetFors.calls {
+	for _, call := range theirs.calls {
 		if call.at > spent {
 			calls = append(calls, call)
 		}
@@ -539,22 +548,29 @@ func ForgetFor[T any](match func(session T) bool) int {
 	if len(calls) >= forgetForMost {
 		// more than are remembered: every token of before ends, which is
 		// what each of the calls asked for and more
-		calls, forgetFors.floor = nil, mark
+		calls, theirs.floor = nil, mark
 		keepStats.widened.Add(1)
 	} else {
 		calls = append(calls, forgetFor{mark, accepts})
 	}
-	forgetFors.calls = calls
+	theirs.calls = calls
+	if forgetFors.of == nil {
+		forgetFors.of = map[string]forgetForCalls{}
+	}
+	// a tenant whose last call no token has outlived is let go of
+	for id, old := range forgetFors.of {
+		if old.floor <= spent && (len(old.calls) == 0 || old.calls[len(old.calls)-1].at <= spent) {
+			delete(forgetFors.of, id)
+		}
+	}
+	forgetFors.of[of] = theirs
 	forgetFors.mu.Unlock()
 	// their open streams of kept hubs, which come back through their guards
-	endKeptStreams(func(s *keptStream) bool { return s.has && accepts(s.session) })
-	if relay == nil {
-		return 0
-	}
+	endKeptStreams(func(s *keptStream) bool { return (of == everyTenant || s.of == of) && s.has && accepts(s.session) })
 	// and the sockets of those sessions, which also sends back the
 	// handshakes in flight: one judged before the change is not let in on it
 	n := 0
-	for _, own := range relay.everyRelay() {
+	for _, own := range relay.relaysOf(of) {
 		n += own.disconnect(func(raw json.RawMessage, _ []string) bool { return accepts(raw) })
 	}
 	return n
@@ -563,10 +579,19 @@ func ForgetFor[T any](match func(session T) bool) int {
 // forgottenFor is the moment up to which the tokens of this session ended
 // by ForgetFor: 0 when none did. It runs the app's functions, and is called
 // with no lock held
-func forgottenFor(session []byte, has bool) int64 {
+func forgottenFor(of string, session []byte, has bool) int64 {
+	mark := forgottenBy(of, session, has)
+	if of != "" {
+		mark = max(mark, forgottenBy(everyTenant, session, has))
+	}
+	return mark
+}
+
+func forgottenBy(of string, session []byte, has bool) int64 {
 	forgetFors.mu.Lock()
-	calls, mark := forgetFors.calls, forgetFors.floor
+	theirs := forgetFors.of[of]
 	forgetFors.mu.Unlock()
+	calls, mark := theirs.calls, theirs.floor
 	if !has {
 		return mark
 	}
@@ -705,7 +730,17 @@ func named(name string) bool {
 //
 // Without a ReaderKey it returns an error and does nothing; without a relay
 // in the process it does nothing.
+//
+// In an app with tenants it is an error: ForgetReadersIn takes the context
+// that says whose accounts.
 func ForgetReaders(keys ...string) error {
+	if err := noTenantNamed("ForgetReaders", "ForgetReadersIn"); err != nil {
+		return err
+	}
+	return forgetReadersOf("", keys)
+}
+
+func forgetReadersOf(of string, keys []string) error {
 	if readerKey.Load() == nil {
 		return fmt.Errorf("borgo.ForgetReaders: no borgo.ReaderKey is declared, so no session is known by a key: declare one before Serve, or use borgo.ForgetFor")
 	}
@@ -721,7 +756,13 @@ func ForgetReaders(keys ...string) error {
 	}
 	slices.Sort(names)
 	names = slices.Compact(names)
-	for _, own := range relay.everyRelay() {
+	if of != "" && of != everyTenant {
+		// made when there is none: a kept hub's words are ended by its marks,
+		// and the other instances are told through it
+		relay = relay.tenantRelay(of, true)
+		of = ""
+	}
+	for _, own := range relay.relaysOf(of) {
 		own.forgetReaders(names, nil, true)
 	}
 	if err := relay.tell(revoked{readers: names, streams: true}); err != nil {
@@ -749,6 +790,7 @@ func (h *wsRelay) forgetReaders(names, held []string, streams bool) {
 		for _, name := range names {
 			set[name] = struct{}{}
 		}
-		endKeptStreams(func(s *keptStream) bool { _, is := set[s.name]; return is })
+		// the relay of no tenant revokes for them all
+		endKeptStreams(func(s *keptStream) bool { _, is := set[s.name]; return is && (h.of == "" || s.of == h.of) })
 	}
 }

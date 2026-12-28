@@ -131,10 +131,11 @@ One for everybody, since the build makes it: the pages and their code, `public/`
 | `borgo.Push`, `PushEach` | `borgo.PushIn(ctx, topic, event, data)`, `PushEachIn` |
 | `borgo.Revalidate`, `RevalidateTag` | `borgo.RevalidateIn(ctx, path)`, `RevalidateTagIn(ctx, tag)` |
 | `borgo.Subscribers`, `SubscriberCount`, `Forget` | `SubscribersIn`, `SubscriberCountIn`, `ForgetIn` |
-| `hub.Publish`, `hub.Subscribers` on an `SSEHub` | `hub.PublishIn`, `hub.SubscribersIn` |
+| `borgo.Disconnect`, `ForgetFor`, `ForgetReaders` | `DisconnectIn(ctx, match)`, `ForgetForIn(ctx, match)`, `ForgetReadersIn(ctx, keys...)` |
+| `hub.Publish`, `hub.Subscribers`, `hub.Forget` on an `SSEHub` | `hub.PublishIn`, `hub.SubscribersIn`, `hub.ForgetIn` |
 | `Config` of [passkeys](auth-and-sessions.md) | `config.For(ctx)` |
 
-`Disconnect`, `ForgetFor` and `ForgetReaders` act on every tenant: they end things, and ending too much is the safe side.
+Each ends or reads what is of the tenant of `ctx`. **With `borgo.AcrossTenants(ctx, why)`** `DisconnectIn`, `ForgetForIn`, `ForgetReadersIn`, `RevalidateIn`, `RevalidateTagIn` and the hub's three act on every tenant; a push and a topic's history are one tenant's, always. The name without `In` does nothing in an app with tenants, and is an error or a line in the log at run time as well: account 7 of one customer is not account 7 of another.
 
 ## Work with no request
 

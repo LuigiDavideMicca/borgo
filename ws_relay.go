@@ -419,7 +419,7 @@ func (h *wsRelay) serve(w http.ResponseWriter, r *http.Request, left func()) {
 	// to end
 	if slices.ContainsFunc(claims, func(c resumeClaim) bool { return c.claimed }) {
 		data, has := sessionData(r)
-		if mark := forgottenFor(data, has); mark > 0 {
+		if mark := forgottenFor(h.of, data, has); mark > 0 {
 			for i := range claims {
 				claims[i].revoked = claims[i].claimed && claims[i].issued <= mark
 			}

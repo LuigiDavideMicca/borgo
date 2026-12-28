@@ -71,6 +71,7 @@ The scope is `tenant:<id>`. "Own" is a store that exists once per tenant.
 | Uploads, `storage.Disk`, `storage.S3` | folder `tenants/<id>/`, a signed URL's included |
 | Realtime relay: topics, counts, histories, resume tokens, revocations | one relay per tenant |
 | `SSEHub` | one hub per tenant inside it |
+| `ForgetFor` calls remembered, open streams of kept hubs | by tenant: a revocation is asked of, and ends, one tenant's; across them only with `AcrossTenants` |
 | `FanOut`, `FanOutForget` messages | the scope travels with them |
 | Jobs, graphs of jobs, the mail queue | scope in the row's key: the run has the tenant, and the admin's reads see one tenant |
 | Cron locks and history | shared: a schedule is the app's. Its run has no tenant until it names one |

@@ -69,7 +69,8 @@ wsRelay.members           tenant  the relay is one tenant's
 wsRelay.topics            tenant  the relay is one tenant's
 wsRelay.windows           tenant  the relay is one tenant's
 wsRelay.changed           tenant  the relay is one tenant's
-keptStreams.open          tenant  the relay, or the hub, is one tenant's
+keptStreams.open          tenant  each says whose hub it is of, and a revocation ends one tenant's
+forgetFors.of             tenant  the calls and their bound are kept by tenant
 SSEHub.subs               tenant  the hub is one tenant's
 SSEHub.tenants            tenant  by id
 keepRules                 setting registered by the app at boot

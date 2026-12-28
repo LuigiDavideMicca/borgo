@@ -95,16 +95,15 @@ func CanPublish(check TopicCheck) {
 // this process; FanOutForget hands it to the others.
 //
 //	borgo.Disconnect(func(me Me, _ []string) bool { return me.UserID == removed })
+//
+// In an app with tenants it closes nothing and says so in the log: an account
+// is one tenant's, and DisconnectIn takes the context that says whose.
 func Disconnect[T any](match func(session T, topics []string) bool) int {
 	relay := processRelay.Load()
-	if relay == nil {
+	if relay == nil || unnamedTenant("Disconnect", "DisconnectIn") {
 		return 0
 	}
-	n := 0
-	for _, own := range relay.everyRelay() {
-		n += own.disconnect(matching(match))
-	}
-	return n
+	return relay.disconnect(matching(match))
 }
 
 // matching is the app's match on a session as it is kept

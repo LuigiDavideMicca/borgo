@@ -858,7 +858,7 @@ func TestPushesStayInTheirTenant(t *testing.T) {
 	})
 }
 
-func dialTenant(t *testing.T, srv *httptest.Server, host, topic string) net.Conn {
+func dialTenant(t *testing.T, srv *httptest.Server, host, topic string, cookies ...string) net.Conn {
 	t.Helper()
 	c, err := net.Dial("tcp", srv.Listener.Addr().String())
 	if err != nil {
@@ -866,7 +866,7 @@ func dialTenant(t *testing.T, srv *httptest.Server, host, topic string) net.Conn
 	}
 	t.Cleanup(func() { c.Close() })
 	c.SetDeadline(time.Now().Add(15 * time.Second))
-	fmt.Fprintf(c, "GET /ws?topics=%[1]s HTTP/1.1\r\nHost: %[2]s\r\nOrigin: http://%[2]s\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n", topic, host)
+	fmt.Fprintf(c, "GET /ws?topics=%[1]s HTTP/1.1\r\nHost: %[2]s\r\nOrigin: http://%[2]s\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nCookie: %[3]s\r\n\r\n", topic, host, strings.Join(cookies, "; "))
 	head := make([]byte, 0, 512)
 	one := make([]byte, 1)
 	for !strings.HasSuffix(string(head), "\r\n\r\n") {

@@ -8,6 +8,7 @@ import (
 	"log"
 	"net/http"
 	"sync"
+	"time"
 
 	"github.com/LuigiDavideMicca/borgo/internal/tenant"
 )
@@ -73,7 +74,9 @@ func (h *wsRelay) enterTenant(id string) (*wsRelay, func()) {
 			return
 		}
 		held.relay.mu.Lock()
-		idle := len(held.relay.members) == 0 && len(held.relay.keeper.kept) == 0 && len(held.relay.keeper.revoked) == 0
+		idle := len(held.relay.members) == 0 && len(held.relay.keeper.kept) == 0 && len(held.relay.keeper.revoked) == 0 &&
+			// a hub's words are ended by the marks of this relay as well
+			held.relay.keeper.floor <= time.Now().UnixMilli()-resumeTokenLife.Milliseconds()
 		held.relay.mu.Unlock()
 		if idle {
 			delete(h.tenants.byID, id)
@@ -81,8 +84,7 @@ func (h *wsRelay) enterTenant(id string) (*wsRelay, func()) {
 	})
 }
 
-// everyRelay is this relay and every tenant's: for a revocation, which that
-// reaches too far costs a socket a redial and that reaches too little is a hole
+// everyRelay is this relay and every tenant's: for a revocation across them
 func (h *wsRelay) everyRelay() []*wsRelay {
 	if !tenant.On() {
 		return []*wsRelay{h}
@@ -213,15 +215,104 @@ func SubscriberCountIn(ctx context.Context, topic string) (int, error) {
 	return own.holds(topic), nil
 }
 
-// DisconnectIn is Disconnect among the sockets of the tenant of ctx. Disconnect
-// itself reads the sockets of every tenant: a number that names an account in
-// two of them closes both, which costs the other one a redial.
+// DisconnectIn is Disconnect among the sockets of the tenant of ctx, and with
+// AcrossTenants among everybody's. The app's match is asked of no other
+// tenant's sessions: account 7 of one is not account 7 of another. In an app
+// without tenants it is Disconnect.
 func DisconnectIn[T any](ctx context.Context, match func(session T, topics []string) bool) (int, error) {
-	own, _, _, err := relayIn(ctx, "DisconnectIn", "")
-	if err != nil || own == nil {
+	if !tenant.On() {
+		return Disconnect(match), nil
+	}
+	of, err := revokedIn(ctx)
+	if err != nil {
 		return 0, err
 	}
-	return own.disconnect(matching(match)), nil
+	n := 0
+	for _, own := range processRelay.Load().relaysOf(of) {
+		n += own.disconnect(matching(match))
+	}
+	return n, nil
+}
+
+// ForgetForIn is ForgetFor for the readers of the tenant of ctx, and with
+// AcrossTenants for everybody's. The 256 calls that are remembered are a
+// tenant's own: one that makes more ends its own readers' tokens. In an app
+// without tenants it is ForgetFor.
+func ForgetForIn[T any](ctx context.Context, match func(session T) bool) (int, error) {
+	if !tenant.On() {
+		return ForgetFor(match), nil
+	}
+	of, err := revokedIn(ctx)
+	if err != nil {
+		return 0, err
+	}
+	return forgetForOf(of, match), nil
+}
+
+// ForgetReadersIn is ForgetReaders for the accounts of the tenant of ctx, and
+// with AcrossTenants for those a key names in any. In an app without tenants
+// it is ForgetReaders.
+func ForgetReadersIn(ctx context.Context, keys ...string) error {
+	if !tenant.On() {
+		return ForgetReaders(keys...)
+	}
+	of, err := revokedIn(ctx)
+	if err != nil {
+		return err
+	}
+	return forgetReadersOf(of, keys)
+}
+
+// everyTenant is a revocation that names them all; "" is an app with none
+const everyTenant = "*"
+
+// revokedIn is whose readers a revocation is about: one tenant, or everybody
+// when the context says so by name
+func revokedIn(ctx context.Context) (string, error) {
+	if t := tenant.From(ctx); t != nil {
+		return t.ID, nil
+	}
+	if tenant.IsAcross(ctx) {
+		return everyTenant, nil
+	}
+	return "", tenant.ErrNone
+}
+
+// relaysOf are the relays a revocation reaches in this process
+func (h *wsRelay) relaysOf(of string) []*wsRelay {
+	switch {
+	case h == nil:
+		return nil
+	case of == "":
+		return []*wsRelay{h}
+	case of == everyTenant:
+		return h.everyRelay()
+	}
+	if own := h.tenantRelay(of, false); own != nil {
+		return []*wsRelay{own}
+	}
+	return nil
+}
+
+// ForgetIn is Forget for the streams of the tenant of ctx, and with
+// AcrossTenants for everybody's. In an app without tenants it is Forget.
+func (h *SSEHub) ForgetIn(ctx context.Context) error {
+	if !tenant.On() {
+		h.Forget()
+		return nil
+	}
+	of, err := revokedIn(ctx)
+	if err != nil {
+		return err
+	}
+	if of != everyTenant {
+		h.in(of).Forget()
+		return nil
+	}
+	for _, own := range h.everyHub() {
+		own.Forget()
+	}
+	return nil
 }
 
 // ForgetIn is Forget for the topics of the tenant of ctx.

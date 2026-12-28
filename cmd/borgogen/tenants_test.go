@@ -51,6 +51,11 @@ func TestEveryMistakeInTheTenantsStopsTheRun(t *testing.T) {
 		{"by id of another type", byHost + strings.Replace(byID, "[P, S]", "[S, S]", -1), "a job reads the same configuration"},
 		{"a push that names no tenant", byHost + "func f() { borgo.Push(\"orders\", \"moved\", 1) }\n", "borgo.PushIn takes the context"},
 		{"a revalidation that names no tenant", byHost + "func f() { borgo.RevalidateTag(\"home\") }\n", "borgo.RevalidateTagIn takes the context"},
+		{"a disconnect that names no tenant", byHost + "func f() { borgo.Disconnect(func(int, []string) bool { return true }) }\n", "borgo.DisconnectIn takes the context"},
+		{"a revocation that names no tenant", byHost + "func f() { borgo.ForgetFor(func(int) bool { return true }) }\n", "borgo.ForgetForIn takes the context"},
+		{"accounts of no tenant", byHost + "func f() { borgo.ForgetReaders(\"7\") }\n", "borgo.ForgetReadersIn takes the context"},
+		{"a hub cut for no tenant", byHost + "var hub borgo.SSEHub\nfunc f() { hub.Forget() }\n", "SSEHub.ForgetIn takes the context"},
+		{"an event for no tenant", byHost + "var hub = borgo.NewSSEHub()\nfunc f() { hub.Publish(\"a\", 1) }\n", "SSEHub.PublishIn takes the context"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			root, err := os.MkdirTemp("testdata", "tenant-")
