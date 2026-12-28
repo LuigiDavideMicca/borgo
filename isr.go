@@ -1664,7 +1664,8 @@ func (i *isr) regenerate(key string, r *http.Request, policy *isrPolicy, backgro
 	// registered before the render starts: an invalidation arriving while
 	// the render is in flight dooms it, or the copy it read from the old
 	// data would be stored after the drop and rise again
-	meta := &flightMeta{tags: policy.tags, done: make(chan struct{})}
+	of := tenant.From(r.Context())
+	meta := &flightMeta{tags: policy.tags, done: make(chan struct{}), doomed: staleTenant(of)}
 	i.inflight[key] = meta
 	anon := anonymised(r)
 	// rendered with the query the copy is keyed on, and no other: a parameter
@@ -1690,8 +1691,8 @@ func (i *isr) regenerate(key string, r *http.Request, policy *isrPolicy, backgro
 	}
 	// and the tenant, which is in the key as well: decided for the request
 	// that asked, and not again for a render that outlives it
-	if t := tenant.From(r.Context()); t != nil {
-		anon = anon.WithContext(tenant.With(anon.Context(), t))
+	if of != nil {
+		anon = anon.WithContext(tenant.With(anon.Context(), of))
 	}
 	if language := keyLanguage(key); language != "" {
 		// the one thing the render is told about who asked: which of the
@@ -1781,6 +1782,10 @@ func (i *isr) regenerate(key string, r *http.Request, policy *isrPolicy, backgro
 		}
 		i.mu.Lock()
 		defer i.mu.Unlock()
+		// rendered with a configuration that was forgotten meanwhile
+		if staleTenant(of) {
+			meta.doomed = true
+		}
 		if err != nil {
 			meta.err = err
 			if background {

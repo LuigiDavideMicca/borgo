@@ -342,7 +342,10 @@ func (l *tenantLookup) fly(flight *tenantFlight, host, client string, known bool
 	if lane == nil {
 		flight.err = fmt.Errorf("%w: too many names are waiting to be asked about", errTenantUndecided)
 	} else {
-		flight.t, flight.err = askTenant(context.Background(), l.ask, host)
+		age := tenantAge()
+		if flight.t, flight.err = askTenant(context.Background(), l.ask, host); flight.err == nil {
+			flight.t.Host, flight.t.Age = host, age
+		}
 	}
 	now := l.now()
 	l.mu.Lock()
@@ -738,7 +741,8 @@ func DeliverTenants(message json.RawMessage) error {
 // domain that moves from A to B, name the domain, or both ids.
 //
 // With an ID it drops the tenant's cached pages too, here and at the CDN, and
-// closes its websockets, which dial again and are judged afresh. The error is
+// closes its websockets and its event streams - those opened under the name,
+// for a host - which come back and are judged afresh. The error is
 // the bus's (FanOutTenants), and what was forgotten here stays so; without a
 // bus the other instances learn within BORGO_TENANT_TTL.
 func ForgetTenant(idsOrHosts ...string) error {
@@ -775,16 +779,13 @@ func forgetTenantHere(name string) {
 	if l := tenants.Load(); l != nil {
 		l.forget(name)
 	}
+	ageTenant(name)
+	defer endForgotten()
 	if tenant.Refusal(name) != "" {
 		return
 	}
 	if i := localIsr(); i != nil {
 		i.invalidateTag(tenantTag(name))
-	}
-	if relay := processRelay.Load(); relay != nil {
-		if own := relay.tenantRelay(name, false); own != nil {
-			own.disconnect(func(json.RawMessage, []string) bool { return true })
-		}
 	}
 }
 

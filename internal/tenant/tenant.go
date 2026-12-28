@@ -28,6 +28,10 @@ type T struct {
 	// css custom properties, in order of name
 	Theme    [][2]string
 	MailFrom string
+	// the name it was looked up by, "" for one found by id, and how many
+	// times a tenant had been forgotten when it was asked for
+	Host string
+	Age  uint64
 	// what package borgo keeps for as long as this answer of the lookup lives
 	Memo any
 }

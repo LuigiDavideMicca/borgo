@@ -23,6 +23,8 @@ import (
 	"sync/atomic"
 	"time"
 	"unicode/utf8"
+
+	"github.com/LuigiDavideMicca/borgo/internal/tenant"
 )
 
 const wsCountEvent = "__count"
@@ -109,6 +111,8 @@ type wsMember struct {
 	name string
 	// the topics it asked to resume
 	asks []string
+	// the tenant it was opened for; nil in an app with none
+	of *tenant.T
 	// its place in line for a fresh token, when it asked for any
 	renew *list.Element
 }
@@ -518,6 +522,10 @@ func (h *wsRelay) joinIfJudged(c *wsConn, r *http.Request, topics []string, judg
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	of := tenant.From(r.Context())
+	if staleTenant(of) {
+		return nil, false
+	}
 	now := wsJudged.Load()
 	if read, shared := sessionReadAt(r); now != judged || (shared && read != now) {
 		return nil, false
@@ -537,7 +545,7 @@ func (h *wsRelay) joinIfJudged(c *wsConn, r *http.Request, topics []string, judg
 			asks = append(asks, topics[i])
 		}
 	}
-	m := wsMember{session: session, topics: topics, who: who, name: name, asks: asks}
+	m := wsMember{session: session, topics: topics, who: who, name: name, asks: asks, of: of}
 	if len(asks) > 0 {
 		m.renew = h.renewLater(c)
 	}

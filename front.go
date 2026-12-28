@@ -916,7 +916,7 @@ func (f *front) serveGuarded(w http.ResponseWriter, r *http.Request) {
 				// visitor, and a cache further out keys on the address
 				// Nor a mirror, in an app with tenants: it keeps the pages of
 				// one site, and knows no tenant
-				if (f.cdn || fromMirror(r) != nil) && !r.URL.Query().Has("__borgo") && !kept404 && (fromMirror(r) == nil || !tenant.On()) {
+				if (f.cdn || fromMirror(r) != nil) && !r.URL.Query().Has("__borgo") && !kept404 && (fromMirror(r) == nil || !tenant.On()) && !staleTenant(tenant.From(r.Context())) {
 					reaches := purgeReaches
 					if fromMirror(r) != nil {
 						reaches = func(tagged bool) bool { return mirrorPurgeReaches(f.cdn, tagged) }

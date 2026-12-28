@@ -70,6 +70,8 @@ wsRelay.topics            tenant  the relay is one tenant's
 wsRelay.windows           tenant  the relay is one tenant's
 wsRelay.changed           tenant  the relay is one tenant's
 keptStreams.open          tenant  each says whose hub it is of, and a revocation ends one tenant's
+tenantAgesOf.last         tenant  by id and by host: when each was forgotten
+tenantAgesOf.streams      tenant  each stream with its tenant, to be ended with it
 forgetFors.of             tenant  the calls and their bound are kept by tenant
 SSEHub.subs               tenant  the hub is one tenant's
 SSEHub.tenants            tenant  by id

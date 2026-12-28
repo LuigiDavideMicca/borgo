@@ -14,6 +14,8 @@ import (
 	"sync/atomic"
 	"time"
 	"weak"
+
+	"github.com/LuigiDavideMicca/borgo/internal/tenant"
 )
 
 // per frame: one blackholed client cannot pin its goroutine and hub slot
@@ -346,6 +348,9 @@ func (s *SSEStream) watch(r *http.Request) {
 	}
 	if latch := shutdownLatch(r); latch != nil {
 		add(latch.onTrip(e, s.end))
+	}
+	if t := tenant.From(r.Context()); t != nil {
+		add(watchTenant(s, t))
 	}
 }
 

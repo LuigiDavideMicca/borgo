@@ -76,11 +76,11 @@ The fields of a `borgo.Tenant`:
 The answer is kept in memory for `BORGO_TENANT_TTL`, 30 seconds unless set, and a refusal for a third of that. After a change, say so:
 
 ```go no-check
-borgo.ForgetTenant("acme")               // by ID: its configuration, its kept pages, its CDN copies, its sockets
+borgo.ForgetTenant("acme")               // by ID: its configuration, its kept pages, its CDN copies, its sockets and event streams
 borgo.ForgetTenant("shop.acme.example")  // by host: whose name it is
 ```
 
-A domain that moves from one tenant to another needs the host; a tenant removed needs its id and its hosts. With [more than one instance](more-than-one-instance.md), give `borgo.FanOutTenants` the bus and `borgo.DeliverTenants` what arrives on it, or the others learn at the end of the TTL. A tab that is open meanwhile loads its next page whole, as the new tenant's - or meets the 404.
+A domain that moves from one tenant to another needs the host; a tenant removed needs its id and its hosts. With [more than one instance](more-than-one-instance.md), give `borgo.FanOutTenants` the bus and `borgo.DeliverTenants` what arrives on it, or the others learn at the end of the TTL - and what is open there, a websocket or an event stream, stays open: only `ForgetTenant` closes it. A tab that is open meanwhile loads its next page whole, as the new tenant's - or meets the 404.
 
 ## Reading the tenant
 

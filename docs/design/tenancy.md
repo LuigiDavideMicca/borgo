@@ -51,7 +51,7 @@ Whether a name is invented is known only by its answer, so nobody is refused for
 
 Behind a proxy that `BORGO_TRUSTED_PROXIES` does not name, every visitor is one address: a flood then makes the first request of a tenant never seen wait, and a flood faster than the slow lane can make it a 503. The boot says so, and the log when an address passes its budget.
 
-`borgo.ForgetTenant(idOrHost)` drops what is known, in this process at once and in the others through `borgo.FanOutTenants`, the bus every other thing of [several instances](../more-than-one-instance.md) uses. An answer that was in flight is not kept. With an id it drops the tenant's page copies too, here and at the CDN, and closes its sockets, which dial again and are judged afresh. Without a bus the other instances learn at the end of the TTL.
+`borgo.ForgetTenant(idOrHost)` drops what is known, in this process at once and in the others through `borgo.FanOutTenants`, the bus every other thing of [several instances](../more-than-one-instance.md) uses. With an id it drops the tenant's page copies too, here and at the CDN. Each call has a number, and an answer of the lookup carries the one before it was asked for: whatever is about to be kept for longer than a request - the answer itself, a page's copy, a header that lets a CDN keep one, a websocket that joins, an event stream that opens - compares the two, and one of before is not kept. Then what is open for an answer of before is closed, sockets and streams, by id or by the name it was opened under, and comes back to be judged afresh. Without a bus the other instances learn at the end of the TTL.
 
 ## Every store, and what separates it
 
@@ -90,6 +90,7 @@ The scope is `tenant:<id>`. "Own" is a store that exists once per tenant.
 | Access log | names the tenant of each request |
 | Migrations, leases, deploy state | shared: the app's |
 | Lookup memory | keyed by host |
+| When a tenant was forgotten, and the open event streams | by id and by host |
 | In the render service: shell with the theme, files, feeds, cards, languages of a tenant | made from what the front stated of the tenant and kept under that text, 512 at most |
 | In the render service: a card that failed to be drawn | the same text is in the key |
 
@@ -149,6 +150,7 @@ borgo has no ORM and does not own them, so it cannot separate them, and says so.
 
 - The app's queries, its own caches, its package variables and its files opened by path.
 - An id given again to another customer: old sessions, files and jobs would be theirs. Use the primary key and never a slug.
-- The body of an answer already streaming when a tenant is removed, and an `SSE` stream the app writes itself.
+- The body of an answer already being written when a tenant is removed: a page that streams, a file, a long answer of `/api`. An event stream is ended, the app's own through `borgo.SSE` included.
+- A tenant that is gone from the app's store and that nobody named to `ForgetTenant`: its open sockets and streams stay until they close.
 - One tenant that makes the machine slow for the others.
 - A browser's own storage of a domain that moved: a service worker or `localStorage` of the customer before.
