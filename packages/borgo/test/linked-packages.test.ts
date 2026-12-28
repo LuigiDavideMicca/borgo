@@ -33,12 +33,21 @@ describe("the packages of a workspace an app imports", () => {
   test("those linked to a folder beside the app, the ones they import among them, each once; not what is installed, not borgo", () => {
     expect(linkedPackages(join(root, "apps/web"))).toEqual(["../../packages/config", "../../packages/tokens", "../../packages/ui"]);
   });
+  test("a folder that holds the app is none, whatever it is called: a build of the app would be a save in it", () => {
+    put("package.json", { name: "@acme/root", dependencies: { "@acme/config": "*" } });
+    put("apps/inner/package.json", { name: "inner", dependencies: { "@acme/root": "workspace:*", "@acme/apps": "*" } });
+    put("apps/package.json", { name: "@acme/apps" });
+    link(".", "apps/inner/node_modules/@acme/root");
+    link("apps", "apps/inner/node_modules/@acme/apps");
+    // and what it imports in its turn still is
+    expect(linkedPackages(join(root, "apps/inner"))).toEqual(["../../packages/config"]);
+  });
   test("an app with no package.json, or none linked, has none", () => {
     expect(linkedPackages(join(root, "packages/config"))).toEqual([]);
     expect(linkedPackages(join(root, "nowhere"))).toEqual([]);
   });
   test("a source file of theirs is one, what a tool writes beside it is not", () => {
     for (const file of ["src/badge.tsx", "index.js", "theme.scss", "data.json", "dist/index.js"]) expect(isPackageSource(file)).toBe(true);
-    for (const file of ["node_modules/react/index.js", "src/node_modules/x.ts", ".turbo/log.json", "coverage/a.js", "src", "tsconfig.tsbuildinfo", "src/badge.tsx~"]) expect(isPackageSource(file)).toBe(false);
+    for (const file of ["node_modules/react/index.js", "src/node_modules/x.ts", ".turbo/log.json", "coverage/a.js", "src", "tsconfig.tsbuildinfo", "src/badge.tsx~", "public/assets/client.js", "site\\public\\assets\\style.css"]) expect(isPackageSource(file)).toBe(false);
   });
 });

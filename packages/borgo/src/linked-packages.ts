@@ -49,8 +49,11 @@ export function linkedPackages(app: string): string[] {
     }
   };
   visit(root);
-  // one inside the app is the app's own watcher's; on another drive there is no relative path to it
+  // one inside the app is the app's own watcher's; on another drive there is no relative path to it.
+  // One that holds the app - the workspace's root, taken as a package - holds what its builds write
+  // too: watched, every build would be the save that asks for the next
   return [...found]
+    .filter((folder) => /^\.\.(?:[\\/]|$)|^[A-Za-z]:/.test(relative(folder, root)))
     .map((folder) => relative(root, folder).replaceAll("\\", "/"))
     .filter((path) => path.startsWith("../"))
     .sort();
@@ -59,5 +62,7 @@ export function linkedPackages(app: string): string[] {
 export function isPackageSource(file: string): boolean {
   const parts = file.replaceAll("\\", "/").split("/");
   if (parts.some((part) => part.startsWith(".") || part === "node_modules" || part === "coverage")) return false;
+  // the bundle of another borgo app, written by its own session
+  if (parts.some((part, at) => part === "public" && parts[at + 1] === "assets")) return false;
   return /\.(?:[cm]?[jt]sx?|json|css|scss|sass|svg|md)$/i.test(parts.at(-1)!);
 }
