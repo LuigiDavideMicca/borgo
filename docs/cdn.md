@@ -201,7 +201,7 @@ curl -sI https://www.example.com/news | grep -iE 'cache-control|x-borgo-cache|cf
 
 ```bash
 # a signed-in page: private, no-store, and never a HIT
-curl -sI -H 'Cookie: borgo_session=…' https://www.example.com/account | grep -iE 'cache-control|cf-cache-status|cdn-cache'
+curl -sI -H 'Cookie: __Host-borgo_session=…' https://www.example.com/account | grep -iE 'cache-control|cf-cache-status|cdn-cache'
 # the loader data of a client navigation: JSON, private
 curl -s 'https://www.example.com/news?__borgo=props' -H 'Accept: application/json' | head -c 80; echo
 # a file of the build, from the asset origin, with its cors header

@@ -9,6 +9,8 @@ import (
 	"os"
 	"strconv"
 	"strings"
+
+	"github.com/LuigiDavideMicca/borgo/internal/tenant"
 )
 
 // The /api half of borgo's csrf check. The bun front server used to run it
@@ -35,6 +37,8 @@ import (
 const (
 	csrfCookie = "borgo_csrf"
 	csrfHeader = "X-CSRF-Token"
+	// where it is Secure: session.go says why
+	hostCsrfCookie = hostPrefix + csrfCookie
 )
 
 // csrfEnforced reads BORGO_CSRF with the ParseBool grammar: unset is on,
@@ -78,11 +82,21 @@ func unsafeMethod(method string) bool {
 // drops a cookie whose value fails RFC 6265, so a tossed `borgo_csrf=a b`
 // beside the real token would be invisible here and a disagreeing duplicate
 // there - and the two halves must give one verdict (found by the verifier).
+//
+// A token under the __Host- name is the only one looked at: a bare one beside
+// it is a sibling's, and neither stops it nor stands in for it.
 func csrfCookieValue(r *http.Request) (value string, present bool) {
+	if value, present = csrfCookieNamed(r, hostCsrfCookie); present || hostCookiesOnly(tenant.From(r.Context())) {
+		return value, present
+	}
+	return csrfCookieNamed(r, csrfCookie)
+}
+
+func csrfCookieNamed(r *http.Request, called string) (value string, present bool) {
 	for _, header := range r.Header.Values("Cookie") {
 		for _, part := range strings.Split(header, ";") {
 			name, found, ok := strings.Cut(part, "=")
-			if !ok || strings.TrimSpace(name) != csrfCookie {
+			if !ok || strings.TrimSpace(name) != called {
 				continue
 			}
 			found = strings.TrimSpace(found)
@@ -201,7 +215,7 @@ func foreignOrigin(r *http.Request) bool {
 }
 
 func hasSessionCookie(r *http.Request) bool {
-	return len(r.CookiesNamed(sessionCookie)) > 0
+	return len(r.CookiesNamed(hostSessionCookie)) > 0 || len(r.CookiesNamed(sessionCookie)) > 0
 }
 
 // formSendable reports whether the body is one an HTML form can send

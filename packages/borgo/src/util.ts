@@ -11,6 +11,7 @@ import { documentStream, gzipStream, pickEncoding } from "./compress";
 import { routeCsp, withCsp } from "./csp";
 import { CSRF_FIELD, csrfCookieValue } from "./index";
 import { maskedTokenScript, unmaskCsrfToken } from "./csrf-mask";
+import { HOST_PREFIX } from "./client-api";
 import { CSRF_COOKIE } from "./internal";
 import { ASSET_ORIGIN_META } from "./asset-origin";
 import { LANGUAGE_HEADER, localizeHead, type I18nPayload } from "./i18n";
@@ -373,7 +374,13 @@ export function hasCookie(header: string | null, name: string): boolean {
   return false;
 }
 
+// one of borgo's two cookies, under either of its names
+const hasOwnCookie = (header: string | null, name: string) => hasCookie(header, HOST_PREFIX + name) || hasCookie(header, name);
+
 export type CsrfOptions = {
+  // a tenant over https: the bare name is one another customer's page can set,
+  // and is not read (hostCookiesOnly in session.go)
+  hostOnly?: boolean;
   // BORGO_CSRF: on unless it says off (under borgo dev too, since 2.0);
   // serve() resolves it once
   enforced: boolean;
@@ -410,7 +417,7 @@ export function foreignOrigin(req: Request): boolean {
 }
 
 // double-submit token: a cross-site post cannot read the cookie to echo it
-export async function csrfRejects(req: Request, { enforced }: CsrfOptions): Promise<boolean> {
+export async function csrfRejects(req: Request, { enforced, hostOnly }: CsrfOptions): Promise<boolean> {
   if (!enforced) return false;
   // under the token: a form another origin posted, by the browser's own
   // word, is refused whether or not this visitor was ever issued a token.
@@ -420,9 +427,9 @@ export async function csrfRejects(req: Request, { enforced }: CsrfOptions): Prom
   // armed by token presence, not by a live session (login csrf) and not by a
   // readable value (a tossed duplicate must not switch the check off).
   // cookie-less clients are unaffected
-  if (!hasCookie(cookies, "borgo_session") && !hasCookie(cookies, CSRF_COOKIE)) return false;
+  if (!hasOwnCookie(cookies, "borgo_session") && !hasOwnCookie(cookies, CSRF_COOKIE)) return false;
   // duplicates that disagree are no token: a sibling subdomain can toss one
-  const expected = csrfCookieValue(cookies);
+  const expected = hostOnly && !hasCookie(cookies, HOST_PREFIX + CSRF_COOKIE) ? "" : csrfCookieValue(cookies);
   if (!expected) return true;
   // clone() shares bun's body store (measured: two clones of 40mb cost 40mb);
   // same parser as the action, since a hand-rolled scan would disagree about
@@ -448,7 +455,7 @@ export async function csrfRefusalCause(req: Request): Promise<string> {
   }
   const cookies = req.headers.get("cookie");
   if (!csrfCookieValue(cookies)) {
-    return hasCookie(cookies, CSRF_COOKIE)
+    return hasOwnCookie(cookies, CSRF_COOKIE)
       ? "the request carries two borgo_csrf cookies that disagree, which reads as no token. Clear the cookies of this host: another app on the same host or on a parent domain has set one. [BORGO_E3003]"
       : "the request carries a session and no borgo_csrf cookie: the page this form was on was not rendered by this server, or its cookies were cleared since. Reload the page and post again. [BORGO_E3002]";
   }
@@ -1578,7 +1585,11 @@ export async function renderPage(
   // cookie, so the field renders empty and the cache's residue check refuses
   // the page rather than sharing a broken form that looks like a working one
   const cookieHeader = req.headers.get("cookie");
-  const cookieToken = options.sharedRender ? "" : csrfCookieValue(cookieHeader);
+  // over https the cookie has the name no sibling can set, and a bare one -
+  // of 1.x, or tossed - is replaced by a fresh token and never adopted
+  const csrfCookie = csrfCookieAttrs.includes("Secure") ? HOST_PREFIX + CSRF_COOKIE : CSRF_COOKIE;
+  const readable = csrfCookie === CSRF_COOKIE || hasCookie(cookieHeader, csrfCookie);
+  const cookieToken = options.sharedRender || !readable ? "" : csrfCookieValue(cookieHeader);
   const csrfToken = options.sharedRender ? "" : cookieToken || randomToken();
   // The cookie is issued to a browser that has a use for it, and a page
   // nobody posts from sets none. Three uses: a <CsrfField /> rendered into
@@ -1587,7 +1598,7 @@ export async function renderPage(
   // which a fresh one replaces. Under all three, a post from another origin
   // is refused by the browser's own word (foreignOrigin), token or not
   const csrf = { used: false, sent: false };
-  const unreadable = !cookieToken && hasCookie(cookieHeader, CSRF_COOKIE);
+  const unreadable = !cookieToken && hasOwnCookie(cookieHeader, CSRF_COOKIE);
   const mintable = !cookieToken && !options.sharedRender;
 
   // minted before the render: react's own suspense scripts need the nonce
@@ -1682,9 +1693,9 @@ export async function renderPage(
 
   // the shell is rendered: a field in it has been read by now
   const signedIn =
-    hasCookie(cookieHeader, "borgo_session") || apiCookies.some((cookie) => /^\s*borgo_session=[^;\s]/.test(cookie));
+    hasOwnCookie(cookieHeader, "borgo_session") || apiCookies.some((cookie) => /^\s*(?:__Host-)?borgo_session=[^;\s]/.test(cookie));
   if (mintable && (csrf.used || signedIn || unreadable)) {
-    apiCookies.push(`${CSRF_COOKIE}=${csrfToken}; ${csrfCookieAttrs}`);
+    apiCookies.push(`${csrfCookie}=${csrfToken}; ${csrfCookieAttrs}`);
     csrf.sent = true;
   }
   // A field under a suspense boundary is read after the headers have left.
@@ -1695,7 +1706,7 @@ export async function renderPage(
   // browser's word on who posted
   const lateCookie = () =>
     mintable && csrf.used && !csrf.sent
-      ? `<script${nonce ? ` nonce="${nonce}"` : ""}>document.cookie=${scriptJson(`${CSRF_COOKIE}=`)}+${maskedTokenScript(csrfToken)}+${scriptJson(`; ${csrfCookieAttrs}`)}</script>`
+      ? `<script${nonce ? ` nonce="${nonce}"` : ""}>document.cookie=${scriptJson(`${csrfCookie}=`)}+${maskedTokenScript(csrfToken)}+${scriptJson(`; ${csrfCookieAttrs}`)}</script>`
       : "";
 
   const headers = new Headers({

@@ -63,9 +63,9 @@ The scope is `tenant:<id>`. "Own" is a store that exists once per tenant.
 | `redirects.ts`, route table, asset index, compiled policies, `pwa.ts`, the OpenAPI document, messages, `content/` | shared: the build's, the same for everybody |
 | Pictures of `public/` and remote pictures at another size | shared: made from the build's files, or from an address fetched as nobody. One the middleware guards is not kept for others |
 | Prefetched and visited pages in a tab | the browser's, per origin; an answer of another tenant than the document's reloads the page |
-| Session cookie | the tenant is in what is signed; host-only, no `Domain` |
+| Session cookie | the tenant is in what is signed; `__Host-` over https, where a tenant's bare `borgo_session` is not read |
 | Session check memo, permission answers, open pages | live as long as one request |
-| CSRF cookie | host-only; a post another origin's page made is refused before the token is read |
+| CSRF cookie | `__Host-` over https, and not signed: the browser itself makes one where no page did; a post another origin's page made is refused before the token is read |
 | Sign-in attempts, `borgo.Limit`, `LimitWith`, account limits | scope in the key |
 | Connections, bodies being sent, renders in flight, websocket handshakes per client | shared: they protect the machine from one client, whatever name it uses |
 | Uploads, `storage.Disk`, `storage.S3` | folder `tenants/<id>/`, a signed URL's included |
@@ -96,27 +96,27 @@ A thing written by one request and spent by another is where a tenant of the fir
 
 | What is written | Where | Bound to, and compared at |
 | --- | --- | --- |
-| SAML: the request a browser waits for (`borgo_saml`, a cookie) | <<saml/flow.go:func (f *Flow[U]) Start>> | sealed: tenant, `EntityID`, `ACSURL`, 10 minutes. Opened at <<saml/flow.go:sealed.Open(>> |
-| SAML: the accepted answer, waiting for its browser | <<saml/flow.go:"waiting", token>> | key: tenant, `EntityID`, `ACSURL`, token. Value: the same three, compared at <<saml/flow.go:got.Tenant != tenantOf>> |
-| SAML: the assertions already used | <<saml/saml.go:"assertion", a.Issuer>> | key: tenant, `EntityID`, `ACSURL`, issuer, id: a provider spends only its own ids |
+| SAML: the request a browser waits for (`borgo_saml`, a cookie) | `saml/flow.go:190` | sealed: tenant, `EntityID`, `ACSURL`, 10 minutes. Opened at `saml/flow.go:264` |
+| SAML: the accepted answer, waiting for its browser | `saml/flow.go:245` | key: tenant, `EntityID`, `ACSURL`, token. Value: the same three, compared at `saml/flow.go:291` |
+| SAML: the assertions already used | `saml/saml.go:479` | key: tenant, `EntityID`, `ACSURL`, issuer, id: a provider spends only its own ids |
 | SAML: `RelayState` | nowhere | never read, never sent |
-| SAML: the name the answer is posted under | <<saml/flow.go:) here(>> | in an app with tenants the host must be the one of `ACSURL`: an app that picks the wrong provider signs nobody in |
+| SAML: the name the answer is posted under | `saml/flow.go:116` | in an app with tenants the host must be the one of `ACSURL`: an app that picks the wrong provider signs nobody in |
 | SAML: logout | none | borgo has no SAML logout |
-| OIDC: state, nonce, verifier (`borgo_oidc`, a cookie) | <<oidc/flow.go:sealed.Seal(>> | sealed: tenant, issuer, client, callback, 10 minutes. The value has the tenant too, compared at <<oidc/flow.go:t.Tenant>> |
-| OIDC: what `Then` keeps between `Callback` and `Finish` | <<oidc/flow.go:) Finish(>> | the app's: a session of its own is of its tenant |
-| OIDC: logout tokens already used | <<oidc/flow.go:"oidc logout">> | key: tenant, issuer, client, id |
+| OIDC: state, nonce, verifier (`borgo_oidc`, a cookie) | `oidc/flow.go:222` | sealed: tenant, issuer, client, callback, 10 minutes. The value has the tenant too, compared at `oidc/flow.go:245` |
+| OIDC: what `Then` keeps between `Callback` and `Finish` | `oidc/flow.go:295` | the app's: a session of its own is of its tenant |
+| OIDC: logout tokens already used | `oidc/flow.go:427` | key: tenant, issuer, client, id |
 | LDAP | nothing | a name and a password are answered in the request that brought them |
-| Reset and confirmation links | <<account/account.go:func hashIn>> | the kept hash holds the tenant; the row's own is compared at <<account/account.go:t.Hash != hash>> |
+| Reset and confirmation links | `account/account.go:199` | the kept hash holds the tenant; the row's own is compared at `account/account.go:245` |
 | Invitations, links to sign in with | none | borgo has none; an app that makes one puts the tenant in its row |
-| Passkey challenge (`passkey.Ceremony`) | <<passkey/passkey.go:) newCeremony(>> | value: tenant and `RPID`, compared at <<passkey/passkey.go:cer.Tenant != c.of>>; and the browser signs the RP id and the origin |
+| Passkey challenge (`passkey.Ceremony`) | `passkey/passkey.go:283` | value: tenant and `RPID`, compared at `passkey/passkey.go:423`; and the browser signs the RP id and the origin |
 | TOTP enrolment | nothing | the secret is handed to the app, which keeps it in a session or a row of its own |
-| TOTP step already used | <<totp/totp.go:) Advance(>> | key: tenant, user |
-| Session | <<session.go:func sessionSigned>> | signature: tenant |
-| CSRF token | <<csrf.go:func csrfCookieValue>> | the cookie against the field, on one host |
-| A signed address of storage | <<storage/tenants.go:tenant.Folder>> | the folder `tenants/<id>/` is in what is signed |
-| A page's cursor | <<page.go:func NewCursor>> | a position in a list and not a permission: the query it goes into is the app's, and asks for the tenant |
-| Resume tokens of a stream | <<ws_relay.go:epoch>> | a random mark of the one relay that wrote it, and there is a relay per tenant |
-| Proof of a domain | <<tenants_domains.go:func DomainProof>> | tenant and name |
+| TOTP step already used | `totp/totp.go:406` | key: tenant, user |
+| Session | `session.go:300` | signature: tenant |
+| CSRF token (`__Host-` over https, so no sibling can set it; not signed, since the browser makes one where no page did) | `csrf.go:88` | the cookie against the field, on one host |
+| A signed address of storage | `storage/storage.go:135` | the folder `tenants/<id>/` is in what is signed |
+| A page's cursor | `page.go:110` | a position in a list and not a permission: the query it goes into is the app's, and asks for the tenant |
+| Resume tokens of a stream | `sse_keep.go:43` | a random mark of the one relay that wrote it, and there is a relay per tenant |
+| Proof of a domain | `tenants_domains.go:32` | tenant and name |
 
 A sign-in that was on its way to a provider when an app is upgraded to 2.0 begins again: its cookie was not sealed.
 

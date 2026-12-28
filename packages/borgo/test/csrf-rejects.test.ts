@@ -25,6 +25,22 @@ const form = (fields: Record<string, string>) => {
 
 const enforced = { enforced: true };
 
+// over https the cookie has a name a sibling subdomain cannot set
+describe("the __Host- token", () => {
+  const says = (cookie: string, token: string, hostOnly = false) => csrfRejects(post({ cookie, ...form({ __borgo_csrf: token }) }), { enforced: true, hostOnly });
+  test("is the only one looked at", async () => {
+    expect(await says(`borgo_csrf=x; __Host-borgo_csrf=${TOKEN}; borgo_csrf=y`, TOKEN)).toBe(false);
+    expect(await says(`borgo_csrf=x; __Host-borgo_csrf=${TOKEN}`, "x")).toBe(true);
+  });
+  test("a bare one is read where there is none, and not at a tenant's", async () => {
+    expect(await says("borgo_csrf=x", "x")).toBe(false);
+    expect(await says("borgo_csrf=x", "x", true)).toBe(true);
+  });
+  test("a session under it arms the check", async () => {
+    expect(await says("__Host-borgo_session=s", "x")).toBe(true);
+  });
+});
+
 // under the token: the browser's own word on who made the request
 describe("foreignOrigin", () => {
   const from = (headers: Record<string, string>) => new Request("http://app.test/login", { method: "POST", headers });

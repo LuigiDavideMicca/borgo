@@ -1139,7 +1139,7 @@ Failing is the point: a directive that is well formed and still does nothing rea
 | `site:<id>` | Cache tag | In an app with `sites.ts`, on every cached copy and in its `Surrogate-Key`, `Cache-Tag` and `CDN-Tag`. New in 1.4. | stable |
 | `X-Borgo-Country` | HTTP | The visitor's country, from the front to the render service and from a loader's api call to the internal listener. Deleted from every request the public port receives; believed only behind the boot key; deleted from what the render service answers, so it is on no response. New in 1.3. | internal |
 | `X-Request-Id` | HTTP | On every response from the public port, and on the request as handlers and the render service see it. An inbound one is kept only from a peer in `BORGO_TRUSTED_PROXIES`, and only if it is at most 128 characters of letters, digits, `-`, `_`, `.` and `:`. | stable |
-| `borgo_session`, `borgo_csrf` | Cookies | The two cookies borgo owns. | stable |
+| `borgo_session`, `borgo_csrf` | Cookies | The two cookies borgo owns. `__Host-borgo_session` and `__Host-borgo_csrf` over https, from 2.0; the bare names are read there until 3.0. | stable |
 | `borgo_oidc` | Cookie | New in 1.4, set by `oidc.Flow`: a sign-in in progress, on the callback's path, for ten minutes; `Flow.Cookie` renames it. | stable |
 | `borgo_saml` | Cookie | New in 1.6, set by `saml.Flow`: a sign-in in progress, on the callback's path, for ten minutes. | stable |
 | `Traceparent`, `Tracestate` | HTTP | New in 1.4. Believed from a peer in `BORGO_TRUSTED_PROXIES`, replaced from anybody else; on the request a handler sees, this hop's; from the front to the render service, the hop's span; from a loader's api call to the internal listener, the same. | stable |

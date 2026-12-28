@@ -34,6 +34,10 @@ func setAndExtract(t *testing.T, v any, maxAge time.Duration) *http.Cookie {
 		t.Fatal(err)
 	}
 	cookies := w.Result().Cookies()
+	// Secure, it has another name, and the one of 1.x is deleted beside it
+	if len(cookies) == 2 && cookies[0].Secure && cookies[1].Name == sessionCookie && cookies[1].Value == "" {
+		cookies = cookies[:1]
+	}
 	if len(cookies) != 1 {
 		t.Fatalf("want one cookie, got %d", len(cookies))
 	}

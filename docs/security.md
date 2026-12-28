@@ -237,6 +237,8 @@ Both halves arm on **presence of the `borgo_csrf` cookie**, not on a live sessio
 
 Clients that carry neither cookie — `curl`, a mobile app, a server-to-server caller — are **unaffected on both paths**, and one that holds only a session is unaffected on `/api` as long as it posts JSON. Nothing arms for them, so nothing 403s. That is deliberate: a check that armed on cookie-less callers would break every non-browser client of your API on the day you turned it on.
 
+**Over https both cookies are `__Host-`**: `__Host-borgo_session` and `__Host-borgo_csrf`, from 2.0. A browser takes that name only with `Secure`, `Path=/` and no `Domain`, so a page of a sibling subdomain cannot set one beside or before yours. "Over https" is wherever borgo sets `Secure`: `SESSION_SECURE`, an https `BORGO_ORIGIN`, borgo's own TLS, a [tenant's](tenancy.md) https origin. On `http://localhost`, and wherever `Secure` is off, the names are `borgo_session` and `borgo_csrf`. Beside a `__Host-` cookie the bare one is not looked at; without one it is still read until 3.0, for who was signed in before the [upgrade](upgrading.md), and never for a tenant served over https. What borgo sets now is signed for the name it is under, so a new session is none under the old name.
+
 Conflicting duplicate `borgo_csrf` cookies read as **no token**, and the request is refused rather than waved through — see [duplicate cookies](#duplicate-cookies-are-treated-as-no-cookie). The check still *runs*: an attacker who can plant a duplicate must not be able to switch the check off by making the browser look token-less.
 
 ```bash

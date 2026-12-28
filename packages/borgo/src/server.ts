@@ -987,6 +987,7 @@ export async function serve({
   };
   const rendered = (file: string) => () => noteLeak(`pages/${file}`, "rendered into its document");
 
+  const tenantSecure = (req: Request) => !dev && !process.env.SESSION_SECURE && tenantOf(req).tenant.origin.startsWith("https://");
   const shellOfRequest = (req: Request, site: string) => (devShellsBy && devCaller(req, render) ? devShellsBy.get(site) : undefined) ?? shellsBy.get(site) ?? shell;
   const renderOptions: RenderPageOptions = {
     dev,
@@ -1001,7 +1002,7 @@ export async function serve({
       ? {
           site: siteFor,
           tenantStamp: (req: Request) => tenantOf(req).stamp,
-          tenantSecure: (req: Request) => !dev && !process.env.SESSION_SECURE && tenantOf(req).tenant.origin.startsWith("https://"),
+          tenantSecure,
           shellFor: (req: Request) => {
             const one = tenantOf(req);
             return (one.devShell && devCaller(req, render) ? one.devShell : null) ?? one.shell;
@@ -1215,7 +1216,7 @@ export async function serve({
     dev,
     apiUrl,
     serverError,
-    csrfRejects: (req) => csrfRejects(req, { enforced: csrfEnforced }),
+    csrfRejects: (req) => csrfRejects(req, { enforced: csrfEnforced, hostOnly: tenanted && (csrfCookieAttrs.includes("Secure") || tenantSecure(req)) }),
     maxBody,
     apiFor,
     sessionFor: (req) => sessionFrom(req, render),

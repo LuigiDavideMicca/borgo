@@ -544,7 +544,7 @@ export function openapi(file: RouteFile, types: string, options: OpenApiOptions 
       type: "apiKey",
       in: "cookie",
       name: "borgo_session",
-      description: "borgo's signed session cookie, set by the app's sign-in route.",
+      description: "borgo's signed session cookie, set by the app's sign-in route. Over https it is named __Host-borgo_session.",
     };
   }
 
