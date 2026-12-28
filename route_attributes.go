@@ -201,9 +201,11 @@ func builtHere(name string) bool {
 
 // buildTag is whether this binary was built with a tag
 func buildTag(tag string) bool {
-	switch tag {
-	case runtime.GOOS, runtime.GOARCH, runtime.Compiler:
+	// a constant of the system's own cannot stand beside the names below
+	if tag == runtime.GOOS || tag == runtime.GOARCH || tag == runtime.Compiler {
 		return true
+	}
+	switch tag {
 	case "unix":
 		return listed(unixOS, runtime.GOOS)
 	case "linux":
