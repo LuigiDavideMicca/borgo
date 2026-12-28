@@ -32,6 +32,7 @@ export const Counter = ({ start = 0, label }: any) => { const [n, set] = useStat
 export const Turned = ({ children }: any) => { const [is, set] = useState(false); const all = Children.toArray(children); return <div><button data-click onClick={() => set(!is)}>turn</button>{is ? all.reverse() : all}</div>; };
 export const Measured = ({ children }: any) => { const at = useRef<any>(null); const [said, set] = useState(""); useLayoutEffect(() => set([at.current.isConnected, at.current.querySelectorAll("*").length, at.current.textContent].join("|")), []); return <div><p>{said}</p><div ref={at}>{children}</div></div>; };
 export const Drawing = ({ open = false, children }: any) => { const [is, set] = useState(open); return <div><button data-click onClick={() => set(!is)}>draw</button><svg width="10">{is && <g>{children}</g>}</svg></div>; };
+export const Loose = () => { const [is, set] = useState(false); return <><button data-click onClick={() => set(!is)}>more</button>{is && <i>said</i>}{is && "and said"}</>; };
 export const Bare = ({ children }: any) => <span>{children}</span>;
 export const Fails = ({ now = false }: any) => { const [is, set] = useState(now); if (is && typeof document !== "undefined") throw new Error("it fails"); return <button data-click onClick={() => set(true)}>fail</button>; };
-export const values = [Box, Panel, Themed, Items, Slot, Tabs, Ided, Reads, Waits, Twice, Count, WaitsAndShows, Toggle, Counter, Turned, Measured, Drawing, Fails, Bare];
+export const values = [Box, Panel, Themed, Items, Slot, Tabs, Ided, Reads, Waits, Twice, Count, WaitsAndShows, Toggle, Counter, Turned, Measured, Drawing, Fails, Bare, Loose];

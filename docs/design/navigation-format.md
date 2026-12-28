@@ -1,6 +1,6 @@
 # Design note: the format of navigation by data
 
-Status: **decided, and being built**: steps 1 and 3 of section 8 are done, behind a switch, and nothing asks for an answer yet. This is what the feature is built from. A reference reader and writer exist for the tests alone (`packages/borgo/test/navigation-format.ts`, `internal/navigation/format_test.go`), and both are held to one file of cases, `packages/borgo/test/fixtures/navigation-format.json`. Where the text and the cases differ, it is a bug of one of the two.
+Status: **decided, and being built**: steps 1, 3 and 4 of section 8 are done, behind a switch, and nothing asks for an answer yet. This is what the feature is built from. A reference reader and writer exist for the tests alone (`packages/borgo/test/navigation-format.ts`, `internal/navigation/format_test.go`), and both are held to one file of cases, `packages/borgo/test/fixtures/navigation-format.json`. Where the text and the cases differ, it is a bug of one of the two.
 
 Going from one server page (`hydrate = false`, `BORGO_ENGINE=2`) to another loads a document today. With navigation by data the server renders the same components and sends the **values** they drew; the browser has the literal parts as **templates** from the build, makes or changes the DOM in place, and the client components that stay keep their state.
 
@@ -39,7 +39,7 @@ The fields of the header, all optional, but a page line needs `tpl`:
 | `tpl` | name of the file of templates of the page drawn, `t-<hash>.json`; absent when no page is drawn (2.5) |
 | `csp` | the policy of the page as today's props answer says it, left out when empty |
 | `code` | `[[number, file, export], ...]`: the client components the page uses. Names of files of the build, never addresses: the tab puts its own asset base before them |
-| `head` | `{title, lang, meta: [{...}], links: [{...}], ld: [text, ...]}`, after the server's filters (`safeHeadAttrs`, `safeHeadLink`) |
+| `head` | `{title, lang, meta: [{...}], links: [{...}], ld: [text, ...]}`, after the server's filters (`safeHeadAttrs`, `safeHeadLink`). An `href` is `https?://` or starts with one `/` and no backslash after it: `/\host` is another site to a browser |
 | `over` | `[layout, slot]`: an intercepted page, shown in that slot over the page that stays (section 7.7) |
 | `vt` | view transitions, as in the props answer |
 | `i18n` | the messages, only when the tab said it holds another version |
@@ -59,7 +59,7 @@ The page line is read and checked **whole** before the DOM is touched; so is eac
 | fragment | `["f",...nodes]` | its nodes; a place for each |
 | list | `["l",id,[key,...values],...]` | rows of one template |
 | mixed list | `["k",[key,node],...]` | rows that differ |
-| segment | `["g",name,address,node]` | a layout, a slot of a layout or the page |
+| segment | `["g",name,address,node]`, for the page `["g",name,address,node,ref]` | a layout, a slot of a layout or the page. `ref`: the number in `code` of the page's `ErrorBoundary` export, or `null` where it has none; an error of a client component of the page that nothing caught costs the page and not its layouts, as in a document |
 | waiting | `["w",number,fallback]` | the fallback until the line of that number. Number `0`: a `Suspense` whose content was there in time, and the node is the content |
 | client component | `["c",ref,key,props,[[number,path,built,node],...]]` | the component `ref` of `code`, with its server children (2.4) |
 | raw HTML | `["r",name,{attributes},html]` | an element, and its `innerHTML` |
@@ -84,7 +84,7 @@ Two texts side by side are two text nodes, one per place, with no comment betwee
 
 **`<Island>`** is drawn like any element: its marker with `data-borgo-island` and its props, and in it what its component drew on the server. The browser makes its root anew (`createRoot`, not `hydrateRoot`: the two texts side by side of an answer have no comment between them), and from then on what stands in it is the island's: a later answer does not touch it, and one whose marker says other attributes replaces it whole. The file that starts islands is one for the app; the document says its name beside the id of the build, so an answer need not.
 
-**`<CsrfField>`** is written without its value. The browser fills it from the cookie, as `csrf.go` lets it (the double submit). A value on the wire is refused.
+**`<CsrfField>`** is written without its value. The browser fills it from the cookie, as `csrf.go` lets it (the double submit). A value on the wire is refused. A tab that has no such cookie yet loads the document, which gives it one.
 
 ### 2.3 Places, and what is kept
 
@@ -189,7 +189,7 @@ What this says: against the document, 3% to 71% less after gzip, by how much of 
 | client components in one another | 100 | the engine's |
 | levels of a component's props | 128 | the engine's |
 
-*Measurement missing*: the stack the real applier uses, which calls React and the DOM where the reference makes arrays, in Firefox and Safari. It can be taken when the applier exists (step 4); the limit then goes down if it must, never up.
+*Measured with the applier* (`e2e/navigation-client.e2e.ts`, "the deepest answers"; Chromium 161, Firefox 162, WebKit 27.2): 498 elements in one another, 494 in a server child, 100 components in one another and 99 whose last makes its child anew in an `<svg>` are all drawn with half of the stack spent before React is called. Firefox and WebKit still draw them with nine tenths spent; Chromium gives up on the 494 in a server child between one half and three quarters, and then the document is loaded and the tab lives. The limits stay. What the limit does not hold back is Chromium's own layout: some 200 **block** elements in one another end the tab there, in a plain document too, so refusing them here would load what ends it.
 
 ## 4. Requests, builds and caches
 
@@ -231,7 +231,7 @@ The id is written in the document, sent with each request, compared by the serve
 Each has its reason and its test. *Case* names are of the shared file; a *step* is one of section 8, for what a reference that draws no page cannot show.
 
 1. **A value that is not drawn is not sent.** Loaders return whole rows. The writer is given what components **returned**, never what they read: no props of server components, no loader data, no "columns the component reads" (the prototype sent `row.salary` for `{row.salary > 1000 && <b/>}`). Literals too: 2.5. *Cases*: "of a loader's object, only what is read", "a template the page draws only sometimes". `navigation-writer.test.ts`: every server page of `examples/tasks` with a word of its own in each field of its data, and in one more field of each object; what a component reads, a condition, an error, a part that failed, a slot that is not shown.
-2. **Nothing is parsed as HTML but the raw node.** Text is `createTextNode`, attributes `setAttribute`, elements `createElementNS`; `innerHTML` occurs once in the applier. A value cannot change its kind: an object where a node goes is refused. *Cases*: "markup in a text is a text", "data in the shape of an object", "a node where an attribute goes", "a kind nobody knows". *Step 4*: a test of the source counts the sinks.
+2. **Nothing is parsed as HTML but the raw node.** Text is `createTextNode`, attributes `setAttribute`, elements `createElement` and `createElementNS`; `innerHTML` occurs once in the applier. A value cannot change its kind: an object where a node goes is refused. *Cases*: "markup in a text is a text", "data in the shape of an object", "a node where an attribute goes", "a kind nobody knows". `navigation-client.test.ts` counts the sinks in the source; in the browser each of them is made to say when it is used, on an answer of hostile texts.
 3. **What binds two things names both.** A late part, a slot, an end: number and token, each used once, checked. Nothing is bound by what is next to it, by order or by count. The security reviews of the document's markers kept finding this one class of hole; here there are no markers, and this keeps it so. *Cases*: all under "bindings".
 4. **A tag, an attribute and a URL are allowed or refused as in the document.** One function on the server (`sanitizeURL`, the attribute names) for both outputs, and the reader refuses again: `on*`, `nonce`, `javascript:` whole or joined from parts, the elements of 2.6. `style` goes through `setAttribute`, so the page's policy decides on it as on the document's. *Cases*: "hostile values". `navigation-writer.test.ts`: attributes and values drawn both ways.
 5. **The policy is the document's.** A tab cannot change its `Content-Security-Policy`. Another `csp` than the tab's is a document load. No nonce travels: a component's file is loaded by `import()` from the tab's own asset base. *Cases*: "another policy", "a component from another site".
@@ -261,7 +261,7 @@ What the router of hydrated pages does today is what this does too, by the same 
 
 1. **Scroll**: to the top, or to the hash, after the page line is applied; back and forward restore what `sessionStorage` holds for the entry. A page that is still waiting for parts restores as far as it reaches and once more when its last part is there, unless the visitor scrolled meanwhile.
 2. **Focus**: an element that is kept keeps it. If the one that had it is gone, it goes to the `h1` or the main part and the title is announced, as today, and not while somebody types. A late part never takes the focus.
-3. **What is being typed**: attributes and never properties, so a kept field keeps its text, selection and composition. A **refresh** nobody asked for (after a mutation) waits until nothing is typed if it would have to make the page anew, which only the first after a document does.
+3. **What is being typed**: attributes and never properties (one but: `muted` is a property too when the element is made, since a browser reads the attribute from its parser only), so a kept field keeps its text, selection and composition. A **refresh** nobody asked for (after a mutation) waits until nothing is typed if it would have to make the page anew, which only the first after a document does.
 4. **History and bfcache**: an entry holds its address, not its answer: going back asks again, as with props. A page out of the bfcache comes back alive with its tree, and nothing is asked. While going back, the old page stays until the page line.
 5. **View transitions**: as today, opt-in; the DOM is changed in the callback of `startViewTransition`, **after** the page line was checked. Late parts come after it. A transition that is skipped changes nothing.
 6. **Prefetch**: on hover, focus and touch, with `X-Borgo-Prefetch: 1`, 10 seconds and 16 answers, as today. A prefetched answer is read to its end and checked, never drawn; one with parts still waiting is used as it stands. All are dropped at a mutation, at a change of user and at a `go`.
@@ -269,7 +269,7 @@ What the router of hydrated pages does today is what this does too, by the same 
 8. **Intercepted routes and slots of a layout**: a slot is a segment. `over` names the layout and the slot: only that segment is changed, the page under it stays with its state and its address is remembered. Closing the modal goes back. A reload gives the whole page.
 9. **A mutation during a navigation**: the reading that follows it waits for the navigation. An answer asked for **before** the mutation's answer came does not cover it, so the page is shown and read once more (`docs/design/mutations.md`, the same clock). `X-Borgo-Held` says the route in the header's words, `=/path`, as server pages do.
 10. **Loading, per segment**: a slot's or a page's `Loading` is the fallback of a waiting part. While a navigation has no answer the old page stays, as today. In a **refresh** the content on screen stays while its place waits, and the fallback is not shown.
-11. **Client components**: those that go run their clean-ups before the new nodes are in; all changes of one line are one React commit.
+11. **Client components**: those that go run their clean-ups before the new nodes are in; all changes of one line are one React commit. One that waits for something in the browser (`use`, `lazy`) and has no `Suspense` of its own holds back only the part it stands in: the page between its layouts, or a waiting part, whose other nodes are shown (decision 17).
 12. **Forms** post and load a document as they do now. An action answered in this format is for later (step 10).
 
 ## 8. What it touches, and the steps
@@ -295,7 +295,15 @@ Each step is up to a day of an agent, is reviewed alone, and leaves the switch o
    - **the flush** (`wireFlush`): which templates travel is decided from what is in the line, so that what a failed part had drawn leaves nothing behind.
 
    Tests: `navigation-writer.test.ts` draws the renderer's corpus and 69 cases more, as written and compiled, and the pages of `examples/tasks`, from the answer and from the document, and compares the two trees. The document's bytes are what they were, and its time is within what two runs of one renderer differ by. Left to step 2: the header's `head`, `csp`, `vt`, `i18n` and `over` are taken as they are given, and which contexts are borgo's own is the caller's to say.
-4. **The reader and applier, first drawing**: all kinds, limits, one `innerHTML`; no router. Test: the cases in Chromium, Firefox and WebKit; the stack; half-applied failures.
+4. **The reader and applier, first drawing**: all kinds, limits, one `innerHTML`; no router. Test: the cases in Chromium, Firefox and WebKit; the stack; half-applied failures. *Done*: `navigation-client.js`, one file of the app's build (`nav-<hash>.js`), named in `.borgo/navigation.json` and in the build's id, asked for by no document and not in the worker's precache. How it stands:
+   - **It mounts nothing.** It checks a line whole, makes the nodes in a fragment, and writes by hand what `boundary-runtime.js` finds in a document: comments, slots, heaps. That runtime draws them, in the one React root the page has; between the marks `<navigation>` it holds what a document does not need, and the build cuts that out without the switch.
+   - **The nodes are changed in React's own commit**, in an insertion effect: after the clean-ups of the components that go, before a layout effect of one that comes.
+   - **Places are a tree** (what a place draws, what stands at its top, the list and the element it is in, what is in it by hole, child or key), with no comment in the page for them. Step 6 changes them.
+   - **A server child is made when it is shown**, once for each place that shows it, in the language of that place.
+   - **`code` names the entry of the page a component is from**, the file a document of that page loads. An entry exports its table (`nav`), and starts nothing in a tab where one runs. It brings its own copy of the runtime, 7.5 kB gzip that are in the cache if the page was ever opened.
+   - **`navigate(kit, source, tab)`** is all the router has to call. `tab`: `build`, `csp`, `csrf()`, `signal`, `islands` (the file of the islands' entry, imported before the page is touched where that entry is not running), `shown(header)`, and one of `load(reason, drawn)` and `go(url)`, called once or not at all. The router stops the answer that was overtaken with `signal`; without it one that is refused still asks for its document.
+
+   The tests draw 129 cases of the format, and the renderer's corpus and 87 cases more, each as written and compiled, beside their documents: same elements, attributes, languages and fields, before and after up to 36 clicks, and nothing said in the console.
 5. **The router**: `mount.ts` taken apart so that both kinds of page share history, scroll, focus, prefetch and overtaking. No change for hydrated pages, and their bundle may not grow by more than 100 bytes.
 6. **Changing in place**: places, lists, conditions, client components kept or not. Test: random pairs of answers; the DOM after a change equals the DOM drawn anew, and kept nodes are the same objects.
 7. **The first navigation after a document**: places in the records, moving live components (`moveBefore` where the browser has it, `insertBefore` elsewhere: an `iframe` in a component reloads there).
@@ -307,12 +315,23 @@ Each step is up to a day of an agent, is reviewed alone, and leaves the switch o
 
 | Part | Budget | Measured today |
 | --- | ---: | --- |
-| in the entry of a server page that has one | 0.5 kB | - |
+| in the entry of a server page that has one | 0.5 kB | 215 B (7,301 to 7,516) |
 | the navigation chunk, loaded when a link is hovered or in idle time | 9 kB | the prototype's was 6.4 kB with no checks and three walks; the whole reader of the reference is 4.2 kB |
-| - reader and applier | 6 kB | |
+| - reader and applier | 6 kB | 5,985 B; 12,960 minified |
 | - router | 3 kB | part of `mount.ts`, which is 13.7 kB whole |
 | a page with nothing hydrated | 0 | |
 | the place in a record, per component | | 500 rows: 829 bytes without, 1,951 with |
+
+**Time to the first drawing**, milliseconds, median of 9, loopback, Chromium; from the click to the end of the first frame that shows it. The document: from the request, with every file in the cache.
+
+| Page | Document | By data | JavaScript alone | `innerHTML` of the same page |
+| --- | ---: | ---: | ---: | ---: |
+| site `/` | 62 | 21 | 6.5 | 2.2 |
+| site `/benchmarks` | 61 | 14 | 4.3 | 1.2 |
+| 500 rows | 44 | 28 | 8.8 | 2.4 |
+| 500 rows with a client component in each | 74 | 74 | 27 | 5 |
+
+The first three are taken in a tab that has shown such a page before. In one that has not, the first layout of its text costs 55 to 100 ms more, whoever makes the nodes: `innerHTML` and data are within a few ms of each other there, and on loopback the document is faster (home: 62 against 122). What data saves is the document's start and its files, not the drawing, which costs two to four times `innerHTML`. Making one row and cloning it (decision 4) is not needed by these figures. WebKit and Firefox, first page of a tab: home 165 and 95, documents 138 and 120.
 
 ## 9. Internal, and it stays so
 
@@ -338,3 +357,6 @@ Each is a fork with a real other side.
 14. **500 brackets, not 1,000.** The reader failed at 700 with half a stack.
 15. **An `<Island>` is drawn, and its root made anew.** The other side is to load a document for every page that has one: that is three of the site's eight pages. What is lost is hydration of nodes that were just made, which would have saved nothing.
 16. **A page with `OnlyIfDrawn` does not stream.** Sending the page line first would mean saying later that a slot is empty after all, another kind of line that takes something back. Few pages have one.
+17. **A client component that waits in the browser leaves its place empty, and the page is shown.** The server's `Suspense` around it is not drawn again in the browser: its fallback is server markup that has gone. The other side is to keep each fallback for that case; a component that has something to show meanwhile has a `Suspense` of its own.
+18. **What reads an answer is given the runtime by the page's entry, and has none of its own.** A second copy would be a second way to mount a component. The price is 215 bytes in each entry, with the switch.
+19. **A component comes in the entry of its page, runtime included.** A file for each component would be smaller for a tab that has a runtime; it would also be a second way to cut the app's code, with other shared chunks than the documents have.

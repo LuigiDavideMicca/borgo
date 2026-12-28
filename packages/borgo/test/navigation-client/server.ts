@@ -8,7 +8,6 @@ import { boundaryEntrySource, boundaryLayers, PageHolder, referenceTable, type B
 import { navigationAnswer, pageComponents, registerTemplates, Segment } from "../../src/navigation-writer";
 import { recordsLiteral } from "../../src/util";
 import { engine, GEN, RUNTIME, transform } from "../ssr-string/engine";
-import { bench } from "./bench";
 
 const at = (path: string) => fileURLToPath(new URL(path, import.meta.url)).replace(/\\/g, "/");
 const DIR = GEN + "navigation-client/";
@@ -54,9 +53,9 @@ const list = Object.entries(modules).flatMap(([module, { cases }]) => cases.map(
 const components = pageComponents(values, "entry.js");
 
 // ---- a page as a document, and as an answer
-const wholeDocument = (html: string, records: unknown[] | null, start = "/file/entry.js") =>
+const wholeDocument = (html: string, records: unknown[]) =>
   new Response(
-    `<!doctype html><html><head><meta charset="utf-8"><title>case</title><script>self.said=[];addEventListener("error",e=>said.push("error "+e.message));for(const k of ["error","warn"])console[k]=(...a)=>void said.push(k+" "+a.join(" "))</script></head><body><div id="root">${html}</div>${records ? `<script>self.__b=${recordsLiteral(records as never)}</script>` : ""}<script type="module" src="${start}"></script></body></html>`,
+    `<!doctype html><html><head><meta charset="utf-8"><title>case</title><script>self.said=[];addEventListener("error",e=>said.push("error "+e.message));for(const k of ["error","warn"])console[k]=(...a)=>void said.push(k+" "+a.join(" "))</script></head><body><div id="root">${html}</div><script>self.__b=${recordsLiteral(records as never)}</script><script type="module" src="/file/entry.js"></script></body></html>`,
     { headers: { "content-type": "text/html; charset=utf-8" } },
   );
 async function documentOf(element: unknown, fallback?: unknown): Promise<Response> {
@@ -102,7 +101,8 @@ const server = Bun.serve({
     const u = new URL(req.url);
     const file = /^\/file\/(.+)$/.exec(u.pathname)?.[1];
     if (file) {
-      if (/^t-.*\.json$/.test(file)) return Response.json(bench.templates[file] ?? {});
+      // (no template of the cases is in a file: each travels with its answer)
+      if (file === "t-0.json") return Response.json({});
       return files.has(file) ? new Response(files.get(file), { headers: { "content-type": "text/javascript" } }) : new Response("", { status: 404 });
     }
     if (u.pathname === "/cases") return Response.json(list);
@@ -114,7 +114,6 @@ const server = Bun.serve({
       const element = failing(as, u.searchParams.get("fails") === "now", own);
       return as === "doc" ? documentOf(element, own ? Counter : undefined) : answerOf(element);
     }
-    if (u.searchParams.has("bench")) return bench.page(as, u.searchParams.get("bench")!, { documentOf, answerOf, wholeDocument });
     const module = modules[u.searchParams.get("module") ?? ""];
     const one = module?.cases[Number(u.searchParams.get("i"))];
     if (!one) return new Response("", { status: 404 });

@@ -502,7 +502,6 @@ function replace(p, old, all) {
   const next = after(p);
   const m = !p.el && rootOf(p).m;
   if (m && m.n) {
-    kit.now(m);
     const at = m.n.indexOf(from);
     return swap(m, from ? m.n.slice(at, m.n.indexOf(to) + 1) : [], all, next || m.n.at(-1));
   }

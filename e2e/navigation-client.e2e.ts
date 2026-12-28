@@ -134,6 +134,20 @@ test("a part that comes while the server child it stands in is hidden is there w
   expect(got).toEqual([[], "hideawaitn 1", "show", "show", "hidealate l 0n 0", "hidealate l 1n 0"]);
 });
 
+test("a part takes the place of a fallback whose client component has changed what it shows, and is there for a server child first shown after it came", async ({ page }) => {
+  await start(page);
+  const got = await run<unknown[]>(page, `
+    const a = byLine({ files }); const seen = [];
+    const held = (w) => ["f", "a", ["w", w, ["c", 19, null, {}, []]], "b"];
+    await a.feed(first());
+    await a.feed(["n", T, ["f", held(1), ["c", ${TOGGLE}, null, { open: true }, [[1, ["children"], 0, held(2)]]], ["c", ${TOGGLE}, null, {}, [[2, ["children"], 0, held(3)]]]]]);
+    await settle(here); await click(0); await click(2); seen.push(here().textContent);
+    for (const n of [1, 2, 3]) await a.feed(["w", T, n, ["h", "u", {}, "part " + n]]);
+    await a.feed(["z", T, 5]); await a.end(); await settle(here); seen.push(here().textContent); await click(1); seen.push(here().textContent);
+    return [a.said, ...seen];`);
+  expect(got).toEqual([[], "amoresaidand saidbhideamoresaidand saidbshow", "apart 1bhideapart 2bshow", "apart 1bhideapart 2bhideapart 3b"]);
+});
+
 // (each answer the format can say, cut after each line and in the middle of each)
 test("a cut answer loads the document once, wherever it is cut", async ({ page }) => {
   test.setTimeout(100_000);

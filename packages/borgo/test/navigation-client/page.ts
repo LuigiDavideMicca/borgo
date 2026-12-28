@@ -62,7 +62,7 @@ export async function answer(url: string | ReadableStream<Uint8Array>, tab: Tab 
   await client.navigate(entry.nav[2](), source, {
     build: "b",
     csrf: () => "the-visitor-token",
-    load: (why: string, page: boolean, e?: Error) => said.push(`load ${why} ${page}` + (why === "error" ? " " + e?.stack : "")),
+    load: (why: string, page: boolean, e?: Error) => said.push(`load ${why} ${page}` + (why === "error" ? " " + (e === undefined ? "by the server" : (e.stack ?? e)) : "")),
     go: (to: string) => said.push("go " + to),
     ...tab,
   });
@@ -89,7 +89,7 @@ export async function compare(query: string, clicks: boolean) {
   w.said.length = 0;
   let said = await answer("/nav?" + query);
   // (a guard met when the page's line had gone: the document this once, and the next answer knows)
-  if (said[0] === "load error true undefined" || said[0] === "load error true") said = await answer("/nav?" + query);
+  if (said[0] === "load error true by the server") said = await answer("/nav?" + query);
   await settle(here);
   // (a client component that waits in the browser: React shows it at most every 300 ms)
   for (let i = 0; i < 40 && !said.length && read(here()) !== whole[0]; i++) await new Promise((r) => setTimeout(r, 25));

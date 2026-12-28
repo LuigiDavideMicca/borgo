@@ -41,7 +41,7 @@ export async function appPages(dir: string) {
     // borgo's own contexts, which no component of the app provides
     own: new Set(Object.entries(csrfRuntime()!).flatMap(([name, value]) => (name === "react" ? [] : [value]))),
     async element({ file, path, props, layouts = [], i18n }: Shown): Promise<React.ReactElement> {
-      let element: any = React.createElement(Segment, { name: file, address: path }, React.createElement(await module(file), props));
+      let element: any = React.createElement(Segment, { name: file, address: path, fallback: null }, React.createElement(await module(file), props));
       const around: string[] = [];
       for (let at = dirname(file); ; at = dirname(at)) {
         const layout = at === "." ? "_layout.tsx" : `${at}/_layout.tsx`;
