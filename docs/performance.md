@@ -181,9 +181,10 @@ bun bench/dev-loop.ts --runs 9 --json
 | | page edit, median (range) | layout edit, median (range) | what was typed in the page |
 | --- | --- | --- | --- |
 | before | 2487 ms (2288-2928), 2344 ms (1696-9768) | 2516 ms (2004-3189), 5163 ms (2207-11460) | lost by a layout edit, 14 of 14 |
-| after | 1256 ms (1176-1385), 1814 ms (1214-3247) | 1242 ms (1204-1667), 1749 ms (1293-2601) | kept, 14 of 14 |
+| 2.0, nothing kept between two saves | 1229 ms (1190-1378), 1418 ms (1225-2498) | 1221 ms (1191-1269), 1288 ms (1186-2573) | kept, 14 of 14 |
+| 2.0 | 728 ms (709-922), 823 ms (757-1666) | 716 ms (708-907), 779 ms (701-1729) | kept, 14 of 14 |
 
-The machine is the laptop below, and other work was running on it all along, so the milliseconds are not a baseline and the second run of each side shows how far that moves them. That the state is kept does not depend on it.
+The machine is the laptop below, and other work was running on it all along, so the milliseconds are not a baseline and the second run of each side shows how far that moves them. The two rows of 2.0 were taken in turns, and say what keeping the answers is worth; the first row is of another hour and a heavier load, so its distance from them is not a measure of the gain. That the state is kept does not depend on any of it.
 
 **Not yet a baseline.** The one run made so far was on a laptop that was running other test suites and benchmarks at the same time - an 11th Gen Intel Core i7-1165G7, 8 threads, 32 GB, Windows 11 Pro, Bun 1.5.0, Go 1.27.5, `examples/tasks` - and its figures say more about that load than about borgo: time to ready 15.1, 15.7, 22.0, 46.8 and 54.9 s (median 22.0 s); a page edit 5.4, 6.1, 6.1, 10.3 and 15.0 s (median 6.1 s); a Go edit 55.8 and 89.0 s, two runs before the script's deadline stopped it. They are written here so that nobody takes them for the number: run the script on a machine at rest, and put its medians in this place.
 
