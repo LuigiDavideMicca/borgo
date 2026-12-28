@@ -176,6 +176,15 @@ bun bench/dev-loop.ts --runs 9 --json
 | page edit | `pages/about.tsx` written to a `GET /about` that carries the edit |
 | Go edit | `api/ping.go` written to a `GET /api/ping` that carries the edit |
 
+**A save of a page or of a layout, to the screen.** A 2.0 session keeps what a save could not have changed - the answers of the config modules, the built content, the compiled Sass - and draws a layout in place, where 1.x loaded the page again. Measured in a browser on `examples/tasks`, from the write of the file to the edit on screen, seven saves of each in a run, two runs of each side taken in turns:
+
+| | page edit, median (range) | layout edit, median (range) | what was typed in the page |
+| --- | --- | --- | --- |
+| before | 2487 ms (2288-2928), 2344 ms (1696-9768) | 2516 ms (2004-3189), 5163 ms (2207-11460) | lost by a layout edit, 14 of 14 |
+| after | 1256 ms (1176-1385), 1814 ms (1214-3247) | 1242 ms (1204-1667), 1749 ms (1293-2601) | kept, 14 of 14 |
+
+The machine is the laptop below, and other work was running on it all along, so the milliseconds are not a baseline and the second run of each side shows how far that moves them. That the state is kept does not depend on it.
+
 **Not yet a baseline.** The one run made so far was on a laptop that was running other test suites and benchmarks at the same time - an 11th Gen Intel Core i7-1165G7, 8 threads, 32 GB, Windows 11 Pro, Bun 1.5.0, Go 1.27.5, `examples/tasks` - and its figures say more about that load than about borgo: time to ready 15.1, 15.7, 22.0, 46.8 and 54.9 s (median 22.0 s); a page edit 5.4, 6.1, 6.1, 10.3 and 15.0 s (median 6.1 s); a Go edit 55.8 and 89.0 s, two runs before the script's deadline stopped it. They are written here so that nobody takes them for the number: run the script on a machine at rest, and put its medians in this place.
 
 ## Unit costs measured on the 1.7 branch
