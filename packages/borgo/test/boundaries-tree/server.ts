@@ -51,6 +51,7 @@ const server = Bun.serve({
     const bundle = /^\/bundle-(production|development)\.js$/.exec(u.pathname);
     if (bundle) return new Response(bundles[bundle[1]!], { headers: { "content-type": "text/javascript" } });
     if (u.pathname === "/pages") return Response.json(scenarios.map((s: { id: string; title: string }) => ({ id: s.id, title: s.title })));
+    if (u.pathname === "/ran.js") return new Response("window.__ran = (window.__ran || 0) + 1;", { headers: { "content-type": "text/javascript" } });
     if (u.pathname !== "/page") return new Response("", { status: 404 });
     const id = u.searchParams.get("page") ?? "";
     // (ns-<seed>, thread-<depth>: a page made of its name - waits.ts, made)

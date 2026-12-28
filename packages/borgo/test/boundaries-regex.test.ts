@@ -57,9 +57,9 @@ const BUILT: Record<string, { why: string; source: string; flags: string }> = {
     source: "^// <elements>$[\\s\\S]*?^// </elements>$\\n?",
     flags: "gm",
   },
-  'boundaries-react.ts|const tags = new RegExp(`<borgo-${token} m="([cs])(\\\\d+)">|</borgo-${token}>`, "g");': {
+  'boundaries-react.ts|const tags = new RegExp(`<${name}([^">]*(?:"[^"]*"[^">]*)*)>|</${name}>`, "g");': {
     why: "the render's own token (eight of 0-9a-z, boundaryToken) and nothing else is put in it; it runs over markup",
-    source: '<borgo-0000aaaa m="([cs])(\\d+)">|</borgo-0000aaaa>',
+    source: '<borgo-0000aaaa([^">]*(?:"[^"]*"[^">]*)*)>|</borgo-0000aaaa>',
     flags: "g",
   },
   'boundaries-react.ts|const ours = new RegExp(`<!--~(/?)([cslrmp])(\\\\d+)\\\\.${token}-->|<!--(/?\\\\$)([?!~]?)-->|<template id="([^"]{1,99})"`, "g");': {

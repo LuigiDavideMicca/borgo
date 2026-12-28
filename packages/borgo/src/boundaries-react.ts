@@ -20,9 +20,8 @@
 // <!--~m<n>-->), and the fallback of a Suspense that holds a boundary is rendered apart, into <!--~f<n>--><template>
 // at the end of the page: the browser has them in its one tree under either renderer.
 //
-// A marker is a comment, which React cannot write: it writes <template data-borgo-m="...">, and the bytes are
-// exchanged on their way out (swapMarkers). A <template> may stand wherever a comment may. Every such template,
-// the one that closes too, carries the render's token, and no other template is exchanged.
+// A marker is a comment, which React cannot write: it writes an element whose name holds the render's token, and the
+// bytes are exchanged on their way out (swapMarkers).
 import type * as ReactTypes from "react";
 import { PageHolder, BoundaryGuardError, type boundaryLayers } from "./boundaries";
 import { OnlyIfDrawn } from "./only-if-drawn";
@@ -37,114 +36,83 @@ const CONTEXT = Symbol.for("react.context");
 const CONSUMER = Symbol.for("react.consumer");
 const SUSPENSE = Symbol.for("react.suspense");
 const STRICT_MODE = Symbol.for("react.strict_mode");
+const VIEW_TRANSITION = Symbol.for("react.view_transition");
 
-const OPEN = '<template data-borgo-m="';
-const CLOSE = '"></template>';
-// what a marker says before the token: it closes, or it opens with a number - a boundary, a slot, a template, a
-// Suspense or a StrictMode of the server's, the page's holder
-const SAYS = /^(\/?)([cslrmp])(\d+)$/;
-// no marker says more than this between OPEN and CLOSE, its token included
-const LONGEST = 48;
+// A MARKER of this render, on its way out of react-dom/server, is an element of a name only this render knows:
+// <borgo-<token> m="c3">. The name holds the token, and nothing written before the render began can hold it: raw HTML of
+// the app's (user content) that imitates one is markup like any other. Exchanged for comments, no browser sees it.
+// Two shapes, by what its m begins with, and both are needed. BESIDE what it marks, an empty element before it (c3) and
+// one after (/c3): what stands between them is written as if they were not there (an element AROUND the rows of a
+// <table> would have React send a late part of them in a <div>, where a parser drops the rows). And AROUND it (+c3),
+// among server children the browser makes elements of: there two more in the list would be a step more in every id
+// below, which the browser does not count.
+// What it says: a boundary (c), a slot (s), a Suspense (r) or a StrictMode (m) of the server's, the page's holder (p)
+const SAYS = /^ m="([+/]?)([csrmp])(\d+)"/;
 
-// The bytes of a document on their way out: each <template data-borgo-m="x.<token>"></template> becomes <!--~x.<token>-->,
-// and the one that closes, "/.<token>", <!--~/.<token>-->. Only a template that carries `token`, the token of this render,
-// is a marker - the closing one too. Raw HTML the app itself writes may hold the text of a marker (user content,
-// which a sanitiser reads as a harmless template, or as the text of a comment): exchanged, it would be a comment
-// where the app wrote none, and INSIDE a comment of the app's it would end that comment early and make markup of
-// what follows. That HTML was written before the token existed, so it cannot carry it.
+// The bytes of a document on their way out: each marker becomes the comment the browser's runtime reads, <!--~c3.<token>-->
+// or <!--~/c3.<token>-->; EVERY COMMENT SAYS WHAT IT IS - kind, number, token - the one that closes too.
+// A MARKER IS KNOWN BY ITS NAME, and its tag is read to its end by the rule React writes every tag by - a value is
+// between quotes and holds none - WHATEVER ELSE STANDS IN IT: React adds attributes of its own (vt-name and its kind, to all that stands
+// directly in a <ViewTransition>), with values of the app's, of any length, that may hold a ">". So there is no list of
+// attributes to keep, and no length past which a marker is not one. One that says nothing we know is taken out, and said.
 // `met(kind, number, waits)` hears every marker that opens, in the order of the document; `waits`: the ids of the
 // Suspenses of React's still pending whose fallback it stands in. `came(id)`: what that one waited for came, and its
 // fallback is gone. (Both read off React's own comments and calls, which raw HTML of the app's may imitate: nothing is
-// taken away for them, they only say what is to be sent as well: see body.) What is held back between two pieces is a marker cut in two,
-// never more than one marker's length; and the end of a marker is looked for within that length of its beginning,
-// so text made of beginnings costs its own length and not its square
+// taken away for them, they only say what is to be sent as well: see body.) What is held back between two pieces is a tag
+// cut in two, and a piece that cannot end it is not read again with it: a long value costs its own length
 export function swapMarkers(token: string, met: (kind: string, n: number, waits: string[]) => void = () => {}, came: (id: string) => void = () => {}) {
-  const whole = OPEN.length + LONGEST + CLOSE.length;
-  let held = "";
-  const swap = (text: string, last: boolean): string => {
-    const s = held + text;
-    held = "";
-    let out = "";
-    // from: where what is not written yet begins; at: where the next marker is looked for
-    let from = 0;
-    let at = 0;
-    let end = s.length;
-    for (;;) {
-      const i = s.indexOf(OPEN, at);
-      if (i < 0) break;
-      const start = i + OPEN.length;
-      const within = s.slice(start, start + LONGEST + CLOSE.length);
-      const j = within.indexOf(CLOSE);
-      if (j < 0) {
-        // not whole yet: kept for the next piece, unless it is already longer than a marker is
-        if (!last && s.length - i < whole) {
-          held = s.slice(i);
-          end = i;
-          break;
-        }
-        at = i + 1;
-        continue;
-      }
-      const inside = within.slice(0, j);
-      const dot = inside.lastIndexOf(".");
-      const said = dot > 0 && inside.slice(dot + 1) === token ? SAYS.exec(inside.slice(0, dot)) : null;
-      if (!said) {
-        // a template of the app's own
-        at = i + 1;
-        continue;
-      }
-      out += s.slice(from, i) + "<!--~" + inside + "-->";
-      from = at = start + j + CLOSE.length;
-    }
-    if (!last && !held) {
-      // the piece may end inside the first bytes of a marker
-      for (let k = Math.min(OPEN.length - 1, end - from); k > 0; k--) {
-        if (s.endsWith(OPEN.slice(0, k))) {
-          held = s.slice(end - k);
-          end -= k;
-          break;
-        }
-      }
-    }
-    return out + s.slice(from, end);
+  const name = "borgo-" + token;
+  const tags = new RegExp(`<${name}([^">]*(?:"[^"]*"[^">]*)*)>|</${name}>`, "g");
+  // what the end tag of each of ours that is open is exchanged for
+  const ends: string[] = [];
+  const odd = (tag: string): string => {
+    console.error(`borgo: react-dom/server wrote a marker of this page in a form this version of borgo does not read (${tag.slice(0, 200)}): the client component it is for is left without its code`);
+    return "";
   };
-  // ...and a marker that is AROUND what it marks - <borgo-<token> m="c3"> ... </borgo-<token>>, see `around` - is
-  // exchanged for the same two comments. Its name holds the token of this render, the closing one's too, so no
-  // text written before the render began is one. What is held back is an unfinished tag at the end of a piece
-  // EVERY COMMENT SAYS WHAT IT IS - kind, number, token - the one that closes too (boundary-runtime.js, scan: a
-  // place is bound by what its own comments say, never by a count). `kinds`: what is open, each with its number:
-  // the element is React's own, written whole, and its end tag closes the one opened last
-  const tags = new RegExp(`<borgo-${token} m="([cs])(\\d+)">|</borgo-${token}>`, "g");
-  const kinds: string[] = [];
-  let tail = "";
-  const unwrap = (text: string, last: boolean): string => {
-    let s = tail + text;
-    tail = "";
-    if (!last) {
-      const lt = s.lastIndexOf("<");
-      if (lt >= 0 && s.length - lt < 80 && s.indexOf(">", lt) < 0) {
-        tail = s.slice(lt);
-        s = s.slice(0, lt);
-      }
+  let held = "";
+  // (whether that is a marker's tag. Asked of `held` itself, each piece would cost all that is held)
+  let within = false;
+  const swap = (text: string, last: boolean): string => {
+    // (in the middle of a marker's tag, and no quote: in the value it was in)
+    if (!last && within && !text.includes('"')) {
+      held += text;
+      return "";
     }
+    let s = held + text;
+    held = "";
     let written = "";
     let at = 0;
     for (const m of s.matchAll(tags)) {
       written += s.slice(at, m.index);
       at = m.index + m[0].length;
       if (m[1] === undefined) {
-        written += `<!--~/${kinds.pop() ?? ""}.${token}-->`;
+        written += ends.pop() ?? "";
         continue;
       }
-      written += `<!--~${m[1]}${m[2]}.${token}-->`;
-      kinds.push(m[1] + m[2]);
+      const [, how, kind, n] = SAYS.exec(m[1]) ?? [];
+      ends.push(how === "+" ? `<!--~/${kind}${n}.${token}-->` : "");
+      written += kind === undefined ? odd(m[0]) : `<!--~${how === "/" ? "/" : ""}${kind}${n}.${token}-->`;
+    }
+    // a marker's tag that is not whole yet, or any tag or comment that begins in the last bytes: `bare` reads those
+    let cut = s.indexOf("<" + name, at);
+    within = cut >= 0;
+    if (last && cut >= 0) {
+      odd(s.slice(cut));
+      s = s.slice(0, cut);
+    } else if (!last) {
+      const lt = s.lastIndexOf("<");
+      if (cut < 0 && lt >= at && s.length - lt < 80 && s.indexOf(">", lt) < 0) cut = lt;
+      if (cut >= 0) {
+        held = s.slice(cut);
+        s = s.slice(0, cut);
+      }
     }
     return written + s.slice(at);
   };
   // A CLIENT COMPONENT THAT WROTE NOTHING OF ITS OWN SAYS SO: e for c in the comment that closes, where nothing
   // but comments of this render stands between its two (boundary-runtime.js, scan: in a table a parser moves
   // the elements between two comments out, and a pair found bare there is hydrated only where this says the
-  // server wrote it bare). Every comment of the render is whole in what unwrap gives, and carries the token.
+  // server wrote it bare). Every comment of the render is whole in what swap gives, and carries the token.
   // `clean`: how many of the comments that are open were opened since anything else was written
   const ours = new RegExp(`<!--~(/?)([cslrmp])(\\d+)\\.${token}-->|<!--(/?\\$)([?!~]?)-->|<template id="([^"]{1,99})"`, "g");
   let clean = 0;
@@ -176,7 +144,7 @@ export function swapMarkers(token: string, met: (kind: string, n: number, waits:
     if (rest.trim()) clean = 0;
     return written + rest;
   };
-  return { push: (text: string) => bare(unwrap(swap(text, false), false)), end: () => bare(unwrap(swap("", true), true)) };
+  return { push: (text: string) => bare(swap(text, false)), end: () => bare(swap("", true)) };
 }
 
 // WHERE. React gives useId a value made of the place of the component in the tree: one step for every list of
@@ -189,9 +157,9 @@ export function swapMarkers(token: string, met: (kind: string, n: number, waits:
 // e: among the server children of a client component that are built as elements in the browser (eager): what
 // stands there is drawn where it stands, and its place is React's own on both sides
 // h: the holder the steps of `r` are counted from, as its comment says it (s5, m2, p1) - none: the page, or a template
-// d: how many client components it stands in
-type Where = { r: number[] | null; a: number[] | null; f?: { k: number }; e?: boolean; h?: string; d?: number };
-const step = (w: Where, total: number, index: number): Where => ({ r: w.r && [...w.r, total, index], a: w.a && [...w.a, total, index], e: w.e, h: w.h, d: w.d });
+// d: how many client components it stands in; from: how many did where React last began from the bottom of its stack
+type Where = { r: number[] | null; a: number[] | null; f?: { k: number }; e?: boolean; h?: string; d?: number; from?: number };
+const step = (w: Where, total: number, index: number): Where => ({ r: w.r && [...w.r, total, index], a: w.a && [...w.a, total, index], e: w.e, h: w.h, d: w.d, from: w.from });
 const APART: Where = { r: [], a: null };
 const INSIDE: Where = { r: [], a: null, e: true };
 // PROTOTYPE switch (note 36), as the engine's
@@ -222,7 +190,7 @@ type Layers = ReturnType<typeof boundaryLayers>;
 // (t: in development, the elements that were open around it where it was described - nesting.ts)
 // (d: what the described elements around it are elements of, where one says it - ssr-string/drawing.js)
 // (r: it was drawn once, which a component that looks into it is told by. gone: nobody's any more. boundaries.ts)
-type Slot = { k: number; node: unknown; g: boolean; r: boolean; gone?: boolean; b?: boolean; t?: string[]; d?: string; in: number };
+type Slot = { k: number; node: unknown; g: boolean; r: boolean; gone?: boolean; b?: boolean; t?: string[]; d?: string; in: number; from: number };
 // a Suspense a server component wrote: its number, the number of the slot that is what it holds, its fallback,
 // whether a boundary stands in it, the one around it, and the contexts' values at its place
 type Region = { n: number; k: number; fallback: unknown; has: boolean; up: Region | null; cs: unknown[] | null; vs: unknown[]; at: Drawn };
@@ -251,11 +219,10 @@ export function reactBoundaries(
   whole: (type: unknown) => boolean = () => false,
 ): ReactBoundaries {
   const h = React.createElement as (type: unknown, props?: unknown, ...children: unknown[]) => unknown;
-  const token = "." + layers.token;
-  const mark = (says: string) => h("template", { "data-borgo-m": says });
-  // a marker around what it marks, where two beside it would be a list of three and a step more in every id below:
-  // an element of a name only this render knows, exchanged for the two comments on the way out (swapMarkers)
-  const around = (says: string, child: unknown) => h("borgo-" + layers.token, { m: says }, child);
+  // (its two shapes: swapMarkers)
+  const name = "borgo-" + layers.token;
+  const mark = (says: string) => h(name, { m: says });
+  const around = (says: string, child: unknown) => h(name, { m: "+" + says }, child);
   let slotNumber = 0;
   const At = React.createContext<Where>(APART);
   // whether what is rendered is a server child its client component draws (1), or waits (2: ssr-string/engine.js, WHAT
@@ -328,11 +295,11 @@ export function reactBoundaries(
     const nest = s.t && layers.nest;
     const was = nest && nest.open();
     if (nest) nest.resume(s.t!);
-    const apart: Where = { ...(s.b ? INSIDE : APART), h: s.b ? undefined : "s" + s.k, d: s.in };
+    const apart: Where = { ...(s.b ? INSIDE : APART), h: s.b ? undefined : "s" + s.k, d: s.in, from: s.from };
     const told = (held: unknown) => (s.d ? h(In, { value: s.d }, held) : held);
     try {
       if (s.b) return around("s" + s.k, h(InChild, { value: 1 }, told(h(At, { value: apart }, rewrite(s.node, apart, apart)))));
-      return h(React.Fragment, null, mark("s" + s.k + token), h(InChild, { value: 1 }, told(h(At, { value: apart }, rewrite(s.node, apart, apart)))), mark("/s" + s.k + token));
+      return h(React.Fragment, null, mark("s" + s.k), h(InChild, { value: 1 }, told(h(At, { value: apart }, rewrite(s.node, apart, apart)))), mark("/s" + s.k));
     } finally {
       if (nest) nest.resume(was as string[]);
     }
@@ -385,13 +352,15 @@ export function reactBoundaries(
   const bound = (type: unknown, props: unknown) => {
     const w = use(At) as Where;
     // HOW DEEP client components stand in one another is data's to say - a thread of replies - and react-dom/server goes
-    // down by recursion. So every hundred of them wait for nothing: React takes the rest up as a task of its own, from
-    // the bottom of the stack (security review, note 54, R4-6)
+    // down by recursion. So after every twenty the next waits for nothing: React takes the rest up as a task of its own,
+    // from the bottom of the stack (security review, note 54, R4-6)
     const deep = (w.d || 0) + 1;
-    if (deep % 100 === 0) use(Promise.resolve());
+    const from = w.from || 0;
+    const rest = deep - from >= 20;
+    if (rest) use(Promise.resolve());
     const slots: Slot[] = [];
     const slot = (node: unknown, guarded?: boolean): [number, unknown] => {
-      const s: Slot = { k: slotNumber++, node, g: guarded === true, r: false, t: layers.nest && layers.nest.open(), in: deep };
+      const s: Slot = { k: slotNumber++, node, g: guarded === true, r: false, t: layers.nest && layers.nest.open(), in: deep, from: rest ? deep : from };
       slots.push(s);
       // (under a key: several server children are a list, and React's development build asks one of each)
       return [s.k, h(SlotOut, { key: s.k, s })];
@@ -402,7 +371,7 @@ export function reactBoundaries(
     const open = layers.nest && layers.nest.open();
     let r;
     try {
-      r = layers.bound(type, props, slot, false, inComponent)!;
+      r = layers.bound(type, props, slot, false, inComponent, deep)!;
     } finally {
       if (open) layers.nest!.resume(open);
     }
@@ -425,7 +394,7 @@ export function reactBoundaries(
     }
     // the third of four: where the browser is told it stands. (The second asks React what it gave there)
     placed(n, w, 4, 2);
-    return h(React.Fragment, null, mark("c" + n + token), w.a ? h(Probe, { a: [...w.a, 4, 1] }) : null, drawn, mark("/c" + n + token));
+    return h(React.Fragment, null, mark("c" + n), w.a ? h(Probe, { a: [...w.a, 4, 1] }) : null, drawn, mark("/c" + n));
   };
 
   // What stands in for a component: itself for what is not one. A client component of the page becomes the
@@ -568,15 +537,15 @@ export function reactBoundaries(
         // browser's tree, where the steps are counted anew
         placed(region.n, w, 3, 1);
       }
-      const inner: Where = { r: [], a: w.a && [...w.a, 3, 1, 3, 1], h: "s" + region.k };
+      const inner: Where = { r: [], a: w.a && [...w.a, 3, 1, 3, 1], h: "s" + region.k, d: w.d, from: w.from };
       // (what a Suspense that failed shows for good is its fallback: written as what it holds, as engine.js does)
-      const fallback = el.props.fallback == null ? el.props.fallback : h(React.Fragment, null, mark("s" + region.k + token), rewrite(el.props.fallback, { r: null, a: null, f: region }, w0), mark("/s" + region.k + token));
+      const fallback = el.props.fallback == null ? el.props.fallback : h(React.Fragment, null, mark("s" + region.k), rewrite(el.props.fallback, { r: null, a: null, f: region, d: w.d, from: w.from }, w0), mark("/s" + region.k));
       next = h(
         React.Fragment,
         el.key === null ? null : { key: el.key },
-        mark("r" + region.n + token),
-        h(React.Suspense, fallback === undefined ? null : { fallback }, mark("s" + region.k + token), h(Held, { r: region }, rewrite(el.props.children, inner, w0)), mark("/s" + region.k + token)),
-        mark("/r" + region.n + token),
+        mark("r" + region.n),
+        h(React.Suspense, fallback === undefined ? null : { fallback }, mark("s" + region.k), h(Held, { r: region }, rewrite(el.props.children, inner, w0)), mark("/s" + region.k)),
+        mark("/r" + region.n),
       ) as Element;
     } else if (type === STRICT_MODE || (type === PageHolder && layers.page)) {
       // (the page's holder is in the browser's tree as a StrictMode of the server is: boundaries.ts, PageHolder)
@@ -586,7 +555,7 @@ export function reactBoundaries(
         strictOf.set(el, (n = strict ? layers.place() : layers.page!(type)!));
         placed(n, w, 3, 1);
       }
-      next = h(React.Fragment, el.key === null ? null : { key: el.key }, mark((strict ? "m" : "p") + n + token), h(strict ? React.StrictMode : React.Fragment, null, rewrite(el.props.children, { r: [], a: w.a && [...w.a, 3, 1], h: (strict ? "m" : "p") + n }, w0)), mark("/" + (strict ? "m" : "p") + n + token)) as Element;
+      next = h(React.Fragment, el.key === null ? null : { key: el.key }, mark((strict ? "m" : "p") + n), h(strict ? React.StrictMode : React.Fragment, null, rewrite(el.props.children, { r: [], a: w.a && [...w.a, 3, 1], h: (strict ? "m" : "p") + n, d: w.d, from: w.from }, w0)), mark("/" + (strict ? "m" : "p") + n)) as Element;
     } else if (typeof type === "string" || typeof type === "symbol" || kind === CONTEXT || kind === CONSUMER) {
       // an element, a fragment, a Suspense, a provider: what it holds
       if (kind === CONTEXT) provided.add(type);
@@ -602,11 +571,12 @@ export function reactBoundaries(
       if (nest) nest(type as string, props, true);
       let children;
       try {
-        children = rewrite(props.children, w, w0);
+        // (a <ViewTransition> React has to name is a step more for what it holds, as a component that calls useId is)
+        children = rewrite(props.children, type === VIEW_TRANSITION && (props.name == null || props.name === "auto") ? step(w, 1, 0) : w, w0);
       } finally {
         if (nest) nest(type as string, props, false);
       }
-      const fallback = props.fallback === undefined ? undefined : rewrite(props.fallback, { r: null, a: null }, w0);
+      const fallback = props.fallback === undefined ? undefined : rewrite(props.fallback, { r: null, a: null, d: w.d, from: w.from }, w0);
       const raw = typeof type === "string" && bare(type, props) !== props;
       if (children === props.children && fallback === props.fallback && !raw) return node;
       next = children === props.children && fallback === props.fallback ? el : (h(type, { ...props, ...(el.key === null ? {} : { key: el.key }), children, ...(fallback === undefined ? {} : { fallback }) }) as Element);
@@ -678,8 +648,8 @@ export function reactBoundaries(
           before = text.slice(0, from);
           text = text.slice(from + guess.length + 2, -guess.length - 3);
         }
-        un.kind ||= drawnAs(text, at) || at;
         text = part.push(text) + part.end();
+        un.kind ||= drawnAs(text, at) || at;
         // (a fallback that draws nothing is none; children that draw nothing are said all the same)
         if (!text && says[1] === "f") return "";
         const [open, close] = kept(says, un.kind);
@@ -694,7 +664,7 @@ export function reactBoundaries(
             // (g: sent only where it is drawn)
             if (s.gone || s.g || inDocument(s.k)) continue;
             sent = true;
-            html += await apart(s.node, cs, vs, `u${s.k}`, s.d || known(at), `~l${s.k}${token}`);
+            html += await apart(s.node, cs, vs, `u${s.k}`, s.d || known(at), `~l${s.k}.${layers.token}`);
           }
           if (sent) layers.undrawn(type);
         }
@@ -702,7 +672,7 @@ export function reactBoundaries(
           const region = regions[j]!;
           // (a slot deeper than its Suspense is that one's fallback, and shown already)
           if (!region.has || region.fallback == null || !inDocument(region.k) || held.get(region.k)!.length > outer.get(region.n)!) continue;
-          html += await apart(region.fallback, region.cs ?? [], region.vs, `f${region.n}`, known(region.at), `~f${region.n}${token}`);
+          html += await apart(region.fallback, region.cs ?? [], region.vs, `f${region.n}`, known(region.at), `~f${region.n}.${layers.token}`);
         }
       }
       return html;
@@ -721,14 +691,14 @@ export function reactBoundaries(
               // what was recorded and is not in the document is not sent: it went with a Suspense that failed, or with
               // the fallback of a Suspense of the server's when what that waited for came
               const passed = (n: number) => { const of = lost.get(n); return of !== undefined && held.has(of.k) && (passing.get(n) ?? []).some((id) => gone.has(id)); };
-              layers.written((n) => written.has(n) && !passed(n));
+              layers.written((n) => written.has(n));
               // (one in the fallback of a Suspense of a client component's own: React's word alone says it is gone, so
               // its record is sent, and says that its place may be nowhere)
               for (const [n, waits] of passing) {
                 const record = records[n];
                 if (!Array.isArray(record) || !waits.some((id) => gone.has(id))) continue;
                 while (record.length < 5) record.push(0);
-                record[5] = 1;
+                record[5] = (record[5] || 0) | 1;
               }
               // hydrated only if every place in what was written is known, and React's ids are the ones computed:
               // otherwise no record says a place, and the browser renders the boundaries anew

@@ -71,7 +71,7 @@ for (const [from, to] of [[1, 24], [25, 48], [49, 72], [73, 96]] as const)
   });
 
 test("the comparison pages were read", () => {
-  expect(PAGES.length).toBe(533);
+  expect(PAGES.length).toBe(557);
 });
 
 // The ids themselves, printed: what the server wrote on the element and what useId gave in the browser, for a
@@ -132,12 +132,26 @@ for (const [env, via] of [["production", "engine"], ["development", "engine"], [
       }
       // DEEPER THAN A BROWSER HOLDS (boundary-runtime.js, DEEPEST): the ones too deep are left and said, each once, and
       // the page is alive - the first of the thread folds it, and the component after it works
-      if (one.id === "thread-500") {
+      if (one.id === "thread-500" || one.id === "fat-300") {
+        const of = Number(one.id.split("-")[1]);
         const deep = await visit(page, one.id, "borgo", env, via);
-        expect(deep.log.filter((line) => /^(fold|last|after)/.test(line))).toEqual(["fold: 500", "last: fold u500", "after the first is folded: 1, counters: later=1"]);
-        const lines = [...deep.said, ...deep.mount].join("\n").match(/stands (more than 200 client components deep|too deep)/g) || [];
-        expect(lines.length).toBe(env === "production" ? 200 : 300);
-        expect(deep.said.length + deep.mount.length).toBe(env === "production" ? 200 : 1);
+        expect(deep.log.filter((line) => /^(fold|last|after)/.test(line))).toEqual([`fold: ${of}`, `last: fold u${of}`, "after the first is folded: 1, counters: later=1"]);
+        const lines = [...deep.said, ...deep.mount].join("\n").match(/stands more than 100 client components deep/g) || [];
+        expect(lines.length).toBe(of - 100);
+        expect(deep.said.length + deep.mount.length).toBe(env === "production" ? of - 100 : 1);
+        // (and it was the renderer asked for that wrote it, down to the last)
+        expect(await (await fetch(`${base}/page?page=${one.id}&r=borgo&env=${env}&via=${via}`)).text()).toContain(via === "react" ? "<!--~c1." : "<!--~b1.");
+        return;
+      }
+      // NAMES HTML AND SVG SHARE, shown where the server did not know (waits.ts, SHARED)
+      if (one.id.startsWith("shared-")) {
+        const shown = await visit(page, one.id, "borgo", env, via);
+        const lines = [...shown.said, ...shown.mount, ...shown.log].filter((line) => line.includes("borgo: "));
+        expect(lines.filter((line) => /<(a|title)> is not seen/.test(line) && line.includes(one.id === "shared-html" ? "written for a drawing, shown outside it" : "written for HTML, shown in a drawing")).length, lines.join(" | ")).toBe(1);
+        expect(lines.filter((line) => /> is not drawn($|, nor what it holds)/.test(line)).length).toBe(one.id === "shared-html" ? 1 : 0);
+        expect(lines.length).toBe(one.id === "shared-html" ? 2 : 1);
+        expect(shown.log.filter((line) => / in$/.test(line))).toEqual(one.id === "shared-svg" ? ["effect in", "cleanup in", "effect in"] : []);
+        expect(shown.log).toContain("counters: later=1");
         return;
       }
       const react = await visit(page, one.id, "react", env);

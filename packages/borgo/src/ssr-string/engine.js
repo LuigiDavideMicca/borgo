@@ -738,7 +738,7 @@ function spawn(thenable, ts) {
   out = "";
   lastText = false;
   // (nest: the elements open around it now, for a development server's layers.nest - see renderHost)
-  const task = { node: curNode, seg: child, boundary: curBoundary, fmt, ctx: ctxTop, treeId, treeOverflow, ts, req, layer, idScope, inSlot, waiting, holdId, holdOv, nest: req.nest === null ? null : req.nest.open() };
+  const task = { node: curNode, seg: child, boundary: curBoundary, fmt, ctx: ctxTop, treeId, treeOverflow, ts, req, layer, idScope, inSlot, waiting, deep, holdId, holdOv, nest: req.nest === null ? null : req.nest.open() };
   if (curBoundary !== null) curBoundary.pending++;
   else req.pendingRoot++;
   req.pendingAll++;
@@ -1263,7 +1263,8 @@ function renderSlot(sl) {
   // finished document is another question, and the notes of its segment answer it: renderWaits)
   sl.r = true;
   seg.notes.push("s" + sl.k);
-  const pLayer = layer, pScope = idScope, pId = treeId, pOv = treeOverflow, pIn = inSlot, pHold = holdId, pHoldOv = holdOv, pAll = allOf;
+  const pLayer = layer, pScope = idScope, pId = treeId, pOv = treeOverflow, pIn = inSlot, pHold = holdId, pHoldOv = holdOv, pAll = allOf, pDeep = deep;
+  deep = sl.in;
   allOf = null;
   out += "<!--~s" + sl.k + (sl.t || "") + "-->";
   lastText = false;
@@ -1276,7 +1277,7 @@ function renderSlot(sl) {
   try {
     renderNode(sl.node);
   } finally {
-    layer = pLayer; idScope = pScope; treeId = pId; treeOverflow = pOv; inSlot = pIn; holdId = pHold; holdOv = pHoldOv; allOf = pAll;
+    layer = pLayer; idScope = pScope; treeId = pId; treeOverflow = pOv; inSlot = pIn; holdId = pHold; holdOv = pHoldOv; allOf = pAll; deep = pDeep;
   }
   out += "<!--~/s" + sl.k + req.tk + "-->";
   lastText = false;
@@ -1293,8 +1294,8 @@ let boundSlots = null;
 // whether a component's own function (or a class's render) is running: what reads an element then is the component
 const inComponent = () => rendering;
 const boundSlot = (node, guarded) => {
-  // g: sent only where the component draws it (the framework's <OnlyIfDrawn>). gone: the framework needs it no more
-  const sl = { k: req.n++, node, r: false, gone: false, t: req.tk, g: guarded === true, d: "" };
+  // in: how many client components stand around it. g: sent only where the component draws it (the framework's <OnlyIfDrawn>). gone: the framework needs it no more
+  const sl = { k: req.n++, node, r: false, gone: false, t: req.tk, g: guarded === true, d: "", in: deep };
   (boundSlots ??= []).push(sl);
   return [sl.k, React.createElement(SlotOut, { s: sl })];
 };
@@ -1317,8 +1318,15 @@ function renderBound(type, r, slots) {
   // around it: its place is the one it has here, as in one React tree)
   if (inSlot !== 2) intoHeap(r.n);
   try {
-    renderNode(React.createElement(type, r.props));
+    const drawn = React.createElement(type, r.props);
+    // HOW DEEP client components stand in one another is data's to say - a thread of replies - and this goes down by
+    // recursion. So after every twenty the next is a task of its own, from the bottom of the stack (boundaries-react.ts, bound)
+    if (++deep - base >= 20) {
+      curNode = drawn;
+      spawn(Promise.resolve(), null);
+    } else renderNode(drawn);
   } finally {
+    deep--;
     layer = pLayer; idScope = pScope; treeId = pId; treeOverflow = pOv;
   }
   // A COMPONENT THAT WROTE NOTHING OF ITS OWN SAYS SO (e for b in the comment that closes): no element and no
@@ -1342,9 +1350,11 @@ function renderBound(type, r, slots) {
 //   ITS ERROR IS ITS OWN (R4-5): it is a Suspense of its own to the renderer, and one that throws is told to the
 //   page's onError and sent as a template that says it failed - the component that shows it gets an error then.
 let waiting = false;
+// how many client components stand around what is rendered now, and how many did where its task began
+let deep = 0, base = 0;
 // the place in the page a part rendered later is rendered in
-const here = (f) => ({ fmt: f, ctx: ctxTop, treeId, treeOverflow, layer, idScope, inSlot, holdId, holdOv, nest: req.nest === null ? null : [...req.nest.open(), "template"] });
-function renderWait(r, says, node, at, inSlot, d) {
+const here = (f) => ({ fmt: f, ctx: ctxTop, treeId, treeOverflow, layer, idScope, inSlot, deep, holdId, holdOv, nest: req.nest === null ? null : [...req.nest.open(), "template"] });
+function renderWait(r, says, node, at, inSlot, d, deep = at.deep) {
   // WHAT THEY ARE ELEMENTS OF (drawing.js): what their names say; where only components stand there, what those
   // drew; or else what the described elements around them are (`d`), or the place
   const guess = d || drawnIn(at.fmt);
@@ -1357,7 +1367,7 @@ function renderWait(r, says, node, at, inSlot, d) {
   r.waits.push(wait);
   r.unread.push({ seg: content, wait });
   r.pendingAll++;
-  runTask(r, { ...at, node, seg: content, boundary: b, fmt: { mode: is === "svg" ? 4 : is === "math" ? 5 : was === 4 || was === 5 ? 2 : was, sel: null, scope: at.fmt.scope, un }, ts: null, req: r, inSlot, waiting: true });
+  runTask(r, { ...at, node, seg: content, boundary: b, fmt: { mode: is === "svg" ? 4 : is === "math" ? 5 : was === 4 || was === 5 ? 2 : was, sel: null, scope: at.fmt.scope, un }, ts: null, req: r, inSlot, deep, waiting: true });
 }
 // the numbers of what a segment holds, and the Suspenses in it whose fallback waits
 function read(s, drawn, held) {
@@ -1395,7 +1405,7 @@ function renderWaits(r) {
         // (g: sent only where it is drawn)
         if (sl.gone || sl.g || r.drawn.has("s" + sl.k)) continue;
         sent = true;
-        renderWait(r, "~l" + sl.k, sl.node, b.at, sl.b === true ? 2 : 1, sl.d);
+        renderWait(r, "~l" + sl.k, sl.node, b.at, sl.b === true ? 2 : 1, sl.d, sl.in);
       }
       if (sent && r.undrawn !== null) r.undrawn(b.type);
     }
@@ -1429,14 +1439,14 @@ function renderComponent(node, type, props) {
   }
   if (layer === 1 && req.bound !== null) {
     boundSlots = null;
-    const r = req.bound(type, props, boundSlot, inSlot, inComponent);
+    const r = req.bound(type, props, boundSlot, inSlot, inComponent, deep + 1);
     if (r != null) {
       // (r.own: a server child of this boundary may be registered later, while its component renders - when it
       // looks inside a child, boundaries.ts - and is then this boundary's, whatever is being collected by then)
       if (r.own !== undefined) {
         const mine = (boundSlots ??= []);
         r.own((node, guarded) => {
-          const sl = { k: req.n++, node, r: false, gone: false, t: req.tk, g: guarded === true, d: "" };
+          const sl = { k: req.n++, node, r: false, gone: false, t: req.tk, g: guarded === true, d: "", in: deep };
           mine.push(sl);
           return [sl.k, React.createElement(SlotOut, { s: sl })];
         });
@@ -2311,7 +2321,7 @@ function withState(r, fn) {
   if (als && als.getStore() !== r) return als.run(r, withState, r, fn);
   // enter the renderer: save what the outer world had, install ours
   const prevH = Internals.H, prevD = DOMInternals.d;
-  const sReq = req, sSeg = seg, sOut = out, sLast = lastText, sFmt = fmt, sCtx = ctxTop, sId = treeId, sOv = treeOverflow, sB = curBoundary, sNode = curNode, sLayer = layer, sScope = idScope, sIn = inSlot, sUn = waiting, sHold = holdId, sHoldOv = holdOv;
+  const sReq = req, sSeg = seg, sOut = out, sLast = lastText, sFmt = fmt, sCtx = ctxTop, sId = treeId, sOv = treeOverflow, sB = curBoundary, sNode = curNode, sLayer = layer, sScope = idScope, sIn = inSlot, sUn = waiting, sDeep = deep, sBase = base, sHold = holdId, sHoldOv = holdOv;
   Internals.H = Dispatcher;
   HintDispatcher.f = prevD.f;
   HintDispatcher.r = prevD.r;
@@ -2324,7 +2334,7 @@ function withState(r, fn) {
     Internals.H = prevH;
     DOMInternals.d = prevD;
     rendering = false; tracked = null; thenState = null; pendingThenState = null;
-    allOf = null; req = sReq; seg = sSeg; out = sOut; lastText = sLast; fmt = sFmt; ctxTop = sCtx; treeId = sId; treeOverflow = sOv; curBoundary = sB; curNode = sNode; layer = sLayer; idScope = sScope; inSlot = sIn; waiting = sUn; holdId = sHold; holdOv = sHoldOv;
+    allOf = null; req = sReq; seg = sSeg; out = sOut; lastText = sLast; fmt = sFmt; ctxTop = sCtx; treeId = sId; treeOverflow = sOv; curBoundary = sB; curNode = sNode; layer = sLayer; idScope = sScope; inSlot = sIn; waiting = sUn; deep = sDeep; base = sBase; holdId = sHold; holdOv = sHoldOv;
   }
 }
 
@@ -2363,6 +2373,7 @@ function runTask(r, task) {
   inSlot = task.inSlot || false; allOf = null;
   // (kept with what waits: a guard among children nobody drew must hold after the wait too)
   waiting = task.waiting || false;
+  deep = base = task.deep;
   holdId = task.holdId; holdOv = task.holdOv;
   curBoundary = b;
   pendingThenState = task.ts;
@@ -2399,7 +2410,7 @@ function runTask(r, task) {
       // threw and what surrounded it - as React does, whose task carries the last node it entered. The node it
       // was first suspended on may be several steps back (a promise that resolved to <A />, an async A that
       // returned a promise of its own): retried from there, A would be called again at every ping, for ever.
-      task.node = curNode; task.fmt = fmt; task.ctx = ctxTop; task.treeId = treeId; task.treeOverflow = treeOverflow; task.layer = layer; task.idScope = idScope; task.inSlot = inSlot; task.waiting = waiting; task.holdId = holdId; task.holdOv = holdOv;
+      task.node = curNode; task.fmt = fmt; task.ctx = ctxTop; task.treeId = treeId; task.treeOverflow = treeOverflow; task.layer = layer; task.idScope = idScope; task.inSlot = inSlot; task.waiting = waiting; task.deep = deep; task.holdId = holdId; task.holdOv = holdOv;
     }
     switchTo(null);
     if (again) {
@@ -2577,7 +2588,7 @@ function renderToHtml(element, options) {
     treeOverflow = "";
     layer = options && options.layers ? 1 : 0;
     idScope = null;
-    inSlot = false; waiting = false; allOf = null;
+    inSlot = false; waiting = false; deep = base = 0; allOf = null;
     holdId = 1;
     holdOv = "";
     curBoundary = null;

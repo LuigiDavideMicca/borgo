@@ -716,7 +716,9 @@ export function boundaryLayers(
   // client component reads it. A development server asks for it; a production page holds nothing of it
   elements?: { React: DescriberReact; depth?: number; why?: boolean },
 ) {
-  const describe = elements ? describer(table, elements.React, elements.depth ?? 1, elements.why === true) : undefined;
+  // how many client components stand around what is described now, itself among them: see DEEPEST
+  const deep = { n: 0 };
+  const describe = elements ? describer(table, elements.React, elements.depth ?? 1, elements.why === true, deep) : undefined;
   const token = boundaryToken();
   records.length = 0;
   records.push(token);
@@ -734,7 +736,8 @@ export function boundaryLayers(
     // will read back. Anything else is a server component (null)
     // `reading()`: whether a component's own code is running at that moment, as the renderer knows it; `own`, in
     // the answer: the renderer hands over what registers a server child of this boundary later (looked, below)
-    bound(type: unknown, props: unknown, slot: SlotFn, _inside?: boolean, reading?: () => boolean): { n: number; props: Record<string, unknown>; own?: (late: SlotFn) => void } | null {
+    // `depth`: how many client components it is inside of, itself the last
+    bound(type: unknown, props: unknown, slot: SlotFn, _inside?: boolean, reading?: () => boolean, depth = 1): { n: number; props: Record<string, unknown>; own?: (late: SlotFn) => void } | null {
       // (one that stood directly in a prop of a client component never comes here: crossProps took it)
       if (type === OnlyIfDrawn) throw new BoundaryGuardError();
       if (type === null || (typeof type !== "function" && typeof type !== "object")) return null;
@@ -742,7 +745,7 @@ export function boundaryLayers(
       if (ref === undefined) return null;
       if (!describe) {
         const crossed = crossProps(props, slot, componentName(type));
-        return { n: records.push(boundaryRecord(ref, crossed)) - 1, props: crossed.local };
+        return { n: records.push(boundaryRecord(ref, crossed, depth)) - 1, props: crossed.local };
       }
       let late: SlotFn | undefined;
       // (a renderer that does not say who is reading: every read is taken for the component's)
@@ -756,6 +759,7 @@ export function boundaryLayers(
       looking.drew = waiting ? waiting.drew : new WeakMap();
       looking.again = waiting !== undefined;
       let crossed: Crossed;
+      deep.n = depth;
       try {
         crossed = crossProps(props, slot, componentName(type), watching((node, s) => describe(node, s, looking), slot));
       } catch (thrown) {
@@ -763,8 +767,8 @@ export function boundaryLayers(
         throw thrown;
       }
       let n: number;
-      if (waiting === undefined) n = records.push(boundaryRecord(ref, crossed)) - 1;
-      else records[(n = waiting.n)] = boundaryRecord(ref, crossed);
+      if (waiting === undefined) n = records.push(boundaryRecord(ref, crossed, depth)) - 1;
+      else records[(n = waiting.n)] = boundaryRecord(ref, crossed, depth);
       return looking.lazy ? { n, props: crossed.local, own: (given) => void (late = given) } : { n, props: crossed.local };
     },
     // an element that holds markup the app wrote, among server children that wait (ssr-string/drawing.js, bare): recorded
@@ -808,7 +812,16 @@ export type BoundaryRecord =
   | [BoundaryRef, Record<string, unknown> | 0, (string | number)[][]]
   | [BoundaryRef, Record<string, unknown> | 0, (string | number)[][] | 0, unknown[][]];
 
-export function boundaryRecord(ref: BoundaryRef, crossed: Pick<Crossed, "wire" | "slots"> & { els?: unknown[][] }): BoundaryRecord {
+// HOW MANY CLIENT COMPONENTS MAY STAND IN ONE ANOTHER. How many do is data's to say - a thread of replies - and React goes
+// down its tree by recursion, in every commit: past the end of the browser's stack no component of the page runs. The
+// least stack is Chromium's: it held 360 to 430 of the least component there is, 300 in development, and fewer than 200
+// of one made of six functions or of a few contexts - the limit counts components, the stack counts all they are made of.
+// So it is a hundred, in development too, and the rest is their room: a margin, and no proof. Counted here, where every
+// one is seen, a client component drawn as an element of another's children too. One that is deeper is a boundary of its
+// own whose record says so (2, in its sixth place), and the browser leaves it as it stands, and says it
+export const DEEPEST = 100;
+export function boundaryRecord(ref: BoundaryRef, crossed: Pick<Crossed, "wire" | "slots"> & { els?: unknown[][] }, depth = 0): BoundaryRecord {
+  if (depth > DEEPEST) return [ref, crossed.wire ?? 0, crossed.slots.length ? crossed.slots : 0, crossed.els ?? [], 0, 2] as unknown as BoundaryRecord;
   if (crossed.els && crossed.els.length) return [ref, crossed.wire ?? 0, crossed.slots.length ? crossed.slots : 0, crossed.els];
   if (crossed.slots.length) return [ref, crossed.wire ?? 0, crossed.slots];
   return crossed.wire ? [ref, crossed.wire] : [ref];
@@ -977,7 +990,7 @@ type Looking = { reading: () => boolean; slot: SlotFn; lazy: boolean; drew?: Wea
 // the server components seen to call a hook, for as long as the process has them (describer, ONCE)
 const HOOKED = new WeakSet<object>();
 
-export function describer(table: WeakMap<object, BoundaryRef>, React: DescriberReact, depth: number, why = false): (node: unknown, slot: SlotFn, looking?: Looking) => Described {
+export function describer(table: WeakMap<object, BoundaryRef>, React: DescriberReact, depth: number, why = false, deep = { n: 0 }): (node: unknown, slot: SlotFn, looking?: Looking) => Described {
   const h = React.createElement as (type: unknown, props: unknown, ...children: unknown[]) => unknown;
   const internals = (React as unknown as Record<string, { H: unknown } | undefined>)[INTERNALS];
   const text = (v: unknown) => typeof v === "string" || typeof v === "number";
@@ -989,11 +1002,14 @@ export function describer(table: WeakMap<object, BoundaryRef>, React: DescriberR
   // calls a hook; c: it is a class; s: it stands under a Suspense and is waited for there; k: the page wrapped
   // it in <Kept>; o: any other)
   // what the described elements around what is being described say it is an element of - SVG, MathML, HTML - and ""
-  // where there is none: the slot is told (`d`), for a renderer that writes it apart (ssr-string/drawing.js)
+  // where there is none: the slot is told (`d`), for a renderer that writes it apart (ssr-string/drawing.js) - and how
+  // many client components stand around it (`in`)
   let around = "";
   const amid = (element: unknown): void => {
-    const held = (element as { props?: { s?: { d?: string } } } | null)?.props?.s;
-    if (around && held !== null && typeof held === "object") held.d = around;
+    const held = (element as { props?: { s?: { d?: string; in?: number } } } | null)?.props?.s;
+    if (!held || typeof held !== "object") return;
+    held.in = deep.n;
+    if (around) held.d = around;
   };
   const opaque = (v: unknown, slot: SlotFn, given: unknown = v, cause = "o", guarded?: boolean): Described => {
     const [k, element] = guarded ? slot(given, true) : slot(given);
@@ -1405,6 +1421,7 @@ export function describer(table: WeakMap<object, BoundaryRef>, React: DescriberR
       let looked: Described | undefined;
       // (what it holds is described later, when the component reads it: as deep as it stands now)
       const here = nest;
+      const hereDeep = deep.n;
       const props = Object.defineProperty({ ...rest }, "children", {
         enumerable: true,
         configurable: true,
@@ -1419,14 +1436,17 @@ export function describer(table: WeakMap<object, BoundaryRef>, React: DescriberR
           // (what waits - a static segment not loaded yet - is thrown from here, and asked again when it is there)
           const was = nest;
           const wasIn = around;
+          const wasDeep = deep.n;
           nest = here;
           around = within;
+          deep.n = hereDeep;
           let below: Described;
           try {
             below = describe(kids, looking.slot, d + 1, calls, looking, under);
           } finally {
             nest = was;
             around = wasIn;
+            deep.n = wasDeep;
           }
           // the slot is nobody's now: neither drawn nor sent hidden
           if (held) held.gone = true;
@@ -1453,7 +1473,15 @@ export function describer(table: WeakMap<object, BoundaryRef>, React: DescriberR
     }
     if (type !== null && (typeof type === "function" || typeof type === "object") && table.has(type as object)) {
       // a client component among the children: an element of its parent's own tree in the browser, as under React
-      const inner = crossProps(o.props, slot, componentName(type), (node, s) => describe(node, s, 0, 0, looking, under));
+      // (too deep: a boundary of its own, which is left - DEEPEST)
+      if (deep.n >= DEEPEST) return opaque(v, slot);
+      let inner: Crossed;
+      deep.n++;
+      try {
+        inner = crossProps(o.props, slot, componentName(type), (node, s) => describe(node, s, 0, 0, looking, under));
+      } finally {
+        deep.n--;
+      }
       const w: unknown[] = [3, key, table.get(type as object), inner.wire ?? 0, inner.slots.length ? inner.slots : 0, inner.els];
       if (!inner.els.length) {
         w.pop();

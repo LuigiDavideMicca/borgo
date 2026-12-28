@@ -2,9 +2,9 @@
 // from the client components around it, threads as deep as a page may be, and raw HTML in every namespace.
 // Read by pages.ts; `streamed` says the server sends the page in the parts React sends it in, each when it comes.
 // @ts-nocheck
-import { Suspense, createElement as h, useId } from "react";
+import { Suspense, ViewTransition, createElement as h, useId } from "react";
 import { OnlyIfDrawn } from "../../src/only-if-drawn";
-import { Admin, Bare, Catch, ClickCard, FalseFront, Fetcher, GateBox, IdBox, OpenIn, PassShell, ReadOnly, Reply, Shows, T, TryKids } from "./client";
+import { Admin, Bare, Catch, ClickCard, FalseFront, FatReply, Fetcher, GateBox, IdBox, Measure, Moving, OpenIn, OwnIn, PassShell, Pings, ReadOnly, Reply, Shows, T, TryKids } from "./client";
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const late = (ms, what) => {
@@ -187,15 +187,15 @@ pages.push({
 });
 
 // ---- R4-6: a client component in a client component, as deep as a page hydrated whole manages
-function Comment({ n, of }) {
+function Comment({ n, of, as }) {
   const id = useId();
-  return h(Reply, { by: "u" + n }, h("p", { id }, "text " + n), n < of ? h(Comment, { n: n + 1, of }) : null);
+  return h(as, { by: "u" + n }, h("p", { id }, "text " + n), n < of ? h(Comment, { n: n + 1, of, as }) : null);
 }
-export const threads = (of) => ({
-    id: `thread-${of}`,
-    title: `a thread ${of} replies deep, each a client component around the next`,
+export const threads = (of, as = Reply) => ({
+    id: `${as === Reply ? "thread" : "fat"}-${of}`,
+    title: `a thread ${of} replies deep, each a client component around the next${as === Reply ? "" : ", made of six functions and two contexts"}`,
     // (not shown: the tab of a Chromium that lays out 300 elements in one another crashes, whoever wrote them)
-    Page: () => h("main", { style: { display: "none" } }, h(Comment, { n: 1, of }), h(ClickCard, { name: "later" })),
+    Page: () => h("main", { style: { display: "none" } }, h(Comment, { n: 1, of, as }), h(ClickCard, { name: "later" })),
     async run({ click, log }) {
       await click(".card-later");
       log("fold: " + document.querySelectorAll(".fold").length);
@@ -206,12 +206,113 @@ export const threads = (of) => ({
       log("after the first is folded: " + document.querySelectorAll(".fold").length + ", " + counters());
     },
   });
-for (const of of [100, 200, 500]) pages.push(threads(of));
+for (const of of [100, 500]) pages.push(threads(of));
+for (const of of [99, 300]) pages.push(threads(of, FatReply));
+
+// ---- the fifth security review (note 58)
+// R5-1: React writes attributes of its own on all that stands directly in a <ViewTransition> - what marks a client
+// component too -, with the name the app gave it: of any length, and of any character
+const NAMES = { quotes: 'a "b" <i>c</i> > d', long: "n>".repeat(6_000) };
+const VT = {
+  plain: () => h(ViewTransition, null, h(ClickCard, { name: "in" })),
+  named: () => h(ViewTransition, { name: "hero", share: "auto", enter: "auto", exit: "auto" }, h(ClickCard, { name: "in" })),
+  quotes: () => h(ViewTransition, { name: NAMES.quotes }, h(ClickCard, { name: "in" })),
+  long: () => h(ViewTransition, { name: NAMES.long }, h(ClickCard, { name: "in" })),
+  suspense: () => h(ViewTransition, { name: "hero" }, h(Suspense, { fallback: "wait" }, h(ClickCard, { name: "in" }))),
+  list: () => ["in", "two", "three"].map((name) => h(ViewTransition, { key: name, name: "card-" + name }, h(ClickCard, { name }))),
+  client: () => h(Moving, null, h(ClickCard, { name: "in" })),
+  // (a slot, kept and built, directly in one)
+  slot: () => h(Moving, null, h(Hooked, null, "text", h(ClickCard, { name: "in" }))),
+  built: () => h(Moving, null, h("section", null, "text ", h(ClickCard, { name: "in" }))),
+  waits: () => h(GateBox, null, h(ViewTransition, { name: "hero" }, h(ClickCard, { name: "in" }))),
+};
+for (const [name, middle] of Object.entries(VT))
+  pages.push({
+    id: `vt-${name}`,
+    title: `a client component directly in a <ViewTransition> (${name}): it is alive`,
+    Page: () => h("main", null, middle(), h(IdBox, { name: "one" }), h(ClickCard, { name: "later" })),
+    run: every(["later"], async ({ click, log }) => {
+      if (name === "waits") await click(".unlock");
+      await click(".card-in");
+      log(counters());
+    }),
+  });
+// ...and parts that come late in one: React then shows them in a view transition. R5-2: that is the app's animation, and
+// it may never end
+const moves = (animation) => h("style", { href: "moves", precedence: "low" }, `::view-transition-group(*), ::view-transition-old(*), ::view-transition-new(*) { animation: ${animation} } @keyframes turn { to { rotate: 1turn } }`);
+const around = (key, ms, now) => h(ViewTransition, { key, name: "part-" + key, enter: "auto", exit: "auto", share: "auto", update: "auto" }, h(Suspense, { fallback: h("i", null, "wait " + key) }, now ? kid(key) : late(ms, () => kid(key))));
+const LATE = {
+  late: [() => null, (now) => around("a", 160, now), ["a"]],
+  // (one part's transition is under way when the next one comes, or when the page's script runs)
+  two: [() => null, (now) => [around("a", 100, now), around("b", 220, now)], ["a", "b"]],
+  close: [() => null, (now) => [around("a", 400, now), around("b", 410, now), around("c", 430, now)], ["a", "b", "c"]],
+  endless: [() => moves("turn 1s linear infinite"), (now) => around("a", 160, now), ["a"]],
+  "endless-two": [() => moves("turn 1s linear infinite"), (now) => [around("a", 30, now), around("b", 420, now)], ["a", "b"]],
+  slow: [() => moves("turn 8s linear"), (now) => [around("a", 300, now), around("b", 330, now)], ["a", "b"]],
+};
+for (const [name, [style, middle, alive]] of Object.entries(LATE))
+  pages.push({
+    id: `vt-late-${name}`,
+    title: `parts that come late in a <ViewTransition> (${name}): every client component is alive, at once`,
+    streamed: true,
+    Server: () => h("main", null, style(), h(ClickCard, { name: "shell" }), middle(false), h(ClickCard, { name: "later" })),
+    Page: () => h("main", null, style(), h(ClickCard, { name: "shell" }), middle(true), h(ClickCard, { name: "later" })),
+    run: every(["shell", ...alive, "later"]),
+  });
+
+// R5-4: a script among children that wait is one React made, which runs nothing
+pages.push({
+  id: "script-shown",
+  title: "a <script src> of a server component, among children shown by a click: it does not run, as in plain React",
+  Page: () => h("main", null, h(GateBox, null, h(Hooked, null, h("p", null, "text"), h("script", { src: "/ran.js" }))), h(ClickCard, { name: "later" })),
+  run: every(["later"], async ({ click, log, settle }) => {
+    await click(".unlock");
+    await settle(150);
+    log(`scripts: ${document.querySelectorAll("section script").length}, ran: ${window.__ran}`);
+  }),
+});
+// what is shown is whole in the commit that shows it: the component that shows it may measure it there
+const MEASURED = {
+  hooked: () => h(Hooked, null, h("p", null, "text"), h(ClickCard, { name: "in" })),
+  link: () => h(Hooked, null, h("a", { href: "#x" }, "text ", h(ClickCard, { name: "in" }))),
+  bare: () => h(ClickCard, { name: "in" }),
+};
+for (const [name, middle] of Object.entries(MEASURED))
+  pages.push({
+    id: `measured-${name}`,
+    title: `a component that measures what it shows, in the same commit (${name}): the client components among it are there`,
+    Page: () => h("main", null, h(Measure, null, middle()), h(ClickCard, { name: "later" })),
+    run: every(["later"], async ({ click, log }) => {
+      await click(".unlock");
+      await click(".card-in");
+      log(counters());
+    }),
+  });
+// R5-5, R5-7: names SVG and HTML share, in a drawing the server does not see. NOT compared with plain React, which knows
+// where it draws: what must hold is that what cannot be seen is said (e2e/boundaries-tree.e2e.ts)
+const SHARED = {
+  // written for HTML, shown in an <svg>: the client component is made again, once, and the <a> is said
+  svg: () => h(OwnIn, { ns: "svg" }, h(Hooked, null, h("a", null, "text ", h(Pings, { name: "in" })))),
+  title: () => h(OwnIn, { ns: "svg" }, h(Hooked, null, h("a", null, h("title", null, "t")))),
+  // written for the <svg> of the page, shown in the <foreignObject> its component draws
+  html: () => h("svg", null, h(OpenIn, { draws: ["foreignObject", "div"] }, h(Hooked, null, h("a", null, "text ", h(ClickCard, { name: "in" }))))),
+};
+for (const [name, middle] of Object.entries(SHARED))
+  pages.push({
+    id: `shared-${name}`,
+    title: `server children whose names say neither HTML nor SVG, shown in the other one (${name}): what is not seen is said`,
+    Page: () => h("main", null, middle(), h(ClickCard, { name: "later" })),
+    run: every(["later"], async ({ click, settle }) => {
+      if (name !== "html") return click(".draw");
+      document.querySelector(".openin").dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      await settle();
+    }),
+  });
 
 // a page made of its name
 export const made = (id) => {
-  const [, kind, n, open] = /^(ns|thread)-(\d+)(-open)?$/.exec(id) || [];
-  return kind === "ns" ? namespaces(+n, !!open) : kind ? threads(+n) : undefined;
+  const [, kind, n, open] = /^(ns|thread|fat)-(\d+)(-open)?$/.exec(id) || [];
+  return kind === "ns" ? namespaces(+n, !!open) : kind ? threads(+n, kind === "fat" ? FatReply : undefined) : undefined;
 };
 
 // ---- R4-7: raw HTML is read as plain React reads it, or is not sent

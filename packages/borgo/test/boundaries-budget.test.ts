@@ -152,7 +152,11 @@ const MARGIN = 24;
 // is read; a copied slot is bound node by node; what the server took for SVG's or MathML's is held against the place
 // React shows it in; markup of the app's among what waits is an element React makes of a record; a child that failed on
 // the server is an error where it is shown; and how deep client components may stand in one another)
-const BUDGET = { opaque: 5450 + MARGIN, elements: 6960 + MARGIN };
+// (28/12, the fifth, note 58: 5,799 and 7,300, +349 and +340. Taken out: the count of how deep client components stand,
+// which the server does. Put in: a view transition that is under way is waited for, one that ours stands behind is told
+// to end, and a react-dom whose names are not the ones read here is said; server children shown in a drawing and written
+// for HTML, or the reverse, are said; and a component that is not drawn for its place says that and not another cause)
+const BUDGET = { opaque: 5799 + MARGIN, elements: 7300 + MARGIN };
 
 const dir = mkdtempSync(join(tmpdir(), "borgo-entry-budget-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));

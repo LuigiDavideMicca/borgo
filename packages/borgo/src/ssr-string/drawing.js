@@ -84,4 +84,4 @@ export function kept(says, kind) {
 // 1: it is one. Otherwise the props it is written with: a <noscript> holds nothing, as where React makes one
 /** @param {string} type @param {{ children?: unknown, dangerouslySetInnerHTML?: unknown }} props @returns {1 | Record<string, unknown>} */
 export const bare = (type, props) =>
-  props.dangerouslySetInnerHTML != null || ((type === "style" || type === "script") && props.children != null) ? 1 : type === "noscript" ? { ...props, children: null } : props;
+  props.dangerouslySetInnerHTML != null || (type === "style" && props.children != null) || type === "script" ? 1 : type === "noscript" ? { ...props, children: null } : props;

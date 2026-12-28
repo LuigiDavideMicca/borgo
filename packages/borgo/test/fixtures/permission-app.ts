@@ -381,6 +381,31 @@ export default function Page() {
   );
 }
 `,
+    // ...among them what the server component stands in calls a hook: it is
+    // rendered only to wait, when the rest of the page is finished
+    "pages/waits.tsx": `import { useId } from "react";
+import { Gate } from "../components/Gate";
+${RAN(1)}${CAN}
+export const hydrate = false;
+function Hooked({ children }: { children?: React.ReactNode }) {
+  return <div id={useId()}>{children}</div>;
+}
+async function Secret() {
+  return (await can("secret.read")) ? <p>{ran("waits")}</p> : null;
+}
+export default function Page() {
+  return (
+    <main>
+      <h1>waits</h1>
+      <Gate open={false}>
+        <Hooked>
+          <Secret />
+        </Hooked>
+      </Gate>
+    </main>
+  );
+}
+`,
 
     // --- caches
     "pages/kept.tsx": serverPage("kept", "export const revalidate = 300;\n"),

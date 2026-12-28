@@ -241,45 +241,174 @@ test("the place of a boundary is its number's, one digit of 32 or three: the ids
 });
 
 // React's own script moves a late part in later still where a view transition is to show it: its queue is then not
-// empty when the runtime has asked for it
-test("a late part React puts in place in a view transition is waited for: nothing is read before, and then everything is alive", async () => {
-  const Page = () => h("main", null, h("div", { className: "late" }), h(Like, { start: 1 }));
-  const globals = globalThis as unknown as { $RB?: unknown[]; $RV?: (queue: unknown[]) => void };
-  let asked = 0;
-  let reveal = () => {};
+// empty when the runtime has asked for it. (With React's own scripts, not these: react-reveal.test.ts)
+type Moving = { skipped: number; ready: Promise<void>; updateCallbackDone: Promise<void>; finished: Promise<void>; skipTransition(): void };
+const reveals = async (run: (g: { $RB?: unknown; $RV?: unknown; $RC?: unknown }, like: () => HTMLElement, start: (q: unknown[]) => { moving: Moving; move(): void; end(): void }) => Promise<void>) => {
+  const g = globalThis as unknown as { $RB?: unknown; $RV?: unknown; $RC?: unknown };
+  const doc = document as unknown as { __reactViewTransition?: Moving | null };
+  const start = (q: unknown[]) => {
+    let end = () => {};
+    let moved = () => {};
+    const updated = new Promise<void>((r) => (moved = r));
+    const moving: Moving = { skipped: 0, ready: updated, updateCallbackDone: updated, finished: new Promise<void>((r) => (end = r)), skipTransition: () => void moving.skipped++ };
+    doc.__reactViewTransition = moving;
+    return { moving, move: () => ((q[0] as Element).append(...(q[1] as Element).childNodes), void (q.length = 0), moved()), end: () => ((doc.__reactViewTransition = null), end()) };
+  };
   try {
-    await load(Page, null, () => {
-      // (what came: a client component, which stands apart until the reveal)
-      const like = document.querySelector("[data-like]")!;
-      const [open, close] = [like.previousSibling!, like.nextSibling!];
-      const apart = document.createElement("div");
-      apart.hidden = true;
-      document.body.append(apart);
-      apart.append(open, like, close);
-      const queue = (globals.$RB = [document.querySelector(".late")!, apart]);
-      globals.$RV = (q) => {
-        asked++;
-        reveal = () => (document.querySelector(".late")!.append(...apart.childNodes), apart.remove(), void (q.length = 0));
+    await run(g, () => document.querySelector<HTMLElement>("[data-like]")!, start);
+  } finally {
+    delete g.$RB;
+    delete g.$RV;
+    delete g.$RC;
+    delete doc.__reactViewTransition;
+  }
+};
+// (what came: a client component, which stands apart until the reveal)
+const Revealed = () => h("main", null, h("div", { className: "late" }), h(Like, { start: 1 }));
+const stands = () => {
+  const like = document.querySelector("[data-like]")!;
+  const [open, close] = [like.previousSibling!, like.nextSibling!];
+  const apart = document.createElement("div");
+  apart.hidden = true;
+  document.body.append(apart);
+  apart.append(open, like, close);
+  return [document.querySelector(".late")!, apart];
+};
+const soon = () => React.act(async () => void (await Bun.sleep(5)));
+test("a late part React puts in place in a view transition is waited for until it is there, and its animation goes on: nothing is read before, and then everything is alive", () =>
+  reveals(async (g, like, start) => {
+    let asked = 0;
+    let t!: ReturnType<typeof start>;
+    await load(Revealed, null, () => {
+      const queue = (g.$RB = stands());
+      g.$RC = () => {};
+      g.$RV = (q: unknown[]) => {
         expect(q).toBe(queue);
+        asked++;
+        t = start(q);
       };
     });
-    const like = document.querySelector("[data-like]")!;
     expect(asked).toBe(1);
-    await click(like);
-    expect(like.textContent).toBe("likes 1");
-    await React.act(async () => {
-      reveal();
-      await Bun.sleep(5);
-    });
-    await click(like);
-    expect(like.isConnected && like.closest(".late") !== null).toBe(true);
-    expect(like.textContent).toBe("likes 2");
-    expect(asked).toBe(1);
+    await click(like());
+    expect(like().textContent).toBe("likes 1");
+    // (moved, and its animation may still go on)
+    t.move();
+    await soon();
+    await click(like());
+    expect(like().closest(".late") !== null).toBe(true);
+    expect(like().textContent).toBe("likes 2");
+    expect([asked, t.moving.skipped]).toEqual([1, 0]);
     expect(errors).toEqual([]);
-  } finally {
-    delete globals.$RB;
-    delete globals.$RV;
-  }
+  }));
+test("a transition that began before the page's script ran is waited for until its parts are in their place", () =>
+  reveals(async (g, like, start) => {
+    let first!: ReturnType<typeof start>;
+    await load(Revealed, null, () => {
+      // (React's queue is a new one from the moment a transition begins: what this one moves is nowhere to be read)
+      const queue = stands();
+      g.$RB = [];
+      g.$RC = () => {};
+      g.$RV = () => {};
+      first = start(queue);
+    });
+    await click(like());
+    expect(like().textContent).toBe("likes 1");
+    first.move();
+    await soon();
+    await click(like());
+    expect([like().textContent, first.moving.skipped]).toEqual(["likes 2", 0]);
+    expect(errors).toEqual([]);
+  }));
+test("a part that stands behind a transition under way: that one is told to end, once it is on the way, and the page does not wait for an animation that never ends", () =>
+  reveals(async (g, like, start) => {
+    let first!: ReturnType<typeof start>;
+    await load(Revealed, null, () => {
+      const queue = (g.$RB = stands());
+      g.$RC = () => {};
+      first = start([document.createElement("i"), document.createElement("i")]);
+      // (as React's does: it comes back when the one under way has ended)
+      const move = (g.$RV = (q: unknown[]) => {
+        const doc = document as unknown as { __reactViewTransition?: Moving | null };
+        if (doc.__reactViewTransition) return void doc.__reactViewTransition.finished.then(() => move(q));
+        if (q[0]) (q[0] as Element).append(...(q[1] as Element).childNodes);
+        q.length = 0;
+      });
+      expect(queue.length).toBe(2);
+    });
+    expect(first.moving.skipped).toBe(0);
+    first.move();
+    await soon();
+    expect(first.moving.skipped).toBe(1);
+    await click(like());
+    expect(like().textContent).toBe("likes 1");
+    first.end();
+    await soon();
+    await click(like());
+    expect(like().textContent).toBe("likes 2");
+    expect(errors).toEqual([]);
+  }));
+test("a version of react-dom whose instructions are others: it is said, and the page is alive", async () => {
+  const gone: ((g: { $RB?: unknown; $RV?: unknown; $RC?: unknown }) => void)[] = [
+    // (another name for the queue, for the function, a queue of another shape, one the function leaves as it was)
+    (g) => void (g.$RV = () => {}),
+    (g) => void (g.$RB = stands()),
+    (g) => ((g.$RB = new Map()), (g.$RV = () => {})),
+    (g) => ((g.$RB = stands()), (g.$RV = () => {})),
+    (g) => ((g.$RB = stands()), (g.$RV = () => { throw new Error("other arguments"); })),
+  ];
+  for (const change of gone)
+    await reveals(async (g, like) => {
+      await load(Revealed, null, () => {
+        g.$RC = () => {};
+        change(g);
+      });
+      expect(errors.length).toBe(1);
+      expect(errors[0]).toContain("react-dom is not the one borgo reads");
+      await click(like());
+      expect(like().textContent).toBe("likes 2");
+    });
+});
+test("an element of the page's own under the names of React's is none of React's", async () => {
+  await load(Revealed, null, () => {
+    for (const name of ["$RB", "$RV", "$RC"]) document.body.insertAdjacentHTML("beforeend", `<a id="${name}"></a>`);
+    // (what a browser answers by those names)
+    for (const name of ["$RB", "$RV", "$RC"]) (globalThis as Record<string, unknown>)[name] = document.getElementById(name);
+  });
+  for (const name of ["$RB", "$RV", "$RC"]) delete (globalThis as Record<string, unknown>)[name];
+  expect(errors).toEqual([]);
+  await click(document.querySelector("[data-like]"));
+  expect(document.querySelector("[data-like]")!.textContent).toBe("likes 2");
+});
+
+test("a client component the server recorded and whose marker is nowhere in the document is said, and the others are alive", async () => {
+  await load(() => h("main", null, h(Like, { start: 1 }), h(Swap, null)), null, () => {
+    const swap = document.querySelector(".swap")!;
+    swap.previousSibling!.remove();
+    swap.nextSibling!.remove();
+  });
+  expect(errors.length).toBe(1);
+  expect(errors[0]).toContain("<Swap>");
+  await click(document.querySelector(".swap"));
+  expect(document.querySelector(".swap")!.textContent).toBe("old");
+  await click(document.querySelector("[data-like]"));
+  expect(document.querySelector("[data-like]")!.textContent).toBe("likes 2");
+});
+
+// (a form answers `id` with its control of that name: asked of the element, no element would be the page's, and what
+// an error nothing caught takes away would be the whole document)
+test("the element the page is the content of is found by its attribute, a form with a control named id too", async () => {
+  const { html, records } = serve(() => h("main", null, h(Boom)));
+  document.body.innerHTML = '<p class="outside">outside</p><form id="root"><input name="id">' + html + "</form>";
+  const form = document.querySelector("form")!;
+  // (happy-dom does not answer as a browser does: as one would)
+  Object.defineProperty(form, "id", { value: form.firstChild });
+  (globalThis as { __b?: unknown }).__b = (0, eval)(`(${scriptJson(records)})`);
+  forget();
+  await React.act(async () => boot(table, undefined, makeRouteBoundary, () => {}));
+  await click(document.querySelector(".boom"));
+  expect(document.querySelector(".boom")).toBe(null);
+  expect(document.querySelector(".outside")!.textContent).toBe("outside");
+  expect(form.textContent).toContain("This page stopped working");
 });
 
 test("a boundary is a root that answers events, a boundary inside server children too, and an event in it reaches the client component around it", async () => {

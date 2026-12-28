@@ -418,14 +418,25 @@ const now = (m) => {
   const kept = m.n.filter((x) => all.has(x) || up.call(x) === p);
   m.n = kept.some((x) => !all.has(x)) ? kept : n;
 };
+// (server children shown for the first time in a drawing and written for none, or the other way round: elements of the
+// wrong one are there and are not seen - under one <svg>, <a>, <title>, <style> and <script> are SVG's, and their names
+// do not say it. Said once, with what to do. MathML shows HTML's elements, and nothing is said there)
+const astray = (m, is) => {
+  const e = m.s && m.s.find((n) => kind.call(n) === 1 && space.call(n) !== is);
+  m.s = 0;
+  if (!e || (/ML$/.test(is) && !m.w)) return;
+  const what = "borgo: <" + named.call(e) + "> is not seen: written for " + (m.w ? "a drawing, shown outside it" : "HTML, shown in a drawing");
+  say(process.env.NODE_ENV !== "production" ? what + ": it is a server child, it is in the document, and it is an element of the wrong language. The server cannot tell where a client component shows <a>, <title>, <style> or <script>: write the <svg> around them in the server component." : what);
+};
 // a server child, where the client component draws it
 function Slot({ k }) {
   const at = useRef();
   const m = (at.current ||= place(k));
   // WHAT IS SHOWN FOR THE FIRST TIME IS AN ELEMENT OF WHAT IT IS SHOWN IN, which React alone knows and says by the one it
   // makes there (m.e). Children the server took for a drawing's (m.w) are held against it before a client component or
-  // markup of the app's is made among them - shown somewhere else that string would be read by other rules - and those
-  // it took for HTML's are made again where they turn out to be a drawing's; in the same commit's layout, seen by nobody
+  // markup of the app's is made among them - shown somewhere else that string would be read by other rules. Those it
+  // took for HTML's are drawn at once, since the component that shows them may measure them in this very commit's
+  // layout; the client components among them are made again, once, where they turn out to be a drawing's
   const [drawn, draw] = useState(m.w ? 0 : 1);
   const hydrating = useHydrating();
   const held = useHeap(drawn && m.q, drawn > 1 ? "+" : "");
@@ -433,7 +444,8 @@ function Slot({ k }) {
     const gather = m.t;
     if (gather) {
       // not drawn by the server: its nodes wait in a template, and are put in place when it is shown
-      m.n = [comment(), ...gather.childNodes, comment()];
+      // (s: what the server wrote of it, before any client component has drawn among it)
+      m.n = m.s = [comment(), ...gather.childNodes, comment()];
       // (i: an island among them was not in the document when the islands' entry looked for its own)
       m.t = 0;
       m.i = 1;
@@ -452,7 +464,7 @@ function Slot({ k }) {
     unlead(m.l);
     m.h = m.c = 1;
     const is = m.e && space.call(m.e);
-    if (m.t === 0 && is !== (m.w || home())) m.w ? leave(order(m.q), 0) : (order(m.q).forEach((s) => void (s.$n = is)), (m.w = is), draw(2));
+    if (m.t === 0 && is !== (m.w || home())) (astray(m, is), m.w) ? leave(order(m.q), 3) : (order(m.q).forEach((s) => void (s.$n = is)), (m.w = is), draw(2));
     else if (!drawn) draw(1);
     // when it is taken away, what stands between its two comments now is what is shown the next time
     return () => {
@@ -807,12 +819,6 @@ function tried(s) {
 // open. So there is one tree, and what is not in its place in it has no code
 const TABLE = /^(table|tbody|thead|tfoot|tr)$/;
 const BOUND = /^~[bc]/;
-// HOW MANY CLIENT COMPONENTS MAY STAND IN ONE ANOTHER. How many do is data's to say - a thread of replies - and React goes
-// down its tree by recursion, in every commit: past the end of the stack no component of the page runs. The least stack
-// is Chromium's: it held 430 every time, and 460 not every time, of the least component there is (five levels of
-// React's tree each); 360 and 400 where react-dom/server wrote the page, 300 and 330 in development. What is left under those is
-// for the levels a component has of its own
-const DEEPEST = process.env.NODE_ENV !== "production" ? 200 : 300;
 // one client component (or, with none around it, a Suspense or a slot), and said once
 const left = (s, why = 1) => s.$x || ((s.$x = 1), lost(s.$k, why, !BOUND.test(s.data)));
 // all of `list` and what stands in each - in its heap, among the elements of its slots, in their heaps - to the last one
@@ -901,8 +907,8 @@ function scan(root, q, ns) {
     } else if (x !== "e") {
       c.$k = k;
       const o = open[open.length - 1];
-      c.$d = (o && o.$d) || 0;
-      if (BOUND.test(d) && ++c.$d > DEEPEST) left(c, 2);
+      // (too deep among the others: the server counted them, and its record says so - boundaries.ts, DEEPEST)
+      if (BOUND.test(d) && ((self.__b[k] || 0)[5] & 2)) left(c, 2);
       const p = up.call(c);
       c.$n = kind.call(p) === 1 ? space.call(p) : ns;
       // (every client component the document holds, by its number, for the account boot makes: see lost)
@@ -987,6 +993,7 @@ let seen;
 let saying;
 const say = (said) => (saying ? saying.push(said) : told ? told(new Error(said), {}) : console.error(said));
 // (`moved`: 1, a parser parted its comments or moved its nodes, or it stood in one that is left; 2, it stands too deep;
+// 3, it waited among server children written for a drawing that are shown outside it, or the reverse: never drawn;
 // otherwise its record names no component of the page, cannot be read, or its comment is nowhere. Never thrown, whatever
 // shape the record has. WHAT IS SAID IS THAT ITS CODE DOES NOT RUN, and no more: where a client component around it is
 // drawn anew by React - it hydrates a document that is not the one it would have written - its nodes may go with it)
@@ -997,8 +1004,8 @@ const lost = (k, moved, suspense) => {
     if (Array.isArray(r)) name = "<" + ((named$(r[0]) || 0).name || String(r[0]).replace(/^,/, "").slice(0, 40)) + ">";
   } catch {}
   if (process.env.NODE_ENV !== "production") {
-    say(moved === 1 ? "borgo: the browser moved nodes in or around " + name + ": the HTML is not valid where it stands (often raw HTML with an unclosed or extra tag, or an element where HTML does not allow it - a <div> in a <p>, a <tr> without its <tbody>). " + name + " is left without its code: a production page does the same, and says only that." : moved ? "borgo: " + name + " stands more than " + DEEPEST + " client components deep, which is deeper than a browser can be counted on to draw. " + name + " and what stands in it are left without their code: a production page does the same, and says only that." : "borgo: " + name + " is not drawn: what the server recorded of it cannot be read here, or its place is not in the document. " + name + " is left without its code: a production page does the same, and says only that.");
-  } else console.error("borgo: " + (moved === 1 ? "the browser moved nodes of " + name : name + (moved ? " stands too deep" : " is not drawn")) + ", left without its code");
+    say(moved > 2 ? "borgo: " + name + " is not drawn, nor what it holds: the server children it stands in were written for an <svg> or a <math>, and are shown outside it. Nothing of " + name + " is in the document: a production page does the same, and says only that. Write the <svg> or <math> around them in the server component." : moved === 1 ? "borgo: the browser moved nodes in or around " + name + ": the HTML is not valid where it stands (often raw HTML with an unclosed or extra tag, or an element where HTML does not allow it - a <div> in a <p>, a <tr> without its <tbody>). " + name + " is left without its code: a production page does the same, and says only that." : moved ? "borgo: " + name + " stands more than 100 client components deep, which is deeper than a browser can be counted on to draw. " + name + " and what stands in it are left without their code: a production page does the same, and says only that. Flatten the list (every reply beside the others, with its depth as a number), or make the whole thread one client component." : "borgo: " + name + " is not drawn: what the server recorded of it cannot be read here, or its place is not in the document. " + name + " is left without its code: a production page does the same, and says only that.");
+  } else console.error("borgo: " + (moved === 1 ? "the browser moved nodes of " + name : name + (moved === 2 ? " stands more than 100 client components deep" : " is not drawn")) + (moved > 2 ? "" : ", left without its code"));
 };
 const led = [];
 let root;
@@ -1016,19 +1023,39 @@ const nothing = () => {};
 // before it is in its place: React's own script ($RC) queues it ($RB), and moves it in ($RV) with the next frame, or
 // up to 300 ms after the first paint, or in a view transition. A page read in between has its fallback where the part
 // belongs, and the part where it does not. So what is queued is moved in now, by React's own instruction on its own
-// queue; and where that instruction has it done later - a view transition - it is waited for: it is done when the
-// queue is empty, and no time is guessed. (Everything of the document has arrived: this script is a module)
-function placed(then) {
+// queue. Where that instruction does it in a view transition it is waited for, and only until it has been moved in - which
+// comes before the animation, and does not depend on how long that is. Two things are waited for by name: a transition
+// that began before this script ran, whose parts are in no list any more, until it has moved them; and one that ours
+// stands behind, which React starts when that one has ENDED - and an app's animation may never end: it is told to, as
+// soon as it is on the way (`was`: the one waited for last. Everything of the document has arrived: this is a module)
+function placed(then, was) {
   const q = self.$RB;
+  const full = () => Array.isArray(q) && q[0];
+  const before = document.__reactViewTransition;
+  let t, o;
+  const go = () => {
+    if (o) o.disconnect();
+    const run = then;
+    then = 0;
+    if (run) placed(run, t);
+  };
   try {
-    if (Array.isArray(q) && q[0]) {
-      self.$RV(q);
-      if (q[0]) {
-        const o = new MutationObserver(() => q[0] || (o.disconnect(), placed(then)));
-        return o.observe(document, { childList: true, subtree: true });
-      }
+    // THE NAMES ARE REACT'S OWN, and a version that changes them is said: test/react-reveal.test.ts reads them in the
+    // react-dom that is installed. (A function: an element of that id is what a browser answers by any name)
+    if (typeof self.$RC === "function" && !(Array.isArray(q) && typeof self.$RV === "function")) throw 0;
+    if (full()) self.$RV(q);
+    t = document.__reactViewTransition;
+    if (full()) {
+      const end = () => t.skipTransition();
+      if (t === before) t.ready.then(end, end);
+      t.finished.then(go, go);
+      o = new MutationObserver(() => full() || go());
+      return o.observe(document, { childList: true, subtree: true });
     }
-  } catch {}
+    if (t && t !== was) return void t.updateCallbackDone.then(go, go);
+  } catch {
+    say(process.env.NODE_ENV !== "production" ? "borgo: a part of the page that came late cannot be put in its place: this version of react-dom is not the one borgo reads. Client components of that part may be left without their code." : "borgo: this react-dom is not the one borgo reads: a late part may have no code");
+  }
   then();
 }
 
@@ -1055,7 +1082,7 @@ function start(components, wrapped = (element) => element, stopped, report) {
   for (let k = 1, r, s; k < (self.__b || 0).length; k++)
     try {
       if (!Array.isArray((r = self.__b[k])) || r[0] === -1) continue;
-      if (!(s = own(seen, k))) r[5] || lost(k, 1);
+      if (!(s = own(seen, k))) r[5] & 1 || lost(k, 1);
       else if (s.$i && !s.$i.E) leave([s]);
     } catch {}
   seen = 0;

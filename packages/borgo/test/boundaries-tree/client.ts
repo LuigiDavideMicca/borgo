@@ -3,7 +3,7 @@
 // renderToString, one hydrateRoot of the whole page): what the two write into the log must be the same lines.
 // Loosely typed on purpose: it is read by both halves of e2e/boundaries-tree.e2e.ts and by nothing else.
 // @ts-nocheck
-import { Activity, Children, Component, StrictMode, Suspense, cloneElement, createContext, createElement as h, isValidElement, startTransition, useRef, use, useDeferredValue, useEffect, useId, useLayoutEffect, useMemo, useState, useSyncExternalStore, useTransition } from "react";
+import { Activity, Children, Component, StrictMode, Suspense, cloneElement, createContext, createElement as h, isValidElement, startTransition, useRef, use, useDeferredValue, useEffect, useId, useLayoutEffect, useMemo, useState, useSyncExternalStore, ViewTransition, useTransition } from "react";
 import { createPortal, flushSync } from "react-dom";
 
 // ---- what the harness reads
@@ -470,7 +470,7 @@ export function Hand({ name, as = "div", children }) {
 export function Shows({ children }) {
   return h("span", { className: "shows" }, children);
 }
-export const table = [ReadOnly, Admin, FalseFront, TryKids, Reply, Fetcher, OpenIn, Hand, Shows, Zeros, TurnInside, Bare, GateBox, LateRead, Around, Framed, FormGone, PassShell, PageFailed, Redraw, KlassPeek, LateWays, SlowPeek, FormIn, FormCard, FormBtn, Gram, GBox, Kinds, LateDump, LateDraw, Counter, Driver, StoreView, Catch, Wait, Bomb, Sus, Provider, Themed, Deferred, Hider, IdBox, ClickCard, Btn, Popper, StrictShell, Probe, Toggle, Wrap, Inject, Tab, Tabs, Pick, Peek, Twice, Deep, CloneDeep, MapDeep, Census, Again, PeekLate, GateIn, CountIn, OwnIn, SusIn, RowGate, Gives, Needs];
+export const table = [ReadOnly, Admin, FalseFront, TryKids, Reply, Fetcher, OpenIn, Hand, Shows, Zeros, TurnInside, Bare, GateBox, LateRead, Around, Framed, FormGone, PassShell, PageFailed, Redraw, KlassPeek, LateWays, SlowPeek, FormIn, FormCard, FormBtn, Gram, GBox, Kinds, LateDump, LateDraw, Counter, Driver, StoreView, Catch, Wait, Bomb, Sus, Provider, Themed, Deferred, Hider, IdBox, ClickCard, Btn, Popper, StrictShell, Probe, Toggle, Wrap, Inject, Tab, Tabs, Pick, Peek, Twice, Deep, CloneDeep, MapDeep, Census, Again, PeekLate, GateIn, CountIn, OwnIn, SusIn, RowGate, Gives, Needs, Measure, Moving, Pings, FatReply];
 // returns its children bare: no element of its own stands around them
 export function Bare({ children }) {
   return children;
@@ -536,6 +536,31 @@ export function Needs({ name }) {
 }
 
 // ---- the pages of waits.ts
+// closed at first; open, it measures what it shows in the layout effect of that very commit, as an accordion does
+export function Measure({ children }) {
+  const [o, set] = useState(false);
+  const box = useRef(null);
+  useLayoutEffect(() => void (o && L("measured: [" + box.current.textContent + "], " + box.current.querySelectorAll("article").length + " cards")), [o]);
+  return h("section", null, h("button", { className: "unlock", onClick: () => set(true) }, "open"), h("div", { ref: box }, o ? children : null));
+}
+// a view transition a client component draws around what it is given
+export function Moving({ children }) {
+  return h(ViewTransition, null, children);
+}
+// says when its effect ran and when it was cleaned up
+export function Pings({ name }) {
+  useEffect(() => (L("effect " + name), () => L("cleanup " + name)), []);
+  return h("text", { className: "pings" }, name);
+}
+// a reply made of six functions and two contexts, as a component of an app's is
+const One = createContext(0), Two = createContext("");
+const F1 = ({ children }) => h(One, { value: use(One) + 1 }, children);
+const F2 = ({ children }) => h(F1, null, children);
+const F3 = ({ children }) => h(Two, { value: "t" }, h(F2, null, children));
+const F4 = ({ children }) => h(F3, null, children);
+export function FatReply({ by, children }) {
+  return h(F4, null, h(Reply, { by }, h(F2, null, children)));
+}
 // a guard kept in context: open where nothing says otherwise
 const Role = createContext({ admin: true });
 export function ReadOnly({ children }) {
