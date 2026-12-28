@@ -125,14 +125,16 @@ finished, and four rules hold there and nowhere else (note 54):
    which its error boundary catches; it says where to look and nothing of
    the server's message (R4-5).
 4. *No markup the app wrote is in a template.* An element with
-   `dangerouslySetInnerHTML`, a `<style>` or `<script>` with a text, is a
-   record - its tag and its props - with two comments where it stands, and
-   React makes it when and where it is shown (`drawing.js`, `bare`; R4-7).
-   One string is several documents: what a sanitiser that reads HTML takes
-   for the text of a `<style>` is an `<img onerror>` where a parser reads
-   SVG, and out of a template it would be moved into the page as it is. Now
-   the string goes through the parser once, in the element it is for, as in
-   plain React. And no string can end a template and spill what follows.
+   `dangerouslySetInnerHTML`, a `<style>` with a text and every `<script>`,
+   a text or a `src` or nothing in it, is a record - its tag and its props -
+   with two comments where it stands, and React makes it when and where it
+   is shown (`drawing.js`, `bare`; R4-7). One string is several documents:
+   what a sanitiser that reads HTML takes for the text of a `<style>` is an
+   `<img onerror>` where a parser reads SVG, and out of a template it would
+   be moved into the page as it is. Now the string goes through the parser
+   once, in the element it is for, as in plain React. And no string can end
+   a template and spill what follows. A script React makes does not run;
+   one moved out of a template would have (R5-4).
 
 A client component among what waits is not rendered on the server: its
 record is sent, and the browser draws it anew, as it always did.
@@ -150,10 +152,16 @@ knows the place to be of. Where the server took them for a drawing's and
 they are shown somewhere else, no client component and no raw HTML among
 them is made, and that is said; where it took them for HTML's and they are
 shown in a drawing, the client components among them are made of its
-namespace. **What is not known:** a component of the server's own whose only
-names are ones both languages have (`a`, `title`), given to a client
-component that draws the `<svg>` itself, is made of HTML's elements: shown,
-they are not seen. That is a fault of drawing, not of binding.
+namespace. **What is not known:** server children whose only names are ones both
+languages have (`a`, `title`, `style`, `script`), given to a client
+component that draws the `<svg>` itself, are made of HTML's elements: they
+are in the document and are not seen. The runtime says it, once for each
+slot, with what to do: write the `<svg>` in the server component. It is a
+fault of drawing, not of binding. The client components among them are made
+again, once, as elements of the drawing, so their effects run, are cleaned
+up and run again there. They are not held back until the place is known:
+the component that shows them may measure them in the layout of the same
+commit, and would measure nothing (`shared-*`, `measured-*`).
 
 Tests: `undrawn-*`, `reshown-*`, `fallback-in-*`, `stray-*`, `parted-*`,
 `guarded-*`, `held-*`, `lost-*`, `throws-*` and `forged-copy` of the
@@ -172,40 +180,52 @@ bound, and everything in it was left. So the runtime first has what is
 queued put in place, by React's own instruction on React's own queue
 (`$RV($RB)`, which is what the timer would have called), and where that
 instruction itself defers - a view transition - waits for the queue to be
-empty, watching the document and no clock. A component of the shell is not
+empty, watching the document and no clock. Its own transition is not cut
+short: the parts are in place before the animation begins. One that began
+before the entry ran is waited for until it has moved its parts, which are
+in no list any more; one that ours stands behind is told to skip, since an
+app's animation may never end and React starts ours when it has (R5-2). The
+names `$RC`, `$RB` and `$RV` are React's own and no promise of React's:
+`test/react-reveal.test.ts` runs the scripts of the react-dom that is
+installed and fails when a name or its shape changes, and a page that finds
+others at run time says so loudly and goes on. A component of the shell is not
 later for it than it was: the entry is a module, and waited for the end of
 the document before. Tests: `stream-*` (parts at 20, 160, 400 and 1,500 ms,
 two in both orders and together, one in another, one that fails, one that
 fails after a piece of it was sent), both renderers.
 
-**How deep** (note 54, R4-6). Client components stand in one another as deep
-as the data does: a thread of replies. The runtime reads the document with
-loops, and puts three levels of React's tree of its own around each (a
-portal, the slot, one list). But React goes down its tree by recursion in
-every commit, in every browser, and Chromium's stack is the smallest:
-measured on a thread of the least component there is, one element and its
-children, fifteen pages each, it held 430 replies every time and 460 not
-every time from borgo's renderer, 360 and 400 from react-dom/server, and in
-development 360 and 300; Firefox and WebKit hold all that a parser leaves
-nested. That is 512 elements in every browser: at 500 a page hydrated whole
-works, past 512 the document is not the one the server wrote, under React
-too. So the limit is 300 client components in one another, 200 in
-development (`DEEPEST`, `boundary-runtime.js`): the deeper ones are left,
-each is said, and the page is alive, down to the last one that is not too
-deep. What the stack holds beyond that is for the levels a component has of
-its own. **This is less than the 500 of a page hydrated whole**, and is said
-here for that: between 300 and 500 plain React has code for the last
-replies, and this has their markup. The 512 of the parser bounds the
-elements for all; a component made of several function components, three or
-more at every one of 300 levels, can still use up the stack below the limit:
-the page then keeps its markup and no component of it runs.
+**How deep** (notes 54 and 58, R4-6, R5-3, R5-6). Client components stand in
+one another as deep as the data does: a thread of replies. The runtime reads
+the document with loops, but React goes down its tree by recursion in every
+commit, in every browser, and past the end of the stack no component of the
+page runs. The least stack is Chromium's: it held 360 to 430 of the least
+component there is, 300 in development, and fewer than 200 of one made of
+six functions or of a few contexts. The limit counts components and the
+stack counts all they are made of, so it is 100 client components in one
+another, in production and in development (`DEEPEST`, `boundaries.ts`), and
+the rest is their room: a margin, and no proof. The hundred and first and
+all below are left with the server's markup and without their code; each is
+said, with what to do - a flat list with the depth as a number, or the whole
+thread as one client component - and the page is alive. **Plain React has
+code for more than these**, and that is the price.
 
-On the server borgo's renderer goes past 1,000. Under react-dom/server, which
-went to 280 and answered 500 past that, a client component at every hundredth
-level waits for nothing: React takes the rest up as a task of its own, from
-the bottom of the stack (`boundaries-react.ts`, `bound`); a thread of 900 is
-served, as in plain React. Tests: `thread-*`, 100 and 200 held to plain
-React, 500 to what is said here.
+The server counts, because it alone sees every one: a client component that
+a server component without a hook drew among another's children is written
+in that one's record and has no marker of its own. One that is too deep is
+a boundary of its own whose record says so (2 in its sixth value), and the
+runtime leaves what says it. A record is the server's; a number of a
+visitor's decides only how many there are.
+
+On the server both renderers go down by recursion too, and both answered 500
+to a thread of 300 made of a few functions each. After every twenty client
+components the next is a task of its own, from the bottom of the stack: a
+thread of 900 is served by both. What stands in one another and is no
+client component is bounded as in plain React.
+
+Tests: `thread-*` and `fat-*`, 99 and 100 held to plain React, 300 and 500
+to what is said here; `test/boundaries-react.test.ts` ("client components in
+one another, as deep as the data"), 600 on both renderers, described and
+each a slot.
 
 Tests: the comparison pages `bindx-*` (a visitor's HTML holding a link, a
 button, a form, a list item, a paragraph, table parts, a select, an option,
@@ -1191,20 +1211,24 @@ and when it hands a page back, the tree `react-dom/server` is given has a
 stand-in for every server component (which calls it and walks what it
 returns) and for every client component of the table (which records it
 through the same `boundaryLayers`/`crossProps` and writes the same markers).
-A marker is written as `<template data-borgo-m="…">` and exchanged for the
-comment on the way out (`swapMarkers`). Only a template whose value ends in
-this render's token is exchanged, the closing one too (`/.<token>`, written
-out as `<!--~/-->`). Until the third review the token was not compared there
+A marker is written as an element whose name is this render's token,
+`<borgo-<token> m="…">`, and exchanged for the comment on the way out
+(`swapMarkers`). The name is what makes it one, and it is not known to
+anybody before the page is sent: whatever attributes react-dom/server adds
+to it - a `<ViewTransition>` puts its names on every element directly in it
+- and whatever they hold, a `>` in a value too, it is read to its own end
+(R5-1). One that says what this version does not know is said and taken
+out. Until the third review it was a `<template>`, the token was not compared
 and the closing template carried none: raw HTML of the app's holding
 `<!-- <template data-borgo-m="/"></template><img …> -->` - one harmless
 comment to a sanitiser that keeps comments - left the server as
 `<!-- <!--~/--><img …> -->`, a comment that ends at the marker and an
 element after it that nothing had sanitised. The page's CSP stops a script
 there and not markup (a form, a link, an image request). A test holds each
-forged shape inside a comment, cut at every byte. The end of a marker is
-also looked for within a marker's length of its beginning: before, a long
-piece of raw HTML made of beginnings cost its length squared (measured: 0.4 s
-of the server's time for 480 kB in one piece). Boundaries are marked `~c`: their ids are those of their place in the
+forged shape inside a comment, cut at every byte. What is held
+back, a marker cut between two pieces of the stream, is not read again until
+a piece with a quote in it comes: a value of any length costs its own
+length, and all else of the page has gone out before it. Boundaries are marked `~c`: their ids are those of their place in the
 whole page's tree, so each record carries that place as its fifth value -
 a string of numbers and dots the server computes from the lengths of the
 lists of children on the way (nothing of the request's is in it but those
