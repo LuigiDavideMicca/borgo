@@ -244,11 +244,12 @@ export function decode(bytes: Uint8Array, tab: Tab): Drawn | { load: string } | 
       return;
     }
     if (n[0] === "s") {
-      if (n.length !== 3 || !count(n[1], 1) || slotsSeen.has(n[1])) refuse("number");
+      if (n.length < 3 || n.length > 4 || !count(n[1], 1) || slotsSeen.has(n[1])) refuse("number");
       slotsSeen.add(n[1] as number);
       const kids: Json[] = [];
       node(n[2]!, kids, { ...c, at: `${c.at}/s` });
-      list.push(["#s", ...kids]);
+      // (one that has a key says it: a component may read it)
+      list.push(n.length === 4 ? ["#s", { key: text(n[3]!) }, ...kids] : ["#s", ...kids]);
       return;
     }
     if (n[0] === "c") return node(n, list, c);
@@ -259,16 +260,18 @@ export function decode(bytes: Uint8Array, tab: Tab): Drawn | { load: string } | 
       return;
     }
     if (n[0] !== "e" || n.length < 4) refuse("node");
-    const { full, tag } = element(n[1]!, "?");
-    if (n[2] !== null && typeof n[2] !== "string") refuse("node");
+    // ("": a fragment, which has a key and children and nothing else)
+    const { full, tag } = n[1] === "" ? { full: "", tag: "" } : element(n[1]!, "?");
+    if (n[2] !== null && typeof n[2] !== "string" && !count(n[2])) refuse("node");
     const props = checkProps(n[3]!);
+    if (tag === "" && Object.keys(props).length) refuse("attribute");
     for (const [name, value] of Object.entries(props)) {
       if (/^on/i.test(name) || name === "dangerouslySetInnerHTML" || name === "ref" || name === "children" || name === "key" || name === "nonce") refuse("attribute");
       if (typeof value === "string" && urlAttribute(tag, name.toLowerCase()) && SCRIPT_URL.test(value) && value !== BLOCKED) refuse("url");
     }
     const kids: Json[] = [];
     n.slice(4).forEach((kid, i) => asElements(kid, kids, { ...c, at: `${c.at}/${i}` }));
-    list.push(["#e", full, n[2]!, props, ...kids]);
+    list.push(["#e", full, n[2] === null ? null : text(n[2]!), props, ...kids]);
   };
   const checkProps = (given: Json): Record<string, Json> => {
     if (!isObject(given)) return refuse("props");

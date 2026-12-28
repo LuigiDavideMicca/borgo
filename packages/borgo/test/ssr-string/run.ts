@@ -10,6 +10,7 @@ export async function program(name: string, args: string[] = [], env: Record<str
   const file = fileURLToPath(new URL(`./programs/${name}`, import.meta.url));
   const proc = Bun.spawn([process.execPath, existsSync(file + ".tsx") ? file + ".tsx" : file + ".ts", ...args], {
     env: { ...process.env, ...env, NODE_ENV: "production" },
+    windowsHide: true,
     stdout: "pipe",
     stderr: "pipe",
   });
