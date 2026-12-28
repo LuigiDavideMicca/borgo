@@ -106,6 +106,29 @@ describe("readIsrPolicy: languages", () => {
   });
 });
 
+describe("the tags of a page the front keeps no copy of", () => {
+  // what borgo.InvalidateTags compares, for the browser that shows the page
+  test("reach the table, whatever keeps the page out of the cache", () => {
+    const warned: string[] = [];
+    const table = isrPolicyTable(
+      [
+        { pattern: "/personal", module: { tags: [" tasks "] } },
+        { pattern: "/closed", module: { revalidate: 60, tags: ["tasks"], guard: () => null } },
+        { pattern: "/wrong", module: { tags: "tasks" } },
+        { pattern: "/none", module: {} },
+      ],
+      (line) => warned.push(line),
+    );
+    expect(table).toEqual([
+      { pattern: "/personal", seconds: null, tags: ["tasks"] },
+      { pattern: "/closed", seconds: null, tags: ["tasks"] },
+      { pattern: "/wrong", seconds: null, tags: [] },
+      { pattern: "/none", seconds: null, tags: [] },
+    ]);
+    expect(warned.filter((line) => line.startsWith("/wrong"))).toEqual(['/wrong: tags must be an array of non-empty strings, got "tasks" - no mutation refreshes it']);
+  });
+});
+
 describe("normalizeTag", () => {
   // one spelling on both sides of the bridge: a page tagged " news " was
   // stored under "news" while RevalidateTag(" news ") - the spelling its

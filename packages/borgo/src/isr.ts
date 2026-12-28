@@ -100,6 +100,16 @@ export function readIsrPolicy(module: {
 // whitespace or unicode normal form did to either
 export const normalizeTag = (tag: string): string => tag.trim().normalize("NFC");
 
+// What an uncached page says it reads. The front keeps no copy of it, and
+// compares these with what a mutation invalidated (borgo.InvalidateTags): the
+// browser that shows the page then reads it again. Without `tags`, none
+function tagsRead(tags: unknown, warn: (why: string) => void): string[] {
+  if (tags === undefined) return [];
+  const read = readIsrPolicy({ revalidate: 1, tags });
+  if (typeof read === "string") warn(read);
+  return read && typeof read === "object" ? read.tags : [];
+}
+
 // a page as this file needs to see it: its url pattern and the module it
 // was imported from
 type RouteLike = {
@@ -192,16 +202,21 @@ export function isrPolicyTable(
 ): IsrPolicyEntry[] {
   return routes.map((route) => {
     const read = readIsrPolicy(route.module);
+    const uncached = (): IsrPolicyEntry => ({
+      pattern: route.pattern,
+      seconds: null,
+      tags: tagsRead(route.module.tags, (why) => read === null && warn(`${route.pattern}: ${why} - no mutation refreshes it`)),
+    });
     if (typeof read === "string") {
       warn(`${route.pattern}: ${read} - served fresh, never cached`);
-      return { pattern: route.pattern, seconds: null, tags: [] };
+      return uncached();
     }
-    if (read === null) return { pattern: route.pattern, seconds: null, tags: [] };
+    if (read === null) return uncached();
     if (guarded(route.pattern)) {
       warn(
         `${route.pattern}: exports revalidate but middleware.ts guards it - served fresh, never cached, because the go front's cache would serve a copy without running the guard (a guard in api/middleware.go runs before the cache)`,
       );
-      return { pattern: route.pattern, seconds: null, tags: [] };
+      return uncached();
     }
     // (2.0) a guard export, the page's or a layout's above it, is a guard like
     // middleware.ts's: a kept copy would be served without it having run
@@ -209,12 +224,12 @@ export function isrPolicyTable(
       warn(
         `${route.pattern}: exports revalidate but a guard export guards it (the page's, or a layout's above it) - served fresh, never cached, because the go front's cache would serve a copy without running the guard (a guard in api/middleware.go runs before the cache)`,
       );
-      return { pattern: route.pattern, seconds: null, tags: [] };
+      return uncached();
     }
     const why = unshared(route);
     if (why) {
       warn(`${route.pattern}: exports revalidate but ${why} - served fresh, never cached`);
-      return { pattern: route.pattern, seconds: null, tags: [] };
+      return uncached();
     }
     return {
       pattern: route.pattern,
