@@ -111,6 +111,23 @@ func restore(w http.ResponseWriter, r *http.Request) {
 	borgo.JSON(w, http.StatusOK, 1)
 }
 
+// ends the session at once, and answers long after
+//
+//borgo:route POST /api/slowend
+func slowend(w http.ResponseWriter, r *http.Request) {
+	revoked.Store("ada", true)
+	time.Sleep(600 * time.Millisecond)
+	borgo.JSON(w, http.StatusOK, 1)
+}
+
+//borgo:route POST /api/cookie
+func cookie(w http.ResponseWriter, r *http.Request) {
+	for _, line := range r.URL.Query()["line"] {
+		w.Header().Add("Set-Cookie", line)
+	}
+	borgo.JSON(w, http.StatusOK, 1)
+}
+
 // the headers leave, public, and then it asks
 //
 //borgo:route GET /api/flushed
@@ -161,7 +178,7 @@ func logout(w http.ResponseWriter, r *http.Request) {
 
 // "view as": under /as/ every request is bob's, whatever cookie it brings;
 // under /low/ nobody is more than bob, and nobody stays nobody
-var Matcher = []string{"/as/*", "/low/*", "/same/*"}
+var Matcher = []string{"/as/*", "/low/*", "/same/*", "/post/*", "/jar/*"}
 
 func Middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -171,6 +188,17 @@ func Middleware(next http.Handler) http.Handler {
 		}
 		if _, ok := borgo.GetSession[me](r); ok && strings.HasPrefix(r.URL.Path, "/low/") {
 			r = borgo.WithSession(r, me{User: "bob"})
+		}
+		// what comes from a form is nobody's but bob's
+		if _, ok := borgo.GetSession[me](r); ok && strings.HasPrefix(r.URL.Path, "/post/") && r.Header.Get("Content-Type") != "" {
+			r = borgo.WithSession(r, me{User: "bob"})
+		}
+		// and a cookie of the app's own says who one is
+		if kid, err := r.Cookie("kid"); err == nil && strings.HasPrefix(r.URL.Path, "/jar/") {
+			r = borgo.WithSession(r, me{User: kid.Value})
+		}
+		if r.URL.Path == "/same/slow" && !borgo.IsReplay(r) {
+			ran("middleware " + r.Method + " " + r.URL.Path)
 		}
 		next.ServeHTTP(w, r)
 	})
@@ -415,6 +443,44 @@ export default ({ may, actionData }: { may: boolean; actionData?: { before: bool
   <h1>{JSON.stringify({ may, ...actionData })}</h1>
 );
 `,
+    "pages/jar/page.tsx": `${CAN}import type { ActionContext } from "borgo-framework";
+export const loader = async () => ({ may: await can("secret.read") });
+export async function action({ api, request }: ActionContext) {
+  const line = (await request.formData()).getAll("line").map(String);
+  const before = await can("secret.read");
+  await (api as unknown as (route: string, opts: object) => Promise<unknown>)("POST /api/cookie", { query: { line: line[0] } });
+  return { before, after: await can("secret.read") };
+}
+export default ({ may, actionData }: { may: boolean; actionData?: { before: boolean; after: boolean } }) => (
+  <h1>{JSON.stringify({ may, ...actionData })}</h1>
+);
+`,
+    // an api call given up on, which Go goes on with
+    "pages/same/slow.tsx": `${CAN}import type { ActionContext } from "borgo-framework";
+export const loader = async () => ({ may: await can("secret.read") });
+export async function action({ api }: ActionContext) {
+  const before = await can("secret.read");
+  const gaveUp = await Promise.race([api("POST /api/slowend").then(() => false), new Promise((done) => setTimeout(done, 200, true))]);
+  return { before, gaveUp, after: await can("secret.read") };
+}
+export default ({ may, actionData }: { may: boolean; actionData?: object }) => <h1>{JSON.stringify({ may, ...actionData })}</h1>;
+`,
+    // each row asks for itself
+    "pages/rows.tsx": `${CAN}const Row = async ({ id }: { id: string }) => ((await can("doc.read", id)) ? <li>{id}</li> : null);
+export const hydrate = false;
+export default () => (
+  <ul>
+    {Array.from({ length: 300 }, (_, i) => (
+      <Row key={i} id={i === 7 ? "hidden" : String(i)} />
+    ))}
+  </ul>
+);
+`,
+    // what a loader is given of borgo's own headers
+    "pages/headers.tsx": `import type { LoaderContext } from "borgo-framework";
+export const loader = ({ request }: LoaderContext) => ({ names: [...request.headers.keys()].filter((name) => name.startsWith("x-borgo-")).sort(), key: JSON.stringify([...request.headers]).includes(process.env.BORGO_INTERNAL_KEY!) });
+export default (props: { names: string[]; key: boolean }) => <h1>{JSON.stringify(props)}</h1>;
+`,
     // signed out by the server alone: no cookie is written
     "pages/revoke.tsx": `${CAN}import type { ActionContext } from "borgo-framework";
 export const loader = async () => ({ may: await can("secret.read") });
@@ -441,7 +507,7 @@ export default ({ said }: { said: boolean[] }) => <h1>{JSON.stringify(said)}</h1
 `,
   };
   files["pages/same/revoke.tsx"] = files["pages/revoke.tsx"]!;
-  files["pages/low/switch.tsx"] = files["pages/switch.tsx"]!;
+  files["pages/post/switch.tsx"] = files["pages/low/switch.tsx"] = files["pages/switch.tsx"]!;
   return files;
 }
 

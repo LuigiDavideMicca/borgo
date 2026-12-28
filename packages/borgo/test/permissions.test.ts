@@ -8,20 +8,26 @@ import { join, resolve } from "node:path";
 import { PRIVATE_RENDER_HEADER, permissionScope, permissionSlot } from "../src/permission-scope";
 import { can, canEach, denied, requires } from "../src/permissions";
 
-type Question = { action: string; resources: string[]; changes: number; cookies?: string };
-const yes = (q: Question, session = true) => Response.json({ allowed: q.resources.map(() => true), session });
-const no = (q: Question, session = true) => Response.json({ allowed: q.resources.map(() => false), session });
-let answer: (q: Question) => Response | Promise<Response> = yes;
+type Turn = { questions: Array<{ action: string; resources: string[] }>; changes: number; moving?: true; cookies?: string[] };
+type Question = { action: string; resources: string[]; changes: number; moving?: true; cookies?: string[] };
+const each = (turn: Turn, allowed: (id: string, action: string) => unknown, session = true) =>
+  Response.json({ answers: turn.questions.map((q) => ({ allowed: q.resources.map((id) => allowed(id, q.action)) })), session });
+const yes = (turn: Turn, session = true) => each(turn, () => true, session);
+const no = (turn: Turn, session = true) => each(turn, () => false, session);
+let answer: (turn: Turn) => Response | Promise<Response> = yes;
+// each question with what its turn said, and each turn
 const asked: Array<Question> = [];
+const turns: Array<Turn> = [];
 let last: Request | undefined;
 const go = Bun.serve({
   port: 0,
   hostname: "127.0.0.1",
   async fetch(req) {
     last = req;
-    const q = (await req.json()) as Question;
-    asked.push(q);
-    return answer(q);
+    const { questions, ...said } = (await req.json()) as Turn;
+    turns.push({ questions, ...said });
+    asked.push(...questions.map((q) => ({ ...q, ...said })));
+    return answer(turns.at(-1)!);
   },
 });
 afterAll(() => go.stop(true));
@@ -31,7 +37,7 @@ let failed: string[] = [];
 beforeEach(() => {
   warned = [];
   failed = [];
-  asked.length = 0;
+  asked.length = turns.length = 0;
   answer = yes;
 });
 
@@ -42,7 +48,7 @@ const scope = (init: { method?: string; cookie?: string; kept?: boolean; api?: s
     headers: { "X-Borgo-Internal": "key", "X-Borgo-Page": "p1" },
     retries: 0,
     kept: init.kept ?? false,
-    freshCookies: (cookie, set) => [cookie, ...set.map((c) => c.split(";")[0])].filter(Boolean).join("; "),
+    jars: (set) => [[init.cookie, ...set.map((c) => c.split(";")[0])].filter(Boolean).join("; ")],
     warn: (line) => warned.push(line),
     failed: (error) => failed.push(error.message),
   });
@@ -63,18 +69,22 @@ describe("a question", () => {
 
   test("a yes is the word true, and everything else a no", async () => {
     const answers: Array<() => Response> = [
-      () => Response.json({ allowed: ["true"], session: true }),
-      () => Response.json({ allowed: [1] }),
-      () => Response.json({ allowed: true }),
-      () => Response.json({ allowed: [true, true] }),
-      () => Response.json({ allowed: [] }),
+      () => Response.json({ answers: [{ allowed: ["true"] }], session: true }),
+      () => Response.json({ answers: [{ allowed: [1] }] }),
+      () => Response.json({ answers: [{ allowed: true }] }),
+      () => Response.json({ answers: [{ allowed: [true, true] }] }),
+      () => Response.json({ answers: [{ allowed: [] }] }),
+      () => Response.json({ answers: [{ allowed: [true] }, { allowed: [true] }] }),
+      () => Response.json({ answers: [null] }),
+      () => Response.json({ answers: [true] }),
+      () => Response.json({ allowed: [true], session: true }),
       () => Response.json({}),
       () => Response.json(null),
       () => Response.json(true),
       () => new Response("true"),
       () => new Response(null, { status: 204 }),
-      () => Response.json({ allowed: [true], session: true }, { status: 500 }),
-      () => Response.json({ allowed: [true], session: true }, { status: 404 }),
+      () => Response.json({ answers: [{ allowed: [true] }], session: true }, { status: 500 }),
+      () => Response.json({ answers: [{ allowed: [true] }], session: true }, { status: 404 }),
       () => new Response("<h1>", { headers: { "Content-Type": "application/json" } }),
     ];
     for (const [i, one] of answers.entries()) {
@@ -102,7 +112,7 @@ describe("a question", () => {
   });
 
   test("why borgo dev's Go denied is shown in the overlay", async () => {
-    answer = (q) => Response.json({ allowed: q.resources.map(() => false), session: true, why: "the store is down" });
+    answer = () => Response.json({ answers: [{ allowed: [false], why: "the store is down" }], session: true });
     await first(scope(), "a");
     expect(failed).toEqual(['permission "a" was denied, not decided: the store is down']);
   });
@@ -117,26 +127,85 @@ describe("a question", () => {
 
   test("is remembered for one GET, by action and ids, and never past a change", async () => {
     const one = scope({ cookie: "borgo_session=old" });
-    await Promise.all([one.ask("a", [undefined]), one.ask("a", [undefined]), one.ask("a", [1]), one.ask("a", ["1"]), one.ask("a", [2]), one.ask("a", [1, 2])]);
-    expect(asked.map((q) => q.resources)).toEqual([[""], ["1"], ["2"], ["1", "2"]]);
+    await one.ask("a", [undefined]);
+    await one.ask("a", [undefined]);
+    await one.ask("a", [1]);
+    await one.ask("a", ["1"]);
+    await one.ask("a", [1, 2]);
+    expect(asked.map((q) => q.resources)).toEqual([[""], ["1"], ["1", "2"]]);
     await scope().ask("a", [1]);
-    expect(asked).toHaveLength(5);
-    one.changed();
+    expect(asked).toHaveLength(4);
+    const over = one.sending();
     answer = no;
+    // sent, and nothing has answered: it may have been carried out
     expect(await first(one, "a", 1)).toBe(false);
-    expect(asked[5]).toEqual({ action: "a", resources: ["1"], changes: 1 });
+    expect(asked[4]).toEqual({ action: "a", resources: ["1"], changes: 1, moving: true });
+    over();
+    over();
+    await one.ask("a", [1]);
+    expect(asked[5]).toEqual({ action: "a", resources: ["1"], changes: 2 });
     one.changed(["borgo_session=new; Path=/"]);
     await one.ask("a", [1]);
-    expect(asked[6]).toEqual({ action: "a", resources: ["1"], changes: 2, cookies: "borgo_session=old; borgo_session=new" });
+    expect(asked[6]).toEqual({ action: "a", resources: ["1"], changes: 3, cookies: ["borgo_session=old; borgo_session=new"] });
   });
 
   test("of a request that may change something is asked every time", async () => {
     const post = scope({ method: "POST" });
     await post.ask("a", [1]);
     await post.ask("a", [1]);
-    post.exported();
+    post.exported()();
     await post.ask("a", [1]);
-    expect(asked.map((q) => q.changes)).toEqual([0, 0, 1]);
+    scope().exported()();
+    expect(asked.map((q) => q.changes)).toEqual([0, 0, 2]);
+  });
+
+  test("goes with the others of its turn, each answered as if alone", async () => {
+    answer = (turn) => each(turn, (id, action) => (action === "a" ? id !== "2" : id === ""));
+    const one = scope();
+    const got = await Promise.all([one.ask("a", [1]), one.ask("a", ["2"]), one.ask("b", [undefined]), one.ask("a", [undefined]), one.ask("a", [3, 2, 3]), one.ask("b", [9])]);
+    expect(got.map((a) => a.allowed)).toEqual([[true], [false], [true], [true], [true, false, true], [false]]);
+    expect(turns).toEqual([
+      {
+        questions: [
+          { action: "a", resources: ["1", "2", "3"] },
+          { action: "b", resources: [""] },
+          // Go refuses a question about no id whole, so it goes alone
+          { action: "a", resources: [""] },
+          { action: "b", resources: ["9"] },
+        ],
+        changes: 0,
+      },
+    ]);
+  });
+
+  test("a thousand of them are a call, and no more than four wait at a time", async () => {
+    const one = scope();
+    await Promise.all(Array.from({ length: 1000 }, (_, i) => one.ask("a", [i])));
+    expect(turns).toHaveLength(1);
+    // and one that takes a few steps to come to its question is of the turn
+    const slower = async (id: number) => {
+      for (let i = 0; i < 20; i++) await null;
+      return one.ask("a", [id]);
+    };
+    await Promise.all([one.ask("a", [1000]), slower(1001), slower(1002)]);
+    expect(turns).toHaveLength(2);
+    turns.length = 0;
+    let open = 0;
+    let most = 0;
+    answer = async (turn) => {
+      most = Math.max(most, ++open);
+      await Bun.sleep(5);
+      open--;
+      return yes(turn);
+    };
+    const many = scope();
+    const got = await Promise.all(
+      Array.from({ length: 200 }, async (_, i) => {
+        await Bun.sleep(i % 40);
+        return first(many, "b", i);
+      }),
+    );
+    expect([got.every((may) => may === true), most <= 4, turns.length < 41]).toEqual([true, true, true]);
   });
 
   test("ends with the visitor, and nothing is said of it", async () => {
@@ -214,16 +283,16 @@ describe("can, denied and requires", () => {
     answer = no;
     const res = (await within({}, () => refuse("a")))!;
     expect([res.status, res.headers.get("cache-control"), await res.text()]).toEqual([403, "private, no-store", "forbidden"]);
-    answer = (q) => no(q, false);
+    answer = (turn) => no(turn, false);
     expect((await within({}, () => refuse("a")))!.status).toBe(401);
   });
 
   test("canEach is one question, and an answer for each", async () => {
-    answer = (q) => Response.json({ allowed: q.resources.map((id) => id !== "2"), session: true });
-    const each = canEach as (action: string, ids: Array<string | number>) => Promise<boolean[]>;
-    expect(await within({}, () => each("a", [1, 2, "3"]))).toEqual([true, false, true]);
+    answer = (turn) => each(turn, (id) => id !== "2");
+    const list = canEach as (action: string, ids: Array<string | number>) => Promise<boolean[]>;
+    expect(await within({}, () => list("a", [1, 2, "3"]))).toEqual([true, false, true]);
     expect(asked).toEqual([{ action: "a", resources: ["1", "2", "3"], changes: 0 }]);
-    expect(await within({}, () => each("a", []))).toEqual([]);
+    expect(await within({}, () => list("a", []))).toEqual([]);
     expect(asked).toHaveLength(1);
   });
 

@@ -1,6 +1,7 @@
 package borgo
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -220,10 +221,11 @@ func (t *permissionTable) ask(ctx context.Context, m *permissionMark, who func(c
 	}
 	// before anything that can fail: an answer is private for having asked,
 	// whatever it was told
-	limit := 0
+	var limits permissionLimit
 	if t != nil {
-		limit = permissionMax()
+		limits = readPermissionEnv()
 	}
+	limit := limits.max
 	questions := len(resources)
 	if t != nil && t.each != nil && questions > 1 {
 		questions = 1
@@ -249,33 +251,36 @@ func (t *permissionTable) ask(ctx context.Context, m *permissionMark, who func(c
 			return refuse(errResource)
 		}
 	}
-	said, err := withinDeadline(ctx, permissionTimeout(), func(ctx context.Context) (askedAbout, error) {
+	within, done, err := m.begin(ctx, limits)
+	if err != nil {
+		return refuse(err)
+	}
+	defer done()
+	if len(resources) > 1 && t.each == nil {
+		return t.askOneByOne(within, m, who, action, resources)
+	}
+	said, err := within.run(func(ctx context.Context) (askedAbout, error) {
 		subject, err := who(ctx)
-		if err != nil {
-			return askedAbout{who: subject}, err
-		}
 		out := askedAbout{allowed: make([]bool, len(resources)), who: subject}
-		if t.each != nil && len(resources) > 1 {
-			allowed, err := t.each(ctx, subject, action, append([]string(nil), resources...))
+		if err != nil {
+			return out, err
+		}
+		release, err := m.decisionSlot(ctx)
+		if err != nil {
+			return out, err
+		}
+		defer release()
+		if len(resources) > 1 {
+			allowed, err := t.many(ctx, subject, action, resources)
 			if err != nil {
-				return askedAbout{who: subject}, err
-			}
-			if len(allowed) != len(resources) {
-				return askedAbout{who: subject}, fmt.Errorf("the decision answered %d of %d resources", len(allowed), len(resources))
+				return out, err
 			}
 			copy(out.allowed, allowed)
-			return out, nil
+		} else if out.allowed[0], err = t.one(ctx, subject, action, resources[0]); err != nil {
+			return out, err
 		}
-		for i, resource := range resources {
-			if ctx.Err() != nil {
-				return askedAbout{who: subject}, ctx.Err()
-			}
-			allowed, err := t.one(ctx, subject, action, resource)
-			if err != nil {
-				out.failed = err
-				continue
-			}
-			out.allowed[i] = allowed
+		if t.each != nil && action.on && permissionDev() {
+			t.compareForms(ctx, subject, action, resources, out.allowed)
 		}
 		return out, nil
 	})
@@ -284,6 +289,90 @@ func (t *permissionTable) ask(ctx context.Context, m *permissionMark, who func(c
 		return refuse(err)
 	}
 	return said
+}
+
+// askOneByOne is a list in an app that decides one at a time: a few at once,
+// each with a deadline of its own, so one that hangs is a no about itself
+func (t *permissionTable) askOneByOne(within decisionTime, m *permissionMark, who func(context.Context) (Subject, error), action Action, resources []string) askedAbout {
+	out, err := within.run(func(ctx context.Context) (askedAbout, error) {
+		subject, err := who(ctx)
+		return askedAbout{who: subject}, err
+	})
+	out.allowed = make([]bool, len(resources))
+	if err != nil {
+		out.failed = err
+		return out
+	}
+	failed := make([]error, len(resources))
+	var all sync.WaitGroup
+	var next atomic.Int64
+	for range min(len(resources), decisionsAtOnce) {
+		all.Go(func() {
+			for i := int(next.Add(1)) - 1; i < len(resources); i = int(next.Add(1)) - 1 {
+				said, err := within.run(func(ctx context.Context) (askedAbout, error) {
+					release, err := m.decisionSlot(ctx)
+					if err != nil {
+						return askedAbout{}, err
+					}
+					defer release()
+					allowed, err := t.one(ctx, out.who, action, resources[i])
+					return askedAbout{allowed: []bool{allowed}}, err
+				})
+				failed[i] = err
+				out.allowed[i] = err == nil && said.allowed[0]
+			}
+		})
+	}
+	all.Wait()
+	for _, err := range failed {
+		if err != nil {
+			out.failed = err
+			break
+		}
+	}
+	return out
+}
+
+// many is the app's function for a list
+func (t *permissionTable) many(ctx context.Context, who Subject, action Action, resources []string) ([]bool, error) {
+	allowed, err := t.each(ctx, who, action, append([]string(nil), resources...))
+	if err == nil && len(allowed) != len(resources) {
+		err = fmt.Errorf("the decision answered %d of %d resources", len(allowed), len(resources))
+	}
+	return allowed, err
+}
+
+// compareForms is borgo dev's alone: an app that wrote //borgo:permit-each has
+// written its rules twice, and which of the two is asked depends on how many
+// things a question is about. A few are asked of both.
+func (t *permissionTable) compareForms(ctx context.Context, who Subject, action Action, resources []string, answered []bool) {
+	resources = resources[:min(len(resources), 5)]
+	differ := func(i int, one, each string) {
+		key := "forms of " + action.name
+		if _, said := hiddenValues.LoadOrStore(key, true); !said {
+			log.Printf("borgo: permission %s on %s: the function under //borgo:permit says %s and the one under //borgo:permit-each says %s, for the same visitor. A question about one thing is asked of the first and a list of the second: they have to agree", action.name, strconv.Quote(logText(resources[i], 100)), one, each)
+		}
+	}
+	word := func(allowed bool, err error) string {
+		if err != nil {
+			return "neither (" + logText(err.Error(), 200) + ")"
+		}
+		return map[bool]string{true: "yes", false: "no"}[allowed]
+	}
+	defer func() { recover() }()
+	if len(answered) == 1 {
+		allowed, err := t.many(ctx, who, action, resources)
+		if err != nil || allowed[0] != answered[0] {
+			differ(0, word(answered[0], nil), word(err == nil && allowed[0], err))
+		}
+		return
+	}
+	for i, resource := range resources {
+		if allowed, err := t.one(ctx, who, action, resource); err != nil || allowed != answered[i] {
+			differ(i, word(allowed, err), word(answered[i], nil))
+			return
+		}
+	}
 }
 
 // one is the app's function, whose panic is a no about this resource
@@ -302,15 +391,34 @@ func decisionPanicked(p any) error {
 	return fmt.Errorf("the decision panicked: %v", p)
 }
 
-// withinDeadline runs f with a context that ends with the visitor and after
-// the deadline, and does not wait longer for one that does not listen to it.
-func withinDeadline(parent context.Context, limit time.Duration, f func(context.Context) (askedAbout, error)) (askedAbout, error) {
-	var ctx context.Context = &decisionContext{parent}
-	stop := context.CancelFunc(func() {})
-	if limit > 0 {
-		ctx, stop = context.WithTimeout(ctx, limit)
+// decisionTime is what one question may take: its own limit, and what is left
+// of the request's
+type decisionTime struct {
+	// the visitor's, who may leave
+	visitor context.Context
+	limits  permissionLimit
+	// when the whole request has asked for long enough; zero for a stream
+	until time.Time
+	route string
+}
+
+// run runs f with a context that ends with the visitor and after the
+// deadline, and does not wait longer for one that does not listen to it.
+func (d decisionTime) run(f func(context.Context) (askedAbout, error)) (askedAbout, error) {
+	var ctx context.Context = &decisionContext{d.visitor, d.route}
+	over := fmt.Errorf("no decision within %s (%s)", d.limits.each, permissionTimeoutEnv)
+	var until time.Time
+	if d.limits.each > 0 {
+		until = time.Now().Add(d.limits.each)
 	}
-	defer stop()
+	if !d.until.IsZero() && (until.IsZero() || d.until.Before(until)) {
+		until, over = d.until, errBudget(d.limits.whole)
+	}
+	if !until.IsZero() {
+		var stop context.CancelFunc
+		ctx, stop = context.WithDeadline(ctx, until)
+		defer stop()
+	}
 	type outcome struct {
 		said askedAbout
 		err  error
@@ -328,22 +436,44 @@ func withinDeadline(parent context.Context, limit time.Duration, f func(context.
 	}()
 	select {
 	case out := <-done:
+		// one that heard its context end says so in its own words
+		if out.err != nil && ctx.Err() != nil {
+			if d.visitor.Err() != nil {
+				out.err = errVisitorLeft
+			} else {
+				out.err = fmt.Errorf("%w: %w", over, out.err)
+			}
+		}
 		return out.said, out.err
 	case <-ctx.Done():
-		if err := parent.Err(); err != nil {
+		if d.visitor.Err() != nil {
 			return askedAbout{}, errVisitorLeft
 		}
-		return askedAbout{}, fmt.Errorf("no decision within %s (%s)", limit, permissionTimeoutEnv)
+		return askedAbout{}, over
 	}
+}
+
+func errBudget(whole time.Duration) error {
+	return fmt.Errorf("the decisions of this request have taken %s together (%s): ask about a list with CanEach or canEach, and see what makes a decision slow", whole, permissionBudgetEnv)
 }
 
 const (
 	permissionTimeoutEnv     = "BORGO_PERMISSION_TIMEOUT"
+	permissionBudgetEnv      = "BORGO_PERMISSION_BUDGET"
 	permissionMaxEnv         = "BORGO_PERMISSION_MAX"
 	defaultPermissionTimeout = 5 * time.Second
+	// what the decisions of one request may take together
+	defaultPermissionBudget = 10 * time.Second
 	// decisions in one request, a page's and its api calls' together
 	defaultPermissionMax = 1000
+	// how many decisions of one request are being taken at a time
+	decisionsAtOnce = 16
 )
+
+type permissionLimit struct {
+	each, whole time.Duration
+	max         int
+}
 
 var (
 	errVisitorLeft = errors.New("the visitor left before the decision")
@@ -351,33 +481,35 @@ var (
 )
 
 // permissionEnv is read at boot, where a value that is none is refused
-func permissionEnv() (time.Duration, int, error) {
-	limit, err := envDuration(permissionTimeoutEnv, defaultPermissionTimeout)
-	if err != nil {
-		return limit, defaultPermissionMax, err
+func permissionEnv() (permissionLimit, error) {
+	limits := permissionLimit{max: defaultPermissionMax}
+	var err, budget error
+	limits.each, err = envDuration(permissionTimeoutEnv, defaultPermissionTimeout)
+	limits.whole, budget = envDuration(permissionBudgetEnv, defaultPermissionBudget)
+	if err = errors.Join(err, budget); err != nil {
+		return limits, err
 	}
-	max := defaultPermissionMax
 	if v := os.Getenv(permissionMaxEnv); v != "" {
 		n, err := strconv.Atoi(v)
 		if err != nil || n < 0 || strings.Trim(v, "0123456789") != "" {
-			return limit, max, fmt.Errorf("borgo: %s: invalid value %q (want how many decisions one request may ask for; 0 is no ceiling, unset is %d)", permissionMaxEnv, v, defaultPermissionMax)
+			return limits, fmt.Errorf("borgo: %s: invalid value %q (want how many decisions one request may ask for; 0 is no ceiling, unset is %d)", permissionMaxEnv, v, defaultPermissionMax)
 		}
-		max = n
+		limits.max = n
 	}
-	return limit, max, nil
+	return limits, nil
 }
 
-var readPermissionEnv = sync.OnceValues(func() (time.Duration, int) {
-	limit, max, _ := permissionEnv()
-	return limit, max
+var readPermissionEnv = sync.OnceValue(func() permissionLimit {
+	limits, _ := permissionEnv()
+	return limits
 })
-
-func permissionTimeout() time.Duration { limit, _ := readPermissionEnv(); return limit }
-func permissionMax() int               { _, max := readPermissionEnv(); return max }
 
 // decisionContext is the request's, without its values: only its end and its
 // deadline, and borgo's own trace.
-type decisionContext struct{ parent context.Context }
+type decisionContext struct {
+	parent context.Context
+	route  string
+}
 
 func (c *decisionContext) Deadline() (time.Time, bool) { return c.parent.Deadline() }
 func (c *decisionContext) Done() <-chan struct{}       { return c.parent.Done() }
@@ -387,18 +519,29 @@ func (c *decisionContext) Value(key any) any {
 	if _, trace := key.(traceKey); trace {
 		return c.parent.Value(key)
 	}
-	// package context asks for its own, by the address of an int
-	if _, own := key.(*int); !own && permissionDev() && c.parent.Value(key) != nil {
+	// package context asks for its own, by the address of an int. The rest is
+	// said in production too: a decision that refuses by a value it is not
+	// given lets everybody in, and answers no question differently for it
+	if _, own := key.(*int); !own && c.parent.Value(key) != nil {
 		kind := fmt.Sprintf("%T", key)
-		if _, said := hiddenValues.LoadOrStore(kind, true); !said {
-			log.Printf("borgo: the permission decision read the value of %s from its context, which the request has and a decision is not given: it would be there at some doors and not at others. Put it in the session, or load it in the decision", logText(kind, 100))
+		if _, said := hiddenValues.Load(kind + c.route); !said && hiddenCount.Load() < 1000 {
+			if _, said := hiddenValues.LoadOrStore(kind+c.route, true); !said {
+				hiddenCount.Add(1)
+				at := ""
+				if c.route != "" {
+					at = " (" + logText(c.route, logPathMax) + ")"
+				}
+				log.Printf("borgo: the permission decision read the value of %s from its context, which the request has and a decision is not given%s: it would be there at some doors and not at others, and a rule that refuses by it refuses nobody. Put it in the session, or load it in the decision", logText(kind, 100), at)
+			}
 		}
 	}
 	return nil
 }
 
 var (
+	// what was said once: a kind of value on a route, and no more than 1000
 	hiddenValues  sync.Map
+	hiddenCount   atomic.Int64
 	permissionDev = sync.OnceValue(func() bool { dev, _ := strconv.ParseBool(os.Getenv("BORGO_DEV")); return dev })
 )
 
@@ -515,6 +658,11 @@ func CanEach(r *http.Request, action Action, resources []string) []bool {
 }
 
 func askOf(r *http.Request, action Action, resources []string) askedAbout {
+	if m := markOf(r.Context()); m != nil && r.Pattern != "" {
+		m.mu.Lock()
+		m.route = r.Pattern
+		m.mu.Unlock()
+	}
 	return permissions.Load().ask(r.Context(), markOf(r.Context()), func(context.Context) (Subject, error) { return subjectOf(r), nil }, action, resources)
 }
 
@@ -576,6 +724,91 @@ type permissionMark struct {
 	internal bool
 	page     *pageRequest
 	label    string
+	// the pattern of the route that asks
+	route string
+	// how long decisions have been taken for, and since when some are now
+	spent time.Duration
+	busy  int
+	since time.Time
+	slots chan struct{}
+}
+
+// root is the mark that counts: the page's, for what is part of one
+func (m *permissionMark) root() *permissionMark {
+	for m != nil && m.page != nil {
+		m = m.page.mark
+	}
+	return m
+}
+
+// begin is the start of a question: what time it has. Questions asked at once
+// spend the request's time once.
+func (m *permissionMark) begin(ctx context.Context, limits permissionLimit) (decisionTime, func(), error) {
+	d := decisionTime{visitor: ctx, limits: limits, route: m.routeOf(ctx)}
+	m = m.root()
+	if m == nil {
+		return d, func() {}, nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	now := time.Now()
+	spent := m.spent
+	if m.busy > 0 {
+		spent += now.Sub(m.since)
+	}
+	// a stream asks for as long as it is open
+	if limits.whole > 0 && !m.open {
+		if spent >= limits.whole {
+			return d, nil, errBudget(limits.whole)
+		}
+		d.until = now.Add(limits.whole - spent)
+	}
+	if m.busy++; m.busy == 1 {
+		m.since = now
+	}
+	return d, func() {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		if m.busy--; m.busy == 0 {
+			m.spent += time.Since(m.since)
+		}
+	}, nil
+}
+
+// decisionSlot waits until this request has fewer than decisionsAtOnce
+// decisions being taken. One that outlived its deadline still holds its own.
+func (m *permissionMark) decisionSlot(ctx context.Context) (func(), error) {
+	if m = m.root(); m == nil {
+		return func() {}, nil
+	}
+	m.mu.Lock()
+	if m.slots == nil {
+		m.slots = make(chan struct{}, decisionsAtOnce)
+	}
+	slots := m.slots
+	m.mu.Unlock()
+	select {
+	case slots <- struct{}{}:
+		return func() { <-slots }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+// routeOf is the pattern of the route that asks, "" where none is known
+func (m *permissionMark) routeOf(ctx context.Context) string {
+	if m != nil {
+		m.mu.Lock()
+		route := m.route
+		m.mu.Unlock()
+		if route != "" {
+			return route
+		}
+	}
+	if l, _ := ctx.Value(routeLabelKey{}).(*routeLabel); l != nil {
+		return l.pattern
+	}
+	return ""
 }
 
 // ask marks the answer as one that asked: private from here on. The error is
@@ -622,11 +855,11 @@ func (m *permissionMark) settle(r *http.Request, h http.Header) {
 	}
 }
 
-// opened is the connection taken over: no answer of http's is left to keep
+// opened is the connection taken over, which is refused once an answer has left
 func (m *permissionMark) opened() {
 	if m != nil {
 		m.mu.Lock()
-		m.open, m.left = true, false
+		m.open = true
 		m.mu.Unlock()
 	}
 }
@@ -712,9 +945,21 @@ func letsCachesKeep(method string, h http.Header) bool {
 			return false
 		}
 	}
-	// an event stream has no end to be kept at
+	// an event stream has no end to be kept at, unless it says for how long
 	if isEventStream(h.Get("Content-Type")) {
-		return strings.Contains(said, "public") || strings.Contains(said, "s-maxage")
+		for _, directive := range splitDirectives(said) {
+			name, value, _ := strings.Cut(strings.TrimSpace(directive), "=")
+			switch strings.TrimSpace(name) {
+			case "public", "s-maxage":
+				return true
+			case "max-age":
+				if strings.Trim(value, " \"0") != "" {
+					return true
+				}
+			}
+		}
+		expires := h.Get("Expires")
+		return expires != "" && expires != "0" && expires != "-1"
 	}
 	return said != "" || method == http.MethodGet || method == http.MethodHead
 }
@@ -736,9 +981,39 @@ type pageRequest struct {
 	replay http.Handler
 	covers bool
 
+	// the api calls of the page that may change who asks, counted as they come
+	// in, and how many are not done: until they are, nothing is remembered
+	calls, flying atomic.Int64
+	// strayCalls as the page opened
+	strays int64
+
 	mu sync.Mutex
-	// who asks after so many changes, once asked
-	since map[int]*subjectReplay
+	// who asks since each change, once asked
+	since map[pageMoment]*subjectReplay
+}
+
+// pageMoment is how much has been sent so far that may have changed who asks
+type pageMoment struct {
+	// as the render service counts: what it sent, what has answered, and the
+	// cookies it was given
+	changes int
+	// as this side does. An api call that names no page - the app's own fetch -
+	// may be any page's
+	calls, strays int64
+}
+
+// calls to the internal listener that may change something and name no page
+var strayCalls, straysFlying atomic.Int64
+
+// called counts one call of a page's, or of nobody's, that is no GET
+func (p *pageRequest) called() (done func()) {
+	calls, flying := &strayCalls, &straysFlying
+	if p != nil {
+		calls, flying = &p.calls, &p.flying
+	}
+	flying.Add(1)
+	calls.Add(1)
+	return func() { flying.Add(-1) }
 }
 
 type subjectReplay struct {
@@ -775,7 +1050,7 @@ func openPage(r *http.Request) (*http.Request, func()) {
 	if page == nil {
 		return r, func() {}
 	}
-	page.current = r
+	page.current, page.strays = r, strayCalls.Load()
 	var b [16]byte
 	rand.Read(b[:])
 	name := hex.EncodeToString(b[:])
@@ -799,38 +1074,112 @@ var captureSubject = http.HandlerFunc(func(w http.ResponseWriter, r *http.Reques
 	}
 })
 
-// subject is who the page is asked about. While nothing has changed, whoever
-// the request is. After an api call that may have changed it - it wrote a
-// cookie, or was no GET - whoever a new request for this address would be,
-// with the cookies as they are now: read by the app's own middleware and
-// CheckSession, never here and never from before. The middleware runs again
-// for that, once for each change.
-func (p *pageRequest) subject(ctx context.Context, changes int, cookies *string) (Subject, error) {
-	safe := p.fresh.Method == http.MethodGet || p.fresh.Method == http.MethodHead
-	if changes == 0 && (safe || p.covers) {
+// IsReplay is whether r is no visitor's request but borgo asking the app's
+// middleware who a page is about now. After an api call that may have changed
+// it, api/middleware.go runs again on the page's request, with the cookies as
+// they are now and no body; nothing it answers is sent. A middleware that
+// does something besides deciding who asks - it rotates a token, counts,
+// writes an audit line - skips that for a replay:
+//
+//	if !borgo.IsReplay(r) {
+//		audit(r)
+//	}
+//
+// No client can make a request that is one. Limit and LimitWith count none.
+func IsReplay(r *http.Request) bool {
+	out, _ := r.Context().Value(capturedSubjectKey{}).(*subjectReplay)
+	return out != nil
+}
+
+func safeMethod(method string) bool {
+	return method == http.MethodGet || method == http.MethodHead || method == http.MethodOptions
+}
+
+// as many jars as are asked about one by one
+const maxJars = 8
+
+// subject is who the page is asked about. While nothing was sent that may
+// have changed it, whoever the request is. After that - an api call that is
+// no GET, or one that wrote a cookie - whoever this request would be if it
+// were made again with the cookies as they are now: read by the app's own
+// middleware and CheckSession, never here and never from before. The
+// middleware runs again for that, once for each change; while a call is still
+// being answered, for each question.
+//
+// jars is what the browser would send now. Where only the browser knows -
+// a cookie written over one it sent, whose path and domain nobody told us -
+// it is every answer there is, and unless all of them are the same person
+// nobody is asked about. nil is the cookies the request came with.
+func (p *pageRequest) subject(ctx context.Context, changes int, moving bool, jars []string) (Subject, error) {
+	at := pageMoment{changes, p.calls.Load(), strayCalls.Load() - p.strays}
+	if at == (pageMoment{}) && (safeMethod(p.fresh.Method) || p.covers) {
 		return subjectOf(p.current), nil
 	}
-	if !p.covers {
-		// nothing of the app's runs: as fresh as the question
-		out := &subjectReplay{}
-		captureSubject(unheardWriter{http.Header{}}, p.again(ctx, cookies, out))
+	if jars != nil && (len(jars) == 0 || len(jars) > maxJars) {
+		return Subject{}, errTooManyJars
+	}
+	resolve := func(out *subjectReplay) {
+		if jars == nil {
+			out.who, out.err = p.whoWith(ctx, nil)
+			return
+		}
+		for i := range jars {
+			who, err := p.whoWith(ctx, &jars[i])
+			if err == nil && i > 0 && !out.who.same(who) {
+				err = errWhichCookie
+			}
+			if err != nil {
+				out.who, out.err = Subject{}, err
+				return
+			}
+			out.who, out.err = who, nil
+		}
+	}
+	// nothing of the app's runs, or what may change it is still running: as
+	// fresh as the question
+	if !p.covers || moving || p.flying.Load() > 0 || straysFlying.Load() > 0 {
+		var out subjectReplay
+		resolve(&out)
 		return out.who, out.err
 	}
 	p.mu.Lock()
-	out := p.since[changes]
+	out := p.since[at]
 	if out == nil {
 		if p.since == nil {
-			p.since = map[int]*subjectReplay{}
+			p.since = map[pageMoment]*subjectReplay{}
 		}
-		out = &subjectReplay{err: errors.New("the session changed, and api/middleware.go did not let a new request for this page through: nobody is asked about")}
-		p.since[changes] = out
+		out = &subjectReplay{err: errNobodyLetIn}
+		p.since[at] = out
 	}
 	p.mu.Unlock()
-	out.once.Do(func() { p.replay.ServeHTTP(unheardWriter{http.Header{}}, p.again(ctx, cookies, out)) })
+	out.once.Do(func() { resolve(out) })
 	return out.who, out.err
 }
 
-// again is the page's address asked for anew
+var (
+	errNobodyLetIn = errors.New("the session may have changed, and api/middleware.go did not let the page's request through again: nobody is asked about")
+	errWhichCookie = errors.New("a cookie was written under a name the browser had sent one of, and only the browser knows whether it is the same cookie: who asks depends on it. Name it with the prefix __Host-, or keep who is signed in with borgo.SetSession")
+	errTooManyJars = errors.New("so many cookies were written under names the browser had sent that nobody can tell what it holds now: answer this request, and ask in the next")
+)
+
+func (s Subject) same(as Subject) bool {
+	return s.ok == as.ok && s.site == as.site && s.host == as.host && bytes.Equal(s.data, as.data)
+}
+
+// whoWith is who the page's request is, made again with these cookies
+func (p *pageRequest) whoWith(ctx context.Context, cookies *string) (Subject, error) {
+	out := &subjectReplay{err: errNobodyLetIn}
+	next := p.replay
+	if !p.covers {
+		next = captureSubject
+	}
+	next.ServeHTTP(unheardWriter{http.Header{}}, p.again(ctx, cookies, out))
+	return out.who, out.err
+}
+
+// again is the page's request made again: its method and its headers, so a
+// middleware that goes by them says what it said, and no body, which has been
+// read
 func (p *pageRequest) again(ctx context.Context, cookies *string, out *subjectReplay) *http.Request {
 	values := context.WithValue(p.fresh.Context(), capturedSubjectKey{}, out)
 	// a request of its own: what it answers is not the page's answer
@@ -838,10 +1187,7 @@ func (p *pageRequest) again(ctx context.Context, cookies *string, out *subjectRe
 	// the answer CheckSession gave this request is about before the change
 	values = context.WithValue(values, sessionOnceKey{}, &sessionOnce{})
 	r := p.fresh.Clone(&endsWith{values, ctx})
-	r.Method, r.Body, r.ContentLength, r.TransferEncoding = http.MethodGet, http.NoBody, 0, nil
-	for _, name := range []string{"Content-Type", "Content-Length", "X-Borgo-Action"} {
-		r.Header.Del(name)
-	}
+	r.Body, r.ContentLength, r.TransferEncoding = http.NoBody, 0, nil
 	if cookies != nil {
 		r.Header.Del("Cookie")
 		if *cookies != "" {
@@ -879,21 +1225,35 @@ const (
 	maxPermitBody       = 1 << 20
 )
 
+var errPageEnded = errors.New("the request it was asked in has ended, or never came through the front: ask while the page is rendered, not from work that outlives it")
+
 type permitQuestion struct {
 	Action    string   `json:"action"`
 	Resources []string `json:"resources"`
-	// how many of the page's api calls so far may have changed who asks
+}
+
+// permitQuestions is what was asked in one turn of the render service
+type permitQuestions struct {
+	Questions []permitQuestion `json:"questions"`
+	// how much the page has sent and heard so far that may change who asks
 	Changes int `json:"changes"`
-	// the Cookie header as those calls left it; absent when none wrote one
-	Cookies *string `json:"cookies"`
+	// something of that is still on its way
+	Moving bool `json:"moving"`
+	// the Cookie header the browser would send now, or each one it may be;
+	// absent when no api call wrote a cookie
+	Cookies []string `json:"cookies"`
 }
 
 type permitAnswer struct {
 	Allowed []bool `json:"allowed"`
-	// whether anybody is signed in: a denial is a 401 or a 403
-	Session bool `json:"session"`
 	// borgo dev alone: why nothing was decided, for the overlay
 	Why string `json:"why,omitempty"`
+}
+
+type permitAnswers struct {
+	Answers []permitAnswer `json:"answers"`
+	// whether anybody is signed in: a denial is a 401 or a 403
+	Session bool `json:"session"`
 }
 
 // withPermissions answers the render service's questions on the internal
@@ -912,6 +1272,10 @@ func withPermissions(next http.Handler) http.Handler {
 		}
 		r.Header.Del(pageHeader)
 		if r.URL.Path != permitPath {
+			// an export is counted by the render service, which knows the page
+			if !safeMethod(r.Method) && !strings.HasPrefix(r.URL.Path, exportPrefix) {
+				defer page.called()()
+			}
 			r, _ = withMark(r, &permissionMark{internal: true, page: page, label: markLabel(r)})
 			next.ServeHTTP(w, r)
 			return
@@ -926,38 +1290,69 @@ func withPermissions(next http.Handler) http.Handler {
 		if page != nil {
 			page.mark.ask(0, 0)
 		}
-		var q permitQuestion
-		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxPermitBody)).Decode(&q); err != nil || len(q.Resources) == 0 {
+		var q permitQuestions
+		err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxPermitBody)).Decode(&q)
+		about := len(q.Questions) > 0
+		for _, one := range q.Questions {
+			about = about && len(one.Resources) > 0
+		}
+		if err != nil || !about {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "the question is not json, or is about nothing"})
 			return
 		}
-		var said askedAbout
-		var mark *permissionMark
+		writeJSON(w, http.StatusOK, table.answer(page, q))
+	})
+}
+
+// answer is every question of one turn, about one person: who asks is found
+// once for all of them
+func (t *permissionTable) answer(page *pageRequest, q permitQuestions) permitAnswers {
+	out := permitAnswers{Answers: make([]permitAnswer, len(q.Questions))}
+	said := make([]askedAbout, len(q.Questions))
+	var mark *permissionMark
+	if page != nil {
+		mark = page.mark
+	}
+	var once sync.Once
+	var subject Subject
+	var unknown error
+	who := func(ctx context.Context) (Subject, error) {
+		once.Do(func() {
+			unknown = errNobodyLetIn
+			subject, unknown = page.subject(ctx, q.Changes, q.Moving, q.Cookies)
+		})
+		return subject, unknown
+	}
+	var all sync.WaitGroup
+	for i, one := range q.Questions {
 		if page == nil {
-			said = askedAbout{allowed: make([]bool, len(q.Resources)), failed: errors.New("the request it was asked in has ended, or never came through the front: ask while the page is rendered, not from work that outlives it")}
-		} else {
-			mark = page.mark
+			said[i] = askedAbout{allowed: make([]bool, len(one.Resources)), failed: errPageEnded}
+			continue
+		}
+		all.Go(func() {
 			// a name nobody declared is the zero Action, which ask refuses.
 			// The page's own context: it ends when its visitor leaves
-			said = table.ask(page.current.Context(), mark, func(ctx context.Context) (Subject, error) {
-				return page.subject(ctx, q.Changes, q.Cookies)
-			}, table.byName[q.Action], q.Resources)
-		}
-		answer := permitAnswer{Allowed: said.allowed, Session: said.who.ok}
+			said[i] = t.ask(page.current.Context(), mark, who, t.byName[one.Action], one.Resources)
+		})
+	}
+	all.Wait()
+	undecided := false
+	for i, one := range q.Questions {
+		undecided = undecided || said[i].failed != nil
+		out.Answers[i].Allowed = said[i].allowed
+		out.Session = out.Session || said[i].who.ok
 		// about no action, the render service only learns whether anybody is
 		// signed in: it has said itself what was wrong
-		if said.failed != nil && q.Action != "" {
-			noteDenied(mark, q.Action, q.Resources, said.failed)
-			if permissionDev() && !errors.Is(said.failed, errVisitorLeft) {
-				answer.Why = said.failed.Error()
+		if failed := said[i].failed; failed != nil && one.Action != "" {
+			noteDenied(mark, one.Action, one.Resources, failed)
+			if permissionDev() && !errors.Is(failed, errVisitorLeft) {
+				out.Answers[i].Why = failed.Error()
 			}
 		}
-		if said.failed != nil {
-			// refused before it was known who asks: 401 or 403 by the request
-			if page != nil && !said.who.ok && q.Changes == 0 {
-				answer.Session = subjectOf(page.current).ok
-			}
-		}
-		writeJSON(w, http.StatusOK, answer)
-	})
+	}
+	// refused before it was known who asks: 401 or 403 by the request
+	if undecided && page != nil && !out.Session && q.Changes == 0 {
+		out.Session = subjectOf(page.current).ok
+	}
+	return out
 }

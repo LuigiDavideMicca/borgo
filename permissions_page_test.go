@@ -37,22 +37,49 @@ func (p *playedRender) send(method, path, cookie, body string) *httptest.Respons
 	return w
 }
 
-func (p *playedRender) question(q permitQuestion) permitAnswer {
+// testQuestion is one question, alone in its turn
+type testQuestion struct {
+	Action    string
+	Resources []string
+	Changes   int
+	Cookies   *string
+}
+
+type testAnswer struct {
+	Allowed []bool
+	Session bool
+	Why     string
+}
+
+func (p *playedRender) questions(q permitQuestions) permitAnswers {
 	p.t.Helper()
 	raw, _ := json.Marshal(q)
 	w := p.send("POST", permitPath, "", string(raw))
-	var a permitAnswer
-	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &a) != nil || len(a.Allowed) != len(q.Resources) {
+	var a permitAnswers
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &a) != nil || len(a.Answers) != len(q.Questions) {
 		p.t.Errorf("the door answered %d %s", w.Code, w.Body)
-		return permitAnswer{Allowed: make([]bool, len(q.Resources))}
+		return permitAnswers{Answers: make([]permitAnswer, len(q.Questions))}
 	}
 	return a
 }
 
-// ask is one question about nothing in particular
-func (p *playedRender) ask(changes int, cookies *string) permitAnswer {
+func (p *playedRender) question(q testQuestion) testAnswer {
 	p.t.Helper()
-	return p.question(permitQuestion{Action: "things.list", Resources: []string{""}, Changes: changes, Cookies: cookies})
+	all := permitQuestions{Questions: []permitQuestion{{q.Action, q.Resources}}, Changes: q.Changes}
+	if q.Cookies != nil {
+		all.Cookies = []string{*q.Cookies}
+	}
+	said := p.questions(all)
+	if len(said.Answers[0].Allowed) != len(q.Resources) {
+		return testAnswer{Allowed: make([]bool, len(q.Resources))}
+	}
+	return testAnswer{said.Answers[0].Allowed, said.Session, said.Answers[0].Why}
+}
+
+// ask is one question about nothing in particular
+func (p *playedRender) ask(changes int, cookies *string) testAnswer {
+	p.t.Helper()
+	return p.question(testQuestion{Action: "things.list", Resources: []string{""}, Changes: changes, Cookies: cookies})
 }
 
 func newPages(t *testing.T, app *appMiddleware, api http.Handler, render func(*playedRender), with ...func(*frontOptions)) http.Handler {
@@ -99,7 +126,7 @@ func signedInAs(t *testing.T, user string) *http.Cookie {
 
 func permissionLimits(t *testing.T, limit time.Duration, max int) {
 	was := readPermissionEnv
-	readPermissionEnv = func() (time.Duration, int) { return limit, max }
+	readPermissionEnv = func() permissionLimit { return permissionLimit{each: limit, max: max} }
 	t.Cleanup(func() { readPermissionEnv = was })
 }
 
@@ -107,8 +134,8 @@ func TestAPageAsksAboutItsVisitor(t *testing.T) {
 	permitLog(t)
 	withPermission(t, thingsDecision, listThings, eraseThing)
 	ada, bob := signedInAs(t, "ada"), signedInAs(t, "bob")
-	var got permitAnswer
-	var q permitQuestion
+	var got testAnswer
+	var q testQuestion
 	h := newPages(t, nil, nil, func(p *playedRender) { got = p.question(q) })
 	for _, c := range []struct {
 		name            string
@@ -127,7 +154,7 @@ func TestAPageAsksAboutItsVisitor(t *testing.T) {
 		{"error", ada, "things.delete", "error", false, true},
 		{"panic", ada, "things.delete", "panic", false, true},
 	} {
-		q = permitQuestion{Action: c.action, Resources: []string{c.on}}
+		q = testQuestion{Action: c.action, Resources: []string{c.on}}
 		var who []*http.Cookie
 		if c.who != nil {
 			who = append(who, c.who)
@@ -192,7 +219,7 @@ func TestAfterAChangeTheAppSaysWhoAsks(t *testing.T) {
 			}, listThings)
 			revoked := false
 			withCheck(t, func(_ *http.Request, s SessionInfo) bool { return !revoked || !strings.Contains(string(s.Data), "eve") })
-			var got permitAnswer
+			var got testAnswer
 			h := newPages(t, lowered, nil, func(p *playedRender) {
 				revoked = true
 				got = p.ask(c.changes, c.cookies)
@@ -205,7 +232,7 @@ func TestAfterAChangeTheAppSaysWhoAsks(t *testing.T) {
 			if got.Allowed[0] != c.allowed || got.Session != c.signed {
 				t.Errorf("%+v, want allowed %v and session %v (logged %s)", got, c.allowed, c.signed, said)
 			}
-			if strings.Contains(c.name, "nobody new") && !strings.Contains(said.String(), "did not let a new request") {
+			if strings.Contains(c.name, "nobody new") && !strings.Contains(said.String(), "did not let the page's request") {
 				t.Errorf("a denial that was no decision, unsaid: %q", said)
 			}
 		})
@@ -329,7 +356,7 @@ func TestAPageThatAsksAsItStreams(t *testing.T) {
 	ada := signedInAs(t, "ada")
 	for cache, want := range map[string]bool{"public, s-maxage=60": false, "": false, "private, no-store": true} {
 		said.Reset()
-		var got permitAnswer
+		var got testAnswer
 		ready, done := make(chan bool), make(chan bool)
 		h := newPages(t, nil, nil, func(p *playedRender) {
 			if cache != "" {
@@ -477,7 +504,7 @@ func TestADecisionHasADeadlineAndACeiling(t *testing.T) {
 	var viaAPI string
 	h := newPages(t, nil, api, func(p *playedRender) {
 		p.send("GET", "/api/x", pair(ada), "")
-		got = p.question(permitQuestion{Action: "things.delete", Resources: []string{"1", "2", "3", "4"}}).Allowed
+		got = p.question(testQuestion{Action: "things.delete", Resources: []string{"1", "2", "3", "4"}}).Allowed
 		viaAPI = p.send("GET", "/api/x", pair(ada), "").Body.String()
 	})
 	visit(h, "GET", "/", ada)
@@ -496,7 +523,7 @@ func TestADecisionEndsWhenTheVisitorLeaves(t *testing.T) {
 		ended <- ctx.Err()
 		return true, nil
 	}, listThings)
-	answered := make(chan permitAnswer, 1)
+	answered := make(chan testAnswer, 1)
 	h := newPages(t, nil, nil, func(p *playedRender) { answered <- p.ask(0, nil) })
 	server := httptest.NewServer(h)
 	defer server.Close()
@@ -523,21 +550,22 @@ func TestADecisionEndsWhenTheVisitorLeaves(t *testing.T) {
 
 func TestAListIsOneQuestion(t *testing.T) {
 	said := permitLog(t)
-	one, each := 0, 0
+	var one atomic.Int32
+	each := 0
 	withPermission(t, func(ctx context.Context, who Subject, a Action, on string) (bool, error) {
-		one++
+		one.Add(1)
 		return thingsDecision(ctx, who, a, on)
 	}, eraseThing, listThings)
 	ids := []string{"1", "error", "3", "panic"}
-	if got := fmt.Sprint(CanEach(as("ada"), eraseThing, ids)); got != "[true false true false]" || one != 4 {
-		t.Errorf("one after the other: %s, %d decisions", got, one)
+	if got := fmt.Sprint(CanEach(as("ada"), eraseThing, ids)); got != "[true false true false]" || one.Load() != 4 {
+		t.Errorf("one after the other: %s, %d decisions", got, one.Load())
 	}
 	if !strings.Contains(said.String(), "on 4 things") {
 		t.Errorf("logged %q", said)
 	}
 	var answer func([]string) ([]bool, error)
 	HandlePermissionsEach(func(_ context.Context, _ Subject, _ Action, on []string) ([]bool, error) { each++; return answer(on) })
-	one = 0
+	one.Store(0)
 	for _, c := range []struct {
 		name   string
 		answer func([]string) ([]bool, error)
@@ -551,8 +579,8 @@ func TestAListIsOneQuestion(t *testing.T) {
 		{"its arguments are its own", func(on []string) ([]bool, error) { on[0] = "9"; return make([]bool, 4), nil }, "[false false false false]"},
 	} {
 		answer, each = c.answer, 0
-		if got := fmt.Sprint(CanEach(as("ada"), eraseThing, ids)); got != c.want || each != 1 || one != 0 {
-			t.Errorf("%s: %s, asked %d times and one by one %d", c.name, got, each, one)
+		if got := fmt.Sprint(CanEach(as("ada"), eraseThing, ids)); got != c.want || each != 1 || one.Load() != 0 {
+			t.Errorf("%s: %s, asked %d times and one by one %d", c.name, got, each, one.Load())
 		}
 	}
 	if ids[0] != "1" {
@@ -577,8 +605,8 @@ func TestNobodyWritesALineOfTheLog(t *testing.T) {
 	CanEach(as("ada"), eraseThing, []string{forged, "2"})
 	var h http.Handler
 	h = newPages(t, nil, nil, func(p *playedRender) {
-		p.question(permitQuestion{Action: "x\nborgo: forged", Resources: []string{forged}})
-		p.question(permitQuestion{Action: "x\x1b[31m", Resources: []string{""}})
+		p.question(testQuestion{Action: "x\nborgo: forged", Resources: []string{forged}})
+		p.question(testQuestion{Action: "x\x1b[31m", Resources: []string{""}})
 	})
 	visit(h, "GET", "/")
 	for _, line := range strings.Split(strings.TrimSpace(said.String()), "\n") {
@@ -598,7 +626,7 @@ func TestASessionOfAnyKindIsOne(t *testing.T) {
 	for name, session := range map[string]any{"a string": "ada", "a number": 7, "null": nil, "an empty one": struct{}{}, "false": false} {
 		cookie := setAndExtract(t, session, time.Hour)
 		withPermission(t, func(_ context.Context, who Subject, _ Action, _ string) (bool, error) { return who.SignedIn(), nil }, listThings)
-		var page permitAnswer
+		var page testAnswer
 		var api string
 		h := newPages(t, nil, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, Can(r, listThings)) }), func(p *playedRender) {
 			page = p.ask(0, nil)
@@ -660,7 +688,7 @@ func TestThePermitDoorIsTheRenderServicesAlone(t *testing.T) {
 	permitLog(t)
 	withPermission(t, thingsDecision, listThings)
 	ada := signedInAs(t, "ada")
-	const list = `{"action":"things.list","resources":[""]}`
+	const list = `{"questions":[{"action":"things.list","resources":[""]}]}`
 	type answer struct {
 		status int
 		body   string
@@ -670,7 +698,7 @@ func TestThePermitDoorIsTheRenderServicesAlone(t *testing.T) {
 	h := newPages(t, nil, nil, func(p *playedRender) {
 		p.w.Header().Set("Cache-Control", "public, max-age=60")
 		what := p.r.URL.Path[1:]
-		body, method := map[string]string{"malformed": "not json", "nothing": `{"action":"things.list","resources":[]}`, "large": `{"x":"` + strings.Repeat("x", maxPermitBody) + `",` + list[1:]}[what], "POST"
+		body, method := map[string]string{"malformed": "not json", "nothing": `{"questions":[{"action":"things.list","resources":[]}]}`, "large": `{"x":"` + strings.Repeat("x", maxPermitBody) + `",` + list[1:]}[what], "POST"
 		if body == "" {
 			body = list
 		}
@@ -721,7 +749,7 @@ func TestPermissionSettingsAreRefusedAtBoot(t *testing.T) {
 		}
 		t.Setenv(c.name, "")
 	}
-	if limit, max, err := permissionEnv(); limit != 5*time.Second || max != 1000 || err != nil {
-		t.Errorf("unset: %s %d %v", limit, max, err)
+	if limits, err := permissionEnv(); limits != (permissionLimit{5 * time.Second, 10 * time.Second, 1000}) || err != nil {
+		t.Errorf("unset: %s %d %v", limits.each, limits.max, err)
 	}
 }

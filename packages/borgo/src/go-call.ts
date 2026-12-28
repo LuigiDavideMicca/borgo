@@ -60,6 +60,16 @@ export async function callExport<T>(name: string, args: unknown[]): Promise<T> {
     // the key stays on loopback: a redirect is never followed with it
     redirect: "manual" as const,
   };
+  // by its symbol, as the link above: an app that asks no permission has none
+  const over = (globalThis as unknown as Record<symbol, { current?: (() => { exported(): () => void } | undefined) | null } | undefined>)[Symbol.for("borgo.permissions")]?.current?.()?.exported();
+  try {
+    return await answered<T>(name, url, init, send);
+  } finally {
+    over?.();
+  }
+}
+
+async function answered<T>(name: string, url: string, init: RequestInit, send: typeof fetch): Promise<T> {
   // dev restarts go on every .go edit, so a refused connection is routine there
   const retries = env().BORGO_DEV === "1" ? 15 : 3;
   let res: Response;
@@ -72,8 +82,6 @@ export async function callExport<T>(name: string, args: unknown[]): Promise<T> {
       await new Promise((r) => setTimeout(r, 250));
     }
   }
-  // by its symbol, as the link above: an app that asks no permission has none
-  (globalThis as unknown as Record<symbol, { current?: (() => { exported(): void } | undefined) | null } | undefined>)[Symbol.for("borgo.permissions")]?.current?.()?.exported();
   let body: unknown;
   try {
     body = await res.json();

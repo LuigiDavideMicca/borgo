@@ -1,4 +1,5 @@
 import { BUNDLE_MS_HEADER, DEV_TIMED_ENV } from "./dev-timings";
+import { jarsAfter } from "./cookie-jar";
 import { LINK_API_ORIGIN, claimSocket, frontServesTLS, installLink, keepSocket, keyFingerprint, ownerOnly, renderBanner, secureCookieAttrs } from "./link";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
@@ -82,11 +83,12 @@ import {
   resolveSwitches,
   apiHopHeaders,
   internalKeyRejects,
+  INTERNAL_KEY_HEADER,
   SHARED_RENDER_HEADER,
   STRICT_RENDER_HEADER,
   BOOT_HEADER,
   ROUTES_PATH,
-  freshCookieHeader,
+  pageAddress,
   sessionFrom,
   localsFrom,
   countryFrom,
@@ -802,7 +804,7 @@ export async function serve({
       headers: { ...apiDefaults, ...forwardedClient(req, render) },
       retries: apiRetries,
       kept: (Boolean(render) && req.headers.get(SHARED_RENDER_HEADER) === "1") || req.headers.get(STRICT_RENDER_HEADER) === "1",
-      freshCookies: freshCookieHeader,
+      jars: (set) => jarsAfter(req.headers.get("cookie"), set, pageAddress(req, Boolean(render))),
       warn: (line) => console.error(`  ${c.red(g.err)} ${line}`),
       ...(dev ? { failed: (error: Error) => reportServerError(error, { request: req }) } : {}),
     });
@@ -827,14 +829,18 @@ export async function serve({
           onSetCookie?.(cookies);
         }
       : onSetCookie;
-    const answered = (method: string, res: Response) => {
-      if (scope && method !== "GET" && method !== "HEAD" && !res.headers.getSetCookie().length) scope.changed();
+    const answered = (_method: string, res: Response) => {
       if (res.headers.has(PRIVATE_RENDER_HEADER)) {
         scope?.heard();
         heardAsked.add(req);
       }
     };
-    return requestApiClient(api, { ...apiDefaults, ...forwardedClient(req, render) }, req.headers.get("cookie"), heard, apiRetries, answered);
+    return requestApiClient(api, { ...apiDefaults, ...forwardedClient(req, render) }, req.headers.get("cookie"), heard, apiRetries, answered, {
+      page: pageAddress(req, Boolean(render)),
+      // counted as it leaves and again when it is over: one that was given up
+      // on may have been carried out
+      ...(scope ? { sent: (method: string) => (method === "GET" || method === "HEAD" ? () => {} : scope.sending()) } : {}),
+    });
   };
 
   // the app's own Response: its body may be a stream that asks as it runs
@@ -1427,6 +1433,9 @@ export async function serve({
       if (render && internalKeyRejects(req, switches.internalKey)) {
         return new Response("forbidden", { status: 403 });
       }
+      // read, and nobody's to see: a loader that hands the headers of its
+      // request on would hand on the key of both halves
+      if (render) req.headers.delete(INTERNAL_KEY_HEADER);
       // the front serves TLS itself and this process could not read that off
       // its own environment (another container): the cookie minted here is
       // Secure from this request on. Past the key, so it is the front's word

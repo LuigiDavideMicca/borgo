@@ -9,12 +9,14 @@ export type PermissionAnswer = { allowed: boolean[]; session: boolean };
 export type PermissionScope = {
   // an answer for each resource; [undefined] for an action on nothing
   ask(action: string, resources: unknown[]): Promise<PermissionAnswer>;
-  // an api call of this request may have changed who asks: it was no GET, or
-  // it answered with cookies
-  changed(setCookies?: string[]): void;
-  // a //borgo:export function answered (go-call.ts): it may have as well, in
-  // a request that changes things
-  exported(): void;
+  // an api call of this request answered with cookies
+  changed(setCookies: string[]): void;
+  // one that is no GET is sent, and may change who asks from now on; what this
+  // returns is told when it is over, answered or given up on
+  sending(): () => void;
+  // the same of a //borgo:export function (go-call.ts), which may in a
+  // request that changes things
+  exported(): () => void;
   // an answer this request was given had asked in Go
   heard(): void;
   // the answer has a part that may still ask once its headers are gone
@@ -52,7 +54,8 @@ export type PermissionScopeOptions = {
   // a render somebody keeps - the page cache's copy, an export: it is about
   // nobody, so nothing is asked and every answer is no
   kept: boolean;
-  freshCookies: (cookie: string | null, set: string[]) => string;
+  // every Cookie header the browser may send once it has these lines
+  jars: (set: string[]) => string[];
   warn: (line: string) => void;
   // borgo dev's overlay: a question that could not be decided is a mistake
   failed?: (error: Error) => void;
@@ -64,11 +67,18 @@ const idOf = (resource: unknown): string | null =>
   resource === undefined ? "" : typeof resource === "string" ? resource : typeof resource === "number" && Number.isSafeInteger(resource) ? String(resource) : null;
 const kindOf = (value: unknown) => (Array.isArray(value) ? "an array" : typeof value === "number" ? `the number ${value}` : value === null ? "null" : `a ${typeof value}`);
 
+// calls to Go one request has waiting at a time; what is asked meanwhile goes
+// together in the next
+const CALLS_AT_ONCE = 4;
+
+type Waiting = { action: string; resources: string[]; tell: (answer: PermissionAnswer) => void };
+
 export function permissionScope(options: PermissionScopeOptions): PermissionScope {
   const { req, kept } = options;
   let asked = false;
   let late = false;
   let changes = 0;
+  let moving = 0;
   const set: string[] = [];
   // a request that may change something remembers nothing: what it changed may
   // be what the next question is about
@@ -82,25 +92,87 @@ export function permissionScope(options: PermissionScopeOptions): PermissionScop
     options.failed?.(new Error(line));
   };
 
-  const question = async (action: string, resources: string[]): Promise<PermissionAnswer> => {
-    const cookies = set.length ? options.freshCookies(req.headers.get("cookie"), set) : undefined;
+  const sending = () => {
+    changes++;
+    moving++;
+    let over = false;
+    return () => {
+      if (over) return;
+      over = true;
+      changes++;
+      moving--;
+    };
+  };
+
+  let waiting: Waiting[] = [];
+  let calls = 0;
+  let gathering = false;
+
+  // the questions of one turn of the loop are one call: a list whose rows
+  // each ask is as cheap as canEach
+  const question = (action: string, resources: string[]) =>
+    new Promise<PermissionAnswer>((tell) => {
+      waiting.push({ action, resources, tell });
+      gather();
+    });
+  const gather = () => {
+    if (gathering || calls >= CALLS_AT_ONCE || !waiting.length) return;
+    gathering = true;
+    setImmediate(() => {
+      gathering = false;
+      const turn = waiting;
+      waiting = [];
+      calls++;
+      void send(turn).finally(() => {
+        calls--;
+        gather();
+      });
+    });
+  };
+
+  const send = async (turn: Waiting[]) => {
+    // one question for each action, with every id once. A question about no id
+    // stands alone: Go refuses it whole, and not the ones beside it
+    const questions: Array<{ action: string; resources: string[] }> = [];
+    const groups = new Map<string, { at: number; places: Map<string, number> }>();
+    const placed = turn.map(({ action, resources }) => {
+      const key = JSON.stringify([action, resources.includes("")]);
+      let group = groups.get(key);
+      if (!group) {
+        groups.set(key, (group = { at: questions.length, places: new Map() }));
+        questions.push({ action, resources: [] });
+      }
+      const { at, places } = group;
+      return {
+        at,
+        places: resources.map((id) => {
+          if (!places.has(id)) places.set(id, questions[at]!.resources.push(id) - 1);
+          return places.get(id)!;
+        }),
+      };
+    });
     // no longer than the visitor waits: go ends the decision with the page
-    const send = (url: URL, init: RequestInit) => fetch(url, { ...init, signal: req.signal });
-    const api = makeApiClient(options.api, options.headers, undefined, options.retries, send) as unknown as ApiClient & ((route: string, opts: { body: unknown }) => Promise<unknown>);
+    const api = makeApiClient(options.api, options.headers, undefined, options.retries, (url, init) => fetch(url, { ...init, signal: req.signal })) as unknown as (route: string, opts: { body: unknown }) => Promise<unknown>;
     try {
       const said = (await api("POST /__borgo/permit", {
-        body: { action, resources, changes, ...(cookies === undefined ? {} : { cookies }) },
-      })) as { allowed?: unknown; session?: unknown; why?: unknown } | undefined;
-      // borgo dev alone says why; in production the line is in go's log
-      if (typeof said?.why === "string") options.failed?.(new Error(`permission ${JSON.stringify(action)} was denied, not decided: ${said.why}`));
-      const allowed = said?.allowed;
-      if (!Array.isArray(allowed) || allowed.length !== resources.length) throw new Error("go's answer is not one for each resource");
-      // a yes is the word true and nothing else
-      return { allowed: allowed.map((one) => one === true), session: said?.session === true };
+        body: { questions, changes, ...(moving ? { moving: true } : {}), ...(set.length ? { cookies: options.jars(set) } : {}) },
+      })) as { answers?: unknown; session?: unknown } | undefined;
+      const all = said?.answers;
+      if (!Array.isArray(all) || all.length !== questions.length) throw new Error("go's answer is not one for each question");
+      const allowed = questions.map(({ action, resources }, i) => {
+        const one = all[i] as { allowed?: unknown; why?: unknown } | null;
+        // borgo dev alone says why; in production the line is in go's log
+        if (typeof one?.why === "string") options.failed?.(new Error(`permission ${JSON.stringify(action)} was denied, not decided: ${one.why}`));
+        if (!Array.isArray(one?.allowed) || one.allowed.length !== resources.length) throw new Error("go's answer is not one for each resource");
+        // a yes is the word true and nothing else
+        return one.allowed.map((it) => it === true);
+      });
+      const session = said?.session === true;
+      for (const [i, { at, places }] of placed.entries()) turn[i]!.tell({ allowed: places.map((place) => allowed[at]![place] === true), session });
     } catch (error) {
       // nobody is there to be told
-      if (!req.signal.aborted) undecided(action, `${error instanceof Error ? error.message : String(error)} (is there a //borgo:permit in api/?)`);
-      return no(resources);
+      if (!req.signal.aborted) undecided([...new Set(turn.map((one) => one.action))].join(", "), `${error instanceof Error ? error.message : String(error)} (is there a //borgo:permit in api/?)`);
+      for (const one of turn) one.tell(no(one.resources));
     }
   };
 
@@ -124,13 +196,12 @@ export function permissionScope(options: PermissionScopeOptions): PermissionScop
       if (!answer) answers.set(key, (answer = question(action, ids as string[])));
       return answer;
     },
-    changed(setCookies = []) {
+    changed(setCookies) {
       set.push(...setCookies);
       changes++;
     },
-    exported() {
-      if (!remembers) changes++;
-    },
+    sending,
+    exported: () => (remembers ? () => {} : sending()),
     heard() {
       asked = true;
     },

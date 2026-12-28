@@ -5,6 +5,7 @@ import { internalKeyFromEnv, linkFromEnv, type Link } from "./link";
 import { connect, createServer } from "node:net";
 import { makeApiClient, type ApiClient } from "./api";
 import { c, g } from "./colors";
+import { jarAfter } from "./cookie-jar";
 import { writeGoEnv } from "./env-go";
 import { documentStream, gzipStream, pickEncoding } from "./compress";
 import { routeCsp, withCsp } from "./csp";
@@ -301,6 +302,13 @@ export function requestApiClient(
   retries: number,
   // what the api answered, before anything of it is read
   answered?: (method: string, res: Response) => void,
+  watched: {
+    // the page the cookies are for
+    page?: URL;
+    // a call is sent; what it returns is told when the call is over, answered
+    // or not
+    sent?: (method: string) => () => void;
+  } = {},
 ): ApiClient {
   const headers: Record<string, string> = cookie ? { ...defaults, cookie } : { ...defaults };
   const set: string[] = [];
@@ -309,7 +317,7 @@ export function requestApiClient(
     headers,
     (cookies) => {
       set.push(...cookies);
-      const fresh = freshCookieHeader(cookie, set);
+      const fresh = freshCookieHeader(cookie, set, watched.page);
       if (fresh) headers.cookie = fresh;
       else delete headers.cookie;
       onSetCookie?.(cookies);
@@ -317,9 +325,14 @@ export function requestApiClient(
     retries,
     answered &&
       (async (url, init) => {
-        const res = await fetch(url, init);
-        answered(init.method ?? "GET", res);
-        return res;
+        const over = watched.sent?.(init.method ?? "GET");
+        try {
+          const res = await fetch(url, init);
+          answered(init.method ?? "GET", res);
+          return res;
+        } finally {
+          over?.();
+        }
       }),
   );
 }
@@ -330,35 +343,21 @@ export function requestApiClient(
 // judges duplicates itself - junk beside a valid session is skipped, two
 // valid ones are no session - so a rebuilt jar must neither pick a winner
 // nor drop a pair go would have accepted (found by the verifier of phase 5)
-export function freshCookieHeader(cookieHeader: string | null, setCookies: string[]): string {
-  const nameOf = (part: string) => {
-    const eq = part.indexOf("=");
-    return (eq === -1 ? part : part.slice(0, eq)).trim();
-  };
-  let parts = (cookieHeader ?? "")
-    .split(";")
-    .map((p) => p.trim())
-    .filter(Boolean);
-  for (const sc of setCookies) {
-    const pair = sc.split(";")[0]!;
-    const eq = pair.indexOf("=");
-    if (eq === -1) continue;
-    const name = pair.slice(0, eq).trim();
-    const at = parts.findIndex((p) => nameOf(p) === name);
-    const fresh = cookieExpired(sc) ? [] : [`${name}=${pair.slice(eq + 1).trim()}`];
-    const rest = parts.filter((p) => nameOf(p) !== name);
-    parts = at === -1 ? [...rest, ...fresh] : [...rest.slice(0, at), ...fresh, ...rest.slice(at)];
-  }
-  return parts.join("; ");
+//
+// A cookie that would not come back to this page - another path's, another
+// host's - is in no call either (cookie-jar.ts).
+export function freshCookieHeader(cookieHeader: string | null, setCookies: string[], page: URL = SOME_PAGE): string {
+  return jarAfter(cookieHeader, setCookies, page);
 }
+const SOME_PAGE = new URL("https://localhost/");
 
-// a set-cookie that deletes: Max-Age zero or less (go writes 0 for any
-// non-positive MaxAge), or, with no Max-Age, an Expires in the past
-function cookieExpired(setCookie: string): boolean {
-  const maxAge = /;\s*max-age=(-?\d+)/i.exec(setCookie);
-  if (maxAge) return Number(maxAge[1]) <= 0;
-  const expires = /;\s*expires=([^;]+)/i.exec(setCookie);
-  return expires ? Date.parse(expires[1]!) <= Date.now() : false;
+// the page's address as the browser has it: behind a proxy that serves tls,
+// the front says which scheme
+export function pageAddress(req: Request, render: boolean): URL {
+  const url = new URL(req.url);
+  const scheme = render ? req.headers.get("X-Forwarded-Proto") : null;
+  if (scheme === "https" || scheme === "http") url.protocol = `${scheme}:`;
+  return url;
 }
 
 // presence regardless of value: a check that switches itself off on an
@@ -1747,7 +1746,7 @@ export function carryHeaders(from: Response, json: Response): Response {
 export function freshCookieRequest(req: Request, setCookies: string[]): Request {
   if (!setCookies.length) return req;
   const headers = new Headers(req.headers);
-  const cookie = freshCookieHeader(req.headers.get("cookie"), setCookies);
+  const cookie = freshCookieHeader(req.headers.get("cookie"), setCookies, pageAddress(req, true));
   if (cookie) headers.set("cookie", cookie);
   else headers.delete("cookie");
   return new Request(req.url, { method: req.method, headers });

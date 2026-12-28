@@ -27,6 +27,7 @@ type permitUser struct {
 // the decision is process state, as the session check is
 func withPermission(t *testing.T, decide Permission, actions ...Action) {
 	t.Helper()
+	permissions.Store(nil)
 	HandlePermissions(decide, actions...)
 	t.Cleanup(func() { permissions.Store(nil) })
 }

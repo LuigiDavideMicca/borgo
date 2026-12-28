@@ -999,6 +999,55 @@ for (const engine of ["", "2"]) {
       }
     });
 
+    test("nobody gains a right within a response that a request of theirs would not have", async () => {
+      const post = async (who: Who, path: string, fields: Record<string, string> = {}, headers: Record<string, string> = {}) => {
+        const answer = await ask(who, path, { method: "POST", body: new URLSearchParams(fields), headers });
+        const said = /<h1>(.*?)<\/h1>/.exec(answer.body)?.[1]?.replaceAll("&quot;", '"');
+        return JSON.parse(said ?? "null") as unknown;
+      };
+      // api/middleware.go lowers what comes from a form: it is a form still
+      expect(await post("ada", "/post/switch", { to: "ada" })).toEqual({ may: false, before: false, after: false });
+      const jar = (who: Who, line: string, cookie = "") => post(who, "/jar/page", { line }, cookie ? { Cookie: [app!.cookies[who], cookie].filter(Boolean).join("; ") } : {});
+      // a cookie counts where the browser would send it back to this page
+      expect(await jar("", "kid=ada; Path=/")).toEqual({ may: true, before: false, after: true });
+      expect(await jar("", "kid=ada; Path=/admin")).toEqual({ may: false, before: false, after: false });
+      expect(await jar("", "kid=ada; Path=/; Domain=other.example")).toEqual({ may: false, before: false, after: false });
+      expect(await jar("", "__Host-kid=ada; Path=/")).toEqual({ may: false, before: false, after: false });
+      expect(await jar("ada", "kid=; Path=/admin; Max-Age=0", "kid=bob")).toEqual({ may: false, before: false, after: false });
+      // which of two it is only the browser knows
+      const said = app!.said().length;
+      expect(await jar("", "kid=ada; Path=/", "kid=bob")).toEqual({ may: false, before: false, after: false });
+      await Bun.sleep(100);
+      expect(app!.said().slice(said)).toContain("only the browser knows whether it is the same cookie");
+      // the same person in either case
+      expect(await jar("ada", "theme=dark; Path=/", "theme=light")).toEqual({ may: true, before: true, after: true });
+    });
+
+    test("an api call that was given up on may have been carried out", async () => {
+      try {
+        const answer = await ask("ada", "/same/slow", { method: "POST", body: new URLSearchParams() });
+        expect(answer.body.replaceAll("&quot;", '"')).toContain('{"may":false,"before":true,"gaveUp":true,"after":false}');
+        // the middleware runs again for the questions, and nothing counts it twice
+        expect(answer.ran.filter((line) => line.startsWith("middleware POST /same/slow"))).toHaveLength(1);
+      } finally {
+        await fetch(`${app!.base}/api/restore/ada`, { method: "POST" });
+      }
+    });
+
+    test("rows that each ask are one question", async () => {
+      const answer = await ask("ada", "/rows");
+      expect([answer.body.match(/<li>/g)?.length, answer.body.includes("hidden")]).toEqual([299, false]);
+      expect(answer.decided).toHaveLength(1);
+      expect((await ask("bob", "/rows")).body).not.toContain("<li>");
+      expect((await ask("eve", "/rows")).body).not.toContain("<li>");
+    });
+
+    test("a loader sees no key of the two processes", async () => {
+      const said = (await ask("ada", "/headers")).body.replaceAll("&quot;", '"');
+      expect(said).toContain('"key":false');
+      expect(said).not.toContain("x-borgo-internal");
+    });
+
     test("a question that is wrong is a no", async () => {
       const wrong = await ask("ada", "/wrong");
       expect(wrong.body).toContain(JSON.stringify(Array(9).fill(false)));

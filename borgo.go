@@ -1313,7 +1313,7 @@ func CheckEnv() error {
 	if _, err := loginAttemptCount(); err != nil {
 		return err
 	}
-	if _, _, err := permissionEnv(); err != nil {
+	if _, err := permissionEnv(); err != nil {
 		return err
 	}
 	if err := attributesRefusal(); err != nil {

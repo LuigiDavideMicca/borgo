@@ -362,6 +362,9 @@ func requireInternalKey(key string, next http.Handler) http.Handler {
 			http.Error(w, "forbidden", http.StatusForbidden)
 			return
 		}
+		// said, and nobody's to read: a handler that hands its headers on would
+		// hand on the key of this listener
+		r.Header.Del(internalKeyHeader)
 		// believed only past the key: the render service is restating what
 		// the front saw, and nobody without the key gets this far
 		if peer := r.Header.Get(peerHeader); peer != "" {
