@@ -161,19 +161,35 @@ Where the session is, is in `.borgo/dev.json`, written when `borgo dev` starts a
 
 A session that was killed leaves the file behind: `pid` says whether it is alive. `secret` is new for each session and is what `errors.json` is read with; the file is written for its owner alone (mode `0600`) where the system has such a thing, and `.borgo/` is ignored by git.
 
+### The page inspector
+
+New in 2.0. Under `borgo dev` every page of the developer's carries a small `borgo` button in its lower right corner. Pressed, it says of the page on screen:
+
+- **Route**: the address pattern, the file, and the layouts around it, outermost first.
+- **Render**: whether the server sent a document or the data of a navigation, with which status, and what the browser does with the page - hydrates it, hydrates it when it is seen, or runs no script for it.
+- **Cache, in a build**: how long a build keeps a copy, under which tags, one per which language and which part of the query - or that it keeps none, and the reason, in the words the boot uses: no `revalidate`, a guard, a `revalidate` that cannot be read. It is asked of the table the Go front reads. `borgo dev` itself keeps no copy, so this is the place to see what a deploy will do.
+- **Time**: the `Server-Timing` of the answer - the Go front, of it the render service, of it the api - and the time from request to last byte as the browser saw it.
+- **Calls of the render**: every `fetch` the server made for this page, in a loader, a layout, `middleware.ts` or a server component, with method, path, status and time. A call that failed is in red.
+- **Sent**: the files and the bytes of the page, its scripts, stylesheets, images and fonts since the tab was loaded. A dev bundle is not minified; what a visitor downloads is what [`borgo routes`](#borgo-routes) prints.
+
+It follows navigations and edits while it is open. It is worked with the keyboard: Enter on the button opens it, the arrows change tab, Escape closes it. It lies over the page and moves nothing in it, takes the light or the dark of the desktop, and **Hide** removes it from that browser tab until the tab is closed.
+
+What it does not show, because a screen is shared and a screenshot is sent: headers, cookies, bodies, props, and the values of a query - `GET /api/tasks ?page &key` is all it says of one. A long path segment that mixes letters and digits is cut to its first four characters, and a call to another origin is named by the origin alone. The server does not keep the rest either: it is not in what `inspect.json` answers.
+
 ### The dev tools' bar, and the panels of packages
 
-A [package](packages.md#dev-panels) can add a panel to `borgo dev`. In an app whose packages add one, every page of the developer's carries a small `borgo` button in its lower right corner - closed until it is pressed, and absent from an app without panels. Pressed, it shows one tab per panel, by the title the package gave it; a panel's module is asked for when its tab is first opened, and is drawn in a shadow root of its own, inside the bar's, so the styles of a panel, of the bar and of the page never meet.
+The inspector is the first tab of a bar, and a [package](packages.md#dev-panels) can add its own: one tab per panel, by the title the package gave it. A panel's module is asked for when its tab is first opened, and is drawn in a shadow root of its own, inside the bar's, so the styles of a panel, of the bar and of the page never meet.
 
-Nothing of it is among the public assets. The build writes each panel's module and the list of them to `.borgo/dev-panels/`, a production build removes the folder, and three addresses serve them under `borgo dev` alone:
+Nothing of it is among the public assets. The build writes each panel's module and the list of them to `.borgo/dev-panels/`, a production build removes the folder, and four addresses serve them under `borgo dev` alone:
 
 | Address | Answers |
 | --- | --- |
 | `GET /__borgo/dev/panels.js` | the bar: borgo's own script, the same for every app, with no word of a package in it |
+| `GET /__borgo/dev/inspect.json?path=/tasks/7` | what the inspector says of the last render of that address, since the render service started, to a request that carries the page's token in `X-Borgo-Dev` |
 | `GET /__borgo/dev/panels.json` | `{ version: 1, panels: [{ id, title, package, src }] }`, to a request that carries the page's token in `X-Borgo-Dev` |
 | `GET /__borgo/dev/panels/<id>.js?k=…` | a panel's module, by the address the list gave for it: `k` is made from the session's token and the panel's id, and says nothing of the token |
 
-All three answer the caller [the other dev tools answer](#who-may-ask) and nobody else: a phone on the same network, a page of another site, a visitor through a tunnel are told `403`, whatever `BORGO_HOST` the session listens on. A panel is a package's code running in the developer's browser, on the app's origin: it is in the build's block (`dev  panel <id>`), and it is never served by `borgo start`.
+All four answer the caller [the other dev tools answer](#who-may-ask) and nobody else: a phone on the same network, a page of another site, a visitor through a tunnel are told `403`, whatever `BORGO_HOST` the session listens on. A panel is a package's code running in the developer's browser, on the app's origin: it is in the build's block (`dev  panel <id>`), and it is never served by `borgo start`.
 
 ### Who may ask
 

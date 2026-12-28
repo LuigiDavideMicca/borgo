@@ -735,8 +735,8 @@ export async function serve({
     graph = { ...graph, entry: new Bun.CryptoHasher("sha256").update(JSON.stringify([graph.entry, ...around])).digest("hex").slice(0, 16) };
   }
   const buildMark = graph ? `;window.__BORGO_BUILD__=${JSON.stringify({ ...graph, moved: [] }).replaceAll("<", "\\u003c")}` : "";
-  const shellOf = (entry: SiteEntry | null, devMark = "1") => {
-    const withFonts = withFontHead(source, fontHead + (pwaHead ?? "") + feedHeadBy.get(entry?.id ?? "")!.shell + analyticsTag(entry?.analytics, escapeHtml) + packaged.headHtml);
+  const shellOf = (entry: SiteEntry | null, devMark = "1", devHead = "") => {
+    const withFonts = withFontHead(source, devHead + fontHead + (pwaHead ?? "") + feedHeadBy.get(entry?.id ?? "")!.shell + analyticsTag(entry?.analytics, escapeHtml) + packaged.headHtml);
     return { withFonts, shell: prepareShell(withFonts ?? source, dev, assetNames, switches.assetOrigin, devMark + buildMark) };
   };
   const first = shellOf(siteEntries[0] ?? null);
@@ -750,7 +750,11 @@ export async function serve({
   // the document, where only a page of this origin reads it, and answered by
   // no endpoint. The developer is the caller the go front vouches for;
   // anybody else the dev server answers gets the page without it
-  const devShellsBy = dev ? new Map(siteEntries.map((entry) => [entry?.id ?? "", shellOf(entry, JSON.stringify(devToken)).shell])) : null;
+  // the bar of the dev tools comes with it, unless a package's panel brought it
+  const devBar = dev ? (await import("./dev-panels")).DEV_BAR_TAG : "";
+  const devShellsBy = dev
+    ? new Map(siteEntries.map((entry) => [entry?.id ?? "", shellOf(entry, JSON.stringify(devToken), packaged.headHtml.includes(devBar) ? "" : devBar).shell]))
+    : null;
   // <Image> on this side writes the same urls the shell does
   setAssetOrigin(switches.assetOrigin);
   // client/'s entries as this build wrote them, and every name a page or a
@@ -913,6 +917,27 @@ export async function serve({
     renderToStream: (element, init) =>
       renderHydratedStream(element, init) as unknown as Promise<AsyncIterable<Uint8Array>>,
   };
+  // borgo dev's page inspector (dev-inspect.ts): what a build would keep of a
+  // page is asked of the table the front reads, one page at a time
+  type Inspectable = import("./dev-inspect").InspectedRoute & { source: Route };
+  const inspector = dev
+    ? (await import("./dev-inspect")).createInspector({
+        api,
+        policyFor: (inspected, why) => {
+          const { source } = inspected as Inspectable;
+          const [entry] = source === notFound ? (kept404 ? [kept404] : []) : policyOf([source], why);
+          return entry && entry.seconds !== null ? { ...entry, seconds: entry.seconds } : null;
+        },
+      })
+    : null;
+  const inspected = (route: Route): Inspectable => ({
+    pattern: route.pattern,
+    file: route.file,
+    layouts: layoutFiles?.[route.file] ?? [],
+    module: route.module,
+    ...(boundaryPages.has(route.file) ? { boundaries: true } : {}),
+    source: route,
+  });
   const renderPage = (
     req: Request,
     route: Route,
@@ -925,6 +950,7 @@ export async function serve({
     // shared copies must know the 200 it drained completed as a fallback
     failed?: { errored: boolean },
   ) => {
+    inspector?.rendering(inspected(route));
     // the boundaries of this document, in the order the renderer met them, after the token its markers carry:
     // the n-th is <!--~b<n>.<token>-->, from 1
     const bounded = route.module.hydrate === false ? boundaryPages.get(route.file) : undefined;
@@ -1017,16 +1043,18 @@ export async function serve({
   // with theme.ts every page is kept in one copy per theme, and per language
   // when it has several: the front is told which entries are pages, and the
   // default a copy without a cookie is in
-  const policyTable = themedPolicies(
+  const policyOf = (of: Parameters<typeof isrPolicyTable>[0], warn: (line: string) => void) =>
     isrPolicyTable(
-      policyRoutes(routes, [...siteFiles.policies, ...cards.policies]),
-      (line) => console.error(`  ${c.red(g.err)} ${line}`),
+      of,
+      warn,
       (pattern) => pageMw?.guardsRoute(pattern) ?? false,
       (route) =>
         perRequest?.has(route) && !(Array.isArray(route.module.languages) && route.module.languages.length)
           ? `i18n.ts chooses the language per request (localePrefix: "never") and the page keeps one copy for every language - export const languages = i18n.languages, to keep one per language`
           : null,
-    ),
+    );
+  const policyTable = themedPolicies(
+    policyOf(policyRoutes(routes, [...siteFiles.policies, ...cards.policies]), (line) => console.error(`  ${c.red(g.err)} ${line}`)),
     new Set(routes.map((r) => r.pattern)),
     themeSettings?.default ?? null,
   );
@@ -1240,6 +1268,7 @@ export async function serve({
     }
 
     if (wantsProps) {
+      inspector?.rendering(inspected(matched.route));
       // (2.0) a navigation from a page that has an interceptor for this one:
       // asked of this table, from the address the browser says it is leaving
       const from = url.searchParams.get("__borgo_from");
@@ -1411,6 +1440,8 @@ export async function serve({
         // the errors of this session, a browser's report of one, and "open
         // in editor": dev-errors.ts, which only this branch ever imports
         // the bar of the dev tools and the panels of packages in it (dev-panels.ts)
+        const seen = inspector?.answer(req, url, { behindFront: render });
+        if (seen) return secure(seen);
         const { devPanels } = await import("./dev-panels");
         const panel = devPanels(req, url, { behindFront: render });
         if (panel) return secure(panel);
@@ -1439,7 +1470,7 @@ export async function serve({
       if (url.pathname === "/healthz") return secure(dropBody(healthz()));
       let response: Response;
       try {
-        response = await handle(req, url);
+        response = inspector ? await inspector.watch(url, () => handle(req, url)) : await handle(req, url);
         // notFound() is a 404 with the mark: an answer of another status
         // passed on from somewhere else, which happens to carry the header,
         // is not one

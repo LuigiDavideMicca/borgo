@@ -176,7 +176,7 @@ test.describe("under borgo dev", () => {
     await expect(bar.locator("#notes-panel")).toHaveText("the panel notes (Notes) of package notes");
     expect(asked.filter((path) => path.startsWith("/__borgo/dev/panels/"))).toEqual(["/__borgo/dev/panels/notes.js"]);
     // in a shadow root inside the bar's own: the panel's rule paints the panel, not the page
-    expect(await page.evaluate(() => document.querySelector("borgo-dev-tools")!.shadowRoot!.querySelector('[role="tabpanel"]')!.shadowRoot !== null)).toBe(true);
+    expect(await page.evaluate(() => document.querySelector("borgo-dev-tools")!.shadowRoot!.querySelector('[role="tabpanel"][data-panel="notes"]')!.shadowRoot !== null)).toBe(true);
     await expect(bar.locator("#notes-panel")).toHaveCSS("color", "rgb(1, 2, 3)");
     await expect(page.locator("#home")).not.toHaveCSS("color", "rgb(1, 2, 3)");
     // pressed again, the tab closes its panel; the bar closes its tabs
