@@ -172,7 +172,9 @@ function resolveAttr(prop) {
   return e;
 }
 
-const styleNames = new Map();
+let styleNames = new Map();
+// (compileHelpers.bare: names met while nothing is escaped, never read by a render)
+const bareNames = new Map();
 const UPPER = /([A-Z])/g;
 const MS = /^ms-/;
 function styleAttr(style) {
@@ -918,6 +920,23 @@ const compileHelpers = {
   tag(tag) { let i = TAGS.get(tag); if (i === undefined) i = tagInfo(tag); return i; },
   attr: (name, value) => attr(name, value),
   esc: (text) => escapeHtml(text),
+  // the name an attribute is written under, "" when it is never written
+  name(prop) {
+    const e = ATTR.get(prop) ?? resolveAttr(prop);
+    return e.k === A_SKIP ? "" : e.p.slice(1, -2);
+  },
+  // An attribute as a name and a text, for a template that is not HTML (navigation-templates.js): what `write` - a call
+  // of attr - says by the same rules, with nothing escaped. One name with one value, or null where nothing is written.
+  // The names of styles are kept escaped for the renders: these, which are not, go to a table of their own
+  bare(write) {
+    const escape = esc, names = styleNames;
+    esc = String;
+    styleNames = bareNames;
+    let s;
+    try { s = write(); } finally { esc = escape; styleNames = names; }
+    const at = s.indexOf('="');
+    return at === -1 ? null : [s.slice(1, at), s.slice(at + 2, -1)];
+  },
 };
 const tStack = []; // format/tree saves of open template elements; a throw unwinds through renderNode's own restore
 let tTop = 0;

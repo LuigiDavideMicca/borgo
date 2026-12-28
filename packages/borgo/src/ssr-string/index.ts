@@ -423,7 +423,7 @@ function openSegmentCache(React: { version: string }, runtime: string, file: str
   };
 }
 // the transform over the app's react, or why there is none; throws when the parser cannot be loaded
-async function makeTransform(React: unknown, ReactDOM: unknown, load?: () => { createTransform: (react: unknown, engine: unknown) => any }): Promise<Transform | string> {
+export async function makeTransform(React: unknown, ReactDOM: unknown, load?: () => { createTransform: (react: unknown, engine: unknown) => any }): Promise<Transform | string> {
   const engine = await loadEngine(React, ReactDOM);
   const why = engine.internalsShapeOk() as string | null;
   if (why) return why;
