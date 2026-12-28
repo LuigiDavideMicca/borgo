@@ -8,6 +8,7 @@ import { checkFeedAuthor, LANG_SEGMENT, ROBOTS_PATH, SITEMAP_PATH } from "./feed
 import { languagePrefix, localizedPath, xDefault, type I18n, type RouteI18n } from "./i18n";
 import { checkSections, LLMS_FULL_PATH, LLMS_PATH, llmsFullText, llmsText, resolveLlmsHead, type Llms, type ResolvedSection } from "./llms";
 import type { Site } from "./sites";
+import { placeFact } from "./tenants";
 import { keyToPattern } from "./localized";
 import { atomXml, encodePath, jsonFeed, robotsText, rssXml, sitemapFiles, SITEMAP_LIMITS, xmlEscape, type ResolvedItem, type SitemapNewsXml, type SitemapUrl, type SitemapVideoXml } from "./metadata-xml";
 import { patternsIntersect, slashed, type CompiledRedirect, type TrailingSlash } from "./redirects";
@@ -44,6 +45,9 @@ export type SiteFiles = {
   // in an app with sites.ts: the site these files are written for, whose
   // origin is the one origin they know
   site?: Site | null;
+  // the set the front's policy table is made from in an app with tenants:
+  // the addresses, and no tenant to write a title for
+  template?: boolean;
 };
 
 // The origin a product its users host themselves is reached at is known
@@ -513,8 +517,10 @@ export function feedAddresses(feeds: Feeds | null | undefined, i18n: I18n | null
   });
 }
 
+const placeOf = (context: SitemapContext): Site | null => context.site ?? (context as { tenant?: Site }).tenant ?? null;
+
 const textOf = (value: FeedDeclaration["title"] | undefined, lang: string | undefined, at: string, required: boolean, site?: Site | null): string | undefined => {
-  const text = typeof value === "function" ? value({ ...(lang ? { lang } : {}), ...(site ? { site } : {}) }) : value;
+  const text = typeof value === "function" ? value({ ...(lang ? { lang } : {}), ...placeFact(site) } as Parameters<typeof value>[0]) : value;
   if (text === undefined && !required) return undefined;
   if (typeof text !== "string" || text.trim() === "") throw new Error(`${at} is empty`);
   return text;
@@ -569,8 +575,8 @@ export async function feedBody(address: FeedAddress, origin: string, context: Si
   const link = (address.prefix === undefined ? template : template.replace("/[lang]", address.prefix)).replace("[lang]", lang ?? "") || "/";
   const channel = {
     format,
-    title: textOf(feed.title, lang, `${at}: title`, true, context.site)!,
-    description: textOf(feed.description, lang, `${at}: description`, false, context.site),
+    title: textOf(feed.title, lang, `${at}: title`, true, placeOf(context))!,
+    description: textOf(feed.description, lang, `${at}: description`, false, placeOf(context)),
     link: hrefOf(link, origin, `${at}: link`),
     self: absolute(origin, address.path),
     ...(lang ? { lang } : {}),
@@ -586,7 +592,7 @@ export function feedLinks(files: SiteFiles): { shell: string; byLanguage: Record
   const origin = siteOrigin(files.feeds?.origin, files.i18n, files.origin);
   const byLanguage: Record<string, Array<Record<string, string>>> = {};
   let shell = "";
-  if (!files.feeds || !origin) return { shell, byLanguage };
+  if (!files.feeds || !origin || files.template) return { shell, byLanguage };
   for (const address of feedAddresses(files.feeds, files.i18n)) {
     if (address.feed.head === false) continue;
     const link = {
@@ -672,7 +678,7 @@ export function siteFileRoutes(files: SiteFiles, limits = SITEMAP_LIMITS): SiteF
 
   // the site these files are written for rides in every context, whoever calls
   const withSite = (answer: ((context: SitemapContext) => Promise<Response>) | null) =>
-    answer && files.site ? (context: SitemapContext) => answer({ ...context, site: files.site! }) : answer;
+    answer && files.site ? (context: SitemapContext) => answer({ ...context, ...placeFact(files.site) }) : answer;
 
   return {
     policies,

@@ -18,7 +18,7 @@ let site: Site | null | undefined;
 
 export function pageSite(): Site | null {
   if (site === undefined) {
-    const said = document.getElementById("borgo-site")?.textContent;
+    const said = document.getElementById(globalThis.__BORGO_TENANTS__ === true ? "borgo-tenant" : "borgo-site")?.textContent;
     try {
       site = said ? (JSON.parse(said) as Site) : null;
     } catch {

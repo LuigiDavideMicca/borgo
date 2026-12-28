@@ -57,6 +57,7 @@ import { setAssetOrigin } from "./asset-origin";
 import { registerImageImports } from "./images-build";
 import { installContent } from "./content-runtime";
 import { detectedAddress, detectLanguage, i18nRuntime, pageLanguage, pagePayload, serverTranslator } from "./i18n-server";
+import { placeFact, refuseWithTenants, TENANT_HEADER, TENANT_TEMPLATE_ORIGIN, TENANTS_FILE, tenantMemory, tenantName, tenantStyle } from "./tenants";
 import { analyticsTag, compileSites, SITE_HEADER, SITE_TAG_PREFIX, sitePayload, type Site, type SiteEntry, type Sites } from "./sites";
 import { NOT_FOUND_SHARED_PATH, RENDER_ERRORED_HEADER, borrowsTag, isrPolicyTable, notFoundPolicy, themedPolicies } from "./isr";
 import { THEME_PATH, holdSettings, lookFromCookie, themeFromCookie, themeRules, themeScript, type ThemeSettings } from "./theme";
@@ -77,6 +78,7 @@ import {
   requestApiClient,
   decodeChanged,
   headResponse,
+  NONCE_SLOT,
   prepareShell,
   escapeHtml,
   renderPage as renderDocument,
@@ -546,7 +548,13 @@ export async function serve({
   // cards, the alternates and llms.txt, for an app whose address is known only
   // where it runs. From the environment alone, never from a request's Host.
   // With sites.ts each site's origin is the one, and this is not read
-  const origin = sites ? null : runtimeOrigin();
+  // an app with tenants (docs/design/tenancy.md): each has its origin, and
+  // which one a request is for is on the request. borgogen wrote the file
+  const tenanted = existsSync(TENANTS_FILE);
+  globalThis.__BORGO_TENANTS__ = tenanted;
+  if (tenanted) refuseWithTenants({ sites, i18n, sitemap, feeds, llms });
+  if (tenanted && process.env[ORIGIN_ENV]) console.error(`  ${c.yellow("!")} ${ORIGIN_ENV} is set, and every tenant has its origin ${g.dot} it is not read`);
+  const origin = sites ? null : tenanted ? TENANT_TEMPLATE_ORIGIN : runtimeOrigin();
   if (sites) {
     const declaredHere = [["i18n.ts", i18n?.origin], ["sitemap.ts", sitemap?.origin], ["feeds.ts", feeds?.origin], ["llms.ts", llms?.origin]].filter((pair) => !!pair[1]);
     if (declaredHere.length) throw new Error(`borgo: ${declaredHere.map(([file]) => file).join(", ")} declares an origin, and with sites.ts every site is written under its own - leave origin out`);
@@ -562,6 +570,7 @@ export async function serve({
     return (stated ? sites.get(stated) : null) ?? sites.get(pinned) ?? sites.get(sites.default);
   };
   const siteFor = (req: Request): Site | null => {
+    if (tenanted) return tenantOf(req).tenant as Site;
     const entry = siteEntryFrom(req);
     return entry ? sitePayload(entry) : null;
   };
@@ -575,7 +584,7 @@ export async function serve({
   }
   // the links a production server writes for strangers - the sitemap, the
   // feeds, the cards, the alternates - must lead somewhere a stranger can go
-  if (!dev) {
+  if (!dev && !tenanted) {
     const named = new Map<string, string>();
     if (origin) named.set(origin, ORIGIN_ENV);
     for (const [file, o] of [["i18n.ts", i18n?.origin], ["sitemap.ts", sitemap?.origin], ["feeds.ts", feeds?.origin], ["llms.ts", llms?.origin]] as const) {
@@ -591,9 +600,13 @@ export async function serve({
   // set, under the one origin, without sites.ts
   const siteEntries: Array<SiteEntry | null> = sites ? sites.ids.map((id) => sites.sites[id]!) : [null];
   const originOf = (entry: SiteEntry | null) => entry?.origin ?? origin;
-  const siteFilesBy = new Map(siteEntries.map((entry) => [entry?.id ?? "", siteFileRoutes({ routes, i18n, sitemap, robots, feeds, llms, redirects, origin: originOf(entry), trailingSlash, site: entry ? sitePayload(entry) : null })]));
-  const feedHeadBy = new Map(siteEntries.map((entry) => [entry?.id ?? "", feedLinks({ routes, i18n, feeds, origin: originOf(entry), site: entry ? sitePayload(entry) : null })]));
-  const siteKey = (req: Request) => siteEntryFrom(req)?.id ?? "";
+  const siteFilesBy = new Map(siteEntries.map((entry) => [entry?.id ?? "", siteFileRoutes({ routes, i18n, sitemap, robots, feeds, llms, redirects, origin: originOf(entry), trailingSlash, site: entry ? sitePayload(entry) : null, template: tenanted })]));
+  const feedHeadBy = new Map(siteEntries.map((entry) => [entry?.id ?? "", feedLinks({ routes, i18n, feeds, origin: originOf(entry), site: entry ? sitePayload(entry) : null, template: tenanted })]));
+  const siteKey = (req: Request) => {
+    const stated = req.headers.get(TENANT_HEADER);
+    if (stated && render && !tenanted) throw new Error("the api has tenants and this build was made without: the function that says whose a host is carries //borgo:tenant, and borgo build runs after it does");
+    return siteEntryFrom(req)?.id ?? "";
+  };
   if (!dev) {
     for (const entry of siteEntries) {
       const why = entry ? weakOrigin(entry.origin) : null;
@@ -609,7 +622,7 @@ export async function serve({
   );
   // what the page being rendered is told of its language, and the browser with it
   const i18nFor = (req: Request, route: Route, params: RouteParamValues, held?: string | null) => {
-    const own = languagesBy.get(siteKey(req)) ?? languages;
+    const own = tenanted ? tenantOf(req).languages : (languagesBy.get(siteKey(req)) ?? languages);
     return own && languages ? pagePayload(own, pageLanguage(languages, req, route, render), route, params, held) : null;
   };
   const translatorFor = languages ? (lang: string) => serverTranslator(languages, lang) : undefined;
@@ -623,13 +636,13 @@ export async function serve({
   const pageMw = resolvePageMiddleware(pageMiddleware ?? null);
   const goCovers = goGuard(existsSync(".borgo/middleware.json") ? readFileSync(".borgo/middleware.json", "utf8") : null);
   const isPublicFile = (path: string) => existsSync(`public${path}`) && statSync(`public${path}`).isFile();
-  const cardsBy = new Map(siteEntries.map((entry, n) => [entry?.id ?? "", cardRoutes({
+  const cardsOf = (at: string | null, quiet: boolean) => cardRoutes({
     routes,
     i18n,
     sitemap,
     redirects,
-    origin: originOf(entry),
-    perSite: Boolean(sites),
+    origin: at,
+    perSite: Boolean(sites) || tenanted,
     routeGuard: (pattern) =>
       pageMw?.guardsRoute(pattern)
         ? "middleware.ts guards it"
@@ -640,10 +653,11 @@ export async function serve({
     isPublicFile,
     publicDirHolds: (dir) => existsSync(`public${dir}`) && readdirSync(`public${dir}`).length > 0,
     // said once, not once per site
-    warn: (line) => (n === 0 ? console.error(`  ${c.yellow("!")} ${line}`) : undefined),
-  })]));
+    warn: (line) => (quiet ? undefined : console.error(`  ${c.yellow("!")} ${line}`)),
+  });
+  const cardsBy = new Map(siteEntries.map((entry, n) => [entry?.id ?? "", cardsOf(originOf(entry), n > 0)]));
   const cards = cardsBy.get(siteEntries[0]?.id ?? "")!;
-  const cardsFor = (req: Request) => cardsBy.get(siteKey(req)) ?? cards;
+  const cardsFor = (req: Request) => tenanted ? tenantOf(req).cards : cardsBy.get(siteKey(req)) ?? cards;
   if (cards.any && !rendererPaths(process.cwd())) throw new Error(`borgo: ${RENDERER_MISSING}`);
   // each page's additions to the policy, with its layouts': a mistake
   // refuses the boot naming the file, before a port is bound
@@ -652,11 +666,11 @@ export async function serve({
   for (const route of [...routes, notFound, serverError]) if (route) routeCsp(route, { dev, policy: switches.security?.policyFor?.("probe") });
   // what a head is told as its origin in an app without sites.ts: i18n.ts's,
   // else BORGO_ORIGIN's - the chain the alternates are written under
-  const headOrigin = sites ? null : siteOrigin(undefined, i18n, origin);
+  const headOrigin = sites || tenanted ? null : siteOrigin(undefined, i18n, origin);
   const cardContext = (language: { lang: string; alternates?: Record<string, string> } | null, site: Site | null = null) => ({
     ...(language ? { lang: language.lang, ...(language.alternates ? { alternates: language.alternates } : {}) } : {}),
     t: language && translatorFor ? translatorFor(language.lang) : createTranslator(language?.lang ?? "en", {}),
-    ...(site ? { site } : {}),
+    ...placeFact(site),
     ...((site?.origin ?? headOrigin) ? { origin: (site?.origin ?? headOrigin)! } : {}),
   });
   const islandsManifest = pathToFileURL(join(process.cwd(), ".borgo/islands.gen.ts")).href;
@@ -731,8 +745,11 @@ export async function serve({
   const fontHead = fontHeadHtml(readBuildFonts());
   // one shell per site: its feeds and its analytics script in the head, which
   // the shell's own scripts' nonce reaches like every other
-  const shellOf = (entry: SiteEntry | null, devMark = "1") => {
-    const withFonts = withFontHead(source, fontHead + (pwaHead ?? "") + feedHeadBy.get(entry?.id ?? "")!.shell + analyticsTag(entry?.analytics, escapeHtml) + packaged.headHtml);
+  const shellOf = (entry: SiteEntry | null, devMark = "1") => shellWith(feedHeadBy.get(entry?.id ?? "")!.shell + analyticsTag(entry?.analytics, escapeHtml), "", devMark);
+  // last: what has to come after the stylesheets the shell links
+  const shellWith = (head: string, last: string, devMark: string) => {
+    const withHead = withFontHead(source, fontHead + (pwaHead ?? "") + head + packaged.headHtml);
+    const withFonts = last ? withHead?.replace("</head>", () => `${last}</head>`) ?? null : withHead;
     return { withFonts, shell: prepareShell(withFonts ?? source, dev, assetNames, switches.assetOrigin, devMark) };
   };
   const first = shellOf(siteEntries[0] ?? null);
@@ -747,6 +764,27 @@ export async function serve({
   // no endpoint. The developer is the caller the go front vouches for;
   // anybody else the dev server answers gets the page without it
   const devShellsBy = dev ? new Map(siteEntries.map((entry) => [entry?.id ?? "", shellOf(entry, JSON.stringify(devToken)).shell])) : null;
+  // The same for a tenant, made the first time one of its requests arrives and
+  // kept for the 512 asked for last: tenants are data, and there is no list
+  // to make them from at boot
+  const tenantWorld = tenantMemory(({ tenant, theme }) => {
+    const files = { routes, i18n, sitemap, robots, feeds, llms, redirects, origin: tenant.origin, trailingSlash, site: tenant as Site };
+    const head = feedLinks(files);
+    const style = tenantStyle(theme, NONCE_SLOT);
+    return {
+      files: siteFileRoutes(files),
+      cards: cardsOf(tenant.origin, true),
+      languages: languages ? { ...languages, feeds: head.byLanguage, origin: tenant.origin } : null,
+      shell: shellWith(head.shell, style, "1").shell,
+      devShell: dev ? shellWith(head.shell, style, JSON.stringify(devToken)).shell : null,
+    };
+  });
+  // a request nobody stated a tenant for is an error here, and never a tenant
+  const tenantOf = (req: Request) => {
+    const stated = render ? req.headers.get(TENANT_HEADER) : null;
+    if (!stated) throw new Error("a request with no tenant reached the render service, in an app that has them: only the go front may ask it");
+    return tenantWorld(stated);
+  };
   // <Image> on this side writes the same urls the shell does
   setAssetOrigin(switches.assetOrigin);
   // client/'s entries as this build wrote them, and every name a page or a
@@ -943,7 +981,17 @@ export async function serve({
     runLoader,
     compose: composeElement,
     i18n: i18nFor,
-    ...(sites ? { site: siteFor, shellFor: (req: Request) => shellOfRequest(req, siteKey(req)) } : { origin: headOrigin, ...(devShellsBy ? { shellFor: (req: Request) => shellOfRequest(req, "") } : {}) }),
+    ...(tenanted
+      ? {
+          site: siteFor,
+          tenantStamp: (req: Request) => tenantOf(req).stamp,
+          tenantSecure: (req: Request) => !dev && !process.env.SESSION_SECURE && tenantOf(req).tenant.origin.startsWith("https://"),
+          shellFor: (req: Request) => {
+            const one = tenantOf(req);
+            return (one.devShell && devCaller(req, render) ? one.devShell : null) ?? one.shell;
+          },
+        }
+      : sites ? { site: siteFor, shellFor: (req: Request) => shellOfRequest(req, siteKey(req)) } : { origin: headOrigin, ...(devShellsBy ? { shellFor: (req: Request) => shellOfRequest(req, "") } : {}) }),
     // the build's files under /assets/, on this origin or on
     // BORGO_ASSET_ORIGIN's (switches.assetOrigin is "" unset and in dev), as
     // the shell's own entries are; a chunk an entry imports is named from
@@ -1144,7 +1192,11 @@ export async function serve({
     onAppResponse: appResponse,
     build: dev ? undefined : assetNames["client.js"],
   };
-  const propsOptions: PropsOptions = { runLoader, sendJson, build: actionOptions.build, i18n: i18nFor };
+  // with tenants the build a tab compares its own with says the tenant too: a
+  // tab of a domain that is another customer's now, or of a tenant whose
+  // configuration changed, loads its next page whole
+  if (tenanted) actionOptions.buildFor = (req) => `${assetNames["client.js"] ?? "client.js"}#${tenantOf(req).stamp}`;
+  const propsOptions: PropsOptions = { runLoader, sendJson, build: actionOptions.build, ...(actionOptions.buildFor ? { buildFor: actionOptions.buildFor } : {}), i18n: i18nFor };
 
   // the api is the go front's, in its own process: what reaches this one is
   // a page, a page's props, an action, an asset it still owns, or the dev
@@ -1231,19 +1283,19 @@ export async function serve({
 
     // behind middleware.ts like a page, ahead of the router: a [slug] page
     // or a catch-all steps aside for them, as it would for a file
-    const siteFile = (siteFilesBy.get(siteKey(req)) ?? siteFiles).match(pathname);
+    const siteFile = (tenanted ? tenantOf(req).files : (siteFilesBy.get(siteKey(req)) ?? siteFiles)).match(pathname);
     if (siteFile) {
       if (req.method !== "GET" && req.method !== "HEAD") {
         return new Response("method not allowed", { status: 405, headers: { Allow: "GET, HEAD" } });
       }
-      return siteFile({ api: requestApiClient(api, { ...apiDefaults }, null, undefined, apiRetries), apiUrl });
+      return siteFile({ api: requestApiClient(api, { ...apiDefaults, ...(tenanted ? { [TENANT_HEADER]: tenantName(req.headers.get(TENANT_HEADER)!) } : {}) }, null, undefined, apiRetries), apiUrl });
     }
     if (cards.any) {
       const siteId = siteEntryFrom(req)?.id;
       const card = await answerCard(req, new URL(pathname + url.search, url), cardsFor(req), {
         runLoader: (asked, route, params) => runLoader(asked, route, params, () => {}),
         contextFor: (asked, route, params) => cardContext(i18nFor(asked, route, params), siteFor(asked)),
-        ...(siteId ? { headers: { [SITE_HEADER]: siteId } } : {}),
+        ...(tenanted ? { headers: { [TENANT_HEADER]: req.headers.get(TENANT_HEADER)! } } : siteId ? { headers: { [SITE_HEADER]: siteId } } : {}),
         root: process.cwd(),
         publicDir: "public",
         warn: (line) => console.error(`  ${c.red(g.err)} ${line}`),

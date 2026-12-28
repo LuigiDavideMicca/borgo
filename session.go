@@ -77,6 +77,20 @@ func unsetSessionSecure() bool {
 	return len(origin) > len("https://") && strings.EqualFold(origin[:len("https://")], "https://")
 }
 
+// tenantSecure is unsetSessionSecure for an answer of a tenant: BORGO_ORIGIN
+// is nobody's in an app with tenants, and each has the origin it is served
+// under. server.ts asks the same of the csrf cookie
+func tenantSecure(w http.ResponseWriter) bool {
+	if !tenant.On() || os.Getenv("SESSION_SECURE") != "" {
+		return false
+	}
+	if dev, _ := strconv.ParseBool(os.Getenv("BORGO_DEV")); dev {
+		return false
+	}
+	t := writerTenant(w)
+	return t != nil && strings.HasPrefix(t.Origin, "https://")
+}
+
 type sessionEnvelope struct {
 	Exp int64 `json:"exp"`
 	// milliseconds, where exp is seconds: a revocation cutoff set in the same
@@ -291,6 +305,7 @@ func SetSession(w http.ResponseWriter, v any, maxAge time.Duration) error {
 		}
 		of = t.ID
 	}
+	cookie.Secure = cookie.Secure || tenantSecure(w)
 	cookie.Value = payload + "." + sessionSign(sessionSigned(payload, of), secret)
 	// -1 is what net/http serializes as Max-Age=0, the deletion; a MaxAge of 0
 	// omits the attribute, a browser-session cookie, so no non-positive age
@@ -438,6 +453,7 @@ func ClearSession(w http.ResponseWriter) {
 		// https origin, and a logout that failed would leave the session live
 		log.Printf("borgo: %v; clearing the session cookie without Secure", err)
 	}
+	cookie.Secure = cookie.Secure || tenantSecure(w)
 	cookie.MaxAge = -1
 	http.SetCookie(w, cookie)
 	// best effort, as in SetSession

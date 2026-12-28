@@ -19,6 +19,7 @@ import { errorStatus, errorText, isUndecided } from "./undecided";
 import { actionNameOf, reportServerError, withCsrf, withI18n, withIslandWatch, withSite, withTheme } from "./internal";
 import { PAGE_HEADER } from "./permission-scope";
 import { SITE_HEADER, type Site } from "./sites";
+import { placeFact, TENANT_HEADER, TENANT_SCRIPT_ID, tenantName } from "./tenants";
 import { lookAttributes, themeAttributes, type Theme } from "./theme";
 import { vitalsTag, type VitalsSetting } from "./vitals";
 import {
@@ -671,6 +672,8 @@ export function forwardedClient(req: Request, render: boolean): Record<string, s
     COUNTRY_HEADER,
     LANGUAGE_HEADER,
     SITE_HEADER,
+    // and the tenant's: a call belongs to the tenant of its page
+    TENANT_HEADER,
     // and which page the call is part of: a handler that asks for a permission
     // makes the page private, and go knows whose question it is
     PAGE_HEADER,
@@ -681,7 +684,7 @@ export function forwardedClient(req: Request, render: boolean): Record<string, s
     "tracestate",
   ]) {
     const value = req.headers.get(name);
-    if (value) out[name] = value;
+    if (value) out[name] = name === TENANT_HEADER ? tenantName(value) : value;
   }
   return out;
 }
@@ -1397,6 +1400,12 @@ export type LoaderResult = Record<string, unknown> | Response;
 
 // the messages the page ships, not every one the server holds: the title a
 // client navigation reads must be the one the document was written with
+// the build an answer is of, for the tab that compares it with its own
+const buildSaid = (options: { build?: string; buildFor?: (req: Request) => string }, req: Request): { build?: string } => {
+  const build = options.buildFor?.(req) ?? options.build;
+  return build ? { build } : {};
+};
+
 const headContextOf = (language: I18nPayload | null, site: Site | null = null, origin: string | null = null) => ({
   ...(language
     ? {
@@ -1405,7 +1414,7 @@ const headContextOf = (language: I18nPayload | null, site: Site | null = null, o
         ...(language.alternates ? { alternates: language.alternates } : {}),
       }
     : {}),
-  ...(site ? { site } : {}),
+  ...placeFact(site),
   // a site's origin is the one origin of what is served for it
   ...((site?.origin ?? origin) ? { origin: (site?.origin ?? origin)! } : {}),
 });
@@ -1420,8 +1429,8 @@ function actionLanguage(options: ActionOptions, req: Request, route: Route): { l
 export const I18N_SCRIPT_ID = "borgo-i18n";
 // the site of sites.ts the document was served for, read by useSite in the browser
 export const SITE_SCRIPT_ID = "borgo-site";
-const siteScript = (site: Site, nonceAttr: string) =>
-  `<script type="application/json" id="${SITE_SCRIPT_ID}"${nonceAttr}>${scriptJson(site)}</script>`;
+const siteScript = (site: Site, nonceAttr: string, tenantStamp?: string) =>
+  tenantStamp ? `<script type="application/json" id="${TENANT_SCRIPT_ID}" data-v="${tenantStamp}"${nonceAttr}>${scriptJson(site)}</script>` : `<script type="application/json" id="${SITE_SCRIPT_ID}"${nonceAttr}>${scriptJson(site)}</script>`;
 // the origin a head is told (HeadContext.origin) in an app without sites.ts,
 // for the head a client navigation writes: the same on both sides
 export const ORIGIN_SCRIPT_ID = "borgo-origin";
@@ -1483,6 +1492,11 @@ export type RenderPageOptions = {
   // that site - its feeds and its analytics in the head
   site?: (req: Request) => Site | null;
   shellFor?: (req: Request) => ShellParts;
+  // in an app with tenants, where site is the request's tenant: what a tab
+  // compares a later answer with
+  tenantStamp?: (req: Request) => string;
+  // ...and whether its origin is https, where the csrf cookie is Secure
+  tenantSecure?: (req: Request) => boolean;
   // in an app without sites.ts: the origin its addresses are written under,
   // i18n.ts's or BORGO_ORIGIN's, which a head is told. Configuration, read
   // at boot: nothing of a request
@@ -1540,7 +1554,7 @@ export async function renderPage(
   const {
     dev,
     security,
-    csrfCookieAttrs,
+    csrfCookieAttrs: attrs,
     runLoader,
     compose,
     renderToStream,
@@ -1549,6 +1563,7 @@ export async function renderPage(
     onError = console.error,
   } = options;
 
+  const csrfCookieAttrs = options.tenantSecure?.(req) && !attrs.includes("Secure") ? `${attrs}; Secure` : attrs;
   const shell = options.shellFor?.(req) ?? options.shell;
   const site = options.site?.(req) ?? null;
   const apiCookies = [...extraCookies];
@@ -1645,14 +1660,14 @@ export async function renderPage(
       // no props and no client script; islands get their own entry, and a
       // page that rendered none ships no javascript at all
       const bound = options.boundaries?.() ?? null;
-      const said = islands.rendered || bound ? (language ? i18nScript(language, nonceAttr) : "") + (site ? siteScript(site, nonceAttr) : "") : "";
+      const said = islands.rendered || bound ? (language ? i18nScript(language, nonceAttr) : "") + (site ? siteScript(site, nonceAttr, options.tenantStamp?.(req)) : "") : "";
       return said + (bound ? boundaryTail(bound, nonceAttr, redactText) : "") + fill(islands.rendered ? shell.zeroJsEnd.islands : shell.zeroJsEnd.plain);
     }
     // the origin only to a page whose head is written again in the browser:
     // a site carries its own, and an island reads no head
     const said =
       (language ? i18nScript(language, nonceAttr) : "") +
-      (site ? siteScript(site, nonceAttr) : options.origin ? originScript(options.origin, nonceAttr) : "");
+      (site ? siteScript(site, nonceAttr, options.tenantStamp?.(req)) : options.origin ? originScript(options.origin, nonceAttr) : "");
     const tag = nonce ? `<script nonce="${nonce}">` : "<script>";
     // which page this document is, by its file: the address does not say -
     // middleware.ts may have rewritten it, and _404 and _500 answer at
@@ -1836,7 +1851,7 @@ export function routeLoaders(wiring: {
       t: lang && translatorFor ? translatorFor(lang) : createTranslator(lang ?? "en", {}),
       country,
       ...(theme ? { theme } : {}),
-      ...(site ? { site } : {}),
+      ...placeFact(site),
     };
     if (!shared) return ctx;
     return Object.defineProperty(ctx, "country", {
@@ -1893,6 +1908,8 @@ export type ActionOptions = {
   dev: boolean;
   // the build the answer's props were made by, as in PropsOptions
   build?: string;
+  // in an app with tenants: the build and the tenant the answer is of
+  buildFor?: (req: Request) => string;
   // raw base url handed to the action, for anything the typed client misses
   apiUrl: string;
   // the _500 page, rendered when an enhanced action throws in production
@@ -2052,7 +2069,7 @@ export async function runAction(
         ...actionLanguage(options, req, target.route),
         country: countryFor(req),
         action: actionName ?? "default",
-        ...(options.siteFor?.(req) ? { site: options.siteFor(req)! } : {}),
+        ...placeFact(options.siteFor?.(req)),
       });
       if (result instanceof Response) {
         options.onAppResponse?.();
@@ -2078,7 +2095,7 @@ export async function runAction(
           }
           return withCookies(loaded, apiCookies);
         }
-        return withCookies(actionJson({ props: loaded, actionData: result, route: target.route.file, ...(options.build ? { build: options.build } : {}) }), apiCookies);
+        return withCookies(actionJson({ props: loaded, actionData: result, route: target.route.file, ...buildSaid(options, req) }), apiCookies);
       }
       // awaited, not returned: the catch below must see this render fail
       return await renderPage(
@@ -2162,6 +2179,8 @@ export type PropsOptions = {
   // before reads it and lets the browser load the new page whole, instead
   // of handing new data to old components
   build?: string;
+  // in an app with tenants: the build and the tenant the answer is of
+  buildFor?: (req: Request) => string;
   i18n?: RenderPageOptions["i18n"];
 };
 
@@ -2170,7 +2189,7 @@ export async function runPropsRequest(
   req: Request,
   route: Route,
   params: RouteParamValues,
-  { runLoader, sendJson, build, i18n }: PropsOptions,
+  { runLoader, sendJson, build, buildFor, i18n }: PropsOptions,
   // (2.0) an intercepted navigation: the slot of the page being left that these props are shown in
   intercept?: { layout: number; slot: string },
 ): Promise<Response> {
@@ -2193,7 +2212,7 @@ export async function runPropsRequest(
   return withCookies(
     // the page's additions to the policy: a document served under another
     // one cannot take this page in, and the runtime hands it to the browser
-    sendJson(req, { props, route: route.file, ...(build ? { build } : {}), ...(language ? { i18n: language } : {}), ...(policy ? { csp: policy } : {}), ...(intercept ? { intercept } : {}) }, noStore),
+    sendJson(req, { props, route: route.file, ...buildSaid({ build, buildFor }, req), ...(language ? { i18n: language } : {}), ...(policy ? { csp: policy } : {}), ...(intercept ? { intercept } : {}) }, noStore),
     apiCookies,
   );
 }

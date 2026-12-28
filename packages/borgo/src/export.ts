@@ -3,6 +3,7 @@ import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, r
 import { dirname, join, relative } from "node:path";
 import { pathToFileURL } from "node:url";
 import { makeApiClient } from "./api";
+import { TENANTS_FILE } from "./tenants";
 import { buildAssets, readBuildImages, readI18n, reportBuildFailure } from "./build";
 import { registerImageImports } from "./images-build";
 import { installContent } from "./content-runtime";
@@ -591,6 +592,10 @@ export async function exportSite(options: { language?: string } = {}): Promise<n
   }
 
   if (!(await runBorgogen())) return 1;
+  if (existsSync(TENANTS_FILE)) {
+    console.log(`  ${c.red(g.err)} the app has tenants (//borgo:tenant): whose page an address is depends on the host it is asked under, and a folder of files answers every host alike - serve it with borgo start\n`);
+    return 1;
+  }
   const hadCsp = process.env.BORGO_CSP !== undefined;
   markStaticExport();
   try {

@@ -654,6 +654,10 @@ func TestASessionOfOneTenantIsNobodyAtAnother(t *testing.T) {
 	if len(cookies) != 1 || cookies[0].Domain != "" {
 		t.Fatalf("%d %q %+v", w.Code, w.Body.String(), cookies)
 	}
+	// BORGO_ORIGIN is nobody's here: the tenant's own origin says https
+	if !cookies[0].Secure {
+		t.Error("the session of a tenant served over https is sent back over plain http")
+	}
 	ask := func(host string) string {
 		r := httptest.NewRequest("GET", "/api/me", nil)
 		r.Host = host

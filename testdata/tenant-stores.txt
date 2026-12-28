@@ -1,0 +1,144 @@
+# What borgo's Go half keeps between requests, and what separates one tenant's
+# from another's (docs/design/tenancy.md). TestTenantStoresAreDecided fails for
+# a store with no line here, and for a line about nothing.
+#
+#   NAME  tenant   how the tenant is in it
+#   NAME  shared   why it is everybody's
+#   NAME  setting  registered at boot by the app or read from the build
+#   NAME  request  lives as long as one request, or is keyed by one
+
+# pages
+isr.inflight            tenant  by cache key, which holds the scope
+isr.saveGen             tenant  by cache key
+isr.landed              tenant  by cache key
+isr.refused             tenant  by cache key
+isr.noted               tenant  by cache key: what was logged once of a page
+tenantMemo.policies     tenant  hangs from one tenant's answer: its pages' policies with its tags
+sitePolicies            shared  the policies of sites.ts, which an app with tenants has not
+mirror.counts           shared  a mirror's own counts, by outcome
+mirror.flights          shared  a mirror keeps no page of an app with tenants, and its key is the address with the host
+mirror.refreshing       shared  as mirror.flights
+mirrorCache.entries     shared  as mirror.flights
+mirrorCache.lru         shared  as mirror.flights
+mirrorCache.paths       shared  as mirror.flights
+mirrorCache.queryNames  shared  the names of the query a page of the build reads, never a value
+purgeQueue.waiting      tenant  by what is purged: a tag that holds the scope, or the tenant's own
+frontPolicies           setting the build's table of pages
+policySource.current    setting the build's table of pages
+renderClient.themes     setting theme.ts, the build's
+isrGzipBuffers          request a buffer, emptied before it is lent
+isrGzipWriters          request a compressor, reset before it is lent
+
+# pictures: of the build's files, or of an address fetched as nobody
+imageCache.entries      shared  made from public/, the build's, or from a remote address with no cookie
+imageEncoders           setting registered by the app at boot
+liveImages              setting images.ts
+runtimeImages.formats   setting images.ts
+runtimeImages.widths    setting images.ts
+runtimeImages.making    shared  as imageCache.entries
+remoteImages.failures   shared  by remote address, fetched as nobody
+remoteImages.flights    shared  by remote address, fetched as nobody
+remoteImages.gates      shared  by remote host: how many are fetched at once
+remoteImages.records    shared  by remote address, fetched as nobody
+
+# who asks
+sessionSigners          request a signer, whose bytes are written anew each time
+sessionCheck            setting registered by the app at boot
+sessionsUsedAt          setting written by borgogen
+permissions             setting registered by the app at boot
+hiddenValues            shared  what was logged once, by route
+openPages               request by a name minted for one page, which holds its tenant
+pageRequest.since       request who asks, within one page
+openTenants             request by a name minted for one page: the tenant its api calls are for
+
+# limits
+attemptLimiter.book       tenant  the key is made by a caller that adds the scope (hooks.go, attempts.go)
+MemoryLimitStore.books    tenant  the key holds the scope
+account:book.windows      tenant  the key holds the scope
+account:turns.held        tenant  the key holds the scope
+account:MemoryStore.tokens tenant the token's hash is of the scope too
+totp:MemoryStore.last     tenant  the key holds the scope
+clientCap.held            shared  connections open from one address: the machine's, whatever name it asks under
+wsRefusalLog.clients      shared  lines logged for one address
+forwardedWatch.peers      shared  what each proxy forwarded, to warn the operator
+
+# realtime
+processRelay              tenant  holds one relay per tenant and, with tenants, no topic of its own
+tenantRelays.byID         tenant  by id
+wsRelay.members           tenant  the relay is one tenant's
+wsRelay.topics            tenant  the relay is one tenant's
+wsRelay.windows           tenant  the relay is one tenant's
+wsRelay.changed           tenant  the relay is one tenant's
+keptStreams.open          tenant  the relay, or the hub, is one tenant's
+SSEHub.subs               tenant  the hub is one tenant's
+SSEHub.tenants            tenant  by id
+keepRules                 setting registered by the app at boot
+readerKey                 setting registered by the app at boot
+coalesceWindow            setting registered by the app at boot
+subscribeCheck            setting registered by the app at boot
+publishCheck              setting registered by the app at boot
+publishStamp              setting registered by the app at boot
+topicCheckStackOnce       shared  what was logged once, by check
+fanOut                    setting the bus; the topic it carries holds the scope
+forgetFanOut              setting the bus; the message carries the tenant
+tenantFanOut              setting the bus of ForgetTenant itself
+
+# jobs, mail, accounts
+jobs:Queue.kinds          setting registered by the app at boot
+jobs:Queue.running        tenant  by the row's id, whose row key holds the scope
+oidc:Provider.keys        shared  a provider's public keys
+oidc:seenLogouts.ids      shared  ids a provider signed, by the provider: one seen is spent, for anybody
+
+# the lookup
+tenants                   setting registered by the app at boot
+internal/tenant:ByID      setting registered by the app at boot
+tenantLookup.flights      tenant  by the host asked about
+
+# the operator's
+metrics.durations         shared  by route, answered to the operator alone
+metrics.requests          shared  by route, answered to the operator alone
+appMetrics.names          setting registered by the app at boot
+appGauge.read             setting registered by the app at boot
+vitalsBook.refusals       shared  by outcome
+vitalsBook.routes         shared  by route
+vitalsBook.series         shared  by route, answered to the operator alone
+renderCalls               request by a span minted for one render
+readiness.failing         setting the app's checks, and which fails
+readiness.packages        setting the app's checks
+readyFlights              shared  one check of the machine at a time
+
+# the build, the process and the wire
+apiGuard                  setting registered by the app at boot
+activePurgeConfig         setting the CDN's address
+purgeCovered              setting the CDN's address
+purgeSink                 setting the CDN's address
+countrySettings           setting the environment's
+geoDB.current             setting the country database
+crossSite                 setting routes
+crossSiteTable            setting routes
+exports                   setting written by borgogen
+mountedAttributes         setting written by borgogen
+mounts.owner              setting written by borgogen
+owners.allowed            setting written by borgogen
+routes                    setting written by borgogen
+patternNames              shared  how a route's pattern is written in the log
+exportLanguageRules       setting i18n.ts
+processLanguageRules      setting i18n.ts
+liveLanguageRules.p       setting i18n.ts
+processSites              setting sites.ts, which an app with tenants has not
+frontTLS.cert             setting the front's certificate
+liveTLS                   setting the front's certificate
+handed                    setting the listener handed over at a restart
+linkHosts                 shared  the sockets the two processes speak over
+devChannel.subs           shared  the developer's own pages, under borgo dev
+gzipWriters               request a compressor, reset before it is lent
+jsonBuffers               request a buffer, emptied before it is lent
+copyBuffers.pool          request bytes, written before they are read
+latchMap.m                shared  by server: whether it is stopping
+streamLatch.waiters       request by an open stream
+takenByServer             shared  by server: the connections handed over
+serverTaken.conns         request by an open connection
+pendingTakes              request by the writer of one request
+multipartShapes           shared  by Go type
+nulFields                 shared  by Go type
+unsniffableWarned         shared  what was logged once, by type
