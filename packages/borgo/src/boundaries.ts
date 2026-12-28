@@ -710,6 +710,19 @@ const componentName = (type: unknown): string => {
 export const PageHolder = ({ children }: { children?: import("react").ReactNode }): import("react").ReactNode => children;
 export const isPageHolder = (record: unknown): boolean => Array.isArray(record) && record[0] === -1;
 
+// every slot is told how many client components stand around it (`in`), whoever asks for it: the describer, or crossProps
+// for a <Kept> or an <OnlyIfDrawn> that stands in a prop. The renderer makes one before it counts the component it is for
+const counting = (slot: SlotFn, deep: { n: number }): SlotFn => {
+  const counted: SlotFn = (node, guarded) => {
+    const made = slot(node, guarded);
+    const held = (made[1] as { props?: { s?: { in?: number } } } | null)?.props?.s;
+    if (held && typeof held === "object") held.in = deep.n;
+    return made;
+  };
+  if (slot.watch) counted.watch = slot.watch;
+  return counted;
+};
+
 export function boundaryLayers(
   table: WeakMap<object, BoundaryRef>,
   records: (string | BoundaryRecord | 0)[],
@@ -749,6 +762,8 @@ export function boundaryLayers(
       if (type === null || (typeof type !== "function" && typeof type !== "object")) return null;
       const ref = table.get(type);
       if (ref === undefined) return null;
+      deep.n = depth;
+      slot = counting(slot, deep);
       if (!describe) {
         const crossed = crossProps(props, slot, componentName(type));
         return { n: records.push(boundaryRecord(ref, crossed, depth)) - 1, props: crossed.local };
@@ -765,7 +780,6 @@ export function boundaryLayers(
       looking.drew = waiting ? waiting.drew : new WeakMap();
       looking.again = waiting !== undefined;
       let crossed: Crossed;
-      deep.n = depth;
       try {
         crossed = crossProps(props, slot, componentName(type), watching((node, s) => describe(node, s, looking), slot));
       } catch (thrown) {
@@ -775,7 +789,7 @@ export function boundaryLayers(
       let n: number;
       if (waiting === undefined) n = records.push(boundaryRecord(ref, crossed, depth)) - 1;
       else records[(n = waiting.n)] = boundaryRecord(ref, crossed, depth);
-      return looking.lazy ? { n, props: crossed.local, own: (given) => void (late = given) } : { n, props: crossed.local };
+      return looking.lazy ? { n, props: crossed.local, own: (given) => void (late = counting(given, deep)) } : { n, props: crossed.local };
     },
     // an element that holds markup the app wrote, among server children that wait (ssr-string/drawing.js, bare): recorded
     // under its tag, with its props but for a function, which the server writes nothing of either
@@ -832,6 +846,8 @@ export function navigationLayers(table: WeakMap<object, BoundaryRef>, React: Des
       const waited = typeof props === "object" && props !== null ? drew.get(props) : undefined;
       const looking: Looking = { reading: () => true, slot, lazy: false, drew: waited ?? new WeakMap(), again: waited !== undefined };
       deep.n = depth;
+      slot = counting(slot, deep);
+      looking.slot = slot;
       try {
         return { ref: numbers.get(String(ref))!, crossed: crossProps(props, slot, componentName(type), (node, s) => describe(node, s, looking)), inner };
       } catch (thrown) {
@@ -1044,14 +1060,11 @@ export function describer(table: WeakMap<object, BoundaryRef>, React: DescriberR
   // calls a hook; c: it is a class; s: it stands under a Suspense and is waited for there; k: the page wrapped
   // it in <Kept>; o: any other)
   // what the described elements around what is being described say it is an element of - SVG, MathML, HTML - and ""
-  // where there is none: the slot is told (`d`), for a renderer that writes it apart (ssr-string/drawing.js) - and how
-  // many client components stand around it (`in`)
+  // where there is none: the slot is told (`d`), for a renderer that writes it apart (ssr-string/drawing.js)
   let around = "";
   const amid = (element: unknown): void => {
-    const held = (element as { props?: { s?: { d?: string; in?: number } } } | null)?.props?.s;
-    if (!held || typeof held !== "object") return;
-    held.in = deep.n;
-    if (around) held.d = around;
+    const held = (element as { props?: { s?: { d?: string } } } | null)?.props?.s;
+    if (around && held && typeof held === "object") held.d = around;
   };
   const opaque = (v: unknown, slot: SlotFn, given: unknown = v, cause = "o", guarded?: boolean): Described => {
     const [k, element] = guarded ? slot(given, true) : slot(given);

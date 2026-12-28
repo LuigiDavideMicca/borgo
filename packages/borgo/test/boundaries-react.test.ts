@@ -9,6 +9,7 @@ import { renderToReadableStream } from "react-dom/server";
 import { boundaryLayers, referenceTable, type BoundaryRecord } from "../src/boundaries";
 import { reactBoundaries, swapMarkers } from "../src/boundaries-react";
 import { OnlyIfDrawn } from "../src/only-if-drawn";
+import { Kept } from "../src/kept";
 import { scriptJson } from "../src/util";
 // @ts-ignore javascript
 import { createEngine } from "../src/ssr-string/engine.js";
@@ -891,6 +892,13 @@ describe("client components in one another, as deep as the data", () => {
   const deepRefs = referenceTable([Deep]);
   const Plain = ({ n, of }: { n: number; of: number }): React.ReactElement => h(Deep, { n }, h("p", null, "text " + n), n < of ? h(Plain, { n: n + 1, of }) : null);
   const Hooked = ({ n, of }: { n: number; of: number }): React.ReactElement => (React.useId(), h(Deep, { n }, h("p", null, "text " + n), n < of ? h(Hooked, { n: n + 1, of }) : null));
+  // what the framework makes a slot of itself, where it stands in a prop: with nothing described around it
+  const more = ({ n, of }: { n: number; of: number }, C: React.ComponentType<{ n: number; of: number }>) => (n < of ? h(C, { n: n + 1, of }) : null);
+  const InKept = (p: { n: number; of: number }): React.ReactElement => h(Deep, { n: p.n }, h(Kept, null, h("p", null, "text " + p.n), more(p, InKept)));
+  const Guarded = (p: { n: number; of: number }): React.ReactElement => h(Deep, { n: p.n }, h(OnlyIfDrawn, null, h("p", null, "text " + p.n), more(p, Guarded)));
+  // (...and in a prop of a client component that is itself described, among the children of another)
+  const Mixed = (p: { n: number; of: number }): React.ReactElement => h(Deep, { n: p.n }, h("p", null, "text " + p.n), p.n % 3 ? more(p, Mixed) : h(Kept, null, more(p, Mixed)));
+  const InDescribed = (p: { n: number; of: number }): React.ReactElement => h(Deep, { n: p.n }, p.n % 3 ? [h("p", { key: 1 }, "text " + p.n), h(React.Fragment, { key: 2 }, more(p, InDescribed))] : h(Kept, null, h("p", null, "text " + p.n), more(p, InDescribed)));
   type Records = (string | BoundaryRecord | 0)[];
   const quiet = { onError() {} };
   const written = async (via: "engine" | "react", page: unknown, records: Records): Promise<string> => {
@@ -909,7 +917,7 @@ describe("client components in one another, as deep as the data", () => {
     return new native.Response(made.body(stream)).text();
   };
   for (const via of ["engine", "react"] as const)
-    for (const [name, C] of [["described", Plain], ["each a slot", Hooked]] as const)
+    for (const [name, C] of [["described", Plain], ["each a slot", Hooked], ["in <Kept>", InKept], ["in <OnlyIfDrawn>", Guarded], ["one of three in <Kept>", Mixed], ["in <Kept> of a described one", InDescribed]] as const)
       test(`600, by ${via === "react" ? "react-dom/server" : "borgo's renderer"} (${name}): the whole thread is written, and what is past the hundredth is marked`, async () => {
         for (const of of [100, 600]) {
           const records: Records = [];
