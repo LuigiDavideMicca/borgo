@@ -120,6 +120,8 @@ By borgo, in the key, with nothing for a handler to remember: page copies and th
 
 A page of one tenant is never another's even when a page forgets to say it depends on one.
 
+One for everybody, since the build makes it: the pages and their code, `public/`, `redirects.ts`, `theme.ts`, the messages of `i18n.ts`, the collections of `content/`, the app a phone installs with `pwa.ts` - its name and its icons are the product's - and the OpenAPI document `borgo openapi` writes.
+
 **Calls that take a context.** Some functions are called with no request in sight. In an app with tenants they need to be told, and the ones that cannot be are refused by borgogen:
 
 | Instead of | Call |

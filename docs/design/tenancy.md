@@ -60,7 +60,7 @@ The scope is `tenant:<id>`. "Own" is a store that exists once per tenant.
 | Tags | a page's tag is stored and sent as `tenant:<id>/<tag>`, beside `tenant:<id>` |
 | CDN | the shared answer's surrogate keys are those tags; a path or a prefix is purged as the tenant's tag, since borgo does not know every name a tenant has |
 | Mirrors | an app with tenants lets a mirror keep no page |
-| `redirects.ts`, route table, asset index, compiled policies | shared: the build's, the same for everybody |
+| `redirects.ts`, route table, asset index, compiled policies, `pwa.ts`, the OpenAPI document, messages, `content/` | shared: the build's, the same for everybody |
 | Pictures of `public/` and remote pictures at another size | shared: made from the build's files, or from an address fetched as nobody. One the middleware guards is not kept for others |
 | Prefetched and visited pages in a tab | the browser's, per origin; an answer of another tenant than the document's reloads the page |
 | Session cookie | the tenant is in what is signed; host-only, no `Domain` |
