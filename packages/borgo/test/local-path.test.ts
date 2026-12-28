@@ -292,7 +292,7 @@ describe("the guard is wired into the render path", () => {
   test("the needles are resolved once, not per request", async () => {
     const source = await Bun.file(join(import.meta.dir, "../src/server.ts")).text();
     const resolved = source.indexOf("const pathNeedles = localPathNeedles(process.cwd());");
-    const handler = source.indexOf("async fetch(req)");
+    const handler = source.indexOf("fetch: asOneRequest(async (req)");
     expect(resolved).toBeGreaterThan(0);
     expect(handler).toBeGreaterThan(resolved);
   });

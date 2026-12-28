@@ -1149,7 +1149,7 @@ export default function Page() {
     },
     "a page, where the build refuses a question nobody waits for": {
       files: { "pages/bad.tsx": `import { can as may } from "borgo-framework/permissions";\nexport const loader = async () => ({ secret: may("secret.read") ? 1 : 0 });\nexport default () => null;\n` },
-      names: 'pages/bad.tsx:2:46 can("secret.read") is a promise here',
+      names: 'pages/bad.tsx:2:46 may("secret.read") is a promise here',
     },
     "an entry of client/": { files: { "client/bad.ts": `import { can } from "borgo-framework/permissions";\naddEventListener("click", () => can("secret.read"));\n` }, names: "borgo's permissions.ts runs on the server alone" },
   };
