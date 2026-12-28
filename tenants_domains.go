@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
 	"strings"
 	"time"
 
@@ -108,4 +109,37 @@ func CheckDomain(ctx context.Context, tenantID, host string) (bool, error) {
 		}
 	}
 	return false, nil
+}
+
+const siteClearedCookie = "borgo_cleared"
+
+// ClearSiteData asks a browser to throw away what the customer who had this
+// name before left in it: localStorage, IndexedDB, the service worker and its
+// caches (Clear-Site-Data: "storage"). It asks each browser once for each
+// tenant a name has had, with a cookie to remember it by, and reports whether
+// it asked now. Cookies are left: a session of the customer before is nobody's.
+//
+// Call it from api/middleware.go for the names that moved, for as long as a
+// visitor of before may come back. Not for the others: the storage of a
+// tenant that did not move is its own pages', and would be lost once.
+//
+// It does nothing over plain http, where no browser listens to the header, and
+// in an app without tenants. A service worker that answers from its cache
+// keeps the header from the browser until something it lets through comes
+// back: its own script, which a browser asks for again within a day of use, so
+// the middleware must cover that path too. Not every browser honours it.
+func ClearSiteData(w http.ResponseWriter, r *http.Request) bool {
+	t := tenant.From(r.Context())
+	if t == nil || requestScheme(r) != "https" && !strings.HasPrefix(t.Origin, "https://") {
+		return false
+	}
+	name := "__Host-" + siteClearedCookie
+	if c, err := r.Cookie(name); err == nil && c.Value == t.ID {
+		return false
+	}
+	http.SetCookie(w, &http.Cookie{Name: name, Value: t.ID, Path: "/", MaxAge: 400 * 24 * 3600, Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode})
+	w.Header().Set("Clear-Site-Data", `"storage"`)
+	// one browser's answer, and nobody else's
+	w.Header().Set("Cache-Control", "private, no-store")
+	return true
 }

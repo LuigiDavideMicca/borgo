@@ -80,7 +80,7 @@ borgo.ForgetTenant("acme")               // by ID: its configuration, its kept p
 borgo.ForgetTenant("shop.acme.example")  // by host: whose name it is
 ```
 
-A domain that moves from one tenant to another needs the host; a tenant removed needs its id and its hosts. With [more than one instance](more-than-one-instance.md), give `borgo.FanOutTenants` the bus and `borgo.DeliverTenants` what arrives on it, or the others learn at the end of the TTL - and what is open there, a websocket or an event stream, stays open: only `ForgetTenant` closes it. A tab that is open meanwhile loads its next page whole, as the new tenant's - or meets the 404.
+A domain that moves from one tenant to another needs the host; a tenant removed needs its id and its hosts. With [more than one instance](more-than-one-instance.md), give `borgo.FanOutTenants` the bus and `borgo.DeliverTenants` what arrives on it, or the others learn at the end of the TTL. What is open under a name, a websocket or an event stream, ends when `ForgetTenant` is called, or else when the answer has aged and the next request under that name finds it nobody's or another's: a name nobody asks for again keeps what is open. A configuration that changes with no `ForgetTenant` shows on fresh pages after the TTL, and on kept ones when their `revalidate` is over. A tab that is open meanwhile loads its next page whole, as the new tenant's - or meets the 404.
 
 ## Reading the tenant
 
@@ -141,6 +141,8 @@ Each ends or reads what is of the tenant of `ctx`. **With `borgo.AcrossTenants(c
 
 A job runs with the tenant it was queued with: `Enqueue` reads it from the context, and the run's context has it back, configuration included. When the tenant is gone by then the job is given up, not run for nobody; when the lookup is down it is tried again.
 
+Jobs of one kind are taken in the order they are due, whoever they are of: one letter of `globex` behind 400 rows of an import of `acme`, at 20 ms each and one at a time, waited 10 seconds. borgo makes no turns between customers. Give what somebody waits for a [kind](jobs.md#kinds) of its own, which has its own places, and let a long import queue its next piece when one is done instead of all of them at once.
+
 A schedule, a command and an operator's page name whom they work for:
 
 ```go no-check
@@ -197,6 +199,8 @@ err := tenantpg.Tx(r.Context(), db, func(tx *sql.Tx) error {
 
 The setting is local to the transaction, so a connection that goes back to the pool carries nothing to the next request, behind PgBouncer too. Never `set borgo.tenant = ...` on a connection of a pool. A policy does not bind a superuser, a role with `BYPASSRLS`, nor the table's owner without `force`: `tenantpg.Check(ctx, db, "tasks", "projects")`, at boot or in a test, says when that is so. Work across tenants is another role, with a policy of its own.
 
+Three things it does not guard: the function you hand to `Tx` can change the setting itself, and so can any SQL it runs that a visitor wrote part of; a savepoint inside it keeps the tenant, while a second `Tx` is another connection and another transaction; and a view reads its tables as the view's owner, past the policies when the owner is not bound, unless it is made `with (security_invoker = true)` - `Check` looks at tables, not at views.
+
 **A schema per tenant** makes a copy or a removal one command, and has a cost: every migration runs once per customer, the catalogue grows with them, and a `search_path` left on a pooled connection is another tenant's data. Set it with `set local` in a transaction. It suits tens of customers with much data each, not thousands. **A database per tenant** is the strongest separation and the most to operate; the pool is then yours to choose from `borgo.TenantOf(r)`.
 
 Whatever you keep in a package variable - a cache, a map - is everybody's until the tenant is in its key.
@@ -223,7 +227,7 @@ borgotest.Tenants(t, http.HandlerFunc(api.Tasks), func() *http.Request {
 ```text
 {
 	on_demand_tls {
-		ask http://127.0.0.1:3000/_tenant/ask?key={$BORGO_TENANT_ASK_KEY}
+		ask http://ask:{$BORGO_TENANT_ASK_KEY}@127.0.0.1:3000/_tenant/ask
 	}
 }
 https:// {
@@ -234,13 +238,23 @@ https:// {
 }
 ```
 
-It answers `200`, `404` or `503`, to a caller with the key that is a [declared proxy](deploy.md#reverse-proxy). To anybody else it is the `404` of any address that is not there, whatever name is asked about. The key is in an address: keep it out of the proxy's own log.
+It answers `200`, `404` or `503`, to a caller with the key that is a [declared proxy](deploy.md#reverse-proxy). To anybody else it is the `404` of any address that is not there, whatever name is asked about. Caddy makes a header of what stands before the `@`, so the key is in no request line and no access log on the way. It is still in Caddy's own setting, and Caddy writes that address in its log when a name is refused: treat that log as you treat the setting. Make the key of letters and digits, or percent-encode it. A proxy that can send no header says `?key=...` instead.
 
 The proxy must pass the `Host` on as it came. `X-Forwarded-Host` is read from nobody.
 
-**What borgo does not do**: watch a domain after it was verified - ask again now and then, since a name that lapses is somebody else's to register; clean the browser of a visitor whose domain changed hands, where a service worker and `localStorage` of the customer before may remain; or notice a customer whose DNS still points at you after they left.
+**When a name goes from one customer to another**, a browser that was there before still has the first one's `localStorage` and service worker. borgo cannot know which browsers those are. For the names that moved, and for as long as a visitor of before may come back, call this in `api/middleware.go`:
 
-Two tenants under one domain, `acme.example.com` and `globex.example.com`, are one site to a browser. borgo's cookies are host-only and signed for their tenant, and a post from a sibling's page is refused. **An app that lets a customer write script into their pages** should give each a domain on the [public suffix list](https://publicsuffix.org), as hosting services do.
+```go no-check
+if movedLately(r.Host) {
+	borgo.ClearSiteData(w, r)
+}
+```
+
+It sends `Clear-Site-Data: "storage"` once to each browser, over https alone. Two limits: a service worker that answers from its own cache keeps the header away until something it lets through comes back - at the latest its own script, which a browser asks for again within a day of use, so the middleware must cover that path - and not every browser honours the header.
+
+**What borgo does not do**: watch a domain after it was verified - ask again now and then, since a name that lapses is somebody else's to register; or notice a customer whose DNS still points at you after they left.
+
+Two tenants under one domain, `acme.example.com` and `globex.example.com`, are one site to a browser. borgo's cookies are host-only and signed for their tenant, and a post from a sibling's page is refused, with a CSRF cookie it planted as well: where a request comes from is looked at first. Over https the names are `__Host-`, which no sibling can set; over plain http one can, and sign a visitor in as somebody else or out. **An app that lets a customer write script into their pages** should give each a domain on the [public suffix list](https://publicsuffix.org), as hosting services do.
 
 ## When it goes wrong
 

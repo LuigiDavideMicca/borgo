@@ -133,7 +133,7 @@ borgo has no ORM and does not own them, so it cannot separate them, and says so.
 ## Custom domains
 
 - **Whose it is.** `borgo.DomainProof(tenantID, host)` is a TXT record, `_borgo.<host>`, whose value is an HMAC of the tenant and the name; `borgo.CheckDomain` looks it up. Bound to the tenant, so a record made for A proves nothing for B. The app marks the row verified, and its function answers verified names only.
-- **TLS** is the proxy's. `GET /_tenant/ask?domain=...&key=...` answers a proxy that issues certificates on demand: 200, 404, 503. It exists only when `BORGO_TENANT_ASK_KEY` is set, and to a caller without the key or from a peer that is not a [declared proxy](../deploy.md#reverse-proxy) it is the 404 of any unknown address, whatever the domain: no oracle. It uses the lookup and its memories, under a bound of its own.
+- **TLS** is the proxy's. `GET /_tenant/ask?domain=...`, with the key as a password (`http://ask:KEY@...` in the proxy's setting) or as `key=`, answers a proxy that issues certificates on demand: 200, 404, 503. It exists only when `BORGO_TENANT_ASK_KEY` is set, and to a caller without the key or from a peer that is not a [declared proxy](../deploy.md#reverse-proxy) it is the 404 of any unknown address, whatever the domain: no oracle. It uses the lookup and its memories, under a bound of its own.
 - **Not done**: borgo issues no certificate, does not watch a domain after it was verified (a customer who lets it lapse should be asked again), and cannot see a DNS record that still points here after the customer left.
 
 ## Refused, and why
@@ -144,13 +144,13 @@ borgo has no ORM and does not own them, so it cannot separate them, and says so.
 - **The private configuration in a loader.** What a loader needs of it is an API call or an export away.
 - **`borgo.Push`, `Revalidate`, `RevalidateTag` and the others that take no context**, in an app with tenants: an error of borgogen, wherever `api/` or a package of the app's own module it reaches names one, and one at run time - the only guard in a package of another module - that names the one that takes it (`PushIn`, `RevalidateIn`). Finding the tenant by goroutine would be guessing.
 - **`borgo export`**: a static host has no lookup.
-- **A tenant per metric label, a rate per tenant, a quota**: useful, and not isolation.
+- **A tenant per metric label, a rate per tenant, a quota, turns between tenants' jobs**: useful, and not isolation. Turns need the tenants that have a job due at every claim: a second look at the index for each tenant, or a window over the jobs due that every worker then competes for. A kind of its own for what is urgent does it with neither.
 
 ## Not covered
 
 - The app's queries, its own caches, its package variables and its files opened by path.
 - An id given again to another customer: old sessions, files and jobs would be theirs. Use the primary key and never a slug.
 - The body of an answer already being written when a tenant is removed: a page that streams, a file, a long answer of `/api`. An event stream is ended, the app's own through `borgo.SSE` included.
-- A tenant that is gone from the app's store and that nobody named to `ForgetTenant`: its open sockets and streams stay until they close.
+- A tenant that is gone from the app's store and that nobody named to `ForgetTenant`: its open sockets and streams end when the answer about their name has aged and the next request under it is answered otherwise. With no such request they stay until they close; a look at every open name each TTL would be a query for each.
 - One tenant that makes the machine slow for the others.
-- A browser's own storage of a domain that moved: a service worker or `localStorage` of the customer before.
+- A browser's own storage of a domain that moved, a service worker or `localStorage` of the customer before: borgo cannot tell those browsers from others, and `borgo.ClearSiteData` is for an app that can.

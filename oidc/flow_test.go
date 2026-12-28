@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/LuigiDavideMicca/borgo"
+	"github.com/LuigiDavideMicca/borgo/internal/sealed"
 	"github.com/LuigiDavideMicca/borgo/internal/tenant"
 )
 
@@ -296,6 +297,17 @@ func TestASignInIsRedeemedByTheTenantAndTheClientItWasBegunFor(t *testing.T) {
 		if in, at := call("a", &http.Cookie{Name: "__Host-borgo_oidc", Value: value}, query); in || at != "/login?error=state" {
 			t.Errorf("a cookie written by hand: signed in %v, %s", in, at)
 		}
+	}
+	// sealed for b and begun at a: the tenant inside is compared as well
+	_, query = begin()
+	state, _ = url.ParseQuery(query)
+	atB := tenant.With(context.Background(), &tenant.T{ID: "b"})
+	forged, err := sealed.Seal(atB, "oidc sign-in", trip{State: state.Get("state"), Next: "/", Tenant: "a"}, time.Now().Add(time.Minute), flow.client()...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if in, at := call("b", &http.Cookie{Name: "__Host-borgo_oidc", Value: forged}, query); in || at != "/login?error=state" {
+		t.Errorf("a trip of a, sealed for b: signed in %v, %s", in, at)
 	}
 	// under the name a sibling can set
 	cookie, query = begin()

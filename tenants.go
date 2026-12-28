@@ -940,7 +940,14 @@ func serveTenantAsk(w http.ResponseWriter, r *http.Request, trusted []*net.IPNet
 	setKind(r, kindMonitor)
 	key := os.Getenv(tenantAskKeyEnv)
 	q, err := url.ParseQuery(r.URL.RawQuery)
-	if key == "" || err != nil || !keysEqual(q.Get("key"), key) || !peerTrusted(r.RemoteAddr, trusted) || (r.Method != http.MethodGet && r.Method != http.MethodHead) {
+	// in the address of the proxy's setting before the host, http://ask:KEY@...,
+	// it comes as a header and is in no request line; ?key= is for a proxy that
+	// cannot say it so
+	said := q.Get("key")
+	if _, password, ok := r.BasicAuth(); ok && said == "" {
+		said = password
+	}
+	if key == "" || err != nil || !keysEqual(said, key) || !peerTrusted(r.RemoteAddr, trusted) || (r.Method != http.MethodGet && r.Method != http.MethodHead) {
 		refuseTenant(w, r, ErrNoTenant)
 		return true
 	}

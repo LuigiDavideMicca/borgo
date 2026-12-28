@@ -765,6 +765,20 @@ func TestTheProxysQuestionIsNoOracle(t *testing.T) {
 			t.Errorf("%s: %d, want %d", domain, code, want)
 		}
 	}
+	// as Caddy asks: the setting's address with ?domain= added, by a client
+	// that makes a header of what stands before the @
+	srv := httptest.NewServer(front)
+	defer srv.Close()
+	for said, want := range map[string]int{"ask:" + key: 200, "ask:wrong": 404, key: 404, "ask:": 404} {
+		res, err := http.Get(strings.Replace(srv.URL, "://", "://"+said+"@", 1) + tenantAskPath + "?domain=a.example")
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		if res.StatusCode != want {
+			t.Errorf("asked as %.5s...: %d, want %d", said, res.StatusCode, want)
+		}
+	}
 	s.mu.Lock()
 	s.down = errors.New("away")
 	s.mu.Unlock()
@@ -1577,5 +1591,60 @@ func TestWhatIsOpenEndsWhenTheNextAnswerIsAnother(t *testing.T) {
 			}
 			eventually(t, func() bool { return there() == 0 })
 		})
+	}
+}
+
+// The browser of a visitor of the customer before is told once to let go of
+// what is not the new one's, and a page kept for everybody never says it.
+func TestAMovedDomainClearsABrowserOnce(t *testing.T) {
+	s := withShops(t)
+	mw := &appMiddleware{wrap: func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			ClearSiteData(w, r)
+			next.ServeHTTP(w, r)
+		})
+	}}
+	front, _ := tenantFront(t, frontOptions{isr: newIsr(nil, nil, func(string) {}), app: mw})
+	ask := func(cookie string) (string, string) {
+		r := httptest.NewRequest("GET", "/news", nil)
+		r.Host = "a.example"
+		if cookie != "" {
+			r.Header.Set("Cookie", cookie)
+		}
+		w := httptest.NewRecorder()
+		front.ServeHTTP(w, r)
+		if w.Code != 200 {
+			t.Fatal(w.Code)
+		}
+		for _, c := range w.Result().Cookies() {
+			if c.Name == "__Host-borgo_cleared" {
+				return w.Header().Get("Clear-Site-Data"), c.Name + "=" + c.Value
+			}
+		}
+		return w.Header().Get("Clear-Site-Data"), ""
+	}
+	said, cookie := ask("")
+	if said != `"storage"` || cookie != "__Host-borgo_cleared=a" {
+		t.Fatalf("the first visit: %q %q", said, cookie)
+	}
+	if again, set := ask(cookie); again != "" || set != "" {
+		t.Errorf("the second visit is told again: %q %q", again, set)
+	}
+	s.set("a.example", "b")
+	ForgetTenant("a.example")
+	if said, set := ask(cookie); said == "" || set != "__Host-borgo_cleared=b" {
+		t.Errorf("moved to b: %q %q", said, set)
+	}
+	// plain http, and an app with no tenants
+	r := httptest.NewRequest("GET", "/", nil)
+	for _, of := range []*tenant.T{nil, {ID: "a", Origin: "http://a.localhost:3000"}} {
+		ctx := context.Background()
+		if of != nil {
+			ctx = tenant.With(ctx, of)
+		}
+		w := httptest.NewRecorder()
+		if ClearSiteData(w, r.WithContext(ctx)) || len(w.Header()) != 0 {
+			t.Errorf("%v: %v", of, w.Header())
+		}
 	}
 }
