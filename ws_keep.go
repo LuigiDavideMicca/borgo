@@ -827,9 +827,16 @@ func (h *wsRelay) issueNow() time.Time {
 // a reader that another instance gave its token to resumes there.
 func Forget(topics ...string) error {
 	h := processRelay.Load()
+	if err := noTenantNamed("Forget", "ForgetIn"); err != nil {
+		return err
+	}
 	if h == nil || len(topics) == 0 {
 		return nil
 	}
+	return h.forgetTopics(topics)
+}
+
+func (h *wsRelay) forgetTopics(topics []string) error {
 	h.mu.Lock()
 	h.noteForget(topics)
 	h.cutAt(topics)

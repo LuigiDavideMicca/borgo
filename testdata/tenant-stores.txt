@@ -1,0 +1,396 @@
+# What borgo's Go half keeps between requests, and what separates one tenant's
+# from another's (docs/design/tenancy.md). TestTenantStoresAreDecided fails for
+# a store with no line here, and for a line about nothing.
+#
+#   NAME  tenant   how the tenant is in it
+#   NAME  shared   why it is everybody's
+#   NAME  setting  registered at boot by the app or read from the build
+#   NAME  request  lives as long as one request, or is keyed by one
+#
+# A reason that ends in ", on windows" is of a file of that system alone.
+
+# pages
+isr.inflight            tenant  by cache key, which holds the scope
+isr.saveGen             tenant  by cache key
+isr.landed              tenant  by cache key
+isr.refused             tenant  by cache key
+isr.noted               tenant  by cache key: what was logged once of a page
+tenantMemo.policies     tenant  hangs from one tenant's answer: its pages' policies with its tags
+sitePolicies            shared  the policies of sites.ts, which an app with tenants has not
+mirror.counts           shared  a mirror's own counts, by outcome
+mirror.flights          shared  a mirror keeps no page of an app with tenants, and its key is the address with the host
+mirror.refreshing       shared  as mirror.flights
+mirrorCache.entries     shared  as mirror.flights
+mirrorCache.lru         shared  as mirror.flights
+mirrorCache.paths       shared  as mirror.flights
+mirrorCache.queryNames  shared  the names of the query a page of the build reads, never a value
+purgeQueue.waiting      tenant  by what is purged: a tag that holds the scope, or the tenant's own
+frontPolicies           setting the build's table of pages
+policySource.current    setting the build's table of pages
+renderClient.themes     setting theme.ts, the build's
+isrGzipBuffers          request a buffer, emptied before it is lent
+isrGzipWriters          request a compressor, reset before it is lent
+
+# pictures: of the build's files, or of an address fetched as nobody
+imageCache.entries      shared  made from public/, the build's, or from a remote address with no cookie
+imageEncoders           setting registered by the app at boot
+liveImages              setting images.ts
+runtimeImages.formats   setting images.ts
+runtimeImages.widths    setting images.ts
+runtimeImages.making    shared  as imageCache.entries
+remoteImages.failures   shared  by remote address, fetched as nobody
+remoteImages.flights    shared  by remote address, fetched as nobody
+remoteImages.gates      shared  by remote host: how many are fetched at once
+remoteImages.records    shared  by remote address, fetched as nobody
+
+# who asks
+sessionSigners          request a signer, whose bytes are written anew each time
+sessionCheck            setting registered by the app at boot
+sessionsUsedAt          setting written by borgogen
+permissions             setting registered by the app at boot
+hiddenValues            shared  what was logged once, by route
+openPages               request by a name minted for one page, which holds its tenant
+pageRequest.since       request who asks, within one page
+openTenants             request by a name minted for one page: the tenant its api calls are for
+
+# limits
+attemptLimiter.book       tenant  the key is made by a caller that adds the scope (hooks.go, attempts.go)
+MemoryLimitStore.books    tenant  the key holds the scope
+account:book.windows      tenant  the key holds the scope
+account:turns.held        tenant  the key holds the scope
+account:MemoryStore.tokens tenant the token's hash is of the scope too
+totp:MemoryStore.last     tenant  the key holds the scope
+clientCap.held            shared  connections open from one address: the machine's, whatever name it asks under
+wsRefusalLog.clients      shared  lines logged for one address
+forwardedWatch.peers      shared  what each proxy forwarded, to warn the operator
+
+# realtime
+processRelay              tenant  holds one relay per tenant and, with tenants, no topic of its own
+tenantRelays.byID         tenant  by id
+wsRelay.members           tenant  the relay is one tenant's
+wsRelay.topics            tenant  the relay is one tenant's
+wsRelay.windows           tenant  the relay is one tenant's
+wsRelay.changed           tenant  the relay is one tenant's
+keptStreams.open          tenant  each says whose hub it is of, and a revocation ends one tenant's
+tenantAgesOf.last         tenant  by id and by host: when each was forgotten
+tenantAgesOf.streams      tenant  each stream with its tenant, to be ended with it
+forgetFors.of             tenant  the calls and their bound are kept by tenant
+SSEHub.subs               tenant  the hub is one tenant's
+tenantHubs.byID           tenant  by id
+keepRules                 setting registered by the app at boot
+readerKey                 setting registered by the app at boot
+coalesceWindow            setting registered by the app at boot
+subscribeCheck            setting registered by the app at boot
+publishCheck              setting registered by the app at boot
+publishStamp              setting registered by the app at boot
+topicCheckStackOnce       shared  what was logged once, by check
+fanOut                    setting the bus; the topic it carries holds the scope
+forgetFanOut              setting the bus; the message carries the tenant
+tenantFanOut              setting the bus of ForgetTenant itself
+
+# jobs, mail, accounts
+jobs:Queue.kinds          setting registered by the app at boot
+jobs:Queue.running        tenant  by the row's id, whose row key holds the scope
+oidc:Provider.keys        shared  a provider's public keys
+oidc:seenLogouts.ids      shared  ids a provider signed, by the provider: one seen is spent, for anybody
+
+# the lookup
+tenants                   setting registered by the app at boot
+internal/tenant:ByID      setting registered by the app at boot
+tenantLookup.flights      tenant  by the host asked about
+
+# the operator's
+metrics.durations         shared  by route, answered to the operator alone
+metrics.requests          shared  by route, answered to the operator alone
+appMetrics.names          setting registered by the app at boot
+vitalsBook.refusals       shared  by outcome
+vitalsBook.routes         shared  by route
+vitalsBook.series         shared  by route, answered to the operator alone
+renderCalls               request by a span minted for one render
+readiness.failing         setting the app's checks, and which fails
+readiness.packages        setting the app's checks
+
+# the build, the process and the wire
+apiGuard                  setting registered by the app at boot
+activePurgeConfig         setting the CDN's address
+purgeCovered              setting the CDN's address
+purgeSink                 setting the CDN's address
+countrySettings           setting the environment's
+geoDB.current             setting the country database
+crossSite                 setting routes
+crossSiteTable            setting routes
+exports                   setting written by borgogen
+mountedAttributes         setting written by borgogen
+mounts.owner              setting written by borgogen
+owners.allowed            setting written by borgogen
+routes                    setting written by borgogen
+patternNames              shared  how a route's pattern is written in the log
+exportLanguageRules       setting i18n.ts
+processLanguageRules      setting i18n.ts
+liveLanguageRules.p       setting i18n.ts
+processSites              setting sites.ts, which an app with tenants has not
+frontTLS.cert             setting the front's certificate
+liveTLS                   setting the front's certificate
+handed                    setting the listener handed over at a restart
+linkHosts                 shared  the sockets the two processes speak over
+devChannel.subs           shared  the developer's own pages, under borgo dev
+gzipWriters               request a compressor, reset before it is lent
+jsonBuffers               request a buffer, emptied before it is lent
+copyBuffers.pool          request bytes, written before they are read
+latchMap.m                shared  by server: whether it is stopping
+streamLatch.waiters       request by an open stream
+takenByServer             shared  by server: the connections handed over
+serverTaken.conns         request by an open connection
+pendingTakes              request by the writer of one request
+multipartShapes           shared  by Go type
+nulFields                 shared  by Go type
+unsniffableWarned         shared  what was logged once, by type
+
+# seen by type: what each package-level variable and shared struct can hold
+proxyCopyBuffers                  request a buffer, written before it is read
+SSEStream.f                       request one answer being written
+SSEStream.w                       request one answer being written
+formCleanup.forms                 request one answer being written
+hijackedConn.Conn                 request one answer being written
+mirrorTee.ReadCloser              request one answer being written
+progressWriter.ResponseWriter     request one answer being written
+progressWriter.conn               request one answer being written
+progressWriter.failed             request one answer being written
+shutdownBody.ReadCloser           request one answer being written
+shutdownBody.err                  request one answer being written
+streamEnd.unwatch                 request one answer being written
+wsConn.burst                      request one connection, of the relay it joined
+wsConn.closeFrame                 request one connection, of the relay it joined
+wsConn.conn                       request one connection, of the relay it joined
+wsConn.queue                      request one connection, of the relay it joined
+wsConn.src                        request one connection, of the relay it joined
+imageMaking.body                  request one flight, dropped when it lands
+imageMaking.err                   request one flight, dropped when it lands
+imageMaking.ext                   request one flight, dropped when it lands
+readyFlight.err                   request one flight, dropped when it lands
+remoteFlight.data                 request one flight, dropped when it lands
+remoteFlight.err                  request one flight, dropped when it lands
+countryMemo.value                 request one request's answer, in its context
+languageMemo.accept               request one request's answer, in its context
+languageMemo.cookies              request one request's answer, in its context
+languageMemo.explicit             request one request's answer, in its context
+languageMemo.value                request one request's answer, in its context
+pageRequest.replay                request one request's answer, in its context
+permissionMark.label              request one request's answer, in its context
+permissionMark.route              request one request's answer, in its context
+sessionOnce.cookies               request one request's answer, in its context
+sessionOnce.data                  request one request's answer, in its context
+subjectReplay.err                 request one request's answer, in its context
+mail/mailtest:Recorder.From       request what a test was sent
+mail/mailtest:Recorder.sent       request what a test was sent
+mail:defaultClient                setting a client with a time limit, which keeps connections and no cookie
+storage:defaultClient             setting a client with a time limit, which keeps connections and no cookie
+tcpDialer                         setting a client with a time limit, which keeps connections and no cookie
+frontTLS.certFile                 setting a file or a folder of the machine
+frontTLS.keyFile                  setting a file or a folder of the machine
+geoDB.path                        setting a file or a folder of the machine
+geoDB.refused                     setting a file or a folder of the machine
+handedListener.Listener           setting a file or a folder of the machine
+imageCache.dir                    setting a file or a folder of the machine
+linkListener.Listener             setting a file or a folder of the machine
+linkListener.file                 setting a file or a folder of the machine
+linkListener.path                 setting a file or a folder of the machine
+linkPeerAddr                      setting a file or a folder of the machine
+mirrorCache.dir                   setting a file or a folder of the machine
+runtimeImages.fingerprint         setting a file or a folder of the machine
+runtimeImages.imagesDir           setting a file or a folder of the machine
+runtimeImages.publicDir           setting a file or a folder of the machine
+buildMain                         setting a function of borgo's own, a variable for its tests
+buildTags                         setting a function of borgo's own, a variable for its tests
+captureSubject                    setting a function of borgo's own, a variable for its tests
+kinfoAnomalyLogf                  setting a function of borgo's own, a variable for its tests
+lateCaller                        setting a function of borgo's own, a variable for its tests
+linkDirRefusal                    setting a function of borgo's own, a variable for its tests
+linkPeerRefusal                   setting a function of borgo's own, a variable for its tests
+linkProbeDial                     setting a function of borgo's own, a variable for its tests
+lookupTXT                         setting a function of borgo's own, a variable for its tests
+machineName                       setting a function of borgo's own, a variable for its tests
+newUploadKey                      setting a function of borgo's own, a variable for its tests
+cron:Scheduler.clock              setting cron.go: the app's crons, whose runs name their tenants themselves
+cron:Scheduler.entries            setting cron.go: the app's crons, whose runs name their tenants themselves
+cron:registry.jobs                setting cron.go: the app's crons, whose runs name their tenants themselves
+appMetrics.counters               setting registered by the app at boot
+appMetrics.gauges                 setting registered by the app at boot
+appMetrics.histograms             setting registered by the app at boot
+crons.jobs                        setting registered by the app at boot
+imageAccess                       setting registered by the app at boot
+imageDecoders                     setting registered by the app at boot
+imageStore                        setting registered by the app at boot
+panicHook.f                       setting registered by the app at boot
+patternCheck                      setting registered by the app at boot
+purgeHook                         setting registered by the app at boot
+readiness.checks                  setting registered by the app at boot
+registered                        setting registered by the app at boot
+runtimeImages.store               setting registered by the app at boot
+Auth.Hasher                       setting the app's, given when it is made
+Auth.dummy                        setting the app's, given when it is made
+internal/tagwatch:Watch.tags      setting the app's, given when it is made
+jobs:Queue.Backend                setting the app's, given when it is made
+mail:Queued.db                    setting the app's, given when it is made
+mail:Queued.kind                  setting the app's, given when it is made
+mail:Queued.transport             setting the app's, given when it is made
+mirror.trusted                    setting the app's, given when it is made
+oidc:Provider.ClientID            setting the app's, given when it is made
+oidc:Provider.ClientSecret        setting the app's, given when it is made
+oidc:Provider.Issuer              setting the app's, given when it is made
+oidc:Provider.RedirectURL         setting the app's, given when it is made
+oidc:Provider.Scopes              setting the app's, given when it is made
+policySource.boot                 setting the build's table of pages
+policySource.entries              setting the build's table of pages
+policySource.redirects            setting the build's table of pages
+builtinThemes                     setting the environment's
+clientTrust                       setting the environment's
+countryEnv                        setting the environment's
+cursorFrom                        setting the environment's
+cursorKeyed                       setting the environment's
+cursorOwn                         setting the environment's
+everyPeer                         setting the environment's
+internal/sealed:Secrets           setting the environment's
+otelExporter.endpoint             setting the environment's
+otelExporter.headers              setting the environment's
+otelExporter.service              setting the environment's
+permissionDev                     setting the environment's
+readPermissionEnv                 setting the environment's
+resumeKeyed.key                   setting the environment's
+tracer.exp                        setting the environment's
+tracer.sample                     setting the environment's
+Counter.help                      setting the name and the help of a metric
+Counter.name                      setting the name and the help of a metric
+Histogram.bounds                  setting the name and the help of a metric
+Histogram.help                    setting the name and the help of a metric
+Histogram.name                    setting the name and the help of a metric
+appGauge.help                     setting the name and the help of a metric
+appGauge.label                    setting the name and the help of a metric
+appGauge.name                     setting the name and the help of a metric
+connCap.name                      setting the name and the help of a metric
+renderBackend.host                setting the render processes and how they are
+renderClient.key                  setting the render processes and how they are
+renderPool.backends               setting the render processes and how they are
+renderPool.name                   setting the render processes and how they are
+renderPool.next                   setting the render processes and how they are
+renderProbe.state                 setting the render processes and how they are
+mounts.list                       setting written by borgogen
+owners.alsoExpected               setting written by borgogen
+owners.expected                   setting written by borgogen
+owners.expectedBy                 setting written by borgogen
+owners.list                       setting written by borgogen
+jobs:postgresQueries              setting written once in the source
+jobs:sqliteQueries                setting written once in the source
+migrate:callsOfBoth               setting written once in the source
+migrate:callsOfPostgres           setting written once in the source
+migrate:callsOfSQLite             setting written once in the source
+migrate:endSignals                setting written once in the source
+migrate:listedPostgres            setting written once in the source
+migrate:plainTypes                setting written once in the source
+migrate:reservedNames             setting written once in the source
+migrate:sqlWords                  setting written once in the source
+procGetConsoleOutputCP            setting written once in the source, on windows
+remoteBlocked                     setting written once in the source
+saml:digestMethods                setting written once in the source
+saml:encryptionMethods            setting written once in the source
+saml:signatureMethods             setting written once in the source
+mirrorCache.doomed                shared  as mirror.flights
+mirrorCache.purges                shared  as mirror.flights
+mirrorCache.seal                  shared  as mirror.flights
+internal/stopping:hooks           shared  by server: whether it is stopping
+streamLatches                     shared  by server: whether it is stopping
+clientBodies                      shared  how many connections one address has open
+clientConnections                 shared  how many connections one address has open
+clientHijacked                    shared  how many connections one address has open
+guardClients                      shared  how many connections one address has open
+hijackedConns                     shared  how many connections one address has open
+sseStreams                        shared  how many connections one address has open
+wsHandshakes                      shared  how many connections one address has open
+wsSockets                         shared  how many connections one address has open
+Histogram.counts                  shared  numbers alone, answered to the operator
+gaugeReading.values               shared  numbers alone, answered to the operator
+metrics.order                     shared  numbers alone, answered to the operator
+hashSlots                         shared  places, and nothing in them
+streamOver                        shared  places, and nothing in them
+devChannel.js                     shared  the developer's own pages, under borgo dev
+devChannel.reload                 shared  the developer's own pages, under borgo dev
+internal/exposition:writers       shared  what each package adds to the operator's metrics
+linkPeerSaid                      shared  what is logged, bounded by address or by time
+untrustedForwarded                shared  what is logged, bounded by address or by time
+wsCommittedSaid                   shared  what is logged, bounded by address or by time
+wsRefusals                        shared  what is logged, bounded by address or by time
+cron:entry.holder                 shared  which instance runs a cron
+flightMeta.err                    tenant  as isr.inflight, which it is an entry of
+flightMeta.tags                   tenant  as isr.inflight, which it is an entry of
+isr.notedAge                      tenant  by cache key
+isr.pending                       tenant  by cache key
+isr.sweep                         tenant  by cache key
+tenantFlight.err                  tenant  by the host asked about
+frontIsr                          tenant  holds nothing but isr's own maps, by cache key
+wsRelay.id                        tenant  one relay's: whose it is, and its name
+wsRelay.of                        tenant  one relay's: whose it is, and its name
+keptStream.name                   tenant  one stream, of the hub that opened it
+keptStream.of                     tenant  one stream, of the hub that opened it
+keptStream.session                tenant  one stream, of the hub that opened it
+cachedPage.body                   tenant  the copy is under a cache key, which holds the scope
+cachedPage.bodyAt                 tenant  the copy is under a cache key, which holds the scope
+cachedPage.edgeHashes             tenant  the copy is under a cache key, which holds the scope
+cachedPage.gz                     tenant  the copy is under a cache key, which holds the scope
+cachedPage.gzAt                   tenant  the copy is under a cache key, which holds the scope
+cachedPage.headers                tenant  the copy is under a cache key, which holds the scope
+cachedPage.nonce                  tenant  the copy is under a cache key, which holds the scope
+cachedPage.tags                   tenant  the copy is under a cache key, which holds the scope
+Auth.LimitStore                   tenant  the key holds the scope
+account:book.queue                tenant  the key holds the scope
+account:limits.memory             tenant  the key holds the scope
+attemptLimiter.queue              tenant  the key holds the scope
+loginAttempts                     tenant  the key holds the scope
+saml:memory.held                  tenant  the key holds the scope
+tenantAges                        tenant  the stores of the two maps above
+tenantLane.waiting                tenant  who waits to ask about a host, and is handed a yes or a no
+SSEHub.of                         tenant  whose streams this hub has
+readyFlights.in                   shared  one check of the machine at a time
+jobs:Queue.db                     tenant  borgo_jobs: the row's key holds the scope, and every read of it asks for it (jobs/tenant.go)
+limitpg:Store.db                  tenant  borgo_limits: the key it is given holds the scope
+migrate:builtinTypes              setting written once in the source
+migrate:listedSQLite              setting written once in the source
+migrate:notCalls                  setting written once in the source
+mmdbMetadataMarker                setting written once in the source
+pingFrame                         setting written once in the source
+wsCountEventJSON                  setting written once in the source
+wsPingFrame                       setting written once in the source
+
+# inside a struct that has the lock
+pageCache.pages           tenant  by cache key, which holds the scope
+pageCache.order           tenant  the copies of pageCache.pages, by use
+pageCache.byTag           tenant  a tag holds the scope
+pageCache.held            tenant  by tenant: how much each has, and the fullest lets go first
+pageCache.queries         tenant  by cache key without its query
+keeper.all                tenant  a relay's own: its relay is one tenant's
+keeper.idle               tenant  as keeper.all
+keeper.kept               tenant  as keeper.all
+keeper.renewals           tenant  as keeper.all
+keeper.replays            tenant  as keeper.all
+keeper.revocations        tenant  as keeper.all
+keeper.revoked            tenant  as keeper.all
+hubHistory.ring           tenant  a hub's own: its hub is one tenant's
+hubHistory.streams        tenant  a hub's own: its hub is one tenant's
+saml:Config.Store         tenant  the key holds the tenant and the provider, and so does the value (saml/flow.go)
+saml:idp.certs            setting the provider's public keys
+hostMemory.byHost         tenant  the lookup's: by host
+hostMemory.order          tenant  the lookup's: by host
+Subject.data              request who asks, of one stream or socket
+countryConfig.trusted     setting the environment's
+cron:Store.db             setting borgo_crons: which instance runs what, by the name of a cron
+cron:values.skipped       shared  numbers alone, answered to the operator
+hostTable.exact           setting the build's table of hosts
+hostTable.wild           setting the build's table of hosts
+imageRemoteSettings.Patterns setting images.ts
+imageSettings.Encoding    setting images.ts
+imageSettings.Formats     setting images.ts
+imageSettings.Widths      setting images.ts
+oidc:endpoints.AuthMethods setting the provider's discovery document
+siteTable.byHost          setting sites.ts, which an app with tenants has not
+siteTable.ids             setting sites.ts, which an app with tenants has not
+siteTable.origins         setting sites.ts, which an app with tenants has not
+wsRelayOptions.trusted    setting the environment's

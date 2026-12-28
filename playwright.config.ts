@@ -39,7 +39,7 @@ export default defineConfig({
     {
       name: "app",
       dependencies: ["served-app"],
-      testIgnore: /fastrefresh|ssr-string|boundaries-|export|clear-all|isr|borgo-check|i18n-never|i18n-detect|sites|site-template|client-polish|(?:pwa|theme|overlay|routes|i18n-as-needed|packages|authz-doors|permissions|server-pages|realtime-resume|mutation|dev-frames|dev-inspector|dev-tailwind|dev-monorepo|dev-moves|dev-life)\.e2e\.ts$/,
+      testIgnore: /fastrefresh|ssr-string|boundaries-|export|clear-all|isr|borgo-check|i18n-never|i18n-detect|sites|tenants|site-template|client-polish|(?:pwa|theme|overlay|routes|i18n-as-needed|packages|authz-doors|permissions|server-pages|realtime-resume|mutation|dev-frames|dev-inspector|dev-tailwind|dev-monorepo|dev-moves|dev-life)\.e2e\.ts$/,
       use: { baseURL: appURL },
     },
     // an app of its own, built from e2e/fixtures/i18n-never and served on
@@ -83,6 +83,12 @@ export default defineConfig({
       name: "sites",
       testMatch: /sites\.e2e\.ts$/,
       use: { launchOptions: { args: ["--host-resolver-rules=MAP *.test 127.0.0.1"] } },
+    },
+    // e2e/fixtures/tenants: one app and its customers, on three servers of its
+    // own. *.localhost is loopback to every browser, with no rule
+    {
+      name: "tenants",
+      testMatch: /tenants\.e2e\.ts$/,
     },
     // i18n.ts's detect and the port of a next.js site: e2e/fixtures/i18n-detect
     {

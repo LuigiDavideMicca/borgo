@@ -42,6 +42,15 @@ func (d Disk) root() (*os.Root, error) {
 // whole: a reader never sees half a file, and a write that fails leaves
 // nothing behind.
 func (d Disk) Put(ctx context.Context, key string, r io.Reader, size int64, opts PutOptions) (Info, error) {
+	at, err := place(ctx, key)
+	if err != nil {
+		return Info{}, err
+	}
+	info, err := d.put(ctx, at, r, size, opts)
+	return named(info, key), err
+}
+
+func (d Disk) put(ctx context.Context, key string, r io.Reader, size int64, opts PutOptions) (Info, error) {
 	if !ValidKey(key) {
 		return Info{}, invalid(key)
 	}
@@ -104,7 +113,7 @@ func (d Disk) Put(ctx context.Context, key string, r io.Reader, size int64, opts
 		root.Remove(part)
 		return Info{}, err
 	}
-	return d.Stat(ctx, key)
+	return d.stat(ctx, key)
 }
 
 // keyAbove is whether a file stands where a folder of the key would be:
@@ -123,6 +132,19 @@ func conflict(key string) error {
 }
 
 func (d Disk) Open(ctx context.Context, key string) (Object, error) {
+	at, err := place(ctx, key)
+	if err != nil {
+		return nil, err
+	}
+	obj, err := d.open(ctx, at)
+	if err != nil {
+		return nil, err
+	}
+	obj.info = named(obj.info, key)
+	return obj, nil
+}
+
+func (d Disk) open(ctx context.Context, key string) (*diskObject, error) {
 	if !ValidKey(key) {
 		return nil, invalid(key)
 	}
@@ -166,7 +188,16 @@ func (d Disk) Open(ctx context.Context, key string) (Object, error) {
 }
 
 func (d Disk) Stat(ctx context.Context, key string) (Info, error) {
-	obj, err := d.Open(ctx, key)
+	at, err := place(ctx, key)
+	if err != nil {
+		return Info{}, err
+	}
+	info, err := d.stat(ctx, at)
+	return named(info, key), err
+}
+
+func (d Disk) stat(ctx context.Context, key string) (Info, error) {
+	obj, err := d.open(ctx, key)
 	if err != nil {
 		return Info{}, err
 	}
@@ -175,8 +206,9 @@ func (d Disk) Stat(ctx context.Context, key string) (Info, error) {
 }
 
 func (d Disk) Delete(ctx context.Context, key string) error {
-	if !ValidKey(key) {
-		return invalid(key)
+	key, err := place(ctx, key)
+	if err != nil {
+		return err
 	}
 	root, err := d.root()
 	if errors.Is(err, fs.ErrNotExist) {

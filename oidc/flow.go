@@ -5,7 +5,6 @@ import (
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -15,6 +14,7 @@ import (
 	"time"
 
 	"github.com/LuigiDavideMicca/borgo"
+	"github.com/LuigiDavideMicca/borgo/internal/sealed"
 )
 
 // Flow is a sign-in through a provider put on borgo's session: Start sends
@@ -72,7 +72,8 @@ type Flow[U any] struct {
 	// for one instance; an app of several gives one on the store they
 	// share. A token whose SignOut failed stays seen there, so a provider
 	// that sends it again is refused: make SignOut reliable rather than
-	// counting on a second try
+	// counting on a second try. id is 64 hexadecimal characters that hold
+	// the token's id, its provider and the tenant: one store may serve all
 	SeenLogout func(ctx context.Context, id string, until time.Time) (seen bool, err error)
 	// how long the session lasts: seven days when unset, as Auth's
 	MaxAge time.Duration
@@ -95,7 +96,8 @@ type Flow[U any] struct {
 	// when unset
 	LoggedOut string
 	// the name of the cookie a sign-in in progress is kept in:
-	// "borgo_oidc" when unset
+	// "borgo_oidc" when unset. Over https it is written with __Host- before
+	// it, which no page of a sibling subdomain can set
 	Cookie string
 
 	seen seenLogouts
@@ -129,6 +131,13 @@ type trip struct {
 	Nonce    string `json:"n"`
 	Verifier string `json:"v"`
 	Next     string `json:"x"`
+	// whose name the sign-in began under, in an app with tenants
+	Tenant string `json:"t,omitempty"`
+}
+
+func tenantOf(r *http.Request) string {
+	t, _ := borgo.TenantOf(r)
+	return t.ID
 }
 
 const tripAge = 10 * time.Minute
@@ -142,13 +151,20 @@ func random(n int) string {
 }
 
 func (f *Flow[U]) cookieName() string {
-	if f.Cookie != "" {
-		return f.Cookie
+	name := f.Cookie
+	if name == "" {
+		name = "borgo_oidc"
 	}
-	return "borgo_oidc"
+	// over https the name is one no page of a sibling subdomain can set,
+	// which a browser grants to a cookie of the whole host alone
+	if len(f.Provider.RedirectURL) > 8 && strings.EqualFold(f.Provider.RedirectURL[:8], "https://") && !strings.HasPrefix(name, "__Host-") {
+		return "__Host-" + name
+	}
+	return name
 }
 
-// the cookie lives on the callback's path, over https when the callback is
+// the cookie is of the whole host over https, and of the callback's path
+// where the callback is on plain http
 func (f *Flow[U]) cookie(value string, maxAge int) *http.Cookie {
 	path, secure := "/", false
 	if u, err := url.Parse(f.Provider.RedirectURL); err == nil {
@@ -157,7 +173,16 @@ func (f *Flow[U]) cookie(value string, maxAge int) *http.Cookie {
 		}
 		secure = u.Scheme == "https"
 	}
+	if secure {
+		path = "/"
+	}
 	return &http.Cookie{Name: f.cookieName(), Value: value, Path: path, MaxAge: maxAge, HttpOnly: true, Secure: secure, SameSite: http.SameSiteLaxMode}
+}
+
+// who may redeem what a sign-in left: this client of this provider, and the
+// tenant sealed adds
+func (f *Flow[U]) client() []string {
+	return []string{f.Provider.Issuer, f.Provider.ClientID, f.Provider.RedirectURL}
 }
 
 // safeNext is a path of this site, or "": never another host, by any of
@@ -187,15 +212,20 @@ func (f *Flow[U]) next(raw string) string {
 // Start sends the browser to the provider. ?next=/path says where to go
 // once signed in: a path of this site, or the Flow's Next.
 func (f *Flow[U]) Start(w http.ResponseWriter, r *http.Request) {
-	t := trip{State: random(24), Nonce: random(24), Verifier: random(48), Next: f.next(r.URL.Query().Get("next"))}
+	t := trip{State: random(24), Nonce: random(24), Verifier: random(48), Next: f.next(r.URL.Query().Get("next")), Tenant: tenantOf(r)}
 	to, err := f.Provider.AuthURL(r.Context(), t.State, t.Nonce, t.Verifier)
 	if err != nil {
 		borgo.Log(r).Error("oidc: the provider could not be reached", "err", err)
 		f.fail(w, r, fmt.Errorf("%w: %v", ErrUnavailable, err))
 		return
 	}
-	raw, _ := json.Marshal(t)
-	http.SetCookie(w, f.cookie(base64.RawURLEncoding.EncodeToString(raw), int(tripAge/time.Second)))
+	kept, err := sealed.Seal(r.Context(), "oidc sign-in", t, time.Now().Add(tripAge), f.client()...)
+	if err != nil {
+		borgo.Log(r).Error("oidc: the sign-in could not begin", "err", err)
+		f.fail(w, r, err)
+		return
+	}
+	http.SetCookie(w, f.cookie(kept, int(tripAge/time.Second)))
 	w.Header().Set("Cache-Control", "no-store")
 	http.Redirect(w, r, to, http.StatusSeeOther)
 }
@@ -206,15 +236,13 @@ func (f *Flow[U]) Start(w http.ResponseWriter, r *http.Request) {
 func (f *Flow[U]) Callback(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	var t trip
-	if c, err := r.Cookie(f.cookieName()); err == nil {
-		if raw, err := base64.RawURLEncoding.DecodeString(c.Value); err == nil {
-			_ = json.Unmarshal(raw, &t)
-		}
+	if c, err := r.Cookie(f.cookieName()); err == nil && !sealed.Open(r.Context(), "oidc sign-in", c.Value, &t, time.Now(), f.client()...) {
+		t = trip{}
 	}
 	// the half of the sign-in this browser kept is spent, whatever happens
 	http.SetCookie(w, f.cookie("", -1))
 	q := r.URL.Query()
-	if t.State == "" || subtle.ConstantTimeCompare([]byte(t.State), []byte(q.Get("state"))) != 1 {
+	if t.State == "" || t.Tenant != tenantOf(r) || subtle.ConstantTimeCompare([]byte(t.State), []byte(q.Get("state"))) != 1 {
 		f.fail(w, r, ErrState)
 		return
 	}
@@ -394,7 +422,15 @@ func (f *Flow[U]) BackChannel(w http.ResponseWriter, r *http.Request) {
 	if f.SeenLogout != nil {
 		seen = f.SeenLogout
 	}
-	replayed, err := seen(ctx, l.ID, until)
+	// an id is the provider's to choose: kept with whose it is, or the
+	// provider of one tenant spends the ids of another's
+	id, err := sealed.Key(ctx, "oidc logout", append(f.client(), l.Issuer, l.ID)...)
+	if err != nil {
+		borgo.Log(r).Error("oidc: a logout token is for no tenant", "err", err)
+		refuse("server_error")
+		return
+	}
+	replayed, err := seen(ctx, id, until)
 	if err != nil {
 		borgo.Log(r).Error("oidc: a logout token's id could not be checked", "err", err)
 		refuse("server_error")
@@ -410,7 +446,7 @@ func (f *Flow[U]) BackChannel(w http.ResponseWriter, r *http.Request) {
 		if f.SeenLogout == nil {
 			// this process's memory can forget it, so a provider that tries
 			// again is heard
-			f.seen.forget(l.ID)
+			f.seen.forget(id)
 		}
 		refuse("server_error")
 		return

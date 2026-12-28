@@ -80,7 +80,7 @@ func (s *SMTP) Send(ctx context.Context, m Message) error {
 	if err := s.Usable(); err != nil {
 		return err
 	}
-	e, err := Compose(withFrom(m, s.From))
+	e, err := Compose(withFrom(ctx, m, s.From))
 	if err != nil {
 		return err
 	}

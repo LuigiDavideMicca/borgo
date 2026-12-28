@@ -944,6 +944,9 @@ func serveFront(ctx context.Context, onShutdown func(), renderer *url.URL, apiPo
 	if err != nil {
 		return err
 	}
+	if err := tenantsAtBoot(site.rules.sites); err != nil {
+		return err
+	}
 	// a cdn in front: read in dev too, so a refusal is the same in both;
 	// applied in production alone, where the assets carry hashed names and
 	// pages are cached at all
@@ -1450,8 +1453,12 @@ func trustNotice(dev bool) string {
 	if dev || !trustUnset() {
 		return ""
 	}
+	said := ""
+	if tenants.Load() != nil {
+		said = ". This app has tenants: the names a stranger invents are then counted against every visitor, and a new tenant's first request waits behind them"
+	}
 	return "BORGO_TRUSTED_PROXIES is unset: X-Forwarded-For is believed from loopback alone, no longer from the private ranges (1.5.0). " +
-		"Behind a proxy in another container or on another host, name it - an address, a cidr, or \"private\" for the old rule - or every visitor is counted as the proxy"
+		"Behind a proxy in another container or on another host, name it - an address, a cidr, or \"private\" for the old rule - or every visitor is counted as the proxy" + said
 }
 
 // bannerCables is what the banner says of the two inner ends: an address
@@ -1563,6 +1570,15 @@ func apiOnlyHandler(security *securityConfig, maxBody int64, app *appMiddleware,
 		default:
 			setKind(r, kindAPI)
 		}
+		if cleaned := path.Clean(r.URL.Path); cleaned != "/healthz" && cleaned != "/readyz" {
+			if serveTenantAsk(w, r, processTrust()) {
+				return
+			}
+			ok := false
+			if w, r, ok = serveTenant(w, r, processTrust()); !ok {
+				return
+			}
+		}
 		guarded.ServeHTTP(w, r)
 	}))))
 }
@@ -1589,11 +1605,14 @@ func internalHandler(key string, app *appMiddleware, api http.Handler, pokes htt
 		trace := startTrace(r, everyPeer, traceSampler())
 		r = r.WithContext(withTrace(r.Context(), trace, nil))
 		sw := &statusWriter{ResponseWriter: w}
-		inner.ServeHTTP(sw, r)
+		if _, asked, ok := statedTenant(sw, r); ok {
+			r = asked
+			inner.ServeHTTP(sw, r)
+		}
 		took := time.Since(started)
 		countRenderCall(r, took)
 		if trace.sampled && activeExporter() != nil {
-			status := sw.status
+			status := int(sw.status)
 			if status == 0 {
 				status = http.StatusOK
 			}

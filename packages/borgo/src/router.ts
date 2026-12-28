@@ -2,6 +2,7 @@ import { cspOf, type Csp } from "./csp";
 import { isUndecided } from "./undecided";
 import type { Theme } from "./theme";
 import type { Site } from "./sites";
+import type { TenantFact } from "./tenants";
 import type { ComponentType, ReactNode } from "react";
 import type { ApiClient } from "./api";
 import type { Translate } from "./messages";
@@ -85,7 +86,7 @@ export type LoaderContext<P extends string | RouteParamValues = Record<string, s
   // in an app with sites.ts: the site the request is for, decided by the go
   // front from its Host - its id, its origin and its data
   site?: Site;
-};
+} & TenantFact;
 export type ActionContext<P extends string | RouteParamValues = Record<string, string>> = {
   request: Request;
   params: ParamsOf<P>;
@@ -102,7 +103,7 @@ export type ActionContext<P extends string | RouteParamValues = Record<string, s
   action?: string;
   // in an app with sites.ts: the site the request is for
   site?: Site;
-};
+} & TenantFact;
 
 // A guard (2.0): `export const guard` on a _layout.tsx, for every page under
 // it, or on a page. The guards of a route run before anything of the route
@@ -206,7 +207,7 @@ export type HeadContext = {
   // and an og:url are written under; left out when none of them names one.
   // Never the Host of a request, which is whatever the client wrote
   origin?: string;
-};
+} & TenantFact;
 
 export type HydrateMode = boolean | "visible";
 
@@ -1122,7 +1123,7 @@ export function resolveHead(module: PageModule, props: Record<string, unknown>, 
   // the page's head is told the page's props, as its component is, and
   // beside them what the layouts loaded
   const { page, layouts } = globalThis.__BORGO_SLOTS__ !== false ? splitLayoutData(props) : splitFrames(props);
-  const head = typeof module.head === "function" ? module.head(page, { t: noMessages, ...context, layouts }) : module.head;
+  const head = typeof module.head === "function" ? module.head(page, { t: noMessages, ...context, layouts } as HeadContext) : module.head;
   return head ?? {};
 }
 

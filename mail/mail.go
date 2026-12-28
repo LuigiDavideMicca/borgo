@@ -33,6 +33,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/LuigiDavideMicca/borgo/internal/tenant"
 )
 
 // Mailer sends one message. Every transport is one, and so are Queue and
@@ -439,7 +441,13 @@ func body(b *bytes.Buffer, m Message, files []attached) error {
 }
 
 // withFrom is m with the transport's sender when it names none
-func withFrom(m Message, from string) Message {
+//
+// In an app with tenants the tenant's own MailFrom comes first, for a letter of
+// a request, and for one of a queue, whose job has the tenant it was queued with.
+func withFrom(ctx context.Context, m Message, from string) Message {
+	if t := tenant.From(ctx); t != nil && t.MailFrom != "" {
+		from = t.MailFrom
+	}
 	if m.From == "" {
 		m.From = from
 	}

@@ -3,6 +3,7 @@ import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, r
 import { dirname, join, relative } from "node:path";
 import { pathToFileURL } from "node:url";
 import { makeApiClient } from "./api";
+import { TENANTS_FILE } from "./tenants-server";
 import { buildAssets, readBuildImages, readI18n, reportBuildFailure } from "./build";
 import { registerImageImports } from "./images-build";
 import { installContent } from "./content-runtime";
@@ -571,6 +572,12 @@ export function inOrder<T, R>(items: readonly T[], ahead: number, work: (item: T
   };
 }
 
+// written by borgogen, in an app with //borgo:tenant and in no other
+export const tenantsRefusal = (file = TENANTS_FILE): string | null =>
+  existsSync(file)
+    ? "the app has tenants (//borgo:tenant): whose page an address is depends on the host it is asked under, and a folder of files answers every host alike - serve it with borgo start"
+    : null;
+
 export async function exportSite(options: { language?: string } = {}): Promise<number> {
   const t0 = performance.now();
   console.log(`\n  ${banner("export")}\n`);
@@ -591,6 +598,11 @@ export async function exportSite(options: { language?: string } = {}): Promise<n
   }
 
   if (!(await runBorgogen())) return 1;
+  const tenantRefusal = tenantsRefusal();
+  if (tenantRefusal) {
+    console.log(`  ${c.red(g.err)} ${tenantRefusal}\n`);
+    return 1;
+  }
   const hadCsp = process.env.BORGO_CSP !== undefined;
   markStaticExport();
   try {

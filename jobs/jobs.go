@@ -69,6 +69,9 @@ type Job struct {
 	ID   int64
 	Kind string
 	Key  string
+	// the id of the tenant it was enqueued for, whose context the run has: ""
+	// in an app without tenants, "*" for a job of borgo.AcrossTenants
+	Tenant string
 	// as it was enqueued: opened by Queue.Open first when one is set
 	Payload string
 	// this run's number, from 1
@@ -289,6 +292,9 @@ func (q *Queue) enqueue(ctx context.Context, ex Executor, kind, key, payload str
 	}
 	sq, err := q.queries()
 	if err != nil {
+		return false, err
+	}
+	if key, err = rowKey(ctx, key); err != nil {
 		return false, err
 	}
 	if q.Seal != nil {
@@ -736,6 +742,11 @@ func (q *Queue) do(ctx context.Context, cancel context.CancelFunc, w *worker, j 
 	// panic is this job's failure, as one in Run is
 	err := safely(ctx, func(ctx context.Context, j Job) error {
 		if err := q.open(&j); err != nil {
+			return err
+		}
+		j.Tenant, j.Key = ofRow(j.Key)
+		ctx, err := j.context(ctx)
+		if err != nil {
 			return err
 		}
 		return w.Run(ctx, j)

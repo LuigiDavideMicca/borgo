@@ -25,7 +25,16 @@ func (q *Queue) Counts(ctx context.Context) ([]Count, error) {
 	if err != nil {
 		return nil, err
 	}
-	rows, err := q.db.QueryContext(ctx, sq.counts)
+	of, err := mine(ctx)
+	if err != nil {
+		return nil, err
+	}
+	counts, args := sq.counts, []any{}
+	if of != "" {
+		counts = strings.Replace(counts, " group by ", " where key like "+sq.mark(1)+" group by ", 1)
+		args = append(args, of+"%")
+	}
+	rows, err := q.db.QueryContext(ctx, counts, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -47,6 +56,7 @@ type Dead struct {
 	ID        int64     `json:"id"`
 	Kind      string    `json:"kind"`
 	Key       string    `json:"key"`
+	Tenant    string    `json:"tenant,omitempty"`
 	Attempts  int       `json:"attempts"`
 	LastError string    `json:"lastError"`
 	CreatedAt time.Time `json:"createdAt"`
@@ -59,7 +69,16 @@ func (q *Queue) Dead(ctx context.Context, limit int) ([]Dead, error) {
 	if err != nil {
 		return nil, err
 	}
-	rows, err := q.db.QueryContext(ctx, sq.dead, limit)
+	of, err := mine(ctx)
+	if err != nil {
+		return nil, err
+	}
+	dead, args := sq.dead, []any{limit}
+	if of != "" {
+		dead = strings.Replace(dead, " where state = 'dead'", " where state = 'dead' and key like "+sq.mark(2), 1)
+		args = append(args, of+"%")
+	}
+	rows, err := q.db.QueryContext(ctx, dead, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -71,6 +90,7 @@ func (q *Queue) Dead(ctx context.Context, limit int) ([]Dead, error) {
 		if err := rows.Scan(&d.ID, &d.Kind, &d.Key, &d.Attempts, &d.LastError, &created, &died); err != nil {
 			return nil, err
 		}
+		d.Tenant, d.Key = ofRow(d.Key)
 		d.CreatedAt, d.DiedAt = sq.at(created), sq.at(died)
 		out = append(out, d)
 	}
@@ -89,6 +109,9 @@ func (q *Queue) Dead(ctx context.Context, limit int) ([]Dead, error) {
 func (q *Queue) Retry(ctx context.Context, id int64) (bool, error) {
 	sq, err := q.queries()
 	if err != nil {
+		return false, err
+	}
+	if own, err := q.owns(ctx, sq, id); !own {
 		return false, err
 	}
 	var waiting int
@@ -120,6 +143,9 @@ func (q *Queue) Retry(ctx context.Context, id int64) (bool, error) {
 func (q *Queue) Discard(ctx context.Context, id int64) (bool, error) {
 	sq, err := q.queries()
 	if err != nil {
+		return false, err
+	}
+	if own, err := q.owns(ctx, sq, id); !own {
 		return false, err
 	}
 	var awaited bool

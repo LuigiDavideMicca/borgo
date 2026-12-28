@@ -111,6 +111,8 @@ export type { Card, CardContext, CardDeclaration, CardSize } from "./card";
 export type { Messages, RichValues, Translate, TranslationValues } from "./messages";
 import { createTranslator, type Translate } from "./messages";
 import type { Site } from "./sites";
+import type { Tenant, TenantData } from "./tenants";
+export type { Tenant, TenantData, TenantFact } from "./tenants";
 export type { Env, EnvSchema, EnvSpec, EnvType } from "./env";
 
 // filled in by the generated .borgo/api-types.d.ts through declaration merging
@@ -121,6 +123,10 @@ export interface ApiRoutes {}
 // filled in by the generated .borgo/api-types.d.ts, for can(), denied() and
 // requires() of borgo-framework/permissions
 export interface Permissions {}
+
+// the public configuration of a tenant, as borgogen read its type off the
+// function of //borgo:tenant: { data: ... } in an app that has one
+export interface TenantTypes {}
 
 // every page's address pattern, "/blog/[slug]" -> true: filled in by the
 // generated .borgo/page-routes.d.ts through declaration merging, for href()
@@ -349,8 +355,25 @@ export function useSite<D = unknown>(): Site<D> {
   const runtime = csrfRuntime();
   if (!runtime) throw new Error("useSite() needs the react the app registers - run borgo build or borgo dev again");
   const site = runtime.react.useContext(runtime.site);
+  if (site && globalThis.__BORGO_TENANTS__ === true) throw new Error("useSite() is for an app with sites.ts, and this one has tenants: useTenant()");
   if (!site) throw new Error("useSite() is for an app with sites.ts: export const sites = defineSites({ sites: { ... } })");
   return site as Site<D>;
+}
+
+// The tenant the page is served for, in an app whose api says whose a host is
+// (//borgo:tenant): its id, its origin and its public configuration, on the
+// server and in the browser, in a page and in an island. The go front decided
+// it from the request's Host. The private configuration is not here: Go reads
+// it with borgo.TenantSecrets.
+//
+//   const { id, data } = useTenant();
+//   <h1>{data.name}</h1>
+export function useTenant<D = TenantData>(): Tenant<D> {
+  const runtime = csrfRuntime();
+  if (!runtime) throw new Error("useTenant() needs the react the app registers - run borgo build or borgo dev again");
+  const tenant = runtime.react.useContext(runtime.site);
+  if (!tenant || globalThis.__BORGO_TENANTS__ !== true) throw new Error("useTenant() is for an app with tenants: a function of api/ with //borgo:tenant above it, that says whose a host is");
+  return tenant as unknown as Tenant<D>;
 }
 
 // The theme the page is painted in, in an app with theme.ts, and the way to

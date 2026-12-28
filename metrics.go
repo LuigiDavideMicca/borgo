@@ -14,6 +14,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/LuigiDavideMicca/borgo/internal/tenant"
 )
 
 // Prometheus text exposition on the go front, enabled with BORGO_METRICS=1:
@@ -158,10 +160,13 @@ type routeLabel struct {
 	kind string
 	// what a mirror did with it: hit, stale, miss, bypass, error; "" elsewhere
 	mirror string
-	// the site of sites.ts it was for; "" without one
+	// the site of sites.ts it was for, or the tenant's id: no app has both.
+	// "" without one
 	site string
 	// a handler took the connection: hijack.go
 	hijacked bool
+	// site is a tenant's id
+	ofTenant bool
 }
 
 type routeLabelKey struct{}
@@ -198,22 +203,25 @@ func setRouteLabel(r *http.Request, pattern string) {
 // the first of WriteHeader, Write or Flush like the security wrapper
 type statusWriter struct {
 	http.ResponseWriter
-	status int
-	// what the body weighed, for the access log
-	bytes int64
-	// BORGO_SERVER_TIMING: written on the first final status, nil when off
-	timing *requestTiming
+	// in one word with the three flags: every request makes one of these
+	status int32
 	timed  bool
 	// the connection was taken (hijack.go); hijacked when by a handler,
 	// which is recorded as a 101
 	taken, hijacked bool
+	// what the body weighed, for the access log
+	bytes int64
+	// BORGO_SERVER_TIMING: written on the first final status, nil when off
+	timing *requestTiming
+	// whose the answer is, in an app with tenants
+	tenant *tenant.T
 }
 
 func (s *statusWriter) commit(code int) {
 	// not an interim answer, which the real one follows - 103 and then 200 -
 	// but for 101, after which there is none
 	if s.status == 0 && (code >= 200 || code == http.StatusSwitchingProtocols) {
-		s.status = code
+		s.status = int32(code)
 	}
 	// on the headers the response goes out with: after every layer inside
 	// has written its own, before the first byte. Not on an interim answer
@@ -315,7 +323,7 @@ func observeRequests(m *metrics, dev bool, watch observation, next http.Handler)
 // finishRequest writes down a request that ended: the dev line, the counters,
 // the access log and the span
 func finishRequest(m *metrics, dev bool, watch observation, r *http.Request, sw *statusWriter, label *routeLabel, trace *traceContext, started time.Time) {
-	status := sw.status
+	status := int(sw.status)
 	if status == 0 {
 		// a handler that returned without writing: net/http sends 200
 		status = http.StatusOK

@@ -376,6 +376,8 @@ borgo.ForgetFor(func(me Me) bool { return me.UserID == user })
 - **`borgo.Forget(topics...)`** cuts the history of those topics for everybody: nobody resumes across the moment, and every reader of them refetches once. `Disconnect` beside it closes the sockets that are open; `Forget` is for the same person on another device, under another session, with a token of its own and no socket for `Disconnect` to find. It is also the call for content that must be gone, and the only one for a reader with no borgo session.
 - **`borgo.ForgetFor(match)`** ends every token of the sessions `match` accepts - on every kept topic and every kept hub, whichever device holds them, with or without a socket open - and closes their open sockets as `Disconnect` does, and their open streams of kept hubs, so it needs no `Disconnect` beside it. Nobody else is touched. It reports how many sockets it closed.
 
+In an app with [tenants](tenancy.md) these are `ForgetReadersIn`, `ForgetForIn`, `DisconnectIn` and `hub.ForgetIn`, which take the context that says whose readers.
+
 `ForgetFor` keeps a function, for a day, and asks it whenever a handshake or a stream comes back with a position and a session. A function can be neither merged with another nor sent to another instance, and that is what its rules come from:
 
 - **One call for many accounts.** 256 calls of one day are remembered. The 257th ends every token given so far in the process - each reader refetches once, and `borgo_ws_revocations_widened_total` counts it - so a job that suspends 300 users makes one call whose `match` accepts them all, not 300.

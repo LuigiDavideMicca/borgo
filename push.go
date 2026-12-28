@@ -27,6 +27,9 @@ var processRelay atomic.Pointer[wsRelay]
 // typed with it. A dynamic topic or event name stays out of the map: the push
 // still happens, the browser side stays untyped.
 func Push[T any](topic, event string, data T) error {
+	if err := noTenantNamed("Push", "PushIn"); err != nil {
+		return err
+	}
 	relay := processRelay.Load()
 	if relay == nil {
 		return fmt.Errorf("borgo.Push: no relay in this process: borgo.Serve mounts one at /ws, and a server of your own mounts borgo.Realtime() there")
@@ -52,6 +55,9 @@ func Push[T any](topic, event string, data T) error {
 // not, since another instance may hold it; the first that fails ends the call
 // with its error, and the topics after it are not told.
 func PushEach[T any](topics []string, event string, data T) error {
+	if err := noTenantNamed("PushEach", "PushEachIn"); err != nil {
+		return err
+	}
 	relay := processRelay.Load()
 	if relay == nil {
 		return fmt.Errorf("borgo.PushEach: no relay in this process: borgo.Serve mounts one at /ws, and a server of your own mounts borgo.Realtime() there")
@@ -179,6 +185,9 @@ func retiredPushEnv() error {
 // In dev there is no cache and the call is a no-op, so application code
 // behaves the same in both modes; so is it in an api with no pages.
 func Revalidate(path string) error {
+	if err := noTenantNamed("Revalidate", "RevalidateIn"); err != nil {
+		return err
+	}
 	// refused before either branch: a call that names no page answered nil
 	// in front mode, where a blank path or one without its slash matches no
 	// key, while the same call in dev was an error
@@ -213,6 +222,9 @@ func Revalidate(path string) error {
 // export - one call from the handler that wrote the posts, and every page
 // depending on them re-renders on its next request.
 func RevalidateTag(tag string) error {
+	if err := noTenantNamed("RevalidateTag", "RevalidateTagIn"); err != nil {
+		return err
+	}
 	if normalizeTag(tag) == "" {
 		return fmt.Errorf("borgo.RevalidateTag: an empty tag names no pages")
 	}

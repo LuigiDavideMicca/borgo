@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/LuigiDavideMicca/borgo/internal/tenant"
 )
 
 // Who is asking, and how often they have been wrong. The hash slots bound
@@ -245,8 +247,14 @@ func (s *MemoryLimitStore) Forgive(_ context.Context, key string) error {
 // store could not be asked - 503, as LimitWith answers. It reports whether
 // it answered, and whether that was the limit
 func refuseSignIn(w http.ResponseWriter, r *http.Request, store LimitStore, from string) (answered, limited bool) {
+	scope, err := tenant.Scope(r.Context())
+	if err != nil {
+		Log(r).Error("borgo: a sign-in is for no tenant, and is refused", "err", err)
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal error"})
+		return true, false
+	}
 	if store == nil {
-		limited = loginAttempts.refuseAttempt(w, from)
+		limited = loginAttempts.refuseAttempt(w, scope+from)
 		return limited, limited
 	}
 	if loginAttempts.most <= 0 {
@@ -268,8 +276,12 @@ func refuseSignIn(w http.ResponseWriter, r *http.Request, store LimitStore, from
 
 // forgiveSignIn gives back the count of a sign-in that was not a failure
 func forgiveSignIn(r *http.Request, store LimitStore, from string) {
+	scope, err := tenant.Scope(r.Context())
+	if err != nil {
+		return
+	}
 	if store == nil {
-		loginAttempts.forgive(from)
+		loginAttempts.forgive(scope + from)
 		return
 	}
 	if f, ok := store.(LimitForgiver); ok && loginAttempts.most > 0 {
@@ -279,7 +291,7 @@ func forgiveSignIn(r *http.Request, store LimitStore, from string) {
 		// the sign-in for as long as its client waits
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), limitStoreTimeout)
 		defer cancel()
-		if err := f.Forgive(ctx, loginLimitKey+from); err != nil {
+		if err := f.Forgive(ctx, scope+loginLimitKey+from); err != nil {
 			Log(r).Warn("borgo: the sign-in limit's store could not give a count back", "err", err)
 		}
 	}

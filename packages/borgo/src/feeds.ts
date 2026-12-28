@@ -7,6 +7,7 @@ import { LLMS_FULL_PATH, LLMS_PATH } from "./llms";
 import { RESERVED_PATHS } from "./redirects";
 import { addressPatternRefusal, originRefusal, type SitemapContext } from "./sitemap";
 import type { Site } from "./sites";
+import type { TenantFact } from "./tenants";
 
 export type FeedAuthor = string | { name: string; email?: string; url?: string };
 
@@ -32,7 +33,7 @@ export type FeedContext = SitemapContext & {
 };
 
 // the site, in an app with sites.ts: a feed's title is often its name
-type PerLanguage = string | ((context: { lang?: string; site?: Site }) => string);
+type PerLanguage = string | ((context: { lang?: string; site?: Site } & TenantFact) => string);
 
 export type FeedFormat = "rss" | "atom" | "json";
 

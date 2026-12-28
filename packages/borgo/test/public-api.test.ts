@@ -103,7 +103,7 @@ const ROOT_VALUES = [
   // 1.4: sites.ts, more than one site from one process, and the hook a page
   // reads its site with
   "defineSites",
-  "useSite",
+  "useSite", "useTenant",
   // 1.6: pwa.ts, the app installed on a desk and on a phone; the hooks for what
   // opens its window again and for the browser's offer to install it; and a
   // link of the app's own read as a path of it (piazza's F47)

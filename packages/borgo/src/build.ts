@@ -36,6 +36,7 @@ import { isReused, parentGone, processStart, readParent, selfStart, type StartTo
 import { matcherRefusal } from "./page-middleware";
 import { asNeededRedirects, defineI18n, languagePrefix, type I18n } from "./i18n";
 import { checkTrailingSlash, compileHosts, compileRedirects, hostMatches, type CompiledHosts, type Redirect, type TrailingSlash } from "./redirects";
+import { refuseWithTenants, TENANTS_FILE, tenantsDefine } from "./tenants-server";
 import { compileSites, defineSites, type Sites, type SitesConfig } from "./sites";
 import { checkCsp } from "./csp";
 import { CASED_FOLDERS } from "./conventions";
@@ -1522,6 +1523,7 @@ export async function generateManifest(dev = false, imagesConfig?: Promise<Image
   const site = await reads.site;
   const sites = await reads.sites;
   if (sites) refuseSitesConflicts(sites, { i18n, ...site }, hosts);
+  if (existsSync(TENANTS_FILE)) refuseWithTenants({ sites, i18n, ...site });
   const theme = await reads.theme;
   const imagesRuntime = await writeRuntimeImages(reads.images, dev);
   // the list of other sites goes to the pages too: an <Image> of an address off it says so where it is written
@@ -1550,7 +1552,7 @@ export async function generateManifest(dev = false, imagesConfig?: Promise<Image
     (dir) => existsSync(`public${dir}`) && readdirSync(`public${dir}`).length > 0,
   );
   // a file whose origin is given where the app runs: built, and said once
-  for (const file of sites ? [] : originsNeeded({ ...site, i18n, routes: pages, origin: runtimeOrigin() })) {
+  for (const file of sites || existsSync(TENANTS_FILE) ? [] : originsNeeded({ ...site, i18n, routes: pages, origin: runtimeOrigin() })) {
     console.warn(`  ${c.terracotta(g.change)} ${file} names no origin, nor does i18n.ts ${g.dot} the app boots only where ${ORIGIN_ENV} is set, https://example.com`);
   }
 
@@ -2953,6 +2955,7 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
   const define: Record<string, string> = {
     ...buildDefine(dev),
     ...slotsDefine(slots),
+    ...tenantsDefine(existsSync(TENANTS_FILE)),
     ...mutationsDefine(mutations),
     ...clientEnvDefine(appEnv.metas),
     // theme.ts for the browser (settingsOf), in the pages' bundle and in client/'s

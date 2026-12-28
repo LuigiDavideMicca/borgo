@@ -23,6 +23,8 @@ import (
 	"sync/atomic"
 	"time"
 	"unicode/utf8"
+
+	"github.com/LuigiDavideMicca/borgo/internal/tenant"
 )
 
 const wsCountEvent = "__count"
@@ -74,6 +76,10 @@ type wsRelay struct {
 	forgotten [forgetsRemembered][]string
 	// how many marks of readers there were: written with mu held
 	marks atomic.Uint64
+	// the tenant whose relay this is, "" for the process's own; and in that
+	// one, the relay of each tenant (tenants_realtime.go)
+	of      string
+	tenants tenantRelays
 }
 
 // wsJudged counts the Disconnect calls, so a handshake that was checked
@@ -105,6 +111,8 @@ type wsMember struct {
 	name string
 	// the topics it asked to resume
 	asks []string
+	// the tenant it was opened for; nil in an app with none
+	of *tenant.T
 	// its place in line for a fresh token, when it asked for any
 	renew *list.Element
 }
@@ -254,6 +262,20 @@ func wsEventFrame(topic string, event, data json.RawMessage) ([]byte, error) {
 // ServeHTTP answers /ws in bun's order: the origin, then the topics, then the
 // handshake itself.
 func (h *wsRelay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if !h.serveTenant(w, r) {
+		h.serve(w, r, func() {})
+	}
+}
+
+// serve is ServeHTTP in the relay the request is for; left is called when
+// the handshake was refused, or its socket has ended
+func (h *wsRelay) serve(w http.ResponseWriter, r *http.Request, left func()) {
+	joined := false
+	defer func() {
+		if !joined {
+			left()
+		}
+	}()
 	// one check of the session for the whole handshake, whoever mounted the
 	// relay: Serve's chain puts this on every request, an embedder's need
 	// not, and 32 topics were 32 reads of the store behind CheckSession
@@ -401,7 +423,7 @@ func (h *wsRelay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// to end
 	if slices.ContainsFunc(claims, func(c resumeClaim) bool { return c.claimed }) {
 		data, has := sessionData(r)
-		if mark := forgottenFor(data, has); mark > 0 {
+		if mark := forgottenFor(h.of, data, has); mark > 0 {
 			for i := range claims {
 				claims[i].revoked = claims[i].claimed && claims[i].issued <= mark
 			}
@@ -440,13 +462,14 @@ func (h *wsRelay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// a refused publish is said once for the socket: a page publishing where
 	// it may only read is a bug in the page, and must not flood the log
 	var refusedOnce atomic.Bool
-	kept = true
+	kept, joined = true, true
 	c.serveAsync(stopping,
 		func(payload []byte) { topics = h.fromClient(c, r, topics, &refusedOnce, payload) },
 		func() {
 			h.leave(c)
 			wsSockets.release()
 			freeClient()
+			left()
 		})
 }
 
@@ -499,6 +522,10 @@ func (h *wsRelay) joinIfJudged(c *wsConn, r *http.Request, topics []string, judg
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	of := tenant.From(r.Context())
+	if staleTenant(of) {
+		return nil, false
+	}
 	now := wsJudged.Load()
 	if read, shared := sessionReadAt(r); now != judged || (shared && read != now) {
 		return nil, false
@@ -518,7 +545,7 @@ func (h *wsRelay) joinIfJudged(c *wsConn, r *http.Request, topics []string, judg
 			asks = append(asks, topics[i])
 		}
 	}
-	m := wsMember{session: session, topics: topics, who: who, name: name, asks: asks}
+	m := wsMember{session: session, topics: topics, who: who, name: name, asks: asks, of: of}
 	if len(asks) > 0 {
 		m.renew = h.renewLater(c)
 	}

@@ -18,6 +18,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/LuigiDavideMicca/borgo/internal/tenant"
 )
 
 // One permission check for every door. The app writes one function that
@@ -83,6 +85,8 @@ type Subject struct {
 	ok   bool
 	site string
 	host string
+	// the tenant's id, in an app with //borgo:tenant
+	tenant string
 }
 
 // SignedIn is whether there is a session.
@@ -98,6 +102,12 @@ func (s Subject) Site() string { return s.site }
 // Never a name only the client wrote: "" in an app without sites.ts, where
 // nothing says which names are the app's.
 func (s Subject) Host() string { return s.host }
+
+// Tenant is the ID of the tenant the request is for, as borgo.TenantOf has it:
+// decided by the front from the Host, the same at every door. "" in an app
+// without //borgo:tenant. Its configuration is in the decision's context
+// (TenantConfig, TenantSecrets).
+func (s Subject) Tenant() string { return s.tenant }
 
 // SubjectAs is the session as the type the app stores, as GetSession reads
 // it. False when nobody is signed in, and when the session is not a T.
@@ -600,7 +610,9 @@ func (c *decisionContext) Done() <-chan struct{}       { return c.parent.Done() 
 func (c *decisionContext) Err() error                  { return c.parent.Err() }
 
 func (c *decisionContext) Value(key any) any {
-	if _, trace := key.(traceKey); trace {
+	// and the tenant, which the front decided and no middleware can have
+	// put there
+	if _, trace := key.(traceKey); trace || tenant.Key(key) {
 		return c.parent.Value(key)
 	}
 	// package context asks for its own, by the address of an int. The rest is
@@ -655,7 +667,11 @@ func noteQuestion(m *permissionMark, action string, resources []string, what str
 
 func subjectOf(r *http.Request) Subject {
 	data, ok := sessionData(r)
-	return Subject{data: data, ok: ok, site: Site(r), host: siteHost(r)}
+	who := Subject{data: data, ok: ok, site: Site(r), host: siteHost(r)}
+	if t := tenant.From(r.Context()); t != nil {
+		who.tenant = t.ID
+	}
+	return who
 }
 
 // siteHost is Subject.Host: a name of the site's own table, or its origin's

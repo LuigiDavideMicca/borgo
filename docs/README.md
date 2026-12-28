@@ -62,6 +62,7 @@ What a site gives search engines, readers and phones.
 | [Sitemap, robots.txt, feeds and llms.txt](sitemaps-and-feeds.md) | `sitemap.ts`, `robots.ts`, `feeds.ts` and `llms.ts`: a sitemap from the routes with `hreflang` alternates, split past the protocol's limits; `robots.txt`; RSS, Atom and JSON Feed feeds per language, linked from the head; the image, video and news extensions of a sitemap entry; `llms.txt` for language models; cached by the front and written by `borgo export` |
 | [Social cards](social-cards.md) | a page's `card`: the image a shared link shows, drawn from JSX with the page's props, per language and per address, named by `og:image` under the site's origin, cached by the front and written by `borgo export` |
 | [More than one site](sites.md) | `sites.ts`: several sites from one process, each under its own names and origin - its sitemap, feeds, cards, `llms.txt`, analytics and data, `useSite()` and `borgo.Site(r)` - a cached copy and a CDN tag per site, and a name no site answers under |
+| [Many customers from one app](tenancy.md) | `//borgo:tenant`: whose a host is, asked while the app runs - configuration and theme per tenant, `useTenant()`, everything borgo keeps separated, the patterns for your own tables, custom domains |
 | [PWA](pwa.md) | the app installed on a desk and on a phone: `pwa.ts`, the title bar, launches, the install button, the service worker |
 
 ## Develop
