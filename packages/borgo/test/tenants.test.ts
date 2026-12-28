@@ -4,7 +4,8 @@ import { cardRoutes } from "../src/card-routes";
 import { defineFeeds } from "../src/feeds";
 import { useSite, useTenant } from "../src/index";
 import { feedLinks, siteFileRoutes } from "../src/metadata-routes";
-import { placeFact, readTenant, refuseWithTenants, TENANT_HEADER, TENANT_TEMPLATE_ORIGIN, tenantMemory, tenantName, tenantStyle } from "../src/tenants";
+import { placeFact } from "../src/tenants";
+import { readTenant, refuseWithTenants, TENANT_HEADER, TENANT_TEMPLATE_ORIGIN, tenantMemory, tenantName, tenantStyle } from "../src/tenants-server";
 import { forwardedClient, NONCE_SLOT, prepareShell } from "../src/util";
 
 const state = (said: Record<string, unknown>, name = "4f2a") => `${name}.${Buffer.from(JSON.stringify(said)).toString("base64url")}`;

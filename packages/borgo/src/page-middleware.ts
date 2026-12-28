@@ -18,7 +18,7 @@
 // removed. A matcher that names /api or /__borgo is refused, not ignored.
 import { catchAll, type Locals, type Session } from "./router";
 import type { Site } from "./sites";
-import { placeFact, type TenantFact } from "./tenants";
+import type { TenantFact } from "./tenants";
 
 export type MiddlewareResult = {
   readonly __borgoMiddleware: "next" | "rewrite";
@@ -242,8 +242,9 @@ export async function decidePage(
     session: facts.session,
     locals: facts.locals,
     country: facts.country ?? "",
-    ...placeFact(facts.site),
-  });
+    // placeFact of tenants.ts, written out: this module is reached by what a browser runs, and that one by nothing there
+    ...(facts.site ? (globalThis.__BORGO_TENANTS__ === true ? { tenant: facts.site } : { site: facts.site }) : {}),
+  } as PageMiddlewareContext);
   if (result instanceof Response) return { kind: "respond", response: result };
   if (result !== null && typeof result === "object" && "__borgoMiddleware" in result) {
     const r = result as MiddlewareResult;

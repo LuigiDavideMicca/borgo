@@ -32,7 +32,7 @@ import { isReused, parentGone, processStart, readParent, selfStart, type StartTo
 import { matcherRefusal } from "./page-middleware";
 import { asNeededRedirects, defineI18n, languagePrefix, type I18n } from "./i18n";
 import { checkTrailingSlash, compileHosts, compileRedirects, hostMatches, type CompiledHosts, type Redirect, type TrailingSlash } from "./redirects";
-import { refuseWithTenants, TENANTS_FILE, tenantsDefine } from "./tenants";
+import { refuseWithTenants, TENANTS_FILE, tenantsDefine } from "./tenants-server";
 import { compileSites, defineSites, type Sites, type SitesConfig } from "./sites";
 import { checkCsp } from "./csp";
 import { CASED_FOLDERS } from "./conventions";

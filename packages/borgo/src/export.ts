@@ -3,7 +3,7 @@ import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, r
 import { dirname, join, relative } from "node:path";
 import { pathToFileURL } from "node:url";
 import { makeApiClient } from "./api";
-import { TENANTS_FILE } from "./tenants";
+import { TENANTS_FILE } from "./tenants-server";
 import { buildAssets, readBuildImages, readI18n, reportBuildFailure } from "./build";
 import { registerImageImports } from "./images-build";
 import { installContent } from "./content-runtime";

@@ -641,10 +641,10 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
 
   // the build this tab runs: its client entry, by the name the shell loaded it
   // under - on this origin, or on BORGO_ASSET_ORIGIN's
-  const ownBuild =
-    (document.querySelector('script[src*="/assets/client"]')?.getAttribute("src")?.split("?")[0]?.split("/").pop() ?? "") +
-    // and the tenant it was served for, as it was then: an answer for another is another build's
-    (globalThis.__BORGO_TENANTS__ === true ? `#${document.getElementById("borgo-tenant")?.getAttribute("data-v")}` : "");
+  let ownBuild =
+    document.querySelector('script[src*="/assets/client"]')?.getAttribute("src")?.split("?")[0]?.split("/").pop() ?? "";
+  // and the tenant it was served for, as it was then: an answer for another is another build's
+  if (globalThis.__BORGO_TENANTS__ === true) ownBuild += `#${document.getElementById("borgo-tenant")?.getAttribute("data-v")}`;
   const defaultTitle = window.__BORGO_TITLE__ || document.title;
   // the language the shell was written in: what a page with no lang of its own is in
   const defaultLang = window.__BORGO_LANG__ ?? "";

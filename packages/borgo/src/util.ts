@@ -19,7 +19,8 @@ import { errorStatus, errorText, isUndecided } from "./undecided";
 import { actionNameOf, reportServerError, withCsrf, withI18n, withIslandWatch, withSite, withTheme } from "./internal";
 import { PAGE_HEADER } from "./permission-scope";
 import { SITE_HEADER, type Site } from "./sites";
-import { placeFact, TENANT_HEADER, TENANT_SCRIPT_ID, tenantName } from "./tenants";
+import { placeFact } from "./tenants";
+import { TENANT_HEADER, TENANT_SCRIPT_ID, tenantName } from "./tenants-server";
 import { lookAttributes, themeAttributes, type Theme } from "./theme";
 import { vitalsTag, type VitalsSetting } from "./vitals";
 import {
