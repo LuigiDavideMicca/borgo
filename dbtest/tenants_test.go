@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"os"
+	"os/exec"
 	"slices"
 	"strings"
 	"sync"
@@ -43,15 +45,32 @@ var withTenants = sync.OnceFunc(func() {
 })
 
 // tenanted is for a test of an app with tenants: the others of this module are
-// of an app with none
-func tenanted(t *testing.T) {
+// of an app with none, and some serve, after which nothing is registered. So
+// the test runs in a process of its own, and false is what the first one gets
+func tenanted(t *testing.T) bool {
 	t.Helper()
+	if os.Getenv("DBTEST_TENANTS") == "" {
+		only := "^" + strings.ReplaceAll(t.Name(), "/", "$/^") + "$"
+		cmd := exec.Command(os.Args[0], "-test.run", only, "-test.v", "-test.timeout", "3m")
+		cmd.Env = append(os.Environ(), "DBTEST_TENANTS=1")
+		out, err := cmd.CombinedOutput()
+		switch {
+		case err != nil:
+			t.Fatalf("%v\n%s", err, out)
+		case strings.Contains(string(out), "--- SKIP"):
+			t.Skipf("%s", out)
+		case !strings.Contains(string(out), "--- PASS"):
+			t.Fatalf("nothing ran:\n%s", out)
+		}
+		return false
+	}
 	withTenants()
 	tenant.Set(true)
 	whose.Lock()
 	whose.gone, whose.down = map[string]bool{}, false
 	whose.Unlock()
 	t.Cleanup(func() { tenant.Set(false) })
+	return true
 }
 
 func in(t *testing.T, id string) context.Context {
@@ -65,7 +84,9 @@ func in(t *testing.T, id string) context.Context {
 
 func TestAJobRunsWithTheTenantItWasQueuedWith(t *testing.T) {
 	each(t, func(t *testing.T, b backend) {
-		tenanted(t)
+		if !tenanted(t) {
+			return
+		}
 		db := withJobs(t, b)
 		q := quick(db, b)
 		var mu sync.Mutex
@@ -112,7 +133,9 @@ func TestAJobRunsWithTheTenantItWasQueuedWith(t *testing.T) {
 
 func TestAnAdminOfOneTenantTouchesItsJobsAlone(t *testing.T) {
 	each(t, func(t *testing.T, b backend) {
-		tenanted(t)
+		if !tenanted(t) {
+			return
+		}
 		db := withJobs(t, b)
 		q := quick(db, b)
 		q.Register(jobs.Kind{Name: "mail", Run: func(context.Context, jobs.Job) error { return nil }})
@@ -176,7 +199,9 @@ func TestAnAdminOfOneTenantTouchesItsJobsAlone(t *testing.T) {
 
 func TestAJobOfATenantThatIsGoneIsNotRun(t *testing.T) {
 	each(t, func(t *testing.T, b backend) {
-		tenanted(t)
+		if !tenanted(t) {
+			return
+		}
 		db := withJobs(t, b)
 		q := quick(db, b)
 		ran := make(chan string, 9)
@@ -210,7 +235,9 @@ func TestAJobOfATenantThatIsGoneIsNotRun(t *testing.T) {
 // everybody's; and a key an app with none has always written is only a key
 func TestTheKeysOfAnAppWithoutTenantsAreItsOwn(t *testing.T) {
 	each(t, func(t *testing.T, b backend) {
-		tenanted(t)
+		if !tenanted(t) {
+			return
+		}
 		db := withJobs(t, b)
 		q := quick(db, b)
 		ran := make(chan string, 9)
@@ -231,7 +258,9 @@ func TestTheKeysOfAnAppWithoutTenantsAreItsOwn(t *testing.T) {
 }
 
 func TestARowSecurityPolicyReadsTheTransactionsTenant(t *testing.T) {
-	tenanted(t)
+	if !tenanted(t) {
+		return
+	}
 	db := postgresBackend.open(t)
 	ctx := context.Background()
 	exec := func(q string) {
