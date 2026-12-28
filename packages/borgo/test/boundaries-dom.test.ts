@@ -717,6 +717,25 @@ test("<OnlyIfDrawn> beside a sibling, in a keyed list, in a Fragment, inside an 
   }
 });
 
+// (what waits is taken up again later, in a task of its own: that it stands among children nobody drew is kept with it)
+test("<OnlyIfDrawn> under a server component that waits, among children the component does not draw, guards what it holds", async () => {
+  for (const depth of [0, 1]) {
+    secretsRan = 0;
+    let go!: () => void;
+    const wait = new Promise<void>((resolve) => void (go = resolve));
+    const Waits = async ({ children }: { children?: unknown }) => (await wait, h("section", null, h("em", null, "came"), children as never));
+    asElements = depth;
+    try {
+      const { html, records } = await serveLate(() => h("main", null, h(Gate, { allowed: false }, h(Waits as never, null, h(OnlyIfDrawn, null, h(AdminSecrets))))), go);
+      expect(html).toContain("<em>came</em>");
+      expect(html + scriptJson(records)).not.toContain("sk_live");
+      expect(secretsRan).toBe(0);
+    } finally {
+      asElements = 0;
+    }
+  }
+});
+
 test("<OnlyIfDrawn> that stands among no client component's children is an error, not children sent in silence", () => {
   for (const page of [
     () => h("main", null, h(HookedHolder, null, h(OnlyIfDrawn, null, h(AdminSecrets)))),

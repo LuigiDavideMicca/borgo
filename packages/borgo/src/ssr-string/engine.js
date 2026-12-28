@@ -725,7 +725,7 @@ function spawn(thenable, ts) {
   out = "";
   lastText = false;
   // (nest: the elements open around it now, for a development server's layers.nest - see renderHost)
-  const task = { node: curNode, seg: child, boundary: curBoundary, fmt, ctx: ctxTop, treeId, treeOverflow, ts, req, layer, idScope, inSlot, holdId, holdOv, nest: req.nest === null ? null : req.nest.open() };
+  const task = { node: curNode, seg: child, boundary: curBoundary, fmt, ctx: ctxTop, treeId, treeOverflow, ts, req, layer, idScope, inSlot, inUndrawn, holdId, holdOv, nest: req.nest === null ? null : req.nest.open() };
   if (curBoundary !== null) curBoundary.pending++;
   else req.pendingRoot++;
   req.pendingAll++;
@@ -1315,7 +1315,7 @@ function renderBound(type, r, slots) {
     const child = newSeg(false, true);
     seg.chunks.push(out, child);
     out = "";
-    req.late.push({ node: React.createElement(Undrawn, { s: slots, c: type }), seg: child, boundary: curBoundary, fmt, ctx: ctxTop, treeId, treeOverflow, ts: null, req, layer, idScope, inSlot, holdId, holdOv });
+    req.late.push({ node: React.createElement(Undrawn, { s: slots, c: type }), seg: child, boundary: curBoundary, fmt, ctx: ctxTop, treeId, treeOverflow, ts: null, req, layer, idScope, inSlot, inUndrawn, holdId, holdOv });
     if (curBoundary !== null) curBoundary.pending++;
     else req.pendingRoot++;
     req.pendingAll++;
@@ -2247,7 +2247,7 @@ function withState(r, fn) {
   if (als && als.getStore() !== r) return als.run(r, withState, r, fn);
   // enter the renderer: save what the outer world had, install ours
   const prevH = Internals.H, prevD = DOMInternals.d;
-  const sReq = req, sSeg = seg, sOut = out, sLast = lastText, sFmt = fmt, sCtx = ctxTop, sId = treeId, sOv = treeOverflow, sB = curBoundary, sNode = curNode, sLayer = layer, sScope = idScope, sIn = inSlot, sHold = holdId, sHoldOv = holdOv;
+  const sReq = req, sSeg = seg, sOut = out, sLast = lastText, sFmt = fmt, sCtx = ctxTop, sId = treeId, sOv = treeOverflow, sB = curBoundary, sNode = curNode, sLayer = layer, sScope = idScope, sIn = inSlot, sUn = inUndrawn, sHold = holdId, sHoldOv = holdOv;
   Internals.H = Dispatcher;
   HintDispatcher.f = prevD.f;
   HintDispatcher.r = prevD.r;
@@ -2260,7 +2260,7 @@ function withState(r, fn) {
     Internals.H = prevH;
     DOMInternals.d = prevD;
     rendering = false; tracked = null; thenState = null; pendingThenState = null;
-    allOf = null; req = sReq; seg = sSeg; out = sOut; lastText = sLast; fmt = sFmt; ctxTop = sCtx; treeId = sId; treeOverflow = sOv; curBoundary = sB; curNode = sNode; layer = sLayer; idScope = sScope; inSlot = sIn; holdId = sHold; holdOv = sHoldOv;
+    allOf = null; req = sReq; seg = sSeg; out = sOut; lastText = sLast; fmt = sFmt; ctxTop = sCtx; treeId = sId; treeOverflow = sOv; curBoundary = sB; curNode = sNode; layer = sLayer; idScope = sScope; inSlot = sIn; inUndrawn = sUn; holdId = sHold; holdOv = sHoldOv;
   }
 }
 
@@ -2297,6 +2297,8 @@ function runTask(r, task) {
   layer = task.layer;
   idScope = task.idScope;
   inSlot = task.inSlot || false; allOf = null;
+  // (kept with what waits: a guard among children nobody drew must hold after the wait too)
+  inUndrawn = task.inUndrawn || false;
   holdId = task.holdId; holdOv = task.holdOv;
   curBoundary = b;
   pendingThenState = task.ts;
@@ -2333,7 +2335,7 @@ function runTask(r, task) {
       // threw and what surrounded it - as React does, whose task carries the last node it entered. The node it
       // was first suspended on may be several steps back (a promise that resolved to <A />, an async A that
       // returned a promise of its own): retried from there, A would be called again at every ping, for ever.
-      task.node = curNode; task.fmt = fmt; task.ctx = ctxTop; task.treeId = treeId; task.treeOverflow = treeOverflow; task.layer = layer; task.idScope = idScope; task.inSlot = inSlot; task.holdId = holdId; task.holdOv = holdOv;
+      task.node = curNode; task.fmt = fmt; task.ctx = ctxTop; task.treeId = treeId; task.treeOverflow = treeOverflow; task.layer = layer; task.idScope = idScope; task.inSlot = inSlot; task.inUndrawn = inUndrawn; task.holdId = holdId; task.holdOv = holdOv;
     }
     switchTo(null);
     if (again) {
@@ -2516,7 +2518,7 @@ function renderToHtml(element, options) {
     treeOverflow = "";
     layer = options && options.layers ? 1 : 0;
     idScope = null;
-    inSlot = false; allOf = null;
+    inSlot = false; inUndrawn = false; allOf = null;
     holdId = 1;
     holdOv = "";
     curBoundary = null;

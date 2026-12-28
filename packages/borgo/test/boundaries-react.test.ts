@@ -347,6 +347,15 @@ test("what the pages above hold: the secrets a gate does not draw are sent unles
   }
 });
 
+test("<OnlyIfDrawn> under a server component that waits, among children a gate does not draw, is not sent by react-dom/server either", async () => {
+  const Waits = (async ({ children }: { children?: React.ReactNode }) => (await Bun.sleep(5), h("section", null, h("em", null, "came"), children))) as never;
+  secretsRan = 0;
+  const served = await byReact(() => h(Layout, null, h(Gate, { allowed: false }, h(Waits, null, h(OnlyIfDrawn, null, h(Secrets))))));
+  expect(served.html).toContain("<em>came</em>");
+  expect(served.html + scriptJson(served.records)).not.toContain("sk_live");
+  expect(secretsRan).toBe(0);
+});
+
 test("the props of a boundary inside a Suspense that failed are not in the document react-dom/server wrote either", async () => {
   const served = await byReact(pages.failed!);
   expect(served.html).toContain("unavailable");
