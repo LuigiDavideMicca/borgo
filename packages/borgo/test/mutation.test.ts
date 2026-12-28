@@ -33,6 +33,7 @@ type Sent = { body?: unknown; params?: Record<string, string | number> };
 type Said = { ok: boolean; error?: unknown; aborted?: boolean; data?: unknown };
 type Handle = { run: (sent?: Sent & { signal?: AbortSignal; headers?: Record<string, string> }) => Promise<Said>; abort: () => void; pending: boolean; error: unknown; fields: Record<string, string>; data?: unknown };
 let add: Handle, remove: Handle, bump: Handle, again: Handle, loose: Handle, unloose: Handle, twin: Handle, held: Handle;
+let twins: Handle[] = [];
 let edit: Handle, flag: Handle, boom: Handle, like: Handle, frame: Handle, inside: Handle;
 let setHeld: (next: string[]) => void, setWord: (next: string) => void;
 // every state the visitor saw, in order
@@ -95,6 +96,14 @@ function Modal({ count }: { count: number }) {
   inside = useMutation("POST /api/inside", { on: shown, optimistic: (now: number) => now + 1 }) as never;
   return h("aside", { "data-modal": "" }, `modal ${shown.value}`);
 }
+// two components, each with a useShown of its own over the same data
+function Star({ tasks, which }: { tasks: string[]; which: number }) {
+  const shown = useShown(tasks);
+  twins[which * 2] = useMutation("POST /api/tasks", { on: shown, optimistic: (now: string[]) => now }) as never;
+  twins[which * 2 + 1] = useMutation("DELETE /api/tasks/{title}", { on: shown, optimistic: (now: string[]) => now }) as never;
+  return null;
+}
+const Two = ({ tasks }: { tasks: string[] }) => page("two", tasks.join(","), h(Star, { tasks, which: 0 }), h(Star, { tasks, which: 1 }));
 const inModal = { default: Modal } as unknown as ClientPageModule;
 const Frame = ({ children, modal }: { children: unknown; modal: unknown }) => h("div", null, children as never, h("section", null, modal as never));
 function Sitewide({ children, count }: { children: unknown; count?: number }) {
@@ -104,7 +113,7 @@ function Sitewide({ children, count }: { children: unknown; count?: number }) {
 }
 const strict = { default: (props: { tasks: string[]; count: number }) => h(React.StrictMode, null, h(Tasks, props)) } as unknown as ClientPageModule;
 const routes = [route("/tasks", { default: Tasks } as unknown as ClientPageModule), route("/strict", strict), route("/other", plain("other")), route("/notes/:id", { default: Note } as unknown as ClientPageModule), route("/far", plain("far")),
-  route("/flag", { default: Flag } as unknown as ClientPageModule), route("/boom", { default: Boom } as unknown as ClientPageModule), route("/held", { default: Held } as unknown as ClientPageModule),
+  route("/flag", { default: Flag } as unknown as ClientPageModule), route("/boom", { default: Boom } as unknown as ClientPageModule), route("/two", { default: Two } as unknown as ClientPageModule), route("/held", { default: Held } as unknown as ClientPageModule),
   ...[route("/pics", { default: Pics } as unknown as ClientPageModule), route("/pics/:id", plain("pic"))].map((one) => ({
     ...one,
     layouts: [{ default: Frame }] as never,
@@ -120,6 +129,8 @@ type Read = { path: string; from: string | null; ahead: boolean; answer: () => v
 let read: Read[] = [];
 // reads are answered at once, unless a test holds them
 let holdReads = false;
+// an answer that was already on its way in when it was given up
+let deaf = false;
 type Call = { method: string; path: string; headers: Headers; body: string; answer: (status: number, body?: unknown, stale?: string) => void; fail: () => void; signal: AbortSignal };
 let calls: Call[] = [];
 // and those a test no longer looks at: none is left without an answer
@@ -134,6 +145,7 @@ const settle = async () => {
 const screen = () => document.querySelector("[data-page]")?.textContent;
 
 beforeAll(async () => {
+  document.head.innerHTML = '<script type="text/plain" src="/assets/client-one.js"></script>';
   document.body.innerHTML = '<div id="root"><main data-page="tasks" data-pending="false">|0</main></div><div id="outside"></div>';
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     if (input instanceof Request) {
@@ -167,7 +179,7 @@ beforeAll(async () => {
     const data = { props: { ...values, ...layered }, route: file, ...(from ? { intercept: { layout: 0, slot: "modal" } } : {}) };
     const say = (more: Record<string, unknown> | string) => held.resolve(typeof more === "string" ? new Response(more) : Response.json({ ...data, ...more }));
     const one: Read = { path: url.pathname, from, say, ahead: Boolean((init?.headers as Record<string, string>)?.["X-Borgo-Prefetch"]), signal: init?.signal, answer: () => held.resolve(Response.json(data)), down: (status = 502) => held.resolve(new Response(null, { status })) };
-    init?.signal?.addEventListener("abort", () => held.reject(init.signal!.reason));
+    init?.signal?.addEventListener("abort", () => deaf || held.reject(init.signal!.reason));
     read.push(one);
     if (!holdReads) one.answer();
     return held.promise;
@@ -214,7 +226,7 @@ const at = async (path: string) => {
 beforeEach(async () => {
   for (const call of everyCall.splice(0)) call.fail();
   await settle();
-  holdReads = false;
+  holdReads = deaf = false;
   db = ["one"];
   count = 0;
   await navigate("/other");
@@ -771,6 +783,15 @@ describe("the same call, and one that is not", () => {
     expect(calls).toHaveLength(3);
   });
 
+  test("D3: across two useShown of the same data", async () => {
+    await at("/two");
+    void twins[0]!.run({ body: { title: "a" } });
+    void twins[3]!.run({ params: { title: "a" } });
+    void twins[0]!.run({ body: { title: "a" } });
+    await settle();
+    expect(calls.map((call) => call.method)).toEqual(["POST", "DELETE", "POST"]);
+  });
+
   test("M2: the call in between was answered already: still not the last one", async () => {
     await at("/flag");
     void flag.run({ body: { v: 1 } });
@@ -879,7 +900,7 @@ describe("a reading nobody asked for", () => {
     ["no connection", (one) => one.down(502)],
     ["a redirect, to the sign-in", (one) => one.say({ redirect: "/other" })],
     ["a redirect elsewhere", (one) => one.say({ redirect: "https://else.test/" })],
-    ["another policy", (one) => one.say({ csp: "frame-src x" })],
+    ["a redirect, from another deploy", (one) => one.say({ redirect: "/other", build: "client-new.js", csp: "frame-src x" })],
     ["another page at the address", (one) => one.say({ route: "far.tsx" })],
     ["a page the browser has no entry for", (one) => one.say({ route: "_500.tsx" })],
     ["no json", (one) => one.say("<h1>proxy</h1>")],
@@ -893,7 +914,9 @@ describe("a reading nobody asked for", () => {
       await settle();
       expect(read).toHaveLength(1);
       fail(read[0]!);
+      await Bun.sleep(80);
       await settle();
+      expect(read).toHaveLength(1);
       expect(went).toEqual([]);
       expect(location.pathname).toBe("/tasks");
       expect(screen()).toBe("one|0");
@@ -980,6 +1003,174 @@ describe("a reading nobody asked for", () => {
     read[0]!.answer();
     await settle();
     expect(screen()).toBe("one,a|0");
+  });
+
+  // the order of a page that listens to Push: the event of the write comes before the write's own answer
+  test("D1: a revalidate() of before the answer lands while the page is read for it: the later reading is the one shown", async () => {
+    holdReads = true;
+    void bump.run();
+    void loose.run();
+    await settle();
+    count = 1;
+    db = ["one", "early"];
+    void revalidate();
+    await settle();
+    db = ["one", "early", "mine"];
+    calls[0]!.answer(200, {}, "0");
+    calls[1]!.answer(200, {}, "0");
+    await settle();
+    expect(read).toHaveLength(2);
+    read[0]!.answer();
+    await settle();
+    // now + 1 over a page that has it already: said in the guide, and over with the next reading
+    expect(screen()).toBe("one,early|2");
+    read[1]!.answer();
+    await settle();
+    expect([screen(), bump.pending, read.length]).toEqual(["one,early,mine|1", false, 2]);
+    // and nothing is left marked
+    void again.run({ body: { title: "x" } });
+    await settle();
+    calls[2]!.answer(200, {}, "none");
+    await settle();
+    expect(read).toHaveLength(2);
+  });
+
+  test("D1: one asked for after it, and landed first, is not put back", async () => {
+    holdReads = true;
+    void add.run({ body: { title: "a" } });
+    await settle();
+    calls[0]!.answer(201, {}, "0");
+    await settle();
+    deaf = true;
+    const asked = performance.now();
+    while (performance.now() === asked);
+    db = ["one", "newer"];
+    void revalidate();
+    await settle();
+    read[1]!.answer();
+    await settle();
+    expect(screen()).toBe("one,newer|0");
+    read[0]!.answer();
+    await settle();
+    expect(screen()).toBe("one,newer|0");
+  });
+
+  test("D1: one that comes when another record is on screen is not put on it, though that one was asked for earlier", async () => {
+    await at("/notes/1");
+    deaf = true;
+    for (let i = 0; i < 3; i++) void again.run({ body: { title: "x" } });
+    void edit.run({ params: { id: "1" }, body: { title: "x" } });
+    await settle();
+    calls[0]!.answer(200, {}, "0");
+    await settle();
+    // this one's reading waits for the calls that are out, and the next record is fetched ahead meanwhile
+    calls[1]!.answer(200, {}, "0");
+    await settle();
+    const link = document.createElement("a");
+    link.href = "/notes/2";
+    document.getElementById("outside")!.replaceChildren(link);
+    link.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+    await Bun.sleep(150);
+    holdReads = true;
+    calls[2]!.answer(200, {}, "none");
+    calls[3]!.answer(200, {}, "none");
+    await settle();
+    expect(read.map((one) => one.path)).toEqual(["/notes/1", "/notes/2", "/notes/1"]);
+    await navigate("/notes/2");
+    await settle();
+    expect(screen()).toBe("title /notes/2");
+    read[2]!.answer();
+    await settle();
+    expect([screen(), went, read.length]).toEqual(["title /notes/2", [], 3]);
+  });
+
+  test("D5: a reading that never ends is given up, and the next answer has its own", async () => {
+    await quietly(async () => {
+      const timer = globalThis.setTimeout;
+      globalThis.setTimeout = ((work: () => void, ms = 0, ...more: unknown[]) => timer(work, ms >= 10_000 ? 30 : ms, ...(more as []))) as typeof setTimeout;
+      try {
+        holdReads = true;
+        void add.run({ body: { title: "a" } });
+        await settle();
+        calls[0]!.answer(201, {}, "0");
+        await settle();
+        expect(read).toHaveLength(1);
+        await Bun.sleep(80);
+        await settle();
+        expect([read[0]!.signal?.aborted, add.pending, went]).toEqual([true, false, []]);
+        holdReads = false;
+        db = ["one", "a", "z"];
+        void again.run({ body: { title: "x" } });
+        await settle();
+        calls[1]!.answer(200, {}, "0");
+        await settle();
+        expect(screen()).toBe("one,a,z|0");
+      } finally {
+        globalThis.setTimeout = timer;
+      }
+    });
+  });
+
+  const deployed: Array<[string, Record<string, unknown>]> = [["another build", { build: "client-new.js" }], ["another policy", { csp: "frame-src x" }]];
+  test.each(deployed)("D4: %s answers: the page is loaded, once nothing is typed in it and no call is out", async (_, more) => {
+    await quietly(async () => {
+      const outside = document.getElementById("outside")!;
+      outside.innerHTML = '<textarea id="t"></textarea>';
+      const field = outside.querySelector("textarea")!;
+      field.value = "typed";
+      holdReads = true;
+      const answerAll = () => read.forEach((one) => one.say(more));
+      void again.run({ body: { title: "x" } });
+      await settle();
+      calls[0]!.answer(200, {}, "0");
+      await settle();
+      answerAll();
+      await Bun.sleep(400);
+      expect([went, again.pending, read.length]).toEqual([[], false, 1]);
+      void loose.run();
+      await settle();
+      field.value = "";
+      await Bun.sleep(400);
+      expect(went).toEqual([]);
+      calls[1]!.answer(200, {}, "none");
+      await Bun.sleep(400);
+      // one sent while the page was asked for once more
+      void loose.run();
+      await settle();
+      expect(read).toHaveLength(2);
+      const wait = async () => {
+        for (let i = 0; i < 8; i++) {
+          answerAll();
+          await Bun.sleep(50);
+        }
+      };
+      await wait();
+      expect(went).toEqual([]);
+      calls[2]!.answer(200, {}, "none");
+      await wait();
+      expect(went).toEqual(["reload"]);
+      outside.innerHTML = "";
+    });
+  });
+
+  test("D4: a page left meanwhile is not loaded for the one before it", async () => {
+    await quietly(async () => {
+      const outside = document.getElementById("outside")!;
+      outside.innerHTML = '<input value="a">';
+      outside.querySelector("input")!.value = "typed";
+      holdReads = true;
+      void again.run({ body: { title: "x" } });
+      await settle();
+      calls[0]!.answer(200, {}, "0");
+      await settle();
+      read[0]!.say({ build: "client-new.js" });
+      await settle();
+      holdReads = false;
+      await navigate("/other");
+      outside.innerHTML = "";
+      await Bun.sleep(600);
+      expect(went).toEqual([]);
+    });
   });
 
   test("M8: a page asked for before the answer does not cover the change, whatever else it says", async () => {
@@ -1117,6 +1308,86 @@ describe("a page of islands, with no navigation", () => {
     });
     console.warn = warn;
   });
+  const reloads = async (html: string, change: (field: HTMLInputElement) => void, back: (field: HTMLInputElement) => void) => {
+    await island(async () => {
+      const outside = document.getElementById("outside")!;
+      outside.innerHTML = html;
+      const field = outside.firstElementChild as HTMLInputElement;
+      change(field);
+      void add.run({ body: { title: "a" } });
+      await settle();
+      calls[0]!.answer(201, {}, "0");
+      await Bun.sleep(400);
+      expect([went, add.pending]).toEqual([[], false]);
+      back(field);
+      await Bun.sleep(400);
+      expect(went).toEqual(["reload"]);
+      outside.innerHTML = "";
+    });
+  };
+  const typed = (value: string) => (field: HTMLInputElement) => void (field.value = value);
+  // as react leaves a field it controls: its default is what was typed
+  const controlled = (value: string) => (field: HTMLInputElement) => {
+    field.value = field.defaultValue = value;
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+  };
+  const fields: Array<[string, string, (field: HTMLInputElement) => void, (field: HTMLInputElement) => void]> = [
+    ["a field that is not as it came", '<input value="a">', typed("b"), typed("a")],
+    ["a textarea", "<textarea>a</textarea>", typed("b"), typed("a")],
+    ["a field react controls", "<input>", controlled("b"), controlled("")],
+    ["a field that has the focus", "<input>", (field) => field.focus(), (field) => field.blur()],
+    ["a box ticked", '<input type="checkbox">', (field) => void (field.checked = true), (field) => void (field.checked = false)],
+    ["a choice made", "<select><option>a</option><option>b</option></select>", (field) => void ((field as never as HTMLSelectElement).selectedIndex = 1), (field) => void ((field as never as HTMLSelectElement).selectedIndex = 0)],
+    ["a field taken away", "<input>", controlled("b"), (field) => field.remove()],
+  ];
+  test.each(fields)("%s holds the reload until it is over", async (_, html, change, back) => reloads(html, change, back));
+
+  test("what nobody typed holds nothing: a hidden field, a button, a slider, a list at its first choice", async () => {
+    await island(async () => {
+      const outside = document.getElementById("outside")!;
+      outside.innerHTML = '<input type="hidden"><input type="range"><input type="color"><input type="text" readonly><select><option disabled>pick</option><option>a</option></select><button>x</button>';
+      const [hidden, slider, , readonly] = [...outside.querySelectorAll("input")];
+      // as a browser gives it one
+      slider!.value = "50";
+      hidden!.value = "token";
+      readonly!.value = "link";
+      outside.querySelector("select")!.selectedIndex = 1;
+      outside.querySelector("button")!.focus();
+      void add.run({ body: { title: "a" } });
+      await settle();
+      calls[0]!.answer(201, {}, "0");
+      await Bun.sleep(200);
+      expect(went).toEqual(["reload"]);
+      outside.innerHTML = "";
+    });
+  });
+
+  test("D5: a call that never ends does not hold the reload for ever, and one just sent does", async () => {
+    const { now } = performance;
+    let ahead = 0;
+    performance.now = () => now.call(performance) + ahead;
+    try {
+      await island(async () => {
+        void loose.run();
+        void add.run({ body: { title: "a" } });
+        await settle();
+        calls[1]!.answer(201, {}, "0");
+        await Bun.sleep(150);
+        expect(went).toEqual([]);
+        ahead = 50_000;
+        void unloose.run();
+        ahead = 100_000;
+        await Bun.sleep(400);
+        expect(went).toEqual([]);
+        ahead = 111_000;
+        await Bun.sleep(400);
+        expect(went).toEqual(["reload"]);
+      });
+    } finally {
+      performance.now = now;
+    }
+  });
+
   test("M4: one chained to the last answer is not cut off", async () => {
     await island(async () => {
       void add.run({ body: { title: "a" } }).then(() => loose.run());

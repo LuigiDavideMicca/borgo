@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { copyFileSync, cpSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { copyFileSync, cpSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -34,6 +34,10 @@ test.beforeAll(async () => {
   copyFileSync(join(repo, "go.sum"), join(dir, "go.sum"));
   run(["go", "mod", "tidy"], dir);
   run(["bun", cli, "build"], dir);
+  await start();
+});
+
+const start = async () => {
   const log = openSync(join(tmpdir(), "borgo-mutation-e2e.log"), "a");
   server = spawn("bun", [cli, "start"], {
     cwd: dir,
@@ -48,14 +52,17 @@ test.beforeAll(async () => {
     if (Date.now() > deadline) throw new Error("the mutation app never answered");
     await new Promise((r) => setTimeout(r, 500));
   }
-});
-
-test.afterAll(async () => {
+};
+const stop = async () => {
   if (server?.pid) {
     if (process.platform === "win32") spawnSync("taskkill", ["/pid", String(server.pid), "/T", "/F"]);
     else server.kill("SIGINT");
     if (server.exitCode === null) await new Promise<void>((resolve) => (setTimeout(resolve, 15_000), server!.once("exit", () => resolve())));
   }
+};
+
+test.afterAll(async () => {
+  await stop();
   // tried again, here: on Windows the folder a process just killed ran in stays
   // held for a moment, and rmSync's own retries do not cover the folder itself
   for (let tries = 0; dir; tries++) {
@@ -222,35 +229,85 @@ test("a page that cannot be read again stays, with what is typed in it, and is r
   await sameDocument(page);
 });
 
+// the document is another one than it was when it was marked
+const mark = (page: Page) => page.evaluate(() => void ((window as unknown as { __same: boolean }).__same = true));
+const marked = (page: Page) => page.evaluate(() => Boolean((window as unknown as { __same?: boolean }).__same)).catch(() => false);
+
 test("a page of islands is loaded again once no call is out: none is cut off", async ({ page }) => {
   await page.goto(base + "/isle");
   await page.waitForLoadState("networkidle");
+  await mark(page);
   const failed: string[] = [];
   page.on("requestfailed", (request) => failed.push(request.url()));
-  await page.fill("#note", "typed");
   await page.click("#add-a");
   await page.click("#add-b");
   await expect(list(page)).toHaveText("one,a,b");
   await release("a");
   await page.waitForTimeout(500);
-  await expect(page.locator("#note")).toHaveValue("typed");
+  expect(await marked(page)).toBe(true);
   await release("b");
   // the document is another one, and has what both stored
-  await expect(page.locator("#note")).toHaveValue("");
+  await expect.poll(() => marked(page)).toBe(false);
   await expect(list(page)).toHaveText("one,a,b");
   expect(await ask("/api/tasks")).toEqual(["one", "a", "b"]);
   expect(failed.filter((url) => url.includes("/api/"))).toEqual([]);
 });
 
-test("a page that forgot its tags is read again all the same", async ({ page }) => {
-  await page.goto(base + "/isle-untagged");
+test("what is typed beside an island is not lost to the reload, which comes once it is gone", async ({ page }) => {
+  await page.goto(base + "/isle");
   await page.waitForLoadState("networkidle");
+  await mark(page);
   await page.fill("#note", "typed");
   await page.click("#add-a");
   await release("a");
-  await expect(page.locator("#note")).toHaveValue("");
+  await page.waitForTimeout(1000);
+  expect(await marked(page)).toBe(true);
+  await expect(page.locator("#note")).toHaveValue("typed");
+  // the change is on screen meanwhile
+  await expect(list(page)).toHaveText("one,a");
+  // emptied, and the visitor is still in it
+  await page.fill("#note", "");
+  await page.waitForTimeout(600);
+  expect(await marked(page)).toBe(true);
+  await page.locator("#note").blur();
+  await expect.poll(() => marked(page)).toBe(false);
+  await expect(list(page)).toHaveText("one,a");
+});
+
+test("a page that forgot its tags is read again all the same", async ({ page }) => {
+  await page.goto(base + "/isle-untagged");
+  await page.waitForLoadState("networkidle");
+  await mark(page);
+  await page.click("#add-a");
+  await release("a");
+  await expect.poll(() => marked(page)).toBe(false);
   await expect(list(page)).toHaveText("one,a");
   expect(told).toEqual([{ held: "=/isle-untagged", stale: "-", csrf: true }]);
+});
+
+test("a page that listens to Push: the reading of the event lands after the answer and before the answer's own, which is the one that stays", async ({ page }) => {
+  // the readings of the page wait here, and are let through one at a time
+  const reads: Array<() => Promise<void>> = [];
+  await page.goto(base + "/live");
+  await expect(page.locator("body")).toHaveAttribute("data-live", "open");
+  await page.route(/\/live\?__borgo=props/, async (route) => {
+    const answer = await route.fetch();
+    await new Promise<void>((resolve) => reads.push(async () => resolve()));
+    await route.fulfill({ response: answer });
+  });
+  await expect(page.locator("#number")).toHaveText("1");
+  await page.click("#push");
+  // the event's, asked for while the call has no answer
+  await expect.poll(() => reads.length).toBe(1);
+  await expect(page.locator("#number")).toHaveText("2");
+  await release("p");
+  await expect.poll(() => reads.length).toBe(2);
+  await reads[0]!();
+  // now + 1 over the list that has it already
+  await expect(page.locator("#number")).toHaveText("3");
+  await reads[1]!();
+  await expect(page.locator("#number")).toHaveText("2");
+  await expect(page.locator("#state")).toHaveText("at rest");
 });
 
 test("the list under a modal is read again with it, and the modal stays open", async ({ page }) => {
@@ -291,4 +348,41 @@ test("a header that names other pages, or tags, invalidates nothing of its own",
   // /calm does not list the tag; the three that are no page are said to be stale, and are nobody's
   expect(answer.headers.get("x-borgo-stale")).toBe("1 2 3");
   expect(await stamp()).toBe(before);
+});
+
+test("a tab open across a deploy: it is loaded after a mutation, and not while something is typed in it", async ({ page }) => {
+  test.setTimeout(180_000);
+  // as somebody writes beside the list, in a box of the app's own too
+  await page.evaluate(() => document.querySelector("main")!.insertAdjacentHTML("beforeend", '<div id="editor" contenteditable></div>'));
+  await mark(page);
+  await stop();
+  const file = join(dir, "pages", "index.tsx");
+  writeFileSync(file, readFileSync(file, "utf8").replace("<h1>", "<h1>Deployed "));
+  run(["bun", cli, "build"], dir);
+  await start();
+  await ask("/api/reset");
+  await add(page, "a");
+  await release("a");
+  await expect(page.locator("#state")).toHaveText("saved");
+  await page.waitForTimeout(800);
+  expect(await marked(page)).toBe(true);
+  await sameDocument(page);
+  await expect(list(page)).toHaveText("one,a");
+  await page.click("#editor");
+  await page.keyboard.type("x");
+  await page.fill("#note", "");
+  await page.fill("#title", "");
+  await page.click("h1");
+  await page.waitForTimeout(600);
+  // out of the box, and what was written in it is there
+  expect(await marked(page)).toBe(true);
+  await page.click("#editor");
+  await page.keyboard.press("Backspace");
+  await page.waitForTimeout(600);
+  // empty, and still in it
+  expect(await marked(page)).toBe(true);
+  await page.locator("#editor").blur();
+  await expect.poll(() => marked(page)).toBe(false);
+  await expect(page.locator("h1")).toContainText("Deployed");
+  await expect(list(page)).toHaveText("one,a");
 });

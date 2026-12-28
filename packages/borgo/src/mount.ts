@@ -237,7 +237,9 @@ let openStale = 0;
 // the page shown over the page on screen, and its props read again
 type OverPage = { url: string; hit: Intercept; props: Record<string, unknown> };
 let overNow: { get: () => OverPage | null; put: (props: Record<string, unknown>) => void } | null = null;
-let readStale: (() => Promise<void>) | null = null;
+let readStale: (() => Promise<boolean>) | null = null;
+// how long a page read again for nobody may take
+const READ_LIMIT = 15_000;
 
 const overPage = () => (globalThis.__BORGO_SLOTS__ !== false ? (overNow?.get() ?? null) : null);
 
@@ -495,44 +497,55 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
       // One page on screen read again in place. revalidate() is the app's
       // word, and where it cannot be kept the browser loads the page; this is
       // nobody's: whatever is not simply newer data of this very page - a
-      // failure, a redirect, another build, policy or page - changes nothing,
-      // and the page stays marked. What is typed in it is worth more
-      const readAgain = async (was: Record<string, unknown>, over: OverPage | undefined, signal: AbortSignal): Promise<void> => {
-        const { url } = frames.get(was)!;
+      // failure, a redirect, another page - changes nothing, and the page stays
+      // marked. What is typed in it is worth more. True for the data of
+      // another deploy, which the page has to be loaded for
+      const readAgain = async (was: Record<string, unknown>, over: OverPage | undefined, signal: AbortSignal): Promise<boolean> => {
+        const { url, key } = frames.get(was)!;
         const asked = performance.now();
+        // The props on screen now, if they are this page's and not asked for
+        // later. Other props than there were are no reason to stop: an app's
+        // revalidate() that began earlier may have landed meanwhile, and what
+        // is read here is newer
+        const older = () => {
+          const props = over ? overPage()?.props : currentProps;
+          const frame = props && frames.get(props);
+          return frame && frame.key === key && frame.readAt <= asked ? props! : null;
+        };
+        let late: ReturnType<typeof setTimeout> | undefined;
         try {
           if (!propsPathEnabled()) throw new Error("a static export has no data to ask for");
           const one = fetchProps(new URL(url, location.origin), false, over && renderedUrl);
           signal.addEventListener("abort", one.abort);
+          late = setTimeout(one.abort, READ_LIMIT);
           const res = await one.promise;
           if (!res.ok) {
             void res.body?.cancel().catch(() => {});
             throw new Error(`props fetch failed: ${res.status}`);
           }
           const data = await res.json();
-          // the page was left, or read by somebody else meanwhile
-          const gone = () => (over ? overPage()?.props : currentProps) !== was;
-          if (gone()) return;
+          // a page with a language has it already. Nothing is waited for below:
+          // what is on screen now is what the answer is put on
+          await loadTranslator();
+          const now = older();
+          if (!now) return false;
+          if (!data.redirect && ((typeof data.build === "string" && ownBuild && data.build !== ownBuild) || (typeof data.csp === "string" ? data.csp : "") !== (window.__BORGO_CSP__ ?? ""))) return true;
           const slot = data.intercept;
           if (
             data.redirect ||
-            (typeof data.build === "string" && ownBuild && data.build !== ownBuild) ||
-            (typeof data.csp === "string" ? data.csp : "") !== (window.__BORGO_CSP__ ?? "") ||
             (over ? slot?.layout !== over.hit.layout || slot?.slot !== over.hit.slot : typeof data.route === "string" && data.route !== currentRoute!.file)
           ) {
             throw new Error("the server answers with something else than this page's data");
           }
           let props = asProps(data.props);
-          if ("actionData" in was) props = { ...props, actionData: was.actionData };
           if (data.i18n && typeof data.i18n === "object") {
             const adopted = adoptLanguage(data.i18n as I18nPayload);
             if (!adopted) throw new Error("the page's messages are not held here");
             setPageLanguage(adopted);
           }
-          await loadTranslator();
-          if (gone()) return;
+          if ("actionData" in now) props = { ...props, actionData: now.actionData };
           const head = over ? null : headOf(currentModule!, props);
-          framed(props, url, asked, frames.get(was));
+          framed(props, url, asked, frames.get(now));
           if (over) overNow!.put(props);
           else currentProps = props;
           shown++;
@@ -549,7 +562,10 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
           );
         } catch (error) {
           if (!signal.aborted) console.warn(`borgo: ${url} could not be read again after a mutation, and stays as it was:`, error);
+        } finally {
+          clearTimeout(late);
         }
+        return false;
       };
       holdPages({
         patterns: () => known([...onScreen().map(([, pattern]) => pattern), going && opening ? patternOf(opening) : undefined, ...[...propsCache.keys()].map(patternOf)]),
@@ -576,10 +592,11 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
           const stop = new AbortController();
           const others = loading;
           const mine = (loading = () => (others?.(), stop.abort()));
-          await Promise.all(onScreen().map(([props, , over]) => (frames.get(props)!.stale ? readAgain(props, over, stop.signal) : undefined)));
+          const said = await Promise.all(onScreen().map(([props, , over]) => frames.get(props)!.stale > 0 && readAgain(props, over, stop.signal)));
           if (loading === mine) loading = others;
           // given up for a link or a form: the page that left on screen is looked at again
           if (stop.signal.aborted && (going || sent.size)) return readStale!();
+          return said.includes(true);
         }),
       });
     }

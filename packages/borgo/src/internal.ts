@@ -253,8 +253,11 @@ export type HeldPages = {
   // a page on screen, its frame's
   drop(stale: (pattern: string, key?: string) => boolean): boolean;
   // reads the marked pages again, once what the visitor asked for has come.
-  // Never rejects and never leaves the page: one that fails stays marked
-  read(): Promise<void>;
+  // Never rejects and never leaves the page: one that fails, or takes longer
+  // than a reading may, stays marked. True when the server is of another
+  // deploy than the document: its data is not for this page, which has to be
+  // loaded, and stays marked until it is
+  read(): Promise<boolean>;
 };
 
 let pagesHeld: HeldPages | null = null;

@@ -62,6 +62,7 @@ func change(w http.ResponseWriter, r *http.Request, title string, apply func()) 
 }
 
 func init() {
+	borgo.CanSubscribe(func(*http.Request, string) bool { return true })
 	borgo.Handle("GET /api/tasks", func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		defer mu.Unlock()
@@ -70,6 +71,23 @@ func init() {
 			return
 		}
 		borgo.JSON(w, http.StatusOK, append([]string{}, tasks...))
+	})
+	// stored and told to every page that listens, and only then answered
+	borgo.Handle("POST /api/pushed", func(w http.ResponseWriter, r *http.Request) {
+		body, err := borgo.Bind[newTask](r)
+		if err != nil {
+			borgo.BindError(w, err)
+			return
+		}
+		mu.Lock()
+		tasks = append(tasks, body.Title)
+		now := len(tasks)
+		mu.Unlock()
+		if err := borgo.Push("tasks", "changed", now); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		change(w, r, body.Title, func() {})
 	})
 	// accepted at once, and nothing changed
 	borgo.Handle("POST /api/quiet", func(w http.ResponseWriter, r *http.Request) {

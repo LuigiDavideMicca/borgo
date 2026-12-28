@@ -6,7 +6,7 @@
 import { useContext, useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { ApiError, makeApiClient, type ApiArgs, type ApiOptions, type ApiResponse, type ApiRouteKey } from "./api";
 import { apiFetch, live } from "./client-api";
-import { heldPages, pageFrames, reportClientError } from "./internal";
+import { heldPages, pageFrames, reportClientError, type HeldPages } from "./internal";
 
 declare const process: { env: { NODE_ENV?: string } };
 
@@ -42,8 +42,7 @@ function cell<S>(state: S): Cell<S> {
   return own;
 }
 
-// last: the call sent last on this data, by any hook
-type Store = { layers: Cell<readonly Layer[]>; base: unknown; readAt?: number; last?: Call };
+type Store = { layers: Cell<readonly Layer[]>; base: unknown; readAt?: number };
 const STORE = Symbol("borgo.shown");
 
 /** What the server said, with the changes still on their way: `useShown`'s answer, and what `useMutation`'s `on` takes. */
@@ -201,7 +200,7 @@ type State = { busy: number; error: Error | null; data: unknown };
 // has been read again after it
 type Caller = (result: Result, until?: Promise<void>) => void;
 // key: what the call is, null once it cannot be joined
-type Call = { key: string | null; at: number; stop: AbortController; callers: Set<Caller> };
+type Call = { key: string | null; stop: AbortController; callers: Set<Caller> };
 type Owner = { settings: Settings; page: string | undefined; state: Cell<State>; leave: Set<() => void>; run: (sent?: Sent) => Promise<Result>; abort: () => void };
 
 const idle: State = { busy: 0, error: null, data: undefined };
@@ -214,11 +213,11 @@ const noFields: Record<string, string> = {};
  * (`borgo.InvalidateTags`) are read again.
  *
  *     const tasks = useShown(props.tasks);
- *     const add = useMutation("POST /api/tasks", {
+ *     const remove = useMutation("DELETE /api/tasks/{id}", {
  *       on: tasks,
- *       optimistic: (now, { body }) => [...now, { id: 0, title: body.title }],
+ *       optimistic: (now, { params }) => now.filter((task) => String(task.id) !== params.id),
  *     });
- *     add.run({ body: { title } });
+ *     remove.run({ params: { id: String(task.id) } });
  */
 export function useMutation<K extends MutationRoute, T = unknown>(route: K, options: MutationOptions<K, T> = {}): Mutation<K> {
   const settings: Settings = { route, ...options };
@@ -275,20 +274,11 @@ function callKey(owner: Owner, sent: ApiOptions<string>): string | null {
   }
 }
 
-// the calls without an answer, over the whole page; how many were ever sent;
-// the last of them, and the last by a hook that names no data
+// the calls without an answer, over the whole page; the last one sent, by any
+// hook, and when
 let out = 0;
-let sentSoFar = 0;
 let last: Call | undefined;
-let lastLoose = 0;
-
-// The call this one is the same as: the last one sent on the same data, still
-// on its way. Not one before it: on, off, on is three calls. What a hook
-// without `on` changes is not known, so its calls come between any other two
-function joinable(key: string | null, store: Store | undefined): Call | undefined {
-  const one = store ? store.last : last;
-  return key !== null && one?.key === key && (!store || one.at >= lastLoose) ? one : undefined;
-}
+let lastSent = 0;
 
 function run(owner: Owner, sent: Sent): Promise<Result> {
   const { route, on, optimistic, repeat } = owner.settings;
@@ -296,8 +286,11 @@ function run(owner: Owner, sent: Sent): Promise<Result> {
   const { state, leave } = owner;
   const store = on?.[STORE].store;
   const key = repeat ? null : callKey(owner, options);
-  const joined = signal?.aborted ? undefined : joinable(key, store);
-  const call: Call = joined ?? { key, at: ++sentSoFar, stop: new AbortController(), callers: new Set() };
+  // the last one sent, if it is the same and still on its way. Not one before
+  // it: on, off, on is three calls, and which data two calls share is not
+  // always known here
+  const joined = key !== null && last?.key === key ? last : undefined;
+  const call: Call = joined ?? { key, stop: new AbortController(), callers: new Set() };
 
   let layer: Layer | null = null;
   if (!joined && store && optimistic) {
@@ -333,8 +326,7 @@ function run(owner: Owner, sent: Sent): Promise<Result> {
   if (joined) return said;
 
   last = call;
-  if (store) store.last = call;
-  else lastLoose = call.at;
+  lastSent = performance.now();
   out++;
   void send(route, options, call.stop.signal, layer ? (owner.page ?? "") : undefined).then(({ result, stale }) => {
     if (!--out) {
@@ -355,7 +347,8 @@ function run(owner: Owner, sent: Sent): Promise<Result> {
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 let next: Promise<void> | null = null;
-let reading: Promise<void> | null = null;
+let reading: Promise<boolean> | undefined;
+const readIn = (pages: HeldPages) => (reading = Promise.resolve(reading).then(() => pages.read()));
 // when, among the answers of calls that were out together
 let readLast = -Infinity;
 let quiet: (() => void) | null = null;
@@ -363,21 +356,74 @@ let quiet: (() => void) | null = null;
 // The page read again, asked for after now. One reading at a time, and one
 // for all who ask before it starts: the first answer is followed by one at
 // once, and while other calls are out the next waits for them, up to a
-// second - their answers would have the page read again anyway.
-// A page with no runtime is loaded again: that ends the calls that are out, so
-// it waits until there is none, nor one sent from the answer of the last
+// second - their answers would have the page read again anyway. A page with no
+// runtime is loaded again, and so is one that the server has deployed since
 function again(): Promise<void> {
   return (next ??= (async () => {
     await reading;
     const pages = heldPages();
-    if (pages) for (let left; out && (left = readLast + 1000 - performance.now()) > 0; ) await Promise.race([sleep(left), new Promise<void>((resolve) => (quiet = resolve))]);
-    else do await sleep(50);
-    while (out);
+    for (let left; pages &&  out && (left = readLast + 1000 - performance.now()) > 0; ) await Promise.race([sleep(left), new Promise<void>((resolve) => (quiet = resolve))]);
     next = null;
     if (out) readLast = performance.now();
-    if (pages) await (reading = pages.read());
-    else location.reload();
+    if (!pages || (await readIn(pages))) void load();
   })());
+}
+
+// The page loaded, for nobody who asked for it: once that costs the visitor
+// nothing. It would end the calls that are out, so it waits until there is
+// none, nor one sent from the answer of the last - but not for one that has
+// hung for a minute; and it would empty what is typed, so it waits for that to
+// be sent, taken back or left behind with the page. The page is marked all the while
+const CALL_LIMIT = 60_000;
+let loading = false;
+async function load(): Promise<void> {
+  if (loading) return;
+  loading = true;
+  const pages = heldPages();
+  const busy = () => (out > 0 && performance.now() < lastSent + CALL_LIMIT) || typing();
+  await sleep(50);
+  do {
+    while (busy()) await sleep(out ? 50 : 250);
+    // the page may have been left meanwhile, or the deploy taken back
+    if (pages && !(await readIn(pages))) return void (loading = false);
+  } while (busy());
+  loading = false;
+  location.reload();
+}
+
+// Whether the visitor is writing in the page, or has: in a field, a borgo
+// form's or the app's own. One that react controls says of its value that it is
+// the default, so what was written is remembered too
+const FIELDS = "input:not([type=hidden],[type=submit],[type=button],[type=reset],[type=image],[readonly],:disabled),textarea:not([readonly],:disabled),select:not(:disabled)";
+type Field = HTMLInputElement & HTMLTextAreaElement;
+const written = new Set<Field>();
+if (!onServer()) {
+  document.addEventListener(
+    "input",
+    ({ target }) => {
+      const field = target as Field & { options?: unknown };
+      if (!field.options && !/^(?:checkbox|radio)$/.test(field.type)) written.add(field);
+    },
+    true,
+  );
+}
+function typing(): boolean {
+  const at = document.activeElement as HTMLElement | null;
+  if (at?.isContentEditable || at?.matches(FIELDS)) return true;
+  for (const field of written) {
+    if (!field.isConnected) written.delete(field);
+    else if (field.value ?? field.textContent) return true;
+  }
+  return [...document.querySelectorAll<Field & HTMLSelectElement>(FIELDS)].some((field) => {
+    if (field.options) {
+      const options = [...field.options];
+      const chosen = options.some((option) => option.defaultSelected);
+      return chosen || field.multiple ? options.some((option) => option.selected !== option.defaultSelected) : field.selectedIndex > Math.max(0, options.findIndex((option) => !option.disabled));
+    }
+    if (/^(?:checkbox|radio)$/.test(field.type)) return field.checked !== field.defaultChecked;
+    // a slider and a colour have a value nobody gave them
+    return !(/^(?:range|color)$/.test(field.type) && !field.defaultValue) && field.value !== field.defaultValue.replace(/\r\n?/g, "\n");
+  });
 }
 
 // The two headers of borgo.InvalidateTags (invalidate.go)
