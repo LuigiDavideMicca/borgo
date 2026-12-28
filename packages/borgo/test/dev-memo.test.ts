@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync,
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { readAppModule } from "../src/app-module";
-import { DEV_MEMO, forgetSession, keptAnswer, keptStyles, pureKey, saveKept } from "../src/dev-memo";
+import { DEV_MEMO, forgetSession, keptAnswer, keptStyles, pureKey, saveKept, stylesKey } from "../src/dev-memo";
 
 // what a rebuild of borgo dev may keep of the one before, and above all what it may not
 const dirs: string[] = [];
@@ -70,9 +70,79 @@ describe("whose answer may be kept", () => {
       `import "borgo-framework";\nexport const a = 1;`,
       `import { nothing } from "no-such-package";\nexport const a = nothing;`,
       `import { nothing } from "./no-such-file";\nexport const a = nothing;`,
+      // what a list of impure names had not thought of
+      `export const a = String(Temporal.Now.instant());`,
+      `export const a = new Event("x").timeStamp;`,
+      `export const a = new File([], "x").lastModified;`,
+      `export const a = new Blob([]).size;`,
+      `export const a = console.table;`,
+      `export const a = new BroadcastChannel("x").name;`,
+      `import { definePackages } from "borgo-framework";\nexport const a = definePackages([]);`,
+      `import { definePwa } from "borgo-framework";\nexport const a = definePwa({});`,
     ]) {
       expect([text, pure(text)]).toEqual([text, false]);
     }
+  });
+
+  test("nor one bun makes something else of than its text says: a macro, an attribute, a pragma", () => {
+    put("m.ts", `export const a = () => 1;`);
+    put("t.ts", `export const a = 1;`);
+    for (const text of [
+      `import { a } from "./m" with { type: "macro" };\nexport default a();`,
+      `import { a } from "./m" with {type:'macro'};\nexport default a();`,
+      `import { a } from "macro:./m";\nexport default a();`,
+      `import a from "./t.ts" with { type: "text" };\nexport default a;`,
+      `export { a } from "./m" with\n{ type: "macro" };`,
+    ]) {
+      expect([text, pure(text)]).toEqual([text, false]);
+    }
+  });
+
+  test("nor any, under settings of bun that change what a module is", () => {
+    const conf = `export const a = 1;`;
+    expect(pure(conf)).toBe(true);
+    for (const [file, text] of [
+      ["bunfig.toml", `[define]\nMARK = "1"\n`],
+      ["bunfig.toml", `preload = ["./p.ts"]\n`],
+      ["bunfig.toml", `[loader]\n".ts" = "text"\n`],
+      ["bunfig.toml", `not toml [`],
+      ["tsconfig.json", `{ "extends": "./base.json" }`],
+      ["jsconfig.json", `{}`],
+      ["package.json", `{ "bun": { "macros": {} } }`],
+    ] as const) {
+      put(file, text);
+      expect([file, text, pure(conf)]).toEqual([file, text, false]);
+      rmSync(join(app, file));
+    }
+    put("bunfig.toml", `[install]\nexact = true\n[test]\nroot = "test"\n`);
+    expect(pure(conf)).toBe(true);
+    process.env.BUN_OPTIONS = "--define MARK=1";
+    try {
+      expect(pure(conf)).toBe(false);
+    } finally {
+      delete process.env.BUN_OPTIONS;
+    }
+  });
+
+  test("nor one that takes a file from outside the app, or from under a package.json of its own", () => {
+    put("inner/package.json", `{ "imports": { "#x": "./x.ts" } }`);
+    put("inner/a.ts", `export const a = 1;`);
+    expect(pure(`export { a } from "./inner/a";`)).toBe(false);
+    expect(pure(`export { a } from "../${app.split(/[\\/]/).at(-1)}-beside/a";`)).toBe(false);
+  });
+
+  test("the key moves with the version of a package it takes, and with its file", () => {
+    const conf = `import { z } from "zod";\nexport const a = z;`;
+    put("conf.ts", conf);
+    put("node_modules/zod/index.js", `export const z = 1;`);
+    put("node_modules/zod/package.json", `{ "name": "zod", "version": "4.0.0", "main": "index.js" }`);
+    const first = pureKey(app, "conf.ts");
+    expect(first).toBeString();
+    put("node_modules/zod/package.json", `{ "name": "zod", "version": "4.0.1", "main": "index.js" }`);
+    const second = pureKey(app, "conf.ts");
+    expect(second).not.toBe(first);
+    put("node_modules/zod/index.js", `export const z = 1234;`);
+    expect(pureKey(app, "conf.ts")).not.toBe(second);
   });
 
   test("nor one whose import, two files away, can", () => {
@@ -157,9 +227,12 @@ describe("an answer kept", () => {
     const ask = (meanwhile = () => {}) => keptAnswer(app, "conf", () => pureKey(app, "conf.ts"), async () => (meanwhile(), ++asked));
     await ask(() => put("conf.ts", `export const a = 2;`));
     expect(await ask()).toBe(2);
+    // and then taken back: the answer that was made of neither is not the one of the first
+    put("conf.ts", `export const a = 1;`);
+    expect(await ask()).toBe(3);
     put("conf.ts", `export const a = 3;`);
     await expect(ask(() => { throw new Error("no"); })).rejects.toThrow("no");
-    expect(await ask()).toBe(3);
+    expect(await ask()).toBe(4);
   });
 
   // the whole road: a config file read by a bun of its own
@@ -205,4 +278,18 @@ describe("the stylesheet", () => {
     put("_part.scss", `a { b: e }`);
     expect(await compile()).toBe("v5");
   }, 20_000);
+
+  test("the key moves with a stylesheet added where an @use looks first, and there is none for one outside the app or under node_modules", () => {
+    put("style.scss", `@use "parts/t";`);
+    put("parts/t/_index.scss", `$x: 1;`);
+    const files = [join(app, "style.scss"), join(app, "parts/t/_index.scss")];
+    const first = stylesKey(app, files);
+    expect(first).toBeString();
+    put("parts/_t.scss", `$x: 2;`);
+    expect(stylesKey(app, files)).not.toBe(first);
+    rmSync(join(app, "parts/_t.scss"));
+    put("notes.md", "x");
+    expect(stylesKey(app, files)).toBe(first);
+    for (const outside of [join(app, "../shared/_a.scss"), join(app, "node_modules/kit/_a.scss"), join(app, "public/_a.scss")]) expect(stylesKey(app, [...files, outside])).toBeNull();
+  });
 });

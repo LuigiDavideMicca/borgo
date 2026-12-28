@@ -12,31 +12,73 @@
 //   - every file the config file reaches through its imports, by its bytes, and
 //     where each import leads now;
 //   - the packages it takes, by name and version, out of a short list that
-//     answers the same to the same call (PURE_PACKAGES);
+//     answers the same to the same call (PURE_PACKAGES, PURE_BORGO);
 //   - the environment of the process, whole;
 //   - this session: another `borgo dev` begins with nothing kept.
 //
-// A config file may also read the disk, the clock, the network or anything
-// else. Nothing here can say what those will answer, so a file that names any
-// of them (IMPURE) - in a string or not, a doubt is a no - is read again at every
-// rebuild, as all of them were. `borgo build`, `start` and `export` never ask.
+// Everything else a file can be a function of is refused, and by what is
+// allowed, not by what is known to be impure: of the names this runtime gives
+// a module, those of the language that hold no clock, no chance and no door
+// (GIVEN); of the settings of bun, none that changes what a module is
+// (ordinaryBun). A name written in a string counts: a doubt is a no, and a no
+// is a file read again at every rebuild, as all of them were. `borgo build`,
+// `start` and `export` never ask.
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
-import { basename, dirname, extname, join, resolve } from "node:path";
+import { homedir } from "node:os";
+import { basename, dirname, extname, join, relative, resolve } from "node:path";
 
 export const DEV_MEMO = ".borgo/dev-memo.json";
 
-// names through which a module reaches something other than its imports
-const IMPURE =
-  /\b(?:process|Bun|globalThis|global|self|window|fetch|Date|performance|crypto|eval|Function|constructor|require|module|import\.meta|setTimeout|setInterval|setImmediate|queueMicrotask|Intl|navigator|WebSocket|XMLHttpRequest|Worker|SharedArrayBuffer|WeakRef|FinalizationRegistry|__dirname|__filename)\b|\bMath\s*(?:\.\s*random|\[|[^.\s])|\bimport\s*\(|\\u/;
+// the globals whose answer is a function of what they are given
+const GIVEN = new Set(
+  ("Object Array String Number Boolean Symbol BigInt Math JSON Map Set WeakMap WeakSet RegExp Promise Proxy Reflect Iterator " +
+    "Error AggregateError EvalError RangeError ReferenceError SyntaxError TypeError URIError " +
+    "ArrayBuffer DataView Int8Array Uint8Array Uint8ClampedArray Int16Array Uint16Array Int32Array Uint32Array Float32Array Float64Array BigInt64Array BigUint64Array " +
+    "undefined NaN Infinity parseInt parseFloat isNaN isFinite encodeURI encodeURIComponent decodeURI decodeURIComponent escape unescape " +
+    "URL URLSearchParams TextEncoder TextDecoder structuredClone atob btoa").split(" "),
+);
+// every other name this runtime gives, whatever version of it, and the words
+// that reach one without its name
+const REFUSED = (() => {
+  const names = new Set(["eval", "arguments", "constructor", "__proto__", "require", "module", "exports", "__dirname", "__filename"]);
+  for (let of: object | null = globalThis; of && of !== Object.prototype; of = Object.getPrototypeOf(of) as object | null) {
+    for (const name of Object.getOwnPropertyNames(of)) if (!GIVEN.has(name)) names.add(name);
+  }
+  return names;
+})();
+const refused = (js: string): boolean =>
+  // an escape can spell any name
+  /\\[ux]|\bimport\s*[.(]|\bMath\s*(?:\.\s*random|\[|[^.\s])/.test(js) || (js.match(/[A-Za-z_$][\w$]*/g) ?? []).some((name) => REFUSED.has(name));
+
+// What bun is told of modules by something other than the module: a define,
+// a loader, a preload, a macro by the name of a package, a tsconfig that is
+// another file's to finish. Any of it, and nothing is kept
+export function ordinaryBun(root: string): boolean {
+  if (process.env.BUN_OPTIONS || process.env.SASS_PATH || process.env.BUN_INSPECT_PRELOAD || process.execArgv.length) return false;
+  const home = homedir();
+  for (const file of [join(root, "bunfig.toml"), join(home, ".bunfig.toml"), join(process.env.XDG_CONFIG_HOME || home, ".bunfig.toml")]) {
+    const text = bytesOf(file)?.toString("utf8");
+    if (text === undefined) continue;
+    try {
+      // the sections of two other commands
+      if (Object.keys(Bun.TOML.parse(text) as object).some((key) => key !== "install" && key !== "test")) return false;
+    } catch {
+      return false;
+    }
+  }
+  const pkg = bytesOf(join(root, "package.json"))?.toString("utf8") ?? "";
+  if (/"macros"/.test(pkg)) return false;
+  return !existsSync(join(root, "jsconfig.json")) && !/"extends"/.test(bytesOf(join(root, "tsconfig.json"))?.toString("utf8") ?? "");
+}
 
 // packages whose functions answer the same to the same call. Whatever else a
 // file imports from node_modules, or from node: and bun:, is read again
-const PURE_PACKAGES = new Set(["react", "react-dom", "zod", "valibot", "clsx"]);
-// of borgo itself: the define* functions, which check what they are given and
+const PURE_PACKAGES = new Set(["react", "zod", "valibot", "clsx"]);
+// of borgo itself: the define* functions that check what they are given and
 // hand it back - defineEnv, which reads the environment, is not one of them -
 // and `content`, which reads what the content build wrote
-const PURE_BORGO = /^(?:define(?!Env)[A-Z]\w*|field|content)$/;
+const PURE_BORGO = new Set(["defineClient", "defineContent", "defineCsp", "defineFeeds", "defineFont", "defineHosts", "defineI18n", "defineImages", "defineLlms", "defineRedirects", "defineRobots", "defineSitemap", "defineSites", "content"]);
 const PURE_BORGO_MODULES = new Set(["borgo-framework/tailwind"]);
 
 const BUILT_CONTENT = ".borgo/content.json";
@@ -49,6 +91,20 @@ const bytesOf = (path: string): Buffer | null => {
   } catch {
     return null;
   }
+};
+
+const stampOf = (path: string): string => {
+  try {
+    const { size, mtimeMs } = statSync(path);
+    return `${size} ${mtimeMs}`;
+  } catch {
+    return "";
+  }
+};
+
+const under = (root: string, file: string): boolean => {
+  const at = relative(resolve(root), file);
+  return at !== "" && !/^(?:\.\.(?:[\\/]|$)|[\\/]|[A-Za-z]:)/.test(at);
 };
 
 type Hash = ReturnType<typeof createHash>;
@@ -90,6 +146,7 @@ function namesakes(file: string): string {
  * hash. null when it cannot be said: something it names reaches further.
  */
 export function pureKey(root: string, entry: string): string | null {
+  if (!ordinaryBun(root)) return null;
   const hash = createHash("sha256");
   const seen = new Set<string>();
   // where "@/lib/x" leads
@@ -98,28 +155,37 @@ export function pureKey(root: string, entry: string): string | null {
     if (seen.has(file)) return true;
     seen.add(file);
     const bytes = bytesOf(file);
-    if (!bytes) return false;
+    // of the app, and under no other package.json or tsconfig.json than the app's
+    if (!bytes || !under(root, file)) return false;
+    for (let dir = dirname(file); dir !== resolve(root); dir = dirname(dir)) {
+      if (["package.json", "tsconfig.json", "jsconfig.json"].some((name) => existsSync(join(dir, name)))) return false;
+    }
     put(hash, file, bytes);
     const ext = extname(file).toLowerCase();
     if (ext === ".json") return true;
     const loader = loaderOf[ext];
     if (!loader) return false;
+    // a macro runs as the file is read, and a "with" says a file is something
+    // other than its name does: asked of the text as written, for after the
+    // transpiler neither is there to be seen
+    const text = bytes.toString("utf8");
+    if (/\b(?:with|assert)\s*\{|\bmacro\b|@jsx/.test(text)) return false;
     let js: string;
     let imports: { path: string; kind: string }[];
     try {
       // types and comments are gone after this: what is left is what runs
       const transpiler = new Bun.Transpiler({ loader });
-      js = transpiler.transformSync(bytes.toString("utf8"));
+      js = transpiler.transformSync(text);
       imports = new Bun.Transpiler({ loader: "js" }).scanImports(js);
     } catch {
       return false;
     }
-    if (IMPURE.test(js)) return false;
+    if (refused(js)) return false;
     for (const { path, kind } of imports) {
       if (kind !== "import-statement") return false;
       if (path === "borgo-framework") {
         const names = importedNames(js, path);
-        if (!names.length || !names.every((name) => PURE_BORGO.test(name))) return false;
+        if (!names.length || !names.every((name) => PURE_BORGO.has(name))) return false;
         if (names.includes("content")) put(hash, bytesOf(join(root, BUILT_CONTENT)));
         continue;
       }
@@ -136,7 +202,8 @@ export function pureKey(root: string, entry: string): string | null {
         const name = path.startsWith("@") ? path.split("/").slice(0, 2).join("/") : path.split("/")[0]!;
         // react's own jsx runtime comes with every .tsx
         if (relative || !PURE_PACKAGES.has(name)) return false;
-        put(hash, path, found);
+        // a file changed by hand under the same version
+        put(hash, path, found, stampOf(found));
         put(hash, bytesOf(join(at.slice(0, at.lastIndexOf(name)).join("/"), name, "package.json")));
         continue;
       }
@@ -244,20 +311,32 @@ export function saveKept(): void {
   }
 }
 
-// the stylesheets a compile read, by their bytes, and the names beside each:
-// a file added there may be the one an @use now finds first
-export function stylesKey(files: readonly string[]): string {
-  const dirs = [...new Set(files.map((file) => dirname(file)))].sort();
-  return digest(
-    ...[...files].sort().flatMap((file) => [file, bytesOf(file)]),
-    ...dirs.flatMap((dir) => {
-      let names: string[] = [];
-      try {
-        names = readdirSync(dir).filter((name) => /\.(?:scss|sass|css)$/i.test(name) || !basename(name).includes("."));
-      } catch {}
-      return [dir, names.sort().join("\n")];
-    }),
-  );
+// folders no stylesheet of the app is looked for in
+const NO_STYLES = /^(?:\..*|node_modules|dist|public)$/;
+
+// The stylesheets a compile read, by their bytes, and the name of every
+// stylesheet there is in the app: one added anywhere may be what an @use now
+// finds first - "parts/t" is parts/_t.scss before it is parts/t/_index.scss.
+// null: one was read where nothing is listed, and so nothing can be said
+export function stylesKey(root: string, files: readonly string[]): string | null {
+  if (process.env.SASS_PATH) return null;
+  const top = resolve(root);
+  if (!files.every((file) => under(top, file) && !relative(top, dirname(file)).split(/[\\/]/).some((name) => NO_STYLES.test(name)))) return null;
+  const names: string[] = [];
+  const list = (dir: string) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const full = join(dir, entry.name);
+      // a link too: where it leads is not followed, and that it is there is said
+      if (entry.isSymbolicLink() || /\.(?:scss|sass|css)$/i.test(entry.name)) names.push(full);
+      else if (entry.isDirectory() && !NO_STYLES.test(entry.name)) list(full);
+    }
+  };
+  try {
+    list(top);
+  } catch {
+    return null;
+  }
+  return digest(...[...files].sort().flatMap((file) => [file, bytesOf(file)]), names.sort().join("\n"));
 }
 
 /**
@@ -270,7 +349,7 @@ export async function keptStyles(root: string, label: string, compile: () => Pro
   const held = memo && Object.hasOwn(memo.kept, label) ? memo.kept[label] : undefined;
   if (held) {
     const was = JSON.parse(held.answer) as { css: string; files: string[] };
-    if (stylesKey(was.files) === held.key) return was.css;
+    if (stylesKey(root, was.files) === held.key) return was.css;
   }
   const from = Date.now();
   const { css, files } = await compile();
@@ -285,8 +364,9 @@ export async function keptStyles(root: string, label: string, compile: () => Pro
       return false;
     }
   });
-  if (settled) {
-    memo.kept[label] = { key: stylesKey(files), answer: JSON.stringify({ css, files }) };
+  const key = settled ? stylesKey(root, files) : null;
+  if (key !== null) {
+    memo.kept[label] = { key, answer: JSON.stringify({ css, files }) };
     memo.changed = true;
   }
   return css;
