@@ -30,6 +30,7 @@ CI compiles the examples on these pages against the real framework types — eve
 | [Environment](environment.md) | the app's variables declared once, typed reads, boot refusal, the server/client wall |
 | [Security](security.md) | the default posture: headers, CSP and nonces, CSRF, cookie rules, limits and timeouts, and what borgo leaves to you |
 | [Dev experience](dev-experience.md) | fast refresh and its contract, styling and Tailwind, the error overlay, `borgo doctor`, `borgo upgrade`, `borgo mcp` |
+| [In a monorepo](monorepo.md) | (2.0) an app as a member of a workspace: the install, TypeScript and Go shared between apps, what `borgo dev` watches of them, deploying one app |
 | [Error codes](errors.md) | every `BORGO_E####`: what it means and what to do |
 | [Sitemap, robots.txt, feeds and llms.txt](sitemaps-and-feeds.md) | `sitemap.ts`, `robots.ts`, `feeds.ts` and `llms.ts`: a sitemap from the routes with `hreflang` alternates, split past the protocol's limits; `robots.txt`; RSS, Atom and JSON Feed feeds per language, linked from the head; the image, video and news extensions of a sitemap entry; `llms.txt` for language models; cached by the front and written by `borgo export` |
 | [Social cards](social-cards.md) | a page's `card`: the image a shared link shows, drawn from JSX with the page's props, per language and per address, named by `og:image` under the site's origin, cached by the front and written by `borgo export` |
