@@ -147,8 +147,13 @@ func TestALinkThatIsNotTheOneIsRefused(t *testing.T) {
 		return tokenIn(t, letter, "https://app.example/reset")
 	}
 	token := fresh()
+	// a token may begin with any letter, this one too
+	other := "B"
+	if token[0] == 'B' {
+		other = "C"
+	}
 	for name, bad := range map[string]string{"empty": "", "another": strings.Repeat("A", 43), "cut": token[:20], "longer": token + "A",
-		"one character off": "B" + token[1:], "huge": strings.Repeat("x", 100000), "not base64": "!!!" + token[3:]} {
+		"one character off": other + token[1:], "huge": strings.Repeat("x", 100000), "not base64": "!!!" + token[3:]} {
 		if _, err := w.reset.Complete(ctx, bad, "a new long password"); !errors.Is(err, ErrToken) {
 			t.Errorf("%s: %v", name, err)
 		}
