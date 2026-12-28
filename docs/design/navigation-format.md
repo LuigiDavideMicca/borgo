@@ -1,6 +1,6 @@
 # Design note: the format of navigation by data
 
-Status: **decided, and being built**: step 1 of section 8 is done, behind a switch. This is what the feature is built from. A reference reader and writer exist for the tests alone (`packages/borgo/test/navigation-format.ts`, `internal/navigation/format_test.go`), and both are held to one file of cases, `packages/borgo/test/fixtures/navigation-format.json`. Where the text and the cases differ, it is a bug of one of the two.
+Status: **decided, and being built**: steps 1 and 3 of section 8 are done, behind a switch, and nothing asks for an answer yet. This is what the feature is built from. A reference reader and writer exist for the tests alone (`packages/borgo/test/navigation-format.ts`, `internal/navigation/format_test.go`), and both are held to one file of cases, `packages/borgo/test/fixtures/navigation-format.json`. Where the text and the cases differ, it is a bug of one of the two.
 
 Going from one server page (`hydrate = false`, `BORGO_ENGINE=2`) to another loads a document today. With navigation by data the server renders the same components and sends the **values** they drew; the browser has the literal parts as **templates** from the build, makes or changes the DOM in place, and the client components that stay keep their state.
 
@@ -64,13 +64,13 @@ The page line is read and checked **whole** before the DOM is touched; so is eac
 | client component | `["c",ref,key,props,[[number,path,built,node],...]]` | the component `ref` of `code`, with its server children (2.4) |
 | raw HTML | `["r",name,{attributes},html]` | an element, and its `innerHTML` |
 
-**Text.** `null`, `undefined`, `true`, `false` and `""` draw nothing and are written `null`. A reader accepts `""` as nothing and refuses `true` and `false`. Whole numbers up to 2^53-1 are JSON numbers, with `-0` as `0`; every other number is written as the text JavaScript gives it (`"0.1"`, `"1e+21"`), so Go, a browser and a log never disagree on a digit. A `Date` is not a child in React either; one an app formatted is a text. Texts are written as a parser would have left them, so that a page reached by a link has the DOM of the document: `\r\n` and `\r` become `\n`, NUL is dropped (U+FFFD in an attribute), half a surrogate pair is U+FFFD.
+**Text.** `null`, `undefined`, `true`, `false` and `""` draw nothing and are written `null`. A reader accepts `""` as nothing and refuses `true` and `false`. Whole numbers up to 2^53-1 are JSON numbers, with `-0` as `0`; every other number is written as the text JavaScript gives it (`"0.1"`, `"1e+21"`), so Go, a browser and a log never disagree on a digit. A `Date` is not a child in React either; one an app formatted is a text. Texts are written as a parser would have left them, so that a page reached by a link has the DOM of the document: `\r\n` and `\r` become `\n`, NUL is dropped (U+FFFD in an attribute, a `<textarea>`, a drawing or a formula), half a surrogate pair is U+FFFD.
 
 Two texts side by side are two text nodes, one per place, with no comment between them.
 
 **Attributes** are text or a whole number; `null` is an attribute that is absent and `""` one that is empty. The server has already turned React's names into HTML's (`className` to `class`) and `true` into `""`, or `"true"` for `aria-` and `data-`. `style` is the text the document would have. All are set with `setAttribute`, by the document's own rules; `xlink:href` and `xml:lang` with their namespaces. **Never as a property**: a field that is typed in keeps what is in it, and its default changes.
 
-**Lists.** A key is a text or a whole number, and `1` and `"1"` are one key. The writer gives a key that comes twice to the first row, and `null` to the others; a reader refuses one that comes twice. Rows without a key are told apart by their order among the rows without one. Changing a list: rows whose key is gone are removed, the rest are moved to their order, new ones are made. A row that is moved keeps its nodes.
+**Lists.** A key is a text or a whole number, and `1` and `"1"` are one key. The writer gives a key that comes twice to the first row, and `null` to the others; a reader refuses one that comes twice. An element with a key that stands in no list is a list of one, `["k",[key,node]]`: under another key it is another element. Rows without a key are told apart by their order among the rows without one. Changing a list: rows whose key is gone are removed, the rest are moved to their order, new ones are made. A row that is moved keeps its nodes.
 
 **Conditions** need no kind of their own: `{open && <p/>}` is a hole that holds `null` or a node. Something that is `null` on one side of a refresh and drawn on the other moves nothing beside it.
 
@@ -81,6 +81,8 @@ Two texts side by side are two text nodes, one per place, with no comment betwee
 **Raw HTML** is only `dangerouslySetInnerHTML`, only in its own element. Its nodes have no places: when the text changes, all of them are replaced; when it does not, none is touched.
 
 **`useId`** of a server component starts with the token of its answer, so two answers in one page cannot give one id twice. An id that differs is an attribute that differs. Client components have the ids React gives them in the tab.
+
+**`<Island>`** is drawn like any element: its marker with `data-borgo-island` and its props, and in it what its component drew on the server. The browser makes its root anew (`createRoot`, not `hydrateRoot`: the two texts side by side of an answer have no comment between them), and from then on what stands in it is the island's: a later answer does not touch it, and one whose marker says other attributes replaces it whole. The file that starts islands is one for the app; the document says its name beside the id of the build, so an answer need not.
 
 **`<CsrfField>`** is written without its value. The browser fills it from the cookie, as `csrf.go` lets it (the double submit). A value on the wire is refused.
 
@@ -100,9 +102,13 @@ The server renders **all** layouts for every navigation and sends them. It does 
 `props` is what `crossProps` lets through today, as plain JSON: no functions, 128 levels, `__proto__` refused. A server child is not among them. It is a **slot**: `[number, path, built, node]`, where `path` is where it goes in the props (`["children"]`, `["items",0]`). The number is the slot's own in the whole answer. The path must be vacant: no prop of that name, or a `0` in a list. So a prop's data can never be taken for a slot, nor a slot for data.
 
 - `built` 0: a node. The component places it and does not look inside.
-- `built` 1: children the component reads (it uses `Children.map` or `cloneElement`), as React elements by their React props: `["e",name,key,props,...]`, `["a",...]` for an array, `["s",number,node]` for a child that is only placed, and texts, numbers, booleans and `null` as they are. Which of the two is what the renderer already decides for the document.
+- `built` 1: children the component reads (it uses `Children.map` or `cloneElement`), as React elements by their React props: `["e",name,key,props,...]`, `["e","",key,{},...]` for a fragment, `["a",...]` for an array, `["s",number,node]` for a child that is only placed (and `["s",number,node,key]` for one that has a key: a component may read it), and texts, numbers, booleans and `null` as they are. Which of the two is what the renderer already decides for the document.
 
 **What a component does not draw.** `<OnlyIfDrawn>` promises that its children are not sent when no component draws them. So when a page has one, the client components around it are rendered on the server for a navigation as they are for a document, and a slot that was not drawn is written with `null`. Without one they are not rendered for a navigation at all, which is where the time is saved.
+
+Such a page is given up as it is and made again with its client components rendered, the first time an answer meets one (and, by the same road, when a server component among the children of one reads a context that is not borgo's own: that component may provide it). From then on the server knows it of the page. Its lines all leave together, when the last of its parts is ready: whether a component draws what it was given is not known before. If the first time is after the page line, the answer ends with `load`.
+
+What a component does not draw outside `<OnlyIfDrawn>` is sent, as in the document. Its error is its own there too: `null`, and an `x` line.
 
 At most 100 client components stand in one another (`DEEPEST`), as in a document.
 
@@ -142,21 +148,25 @@ The document, its `<html>` and `<body>` are the root layout's literals, and stay
 
 **JSON, by position.** Measured on pages of `site/` and `examples/tasks` (60 tasks) that were built and served; raw bytes / gzip -9. *Answer* is this format with its header; *file* is the templates of the page, loaded once per route and build.
 
-| Page | Document | Props JSON | Answer | File (gzip) |
-| --- | ---: | ---: | ---: | ---: |
-| site `/` | 61,521 / 15,206 | 2,294 / 880 | 23,541 / 8,028 | 6,479 |
-| site `/docs` | 32,428 / 9,101 | 16,733 / 5,983 | 20,327 / 7,206 | 1,871 |
-| site `/docs/client-navigation` | 82,650 / 22,434 | 68,781 / 18,901 | 75,305 / 20,597 | 2,017 |
-| site `/docs/cron` | 42,405 / 11,271 | 28,364 / 8,006 | 34,569 / 9,523 | 2,017 |
-| site `/changelog` | 161,623 / 47,440 | 148,061 / 44,302 | 152,220 / 45,410 | 1,916 |
-| site `/benchmarks` | 23,919 / 5,783 | 4,273 / 1,426 | 9,500 / 3,229 | 2,500 |
-| tasks `/` | 20,550 / 2,868 | 12,994 / 1,467 | 3,480 / 881 | 595 |
-| tasks `/tasks/1` | 10,342 / 2,138 | 3,546 / 780 | 3,483 / 811 | 532 |
-| tasks `/about` | 2,282 / 1,004 | 480 / 339 | 907 / 415 | 461 |
+| Page | Document | Props JSON | Answer | File | HTML, µs | Answer, µs |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| site `/` | 61,521 / 15,206 | 2,294 / 880 | 34,937 / 10,390 | 17,041 / 5,399 | 165 | 483 |
+| site `/docs` | 32,428 / 9,101 | 16,733 / 5,983 | 21,934 / 7,630 | 3,197 / 1,484 | 129 | 244 |
+| site `/docs/client-navigation` | 82,650 / 22,434 | 68,781 / 18,901 | 79,588 / 21,245 | 3,665 / 1,505 | 118 | 457 |
+| site `/docs/cron` | 42,405 / 11,271 | 28,364 / 8,006 | 38,690 / 10,113 | 3,665 / 1,505 | 134 | 356 |
+| site `/changelog` | 161,623 / 47,440 | 148,061 / 44,302 | 155,414 / 46,185 | 3,338 / 1,489 | 48 | 318 |
+| site `/benchmarks` | 23,919 / 5,783 | 4,273 / 1,426 | 11,769 / 3,895 | 4,183 / 1,885 | 83 | 152 |
+| site `/privacy` | 17,531 / 5,157 | 118 / 122 | 5,493 / 1,475 | 8,726 / 3,569 | 28 | 69 |
+| site `/showcase` | 19,371 / 5,225 | 120 / 123 | 7,880 / 2,077 | 6,022 / 2,375 | 42 | 110 |
+| tasks `/` | 20,550 / 2,868 | 12,994 / 1,467 | 4,937 / 1,357 | none | 56 | 104 |
+| tasks `/tasks/1` | 10,342 / 2,138 | 3,546 / 780 | 7,323 / 1,405 | none | 21 | 99 |
+| tasks `/about` | 2,282 / 1,004 | 480 / 339 | 1,369 / 611 | 702 / 388 | 5 | 14 |
+| tasks `/en/blog` | 2,253 / 909 | 958 / 556 | 1,716 / 724 | 527 / 290 | 3 | 9 |
+| tasks `/islands` | 3,121 / 1,338 | 482 / 340 | 1,510 / 636 | 856 / 465 | 4 | 14 |
 
-(The templates were compiled by the prototype's compiler from the same sources, and the file was measured as its HTML and holes, not yet as 2.5. The figures of the shipped writer are step 3's to publish.)
+These are the shipped writer's (step 3), with the files the build makes. The two times are the render alone, of the same elements, one after the other in one process; the loaders, the proxy and gzip are the same for both. Making today's props answer of the same data is a `JSON.stringify`: 0.2 to 45 µs. Tasks `/` and `/tasks/1` are hydrated pages and are not navigated by data: they are here as if they were, all their templates in the answer, to compare with what people have now. On a page that small the answer is **larger** than the props.
 
-What this says: against the document, 4% to 70% less, by how much of the page is prose. Against today's props, about the same: more on pages whose text is in the code (props leave it in the JavaScript chunk, which a server page does not have), less on lists, where only the columns that are drawn are sent. **The gain is not bytes. It is that the page is not thrown away, and that no component code is sent.**
+What this says: against the document, 3% to 71% less after gzip, by how much of the page is prose. Against today's props, more nearly everywhere: 4% to 28% on pages of prose, two to seventeen times where the text is in the code (props leave it in the JavaScript chunk, which a server page does not have), and a little less on a long list, where only the columns that are drawn are sent. To write one takes two to seven times the HTML of the same page, and stays under half a millisecond. **The gain is not bytes. It is that the page is not thrown away, and that no component code is sent.**
 
 - *A binary format* would save part of what is mostly text already, and costs a decoder; `JSON.parse` costs none.
 - *Numbering every value* (`{"0":...}`) costs 0.3% to 25% more, 13 to 400 bytes, and catches nothing the count of holes does not: inside one JSON value nothing can come between two entries. Everything that binds two **different** lines or slots has its number and token.
@@ -220,10 +230,10 @@ The id is written in the document, sent with each request, compared by the serve
 
 Each has its reason and its test. *Case* names are of the shared file; a *step* is one of section 8, for what a reference that draws no page cannot show.
 
-1. **A value that is not drawn is not sent.** Loaders return whole rows. The writer is given what components **returned**, never what they read: no props of server components, no loader data, no "columns the component reads" (the prototype sent `row.salary` for `{row.salary > 1000 && <b/>}`). Literals too: 2.5. *Cases*: "of a loader's object, only what is read", "a template the page draws only sometimes". *Step 3*: every page of `examples/tasks` with a marker in each field that is not drawn.
+1. **A value that is not drawn is not sent.** Loaders return whole rows. The writer is given what components **returned**, never what they read: no props of server components, no loader data, no "columns the component reads" (the prototype sent `row.salary` for `{row.salary > 1000 && <b/>}`). Literals too: 2.5. *Cases*: "of a loader's object, only what is read", "a template the page draws only sometimes". `navigation-writer.test.ts`: every server page of `examples/tasks` with a word of its own in each field of its data, and in one more field of each object; what a component reads, a condition, an error, a part that failed, a slot that is not shown.
 2. **Nothing is parsed as HTML but the raw node.** Text is `createTextNode`, attributes `setAttribute`, elements `createElementNS`; `innerHTML` occurs once in the applier. A value cannot change its kind: an object where a node goes is refused. *Cases*: "markup in a text is a text", "data in the shape of an object", "a node where an attribute goes", "a kind nobody knows". *Step 4*: a test of the source counts the sinks.
 3. **What binds two things names both.** A late part, a slot, an end: number and token, each used once, checked. Nothing is bound by what is next to it, by order or by count. The security reviews of the document's markers kept finding this one class of hole; here there are no markers, and this keeps it so. *Cases*: all under "bindings".
-4. **A tag, an attribute and a URL are allowed or refused as in the document.** One function on the server (`sanitizeURL`, the attribute names) for both outputs, and the reader refuses again: `on*`, `nonce`, `javascript:` whole or joined from parts, the elements of 2.6. `style` goes through `setAttribute`, so the page's policy decides on it as on the document's. *Cases*: "hostile values". *Step 3*: the attribute tests of the document's renderer run on both outputs.
+4. **A tag, an attribute and a URL are allowed or refused as in the document.** One function on the server (`sanitizeURL`, the attribute names) for both outputs, and the reader refuses again: `on*`, `nonce`, `javascript:` whole or joined from parts, the elements of 2.6. `style` goes through `setAttribute`, so the page's policy decides on it as on the document's. *Cases*: "hostile values". `navigation-writer.test.ts`: attributes and values drawn both ways.
 5. **The policy is the document's.** A tab cannot change its `Content-Security-Policy`. Another `csp` than the tab's is a document load. No nonce travels: a component's file is loaded by `import()` from the tab's own asset base. *Cases*: "another policy", "a component from another site".
 6. **Permissions are asked again for each answer**, by the same guards and the same `can`. Undecided is a 503, and the document load shows the error page; refused is the page's own 401 or 403. An answer that asked is refused by the page cache, as today. Prefetching asks too, and gets the same answer. *Step 2*: `permissions` tests with the third door.
 7. **An answer is nobody else's.** `private, no-store`, its own key in the front's cache with scheme and host or the site's id as for props, so no other visitor, tenant or site is served one. *Step 2*: the two-tenant and two-visitor tests of the props endpoint, run on `nav`.
@@ -239,7 +249,7 @@ What it does not defend: whoever controls the server's answer controls the page,
 
 Found by the **browser before asking**: a page without `BORGO_ENGINE=2` or without a build id; a page with nothing hydrated (no entry runs there, and it stays without JavaScript); a link the client router already leaves alone (another origin, `target`, `download`, a modified click, `data-borgo-native`); a page that loaded, or a target that asks for, a client entry (`scripts`) that does not say it can stay (until step 9a, any); a page whose nodes are not where borgo put them, since another script moved them.
 
-Said by the **server**, with `load` and one of these words: `build`; `element` and `raw` (2.6); `limit`; `hydrate`: the page is hydrated as a whole and belongs to today's router; `entry`: it asks for a client entry that does not say it can stay (until step 9a, any client entry); `error`: the render failed before its first line, or a component gave something this format has no node for. In each case before the page line, so nothing was shown.
+Said by the **server**, with `load` and one of these words: `build`; `element` and `raw` (2.6); `limit`; `hydrate`: the page is hydrated as a whole and belongs to today's router; `entry`: it asks for a client entry that does not say it can stay (until step 9a, any client entry); `error`: the render failed before its first line, or a component gave something this format has no node for. Before the page line nothing was shown. `load` may also be the **last line of an answer whose page line has gone**: a late part goes beyond a limit, draws an element of 2.6, or is the first of its page to need its client components rendered (2.4). The tab loads the document then as for a cut answer.
 
 Found by the **browser in the answer**: no answer (a reading nobody asked for gives up after 15 seconds and leaves the page, as today); a 5xx; another content type; any refusal (`utf8`, `json`, `frame`, `order`, `version`, `build`, `token`, `truncated`, `count`, `node`, `template`, `holes`, `value`, `key`, `name`, `attribute`, `url`, `html`, `number`, `slot`, `component`, `limit`, `csp`, `csrf`, `props`); a file of templates or a component that does not load; an exception while the DOM is changed.
 
@@ -277,7 +287,14 @@ Each step is up to a day of an agent, is reviewed alone, and leaves the switch o
 
 1. **Templates from the build**: the second output of the transform, the files `t-*.json`, which templates are unconditional, the build id. Test: template and values drawn give the DOM of the HTML renderer, for every component of its corpus. *Done*: `navigation-templates.js`, `navigation-build.ts`. The id of the build is a hash of the format's version and of the names of the `t-*.json` and of the components' files, 16 hex digits, in `.borgo/navigation.json` with the file of each route. It is one for LF and CRLF sources but where a client component has a line break inside a quoted JSX attribute: the bundler keeps the CR, the component's file is another one, and tabs of the other build load a document. The files of `examples/tasks` are 268 to 465 bytes gzip, those of `site/` 1.5 to 5.4 kB, and the build of `site/` is about 0.2 s longer (3.1 to 3.2 s).
 2. **The endpoint without a page**: the request, header, id, statuses, `load`, cache keys, cross-origin, tenants, permissions. `BORGO_ASSET_ORIGIN`: `crossOriginAsset` in `static.go` does not know `.json` yet. It answers `["load",token,"error"]` for every page. All of section 4 and invariants 6 to 9 are testable here.
-3. **The writer**: nodes, slots, waiting parts, `x`, `go`, head. Test: this file of cases with the real writer; for each page of the corpus the drawn answer equals the document's DOM; invariant 1. Sizes published again. Its cost: the prototype's was 2 to 19 µs a page over HTML.
+3. **The writer**: nodes, slots, waiting parts, `x`, `go`, head. Test: this file of cases with the real writer; for each page of the corpus the drawn answer equals the document's DOM; invariant 1. Sizes published again. *Done*: `navigation-writer.ts`, `ssr-string/navigation-lines.js` and, in `ssr-string/engine.js`, what `wire` is asked at. It is one walk with the HTML renderer - components, hooks, contexts, `Suspense`, errors, what waits and is taken up again, `useId`, keys - and it parts at six places, each held to the document by a test:
+   - **a leaf** (`wireLeaf`): a text, nothing, a template's id;
+   - **an element without a template** (`wireHost`): the document's own functions write its tag, and the attributes are read back from that text, so that a rule for an attribute, an address, a form field exists once. *Test*: 20 elements by 54 props by 27 values, both ways;
+   - **a template's holes** (`wireOps`), **a list** (`wireList`);
+   - **a client component** (`wireComponent`): what crosses is `crossProps` and the describer of `boundaries.ts`, told to describe to the end; the component is rendered only for 2.4;
+   - **the flush** (`wireFlush`): which templates travel is decided from what is in the line, so that what a failed part had drawn leaves nothing behind.
+
+   Tests: `navigation-writer.test.ts` draws the renderer's corpus and 69 cases more, as written and compiled, and the pages of `examples/tasks`, from the answer and from the document, and compares the two trees. The document's bytes are what they were, and its time is within what two runs of one renderer differ by. Left to step 2: the header's `head`, `csp`, `vt`, `i18n` and `over` are taken as they are given, and which contexts are borgo's own is the caller's to say.
 4. **The reader and applier, first drawing**: all kinds, limits, one `innerHTML`; no router. Test: the cases in Chromium, Firefox and WebKit; the stack; half-applied failures.
 5. **The router**: `mount.ts` taken apart so that both kinds of page share history, scroll, focus, prefetch and overtaking. No change for hydrated pages, and their bundle may not grow by more than 100 bytes.
 6. **Changing in place**: places, lists, conditions, client components kept or not. Test: random pairs of answers; the DOM after a change equals the DOM drawn anew, and kept nodes are the same objects.
@@ -319,3 +336,5 @@ Each is a fork with a real other side.
 12. **A client entry may say that it can stay** (step 9a), and then its pages are navigated by data; one that says nothing keeps today's rule, a document. borgo's own site has an entry in its root layout and would gain nothing otherwise. Staying by default would run entries written for one document on many.
 13. **`OnlyIfDrawn` renders the client components for a navigation.** Slower for those pages; the promise is a security one.
 14. **500 brackets, not 1,000.** The reader failed at 700 with half a stack.
+15. **An `<Island>` is drawn, and its root made anew.** The other side is to load a document for every page that has one: that is three of the site's eight pages. What is lost is hydration of nodes that were just made, which would have saved nothing.
+16. **A page with `OnlyIfDrawn` does not stream.** Sending the page line first would mean saying later that a slot is empty after all, another kind of line that takes something back. Few pages have one.
