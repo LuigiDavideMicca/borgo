@@ -3,7 +3,7 @@ package api
 import (
 	"net/http"
 
-	"github.com/LuigiDavideMicca/borgo"
+	"github.com/LuigiDavideMicca/borgo/v2"
 )
 
 // Hello is what the app's own route answers.

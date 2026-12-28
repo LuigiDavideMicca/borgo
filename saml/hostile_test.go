@@ -23,7 +23,7 @@ import (
 	"github.com/beevik/etree"
 	dsig "github.com/russellhaering/goxmldsig"
 
-	"github.com/LuigiDavideMicca/borgo/saml/samltest"
+	"github.com/LuigiDavideMicca/borgo/saml/v2/samltest"
 )
 
 func deflated(encoded string) string {

@@ -84,7 +84,7 @@ import (
 	"net/url"
 	"time"
 
-	"github.com/LuigiDavideMicca/borgo"
+	"github.com/LuigiDavideMicca/borgo/v2"
 
 	"board/db"
 	"board/env"

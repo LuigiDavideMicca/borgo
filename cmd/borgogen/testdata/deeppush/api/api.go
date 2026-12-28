@@ -3,8 +3,8 @@ package api
 import (
 	"net/http"
 
-	"github.com/LuigiDavideMicca/borgo"
-	"github.com/LuigiDavideMicca/borgo/cmd/borgogen/testdata/deeppush/h1"
+	"github.com/LuigiDavideMicca/borgo/v2"
+	"github.com/LuigiDavideMicca/borgo/v2/cmd/borgogen/testdata/deeppush/h1"
 )
 
 type Ack struct {

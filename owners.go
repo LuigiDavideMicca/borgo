@@ -26,10 +26,10 @@ import (
 // means harm does not need borgo.Handle to do it.
 
 // the repository, the suffix its major version puts at the end of a module's
-// path - "" for 1.x, "/v2" for 2.x - and the import path of this package
+// path - 1.x had none - and the import path of this package
 const (
 	borgoRepo   = "github.com/LuigiDavideMicca/borgo"
-	borgoMajor  = ""
+	borgoMajor  = "/v2"
 	borgoImport = borgoRepo + borgoMajor
 )
 

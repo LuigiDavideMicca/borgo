@@ -4,7 +4,7 @@ import (
 	"encoding"
 	"net/http"
 
-	"github.com/LuigiDavideMicca/borgo"
+	"github.com/LuigiDavideMicca/borgo/v2"
 )
 
 // Coded is the domain interface an app writes when several types have to reach

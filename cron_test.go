@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/LuigiDavideMicca/borgo/cron"
+	"github.com/LuigiDavideMicca/borgo/v2/cron"
 )
 
 // what borgo.Cron registers is global, as routes are: each test takes its

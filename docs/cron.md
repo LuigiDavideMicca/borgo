@@ -1,6 +1,6 @@
 # Scheduled jobs
 
-What this covers: work that runs on a schedule - a report at three in the morning, a sweep every five minutes - started with the server and stopped with it, run by one instance of the app at a time when they share a database, and counted on `/metrics`. It is `borgo.Cron` and package `github.com/LuigiDavideMicca/borgo/cron`, new in 1.4 and [stable](api-stability.md).
+What this covers: work that runs on a schedule - a report at three in the morning, a sweep every five minutes - started with the server and stopped with it, run by one instance of the app at a time when they share a database, and counted on `/metrics`. It is `borgo.Cron` and package `github.com/LuigiDavideMicca/borgo/v2/cron`, new in 1.4 and [stable](api-stability.md).
 
 A scheduled job is a function and a schedule. It runs in the process that serves the app: no second process, no crontab, no server of its own. Work that has to survive a failure and be tried again belongs in a [background job](jobs.md); a scheduled job can enqueue one.
 

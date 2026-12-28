@@ -4,14 +4,14 @@
 // binary started as a mirror (BORGO_MIRROR_OF, BORGO_MIRROR_KEY,
 // BORGO_MIRROR_SITE...); see docs/mirror.md.
 //
-//	go install github.com/LuigiDavideMicca/borgo/cmd/borgo-mirror@latest
+//	go install github.com/LuigiDavideMicca/borgo/v2/cmd/borgo-mirror@latest
 package main
 
 import (
 	"log"
 	"os"
 
-	"github.com/LuigiDavideMicca/borgo"
+	"github.com/LuigiDavideMicca/borgo/v2"
 )
 
 func main() {

@@ -3,8 +3,8 @@ package h2
 import (
 	"net/http"
 
-	"github.com/LuigiDavideMicca/borgo"
-	"github.com/LuigiDavideMicca/borgo/cmd/borgogen/testdata/deepresp/h3"
+	"github.com/LuigiDavideMicca/borgo/v2"
+	"github.com/LuigiDavideMicca/borgo/v2/cmd/borgogen/testdata/deepresp/h3"
 )
 
 type RTwo struct {

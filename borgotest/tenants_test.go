@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/LuigiDavideMicca/borgo"
-	"github.com/LuigiDavideMicca/borgo/internal/tenant"
+	"github.com/LuigiDavideMicca/borgo/v2"
+	"github.com/LuigiDavideMicca/borgo/v2/internal/tenant"
 )
 
 // said is a testing.TB that keeps what fails

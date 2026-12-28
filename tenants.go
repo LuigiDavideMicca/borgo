@@ -21,7 +21,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/LuigiDavideMicca/borgo/internal/tenant"
+	"github.com/LuigiDavideMicca/borgo/v2/internal/tenant"
 )
 
 // Many customers from one app (docs/design/tenancy.md). The app has one

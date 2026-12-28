@@ -18,7 +18,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/LuigiDavideMicca/borgo/jobs"
+	"github.com/LuigiDavideMicca/borgo/v2/jobs"
 	_ "github.com/jackc/pgx/v5/stdlib"
 
 	"tasks/env"

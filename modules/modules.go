@@ -10,8 +10,8 @@ import (
 	"context"
 	"time"
 
-	"github.com/LuigiDavideMicca/borgo/internal/sealed"
-	"github.com/LuigiDavideMicca/borgo/internal/tenant"
+	"github.com/LuigiDavideMicca/borgo/v2/internal/sealed"
+	"github.com/LuigiDavideMicca/borgo/v2/internal/tenant"
 )
 
 // Seal is v for whoever has the same purpose, tenant and of, until then,

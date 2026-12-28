@@ -3,8 +3,8 @@ package api
 import (
 	"net/http"
 
-	"github.com/LuigiDavideMicca/borgo"
-	"github.com/LuigiDavideMicca/borgo/cmd/borgogen/testdata/pkghandler/users"
+	"github.com/LuigiDavideMicca/borgo/v2"
+	"github.com/LuigiDavideMicca/borgo/v2/cmd/borgogen/testdata/pkghandler/users"
 )
 
 // Registering a handler that lives in another package of the app is ordinary

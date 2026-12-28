@@ -12,10 +12,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/LuigiDavideMicca/borgo"
-	"github.com/LuigiDavideMicca/borgo/internal/tenant"
-	"github.com/LuigiDavideMicca/borgo/jobs"
-	"github.com/LuigiDavideMicca/borgo/tenantpg"
+	"github.com/LuigiDavideMicca/borgo/v2"
+	"github.com/LuigiDavideMicca/borgo/v2/internal/tenant"
+	"github.com/LuigiDavideMicca/borgo/v2/jobs"
+	"github.com/LuigiDavideMicca/borgo/v2/tenantpg"
 )
 
 type noConfig struct{}

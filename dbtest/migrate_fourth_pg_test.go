@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/LuigiDavideMicca/borgo/migrate"
+	"github.com/LuigiDavideMicca/borgo/v2/migrate"
 )
 
 // The fourth review's trials (note 45, P1 and P2). A trial "passed, with

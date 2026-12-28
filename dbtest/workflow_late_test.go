@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/LuigiDavideMicca/borgo/jobs"
+	"github.com/LuigiDavideMicca/borgo/v2/jobs"
 )
 
 // How late a job that waits may be, and what else the passes must not put

@@ -29,15 +29,17 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/LuigiDavideMicca/borgo/internal/stopping"
+	"github.com/LuigiDavideMicca/borgo/v2/internal/stopping"
 )
 
 // Version is the version of the borgo module, the same number as the npm
 // packages and the git tag of the release. The release PR sets it: the
 // marker below names the line to release-please-config.json's extra-files.
 // TestVersionMatchesManifest fails the build when this disagrees with
-// .release-please-manifest.json.
-const Version = "1.7.0" // x-release-please-version
+// .release-please-manifest.json - but for a new major, which the tree carries
+// before its release: Go takes no path ending in /v2 at a version that is not
+// v2, so the two change together.
+const Version = "2.0.0" // x-release-please-version
 
 var (
 	// init() registers on one goroutine, but an app may register lazily

@@ -14,7 +14,7 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"github.com/LuigiDavideMicca/borgo/internal/exposition"
+	"github.com/LuigiDavideMicca/borgo/v2/internal/exposition"
 )
 
 // What the three series of metrics.go do not say: how close the process is

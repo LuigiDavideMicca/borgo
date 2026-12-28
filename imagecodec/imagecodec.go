@@ -1,7 +1,7 @@
 // Package imagecodec gives /_image its AVIF and WebP encoders, and an AVIF
 // decoder, from one import in main.go:
 //
-//	import _ "github.com/LuigiDavideMicca/borgo/imagecodec"
+//	import _ "github.com/LuigiDavideMicca/borgo/imagecodec/v2"
 //
 // The codecs are libavif with aom and libwebp, compiled to WebAssembly and run
 // inside the Go binary by wazero (through github.com/gen2brain/avif and
@@ -22,7 +22,7 @@ import (
 	"image"
 	"io"
 
-	"github.com/LuigiDavideMicca/borgo"
+	"github.com/LuigiDavideMicca/borgo/v2"
 	"github.com/gen2brain/avif"
 	"github.com/gen2brain/webp"
 )

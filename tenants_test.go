@@ -22,7 +22,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/LuigiDavideMicca/borgo/internal/tenant"
+	"github.com/LuigiDavideMicca/borgo/v2/internal/tenant"
 )
 
 type shopConfig struct {

@@ -3,8 +3,8 @@ module tasks
 go 1.27.5
 
 require (
-	github.com/LuigiDavideMicca/borgo v1.7.0 // x-release-please-version
-	github.com/LuigiDavideMicca/borgo/imagecodec v1.7.0 // x-release-please-version
+	github.com/LuigiDavideMicca/borgo/imagecodec/v2 v2.0.0 // x-release-please-version
+	github.com/LuigiDavideMicca/borgo/v2 v2.0.0 // x-release-please-version
 	github.com/glebarez/sqlite v1.11.0
 	github.com/jackc/pgx/v5 v5.13.0
 	gorm.io/gorm v1.31.2
@@ -38,8 +38,8 @@ require (
 	modernc.org/sqlite v1.64.0 // indirect
 )
 
-replace github.com/LuigiDavideMicca/borgo => ../..
+replace github.com/LuigiDavideMicca/borgo/v2 => ../..
 
-tool github.com/LuigiDavideMicca/borgo/cmd/borgogen
+tool github.com/LuigiDavideMicca/borgo/v2/cmd/borgogen
 
-replace github.com/LuigiDavideMicca/borgo/imagecodec => ../../imagecodec
+replace github.com/LuigiDavideMicca/borgo/imagecodec/v2 => ../../imagecodec

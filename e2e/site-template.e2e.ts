@@ -30,7 +30,7 @@ test.beforeAll(async () => {
   const tgz = readdirSync(work).find((f) => f.endsWith(".tgz"))!;
   run(["bun", join(repo, "packages", "create-borgo", "src", "cli.ts"), "site-e2e", "--template", "site", "--no-git", "--no-install"], work);
   const app = join(work, "site-e2e");
-  appendFileSync(join(app, "go.mod"), `\nreplace github.com/LuigiDavideMicca/borgo => ${repo.replaceAll("\\", "/")}\n`);
+  appendFileSync(join(app, "go.mod"), `\nreplace github.com/LuigiDavideMicca/borgo/v2 => ${repo.replaceAll("\\", "/")}\n`);
   const pkgPath = join(app, "package.json");
   const pkg = JSON.parse(readFileSync(pkgPath, "utf8"));
   pkg.dependencies["borgo-framework"] = `file:${join(work, tgz).replaceAll("\\", "/")}`;

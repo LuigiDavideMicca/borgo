@@ -23,7 +23,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/LuigiDavideMicca/borgo"
+	"github.com/LuigiDavideMicca/borgo/v2"
 )
 
 type me struct {

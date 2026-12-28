@@ -44,9 +44,9 @@ import (
 
 const (
 	// the repository, and the suffix its major version puts at the end of a
-	// module's path: "" for 1.x, "/v2" for 2.x
+	// module's path: 1.x had none
 	borgoRepo  = "github.com/LuigiDavideMicca/borgo"
-	borgoMajor = ""
+	borgoMajor = "/v2"
 	borgoPath  = borgoRepo + borgoMajor
 	genGoFile  = "api/borgo.gen.go"
 )

@@ -1,6 +1,6 @@
 # Migrations: package migrate
 
-What this covers: keeping an app's schema current with ordered SQL files, on Postgres or SQLite, from one process or several started together; what the runner refuses and why; files that build an index `CONCURRENTLY`; `borgo migrate status` and `up`; [checking the pending files before a deploy](#checking-before-a-deploy) - what they destroy, lock or break, and a backup proved to restore - new in 2.0 and provisional; and moving onto it from the runner the `full` template copies into an app. It is package `github.com/LuigiDavideMicca/borgo/migrate`, new in 1.4 and [stable](api-stability.md).
+What this covers: keeping an app's schema current with ordered SQL files, on Postgres or SQLite, from one process or several started together; what the runner refuses and why; files that build an index `CONCURRENTLY`; `borgo migrate status` and `up`; [checking the pending files before a deploy](#checking-before-a-deploy) - what they destroy, lock or break, and a backup proved to restore - new in 2.0 and provisional; and moving onto it from the runner the `full` template copies into an app. It is package `github.com/LuigiDavideMicca/borgo/v2/migrate`, new in 1.4 and [stable](api-stability.md).
 
 It is the runner the `full` template and piazza ran in production, made a package an app imports - the `full` template imports it since 1.4 - so that a fix reaches every app with `go get` instead of with a copy. [The database](database.md) has the rest: the driver, where the runner is called, tests.
 

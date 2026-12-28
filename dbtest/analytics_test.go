@@ -11,9 +11,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/LuigiDavideMicca/borgo"
-	"github.com/LuigiDavideMicca/borgo/examples/analytics"
-	"github.com/LuigiDavideMicca/borgo/migrate"
+	"github.com/LuigiDavideMicca/borgo/v2"
+	"github.com/LuigiDavideMicca/borgo/v2/examples/analytics"
+	"github.com/LuigiDavideMicca/borgo/v2/migrate"
 )
 
 // The example package, mounted as an app mounts it, on a real database: its
@@ -35,7 +35,7 @@ func TestTheExamplePackageMountedInAnApp(t *testing.T) {
 
 	got := borgo.MountedPackages()
 	want := []borgo.MountedPackage{{
-		Name: "analytics", Prefix: "/api/analytics", Import: "github.com/LuigiDavideMicca/borgo/examples/analytics",
+		Name: "analytics", Prefix: "/api/analytics", Import: "github.com/LuigiDavideMicca/borgo/v2/examples/analytics",
 		Routes:     []string{"GET /api/analytics/stats", "POST /api/analytics/collect"},
 		Exports:    []string{"analytics.Total"},
 		Jobs:       []string{"analytics.rollup"},

@@ -2,7 +2,7 @@ package api
 
 import (
 	"errors"
-	"github.com/LuigiDavideMicca/borgo"
+	"github.com/LuigiDavideMicca/borgo/v2"
 	"log"
 	"net/http"
 )

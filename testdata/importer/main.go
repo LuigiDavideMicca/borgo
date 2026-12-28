@@ -11,7 +11,7 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/LuigiDavideMicca/borgo"
+	"github.com/LuigiDavideMicca/borgo/v2"
 )
 
 func main() {

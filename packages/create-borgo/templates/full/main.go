@@ -5,7 +5,7 @@ import (
 	"log"
 	"os"
 
-	"github.com/LuigiDavideMicca/borgo"
+	"github.com/LuigiDavideMicca/borgo/v2"
 
 	_ "{{name}}/api"
 	"{{name}}/db"

@@ -342,11 +342,11 @@ Every answer is `nosniff` with `Content-Security-Policy: default-src 'none'; san
 JPEG and PNG are written by Go's own encoders, and JPEG, PNG, GIF and WebP read by Go and `golang.org/x/image`, inside the front. AVIF and WebP are written - and AVIF read - by `borgo/imagecodec`, a Go module of its own, required beside borgo and imported once in `main.go`:
 
 ```sh
-go get github.com/LuigiDavideMicca/borgo/imagecodec@latest
+go get github.com/LuigiDavideMicca/borgo/imagecodec/v2@latest
 ```
 
 ```go no-check
-import _ "github.com/LuigiDavideMicca/borgo/imagecodec"
+import _ "github.com/LuigiDavideMicca/borgo/imagecodec/v2"
 ```
 
 It runs libavif with aom, and libwebp, compiled to WebAssembly inside the Go binary (by way of `github.com/gen2brain/avif` and `github.com/gen2brain/webp` on wazero): no cgo, no shared library, nothing installed in the container, and the binary is still one static file. That is the trade-off it was chosen for over sharp or libvips in the runtime image, and it costs time and memory: measured on a laptop, a 640-pixel AVIF takes under a second, a 1280-pixel one 2 to 4 seconds and a WebP about 2, and an encode holds up to a few hundred megabytes while it runs; the binary grows by about 12 MB. Each size is made once and kept, so a visitor waits once. In a small container list `formats: ["webp"]`, or `[]` for the fallback alone, and the codec package need not be imported. The libraries would otherwise use a libavif or libwebp of the host when one is installed, which links the binary to the C library: `borgo build`, `borgo dev` and `borgo export` compile with `-tags nodynamic`, added to the tags `GOFLAGS` names, and a binary built otherwise says so in a line at boot.

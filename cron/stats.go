@@ -8,7 +8,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/LuigiDavideMicca/borgo/internal/exposition"
+	"github.com/LuigiDavideMicca/borgo/v2/internal/exposition"
 )
 
 // stats is one job's numbers on /metrics, kept by name for the life of the

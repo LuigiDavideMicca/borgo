@@ -1,8 +1,8 @@
 package h2
 
 import (
-	"github.com/LuigiDavideMicca/borgo"
-	"github.com/LuigiDavideMicca/borgo/cmd/borgogen/testdata/deeppush/h3"
+	"github.com/LuigiDavideMicca/borgo/v2"
+	"github.com/LuigiDavideMicca/borgo/v2/cmd/borgogen/testdata/deeppush/h3"
 )
 
 type PTwo struct {

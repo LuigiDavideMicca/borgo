@@ -1,6 +1,6 @@
 package api
 
-import "github.com/LuigiDavideMicca/borgo"
+import "github.com/LuigiDavideMicca/borgo/v2"
 
 // a computed topic is the documented way to publish something that cannot be
 // typed: generation succeeds and the event stays out of WsEvents

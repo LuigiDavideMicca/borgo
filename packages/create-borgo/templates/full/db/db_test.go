@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/LuigiDavideMicca/borgo/migrate"
+	"github.com/LuigiDavideMicca/borgo/v2/migrate"
 )
 
 // a test owns its database: a file in t.TempDir(), not :memory:, which is a

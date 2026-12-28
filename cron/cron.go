@@ -21,7 +21,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/LuigiDavideMicca/borgo/internal/stopping"
+	"github.com/LuigiDavideMicca/borgo/v2/internal/stopping"
 )
 
 // Overlap is what happens when a run's time comes and the job's previous

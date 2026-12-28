@@ -2,12 +2,12 @@ module {{name}}
 
 go 1.27.5
 
-tool github.com/LuigiDavideMicca/borgo/cmd/borgogen
+tool github.com/LuigiDavideMicca/borgo/v2/cmd/borgogen
 
 // the version this app was scaffolded with, the same as borgo-framework in
 // package.json: the two halves are released together and must agree.
 // `go mod tidy` fetches it and writes go.sum.
-require github.com/LuigiDavideMicca/borgo {{goVersion}}
+require github.com/LuigiDavideMicca/borgo/v2 {{goVersion}}
 
 // to develop against a local borgo checkout instead, uncomment:
-// replace github.com/LuigiDavideMicca/borgo => ../path/to/borgo
+// replace github.com/LuigiDavideMicca/borgo/v2 => ../path/to/borgo

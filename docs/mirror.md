@@ -97,7 +97,7 @@ The purge endpoint answers a request without the right key `404`, as if it did n
 A mirror is the app's own image or binary, started with `borgo mirror` instead of `borgo start`. It needs the binary the build wrote (`dist/api`) and nothing else of the app: no render service is started, no handler is mounted, no `SESSION_SECRET` is read. `cmd/borgo-mirror` is the same mirror with no app compiled in, for those who would rather not have the app's code on the second server:
 
 ```bash
-go install github.com/LuigiDavideMicca/borgo/cmd/borgo-mirror@latest
+go install github.com/LuigiDavideMicca/borgo/v2/cmd/borgo-mirror@latest
 ```
 
 On the mirror:

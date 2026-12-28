@@ -3,7 +3,7 @@ package api
 import (
 	"net/http"
 
-	bg "github.com/LuigiDavideMicca/borgo"
+	bg "github.com/LuigiDavideMicca/borgo/v2"
 )
 
 // The app happens to declare its own borgo, which the generated mounting must

@@ -15,7 +15,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/LuigiDavideMicca/borgo/internal/tenant"
+	"github.com/LuigiDavideMicca/borgo/v2/internal/tenant"
 )
 
 // Prometheus text exposition on the go front, enabled with BORGO_METRICS=1:

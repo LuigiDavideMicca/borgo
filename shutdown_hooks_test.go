@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/LuigiDavideMicca/borgo/internal/stopping"
+	"github.com/LuigiDavideMicca/borgo/v2/internal/stopping"
 )
 
 // what a jobs.Queue is to borgo's shutdown: stopped after the drain, with the

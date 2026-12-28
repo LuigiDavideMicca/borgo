@@ -838,7 +838,7 @@ export function checkDeps(d: DoctorEnv): Check | null {
       name,
       ok: false,
       detail: "go.mod is missing the borgogen tool directive",
-      fix: "add `tool github.com/LuigiDavideMicca/borgo/cmd/borgogen` to go.mod",
+      fix: "add `tool github.com/LuigiDavideMicca/borgo/v2/cmd/borgogen` to go.mod",
     };
   }
   return { name, ok: true, detail: `borgo-framework ${framework}, react ${react}` };

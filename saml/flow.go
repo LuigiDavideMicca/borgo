@@ -14,8 +14,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/LuigiDavideMicca/borgo"
-	"github.com/LuigiDavideMicca/borgo/modules"
+	"github.com/LuigiDavideMicca/borgo/v2"
+	"github.com/LuigiDavideMicca/borgo/v2/modules"
 )
 
 // Flow is a sign-in through a SAML provider put on borgo's session, in the

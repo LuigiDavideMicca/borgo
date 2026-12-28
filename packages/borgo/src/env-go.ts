@@ -111,7 +111,7 @@ export function goEnvSource(specs: [string, ServerSpec][]): string | null {
     ...(needsMath ? ['\t"math"'] : []),
     '\t"os"',
     "",
-    '\t"github.com/LuigiDavideMicca/borgo"',
+    '\t"github.com/LuigiDavideMicca/borgo/v2"',
     ")",
     "",
     "// Server holds the server variables of env.ts.",

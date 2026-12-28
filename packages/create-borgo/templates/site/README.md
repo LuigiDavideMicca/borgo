@@ -13,7 +13,7 @@ This is the `site` template: a home page, an about page and a blog whose words l
 
 ```bash
 bun install
-go mod tidy   # fetches github.com/LuigiDavideMicca/borgo at the version in go.mod
+go mod tidy   # fetches github.com/LuigiDavideMicca/borgo/v2 at the version in go.mod
 bun run dev
 ```
 

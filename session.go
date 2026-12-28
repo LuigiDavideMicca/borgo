@@ -18,8 +18,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/LuigiDavideMicca/borgo/internal/sealed"
-	"github.com/LuigiDavideMicca/borgo/internal/tenant"
+	"github.com/LuigiDavideMicca/borgo/v2/internal/sealed"
+	"github.com/LuigiDavideMicca/borgo/v2/internal/tenant"
 )
 
 const (

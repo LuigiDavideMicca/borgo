@@ -1,6 +1,6 @@
 package main
 
-import "github.com/LuigiDavideMicca/borgo"
+import "github.com/LuigiDavideMicca/borgo/v2"
 
 // A site needs no api of its own: the go binary is the front - the port, the
 // files of public/, the page cache - and the pages are rendered by bun behind

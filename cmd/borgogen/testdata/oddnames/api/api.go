@@ -4,7 +4,7 @@ import (
 	"context"
 	"net/http"
 
-	"github.com/LuigiDavideMicca/borgo"
+	"github.com/LuigiDavideMicca/borgo/v2"
 )
 
 // Anon is an alias of a struct with no name of its own: encoding/json

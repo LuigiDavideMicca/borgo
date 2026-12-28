@@ -1017,7 +1017,7 @@ describe("project checks", () => {
         "borgo-framework/package.json": '{"version":"0.10.1"}',
         "react/package.json": '{"version":"19.2.0"}',
         "react-dom/package.json": '{"version":"19.1.0"}',
-        "go.mod": "tool github.com/LuigiDavideMicca/borgo/cmd/borgogen",
+        "go.mod": "tool github.com/LuigiDavideMicca/borgo/v2/cmd/borgogen",
       }),
     );
     expect(r!.ok).toBe(false);
@@ -1034,7 +1034,7 @@ describe("project checks", () => {
       }),
     );
     expect(r!.ok).toBe(false);
-    expect(r!.fix).toContain("tool github.com/LuigiDavideMicca/borgo/cmd/borgogen");
+    expect(r!.fix).toContain("tool github.com/LuigiDavideMicca/borgo/v2/cmd/borgogen");
   });
 
   test("sane deps pass", () => {
@@ -1043,7 +1043,7 @@ describe("project checks", () => {
         "borgo-framework/package.json": '{"version":"0.10.1"}',
         "react/package.json": '{"version":"19.3.1"}',
         "react-dom/package.json": '{"version":"19.3.1"}',
-        "go.mod": "module app\n\ngo 1.25.0\n\ntool github.com/LuigiDavideMicca/borgo/cmd/borgogen\n",
+        "go.mod": "module app\n\ngo 1.25.0\n\ntool github.com/LuigiDavideMicca/borgo/v2/cmd/borgogen\n",
       }),
     );
     expect(r!.ok).toBe(true);
@@ -1064,7 +1064,7 @@ describe("project checks", () => {
           "borgo-framework/package.json": '{"version":"1.3.0"}',
           "react/package.json": `{"version":"${version}"}`,
           "react-dom/package.json": `{"version":"${version}"}`,
-          "go.mod": "module app\n\ntool github.com/LuigiDavideMicca/borgo/cmd/borgogen\n",
+          "go.mod": "module app\n\ntool github.com/LuigiDavideMicca/borgo/v2/cmd/borgogen\n",
         }),
       )!;
     const below = `${major}.${minor - 1}.99`;

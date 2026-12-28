@@ -1,10 +1,10 @@
 package main
 
 import (
-	"github.com/LuigiDavideMicca/borgo"
-	_ "github.com/LuigiDavideMicca/borgo/cmd/borgogen/testdata/mountoverlap/api"
-	"github.com/LuigiDavideMicca/borgo/cmd/borgogen/testdata/mountoverlap/pkg"
-	"github.com/LuigiDavideMicca/borgo/cmd/borgogen/testdata/mountoverlap/pkgcms"
+	"github.com/LuigiDavideMicca/borgo/v2"
+	_ "github.com/LuigiDavideMicca/borgo/v2/cmd/borgogen/testdata/mountoverlap/api"
+	"github.com/LuigiDavideMicca/borgo/v2/cmd/borgogen/testdata/mountoverlap/pkg"
+	"github.com/LuigiDavideMicca/borgo/v2/cmd/borgogen/testdata/mountoverlap/pkgcms"
 )
 
 func main() {

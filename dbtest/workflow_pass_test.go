@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/LuigiDavideMicca/borgo/jobs"
+	"github.com/LuigiDavideMicca/borgo/v2/jobs"
 )
 
 // a pass that takes twenty-five Reaps: thirty seconds of it on each engine.

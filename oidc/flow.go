@@ -13,8 +13,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/LuigiDavideMicca/borgo"
-	"github.com/LuigiDavideMicca/borgo/internal/sealed"
+	"github.com/LuigiDavideMicca/borgo/v2"
+	"github.com/LuigiDavideMicca/borgo/v2/internal/sealed"
 )
 
 // Flow is a sign-in through a provider put on borgo's session: Start sends
