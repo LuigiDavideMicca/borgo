@@ -29,6 +29,9 @@ export default function Shelf({ children, modal }: { children: ReactNode; modal?
 export default function Peek() { const [n, set] = useState(0); return <button id="peek" onClick={() => set(n + 1)}>PEEK-0 {n}</button>; }
 `);
     put(dir, "pages/kit.tsx", `import { said, old } from "acme-kit";\nexport default function Kit() { return <main data-ready="yes"><h1>{said} {old}</h1></main>; }\n`);
+    // two pages' component takes it too, so that it shares a file with the app's code but for borgo's list
+    put(dir, "components/Kit.tsx", `import { said, old } from "acme-kit";\nexport default function KitName() { return <i>{said}{old}</i>; }\n`);
+    for (const name of ["kit-a", "kit-b"]) put(dir, `pages/${name}.tsx`, `import KitName from "../components/Kit";\nexport default function P() { return <main data-ready="yes">${name} <KitName /></main>; }\n`);
   });
 });
 test.afterAll(() => dev?.stop());
@@ -58,13 +61,15 @@ test("a layout edited with a window open over its page: the page is loaded, for 
   await expect(page.getByTestId("shelf")).toHaveText("SHELF-1", { timeout: 30_000 });
   await asLoaded(page, "/shelf/7");
   // back, and opened again: the new layout, and the new window
+  const rebuilds = () => dev.said().split("app rebuilt").length;
+  const now = rebuilds();
   dev.edit("pages/shelf/(@modal)/(.)[id].tsx", "PEEK-0", "PEEK-1");
-  await expect(async () => {
-    await openMarked(page, dev.base + "/shelf", "#note");
-    await page.fill("#note", "typed");
-    await page.click("#open");
-    await expect(page.locator("#peek")).toHaveText("PEEK-1 0", { timeout: 1_000 });
-  }).toPass({ timeout: 30_000 });
+  // an address asked while the render service starts again is answered 503
+  await expect.poll(rebuilds, { timeout: 30_000 }).toBeGreaterThan(now);
+  await openMarked(page, dev.base + "/shelf", "#note");
+  await page.fill("#note", "typed");
+  await page.click("#open");
+  await expect(page.locator("#peek")).toHaveText("PEEK-1 0");
   // put away, an edit is in place as ever
   await page.goBack();
   await expect(page.locator("#peek")).toHaveCount(0);
@@ -78,6 +83,8 @@ test("a package upgraded under the session: the next save loads the page with th
   await openMarked(page, dev.base + "/kit");
   await expect(page.locator("h1")).toHaveText("KIT-1 OLD");
   // the new version has lost a name the build had listed
+  expect(readFileSync(join(dev.dir, ".borgo/dev-vendor.json"), "utf8")).toMatch(/acme-kit[^}]*"old"/);
+  put(dev.dir, "components/Kit.tsx", `import { said } from "acme-kit";\nexport default function KitName() { return <i>{said}</i>; }\n`);
   lib(dev.dir, "2.0.0", `export const said = "KIT-2";\n`);
   put(dev.dir, "pages/kit.tsx", `import { said } from "acme-kit";\nexport default function Kit() { return <main data-ready="yes"><h1>{said} and no more</h1></main>; }\n`);
   await expect(page.locator("h1")).toHaveText("KIT-2 and no more", { timeout: 40_000 });
@@ -87,6 +94,25 @@ test("a package upgraded under the session: the next save loads the page with th
   dev.edit("pages/kit.tsx", "and no more", "as ever");
   await expect(page.locator("h1")).toHaveText("KIT-2 as ever", { timeout: 30_000 });
   await expectStayed(page);
+});
+
+test("a package the app has left, and that no longer bundles, stops no build", async ({ page }) => {
+  await openMarked(page, dev.base + "/kit");
+  const before = readFileSync(join(dev.dir, "components/Kit.tsx"), "utf8");
+  // every use of it goes, and then what it needs
+  put(dev.dir, "components/Kit.tsx", `export default function KitName() { return <i>none</i>; }\n`);
+  put(dev.dir, "pages/kit.tsx", `export default function Kit() { return <main data-ready="yes"><h1>no kit</h1></main>; }\n`);
+  await expect(page.locator("h1")).toHaveText("no kit", { timeout: 30_000 });
+  expect(readFileSync(join(dev.dir, ".borgo/dev-vendor.json"), "utf8")).toContain("acme-kit");
+  lib(dev.dir, "3.0.0", `import { gone } from "acme-gone";\nexport const said = gone;\n`);
+  dev.edit("pages/kit.tsx", "no kit", "no kit at all");
+  await expect(page.locator("h1")).toHaveText("no kit at all", { timeout: 30_000 });
+  await expect(page.locator("#borgo-overlay")).toHaveCount(0);
+  // installed whole, and taken again
+  lib(dev.dir, "3.0.1", `export const said = "KIT-3";\n`);
+  put(dev.dir, "components/Kit.tsx", before);
+  put(dev.dir, "pages/kit.tsx", `import { said } from "acme-kit";\nexport default function Kit() { return <main data-ready="yes"><h1>{said}</h1></main>; }\n`);
+  await expect(page.locator("h1")).toHaveText("KIT-3", { timeout: 30_000 });
 });
 
 test("a branch switched with a page open, and switched back", async ({ page }) => {

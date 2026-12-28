@@ -226,9 +226,10 @@ describe("an answer kept", () => {
     let asked = 0;
     const ask = (meanwhile = () => {}) => keptAnswer(app, "conf", () => pureKey(app, "conf.ts"), async () => (meanwhile(), ++asked));
     await ask(() => put("conf.ts", `export const a = 2;`));
-    expect(await ask()).toBe(2);
-    // and then taken back: the answer that was made of neither is not the one of the first
+    // and at once taken back: the answer may be of the other text
     put("conf.ts", `export const a = 1;`);
+    expect(await ask()).toBe(2);
+    put("conf.ts", `export const a = 2;`);
     expect(await ask()).toBe(3);
     put("conf.ts", `export const a = 3;`);
     await expect(ask(() => { throw new Error("no"); })).rejects.toThrow("no");

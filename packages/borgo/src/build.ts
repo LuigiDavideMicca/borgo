@@ -3059,8 +3059,9 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
     const before = readVendors(genDir);
     const list = asked ?? before;
     if (asked) await withVendors(asked);
-    // a package that lost a name since it was listed, or whose whole does not
-    // go in a browser: no fault of the app's, which is built without. Where it
+    // a listed package that no longer goes in a bundle - what it imports was
+    // removed with the app's use of it, or its whole is not for a browser: no
+    // fault of the app's, which is built without. Where it
     // fails all the same, the fault is the app's and the list is as good as it was
     if (!result.success && list.length) {
       await withVendors([]);
