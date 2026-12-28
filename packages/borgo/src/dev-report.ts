@@ -48,7 +48,9 @@ export function reportDevError(kind: "client" | "rejection" | "hydration", value
   if (kind !== "hydration" && typeof value === "object" && value !== null && said.delete(value)) return;
   const error = reported(value, fallback);
   const mine = ++showing;
-  showOverlay(kind === "rejection" ? "unhandled rejection" : "client error", error.stack ?? error.message);
+  // the stack of V8 begins with the message; Firefox's and Safari's have the places alone
+  const stack = error.stack ?? "";
+  showOverlay(kind === "rejection" ? "unhandled rejection" : "client error", stack.includes(error.message) && stack ? stack : `${error.name ? `${error.name}: ` : ""}${error.message}\n${stack}`.trimEnd());
   // a page that was given no token is not the developer's: it keeps the
   // notice above, and asks the server for nothing
   if (!token()) return;

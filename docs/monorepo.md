@@ -74,7 +74,7 @@ React is a peer: a package with a version of its own puts two Reacts on a page, 
 bun add "@acme/ui@workspace:*"
 ```
 
-and imports it as it imports any other, `import { Badge } from "@acme/ui"`. `tsc` checks the package through the app's import, with the app's `tsconfig.json`.
+and imports it as it imports any other, `import { Badge } from "@acme/ui"`. `tsc` checks the package through the app's import, with the app's `tsconfig.json`. A folder that holds the app itself, the workspace's root taken as a package, is not watched: what the app's build writes is in it.
 
 Since 2.0, **a save in such a package is a save of the app's source** under `borgo dev`: the packages of the workspace the app's `package.json` names, and the ones those name, are watched, and a page that is open takes the edit [in place](dev-experience.md) as it takes one of its own components. What is watched is code, styles, JSON, SVG and Markdown; what is installed from a registry is not, and neither is a folder whose name starts with a dot.
 

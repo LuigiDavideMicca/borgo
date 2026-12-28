@@ -3,6 +3,7 @@ import { GlobalRegistrator } from "@happy-dom/global-registrator";
 
 GlobalRegistrator.register({ url: "https://app.test/" });
 const { attachDevChannel } = await import("../src/dev-client");
+const { reportDevError } = await import("../src/dev-report");
 const { inspectorView } = await import("../src/dev-inspect-view");
 const kept = (["EventSource", "fetch"] as const).map((name) => [name, Object.getOwnPropertyDescriptor(globalThis, name)] as const);
 afterAll(async () => {
@@ -44,6 +45,20 @@ describe("an update of borgo dev is drawn in the page only where the page is the
   test("a build that says nothing of what it moved: loaded", () => {
     told({});
     expect(loaded).toBe(1);
+  });
+});
+
+describe("the notice of an error", () => {
+  test("says what was thrown, also where the browser's stack does not", () => {
+    const shown = (error: unknown) => {
+      reportDevError("client", error, "a component threw");
+      return document.getElementById("borgo-overlay")!.querySelector("pre")!.textContent;
+    };
+    // V8's, then Firefox's
+    expect(shown({ name: "TypeError", message: "no owner", stack: "TypeError: no owner\n    at Page (a.js:1:1)" })).toBe("TypeError: no owner\n    at Page (a.js:1:1)");
+    expect(shown({ name: "TypeError", message: "no owner", stack: "Page@a.js:1:1\n" })).toBe("TypeError: no owner\nPage@a.js:1:1");
+    expect(shown("just words")).toBe("just words");
+    document.getElementById("borgo-overlay")!.remove();
   });
 });
 
