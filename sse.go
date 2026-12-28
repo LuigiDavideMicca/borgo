@@ -457,7 +457,7 @@ type SSEHub struct {
 	kept *hubHistory
 	// in an app with tenants, the hub of each inside this one, and in such a
 	// hub whose it is: tenants_realtime.go
-	tenants map[string]*SSEHub
+	tenants tenantHubs
 	of      string
 }
 
@@ -549,8 +549,8 @@ func (h *SSEHub) Close() {
 	}
 	h.shut = true
 	close(h.closedChan())
-	for _, own := range h.tenants {
-		own.Close()
+	for _, held := range h.tenants.byID {
+		held.hub.Close()
 	}
 	// here and not in each handler, so Subscribers is 0 the moment Close returns
 	clear(h.subs)
@@ -563,9 +563,12 @@ func (h *SSEHub) Close() {
 // ServeHTTP streams hub events to one client until it disconnects, the server
 // shuts down, or the hub is closed.
 func (h *SSEHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	h, ok := h.forTenant(w, r)
+	h, leave, ok := h.forTenant(w, r)
 	if !ok {
 		return
+	}
+	if leave != nil {
+		defer leave()
 	}
 	stream, err := SSE(w, r)
 	if err != nil {

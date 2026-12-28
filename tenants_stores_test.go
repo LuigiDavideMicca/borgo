@@ -144,8 +144,10 @@ var (
 	aCount       int
 )
 
+type inner struct { byID map[string]int }
 type locked struct {
 	mu   sync.Mutex
+	in   inner
 	n    int
 	last string
 	all  byName
@@ -169,7 +171,7 @@ func use() (int, []string) {
 		t.Fatal(err, pkgs[0].Errors)
 	}
 	found := storesOf(pkgs[0])
-	for _, name := range strings.Fields("aMap aNamedMap returned aSlice aChan aString aStruct anAny oneEntry closure aSyncMap anonymous.last handedOver locked.last locked.all") {
+	for _, name := range strings.Fields("aMap aNamedMap returned aSlice aChan aString aStruct anAny oneEntry closure aSyncMap anonymous.last handedOver locked.last locked.all inner.byID") {
 		if _, ok := found[name]; !ok {
 			t.Errorf("%s is not seen", name)
 		}
@@ -207,11 +209,38 @@ func storesOf(pkg *packages.Package) map[string]string {
 			if !ok || o.IsAlias() || !isShared(st) {
 				continue
 			}
-			for f := range st.Fields() {
-				if grows(f.Type()) {
-					found[name+"."+f.Name()] = types.TypeString(f.Type(), short)
+			// what it holds of a struct with no lock of its own is under its lock.
+			// A lone string in there is a setting or a statement, and is not asked about
+			seen := map[types.Type]bool{}
+			var fields func(name string, st *types.Struct, inside bool)
+			fields = func(name string, st *types.Struct, inside bool) {
+				for f := range st.Fields() {
+					if _, basic := f.Type().Underlying().(*types.Basic); inside && basic {
+						continue
+					}
+					if grows(f.Type()) {
+						found[name+"."+f.Name()] = types.TypeString(f.Type(), short)
+						continue
+					}
+					in := types.Unalias(f.Type())
+					if p, ok := in.(*types.Pointer); ok {
+						in = types.Unalias(p.Elem())
+					}
+					n, isNamed := in.(*types.Named)
+					if isNamed && n.Obj().Pkg() != pkg.Types || seen[in] {
+						continue
+					}
+					if inner, ok := in.Underlying().(*types.Struct); ok && !isShared(inner) {
+						seen[in] = true
+						on := name + "." + f.Name()
+						if isNamed {
+							on = n.Obj().Name()
+						}
+						fields(on, inner, true)
+					}
 				}
 			}
+			fields(name, st, false)
 		}
 	}
 	return found

@@ -74,7 +74,7 @@ tenantAgesOf.last         tenant  by id and by host: when each was forgotten
 tenantAgesOf.streams      tenant  each stream with its tenant, to be ended with it
 forgetFors.of             tenant  the calls and their bound are kept by tenant
 SSEHub.subs               tenant  the hub is one tenant's
-SSEHub.tenants            tenant  by id
+tenantHubs.byID           tenant  by id
 keepRules                 setting registered by the app at boot
 readerKey                 setting registered by the app at boot
 coalesceWindow            setting registered by the app at boot
@@ -357,3 +357,38 @@ mmdbMetadataMarker                setting written once in the source
 pingFrame                         setting written once in the source
 wsCountEventJSON                  setting written once in the source
 wsPingFrame                       setting written once in the source
+
+# inside a struct that has the lock
+pageCache.pages           tenant  by cache key, which holds the scope
+pageCache.order           tenant  the copies of pageCache.pages, by use
+pageCache.byTag           tenant  a tag holds the scope
+pageCache.held            tenant  by tenant: how much each has, and the fullest lets go first
+pageCache.queries         tenant  by cache key without its query
+keeper.all                tenant  a relay's own: its relay is one tenant's
+keeper.idle               tenant  as keeper.all
+keeper.kept               tenant  as keeper.all
+keeper.renewals           tenant  as keeper.all
+keeper.replays            tenant  as keeper.all
+keeper.revocations        tenant  as keeper.all
+keeper.revoked            tenant  as keeper.all
+hubHistory.ring           tenant  a hub's own: its hub is one tenant's
+hubHistory.streams        tenant  a hub's own: its hub is one tenant's
+saml:Config.Store         tenant  the key holds the tenant and the provider, and so does the value (saml/flow.go)
+saml:idp.certs            setting the provider's public keys
+hostMemory.byHost         tenant  the lookup's: by host
+hostMemory.order          tenant  the lookup's: by host
+Subject.data              request who asks, of one stream or socket
+countryConfig.trusted     setting the environment's
+cron:Store.db             setting borgo_crons: which instance runs what, by the name of a cron
+cron:values.skipped       shared  numbers alone, answered to the operator
+hostTable.exact           setting the build's table of hosts
+hostTable.wild           setting the build's table of hosts
+imageRemoteSettings.Patterns setting images.ts
+imageSettings.Encoding    setting images.ts
+imageSettings.Formats     setting images.ts
+imageSettings.Widths      setting images.ts
+oidc:endpoints.AuthMethods setting the provider's discovery document
+siteTable.byHost          setting sites.ts, which an app with tenants has not
+siteTable.ids             setting sites.ts, which an app with tenants has not
+siteTable.origins         setting sites.ts, which an app with tenants has not
+wsRelayOptions.trusted    setting the environment's

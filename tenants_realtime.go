@@ -2,7 +2,6 @@ package borgo
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -22,13 +21,37 @@ import (
 type tenantRelays struct {
 	mu   sync.Mutex
 	byID map[string]*tenantRelayHeld
+	// how many there may be before the idle ones are looked for
+	room int
 }
+
+// a relay or a hub made for its history alone, with nobody in it, is looked
+// for when there are twice as many as were left the last time
+const tenantIdleLeast = 64
+
+func idleRoom(left int) int { return max(tenantIdleLeast, 2*left) }
 
 type tenantRelayHeld struct {
 	relay *wsRelay
 	// the handshakes and sockets that are in it: with none, and no history,
 	// it is let go of
 	users int
+	// when an event to keep was last on its way to it: one that finds it
+	// gone would be lost to whoever comes back
+	at time.Time
+}
+
+// idle is whether nobody would miss it. Called with the lock of the relays held
+func (held *tenantRelayHeld) idle(now time.Time) bool {
+	if held.users > 0 || now.Sub(held.at) < time.Minute {
+		return false
+	}
+	own := held.relay
+	own.mu.Lock()
+	defer own.mu.Unlock()
+	return len(own.members) == 0 && len(own.keeper.kept) == 0 && len(own.keeper.revoked) == 0 &&
+		// a hub's words are ended by the marks of this relay as well
+		own.keeper.floor <= now.UnixMilli()-resumeTokenLife.Milliseconds()
 }
 
 // tenantRelay is the relay of one tenant inside the process's; nil for one
@@ -36,13 +59,17 @@ type tenantRelayHeld struct {
 func (h *wsRelay) tenantRelay(id string, create bool) *wsRelay {
 	h.tenants.mu.Lock()
 	defer h.tenants.mu.Unlock()
-	if held := h.tenants.byID[id]; held != nil {
-		return held.relay
+	held := h.tenants.byID[id]
+	if held == nil {
+		if !create {
+			return nil
+		}
+		held = h.makeTenantRelay(id)
 	}
-	if !create {
-		return nil
+	if create {
+		held.at = time.Now()
 	}
-	return h.makeTenantRelay(id).relay
+	return held.relay
 }
 
 // makeTenantRelay is called with the lock held
@@ -52,7 +79,16 @@ func (h *wsRelay) makeTenantRelay(id string) *tenantRelayHeld {
 	own.window, own.id, own.of = h.window, h.id, id
 	held := &tenantRelayHeld{relay: own}
 	if h.tenants.byID == nil {
-		h.tenants.byID = map[string]*tenantRelayHeld{}
+		h.tenants.byID, h.tenants.room = map[string]*tenantRelayHeld{}, tenantIdleLeast
+	}
+	if len(h.tenants.byID) >= h.tenants.room {
+		now := time.Now()
+		for id, held := range h.tenants.byID {
+			if held.idle(now) {
+				delete(h.tenants.byID, id)
+			}
+		}
+		h.tenants.room = idleRoom(len(h.tenants.byID))
 	}
 	h.tenants.byID[id] = held
 	return held
@@ -70,15 +106,7 @@ func (h *wsRelay) enterTenant(id string) (*wsRelay, func()) {
 	return held.relay, sync.OnceFunc(func() {
 		h.tenants.mu.Lock()
 		defer h.tenants.mu.Unlock()
-		if held.users--; held.users > 0 || h.tenants.byID[id] != held {
-			return
-		}
-		held.relay.mu.Lock()
-		idle := len(held.relay.members) == 0 && len(held.relay.keeper.kept) == 0 && len(held.relay.keeper.revoked) == 0 &&
-			// a hub's words are ended by the marks of this relay as well
-			held.relay.keeper.floor <= time.Now().UnixMilli()-resumeTokenLife.Milliseconds()
-		held.relay.mu.Unlock()
-		if idle {
+		if held.users--; h.tenants.byID[id] == held && held.idle(time.Now()) {
 			delete(h.tenants.byID, id)
 		}
 	})
@@ -306,7 +334,10 @@ func (h *SSEHub) ForgetIn(ctx context.Context) error {
 		return err
 	}
 	if of != everyTenant {
-		h.in(of).Forget()
+		// with none there is no history, and one made later is another
+		if own := h.tenantHub(of, false); own != nil {
+			own.Forget()
+		}
 		return nil
 	}
 	for _, own := range h.everyHub() {
@@ -339,29 +370,82 @@ func unnamedTenant(call, instead string) bool {
 
 // --- event streams ---------------------------------------------------------------
 
-// in is the hub of one tenant inside this one, made when it is asked for
-func (h *SSEHub) in(id string) *SSEHub {
+type tenantHubs struct {
+	byID map[string]*tenantHubHeld
+	room int
+}
+
+type tenantHubHeld struct {
+	hub   *SSEHub
+	users int
+	at    time.Time
+}
+
+// tenantHub is the hub of one tenant inside this one; nil for one that has
+// none, unless there is a history to put an event into
+func (h *SSEHub) tenantHub(id string, event bool) *SSEHub {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if own := h.tenants[id]; own != nil {
-		return own
+	h.began = h.began || event
+	held := h.tenants.byID[id]
+	if held == nil {
+		if !event || h.kept == nil {
+			return nil
+		}
+		held = h.makeTenantHub(id)
 	}
-	h.began = true
+	held.at = time.Now()
+	return held.hub
+}
+
+// makeTenantHub is called with h.mu held
+func (h *SSEHub) makeTenantHub(id string) *tenantHubHeld {
 	own := NewSSEHub()
 	own.of = id
+	held := &tenantHubHeld{hub: own, at: time.Now()}
 	if h.kept != nil {
 		own.kept = &hubHistory{opts: h.kept.opts, epoch: newEpoch(), streams: map[chan struct{}]struct{}{}}
 	}
 	if h.shut {
 		own.shut = true
 		close(own.closedChan())
-		return own
+		return held
 	}
-	if h.tenants == nil {
-		h.tenants = map[string]*SSEHub{}
+	if h.tenants.byID == nil {
+		h.tenants.byID, h.tenants.room = map[string]*tenantHubHeld{}, tenantIdleLeast
 	}
-	h.tenants[id] = own
-	return own
+	if len(h.tenants.byID) >= h.tenants.room {
+		for id, held := range h.tenants.byID {
+			// past the time its events are kept for, and past the time a
+			// browser that dropped takes to come back
+			if held.users == 0 && time.Since(held.at) > h.kept.opts.For+time.Minute {
+				delete(h.tenants.byID, id)
+			}
+		}
+		h.tenants.room = idleRoom(len(h.tenants.byID))
+	}
+	h.tenants.byID[id] = held
+	return held
+}
+
+// enterTenant is the hub a stream is of, held until the function is called
+func (h *SSEHub) enterTenant(id string) (*SSEHub, func()) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.began = true
+	held := h.tenants.byID[id]
+	if held == nil {
+		held = h.makeTenantHub(id)
+	}
+	held.users++
+	return held.hub, func() {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		held.at = time.Now()
+		if held.users--; held.users == 0 && h.kept == nil && h.tenants.byID[id] == held {
+			delete(h.tenants.byID, id)
+		}
+	}
 }
 
 // PublishIn is Publish to the clients of the tenant of ctx, and with
@@ -371,11 +455,15 @@ func (h *SSEHub) PublishIn(ctx context.Context, event string, data any) error {
 		h.Publish(event, data)
 		return nil
 	}
-	if _, err := json.Marshal(data); err != nil {
+	// a wrong name or a payload that will not encode is an error with nobody
+	// there as well
+	if _, err := sseFrame(event, data); err != nil {
 		return err
 	}
 	if t := tenant.From(ctx); t != nil {
-		h.in(t.ID).Publish(event, data)
+		if own := h.tenantHub(t.ID, true); own != nil {
+			own.Publish(event, data)
+		}
 		return nil
 	}
 	if !tenant.IsAcross(ctx) {
@@ -393,7 +481,10 @@ func (h *SSEHub) SubscribersIn(ctx context.Context) (int, error) {
 		return h.Subscribers(), nil
 	}
 	if t := tenant.From(ctx); t != nil {
-		return h.in(t.ID).Subscribers(), nil
+		if own := h.tenantHub(t.ID, false); own != nil {
+			return own.Subscribers(), nil
+		}
+		return 0, nil
 	}
 	if !tenant.IsAcross(ctx) {
 		return 0, tenant.ErrNone
@@ -408,22 +499,24 @@ func (h *SSEHub) SubscribersIn(ctx context.Context) (int, error) {
 func (h *SSEHub) everyHub() []*SSEHub {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	all := make([]*SSEHub, 0, len(h.tenants))
-	for _, own := range h.tenants {
-		all = append(all, own)
+	all := make([]*SSEHub, 0, len(h.tenants.byID))
+	for _, held := range h.tenants.byID {
+		all = append(all, held.hub)
 	}
 	return all
 }
 
-// forTenant is the hub a stream is served from; false when it was answered
-func (h *SSEHub) forTenant(w http.ResponseWriter, r *http.Request) (*SSEHub, bool) {
+// forTenant is the hub a stream is served from, and what to call when it is
+// over, nil for nothing; false when it was answered
+func (h *SSEHub) forTenant(w http.ResponseWriter, r *http.Request) (*SSEHub, func(), bool) {
 	if h.of != "" || !tenant.On() {
-		return h, true
+		return h, nil, true
 	}
 	t := tenant.From(r.Context())
 	if t == nil {
 		http.Error(w, "the stream is for no tenant", http.StatusMisdirectedRequest)
-		return nil, false
+		return nil, nil, false
 	}
-	return h.in(t.ID), true
+	own, leave := h.enterTenant(t.ID)
+	return own, leave, true
 }

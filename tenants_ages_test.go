@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +13,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/LuigiDavideMicca/borgo/internal/tenant"
 )
 
 // A tab open since before a tenant was removed, or its domain moved, hears
@@ -199,5 +203,74 @@ func TestForgottenTenantsAreABoundedList(t *testing.T) {
 	}
 	if !staleTenant(old) {
 		t.Error("forgotten, and then taken for new")
+	}
+}
+
+// A hub and a relay made for a tenant with nobody connected are let go of:
+// what is kept grows with who is there, not with who was ever spoken to.
+func TestATenantsHubAndRelayAreLetGoOf(t *testing.T) {
+	withShops(t)
+	relay := newWSRelay(wsRelayOptions{dev: true})
+	prev := processRelay.Swap(relay)
+	defer processRelay.Store(prev)
+	many := func(from int, do func(ctx context.Context)) {
+		for i := range 1000 {
+			do(tenant.With(context.Background(), &tenant.T{ID: fmt.Sprintf("t%d", from+i)}))
+		}
+	}
+	plain, kept := NewSSEHub(), NewSSEHub()
+	defer plain.Close()
+	defer kept.Close()
+	kept.Keep(KeepOptions{Events: 8, For: time.Minute})
+	many(0, func(ctx context.Context) {
+		if err := errors.Join(plain.PublishIn(ctx, "x", 1), plain.ForgetIn(ctx), kept.ForgetIn(ctx), kept.PublishIn(ctx, "x", 1), ForgetIn(ctx, "orders")); err != nil {
+			t.Fatal(err)
+		}
+		if n, _ := plain.SubscribersIn(ctx); n != 0 {
+			t.Fatal(n)
+		}
+	})
+	if n := len(plain.everyHub()); n != 0 {
+		t.Errorf("%d hubs with nobody connected", n)
+	}
+	if err := plain.PublishIn(tenant.With(context.Background(), &tenant.T{ID: "a"}), "x\ny", 1); err == nil {
+		t.Error("a wrong name of an event is not said, with nobody there")
+	}
+	// what has a history has it for as long as it says
+	if n := len(kept.everyHub()); n != 1000 {
+		t.Errorf("%d of 1000 histories", n)
+	}
+	kept.mu.Lock()
+	for _, held := range kept.tenants.byID {
+		held.at = held.at.Add(-3 * time.Minute)
+	}
+	kept.mu.Unlock()
+	relay.tenants.mu.Lock()
+	for _, held := range relay.tenants.byID {
+		held.at = held.at.Add(-2 * resumeTokenLife)
+		held.relay.keeper.floor = 0
+		clear(held.relay.keeper.revoked)
+	}
+	relay.tenants.mu.Unlock()
+	many(1000, func(ctx context.Context) {
+		kept.PublishIn(ctx, "x", 1)
+		ForgetIn(ctx, "orders")
+	})
+	if n := len(kept.everyHub()); n > 1100 {
+		t.Errorf("%d histories, 1000 of them over", n)
+	}
+	if n := len(relay.everyRelay()) - 1; n > 1100 {
+		t.Errorf("%d relays, 1000 of them idle", n)
+	}
+	// a stream holds its hub, and takes it along
+	own, leave := plain.enterTenant("a")
+	_, leave2 := plain.enterTenant("a")
+	leave()
+	if plain.tenantHub("a", true) != own {
+		t.Error("let go of with a stream in it")
+	}
+	leave2()
+	if n := len(plain.everyHub()); n != 0 {
+		t.Errorf("%d hubs after the last stream", n)
 	}
 }
