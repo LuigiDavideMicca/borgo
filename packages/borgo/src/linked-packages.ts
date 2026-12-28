@@ -20,7 +20,7 @@ const dependenciesOf = (dir: string): string[] => {
 
 // the folder a name leads to from here, links followed: this one's
 // node_modules, then the ones above it
-function folderOf(name: string, from: string): string | null {
+export function folderOf(name: string, from: string): string | null {
   for (let dir = from; ; dir = dirname(dir)) {
     const at = join(dir, "node_modules", name);
     if (existsSync(at)) {

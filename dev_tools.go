@@ -26,12 +26,13 @@ const devCallerHeader = "X-Borgo-Dev-Caller"
 // devOwnHost: whether the name a request asks for can be this dev session's
 // at all. A page of another site whose name is pointed at this machine is of
 // the session's origin to the browser, and reads what it is answered; such a
-// name is one the public dns serves. So a loopback name, an address, a name
-// with no dot or under .local are the developer's network's, and any other is
-// one the app gives itself: BORGO_ORIGIN, redirects.ts, sites.ts.
+// name is one the public dns serves, or one a machine of the same network
+// answers for, with no dot or under .local. So a loopback name, an address
+// and this machine's own name are the session's, and any other is one the app
+// gives itself: BORGO_ORIGIN, redirects.ts, sites.ts.
 func (f *front) devOwnHost(r *http.Request) bool {
 	host := requestHost(r.Host)
-	if loopbackName(host) || net.ParseIP(host) != nil || strings.HasPrefix(host, "fe80:") || !strings.Contains(host, ".") || strings.HasSuffix(host, ".local") {
+	if loopbackName(host) || net.ParseIP(host) != nil || strings.HasPrefix(host, "fe80:") || ownMachineName(host) {
 		return true
 	}
 	if origin, err := url.Parse(os.Getenv("BORGO_ORIGIN")); err == nil && strings.EqualFold(origin.Hostname(), host) {
@@ -46,6 +47,19 @@ func (f *front) devOwnHost(r *http.Request) bool {
 	}
 	_, known := hosts.exact[host]
 	return known || host == hosts.canonicalHost || hosts.sites.answers(host)
+}
+
+// a variable for the tests
+var machineName = os.Hostname
+
+// ownMachineName: laptop, or laptop.local as a phone on the network asks for it
+func ownMachineName(host string) bool {
+	name, err := machineName()
+	if err != nil || name == "" {
+		return false
+	}
+	short, _, _ := strings.Cut(name, ".")
+	return strings.EqualFold(host, name) || strings.EqualFold(host, short) || strings.EqualFold(host, short+".local")
 }
 
 func devToolPath(cleaned string) bool {

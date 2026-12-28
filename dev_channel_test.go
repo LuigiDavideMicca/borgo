@@ -266,11 +266,11 @@ func TestDevPageAskedWhileTheRenderServiceRestartsComesBack(t *testing.T) {
 	prod := frontWith(t, renderer, frontOptions{trusted: trustAll})
 	renderer.Close()
 	for _, tc := range []struct {
-		name, want string
-		h          http.Handler
-	}{{"dev", "1", dev}, {"production", "", prod}} {
+		name, method, want string
+		h                  http.Handler
+	}{{"dev", "GET", "1", dev}, {"dev, a form", "POST", "", dev}, {"production", "GET", "", prod}} {
 		w := httptest.NewRecorder()
-		tc.h.ServeHTTP(w, httptest.NewRequest("GET", "/tasks/7", nil))
+		tc.h.ServeHTTP(w, httptest.NewRequest(tc.method, "/tasks/7", nil))
 		if w.Code != http.StatusServiceUnavailable || w.Header().Get("Refresh") != tc.want {
 			t.Errorf("%s: %d, Refresh %q, want 503 and %q", tc.name, w.Code, w.Header().Get("Refresh"), tc.want)
 		}
@@ -387,6 +387,9 @@ func TestDevChannelSkipsABrowserThatStoppedReading(t *testing.T) {
 // hot reload.
 func TestDevChannelIsNotForANameThatIsNotTheApps(t *testing.T) {
 	t.Setenv("BORGO_ORIGIN", "https://shop.example.com")
+	was := machineName
+	machineName = func() (string, error) { return "Laptop", nil }
+	defer func() { machineName = was }()
 	var seen http.Header
 	renderer := fakeRenderer(t, &seen)
 	defer renderer.Close()
@@ -411,7 +414,7 @@ func TestDevChannelIsNotForANameThatIsNotTheApps(t *testing.T) {
 			t.Errorf("%s: called a stranger's", host)
 		}
 	}
-	for _, host := range []string{"rebound.evil.test:3000", "evil.com", "127.0.0.1.evil.com", "localhost.evil.com:3000", "shop.example.com.evil.com", "local.evil.com"} {
+	for _, host := range []string{"rebound.evil.test:3000", "evil.com", "127.0.0.1.evil.com", "localhost.evil.com:3000", "shop.example.com.evil.com", "local.evil.com", "printer:3000", "x.local", "laptop.evil.local", "com."} {
 		if code, _ := ask("/__borgo/dev", host); code != 403 {
 			t.Errorf("%s: the stream answered %d", host, code)
 		}

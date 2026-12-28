@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { checkGeneratedTypes, type DoctorEnv } from "../src/doctor";
+import { folderOf } from "../src/linked-packages";
 import { filesOfTsc, missingGeneratedTypes, tsconfigWith } from "../src/packages-types";
 import { upgrade } from "../src/upgrade";
 
@@ -25,6 +26,30 @@ describe("which of the generated types a tsconfig leaves out", () => {
     expect(missingGeneratedTypes(`{ "files": [], "references": [{ "path": "./app" }] }`, BOTH)).toBeNull();
     expect(missingGeneratedTypes(`{ nope`, BOTH)).toBeNull();
   });
+});
+
+// bun resolves a package by installing it where there is no node_modules, and
+// not in its test runner: asked in a process of its own, as doctor's is
+test.skipIf(folderOf("typescript", tmpdir()) !== null)("an app with no TypeScript installed is told by its text: none is fetched", async () => {
+  const alone = mkdtempSync(join(tmpdir(), "borgo-no-tsc-"));
+  const asked: string[] = [];
+  const registry = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: (req) => (asked.push(new URL(req.url).pathname), new Response("{}", { status: 404 })) });
+  try {
+    writeFileSync(join(alone, "tsconfig.json"), `{ "include": ["**/*"] }`);
+    writeFileSync(join(alone, "ask.ts"), `import { filesOfTsc } from ${JSON.stringify(join(import.meta.dir, "../src/packages-types.ts"))};\nconsole.log(filesOfTsc(${JSON.stringify(alone)}));\n`);
+    const ran = Bun.spawn({ cmd: [process.execPath, "ask.ts"], cwd: alone, env: { ...process.env, BUN_CONFIG_REGISTRY: registry.url.href, BUN_INSTALL_CACHE_DIR: join(alone, "cache") }, stdout: "pipe", stderr: "pipe" });
+    expect((await new Response(ran.stdout).text()).trim()).toBe("null");
+    expect(asked).toEqual([]);
+  } finally {
+    registry.stop(true);
+    rmSync(alone, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  }
+}, 60_000);
+
+test("a second include in another spelling is what tsc reads: the text is not written, though the files are read", () => {
+  const text = `{ "include": ["a.ts"], "\\u0069nclude": [".borgo/*"] }`;
+  expect(missingGeneratedTypes(text, BOTH)).toEqual([]);
+  expect(tsconfigWith(tmpdir(), text, [BOTH[1]!], [BOTH[1]!])).toBeNull();
 });
 
 describe("against the tsc of the app", () => {

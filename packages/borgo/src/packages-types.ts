@@ -6,6 +6,7 @@ import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import { folderOf } from "./linked-packages";
 
 export const PACKAGE_TYPES_INCLUDE = ".borgo/packages/**/*.d.ts";
 
@@ -63,15 +64,17 @@ export const PAGE_TYPES = ".borgo/page-routes.d.ts";
 // the config's own were this. null: no tsc here, or no config it takes
 export function filesOfTsc(root: string, include?: readonly string[]): Set<string> | null {
   const home = resolve(root);
-  let tsc: string;
-  try {
-    tsc = join(dirname(Bun.resolveSync("typescript/package.json", home)), "bin", "tsc");
-  } catch {
-    return null;
-  }
+  // looked for as a folder and not resolved: with no node_modules anywhere bun
+  // resolves by installing, and what only asks a question would run a package
+  // it has just taken from the registry
+  const typescript = folderOf("typescript", home);
+  const tsc = typescript === null ? "" : join(typescript, "bin", "tsc");
+  if (!existsSync(tsc)) return null;
+  // for all the configs together: a workspace refers to many
+  const until = Date.now() + 20_000;
   const show = (config: string): { files?: unknown; references?: unknown } | null => {
     // away from the app: bun reads the tsconfig.json of the folder it starts in
-    const ran = Bun.spawnSync({ cmd: [process.execPath, tsc, "-p", config, "--showConfig"], cwd: dirname(tsc), stdout: "pipe", stderr: "ignore", stdin: "ignore", timeout: 20_000 });
+    const ran = Bun.spawnSync({ cmd: [process.execPath, tsc, "-p", config, "--showConfig"], cwd: dirname(tsc), stdout: "pipe", stderr: "ignore", stdin: "ignore", timeout: Math.max(1, until - Date.now()) });
     try {
       return ran.exitCode === 0 ? (JSON.parse(ran.stdout.toString()) as { files?: unknown; references?: unknown }) : null;
     } catch {
@@ -94,7 +97,7 @@ export function filesOfTsc(root: string, include?: readonly string[]): Set<strin
     return true;
   };
   const config = join(home, "tsconfig.json");
-  if (!include) return visit(config) ? found : null;
+  if (!include) return visit(config) && Date.now() < until ? found : null;
   // a config of our own that extends the app's, in a folder of our own: the
   // app's file is not written to ask what writing it would do
   const aside = mkdtempSync(join(tmpdir(), "borgo-tsconfig-"));
@@ -102,7 +105,7 @@ export function filesOfTsc(root: string, include?: readonly string[]): Set<strin
     const at = join(aside, "tsconfig.json");
     const from = (pattern: string) => (/^(?:\$\{configDir\}|\/|[A-Za-z]:)/.test(pattern) ? pattern.replace("${configDir}", home.replaceAll("\\", "/")) : `${home.replaceAll("\\", "/")}/${pattern.replace(/^\.\//, "")}`);
     writeFileSync(at, JSON.stringify({ extends: config.replaceAll("\\", "/"), include: include.map(from) }));
-    return visit(config, at) ? found : null;
+    return visit(config, at) && Date.now() < until ? found : null;
   } finally {
     rmSync(aside, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
