@@ -18,7 +18,7 @@ function Hooked({ children }) {
 const raw = (html, tag = "div") => h(tag, { dangerouslySetInnerHTML: { __html: html } });
 const kid = (name) => h("section", { key: name, className: "part-" + name }, h("p", null, "text of " + name), h(ClickCard, { name }), h(IdBox, { name: "id-" + name }));
 // (not what React leaves hidden beside the page: a piece of a part that failed)
-const counters = () => "counters: " + [...document.querySelectorAll("i[data-v]")].map((e) => e.getAttribute("data-v") + "=" + e.textContent).sort().join(" ");
+const counters = () => "counters: " + [...document.querySelectorAll("i[data-v]:not([hidden] *)")].map((e) => e.getAttribute("data-v") + "=" + e.textContent).sort().join(" ");
 const texts = () => "texts: " + [...document.querySelectorAll("main p")].map((e) => e.firstChild?.data).join(" | ");
 const every = (names, more = async () => {}) => async (tools) => {
   for (const name of names) await tools.click(".card-" + name);

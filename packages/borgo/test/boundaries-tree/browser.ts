@@ -104,6 +104,8 @@ if (w.__MODE === "react") {
   hydrateRoot(document.getElementById("root")!, scenario.Layout ? h(scenario.Layout, null, inBoundary) : inBoundary);
 } else boot(table, undefined, makeRouteBoundary, told);
 await settle(200);
+// (and until nothing more is heard: what stands in a Suspense is hydrated in a task of its own, later on a busy machine)
+for (let heard = -1; heard !== T.log.length; await settle(100)) heard = T.log.length;
 const mounted = T.log.length;
 L("-- hydrated, the server's nodes are kept: " + before.every((el) => el.isConnected));
 const hydrated = shot();
