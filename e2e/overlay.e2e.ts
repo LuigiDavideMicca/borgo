@@ -160,7 +160,9 @@ test.describe("under borgo dev's own policy", () => {
 
     // the attacks, on the running server. No secret; the old header; through a proxy
     const token = await page.evaluate(() => JSON.parse(document.getElementById("borgo-error")!.textContent!).token as string);
-    expect(token).toMatch(/^[0-9a-f]{32}$/);
+    // the session's token, made from the secret and not the secret
+    expect(token).toMatch(/^[0-9a-f]{64}$/);
+    expect(token).not.toBe(file.secret);
     for (const headers of [{}, { "X-Borgo-Dev": "1" }, { "X-Borgo-Dev": file.secret, "X-Forwarded-For": "203.0.113.9" }, { "X-Borgo-Dev": file.secret, "X-Real-IP": "203.0.113.9" }] as Record<string, string>[]) {
       const refused = await fetch(errors, { headers });
       expect(refused.status, JSON.stringify(headers)).toBe(403);
