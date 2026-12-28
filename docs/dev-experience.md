@@ -102,7 +102,7 @@ Tailwind owns the stylesheet it compiles: it scans your pages and islands for cl
 
 borgo drives Tailwind through its PostCSS plugin rather than its CLI, and the reason is worth knowing if you are wiring this by hand: the CLI is a process spawned per rebuild, while the plugin stays in the one borgo already runs — a warm rebuild goes from roughly 300 ms to under 20. It also drops the CLI's native file-watcher dependency, whose install script Bun blocks by default. An app still on `@tailwindcss/cli` keeps working: borgo falls back to it when the plugin is not installed.
 
-One honest edge of staying in-process: within a single long-lived `borgo dev` session, a utility class you *delete* keeps its rule in the stylesheet until you restart. The rule is inert — nothing references the class — and `borgo build` is always a fresh process, so production output is exact.
+A utility class leaves with its last use, since 2.0: the stylesheet of a rebuild is compiled by a new process that has never seen the class, and a page that is open takes the new stylesheet with the edit, in place - a class you add and one you delete alike. In 1.x an open page kept the old stylesheet until it was loaded again.
 
 ## The error overlay
 

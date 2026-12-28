@@ -27,13 +27,14 @@ export type DevSession = {
   stop: () => void;
 };
 
-export async function startDev(fixture: string, env: Record<string, string> = {}): Promise<DevSession> {
+export async function startDev(fixture: string, env: Record<string, string> = {}, prepare: (dir: string) => void = () => {}): Promise<DevSession> {
   // under examples/tasks, as the other fixtures are run: its node_modules is the nearest
   const dir = mkdtempSync(join(repo, "examples", "tasks", `borgo-${fixture}-`));
   cpSync(join(repo, "e2e", "fixtures", fixture), dir, { recursive: true });
   copyFileSync(join(repo, "go.sum"), join(dir, "go.sum"));
   const tidy = spawnSync("go", ["mod", "tidy"], { cwd: dir, encoding: "utf8", timeout: 120_000 });
   if (tidy.status !== 0) throw new Error(`go mod tidy failed:\n${tidy.stdout}\n${tidy.stderr}`);
+  prepare(dir);
   const [port, apiPort, renderPort] = [await freePort(), await freePort(), await freePort()];
   const base = `http://127.0.0.1:${port}`;
   let said = "";
@@ -59,14 +60,14 @@ export async function startDev(fixture: string, env: Record<string, string> = {}
       }
     }
   };
-  const deadline = Date.now() + 180_000;
+  const deadline = Date.now() + 120_000;
   for (;;) {
     try {
       if ((await fetch(base + "/", { signal: AbortSignal.timeout(2_000) })).ok) break;
     } catch {}
     if (Date.now() > deadline) {
       stop();
-      throw new Error(`borgo dev never answered on ${fixture}:\n${said.slice(-3000)}`);
+      throw new Error(`borgo dev never answered on ${fixture}:\n${said.slice(0, 3000)}\n...\n${said.slice(-1000)}`);
     }
     await new Promise((r) => setTimeout(r, 250));
   }
