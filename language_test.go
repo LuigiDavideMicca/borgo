@@ -198,6 +198,7 @@ func TestTheInternalListenerBelievesTheRenderServiceOnly(t *testing.T) {
 	if got != "it" {
 		t.Errorf("a loader's api call: %q, want the page's language", got)
 	}
+	req.Header.Set(internalKeyHeader, testInternalKey) // taken off as it was read
 	req.Header.Set(languageHeader, "it\r\nx")
 	h.ServeHTTP(httptest.NewRecorder(), req)
 	if got != "" {
