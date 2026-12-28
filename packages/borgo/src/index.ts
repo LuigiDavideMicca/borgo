@@ -116,6 +116,12 @@ export type { Env, EnvSchema, EnvSpec, EnvType } from "./env";
 // filled in by the generated .borgo/api-types.d.ts through declaration merging
 export interface ApiRoutes {}
 
+// the actions api/ declares with borgo.NewAction (false) and
+// borgo.NewActionOn (true: it is on one thing, whose id a question names),
+// filled in by the generated .borgo/api-types.d.ts, for can(), denied() and
+// requires() of borgo-framework/permissions
+export interface Permissions {}
+
 // every page's address pattern, "/blog/[slug]" -> true: filled in by the
 // generated .borgo/page-routes.d.ts through declaration merging, for href()
 export interface PageRoutes {}

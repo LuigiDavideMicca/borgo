@@ -276,7 +276,8 @@ func Middleware(h http.Handler) http.Handler {
 // 500 too; once bytes are committed the panic is only logged.
 func recoverMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		rw := &recoverWriter{ResponseWriter: w, req: r}
+		r, asked := watchPermissions(r)
+		rw := &recoverWriter{ResponseWriter: w, req: r, asked: asked}
 		// watched for one question: was it read before the connection is taken
 		if hasBody(r) {
 			rw.body = r.Body
@@ -384,6 +385,9 @@ type recoverWriter struct {
 	// the request's body when it has one, and whether it was read to its end
 	body      io.ReadCloser
 	bodyEnded bool
+	// set once the app's permission check was asked for this request; nil in
+	// an app that has none (permissions.go)
+	asked *permissionMark
 }
 
 // commit runs the Set-Cookie/Cache-Control guard as the headers reach the
@@ -396,6 +400,9 @@ func (w *recoverWriter) commit() {
 		return
 	}
 	privateIfCookies(w.Header())
+	if w.taken == nil {
+		w.asked.settle(w.req, w.Header())
+	}
 }
 
 func (w *recoverWriter) WriteHeader(status int) {
@@ -1306,6 +1313,12 @@ func CheckEnv() error {
 	if _, err := loginAttemptCount(); err != nil {
 		return err
 	}
+	if _, err := permissionEnv(); err != nil {
+		return err
+	}
+	if err := attributesRefusal(); err != nil {
+		return err
+	}
 	if _, err := connCapFromEnv(wsSockets.name, defaultMaxSockets); err != nil {
 		return err
 	}
@@ -1561,7 +1574,7 @@ func apiOnlyHandler(security *securityConfig, maxBody int64, app *appMiddleware,
 func internalHandler(key string, app *appMiddleware, api http.Handler, pokes http.Handler) http.Handler {
 	// the dev channel's pokes are borgo's own, like the exports: behind the
 	// key, ahead of the app's middleware, and nothing in production
-	inner := withDevPokes(pokes, withSessionOnce(withExports(withholdFromCrossSite(withAppMiddleware(app, api)))))
+	inner := withDevPokes(pokes, withSessionOnce(withPermissions(withExports(withholdFromCrossSite(withAppMiddleware(app, api))))))
 	// behind the key the caller is the render service, on this machine: the
 	// id it passes on is the one the front gave the page's request
 	// and the trace it passes on is the page request's, with the hop to it as

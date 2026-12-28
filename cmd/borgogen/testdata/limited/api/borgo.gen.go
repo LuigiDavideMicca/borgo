@@ -6,6 +6,7 @@ import "github.com/LuigiDavideMicca/borgo"
 func init() {
 	borgo.UsesSessions("api/api.go:31: borgo.GetSession")
 	borgo.ExpectMounted("github.com/LuigiDavideMicca/borgo")
+	borgo.ExpectAttributes("POST /api/contact limit=5/1m", "POST /api/export/{kind} by=bySession limit=3/1h30m store=limits", "POST /api/paid cross-site limit=100/1s")
 	borgo.Handle("GET /api/free", free)
 	borgo.Handle("POST /api/contact", borgo.Limit(5, 60000000000 /* 1m0s */, nil)(contact))
 	borgo.Handle("POST /api/export/{kind}", borgo.LimitWith(borgo.LimitOptions{Most: 3, Per: 5400000000000 /* 1h30m0s */, Key: bySession, Store: limits, Name: "POST.api.export.kind"})(export))

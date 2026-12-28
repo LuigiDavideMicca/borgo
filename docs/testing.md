@@ -41,6 +41,7 @@ func TestCreateAnswersWhatWasMade(t *testing.T) {
 | `Do(t, handler, r)` | Runs the handler inside the chain `borgo.Serve` puts around every route, so a panic answers 500 and the cookie-and-cache guard runs, and returns what was written. |
 | `.Status(t, want)` | Fails the test when the status is another, and prints the body, which is usually where the reason is. |
 | `.JSON(t, &v)` | Decodes the body into `v`. |
+| `Allowed(t, session, action, id)`, `Denied(…)` | Since 2.0: asks the app's [permission](permissions.md#testing-who-may-do-what), with a `nil` session for nobody. |
 | `.Cookie(name)` | The cookie of that name the handler set, or `nil`. |
 | `.Invalidated(t, tags...)` | New in 2.0. Fails the test unless the handler invalidated exactly these tags with `borgo.InvalidateTags`; with none given, unless it invalidated none. See [mutations](mutations.md#testing). |
 

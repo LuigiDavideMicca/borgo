@@ -89,6 +89,9 @@ type routeRecord struct {
 	Errors map[string]string `json:"errors,omitempty"`
 	// the limit= of its //borgo:route; left out of a route that declares none
 	Limit *limitRecord `json:"limit,omitempty"`
+	// the action its permit= asks about, by name; left out of a route that
+	// declares none
+	Permit string `json:"permit,omitempty"`
 	// what the analysis could not follow in this route, one sentence each;
 	// left out of a route read whole
 	Notes []string `json:"notes,omitempty"`
@@ -302,7 +305,7 @@ func (fw *factWalker) call(pkg *packages.Package, decls map[*types.Func]*ast.Fun
 	info := pkg.TypesInfo
 	if name, _ := borgoFunc(info, call); name != "" {
 		switch name {
-		case "GetSession":
+		case "GetSession", "Can", "Decide":
 			fw.f.readsSession = true
 		case "Paging":
 			// borgo.Paging(r, usual, most) reads the two itself

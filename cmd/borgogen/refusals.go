@@ -96,11 +96,14 @@ const (
 )
 
 // frameworkRefusals adds what borgo's own code answers for this route: the
-// statuses of BindError, Authed's 401, a limit's 429. A note comes back for
+// statuses of BindError, Authed's 401, permit='s 401 and 403, a limit's 429. A note comes back for
 // what could not be said
-func (sw *statusWalker) frameworkRefusals(pkg *packages.Package, loader *helperLoader, authed, multipart bool, limit *routeLimit) (notes []string) {
-	if authed {
+func (sw *statusWalker) frameworkRefusals(pkg *packages.Package, loader *helperLoader, authed, permit, multipart bool, limit *routeLimit) (notes []string) {
+	if authed || permit {
 		sw.refused(401).shape(errorShape)
+	}
+	if permit {
+		sw.refused(403).shape(errorShape)
 	}
 	if limit != nil {
 		sw.refused(429).shape(errorShape)
