@@ -335,6 +335,13 @@ for (const [env, via] of [["production", "engine"], ["development", "engine"], [
       }
       // (a healthy page: every client component of it is drawn, and none is said to be left)
       expect([...borgo.said, ...borgo.mount].filter((line) => line.includes("the browser moved nodes")), "no client component is left").toEqual([]);
+      // (what stands in a Suspense that came late is hydrated when React comes to it, up to 300 ms after another: its
+      // first effect is one of the page's first, whenever it is heard)
+      if (/^(stream-|lost-swapped)/.test(one.id))
+        for (const seen of [react, borgo]) {
+          seen.mount.push(...seen.log.filter((line) => line.startsWith("id ")));
+          seen.log = seen.log.filter((line) => !line.startsWith("id "));
+        }
       expect(borgo.log, "what was logged after the page was hydrated").toEqual(react.log);
       if (one.id === "error-uncaught") {
         expect(borgo.log.at(-1)).toBe('end [] the notice: <main role="alert" data-borgo-error=""><h1>This page stopped working</h1><p>Something on it failed while it was being shown. What you had typed elsewhere is untouched.</p><button type="button">Reload the page</button></main>, alone in #root: true');
