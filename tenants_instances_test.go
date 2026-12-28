@@ -70,7 +70,17 @@ func TestTenantInstanceProcess(t *testing.T) {
 	relay := newWSRelay(wsRelayOptions{dev: true})
 	processRelay.Store(relay)
 	hub := NewSSEHub()
-	front, _ := tenantFront(t, frontOptions{isr: pages})
+	// the app's middleware takes a while now and then, so that a change comes
+	// often between a request's tenant and its page
+	slow := &appMiddleware{wrap: func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if rand.IntN(3) == 0 {
+				time.Sleep(time.Duration(rand.IntN(15)) * time.Millisecond)
+			}
+			next.ServeHTTP(w, r)
+		})
+	}}
+	front, _ := tenantFront(t, frontOptions{isr: pages, app: slow})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/-/deliver":

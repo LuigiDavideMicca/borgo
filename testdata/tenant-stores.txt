@@ -6,6 +6,8 @@
 #   NAME  shared   why it is everybody's
 #   NAME  setting  registered at boot by the app or read from the build
 #   NAME  request  lives as long as one request, or is keyed by one
+#
+# A reason that ends in ", on windows" is of a file of that system alone.
 
 # pages
 isr.inflight            tenant  by cache key, which holds the scope
@@ -287,7 +289,7 @@ migrate:listedPostgres            setting written once in the source
 migrate:plainTypes                setting written once in the source
 migrate:reservedNames             setting written once in the source
 migrate:sqlWords                  setting written once in the source
-procGetConsoleOutputCP            setting written once in the source
+procGetConsoleOutputCP            setting written once in the source, on windows
 remoteBlocked                     setting written once in the source
 saml:digestMethods                setting written once in the source
 saml:encryptionMethods            setting written once in the source

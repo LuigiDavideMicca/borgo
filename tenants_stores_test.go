@@ -7,6 +7,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"testing"
@@ -73,6 +74,7 @@ func decidedStores(t *testing.T, found map[string]string, list string) {
 		t.Fatal(err)
 	}
 	decided := map[string]bool{}
+	elsewhere := map[string]bool{}
 	for i, line := range strings.Split(strings.ReplaceAll(string(raw), "\r\n", "\n"), "\n") {
 		if line = strings.TrimSpace(line); line == "" || strings.HasPrefix(line, "#") {
 			continue
@@ -86,6 +88,10 @@ func decidedStores(t *testing.T, found map[string]string, list string) {
 			t.Errorf("tenant-stores.txt:%d: %s twice", i+1, name)
 		}
 		decided[name] = true
+		// a file of one system alone is read on that system
+		if _, system, on := strings.Cut(why, ", on "); on && system != runtime.GOOS {
+			elsewhere[name] = true
+		}
 	}
 	var missing []string
 	for name, what := range found {
@@ -98,7 +104,7 @@ func decidedStores(t *testing.T, found map[string]string, list string) {
 		t.Errorf("%d kept between requests, and testdata/tenant-stores.txt does not say how one tenant's is kept from another's:\n%s", len(missing), strings.Join(missing, "\n"))
 	}
 	for name := range decided {
-		if _, ok := found[name]; !ok {
+		if _, ok := found[name]; !ok && !elsewhere[name] {
 			t.Errorf("testdata/tenant-stores.txt speaks of %s, which is not there", name)
 		}
 	}
