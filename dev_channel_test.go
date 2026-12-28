@@ -198,6 +198,13 @@ func TestDevChannelCarriesThePokesToEveryBrowser(t *testing.T) {
 	if got := a.next(2 * time.Second); got != `data: {"chunks":{},"files":[],"stamp":9,"type":"js"}` {
 		t.Fatalf("empty js: got %q", got)
 	}
+	// what the build moved is passed on, its fields and no others
+	if code := devPoke(t, internal.URL, testInternalKey, "/__borgo/dev/js", `{"stamp":10,"graph":{"frames":"/assets/f.js?h=1","entry":"e","css":"c","id":"b","since":"a","other":1}}`); code != 204 {
+		t.Fatalf("js poke with a graph answered %d", code)
+	}
+	if got := a.next(2 * time.Second); got != `data: {"chunks":{},"files":[],"graph":{"frames":"/assets/f.js?h=1","moved":[],"id":"b","since":"a","entry":"e","css":"c"},"stamp":10,"type":"js"}` {
+		t.Fatalf("js with a graph: got %q", got)
+	}
 	// and when every browser goes, nothing of them stays
 	for _, p := range []*devPeer{a, b, c, d} {
 		p.close()
@@ -271,6 +278,10 @@ func TestDevChannelPokesNeedTheKeyAndAShape(t *testing.T) {
 		{"/__borgo/dev/js", `{"files":[],"chunks":{"p":"https://evil.test/x.js"},"stamp":5}`, 400},
 		{"/__borgo/dev/js", `{"files":[],"chunks":{"p":"//evil.test/x.js"},"stamp":5}`, 400},
 		{"/__borgo/dev/js", `{"files":[],"chunks":{"p":"/assets/p-abc.js"},"stamp":5}`, 204},
+		{"/__borgo/dev/js", `{"files":[],"chunks":{},"stamp":5,"graph":{"frames":"https://evil.test/x.js"}}`, 400},
+		{"/__borgo/dev/js", `{"files":[],"chunks":{},"stamp":5,"graph":{"frames":"//evil.test/x.js"}}`, 400},
+		{"/__borgo/dev/js", `{"files":[],"chunks":{},"stamp":5,"graph":{"frames":"/assets/dev-frames.js?h=1"}}`, 204},
+		{"/__borgo/dev/js", `{"files":[],"chunks":{},"stamp":5,"graph":{"frames":""}}`, 204},
 	} {
 		if code := devPoke(t, internal.URL, testInternalKey, tc.path, tc.body); code != tc.want {
 			t.Errorf("%s %q: %d, want %d", tc.path, tc.body[:min(len(tc.body), 40)], code, tc.want)

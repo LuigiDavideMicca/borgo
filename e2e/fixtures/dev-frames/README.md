@@ -1,0 +1,1 @@
+An app for `e2e/dev-frames.e2e.ts`: a layout, an island, a component the layout alone uses and one it shares with a page, a 404 page. The spec copies it, runs `borgo dev` on the copy and edits its files with a page open.

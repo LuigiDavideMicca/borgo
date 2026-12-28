@@ -57,9 +57,16 @@ if (import.meta.main) {
           }
           // every browser waits on the go front's channel: the poke below,
           // and the next boot that builds, tell it, and the overlay reloads
-          return new Response(overlayHtml(error, { kind: "build", route: `${req.method} ${url.pathname}${url.search}` }, undefined, "", devCaller(req, switches.render)), {
+          // under a policy of its own: the go front's takes no inline script,
+          // and the page would neither copy its text nor see the next build
+          const nonce = crypto.randomUUID().replaceAll("-", "");
+          return new Response(overlayHtml(error, { kind: "build", route: `${req.method} ${url.pathname}${url.search}`, nonce }, undefined, "", devCaller(req, switches.render)), {
             status: 500,
-            headers: { "Content-Type": "text/html; charset=utf-8", "x-borgo-fallback": "1" },
+            headers: {
+              "Content-Type": "text/html; charset=utf-8",
+              "Content-Security-Policy": `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
+              "x-borgo-fallback": "1",
+            },
           });
         },
       });

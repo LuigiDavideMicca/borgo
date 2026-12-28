@@ -64,6 +64,7 @@ import { readBoundaryIndex } from "./boundaries-build";
 import { answerThemePost } from "./theme-server";
 import { overlayHtml } from "./overlay";
 import { devCaller, devToken } from "./dev-errors";
+import type { DevGraph } from "./dev-graph";
 import { answerForDoor, decidePage, leftOpen, resolvePageMiddleware } from "./page-middleware";
 import { NOT_FOUND_HEADER, canonicalPath, compileRoutes, interceptFor, interceptedRoute, makeRouteBoundary, slotFailureOf, routeGuards, safeDecode, slotProps, trimTrailingSlashes, splitLayoutData, type Head, type Route, type RouteParamValues } from "./router";
 import {
@@ -445,6 +446,7 @@ export async function serve({
   const refusal = envRefusal(bootEnv);
   if (refusal) throw new Error(`borgo: ${refusal}`);
   let chunkMap: Record<string, string> = {};
+  let graph: DevGraph | undefined;
   // every name the last build recorded: a production build names its outputs
   // after their content, and a tree missing any of them is rebuilt rather
   // than served as a document naming a file that is not there
@@ -460,7 +462,7 @@ export async function serve({
     // serve() is exported: an app importing it never passes through the cli's
     // framing, and reported a raw trace with borgo's own comments quoted in it
     try {
-      ({ chunkMap, names: assetNames } = await buildAssets(dev, dev ? envRead : undefined));
+      ({ chunkMap, graph, names: assetNames } = await buildAssets(dev, dev ? envRead : undefined));
     } catch (error) {
       reportBuildFailure(error);
       throw error;
@@ -726,9 +728,16 @@ export async function serve({
   const fontHead = fontHeadHtml(readBuildFonts());
   // one shell per site: its feeds and its analytics script in the head, which
   // the shell's own scripts' nonce reaches like every other
+  // under borgo dev, beside the mark: which build the page is of, so that it
+  // knows what the next one changed. The document around the page is part of it
+  if (graph) {
+    const around = [source, fontHead, pwaHead ?? "", packaged.headHtml, ...siteEntries.map((entry) => feedHeadBy.get(entry?.id ?? "")!.shell + analyticsTag(entry?.analytics, escapeHtml))];
+    graph = { ...graph, entry: new Bun.CryptoHasher("sha256").update(JSON.stringify([graph.entry, ...around])).digest("hex").slice(0, 16) };
+  }
+  const buildMark = graph ? `;window.__BORGO_BUILD__=${JSON.stringify({ ...graph, moved: [] }).replaceAll("<", "\\u003c")}` : "";
   const shellOf = (entry: SiteEntry | null, devMark = "1") => {
     const withFonts = withFontHead(source, fontHead + (pwaHead ?? "") + feedHeadBy.get(entry?.id ?? "")!.shell + analyticsTag(entry?.analytics, escapeHtml) + packaged.headHtml);
-    return { withFonts, shell: prepareShell(withFonts ?? source, dev, assetNames, switches.assetOrigin, devMark) };
+    return { withFonts, shell: prepareShell(withFonts ?? source, dev, assetNames, switches.assetOrigin, devMark + buildMark) };
   };
   const first = shellOf(siteEntries[0] ?? null);
   if (first.withFonts === null) {
@@ -1514,7 +1523,7 @@ export async function serve({
       method: "POST",
       headers: { ...apiDefaults, "Content-Type": "application/json" },
       redirect: "manual",
-      body: JSON.stringify({ files: changed, chunks: chunkMap, stamp: bootStamp }),
+      body: JSON.stringify({ files: changed, chunks: chunkMap, stamp: bootStamp, ...(graph ? { graph } : {}) }),
       signal: AbortSignal.timeout(2_000),
     }).catch((error) => console.error(`  the go front was not told about this build: ${error instanceof Error ? error.message : error}`));
   }

@@ -35,6 +35,18 @@ type devJS struct {
 	Files  []string          `json:"files"`
 	Chunks map[string]string `json:"chunks"`
 	Stamp  int64             `json:"stamp"`
+	// what the build moved, said by the render service to the page
+	// (dev-graph.ts): passed on, but for the address the page imports
+	Graph *devGraph `json:"graph,omitempty"`
+}
+
+type devGraph struct {
+	Frames string   `json:"frames"`
+	Moved  []string `json:"moved"`
+	ID     string   `json:"id"`
+	Since  string   `json:"since"`
+	Entry  string   `json:"entry"`
+	CSS    string   `json:"css"`
 }
 
 const (
@@ -176,7 +188,18 @@ func (d *devChannel) pokes() http.Handler {
 					return
 				}
 			}
-			frame = devFrame(map[string]any{"type": "js", "files": poke.Files, "chunks": poke.Chunks, "stamp": poke.Stamp})
+			msg := map[string]any{"type": "js", "files": poke.Files, "chunks": poke.Chunks, "stamp": poke.Stamp}
+			if poke.Graph != nil {
+				if poke.Graph.Frames != "" && !strings.HasPrefix(poke.Graph.Frames, "/assets/") {
+					http.Error(w, "js poke: the frames are not under /assets/", http.StatusBadRequest)
+					return
+				}
+				if poke.Graph.Moved == nil {
+					poke.Graph.Moved = []string{}
+				}
+				msg["graph"] = poke.Graph
+			}
+			frame = devFrame(msg)
 		}
 		d.publish(kind, frame)
 		w.WriteHeader(http.StatusNoContent)

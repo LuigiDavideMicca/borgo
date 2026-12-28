@@ -61,7 +61,7 @@ const put = (hash: Hash, ...parts: (string | Buffer | null)[]) => {
 };
 
 // the names a statement takes from a module, "*" for a namespace or a default
-function importedNames(js: string, from: string): string[] {
+export function importedNames(js: string, from: string): string[] {
   const names: string[] = [];
   const quoted = from.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
   for (const m of js.matchAll(new RegExp(`\\b(?:import|export)\\b([^;"']*?)\\bfrom\\s*["']${quoted}["']`, "g"))) {

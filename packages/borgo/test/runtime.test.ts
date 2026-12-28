@@ -108,6 +108,22 @@ describe("devUpdatePlan", () => {
     expect(devUpdatePlan(["pages/index.tsx", "pages/_layout.tsx"], "index.tsx")).toBe("reload");
   });
 
+  test("a build whose frames can be taken again replaces a layout and a slot in place", () => {
+    const plan = (files: string[], page: string, entries = false) => devUpdatePlan(files, page, entries, true);
+    expect(plan(["pages/_layout.tsx"], "index.tsx")).toBe("apply");
+    expect(plan(["pages/blog/_layout.tsx"], "index.tsx")).toBe("apply");
+    expect(plan(["pages/dashboard/(@activity)/index.tsx"], "dashboard/index.tsx")).toBe("apply");
+    // the error pages are no part of another page, and _500 of none
+    expect(plan(["pages/_404.tsx"], "index.tsx")).toBe("skip");
+    expect(plan(["pages/_404.tsx"], "_404.tsx")).toBe("apply");
+    expect(plan(["pages/_500.tsx"], "index.tsx")).toBe("skip");
+    expect(plan(["pages/_500.tsx", "pages/index.tsx"], "index.tsx")).toBe("apply");
+    // and what was a reload for another reason still is
+    expect(plan(["index.html"], "index.tsx")).toBe("reload");
+    expect(plan(["__borgo_unknown__", "pages/_layout.tsx"], "index.tsx")).toBe("reload");
+    expect(plan(["pages/_layout.tsx"], "index.tsx", true)).toBe("reload");
+  });
+
   test("a page named like a layout is a page, not a layout", () => {
     // the same trap build.ts fell into: _layout must be a whole basename
     expect(devUpdatePlan(["pages/post_layout.tsx"], "post_layout.tsx")).toBe("apply");

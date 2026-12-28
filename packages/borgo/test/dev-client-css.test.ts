@@ -26,7 +26,7 @@ test("a style edit reloads the app's stylesheets and leaves another origin's alo
   };
   const font = "https://fonts.example/css2?family=Inter:wght@400;700&display=swap";
   document.head.innerHTML = `<link rel="stylesheet" href="/assets/style.css?v=2"><link rel="stylesheet" href="${font.replaceAll("&", "&amp;")}">`;
-  attachDevChannel({ routes: [], entries: false, current: () => null, seq: () => 0, fetchProps: null as never, show: () => {} });
+  attachDevChannel({ routes: [], entries: false, current: () => null, seq: () => 0, fetchProps: null as never, show: () => {}, shown: null as never, reframe: () => false });
   channel.onmessage({ data: JSON.stringify({ type: "css" }) });
   const [own, other] = [...document.querySelectorAll("link")].map((l) => l.href);
   expect(own).toMatch(/^https:\/\/app\.test\/assets\/style\.css\?v=2&t=\d+$/);
