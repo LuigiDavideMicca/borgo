@@ -245,6 +245,25 @@ test("islands: the entry is asked for before the page is touched, told of each e
   expect(got).toEqual([["load component false"], true, [], [["entry", false], ["i false", false], ["goes", false], ["look", true]], [], [["goes", true], ["look", false]]]);
 });
 
+test("islands, by the entry a build writes: each works where it stands, in a child shown later and in a late part, once, and goes with its page", async ({ page }) => {
+  await start(page);
+  const got = await run<unknown[]>(page, `
+    self.log = []; const seen = [];
+    const island = (label) => ["h", "div", { "data-borgo-island": "Clock", "data-borgo-props": JSON.stringify({ label }) }, ["h", "button", { id: label }, label + " 0"]];
+    const press = async (id) => { document.getElementById(id).click(); await settle(here); };
+    const a = byLine({ islands: "i.js", files: { ...files, "i.js": "/file/islands.js" } });
+    await a.feed(first());
+    await a.feed(["n", T, ["f", island("a"), ["c", ${TOGGLE}, null, {}, [[1, ["children"], 0, island("b")]]], ["w", 1, "wait"]]]);
+    await settle(here); await press("a");
+    await a.feed(["w", T, 1, island("c")]); await a.feed(["z", T, 3]); await a.end(); await settle(here);
+    await press("c"); await click(0); await press("b"); await press("b"); await press("a");
+    seen.push(a.said, here().textContent, self.log); self.log = [];
+    const b = byLine({ files }); await b.feed(first()); await b.feed(["n", T, ["f", "next ", island("d")]]); await b.feed(["z", T, 2]); await b.end(); await settle(here); await press("d");
+    seen.push(b.said, here().textContent, self.log, self.said);
+    return seen;`);
+  expect(got).toEqual([[], "a 2hideb 2c 1", ["up a", "up c", "up b"], [], "next d 1", ["down a", "down c", "down b", "up d"], []]);
+});
+
 test("a visitor with no token yet, and a page whose first component file does not come, load the document: nothing was touched", async ({ page }) => {
   await start(page);
   const got = await run<unknown[]>(page, `

@@ -4,7 +4,7 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import * as React from "react";
-import { boundaryEntrySource, boundaryLayers, PageHolder, referenceTable, type BoundaryRecord } from "../../src/boundaries";
+import { boundaryEntrySource, boundaryLayers, islandsShownLater, PageHolder, referenceTable, type BoundaryRecord } from "../../src/boundaries";
 import { navigationAnswer, pageComponents, registerTemplates, Segment } from "../../src/navigation-writer";
 import { recordsLiteral } from "../../src/util";
 import { engine, GEN, RUNTIME, transform } from "../ssr-string/engine";
@@ -29,6 +29,19 @@ const bundled = async (entrypoints: string[], options: object = {}) => {
 };
 // (in one build: one React in the page)
 await bundled([DIR + "entry.tsx", at("./page.ts")], { naming: { entry: "[name].[ext]", chunk: "b-[hash].[ext]" } });
+// (the islands' entry of an app, as the build ends it, with one island: it says when it comes and when it goes)
+writeFileSync(
+  DIR + "islands.tsx",
+  [
+    'import { createElement, useEffect, useState } from "react";',
+    'import { hydrateRoot } from "react-dom/client";',
+    `import { mountIslands } from ${JSON.stringify(at("../../src/islands-runtime.ts"))};`,
+    "const Clock = ({ label }) => { const [n, set] = useState(0); useEffect(() => (self.log.push('up ' + label), () => self.log.push('down ' + label)), []); return <button id={label} onClick={() => set(n + 1)}>{label} {n}</button>; };",
+    "const islands = { Clock };",
+    ...islandsShownLater("hydrateRoot", true),
+  ].join("\n"),
+);
+await bundled([DIR + "islands.tsx"], { naming: "[name].[ext]", splitting: false });
 await bundled([at("../../src/navigation-client.js")], { naming: "nav.[ext]" });
 
 // ---- the cases: as written, and compiled with their templates

@@ -326,9 +326,9 @@ export function serverManifestSource(pages: Record<string, PageBoundaries>, spec
 // (islandsShownLater, below): the statement an app without islands is not sent
 export const ISLANDS_ASK = "if (m.i) try { m.i = self.__bi?.(); } catch {}";
 
-// what boundary-runtime.js holds only for server children that cross as elements: whole lines, between two marks
 // what an entry holds for a navigation by data, and an entry built without BORGO_NAVIGATION nothing of
 export const NAVIGATION = /^[ \t]*\/\/ <navigation>\n[^]*?\/\/ <\/navigation>\n/gm;
+// what boundary-runtime.js holds only for server children that cross as elements: whole lines, between two marks
 export const ELEMENTS = /^[ \t]*\/\/ <elements>\n[^]*?^[ \t]*\/\/ <\/elements>\n/m;
 
 // .borgo/b-<page>.tsx: the entry of one server page. The runtime is written INTO it (it is small, and a module of
