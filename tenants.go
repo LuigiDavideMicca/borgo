@@ -162,11 +162,16 @@ func HandleTenantsByID[Public, Private any](ask func(ctx context.Context, id str
 	byID := tenantAsker(ask)
 	l.byID = byID
 	find := func(ctx context.Context, id string) (*tenant.T, error) {
+		age := tenantAge()
 		t, err := askTenant(ctx, byID, id)
-		if err == nil && t.ID != id {
+		if err != nil {
+			return nil, err
+		}
+		if t.ID != id {
 			return nil, fmt.Errorf("borgo: //borgo:tenant-by-id was asked for the tenant %q and answered %q", id, t.ID)
 		}
-		return t, err
+		t.Age = age
+		return t, nil
 	}
 	tenant.ByID.Store(&find)
 	recordOwner("tenant lookup by id", "HandleTenantsByID", "")

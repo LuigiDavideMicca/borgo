@@ -363,3 +363,46 @@ func TestTenThousandForgottenNamesCloseNobodyElses(t *testing.T) {
 		}
 	}
 }
+
+// A tenant named by its id is as old as the answer that found it: an
+// operator's stream inside it, a job's, opens after a ForgetTenant as before
+// one, and ends with the next.
+func TestATenantFoundByItsIDIsNoOlderThanItsAnswer(t *testing.T) {
+	withShops(t)
+	ForgetTenant("a")
+	ctx, err := InTenant(context.Background(), "a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if staleTenant(tenant.From(ctx)) {
+		t.Error("asked for after ForgetTenant, and older than it")
+	}
+	hub := NewSSEHub()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctx, err := InTenant(r.Context(), "a")
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		hub.ServeHTTP(w, r.WithContext(ctx))
+	}))
+	t.Cleanup(srv.Close)
+	res, err := http.Get(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { res.Body.Close() })
+	over := make(chan struct{})
+	go func() { io.Copy(io.Discard, res.Body); close(over) }()
+	select {
+	case <-over:
+		t.Fatal("the stream ended as soon as it opened")
+	case <-time.After(200 * time.Millisecond):
+	}
+	ForgetTenant("a")
+	select {
+	case <-over:
+	case <-time.After(5 * time.Second):
+		t.Error("the stream outlived its tenant")
+	}
+}
