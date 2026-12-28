@@ -1,0 +1,69 @@
+name: macos
+
+# the macos jobs, outside ci on purpose: GitHub often has no macos runner to
+# give, and cancels the job after fifteen minutes in the queue. That turns the
+# whole run red, and continue-on-error does not cover a job that never
+# started. Here it reddens this workflow alone, and never ci or a pull request
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "53 5 * * 1"
+  # a branch that touches the darwin code: run it by hand on that branch
+  workflow_dispatch:
+
+concurrency:
+  group: macos-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  # borgo dev supervises the api on macOS too, and the watchdog's darwin branch
+  # cannot be reached from the ubuntu job: /proc answers there, kern.proc.pid
+  # only answers here. This is the only place the sysctl reading, the struct
+  # offsets it hardcodes and the zombie cases actually run. A separate job, so
+  # it runs beside the pipeline rather than in front of it, and scoped to the
+  # go tests that need a darwin kernel - everything else already runs on ubuntu
+  # and would only buy flakier runners.
+  go-macos:
+    if: github.event_name != 'schedule'
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version: stable
+
+      - name: build go core
+        run: |
+          go build ./...
+          go vet ./...
+
+      - name: watchdog tests
+        run: go test -race -timeout 20m -count=1 -run '^(TestProcess|TestWaitParentExit|TestKinfo|TestProcStat|TestHelper)' .
+
+      # a mac's disk folds case and gives a path back as it was asked, where
+      # ubuntu's does not fold and windows answers its own spelling: the
+      # guard of a file in public/ is only tested for that here
+      - name: public files on a disk that folds case
+        run: go test -race -count=1 -run '^(TestAGuardedFileIsGuardedUnderEveryNameTheDiskAnswersTo|TestASegmentIsSpelledAsItsDirectoryHoldsIt)$' .
+
+  # the race detector on the whole root package, weekly: ubuntu runs it on
+  # every push, and a race in code the platforms share is found there first
+  race:
+    if: github.event_name != 'push'
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version: stable
+
+      - name: go tests, race detector
+        run: go test -race -timeout 20m -count=1 .
