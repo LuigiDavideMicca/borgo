@@ -80,6 +80,7 @@ func TestTheProcessWideSettersHaveAnOwner(t *testing.T) {
 		add        func()
 	}{
 		{"session check", "CheckSession", func() { CheckSession(func(*http.Request, SessionInfo) bool { return true }) }},
+		{"permission decision", "HandlePermissions", func() { HandlePermissions(thingsDecision, listThings) }},
 		{"fan-out", "FanOut", func() { FanOut(func(string, string, json.RawMessage) error { return nil }) }},
 		{"topic check", "CanSubscribe", func() { CanSubscribe(func(*http.Request, string) bool { return true }) }},
 		{"topic check", "CanPublish", func() { CanPublish(func(*http.Request, string) bool { return true }) }},
@@ -186,6 +187,7 @@ func openSetters(t *testing.T) {
 	t.Helper()
 	openRegistries(t)
 	check, fan, sub, pub, win := sessionCheck.Swap(nil), fanOut.Swap(nil), subscribeCheck.Swap(nil), publishCheck.Swap(nil), coalesceWindow.Swap(nil)
+	permission := permissions.Swap(nil)
 	panicHook.mu.Lock()
 	onPanic := panicHook.f
 	panicHook.f = nil
@@ -202,6 +204,7 @@ func openSetters(t *testing.T) {
 	readiness.mu.Unlock()
 	t.Cleanup(func() {
 		sessionCheck.Store(check)
+		permissions.Store(permission)
 		fanOut.Store(fan)
 		subscribeCheck.Store(sub)
 		publishCheck.Store(pub)

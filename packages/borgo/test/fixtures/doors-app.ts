@@ -64,6 +64,68 @@ ${frame}`;
 ${frame}`;
 }
 
+const SHOWN = `export default function Over({ secret }: { secret?: string }) {
+  return <div role="dialog">{secret}</div>;
+}
+`;
+
+// what stands behind each door, under pages/<area>/ and the layout that closes it
+export function areaFiles(area: string, layout: string): Record<string, string> {
+  const files: Record<string, string> = {};
+  const dir = `pages/${area}`;
+  files[`${dir}/_layout.tsx`] = layout;
+  files[`${dir}/index.tsx`] = `import { ran } from "../../lib/doors";
+export async function loader() {
+  return { secret: ran("${area}.index") };
+}
+export default function Index({ secret }: { secret: string }) {
+  return <h1>{secret}</h1>;
+}
+`;
+  files[`${dir}/[id].tsx`] = `import { defineCard } from "borgo-framework";
+import { ran } from "../../lib/doors";
+export async function loader() {
+  return { secret: ran("${area}.page") };
+}
+export async function action() {
+  return { saved: ran("${area}.action") };
+}
+export const card = defineCard<{ secret: string }>({
+  render: () => <div style={{ width: "100%", height: "100%", backgroundColor: "#3d2f24" }} />,
+  alt: ({ secret }) => secret,
+  origin: "https://doors.test",
+});
+export default function Page({ secret }: { secret: string }) {
+  return <h1>{secret}</h1>;
+}
+`;
+  // a page that asks to be exported: what borgo export does with it is the door
+  files[`${dir}/frozen.tsx`] = `import { ran } from "../../lib/doors";
+export const prerender = true;
+export async function loader() {
+  return { secret: ran("${area}.frozen") };
+}
+export default function Frozen({ secret }: { secret: string }) {
+  return <h1>{secret}</h1>;
+}
+`;
+  files[`${dir}/(@side)/default.tsx`] = `import { ran } from "../../../lib/doors";
+export async function loader() {
+  return { secret: ran("${area}.slot") };
+}
+export default function Side({ secret }: { secret: string }) {
+  return <p>{secret}</p>;
+}
+`;
+  files[`${dir}/(@modal)/default.tsx`] = "export default () => null;\n";
+  files[`${dir}/(@modal)/(..)open/[id].tsx`] = `import { ran } from "../../../../lib/doors";
+export async function loader() {
+  return { secret: ran("${area}.interceptor") };
+}
+${SHOWN}`;
+  return files;
+}
+
 export function appFiles(): Record<string, string> {
   const files: Record<string, string> = {
     "package.json": JSON.stringify({ name: "doors-scratch", private: true }),
@@ -115,10 +177,7 @@ export default function Frame({ children, modal }: LayoutProps<() => {}, "modal"
   );
 }
 `;
-  const shown = `export default function Over({ secret }: { secret?: string }) {
-  return <div role="dialog">{secret}</div>;
-}
-`;
+  const shown = SHOWN;
   // two places outside that open the closed pages over themselves: one with
   // the page's own loader, the other with a loader of the interceptor's
   for (const [dir, origin] of [
@@ -146,59 +205,7 @@ export async function loader() {
 ${shown}`;
     }
   }
-  for (const area of AREAS) {
-    const dir = `pages/${area}`;
-    files[`${dir}/_layout.tsx`] = layoutOf(area);
-    files[`${dir}/index.tsx`] = `import { ran } from "../../lib/doors";
-export async function loader() {
-  return { secret: ran("${area}.index") };
-}
-export default function Index({ secret }: { secret: string }) {
-  return <h1>{secret}</h1>;
-}
-`;
-    files[`${dir}/[id].tsx`] = `import { defineCard } from "borgo-framework";
-import { ran } from "../../lib/doors";
-export async function loader() {
-  return { secret: ran("${area}.page") };
-}
-export async function action() {
-  return { saved: ran("${area}.action") };
-}
-export const card = defineCard<{ secret: string }>({
-  render: () => <div style={{ width: "100%", height: "100%", backgroundColor: "#3d2f24" }} />,
-  alt: ({ secret }) => secret,
-  origin: "https://doors.test",
-});
-export default function Page({ secret }: { secret: string }) {
-  return <h1>{secret}</h1>;
-}
-`;
-    // a page that asks to be exported: what borgo export does with it is the door
-    files[`${dir}/frozen.tsx`] = `import { ran } from "../../lib/doors";
-export const prerender = true;
-export async function loader() {
-  return { secret: ran("${area}.frozen") };
-}
-export default function Frozen({ secret }: { secret: string }) {
-  return <h1>{secret}</h1>;
-}
-`;
-    files[`${dir}/(@side)/default.tsx`] = `import { ran } from "../../../lib/doors";
-export async function loader() {
-  return { secret: ran("${area}.slot") };
-}
-export default function Side({ secret }: { secret: string }) {
-  return <p>{secret}</p>;
-}
-`;
-    files[`${dir}/(@modal)/default.tsx`] = "export default () => null;\n";
-    files[`${dir}/(@modal)/(..)open/[id].tsx`] = `import { ran } from "../../../../lib/doors";
-export async function loader() {
-  return { secret: ran("${area}.interceptor") };
-}
-${shown}`;
-  }
+  for (const area of AREAS) Object.assign(files, areaFiles(area, layoutOf(area)));
   return files;
 }
 

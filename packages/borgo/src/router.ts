@@ -1,4 +1,5 @@
 import { cspOf, type Csp } from "./csp";
+import { isUndecided } from "./undecided";
 import type { Theme } from "./theme";
 import type { Site } from "./sites";
 import type { ComponentType, ReactNode } from "react";
@@ -757,6 +758,12 @@ export async function loadRoute(
         }
         held[name] = plainObject(loaded) ? loaded : {};
       } catch (error) {
+        // a question nobody answered is no corner of a page: the whole of it
+        // is asked for again
+        if (isUndecided(error) && !bare) {
+          dropSlots();
+          throw error;
+        }
         held[name] = { [SLOT_ERROR]: true };
         onSlotError?.(error, slotFolder(name));
       }

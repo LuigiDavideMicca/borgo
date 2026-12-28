@@ -59,6 +59,8 @@ var (
 
 type route struct {
 	pattern string
+	// the words after the path, as the directive has them
+	attrs   []string
 	handler *types.Func
 	// decl carries the body to read bridge types from when the handler is not a
 	// declared function - an inline closure has no *types.Func to look up.
@@ -78,7 +80,9 @@ type route struct {
 	crossSite bool
 	// limit: the limit= of its directive, nil for a route that declares none
 	limit *routeLimit
-	pos   token.Position
+	// permit: the permit= of its directive, nil for a route that declares none
+	permit *routePermit
+	pos    token.Position
 }
 
 type genError struct{ msg string }
@@ -156,7 +160,9 @@ func run(root string) (err error) {
 
 	routes := collectRoutes(pkg)
 	decls := funcDecls(pkg)
-	directives := collectDirectives(pkg, decls, routes)
+	permissions := collectPermissions(pkg, decls)
+	warnUnusedDecision(permissions)
+	directives := collectDirectives(pkg, decls, routes, permissions)
 	warnLooseRouteComments(pkg, decls)
 	warnExcludedRouteFiles(root, pkg)
 	mw := collectMiddleware(pkg)
@@ -268,7 +274,7 @@ func run(root string) (err error) {
 			// the client builds a FormData for this route instead of JSON
 			entry += "; multipart: true"
 		}
-		for _, note := range flow.frameworkRefusals(hpkg, loader, r.authed, gen.multipart, r.limit) {
+		for _, note := range flow.frameworkRefusals(hpkg, loader, r.authed, r.permit != nil, gen.multipart, r.limit) {
 			said.say(note)
 		}
 		for _, note := range said.list {
@@ -285,6 +291,10 @@ func run(root string) (err error) {
 
 		method, path := splitPattern(r.pattern)
 		rf := routeFactsOf(hpkg, hdecls, body, loader)
+		if r.permit != nil {
+			// whether nobody may is the decision's to say
+			rf.readsSession = true
+		}
 		if own := borgoAnswer(r.handler); own != nil {
 			flow.status[own.status] = true
 			for _, q := range own.query {
@@ -315,7 +325,7 @@ func run(root string) (err error) {
 			File: file, Line: line,
 			Response: resp, Request: req, Multipart: gen.multipart,
 			Query: query, Status: status, Session: session, Auth: auth, CrossSite: r.crossSite,
-			Errors: errs, Notes: said.list, Limit: r.limit.record(), Package: unit.owner, Owner: unit.pkg.PkgPath,
+			Errors: errs, Notes: said.list, Limit: r.limit.record(), Permit: r.permit.record(), Package: unit.owner, Owner: unit.pkg.PkgPath,
 		})
 	}
 	pkg, loader = apiPkg, apiLoader
@@ -345,6 +355,7 @@ func run(root string) (err error) {
 		fmt.Fprintf(&out, "    %s: %s;\n", tsString(p), qualifyForModule(entries[p], shadowed))
 	}
 	out.WriteString("  }\n")
+	out.WriteString(permissions.permissionsTS())
 	if len(wsKeys) > 0 {
 		out.WriteString("  interface WsEvents {\n")
 		for _, k := range wsKeys {
@@ -366,7 +377,7 @@ func run(root string) (err error) {
 	if apiPkg.Module != nil {
 		appModule = apiPkg.Module.Path
 	}
-	writeMounting(root, pkg.Name, directives, pkg.Types.Scope(), mw, pkg.Types, exportFns, sessions, appModule, mounted)
+	writeMounting(root, pkg.Name, directives, pkg.Types.Scope(), mw, pkg.Types, exportFns, sessions, appModule, mounted, permissions)
 
 	if mkErr := os.MkdirAll(filepath.Join(root, ".borgo"), 0o755); mkErr != nil {
 		fail("%v", mkErr)
@@ -475,7 +486,7 @@ func splitPattern(p string) (method, path string) {
 
 // collectDirectives finds every //borgo:route directive and validates it
 // against the manually registered patterns.
-func collectDirectives(pkg *packages.Package, decls map[*types.Func]*ast.FuncDecl, manual []route) []route {
+func collectDirectives(pkg *packages.Package, decls map[*types.Func]*ast.FuncDecl, manual []route, permissions permissionDecl) []route {
 	taken := map[string]string{}
 	for _, r := range manual {
 		name := "?"
@@ -514,7 +525,7 @@ func collectDirectives(pkg *packages.Package, decls map[*types.Func]*ast.FuncDec
 			}
 			pos := pkg.Fset.Position(comment.Pos())
 			pattern, attrs := splitDirective(m[1])
-			crossSite, limit := routeAttributes(pkg, pos, pattern, attrs)
+			crossSite, limit, permit := routeAttributes(pkg, permissions, pos, pattern, attrs)
 			if !patternRe.MatchString(pattern) {
 				fail("%s: //borgo:route %q: want \"METHOD /path\" with METHOD one of GET POST PUT PATCH DELETE HEAD OPTIONS", pos, pattern)
 			}
@@ -536,7 +547,7 @@ func collectDirectives(pkg *packages.Package, decls map[*types.Func]*ast.FuncDec
 				fail("%s: pattern %q already registered by %s", pos, pattern, prev)
 			}
 			taken[pattern] = fn.Name() + " (//borgo:route)"
-			out = append(out, route{pattern: pattern, handler: fn, crossSite: crossSite, limit: limit, pos: pos})
+			out = append(out, route{pattern: pattern, attrs: attrs, handler: fn, crossSite: crossSite, limit: limit, permit: permit, pos: pos})
 		}
 	}
 	return out
@@ -1070,13 +1081,13 @@ func exportAdapters(qualifier string, apiPkg *types.Package, scope *types.Scope,
 	return b.String(), imports
 }
 
-func writeMounting(root, pkgName string, directives []route, scope *types.Scope, mw middlewareDecl, apiPkg *types.Package, exportFns []exportFn, sessions string, appModule string, mounted []*mountedPackage) {
+func writeMounting(root, pkgName string, directives []route, scope *types.Scope, mw middlewareDecl, apiPkg *types.Package, exportFns []exportFn, sessions string, appModule string, mounted []*mountedPackage, permissions permissionDecl) {
 	// the file is written for every app whose module is known, one that
 	// registers nothing included: its ExpectMounted is the app saying, once
 	// and first-hand, which module it is and what it mounts. Left out when
 	// the app mounted nothing, the call was anybody's to make - a dependency's
 	// init() made it, naming itself the app
-	if len(directives) == 0 && !mw.present && len(exportFns) == 0 && sessions == "" && len(mounted) == 0 && appModule == "" {
+	if len(directives) == 0 && !mw.present && len(exportFns) == 0 && sessions == "" && len(mounted) == 0 && appModule == "" && permissions.decide == "" {
 		os.Remove(filepath.Join(root, genGoFile))
 		return
 	}
@@ -1156,12 +1167,14 @@ func writeMounting(root, pkgName string, directives []route, scope *types.Scope,
 		}
 		out.WriteString("\t)\n")
 	}
+	out.WriteString(permissions.mounting(qualifier))
+	out.WriteString(guardedRoutes(qualifier, sorted))
 	for _, r := range sorted {
 		handle := "Handle"
 		if r.crossSite {
 			handle = "HandleCrossSite"
 		}
-		fmt.Fprintf(&out, "\t%s.%s(%q, %s)\n", qualifier, handle, r.pattern, r.limit.wrap(qualifier, r.handler.Name()))
+		fmt.Fprintf(&out, "\t%s.%s(%q, %s)\n", qualifier, handle, r.pattern, r.limit.wrap(qualifier, r.permit.wrap(qualifier, r.handler.Name())))
 	}
 	if mw.present {
 		matcher := "nil"
@@ -1181,7 +1194,7 @@ func writeMounting(root, pkgName string, directives []route, scope *types.Scope,
 // the boot (borgo.UsesSessions) and the boot refuses without the key.
 var sessionNames = map[string]bool{
 	"SetSession": true, "GetSession": true, "Authed": true, "Auth": true,
-	"Signup": true, "CheckSession": true,
+	"Signup": true, "CheckSession": true, "SubjectAs": true,
 }
 
 // sessionModules set the session themselves, in their own code

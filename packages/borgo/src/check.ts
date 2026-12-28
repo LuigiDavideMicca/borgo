@@ -18,6 +18,8 @@ import { join } from "node:path";
 import { banner, c, g } from "./colors";
 import { blocks, readLimited, unescapeXml } from "./indexnow";
 import { bridgeNotes } from "./openapi";
+import { appPermissionMistakes, mistakeLine } from "./permission-calls";
+import { staleGuards } from "./route-attributes";
 import { startEnv } from "./util";
 
 export type Severity = "error" | "warning";
@@ -933,6 +935,13 @@ export async function check(argv: readonly string[]): Promise<number> {
     // a site with no name of its own - an origin on this machine - is the one a loopback request gets
     wanted = chosen.map((s) => ({ site: s.id, origin: s.origin, ...(s.host ? { host: s.host } : {}) }));
   }
+  // the app of this folder, before anything of it answers: a guard the
+  // generated file does not mount, and a question whose answer nobody reads
+  const local = [
+    ...staleGuards().map((s) => `${s.file}:${s.line} //borgo:route ${s.route} is not in api/borgo.gen.go: a binary built from it serves the route without that guard. Run borgo build [BORGO_E3140]`),
+    ...(await appPermissionMistakes()).map(mistakeLine),
+  ];
+  for (const line of local) console.error(`  ${c.red(g.err)} ${line}`);
   let target = parsed.url;
   let stop = () => {};
   if (!target) {
@@ -988,7 +997,7 @@ export async function check(argv: readonly string[]): Promise<number> {
     else console.log(`  ${c.red(g.err)} --browser: ${unran.browserNote ?? "the browser checks did not run"}\n`);
     return 2;
   }
-  const failed = errors > 0 || (parsed.strict && warnings > 0);
+  const failed = errors > 0 || local.length > 0 || (parsed.strict && warnings > 0);
   if (quiet) {
     console.log(JSON.stringify(whole, null, 2));
     return failed ? 1 : 0;
@@ -1004,7 +1013,7 @@ export async function check(argv: readonly string[]): Promise<number> {
   // what borgogen could not follow in the api of this folder: said, never counted
   for (const { pattern, note } of bridgeNotes()) console.log(`  ${c.dim("!")} ${"typed bridge".padEnd(14)} ${pattern}  ${c.dim(note)}`);
   const pages = reports.reduce((n, r) => n + r.pages.length, 0);
-  const summary = `${reports.length > 1 ? `${reports.length} sites, ` : ""}${pages} pages, ${errors} errors, ${warnings} warnings${reports.every((r) => r.browser === "ran") ? `, checked at ${parsed.widths.join(", ")}px` : ""}`;
+  const summary = `${reports.length > 1 ? `${reports.length} sites, ` : ""}${pages} pages, ${errors} errors, ${warnings} warnings${local.length ? `, ${local.length} errors in the sources` : ""}${reports.every((r) => r.browser === "ran") ? `, checked at ${parsed.widths.join(", ")}px` : ""}`;
   console.log(`\n  ${failed ? c.red(g.err) : c.sage(g.ok)} ${summary}\n`);
   return failed ? 1 : 0;
 }

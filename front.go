@@ -362,6 +362,9 @@ func requireInternalKey(key string, next http.Handler) http.Handler {
 			http.Error(w, "forbidden", http.StatusForbidden)
 			return
 		}
+		// said, and nobody's to read: a handler that hands its headers on would
+		// hand on the key of this listener
+		r.Header.Del(internalKeyHeader)
 		// believed only past the key: the render service is restating what
 		// the front saw, and nobody without the key gets this far
 		if peer := r.Header.Get(peerHeader); peer != "" {
@@ -490,6 +493,8 @@ type front struct {
 	csrf   bool
 	// serveGuarded behind the app's middleware
 	guarded http.Handler
+	// the app's middleware in front of captureSubject (permissions.go)
+	whoIs http.Handler
 	// the proxies whose X-Forwarded-Proto is believed, for the cache key
 	trusted []*net.IPNet
 	// api/middleware.go, asked whether it stands in front of a page a cdn
@@ -539,7 +544,7 @@ func monitorPath(r *http.Request) string {
 // process read a client's (found by the security matrix of 1.4.1). A mirror
 // deletes the same list at its own door.
 func dropStatedNames(r *http.Request) {
-	for _, name := range [...]string{peerHeader, frontTLSHeader, countryHeader, languageHeader, siteHeader, internalKeyHeader, sessionHeader, localsHeader, sharedRenderHeader, strictRenderHeader, devCallerHeader} {
+	for _, name := range [...]string{peerHeader, frontTLSHeader, countryHeader, languageHeader, siteHeader, internalKeyHeader, sessionHeader, pageHeader, localsHeader, sharedRenderHeader, strictRenderHeader, devCallerHeader} {
 		r.Header.Del(name)
 	}
 }
@@ -718,6 +723,9 @@ func (f *front) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
+	}
+	if !inProcess(cleaned) {
+		r = f.withPermissionPage(r, cleaned)
 	}
 	f.guarded.ServeHTTP(w, r)
 }
@@ -963,6 +971,8 @@ func (f *front) serveGuarded(w http.ResponseWriter, r *http.Request) {
 	if r.Header.Get("Upgrade") != "" {
 		r = r.WithContext(context.WithValue(r.Context(), renderPlaceKey{}, leave))
 	}
+	r, answered := openPage(r)
+	defer answered()
 	f.proxy.ServeHTTP(proxied(w, r), r)
 	traceOf(r).hopDone()
 }
@@ -1085,6 +1095,11 @@ func newFrontHandler(api http.Handler, opts frontOptions, renderer *url.URL, key
 			// the statement, not the mechanism
 			pr.Out.Header.Del(sessionHeader)
 			pr.Out.Header.Del(sharedRenderHeader)
+			// the name of this request, for a question it asks (permissions.go)
+			pr.Out.Header.Del(pageHeader)
+			if name := openPageName(pr.In); name != "" {
+				pr.Out.Header.Set(pageHeader, name)
+			}
 			pr.Out.Header.Set(internalKeyHeader, key)
 			pr.Out.Header.Set(peerHeader, pr.In.RemoteAddr)
 			pr.Out.Header.Del(frontTLSHeader)
@@ -1131,6 +1146,19 @@ func newFrontHandler(api http.Handler, opts frontOptions, renderer *url.URL, key
 		ModifyResponse: func(res *http.Response) error {
 			res.Header.Del(internalKeyHeader)
 			res.Header.Del(sessionHeader)
+			// a page that asked for a permission: said to the page cache,
+			// which reads its own renders, and held to here for this one
+			if _, asked := res.Header[privateRenderHeader]; asked {
+				delete(res.Header, privateRenderHeader)
+				keepPrivate(res.Header)
+				if res.Request != nil {
+					markAsked(res.Request.Context())
+				}
+			}
+			// from here on a question comes too late, unless they are private
+			if res.Request != nil && res.StatusCode != http.StatusSwitchingProtocols {
+				markOf(res.Request.Context()).settle(res.Request, res.Header)
+			}
 			res.Header.Del(localsHeader)
 			res.Header.Del(countryHeader)
 			res.Header.Del(languageHeader)
@@ -1220,6 +1248,10 @@ func newFrontHandler(api http.Handler, opts frontOptions, renderer *url.URL, key
 	// api/middleware.go in front of everything the front does not answer
 	// itself; middleware.go says why each position is where it is
 	f.guarded = withholdFromCrossSite(withAppMiddleware(opts.app, http.HandlerFunc(f.serveGuarded)))
+	if permissions.Load() != nil {
+		// who a new request for a page would be, by the same chain
+		f.whoIs = withholdFromCrossSite(withAppMiddleware(opts.app, captureSubject))
+	}
 	if opts.app != nil && opts.images != nil {
 		if ri, ok := opts.images.(*runtimeImages); ok {
 			f.imageSource = ri.publicSource

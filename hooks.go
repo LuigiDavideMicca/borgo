@@ -113,6 +113,11 @@ func LimitWith(o LimitOptions) func(http.HandlerFunc) http.HandlerFunc {
 	}
 	return func(next http.HandlerFunc) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
+			// borgo asking the middleware again is no request of anybody's
+			if IsReplay(r) {
+				next(w, r)
+				return
+			}
 			k := key(r)
 			if k == "" {
 				next(w, r)

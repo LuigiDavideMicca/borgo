@@ -25,6 +25,10 @@ import (
 //	by=name           with limit: what a request is counted under, a
 //	                  func(*http.Request) string of the api package. The
 //	                  client's address when left out (borgo.ByClient)
+//	permit=Name       the app's decision about this action comes before the
+//	                  handler: borgo.Permit (permissions.go)
+//	on=name           with permit: the wildcard of the path that holds the
+//	                  id of what the action is on
 //	store=name        with limit: where the count is kept, a variable of
 //	                  the api package that is a borgo.LimitStore. This
 //	                  process's memory when left out
@@ -110,13 +114,13 @@ func splitDirective(text string) (pattern string, attrs []string) {
 	return text[:len(text)-len(path)+pathEnd], strings.Fields(path[pathEnd:])
 }
 
-const attributeHelp = "a route takes cross-site, limit=N/duration (limit=5/1m), and with a limit by=<func> and store=<var>"
+const attributeHelp = "a route takes cross-site, limit=N/duration (limit=5/1m), with a limit by=<func> and store=<var>, permit=<Action>, and with it on=<wildcard>"
 
 // routeAttributes reads the attributes of one directive, and fails the run
 // on one it cannot read, with the directive's position
-func routeAttributes(pkg *packages.Package, pos token.Position, pattern string, attrs []string) (crossSite bool, limit *routeLimit) {
+func routeAttributes(pkg *packages.Package, permissions permissionDecl, pos token.Position, pattern string, attrs []string) (crossSite bool, limit *routeLimit, permit *routePermit) {
 	seen := map[string]bool{}
-	var by, store string
+	var by, store, action, on string
 	for _, attr := range attrs {
 		name, value, valued := strings.Cut(attr, "=")
 		if seen[name] {
@@ -132,17 +136,26 @@ func routeAttributes(pkg *packages.Package, pos token.Position, pattern string, 
 			by = value
 		case name == "store" && valued:
 			store = value
-		case name == "cross-site" || name == "limit" || name == "by" || name == "store":
+		case name == "permit" && value != "":
+			action = value
+		case name == "on" && value != "":
+			on = value
+		case name == "cross-site" || name == "limit" || name == "by" || name == "store" || name == "permit" || name == "on":
 			fail("%s: //borgo:route %q: %q is not how %s is written; %s [BORGO_E7002]", pos, pattern, attr, name, attributeHelp)
 		default:
 			fail("%s: //borgo:route %q: unknown attribute %q; %s [BORGO_E7003]", pos, pattern, attr, attributeHelp)
 		}
 	}
+	if action != "" {
+		permit = routePermitOf(permissions, pos, pattern, action, on, crossSite)
+	} else if on != "" {
+		fail("%s: //borgo:route %q: on= says what an action is on, and this route declares no permit=; %s [BORGO_E7010]", pos, pattern, attributeHelp)
+	}
 	if limit == nil {
 		if seen["by"] || seen["store"] {
 			fail("%s: //borgo:route %q: by= and store= say how a limit counts, and this route declares no limit=; %s [BORGO_E7004]", pos, pattern, attributeHelp)
 		}
-		return crossSite, nil
+		return crossSite, nil, permit
 	}
 	if seen["by"] {
 		limit.by = limitKeyFunc(pkg, pos, pattern, by)
@@ -151,7 +164,7 @@ func routeAttributes(pkg *packages.Package, pos token.Position, pattern string, 
 		limit.store = limitStoreVar(pkg, pos, pattern, store)
 		limit.name = limitName(pattern)
 	}
-	return crossSite, limit
+	return crossSite, limit, permit
 }
 
 func parseLimit(pos token.Position, pattern, value string) *routeLimit {

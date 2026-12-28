@@ -596,6 +596,9 @@ func unstorable(status int, h http.Header, html string) string {
 	if errored := h.Get(renderErroredHeader); errored != "" {
 		return "the render errored (" + errored + ") and completed as its fallback"
 	}
+	if h.Get(privateRenderHeader) != "" {
+		return "the page asked for a permission, and the answer is its visitor's alone"
+	}
 	// said by this side, of a document it stopped reading: the visitor's own
 	// render streams it through, the cache does not hold it
 	if limit := h.Get(sharedTooLargeHeader); limit != "" {

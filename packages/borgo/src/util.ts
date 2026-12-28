@@ -5,6 +5,7 @@ import { internalKeyFromEnv, linkFromEnv, type Link } from "./link";
 import { connect, createServer } from "node:net";
 import { makeApiClient, type ApiClient } from "./api";
 import { c, g } from "./colors";
+import { jarAfter } from "./cookie-jar";
 import { writeGoEnv } from "./env-go";
 import { documentStream, gzipStream, pickEncoding } from "./compress";
 import { routeCsp, withCsp } from "./csp";
@@ -14,7 +15,9 @@ import { CSRF_COOKIE } from "./internal";
 import { ASSET_ORIGIN_META } from "./asset-origin";
 import { LANGUAGE_HEADER, localizeHead, type I18nPayload } from "./i18n";
 import { createTranslator, type Translate } from "./messages";
+import { errorStatus, errorText, isUndecided } from "./undecided";
 import { actionNameOf, reportServerError, withCsrf, withI18n, withIslandWatch, withSite, withTheme } from "./internal";
+import { PAGE_HEADER } from "./permission-scope";
 import { SITE_HEADER, type Site } from "./sites";
 import { lookAttributes, themeAttributes, type Theme } from "./theme";
 import { vitalsTag, type VitalsSetting } from "./vitals";
@@ -330,6 +333,15 @@ export function requestApiClient(
   cookie: string | null,
   onSetCookie: ((cookies: string[]) => void) | undefined,
   retries: number,
+  // what the api answered, before anything of it is read
+  answered?: (method: string, res: Response) => void,
+  watched: {
+    // the page the cookies are for
+    page?: URL;
+    // a call is sent; what it returns is told when the call is over, answered
+    // or not
+    sent?: (method: string) => () => void;
+  } = {},
 ): ApiClient {
   const headers: Record<string, string> = cookie ? { ...defaults, cookie } : { ...defaults };
   const set: string[] = [];
@@ -338,12 +350,23 @@ export function requestApiClient(
     headers,
     (cookies) => {
       set.push(...cookies);
-      const fresh = freshCookieHeader(cookie, set);
+      const fresh = freshCookieHeader(cookie, set, watched.page);
       if (fresh) headers.cookie = fresh;
       else delete headers.cookie;
       onSetCookie?.(cookies);
     },
     retries,
+    answered &&
+      (async (url, init) => {
+        const over = watched.sent?.(init.method ?? "GET");
+        try {
+          const res = await fetch(url, init);
+          answered(init.method ?? "GET", res);
+          return res;
+        } finally {
+          over?.();
+        }
+      }),
   );
 }
 
@@ -353,35 +376,21 @@ export function requestApiClient(
 // judges duplicates itself - junk beside a valid session is skipped, two
 // valid ones are no session - so a rebuilt jar must neither pick a winner
 // nor drop a pair go would have accepted (found by the verifier of phase 5)
-export function freshCookieHeader(cookieHeader: string | null, setCookies: string[]): string {
-  const nameOf = (part: string) => {
-    const eq = part.indexOf("=");
-    return (eq === -1 ? part : part.slice(0, eq)).trim();
-  };
-  let parts = (cookieHeader ?? "")
-    .split(";")
-    .map((p) => p.trim())
-    .filter(Boolean);
-  for (const sc of setCookies) {
-    const pair = sc.split(";")[0]!;
-    const eq = pair.indexOf("=");
-    if (eq === -1) continue;
-    const name = pair.slice(0, eq).trim();
-    const at = parts.findIndex((p) => nameOf(p) === name);
-    const fresh = cookieExpired(sc) ? [] : [`${name}=${pair.slice(eq + 1).trim()}`];
-    const rest = parts.filter((p) => nameOf(p) !== name);
-    parts = at === -1 ? [...rest, ...fresh] : [...rest.slice(0, at), ...fresh, ...rest.slice(at)];
-  }
-  return parts.join("; ");
+//
+// A cookie that would not come back to this page - another path's, another
+// host's - is in no call either (cookie-jar.ts).
+export function freshCookieHeader(cookieHeader: string | null, setCookies: string[], page: URL = SOME_PAGE): string {
+  return jarAfter(cookieHeader, setCookies, page);
 }
+const SOME_PAGE = new URL("https://localhost/");
 
-// a set-cookie that deletes: Max-Age zero or less (go writes 0 for any
-// non-positive MaxAge), or, with no Max-Age, an Expires in the past
-function cookieExpired(setCookie: string): boolean {
-  const maxAge = /;\s*max-age=(-?\d+)/i.exec(setCookie);
-  if (maxAge) return Number(maxAge[1]) <= 0;
-  const expires = /;\s*expires=([^;]+)/i.exec(setCookie);
-  return expires ? Date.parse(expires[1]!) <= Date.now() : false;
+// the page's address as the browser has it: behind a proxy that serves tls,
+// the front says which scheme
+export function pageAddress(req: Request, render: boolean): URL {
+  const url = new URL(req.url);
+  const scheme = render ? req.headers.get("X-Forwarded-Proto") : null;
+  if (scheme === "https" || scheme === "http") url.protocol = `${scheme}:`;
+  return url;
 }
 
 // presence regardless of value: a check that switches itself off on an
@@ -694,6 +703,9 @@ export function forwardedClient(req: Request, render: boolean): Record<string, s
     COUNTRY_HEADER,
     LANGUAGE_HEADER,
     SITE_HEADER,
+    // and which page the call is part of: a handler that asks for a permission
+    // makes the page private, and go knows whose question it is
+    PAGE_HEADER,
     "X-Forwarded-For",
     "X-Forwarded-Proto",
     "X-Request-Id",
@@ -1767,7 +1779,7 @@ export function carryHeaders(from: Response, json: Response): Response {
 export function freshCookieRequest(req: Request, setCookies: string[]): Request {
   if (!setCookies.length) return req;
   const headers = new Headers(req.headers);
-  const cookie = freshCookieHeader(req.headers.get("cookie"), setCookies);
+  const cookie = freshCookieHeader(req.headers.get("cookie"), setCookies, pageAddress(req, true));
   if (cookie) headers.set("cookie", cookie);
   else headers.delete("cookie");
   return new Request(req.url, { method: req.method, headers });
@@ -1950,6 +1962,8 @@ export type ActionOptions = {
   renderOverlay: (error: unknown, request?: Request) => string;
   // injectable for tests
   onError?: (value: unknown) => void;
+  // the answer is the app's own Response, whose body may still be running
+  onAppResponse?: () => void;
 };
 
 // what bun's request.formData() throws for a body it cannot read as a form:
@@ -2073,6 +2087,7 @@ export async function runAction(
         ...(options.siteFor?.(req) ? { site: options.siteFor(req)! } : {}),
       });
       if (result instanceof Response) {
+        options.onAppResponse?.();
         const location = result.headers.get("Location");
         if (wantsJson && location) {
           return withCookies(carryHeaders(result, actionJson({ redirect: location })), apiCookies);
@@ -2126,12 +2141,13 @@ export async function runAction(
         );
       }
       if (!wantsJson && !apiCookies.length) throw error;
-      onError(error);
+      // one nobody decided is in the log already, with its reason
+      if (!isUndecided(error)) onError(error);
       if (!wantsJson) {
         if (dev) {
           return withCookies(
             new Response(renderOverlay(error, req), {
-              status: 500,
+              status: errorStatus(error),
               headers: { "Content-Type": "text/html; charset=utf-8" },
             }),
             apiCookies,
@@ -2139,10 +2155,10 @@ export async function runAction(
         }
         if (serverError) {
           try {
-            return await renderPage(req, serverError, {}, 500, undefined, apiCookies);
+            return await renderPage(req, serverError, {}, errorStatus(error), undefined, apiCookies);
           } catch {}
         }
-        return withCookies(new Response("internal server error", { status: 500 }), apiCookies);
+        return withCookies(new Response(errorText(error), { status: errorStatus(error) }), apiCookies);
       }
       // the enhanced flow gets the same document as the native one, with the
       // same cookies, not a silent reload
@@ -2150,17 +2166,17 @@ export async function runAction(
       if (dev) {
         return errorDocument(
           new Response(renderOverlay(error, req), {
-            status: 500,
+            status: errorStatus(error),
             headers: { "Content-Type": "text/html; charset=utf-8" },
           }),
         );
       }
       if (serverError) {
         try {
-          return errorDocument(await renderPage(req, serverError, {}, 500));
+          return errorDocument(await renderPage(req, serverError, {}, errorStatus(error)));
         } catch {}
       }
-      return errorDocument(new Response("internal server error", { status: 500 }));
+      return errorDocument(new Response(errorText(error), { status: errorStatus(error) }));
     }
   }
   if (wantsJson && target) {

@@ -144,6 +144,9 @@ func TestAMountingThatCannotBeReadStopsTheRun(t *testing.T) {
 		{"mountmigrationsrows", "BORGO_E9075", []string{"package pkg", "0001_notes.sql:2:", "reads or writes no row", "Go"}},
 		// migrations of the grammar that name a table that is not the package's: refused at the build, as Up would
 		{"mountmigrationsforeign", "BORGO_E9075", []string{"package pkg", "0001_notes.sql:2:", "notes", "pkg_", "[BORGO_E9050]"}},
+		// a decision about the whole app, in somebody else's package
+		{"mountpermit", "BORGO_E7011", []string{"pkg.go:16:", "in a package the app mounts", "the app's own"}},
+		{"mountpermiteach", "BORGO_E7011", []string{"pkg.go:16:", "in a package the app mounts"}},
 		{"mounthostilecommand", "BORGO_E9073", []string{"pkg.go:", `"prune\x1b[2J" is not the name of a command`}},
 		{"mounthostilepattern", "BORGO_E9064", []string{"pkg.go:", `\x1b[2J`, "is not a pattern of m.Handle"}},
 	}

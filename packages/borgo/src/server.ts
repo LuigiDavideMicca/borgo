@@ -1,5 +1,8 @@
 import { BUNDLE_MS_HEADER, DEV_TIMED_ENV } from "./dev-timings";
+import { jarsAfter } from "./cookie-jar";
+import { errorStatus, errorText, isUndecided } from "./undecided";
 import { LINK_API_ORIGIN, claimSocket, frontServesTLS, installLink, keepSocket, keyFingerprint, ownerOnly, renderBanner, secureCookieAttrs } from "./link";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join } from "node:path";
@@ -9,6 +12,7 @@ import { goGuard } from "./export";
 import { createTranslator } from "./messages";
 import { pathToFileURL } from "node:url";
 import { API_RETRIES } from "./api";
+import { PAGE_HEADER, PRIVATE_RENDER_HEADER, permissionScope, permissionSlot, sealPrivate, type PermissionScope } from "./permission-scope";
 import {
   buildAssets,
   buildReasons,
@@ -80,10 +84,12 @@ import {
   resolveSwitches,
   apiHopHeaders,
   internalKeyRejects,
+  INTERNAL_KEY_HEADER,
   SHARED_RENDER_HEADER,
   STRICT_RENDER_HEADER,
   BOOT_HEADER,
   ROUTES_PATH,
+  pageAddress,
   sessionFrom,
   localsFrom,
   countryFrom,
@@ -786,12 +792,65 @@ export async function serve({
   // framing up to 100 MiB (bodyTooLarge in util.ts)
   const maxBody = switches.maxBody;
 
+  // borgo-framework/permissions: which request a question belongs to. Made
+  // with the first request that comes after the app imported it, so an app
+  // that does not is followed by nothing (permission-scope.ts). A front whose
+  // api decides says so on every page, since the app may import it late
+  const permission = permissionSlot();
+  let askers: AsyncLocalStorage<PermissionScope> | null = null;
+  const scopeOf = (req: Request): PermissionScope =>
+    permissionScope({
+      req,
+      api,
+      headers: { ...apiDefaults, ...forwardedClient(req, render) },
+      retries: apiRetries,
+      kept: (Boolean(render) && req.headers.get(SHARED_RENDER_HEADER) === "1") || req.headers.get(STRICT_RENDER_HEADER) === "1",
+      jars: (set) => jarsAfter(req.headers.get("cookie"), set, pageAddress(req, Boolean(render))),
+      warn: (line) => console.error(`  ${c.red(g.err)} ${line}`),
+      ...(dev ? { failed: (error: Error) => reportServerError(error, { request: req }) } : {}),
+    });
+  // a page whose loader was answered by an api route that asked, in an app
+  // that asks in go alone and is followed by nothing here
+  const heardAsked = new WeakSet<Request>();
+  const asOneRequest = (answer: (req: Request) => Promise<Response>) => (req: Request): Promise<Response> => {
+    if (!askers && (permission.used || (render && req.headers.has(PAGE_HEADER)))) {
+      const store = (askers = new AsyncLocalStorage<PermissionScope>());
+      permission.current = () => store.getStore();
+    }
+    return askers ? askers.run(scopeOf(req), answer, req) : answer(req);
+  };
+
   // the browser's cookies go to go, so handlers see the session during ssr
   // and actions; set-cookie headers coming back are forwarded to the browser
-  const apiFor = (req: Request, onSetCookie?: (cookies: string[]) => void) =>
-    requestApiClient(api, { ...apiDefaults, ...forwardedClient(req, render) }, req.headers.get("cookie"), onSetCookie, apiRetries);
+  const apiFor = (req: Request, onSetCookie?: (cookies: string[]) => void) => {
+    const scope = askers?.getStore();
+    const heard = scope
+      ? (cookies: string[]) => {
+          scope.changed(cookies);
+          onSetCookie?.(cookies);
+        }
+      : onSetCookie;
+    const answered = (_method: string, res: Response) => {
+      if (res.headers.has(PRIVATE_RENDER_HEADER)) {
+        scope?.heard();
+        heardAsked.add(req);
+      }
+    };
+    return requestApiClient(api, { ...apiDefaults, ...forwardedClient(req, render) }, req.headers.get("cookie"), heard, apiRetries, answered, {
+      page: pageAddress(req, Boolean(render)),
+      // counted as it leaves and again when it is over: one that was given up
+      // on may have been carried out
+      ...(scope ? { sent: (method: string) => (method === "GET" || method === "HEAD" ? () => {} : scope.sending()) } : {}),
+    });
+  };
 
-  const { runLoader, runGuards } = routeLoaders({
+  // the app's own Response: its body may be a stream that asks as it runs
+  const appResponse = () => askers?.getStore()?.late();
+  const ofTheApp = <T,>(answer: T): T => {
+    if (answer instanceof Response) appResponse();
+    return answer;
+  };
+  const loaders = routeLoaders({
     apiUrl,
     serverError,
     apiFor,
@@ -805,6 +864,9 @@ export async function serve({
     sharedRender: (req) => Boolean(render) && req.headers.get(SHARED_RENDER_HEADER) === "1",
     warn: (line) => console.error(`  ${c.red(g.err)} ${line}`),
   });
+
+  const runLoader: typeof loaders.runLoader = async (...asked) => ofTheApp(await loaders.runLoader(...asked));
+  const runGuards: typeof loaders.runGuards = async (...asked) => ofTheApp(await loaders.runGuards(...asked));
 
   // defaults and env switches are documented on createSecurity; resolveSwitches
   // owns WHEN they are read, before this function could bind anything
@@ -917,6 +979,10 @@ export async function serve({
   ) => {
     // the boundaries of this document, in the order the renderer met them, after the token its markers carry:
     // the n-th is <!--~b<n>.<token>-->, from 1
+    // only such a page has a component that can ask: the import is refused in
+    // what hydrates (BORGO_E4157)
+    const scope = askers?.getStore();
+    if (route.module.hydrate === false) scope?.late();
     const bounded = route.module.hydrate === false ? boundaryPages.get(route.file) : undefined;
     const records: (string | BoundaryRecord | 0)[] = [];
     const said: string[] = [];
@@ -932,11 +998,14 @@ export async function serve({
         // component is sent no script and no entry)
         // (nor is one whose only record is the one that says where the page stands)
         ...(bounded ? { compose: (r: Route, p: Record<string, unknown>) => composeElement(r, p, r.module.hydrate === false), boundaries: () => (records.some((record) => Array.isArray(record) && !isPageHolder(record)) ? { records, entry: bounded.entry, preload: bounded.preload, said } : null) } : {}),
-        ...(failed
+        ...(failed || scope
           ? {
               onError: (error: unknown) => {
+                scope?.broke(error);
+                // that one is in the log already, with its reason
+                if (!isUndecided(error)) (renderOptions.onError ?? console.error)(error);
+                if (!failed) return;
                 failed.errored = true;
-                (renderOptions.onError ?? console.error)(error);
                 reportServerError(error, { request: req });
               },
             }
@@ -1088,6 +1157,7 @@ export async function serve({
     renderPage,
     sendJson,
     renderOverlay: devOverlay,
+    onAppResponse: appResponse,
     build: dev ? undefined : assetNames["client.js"],
   };
   const propsOptions: PropsOptions = { runLoader, sendJson, build: actionOptions.build, i18n: i18nFor };
@@ -1162,7 +1232,7 @@ export async function serve({
         country: countryFrom(req, render),
         site: siteFor(req),
       });
-      if (decision.kind === "respond") return answerForDoor(req, url, decision.response, sendJson);
+      if (decision.kind === "respond") return answerForDoor(req, url, ofTheApp(decision.response), sendJson);
       pathname = decision.pathname;
       if (Object.keys(decision.headers).length > 0) middlewareHeaders.set(req, decision.headers);
     }
@@ -1375,7 +1445,7 @@ export async function serve({
         }),
       );
     },
-    async fetch(req) {
+    fetch: asOneRequest(async (req) => {
       const t0 = performance.now();
       const url = new URL(req.url);
       // render mode: before the path is even looked at. a request without
@@ -1384,6 +1454,9 @@ export async function serve({
       if (render && internalKeyRejects(req, switches.internalKey)) {
         return new Response("forbidden", { status: 403 });
       }
+      // read, and nobody's to see: a loader that hands the headers of its
+      // request on would hand on the key of both halves
+      if (render) req.headers.delete(INTERNAL_KEY_HEADER);
       // the front serves TLS itself and this process could not read that off
       // its own environment (another container): the cookie minted here is
       // Secure from this request on. Past the key, so it is the front's word
@@ -1444,8 +1517,18 @@ export async function serve({
       }
       if (url.pathname === "/healthz") return secure(dropBody(healthz()));
       let response: Response;
+      // what an action wrote before the page it ends in could not be drawn
+      let written: string[] = [];
       try {
         response = await handle(req, url);
+        // a component's question that nobody answered, under a Suspense whose
+        // fallback the renderer put in its place: nothing has left yet
+        const broken = askers?.getStore()?.broken();
+        if (broken && response.status < 500) {
+          written = response.headers.getSetCookie();
+          void response.body?.cancel().catch(() => {});
+          throw broken;
+        }
         // notFound() is a 404 with the mark: an answer of another status
         // passed on from somewhere else, which happens to carry the header,
         // is not one
@@ -1471,22 +1554,25 @@ export async function serve({
         if (req.signal.aborted) {
           response = new Response(null, { status: 499 });
         } else {
-          console.error(error);
-          reportServerError(error, { request: req });
+          if (!isUndecided(error)) {
+            console.error(error);
+            reportServerError(error, { request: req });
+          }
           if (dev) {
             response = new Response(devOverlay(error, req), {
-              status: 500,
+              status: errorStatus(error),
               headers: { "Content-Type": "text/html; charset=utf-8" },
             });
           } else if (serverError) {
             try {
-              response = await renderPage(req, serverError, {}, 500);
+              response = await renderPage(req, serverError, {}, errorStatus(error));
             } catch {
-              response = new Response("internal server error", { status: 500 });
+              response = new Response(errorText(error), { status: errorStatus(error) });
             }
           } else {
-            response = new Response("internal server error", { status: 500 });
+            response = new Response(errorText(error), { status: errorStatus(error) });
           }
+          for (const line of written) response.headers.append("Set-Cookie", line);
         }
       }
       // the mark is this process's own word to itself: whatever still carries
@@ -1504,11 +1590,14 @@ export async function serve({
       // the front reloads the policy table when this changes
       if (render) response.headers.set(BOOT_HEADER, String(bootStamp));
       const overlayNonce = dev ? overlayNonces.get(req) : undefined;
-      if (overlayNonce && security && response.status === 500 && !response.headers.has("Content-Security-Policy")) {
+      if (overlayNonce && security && (response.status === 500 || response.status === 503) && !response.headers.has("Content-Security-Policy")) {
         response.headers.set("Content-Security-Policy", security.cspFor(overlayNonce));
       }
+      // last: nothing after this says a cache may keep it
+      askers?.getStore()?.seal(response);
+      if (heardAsked.has(req)) sealPrivate(response);
       return secure(response);
-    },
+    }),
   })));
   // the name must go on leading here: a render service whose socket somebody
   // else bound over is reachable by nobody, and ends instead of looking healthy

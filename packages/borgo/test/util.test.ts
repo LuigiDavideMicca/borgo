@@ -112,13 +112,13 @@ describe("freshCookieHeader", () => {
     expect(freshCookieHeader("", [`${SESSION}=new`])).toBe("borgo_session=new");
   });
 
-  test("a browser part with no = is a name of its own, kept as sent", () => {
+  test("a browser part with no = is a cookie with no name, kept as sent", () => {
     expect(freshCookieHeader("flag; a=1", ["fla=2"])).toBe("flag; a=1; fla=2");
-    expect(freshCookieHeader("flag; a=1", ["flag=; Max-Age=0"])).toBe("a=1");
+    expect(freshCookieHeader("flag; a=1", ["flag=; Max-Age=0"])).toBe("flag; a=1");
   });
 
-  test("a set-cookie with no = is skipped rather than poisoning the jar", () => {
-    expect(freshCookieHeader("a=1", ["garbage; Path=/"])).toBe("a=1");
+  test("a set-cookie with no = is a cookie with no name, as a browser has it", () => {
+    expect(freshCookieHeader("a=1", ["garbage; Path=/"])).toBe("a=1; garbage");
   });
 
   test("everything cleared leaves an empty header, not a dangling separator", () => {

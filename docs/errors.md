@@ -178,6 +178,10 @@ The front dialled the render service's socket and the process that answered runs
 
 The two variables say a socket was handed over as descriptor 3, and what is there is something else: not open, not a socket, not a stream socket, not of the internet family, or not listening. Nothing is served on it. The `.socket` unit wants one `ListenStream=` naming a tcp port (`ListenStream=443`, or `127.0.0.1:3000` behind a proxy); a unix socket, a datagram socket and `Accept=yes` are not what the front serves on.
 
+## BORGO_E3140
+
+A `//borgo:route` in `api/*.go` declares a guard - `permit=` or `limit=` - that this binary was built without: `api/borgo.gen.go`, which mounts them, is older than the directive. The route would answer everybody, so nothing is served. Run `borgo build` (or `borgo dev`), which writes the file again, not `go build` alone. `borgo check` says the same of the app's folder. The comparison needs the sources beside the process: an image that holds the binary alone is not covered. [Permissions](permissions.md#a-guard-the-build-did-not-write).
+
 ## BORGO_E4001
 
 `client.config.ts` is not what the build can read: a key it does not know, `plugins` that is not a list of Bun plugins, a `define` borgo owns, a `shared` package named twice. The message names the key. [Client entries](client-entries.md).
@@ -305,6 +309,14 @@ A warning of `borgo build` and `borgo dev` with `BORGO_ENGINE=2`, not a failure.
 ## BORGO_E4156
 
 With `BORGO_ENGINE=2`, a client component of a server page — a module that begins with `"use client"`, or a module it imports — imports `Island` from `borgo-framework`. An `<Island>` is a component hydrated alone on a page that is otherwise not hydrated; what a client component draws is hydrated with it already, and the entry of a server page registers no islands for its boundaries, so in the browser the island would fail or be hydrated twice. The build stops and names the file. Inside a client component, import the component and render it directly, without `<Island>`; an `<Island>` stays where a server component draws it. An import written `import * as borgo from "borgo-framework"` is not read for it. [Client navigation](client-navigation.md#use-client-in-a-server-page).
+
+## BORGO_E4157
+
+A module that reaches a browser bundle imports `borgo-framework/permissions`: a page that hydrates calls `can()` in its component, a `"use client"` module or an island imports it, a file of `client/` does. The check belongs to the server, and a browser's user can edit whatever a browser runs. The build names the file. Ask in the page's `guard` or `loader` — both are taken out of the browser's bundle, and the import goes with them — and hand the component the answer; or ask in a server component of a [server page](client-navigation.md#server-pages-borgo_engine2). [Permissions](permissions.md).
+
+## BORGO_E4158
+
+A question to `borgo-framework/permissions` whose answer nobody waits for, or nobody reads: `if (can("x"))`, `const ok = can("x")` and then `if (ok)`, `const isAdmin = () => can("x")` and then `if (!isAdmin())`, `rows.filter((r) => can("x", r.id))`, `await denied("x")` as a statement. `can` answers a promise, and a promise is truthy, so each of these lets everybody through. So does the list `canEach` answers, read as one yes or no, `if (await canEach("x", ids))`, and the one `Promise.all` does. So is a question in an async callback of `forEach`, which waits for nobody: what it throws refuses nothing. Also `requires()` called inside a loader, where it only makes a guard, and a question asked as the module loads, which would be about whichever request came first. The line names the file, the line and the column. Write `await can("x")`, or keep the promise and await it where it is read; for several, `const [a, b] = await Promise.all([...])`; for a list, `const may = await canEach("x", ids)` and filter by it. Said by `borgo build`, `borgo dev` and `borgo check`. [Permissions](permissions.md#a-question-has-to-be-awaited).
 
 ## BORGO_E4201
 
@@ -481,6 +493,18 @@ A `//borgo:route` marked `cross-site` is not a `POST`, the one method another si
 ## BORGO_E7009
 
 A `cross-site` route is guarded by a session, and a route open to other sites is lent none: it would refuse every request. Drop the guard and check the caller in the handler, or drop `cross-site`. [Security](security.md).
+
+## BORGO_E7010
+
+The `permit=` of a `//borgo:route` directive names no action the api package declares, or its `on=` is missing, names no wildcard of the path, or is given to an action that is on nothing in particular. `permit=` takes the Go variable, not the name in quotes: `permit=DeleteTask on=id`. A `cross-site` route takes none: it is lent no session. [Permissions](permissions.md).
+
+## BORGO_E7011
+
+An app has one function that decides, with `//borgo:permit` right above it and the signature `func(ctx context.Context, who borgo.Subject, action borgo.Action, resource string) (bool, error)`. `//borgo:permit-each` marks the same decision for many resources at once, `func(ctx context.Context, who borgo.Subject, action borgo.Action, resources []string) ([]bool, error)`, and wants the first beside it. The run stops when one has another shape, when there are two of one, when the directive is attached to no function, when a mounted package brings one, and when actions are declared that nothing decides about. [Permissions](permissions.md).
+
+## BORGO_E7012
+
+An action is a package-level variable of `api/`, made with a constant name that no other action has: `var DeleteTask = borgo.NewActionOn("tasks.delete")`. One made inside a function, in a map or with a computed name could not be mounted, nor typed in TypeScript. [Permissions](permissions.md).
 
 ## BORGO_E8001
 

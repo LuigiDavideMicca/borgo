@@ -302,6 +302,7 @@ func collectMounted(root string, cfg *packages.Config, api *packages.Package) []
 			}
 			fail("%s: the package %s, mounted under %s, cannot be read: %s", m.pos, m.callee.Pkg().Path(), m.prefix, reason)
 		}
+		refusePackagePermit(p)
 		var decl *ast.FuncDecl
 		for _, file := range p.Syntax {
 			for _, d := range file.Decls {
