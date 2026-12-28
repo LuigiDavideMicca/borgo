@@ -184,7 +184,10 @@ empty, watching the document and no clock. Its own transition is not cut
 short: the parts are in place before the animation begins. One that began
 before the entry ran is waited for until it has moved its parts, which are
 in no list any more; one that ours stands behind is told to skip, since an
-app's animation may never end and React starts ours when it has (R5-2). The
+app's animation may never end and React starts ours when it has (R5-2).
+Firefox moves the parts of one that began before the document had arrived
+about half a second after it began (measured, 28/12: the page has its code
+0.4 s after `DOMContentLoaded` there, 15 ms after in Chromium). The
 names `$RC`, `$RB` and `$RV` are React's own and no promise of React's:
 `test/react-reveal.test.ts` runs the scripts of the react-dom that is
 installed and fails when a name or its shape changes, and a page that finds

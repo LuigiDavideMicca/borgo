@@ -104,6 +104,11 @@ if (w.__MODE === "react") {
   hydrateRoot(document.getElementById("root")!, scenario.Layout ? h(scenario.Layout, null, inBoundary) : inBoundary);
 } else boot(table, undefined, makeRouteBoundary, told);
 await settle(200);
+// (parts that come late in a view transition: Firefox moves those of one that began before the document had arrived half
+// a second after it began, whatever its animation does, and the page is read after that. Two seconds at most, which is
+// less than the animations of those pages last)
+const dead = () => { const el = document.querySelector(".card-shell"); return el && !Object.keys(el).some((key) => key.startsWith("__reactProps")); };
+for (let i = 0; i < 20 && /^vt-late/.test(scenario.id) && dead(); i++) await settle(100);
 // (and until nothing more is heard: what stands in a Suspense is hydrated in a task of its own, later on a busy machine)
 for (let heard = -1; heard !== T.log.length; await settle(100)) heard = T.log.length;
 const mounted = T.log.length;
