@@ -39,7 +39,7 @@ export default defineConfig({
     {
       name: "app",
       dependencies: ["served-app"],
-      testIgnore: /fastrefresh|ssr-string|boundaries-|export|clear-all|isr|borgo-check|i18n-never|i18n-detect|sites|site-template|client-polish|(?:pwa|theme|overlay|routes|i18n-as-needed|packages|authz-doors|server-pages|realtime-resume|mutation|dev-frames|dev-inspector|dev-tailwind|dev-monorepo|dev-moves)\.e2e\.ts$/,
+      testIgnore: /fastrefresh|ssr-string|boundaries-|export|clear-all|isr|borgo-check|i18n-never|i18n-detect|sites|site-template|client-polish|(?:pwa|theme|overlay|routes|i18n-as-needed|packages|authz-doors|server-pages|realtime-resume|mutation|dev-frames|dev-inspector|dev-tailwind|dev-monorepo|dev-moves|dev-life)\.e2e\.ts$/,
       use: { baseURL: appURL },
     },
     // an app of its own, built from e2e/fixtures/i18n-never and served on
@@ -178,7 +178,7 @@ export default defineConfig({
     // tools' bar. Dev servers of their own, on free ports
     {
       name: "dev-tools",
-      testMatch: /dev-(?:frames|inspector|tailwind|monorepo|moves)\.e2e\.ts$/,
+      testMatch: /dev-(?:frames|inspector|tailwind|monorepo|moves|life)\.e2e\.ts$/,
     },
     // the site template of create-borgo, scaffolded, built and started on
     // ports of its own: nothing of the example's server is involved, so it
