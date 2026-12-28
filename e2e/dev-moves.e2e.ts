@@ -29,7 +29,7 @@ test.afterAll(() => dev?.stop());
 type Feature = { take: string; draw: string; hook?: string };
 const FEATURES: Record<string, Feature> = {
   effect: { take: 'import { useEffect } from "react";', hook: 'useEffect(() => { document.documentElement.dataset.WHO = "ran"; }, []);', draw: "" },
-  link: { take: 'import { Link } from "borgo-framework";', draw: '<Link href="/other">link</Link>' },
+  form: { take: 'import { href, navigate } from "borgo-framework";', draw: '<button onClick={() => navigate("/other")}>{typeof href}</button>' },
   fetch: { take: 'import { apiFetch } from "borgo-framework";', draw: "<i>{typeof apiFetch}</i>" },
   island: { take: 'import { Island } from "borgo-framework";', draw: '<Island name="Tick" />' },
   flush: { take: 'import { flushSync } from "react-dom";', draw: "<i>{typeof flushSync}</i>" },
@@ -80,13 +80,15 @@ async function save(at: Record<Who, string[]>, ...who: Who[]) {
 // the open page, and one loaded now, of the same code
 async function same(browser: Browser, open: { page: Page; said: string[] }, at: Record<Who, string[]>, step: string) {
   const wanted = [signature(at, "layout"), signature(at, "nav"), signature(at, "page")];
-  for (const one of wanted) await expect.poll(async () => `${open.said[0]?.slice(0, 300) ?? ""}${await drawn(open.page)}`, { message: step, timeout: 40_000 }).toContain(one);
+  for (const one of wanted) await expect.poll(async () => `${open.said[0]?.slice(0, 300) ?? ""}${(await drawn(open.page)) || (await open.page.locator("body").innerText().catch(() => ""))}`, { message: step, timeout: 40_000 }).toContain(one);
   const fresh = await opened(browser);
   try {
     // an island is awake a moment after its page
     const island = wanted.some((one) => one.includes("island"));
     for (const { page } of [open, fresh]) if (island) await expect(page.getByTestId("tick").first()).toBeVisible();
-    await expect.poll(async () => (await drawn(open.page)) === (await drawn(fresh.page)), { message: step, timeout: 5_000 }).toBe(true);
+    // but for the island's count: the page that was open may have kept it
+    const looks = async (page: Page) => (await drawn(page)).replace(/TICK-0 \d+/g, "TICK-0");
+    await expect(async () => expect(await looks(open.page), step).toBe(await looks(fresh.page))).toPass({ timeout: 5_000 });
     for (const [name, { page, said }] of Object.entries({ open, fresh })) {
       const counts = await page.evaluate(() => ({ reacts: (window as any).__reacts?.size, ran: (window as any).__ran ?? {} }));
       expect(counts.reacts, `${step}: Reacts in the ${name} page`).toBe(1);

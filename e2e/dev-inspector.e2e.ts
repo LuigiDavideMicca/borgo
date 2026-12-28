@@ -176,6 +176,52 @@ const raw = (path: string, headers: Record<string, string>) =>
     req.on("error", reject).end();
   });
 
+test("after an edit drawn in place the open bar goes on, and an error of the page still finds its file", async ({ page }) => {
+  await page.goto(dev.base + "/shop/7");
+  await toggle(page).click();
+  await expect(panel(page)).toContainText("Cached for 60 s");
+  await page.waitForFunction(() => (window as unknown as { __borgoDevConnected?: boolean }).__borgoDevConnected);
+  await page.evaluate(() => ((window as unknown as { __stayed: boolean }).__stayed = true));
+  dev.edit("pages/_layout.tsx", "FOOTER-0", "FOOTER-1");
+  await expect(page.locator("footer")).toHaveText("FOOTER-1", { timeout: 30_000 });
+  dev.edit("pages/shop/[id].tsx", "revalidate = 60", "revalidate = 61");
+  await expect(panel(page)).toContainText("Cached for 61 s", { timeout: 30_000 });
+  expect(await page.evaluate(() => (window as unknown as { __stayed?: boolean }).__stayed), "drawn in place").toBe(true);
+  await page.evaluate(() => void setTimeout(() => { throw new Error("thrown after an edit"); }, 0));
+  await expect(page.locator("#borgo-overlay [data-borgo-open], #borgo-overlay details, #borgo-overlay h1").first()).toBeVisible();
+  await expect(page.locator("#borgo-overlay")).toContainText("copy for an agent");
+});
+
+test("a page of an earlier session is loaded when the next one is up, and is answered again", async ({ page }) => {
+  await page.goto(dev.base + "/shop/7");
+  await toggle(page).click();
+  await expect(panel(page)).toContainText("Cached for");
+  await page.evaluate(() => ((window as unknown as { __old: boolean }).__old = true));
+  await dev.restart();
+  await expect.poll(() => page.evaluate(() => (window as unknown as { __old?: boolean }).__old === true).catch(() => true), { timeout: 30_000 }).toBe(false);
+  await toggle(page).click();
+  await expect(panel(page)).toContainText("Cached for");
+  // once: the word of the new session is not taken twice
+  await page.evaluate(() => ((window as unknown as { __once: boolean }).__once = true));
+  await page.waitForTimeout(2_000);
+  expect(await page.evaluate(() => (window as unknown as { __once?: boolean }).__once)).toBe(true);
+});
+
+test("refused, the bar and the report of an error say so, and the bar goes on once it is answered", async ({ page }) => {
+  await page.goto(dev.base + "/shop/7");
+  await toggle(page).click();
+  await expect(panel(page)).toContainText("Cached for");
+  const refuse = (route: import("@playwright/test").Route) => route.fulfill({ status: 403, contentType: "application/json", body: '{"error":"no"}' });
+  await page.route("**/__borgo/dev/inspect.json*", refuse);
+  await expect(panel(page)).toContainText("borgo dev refused this page");
+  await page.unroute("**/__borgo/dev/inspect.json*", refuse);
+  await expect(panel(page)).toContainText("Cached for");
+  await page.route("**/__borgo/dev/error", refuse);
+  await page.evaluate(() => void setTimeout(() => { throw new Error("of an old page"); }, 0));
+  await expect(page.locator("#borgo-overlay")).toContainText("of an old page");
+  await expect(page.locator("#borgo-overlay")).toContainText("borgo dev refused this page");
+});
+
 test("it answers the developer's page and nobody else", async ({ page, context }) => {
   await page.goto(dev.base + "/shop/42");
   const token = await page.evaluate(() => String((window as unknown as { __BORGO_DEV__: unknown }).__BORGO_DEV__));

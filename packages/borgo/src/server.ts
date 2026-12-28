@@ -63,7 +63,7 @@ import { reactBoundaries, type ReactBoundaries } from "./boundaries-react";
 import { readBoundaryIndex } from "./boundaries-build";
 import { answerThemePost } from "./theme-server";
 import { overlayHtml } from "./overlay";
-import { devCaller, devToken } from "./dev-errors";
+import { devAudience, devCaller, devToken } from "./dev-errors";
 import type { DevGraph } from "./dev-graph";
 import { answerForDoor, decidePage, leftOpen, resolvePageMiddleware } from "./page-middleware";
 import { NOT_FOUND_HEADER, canonicalPath, compileRoutes, interceptFor, interceptedRoute, makeRouteBoundary, slotFailureOf, routeGuards, safeDecode, slotProps, trimTrailingSlashes, splitLayoutData, type Head, type Route, type RouteParamValues } from "./router";
@@ -840,7 +840,7 @@ export async function serve({
   const devOverlay = (error: unknown, request?: Request): string => {
     const nonce = request && security?.needsNonce ? crypto.randomUUID().replaceAll("-", "") : "";
     if (nonce) overlayNonces.set(request!, nonce);
-    return overlayHtml(error, request, undefined, nonce, request !== undefined && devCaller(request, render));
+    return overlayHtml(error, request, undefined, nonce, request !== undefined && devAudience(request, render));
   };
 
   // csrf: one double-submit token, a cookie on rendered pages, echoed in a

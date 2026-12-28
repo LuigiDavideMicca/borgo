@@ -57,7 +57,13 @@ export function reportDevError(kind: "client" | "rejection" | "hydration", value
     headers: { "Content-Type": "application/json", "X-Borgo-Dev": token() },
     body: JSON.stringify({ kind, ...error, route: `GET ${location.pathname}${location.search}` }),
   })
-    .then((res) => (res.ok ? res.json() : null))
+    .then((res) => {
+      if (res.status !== 403) return res.ok ? res.json() : null;
+      // an error with no source to it, and nothing that said why
+      const notice = document.getElementById("borgo-overlay");
+      if (notice && mine === showing) notice.querySelector("pre")?.append("\n\nborgo dev refused this page's report, so the place in the source is not shown. A page of an earlier session is loaded again by itself; if this one stays, reload it.");
+      return null;
+    })
     .then((answer: { html?: string; text?: string } | null) => {
       // a later error has the screen, or the notice was dismissed
       const notice = document.getElementById("borgo-overlay");

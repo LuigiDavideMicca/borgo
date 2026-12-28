@@ -4,6 +4,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 )
 
@@ -17,9 +18,35 @@ var devForwardedNames = [...]string{"Forwarded", "X-Forwarded-For", "X-Forwarded
 // devCallerHeader is what the front says to the render service, in dev, of a
 // request whose caller devToolCaller accepts: the render service shows the
 // whole of an error - the lines of the source, the session's token - to that
-// caller and to nobody else. Deleted from what a client sent, like every
+// caller and to nobody else: "1". "0" is a request for a name that is not the
+// app's (devOwnHost), which is told nothing of an error. Deleted from what a client sent, like every
 // name the two processes state to each other.
 const devCallerHeader = "X-Borgo-Dev-Caller"
+
+// devOwnHost: whether the name a request asks for can be this dev session's
+// at all. A page of another site whose name is pointed at this machine is of
+// the session's origin to the browser, and reads what it is answered; such a
+// name is one the public dns serves. So a loopback name, an address, a name
+// with no dot or under .local are the developer's network's, and any other is
+// one the app gives itself: BORGO_ORIGIN, redirects.ts, sites.ts.
+func (f *front) devOwnHost(r *http.Request) bool {
+	host := requestHost(r.Host)
+	if loopbackName(host) || net.ParseIP(host) != nil || strings.HasPrefix(host, "fe80:") || !strings.Contains(host, ".") || strings.HasSuffix(host, ".local") {
+		return true
+	}
+	if origin, err := url.Parse(os.Getenv("BORGO_ORIGIN")); err == nil && strings.EqualFold(origin.Hostname(), host) {
+		return true
+	}
+	if f.site.rules.sites.answers(host) {
+		return true
+	}
+	hosts := f.hostRules()
+	if hosts == nil {
+		return false
+	}
+	_, known := hosts.exact[host]
+	return known || host == hosts.canonicalHost || hosts.sites.answers(host)
+}
 
 func devToolPath(cleaned string) bool {
 	switch cleaned {

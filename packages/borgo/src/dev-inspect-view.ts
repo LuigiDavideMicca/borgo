@@ -150,10 +150,18 @@ export function inspectorView(root: HTMLElement, token: string, path: string): I
 
   const refresh = async () => {
     let data: Inspected | null = null;
+    let refused = false;
     try {
       const res = await fetch(`${path}?path=${encodeURIComponent(location.pathname + location.search)}`, { headers: { "X-Borgo-Dev": token }, cache: "no-store" });
+      refused = res.status === 403;
       if (res.ok) data = (await res.json()) as Inspected;
     } catch {}
+    if (refused) {
+      // what was drawn is no longer kept up to date, and would look as if it were
+      if (shown !== "refused") root.replaceChildren(el("p", "borgo dev refused this page.", "lead"), el("p", "It is a page of an earlier session, or was not opened at a loopback address. The first is loaded again by itself; if this one stays, reload it.", "soft"));
+      shown = "refused";
+      return;
+    }
     if (!data) {
       if (!shown) root.replaceChildren(el("p", "The render service is not answering. It will be read again in a moment.", "soft"));
       return;

@@ -137,6 +137,19 @@ func TestDevChannelCarriesThePokesToEveryBrowser(t *testing.T) {
 			t.Fatalf("css: got %q", got)
 		}
 	}
+	// a session that begins says it to the pages loaded before it, and a
+	// stamp of the future is not one
+	older := openDevChannel(t, public.URL)
+	defer older.close()
+	older.next(2 * time.Second)
+	devPoke(t, internal.URL, testInternalKey, "/__borgo/dev/reload?since=12345", "")
+	if got := older.next(2 * time.Second); got != `data: {"stamp":12345,"type":"reload"}` {
+		t.Fatalf("since: %q", got)
+	}
+	older.close()
+	for _, p := range []*devPeer{a, b} {
+		p.next(2 * time.Second)
+	}
 	before := time.Now().UnixMilli()
 	if code := devPoke(t, internal.URL, testInternalKey, "/__borgo/dev/reload", ""); code != 204 {
 		t.Fatalf("reload poke answered %d", code)
@@ -345,5 +358,45 @@ func TestDevChannelSkipsABrowserThatStoppedReading(t *testing.T) {
 	}
 	if got := live.next(5 * time.Second); !bytes.Equal([]byte(got), bytes.TrimSpace(frame)) {
 		t.Fatalf("the live browser got %d bytes, want %d", len(got), len(bytes.TrimSpace(frame)))
+	}
+}
+
+// The names a page of the web can be served under and pointed here with are
+// the ones the public dns knows; every other way to reach a dev session - this
+// machine, an address on the network, a name of the app's own - keeps its
+// hot reload.
+func TestDevChannelIsNotForANameThatIsNotTheApps(t *testing.T) {
+	t.Setenv("BORGO_ORIGIN", "https://shop.example.com")
+	var seen http.Header
+	renderer := fakeRenderer(t, &seen)
+	defer renderer.Close()
+	public := httptest.NewServer(frontWith(t, renderer, frontOptions{trusted: trustAll, dev: true, devCh: newDevChannel()}))
+	defer public.Close()
+	ask := func(path, host string) (int, string) {
+		req, _ := http.NewRequest(http.MethodGet, public.URL+path, nil)
+		req.Host = host
+		seen = nil
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		return res.StatusCode, seen.Get(devCallerHeader)
+	}
+	for _, host := range []string{"localhost:3000", "app.localhost", "127.0.0.1:3000", "[::1]:3000", "192.168.1.10:3000", "[fe80::1]:3000", "laptop:3000", "laptop.local", "shop.example.com", "SHOP.example.com."} {
+		if code, _ := ask("/__borgo/dev", host); code != 200 {
+			t.Errorf("%s: the stream answered %d", host, code)
+		}
+		if _, said := ask("/tasks", host); said == "0" {
+			t.Errorf("%s: called a stranger's", host)
+		}
+	}
+	for _, host := range []string{"rebound.evil.test:3000", "evil.com", "127.0.0.1.evil.com", "localhost.evil.com:3000", "shop.example.com.evil.com", "local.evil.com"} {
+		if code, _ := ask("/__borgo/dev", host); code != 403 {
+			t.Errorf("%s: the stream answered %d", host, code)
+		}
+		if _, said := ask("/tasks", host); said != "0" {
+			t.Errorf("%s: passed on as %q", host, said)
+		}
 	}
 }

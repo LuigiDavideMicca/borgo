@@ -24,6 +24,8 @@ export type DevSession = {
   base: string;
   said: () => string;
   edit: (file: string, from: string | RegExp, to: string) => void;
+  // the session ended, and another on the same folder and the same ports
+  restart: () => Promise<void>;
   stop: () => void;
 };
 
@@ -38,19 +40,25 @@ export async function startDev(fixture: string, env: Record<string, string> = {}
   const [port, apiPort, renderPort] = [await freePort(), await freePort(), await freePort()];
   const base = `http://127.0.0.1:${port}`;
   let said = "";
-  const server: ChildProcess = spawn("bun", [join(repo, "packages", "borgo", "src", "cli.ts"), "dev"], {
+  const run = (): ChildProcess => {
+  const child = spawn("bun", [join(repo, "packages", "borgo", "src", "cli.ts"), "dev"], {
     cwd: dir,
     shell: process.platform === "win32",
     stdio: ["ignore", "pipe", "pipe"],
     env: { ...process.env, BORGO_HOST: "127.0.0.1", PORT: String(port), API_PORT: String(apiPort), BORGO_RENDER_PORT: String(renderPort), NO_COLOR: "1", ...env },
   });
-  for (const stream of [server.stdout!, server.stderr!]) stream.on("data", (chunk) => (said += chunk));
+  for (const stream of [child.stdout!, child.stderr!]) stream.on("data", (chunk) => (said += chunk));
+    return child;
+  };
+  let server = run();
+  const end = () => {
+    if (!server.pid) return;
+    if (process.platform === "win32") spawnSync("taskkill", ["/pid", String(server.pid), "/T", "/F"]);
+    else server.kill("SIGINT");
+  };
   // the process first, its files after: a watcher still alive would rebuild what is being removed
   const stop = () => {
-    if (server.pid) {
-      if (process.platform === "win32") spawnSync("taskkill", ["/pid", String(server.pid), "/T", "/F"]);
-      else server.kill("SIGINT");
-    }
+    end();
     for (let attempt = 0; attempt < 10; attempt++) {
       try {
         rmSync(dir, { recursive: true, force: true });
@@ -60,19 +68,28 @@ export async function startDev(fixture: string, env: Record<string, string> = {}
       }
     }
   };
-  const deadline = Date.now() + 120_000;
-  for (;;) {
-    try {
-      if ((await fetch(base + "/", { signal: AbortSignal.timeout(2_000) })).ok) break;
-    } catch {}
-    if (Date.now() > deadline) {
-      stop();
-      throw new Error(`borgo dev never answered on ${fixture}:\n${said.slice(0, 3000)}\n...\n${said.slice(-1000)}`);
+  const answers = async () => {
+    const deadline = Date.now() + 120_000;
+    for (;;) {
+      try {
+        if ((await fetch(base + "/", { signal: AbortSignal.timeout(2_000) })).ok) break;
+      } catch {}
+      if (Date.now() > deadline) {
+        stop();
+        throw new Error(`borgo dev never answered on ${fixture}:\n${said.slice(0, 3000)}\n...\n${said.slice(-1000)}`);
+      }
+      await new Promise((r) => setTimeout(r, 250));
     }
-    await new Promise((r) => setTimeout(r, 250));
-  }
-  // the second of quiet after a start, in which the watcher takes nothing for an edit
-  await new Promise((r) => setTimeout(r, 1_500));
+    // the second of quiet after a start, in which the watcher takes nothing for an edit
+    await new Promise((r) => setTimeout(r, 1_500));
+  };
+  await answers();
+  const restart = async () => {
+    end();
+    await expect.poll(() => fetch(base + "/", { signal: AbortSignal.timeout(1_000) }).then(() => "answers", () => "gone"), { timeout: 20_000 }).toBe("gone");
+    server = run();
+    await answers();
+  };
   const edit = (file: string, from: string | RegExp, to: string) => {
     const path = join(dir, file);
     const before = readFileSync(path, "utf8");
@@ -80,7 +97,7 @@ export async function startDev(fixture: string, env: Record<string, string> = {}
     if (after === before) throw new Error(`${file} does not hold ${from}`);
     writeFileSync(path, after);
   };
-  return { dir, port, base, said: () => said, edit, stop };
+  return { dir, port, base, said: () => said, edit, restart, stop };
 }
 
 // a page whose channel is open, marked: a page load takes the mark away

@@ -160,7 +160,13 @@ func (d *devChannel) pokes() http.Handler {
 		var frame []byte
 		switch kind {
 		case "reload":
-			frame = devFrame(map[string]any{"type": "reload", "stamp": time.Now().UnixMilli()})
+			// since: only the pages loaded before then, for a session that
+			// begins with pages of the one before it still open
+			stamp := time.Now().UnixMilli()
+			if since, err := strconv.ParseInt(r.URL.Query().Get("since"), 10, 64); err == nil && since > 0 && since < stamp {
+				stamp = since
+			}
+			frame = devFrame(map[string]any{"type": "reload", "stamp": stamp})
 		case "css":
 			frame = devFrame(map[string]any{"type": "css"})
 		case "js":

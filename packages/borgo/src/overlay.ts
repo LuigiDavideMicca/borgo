@@ -2,7 +2,7 @@
 // client lays over a page when the browser's side fails: the same markup,
 // made here from a DevError. Dev only - server.ts and serve-entry.ts reach
 // this file behind their `dev` switch, and the client never imports it.
-import { agentText, devToken, recordError, type DevError, type DevErrorKind } from "./dev-errors";
+import { agentText, devToken, recordError, type DevAudience, type DevError, type DevErrorKind } from "./dev-errors";
 import { wireOverlay } from "./client-overlay";
 
 const escapeHtml = (s: string) =>
@@ -98,14 +98,15 @@ const scriptJson = (value: unknown) => JSON.stringify(value).replaceAll("<", "\\
 
 // `request`: what was asked for, when the failure was a request's.
 // `nonce`: the policy's, when the app's own BORGO_CSP asks for one in dev
-// `full`: the caller is the developer (dev-errors.ts, devCaller). Anybody
-// else is told what failed and nothing of the source, and is given no token
+// `full`: the caller is the developer (dev-errors.ts, devAudience). Anybody
+// else is told what failed, with no folder of this machine in it and nothing
+// of the source, and is given no token; a stranger, not even what failed
 export function overlayHtml(
   error: unknown,
   request?: Request | { kind?: DevErrorKind; route?: string; nonce?: string },
   root = process.cwd(),
   requestNonce = "",
-  full = true,
+  full: DevAudience = true,
 ): string {
   let context: { kind: DevErrorKind; route?: string } = { kind: "render" };
   let nonce = requestNonce;
@@ -122,7 +123,9 @@ export function overlayHtml(
   }
   const record = recordError(error, context, root);
   const attr = nonce ? ` nonce="${escapeHtml(nonce)}"` : "";
-  if (!full) {
+  if (full !== true) {
+    const spelled = [root, root.replaceAll("\\", "/")];
+    const what = spelled.reduce((text, folder) => text.replaceAll(folder, "."), record.name === "Error" ? record.message : `${record.name}: ${record.message}`);
     return `<!DOCTYPE html>
 <html lang="en">
   <head>
@@ -133,8 +136,11 @@ export function overlayHtml(
   </head>
   <body>
     <p>⌂ borgo · ${escapeHtml(TITLES[record.kind])}</p>
-    <h1>${escapeHtml(record.name === "Error" ? record.message : `${record.name}: ${record.message}`)}</h1>
-    <p>The place in the source is shown on the machine that runs borgo dev, at a loopback address.</p>
+    ${
+      full === "stranger"
+        ? "<h1>What failed is not said at this address: it is a name this app does not know.</h1>\n    <p>Open the page at localhost, or give the name to the app as BORGO_ORIGIN.</p>"
+        : `<h1>${escapeHtml(what)}</h1>\n    <p>The place in the source is shown on the machine that runs borgo dev, at a loopback address.</p>`
+    }
     <script${attr}>
       new EventSource("/__borgo/dev").onmessage = (e) => {
         const m = JSON.parse(e.data);

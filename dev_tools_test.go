@@ -178,7 +178,11 @@ func TestFrontStatesTheDevCallerItself(t *testing.T) {
 	for _, headers := range strangers {
 		// and each of them writes the header itself, as an attacker would
 		headers[devCallerHeader] = "1"
-		if code, got := ask(dev.URL, "/tasks", headers); got != "" {
+		want := ""
+		if headers["Host"] != "" {
+			want = "0"
+		}
+		if code, got := ask(dev.URL, "/tasks", headers); got != want {
 			t.Errorf("%v: %d, the render service was told %q", headers, code, got)
 		}
 	}

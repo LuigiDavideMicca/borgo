@@ -643,6 +643,8 @@ export async function dev() {
   };
   const notifyFront = (path: string) => poke(renderBase, path);
   const notifyGo = (path: string) => poke(goBase, path);
+  // a page left open by the session before this one has its code and its token
+  const openedAt = Date.now();
 
   // a reload before the api listens lands the browser on a dead backend
   const apiReady = async (proc: Subprocess) => {
@@ -927,7 +929,10 @@ export async function dev() {
         // the build of the pages says what is wrong with images.ts
       }
     }
-    if (await startGo()) await startFront();
+    if (await startGo()) {
+      await startFront();
+      await notifyGo(`reload?since=${openedAt}`);
+    }
     if (outcome !== "failed" && goProc && frontProc) {
       saidReady = true;
       console.log(`  ${c.sage(g.ok)} ${timingLine("ready", performance.now() - sessionStarted, timer.take()).replace(/^ready in (\S+)/, (_, t) => `ready in ${c.bold(t)}`)}\n`);

@@ -597,6 +597,10 @@ func (f *front) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// answered here as an event stream. The orchestrator's pokes for it
 		// go to the internal listener and never through here
 		if f.dev && f.devCh != nil && cleaned == devChannelPath {
+			if !f.devOwnHost(r) {
+				http.Error(w, "borgo dev does not know this name: give it to the app as BORGO_ORIGIN, or open the page at localhost", http.StatusForbidden)
+				return
+			}
 			f.devCh.ServeHTTP(w, r)
 			return
 		}
@@ -1055,6 +1059,7 @@ func newFrontHandler(api http.Handler, opts frontOptions, renderer *url.URL, key
 		}
 	}
 	renderDown := &renderOutage{log: sparseLog{every: time.Second}}
+	var f *front
 	proxy := &httputil.ReverseProxy{
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.SetURL(renderer)
@@ -1097,6 +1102,8 @@ func newFrontHandler(api http.Handler, opts frontOptions, renderer *url.URL, key
 			pr.Out.Header.Del(devCallerHeader)
 			if opts.dev && devToolCaller(pr.In) {
 				pr.Out.Header.Set(devCallerHeader, "1")
+			} else if opts.dev && !f.devOwnHost(pr.In) {
+				pr.Out.Header.Set(devCallerHeader, "0")
 			}
 			if country := Country(pr.In); country != "" {
 				pr.Out.Header.Set(countryHeader, country)
@@ -1204,7 +1211,7 @@ func newFrontHandler(api http.Handler, opts frontOptions, renderer *url.URL, key
 		ErrorHandler:  renderDown.unavailable,
 	}
 	rc.gate = gate
-	f := &front{maxURL: opts.maxURL, gate: gate, sending: sendingCap(gate), renders: renderShare(gate), api: api, ws: opts.ws, devCh: opts.devCh, assets: opts.assets, isr: opts.isr, policies: policies, proxy: proxy, health: health, ready: readyz(probe.reachability), metrics: metricsEndpoint, dev: opts.dev, csrf: opts.csrf, trusted: opts.trusted, app: opts.app, cdn: opts.cdn, assetOrigin: opts.assetOrigin, ownCSP: opts.ownCSP, site: opts.site, images: opts.images}
+	f = &front{maxURL: opts.maxURL, gate: gate, sending: sendingCap(gate), renders: renderShare(gate), api: api, ws: opts.ws, devCh: opts.devCh, assets: opts.assets, isr: opts.isr, policies: policies, proxy: proxy, health: health, ready: readyz(probe.reachability), metrics: metricsEndpoint, dev: opts.dev, csrf: opts.csrf, trusted: opts.trusted, app: opts.app, cdn: opts.cdn, assetOrigin: opts.assetOrigin, ownCSP: opts.ownCSP, site: opts.site, images: opts.images}
 	if opts.vitals != nil {
 		// a report is filed under the pattern of the page its path is, the
 		// label the counters of requests use, so the two series join on it:
