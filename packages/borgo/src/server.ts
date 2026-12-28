@@ -1,5 +1,6 @@
 import { BUNDLE_MS_HEADER, DEV_TIMED_ENV } from "./dev-timings";
 import { LINK_API_ORIGIN, claimSocket, frontServesTLS, installLink, keepSocket, keyFingerprint, ownerOnly, renderBanner, secureCookieAttrs } from "./link";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join } from "node:path";
@@ -9,6 +10,7 @@ import { goGuard } from "./export";
 import { createTranslator } from "./messages";
 import { pathToFileURL } from "node:url";
 import { API_RETRIES } from "./api";
+import { permissionScope, permissionSlot, type PermissionScope } from "./permission-scope";
 import {
   buildAssets,
   buildReasons,
@@ -84,6 +86,8 @@ import {
   STRICT_RENDER_HEADER,
   BOOT_HEADER,
   ROUTES_PATH,
+  SESSION_HEADER,
+  freshCookieHeader,
   sessionFrom,
   localsFrom,
   countryFrom,
@@ -786,10 +790,42 @@ export async function serve({
   // framing up to 100 MiB (bodyTooLarge in util.ts)
   const maxBody = switches.maxBody;
 
+  // borgo-framework/permissions: which request a question belongs to. Made
+  // with the first request that comes after the app imported it, so an app
+  // that does not is followed by nothing (permission-scope.ts)
+  const permission = permissionSlot();
+  let askers: AsyncLocalStorage<PermissionScope> | null = null;
+  const scopeOf = (req: Request): PermissionScope =>
+    permissionScope({
+      req,
+      api,
+      headers: { ...apiDefaults, ...forwardedClient(req, render) },
+      retries: apiRetries,
+      stated: sessionFrom(req, render) ? req.headers.get(SESSION_HEADER) : null,
+      kept: (Boolean(render) && req.headers.get(SHARED_RENDER_HEADER) === "1") || req.headers.get(STRICT_RENDER_HEADER) === "1",
+      freshCookies: freshCookieHeader,
+      warn: (line) => console.error(`  ${c.red(g.err)} ${line}`),
+    });
+  const asOneRequest = (answer: (req: Request) => Promise<Response>) => (req: Request): Promise<Response> => {
+    if (!askers && permission.used) {
+      const store = (askers = new AsyncLocalStorage<PermissionScope>());
+      permission.current = () => store.getStore();
+    }
+    return askers ? askers.run(scopeOf(req), answer, req) : answer(req);
+  };
+
   // the browser's cookies go to go, so handlers see the session during ssr
   // and actions; set-cookie headers coming back are forwarded to the browser
-  const apiFor = (req: Request, onSetCookie?: (cookies: string[]) => void) =>
-    requestApiClient(api, { ...apiDefaults, ...forwardedClient(req, render) }, req.headers.get("cookie"), onSetCookie, apiRetries);
+  const apiFor = (req: Request, onSetCookie?: (cookies: string[]) => void) => {
+    const scope = askers?.getStore();
+    const heard = scope
+      ? (cookies: string[]) => {
+          scope.wrote(cookies);
+          onSetCookie?.(cookies);
+        }
+      : onSetCookie;
+    return requestApiClient(api, { ...apiDefaults, ...forwardedClient(req, render) }, req.headers.get("cookie"), heard, apiRetries);
+  };
 
   const { runLoader, runGuards } = routeLoaders({
     apiUrl,
@@ -1358,7 +1394,7 @@ export async function serve({
         }),
       );
     },
-    async fetch(req) {
+    fetch: asOneRequest(async (req) => {
       const t0 = performance.now();
       const url = new URL(req.url);
       // render mode: before the path is even looked at. a request without
@@ -1490,8 +1526,10 @@ export async function serve({
       if (overlayNonce && security && response.status === 500 && !response.headers.has("Content-Security-Policy")) {
         response.headers.set("Content-Security-Policy", security.cspFor(overlayNonce));
       }
+      // last: nothing after this says a cache may keep it
+      askers?.getStore()?.seal(response);
       return secure(response);
-    },
+    }),
   })));
   // the name must go on leading here: a render service whose socket somebody
   // else bound over is reachable by nobody, and ends instead of looking healthy

@@ -24,6 +24,7 @@ import { canonicalPath, matchRoute, routeGuards, type PrerenderParams, type Rout
 import { cardOf, cardPath, CARD_TYPE, isCard } from "./card";
 import { freePorts, frontTopology, goBinName, INTERNAL_KEY_HEADER, renderEnv, runBorgogen, STRICT_RENDER_HEADER, withoutRenderEnv } from "./util";
 import { RENDER_ERRORED_HEADER } from "./isr";
+import { PRIVATE_RENDER_HEADER } from "./permission-scope";
 import { dropDevSwitch } from "./production-env";
 import { goBuildEnv, sweepAbandoned } from "./go-build";
 
@@ -71,8 +72,13 @@ export const GO_GUARD_UNREAD =
   "api/middleware.go's Matcher is not a list of string literals - borgo export cannot tell which pages it guards";
 
 // what the render service said of a document it completed as a failure - a
-// slot whose loader failed - or null
+// slot whose loader failed - or of one that is its visitor's alone, or null
 export function erroredRender(headers: Headers): string | null {
+  // can(), denied() and requires() answer no here: the file would hold what
+  // somebody who may nothing sees, for everybody
+  if (headers.has(PRIVATE_RENDER_HEADER)) {
+    return "it asks for a permission (borgo-framework/permissions): a static host would serve one answer to every visitor - serve it with borgo start";
+  }
   const said = headers.get(RENDER_ERRORED_HEADER);
   return said ? `rendered with a failure (${said}): a page is not exported as it failed` : null;
 }

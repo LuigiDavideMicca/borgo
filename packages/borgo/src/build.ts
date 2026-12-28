@@ -1,3 +1,4 @@
+import { permissionImportGuard } from "./permission-imports";
 import { Glob } from "bun";
 import { PACKAGES_LOCK, bootText, checkLock, packageSurface, resolveHeads, type PackageHeads, type PackageSurface } from "./packages-lock";
 import {
@@ -2917,7 +2918,7 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
     // dev keeps the entry name fixed: the shell is resolved once at boot
     naming: { entry: dev ? "[name].[ext]" : "[name]-[hash].[ext]", chunk: "[name]-[hash].[ext]" },
     define,
-    plugins: [...(shared ? [shared.plugin] : []), ...forIslands, ...forPackages, appTranspile(define, dev, envSwap), imageImportPlugin(imagePlan?.images ?? null)],
+    plugins: [permissionImportGuard(), ...(shared ? [shared.plugin] : []), ...forIslands, ...forPackages, appTranspile(define, dev, envSwap), imageImportPlugin(imagePlan?.images ?? null)],
     // bun's own fast-refresh transform, in place of the babel plugin this
     // codebase carried for it. A test pins what it emits
     reactFastRefresh: dev,
@@ -3015,7 +3016,7 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
       // packages.ts's bundler plugins, as the pages' bundle has them above: a "use client" module that imports what
       // a package's plugin loads builds the same whether its entry is joined to the pages' bundle or apart, as here
       // (client.config.ts's own plugins are the islands' and stay with them: where they exist the entries are apart)
-      plugins: [...forPackages, appTranspile(define, dev, envSwap), imageImportPlugin(imagePlan?.images ?? null)],
+      plugins: [permissionImportGuard(), ...forPackages, appTranspile(define, dev, envSwap), imageImportPlugin(imagePlan?.images ?? null)],
       ...boundarySourceMaps(dev, sourceMaps),
       throw: false,
     });

@@ -14,6 +14,7 @@
     "./client": "./src/client.ts",
     "./internal": "./src/internal.ts",
     "./only-if-drawn": "./src/only-if-drawn.ts",
+    "./permissions": "./src/permissions.ts",
     "./refresh-runtime": "./src/refresh-runtime.ts",
     "./router": "./src/router.ts",
     "./tailwind": "./src/tailwind.ts",
