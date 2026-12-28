@@ -300,7 +300,7 @@ func (l *tenantLookup) resolve(ctx context.Context, host, client string) (*tenan
 	now := l.now()
 	l.mu.Lock()
 	known := l.known.get(host)
-	if known != nil && now.Before(known.until) {
+	if known != nil && now.Before(known.until) && !staleTenant(known.t) {
 		l.mu.Unlock()
 		return known.t, nil
 	}
@@ -349,11 +349,20 @@ func (l *tenantLookup) fly(flight *tenantFlight, host, client string, known bool
 	}
 	now := l.now()
 	l.mu.Lock()
-	moved := false
+	// the number of what is open under the name, when it was let in for
+	// somebody else
+	moved := uint64(0)
 	if l.flights[host] == flight {
 		delete(l.flights, host)
 		if was := l.known.get(host); was != nil {
-			moved = flight.t != nil && flight.t.ID != was.t.ID || errors.Is(flight.err, ErrNoTenant)
+			if flight.t != nil && flight.t.ID != was.t.ID || errors.Is(flight.err, ErrNoTenant) {
+				moved = ageTenant(host)
+				if flight.t != nil {
+					// this answer is the one that says so: a ForgetTenant since
+					// it was asked for would have ended the flight
+					flight.t.Age = moved
+				}
+			}
 		}
 		switch {
 		case flight.err == nil:
@@ -365,10 +374,8 @@ func (l *tenantLookup) fly(flight *tenantFlight, host, client string, known bool
 		}
 	}
 	l.mu.Unlock()
-	if moved {
-		// what is open under the name was let in for somebody else
-		ageTenant(host)
-		endForgotten()
+	if moved > 0 {
+		endForgotten(host, moved)
 	}
 	if errors.Is(flight.err, ErrNoTenant) && !known && client != "" {
 		if l.lanes.misses.failed(client); l.lanes.misses.wait(client) > 0 {
@@ -789,8 +796,7 @@ func forgetTenantHere(name string) {
 	if l := tenants.Load(); l != nil {
 		l.forget(name)
 	}
-	ageTenant(name)
-	defer endForgotten()
+	defer endForgotten(name, ageTenant(name))
 	if tenant.Refusal(name) != "" {
 		return
 	}

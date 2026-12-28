@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -272,5 +273,93 @@ func TestATenantsHubAndRelayAreLetGoOf(t *testing.T) {
 	leave2()
 	if n := len(plain.everyHub()); n != 0 {
 		t.Errorf("%d hubs after the last stream", n)
+	}
+}
+
+// A nightly job names every customer to ForgetTenant. What is kept of who was
+// forgotten is bounded, and a name that no longer fits is not everybody: what
+// is open for a tenant nobody named stays open, and a visitor of it is asked
+// about once more at the most.
+func TestTenThousandForgottenNamesCloseNobodyElses(t *testing.T) {
+	s := withShops(t)
+	relay := newWSRelay(wsRelayOptions{dev: true})
+	prev := processRelay.Swap(relay)
+	t.Cleanup(func() { processRelay.Store(prev) })
+	pages := newIsr(nil, nil, func(string) {})
+	was := localIsr()
+	setFrontIsr(pages)
+	t.Cleanup(func() { setFrontIsr(was) })
+	front, _ := tenantFront(t, frontOptions{isr: pages})
+	hub := NewSSEHub()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if w, r, ok := serveTenant(w, r, trustAll); ok {
+			if r.URL.Path == "/ws" {
+				relay.ServeHTTP(w, r)
+			} else {
+				hub.ServeHTTP(w, r)
+			}
+		}
+	}))
+	t.Cleanup(srv.Close)
+	open := func(host string) (over chan string) {
+		over = make(chan string, 2)
+		c := dialTenant(t, srv, host, "orders")
+		c.SetDeadline(time.Time{})
+		go func() { io.Copy(io.Discard, closeFrame{c}); over <- "the socket" }()
+		r, _ := http.NewRequest("GET", srv.URL+"/hub", nil)
+		r.Host = host
+		res, err := http.DefaultClient.Do(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { res.Body.Close() })
+		go func() { io.Copy(io.Discard, res.Body); over <- "the stream" }()
+		return over
+	}
+	hostGet(t, front, "GET", "b.example", "/news")
+	b := open("b.example")
+	// an answer about a that somebody still holds
+	heldA, err := tenants.Load().resolve(t.Context(), "a.example", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := s.calls.Load()
+	forgetTenantHere("a")
+	for i := range tenantNamesMost + 5 {
+		forgetTenantHere("n" + strconv.Itoa(i))
+	}
+	select {
+	case what := <-b:
+		t.Errorf("%s of b ended, and nobody forgot b", what)
+	case <-time.After(200 * time.Millisecond):
+	}
+	if !staleTenant(heldA) {
+		t.Error("a was forgotten, its name went to make room, and an answer of before is taken for new")
+	}
+	// who dials now is let in, and stays
+	select {
+	case what := <-open("b.example"):
+		t.Errorf("%s of b was opened after, and ended", what)
+	case <-time.After(200 * time.Millisecond):
+	}
+	var states []string
+	for range 3 {
+		states = append(states, hostGet(t, front, "GET", "b.example", "/news").Header().Get(cacheStateHeader))
+	}
+	if states[2] != "hit" {
+		t.Errorf("b's page is kept no more: %v", states)
+	}
+	if n := s.calls.Load() - calls; n > 1 {
+		t.Errorf("b was asked about %d times more", n)
+	}
+	// and a tenant that is named is still closed
+	again := open("b.example")
+	ForgetTenant("b")
+	for range 2 {
+		select {
+		case <-again:
+		case <-time.After(5 * time.Second):
+			t.Fatal("b was forgotten, and something of it is open")
+		}
 	}
 }

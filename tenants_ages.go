@@ -1,6 +1,7 @@
 package borgo
 
 import (
+	"container/list"
 	"sync"
 	"sync/atomic"
 
@@ -19,32 +20,56 @@ var tenantAges tenantAgesOf
 type tenantAgesOf struct {
 	serial atomic.Uint64
 	mu     sync.Mutex
-	// by id and by host name, when each was last forgotten; past the bound
-	// they go, and every answer of before the floor is old
-	last  map[string]uint64
+	// by id and by host name, when each was last forgotten, the oldest first.
+	// Past the bound the oldest goes and leaves its number as the floor: an
+	// answer of before that may be of the name nobody remembers, and is old
+	last  map[string]*list.Element
+	order *list.List
 	floor uint64
 	// the streams open for a tenant, and what ends each
 	streams map[*SSEStream]*tenant.T
 }
 
-// age is the number an answer that is about to be asked for is given
+type tenantAged struct {
+	name string
+	at   uint64
+}
+
+// tenantAge is the number an answer that is about to be asked for is given
 func tenantAge() uint64 { return tenantAges.serial.Load() }
 
-func ageTenant(name string) {
+// ageTenant makes every answer about a name old, and says with which number
+func ageTenant(name string) uint64 {
 	a := &tenantAges
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	now := a.serial.Add(1)
-	if a.last == nil || len(a.last) >= tenantNamesMost {
-		if a.last != nil {
-			a.floor = now
-		}
-		a.last = map[string]uint64{}
+	if a.last == nil {
+		a.last, a.order = map[string]*list.Element{}, list.New()
 	}
-	a.last[name] = now
+	if e := a.last[name]; e != nil {
+		e.Value = tenantAged{name, now}
+		a.order.MoveToBack(e)
+		return now
+	}
+	a.last[name] = a.order.PushBack(tenantAged{name, now})
+	if a.order.Len() > tenantNamesMost {
+		gone := a.order.Remove(a.order.Front()).(tenantAged)
+		delete(a.last, gone.name)
+		a.floor = gone.at
+	}
+	return now
 }
 
-// staleTenant is whether t was forgotten since it was asked for
+func (a *tenantAgesOf) at(name string) uint64 {
+	if e := a.last[name]; e != nil {
+		return e.Value.(tenantAged).at
+	}
+	return 0
+}
+
+// staleTenant is whether t was forgotten since it was asked for, or may have
+// been: for what is about to be let in or kept, which asks again
 func staleTenant(t *tenant.T) bool {
 	a := &tenantAges
 	if t == nil || a.serial.Load() == t.Age {
@@ -56,7 +81,7 @@ func staleTenant(t *tenant.T) bool {
 }
 
 func (a *tenantAgesOf) stale(t *tenant.T) bool {
-	return a.floor > t.Age || a.last[t.ID] > t.Age || a.last[t.Host] > t.Age
+	return a.floor > t.Age || a.at(t.ID) > t.Age || a.at(t.Host) > t.Age
 }
 
 // watchTenant ends the stream when its tenant is forgotten, at once if it was.
@@ -81,14 +106,17 @@ func watchTenant(s *SSEStream, t *tenant.T) func() {
 	}
 }
 
-// endForgotten closes what is open for an answer that was forgotten. The
-// browser opens each again, and is judged as whoever has the name now
-func endForgotten() {
+// endForgotten closes what is open for a name that was just forgotten, with
+// the number ageTenant gave. The browser opens each again, and is judged as
+// whoever has the name now. It asks about that name and not staleTenant: what
+// is open for anybody else is no older for a name that went to make room
+func endForgotten(name string, at uint64) {
+	is := func(t *tenant.T) bool { return t != nil && t.Age < at && (t.ID == name || t.Host == name) }
 	a := &tenantAges
 	a.mu.Lock()
 	var over []*SSEStream
 	for s, t := range a.streams {
-		if a.stale(t) {
+		if is(t) {
 			over = append(over, s)
 		}
 	}
@@ -97,15 +125,15 @@ func endForgotten() {
 		s.Close()
 	}
 	for _, own := range processRelay.Load().relaysOf(everyTenant) {
-		own.closeForgotten()
+		own.closeForgotten(is)
 	}
 }
 
-func (h *wsRelay) closeForgotten() {
+func (h *wsRelay) closeForgotten(is func(*tenant.T) bool) {
 	h.mu.Lock()
 	var over []*wsConn
 	for c, m := range h.members {
-		if staleTenant(m.of) {
+		if is(m.of) {
 			over = append(over, c)
 		}
 	}
