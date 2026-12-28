@@ -67,6 +67,10 @@ What to do: `bunx borgo upgrade` names every `.Hijack` of the app's Go files, ev
 
 **`BORGO_WRITE_TIMEOUT` no longer cuts a handler that is slow.** Nothing to do. How long a client may take over one write of a response: the deadline is armed before each write and once more when the handler returns, and never runs while the handler works. In 1.7 the deadline was armed before each write and not again: a handler that wrote, then worked for longer than the timeout and returned, lost what net/http still held (the end of the body, or all of a response under 4 kB), and over HTTP/2, where the deadline is a timer on the stream, a handler that took longer than the timeout before its first byte had its stream reset. Both now send their whole response. A client that stops reading is cut as before.
 
+### The headers a loader sees
+
+`request.headers` of a loader, an action, a guard and `middleware.ts` no longer has `X-Borgo-Internal`, and neither does `r.Header` of an API handler a page calls. It is the key of the two processes, and code that handed its headers on - `fetch(url, { headers: request.headers })` - sent it along. A `fetch` to `apiUrl` that relied on it is answered 403: use `api`, or name the key, `{ "X-Borgo-Internal": process.env.BORGO_INTERNAL_KEY }`, on that call alone. The other names of borgo's are still there: `X-Borgo-Session` and `X-Borgo-Locals` hold what `ctx.session` and `ctx.locals` do, so do not hand the headers of a request to another host.
+
 ### Routes
 
 `bunx borgo upgrade` lists all three for your app, by file and line, and rewrites none of them: which meaning a folder or an export has is yours to say. Each stays in the plan until you have: `bunx borgo upgrade --confirm 2.0/route-groups`, `2.0/slots`, `2.0/guard-export`. The refusals below carry codes: [`BORGO_E4004` to `BORGO_E4009`](errors.md#borgo_e4004).
