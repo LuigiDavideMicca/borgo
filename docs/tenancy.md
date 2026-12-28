@@ -196,7 +196,7 @@ The setting is local to the transaction, so a connection that goes back to the p
 
 Whatever you keep in a package variable - a cache, a map - is everybody's until the tenant is in its key.
 
-The table of [account links](account.md) is a table of yours too: the token's hash already holds the tenant, and a `tenant_id` column lets you delete a customer whole.
+The table of [account links](account.md) is a table of yours too: the token's hash holds the tenant, so a link works for its own alone. Where two tenants may have an account with the same id, put `tenant_id` in the table's unique key as well, or asking for a link at one ends the link of the other.
 
 **Prove it.** `borgotest.Tenants` asks one thing as two tenants, twice over, and fails when an answer holds the other's words:
 

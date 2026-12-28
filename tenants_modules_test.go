@@ -91,6 +91,47 @@ func TestAResetLinkIsItsTenants(t *testing.T) {
 	}
 }
 
+// plainStore is a table with no tenant_id: it is told no tenant at all
+type plainStore struct{ tokens map[string]account.Token }
+
+func (s plainStore) Put(_ context.Context, t account.Token) error { s.tokens[t.Hash] = t; return nil }
+func (s plainStore) Take(_ context.Context, _, hash string) (account.Token, bool, error) {
+	t, ok := s.tokens[hash]
+	delete(s.tokens, hash)
+	return t, ok, nil
+}
+func (s plainStore) Revoke(context.Context, string, string) error { return nil }
+
+func TestAResetLinkIsItsTenantsInATableThatNamesNone(t *testing.T) {
+	a, b := two(t)
+	out := &box{}
+	set := 0
+	x := &account.Reset{
+		Mailer: out, Store: plainStore{map[string]account.Token{}}, URL: "https://app.example/reset",
+		Lookup:      func(context.Context, string) (string, string, bool, error) { return "1", "ada@example.com", true, nil },
+		SetPassword: func(context.Context, string, string) error { set++; return nil },
+	}
+	if err := x.Request(a, "ada@example.com"); err != nil {
+		t.Fatal(err)
+	}
+	_, link, _ := strings.Cut(out.letters[0].Text, "token=")
+	for _, at := range []struct {
+		ctx  context.Context
+		want int
+	}{{b, 400}, {a, 204}} {
+		r := httptest.NewRequest("POST", "/api/reset", strings.NewReader(`{"token":"`+strings.Fields(link)[0]+`","password":"a long enough one"}`)).WithContext(at.ctx)
+		r.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		x.CompleteHandler(w, r)
+		if w.Code != at.want {
+			t.Errorf("a's link at %s: %d, want %d", tenant.From(at.ctx).ID, w.Code, at.want)
+		}
+	}
+	if set != 1 {
+		t.Errorf("%d passwords set", set)
+	}
+}
+
 func TestAPasskeyIsOfTheTenantsOwnName(t *testing.T) {
 	a, _ := two(t)
 	c := &passkey.Config{RPID: "example.com", RPName: "App", Origins: []string{"https://example.com"}}
