@@ -257,6 +257,26 @@ func (e errString) Error() string { return string(e) }
 
 // the pokes are the internal listener's and the key's: the public port
 // answers 404 to them (front_test.go), and without the key nothing is heard
+// a page asked for in the moment the render service starts again comes back by
+// itself: plain text has no channel to be told on. Production sets no such thing
+func TestDevPageAskedWhileTheRenderServiceRestartsComesBack(t *testing.T) {
+	var seen http.Header
+	renderer := fakeRenderer(t, &seen)
+	dev := frontWith(t, renderer, frontOptions{trusted: trustAll, dev: true, devCh: newDevChannel()})
+	prod := frontWith(t, renderer, frontOptions{trusted: trustAll})
+	renderer.Close()
+	for _, tc := range []struct {
+		name, want string
+		h          http.Handler
+	}{{"dev", "1", dev}, {"production", "", prod}} {
+		w := httptest.NewRecorder()
+		tc.h.ServeHTTP(w, httptest.NewRequest("GET", "/tasks/7", nil))
+		if w.Code != http.StatusServiceUnavailable || w.Header().Get("Refresh") != tc.want {
+			t.Errorf("%s: %d, Refresh %q, want 503 and %q", tc.name, w.Code, w.Header().Get("Refresh"), tc.want)
+		}
+	}
+}
+
 func TestDevChannelPokesNeedTheKeyAndAShape(t *testing.T) {
 	ch := newDevChannel()
 	// the app's middleware never sees a poke: they are borgo's own, ahead

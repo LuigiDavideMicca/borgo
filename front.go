@@ -1208,7 +1208,15 @@ func newFrontHandler(api http.Handler, opts frontOptions, renderer *url.URL, key
 		// and writes it in parts, which at 0 would sit in a buffer until it
 		// filled or ended
 		FlushInterval: -1,
-		ErrorHandler:  renderDown.unavailable,
+		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
+			// borgo dev starts the render service again at every save, and a
+			// page loaded in that moment would stay on a line of text: it asks
+			// again by itself, at the same address
+			if opts.dev && r.Method == http.MethodGet {
+				w.Header().Set("Refresh", "1")
+			}
+			renderDown.unavailable(w, r, err)
+		},
 	}
 	rc.gate = gate
 	f = &front{maxURL: opts.maxURL, gate: gate, sending: sendingCap(gate), renders: renderShare(gate), api: api, ws: opts.ws, devCh: opts.devCh, assets: opts.assets, isr: opts.isr, policies: policies, proxy: proxy, health: health, ready: readyz(probe.reachability), metrics: metricsEndpoint, dev: opts.dev, csrf: opts.csrf, trusted: opts.trusted, app: opts.app, cdn: opts.cdn, assetOrigin: opts.assetOrigin, ownCSP: opts.ownCSP, site: opts.site, images: opts.images}
