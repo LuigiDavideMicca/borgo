@@ -1,0 +1,23 @@
+{
+  "about": "Files of api/, and the routes whose permit= or limit= a build mounts on linux/amd64 and on windows/amd64. Read by route_attributes_test.go and permission-calls.test.ts.",
+  "files": [
+    { "name": "x.go", "source": "package api\n\n//borgo:route GET /api/x permit=A\nfunc x() {}\n", "linux": ["GET /api/x permit=A"], "windows": ["GET /api/x permit=A"] },
+    { "name": "x_linux.go", "source": "package api\n\n//borgo:route GET /api/x permit=A\nfunc x() {}\n", "linux": ["GET /api/x permit=A"], "windows": [] },
+    { "name": "x_windows_amd64.go", "source": "package api\n\n//borgo:route GET /api/x permit=A\nfunc x() {}\n", "linux": [], "windows": ["GET /api/x permit=A"] },
+    { "name": "x_arm64.go", "source": "package api\n\n//borgo:route GET /api/x permit=A\nfunc x() {}\n", "linux": [], "windows": [] },
+    { "name": "linux.go", "source": "package api\n\n//borgo:route GET /api/x permit=A\nfunc x() {}\n", "linux": ["GET /api/x permit=A"], "windows": ["GET /api/x permit=A"] },
+    { "name": "x_unix.go", "source": "package api\n\n//borgo:route GET /api/x permit=A\nfunc x() {}\n", "linux": ["GET /api/x permit=A"], "windows": ["GET /api/x permit=A"] },
+    { "name": "_x.go", "source": "package api\n\n//borgo:route GET /api/x permit=A\nfunc x() {}\n", "linux": [], "windows": [] },
+    { "name": ".x.go", "source": "package api\n\n//borgo:route GET /api/x permit=A\nfunc x() {}\n", "linux": [], "windows": [] },
+    { "name": "x_test.go", "source": "package api\n\n//borgo:route GET /api/x permit=A\nfunc x() {}\n", "linux": [], "windows": [] },
+    { "name": "never.go", "source": "//go:build never\n\npackage api\n\n//borgo:route GET /api/x permit=A\nfunc x() {}\n", "linux": [], "windows": [] },
+    { "name": "not.go", "source": "// a file\n\n//go:build !never && (linux || windows) && go1.20\n\npackage api\n\n//borgo:route GET /api/x permit=A\nfunc x() {}\n", "linux": ["GET /api/x permit=A"], "windows": ["GET /api/x permit=A"] },
+    { "name": "unixtag.go", "source": "/* a\nblock */\n//go:build unix\n\npackage api\n\n//borgo:route GET /api/x permit=A\nfunc x() {}\n", "linux": ["GET /api/x permit=A"], "windows": [] },
+    { "name": "late.go", "source": "package api\n\n//go:build never\n\n//borgo:route GET /api/x permit=A\nfunc x() {}\n", "linux": ["GET /api/x permit=A"], "windows": ["GET /api/x permit=A"] },
+    { "name": "future.go", "source": "//go:build go1.999\n\npackage api\n\n//borgo:route GET /api/x permit=A\nfunc x() {}\n", "linux": [], "windows": [] },
+    { "name": "block.go", "source": "package api\n\n/*\n//borgo:route GET /api/no permit=A\n*/\nfunc x() {}\n\n//borgo:route GET /api/x permit=A\nfunc y() {}\n", "linux": ["GET /api/x permit=A"], "windows": ["GET /api/x permit=A"] },
+    { "name": "raw.go", "source": "package api\n\nconst s = `\n//borgo:route GET /api/no permit=A\nfunc x() {}\n`\n\nvar q, r = \"`/*\", '`'\n\n//borgo:route GET /api/x permit=A\nfunc y() {}\n", "linux": ["GET /api/x permit=A"], "windows": ["GET /api/x permit=A"] },
+    { "name": "loose.go", "source": "package api\n\n//borgo:route GET /api/no permit=A\n\nfunc x() {}\n\nfunc y() {\n\t//borgo:route GET /api/no permit=A\n\tz()\n}\n\n//borgo:route GET /api/no permit=A\nvar z = func() {}\n", "linux": [], "windows": [] },
+    { "name": "doc.go", "source": "package api\r\n\r\n// x does it.\r\n//\r\n//borgo:route DELETE  /api/x/{id}   permit=A limit=5/1m on=id\r\n//borgo:auth\r\nfunc x() {}\r\n", "linux": ["DELETE /api/x/{id} limit=5/1m on=id permit=A"], "windows": ["DELETE /api/x/{id} limit=5/1m on=id permit=A"] }
+  ]
+}
