@@ -54,7 +54,7 @@ import { registerImageImports } from "./images-build";
 import { installContent } from "./content-runtime";
 import { detectedAddress, detectLanguage, i18nRuntime, pageLanguage, pagePayload, serverTranslator } from "./i18n-server";
 import { analyticsTag, compileSites, SITE_HEADER, SITE_TAG_PREFIX, sitePayload, type Site, type SiteEntry, type Sites } from "./sites";
-import { NOT_FOUND_SHARED_PATH, RENDER_ERRORED_HEADER, isrPolicyTable, notFoundPolicy, themedPolicies } from "./isr";
+import { NOT_FOUND_SHARED_PATH, RENDER_ERRORED_HEADER, borrowsTag, isrPolicyTable, notFoundPolicy, themedPolicies } from "./isr";
 import { THEME_PATH, holdSettings, lookFromCookie, themeFromCookie, themeRules, themeScript, type ThemeSettings } from "./theme";
 import { pageRenderer } from "./ssr-string/index";
 import { rendererSwitches } from "./ssr-string/switches";
@@ -1025,8 +1025,9 @@ export async function serve({
   const kept404 = notFoundPolicy(notFound?.module as never, themeSettings?.default ?? null, (line) => console.error(`  ${c.red(g.err)} ${line}`), Boolean(pageMw), notFound ? routeGuards(notFound).length > 0 : false);
   if (kept404) policyTable.push(kept404);
   // site:<id> is every shared answer's tag in an app with sites.ts: a page's
-  // own of that shape would be dropped with a site it is not of
-  const borrowed = sites ? policyTable.find((entry) => entry.tags.some((tag) => tag.startsWith(SITE_TAG_PREFIX))) : undefined;
+  // own of that shape would be dropped with a site it is not of. A page that
+  // is not cached has no copy to drop, and may have a tags of its own
+  const borrowed = sites ? borrowsTag(policyTable, SITE_TAG_PREFIX) : undefined;
   if (borrowed) throw new Error(`borgo: ${borrowed.pattern} declares a tag that starts with ${SITE_TAG_PREFIX} - those are borgo's, one per site of sites.ts; name it another way`);
   // what the front decides a request's language with, under "never"
   const languageRules =

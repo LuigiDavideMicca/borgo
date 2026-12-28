@@ -364,6 +364,8 @@ declare global {
   // not folded. Where nothing substitutes it - the server, a test, a bundle
   // made by hand - it is undefined, and the code is all there
   var __BORGO_SLOTS__: boolean | undefined;
+  // the same for an app that imports borgo-framework/mutation (build.ts, mutationsDefine)
+  var __BORGO_MUTATIONS__: boolean | undefined;
 }
 
 // The layouts' part alone: all there is to take apart in an app without
@@ -406,7 +408,7 @@ export function slotProps(
   resetOn: unknown,
   report?: (error: unknown, info: unknown) => void,
   // an intercepted page, shown in one slot in place of the slot's own page
-  over?: { layout: number; slot: string; module: SlotModule; props: Record<string, unknown> } | null,
+  over?: { layout: number; slot: string; module: SlotModule; props: Record<string, unknown>; framed?: (element: any) => any } | null,
 ): Record<string, unknown> {
   const modules = route.slots?.[index];
   if (!modules) return {};
@@ -423,6 +425,8 @@ export function slotProps(
         : createElement(module.default, own ?? null);
     if (Suspense) element = createElement(Suspense, { fallback: module.Loading ? createElement(module.Loading) : null }, element);
     if (Boundary) element = createElement(Boundary, { fallback, resetOn, report }, element);
+    // the data of a page shown over another is of its own address
+    if (globalThis.__BORGO_MUTATIONS__ !== false && covered && over.framed) element = over.framed(element);
     out[name] = element;
   }
   return out;

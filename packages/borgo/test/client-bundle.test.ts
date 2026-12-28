@@ -12,7 +12,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
-import { buildDefine, slotsDefine } from "../src/build";
+import { buildDefine, mutationsDefine, slotsDefine } from "../src/build";
 
 // borgo's sources as the entries name them: from the entry's own folder, which is beside src/ (beforeAll). A full
 // path with its slashes turned, C:/.../src/internal, is on Windows another module to the bundler than the
@@ -30,6 +30,9 @@ const pageEntry = (slots: boolean) =>
 const islandsEntry =
   'import { Fragment, createContext, createElement, useContext, useSyncExternalStore } from "react"; import { preload } from "react-dom"; import { hydrateRoot } from "react-dom/client"; ' +
   `${registries} import { mountIslands } from "${SRC}/runtime"; mountIslands({ createElement, hydrateRoot, islands: {} });`;
+
+// a page that calls useMutation, in an app that does: what the hook costs it
+const mutatingEntry = `${pageEntry(false)} import { useMutation, useShown } from "${SRC}/mutation"; globalThis.__used = [useMutation, useShown];`;
 
 type Weight = { bytes: number; gzip: number };
 type Budget = {
@@ -85,13 +88,15 @@ beforeAll(async () => {
   writeFileSync(join(dir, "page.ts"), pageEntry(false));
   writeFileSync(join(dir, "islands.ts"), islandsEntry);
   writeFileSync(join(dir, "slotted.ts"), pageEntry(true));
+  writeFileSync(join(dir, "mutating.ts"), mutatingEntry);
   // the build's own answers, for an app without slots and for one with them
-  const plain = { ...buildDefine(false, {}), ...slotsDefine(false) };
+  const plain = { ...buildDefine(false, {}), ...slotsDefine(false), ...mutationsDefine(false) };
   const reactItself = ["react", "react-dom", "react-dom/client"];
   ships = await bundled(["page", "islands"], plain);
   own = {
     ...(await bundled(["page", "islands"], plain, reactItself)),
-    ...(await bundled(["slotted"], { ...buildDefine(false, {}), ...slotsDefine(true) }, reactItself)),
+    ...(await bundled(["slotted"], { ...buildDefine(false, {}), ...slotsDefine(true), ...mutationsDefine(false) }, reactItself)),
+    ...(await bundled(["mutating"], { ...plain, ...mutationsDefine(true) }, reactItself)),
   };
 });
 
@@ -136,6 +141,15 @@ describe("the client entries of a production build", () => {
       expect(ships[entry]).not.toContain("__BORGO_SLOTS__");
     }
     for (const said of SLOTS) expect(own.slotted, said).toContain(said);
+  });
+
+  test("an app that does not import borgo-framework/mutation ships nothing of it, and one that does ships it", () => {
+    // the two headers, and the method of the runtime that only the hook calls
+    for (const said of ["X-Borgo-Held", "X-Borgo-Stale", "patterns"]) {
+      for (const entry of ["page", "islands", "slotted"]) expect(own[entry], `${entry}: ${said}`).not.toContain(said);
+      expect(own.mutating, said).toContain(said);
+    }
+    for (const entry of ["page", "islands", "slotted", "mutating"]) expect(own[entry]).not.toContain("__BORGO_MUTATIONS__");
   });
 });
 

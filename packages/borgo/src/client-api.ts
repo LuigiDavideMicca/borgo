@@ -276,8 +276,9 @@ export function subscribe(
   };
 }
 
-// the subscriptions on a socket of their own, each by how it dials again
-const live = new Set<() => void>();
+// the subscriptions on a socket of their own, each by how it dials again; and
+// what else is one reader's: mutation.ts's changes on their way (2.0)
+export const live = new Set<() => void>();
 
 /**
  * Makes every subscription of the page forget where it stood and dial again:
@@ -288,6 +289,8 @@ const live = new Set<() => void>();
  * them from another, and an app whose `CanSubscribe` reads something else -
  * a header, a token of its own - has to call this at its sign-in and
  * sign-out, since there a token cannot tell one reader from the next.
+ * Since 2.0 `useShown` and `useMutation` forget their calls on their way too:
+ * the changes of one reader are not shown to the next.
  * Browser-only.
  */
 export function resubscribe(): void {

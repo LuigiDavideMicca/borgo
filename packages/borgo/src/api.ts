@@ -68,7 +68,7 @@ export type ApiOptions<K extends string> = {
 // what an editor shows of the call (optionsWithParams: ...). A name is no part
 // of a type, so no call changes its verdict - api-params-types.test.ts holds
 // both halves
-type ApiArgs<K extends string> = [ParamNames<K>] extends [never]
+export type ApiArgs<K extends string> = [ParamNames<K>] extends [never]
   ? [ApiRequest<K>] extends [never]
     ? [options?: ApiOptions<K>]
     : [optionsWithBody: ApiOptions<K>]

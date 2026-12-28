@@ -1,7 +1,10 @@
 package borgotest_test
 
 import (
+	"fmt"
 	"net/http"
+	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/LuigiDavideMicca/borgo"
@@ -79,4 +82,39 @@ func TestACookieAHandlerSetIsRead(t *testing.T) {
 	if a.Cookie("nothing") != nil {
 		t.Error("a cookie nobody set was found")
 	}
+}
+
+func TestInvalidatedIsTheTagsOfTheCall(t *testing.T) {
+	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := borgo.InvalidateTags(w, r, "tasks", " people ", "tasks"); err != nil {
+			t.Error(err)
+		}
+		w.WriteHeader(http.StatusCreated)
+	})
+	borgotest.Do(t, h, borgotest.Request(t, "POST /api/tasks", nil)).Status(t, http.StatusCreated).Invalidated(t, "people", "tasks")
+	quiet := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {})
+	borgotest.Do(t, quiet, borgotest.Request(t, "POST /api/tasks", nil)).Invalidated(t)
+
+	fails := &failing{TB: t}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		borgotest.Do(t, h, borgotest.Request(t, "POST /api/tasks", nil)).Invalidated(fails, "tasks")
+	}()
+	<-done
+	if !strings.Contains(fails.said, `["people" "tasks"], want ["tasks"]`) {
+		t.Fatalf("a tag too many was let through: %q", fails.said)
+	}
+}
+
+// a test that notes its failure and ends its goroutine, as a real one does
+type failing struct {
+	testing.TB
+	said string
+}
+
+func (f *failing) Helper() {}
+func (f *failing) Fatalf(format string, args ...any) {
+	f.said = fmt.Sprintf(format, args...)
+	runtime.Goexit()
 }
