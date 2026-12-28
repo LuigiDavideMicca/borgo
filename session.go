@@ -448,7 +448,11 @@ func sessionPayload(r *http.Request) (string, bool) {
 	// cookie-less page view of an app with no sessions is not told about a
 	// secret it does not need - the front asks this of every request (found
 	// by hunt 3)
-	if !hasSessionCookie(r) {
+	if !cookieMentions(r, sessionCookie) {
+		return "", false
+	}
+	cookies, host := sessionCookies(r)
+	if len(cookies) == 0 {
 		return "", false
 	}
 	// hmac keyed on the empty string is a MAC anyone can compute: a deploy
@@ -465,7 +469,6 @@ func sessionPayload(r *http.Request) (string, bool) {
 		}
 		of = t.ID
 	}
-	cookies, host := sessionCookies(r)
 	var found string
 	var valid int
 	for _, cookie := range cookies {
@@ -495,13 +498,31 @@ func sessionPayload(r *http.Request) (string, bool) {
 // is looked at; with none, the bare name, unless this is a tenant's
 func sessionCookies(r *http.Request) (cookies []*http.Cookie, host bool) {
 	t := tenant.From(r.Context())
-	secure, _ := sessionSecure()
-	if secure = secure || tenantSecure(t); secure {
-		if cookies = r.CookiesNamed(hostSessionCookie); len(cookies) > 0 || t != nil {
-			return cookies, true
+	// with no such cookie and no tenant there is nothing to choose, and the
+	// environment is not read
+	if held := cookieMentions(r, hostSessionCookie); held || t != nil {
+		secure, _ := sessionSecure()
+		if secure = secure || tenantSecure(t); secure {
+			if held {
+				cookies = r.CookiesNamed(hostSessionCookie)
+			}
+			if len(cookies) > 0 || t != nil {
+				return cookies, true
+			}
 		}
 	}
 	return r.CookiesNamed(sessionCookie), false
+}
+
+// cookieMentions is whether a cookie may have the name: a look at the text,
+// which costs nothing, before the parse
+func cookieMentions(r *http.Request, name string) bool {
+	for _, header := range r.Header["Cookie"] {
+		if strings.Contains(header, name) {
+			return true
+		}
+	}
+	return false
 }
 
 // ClearSession deletes the session cookie.

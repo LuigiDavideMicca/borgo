@@ -215,7 +215,7 @@ func foreignOrigin(r *http.Request) bool {
 }
 
 func hasSessionCookie(r *http.Request) bool {
-	return len(r.CookiesNamed(hostSessionCookie)) > 0 || len(r.CookiesNamed(sessionCookie)) > 0
+	return cookieMentions(r, sessionCookie) && (len(r.CookiesNamed(sessionCookie)) > 0 || len(r.CookiesNamed(hostSessionCookie)) > 0)
 }
 
 // formSendable reports whether the body is one an HTML form can send
