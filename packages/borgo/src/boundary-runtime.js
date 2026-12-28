@@ -808,10 +808,11 @@ function tried(s) {
 const TABLE = /^(table|tbody|thead|tfoot|tr)$/;
 const BOUND = /^~[bc]/;
 // HOW MANY CLIENT COMPONENTS MAY STAND IN ONE ANOTHER. How many do is data's to say - a thread of replies - and React goes
-// down its tree by recursion, in every commit. A parser puts no element deeper than 512, so a page React hydrates whole
-// is as deep as its thread at 500 and is not the document the server wrote past that; and it is what the least stack, Chromium's, holds
-// of ours (five levels of React's tree for each). React's development build takes more of the stack for each level
-const DEEPEST = process.env.NODE_ENV !== "production" ? 300 : 400;
+// down its tree by recursion, in every commit: past the end of the stack no component of the page runs. The least stack
+// is Chromium's: it held 430 every time, and 460 not every time, of the least component there is (five levels of
+// React's tree each); 360 and 400 where react-dom/server wrote the page, 300 and 330 in development. What is left under those is
+// for the levels a component has of its own
+const DEEPEST = process.env.NODE_ENV !== "production" ? 200 : 300;
 // one client component (or, with none around it, a Suspense or a slot), and said once
 const left = (s, why = 1) => s.$x || ((s.$x = 1), lost(s.$k, why, !BOUND.test(s.data)));
 // all of `list` and what stands in each - in its heap, among the elements of its slots, in their heaps - to the last one

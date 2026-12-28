@@ -183,27 +183,28 @@ as the data does: a thread of replies. The runtime reads the document with
 loops, and puts three levels of React's tree of its own around each (a
 portal, the slot, one list). But React goes down its tree by recursion in
 every commit, in every browser, and Chromium's stack is the smallest:
-measured on a thread whose component draws one element, it holds 500 of them
-from borgo's renderer and about 420 from react-dom/server in production, about
-380 and 330 in development; Firefox and WebKit hold all that a parser leaves
+measured on a thread of the least component there is, one element and its
+children, fifteen pages each, it held 430 replies every time and 460 not
+every time from borgo's renderer, 360 and 400 from react-dom/server, and in
+development 360 and 300; Firefox and WebKit hold all that a parser leaves
 nested. That is 512 elements in every browser: at 500 a page hydrated whole
 works, past 512 the document is not the one the server wrote, under React
-too. So the limit is 400 client components in one another (300 in
-development; `DEEPEST`, `boundary-runtime.js`): the deeper ones are left,
+too. So the limit is 300 client components in one another, 200 in
+development (`DEEPEST`, `boundary-runtime.js`): the deeper ones are left,
 each is said, and the page is alive, down to the last one that is not too
-deep. **This is less than the 500 of a page hydrated whole**, and is said
-here for that: between 400 and 500 plain React has code for the last
-replies, and this has their markup. A component that draws several elements
-is as deep as the parser lets it be before it is 400 deep. One made of
-several function components can still use up the stack below the limit, as
-it can on a page hydrated whole; the page then keeps its markup and no
-component of it runs.
+deep. What the stack holds beyond that is for the levels a component has of
+its own. **This is less than the 500 of a page hydrated whole**, and is said
+here for that: between 300 and 500 plain React has code for the last
+replies, and this has their markup. The 512 of the parser bounds the
+elements for all; a component made of several function components, three or
+more at every one of 300 levels, can still use up the stack below the limit:
+the page then keeps its markup and no component of it runs.
 
 On the server borgo's renderer goes past 1,000. Under react-dom/server, which
 went to 280 and answered 500 past that, a client component at every hundredth
 level waits for nothing: React takes the rest up as a task of its own, from
 the bottom of the stack (`boundaries-react.ts`, `bound`); a thread of 900 is
-served, as in plain React. Tests: `thread-*`, 100 and 300 held to plain
+served, as in plain React. Tests: `thread-*`, 100 and 200 held to plain
 React, 500 to what is said here.
 
 Tests: the comparison pages `bindx-*` (a visitor's HTML holding a link, a

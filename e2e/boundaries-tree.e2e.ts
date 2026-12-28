@@ -135,9 +135,9 @@ for (const [env, via] of [["production", "engine"], ["development", "engine"], [
       if (one.id === "thread-500") {
         const deep = await visit(page, one.id, "borgo", env, via);
         expect(deep.log.filter((line) => /^(fold|last|after)/.test(line))).toEqual(["fold: 500", "last: fold u500", "after the first is folded: 1, counters: later=1"]);
-        const lines = [...deep.said, ...deep.mount].join("\n").match(/stands (more than 300 client components deep|too deep)/g) || [];
-        expect(lines.length).toBe(env === "production" ? 100 : 200);
-        expect(deep.said.length + deep.mount.length).toBe(env === "production" ? 100 : 1);
+        const lines = [...deep.said, ...deep.mount].join("\n").match(/stands (more than 200 client components deep|too deep)/g) || [];
+        expect(lines.length).toBe(env === "production" ? 200 : 300);
+        expect(deep.said.length + deep.mount.length).toBe(env === "production" ? 200 : 1);
         return;
       }
       const react = await visit(page, one.id, "react", env);

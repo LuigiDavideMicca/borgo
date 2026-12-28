@@ -206,7 +206,7 @@ export const threads = (of) => ({
       log("after the first is folded: " + document.querySelectorAll(".fold").length + ", " + counters());
     },
   });
-for (const of of [100, 300, 500]) pages.push(threads(of));
+for (const of of [100, 200, 500]) pages.push(threads(of));
 
 // a page made of its name
 export const made = (id) => {
