@@ -25,8 +25,10 @@ const (
 	tenantSlowEvery = 20 * time.Millisecond
 	// how many wait for a place, and for how long
 	tenantFreshWaiting = 2048
-	tenantSlowWaiting  = 256
 	tenantPlaceWait    = 8 * time.Second
+	// as many as the slow lane begins in that wait: with fewer, a burst would
+	// push out a name that was about to have its turn
+	tenantSlowWaiting = int(tenantPlaceWait / tenantSlowEvery)
 )
 
 type tenantLane struct {

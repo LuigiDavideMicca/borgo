@@ -1307,3 +1307,44 @@ func TestWithNoFunctionByIDNobodyIsWorkedForByID(t *testing.T) {
 		}
 	}
 }
+
+// A name that waits in the slow lane is not pushed out by a burst the lane
+// gets through before that name's wait is over.
+func TestABurstTheSlowLaneCanServePushesNobodyOut(t *testing.T) {
+	lane := newTenantLanes().slow
+	var wg sync.WaitGroup
+	waiting := func() int {
+		lane.mu.Lock()
+		defer lane.mu.Unlock()
+		return len(lane.waiting)
+	}
+	// nothing is begun until everybody is in
+	lane.timed = true
+	first := make(chan bool, 1)
+	go func() {
+		ok := lane.take(tenantPlaceWait)
+		if ok {
+			lane.give()
+		}
+		first <- ok
+	}()
+	eventually(t, func() bool { return waiting() == 1 })
+	for range 300 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if lane.take(tenantPlaceWait) {
+				lane.give()
+			}
+		}()
+	}
+	eventually(t, func() bool { return waiting() == 301 || len(first) == 1 })
+	lane.mu.Lock()
+	lane.timed = false
+	lane.pump()
+	lane.mu.Unlock()
+	if !<-first {
+		t.Error("the first name was given up on")
+	}
+	wg.Wait()
+}
