@@ -122,7 +122,7 @@ A thing written by one request and spent by another is where a tenant of the fir
 | A signed address of storage | `storage/storage.go:135` | the folder `tenants/<id>/` is in what is signed |
 | A page's cursor | `page.go:110` | a position in a list and not a permission: the query it goes into is the app's, and asks for the tenant |
 | Resume tokens of a stream | `sse_keep.go:43` | a random mark of the one relay that wrote it, and there is a relay per tenant |
-| Proof of a domain | `tenants_domains.go:32` | tenant and name |
+| Proof of a domain | `tenants_domains.go:42` | tenant and name |
 
 A sign-in that was on its way to a provider when an app is upgraded to 2.0 begins again: its cookie was not sealed.
 
