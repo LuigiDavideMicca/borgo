@@ -763,8 +763,9 @@ for (const engine of ["", "2"]) {
       else isPrivate(what, answer);
     };
     const REFUSED: Who[] = ["bob", "eve", "mal", ""];
-    // an error answers what a denial does
-    const refusal = (who: Who) => (who ? 403 : 401);
+    // eve's question fails and mal's panics: nobody said no to them
+    const open = (who: Who) => who === "eve" || who === "mal";
+    const refusal = (who: Who) => (open(who) ? 503 : who ? 403 : 401);
 
     beforeAll(async () => {
       if (able) app = await servePermissionApp(engine);
@@ -792,7 +793,7 @@ for (const engine of ["", "2"]) {
         for (const path of ["/api/secret", "/api/docs/7", "/api/docs/%37"]) {
           const no = await ask(who, path);
           refused(`${who} ${path}`, no);
-          expect([who, no.status, no.body.trim()]).toEqual([who, refusal(who), who ? '{"error":"forbidden"}' : '{"error":"unauthenticated"}']);
+          expect([who, no.status, no.body.trim()]).toEqual([who, refusal(who), open(who) ? '{"error":"unavailable"}' : who ? '{"error":"forbidden"}' : '{"error":"unauthenticated"}']);
         }
         const asked = await ask(who, "/api/asked");
         refused(`${who} /api/asked`, asked);
@@ -859,7 +860,7 @@ for (const engine of ["", "2"]) {
         for (const path of ["/props", "/props?__borgo=props"]) {
           const said = await ask(who, path);
           refused(`${who} ${path}`, said);
-          expect([who, said.status]).toEqual([who, 200]);
+          expect([who, said.status]).toEqual([who, open(who) ? 503 : 200]);
         }
       }
     });
@@ -878,7 +879,9 @@ for (const engine of ["", "2"]) {
           // the whole source: the templates and the page's script with it
           if (drawn) refused(`${who} ${page}`, no);
           expect([who, page, no.body.includes(SECRET)]).toEqual([who, page, false]);
-          expect([who, page, no.status, no.body.includes(`<h1>${page}</h1>`)]).toEqual([who, page, 200, true]);
+          // one that streams had left when nobody answered
+          const failed = open(who) && page !== "stream" && drawn;
+          expect([who, page, no.status, no.body.includes(`<h1>${page}</h1>`)]).toEqual([who, page, failed ? 503 : 200, !failed]);
         }
       }
     });
@@ -890,8 +893,55 @@ for (const engine of ["", "2"]) {
         return [JSON.parse(/<h1>(.*?)<\/h1>/.exec(answer.body)![1]!.replaceAll("&quot;", '"')), answer.decided];
       };
       expect(await said("ada")).toEqual([{ may: [true, false, true], shown: ["1", "3"] }, ["decide each ada doc.read 1,hidden,3"]]);
-      for (const who of REFUSED) expect(await said(who)).toEqual([{ may: [false, false, false], shown: [] }, [`decide each ${who} doc.read 1,hidden,3`]]);
+      for (const who of ["bob", ""] as Who[]) expect(await said(who)).toEqual([{ may: [false, false, false], shown: [] }, [`decide each ${who} doc.read 1,hidden,3`]]);
+      // the list fails, and each is asked alone before the page gives up
+      for (const who of ["eve", "mal"] as Who[]) {
+        const none = await ask(who, "/each");
+        expect([none.status, none.decided[0], none.decided.slice(1).sort()]).toEqual([503, `decide each ${who} doc.read 1,hidden,3`, ["1", "3", "hidden"].map((id) => `decide ${who} doc.read ${id}`)]);
+      }
     });
+
+    test("a question nobody answered is a 503 that says when to come again, at every door, and is kept by nobody", async () => {
+      for (const who of ["eve", "mal"] as Who[]) {
+        const asked: Array<[string, Parameters<typeof ask>[2]?]> = [
+          ["/api/secret"],
+          ["/p/7"],
+          ["/p/7?__borgo=props"],
+          ["/loader"],
+          ["/props"],
+          ["/props?__borgo=props"],
+          ["/each"],
+          ["/server"],
+          ...(engine === "2" ? [["/client"] as [string]] : []),
+          ["/held"],
+          ["/slotted"],
+          ["/slotted?__borgo=props"],
+          ["/kept-loader"],
+          ["/cdn/asked"],
+          ["/acts", { method: "POST", body: new URLSearchParams({ a: "1" }) }],
+          ["/acts", { method: "POST", body: new URLSearchParams({ a: "1" }), headers: { Accept: "application/json", "X-Borgo-Action": "1" } }],
+        ];
+        for (const [path, init] of asked) {
+          const what = `${who} ${init?.method ?? "GET"} ${path}`;
+          const answer = await ask(who, path, init);
+          refused(what, answer);
+          expect([what, answer.status, /^retry-after: 1$/im.test(answer.head), /store is down|nobody tested|secret\.read/.test(answer.body)]).toEqual([what, 503, true, false]);
+          // the app's own error page, and what the action wrote before it
+          if (["/props", "/server", "/held", "/slotted"].includes(path)) expect([what, answer.body.includes("<h1>trouble</h1>")]).toEqual([what, true]);
+          if (path === "/acts") expect([what, /^set-cookie: mark=1/im.test(answer.head)]).toEqual([what, true]);
+        }
+        const caught = await ask(who, "/caught");
+        refused(`${who} caught`, caught);
+        expect([caught.status, caught.body.includes("ask again")]).toEqual([200, true]);
+        // the page was on its way when it asked: a no, and said in the log
+        const late = await ask(who, "/stream");
+        refused(`${who} stream`, late);
+        expect([late.status, late.body.includes("not for you")]).toEqual([200, true]);
+      }
+      // and who is told no is told no at the same doors
+      for (const path of ["/props", "/server", "/held", "/slotted", "/caught"]) expect([path, (await ask("bob", path)).status, (await ask("ada", path)).status]).toEqual([path, 200, 200]);
+      expect(app!.said()).toMatch(/permission secret\.read \(GET \/stream\) was denied, not decided: the store is down/);
+    }, 60_000);
 
     test("an answer that has left for every cache lets nobody in any more, and the log names the route", async () => {
       for (const who of WHO) {
@@ -925,7 +975,7 @@ for (const engine of ["", "2"]) {
         // the first to ask is who a copy would be made for
         for (const who of ["ada", "bob", "", "ada", "eve", "mal", "bob", "ada"] as Who[]) {
           const answer = await ask(who, `/${page}`);
-          expect([page, who, answer.status, answer.body.includes(SECRET), answer.cache]).toEqual([page, who, 200, who === "ada", "bypass"]);
+          expect([page, who, answer.status, answer.body.includes(SECRET), answer.cache]).toEqual([page, who, open(who) && page !== "kept-viaapi" ? 503 : 200, who === "ada", "bypass"]);
           isPrivate(`${who} ${page}`, answer);
         }
       }

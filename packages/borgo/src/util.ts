@@ -15,6 +15,7 @@ import { CSRF_COOKIE } from "./internal";
 import { ASSET_ORIGIN_META } from "./asset-origin";
 import { LANGUAGE_HEADER, localizeHead, type I18nPayload } from "./i18n";
 import { createTranslator, type Translate } from "./messages";
+import { errorStatus, errorText, isUndecided } from "./undecided";
 import { actionNameOf, reportServerError, withCsrf, withI18n, withIslandWatch, withSite, withTheme } from "./internal";
 import { PAGE_HEADER } from "./permission-scope";
 import { SITE_HEADER, type Site } from "./sites";
@@ -2108,12 +2109,13 @@ export async function runAction(
         );
       }
       if (!wantsJson && !apiCookies.length) throw error;
-      onError(error);
+      // one nobody decided is in the log already, with its reason
+      if (!isUndecided(error)) onError(error);
       if (!wantsJson) {
         if (dev) {
           return withCookies(
             new Response(renderOverlay(error, req), {
-              status: 500,
+              status: errorStatus(error),
               headers: { "Content-Type": "text/html; charset=utf-8" },
             }),
             apiCookies,
@@ -2121,10 +2123,10 @@ export async function runAction(
         }
         if (serverError) {
           try {
-            return await renderPage(req, serverError, {}, 500, undefined, apiCookies);
+            return await renderPage(req, serverError, {}, errorStatus(error), undefined, apiCookies);
           } catch {}
         }
-        return withCookies(new Response("internal server error", { status: 500 }), apiCookies);
+        return withCookies(new Response(errorText(error), { status: errorStatus(error) }), apiCookies);
       }
       // the enhanced flow gets the same document as the native one, with the
       // same cookies, not a silent reload
@@ -2132,17 +2134,17 @@ export async function runAction(
       if (dev) {
         return errorDocument(
           new Response(renderOverlay(error, req), {
-            status: 500,
+            status: errorStatus(error),
             headers: { "Content-Type": "text/html; charset=utf-8" },
           }),
         );
       }
       if (serverError) {
         try {
-          return errorDocument(await renderPage(req, serverError, {}, 500));
+          return errorDocument(await renderPage(req, serverError, {}, errorStatus(error)));
         } catch {}
       }
-      return errorDocument(new Response("internal server error", { status: 500 }));
+      return errorDocument(new Response(errorText(error), { status: errorStatus(error) }));
     }
   }
   if (wantsJson && target) {

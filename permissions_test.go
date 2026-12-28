@@ -150,9 +150,9 @@ func TestPermitGuardsARoute(t *testing.T) {
 		{"allowed", "ada", "7", 200, 1, `{"deleted":"7"}`},
 		{"denied", "bob", "7", 403, 0, `{"error":"forbidden"}`},
 		{"nobody", "", "7", 401, 0, `{"error":"unauthenticated"}`},
-		{"error", "ada", "error", 403, 0, `{"error":"forbidden"}`},
-		{"error, for nobody", "", "error", 401, 0, `{"error":"unauthenticated"}`},
-		{"panic", "ada", "panic", 403, 0, `{"error":"forbidden"}`},
+		{"error", "ada", "error", 503, 0, `{"error":"unavailable"}`},
+		{"error, for nobody", "", "error", 503, 0, `{"error":"unavailable"}`},
+		{"panic", "ada", "panic", 503, 0, `{"error":"unavailable"}`},
 	} {
 		ran = 0
 		r := httptest.NewRequest("DELETE", "/api/things/"+c.id, nil)

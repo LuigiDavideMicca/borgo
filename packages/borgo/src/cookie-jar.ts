@@ -154,12 +154,21 @@ const header = (jar: Held[]) => jar.filter((one) => one.sent).map((one) => one.p
  * are more than `most` - too many to ask about.
  */
 export function jarsAfter(sent: string | null, lines: string[], page: URL, most = 8): string[] {
-  let jars = [held(sent)];
+  const came = held(sent);
+  let jars = [came];
   for (const line of lines) {
     const c = written(line, page);
     if (!c) continue;
-    jars = jars.flatMap((jar) => (c.unsure ? [...store(jar, c), jar] : store(jar, c)));
-    if (jars.length > 256) return [];
+    // a client may send the name as often as its headers hold it, and each is
+    // a jar of its own: counted before any is made
+    if (c.sent && came.filter((one) => one.name === c.name).length > most) return [];
+    const next: Held[][] = [];
+    for (const jar of jars) {
+      next.push(...store(jar, c));
+      if (c.unsure) next.push(jar);
+      if (next.length > 256) return [];
+    }
+    jars = next;
   }
   const all = [...new Set(jars.map(header))];
   return all.length > most ? [] : all;
@@ -171,8 +180,9 @@ export function jarAfter(sent: string | null, lines: string[], page: URL): strin
   for (const line of lines) {
     const c = written(line, page);
     if (!c) continue;
-    const old = jar.filter((one) => one.name === c.name && (one.id === c.id || (one.id === undefined && c.sent)));
-    if (old.length) jar = over(jar.filter((one) => one === old[0] || !old.includes(one)), old[0]!, c);
+    const old = new Set(jar.filter((one) => one.name === c.name && (one.id === c.id || (one.id === undefined && c.sent))));
+    const [first] = old;
+    if (first) jar = over(jar.filter((one) => one === first || !old.has(one)), first, c);
     else if (!c.expired) jar = [...jar, c];
   }
   return header(jar);

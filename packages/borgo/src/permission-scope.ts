@@ -2,9 +2,12 @@
 // belongs to, what Go answered it, and what the answer does to caches. The
 // design is docs/design/permissions.md.
 
-import { makeApiClient, type ApiClient } from "./api";
+import { ApiError, makeApiClient, type ApiClient } from "./api";
+import { isUndecided } from "./undecided";
 
-export type PermissionAnswer = { allowed: boolean[]; session: boolean };
+// undecided: one of them is a no for want of an answer, and the visitor can
+// still be told so
+export type PermissionAnswer = { allowed: boolean[]; session: boolean; undecided?: true };
 
 export type PermissionScope = {
   // an answer for each resource; [undefined] for an action on nothing
@@ -21,6 +24,11 @@ export type PermissionScope = {
   heard(): void;
   // the answer has a part that may still ask once its headers are gone
   late(): void;
+  // a component threw, and the renderer closed the hole with a fallback
+  broke(error: unknown): void;
+  // the one of those that has to be the answer: a question nobody decided,
+  // while the answer can still say so
+  broken(): unknown;
   // the finished answer, private when it has to be
   seal(res: Response): void;
 };
@@ -71,6 +79,10 @@ const kindOf = (value: unknown) => (Array.isArray(value) ? "an array" : typeof v
 // together in the next
 const CALLS_AT_ONCE = 4;
 
+// what Go refuses a question with for good: no //borgo:permit in the app, or a
+// question that is none. Asked again it says the same
+const forGood = (error: unknown) => error instanceof ApiError && (error.status === 404 || error.status === 400);
+
 type Waiting = { action: string; resources: string[]; tell: (answer: PermissionAnswer) => void };
 
 export function permissionScope(options: PermissionScopeOptions): PermissionScope {
@@ -79,6 +91,12 @@ export function permissionScope(options: PermissionScopeOptions): PermissionScop
   let late = false;
   let changes = 0;
   let moving = 0;
+  // the headers are gone: from here on a question that is not decided is a no
+  let left = false;
+  let open = false;
+  let broken: unknown;
+  // worked out once for a change, not for each question
+  let jars: string[] | null = null;
   const set: string[] = [];
   // a request that may change something remembers nothing: what it changed may
   // be what the next question is about
@@ -90,6 +108,12 @@ export function permissionScope(options: PermissionScopeOptions): PermissionScop
     const line = `permission ${JSON.stringify(action)} was denied, not decided: ${JSON.stringify(why).slice(1, -1)}`;
     options.warn(line);
     options.failed?.(new Error(line));
+  };
+
+  const unanswered = (): { undecided?: true } => {
+    if (left) return {};
+    open = true;
+    return { undecided: true };
   };
 
   const sending = () => {
@@ -155,24 +179,28 @@ export function permissionScope(options: PermissionScopeOptions): PermissionScop
     const api = makeApiClient(options.api, options.headers, undefined, options.retries, (url, init) => fetch(url, { ...init, signal: req.signal })) as unknown as (route: string, opts: { body: unknown }) => Promise<unknown>;
     try {
       const said = (await api("POST /__borgo/permit", {
-        body: { questions, changes, ...(moving ? { moving: true } : {}), ...(set.length ? { cookies: options.jars(set) } : {}) },
+        body: { questions, changes, ...(moving ? { moving: true } : {}), ...(set.length ? { cookies: (jars ??= options.jars(set)) } : {}) },
       })) as { answers?: unknown; session?: unknown } | undefined;
       const all = said?.answers;
       if (!Array.isArray(all) || all.length !== questions.length) throw new Error("go's answer is not one for each question");
       const allowed = questions.map(({ action, resources }, i) => {
-        const one = all[i] as { allowed?: unknown; why?: unknown } | null;
+        const one = all[i] as { allowed?: unknown; undecided?: unknown; why?: unknown } | null;
         // borgo dev alone says why; in production the line is in go's log
         if (typeof one?.why === "string") options.failed?.(new Error(`permission ${JSON.stringify(action)} was denied, not decided: ${one.why}`));
         if (!Array.isArray(one?.allowed) || one.allowed.length !== resources.length) throw new Error("go's answer is not one for each resource");
-        // a yes is the word true and nothing else
-        return one.allowed.map((it) => it === true);
+        // a yes is the word true and nothing else, and none that Go left open
+        const open = new Set(Array.isArray(one.undecided) ? one.undecided : []);
+        return one.allowed.map((it, place) => (open.has(place) ? undefined : it === true));
       });
       const session = said?.session === true;
-      for (const [i, { at, places }] of placed.entries()) turn[i]!.tell({ allowed: places.map((place) => allowed[at]![place] === true), session });
+      for (const [i, { at, places }] of placed.entries()) {
+        const answers = places.map((place) => allowed[at]![place]);
+        turn[i]!.tell({ allowed: answers.map((it) => it === true), session, ...(answers.includes(undefined) ? unanswered() : {}) });
+      }
     } catch (error) {
       // nobody is there to be told
       if (!req.signal.aborted) undecided([...new Set(turn.map((one) => one.action))].join(", "), `${error instanceof Error ? error.message : String(error)} (is there a //borgo:permit in api/?)`);
-      for (const one of turn) one.tell(no(one.resources));
+      for (const one of turn) one.tell({ ...no(one.resources), ...(forGood(error) ? {} : unanswered()) });
     }
   };
 
@@ -187,7 +215,7 @@ export function permissionScope(options: PermissionScopeOptions): PermissionScop
       if (typeof action !== "string" || wrong !== -1) {
         undecided(String(action), typeof action !== "string" ? `the action is ${kindOf(action)}` : `the resource is ${kindOf(resources[wrong])}, and an id is a string or a whole number`);
         // go still says who asks: a denial is a 401 or a 403
-        return { ...no(resources), session: (await question("", [""])).session };
+        return { ...(await question("", [""])), ...{ allowed: no(resources).allowed } };
       }
       if (!ids.length) return { allowed: [], session: false };
       if (!remembers || changes > 0) return question(action, ids as string[]);
@@ -198,6 +226,7 @@ export function permissionScope(options: PermissionScopeOptions): PermissionScop
     },
     changed(setCookies) {
       set.push(...setCookies);
+      jars = null;
       changes++;
     },
     sending,
@@ -208,7 +237,13 @@ export function permissionScope(options: PermissionScopeOptions): PermissionScop
     late() {
       late = true;
     },
+    broke(error) {
+      if (!left && isUndecided(error)) broken ??= error;
+    },
+    broken: () => broken,
     seal(res) {
+      left = true;
+      if (open && res.status === 503 && !res.headers.has("Retry-After")) res.headers.set("Retry-After", "1");
       // what streams has sent its headers before its last part ran, and that
       // one may ask: private from the start. A copy that is kept was drained,
       // and says for itself. Go refuses the question that is missed here

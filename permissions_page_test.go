@@ -570,16 +570,18 @@ func TestAListIsOneQuestion(t *testing.T) {
 		name   string
 		answer func([]string) ([]bool, error)
 		want   string
+		alone  int32
 	}{
-		{"a query", func([]string) ([]bool, error) { return []bool{true, false, true, false}, nil }, "[true false true false]"},
-		{"too few", func([]string) ([]bool, error) { return []bool{true}, nil }, "[false false false false]"},
-		{"too many", func([]string) ([]bool, error) { return []bool{true, true, true, true, true}, nil }, "[false false false false]"},
-		{"an error beside answers", func([]string) ([]bool, error) { return []bool{true, true, true, true}, errors.New("x") }, "[false false false false]"},
-		{"a panic", func([]string) ([]bool, error) { panic("x") }, "[false false false false]"},
-		{"its arguments are its own", func(on []string) ([]bool, error) { on[0] = "9"; return make([]bool, 4), nil }, "[false false false false]"},
+		{"a query", func([]string) ([]bool, error) { return []bool{true, false, true, false}, nil }, "[true false true false]", 0},
+		{"too few", func([]string) ([]bool, error) { return []bool{true}, nil }, "[true false true false]", 4},
+		{"too many", func([]string) ([]bool, error) { return []bool{true, true, true, true, true}, nil }, "[true false true false]", 4},
+		{"an error beside answers", func([]string) ([]bool, error) { return []bool{true, true, true, true}, errors.New("x") }, "[true false true false]", 4},
+		{"a panic", func([]string) ([]bool, error) { panic("x") }, "[true false true false]", 4},
+		{"its arguments are its own", func(on []string) ([]bool, error) { on[0] = "9"; return make([]bool, 4), nil }, "[false false false false]", 0},
 	} {
 		answer, each = c.answer, 0
-		if got := fmt.Sprint(CanEach(as("ada"), eraseThing, ids)); got != c.want || each != 1 || one.Load() != 0 {
+		one.Store(0)
+		if got := fmt.Sprint(CanEach(as("ada"), eraseThing, ids)); got != c.want || each != 1 || one.Load() != c.alone {
 			t.Errorf("%s: %s, asked %d times and one by one %d", c.name, got, each, one.Load())
 		}
 	}

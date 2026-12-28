@@ -90,7 +90,7 @@ func TestNobodyGainsARightWithinAResponse(t *testing.T) {
 	}
 }
 
-func discard() http.ResponseWriter { return unheardWriter{http.Header{}} }
+func discard() http.ResponseWriter { return &unheardWriter{h: http.Header{}} }
 
 // the request that is made again is the page's own
 func TestAReplayIsThePagesRequestWithNoBody(t *testing.T) {
@@ -288,18 +288,15 @@ func TestAnApiCallIsCountedAtBothEnds(t *testing.T) {
 // request may spend is counted for all of it
 func TestTheDecisionsOfOneRequestShareATime(t *testing.T) {
 	said := permitLog(t)
-	was := readPermissionEnv
-	readPermissionEnv = func() permissionLimit {
-		return permissionLimit{each: 100 * time.Millisecond, whole: 250 * time.Millisecond, max: 1000}
-	}
-	t.Cleanup(func() { readPermissionEnv = was })
-	var most, now atomic.Int32
+	budgets(t, permissionLimit{each: 100 * time.Millisecond, whole: 250 * time.Millisecond, max: 1000})
+	var most, now, slow atomic.Int32
 	withPermission(t, func(ctx context.Context, _ Subject, _ Action, on string) (bool, error) {
 		n := now.Add(1)
 		defer now.Add(-1)
 		for m := most.Load(); n > m && !most.CompareAndSwap(m, n); m = most.Load() {
 		}
 		if on == "slow" {
+			slow.Add(1)
 			<-ctx.Done()
 			return true, nil
 		}
@@ -310,28 +307,30 @@ func TestTheDecisionsOfOneRequestShareATime(t *testing.T) {
 	}, listThings, eraseThing)
 	ada := signedInAs(t, "ada")
 	var answers []testAnswer
-	var took time.Duration
+	asked := make(chan bool)
 	list := make([]string, 60)
 	for i := range list {
 		list[i] = "nap"
 	}
 	h := newPages(t, nil, nil, func(p *playedRender) {
-		began := time.Now()
+		defer close(asked)
 		for range 10 {
 			answers = append(answers, p.question(testQuestion{Action: "things.delete", Resources: []string{"slow"}}))
 		}
 		answers = append(answers, p.ask(0, nil))
-		took = time.Since(began)
 	})
 	visit(h, "GET", "/", ada)
+	<-asked
 	for i, a := range answers {
 		if a.Allowed[0] {
 			t.Errorf("question %d was a yes", i)
 		}
 	}
-	if took > time.Second || !strings.Contains(said.String(), permissionBudgetEnv) {
-		t.Errorf("ten that hang took %s; logged %q", took, said)
+	// in 250 ms no more than three of 100 ms begin, however slow the machine
+	if slow.Load() > 3 || !strings.Contains(said.String(), permissionBudgetEnv) {
+		t.Errorf("of ten that hang %d were taken; logged %q", slow.Load(), said)
 	}
+	budgets(t, permissionLimit{each: 20 * time.Second, whole: 20 * time.Second, max: 1000})
 	// side by side they spend it once, and a few at a time
 	var many testAnswer
 	visit(newPages(t, nil, nil, func(p *playedRender) { many = p.question(testQuestion{Action: "things.delete", Resources: list}) }), "GET", "/", ada)
@@ -347,6 +346,7 @@ func TestTheDecisionsOfOneRequestShareATime(t *testing.T) {
 		t.Errorf("two lists: %d at once", most.Load())
 	}
 	// one that hangs is a no about itself
+	budgets(t, permissionLimit{each: 600 * time.Millisecond, whole: 20 * time.Second, max: 1000})
 	var mixed testAnswer
 	visit(newPages(t, nil, nil, func(p *playedRender) {
 		mixed = p.question(testQuestion{Action: "things.delete", Resources: []string{"a", "slow", "b"}})
@@ -400,7 +400,7 @@ func TestOneTurnIsOneLookAtWhoAsks(t *testing.T) {
 			{"things.list", []string{""}}, {"things.delete", []string{"1", "2"}}, {"nope", []string{"1"}},
 		}})
 	}), "POST", "/", ada)
-	if got := fmt.Sprint(said.Answers); got != "[{[true] } {[true true] } {[false] }]" || !said.Session || replays.Load() != 1 {
+	if got := fmt.Sprint(said.Answers); got != "[{[true] [] } {[true true] [] } {[false] [] }]" || !said.Session || replays.Load() != 1 {
 		t.Errorf("%s, session %v, %d replays", got, said.Session, replays.Load())
 	}
 }

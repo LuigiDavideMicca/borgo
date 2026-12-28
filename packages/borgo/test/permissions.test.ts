@@ -6,7 +6,8 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { PRIVATE_RENDER_HEADER, permissionScope, permissionSlot } from "../src/permission-scope";
-import { can, canEach, denied, requires } from "../src/permissions";
+import { can, canEach, denied, PermissionUndecidedError, requires } from "../src/permissions";
+import { isUndecided } from "../src/undecided";
 
 type Turn = { questions: Array<{ action: string; resources: string[] }>; changes: number; moving?: true; cookies?: string[] };
 type Question = { action: string; resources: string[]; changes: number; moving?: true; cookies?: string[] };
@@ -98,7 +99,7 @@ describe("a question", () => {
     const gone = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response() });
     const api = `http://127.0.0.1:${gone.port}`;
     await gone.stop(true);
-    expect(await scope({ api }).ask("a", ["1", "2"])).toEqual({ allowed: [false, false], session: false });
+    expect(await scope({ api }).ask("a", ["1", "2"])).toEqual({ allowed: [false, false], session: false, undecided: true });
     expect(warned).toHaveLength(1);
     expect(warned[0]).toContain('permission "a" was denied, not decided');
     expect(failed).toEqual(warned);
@@ -251,6 +252,84 @@ test("an answer is private when it asked, and when it may still ask", async () =
   }
 });
 
+describe("a question nobody answered", () => {
+  const open = (turn: Turn, ids: string[]) =>
+    Response.json({ answers: turn.questions.map((q) => ({ allowed: q.resources.map(() => true), undecided: q.resources.flatMap((id, i) => (ids.includes(id) ? [i] : [])) })), session: true });
+
+  test("is about the ids Go left open, and never a yes", async () => {
+    answer = (turn) => open(turn, ["2"]);
+    const one = scope();
+    const got = await Promise.all([one.ask("a", [1]), one.ask("a", ["2"]), one.ask("a", [3, 2]), one.ask("b", [1])]);
+    expect(got).toEqual([
+      { allowed: [true], session: true },
+      { allowed: [false], session: true, undecided: true },
+      { allowed: [true, false], session: true, undecided: true },
+      { allowed: [true], session: true },
+    ]);
+  });
+
+  test("is one Go did not answer, and not one it says is none", async () => {
+    for (const [status, undecided] of [[500, true], [502, true], [403, true], [404, undefined], [400, undefined]] as const) {
+      answer = () => new Response("x", { status });
+      expect([status, (await scope().ask("a", [1])).undecided]).toEqual([status, undecided]);
+    }
+    answer = () => Response.json({ answers: [] });
+    expect((await scope().ask("a", [1])).undecided).toBe(true);
+  });
+
+  test("is a no once the answer has left", async () => {
+    answer = (turn) => open(turn, ["1"]);
+    const one = scope({ method: "POST" });
+    expect((await one.ask("a", [1])).undecided).toBe(true);
+    // asked before, and answered after
+    answer = async (turn) => (await Bun.sleep(60), open(turn, ["1"]));
+    const waiting = one.ask("a", [1]);
+    await Bun.sleep(20);
+    one.seal(html());
+    expect(await waiting).toEqual({ allowed: [false], session: true });
+    expect(await one.ask("a", [1])).toEqual({ allowed: [false], session: true });
+  });
+
+  test("is what the answer has to say, when a renderer hid it, until it has left", async () => {
+    const one = scope();
+    one.broke(new Error("x"));
+    expect(one.broken()).toBeUndefined();
+    const error = new PermissionUndecidedError("a");
+    one.broke(error);
+    expect([one.broken() === error, isUndecided(error), isUndecided(new Error("x")), isUndecided(null)]).toEqual([true, true, false, false]);
+    const gone = scope();
+    gone.seal(html());
+    gone.broke(error);
+    expect(gone.broken()).toBeUndefined();
+  });
+
+  test("makes a 503 say when to come again, and no other one", async () => {
+    answer = (turn) => open(turn, ["1"]);
+    const one = scope();
+    const other = scope();
+    await one.ask("a", [1]);
+    await other.ask("a", [2]);
+    const after = (s: typeof one, status: number) => {
+      const res = html({}, status);
+      s.seal(res);
+      return [res.headers.get("retry-after"), res.headers.get("cache-control")];
+    };
+    expect([after(one, 503), after(one, 200), after(other, 503)]).toEqual([["1", "private, no-store"], [null, "private, no-store"], [null, "private, no-store"]]);
+  });
+});
+
+test("the cookies are worked out once for a change, whatever is asked", async () => {
+  let worked = 0;
+  const one = permissionScope({ req: new Request("http://localhost/", { method: "POST" }), api: `http://127.0.0.1:${go.port}`, headers: {}, retries: 0, kept: false, jars: () => (worked++, ["a=1"]), warn: () => {} });
+  one.changed(["a=1"]);
+  for (let i = 0; i < 5; i++) await one.ask("a", [i]);
+  expect(worked).toBe(1);
+  one.changed(["a=2"]);
+  await one.ask("a", [1]);
+  await one.ask("a", [2]);
+  expect([worked, turns.length]).toEqual([2, 7]);
+});
+
 describe("can, denied and requires", () => {
   const slot = permissionSlot();
   const within = async <T>(init: Parameters<typeof scope>[0], run: () => Promise<T>) => {
@@ -285,6 +364,31 @@ describe("can, denied and requires", () => {
     expect([res.status, res.headers.get("cache-control"), await res.text()]).toEqual([403, "private, no-store", "forbidden"]);
     answer = (turn) => no(turn, false);
     expect((await within({}, () => refuse("a")))!.status).toBe(401);
+  });
+
+  test("503 when nobody could say, and can throws", async () => {
+    answer = () => new Response("x", { status: 500 });
+    const res = (await within({}, () => refuse("a")))!;
+    expect([res.status, res.headers.get("retry-after"), res.headers.get("cache-control"), await res.text()]).toEqual([503, "1", "private, no-store", "unavailable"]);
+    const guard = (requires as (action: string) => (ctx: unknown) => Promise<unknown>)("a");
+    expect(((await within({}, () => guard({}))) as Response).status).toBe(503);
+    const thrown = await within({}, () => ask("a").then(() => null, (error) => error));
+    expect([thrown instanceof PermissionUndecidedError, thrown.status, thrown.action]).toEqual([true, 503, "a"]);
+    await expect(within({}, () => (canEach as (action: string, ids: number[]) => Promise<boolean[]>)("a", [1, 2]))).rejects.toBeInstanceOf(PermissionUndecidedError);
+    // kept, and awaited after it has failed: nobody's unhandled rejection
+    const loose: unknown[] = [];
+    const heard = (error: unknown) => loose.push(error);
+    process.on("unhandledRejection", heard);
+    try {
+      await within({}, async () => {
+        const early = ask("a");
+        await Bun.sleep(60);
+        await expect(early).rejects.toBeInstanceOf(PermissionUndecidedError);
+      });
+    } finally {
+      process.off("unhandledRejection", heard);
+    }
+    expect(loose).toEqual([]);
   });
 
   test("canEach is one question, and an answer for each", async () => {

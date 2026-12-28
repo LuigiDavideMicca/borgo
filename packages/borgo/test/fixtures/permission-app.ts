@@ -288,6 +288,55 @@ export default ({ secret }: { secret: string }) => <h1>{secret}</h1>;
 export default ({ may, secret }: { may: boolean; secret: string | null }) => <h1>{may ? secret : "not for you"}</h1>;
 `,
 
+    // --- questions nobody answers: the error page, a page that does without,
+    // one under a Suspense, one in a slot, and one its loader only hears of
+    "pages/_500.tsx": "export const hydrate = false;\nexport default () => <h1>trouble</h1>;\n",
+    "pages/caught.tsx": `${RAN(1)}import { can, PermissionUndecidedError } from "borgo-framework/permissions";
+export async function loader() {
+  try {
+    return { said: (await can("secret.read")) ? ran("caught") : "no" };
+  } catch (error) {
+    if (!(error instanceof PermissionUndecidedError)) throw error;
+    return { said: "ask again" };
+  }
+}
+export default ({ said }: { said: string }) => <h1>{said}</h1>;
+`,
+    "pages/held.tsx": `import { Suspense } from "react";
+${RAN(1)}${CAN}
+export const hydrate = false;
+// the shell waits for the slower of the two: the one under Suspense has failed by then
+async function Shell() {
+  await new Promise((done) => setTimeout(done, 400));
+  return <h1>held</h1>;
+}
+async function Part() {
+  return (await can("secret.read")) ? <p>{ran("held")}</p> : <p>not for you</p>;
+}
+export default () => (
+  <main>
+    <Suspense fallback={<p>waiting</p>}>
+      <Part />
+    </Suspense>
+    <Shell />
+  </main>
+);
+`,
+    "pages/slotted/_layout.tsx": `import type { LayoutProps } from "borgo-framework";
+export default ({ children, side }: LayoutProps<() => {}, "side">) => <div>{children}{side}</div>;
+`,
+    "pages/slotted/index.tsx": "export default () => <h1>slotted</h1>;\n",
+    "pages/slotted/(@side)/index.tsx": `${CAN}export const loader = async () => ({ may: await can("secret.read") });
+export default ({ may }: { may: boolean }) => <p>{String(may)}</p>;
+`,
+    "pages/acts.tsx": `${CAN}import type { ActionContext } from "borgo-framework";
+export async function action({ api }: ActionContext) {
+  await (api as unknown as (route: string, opts: object) => Promise<unknown>)("POST /api/cookie", { query: { line: "mark=1; Path=/" } });
+  return { may: await can("secret.read") };
+}
+export default ({ actionData }: { actionData?: { may: boolean } }) => <h1>{JSON.stringify(actionData ?? null)}</h1>;
+`,
+
     // --- server components
     "pages/server.tsx": serverPage("server"),
     "pages/stream.tsx": `import { Suspense } from "react";

@@ -1,6 +1,7 @@
 // The cards of the pages, as the render service serves them: which pages have
 // one, the policies the go front caches them under, the metas a document
 // names its card with, and the answer at /og/<path>.png.
+import { errorText, isUndecided } from "./undecided";
 import { cardOf, cardOrigin, cardPagePath, cardPath, cardPatterns, CARD_PREFIX, CARD_REVALIDATE, CARD_SIZE, CARD_TYPE, checkCard, isCard, withCardMetas, type Card, type CardContext } from "./card";
 import { CardBusy, CardRefused, drawCard } from "./card-render";
 import type { I18n } from "./i18n";
@@ -203,6 +204,7 @@ export async function answerCard(req: Request, url: URL, cards: CardRoutes, w: C
     return new Response(png as Uint8Array<ArrayBuffer>, { headers: { "Content-Type": CARD_TYPE } });
   } catch (error) {
     if (error instanceof CardBusy) return text("busy drawing other cards", 503, { "Retry-After": "1" });
+    if (isUndecided(error)) return text(errorText(error), 503, { "Retry-After": "1" });
     remember(key);
     w.warn(`pages/${found.route.file}: the card of ${found.path} was not drawn - ${error instanceof CardRefused ? "" : "it threw: "}${(error as Error).message}`);
     return text("the card was not drawn", 500);

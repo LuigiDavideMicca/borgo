@@ -1,5 +1,6 @@
 import { BUNDLE_MS_HEADER, DEV_TIMED_ENV } from "./dev-timings";
 import { jarsAfter } from "./cookie-jar";
+import { errorStatus, errorText, isUndecided } from "./undecided";
 import { LINK_API_ORIGIN, claimSocket, frontServesTLS, installLink, keepSocket, keyFingerprint, ownerOnly, renderBanner, secureCookieAttrs } from "./link";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
@@ -980,7 +981,8 @@ export async function serve({
     // the n-th is <!--~b<n>.<token>-->, from 1
     // only such a page has a component that can ask: the import is refused in
     // what hydrates (BORGO_E4157)
-    if (route.module.hydrate === false) askers?.getStore()?.late();
+    const scope = askers?.getStore();
+    if (route.module.hydrate === false) scope?.late();
     const bounded = route.module.hydrate === false ? boundaryPages.get(route.file) : undefined;
     const records: (string | BoundaryRecord | 0)[] = [];
     return renderDocument(
@@ -995,11 +997,14 @@ export async function serve({
         // component is sent no script and no entry)
         // (nor is one whose only record is the one that says where the page stands)
         ...(bounded ? { compose: (r: Route, p: Record<string, unknown>) => composeElement(r, p, r.module.hydrate === false), boundaries: () => (records.some((record) => Array.isArray(record) && !isPageHolder(record)) ? { records, entry: bounded.entry, preload: bounded.preload } : null) } : {}),
-        ...(failed
+        ...(failed || scope
           ? {
               onError: (error: unknown) => {
+                scope?.broke(error);
+                // that one is in the log already, with its reason
+                if (!isUndecided(error)) (renderOptions.onError ?? console.error)(error);
+                if (!failed) return;
                 failed.errored = true;
-                (renderOptions.onError ?? console.error)(error);
                 reportServerError(error, { request: req });
               },
             }
@@ -1496,8 +1501,18 @@ export async function serve({
       }
       if (url.pathname === "/healthz") return secure(dropBody(healthz()));
       let response: Response;
+      // what an action wrote before the page it ends in could not be drawn
+      let written: string[] = [];
       try {
         response = await handle(req, url);
+        // a component's question that nobody answered, under a Suspense whose
+        // fallback the renderer put in its place: nothing has left yet
+        const broken = askers?.getStore()?.broken();
+        if (broken && response.status < 500) {
+          written = response.headers.getSetCookie();
+          void response.body?.cancel().catch(() => {});
+          throw broken;
+        }
         // notFound() is a 404 with the mark: an answer of another status
         // passed on from somewhere else, which happens to carry the header,
         // is not one
@@ -1523,22 +1538,25 @@ export async function serve({
         if (req.signal.aborted) {
           response = new Response(null, { status: 499 });
         } else {
-          console.error(error);
-          reportServerError(error, { request: req });
+          if (!isUndecided(error)) {
+            console.error(error);
+            reportServerError(error, { request: req });
+          }
           if (dev) {
             response = new Response(devOverlay(error, req), {
-              status: 500,
+              status: errorStatus(error),
               headers: { "Content-Type": "text/html; charset=utf-8" },
             });
           } else if (serverError) {
             try {
-              response = await renderPage(req, serverError, {}, 500);
+              response = await renderPage(req, serverError, {}, errorStatus(error));
             } catch {
-              response = new Response("internal server error", { status: 500 });
+              response = new Response(errorText(error), { status: errorStatus(error) });
             }
           } else {
-            response = new Response("internal server error", { status: 500 });
+            response = new Response(errorText(error), { status: errorStatus(error) });
           }
+          for (const line of written) response.headers.append("Set-Cookie", line);
         }
       }
       // the mark is this process's own word to itself: whatever still carries
@@ -1556,7 +1574,7 @@ export async function serve({
       // the front reloads the policy table when this changes
       if (render) response.headers.set(BOOT_HEADER, String(bootStamp));
       const overlayNonce = dev ? overlayNonces.get(req) : undefined;
-      if (overlayNonce && security && response.status === 500 && !response.headers.has("Content-Security-Policy")) {
+      if (overlayNonce && security && (response.status === 500 || response.status === 503) && !response.headers.has("Content-Security-Policy")) {
         response.headers.set("Content-Security-Policy", security.cspFor(overlayNonce));
       }
       // last: nothing after this says a cache may keep it

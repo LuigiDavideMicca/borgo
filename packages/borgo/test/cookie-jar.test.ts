@@ -103,3 +103,38 @@ test("a cookie's date is read as browsers read it", () => {
   expect(read("2021-06-09")).toBeNull();
   for (const wrong of ["", "yesterday", "31 Feb 2021 00:00:00", "01 Jan 1600 00:00:00", "01 Jan 2021 24:00:00", "01 Jan 2021 00:60:00", "Jan 2021 00:00:00"]) expect([wrong, read(wrong)]).toEqual([wrong, null]);
 });
+
+const SITE = new URL("https://site.test/");
+
+test("more jars than can be told apart are none at all, never the first of them", () => {
+  // three cookies a client sends seven times each, each written over once: 9 * 9 * 9
+  const sent = ["x", "y", "z"].flatMap((name) => Array.from({ length: 7 }, (_, i) => `${name}=${i}`)).join("; ");
+  expect(jarsAfter(sent, ["x=new; Path=/", "y=new; Path=/", "z=new; Path=/"], SITE)).toEqual([]);
+  // and more than are asked about, below that
+  expect(jarsAfter(sent, ["x=new; Path=/", "y=new; Path=/"], SITE)).toEqual([]);
+  expect(jarsAfter("x=1", ["x=new; Path=/"], SITE)).toHaveLength(2);
+});
+
+test("a name sent thousands of times is not worked through", () => {
+  const many = Array.from({ length: 3000 }, (_, i) => `kid=${i}`).join("; ");
+  // what is done, not how long it takes: walks over a list that long
+  let walks = 0;
+  const { map, filter } = Array.prototype;
+  const counted = <F extends (...args: any[]) => unknown>(real: F) =>
+    function (this: unknown[], ...args: any[]) {
+      if (this.length > 1000) walks++;
+      return real.apply(this, args);
+    };
+  Array.prototype.map = counted(map) as typeof map;
+  Array.prototype.filter = counted(filter) as typeof filter;
+  let jars: string[];
+  try {
+    jars = jarsAfter(many, ["kid=x; Path=/"], SITE);
+  } finally {
+    Array.prototype.map = map;
+    Array.prototype.filter = filter;
+  }
+  expect(jars).toEqual([]);
+  expect(walks).toBeLessThan(10);
+  expect(jarAfter(many, ["kid=x; Path=/"], SITE)).toBe("kid=x");
+});
