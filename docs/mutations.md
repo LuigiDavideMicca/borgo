@@ -59,7 +59,7 @@ A change belongs to the page it was made on: its address, params and query inclu
 
 Two consequences for `optimistic`:
 
-- **It runs more than once**, over each newer value of the server's. Keep it pure, and write what is so, not what is different: set the title, take the item out by its id. A page read while a call is on its way may already hold its change, so adding an item is best made harmless twice, by a key the browser chose. `now + 1` is not harmless: a page read between the server's write and its answer shows the number one too high until the answer.
+- **It runs more than once**, over each newer value of the server's. Keep it pure, and write what is so, not what is different: set the title, take the item out by its id. A page read while a call is on its way may already hold its change, so adding an item is best made harmless twice, by a key the browser chose. `now + 1` is not harmless: a page read between the server's write and its answer shows the number one too high until the page is read for the answer. **With [`Push`](realtime.md) that is the ordinary case, not a rare one**: the event of a write reaches the page before the write's own answer, so a page that calls `revalidate()` on it counts nearly every change of its own twice for a moment. There, send and set the value itself - `liked: true`, the new total - or leave `optimistic` out.
 - **One that throws shows nothing.** The call is sent all the same, and the error is reported once, to the console and to [`onClientError`](api-reference.md).
 - **It is given `value`'s type and gives it back.** Derive - filter, sort, count - from `tasks.value`, after `useShown`.
 
@@ -76,7 +76,7 @@ Several mutations of the same data share one `useShown`: call it where the data 
 | `data` | What the last accepted call was answered. |
 | `abort()` | Gives up this hook's calls without an answer. |
 
-**The same call twice is one call.** `run` with the same params, query, body and headers as the last call sent, still on its way, joins it and is told its answer: a button clicked twice. Only the last: on, off, on is three calls, from one hook or from several that share a `useShown`. A call with a file, a form or anything else that cannot be compared by its value is always sent. `{ repeat: true }` sends each, for a counter - where `optimistic` is `now + 1`, and may be [one too high for a moment](#what-is-on-screen).
+**The same call twice is one call.** `run` with the same params, query, body and headers as the last call sent, still on its way, joins it and is told its answer: a button clicked twice. Only the last the page sent, by any hook: on, off, on is three calls. A call with a file, a form or anything else that cannot be compared by its value is always sent. `{ repeat: true }` sends each, for a counter - where `optimistic` is `now + 1`, and may be [one too high for a moment](#what-is-on-screen).
 
 `abort()` and a `signal` give up for the one who asked: a call that somebody else joined goes on for them.
 
@@ -102,7 +102,8 @@ export function Add() {
 
 - **A `4xx`** - 401, 403, 409, 422 - was refused: the change is taken back. On a 409 the page may want the newer data: call `revalidate()`.
 - **No answer, or a `5xx`,** says nothing of whether it was stored: the change is taken back and the page is read, which shows what is so.
-- **The page cannot be read again**: it stays as it is, with what is typed in it, and `error` is the call's. This reading was nobody's click, so nothing it is answered with leaves the page - not a failure, nor a redirect to the sign-in, nor a 404 because the record is gone. It is read again at the next answer. After a call that deletes what the page is about, go elsewhere yourself: `if (said.ok) navigate("/notes")`.
+- **The page cannot be read again**: it stays as it is, with what is typed in it, and `error` is the call's. This reading was nobody's click, so nothing it is answered with leaves the page - not a failure, nor a redirect to the sign-in, nor a 404 because the record is gone. It is given 15 seconds, and is read again at the next answer. After a call that deletes what the page is about, go elsewhere yourself: `if (said.ok) navigate("/notes")`.
+- **The app was deployed since the page was opened**: its data is not for the page this tab has, so the page is loaded, as a link would do - once no call is on its way and [nothing is typed in it](#a-page-that-has-to-be-loaded).
 - **Nothing is ever sent twice** on its own.
 
 The CSRF header and the same-origin rules are those of [`apiFetch`](security.md).
@@ -121,9 +122,11 @@ Several answers are not several readings: the first is followed by one at once, 
 
 A page says what it reads in its `tags` export, what its layouts' loaders read included. Since 2.0 that is read on a page that is not cached too, where it serves the browser alone. A page that shows a change and lists none of the tags has forgotten one: it is read again all the same, and `borgo dev` says so once in the browser's console.
 
-**No tag is ever told to the browser.** The build takes `tags` out of what the browser is sent, with `revalidate`, `languages`, `cacheQuery` and `messages`, unless the page itself renders the value. The hook sends the route patterns of the pages it holds - `/tasks/:id`, never the address - and is answered with positions in that list. What it sends invalidates nothing: only the names the handler gives do. [The design note](design/mutations.md) has the exchange in full.
+**No tag is ever told to the browser.** The build takes `tags` out of what the browser is sent, with `revalidate`, `languages`, `cacheQuery` and `messages`, unless the page itself renders the value or [another file imports it](upgrading.md); it names each page whose `tags` it had to leave. The hook sends the route patterns of the pages it holds - `/tasks/:id`, never the address - and is answered with positions in that list. What it sends invalidates nothing: only the names the handler gives do. [The design note](design/mutations.md) has the exchange in full.
 
-A page without client navigation - `hydrate = false`, with an island that calls `useMutation` - is reloaded when the server says it is stale, once no call of the page is on its way, and otherwise left alone. **A reload empties what is typed in the page.** For a page where people write beside a list they change, leave the page hydrated: it is read again in place.
+### A page that has to be loaded
+
+A page without client navigation - `hydrate = false`, with an island that calls `useMutation` - cannot be read again in place: it is reloaded when the server says it is stale, and otherwise left alone. The reload waits until no call of the page is on its way - one that has hung for a minute is not waited for - and **until nothing is typed in the page**: no field has the focus or differs from what it came with. Until then the change stays on screen, with `on`, and the rest of the page is as it was. For a page where people write beside a list they change, leave the page hydrated.
 
 ## Testing
 
