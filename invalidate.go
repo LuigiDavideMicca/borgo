@@ -21,12 +21,15 @@ const (
 	// and apart by a space; "=/tasks/7" is an address, for a page that knows
 	// no route of its own
 	heldHeader = "X-Borgo-Held"
-	// the positions of those that are stale, "0 2"; "-" for none; "*" for
-	// all, where nothing could be compared
+	// the positions of those that are stale, "0 2"; "-" for none of them;
+	// "*" for all, where nothing could be compared; "none" where the handler
+	// named no tag, and so nothing changed
 	staleHeader = "X-Borgo-Stale"
 
 	maxHeldPages = 32
 	maxHeldBytes = 8 << 10
+	// an address is matched against every route, so it is one, alone and short
+	maxHeldAddress = 1 << 10
 )
 
 // the route table of the front this process serves, for the tags of a page;
@@ -70,7 +73,7 @@ func InvalidateTags(w http.ResponseWriter, r *http.Request, tags ...string) erro
 // too often rather than left old.
 func stalePages(r *http.Request, held string, dropped []string) string {
 	if len(dropped) == 0 {
-		return "-"
+		return "none"
 	}
 	source := frontPolicies.Load()
 	if source == nil || len(held) > maxHeldBytes {
@@ -82,6 +85,10 @@ func stalePages(r *http.Request, held string, dropped []string) string {
 	}
 	pages := strings.Fields(held)
 	if len(pages) > maxHeldPages {
+		return "*"
+	}
+	// a browser sends an address for the one page that knows no route of its own
+	if slices.ContainsFunc(pages, func(page string) bool { return page[0] == '=' }) && (len(pages) > 1 || len(pages[0]) > maxHeldAddress) {
 		return "*"
 	}
 	var stale []string
@@ -118,12 +125,15 @@ func (t *routeTable) pageTags(source *policySource, page string) ([]string, bool
 
 // joinStale: a handler that calls InvalidateTags twice has invalidated both.
 func joinStale(was, now string) string {
-	switch {
-	case was == "" || was == "-":
-		return now
-	case now == "-":
-		return was
-	case was == "*" || now == "*":
+	for _, least := range []string{"", "none", "-"} {
+		if was == least {
+			return now
+		}
+		if now == least {
+			return was
+		}
+	}
+	if was == "*" || now == "*" {
 		return "*"
 	}
 	all := strings.Fields(was)

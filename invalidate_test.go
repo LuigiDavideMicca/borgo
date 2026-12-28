@@ -50,13 +50,16 @@ func TestInvalidateTagsSaysWhichPagesHeldAreStale(t *testing.T) {
 		{"the pages with the tag, cached or not", "/about /tasks /tasks/:id", []string{"tasks"}, "1 2"},
 		{"one tag of several", "/tasks /tasks/:id", []string{"people"}, "0"},
 		{"none", "/about", []string{"tasks"}, "-"},
-		{"no tag: nothing changed", "/tasks", nil, "-"},
+		{"no tag: nothing changed", "/tasks", nil, "none"},
 		{"spaces around the tag, as RevalidateTag takes it", "/tasks", []string{" tasks "}, "0"},
 		{"a route the table does not have is stale", "/gone /about", []string{"tasks"}, "0"},
 		{"a route that needs encoding", "/citt%C3%A0/:x", []string{"città"}, "0"},
 		{"an address, for a page with no runtime", "=/tasks/7", []string{"tasks"}, "0"},
 		{"an address of a page without the tag", "=/about", []string{"tasks"}, "-"},
 		{"an address no page answers", "=/nowhere", []string{"tasks"}, "0"},
+		{"an address beside another page, as no browser sends it", "=/about =/about", []string{"tasks"}, "*"},
+		{"and after one", "/about =/about", []string{"tasks"}, "*"},
+		{"an address longer than a page's is", "=/" + strings.Repeat("a", 2000), []string{"tasks"}, "*"},
 		{"more pages than a browser holds", strings.Repeat("/about ", 33), []string{"tasks"}, "*"},
 		{"a header longer than one could be", "/" + strings.Repeat("a", 9000), []string{"tasks"}, "*"},
 	} {
@@ -137,8 +140,22 @@ func TestInvalidateTagsWithoutATableSaysAll(t *testing.T) {
 	if got := mutate(t, "/tasks", "tasks").Header().Get("X-Borgo-Stale"); got != "*" {
 		t.Fatalf("a render service that is down: %q, want *", got)
 	}
-	if got := mutate(t, "/tasks").Header().Get("X-Borgo-Stale"); got != "-" {
-		t.Fatalf("no tag: %q, want -", got)
+	if got := mutate(t, "/tasks").Header().Get("X-Borgo-Stale"); got != "none" {
+		t.Fatalf("no tag: %q, want none", got)
+	}
+}
+
+// a handler that calls twice is answered for both, whatever each said
+func TestJoinStale(t *testing.T) {
+	for _, c := range [][3]string{
+		{"", "0", "0"}, {"", "none", "none"},
+		{"none", "-", "-"}, {"-", "none", "-"}, {"none", "1", "1"}, {"1", "none", "1"},
+		{"-", "1", "1"}, {"1", "-", "1"}, {"0 1", "1 2", "0 1 2"},
+		{"*", "1", "*"}, {"1", "*", "*"}, {"*", "-", "*"}, {"none", "*", "*"},
+	} {
+		if got := joinStale(c[0], c[1]); got != c[2] {
+			t.Errorf("joinStale(%q, %q) = %q, want %q", c[0], c[1], got, c[2])
+		}
 	}
 }
 
