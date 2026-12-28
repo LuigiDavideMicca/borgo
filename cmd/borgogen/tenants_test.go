@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -73,6 +74,62 @@ func TestEveryMistakeInTheTenantsStopsTheRun(t *testing.T) {
 			err = run(root)
 			if err == nil || !strings.Contains(err.Error(), c.want) || !strings.Contains(err.Error(), "api.go:") || !strings.Contains(err.Error(), "[BORGO_E7013]") {
 				t.Fatalf("want a refusal with its place, its code and %q, got %v", c.want, err)
+			}
+		})
+	}
+}
+
+// An app that works for a tenant by its id, in api/ or in a package api/
+// imports, has the function that finds one; and one that does not, does not
+// need it.
+func TestWorkForATenantByItsIDNeedsTheFunction(t *testing.T) {
+	const api = "package api\n\nimport (\n\t\"context\"\n\n\t\"github.com/LuigiDavideMicca/borgo\"\n%s)\n\ntype P struct{}\ntype S struct{}\n\n" +
+		"//borgo:tenant\nfunc ByHost(ctx context.Context, host string) (borgo.Tenant[P, S], error) { return borgo.Tenant[P, S]{}, nil }\n"
+	const byID = "//borgo:tenant-by-id\nfunc ByID(ctx context.Context, id string) (borgo.Tenant[P, S], error) { return borgo.Tenant[P, S]{}, nil }\n"
+	const jobs = "package work\n\nimport \"github.com/LuigiDavideMicca/borgo/jobs\"\n\nvar Of jobs.Backend\n"
+	const named = "package work\n\nimport (\n\t\"context\"\n\n\tb \"github.com/LuigiDavideMicca/borgo\"\n)\n\nfunc Of(ctx context.Context) { b.InTenant(ctx, \"a\") }\n"
+	const inAPI = "func f(ctx context.Context) { borgo.InTenant(ctx, \"a\") }\n"
+	for name, c := range map[string]struct {
+		body, work, at string
+	}{
+		"in api/":                          {inAPI, "", "api.go:"},
+		"in api/, with it":                 {inAPI + byID, "", ""},
+		"jobs in another package":          {"", jobs, "work.go:3"},
+		"jobs in another package, with it": {byID, jobs, ""},
+		"named in another package":         {"", named, "work.go:9"},
+		"nothing by id":                    {"", "package work\n\nvar Of = 1\n", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root, err := os.MkdirTemp("testdata", "tenant-")
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { os.RemoveAll(root) })
+			imports := ""
+			if c.work != "" {
+				imports = "\t_ \"github.com/LuigiDavideMicca/borgo/cmd/borgogen/testdata/" + filepath.Base(root) + "/work\"\n"
+			}
+			for file, source := range map[string]string{"api/api.go": fmt.Sprintf(api, imports) + c.body, "work/work.go": c.work} {
+				if source == "" {
+					continue
+				}
+				file = filepath.Join(root, filepath.FromSlash(file))
+				if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(file, []byte(source), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			err = run(root)
+			if c.at == "" {
+				if err != nil {
+					t.Errorf("refused: %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), c.at) || !strings.Contains(err.Error(), "[BORGO_E7014]") {
+				t.Errorf("want a refusal at %s with BORGO_E7014, got %v", c.at, err)
 			}
 		})
 	}

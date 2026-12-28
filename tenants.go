@@ -645,8 +645,8 @@ func TenantFrom(ctx context.Context) (TenantInfo, bool) {
 }
 
 // TenantConfig is the Public configuration of the tenant of ctx, of the type
-// the function under //borgo:tenant gives it. False with no tenant, for
-// another type, and for a job of an app without //borgo:tenant-by-id.
+// the function under //borgo:tenant gives it. False with no tenant and for
+// another type.
 func TenantConfig[Public any](ctx context.Context) (Public, bool) {
 	var none Public
 	if t := tenant.From(ctx); t != nil {
@@ -671,8 +671,9 @@ func TenantSecrets[Private any](ctx context.Context) (Private, bool) {
 
 // InTenant is ctx for work on behalf of one tenant, where no request says
 // which: a cron that goes through the customers, a command, an operator's
-// handler. With //borgo:tenant-by-id the tenant is looked up, and one the app
-// no longer has is ErrNoTenant.
+// handler. The tenant is looked up with the function under
+// //borgo:tenant-by-id, and one the app no longer has is ErrNoTenant; an app
+// without that function gets an error.
 func InTenant(ctx context.Context, id string) (context.Context, error) {
 	if !tenant.On() {
 		return nil, errors.New("borgo.InTenant: the app has no function under //borgo:tenant")

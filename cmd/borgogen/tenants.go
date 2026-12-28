@@ -1,11 +1,15 @@
 package main
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"go/ast"
+	"go/parser"
 	"go/token"
 	"go/types"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -145,6 +149,73 @@ func (t tenantDecl) refuseUnnamedCalls(pkg *packages.Package) {
 			return true
 		})
 	}
+}
+
+// requireByID: whatever works for a tenant with no request at hand names it by
+// its id - a job, borgo.InTenant - and needs the function that finds it, or a
+// tenant that was removed is worked for all the same. Looked for in api/ and
+// in every package of the app it reaches, since jobs are often one of those.
+// Asked of the go command only by an app with tenants and without the function
+func (t tenantDecl) requireByID(root, api string) {
+	if t.byHost == "" || t.byID != "" {
+		return
+	}
+	list := exec.Command("go", "list", "-e", "-deps", "-json=ImportPath,Dir,GoFiles,Module", "./api")
+	list.Dir = root
+	out, err := list.Output()
+	if err != nil {
+		fail("borgogen: the packages of the app could not be listed: %v", err)
+	}
+	type listed struct {
+		ImportPath, Dir string
+		GoFiles         []string
+		Module          *struct{ Main bool }
+	}
+	for dec := json.NewDecoder(bytes.NewReader(out)); ; {
+		var pkg listed
+		if dec.Decode(&pkg) != nil {
+			return
+		}
+		// borgo's own are no app's, where borgo is the module being built
+		own := pkg.ImportPath == borgoPath || strings.HasPrefix(pkg.ImportPath, borgoPath+"/") && !strings.HasPrefix(pkg.ImportPath, strings.TrimSuffix(api, "/api")+"/")
+		if pkg.Module == nil || !pkg.Module.Main || own {
+			continue
+		}
+		for _, name := range pkg.GoFiles {
+			if what, at := tenantByIDUse(filepath.Join(pkg.Dir, name)); what != "" {
+				fail("%s: %s, and no function of api/ carries //borgo:tenant-by-id: work that has no request names its tenant by id, and without the function one that was removed would be worked for as if it were still there. Write %s [BORGO_E7014]", at, what, tenantByIDSig)
+			}
+		}
+	}
+}
+
+// tenantByIDUse is what in a file works for a tenant by its id, "" for nothing
+func tenantByIDUse(path string) (what string, at token.Position) {
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, path, nil, 0)
+	if err != nil {
+		return "", at
+	}
+	borgo := ""
+	for _, imp := range file.Imports {
+		switch strings.Trim(imp.Path.Value, `"`) {
+		case borgoPath + "/jobs":
+			return "borgo/jobs is used, and a job runs with the tenant it was queued for", fset.Position(imp.Pos())
+		case borgoPath:
+			if borgo = "borgo"; imp.Name != nil {
+				borgo = imp.Name.Name
+			}
+		}
+	}
+	ast.Inspect(file, func(n ast.Node) bool {
+		if sel, ok := n.(*ast.SelectorExpr); ok && what == "" && borgo != "" && sel.Sel.Name == "InTenant" {
+			if on, ok := sel.X.(*ast.Ident); ok && on.Name == borgo {
+				what, at = "borgo.InTenant names a tenant by its id", fset.Position(sel.Pos())
+			}
+		}
+		return true
+	})
+	return what, at
 }
 
 func (t tenantDecl) mounting(qualifier string) string {

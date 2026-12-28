@@ -40,6 +40,9 @@ var (
 	// ErrNone is the refusal of whatever needs a tenant and was given a
 	// context that has none.
 	ErrNone = errors.New("borgo: this app has tenants, and the context names none: hand on the request's own (r.Context()), or say for whom with borgo.InTenant - or, for work that is on purpose of no one tenant, borgo.AcrossTenants")
+	// ErrNoFinder is the refusal of work for a tenant named by its id, in an
+	// app that cannot say whether there is still one of that id
+	ErrNoFinder = errors.New("borgo: a tenant was named by its id, and the app has no function under //borgo:tenant-by-id to find it with: one that was removed would be worked for as if it were still there [BORGO_E7014]")
 	// ErrOne is the refusal of what works for one tenant and was asked across them
 	ErrOne = errors.New("borgo: this works for one tenant, and the context is across them: name one with borgo.InTenant")
 )
@@ -139,7 +142,7 @@ func Resume(ctx context.Context, id string, byID func(context.Context, string) (
 		return Across(ctx, "queued across tenants"), nil
 	}
 	if byID == nil {
-		return With(ctx, &T{ID: id}), nil
+		return nil, ErrNoFinder
 	}
 	t, err := byID(ctx, id)
 	if err != nil {

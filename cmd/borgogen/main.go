@@ -164,6 +164,7 @@ func run(root string) (err error) {
 	warnUnusedDecision(permissions)
 	tenants := collectTenants(pkg, decls)
 	tenants.refuseUnnamedCalls(pkg)
+	tenants.requireByID(root, pkg.PkgPath)
 	directives := collectDirectives(pkg, decls, routes, permissions)
 	warnLooseRouteComments(pkg, decls)
 	warnExcludedRouteFiles(root, pkg)

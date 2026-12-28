@@ -71,7 +71,7 @@ The fields of a `borgo.Tenant`:
 - **`Theme`** is CSS custom properties, written last in the head: `:root{--brand:#aa0011}`. A value that names an address or closes the rule is refused.
 - **`MailFrom`** is the sender of a letter that names none.
 
-`//borgo:tenant-by-id` answers the same for an id. Jobs and `borgo.InTenant` need it; without one they are an error.
+`//borgo:tenant-by-id` answers the same for an id. An app that uses [jobs](jobs.md) or `borgo.InTenant` needs it, and its build is refused without: a tenant that was removed must be found missing, not worked for.
 
 The answer is kept in memory for `BORGO_TENANT_TTL`, 30 seconds unless set, and a refusal for a third of that. After a change, say so:
 

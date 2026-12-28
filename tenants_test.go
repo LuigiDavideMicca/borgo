@@ -1294,3 +1294,16 @@ func TestATenantsCopiesDoNotEvictAnothers(t *testing.T) {
 		t.Errorf("%v is still counted", c.held)
 	}
 }
+
+// An app that cannot say whether a tenant is still there works for none by id:
+// not a command, and not a job, which waits and is not given up.
+func TestWithNoFunctionByIDNobodyIsWorkedForByID(t *testing.T) {
+	s := withShops(t)
+	dropTenants()
+	HandleTenants(s.ask)
+	for _, id := range []string{"a", "gone-for-a-year"} {
+		if ctx, err := InTenant(context.Background(), id); err == nil || ctx != nil || errors.Is(err, ErrNoTenant) || !strings.Contains(err.Error(), "BORGO_E7014") {
+			t.Errorf("%s: %v %v", id, ctx, err)
+		}
+	}
+}

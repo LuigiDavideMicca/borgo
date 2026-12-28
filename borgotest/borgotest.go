@@ -210,9 +210,13 @@ func asked(action borgo.Action, resource []string) string {
 }
 
 // InTenant is r as a request of the tenant with this ID, for a handler of an
-// app with //borgo:tenant. The tenant is looked up as borgo.InTenant does.
+// app with //borgo:tenant. The tenant is looked up as borgo.InTenant does; in
+// an app with no function under //borgo:tenant-by-id it has its ID alone.
 func InTenant(t testing.TB, r *http.Request, id string) *http.Request {
 	t.Helper()
+	if tenant.On() && tenant.Finder() == nil && borgo.ValidTenantID(id) {
+		return r.WithContext(tenant.With(r.Context(), &tenant.T{ID: id}))
+	}
 	ctx, err := borgo.InTenant(r.Context(), id)
 	if err != nil {
 		t.Fatalf("borgotest.InTenant: %v", err)
