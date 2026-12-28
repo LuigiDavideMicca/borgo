@@ -89,6 +89,8 @@ What says so: a `guard` export that is not a function refuses the request with `
 
 What to do: rename the export in each file `borgo doctor` lists, unless a guard is what it is. `grep -rnE 'export (const|function|async function) guard\b' pages/` finds them without borgo.
 
+**`tags` is read on a page without `revalidate`.** It was ignored there; it now says when [a mutation](mutations.md) has the browser read the page again, and a value that is not an array of non-empty strings is named in the log at boot. Nothing is cached that was not.
+
 ### Floors and dependencies
 
 Go and Bun stay where 1.7 left them: the `go` directive is `go 1.27.5` and `engines.bun` is `>=1.5.0`, the newest stable release of each. What moves:
