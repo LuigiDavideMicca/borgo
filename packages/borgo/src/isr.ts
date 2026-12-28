@@ -37,6 +37,17 @@ const MAX_QUERY_NAMES = 32;
 // how many copies one address may hold; isr.go's maxPolicyLanguages
 const MAX_LANGUAGES = 64;
 
+// a value of the page's as a line of the log can hold it: bounded, and never
+// throwing, for one that json cannot say
+function told(value: unknown): string {
+  let text: string | undefined;
+  try {
+    text = JSON.stringify(value);
+  } catch {}
+  text ??= Array.isArray(value) ? "an array that is no json" : `a ${typeof value}`;
+  return text.length > 160 ? `${text.slice(0, 160)}...` : text;
+}
+
 // null: the page opted out (no revalidate export). a string: the page opted
 // in wrongly, and the reason is named - serving would hide the typo forever
 export function readIsrPolicy(module: {
@@ -53,7 +64,7 @@ export function readIsrPolicy(module: {
   } else if (typeof revalidate === "number" && Number.isFinite(revalidate) && revalidate > 0) {
     seconds = revalidate;
   } else {
-    return `revalidate must be a positive number of seconds or "manual", got ${JSON.stringify(revalidate)}`;
+    return `revalidate must be a positive number of seconds or "manual", got ${told(revalidate)}`;
   }
   let spoken: { languages?: string[]; query?: string[] } = {};
   if (languages !== undefined) {
@@ -65,7 +76,7 @@ export function readIsrPolicy(module: {
       // the side that keys on it
       languages.some((tag) => typeof tag !== "string" || safeLang(tag) === null || tag.length > 35 || tag.split("-").some((part) => part.length > 8))
     ) {
-      return `languages must be an array of 1 to ${MAX_LANGUAGES} language tags such as "en" or "pt-BR", got ${JSON.stringify(languages)}`;
+      return `languages must be an array of 1 to ${MAX_LANGUAGES} language tags such as "en" or "pt-BR", got ${told(languages)}`;
     }
     spoken = { languages: [...new Set(languages.map((tag: string) => tag.toLowerCase()))] };
   }
@@ -80,14 +91,12 @@ export function readIsrPolicy(module: {
       cacheQuery.some((name) => typeof name !== "string" || !/^[A-Za-z0-9_.~\[\]-]{1,64}$/.test(name)) ||
       new Set(cacheQuery).size !== cacheQuery.length
     ) {
-      return `cacheQuery must be an array of at most ${MAX_QUERY_NAMES} different query names such as "page" - letters, digits, _ . ~ - and [], or [] for a page that reads none - got ${JSON.stringify(cacheQuery)}`;
+      return `cacheQuery must be an array of at most ${MAX_QUERY_NAMES} different query names such as "page" - letters, digits, _ . ~ - and [], or [] for a page that reads none - got ${told(cacheQuery)}`;
     }
     spoken = { ...spoken, query: [...(cacheQuery as string[])] } as typeof spoken;
   }
   if (tags === undefined) return { seconds, tags: [], ...spoken };
-  if (!Array.isArray(tags) || tags.some((t) => typeof t !== "string" || t.trim() === "")) {
-    return `tags must be an array of non-empty strings, got ${JSON.stringify(tags)}`;
-  }
+  if (!areTags(tags)) return `tags must be an array of non-empty strings, got ${told(tags)}`;
   // trimmed AND unicode-normalized, symmetrically with normalizeTag on the
   // invalidation side: a page tagged " news " was stored under "news" and
   // RevalidateTag(" news ") - the spelling its author sees in their own
@@ -95,10 +104,32 @@ export function readIsrPolicy(module: {
   return { seconds, tags: tags.map((t: string) => normalizeTag(t)), ...spoken };
 }
 
+function areTags(tags: unknown): tags is string[] {
+  try {
+    return Array.isArray(tags) && !tags.some((t) => typeof t !== "string" || t.trim() === "");
+  } catch {
+    return false;
+  }
+}
+
 // the one spelling of a tag, on both sides of the bridge: what the page
 // declares and what Go sends must meet on equal bytes, whatever the editor's
 // whitespace or unicode normal form did to either
 export const normalizeTag = (tag: string): string => tag.trim().normalize("NFC");
+
+// What an uncached page says it reads. The front keeps no copy of it, and
+// compares these with what a mutation invalidated (borgo.InvalidateTags): the
+// browser that shows the page then reads it again. Before 2.0 nothing read
+// the export here, so an app may have one of its own that means something
+// else: what is no short list of names is taken for that, and not a word is
+// said. A page that meant it is told by the browser, under borgo dev, when a
+// mutation of its data finds no tag (mutation.ts)
+const MAX_READ_TAGS = 256;
+const MAX_READ_TAG = 512;
+function tagsRead(tags: unknown): string[] {
+  if (!areTags(tags) || tags.length > MAX_READ_TAGS || tags.some((tag) => tag.length > MAX_READ_TAG)) return [];
+  return tags.map(normalizeTag);
+}
 
 // a page as this file needs to see it: its url pattern and the module it
 // was imported from
@@ -168,6 +199,10 @@ export function notFoundPolicy(
   };
 }
 
+// the first cached page with a tag that starts as borgo's own do
+export const borrowsTag = (entries: IsrPolicyEntry[], prefix: string): IsrPolicyEntry | undefined =>
+  entries.find((entry) => entry.seconds !== null && entry.tags.some((tag) => tag.startsWith(prefix)));
+
 // The table with theme.ts's default on every cacheable page: a page is
 // painted in the theme of its visitor, so its copies are too. Not on what
 // no theme changes - the sitemap, the feeds, a card
@@ -192,16 +227,21 @@ export function isrPolicyTable(
 ): IsrPolicyEntry[] {
   return routes.map((route) => {
     const read = readIsrPolicy(route.module);
+    const uncached = (): IsrPolicyEntry => ({
+      pattern: route.pattern,
+      seconds: null,
+      tags: tagsRead(route.module.tags),
+    });
     if (typeof read === "string") {
       warn(`${route.pattern}: ${read} - served fresh, never cached`);
-      return { pattern: route.pattern, seconds: null, tags: [] };
+      return uncached();
     }
-    if (read === null) return { pattern: route.pattern, seconds: null, tags: [] };
+    if (read === null) return uncached();
     if (guarded(route.pattern)) {
       warn(
         `${route.pattern}: exports revalidate but middleware.ts guards it - served fresh, never cached, because the go front's cache would serve a copy without running the guard (a guard in api/middleware.go runs before the cache)`,
       );
-      return { pattern: route.pattern, seconds: null, tags: [] };
+      return uncached();
     }
     // (2.0) a guard export, the page's or a layout's above it, is a guard like
     // middleware.ts's: a kept copy would be served without it having run
@@ -209,12 +249,12 @@ export function isrPolicyTable(
       warn(
         `${route.pattern}: exports revalidate but a guard export guards it (the page's, or a layout's above it) - served fresh, never cached, because the go front's cache would serve a copy without running the guard (a guard in api/middleware.go runs before the cache)`,
       );
-      return { pattern: route.pattern, seconds: null, tags: [] };
+      return uncached();
     }
     const why = unshared(route);
     if (why) {
       warn(`${route.pattern}: exports revalidate but ${why} - served fresh, never cached`);
-      return { pattern: route.pattern, seconds: null, tags: [] };
+      return uncached();
     }
     return {
       pattern: route.pattern,

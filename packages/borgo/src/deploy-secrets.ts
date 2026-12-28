@@ -31,7 +31,7 @@ export const isSecretFile = (path: string): boolean => secretFileReason(path) !=
 // What the first megabyte of a file holds that looks like a secret: the kind
 // and the line, never the bytes. The patterns are the few that are a secret
 // almost every time they match.
-const SNIFFS: [string, RegExp][] = [
+export const SNIFFS: [string, RegExp][] = [
   ["a private key", /-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----/],
   ["an AWS access key id", /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/],
   ["a GitHub token", /\b(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{60,})\b/],

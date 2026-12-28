@@ -398,6 +398,17 @@ import { apiFetch } from "borgo-framework";
 await apiFetch("/api/logout", { method: "POST" });
 ```
 
+A sign-out like this one, by the app's own call, leaves the page where it is, and what the browser holds for the reader who left with it: the changes of [`useMutation`](mutations.md) without an answer, and the positions of [`subscribe`](realtime.md#who-is-sent-what). Where the page does not go elsewhere with a load or a redirect, call `resubscribe()` after it, and `revalidate()` for the page's own data; the same after a sign-in. After an action that answers with a redirect the changes are forgotten already, and the subscriptions are not.
+
+```ts
+import { apiFetch, resubscribe, revalidate } from "borgo-framework";
+
+if ((await apiFetch("/api/logout", { method: "POST" })).ok) {
+  resubscribe();
+  await revalidate();
+}
+```
+
 A loader or an action calling `api("POST /api/logout")` needs nothing: that client calls the api's internal listener, and the header check guards the public port, not that listener. [Security](security.md#csrf-protection) has the exact scope, the mechanics and the environment overrides.
 
 ## Signing in through a provider: borgo/oidc

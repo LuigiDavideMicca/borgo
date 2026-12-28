@@ -72,6 +72,8 @@ export default function Board({ columns }: { columns: string[] }) {
 
 In the browser, neither can fail to arrive. Where there is no client navigation to take — the page has `hydrate = false`, the site is a static export, the destination is on another origin — `navigate` hands the address to the browser and `revalidate` reloads. The one refusal is a destination that is not http(s): `navigate("javascript:…")` throws, here as everywhere a URL is handed to the browser. On the server both throw: `navigate` names what to do instead, a loader or an action returning `redirect(to)`, and `revalidate` says the loader is already running.
 
+For the calls that change something, with the change on screen before the answer, see [mutations from the browser](mutations.md).
+
 ## Prefetching
 
 Links scrolled into the viewport get their route chunk prefetched. Hovering, focusing or touching a link additionally prefetches its loader props — hovering waits a beat first, so sweeping the pointer across a list of fifty links does not fire fifty requests at your server; focus and touch are immediate, because both are deliberate.

@@ -33,7 +33,13 @@ func start(t *testing.T, q *jobs.Queue) {
 	if err := q.Start(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { q.Stop(context.Background()) })
+	// with a deadline: a test that fails with a run parked would wait for it
+	// for ever, and the binary with it
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		q.Stop(ctx)
+	})
 }
 
 type row struct {

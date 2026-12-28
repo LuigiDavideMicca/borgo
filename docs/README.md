@@ -13,6 +13,7 @@ CI compiles the examples on these pages against the real framework types — eve
 | [The typed bridge](typed-bridge.md) | Go API routes, borgogen, typed request bodies, type overrides, honest limits |
 | [A site in several languages](i18n.md) | `i18n.ts`: the languages, translated addresses under `pages/[lang]/`, the page's language, `hreflang` alternates, links and a language switcher; messages per language with `useT()`, and `borgo i18n check`; an address with no language sent to the visitor's (`detect`); an app with no language in its addresses, each request in its reader's |
 | [More than one site](sites.md) | `sites.ts`: several sites from one process, each under its own names and origin - its sitemap, feeds, cards, `llms.txt`, analytics and data, `useSite()` and `borgo.Site(r)` - a cached copy and a CDN tag per site, and a name no site answers under |
+| [Mutations from the browser](mutations.md) | `useMutation` and `useShown`: a change on screen before its answer, taken back when it is refused, and the pages it made old read again by tag |
 | [Client navigation and hydration](client-navigation.md) | client-side transitions, prefetching, scroll restoration, code splitting, hydration modes, islands |
 | [Client entries](client-entries.md) | `client/`: scripts that are not React - a Vue, Solid or Svelte widget, plain DOM code - bundled by borgo with the plugins of `client.config.ts`, hashed, under the nonce, on the pages that name them in `scripts` |
 | [Realtime](realtime.md) | server-sent events, WebSocket topics and who may hold them (`borgo.CanSubscribe`), typed event payloads, `borgo.SSEHub` and `borgo.Push` |
@@ -25,7 +26,7 @@ CI compiles the examples on these pages against the real framework types — eve
 | [Codes from an authenticator app](totp.md) | package `totp`: the six digits as a second step, enrolment, a code taken once, recovery codes |
 | [Passkeys](passkey.md) | package `passkey`: WebAuthn's relying party - registering a passkey and signing in with one, what is checked, what to store, an authenticator for tests |
 | [Scheduled jobs](cron.md) | `borgo.Cron`: work on a schedule, `0 3 * * *` or `@every 5m`, in a time zone, what happens to an overlap and to a missed time, one run across every instance with a store, shutdown, `/metrics` |
-| [Migrations](migrate.md) | package `migrate`: ordered SQL files from an `embed.FS` on Postgres or SQLite, what it refuses, `CONCURRENTLY` outside a transaction, several instances, `borgo migrate status` and `up`, moving onto it from an older runner |
+| [Migrations](migrate.md) | package `migrate`: ordered SQL files from an `embed.FS` on Postgres or SQLite, what it refuses, `CONCURRENTLY` outside a transaction, several instances, `borgo migrate status` and `up`, `borgo migrate check` and `backup` (what a pending migration destroys, locks or breaks; a backup proved to restore), moving onto it from an older runner |
 | [Environment](environment.md) | the app's variables declared once, typed reads, boot refusal, the server/client wall |
 | [Security](security.md) | the default posture: headers, CSP and nonces, CSRF, cookie rules, limits and timeouts, and what borgo leaves to you |
 | [Dev experience](dev-experience.md) | fast refresh and its contract, styling and Tailwind, the error overlay, `borgo doctor`, `borgo upgrade`, `borgo mcp` |

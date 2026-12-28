@@ -325,6 +325,6 @@ The list below is where borgo will lose, and to whom.
 
 **One render process per instance, unless asked for more.** [`BORGO_RENDER_PROCESSES`](deploy.md#more-than-one-core-for-the-pages) runs several behind the one front. With the default, every page of an instance is rendered on one JavaScript thread, so a page-heavy instance is bounded by one core while the Go front has the others. Past one machine, run more instances behind your reverse proxy, each on its own public port.
 
-**No HTTP/2, no TLS.** Both are the reverse proxy's job. That is a deliberate simplification and it means borgo alone, on port 3000, is not a complete edge.
+**HTTP/2 and TLS are opt-in, and not free.** Since 2.0 the front [serves both itself](deploy.md#tls-and-http2-at-the-front) when given a certificate; unset, they are the reverse proxy's job as before and nothing on the request path changed. Go's HTTP/2 serves fewer requests a second on one connection than HTTP/1.1 does on many, and no number on this page was measured over it.
 
 **Dev is not the thing to measure.** In development React is built unminified, precompression is skipped, the asset index is not built, every module carries react-refresh instrumentation, and the render service restarts on every code change. Benchmark `borgo start` against a `borgo build`, or you are measuring the dev loop.

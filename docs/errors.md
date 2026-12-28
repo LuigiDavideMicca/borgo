@@ -4,7 +4,7 @@ A failure borgo names carries a code, `BORGO_E####`. The code is stable: it mean
 
 `bunx borgo docs BORGO_E1001` finds a section from a terminal. Where a code is printed: at the end of the message, in square brackets, or on the line under it; as `code` in what `borgo build --json`, `borgo doctor --json` and `borgo upgrade --json` print and in [`/__borgo/dev/errors.json`](dev-experience.md#the-errors-as-json); and in the overlay, beside the kind of error.
 
-The first digit says where a failure belongs: `1` what 2.0 removed or left without effect, `2` a boot refused, for its environment or for what the app's Go asks of it, `3` a request the CSRF check refused, `4` a build refused or warned for what the app declares, `5` a command run where it cannot run, `6` a check of `borgo doctor`, `7` a `//borgo:route` directive borgogen cannot read, `8` a `borgo deploy push` that was refused or did not go through, `9` a [package](packages.md) - its record, its mounting in Go, or what the app has not accepted of it. A code is never given to another failure.
+The first digit says where a failure belongs: `1` what 2.0 removed or left without effect, `2` a boot refused, for its environment or for what the app's Go asks of it, `3` what the front refused - from `3001` a request the CSRF check turned away, from `3101` the front's own network: a connection a Go handler asked for, TLS, the link between the two halves, an inherited socket, `4` a build refused or warned for what the app declares, `5` a command run where it cannot run, `6` a check of `borgo doctor`, `7` a `//borgo:route` directive borgogen cannot read, `8` a `borgo deploy push` that was refused or did not go through, `9` a [package](packages.md) - its record, its mounting in Go, or what the app has not accepted of it. A code is never given to another failure.
 
 ## BORGO_E1001
 
@@ -101,6 +101,82 @@ The `__borgo_csrf` field of a page's form does not match the `borgo_csrf` cookie
 ## BORGO_E3009
 
 A page's form was posted by a page of another origin, which a page's `action` never takes. Behind a proxy, the proxy is changing the `Host`. [Security](security.md).
+
+## BORGO_E3101
+
+A Go handler asked to take its connection - `w.(http.Hijacker).Hijack()`, `http.NewResponseController(w).Hijack()` or `borgo.Hijack(w)` - after the response had begun: a status was set, a byte of body written, the response flushed, or a `Set-Cookie` staged in the header. The call returns `borgo.ErrCommitted` and the response is as it was: it completes as if nobody had asked. In 1.x the same call through `ResponseController` succeeded and dropped the status, the cookie and the body without a word. Take the connection before anything is written, and delete a cookie that is not meant to be sent. [Taking the connection](realtime.md#taking-the-connection).
+
+## BORGO_E3102
+
+A Go handler asked to take the connection of a request that has a body it did not read to its end. The bytes still on the connection would be the first the handler's protocol reads - a body chosen by the client, read as a frame. The call returns `borgo.ErrBodyUnread` and the response can still be answered. Read `r.Body` until `io.EOF` first, or answer the request without taking it. [Taking the connection](realtime.md#taking-the-connection).
+
+## BORGO_E3103
+
+A Go handler asked to take its connection while the process already held `BORGO_MAX_HIJACKED` of them (1,000 unless set; `0` is no limit). A taken connection has left every deadline borgo owns, so their number is what bounds them. The call returns `borgo.ErrTooManyHijacked`; answer `503`. If the number is right for the app, raise the limit; if it is not, a handler is keeping connections it should have closed - `borgo_hijacked_connections` on `/metrics` says how many are held. [Taking the connection](realtime.md#taking-the-connection).
+
+## BORGO_E3104
+
+A Go handler asked to take its connection while its server was shutting down. The server closes what its handlers took as it stops, and a connection taken after that would be one nothing closes. The call returns an error that is `http.ErrServerClosed`; answer the request, or let it end. [Taking the connection](realtime.md#taking-the-connection).
+
+## BORGO_E3105
+
+A Go handler asked to take its connection while the client's address already held its share: a tenth of `BORGO_MAX_HIJACKED` in connections handlers took (100 of the default 1,000), or `BORGO_MAX_CONNECTIONS_PER_CLIENT` with the relay's sockets and the event streams of the same address counted in. The call returns `borgo.ErrTooManyFromClient` and the response can still be answered; answer `429`. Without this bound one address could hold every place under `BORGO_MAX_HIJACKED`. [Taking the connection](realtime.md#taking-the-connection).
+
+## BORGO_E3110
+
+One of `BORGO_TLS_CERT` and `BORGO_TLS_KEY` is set and the other is not. The two turn TLS on together: one names the certificate chain, the other its private key. Refused at boot, because the alternative is a port served in the clear by a deployment that asked for https. Set both, or neither. [TLS at the front](deploy.md#tls-and-http2-at-the-front).
+
+## BORGO_E3111
+
+`BORGO_TLS_CERT` and `BORGO_TLS_KEY` do not load as a certificate and its private key: a file is missing or is not a file, is not PEM, or the key is another certificate's. The message carries what `crypto/tls` said and never the key. Refused at boot. [TLS at the front](deploy.md#tls-and-http2-at-the-front).
+
+## BORGO_E3112
+
+The file of `BORGO_TLS_KEY` is readable by its group or by others, so every process of theirs on the machine can read the private key. Refused at boot, on every system but Windows, where the mode of a file says nothing. `chmod 600` the file, owned by the user borgo runs as; a secret mounted by Docker or Kubernetes takes a `mode: 0400`. [Security](security.md#tls-at-the-front).
+
+## BORGO_E3113
+
+`SESSION_SECURE` is `0` or `false` while `BORGO_TLS_CERT` is set. The public port answers https only, and a session cookie without `Secure` would still be sent by the browser over plain http to whatever answers port 80 of the same name. Refused at boot; unset `SESSION_SECURE`, which is on by itself when the front serves TLS. [Security](security.md#tls-at-the-front).
+
+## BORGO_E3114
+
+The certificate files changed on disk and what they hold now does not load - a renewal caught half written, a file that is not a certificate, a key whose mode was opened, a pair that is not valid today. Nothing is refused: the certificate in memory goes on being served, the line is written to the log once a minute for as long as it is true, and the files are read again when they change. Look at what the renewal wrote. [TLS at the front](deploy.md#tls-and-http2-at-the-front).
+
+## BORGO_E3120
+
+`BORGO_LINK_DIR` names the directory that joins the front to the render service, and it cannot be used as written: the path is not absolute, does not exist or is not a directory; `BORGO_RENDER_URL` names a port beside it, which is a second answer to where the render service is; it is set under `borgo dev`, which joins its own halves over loopback; or the system is Windows, where a file's mode does not say who may open it, so nothing would keep other users out of the sockets. Create the directory (`mkdir -m 700`), owned by the user both halves run as, and name it by its absolute path in both; on Windows, and for one container, unset it - the loopback ports of 1.x are still the default. [Two containers](deploy.md#two-containers-the-split).
+
+## BORGO_E3121
+
+The directory of `BORGO_LINK_DIR` is writable by its group or by others. Whoever can create a file there can put a socket of their own where one half expects the other's, and is handed the key of the link with the first request. `chmod 700` (or `750`, `755`: readable is allowed), owned by the user both halves run as. [Two containers](deploy.md#two-containers-the-split).
+
+## BORGO_E3122
+
+`<BORGO_LINK_DIR>/render.sock` or `api.sock` is longer than 103 bytes, which is what a socket's address holds on macOS and the BSDs (Linux holds 107). The kernel would answer "invalid argument" and name neither the path nor the limit. Name a shorter directory - `/run/borgo` is what the documentation uses. The same limit holds for a `unix:` address in `BORGO_RENDER_URL`.
+
+## BORGO_E3123
+
+A socket of the link could not be bound. Either a process already answers on it - a second front, or a second render service, started on the same `BORGO_LINK_DIR`: the file is left alone and this one does not start - or something that is not a socket has the name, and is somebody's file that borgo does not remove. A socket file left behind by a process that was killed is not this error: a dial of it is refused, and it is replaced. One whose dial neither answers nor is refused within a second is: a process holds it, stopped (`SIGSTOP`, a debugger, a frozen cgroup) or with its queue full, and its socket is not removed under it. So is a front whose lock (`api.sock.lock`) another front holds, and a render service that finds, while it runs, that `render.sock` is no longer the file it made - it exits. Give each deployment a directory of its own, and keep it for the two sockets alone.
+
+## BORGO_E3124
+
+`BORGO_INTERNAL_KEY_FILE` names a file that holds no usable key: `BORGO_LINK_DIR` is not set (the file is the link's alone: with both halves under one `borgo start` the key is minted at every boot, so unset the variable), or it is missing or is not a regular file, it holds more than one line, the line is shorter than 32 bytes, or `BORGO_INTERNAL_KEY` is set to a different key beside it. The key is what each half checks on every request of the other, the same in both containers: `openssl rand -base64 48 > key`, mounted in both as a secret. At boot each half prints the first eight hex digits of the key's SHA-256, so that two halves holding different keys are read off two log lines. [Two containers](deploy.md#two-containers-the-split).
+
+## BORGO_E3125
+
+The front dialled the render service's socket and the process that answered runs as another user. On Linux the kernel says who listens (`SO_PEERCRED`), whatever the file's mode and whoever renamed what; on macOS and the BSDs the owner of the socket file is read instead. The connection is closed before anything is written on it - the first thing the front would have said is the key - the page is answered `503`, and the line is logged once a minute. Somebody replaced `render.sock`: look at who can write to the directory of `BORGO_LINK_DIR` and at what else mounts it. Both halves run as one user; a render service started as another is this error too.
+
+## BORGO_E3130
+
+`LISTEN_FDS` is set and cannot be followed: it is not a number, it is more than `1` - borgo has one public port and serves one handed socket, so the `.socket` unit has one `ListenStream=` - or the system is Windows, where no service manager hands a process a socket by descriptor. Unset `LISTEN_FDS` and `LISTEN_PID` and the port is opened by the process itself, from `PORT`. [A restart that refuses nobody](deploy.md#a-restart-that-refuses-nobody).
+
+## BORGO_E3131
+
+`LISTEN_FDS` is set, and `LISTEN_PID` names neither this process nor the `borgo start` that started it as its front (its parent, which says so in `BORGO_PARENT_PID`; no other ancestor is accepted). systemd sets the two for the service it starts; anywhere else they are leftovers - exported in a shell, inherited by a process started by hand - and descriptor 3 here is whatever this process happens to have open, never served on. Under systemd the unit's `ExecStart` is `borgo start` or the binary itself, with no wrapper in between: a shell script that starts borgo must `exec` it. Otherwise unset both.
+
+## BORGO_E3132
+
+The two variables say a socket was handed over as descriptor 3, and what is there is something else: not open, not a socket, not a stream socket, not of the internet family, or not listening. Nothing is served on it. The `.socket` unit wants one `ListenStream=` naming a tcp port (`ListenStream=443`, or `127.0.0.1:3000` behind a proxy); a unix socket, a datagram socket and `Accept=yes` are not what the front serves on.
 
 ## BORGO_E4001
 
@@ -249,6 +325,22 @@ The page renderer met something it does not take after the first bytes of a page
 ## BORGO_E5001
 
 `borgo upgrade` was run outside the root of a borgo app: no `borgo-framework` in `package.json` and no borgo module in `go.mod`. Run it where `package.json` is. [borgo upgrade](dev-experience.md#borgo-upgrade).
+
+## BORGO_E5002
+
+`borgo audit` was run where it cannot read an app: no `package.json` that names `borgo-framework`, or a file given with `--env` that is not there. Run it in the app's root. The command exits `2`, apart from the `1` of a finding. [borgo audit](security.md#borgo-audit).
+
+## BORGO_E5003
+
+`borgo audit --accept` was refused, or `borgo-audit.json` cannot be read. An acceptance names a finding the app has now, as the report prints it - `config/compose-port-public@docker-compose.yml`, the id and the file - and says why with `--reason "<text>"`. The file is `{ "version": 3, "accepted": { "<id>@<file>": { "reason": "...", "date": "...", "salt": "<32 hex>", "count": 1, "pins": ["<16 hex>"] } } }`, as `--accept` writes it, and the command exits `2`; one that does not parse, or an entry with no count, more pins than its count or a field `--accept` does not write, is refused rather than read as "nothing accepted". `--accept` is also refused for a folder audited from outside: an acceptance is written in the project itself. [Accepting a finding](security.md#accepting-a-finding).
+
+## BORGO_E5005
+
+`borgo audit <path>` was given a path that is, or passes through, a link: a symbolic link, a junction or a mount point at one of the names the path adds below the folder the command was started in. The message names it. Which folder a run audits, and whether it is taken as your own, is decided from the text of the path you typed; a link at one of its names would let the tree you are looking at decide both - send the reads to another folder or to a share, or make its own folder pass for yours. Audit the folder the link points to by its own path. The command exits `2` and reads nothing. [What it executes, and whom it asks](security.md#what-it-executes-and-whom-it-asks).
+
+## BORGO_E5004
+
+A file given to `borgo openapi diff` is not a document it can compare: it is not there, is over 16 MiB, parses neither as JSON nor as YAML, writes a key twice, in JSON or in YAML (a contract is not read by picking one), is not OpenAPI 3.x - a Swagger 2.0 document is converted first, by the tool of your choice - or has a `paths`, a path item, an operation, a body or a schema of the wrong JSON type, which is named. The command exits `2`; `1` is a breaking change or one it could not judge, and `2` is also a comparison that stopped at one of its bounds. [borgo openapi diff](typed-bridge.md#comparing-two-documents-borgo-openapi-diff).
 
 ## BORGO_E6001
 
@@ -679,3 +771,27 @@ A migration of a package holds something that is not of the grammar of a package
 ## BORGO_E9077
 
 The migrations a package hands over at run time are not the files the build read. borgogen reads a package's migrations from the directory it embeds and writes their number, their tables and their hash into `packages.lock.json`; it also writes the hash into `api/borgo.gen.go`, and `borgo.PackageMigrations()` hands it to the migrator with the files. Before anything is sent to the database, `migrate` computes the same hash over the bytes it has just read from the `fs.FS` the package handed to `m.Migrations` - the bytes it is about to run - and refuses the package on a difference; `Serve` compares once more, and a difference stops the boot: the package built its files in code, handed over another directory than the one it embeds, or the generated file is older than the migrations. The same refusal, for every package, when `borgo.ExpectMounted` was called from outside the app's module or names another module than the binary's: the hash is the generated file's to say, and a package that says it for itself is not believed. A package hands over its one embedded directory as it is; after a change to the files, build again. [Packages](packages.md#migrations).
+
+## BORGO_E9078
+
+A pending migration is of a class the app's gate refuses, and no line above the statement acknowledges it. The app set `migrate.Migrator.Gate`, or ran `migrate up --fail-on <classes>`, and [the reading of the pending files](migrate.md#what-a-pending-file-does) found a statement of one of those classes - `destructive`, `blocking`, `incompatible` or `unknown` - or a statement it could not read, which a gate does not let through as if it had been judged, or a migration that is a symbolic link. The message names each file, the line and the statement. No migration was applied, the files before it included. Read what `borgo migrate check` says of the file; then either change the migration - [expand first, contract in a later release](migrate.md#deploys-in-steps) - or acknowledge the finding on purpose, in a comment line directly above its statement - it covers that statement and no other: `-- borgo: destructive, <the reason>`, or `-- borgo: unknown, <what the statement does>` for one that could not be read. An app that sets no gate never sees this code.
+
+## BORGO_E9079
+
+Postgres reads more than one command in what the migration runner read as one statement, and refused it. The runner sends a migration to Postgres one statement at a time, each as a prepared statement, and Postgres does not prepare a text that holds two commands (`cannot insert multiple commands into a prepared statement`). So the runner's reader and the database part on where a statement of this file ends - at a quote, a comment or a function body on or after the line the message names - and what the reader took for one statement holds another that nobody read. Nothing of that piece ran; in a transaction the file was rolled back, and a file that runs outside one keeps the statements before the piece. Write the text so that both read it alike - a string closed on the line it opens on, one statement per semicolon, no semicolon inside a string continued over lines - and report the text: the reader is wrong there, and this refusal is what stood between the file and the database. 1.x sent the app's own files whole and Postgres ran whatever it found in them. [Where a statement ends](migrate.md#what-a-pending-file-does).
+
+## BORGO_E9080
+
+A migration for Postgres holds `COPY .. FROM STDIN`, whose rows no migration runner sends. In a dump, the lines after `COPY t FROM stdin;` are the rows, up to `\.`, and it is `psql` that sends them down the connection; they are not SQL. The runner sends a migration one statement at a time, and a server that is given `COPY .. FROM STDIN` waits for rows on a connection that will send none - for as long as the context lasts, with the migration lock held. So the file is refused when it is read, before anything is sent, whether or not rows follow the line. Write the rows as `INSERT` statements (`pg_dump --inserts` writes a dump that way), or `COPY .. FROM '<a file the server can read>'`. `COPY .. TO` and `COPY .. FROM` a file or a program are not refused. Before 2.0 such a file failed too: with a syntax error at its first row, or, without rows, by waiting. [Migrations](migrate.md#what-a-pending-file-does).
+
+## BORGO_E9081
+
+A migration ends inside a `/*` comment that is never closed: the file was cut off, or a `*/` was lost in an edit - on Postgres, where comments nest, also a `/*` inside a comment that is closed only once. Postgres refuses such a text with `unterminated /* comment` when it is sent whole; SQLite reads the comment to the end of the file and runs what stood before it. The runner refuses the file on both when it reads it, before anything is sent: what was meant to follow the comment is not known. Close the comment or take it out. [Migrations](migrate.md#what-a-pending-file-does).
+
+## BORGO_E9082
+
+Under a gate, SQLite did in one statement of a migration what a statement of that kind does not do, and the file was refused. No SQLite driver refuses a text that holds two statements, so on SQLite a gate is backed by the effect instead: with `migrate.Migrator.Gate` set, or `migrate up --fail-on`, the runner sends the app's file one statement at a time, as its reader read them, and after each looks at the objects of the schema and of the temporary schema (`sqlite_master`, `sqlite_temp_master`), the count of rows changed (`total_changes()`), how many times the schema changed (`PRAGMA schema_version`) and whether the transaction is still its own. An `INSERT`, `UPDATE`, `DELETE` or `REPLACE` changes rows and no schema; a `CREATE` makes the one object it names and takes nothing away; a `DROP` takes the object it names and what hangs on it; an `ALTER TABLE` touches the table it names; each of those three changes a schema once; anything else changes nothing. This statement did more - a table is gone after a `CREATE TRIGGER`, rows changed under a `SELECT`, the schema changed three times under one `CREATE VIEW` because a table was dropped and made again - so SQLite read more in the text than the gate did, most likely a second statement behind a quote, a comment or a byte the two read differently, and nobody had judged that statement. The message names the file, the line, and what changed.
+
+What the message says of the database is one of three things. **The file was rolled back**: the database is as it was. **The text ended the transaction** - a `COMMIT`, an `END` or a `ROLLBACK` that the gate did not read: what ran before it is permanent and could not be rolled back, nothing more of the file was sent, and the file is not recorded; look at the database before anything else is run on it. **The file runs `-- outside a transaction`**: nothing was rolled back but a transaction the statement itself left open, what ran stays, the rest was not sent, the file is not recorded.
+
+Write the text as one plain statement per semicolon and report it: the reader is wrong there. A migration that does such a thing on purpose - an `UPDATE` of `sqlite_master` under `PRAGMA writable_schema`, a `PRAGMA schema_version = ..`, a virtual table whose module keeps tables borgo does not know - is not one a gate can vouch for: run it without the gate. An app that sets no gate never sees this code; its files are sent whole, as before. [What stands behind a gate](migrate.md#what-stands-behind-a-gate).

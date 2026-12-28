@@ -89,7 +89,12 @@ func TestLoad(t *testing.T) {
     expect(tidy.exitCode, tidy.stderr.toString()).toBe(0);
     const vet = Bun.spawnSync(["go", "vet", "./..."], { cwd: dir, stderr: "pipe" });
     expect(vet.exitCode, vet.stderr.toString()).toBe(0);
-    const run = Bun.spawnSync(["go", "test", "-count=1", "./..."], { cwd: dir, stdout: "pipe", stderr: "pipe" });
+    // the variables are read from the environment the go test is started in, and it is started in this one's: a
+    // name of the schema that the machine sets for everything (WSL exports NAME, the computer's) was an optional
+    // one found set. The test starts from none of them and sets its own
+    const declared = new Set([...Object.keys(schema.server), ...Object.keys(schema.client)]);
+    const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !declared.has(name)));
+    const run = Bun.spawnSync(["go", "test", "-count=1", "./..."], { cwd: dir, env, stdout: "pipe", stderr: "pipe" });
     expect(run.exitCode, run.stdout.toString() + run.stderr.toString()).toBe(0);
   });
 

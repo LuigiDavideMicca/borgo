@@ -3,8 +3,11 @@ services:
     build:
       context: ../..
       dockerfile: examples/tasks/Dockerfile
+    # on this machine alone, as the files borgo writes since 2.0: a port
+    # docker publishes on every address is past the host's firewall. With no
+    # proxy in front, "3000:3000" puts it on every interface
     ports:
-      - "3000:3000"
+      - "127.0.0.1:3000:3000"
     environment:
       DB_PATH: /data/tasks.db
     volumes:

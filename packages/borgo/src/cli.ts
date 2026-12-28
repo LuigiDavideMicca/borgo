@@ -41,7 +41,7 @@ const badArg = exportArgs?.ok === false ? exportArgs.reason : unknownArg(command
 if (badArg) {
   console.log(`\n  ${banner(command)}\n`);
   console.log(`  ${c.red(g.err)} ${badArg}`);
-  console.log(`  usage: borgo ${command}${command === "build" || command === "doctor" ? " [--json]" : ""} [--tailwind]\n`);
+  console.log(`  usage: borgo ${command}${command === "build" || command === "doctor" ? " [--json]" : command === "start" ? " [--front|--render]" : ""} [--tailwind]\n`);
   process.exit(1);
 }
 
@@ -82,12 +82,17 @@ async function framed<T>(run: () => Promise<T>): Promise<T> {
 if ((command === "build" || command === "export" || command === "mirror") && !process.env.NODE_ENV?.trim()) {
   if (existsSync(".env.development") || existsSync(".env.production")) {
     const { envOutsideFiles } = await import("./dev");
+    // a socket systemd handed this command goes on to the one that serves on it (a mirror)
+    const { handOn, letGoOfHandedSocket } = await import("./link");
+    const handed = handOn(process.env, "inherit");
     const child = Bun.spawn([process.execPath, import.meta.path, ...process.argv.slice(2)], {
       stdout: "inherit",
       stderr: "inherit",
       stdin: "inherit",
-      env: { ...(await envOutsideFiles(process.cwd(), process.env)), NODE_ENV: "production" },
+      ...(handed.stdio ? { stdio: handed.stdio } : {}),
+      env: { ...(await envOutsideFiles(process.cwd(), process.env)), NODE_ENV: "production", ...handed.env, ...(handed.stdio ? { BORGO_SUPERVISOR_PID: String(process.pid) } : {}) },
     });
+    letGoOfHandedSocket();
     for (const signal of ["SIGINT", "SIGTERM"] as const) process.on(signal, () => child.kill(signal));
     process.exit(await child.exited);
   }
@@ -216,19 +221,26 @@ switch (command) {
     if (startNeedsReexec(process.env)) {
       const { envOutsideFiles } = await import("./dev");
       const outside = await envOutsideFiles(process.cwd(), process.env);
+      // a socket systemd handed this command goes on to the one that serves on it
+      const { handOn, letGoOfHandedSocket } = await import("./link");
+      const handed = handOn(process.env, "inherit");
       // not the bin shim: killing a shim leaves the real server on the port
       const child = Bun.spawn([process.execPath, import.meta.path, ...process.argv.slice(2)], {
         stdout: "inherit",
         stderr: "inherit",
         stdin: "inherit",
+        ...(handed.stdio ? { stdio: handed.stdio } : {}),
         env: {
           ...outside,
           ...startEnv(process.env),
           // a hard kill delivers no signal on windows, and the api's own
           // watchdog only watches the child
           BORGO_SUPERVISOR_PID: String(process.pid),
+          ...handed.env,
         },
       });
+      // handed on: this copy is closed, and nothing else started here inherits it
+      letGoOfHandedSocket();
       // exit with the child's own code so a restart policy sees the truth
       for (const signal of ["SIGINT", "SIGTERM"] as const) {
         process.on(signal, () => child.kill(signal));
@@ -252,6 +264,40 @@ switch (command) {
     // stop during the rebuild, or during the imports before it, with no
     // front yet, was the default action and exit 143 (found by the
     // verifiers of that fix)
+    // one half alone, for a deployment that runs the two in two containers
+    // joined by BORGO_LINK_DIR (link.ts); neither flag is the whole app
+    const { frontDownExit, handOn, keptFromOthers, letGoOfHandedSocket, linkStartMode, watchFront } = await import("./link");
+    let half: ReturnType<typeof linkStartMode>;
+    let frontGone = 0;
+    try {
+      half = linkStartMode(process.argv.slice(3), process.env);
+      frontGone = frontDownExit(process.env);
+    } catch (error) {
+      console.error(`  ${c.red(g.err)} ${(error as Error).message}`);
+      process.exit(1);
+    }
+    if (half.mode === "front") {
+      // the go binary and nothing else: it finds the render service on the
+      // directory's socket, and its own failure is this command's
+      const bin = `dist/${goBinName()}`;
+      if (!existsSync(bin)) {
+        console.error(`  ${c.red(g.err)} ${bin} not found - run \`borgo build\` first`);
+        process.exit(1);
+      }
+      const { BORGO_RENDER: _render, BORGO_RENDER_PORT: _port, BORGO_RENDER_URL: _url, ...frontEnv } = process.env;
+      const handed = handOn(process.env);
+      const front = Bun.spawn([bin], {
+        stdout: "inherit",
+        stderr: "inherit",
+        ...(handed.stdio ? { stdio: handed.stdio } : {}),
+        // the front accepts a handed socket from the supervisor that names itself here
+        env: { ...frontEnv, ...handed.env, BORGO_PARENT_PID: String(process.pid) },
+      });
+      letGoOfHandedSocket();
+      for (const signal of ["SIGINT", "SIGTERM"] as const) process.on(signal, () => front.kill(signal));
+      process.exit(await front.exited);
+    }
+    const renderOnly = half.mode === "render";
     let apiProc: import("bun").Subprocess | null = null;
     let stopping = false;
     // every render service answers under this one stamp: the front reads a new
@@ -289,19 +335,23 @@ switch (command) {
     // one named - refused when something already answers there. A fixed
     // default was where two apps on one machine met, every page a 403
     let others: number[] = [];
+    let topology: ReturnType<typeof frontTopology>;
     try {
       const processes = renderProcesses(process.env);
-      process.env.BORGO_RENDER_PORT = String(await resolveRenderPort(process.env));
+      // a render service alone listens on the directory's socket and on no port
+      if (renderOnly) process.env.BORGO_RENDER_PORT ||= "1";
+      else process.env.BORGO_RENDER_PORT = String(await resolveRenderPort(process.env));
       if (processes > 1) {
         // one more than needed: the first one's may be among them, free again
         const own = Number(process.env.BORGO_RENDER_PORT);
         others = (await freePorts(processes)).filter((port) => port !== own).slice(0, processes - 1);
       }
+      // the key of the link is read here: a file that holds none refuses the start
+      topology = frontTopology(process.env);
     } catch (error) {
       console.error(`  ${c.red(g.err)} ${(error as Error).message}`);
       process.exit(1);
     }
-    const topology = frontTopology(process.env);
     topology.otherRenderPorts = others;
     Object.assign(process.env, renderEnv(topology));
 
@@ -325,7 +375,16 @@ switch (command) {
       restampBuiltWorker();
     }
 
-    {
+    if (renderOnly) {
+      // no front of this command's to drain: the orchestrator stops both
+      // containers, and this one leaves when the front's socket stays down
+      if (frontGone && half.link) {
+        watchFront(half.link, frontGone, (why) => {
+          console.error(`  ${c.red(g.err)} ${why} (BORGO_FRONT_DOWN_EXIT): exiting so that the pair is restarted`);
+          process.exit(1);
+        }).unref();
+      }
+    } else {
       const bin = `dist/${goBinName()}`;
       if (!existsSync(bin)) {
         console.error(`  ${c.red(g.err)} ${bin} not found - run \`borgo build\` first`);
@@ -341,12 +400,16 @@ switch (command) {
       // the other render services, when BORGO_RENDER_PROCESSES asks for them.
       // One that ends takes the app with it, as this one ending does: what
       // restarts borgo start brings all of them back
+      // a render process is not the front: it gets neither the names of a
+      // handed socket nor the descriptor, which is pointed at nothing in it
+      const notTheFront = keptFromOthers(process.env);
       const renders = others.map((port) => {
         const child = Bun.spawn([process.execPath, join(import.meta.dir, "render-process.ts")], {
           stdout: "inherit",
           stderr: "inherit",
+          ...(notTheFront.stdio ? { stdio: notTheFront.stdio } : {}),
           env: {
-            ...process.env,
+            ...notTheFront.env,
             ...renderEnv({ ...topology, renderPort: port }),
             BORGO_RENDER_BOOT: String(boot),
             BORGO_PARENT_PID: String(process.pid),
@@ -365,16 +428,22 @@ switch (command) {
         for (const child of renders) child.kill("SIGKILL");
       });
 
+      const handed = handOn(process.env);
       // the api watches this pid: a force-killed start leaves no orphan
       apiProc = Bun.spawn([bin], {
         stdout: "inherit",
         stderr: "inherit",
+        ...(handed.stdio ? { stdio: handed.stdio } : {}),
         env: {
           ...withoutRenderEnv(process.env),
           ...goFrontEnv(topology),
           BORGO_PARENT_PID: String(process.pid),
+          ...handed.env,
         },
       });
+      // handed on: this copy is closed and the names leave this environment,
+      // so nothing a loader, a job or the app starts later inherits either
+      letGoOfHandedSocket();
       apiProc.exited.then((code) => {
         if (stopping) return;
         console.error(`  ${c.red(g.err)} go front exited (${code})`);
@@ -421,12 +490,17 @@ switch (command) {
     // mirror renders nothing, and the go side refuses the two together
     const { BORGO_RENDER_URL: _url, BORGO_INTERNAL_KEY: _key, ...env } = withoutRenderEnv(process.env);
     // the binary watches this pid, as under start: a force-killed mirror leaves no orphan
+    // a socket systemd handed this command goes on to the mirror, which serves on it
+    const link = await import("./link");
+    const handed = link.handOn(process.env, "inherit");
     const mirror = Bun.spawn([bin], {
       stdout: "inherit",
       stderr: "inherit",
       stdin: "inherit",
-      env: { ...env, BORGO_PARENT_PID: String(process.pid) },
+      ...(handed.stdio ? { stdio: handed.stdio } : {}),
+      env: { ...env, BORGO_PARENT_PID: String(process.pid), ...handed.env },
     });
+    link.letGoOfHandedSocket();
     for (const signal of ["SIGINT", "SIGTERM"] as const) {
       process.on(signal, () => mirror.kill(signal));
     }
@@ -484,7 +558,7 @@ switch (command) {
     if (!parsed.ok) {
       console.log(`\n  ${banner("deploy")}\n`);
       console.log(`  ${c.red(g.err)} ${parsed.reason}`);
-      console.log(`  usage: borgo deploy init <caddy|nginx|systemd|compose|fly|cloudrun> [--force]`);
+      console.log(`  usage: borgo deploy init <caddy|nginx|systemd|socket|tls|compose|split|fly|cloudrun> [--force]`);
       console.log(`         borgo deploy push <host> [--dry-run] ${c.dim("- see docs/deploy.md")}\n`);
       process.exit(1);
     }
@@ -602,6 +676,13 @@ switch (command) {
     }
   }
 
+  // is it safe to expose: what the app declares, commits and ships, read as
+  // files. `borgo doctor` asks the machine whether it will run (audit.ts)
+  case "audit": {
+    const { auditCommand } = await import("./audit");
+    process.exit(await auditCommand(process.argv.slice(3)));
+  }
+
   case "check": {
     const { check } = await import("./check");
     process.exit(await check(process.argv.slice(3)));
@@ -623,7 +704,7 @@ switch (command) {
         console.error(`\n  ${c.dim(`${g.dot} a command of a package (borgo <package> <command>) is known once \`borgo build\` or \`borgo dev\` has run: no build of this app is on record`)}`);
       }
     }
-    console.log(`\n  ${banner()}\n\n  usage: borgo <dev|build|start|mirror|export|deploy|pwa|doctor|i18n|font|indexnow|migrate|check|routes|packages|openapi|docs|upgrade|mcp>\n`);
+    console.log(`\n  ${banner()}\n\n  usage: borgo <dev|build|start|mirror|export|deploy|pwa|doctor|audit|i18n|font|indexnow|migrate|check|routes|packages|openapi|docs|upgrade|mcp>\n`);
     // the banner answers --help and --version, which must not exit 1
     process.exit(!command || /^(-h|--help|-v|--version)$/.test(command) ? 0 : 1);
   }

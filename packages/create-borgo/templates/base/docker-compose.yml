@@ -8,8 +8,13 @@
 services:
   app:
     build: .
+    # published on this machine alone, for the proxy in front of it (`borgo
+    # deploy init caddy`, or nginx): a port docker publishes on every address
+    # is reachable past the host's firewall (ufw does not see it), and this
+    # one speaks plain http. Really no proxy in front? Drop the address, and
+    # the port is on every interface as it was before 2.0: "3000:3000"
     ports:
-      - "3000:3000"
+      - "127.0.0.1:3000:3000"
     environment:
       PORT: "3000"
       # the address people reach the app at, a scheme and a host: every page's

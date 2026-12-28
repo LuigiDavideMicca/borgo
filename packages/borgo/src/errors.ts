@@ -5,8 +5,10 @@
 export type ErrorEntry = {
   // one line: what went wrong, not how it is worded today
   meaning: string;
-  // where it is raised: build, boot, dev, doctor, codegen
-  where: "build" | "boot" | "dev" | "doctor" | "codegen" | "cli" | "render";
+  // where it is raised: build, boot, dev, doctor, codegen; handler is a call
+  // of a Go handler that was answered with an error
+  // front is something the running front could not do, said in its log
+  where: "build" | "boot" | "dev" | "doctor" | "codegen" | "cli" | "render" | "handler" | "front";
 };
 
 export const ERRORS: Record<string, ErrorEntry> = {
@@ -27,7 +29,7 @@ export const ERRORS: Record<string, ErrorEntry> = {
   BORGO_E2104: { where: "boot", meaning: "BORGO_REALTIME_KEEP_BYTES, BORGO_REALTIME_KEEP_TOPICS or BORGO_REALTIME_KEEP_READERS is not a whole number." },
   BORGO_E2105: { where: "boot", meaning: "BORGO_REALTIME_BUS_KEY is set and shorter than 32 bytes." },
   BORGO_E2106: { where: "boot", meaning: "borgo.ReaderKey was called twice, or after serving began." },
-  // 3xxx: a request the CSRF check refused, explained under borgo dev
+  // 3xxx: what the front refused. 30xx: a request the CSRF check refused, explained under borgo dev
   BORGO_E3001: { where: "dev", meaning: "A form was posted to an /api route by a page of another origin." },
   BORGO_E3002: { where: "dev", meaning: "A request with a session carries no borgo_csrf cookie." },
   BORGO_E3003: { where: "dev", meaning: "A request carries two borgo_csrf cookies that disagree." },
@@ -37,6 +39,27 @@ export const ERRORS: Record<string, ErrorEntry> = {
   BORGO_E3007: { where: "dev", meaning: "A page's form was posted with no CSRF field." },
   BORGO_E3008: { where: "dev", meaning: "The CSRF field of a page's form does not match the borgo_csrf cookie." },
   BORGO_E3009: { where: "dev", meaning: "A page's form was posted by a page of another origin." },
+  // 31xx: the front's own network. 3101 to 3105: a Go handler that asked for its connection and was refused
+  BORGO_E3101: { where: "handler", meaning: "A handler asked to take its connection after the response had begun." },
+  BORGO_E3102: { where: "handler", meaning: "A handler asked to take the connection of a request whose body it had not read to its end." },
+  BORGO_E3103: { where: "handler", meaning: "A handler asked to take its connection while the process held BORGO_MAX_HIJACKED of them." },
+  BORGO_E3104: { where: "handler", meaning: "A handler asked to take its connection while its server was shutting down." },
+  BORGO_E3105: { where: "handler", meaning: "A handler asked to take its connection while its client address held its share of them." },
+  // 3110 to 3119: TLS on the public port
+  BORGO_E3110: { where: "boot", meaning: "One of BORGO_TLS_CERT and BORGO_TLS_KEY is set without the other." },
+  BORGO_E3111: { where: "boot", meaning: "BORGO_TLS_CERT and BORGO_TLS_KEY cannot be read as a certificate and its private key." },
+  BORGO_E3112: { where: "boot", meaning: "The file of BORGO_TLS_KEY is readable by its group or by others." },
+  BORGO_E3113: { where: "boot", meaning: "SESSION_SECURE is off while the front serves TLS itself." },
+  BORGO_E3114: { where: "front", meaning: "The certificate files changed and do not load: the certificate in memory is kept." },
+  BORGO_E3120: { where: "boot", meaning: "BORGO_LINK_DIR cannot be used: not a directory both halves can name, or not on this system." },
+  BORGO_E3121: { where: "boot", meaning: "The directory of BORGO_LINK_DIR is writable by its group or by others." },
+  BORGO_E3122: { where: "boot", meaning: "A socket of the link has a path longer than a socket address holds." },
+  BORGO_E3123: { where: "boot", meaning: "A socket of the link cannot be bound: another process serves it, or something that is no socket is in its place." },
+  BORGO_E3124: { where: "boot", meaning: "The file of BORGO_INTERNAL_KEY_FILE holds no usable key." },
+  BORGO_E3125: { where: "front", meaning: "A socket of the link was answered by a process of another user: nothing was sent on it." },
+  BORGO_E3130: { where: "boot", meaning: "LISTEN_FDS cannot be used: not a number, more than one socket, or not on this system." },
+  BORGO_E3131: { where: "boot", meaning: "LISTEN_FDS is set for another process: the socket is not this one's." },
+  BORGO_E3132: { where: "boot", meaning: "The descriptor systemd is said to have handed over is not a listening tcp socket." },
   // 4xxx: a build refused, or warned, for what the app declares
   BORGO_E4001: { where: "build", meaning: "client.config.ts is not what the build can read." },
   BORGO_E4002: { where: "build", meaning: "A page file has a catch-all segment that is not the last one." },
@@ -77,6 +100,10 @@ export const ERRORS: Record<string, ErrorEntry> = {
   BORGO_E4204: { where: "boot", meaning: "The static-segment transform is off for this process: page modules load as written." },
   // 5xxx: a command that cannot run where it was run
   BORGO_E5001: { where: "cli", meaning: "`borgo upgrade` was run outside the root of a borgo app." },
+  BORGO_E5002: { where: "cli", meaning: "`borgo audit` was run outside the root of a borgo app, or was given an environment file it cannot read." },
+  BORGO_E5003: { where: "cli", meaning: "`borgo audit --accept` names no finding of the app or gives no reason, or borgo-audit.json cannot be read." },
+  BORGO_E5005: { where: "cli", meaning: "`borgo audit <path>` was given a path that is, or passes through, a link." },
+  BORGO_E5004: { where: "cli", meaning: "A file given to `borgo openapi diff` is not an OpenAPI 3.x document it can read." },
   // 6xxx: the checks of borgo doctor: a failing check carries its own
   BORGO_E6001: { where: "doctor", meaning: "react or react-dom is older than the floor borgo-framework asks for." },
   BORGO_E6002: { where: "doctor", meaning: "bun is missing from PATH, does not answer, or is older than the floor." },
@@ -188,6 +215,11 @@ export const ERRORS: Record<string, ErrorEntry> = {
   BORGO_E9075: { where: "codegen", meaning: "A mounted package hands its Mounter migrations the build cannot read, or ones migrate would refuse." },
   BORGO_E9076: { where: "boot", meaning: "A migration of a package holds something that is not of the grammar of a package's migrations." },
   BORGO_E9077: { where: "boot", meaning: "The migrations a package hands over at run time are not the files the build read." },
+  BORGO_E9078: { where: "boot", meaning: "A pending migration is of a class the app's gate refuses, and no line above the statement acknowledges it." },
+  BORGO_E9079: { where: "boot", meaning: "Postgres reads more than one command in what the migration runner read as one statement, and refused it." },
+  BORGO_E9080: { where: "boot", meaning: "A migration for Postgres holds COPY .. FROM STDIN, whose rows no migration runner sends." },
+  BORGO_E9081: { where: "boot", meaning: "A migration ends inside a /* comment that is never closed." },
+  BORGO_E9082: { where: "boot", meaning: "Under a gate, SQLite did in one statement of a migration what a statement of that kind does not do, and the file was refused." },
 };
 
 export const ERROR_DOCS = "errors.md";

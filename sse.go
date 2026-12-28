@@ -128,9 +128,13 @@ func latchFor(srv *http.Server) *streamLatch {
 func armStreamShutdown(srv *http.Server) func() {
 	latch := latchFor(srv)
 	key := weak.Make(srv)
+	// and what its handlers take (hijack.go): armed before the first request,
+	// closed when the run ends however it ends
+	taken := takenOf(srv)
 	return func() {
 		latch.trip()
 		streamLatches.m.CompareAndDelete(key, latch)
+		taken.shut()
 	}
 }
 

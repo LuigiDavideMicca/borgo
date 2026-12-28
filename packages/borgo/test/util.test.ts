@@ -550,6 +550,11 @@ describe("sessionSecure", () => {
     expect(sessionSecure({ SESSION_SECURE: "1", BORGO_ORIGIN: "http://example.com" })).toBe(true);
   });
 
+  test("the front serving TLS itself is a site over https, under borgo dev too", () => {
+    expect(sessionSecure({ BORGO_TLS_CERT: "/etc/borgo/fullchain.pem", BORGO_TLS_KEY: "/etc/borgo/privkey.pem" })).toBe(true);
+    expect(sessionSecure({ BORGO_TLS_CERT: "/etc/borgo/fullchain.pem", BORGO_TLS_KEY: "/etc/borgo/privkey.pem", BORGO_DEV: "1" })).toBe(true);
+  });
+
   // the go half returns an error rather than reading a typo as false
   test("refuses what it cannot read rather than defaulting to insecure", () => {
     for (const v of ["yes", "on", "2", " 1", "true ", "secure"]) {

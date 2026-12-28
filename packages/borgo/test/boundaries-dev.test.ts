@@ -6,7 +6,7 @@
 // edited, a prop that cannot cross, and a build that is refused and then mended.
 // One small app built a few times, on 127.0.0.1, and nothing left running or on disk.
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, rmdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, rmdirSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { INTERNAL_KEY_HEADER, freePorts, frontTopology, renderEnv } from "../src/util";
 
@@ -26,10 +26,17 @@ beforeAll(() => {
 
 afterAll(() => {
   if (!app) return;
-  // the link and never what it points at: rmdir takes a junction away and cannot empty a directory
+  // the link and never what it points at: rmdir takes a junction away and cannot empty a directory. That is
+  // Windows; elsewhere the link is a symbolic link, which rmdir refuses (ENOTDIR) and unlink takes away, alone.
+  // Left there, the app stayed too, and the next run's e2e/reach.test.ts walked e2e/ through the workspace's
+  // link into packages/borgo, into this folder and round again (ELOOP)
   try {
     rmdirSync(link());
-  } catch {}
+  } catch {
+    try {
+      unlinkSync(link());
+    } catch {}
+  }
   let linked = true;
   try {
     lstatSync(link());

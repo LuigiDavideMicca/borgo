@@ -1,4 +1,4 @@
-// borgo deploy init <target>: caddy, nginx, systemd, compose, fly or cloudrun config templated
+// borgo deploy init <target>: caddy, nginx, systemd, socket, tls, compose, split, fly or cloudrun config templated
 // with the app's name and ports. never overwrites without --force
 import { randomBytes } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -18,6 +18,15 @@ export type DeployContext = {
   // the app runs work on a clock or from a queue (borgo.Cron, package jobs),
   // which an instance that is switched off does not
   background?: boolean;
+  // the port the app's `.env` names, when it names one: under the unit that
+  // file is read after every Environment= line and wins, so it is the port
+  // the front really opens
+  envPort?: string;
+  // .env names a port on a line systemd's EnvironmentFile= reads differently
+  envPortUnread?: boolean;
+  // a `borgo.socket` unit stands beside the service (deploy init socket): the
+  // service then needs it, and is borgo itself with nothing in between
+  socket?: boolean;
 };
 
 // session.go refuses a SESSION_SECRET shorter than this at startup (an unset
@@ -67,7 +76,9 @@ export const COMMAND_FLAGS: Record<string, readonly string[]> = {
   // production source maps, kept out of what is served: build.ts
   // --json: the report in place of the table, build-report.ts
   build: ["--sourcemap", "--json"],
-  start: [],
+  // one half alone, of two containers joined by BORGO_LINK_DIR: link.ts
+  // linkStartMode reads them, and refuses the two together
+  start: ["--front", "--render"],
   export: [],
   doctor: ["--json"],
   mirror: [],
@@ -253,7 +264,28 @@ export function nginxConf({ name, port }: DeployContext): string {
   ].join("\n");
 }
 
-export function systemdUnit({ name, port, apiPort }: DeployContext): string {
+// the public socket as systemd's: it stays open while the service restarts,
+// and what arrives in between waits in its queue. Exactly what the front
+// takes on descriptor 3 - one socket, tcp, a stream, no Accept=
+export function socketUnit({ name, port }: DeployContext): string {
+  return [
+    "[Unit]",
+    `Description=${name} (borgo app): the public socket`,
+    "",
+    "[Socket]",
+    "# the address visitors reach: PORT and BORGO_HOST are not read by a service",
+    "# started on this socket. Behind a proxy on the same box, 127.0.0.1:" + port + ".",
+    "# A port below 1024 needs no capability in the service: systemd opens it.",
+    "# One ListenStream= and no Accept=: borgo refuses anything else.",
+    `ListenStream=${port}`,
+    "",
+    "[Install]",
+    "WantedBy=sockets.target",
+    "",
+  ].join("\n");
+}
+
+export function systemdUnit({ name, port, apiPort, socket }: DeployContext): string {
   // the key is never written here: a unit file lands in the project directory,
   // is world-readable under /etc/systemd/system and shows in `systemctl show`
   const session = [
@@ -291,14 +323,31 @@ export function systemdUnit({ name, port, apiPort }: DeployContext): string {
   return [
     "[Unit]",
     `Description=${name} (borgo app)`,
-    "After=network.target",
+    ...(socket
+      ? [
+          `# the public port is ${name}.socket's: it stays open while this service`,
+          "# restarts, and connections that arrive in between wait instead of",
+          "# being refused",
+          `Requires=${name}.socket`,
+          `After=network.target ${name}.socket`,
+        ]
+      : ["After=network.target"]),
     "",
     "[Service]",
     `WorkingDirectory=/srv/${name}`,
     "# absolute path is systemd's rule, not borgo's: check yours with `command -v bun`.",
     "# the official installer writes ~/.bun/bin/bun, which is not readable by User=",
     "# below - copy or symlink it somewhere system-wide, or point this line at it.",
-    "ExecStart=/usr/local/bin/bun run start",
+    ...(socket
+      ? [
+          "# borgo itself, not `bun run start`: systemd hands the socket to the",
+          "# process it starts and to no other, and borgo takes it only as that",
+          "# process - through a script or a runner in between it is refused",
+          "# (BORGO_E3131). A start script that does more than `borgo start`",
+          "# has to do it elsewhere",
+          `ExecStart=/usr/local/bin/bun /srv/${name}/node_modules/.bin/borgo start`,
+        ]
+      : ["ExecStart=/usr/local/bin/bun run start"]),
     "Environment=NODE_ENV=production",
     `Environment=PORT=${port}`,
     "# the api's listener, loopback-only: the render service beside it calls",
@@ -319,10 +368,10 @@ export function systemdUnit({ name, port, apiPort }: DeployContext): string {
   ].join("\n");
 }
 
-export function composeYml({ port, secret, database }: DeployContext): string {
-  // `:?` stops the deploy on a missing key instead of a 500 on every login;
-  // an app with no key gets no line, or this file overrides a correct .env
-  const session = secret
+// `:?` stops the deploy on a missing key instead of a 500 on every login;
+// an app with no key gets no line, or the file overrides a correct .env
+function composeSession(secret: DeployContext["secret"]): string[] {
+  return secret
     ? [
         "      # read from the .env beside this file, which docker compose",
         "      # interpolates and the image never receives (.dockerignore",
@@ -336,12 +385,40 @@ export function composeYml({ port, secret, database }: DeployContext): string {
         "      # route answers 500 - put it in the .env beside this file and",
         '      # declare it here as: SESSION_SECRET: "${SESSION_SECRET:?missing}"',
       ];
+}
+
+// /healthz answers 200 with the render service down - the state is in the
+// body, so a status-code probe never fires. docker marks unhealthy, never restarts.
+// The scheme is decided when the probe runs, by the two variables the front
+// itself reads (tls.go tlsFromEnv): with both set the port speaks TLS alone
+// and plain http is answered 400. The certificate is not checked then, and
+// only because of where the probe asks: 127.0.0.1, inside the container,
+// which no certificate names and no network is on the way to
+const composeProbe = (port: string): string =>
+  `      test: ["CMD", "bun", "-e", "const s=process.env.BORGO_TLS_CERT&&process.env.BORGO_TLS_KEY;fetch((s?'https':'http')+'://127.0.0.1:${port}/healthz',{redirect:'error',...(s?{tls:{rejectUnauthorized:false}}:{})}).then(r=>r.text()).then(t=>process.exit(t.includes('\\"status\\":\\"ok\\"')?0:1)).catch(()=>process.exit(1))"]`;
+
+// said in the file, above the probe
+const composeProbeNote = [
+  "      # with BORGO_TLS_CERT and BORGO_TLS_KEY set in this container the",
+  "      # probe asks https by itself, without checking the certificate: it",
+  "      # asks 127.0.0.1, which no certificate names - never do that for an",
+  "      # address a network is on the way to. A redirect is not followed: it is",
+  "      # an error, so the answer is this container's or nobody's",
+];
+
+export function composeYml({ port, secret, database }: DeployContext): string {
+  const session = composeSession(secret);
   return [
     "services:",
     "  app:",
     "    build: .",
+    "    # published on this machine alone, for the proxy in front of it (borgo",
+    "    # deploy init caddy, or nginx): a port docker publishes on every address",
+    "    # is reachable past the host's firewall (ufw does not see it), and this",
+    "    # one speaks plain http. Really no proxy in front? Drop the address, and",
+    `    # the port is on every interface as it was before 2.0: "${port}:${port}"`,
     "    ports:",
-    `      - "${port}:${port}"`,
+    `      - "127.0.0.1:${port}:${port}"`,
     "    environment:",
     "      NODE_ENV: production",
     `      PORT: "${port}"`,
@@ -360,13 +437,12 @@ export function composeYml({ port, secret, database }: DeployContext): string {
     '      # BORGO_TRUSTED_PROXIES: "172.16.0.0/12"',
     ...(database ? ["      DB_PATH: /data/app.db"] : []),
     "    restart: unless-stopped",
-    // /healthz answers 200 with the render service down - the state is in the
-    // body, so a status-code probe never fires. docker marks unhealthy, never restarts
     "    healthcheck:",
     "      # /healthz answers 200 even when the render service is down - the",
     "      # state is in the body. bun is the runtime image's own binary, so no",
     "      # curl needed.",
-    `      test: ["CMD", "bun", "-e", "fetch('http://127.0.0.1:${port}/healthz').then(r=>r.text()).then(t=>process.exit(t.includes('\\"status\\":\\"ok\\"')?0:1)).catch(()=>process.exit(1))"]`,
+    ...composeProbeNote,
+    composeProbe(port),
     "      interval: 30s",
     "      timeout: 5s",
     "      start_period: 20s",
@@ -394,6 +470,195 @@ export function composeYml({ port, secret, database }: DeployContext): string {
           "# volumes:",
           "#   data:",
         ]),
+    "",
+  ].join("\n");
+}
+
+// the two halves as two containers (docs/deploy.md, "Two containers: the
+// split"): one image, the one the scaffolded Dockerfile builds, started
+// twice. The front is dist/api alone, which is all borgo start --front runs
+// (cli.ts); the render service is borgo start --render. What joins them is
+// a directory of two sockets, and a key both read from one secret file
+const SPLIT_USER = "1000:1000";
+export const SPLIT_KEY_FILE = "borgo_key";
+
+export function splitComposeYml({ name, port, secret, database }: DeployContext): string {
+  const [uid, gid] = SPLIT_USER.split(":");
+  const link = [
+    "      # the directory of the two sockets: the render service listens on",
+    "      # render.sock in it and on no port, the front's internal listener is",
+    "      # api.sock, and nothing is on an address a network reaches",
+    "      BORGO_LINK_DIR: /run/borgo",
+    "      # the key of the link, the same file in both: a path here, and the",
+    "      # key itself in no environment",
+    "      BORGO_INTERNAL_KEY_FILE: /run/secrets/" + SPLIT_KEY_FILE,
+  ];
+  return [
+    "# " + name + ": the two halves in two containers, generated by borgo deploy init.",
+    "# one container (docker-compose.yml) stays the deployment to start from.",
+    "# before the first start, the key both halves hold - one line, 32 bytes or",
+    "# more, never committed and never in the image:",
+    "#   openssl rand -base64 48 > " + SPLIT_KEY_FILE,
+    "#   docker compose -f docker-compose.split.yml up -d",
+    "# to stop, the front first: it drains the requests in flight while the",
+    "# render service still answers them.",
+    "services:",
+    "  front:",
+    "    # the image of the Dockerfile beside this file, which holds both halves.",
+    "    # a front image of your own, without Bun, needs dist/api and what the",
+    "    # binary reads beside it (public/, .borgo/, the app's own files) - and",
+    "    # then a healthcheck that does not run bun",
+    "    build: .",
+    "    # the go binary and nothing else: what borgo start --front runs",
+    '    command: ["/app/dist/api"]',
+    "    # the same user in both halves: a socket is opened by its owner alone.",
+    "    # " + uid + " is the bun user of the oven/bun image the Dockerfile ends on -",
+    "    # check it: docker compose -f docker-compose.split.yml run --rm render id",
+    "    # another image, another id: here, in the render service and in the",
+    "    # volume's options below",
+    '    user: "' + SPLIT_USER + '"',
+    "    # the one published port, and only here - on this machine alone, for the",
+    "    # proxy in front of it: a port docker publishes on every address is past",
+    "    # the host's firewall (ufw does not see it), and this one speaks plain",
+    "    # http. With the certificate in the front (BORGO_TLS_CERT, BORGO_TLS_KEY)",
+    "    # and no proxy, drop the address: \"443:" + port + '"',
+    "    ports:",
+    '      - "127.0.0.1:' + port + ":" + port + '"',
+    "    environment:",
+    '      PORT: "' + port + '"',
+    ...link,
+    "      # the go half signs the sessions; the render service never holds the key",
+    ...composeSession(secret),
+    "      # whose X-Forwarded-For is believed: unset, loopback alone. A reverse",
+    "      # proxy in front of this container is named here, or every visitor",
+    "      # counts as the proxy. Without a proxy leave it unset.",
+    '      # BORGO_TRUSTED_PROXIES: "172.16.0.0/12"',
+    ...(database ? ["      # the database is the go half's: the render service never opens it", "      DB_PATH: /data/app.db"] : []),
+    "    volumes:",
+    "      - link:/run/borgo",
+    ...(database ? ["      - data:/data"] : []),
+    "    secrets:",
+    "      - " + SPLIT_KEY_FILE,
+    "    restart: unless-stopped",
+    "    healthcheck:",
+    "      # /healthz answers 200 even when the render service is down - the",
+    "      # state is in the body. bun is in this image; the front does not use it",
+    ...composeProbeNote,
+    composeProbe(port),
+    "      interval: 30s",
+    "      timeout: 5s",
+    "      start_period: 20s",
+    "      retries: 3",
+    "  render:",
+    "    build: .",
+    "    # borgo itself, as the image has it: no port, no public address",
+    '    command: ["bun", "/app/node_modules/.bin/borgo", "start", "--render"]',
+    '    user: "' + SPLIT_USER + '"',
+    "    environment:",
+    "      NODE_ENV: production",
+    ...link,
+    "      # leaves when the front's socket has not answered for this long, for",
+    "      # the restart policy to bring it back: ten seconds or more, unset is never.",
+    "      # the front's own is BORGO_RENDER_DOWN_EXIT, unset here",
+    "      BORGO_FRONT_DOWN_EXIT: 90s",
+    "      # bun's outbound fetch pool defaults to 256 and is fixed at boot: it",
+    "      # ceilings how many loader calls can be in flight",
+    '      BUN_CONFIG_MAX_HTTP_REQUESTS: "16384"',
+    "    volumes:",
+    "      - link:/run/borgo",
+    "    secrets:",
+    "      - " + SPLIT_KEY_FILE,
+    "    restart: unless-stopped",
+    "volumes:",
+    "  # memory, owned by the user of the two halves and closed to everybody",
+    "  # else: a directory that is another user's, or that group or others can",
+    "  # write to, is refused at startup (BORGO_E3121). Mount it in these two",
+    "  # containers and in no other",
+    "  link:",
+    "    driver_opts:",
+    "      type: tmpfs",
+    "      device: tmpfs",
+    '      o: "uid=' + uid + ",gid=" + gid + ',mode=0700"',
+    ...(database
+      ? [
+          "  # the database (db/migrations, applied at boot) outlives the container.",
+          "  # the Dockerfile creates /data owned by the image's user",
+          "  data:",
+        ]
+      : []),
+    "secrets:",
+    "  # compose mounts the file as it is on this machine, owner and mode: user",
+    "  # " + uid + " has to be able to read it. .gitignore and .dockerignore name it",
+    "  " + SPLIT_KEY_FILE + ":",
+    "    file: ./" + SPLIT_KEY_FILE,
+    "",
+  ].join("\n");
+}
+
+// https at the front with no proxy before it, as a drop-in for the unit
+// deploy init systemd writes: two paths and, without a socket unit, the
+// port and the one capability a port below 1024 takes. The unit empties
+// CapabilityBoundingSet, and an ambient capability outside the bounding
+// set is not given: the drop-in puts that one back
+// a port below 1024 that the app's .env names, other than 443: under the
+// unit that file is read last and wins, so it is the port the front opens
+// checked here and not left to the caller, and written as the number it is:
+// what goes into the unit file is one to five digits with no leading zero
+const lowEnvPort = ({ envPort }: DeployContext): string | null => {
+  if (!envPort || !/^\d{1,5}$/.test(envPort)) return null;
+  const n = Number(envPort);
+  return n >= 1 && n < 1024 && n !== 443 ? String(n) : null;
+};
+
+export function tlsDropIn(ctx: DeployContext): string {
+  const { name, socket } = ctx;
+  const other = lowEnvPort(ctx);
+  return [
+    "# " + name + ": https at the front, with no proxy before it - a drop-in for",
+    "# " + name + ".service, generated by borgo deploy init. copy it to",
+    "# /etc/systemd/system/" + name + ".service.d/tls.conf, then:",
+    "#   systemctl daemon-reload && systemctl restart " + name,
+    "[Service]",
+    "# the certificate with its chain, and its private key, both PEM: paths, and",
+    "# never contents. borgo issues no certificate and renews none - certbot,",
+    "# acme.sh or whatever does writes these two files - and the front reads",
+    "# them again when they change, so a renewal needs no restart.",
+    "Environment=BORGO_TLS_CERT=/etc/borgo/fullchain.pem",
+    "# the front refuses to start when group or others can read the key",
+    "# (BORGO_E3112): chmod 600, owned by the unit's User=. What certbot keeps",
+    "# under /etc/letsencrypt is root's alone: copy the pair here from its",
+    "# deploy hook, with that owner and that mode.",
+    "Environment=BORGO_TLS_KEY=/etc/borgo/privkey.pem",
+    ...(socket
+      ? [
+          "# the port is " + name + ".socket's: ListenStream=443 there. systemd opens it,",
+          "# so the service needs no capability, and PORT is not read.",
+        ]
+      : [
+          "# unless the app's .env names a port: the unit reads that file after",
+          "# these lines and what it sets wins - then PORT=443 goes there.",
+          "Environment=PORT=443",
+          "# a port below 1024 as the unit's user: the one capability that takes,",
+          "# put back into the bounding set the unit empties. Beside a socket unit",
+          "# (borgo deploy init socket, on port 443) systemd opens the port and",
+          "# neither line is needed: write this file again after it.",
+          "AmbientCapabilities=CAP_NET_BIND_SERVICE",
+          "CapabilityBoundingSet=CAP_NET_BIND_SERVICE",
+          "# the capability reaches every process of the unit, the render service",
+          "# too: of the ports below 1024 the unit may bind " + (other ? "443, the " + other + " of .env," : "443") + " and no",
+          "# other, so code running there cannot open port 80. Ports from 1024 up,",
+          "# and unix sockets, are as they were. Another port below 1024 fails to",
+          "# bind with EPERM until a SocketBindAllow= line names it. systemd 249 or",
+          "# later on cgroup v2 with the kernel's cgroup BPF: an older systemd logs",
+          "# the lines as unknown, and one that cannot load the limit (some",
+          "# containers) logs that, and either starts the unit without the limit.",
+          "# To see what is set: systemctl show " + name + " -p SocketBindAllow -p SocketBindDeny",
+          "SocketBindAllow=tcp:443",
+          ...(other ? ["SocketBindAllow=tcp:" + other] : []),
+          "SocketBindDeny=1-1023",
+        ]),
+    "# port 80 is not borgo's: nothing here redirects http to https, and an",
+    "# http-01 challenge needs something else listening there.",
     "",
   ].join("\n");
 }
@@ -577,10 +842,27 @@ export const targets: Record<string, { file: string; render: (ctx: DeployContext
     next: ({ name }) =>
       `copy to /etc/systemd/system/${name}.service, then: systemctl enable --now ${name}`,
   },
+  socket: {
+    file: "borgo.socket",
+    render: socketUnit,
+    next: ({ name }) =>
+      `copy to /etc/systemd/system/${name}.socket beside ${name}.service, then: systemctl enable --now ${name}.socket ${name}`,
+  },
+  tls: {
+    file: "borgo-tls.conf",
+    render: tlsDropIn,
+    next: ({ name }) =>
+      `put the certificate and its key where the file says, copy it to /etc/systemd/system/${name}.service.d/tls.conf, then: systemctl daemon-reload && systemctl restart ${name}`,
+  },
   compose: {
     file: "docker-compose.yml",
     render: composeYml,
     next: () => "docker compose up -d",
+  },
+  split: {
+    file: "docker-compose.split.yml",
+    render: splitComposeYml,
+    next: () => "docker compose -f docker-compose.split.yml up -d",
   },
   fly: {
     file: "fly.toml",
@@ -598,6 +880,21 @@ export const targets: Record<string, { file: string; render: (ctx: DeployContext
 
 // from the app's `.env`, never from the shell that ran `deploy init`: an
 // exported PORT from another project would be baked into every generated file
+// whether the line of .env that names PORT is PORT=<digits> and nothing more:
+// the one form envFile above and systemd's EnvironmentFile= surely read
+// alike. `export PORT=81` is a key named "export PORT" to systemd, and
+// `PORT=80 # c` a value with the comment in it
+function plainPortLine(dir: string): boolean {
+  let raw: string;
+  try {
+    raw = readFileSync(join(dir, ".env"), "utf8");
+  } catch {
+    return false;
+  }
+  const named = raw.split(/\r?\n/).filter((line) => /^\s*(?:export\s+)?PORT\s*=/.test(line));
+  return named.length > 0 && /^PORT=\d+$/.test(named[named.length - 1]!);
+}
+
 function portOf(value: string | undefined, fallback: string): string {
   const n = Number(value);
   return value && /^\d+$/.test(value) && n >= 1 && n <= 65535 ? value : fallback;
@@ -635,6 +932,8 @@ export function projectContext(dir = "."): DeployContext {
     secret: secret && secret.length >= SESSION_SECRET_MIN ? secret : null,
     database: existsSync(join(dir, "db", "migrations")),
     background: runsInBackground(dir),
+    socket: existsSync(join(dir, targets.socket.file)),
+    ...(env.PORT ? (plainPortLine(dir) ? { envPort: portOf(env.PORT, "3000") } : { envPortUnread: true }) : {}),
   };
 }
 
@@ -681,12 +980,49 @@ export function deployInit(target: string | undefined, force = false, dir = ".")
   }
   console.log(`  ${c.sage(g.ok)} ${file} ${c.dim(`${g.dot} ${target} config for ${ctx.name} on port ${ctx.port}`)}`);
 
-  if (target === "systemd") {
+  // the units are deployment-local; the key of the split is a secret that
+  // stands beside the compose file, where a build or a commit would take it
+  const ignored = target === "systemd" || target === "socket" || target === "tls" ? file : target === "split" ? SPLIT_KEY_FILE : null;
+  if (ignored) {
     for (const ignoreFile of [".gitignore", ".dockerignore"]) {
-      if (ensureIgnored(dir, ignoreFile, file) === "added") {
-        console.log(`  ${c.sage(g.ok)} ${ignoreFile} ${c.dim(`${g.dot} ${file} added`)}`);
+      if (ensureIgnored(dir, ignoreFile, ignored) === "added") {
+        console.log(`  ${c.sage(g.ok)} ${ignoreFile} ${c.dim(`${g.dot} ${ignored} added`)}`);
       }
     }
+  }
+  if (target === "split" && !existsSync(join(dir, SPLIT_KEY_FILE))) {
+    // printed, never written: the key is the operator's, made on the box
+    console.log(`  ${c.terracotta(g.arrow)} no ${SPLIT_KEY_FILE} yet ${c.dim(`${g.dot} openssl rand -base64 48 > ${SPLIT_KEY_FILE}`)}`);
+  }
+  if (target === "tls") {
+    if (ctx.socket) {
+      console.log(`  ${c.terracotta(g.arrow)} the port is ${targets.socket.file}'s ${c.dim(`${g.dot} set ListenStream=443 in it: the drop-in names no port and asks for no capability`)}`);
+    } else {
+      const other = lowEnvPort(ctx);
+      // EnvironmentFile= beats Environment=, the drop-in's included
+      if (ctx.envPortUnread) console.log(`  ${c.terracotta(g.arrow)} .env names a port on a line systemd may read differently ${c.dim(`${g.dot} export, quotes, spaces or a comment: the drop-in allows 443 alone. write PORT=<number> alone on its line, or add a SocketBindAllow= line for it`)}`);
+      if (ctx.envPort) console.log(`  ${c.terracotta(g.arrow)} .env names a port ${c.dim(`${g.dot} the unit reads it after the drop-in, and it wins: set PORT=443 there`)}`);
+      // said here too: the drop-in's comment is read by who opens the file
+      console.log(`  ${c.terracotta(g.arrow)} the unit may bind ${other ? `443, ${other} (the port of .env)` : "443"} and no other port below 1024 ${c.dim(`${g.dot} SocketBindAllow= and SocketBindDeny=1-1023 in the drop-in: another one fails with EPERM until a SocketBindAllow= line names it`)}`);
+      console.log(`  ${c.terracotta(g.arrow)} where systemd cannot load that limit the unit starts without the limit ${c.dim(`${g.dot} older than 249, or no cgroup BPF (some containers): it only logs it. systemctl show ${ctx.name} -p SocketBindAllow -p SocketBindDeny`)}`);
+    }
+  }
+  if (target === "socket") {
+    // the service beside it has to be the one for a socket. One already
+    // written may have been edited: it is not rewritten, it is said
+    let service: string | null = null;
+    try {
+      service = readFileSync(join(dir, targets.systemd.file), "utf8");
+    } catch {}
+    if (service === null) {
+      console.log(`  ${c.terracotta(g.arrow)} no ${targets.systemd.file} yet ${c.dim(`${g.dot} borgo deploy init systemd writes the service that starts on this socket`)}`);
+    } else if (!service.split("\n").some((line) => line.trim() === `Requires=${ctx.name}.socket`)) {
+      console.log(
+        `  ${c.terracotta(g.arrow)} ${targets.systemd.file} was written for a port of its own ${c.dim(`${g.dot} borgo deploy init systemd --force rewrites it for the socket (Requires=, After=, and an ExecStart= that is borgo itself)`)}`,
+      );
+    }
+  }
+  if (target === "systemd") {
     // printed, not written: a terminal is not a file anything commits
     if (!ctx.secret) {
       console.log(`  ${c.terracotta(g.arrow)} no SESSION_SECRET in .env ${c.dim(`${g.dot} echo 'SESSION_SECRET=${randomSecret()}' >> .env`)}`);

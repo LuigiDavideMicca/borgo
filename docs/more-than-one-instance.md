@@ -2,7 +2,7 @@
 
 What this covers: what a borgo process keeps to itself, what that means when two or more of them run behind a load balancer, and what an app does about each. One instance needs none of this page.
 
-A borgo instance is the pair `borgo start` supervises, the Go front and its render service. [The two halves cannot be split](deploy.md#two-containers-not-yet), so scaling out is running more pairs, each with its own public port, behind something that spreads requests over them. borgo has no cluster mode and no shared state of its own: an instance does not know the others exist. Everything below follows from that.
+A borgo instance is the pair `borgo start` supervises, the Go front and its render service. [The two halves stay on one machine](deploy.md#two-containers-the-split) - one container, or two joined by a directory - so scaling out is running more pairs, each with its own public port, behind something that spreads requests over them. borgo has no cluster mode and no shared state of its own: an instance does not know the others exist. Everything below follows from that.
 
 ## What is shared and what is not
 
@@ -22,7 +22,7 @@ A borgo instance is the pair `borgo start` supervises, the Go front and its rend
 | Scheduled jobs, `borgo.Cron` | memory, or the `borgo_cron` table with a store | without a store every instance runs every time; with one, each time is run by one instance — [scheduled jobs](cron.md#one-run-across-every-instance) |
 | The database | wherever it is | shared, which is why it is the usual answer to the rows above |
 
-The caps a process puts on itself — `BORGO_MAX_SOCKETS`, `BORGO_MAX_STREAMS`, `BORGO_MAX_INFLIGHT`, `BORGO_HASH_SLOTS` — are per instance too, and that is what they are for: each bounds what one process holds.
+The caps a process puts on itself — `BORGO_MAX_SOCKETS`, `BORGO_MAX_STREAMS`, `BORGO_MAX_HIJACKED`, `BORGO_MAX_INFLIGHT`, `BORGO_HASH_SLOTS` — are per instance too, and that is what they are for: each bounds what one process holds.
 
 ## Sessions and the key
 

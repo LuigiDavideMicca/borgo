@@ -1,4 +1,5 @@
 import { BUNDLE_MS_HEADER, DEV_TIMED_ENV } from "./dev-timings";
+import { LINK_API_ORIGIN, claimSocket, frontServesTLS, installLink, keepSocket, keyFingerprint, ownerOnly, renderBanner, secureCookieAttrs } from "./link";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join } from "node:path";
@@ -53,7 +54,7 @@ import { registerImageImports } from "./images-build";
 import { installContent } from "./content-runtime";
 import { detectedAddress, detectLanguage, i18nRuntime, pageLanguage, pagePayload, serverTranslator } from "./i18n-server";
 import { analyticsTag, compileSites, SITE_HEADER, SITE_TAG_PREFIX, sitePayload, type Site, type SiteEntry, type Sites } from "./sites";
-import { NOT_FOUND_SHARED_PATH, RENDER_ERRORED_HEADER, isrPolicyTable, notFoundPolicy, themedPolicies } from "./isr";
+import { NOT_FOUND_SHARED_PATH, RENDER_ERRORED_HEADER, borrowsTag, isrPolicyTable, notFoundPolicy, themedPolicies } from "./isr";
 import { THEME_PATH, holdSettings, lookFromCookie, themeFromCookie, themeRules, themeScript, type ThemeSettings } from "./theme";
 import { pageRenderer } from "./ssr-string/index";
 import { rendererSwitches } from "./ssr-string/switches";
@@ -757,9 +758,18 @@ export async function serve({
   const port = render ? switches.renderPort : Number(process.env.PORT || 3000);
   // BORGO_HOST, as the go front reads it: the interface the public port is on
   const hostname = render ? "127.0.0.1" : process.env.BORGO_HOST || undefined;
-  const api =
-    process.env.API_URL ||
-    `http://${render ? "127.0.0.1" : "localhost"}:${process.env.API_PORT || 3501}`;
+  // BORGO_LINK_DIR: this process listens on a socket in the directory and
+  // reaches the api on the other one, by a name fetch sends down it (link.ts)
+  const link = render ? switches.link : null;
+  if (link) {
+    installLink(link);
+    // the generated go.ts reads the key where the supervisor of both halves leaves it
+    process.env.BORGO_INTERNAL_KEY = switches.internalKey;
+    await claimSocket(link.render);
+  }
+  const api = link
+    ? LINK_API_ORIGIN
+    : process.env.API_URL || `http://${render ? "127.0.0.1" : "localhost"}:${process.env.API_PORT || 3501}`;
   const apiUrl = `${api}/api`;
   // what every call to the api carries besides the browser's cookies
   const apiDefaults: Record<string, string> = render ? apiHopHeaders(switches.internalKey) : {};
@@ -827,7 +837,8 @@ export async function serve({
   // from the resolved set, not read at its one use below the listen: refusing
   // a value it cannot read has to happen before a port is bound
   const reloading = switches.reloading;
-  const csrfCookieAttrs = switches.csrfCookieAttrs;
+  // Secure is added when the front says it serves TLS itself (below, at the key check)
+  let csrfCookieAttrs = switches.csrfCookieAttrs;
 
   // resolved once: a per-request process.cwd() is a syscall on every html
   // response, and the root cannot change under a running server
@@ -1028,8 +1039,9 @@ export async function serve({
   const kept404 = notFoundPolicy(notFound?.module as never, themeSettings?.default ?? null, (line) => console.error(`  ${c.red(g.err)} ${line}`), Boolean(pageMw), notFound ? routeGuards(notFound).length > 0 : false);
   if (kept404) policyTable.push(kept404);
   // site:<id> is every shared answer's tag in an app with sites.ts: a page's
-  // own of that shape would be dropped with a site it is not of
-  const borrowed = sites ? policyTable.find((entry) => entry.tags.some((tag) => tag.startsWith(SITE_TAG_PREFIX))) : undefined;
+  // own of that shape would be dropped with a site it is not of. A page that
+  // is not cached has no copy to drop, and may have a tags of its own
+  const borrowed = sites ? borrowsTag(policyTable, SITE_TAG_PREFIX) : undefined;
   if (borrowed) throw new Error(`borgo: ${borrowed.pattern} declares a tag that starts with ${SITE_TAG_PREFIX} - those are borgo's, one per site of sites.ts; name it another way`);
   // what the front decides a request's language with, under "never"
   const languageRules =
@@ -1328,9 +1340,13 @@ export async function serve({
     }
   };
 
-  await bindRetry(() => Bun.serve({
-    port,
-    ...(hostname ? { hostname } : {}),
+  // the socket is its owner's alone from the moment it exists
+  const bound = <T,>(start: () => T): T => (link ? ownerOnly(link.render, start) : start());
+  if (link && !quiet) {
+    console.log(`  the render service listens on ${link.render} (BORGO_LINK_DIR); the key of the link has the fingerprint ${keyFingerprint(switches.internalKey)} - the front prints the same one`);
+  }
+  await bindRetry(() => bound(() => Bun.serve({
+    ...(link ? { unix: link.render } : { port, ...(hostname ? { hostname } : {}) }),
     // bun's ceiling is out of the way and borgo counts instead: every body
     // read in this process goes through a counter (`runAction`), and
     // body-limit.test.ts fails the build if another appears without one.
@@ -1365,6 +1381,12 @@ export async function serve({
       // listener is reachable by every process on the box
       if (render && internalKeyRejects(req, switches.internalKey)) {
         return new Response("forbidden", { status: 403 });
+      }
+      // the front serves TLS itself and this process could not read that off
+      // its own environment (another container): the cookie minted here is
+      // Secure from this request on. Past the key, so it is the front's word
+      if (render && !csrfCookieAttrs.includes("Secure") && frontServesTLS(req)) {
+        csrfCookieAttrs = renderOptions.csrfCookieAttrs = secureCookieAttrs(csrfCookieAttrs);
       }
       // one spelling per path, before anything routes or caches on it: a
       // percent-alias of an unreserved character (/ne%77s for /news) was a
@@ -1485,7 +1507,15 @@ export async function serve({
       }
       return secure(response);
     },
-  }));
+  })));
+  // the name must go on leading here: a render service whose socket somebody
+  // else bound over is reachable by nobody, and ends instead of looking healthy
+  if (link) {
+    keepSocket(link.render, (why) => {
+      console.error(why);
+      process.exit(1);
+    });
+  }
 
   // bound, so what the browsers fetch on hearing this is answered: the go
   // front's dev channel greets them with the changed files and the chunk
@@ -1528,8 +1558,8 @@ export async function serve({
   else console.log(`\n  ${c.sage(g.ok)} ready in ${c.bold(fmtMs(ready))}`);
   if (render) {
     // the public address is the go front's to print; this one is the cable
-    console.log(`  ${c.terracotta(g.arrow)} render  ${c.blue(`http://127.0.0.1:${port}`)} ${c.dim("loopback, behind the go front")}`);
-    console.log(`  ${c.terracotta(g.arrow)} api     ${c.blue(api)} ${c.dim("the front's internal listener")}\n`);
+    for (const line of renderBanner(link, port, api)) console.log(`  ${c.terracotta(g.arrow)} ${line.what}  ${c.blue(line.where)} ${c.dim(line.note)}`);
+    console.log("");
     return;
   }
   console.log(`  ${c.terracotta(g.arrow)} app  ${c.blue(`http://localhost:${port}`)}`);
