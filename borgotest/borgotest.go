@@ -123,7 +123,8 @@ func (a *Answer) Cookie(name string) *http.Cookie {
 //	}
 //
 // The decision is the one borgogen mounted: the test is in the api package,
-// or imports it.
+// or imports it. An app that also decides about many at once
+// (//borgo:permit-each) is asked both ways, and the two have to agree.
 func Allowed(t testing.TB, session any, action borgo.Action, resource ...string) {
 	t.Helper()
 	allowed, err := decide(session, action, resource)
@@ -152,7 +153,16 @@ func decide(session any, action borgo.Action, resource []string) (bool, error) {
 	if session != nil {
 		r = As(r, session)
 	}
-	return borgo.Decide(r, action, resource...)
+	allowed, err := borgo.Decide(r, action, resource...)
+	if err != nil || len(resource) != 1 {
+		return allowed, err
+	}
+	for _, one := range borgo.CanEach(r, action, []string{resource[0], resource[0]}) {
+		if one != allowed {
+			return false, fmt.Errorf("the decision about one says %v, and the one about many (//borgo:permit-each) says %v", allowed, one)
+		}
+	}
+	return allowed, nil
 }
 
 func whoIs(session any) string {

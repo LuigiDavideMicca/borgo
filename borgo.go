@@ -26,7 +26,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -388,7 +387,7 @@ type recoverWriter struct {
 	bodyEnded bool
 	// set once the app's permission check was asked for this request; nil in
 	// an app that has none (permissions.go)
-	asked *atomic.Bool
+	asked *permissionMark
 }
 
 // commit runs the Set-Cookie/Cache-Control guard as the headers reach the
@@ -400,10 +399,10 @@ func (w *recoverWriter) commit() {
 	if w.wrote {
 		return
 	}
-	if w.asked != nil && w.asked.Load() {
-		keepPrivate(w.Header())
-	}
 	privateIfCookies(w.Header())
+	if w.taken == nil {
+		w.asked.settle(w.req, w.Header())
+	}
 }
 
 func (w *recoverWriter) WriteHeader(status int) {
@@ -1311,6 +1310,12 @@ func CheckEnv() error {
 		return err
 	}
 	if _, err := loginAttemptCount(); err != nil {
+		return err
+	}
+	if _, _, err := permissionEnv(); err != nil {
+		return err
+	}
+	if err := attributesRefusal(); err != nil {
 		return err
 	}
 	if _, err := connCapFromEnv(wsSockets.name, defaultMaxSockets); err != nil {

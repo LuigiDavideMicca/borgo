@@ -34,7 +34,9 @@ type actionDecl struct {
 
 type permissionDecl struct {
 	// the function's name, "" in an app without one
-	decide  string
+	decide string
+	// the one that takes many resources, "" for none
+	each    string
 	actions []actionDecl
 }
 
@@ -73,11 +75,13 @@ func (p *routePermit) record() string {
 
 const (
 	permitSig  = "func(ctx context.Context, who borgo.Subject, action borgo.Action, resource string) (bool, error)"
+	permitEachSig = "func(ctx context.Context, who borgo.Subject, action borgo.Action, resources []string) ([]bool, error)"
 	permitHelp = "permit= names an action this package declares, as in permit=DeleteTask, and on= the wildcard of the path that holds the id of what the action is on, as in on=id"
 )
 
 var (
 	permitRe      = regexp.MustCompile(`^//borgo:permit\s*$`)
+	permitEachRe  = regexp.MustCompile(`^//borgo:permit-each\s*$`)
 	loosePermitRe = regexp.MustCompile(`^//\s*borgo:permit\b`)
 	// what borgo.NewAction takes; borgo panics at boot on any other
 	actionNameRe = regexp.MustCompile(`^[a-z0-9_-]+(\.[a-z0-9_-]+)*$`)
@@ -86,7 +90,7 @@ var (
 
 func collectPermissions(pkg *packages.Package, decls map[*types.Func]*ast.FuncDecl) permissionDecl {
 	p := permissionDecl{actions: collectActions(pkg)}
-	var at token.Position
+	var at, eachAt token.Position
 	attached := map[*ast.Comment]bool{}
 	fns := make([]*types.Func, 0, len(decls))
 	for fn := range decls {
@@ -99,12 +103,23 @@ func collectPermissions(pkg *packages.Package, decls map[*types.Func]*ast.FuncDe
 			continue
 		}
 		for _, comment := range decl.Doc.List {
+			pos := pkg.Fset.Position(comment.Pos())
+			if permitEachRe.MatchString(comment.Text) {
+				attached[comment] = true
+				if !isPermitSig(fn, "[]string", "[]bool") {
+					fail("%s: //borgo:permit-each on %s, which is not a %s [BORGO_E7011]", pos, fn.Name(), permitEachSig)
+				}
+				if p.each != "" {
+					fail("%s: //borgo:permit-each on %s, and on %s at %s: an app has one [BORGO_E7011]", pos, fn.Name(), p.each, eachAt)
+				}
+				p.each, eachAt = fn.Name(), pos
+				continue
+			}
 			if !permitRe.MatchString(comment.Text) {
 				continue
 			}
 			attached[comment] = true
-			pos := pkg.Fset.Position(comment.Pos())
-			if !isPermitSig(fn) {
+			if !isPermitSig(fn, "string", "bool") {
 				fail("%s: //borgo:permit on %s, which is not a %s [BORGO_E7011]", pos, fn.Name(), permitSig)
 			}
 			if p.decide != "" {
@@ -117,10 +132,13 @@ func collectPermissions(pkg *packages.Package, decls map[*types.Func]*ast.FuncDe
 		for _, group := range file.Comments {
 			for _, comment := range group.List {
 				if !attached[comment] && loosePermitRe.MatchString(comment.Text) {
-					fail("%s: %q is not the directive of any function: write //borgo:permit, alone and with no space, in the comment right above the function that decides [BORGO_E7011]", pkg.Fset.Position(comment.Pos()), comment.Text)
+					fail("%s: %q is not the directive of any function: write //borgo:permit (or //borgo:permit-each), alone and with no space, in the comment right above the function that decides [BORGO_E7011]", pkg.Fset.Position(comment.Pos()), comment.Text)
 				}
 			}
 		}
+	}
+	if p.decide == "" && p.each != "" {
+		fail("%s: //borgo:permit-each on %s, and no function carries //borgo:permit: the one for many is a form of the decision, which a route and a guard ask about one thing [BORGO_E7011]", eachAt, p.each)
 	}
 	if p.decide == "" && len(p.actions) > 0 {
 		fail("%s: the action %s is declared and nothing decides about it, so every question is denied: write %s with //borgo:permit above it [BORGO_E7011]", p.actions[0].pos, p.actions[0].name, permitSig)
@@ -128,17 +146,18 @@ func collectPermissions(pkg *packages.Package, decls map[*types.Func]*ast.FuncDe
 	return p
 }
 
-func isPermitSig(fn *types.Func) bool {
+// resource is the type of the last parameter, answer the one of the first result
+func isPermitSig(fn *types.Func, resource, answer string) bool {
 	sig, _ := fn.Type().(*types.Signature)
 	if sig == nil || sig.Recv() != nil || sig.TypeParams().Len() != 0 || sig.Variadic() || sig.Params().Len() != 4 || sig.Results().Len() != 2 {
 		return false
 	}
-	for i, want := range []string{"context.Context", borgoPath + ".Subject", borgoPath + ".Action", "string"} {
+	for i, want := range []string{"context.Context", borgoPath + ".Subject", borgoPath + ".Action", resource} {
 		if types.Unalias(sig.Params().At(i).Type()).String() != want {
 			return false
 		}
 	}
-	return sig.Results().At(0).Type().String() == "bool" && sig.Results().At(1).Type().String() == "error"
+	return sig.Results().At(0).Type().String() == answer && sig.Results().At(1).Type().String() == "error"
 }
 
 // collectActions reads the declared actions. An action made anywhere but in
@@ -246,7 +265,11 @@ func (p permissionDecl) mounting(qualifier string) string {
 	for _, a := range p.actions {
 		args = append(args, a.variable)
 	}
-	return fmt.Sprintf("\t%s.HandlePermissions(%s)\n", qualifier, strings.Join(args, ", "))
+	out := fmt.Sprintf("\t%s.HandlePermissions(%s)\n", qualifier, strings.Join(args, ", "))
+	if p.each != "" {
+		out += fmt.Sprintf("\t%s.HandlePermissionsEach(%s)\n", qualifier, p.each)
+	}
+	return out
 }
 
 // permissionsTS is interface Permissions: the name, and whether a question
@@ -282,4 +305,23 @@ func warnUnusedDecision(p permissionDecl) {
 	if p.decide != "" && len(p.actions) == 0 {
 		fmt.Fprintf(os.Stderr, "borgogen: warning: %s decides, and api/ declares no action: declare one with borgo.NewAction\n", p.decide)
 	}
+}
+
+// guardedRoutes is what the generated file says it mounts guards for: the
+// boot, and borgo check, hold a directive of permit= or limit= against it
+// (route_attributes.go), or one written since is a route that is open
+func guardedRoutes(qualifier string, routes []route) string {
+	var out []string
+	for _, r := range routes {
+		if r.permit == nil && r.limit == nil {
+			continue
+		}
+		attrs := append([]string(nil), r.attrs...)
+		sort.Strings(attrs)
+		out = append(out, fmt.Sprintf("%q", strings.Join(append(strings.Fields(r.pattern), attrs...), " ")))
+	}
+	if len(out) == 0 {
+		return ""
+	}
+	return fmt.Sprintf("\t%s.ExpectAttributes(%s)\n", qualifier, strings.Join(out, ", "))
 }

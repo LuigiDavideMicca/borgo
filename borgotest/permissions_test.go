@@ -62,4 +62,22 @@ func TestWhoMayDoWhat(t *testing.T) {
 			t.Errorf("%s: said %q, want %q", name, h.said, c.want)
 		}
 	}
+	// the form for many has to say the same
+	borgo.HandlePermissionsEach(func(_ context.Context, _ borgo.Subject, _ borgo.Action, ids []string) ([]bool, error) {
+		out := make([]bool, len(ids))
+		for i, id := range ids {
+			out[i] = id != "8" || wider
+		}
+		return out, nil
+	})
+	borgotest.Allowed(t, ada, erase, "7")
+	borgotest.Denied(t, ada, erase, "8")
+	wider = true
+	h := &heard{TB: t}
+	borgotest.Denied(h, ada, erase, "8")
+	if len(h.said) != 1 || !strings.Contains(h.said[0], "the one about many") {
+		t.Errorf("two decisions that differ: said %q", h.said)
+	}
 }
+
+var wider bool

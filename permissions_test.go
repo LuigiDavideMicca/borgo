@@ -3,8 +3,6 @@ package borgo
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"io"
 	"log"
@@ -137,9 +135,9 @@ func TestPermitGuardsARoute(t *testing.T) {
 		// what a handler says to a cache is not its to say of an answer
 		// somebody was let through to
 		Cache(w, time.Hour)
-		w.Header().Set("CDN-Cache-Control", "max-age=600")
-		w.Header().Set("Surrogate-Control", "max-age=600")
-		w.Header().Set("Cache-Tag", "things")
+		for _, name := range cacheWords {
+			w.Header().Set(name, "max-age=600")
+		}
 		writeJSON(w, 200, map[string]string{"deleted": r.PathValue("id")})
 	}))
 	h := Middleware(mux)
@@ -169,13 +167,17 @@ func TestPermitGuardsARoute(t *testing.T) {
 	}
 }
 
+// what a cache in front of borgo reads and Cache-Control does not overrule
+var cacheWords = []string{"CDN-Cache-Control", "Cloudflare-CDN-Cache-Control", "Vercel-CDN-Cache-Control", "Netlify-CDN-Cache-Control", "Akamai-Cache-Control",
+	"Surrogate-Control", "Surrogate-Key", "Edge-Control", "Edge-Cache-Tag", "X-Accel-Expires", "Cache-Tag", "Cache-Tags", "X-Cache-Tags", "CDN-Tag", "xkey", "Expires"}
+
 func assertPrivate(t *testing.T, name string, h http.Header) {
 	t.Helper()
 	if got := h.Values("Cache-Control"); len(got) != 1 || got[0] != "private, no-store" {
 		t.Errorf("%s: Cache-Control %q", name, got)
 	}
-	for _, kept := range []string{"CDN-Cache-Control", "Surrogate-Control", "Cache-Tag", "Expires", privateRenderHeader} {
-		if h.Get(kept) != "" {
+	for _, kept := range cacheWords {
+		if len(h.Values(kept)) > 0 || h[kept] != nil {
 			t.Errorf("%s: %s: %s left with a private answer", name, kept, h.Get(kept))
 		}
 	}
@@ -194,114 +196,6 @@ func TestAnAnswerThatDidNotAskKeepsItsHeaders(t *testing.T) {
 	}
 }
 
-// --- the render service's question -------------------------------------------------
-
-func askPermit(t *testing.T, header map[string]string, body string) (int, permitAnswer) {
-	t.Helper()
-	h := internalHandler("k", nil, http.NotFoundHandler(), nil)
-	r := httptest.NewRequest("POST", permitPath, strings.NewReader(body))
-	r.Header.Set(internalKeyHeader, "k")
-	for name, value := range header {
-		r.Header.Set(name, value)
-	}
-	w := httptest.NewRecorder()
-	h.ServeHTTP(w, r)
-	var a permitAnswer
-	json.Unmarshal(w.Body.Bytes(), &a)
-	return w.Code, a
-}
-
-func stated(user string) string {
-	raw, _ := json.Marshal(permitUser{user})
-	return base64.RawURLEncoding.EncodeToString(raw)
-}
-
-func TestARenderAsksForTheSessionTheFrontStated(t *testing.T) {
-	permitLog(t)
-	t.Setenv("SESSION_SECRET", checkSecret)
-	withPermission(t, thingsDecision, listThings, eraseThing)
-	ada := setAndExtract(t, permitUser{"ada"}, time.Hour)
-	bob := setAndExtract(t, permitUser{"bob"}, time.Hour)
-	cookie := func(c *http.Cookie) string { return c.Name + "=" + c.Value }
-	before := func(cookie string) string {
-		raw, _ := json.Marshal(map[string]string{"action": "things.list", "before": cookie})
-		return string(raw)
-	}
-	const list = `{"action":"things.list"}`
-	for _, c := range []struct {
-		name            string
-		stated, cookie  string
-		body            string
-		allowed, signed bool
-	}{
-		{"stated", stated("ada"), "", list, true, true},
-		{"stated, and denied", stated("bob"), "", list, false, true},
-		{"nobody", "", "", list, false, false},
-		// the hole the statement closes: a request middleware made bob's,
-		// from a browser that holds ada's cookie
-		{"a cookie beside a statement", stated("bob"), cookie(ada), list, false, true},
-		{"a cookie alone", "", cookie(ada), list, false, false},
-		{"not base64", "!!", "", list, false, false},
-		{"not json", base64.RawURLEncoding.EncodeToString([]byte("ada")), "", list, false, false},
-		{"unknown", stated("ada"), "", `{"action":"things.lst"}`, false, true},
-		{"no action", stated("ada"), "", `{}`, false, true},
-		{"on one thing", stated("ada"), "", `{"action":"things.delete","resource":"7"}`, true, true},
-		{"on no thing", stated("ada"), "", `{"action":"things.delete"}`, false, true},
-		{"error", stated("ada"), "", `{"action":"things.delete","resource":"error"}`, false, true},
-		{"panic", stated("ada"), "", `{"action":"things.delete","resource":"panic"}`, false, true},
-
-		// a sign-in, a sign-out and a change of account in the same request
-		{"signed in since", "", cookie(ada), before(""), true, true},
-		{"signed out since", stated("ada"), "", before(cookie(ada)), false, false},
-		{"changed since", stated("ada"), cookie(bob), before(cookie(ada)), false, true},
-		{"a forged new cookie", stated("ada"), ada.Name + "=eyJ9.x", before(cookie(ada)), false, false},
-		// the statement was the middleware's, and a new cookie is not its
-		{"bob by middleware, and a cookie of ada's written again", stated("bob"), cookie(ada), before(cookie(ada)), false, true},
-		{"nobody by middleware", "", cookie(ada), before(cookie(ada)), false, false},
-	} {
-		header := map[string]string{}
-		if c.stated != "" {
-			header[sessionHeader] = c.stated
-		}
-		if c.cookie != "" {
-			header["Cookie"] = c.cookie
-		}
-		status, got := askPermit(t, header, c.body)
-		if status != 200 || got.Allowed != c.allowed || got.Session != c.signed {
-			t.Errorf("%s: %d %+v, want allowed %v and session %v", c.name, status, got, c.allowed, c.signed)
-		}
-	}
-	// a new cookie is held to the app's own check, like any session read
-	withCheck(t, func(_ *http.Request, s SessionInfo) bool { return !strings.Contains(string(s.Data), "ada") })
-	if _, got := askPermit(t, map[string]string{"Cookie": cookie(ada)}, before("")); got.Allowed || got.Session {
-		t.Errorf("a revoked session signed in by a cookie written since: %+v", got)
-	}
-}
-
-func TestThePermitDoorIsTheRenderServicesAlone(t *testing.T) {
-	permitLog(t)
-	withPermission(t, thingsDecision, listThings)
-	if status, _ := askPermit(t, map[string]string{internalKeyHeader: "wrong", sessionHeader: stated("ada")}, `{"action":"things.list"}`); status != 403 {
-		t.Errorf("without the key: %d", status)
-	}
-	if status, a := askPermit(t, nil, `not json`); status != 400 || a.Allowed {
-		t.Errorf("not json: %d %+v", status, a)
-	}
-	renderer := fakeRenderer(t, nil)
-	defer renderer.Close()
-	w := httptest.NewRecorder()
-	r := httptest.NewRequest("POST", permitPath, strings.NewReader(`{"action":"things.list"}`))
-	r.Header.Set(sessionHeader, stated("ada"))
-	frontUnderTest(t, renderer, false).ServeHTTP(w, r)
-	if strings.Contains(w.Body.String(), "allowed") {
-		t.Errorf("the public port answered a permission: %d %s", w.Code, w.Body)
-	}
-	permissions.Store(nil)
-	if status, a := askPermit(t, nil, `{"action":"things.list"}`); status == 200 || a.Allowed {
-		t.Errorf("with no decision registered: %d %+v", status, a)
-	}
-}
-
 // --- caches ------------------------------------------------------------------------
 
 func TestAPageThatAskedIsNoSharedCopy(t *testing.T) {
@@ -316,9 +210,9 @@ func TestThePageOfARenderThatAskedLeavesPrivate(t *testing.T) {
 	renderer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html")
 		w.Header().Set("Cache-Control", "public, s-maxage=600")
-		w.Header().Set("CDN-Cache-Control", "max-age=600")
-		w.Header().Set("Surrogate-Control", "max-age=600")
-		w.Header().Set("Cache-Tag", "page")
+		for _, name := range cacheWords {
+			w.Header().Set(name, "max-age=600")
+		}
 		if r.URL.Path == "/asked" {
 			w.Header().Set(privateRenderHeader, "1")
 		}

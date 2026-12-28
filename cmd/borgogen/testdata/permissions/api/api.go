@@ -30,6 +30,11 @@ func Permit(ctx context.Context, who borgo.Subject, action borgo.Action, resourc
 	return false, nil
 }
 
+//borgo:permit-each
+func PermitEach(ctx context.Context, who borgo.Subject, action borgo.Action, resources []string) ([]bool, error) {
+	return make([]bool, len(resources)), nil
+}
+
 //borgo:route GET /api/tasks permit=ListTasks
 func listTasks(w http.ResponseWriter, r *http.Request) {
 	borgo.JSON(w, http.StatusOK, []string{})

@@ -6,6 +6,7 @@ import "github.com/LuigiDavideMicca/borgo"
 func init() {
 	borgo.UsesSessions("api/attachments.go:50: borgo.Authed")
 	borgo.ExpectMounted("tasks")
+	borgo.ExpectAttributes("POST /api/contact limit=5/1h")
 	borgo.Handle("DELETE /api/tasks/{id}", DeleteTask)
 	borgo.Handle("GET /api/country", CountryHandler)
 	borgo.Handle("GET /api/events", Events)

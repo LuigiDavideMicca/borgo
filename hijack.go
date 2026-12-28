@@ -537,6 +537,7 @@ func (w *recoverWriter) take(t *taking) (net.Conn, *bufio.ReadWriter, error) {
 	// nothing is left to commit, and a panic has no response to answer on
 	w.wrote = true
 	w.taken = conn
+	w.asked.opened()
 	if !t.relay && w.req != nil {
 		// a handler that serves the connection before it returns - a
 		// library's websocket, a tunnel - is not a request in flight for the

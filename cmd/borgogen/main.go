@@ -59,6 +59,8 @@ var (
 
 type route struct {
 	pattern string
+	// the words after the path, as the directive has them
+	attrs   []string
 	handler *types.Func
 	// decl carries the body to read bridge types from when the handler is not a
 	// declared function - an inline closure has no *types.Func to look up.
@@ -545,7 +547,7 @@ func collectDirectives(pkg *packages.Package, decls map[*types.Func]*ast.FuncDec
 				fail("%s: pattern %q already registered by %s", pos, pattern, prev)
 			}
 			taken[pattern] = fn.Name() + " (//borgo:route)"
-			out = append(out, route{pattern: pattern, handler: fn, crossSite: crossSite, limit: limit, permit: permit, pos: pos})
+			out = append(out, route{pattern: pattern, attrs: attrs, handler: fn, crossSite: crossSite, limit: limit, permit: permit, pos: pos})
 		}
 	}
 	return out
@@ -1166,6 +1168,7 @@ func writeMounting(root, pkgName string, directives []route, scope *types.Scope,
 		out.WriteString("\t)\n")
 	}
 	out.WriteString(permissions.mounting(qualifier))
+	out.WriteString(guardedRoutes(qualifier, sorted))
 	for _, r := range sorted {
 		handle := "Handle"
 		if r.crossSite {

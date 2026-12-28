@@ -7,6 +7,8 @@ func init() {
 	borgo.UsesSessions("api/api.go:23: borgo.SubjectAs")
 	borgo.ExpectMounted("github.com/LuigiDavideMicca/borgo")
 	borgo.HandlePermissions(Permit, openAdmin, DeleteTask, ListTasks)
+	borgo.HandlePermissionsEach(PermitEach)
+	borgo.ExpectAttributes("DELETE /api/tasks/{id} limit=5/1m on=id permit=DeleteTask", "GET /api/tasks permit=ListTasks")
 	borgo.Handle("DELETE /api/tasks/{id}", borgo.Limit(5, 60000000000 /* 1m0s */, nil)(borgo.Permit(DeleteTask, "id")(deleteTask)))
 	borgo.Handle("GET /api/admin", admin)
 	borgo.Handle("GET /api/tasks", borgo.Permit(ListTasks)(listTasks))

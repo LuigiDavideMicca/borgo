@@ -18,10 +18,12 @@ func TestPermissionsAreMountedAndTyped(t *testing.T) {
 	root := filepath.Join("testdata", "permissions")
 	gen := read(t, filepath.Join(root, "api", "borgo.gen.go"))
 	for _, want := range []string{
-		"borgo.HandlePermissions(Permit, openAdmin, DeleteTask, ListTasks)\n",
+		"borgo.HandlePermissions(Permit, openAdmin, DeleteTask, ListTasks)\n\tborgo.HandlePermissionsEach(PermitEach)\n",
 		`borgo.Handle("GET /api/tasks", borgo.Permit(ListTasks)(listTasks))`,
 		`borgo.Handle("DELETE /api/tasks/{id}", borgo.Limit(5, 60000000000 /* 1m0s */, nil)(borgo.Permit(DeleteTask, "id")(deleteTask)))`,
 		"borgo.UsesSessions(",
+		// what the boot holds the directives against
+		`borgo.ExpectAttributes("DELETE /api/tasks/{id} limit=5/1m on=id permit=DeleteTask", "GET /api/tasks permit=ListTasks")` + "\n",
 	} {
 		if !strings.Contains(gen, want) {
 			t.Errorf("borgo.gen.go misses %s\n%s", want, gen)
@@ -47,7 +49,7 @@ func TestPermissionsAreMountedAndTyped(t *testing.T) {
 func TestAnAppWithoutPermissionsIsWrittenAsBefore(t *testing.T) {
 	types := generate(t, "middleware")
 	gen := read(t, filepath.Join("testdata", "middleware", "api", "borgo.gen.go"))
-	if strings.Contains(types, "Permissions") || strings.Contains(gen, "Permi") {
+	if strings.Contains(types, "Permissions") || strings.Contains(gen, "Permi") || strings.Contains(gen, "ExpectAttributes") {
 		t.Errorf("an app that declares nothing was given something:\n%s\n%s", types, gen)
 	}
 }
@@ -55,6 +57,7 @@ func TestAnAppWithoutPermissionsIsWrittenAsBefore(t *testing.T) {
 func TestEveryMistakeInAPermissionStopsTheRun(t *testing.T) {
 	const decision = "//borgo:permit\nfunc Permit(ctx context.Context, who borgo.Subject, action borgo.Action, resource string) (bool, error) { return false, nil }\n"
 	const actions = "var Open = borgo.NewAction(\"admin.open\")\nvar Erase = borgo.NewActionOn(\"tasks.delete\")\n"
+	const each = "//borgo:permit-each\nfunc Each(ctx context.Context, who borgo.Subject, action borgo.Action, resources []string) ([]bool, error) { return nil, nil }\n"
 	const handler = "\nfunc h(w http.ResponseWriter, r *http.Request) {}\n"
 	for _, c := range []struct{ name, source, want string }{
 		{"a misspelt action", actions + decision + "//borgo:route GET /api/x permit=Opn" + handler, "permit=Opn is not an action: this package declares Open, Erase"},
@@ -68,6 +71,10 @@ func TestEveryMistakeInAPermissionStopsTheRun(t *testing.T) {
 		{"two decisions", actions + decision + strings.Replace(decision, "func Permit", "func Other", 1), "an app has one decision"},
 		{"a directive with a space", actions + "// borgo:permit\nfunc Permit(ctx context.Context) {}\n", "is not the directive of any function"},
 		{"a directive with an argument", actions + strings.Replace(decision, ":permit", ":permit all", 1), "is not the directive of any function"},
+		{"one for many, of another shape", actions + decision + "//borgo:permit-each\nfunc Each(ctx context.Context, who borgo.Subject, action borgo.Action, resources []string) (bool, error) { return false, nil }\n", "which is not a func(ctx context.Context, who borgo.Subject, action borgo.Action, resources []string) ([]bool, error)"},
+		{"two for many", actions + decision + each + strings.Replace(each, "func Each", "func Every", 1), "an app has one"},
+		{"one for many and no decision", actions + each, "no function carries //borgo:permit"},
+		{"one for many, with a space", actions + decision + strings.Replace(each, "//", "// ", 1), "is not the directive of any function"},
 		{"actions and no decision", actions, "nothing decides about it"},
 		{"a name twice", actions + "var Again = borgo.NewAction(\"tasks.delete\")\n" + decision, "already declared by Erase"},
 		{"a name that is computed", "var suffix = \"x\"\nvar Open = borgo.NewAction(\"admin.\" + suffix)\n" + decision, "wants a constant name"},
