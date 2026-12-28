@@ -29,7 +29,7 @@ An app has one or the other. Both would be two answers to "whose origin is this 
 
 - **I1. Decided once, in Go, from the Host.** No header, query, cookie, path or body chooses a tenant. `X-Borgo-Tenant` is deleted at the door; `X-Forwarded-Host` is not read, from anybody: a proxy passes the Host on, as for sites.
 - **I2. Unknown is 404, undecided is 503.** Neither renders, neither is cached by anything further out, and neither ever becomes another tenant or a default one.
-- **I3. By construction.** A key borgo writes holds the tenant. A new store without a decision turns a test red (`TestTenantStoresAreDecided`, which reads the source for what can keep and `testdata/tenant-stores.txt` for the decision).
+- **I3. By construction.** A key borgo writes holds the tenant. A new store without a decision turns a test red on both halves: `TestTenantStoresAreDecided` decides by type, over every module of the repository, what can keep, and `tenant-stores.test.ts` looks for the module-level variables of the render half; the decisions are in `testdata/tenant-stores.txt` and `packages/borgo/test/tenant-stores.txt`. Neither sees what a function keeps in a variable of its own for the life of the process.
 - **I4. Missing is an error.** Work outside a request names one tenant or says it is across them. No function reads "no tenant" as "all".
 - **I5. A session is of one tenant.** Its signature covers the tenant, so a cookie moved, copied or tossed from another is a cookie nobody signed.
 - **I6. The private configuration stays in Go.** The render service is never sent it, so no loader can hand it on by mistake.
