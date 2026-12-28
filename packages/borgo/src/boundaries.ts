@@ -3,7 +3,7 @@
 // A page that exports `hydrate = false` is a server page: its components never reach a browser. With
 // BORGO_ENGINE=2 at the build and at the start, a module of its graph that begins with "use client" - the app's
 // own or a package's - is a boundary: the server renders its components where they stand, the browser gets the
-// module in a bundle of that page and hydrates each of them as a root of its own. Four parts are here:
+// module in a bundle of that page and hydrates each of them where it stands, all in one React tree. Four parts are here:
 //
 //   moduleFacts      one source file: has it the directive, what it imports, what it exports
 //   classifyPages    the graph of each server page, cut at its client modules; the table of what can cross
@@ -12,7 +12,11 @@
 //
 // Nothing here runs without the switch: build.ts and server.ts ask for it behind islandScopeBuild.
 import { BorgoError } from "./errors";
+import { Kept } from "./kept";
+import { nestingWatch, type NestingWatch } from "./nesting";
 import { OnlyIfDrawn } from "./only-if-drawn";
+// @ts-ignore javascript
+import { inside } from "./ssr-string/drawing.js";
 
 // ---------------------------------------------------------------- one module
 
@@ -404,7 +408,8 @@ export function boundaryEntryName(file: string, taken: Set<string>): string {
 
 // A reference: which entry of the page's table a boundary's component is - the entry itself, or a component held
 // by it under a name (Tabs.List, where Tabs is what the module exports)
-export type BoundaryRef = number | [number, string];
+// - or, under no entry (""), the tag of an element (raw, below)
+export type BoundaryRef = number | [number | "", string];
 
 const ELEMENT = Symbol.for("react.transitional.element");
 const hasOwn = Object.prototype.hasOwnProperty;
@@ -451,10 +456,22 @@ export class BoundaryPropError extends BorgoError {
   }
 }
 
-// how deep below props a list or an object may stand
-const MAX_DEPTH = 64;
+// how deep below props a list or an object may stand. Not without end: the records are one literal in one script,
+// and a browser refuses a script whose literal nests too deep - Chromium at 988 levels, Firefox near 1,000
+// (measured, 27/12) - which is every client component of the page dead. 128 for the data of one prop, NEST for
+// what is written of server children around it: together under half of what a browser reads
+// (NEST counts a client component among children as one level and it is written as three: the two limits do not
+// keep the literal under what a browser reads. What does is util.ts, recordsLiteral, which measures what was
+// written and hands a deep one to JSON.parse)
+const MAX_DEPTH = 128;
+const NEST = 300;
+// how many server components may call one another before the renderer is left the rest
+const MAX_CALLS = 64;
 
-type SlotFn = (node: unknown, guarded?: boolean) => [number, unknown];
+// (watch: a development server's, on the react-dom/server path - told of the elements that are described here,
+// which that path's own walk never comes to: see describeIn, a host element)
+type SlotFn = ((node: unknown, guarded?: boolean) => [number, unknown]) & { watch?: NestingWatch };
+const watched = new WeakSet<object>();
 // an element that crosses as one: what is written of it (JSON), and what the component is given on the server
 type Described = { w: unknown; l: unknown };
 
@@ -472,6 +489,9 @@ export type Crossed = {
   // what the component is given on the server: the same values the browser reads back, each server child the
   // element `slot` made for it
   local: Record<string, unknown>;
+  // a key named __proto__ stood in the props and was left out (an element of the server's whose own props hold one
+  // is then markup and nothing else: what the renderer wrote of that key nobody can say)
+  dropped?: boolean;
 };
 
 // What a server component hands a client component. JSON crosses: strings, finite numbers, booleans, null, arrays
@@ -485,22 +505,30 @@ export function crossProps(props: unknown, slot: SlotFn, component = "Component"
   const slots: (string | number)[][] = [];
   const els: unknown[][] = [];
   const open = new Set<object>();
-  const refuse = (what: string, path: string): never => {
-    throw new BoundaryPropError(what, path, component);
+  // (the keys down to where the walk stands: one list, a key put on it and taken off again - a list made anew for
+  // every value, and the path as a string beside it, was 7 to 13 times the walk itself on a large array, S4-3. The
+  // path is made when something is refused, and a place is copied where a server child is noted)
+  const keys: (string | number)[] = [];
+  let dropped = false;
+  const refuse = (what: string, last?: string | number): never => {
+    throw new BoundaryPropError(what, (last === undefined ? keys : [...keys, last]).reduce(at, "props"), component);
   };
   const out = { w: undefined as unknown, l: undefined as unknown };
   // 0: nothing there (undefined); 1: a value; 2: a server child, which the wire names in `slots` and not in place
-  const walk = (v: unknown, path: string, keys: (string | number)[], inList: boolean): 0 | 1 | 2 => {
+  const walk = (v: unknown, inList: boolean): 0 | 1 | 2 => {
     switch (typeof v) {
       case "string":
       case "boolean":
         out.w = out.l = v;
         return 1;
       case "number":
-        if (!Number.isFinite(v)) {
+        // (-0, among the children: JSON writes it 0, and a component is handed -0 - [12, "-0"]. In a prop of a
+        // client component it is written 0, as before)
+        const minus = Object.is(v, -0) && describe !== undefined && keys[0] === "children";
+        if (!Number.isFinite(v) || minus) {
           // among the children React draws it as its name, and a component is handed the number: [12, its name]
-          if (!describe || keys[0] !== "children") refuse(`${v} (a number JSON cannot write)`, path);
-          els.push([[12, String(v)], ...keys]);
+          if (!describe || keys[0] !== "children") refuse(`${v} (a number JSON cannot write)`);
+          els.push([[12, minus ? "-0" : String(v)], ...keys]);
           out.w = 0;
           out.l = v;
           return 2;
@@ -514,24 +542,25 @@ export function crossProps(props: unknown, slot: SlotFn, component = "Component"
         // in a list it is a place of the list, and JSON has no word for it: where elements cross it is written
         // beside the props as one of them ([5]: nothing there), and the browser's list holds undefined at that place
         // as the server's does - what React.Children counts and skips the same on both sides
-        if (!describe) refuse("undefined in a list", path);
+        if (!describe) refuse("undefined in a list");
         els.push([[5], ...keys]);
         out.w = 0;
         out.l = undefined;
         return 2;
       case "function":
-        return refuse(`a function${(v as { name?: string }).name ? ` (${(v as { name: string }).name})` : ""}`, path);
+        return refuse(`a function${(v as { name?: string }).name ? ` (${(v as { name: string }).name})` : ""}`);
       case "symbol":
-        return refuse("a symbol", path);
+        return refuse("a symbol");
       case "bigint":
-        return refuse("a bigint", path);
+        return refuse("a bigint");
     }
     if (v === null) {
       out.w = out.l = null;
       return 1;
     }
     const o = v as Record<string, unknown>;
-    if (o.$$typeof === ELEMENT && describe && o.type !== OnlyIfDrawn) {
+    // (<Kept>: what it holds is one slot, as where no element crosses as one - the author's word)
+    if (o.$$typeof === ELEMENT && describe && o.type !== OnlyIfDrawn && o.type !== Kept) {
       // the element itself crosses: the browser makes an element of what is written of it
       const d = describe(v, slot);
       // (React's development build asks the elements of a list for keys unless the list was written out, child by
@@ -545,7 +574,7 @@ export function crossProps(props: unknown, slot: SlotFn, component = "Component"
       return 2;
     }
     if (o.$$typeof === ELEMENT) {
-      const [k, element] = o.type === OnlyIfDrawn ? slot((o.props as { children?: unknown } | null)?.children, true) : slot(v);
+      const [k, element] = o.type === OnlyIfDrawn ? slot((o.props as { children?: unknown } | null)?.children, true) : o.type === Kept ? slot((o.props as { children?: unknown } | null)?.children) : slot(v);
       slots.push([k, ...keys]);
       // in a list its place is kept (0); under a key nothing is written
       out.w = 0;
@@ -562,17 +591,27 @@ export function crossProps(props: unknown, slot: SlotFn, component = "Component"
       out.l = d.l;
       return 2;
     }
-    if (open.has(o)) refuse("an object that holds itself", path);
+    // children that are a list: one description of the list, not one of each child with its place
+    if (describe && Array.isArray(o) && keys.length === 1 && keys[0] === "children" && o.some((one) => one !== null && typeof one === "object")) {
+      const d = describe(v, slot);
+      els.push([d.w, ...keys]);
+      out.w = 0;
+      out.l = d.l;
+      return 2;
+    }
+    if (open.has(o)) refuse("an object that holds itself");
     // the walk is one call per level: data deeper than any component is given is refused here, as this request's
     // error, before it could end the walk's stack and read as something the renderer does not take
-    if (keys.length > MAX_DEPTH) refuse(`a value nested more than ${MAX_DEPTH} levels deep`, path);
+    if (keys.length > MAX_DEPTH) refuse(`a value nested more than ${MAX_DEPTH} levels deep`);
     open.add(o);
     if (Array.isArray(o)) {
       const w = new Array(o.length);
       const l = new Array(o.length);
       for (let i = 0; i < o.length; i++) {
         // a hole is undefined when it is read
-        walk(o[i], at(path, i), [...keys, i], true);
+        keys.push(i);
+        walk(o[i], true);
+        keys.pop();
         w[i] = out.w;
         l[i] = out.l;
       }
@@ -584,16 +623,23 @@ export function crossProps(props: unknown, slot: SlotFn, component = "Component"
     const proto = Object.getPrototypeOf(o);
     if (proto !== Object.prototype && proto !== null) {
       const name = (proto as { constructor?: { name?: unknown } } | null)?.constructor?.name;
-      refuse(typeof name === "string" && name ? `an instance of ${name}` : "an object that is not a plain object", path);
+      refuse(typeof name === "string" && name ? `an instance of ${name}` : "an object that is not a plain object");
     }
     // without a prototype: a key of the data cannot be one of Object.prototype's, here or where JSON writes it
     const w: Record<string, unknown> = Object.create(null);
     const l: Record<string, unknown> = {};
     for (const key of Object.keys(o)) {
-      // React copies props by assignment, and an assignment to __proto__ gives the copy a prototype: the one key
-      // that would make what the component reads differ from what was written
-      if (key === "__proto__") refuse("a key named __proto__", at(path, key));
-      const got = walk(o[key], at(path, key), [...keys, key], false);
+      // A KEY NAMED __proto__ IS DROPPED, here and so in the browser: React copies props by assignment, and an
+      // assignment to that key gives the copy a prototype. It was refused, and data that held one - what
+      // JSON.parse makes of {"__proto__":{}} - was a page that answered 500 (S4-1). React's own server components
+      // do the same: their client never assigns the key
+      if (key === "__proto__") {
+        dropped = true;
+        continue;
+      }
+      keys.push(key);
+      const got = walk(o[key], false);
+      keys.pop();
       if (got === 1) w[key] = out.w;
       if (got) l[key] = out.l;
     }
@@ -603,9 +649,9 @@ export function crossProps(props: unknown, slot: SlotFn, component = "Component"
     return 1;
   };
   if (props === null || typeof props !== "object") return { wire: undefined, slots, els, local: {} };
-  walk(props, "props", [], false);
+  walk(props, false);
   const wire = out.w as Record<string, unknown>;
-  return { wire: Object.keys(wire).length ? wire : undefined, slots, els, local: out.l as Record<string, unknown> };
+  return { wire: Object.keys(wire).length ? wire : undefined, slots, els, local: out.l as Record<string, unknown>, dropped };
 }
 
 // What a document's markers carry after their number, and its script first: 8 characters of 0-9a-z drawn for one
@@ -652,7 +698,7 @@ const componentName = (type: unknown): string => {
 // StrictMode a server component wrote it takes a number among the boundaries and is in the browser's tree around
 // the client components that stand in it (<!--~p<n>--> ... <!--~/-->), and its record names no component: [-1],
 // or [-1, [the reference of the page's ErrorBoundary export]] where that is a client component of the page. There the browser draws
-// the boundary a hydrated page is rendered in (boundary-runtime.js, Heap): an error no error boundary of the app
+// the boundary a hydrated page is rendered in (boundary-runtime.js, InPage): an error no error boundary of the app
 // caught, thrown by a client component of the page, costs the page - the layouts stay - as on a page that
 // hydrates whole. Where the layers are not told of a page (`on.page`) it is a component that draws what it holds
 export const PageHolder = ({ children }: { children?: import("react").ReactNode }): import("react").ReactNode => children;
@@ -661,24 +707,37 @@ export const isPageHolder = (record: unknown): boolean => Array.isArray(record) 
 export function boundaryLayers(
   table: WeakMap<object, BoundaryRef>,
   records: (string | BoundaryRecord | 0)[],
-  on: { undrawn?: (component: string) => void; page?: { fallback?: unknown } } = {},
+  // `nest`: told, in development, of markup a parser will move, as the renderer writes it (nesting.ts)
+  // (`failed`: told of an error that is not a component's own, as the page's onError is of those)
+  on: { undrawn?: (component: string) => void; page?: { fallback?: unknown }; nest?: (message: string) => void } = {},
   // server children cross as elements (describer): `React` is the page's own, `depth` how many levels of host
   // elements are described before what they hold is one slot (1 when not said)
-  elements?: { React: DescriberReact; depth?: number },
+  // `why`: beside a kept child, what it is and why it is kept - for the line a development entry says when a
+  // client component reads it. A development server asks for it; a production page holds nothing of it
+  elements?: { React: DescriberReact; depth?: number; why?: boolean },
 ) {
-  const describe = elements ? describer(table, elements.React, elements.depth ?? 1) : undefined;
+  // how many client components stand around what is described now, itself among them: see DEEPEST
+  const deep = { n: 0 };
+  const describe = elements ? describer(table, elements.React, elements.depth ?? 1, elements.why === true, deep) : undefined;
   const token = boundaryToken();
   records.length = 0;
   records.push(token);
+  const reserved = new WeakMap<object, { n: number; drew: WeakMap<object, unknown> }>();
   return {
     token,
+    // called by the renderer for every element it writes, as it opens it and when what it holds is written: a
+    // development server is told of a nesting a parser will move. Absent on a production server
+    nest: on.nest ? nestingWatch(on.nest) : undefined,
+    // is it the guard: what it holds is rendered only where a client component draws it
+    guard: (type: unknown): boolean => type === OnlyIfDrawn,
     // is it a client component of the page
     has: (type: unknown): boolean => type !== null && (typeof type === "function" || typeof type === "object") && table.has(type),
     // a client component of the page's table: recorded with what crosses, and rendered with what the browser
     // will read back. Anything else is a server component (null)
     // `reading()`: whether a component's own code is running at that moment, as the renderer knows it; `own`, in
     // the answer: the renderer hands over what registers a server child of this boundary later (looked, below)
-    bound(type: unknown, props: unknown, slot: SlotFn, _inside?: boolean, reading?: () => boolean): { n: number; props: Record<string, unknown>; own?: (late: SlotFn) => void } | null {
+    // `depth`: how many client components it is inside of, itself the last
+    bound(type: unknown, props: unknown, slot: SlotFn, _inside?: boolean, reading?: () => boolean, depth = 1): { n: number; props: Record<string, unknown>; own?: (late: SlotFn) => void } | null {
       // (one that stood directly in a prop of a client component never comes here: crossProps took it)
       if (type === OnlyIfDrawn) throw new BoundaryGuardError();
       if (type === null || (typeof type !== "function" && typeof type !== "object")) return null;
@@ -686,14 +745,40 @@ export function boundaryLayers(
       if (ref === undefined) return null;
       if (!describe) {
         const crossed = crossProps(props, slot, componentName(type));
-        return { n: records.push(boundaryRecord(ref, crossed)) - 1, props: crossed.local };
+        return { n: records.push(boundaryRecord(ref, crossed, depth)) - 1, props: crossed.local };
       }
       let late: SlotFn | undefined;
       // (a renderer that does not say who is reading: every read is taken for the component's)
       const looking: Looking = { reading: reading ?? (() => true), slot: (node, guarded) => (late ?? slot)(node, guarded), lazy: false };
-      const crossed = crossProps(props, slot, componentName(type), watching((node, s) => describe(node, s, looking), slot));
-      const n = records.push(boundaryRecord(ref, crossed)) - 1;
+      // (a server component among its children is waited for - describer, WAITED FOR: the promise is thrown to the
+      // renderer, which goes on with what follows and comes back. The boundary keeps the number of where it
+      // stands: the browser draws the boundaries in the order of their numbers, which is the order of the page)
+      const waiting = typeof props === "object" && props !== null ? reserved.get(props) : undefined;
+      // (...and what the server components before that one drew is kept for when it comes back: they are not
+      // called a second time)
+      looking.drew = waiting ? waiting.drew : new WeakMap();
+      looking.again = waiting !== undefined;
+      let crossed: Crossed;
+      deep.n = depth;
+      try {
+        crossed = crossProps(props, slot, componentName(type), watching((node, s) => describe(node, s, looking), slot));
+      } catch (thrown) {
+        if (waiting === undefined && typeof props === "object" && props !== null && thrown !== null && typeof thrown === "object" && typeof (thrown as { then?: unknown }).then === "function") reserved.set(props, { n: records.push(0) - 1, drew: looking.drew });
+        throw thrown;
+      }
+      let n: number;
+      if (waiting === undefined) n = records.push(boundaryRecord(ref, crossed, depth)) - 1;
+      else records[(n = waiting.n)] = boundaryRecord(ref, crossed, depth);
       return looking.lazy ? { n, props: crossed.local, own: (given) => void (late = given) } : { n, props: crossed.local };
+    },
+    // an element that holds markup the app wrote, among server children that wait (ssr-string/drawing.js, bare): recorded
+    // under its tag, with its props but for a function, which the server writes nothing of either
+    raw(type: string, props: Record<string, unknown>): number {
+      const said = Object.fromEntries(Object.entries(props).filter(([, v]) => typeof v !== "function" && typeof v !== "symbol"));
+      const none: SlotFn = () => {
+        throw new Error(`<${type}> holds an element where only a text can stand`);
+      };
+      return records.push(boundaryRecord(["", type], crossProps(said, none, type))) - 1;
     },
     // a number among the boundaries for what is no boundary and is in the browser's tree all the same - a Suspense
     // or a StrictMode a server component wrote. Its record is blank: the number is where it is drawn
@@ -707,10 +792,11 @@ export function boundaryLayers(
           return records.push((shown === undefined ? [-1] : [-1, [shown]]) as unknown as BoundaryRecord) - 1;
         }
       : undefined,
-    // a Suspense that failed took these boundaries' markup with it: their props are not written either. The
+    // the document is finished, and `has` says which numbers are in it: what was recorded of the others - a Suspense
+    // that failed took their markup with it, a fallback was replaced, an attempt was abandoned - is not sent. The
     // place is kept, so that the ones after them keep their numbers
-    unbound(numbers: readonly number[]): void {
-      for (const n of numbers) records[n] = 0;
+    written(has: (n: number) => boolean): void {
+      for (let n = 1; n < records.length; n++) if (!has(n)) records[n] = 0;
     },
     // a client component did not draw server children it was given: they were sent all the same, in a template
     undrawn(type: unknown): void {
@@ -726,7 +812,16 @@ export type BoundaryRecord =
   | [BoundaryRef, Record<string, unknown> | 0, (string | number)[][]]
   | [BoundaryRef, Record<string, unknown> | 0, (string | number)[][] | 0, unknown[][]];
 
-export function boundaryRecord(ref: BoundaryRef, crossed: Pick<Crossed, "wire" | "slots"> & { els?: unknown[][] }): BoundaryRecord {
+// HOW MANY CLIENT COMPONENTS MAY STAND IN ONE ANOTHER. How many do is data's to say - a thread of replies - and React goes
+// down its tree by recursion, in every commit: past the end of the browser's stack no component of the page runs. The
+// least stack is Chromium's: it held 360 to 430 of the least component there is, 300 in development, and fewer than 200
+// of one made of six functions or of a few contexts - the limit counts components, the stack counts all they are made of.
+// So it is a hundred, in development too, and the rest is their room: a margin, and no proof. Counted here, where every
+// one is seen, a client component drawn as an element of another's children too. One that is deeper is a boundary of its
+// own whose record says so (2, in its sixth place), and the browser leaves it as it stands, and says it
+export const DEEPEST = 100;
+export function boundaryRecord(ref: BoundaryRef, crossed: Pick<Crossed, "wire" | "slots"> & { els?: unknown[][] }, depth = 0): BoundaryRecord {
+  if (depth > DEEPEST) return [ref, crossed.wire ?? 0, crossed.slots.length ? crossed.slots : 0, crossed.els ?? [], 0, 2] as unknown as BoundaryRecord;
   if (crossed.els && crossed.els.length) return [ref, crossed.wire ?? 0, crossed.slots.length ? crossed.slots : 0, crossed.els];
   if (crossed.slots.length) return [ref, crossed.wire ?? 0, crossed.slots];
   return crossed.wire ? [ref, crossed.wire] : [ref];
@@ -767,14 +862,63 @@ export function boundaryRecord(ref: BoundaryRef, crossed: Pick<Crossed, "wire" |
 //       "text" | 12 | null | [5] | [0, [...]] | [1, key|0, s]   as in a description
 //   ["a", key|0, props|0, [2, k], 0]        not to be made of the nodes (a server component, a Suspense, a
 //                                           provider stands in it): the slot stays what the browser is given What is none of these (a context provider, memo, lazy, a class) is a slot.
+// The list of a description as it is written out: an element that holds a slot whose number is the one after the
+// slot of the element before it is written with [2] for [2, k] (boundary-runtime.js, build)
+// ...and, in any list that is written, an element that is the element before it under another key - the same tag,
+// the same props, the same things beside its slot, and its own key wherever that one's stood (a link to the row) -
+// is written as that: [13, key]; [13] where nothing differs at all. The browser makes it of the element before it
+// AS IT IS WRITTEN IN THE RECORD, never of a node: the text of that element as JSON, the one key replaced by the
+// other wherever it stands, read as JSON again (boundary-runtime.js, build). It is written only where doing
+// exactly that here gives back this element, character for character - and only for keys of letters, digits, -
+// and _, which JSON writes as they are
+const PLAIN_KEY = /^[\w-]+$/;
+function repeats(list: unknown[]): unknown[] {
+  let before: string | undefined;
+  let from: unknown;
+  return list.map((w) => {
+    let written = w;
+    const text = Array.isArray(w) && (typeof w[0] === "string" || w[0] === 8) ? JSON.stringify(w) : undefined;
+    if (text !== undefined && before !== undefined) {
+      const to = (w as unknown[])[1];
+      if (text === before) written = [13];
+      else if (typeof from === "string" && PLAIN_KEY.test(from) && typeof to === "string" && PLAIN_KEY.test(to) && before.split(from).join(to) === text) written = [13, to];
+    }
+    before = text;
+    from = Array.isArray(w) ? w[1] : undefined;
+    return written;
+  });
+}
+function repeatsInList(this: unknown[]): unknown[] {
+  return repeats(this);
+}
+function slotsInSequence(this: unknown[]): unknown[] {
+  let before = NaN;
+  return repeats(this.map((w) => {
+    const slot = Array.isArray(w) && typeof w[0] === "string" && Array.isArray(w[3]) && w[3][0] === 2 && w[3].length === 2 && typeof w[3][1] === "number" ? (w[3][1] as number) : NaN;
+    const out = slot === before + 1 ? [...(w as unknown[]).slice(0, 3), [2], ...(w as unknown[]).slice(4)] : w;
+    before = slot;
+    return out;
+  }));
+}
+const keptAlone = (w: unknown): boolean => Array.isArray(w) && w[0] === 2;
 const FRAGMENT = Symbol.for("react.fragment");
 const SUSPENSE = Symbol.for("react.suspense");
 // the attributes the browser reads back from a node as props (boundary-runtime.js has the same list): what a
 // string is in both, under one name but for class
 export const FROM_NODES = /^(class|id|title|lang|dir|role|(data|aria)-[a-z0-9-]+)$/;
+// the attributes a key may be read from, where the element has one that is its key (boundary-runtime.js, KEYS)
+const KEY_ATTRIBUTES = ["id", "data-key", "data-id"];
 // elements whose nodes are not what was written: raw text, a first line break dropped, content kept apart
 // Tags the browser never makes of a node, whatever the document holds by the time it is read (boundary-runtime.js,
 // NEVER): each is written beside its slot, so that a page nobody changed reads as it does under React
+// how long the texts an element holds may be and still be written with it (see ONCE in describe)
+const ONCE = 32;
+// whether the texts of `v` - a text, a number, or lists of them - are longer than `n` characters together
+const longer = (v: unknown, n: number): boolean => {
+  let left = n;
+  const walk = (x: unknown): boolean => (Array.isArray(x) ? x.some(walk) : typeof x === "string" || typeof x === "number" ? (left -= String(x).length) < 0 : false);
+  return walk(v);
+};
 const NEVER_OF_NODES = /^(script|style|iframe|object|embed|base|meta|link|form)$/;
 const NOT_AS_WRITTEN = /^(script|style|textarea|pre|listing|title|noscript|template|html|head|body|plaintext|xmp|iframe|noembed|noframes)$/;
 
@@ -789,17 +933,17 @@ const NOT_AS_WRITTEN = /^(script|style|textarea|pre|listing|title|noscript|templ
 // of: what a visitor must not receive is not passed, or stands in <OnlyIfDrawn>.
 function watching(describe: (node: unknown, slot: SlotFn) => Described, slot: SlotFn): (node: unknown, slot: SlotFn) => Described {
   let unread = 0;
-  let probe: { r: boolean } | undefined;
+  let probe: { gone?: boolean } | undefined;
   const read = () => {
-    if (--unread === 0) probe!.r = true;
+    if (--unread === 0) probe!.gone = true;
   };
   const watch = (l: unknown): unknown => {
     if (Array.isArray(l)) return l.map(watch);
     if (l === null || typeof l !== "object" || (l as { $$typeof?: unknown }).$$typeof !== ELEMENT) return l;
     if (!probe) {
-      // (the renderer's own record of a slot is what its element carries: `r`, drawn)
+      // (the renderer's own record of a slot is what its element carries: `gone`, nobody's any more)
       const held = (slot(null)[1] as { props?: { s?: unknown } } | null)?.props?.s;
-      probe = held !== null && typeof held === "object" ? (held as { r: boolean }) : { r: false };
+      probe = held !== null && typeof held === "object" ? (held as { gone?: boolean }) : {};
     }
     unread++;
     const props = (l as { props: unknown }).props;
@@ -821,7 +965,9 @@ function watching(describe: (node: unknown, slot: SlotFn) => Described, slot: Sl
   return (node, s) => {
     // (one that holds a slot is told of by that slot)
     let slotted = false;
-    const d = describe(node, (n, guarded) => ((slotted = true), s(n, guarded)));
+    const through: SlotFn = (n, guarded) => ((slotted = true), s(n, guarded));
+    through.watch = s.watch;
+    const d = describe(node, through);
     return slotted ? d : { w: d.w, l: watch(d.l) };
   };
 }
@@ -831,7 +977,7 @@ export type DescriberReact = { createElement: (type: never, props: never, ...chi
 // What one boundary's children are described with, beyond the page's: who is reading an element right now, what
 // registers a server child of this boundary after the renderer asked what crosses, and whether any child waits
 // to be looked into (lazy)
-type Looking = { reading: () => boolean; slot: SlotFn; lazy: boolean };
+type Looking = { reading: () => boolean; slot: SlotFn; lazy: boolean; drew?: WeakMap<object, unknown>; again?: boolean };
 
 // LOOKED INTO. Below the levels that are always described, what a host element holds is one slot - until the
 // client component READS it. `child.props.children` is then what React gives: the elements the server component
@@ -844,7 +990,7 @@ type Looking = { reading: () => boolean; slot: SlotFn; lazy: boolean };
 // the server components seen to call a hook, for as long as the process has them (describer, ONCE)
 const HOOKED = new WeakSet<object>();
 
-export function describer(table: WeakMap<object, BoundaryRef>, React: DescriberReact, depth: number): (node: unknown, slot: SlotFn, looking?: Looking) => Described {
+export function describer(table: WeakMap<object, BoundaryRef>, React: DescriberReact, depth: number, why = false, deep = { n: 0 }): (node: unknown, slot: SlotFn, looking?: Looking) => Described {
   const h = React.createElement as (type: unknown, props: unknown, ...children: unknown[]) => unknown;
   const internals = (React as unknown as Record<string, { H: unknown } | undefined>)[INTERNALS];
   const text = (v: unknown) => typeof v === "string" || typeof v === "number";
@@ -852,12 +998,28 @@ export function describer(table: WeakMap<object, BoundaryRef>, React: DescriberR
   const onlyText = (v: unknown): boolean => text(v) || empty(v) || (Array.isArray(v) && v.every(onlyText));
   // One slot: markup the browser places and does not read. What stands for an element - a server component that
   // is the renderer's to render - has that element's key and no other, on both sides: [2, k] where it has none, [2, k, key]
-  const opaque = (v: unknown, slot: SlotFn, given: unknown = v): Described => {
-    const [k, element] = slot(given);
-    const of = v as { $$typeof?: unknown; key?: unknown } | null;
+  // (`cause`, written only where the server was asked why - development: "<name>|<letter>", the letter h: it
+  // calls a hook; c: it is a class; s: it stands under a Suspense and is waited for there; k: the page wrapped
+  // it in <Kept>; o: any other)
+  // what the described elements around what is being described say it is an element of - SVG, MathML, HTML - and ""
+  // where there is none: the slot is told (`d`), for a renderer that writes it apart (ssr-string/drawing.js) - and how
+  // many client components stand around it (`in`)
+  let around = "";
+  const amid = (element: unknown): void => {
+    const held = (element as { props?: { s?: { d?: string; in?: number } } } | null)?.props?.s;
+    if (!held || typeof held !== "object") return;
+    held.in = deep.n;
+    if (around) held.d = around;
+  };
+  const opaque = (v: unknown, slot: SlotFn, given: unknown = v, cause = "o", guarded?: boolean): Described => {
+    const [k, element] = guarded ? slot(given, true) : slot(given);
+    amid(element);
+    const of = v as { $$typeof?: unknown; key?: unknown; type?: unknown } | null;
     const stands = element as { $$typeof?: unknown; type: unknown; props: object } | null;
     if (of === null || typeof of !== "object" || of.$$typeof !== ELEMENT || stands === null || typeof stands !== "object" || stands.$$typeof !== ELEMENT) return { w: [2, k], l: element };
-    return of.key == null ? { w: [2, k], l: h(stands.type, stands.props) } : { w: [2, k, String(of.key)], l: h(stands.type, { ...stands.props, key: String(of.key) }) };
+    const said = why ? [(typeof of.type === "string" ? of.type : of.type === SUSPENSE ? "Suspense" : componentName(of.type)) + "|" + cause] : [];
+    if (of.key == null) return { w: said.length ? [2, k, 0, ...said] : [2, k], l: h(stands.type, stands.props) };
+    return { w: [2, k, String(of.key), ...said], l: h(stands.type, { ...stands.props, key: String(of.key) }) };
   };
   // what a server component draws, or `opaque` (the function itself, never something a component returns) when
   // it is the renderer's to render. No hook answers here: one that is called throws, and the component is a slot
@@ -871,15 +1033,57 @@ export function describer(table: WeakMap<object, BoundaryRef>, React: DescriberR
   // hook and has nothing to hand on: it is known from then on (HOOKED), and never called here again - what it
   // does before its first hook ran twice in the first render of a process that met it, and once in every other
   let instead: unknown;
+  let waited: PromiseLike<unknown> | undefined;
+  // (what the server components of the boundary being described drew, kept while one of them is waited for, and
+  // whether it is being described again after such a wait: see bound)
+  let drew: WeakMap<object, unknown> | undefined;
+  let again = false;
+  // WAITED FOR. A server component that returns a promise - it waits for its data - is called once, here, and what
+  // it returns is waited for before the client component is rendered at all: the promise goes to the renderer as
+  // one that was thrown (below), the boundary is taken up again when it has settled, and what the component drew
+  // is then described like any other child - elements the client component reads on the server and in the
+  // browser, as under React's server components. Kept by the element, for this describer (one render): the
+  // component is not called a second time. Not under a Suspense the server component wrote among the children:
+  // there it is the renderer's, and what it draws comes when it comes, in a kept slot
+  const settled = new WeakMap<object, { p: PromiseLike<unknown>; done: 0 | 1 | 2 | 3; value?: unknown }>();
   const named = (type: (props: unknown) => unknown, fn: () => unknown): (() => unknown) => Object.defineProperty(fn, "name", { value: type.name || "Component" });
-  const call = (type: (props: unknown) => unknown, props: unknown): unknown => {
+  const call = (type: (props: unknown) => unknown, props: unknown, of?: object, wait?: boolean): unknown => {
     instead = undefined;
-    if (type.constructor !== Function || !internals || HOOKED.has(type)) return opaque;
+    if (again && of && drew!.has(of)) return drew!.get(of);
+    const was0 = of && settled.get(of);
+    if (was0) {
+      if (was0.done === 1) return was0.value;
+      if (was0.done === 3) {
+        HOOKED.add(type);
+        return opaque;
+      }
+      // (still waited for by another reader of the same element: this one waits too)
+      if (was0.done === 0 && wait) throw was0.p;
+      instead = h(named(type, () => was0.p), null);
+      return opaque;
+    }
+    // (an async function is one: its constructor is AsyncFunction)
+    const waits = type.constructor !== Function && Object.prototype.toString.call(type) === "[object AsyncFunction]";
+    if ((type.constructor !== Function && !(waits && of)) || !internals || HOOKED.has(type)) return opaque;
     const was = internals.H;
     internals.H = noHooks;
     try {
       const out = type(props);
-      if (out === null || typeof out !== "object" || typeof (out as { then?: unknown }).then !== "function") return out;
+      if (out === null || typeof out !== "object" || typeof (out as { then?: unknown }).then !== "function") {
+        if (of && drew) drew.set(of, out);
+        return out;
+      }
+      if (of) {
+        const p = out as PromiseLike<unknown>;
+        const kept: { p: PromiseLike<unknown>; done: 0 | 1 | 2 | 3; value?: unknown } = { p, done: 0 };
+        settled.set(of, kept);
+        p.then(
+          (value) => void ((kept.done = 1), (kept.value = value)),
+          // (stopped at a hook, where an async function calls one: the renderer's to render, from now on)
+          (reason) => void (kept.done = reason === opaque ? 3 : 2),
+        );
+        if (wait) waited = p;
+      }
       instead = h(named(type, () => out), null);
       return opaque;
     } catch (thrown) {
@@ -905,33 +1109,78 @@ export function describer(table: WeakMap<object, BoundaryRef>, React: DescriberR
   // d: host elements above this one; calls: server components called on the way to it
   // What the nodes of a slot do not say of what it holds (see above): [what is written, whether the nodes say all]
   const cannot = {};
+  // A key that follows the one before it in its list by one (r7, r8: the number a key ends with) is written as
+  // the mark 1, and one that an attribute of its own node says (id, data-key, data-id) as 2, 3, 4: what the browser
+  // can work out is not sent. The same replace on both sides (boundary-runtime.js), and the mark only where it
+  // gives the key
+  // (walked back by hand, as the browser walks it: /\d+$/ on a key of digits that ends in a letter tries every
+  // start, 4.7 s for 80,001 characters - note 51, D-1. And no mark is tried for a key past 64 characters)
+  const next = (k: string): string => { let i = k.length; while (i && (k.charCodeAt(i - 1) - 48) >>> 0 < 10) i--; return i < k.length ? k.slice(0, i) + (+k.slice(i) + 1) : k; };
+  const follows = (was: string | undefined, key: string): boolean => was !== undefined && was !== key && was.length <= 64 && next(was) === key;
+  const keyMark = (key: string | 0, props?: Record<string, unknown>): unknown => {
+    if (key === 0) return 0;
+    const at = props && key.length <= 64 && asWritten(key) ? KEY_ATTRIBUTES.findIndex((name) => props[name] === key) : -1;
+    return at < 0 ? key : at + 2;
+  };
+  // [what is written of it, whether that is nothing but "as its node says" (1)]
   // (remembered per element, for this render: a component that looks into every level asks for what stands
   // beside each slot on its way down, and each element under it is walked once, not once per level above it)
   const walked = new WeakMap<object, [unknown, boolean] | 0>();
-  const beside = (v: unknown, top: boolean): [unknown, boolean] => {
-    if (v === null || typeof v !== "object" || Array.isArray(v)) return besideOf(v, top);
+  // (nest: how deep what is being written stands, a list two levels and anything else one - shared by what is
+  // written beside a slot and what is described. Past NEST nothing more is written: the child is kept from there)
+  let nest = 0;
+  const beside = (v: unknown): [unknown, boolean] => {
+    if (v === null || typeof v !== "object") return besideIn(v);
+    const levels = Array.isArray(v) ? 2 : 1;
+    if (nest + levels > NEST) throw cannot;
+    nest += levels;
+    try {
+      return besideIn(v);
+    } finally {
+      nest -= levels;
+    }
+  };
+  const besideIn = (v: unknown): [unknown, boolean] => {
+    if (v === null || typeof v !== "object") return besideOf(v);
     const known = walked.get(v);
     if (known === 0) throw cannot;
     if (known) return known;
     walked.set(v, 0);
-    const made = besideOf(v, top);
+    const made = besideOf(v);
     walked.set(v, made);
     return made;
   };
-  const besideOf = (v: unknown, top: boolean): [unknown, boolean] => {
+  // (a list all of whose places are as their nodes say, and that is two or more: what the nodes give back as it is)
+  const asNodes = (children: unknown, w: unknown, one: boolean): boolean => one || (Array.isArray(children) && children.length > 1 && (w as [0, unknown[]])[1].every((x) => x === 1));
+  // whether a parser leaves a string as it was written, in a text or in an attribute's value
+  const asWritten = (s: string): boolean => !/[\r\0]/.test(s) && (s as unknown as { isWellFormed(): boolean }).isWellFormed();
+  const besideOf = (v: unknown): [unknown, boolean] => {
     if (v === undefined) return [[5], false];
     if (v === null || typeof v === "boolean") return [v, false];
-    // (a parser makes \n of \r\n and drops a NUL; an empty text is no node)
-    if (typeof v === "string") return [v, v !== "" && !/[\r\0]/.test(v)];
-    if (typeof v === "number") return [Number.isFinite(v) ? v : [12, String(v)], false];
+    // (a parser makes \n of \r\n and drops a NUL, half a surrogate pair is U+FFFD once the page is bytes, and an
+    // empty text is no node: those are written, and the browser holds each against its node by what it says)
+    if (typeof v === "string") return v !== "" && asWritten(v) ? [1, true] : [v, false];
+    if (typeof v === "number") {
+      // its text is in the document: the mark says it is a number (2), and nothing of it is written twice
+      if (Number.isFinite(v) && !Object.is(v, -0)) return [2, false];
+      return [[12, Object.is(v, -0) ? "-0" : String(v)], false];
+    }
     if (Array.isArray(v)) {
-      const items = v.map((one) => beside(one, false));
-      // a list of two or more that an element holds directly, no text beside a text (one node, or two)
-      let all = top && v.length > 1;
-      items.forEach(([, said], i) => {
-        if (!said || Array.isArray(v[i]) || (i > 0 && typeof v[i] === "string" && typeof v[i - 1] === "string")) all = false;
+      // (the mark of a key that follows is the list's to write, on a copy: what is remembered of the element
+      // itself says its key, whatever list it stands in)
+      let before: string | undefined;
+      const list = v.map((one) => {
+        let w = beside(one)[0];
+        const el = one as { $$typeof?: unknown; key?: unknown } | null;
+        if (el !== null && typeof el === "object" && el.$$typeof === ELEMENT && el.key != null) {
+          const key = String(el.key);
+          if (follows(before, key) && Array.isArray(w)) (w = w.slice())[1] = 1;
+          before = key;
+        }
+        return w;
       });
-      return [[0, items.map(([w, said], i) => (said && typeof v[i] !== "string" ? [8] : w))], all];
+      Object.defineProperty(list, "toJSON", { value: repeatsInList });
+      return [[0, list], false];
     }
     const o = v as { $$typeof?: unknown; type: unknown; key: unknown; props: Record<string, unknown> };
     if (typeof v !== "object" || o.$$typeof !== ELEMENT) throw cannot;
@@ -940,56 +1189,148 @@ export function describer(table: WeakMap<object, BoundaryRef>, React: DescriberR
     if (typeof type === "string") {
       const { children, ...rest } = o.props;
       const crossed = crossProps(rest, () => { throw cannot; }, type);
-      let plain = key === 0 && !NOT_AS_WRITTEN.test(type) && !NEVER_OF_NODES.test(type);
+      if (crossed.dropped) throw cannot;
+      const special = NOT_AS_WRITTEN.test(type) || NEVER_OF_NODES.test(type);
+      // the props its node does not say: every one but a string under a listed name
       // (a value a parser does not leave as it was written - \r\n, a NUL - is written: the node's would differ)
-      for (const name in rest) if (typeof rest[name] !== "string" || !FROM_NODES.test(name === "className" ? "class" : name) || name === "class" || /[\r\0]/.test(rest[name] as string)) plain = false;
-      const w: unknown[] = [type, key, crossed.wire ?? 0];
+      let unsaid: Record<string, unknown> | 0 = 0;
+      const wire = (crossed.wire ?? {}) as Record<string, unknown>;
+      for (const name of Object.keys(wire)) {
+        const value = rest[name];
+        if (typeof value === "string" && name !== "class" && FROM_NODES.test(name === "className" ? "class" : name) && asWritten(value)) continue;
+        (unsaid ||= Object.create(null) as Record<string, unknown>)[name] = wire[name];
+      }
+      const k = keyMark(key, rest);
+      const plain = k === 0 && !unsaid && !special;
       if (children === undefined) {
         // (children that are undefined are there, for a component that asks: <p>{undefined}</p>)
-        if ("children" in o.props) return w.push([5]), [w, false];
-        if (!crossed.wire) w.pop();
-        if (!crossed.wire && key === 0) w.pop();
-        return [w, plain];
+        if ("children" in o.props) return [[type, k, unsaid, [5]], false];
+        return plain ? [1, true] : [unsaid ? [type, k, unsaid] : k === 0 ? [type] : [type, k], false];
       }
-      if (!plain && NOT_AS_WRITTEN.test(type)) {
+      if (NOT_AS_WRITTEN.test(type)) {
         // its text as it was written, and nothing but a text
-        if (typeof children !== "string" && !(typeof children === "number" && Number.isFinite(children))) throw cannot;
-        w.push(children);
-        return [w, false];
+        if (typeof children !== "string") throw cannot;
+        return [[type, k, unsaid, children], false];
       }
-      const [inner, said] = beside(children, true);
-      w.push(said ? [9] : inner);
-      return [w, plain && said];
+      const [inner, one] = beside(children);
+      const all = asNodes(children, inner, one);
+      return plain && all ? [1, true] : [[type, k, unsaid, all ? [9] : inner], false];
     }
-    if (type === FRAGMENT) return ["children" in o.props ? [1, key, beside(o.props.children, false)[0]] : [1, key], false];
+    if (type === FRAGMENT) {
+      const k = keyMark(key);
+      return ["children" in o.props ? [1, k, beside(o.props.children)[0]] : [1, k], false];
+    }
     // a client component: its marker is among the nodes, and its record says the rest
-    if (type !== null && (typeof type === "function" || typeof type === "object") && table.has(type as object)) return [key === 0 ? [8] : [8, key], key === 0];
+    if (type !== null && (typeof type === "function" || typeof type === "object") && table.has(type as object)) return key === 0 ? [1, true] : [[8, keyMark(key)], false];
     throw cannot;
   };
   const sidecar = (children: unknown): unknown => {
     try {
-      const [w, said] = beside(children, true);
-      return said ? undefined : [w];
+      const [w, one] = beside(children);
+      return asNodes(children, w, one) ? undefined : [w];
     } catch {
       return 0;
     }
   };
 
-  const describe = (v: unknown, slot: SlotFn, d: number, calls: number, looking?: Looking): Described => {
+  // CALLED BEFORE IT IS A SLOT. What a child holds below the level that is described is one slot, and what the
+  // nodes do not say of it stands beside the slot - which can only be written of elements. A server component
+  // among them is called here, once, and what it drew stands in its place in what the renderer is given: the
+  // renderer does not call it again, and the browser is told all of what it drew. One that cannot be called
+  // outside the renderer - it calls a hook, it is a class - stays, and its child is a kept slot; so does what a
+  // Suspense or a provider holds, which is not looked into
+  type El = { $$typeof?: unknown; type: unknown; key: unknown; props: Record<string, unknown>; _store?: { validated?: unknown } };
+  const expanded = new WeakMap<object, unknown>();
+  const expand = (v: unknown, calls: number, under?: boolean): unknown => {
+    if (v === null || typeof v !== "object") return v;
+    // (read only where the boundary is described again after a wait: an element that stands in two places is
+    // called in both, as React calls it)
+    if (again && expanded.has(v)) return expanded.get(v);
+    let made: unknown = v;
+    if (Array.isArray(v)) {
+      let changed = false;
+      const items = v.map((one) => {
+        const e = expand(one, calls, under) as El | null;
+        if (e !== one) {
+          changed = true;
+          // (the note React made on a child of a list that was written out goes with what stands for it)
+          const noted = (one as El | null)?._store;
+          if (noted && e !== null && typeof e === "object" && e._store) e._store.validated = noted.validated;
+        }
+        return e;
+      });
+      if (changed) made = items;
+    } else if ((v as El).$$typeof === ELEMENT) {
+      const o = v as El;
+      const type = o.type;
+      const keyed = o.key == null ? {} : { key: String(o.key) };
+      if (typeof type === "string" || type === FRAGMENT) {
+        const below = expand(o.props.children, calls, under);
+        if (below !== o.props.children) made = h(type as string, { ...o.props, ...keyed, children: below });
+      } else if (typeof type === "function" && type !== OnlyIfDrawn && type !== Kept && calls < MAX_CALLS && !table.has(type) && !(type.prototype && (type.prototype as { isReactComponent?: unknown }).isReactComponent)) {
+        const out = call(type as (props: unknown) => unknown, o.props, o, !under);
+        if (waited) {
+          const p = waited;
+          waited = undefined;
+          throw p;
+        }
+        if (out === opaque) {
+          // (what the call left, where it left something: the renderer does not call the component again)
+          const left = instead as El | undefined;
+          if (left !== undefined) made = o.key == null ? left : h(left.type as () => unknown, keyed);
+        } else {
+          const drew = expand(out, calls + 1, under) as El | null;
+          // (its key is the key of the one element it draws; anything else it draws stands under that key)
+          made = o.key == null ? drew : drew !== null && typeof drew === "object" && drew.$$typeof === ELEMENT && drew.key == null ? h(drew.type as string, { ...drew.props, ...keyed }) : h(FRAGMENT, keyed, drew);
+        }
+      }
+      if (made !== v && o._store && made !== null && typeof made === "object" && (made as El)._store) (made as El)._store!.validated = o._store.validated;
+    }
+    expanded.set(v, made);
+    return made;
+  };
+
+  const describe = (v: unknown, slot: SlotFn, d: number, calls: number, looking?: Looking, under?: boolean): Described => {
+    if (v === null || typeof v !== "object") return describeIn(v, slot, d, calls, looking, under);
+    const levels = Array.isArray(v) ? 2 : 1;
+    // (deeper than a script may hold: kept from here, see NEST)
+    if (nest + levels > NEST) return opaque(v, slot);
+    nest += levels;
+    try {
+      return describeIn(v, slot, d, calls, looking, under);
+    } finally {
+      nest -= levels;
+    }
+  };
+  const describeIn = (v: unknown, slot: SlotFn, d: number, calls: number, looking?: Looking, under?: boolean): Described => {
     if (empty(v)) return { w: v ?? null, l: v };
     if (text(v)) {
-      if (typeof v === "number" && !Number.isFinite(v)) return { w: [12, String(v)], l: v };
+      if (typeof v === "number" && (!Number.isFinite(v) || Object.is(v, -0))) return { w: [12, Object.is(v, -0) ? "-0" : String(v)], l: v };
       return { w: v, l: v };
     }
     if (Array.isArray(v)) {
-      const items = v.map((one): Described => (one === undefined ? { w: [5], l: one } : describe(one, slot, d, calls, looking)));
+      const items = v.map((one): Described => (one === undefined ? { w: [5], l: one } : describe(one, slot, d, calls, looking, under)));
       // (the note React made on each child of a list that was written out goes with what stands for it: see crossProps)
       items.forEach((item, i) => {
         const noted = (v[i] as { _store?: { validated?: unknown } } | null)?._store;
         const stands = (item.l as { _store?: { validated?: unknown } } | null)?._store;
         if (noted && stands && stands !== noted) stands.validated = noted.validated;
       });
-      return { w: [0, items.map((i) => i.w)], l: items.map((i) => i.l) };
+      // (a key that follows the one before it in the list, or that the element's own props say: the mark, see keyMark)
+      let before: string | undefined;
+      for (const { w } of items) {
+        if (!Array.isArray(w) || !(typeof w[0] === "string" || w[0] === 1 || w[0] === 3 || w[0] === 4) || typeof w[1] !== "string") continue;
+        const key: string = w[1];
+        const at = typeof w[0] === "string" && w[2] ? KEY_ATTRIBUTES.findIndex((name) => (w[2] as Record<string, unknown>)[name] === key) : -1;
+        if (follows(before, key)) w[1] = 1;
+        else if (at >= 0) w[1] = at + 2;
+        before = key;
+      }
+      // (and the number of a slot that follows the one of the element before it in the list is not written: [2].
+      // Decided when the record is written out, not here: a child that is looked into later is no slot by then)
+      const list = items.map((i) => i.w);
+      Object.defineProperty(list, "toJSON", { value: slotsInSequence });
+      return { w: [0, list], l: items.map((i) => i.l) };
     }
     const o = v as { $$typeof?: unknown; type: unknown; key: unknown; props: Record<string, unknown> };
     // (an object that is no element, an iterator, a promise: the renderer's to render, or to refuse by name)
@@ -1000,7 +1341,7 @@ export function describer(table: WeakMap<object, BoundaryRef>, React: DescriberR
       // once, as it is on this side from here on (what the component counted the renderer cannot draw after it,
       // under React either); [11, list]: any other, which is gone through as often as it is asked and is no list
       const once = v instanceof Set ? 6 : v instanceof Map ? 10 : iterator.call(v) === v ? 7 : 11;
-      const items = Array.from(v as Iterable<unknown>, (one): Described => (one === undefined ? { w: [5], l: one } : describe(one, slot, d, calls, looking)));
+      const items = Array.from(v as Iterable<unknown>, (one): Described => (one === undefined ? { w: [5], l: one } : describe(one, slot, d, calls, looking, under)));
       const local = items.map((i) => i.l);
       return { w: [once, items.map((i) => i.w)], l: once === 6 ? new Set(local) : once === 10 ? new Map(local as [unknown, unknown][]) : once === 7 ? local.values() : { [Symbol.iterator]: () => local.values() } };
     }
@@ -1008,6 +1349,21 @@ export function describer(table: WeakMap<object, BoundaryRef>, React: DescriberR
     const keyed = key === 0 ? {} : { key };
     const type = o.type;
     if (typeof type === "string") {
+      // (a development server on the react-dom/server path: the element is described here and what it holds is
+      // written later, as a slot - the watcher is told of it around its description, and the slots made
+      // meanwhile keep the elements open then: boundaries-react.ts, SlotOut. borgo's renderer writes the
+      // element itself, and tells the watcher there)
+      const watch = slot.watch;
+      if (watch && !watched.has(o)) {
+        watched.add(o);
+        watch(type, o.props, true);
+        try {
+          return describeIn(v, slot, d, calls, looking, under);
+        } finally {
+          watch(type, o.props, false);
+          watched.delete(o);
+        }
+      }
       const { children, ...rest } = o.props;
       // what a host element is given: JSON, as any prop that crosses (a handler, a ref, an element in a prop
       // cannot be written). One that holds what cannot cross is one slot, markup and nothing else, as it was
@@ -1017,35 +1373,87 @@ export function describer(table: WeakMap<object, BoundaryRef>, React: DescriberR
       } catch {
         return opaque(v, slot);
       }
+      if (crossed.dropped) return opaque(v, slot);
       // (children that are undefined are there, for a component that asks: [5])
       if (children === undefined) return { w: "children" in o.props ? [type, key, crossed.wire ?? 0, [5]] : crossed.wire ? [type, key, crossed.wire] : key !== 0 ? [type, key] : [type], l: v };
       // (dangerouslySetInnerHTML beside children is React's error to say, where it renders the element)
-      if (d + 1 < depth || onlyText(children)) {
-        const c = describe(children, slot, d + 1, calls, looking);
-        return { w: [type, key, crossed.wire ?? 0, c.w], l: c.l === children ? v : h(type, { ...rest, ...keyed }, c.l) };
+      // (ONCE. Texts that are all an element holds are written with it while they are short: the comment that
+      // marks a slot is longer. Past ONCE characters they are the element's slot, which its nodes say whole -
+      // the text stands in the markup and not a second time in the script, S4-2. Not where the node is not what
+      // was written: a textarea, a pre, a title)
+      const texts = onlyText(children);
+      if (texts ? NOT_AS_WRITTEN.test(type) || NEVER_OF_NODES.test(type) || !longer(children, ONCE) : d + 1 < depth) {
+        const was = around;
+        around = inside(type, was);
+        let c: Described;
+        try {
+          c = describe(children, slot, d + 1, calls, looking, under);
+        } finally {
+          around = was;
+        }
+        // (KEPT, SAID: an element whose one child turned out a kept slot is written as one that is not to be made
+        // of its nodes - the 0. Without it the two are one shape, ["p", 0, 0, [2, k]], and the browser made
+        // elements of the nodes of what a hook-calling component drew, which the component on the server had
+        // been handed as one kept child: a hydration mismatch, and against the rule)
+        return { w: keptAlone(c.w) ? [type, key, crossed.wire ?? 0, c.w, 0] : [type, key, crossed.wire ?? 0, c.w], l: c.l === children ? v : h(type, { ...rest, ...keyed }, c.l) };
       }
-      const [k, standsFor] = slot(children);
+      const kids = expand(children, calls, under);
+      const [k, standsFor] = slot(kids);
+      const within = inside(type, around);
+      const outer = around;
+      around = within;
+      amid(standsFor);
+      around = outer;
       const w: unknown[] = [type, key, crossed.wire ?? 0, [2, k]];
-      const s = sidecar(children);
+      const s = sidecar(kids);
       if (s !== undefined) w.push(s);
+      // BUILT OR KEPT. The browser builds a server child as elements only where what is written here is a complete
+      // description of it: the nodes say all (nothing written), or the rest stands beside the slot. Wherever it
+      // is not - 0: a server component the renderer renders, a Suspense, a provider stands in it - the child is a
+      // kept slot: markup React places and never reads, lossless when drawn. The renderer is told which (b), and
+      // draws a boundary inside a built slot where it stands and one inside a kept slot from the slot's heap
+      const held = (standsFor as { props?: { s?: { b?: boolean } } } | null)?.props?.s;
+      if (s !== 0 && held !== null && typeof held === "object") held.b = true;
+      // (asked why, in development: the element is read, and what it holds is kept - "i", for what stands in it)
+      if (s === 0 && why) w[3] = [2, k, 0, type + "|i"];
       if (!looking) return { w, l: h(type, { ...rest, ...keyed }, standsFor) };
       looking.lazy = true;
       let looked: Described | undefined;
+      // (what it holds is described later, when the component reads it: as deep as it stands now)
+      const here = nest;
+      const hereDeep = deep.n;
       const props = Object.defineProperty({ ...rest }, "children", {
         enumerable: true,
         configurable: true,
         get() {
           if (looked) return looked.l;
+          drew = looking.drew;
+          again = looking.again === true;
           // (the renderer's own record of the slot is what its element carries: `r`, drawn)
-          const held = (standsFor as { props?: { s?: { r?: boolean } } } | null)?.props?.s;
+          const held = (standsFor as { props?: { s?: { r?: boolean; gone?: boolean } } } | null)?.props?.s;
           // the renderer draws it; or it is drawn already, and what was written stays what the browser is told
           if (!looking.reading() || (held && held.r)) return standsFor;
           // (what waits - a static segment not loaded yet - is thrown from here, and asked again when it is there)
-          const below = describe(children, looking.slot, d + 1, calls, looking);
+          const was = nest;
+          const wasIn = around;
+          const wasDeep = deep.n;
+          nest = here;
+          around = within;
+          deep.n = hereDeep;
+          let below: Described;
+          try {
+            below = describe(kids, looking.slot, d + 1, calls, looking, under);
+          } finally {
+            nest = was;
+            around = wasIn;
+            deep.n = wasDeep;
+          }
           // the slot is nobody's now: neither drawn nor sent hidden
-          if (held) held.r = true;
+          if (held) held.gone = true;
           w[3] = below.w;
           w.length = 4;
+          // (see KEPT, SAID)
+          if (keptAlone(below.w)) w[4] = 0;
           return (looked = below).l;
         },
       });
@@ -1054,17 +1462,26 @@ export function describer(table: WeakMap<object, BoundaryRef>, React: DescriberR
     }
     if (type === FRAGMENT) {
       if (!("children" in o.props)) return { w: [1, key], l: v };
-      const c = describe(o.props.children, slot, d, calls, looking);
+      const c = describe(o.props.children, slot, d, calls, looking, under);
       return { w: [1, key, o.props.children === undefined ? [5] : c.w], l: c.l === o.props.children ? v : h(type, key === 0 ? null : keyed, c.l) };
     }
     if (type === SUSPENSE) {
-      const f = describe(o.props.fallback, slot, d, calls, looking);
-      const c = describe(o.props.children, slot, d, calls, looking);
+      // (under: what a Suspense of the server's holds, and its fallback, wait for nothing here)
+      const f = describe(o.props.fallback, slot, d, calls, looking, true);
+      const c = describe(o.props.children, slot, d, calls, looking, true);
       return { w: [4, key, f.w, c.w], l: h(type, { ...keyed, fallback: f.l }, c.l) };
     }
     if (type !== null && (typeof type === "function" || typeof type === "object") && table.has(type as object)) {
       // a client component among the children: an element of its parent's own tree in the browser, as under React
-      const inner = crossProps(o.props, slot, componentName(type), (node, s) => describe(node, s, 0, 0, looking));
+      // (too deep: a boundary of its own, which is left - DEEPEST)
+      if (deep.n >= DEEPEST) return opaque(v, slot);
+      let inner: Crossed;
+      deep.n++;
+      try {
+        inner = crossProps(o.props, slot, componentName(type), (node, s) => describe(node, s, 0, 0, looking, under));
+      } finally {
+        deep.n--;
+      }
       const w: unknown[] = [3, key, table.get(type as object), inner.wire ?? 0, inner.slots.length ? inner.slots : 0, inner.els];
       if (!inner.els.length) {
         w.pop();
@@ -1075,21 +1492,38 @@ export function describer(table: WeakMap<object, BoundaryRef>, React: DescriberR
       }
       return { w, l: h(type, { ...inner.local, ...keyed }) };
     }
-    if (typeof type === "function" && type !== OnlyIfDrawn && calls < MAX_DEPTH && !(type.prototype && (type.prototype as { isReactComponent?: unknown }).isReactComponent)) {
-      const out = call(type as (props: unknown) => unknown, o.props);
+    // <Kept>, among the children at any level: what it holds is kept, and nothing of it is called or written here
+    if (type === Kept) return opaque(v, slot, o.props.children, "k");
+    // <OnlyIfDrawn>, among the children at any level - beside a sibling, in a list, in a Fragment, in an element:
+    // what it holds is kept too, and guarded - rendered and sent only where the component draws it on the server
+    if (type === OnlyIfDrawn) return opaque(v, slot, o.props.children, "k", true);
+    if (typeof type === "function" && type !== OnlyIfDrawn && calls < MAX_CALLS && !(type.prototype && (type.prototype as { isReactComponent?: unknown }).isReactComponent)) {
+      const out = call(type as (props: unknown) => unknown, o.props, o, !under);
+      // (thrown outside the call: what the call itself throws is the component's own, and is told apart there)
+      if (waited) {
+        const p = waited;
+        waited = undefined;
+        throw p;
+      }
       if (out !== opaque) {
-        if (key === 0) return describe(out, slot, d, calls + 1, looking);
+        if (key === 0) return describe(out, slot, d, calls + 1, looking, under);
         // its key is the key of the one element it draws, as in what React's server components send; anything
         // else it draws stands under that key
         const one = out as { $$typeof?: unknown; type: unknown; key: unknown; props: Record<string, unknown> } | null;
-        if (one !== null && typeof one === "object" && one.$$typeof === ELEMENT && one.key == null) return describe(h(one.type, { ...one.props, ...keyed }), slot, d, calls + 1, looking);
-        const c = describe(out, slot, d, calls + 1, looking);
+        if (one !== null && typeof one === "object" && one.$$typeof === ELEMENT && one.key == null) return describe(h(one.type, { ...one.props, ...keyed }), slot, d, calls + 1, looking, under);
+        const c = describe(out, slot, d, calls + 1, looking, under);
         return { w: [1, key, c.w], l: h(FRAGMENT, keyed, c.l) };
       }
       // (what the call left, where it left something: the renderer does not call the component again)
-      if (instead !== undefined) return opaque(v, slot, instead);
+      const cause = HOOKED.has(type) ? "h" : under ? "s" : "o";
+      if (instead !== undefined) return opaque(v, slot, instead, cause);
+      return opaque(v, slot, v, cause);
     }
-    return opaque(v, slot);
+    return opaque(v, slot, v, typeof type === "function" && (type.prototype as { isReactComponent?: unknown } | undefined)?.isReactComponent ? "c" : "o");
   };
-  return (node, slot, looking) => describe(node, slot, 0, 0, looking);
+  return (node, slot, looking) => {
+    drew = looking?.drew;
+    again = looking?.again === true;
+    return describe(node, slot, 0, 0, looking);
+  };
 }

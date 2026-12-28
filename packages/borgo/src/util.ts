@@ -275,13 +275,45 @@ export function createSecurity(
 // a script written and escaped as the page's own props are (scriptJson, then the redaction of local paths), then
 // the chunks the page's entry imports, then the entry. `entry` and `preload` are addresses of the build's files
 export const boundaryTail = (
-  bound: { records: readonly unknown[]; entry: string; preload: readonly string[] },
+  // `said`: what a development server said of the page while it wrote it (nesting.ts), for the browser's half
+  // to show; a production server says nothing
+  bound: { records: readonly unknown[]; entry: string; preload: readonly string[]; said?: readonly string[] },
   nonceAttr: string,
   redactText: (text: string) => string = (text) => text,
 ): string =>
-  `<script${nonceAttr}>self.__b=${redactText(scriptJson(bound.records))}</script>` +
+  `<script${nonceAttr}>self.__b=${recordsLiteral(bound.records, redactText)}${bound.said && bound.said.length ? ";self.__bn=" + redactText(scriptJson(bound.said)) : ""}</script>` +
   bound.preload.map((href) => `<link rel="modulepreload" href="${escapeHtml(href)}"${nonceAttr}>`).join("") +
   `<script type="module" src="${escapeHtml(bound.entry)}"${nonceAttr}></script>`;
+
+// THE RECORDS, AS A SCRIPT HOLDS THEM. A browser does not read a script whose literal nests too deep - Chromium
+// stops at 988 levels, and then no client component of the page works - and how deep the records nest is the
+// page's data's to decide: client components handed one another as children are three levels each, a prop's
+// value its own depth (300 components and a prop 120 deep: 1,024 levels; security review, note 51, D-2). So the
+// depth of what is written is measured, and past LITERAL_DEPTH the same text is written as a string JSON.parse
+// reads, which nests nothing in the script and has no such limit. Nothing is added to the entry
+export const LITERAL_DEPTH = 400;
+export const literalDepth = (json: string): number => {
+  let depth = 0;
+  let max = 0;
+  for (let i = 0; i < json.length; i++) {
+    const c = json.charCodeAt(i);
+    if (c === 34) {
+      // (a string, whatever it holds: to its closing quote, over what a backslash escapes)
+      for (i++; i < json.length; i++) {
+        const s = json.charCodeAt(i);
+        if (s === 92) i++;
+        else if (s === 34) break;
+      }
+    } else if (c === 91 || c === 123) {
+      if (++depth > max) max = depth;
+    } else if (c === 93 || c === 125) depth--;
+  }
+  return max;
+};
+export const recordsLiteral = (records: unknown, redactText: (text: string) => string = (text) => text): string => {
+  const text = redactText(scriptJson(records));
+  return literalDepth(text) > LITERAL_DEPTH ? `JSON.parse(${scriptJson(text)})` : text;
+};
 
 // for an inline <script>: "<" neutralizes </script> and <!--, u+2028/u+2029
 // are valid json but not js for every parser. chained replaceAll beats a

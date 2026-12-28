@@ -10,13 +10,14 @@ import { renderToReadableStream, renderToString } from "react-dom/server";
 import { reactBoundaries } from "../../src/boundaries-react";
 import { makeRouteBoundary } from "../../src/router";
 import { PageHolder, boundaryLayers, referenceTable, type BoundaryRecord } from "../../src/boundaries";
-import { scriptJson } from "../../src/util";
+import { recordsLiteral, scriptJson } from "../../src/util";
 // @ts-ignore javascript
 import { createEngine } from "../../src/ssr-string/engine.js";
 // @ts-ignore javascript
 import { RC_FN, RX_FN } from "../../src/ssr-string/instructions.generated.js";
 import { table } from "./client";
 import { scenarios } from "./pages";
+import { made as pageOf } from "./waits";
 
 // the pages that need a real library (libraries/): there where that folder is installed, with React the
 // workspace's own - one copy on the page
@@ -50,12 +51,19 @@ const server = Bun.serve({
     const bundle = /^\/bundle-(production|development)\.js$/.exec(u.pathname);
     if (bundle) return new Response(bundles[bundle[1]!], { headers: { "content-type": "text/javascript" } });
     if (u.pathname === "/pages") return Response.json(scenarios.map((s: { id: string; title: string }) => ({ id: s.id, title: s.title })));
+    if (u.pathname === "/ran.js") return new Response("window.__ran = (window.__ran || 0) + 1;", { headers: { "content-type": "text/javascript" } });
     if (u.pathname !== "/page") return new Response("", { status: 404 });
-    const scenario = scenarios.find((s: { id: string }) => s.id === u.searchParams.get("page"));
+    const id = u.searchParams.get("page") ?? "";
+    // (ns-<seed>, thread-<depth>: a page made of its name - waits.ts, made)
+    const scenario = scenarios.find((s: { id: string }) => s.id === id) ?? pageOf(id);
+    const streamed = (scenario as { streamed?: boolean } | undefined)?.streamed === true;
     if (!scenario) return new Response("no such page", { status: 404 });
     const mode = u.searchParams.get("r") === "react" ? "react" : "borgo";
     const env = u.searchParams.get("env") === "development" ? "development" : "production";
     let body: string;
+    // (what a page that is sent in parts is made of: its text as it comes, and what follows it when it is whole)
+    let parts: AsyncIterable<string | Uint8Array> | undefined;
+    let after = () => "";
     // (a page with a layout: the layout around the boundary, as a hydrated page of the app has it - router.ts, compose)
     const layout = (scenario as { Layout?: unknown }).Layout;
     const fallback = (scenario as { ErrorBoundary?: unknown }).ErrorBoundary;
@@ -71,7 +79,10 @@ const server = Bun.serve({
       // (...and under borgo the page in its holder, as server.ts composes a server page)
       const drawn = (scenario as { Server?: () => unknown }).Server ?? scenario.Page;
       const tree = layout ? () => h(layout as never, null, h(PageHolder as never, null, h(drawn as never))) : drawn;
-      const layers = () => boundaryLayers(refs, records, layout ? { page: { fallback } } : {}, elements ? { React, depth: elements === true ? 1 : elements } : undefined);
+      // (what a development server says of the page while it writes it: nesting.ts)
+      const nested: string[] = [];
+      const nest = env === "development" ? (message: string) => void nested.push(message) : undefined;
+      const layers = () => boundaryLayers(refs, records, layout ? { page: { fallback }, nest } : { nest }, elements ? { React, why: env === "development", depth: Number(process.env.BOUNDARY_DEPTH) || (elements === true ? 1 : elements) } : undefined);
       // the page as react-dom/server writes it, with the same records and markers (boundaries-react.ts): what
       // server.ts hands a page to when the renderer does not take it - a part still waited for after the first -
       // and every page of `borgo dev` with BORGO_SSR=react (via=react asks for it)
@@ -79,12 +90,13 @@ const server = Bun.serve({
         records.length = 0;
         const quiet = { onError() {} };
         const apart = async (element: unknown, identifierPrefix: string) => {
-          const stream = await renderToReadableStream(element as React.ReactNode, { identifierPrefix, ...quiet });
+          const stream = await renderToReadableStream(element as React.ReactNode, { identifierPrefix, progressiveChunkSize: Infinity, ...quiet });
           await stream.allReady;
           return new Response(stream).text();
         };
         const made = reactBoundaries(React, h(tree as never), layers() as never, records, apart);
         const stream = await renderToReadableStream(made.element as React.ReactNode, { ...quiet, identifierPrefix: "b" });
+        if (streamed) return void (parts = made.body(stream) as never);
         await stream.allReady;
         return new Response(made.body(stream)).text();
       };
@@ -92,24 +104,47 @@ const server = Bun.serve({
       if (u.searchParams.get("via") === "react") html = await byReact();
       else {
         try {
-          html = await engine.renderToHtml(h(tree as never), { onError(e: unknown) { throw e; }, noClient: true, layers: { plain: true, ...layers() } });
+          html = await engine.renderToHtml(h(tree as never), { onError() {}, noClient: !streamed, layers: { plain: true, ...layers() } });
           // (a page whose first part waited - a server component that waits under no Suspense - is whole by then)
           if (html !== null && typeof html === "object") {
             const { shell, rest } = html as { shell: string; rest: AsyncIterable<string> };
+            if (streamed) {
+              parts = (async function* () {
+                yield shell;
+                yield* rest;
+              })();
+              html = "";
+            }
             html = shell;
-            for await (const chunk of rest) html += chunk;
+            if (!parts) for await (const chunk of rest) html += chunk;
           }
         } catch (e) {
           if (!(e instanceof engine.Unsupported)) throw e;
           html = await byReact();
         }
       }
-      if (typeof html !== "string") return new Response("the page streamed", { status: 500 });
+      if (typeof html !== "string" && !parts) return new Response("the page streamed", { status: 500 });
       // (in the element a page of the app is the content of, as index.html has it)
-      body = `<div id="root">${html}</div><script>self.__b=${scriptJson(records)}</script>`;
+      after = () => `</div><script>self.__b=${recordsLiteral(records)}${nested.length ? ";self.__bn=" + scriptJson(nested) : ""}</script>`;
+      body = parts ? '<div id="root">' : `<div id="root">${html}${after()}`;
     }
     const start = `<script>window.__PAGE=${JSON.stringify(scenario.id)};window.__MODE=${JSON.stringify(mode)}</script><script type="module" src="/bundle-${env}.js"></script>`;
-    return new Response(`<!doctype html><html><head><meta charset="utf-8"><title>${scenario.id}</title></head><body>${body}${start}</body></html>`, { headers: { "content-type": "text/html; charset=utf-8" } });
+    const head = `<!doctype html><html><head><meta charset="utf-8"><title>${scenario.id}</title></head><body>${body}`;
+    const headers = { "content-type": "text/html; charset=utf-8" };
+    if (!parts) return new Response(`${head}${start}</body></html>`, { headers });
+    const from = parts;
+    const bytes = new TextEncoder();
+    return new Response(
+      new ReadableStream({
+        async start(controller) {
+          controller.enqueue(bytes.encode(head));
+          for await (const chunk of from) controller.enqueue(typeof chunk === "string" ? bytes.encode(chunk) : chunk);
+          controller.enqueue(bytes.encode(`${after()}${start}</body></html>`));
+          controller.close();
+        },
+      }),
+      { headers },
+    );
   },
 });
 console.log("PORT " + server.port);

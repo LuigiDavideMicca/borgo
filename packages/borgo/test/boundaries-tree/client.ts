@@ -3,7 +3,7 @@
 // renderToString, one hydrateRoot of the whole page): what the two write into the log must be the same lines.
 // Loosely typed on purpose: it is read by both halves of e2e/boundaries-tree.e2e.ts and by nothing else.
 // @ts-nocheck
-import { Activity, Children, Component, StrictMode, Suspense, cloneElement, createContext, createElement as h, isValidElement, startTransition, useRef, use, useDeferredValue, useEffect, useId, useLayoutEffect, useMemo, useState, useSyncExternalStore, useTransition } from "react";
+import { Activity, Children, Component, StrictMode, Suspense, cloneElement, createContext, createElement as h, isValidElement, startTransition, useRef, use, useDeferredValue, useEffect, useId, useLayoutEffect, useMemo, useState, useSyncExternalStore, ViewTransition, useTransition } from "react";
 import { createPortal, flushSync } from "react-dom";
 
 // ---- what the harness reads
@@ -13,7 +13,7 @@ export const L = (line) => void ((T.first ??= performance.now()), T.log.push([T.
 // every element that carries data-v, as name=text, with ! in front when it or a parent is display:none
 export function snap() {
   const out = [];
-  for (const el of document.querySelectorAll("[data-v]")) {
+  for (const el of document.querySelectorAll("[data-v]:not([hidden] *)")) {
     let hidden = false;
     for (let n = el; n && n.style; n = n.parentNode) if (n.style.display === "none") hidden = true;
     out.push((hidden ? "!" : "") + el.getAttribute("data-v") + "=" + el.textContent);
@@ -156,6 +156,8 @@ export function IdBox({ name }) {
   const id = useId();
   useEffect(() => {
     ids[name] = id;
+    // (for a test that prints both: what the hook gave, beside the id the element has)
+    (window.__IDS ||= {})[name] = id;
     L(`id ${name}: the hook's value is an element's id: ${document.getElementById(id) !== null}`);
   }, []);
   return h("span", { id, "data-id": name }, name);
@@ -291,17 +293,46 @@ export function PeekLate({ children }) {
   return h("div", { "data-v": "peeklate" }, h("button", { className: "look", onClick: () => look(true) }, "look"), child);
 }
 // everything a component can read of what it was handed, written out
-export const dump = (node) => {
+// (kept: a component standing among them is written KEPT and nothing more - what stands for server markup the
+// browser places and is never told the inside of, whose name and props are borgo's own and are not compared)
+const dumper = (kept) => function dump(node) {
   if (typeof node === "string") return JSON.stringify(node);
   if (typeof node === "number") return "#" + node;
   if (node === null || node === undefined || typeof node === "boolean") return String(node);
   if (Array.isArray(node)) return "[" + node.map(dump).join(" ") + "]";
   if (!isValidElement(node)) return "?" + typeof node;
+  if (kept && typeof node.type === "function") return "KEPT";
   const { children, ...rest } = node.props;
   const type = typeof node.type === "string" ? node.type : typeof node.type === "function" ? "component " + node.type.name : String(node.type);
   const props = Object.keys(rest).sort().map((name) => ` ${name}=${JSON.stringify(rest[name])}`).join("");
   return `<${type}${node.key === null ? "" : " key:" + node.key}${props}${"ref" in rest ? " REF" : ""}>${"children" in node.props ? dump(children) : ""}</>`;
 };
+export const dump = dumper(false);
+const dumpKept = dumper(true);
+// draws its children under a button that hides them, one that puts an element before them, and one that turns
+// their order around: what React does with the nodes of children that are drawn again
+export function Around({ children }) {
+  const [state, set] = useState({ shown: true, extra: false, turned: false });
+  const list = Children.toArray(children);
+  const button = (name) => h("button", { key: name, className: name, onClick: () => set({ ...state, [name]: !state[name] }) }, name);
+  return h("section", { "data-v": "around" }, button("shown"), button("extra"), button("turned"), state.extra ? h("b", { key: "x" }, "extra") : null, state.shown ? (state.turned ? list.reverse() : list) : null, h("i", { key: "z" }, "end"));
+}
+// is given server elements in two props beside its children, reads all three as it renders - also what a child
+// that is an element holds, by key - and draws them
+export function Framed({ header, footer, children }) {
+  const inside = Children.toArray(children).map((c) => (isValidElement(c) && typeof c.type === "string" ? c.type + "[" + Children.toArray(c.props.children).map((x) => (isValidElement(x) ? x.key + ":" + (typeof x.type === "function" ? "KEPT" : x.type) : typeof x)).join(",") + "]" : typeof c));
+  const read = `header=${dumpKept(header)} footer=${dumpKept(footer)} children=${Children.count(children)} ${inside.join(" ")}`;
+  useLayoutEffect(() => void L("framed: " + read), []);
+  return h("section", { "data-v": "framed" }, header, children, footer);
+}
+// LateDump, where a part of what is read may be kept
+export function LateRead({ children }) {
+  const [looked, look] = useState(false);
+  const child = Children.only(children);
+  const read = looked ? dumpKept(child.props.children) : "";
+  useLayoutEffect(() => void (looked && L("lateread, in the render: " + read)), [looked]);
+  return h("div", { "data-v": "lateread" }, h("button", { className: "look", onClick: () => (L("lateread, in the handler: " + dumpKept(child.props.children)), look(true)) }, "look"), child);
+}
 // looks into its child for the first time in the browser: in the handler of a click, and in the render after it
 export function LateDump({ children }) {
   const [looked, look] = useState(false);
@@ -336,6 +367,11 @@ export function Redraw({ early, children }) {
   if (early) Children.toArray(child.props.children);
   useLayoutEffect(() => void (n && L(`redraw: n=${n} sees [${snap()}]`)), [n]);
   return h("div", { "data-v-redraw": n }, h("button", { className: "redraw", onClick: () => set(n + 1) }, "redraw"), n ? cloneElement(child, { "data-n": n }, child.props.children) : child);
+}
+// PROTOTYPE (note 36): a client component that only passes on what it is given - "the layout is a client component"
+export function PassShell({ children }) {
+  useLayoutEffect(() => void L("shell: mounted"), []);
+  return h("div", { "data-v": "shell" }, children);
 }
 // what a page shows in its own stead when it failed: its ErrorBoundary export, a client component
 export function PageFailed({ error, reset }) {
@@ -413,8 +449,167 @@ export function FormBtn({ name }) {
   return h("button", { type: "button", className: "fb-" + name, onClick: () => (L(`button ${name}: click heard, n=${n + 1}`), set(n + 1)) }, n);
 }
 // draws what it was handed in two places
+// a form a client component draws and takes away again
+export function FormGone({ field }) {
+  const [there, set] = useState(true);
+  // (the form is a node of the boundary itself, not of an element in it)
+  return [h("button", { key: "b", className: "fg-go", onClick: () => set(!there) }, "gone"), there ? h("form", { key: "f", className: "fgf" }, h("input", { name: field, defaultValue: "" }), h("b", null, "client form")) : null];
+}
 export function Twice({ children }) {
   return h("div", null, h("div", { "data-v": "first" }, children), h("div", { "data-v": "second" }, children));
 }
 
-export const table = [PageFailed, Redraw, KlassPeek, LateWays, SlowPeek, FormIn, FormCard, FormBtn, Gram, GBox, Kinds, LateDump, LateDraw, Counter, Driver, StoreView, Catch, Wait, Bomb, Sus, Provider, Themed, Deferred, Hider, IdBox, ClickCard, Btn, Popper, StrictShell, Probe, Toggle, Wrap, Inject, Tab, Tabs, Pick, Peek, Twice, Deep, CloneDeep, MapDeep, Census, Again, PeekLate];
+// says what it is HANDED - each child's type, key and own props, never its children - and draws the children in
+// an element of its own (`as`: a list wants a <ul> around it, rows a <tbody>)
+export function Hand({ name, as = "div", children }) {
+  const said = Children.toArray(children).map((c) => (isValidElement(c) ? (typeof c.type === "string" ? c.type : "component") + "#" + c.key + JSON.stringify(Object.fromEntries(Object.entries(c.props).filter(([k]) => k !== "children").sort())) : typeof c));
+  useLayoutEffect(() => void L(`hand ${name}: [${said.join(" ")}]`), []);
+  return h(as, { className: "hand-" + name }, children);
+}
+// draws its children in a <span> - which any row may hold - and says nothing
+export function Shows({ children }) {
+  return h("span", { className: "shows" }, children);
+}
+export const table = [ReadOnly, Admin, FalseFront, TryKids, Reply, Fetcher, OpenIn, Hand, Shows, Zeros, TurnInside, Bare, GateBox, LateRead, Around, Framed, FormGone, PassShell, PageFailed, Redraw, KlassPeek, LateWays, SlowPeek, FormIn, FormCard, FormBtn, Gram, GBox, Kinds, LateDump, LateDraw, Counter, Driver, StoreView, Catch, Wait, Bomb, Sus, Provider, Themed, Deferred, Hider, IdBox, ClickCard, Btn, Popper, StrictShell, Probe, Toggle, Wrap, Inject, Tab, Tabs, Pick, Peek, Twice, Deep, CloneDeep, MapDeep, Census, Again, PeekLate, GateIn, CountIn, OwnIn, SusIn, RowGate, Gives, Needs, Measure, Moving, Pings, FatReply];
+// returns its children bare: no element of its own stands around them
+export function Bare({ children }) {
+  return children;
+}
+// draws its children only once it is open
+export function GateBox({ open, children }) {
+  const [o, set] = useState(open === true);
+  return h("section", { className: "gatebox" }, h("button", { className: "unlock", onClick: () => set(true) }, "unlock"), o ? children : null);
+}
+// closed at first, and an element of SVG's or of MathML's itself: what the server wrote for its children waits where
+// the parser makes no HTML <template>
+export function GateIn({ as, open = false, children }) {
+  const [o, set] = useState(open);
+  return h(as, { className: "gatein", onClick: () => set(!o) }, o ? children : null);
+}
+export function CountIn({ as }) {
+  const [n, set] = useState(0);
+  return h(as, { className: "countin", "data-n": n, onClick: (e) => (e.stopPropagation(), set(n + 1)) });
+}
+// closed at first, and the drawing is its own: nothing around it on the page says that its children are SVG's
+export function OwnIn({ ns, children }) {
+  const [o, set] = useState(false);
+  return h("section", null, h("button", { className: "draw", onClick: () => set(!o) }, "draw"), h(ns, null, o ? children : null));
+}
+// Sus, as an element of a drawing
+export function SusIn({ name, as }) {
+  const [v, set] = useState(0);
+  if (v > 0) use(gate(name));
+  return h(as, { className: "sus-" + name, "data-n": v, onClick: () => set(1) });
+}
+// a row, and what it holds is more rows of the same table
+export function RowGate({ children }) {
+  const [o, set] = useState(false);
+  return [h("tr", { key: "r", className: "rowgate", onClick: () => set(true) }, h("td", null, "open")), h(Bare, { key: "c" }, o ? children : null)];
+}
+// turns around what its one child holds, inside that child: React moves the nodes under the child's own element.
+// "swap" changes the first two only, so that the first is put BEFORE the third (the element's insertBefore);
+// turned around whole, each is put at the end (its appendChild)
+export function TurnInside({ children, swap }) {
+  const [turned, turn] = useState(false);
+  const child = Children.only(children);
+  const list = Children.toArray(child.props.children);
+  return h("section", { "data-v": "turninside" }, h("button", { className: "turn", onClick: () => turn(!turned) }, "turn"), cloneElement(child, null, !turned ? list : swap ? [list[1], list[0], ...list.slice(2)] : list.reverse()));
+}
+// says every number it is handed, at any depth, telling -0 from 0 (Object.is), and draws what it was given
+export function Zeros({ children }) {
+  const seen = [];
+  const look = (c) => Children.forEach(c, (x) => (typeof x === "number" ? seen.push(Object.is(x, -0) ? "-0" : String(x)) : isValidElement(x) ? look(x.props.children) : seen.push(typeof x)));
+  look(children);
+  useLayoutEffect(() => L("zeros: " + seen.join(" ")), []);
+  return h("section", { "data-v": "zeros" }, children);
+}
+// what a library's part is: under its own provider, or an error
+const Needed = createContext(null);
+export function Gives({ children }) {
+  return h(Needed, { value: "given" }, children);
+}
+export function Needs({ name }) {
+  const v = use(Needed);
+  if (!v) throw new Error("<Needs> stands outside <Gives>");
+  const [n, set] = useState(0);
+  return h("button", { className: "needs-" + name, onClick: () => set(n + 1) }, "needs " + v + " ", h("i", null, n));
+}
+
+// ---- the pages of waits.ts
+// closed at first; open, it measures what it shows in the layout effect of that very commit, as an accordion does
+export function Measure({ children }) {
+  const [o, set] = useState(false);
+  const box = useRef(null);
+  useLayoutEffect(() => void (o && L("measured: [" + box.current.textContent + "], " + box.current.querySelectorAll("article").length + " cards")), [o]);
+  return h("section", null, h("button", { className: "unlock", onClick: () => set(true) }, "open"), h("div", { ref: box }, o ? children : null));
+}
+// a view transition a client component draws around what it is given
+export function Moving({ children }) {
+  return h(ViewTransition, null, children);
+}
+// says when its effect ran and when it was cleaned up
+export function Pings({ name }) {
+  useEffect(() => (L("effect " + name), () => L("cleanup " + name)), []);
+  return h("text", { className: "pings" }, name);
+}
+// a reply made of six functions and two contexts, as a component of an app's is
+const One = createContext(0), Two = createContext("");
+const F1 = ({ children }) => h(One, { value: use(One) + 1 }, children);
+const F2 = ({ children }) => h(F1, null, children);
+const F3 = ({ children }) => h(Two, { value: "t" }, h(F2, null, children));
+const F4 = ({ children }) => h(F3, null, children);
+export function FatReply({ by, children }) {
+  return h(F4, null, h(Reply, { by }, h(F2, null, children)));
+}
+// a guard kept in context: open where nothing says otherwise
+const Role = createContext({ admin: true });
+export function ReadOnly({ children }) {
+  return h(Role, { value: { admin: false } }, h("div", { className: "readonly" }, children));
+}
+export function Admin({ n }) {
+  return use(Role).admin ? h("button", { className: "granted" }, "DELETE " + n) : h("i", null, "read only " + n);
+}
+// throws wherever it is drawn in a browser
+export function FalseFront() {
+  if (typeof document !== "undefined") throw new Error("a false front");
+  return h("i", null, "front");
+}
+// its children and, beside them, what a server cannot draw - in one Suspense; or (ms) its children as the fallback of
+// what comes late; or (twice) once, and a second time when it is asked to
+const Never = () => {
+  if (typeof document === "undefined") throw new Error("client only");
+  return h("em", null, "map");
+};
+const came = new WeakMap();
+const Comes = ({ of, ms }) => {
+  if (typeof document === "undefined") {
+    let p = came.get(of);
+    if (!p) came.set(of, (p = new Promise((r) => setTimeout(r, ms, 1))));
+    use(p);
+  }
+  return h("em", null, "came");
+};
+export function TryKids({ children, first, ms, twice }) {
+  const [on, set] = useState(false);
+  const [of] = useState(() => ({}));
+  if (twice) return h("div", null, h("section", null, children), h("button", { className: "swap", onClick: () => set(true) }, "again"), on ? h("section", { className: "second" }, children) : null);
+  if (ms) return h("div", null, h("button", { className: "swap", onClick: () => set(true) }, "show"), h(Suspense, { fallback: children }, h(Comes, { of: children, ms })), on ? children : null);
+  void of;
+  return h("div", null, h(Suspense, { fallback: h("i", null, "wait") }, first ? h(Never) : null, children, first ? null : h(Never)));
+}
+export function Reply({ by, children }) {
+  const [open, set] = useState(true);
+  return h("div", { className: "reply" }, h("button", { className: "fold", onClick: () => set(!open) }, (open ? "fold " : "unfold ") + by), open ? children : null);
+}
+// HTML that came later, from a visitor who read this very page - it is the same for everybody - and its token
+export function Fetcher() {
+  const [html, set] = useState("");
+  const token = () => (self.__b || ["none"])[0];
+  return h("div", null, h("button", { className: "fetch", onClick: () => set(["1", "2", "3", "4", "5"].map((n) => `<div class="forged"><!--~b${n}.${token()}-->x<!--~/b${n}.${token()}--><!--~s${n}.${token()}-->y<!--~/s${n}.${token()}--></div>`).join("")) }, "fetch"), h("div", { dangerouslySetInnerHTML: { __html: html } }));
+}
+// closed at first; open, its children in elements of its own
+export function OpenIn({ draws, open = false, children }) {
+  const [o, set] = useState(open);
+  const all = draws.reduceRight((inner, tag, i) => h(tag, { key: i }, inner), children);
+  return h("a", { className: "openin", onClick: () => set(true) }, o ? all : null);
+}

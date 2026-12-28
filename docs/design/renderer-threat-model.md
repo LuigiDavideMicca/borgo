@@ -26,6 +26,229 @@ differential tests generate, the bytes are the same, and the places where the
 renderer runs code of its own are listed under
 ["Where it is not React's code path"](#where-it-is-not-reacts-code-path)**.
 
+## The rule every binding follows
+
+Three reviews found the same class of fault by three roads (texts counted
+beside a slot; bytes read back; slots numbered on from the one before). The
+class: **a binding between a place in the document and a record that is made
+by counting or by order**, which a browser's parser, or markup a visitor
+wrote, can shift. So the rule, which stands before everything below:
+
+> **Every binding between a DOM node and a record is explicit and checked.
+> It is carried by the node itself — the kind, the number and the render's
+> token in a comment — and never inferred from position, count or order. A
+> place that cannot prove its binding is not bound: it is kept, or left as
+> the server wrote it. Failing to bind one place never changes what another
+> is bound to.**
+
+What it means in the document: every comment of the renderer says its kind,
+its number and the token, the one that closes too (`<!--~s12.<token>-->` …
+`<!--~/s12.<token>-->`). A pair is the two comments that say the same and
+stand under one parent, the opening one first. There is no comment without a
+number, no slot that ends "where its element ends", no number that is "one
+more than the slot before". A parser that ends an element early, or raw HTML
+with a tag too many, moves a comment and so parts its pair, and can do
+nothing else: the client component that pair is, or is a child of, is left
+as it stands, every node of it where the parser put it, with every client
+component that stands in it, and each is said. A client component whose own
+pair is whole, and which stands in nothing that was left, is drawn where it
+stands, whatever was parted before it.
+
+**A guard may fail closed, never open** (note 54, R4-2). A client component
+is never drawn without the ones that stood around it. What they gave it may
+be a context that says "read only", or an error boundary, and nothing in the
+runtime can know that it did not matter. So there is one React tree, and a
+client component that has lost its place in it has no code: its markup
+stays, it is said, and no button of it does anything. (Until the fourth
+review such a one was drawn by a root of its own, with the default of every
+context: in rows that are links, one visitor's comment holding `<a href>`
+made the read-only view of every row after it an admin's.)
+
+Where each binding of the browser's half stands under the rule:
+
+| binding | made by | checked by |
+| --- | --- | --- |
+| a client component to its record | the number in its opening comment, `self.__b[n]`, an own entry of a list | token on both comments; the closing comment says the same kind and number and stands under the same parent |
+| a server child (slot) to its place in a record | the number in its opening comment; the record names the same number | the same pair check; a slot that is parted leaves the client component it is a child of |
+| a slot the server did not see drawn, a Suspense's fallback | the template's own tag: `<template data-b=~l<k>.<token>>`, `~f<n>` for a fallback | the kind, the number and the token of its tag are, whole, those of the comment before it. To stand after the comment proves nothing: a template that says anything else, or nothing, is not taken, and it is said |
+| whether what a template holds is an element of SVG's or MathML's | the same tag: `data-b=~l<k>.<token>+` | the server wrote it, by the names of the page's own elements; the browser never works it out from the content |
+| a Suspense or StrictMode of the server, the page's holder | the number in its opening comment | the pair check (a holder that lost its closer still draws what stands in it, and removes nothing) |
+| where a client component is drawn in React's tree (`useId`) | borgo's renderer: its own number, a place no other number has; react-dom/server: the path in its record, and before it the holder it is counted from (`s5:3.1`) | it is placed only in the holder its record says, and only where its lists agree with those of what is placed already. Otherwise it is left, and said: no other's place, length of list or id changes |
+| which holder draws a client component (the slot, StrictMode or page it stands in: React context) | the innermost pair of comments it stands between | that pair is whole; where it is not, every client component that stood in it is left with it, and said |
+| a text or number written beside a slot | the node that follows | its content is the text that was written (as a parser reads it), or the slot is kept |
+| an element written beside a slot | the node that follows | its tag is the one written, none is left over at the end, or the slot is kept |
+| an attribute an element's node says (`class`, `id`, `title`, `lang`, `dir`, `role`, `data-*`, `aria-*`) | read off the node that was bound above, by name | the closed list of names; never a handler, a URL, a component |
+| a key mark, `[13, key]`, `[2]` with no number (the row before, the slot after the previous element's) | counted **inside one record** | the record is one JSON value in the server's script: no parser and no markup reaches between its entries |
+| a client component drawn among built elements | its own comment among the nodes (`$l` of that comment) | the pair check |
+| a late part of a stream to its place | React's own instructions and ids | React's. The document is read once, when all of it has arrived and React's queue of parts still to be put in place (`$RB`) is empty: see "A part that comes late" |
+| a copy of server children drawn in a second place to its records | the comment each comment of the copy was copied from | a map from node to node, made while copying. Nothing of a copy is read: a comment that says the right words and was not in the document when it was read is nobody's |
+
+A table needs one more check, because there a parser moves nodes without
+moving a comment: the comments of a pair stay in the `<table>` and the
+elements between them are put before it. Hydrated, such a pair would find
+nothing and the component would be drawn anew, its server copy left before
+the table without its code. So a pair directly in `table`, `tbody`,
+`thead`, `tfoot` or `tr` with no element and no text between is drawn only
+where the server says it wrote none (the closing comment's kind is `e`);
+otherwise it is left, and said.
+
+**What waits.** Two things are rendered only for the browser to show later:
+children a client component did not draw (`~l`) and the fallback of a server
+Suspense that is not shown (`~f`). Each stands in a `<template>` at the end
+of the document, and the template says in its own tag whose it is: kind,
+number, token. That tag is what binds it, not that it stands after the
+comment; one that says another number, another token or nothing is left,
+said once, and the rest of the page is alive. Its content is not in the page
+until a client component shows it: no script in it runs, no image in it
+loads.
+
+It is rendered in one place in each renderer - `renderWaits` in `engine.js`,
+`apart` in `boundaries-react.ts` - when the rest of the document is
+finished, and four rules hold there and nowhere else (note 54):
+
+1. *What is drawn is what the finished document holds.* Every segment of the
+   document has the numbers of the markers it wrote; the segments that are
+   sent say them. What was drawn in a Suspense that then failed, in an
+   attempt that was abandoned, in a fallback that was replaced, is not
+   drawn: it waits, and is sent (R4-4). A record whose number is not in the
+   document is blanked.
+2. *What is guarded is not there.* `<OnlyIfDrawn>` asks, when it is
+   rendered, whether what is being rendered waits: one flag, set by that one
+   place and kept by every task that is taken up again under it, on
+   react-dom/server's side a context (R4-3, R4-9). The callers that write
+   waiting content are two, the undrawn child and the fallback; a retried
+   attempt, a lazy component, a lazy or a context given as a node are
+   rendered under one of the two and carry it.
+3. *Its error is its own.* A child that throws there is told to the page's
+   `onError` and sent as an empty template that says `!`. The page is
+   served. The component that shows the child gets an error, as from React,
+   which its error boundary catches; it says where to look and nothing of
+   the server's message (R4-5).
+4. *No markup the app wrote is in a template.* An element with
+   `dangerouslySetInnerHTML`, a `<style>` with a text and every `<script>`,
+   a text or a `src` or nothing in it, is a record - its tag and its props -
+   with two comments where it stands, and React makes it when and where it
+   is shown (`drawing.js`, `bare`; R4-7). One string is several documents:
+   what a sanitiser that reads HTML takes for the text of a `<style>` is an
+   `<img onerror>` where a parser reads SVG, and out of a template it would
+   be moved into the page as it is. Now the string goes through the parser
+   once, in the element it is for, as in plain React. And no string can end
+   a template and spill what follows. A script React makes does not run;
+   one moved out of a template would have (R5-4).
+
+A client component among what waits is not rendered on the server: its
+record is sent, and the browser draws it anew, as it always did.
+
+A template is read as HTML, so elements of SVG's or MathML's are written in
+one `<svg>` or `<math>` inside it; a `+` after the token says so, and the
+runtime takes that one wrapper off. Which it is, the server decides
+(`drawing.js`), from the names of elements: those the page's components
+wrote; where only components stand there, the first element they drew, at
+the top; or else the elements described around the children, or the place of
+the client component. Never a text or an attribute, so no visitor's data
+decides it. The guess is held against the truth when the children are shown:
+the runtime's own marker there is made by React, in the namespace React
+knows the place to be of. Where the server took them for a drawing's and
+they are shown somewhere else, no client component and no raw HTML among
+them is made, and that is said; where it took them for HTML's and they are
+shown in a drawing, the client components among them are made of its
+namespace. **What is not known:** server children whose only names are ones both
+languages have (`a`, `title`, `style`, `script`), given to a client
+component that draws the `<svg>` itself, are made of HTML's elements: they
+are in the document and are not seen. The runtime says it, once for each
+slot, with what to do: write the `<svg>` in the server component. It is a
+fault of drawing, not of binding. The client components among them are made
+again, once, as elements of the drawing, so their effects run, are cleaned
+up and run again there. They are not held back until the place is known:
+the component that shows them may measure them in the layout of the same
+commit, and would measure nothing (`shared-*`, `measured-*`).
+
+Tests: `undrawn-*`, `reshown-*`, `fallback-in-*`, `stray-*`, `parted-*`,
+`guarded-*`, `held-*`, `lost-*`, `throws-*` and `forged-copy` of the
+comparison pages, both renderers; the pages `ns-*` (96 of them made of their
+number: what stands around the component, what it draws, what it is given,
+the string), whose oracle is plain React: nothing is an element that is a
+text there; `test/boundaries-dom.test.ts` ("a template that says another
+number, another token or nothing is not taken…").
+
+**A part that comes late** (note 54, R4-1). React's stream puts a late part
+at the end of the document and a script moves it into its place: not at
+once, but with the next frame, or up to 300 ms after the first paint, or in
+a view transition. The page's entry runs when the document has arrived,
+which can be before that. Read then, the part stood where nothing of it is
+bound, and everything in it was left. So the runtime first has what is
+queued put in place, by React's own instruction on React's own queue
+(`$RV($RB)`, which is what the timer would have called), and where that
+instruction itself defers - a view transition - waits for the queue to be
+empty, watching the document and no clock. Its own transition is not cut
+short: the parts are in place before the animation begins. One that began
+before the entry ran is waited for until it has moved its parts, which are
+in no list any more; one that ours stands behind is told to skip, since an
+app's animation may never end and React starts ours when it has (R5-2).
+Firefox moves the parts of one that began before the document had arrived
+about half a second after it began (measured, 28/12: the page has its code
+0.4 s after `DOMContentLoaded` there, 15 ms after in Chromium). The
+names `$RC`, `$RB` and `$RV` are React's own and no promise of React's:
+`test/react-reveal.test.ts` runs the scripts of the react-dom that is
+installed and fails when a name or its shape changes, and a page that finds
+others at run time says so loudly and goes on. A component of the shell is not
+later for it than it was: the entry is a module, and waited for the end of
+the document before. Tests: `stream-*` (parts at 20, 160, 400 and 1,500 ms,
+two in both orders and together, one in another, one that fails, one that
+fails after a piece of it was sent), both renderers.
+
+**How deep** (notes 54 and 58, R4-6, R5-3, R5-6). Client components stand in
+one another as deep as the data does: a thread of replies. The runtime reads
+the document with loops, but React goes down its tree by recursion in every
+commit, in every browser, and past the end of the stack no component of the
+page runs. The least stack is Chromium's: it held 360 to 430 of the least
+component there is, 300 in development, and fewer than 200 of one made of
+six functions or of a few contexts. The limit counts components and the
+stack counts all they are made of, so it is 100 client components in one
+another, in production and in development (`DEEPEST`, `boundaries.ts`), and
+the rest is their room: a margin, and no proof. The hundred and first and
+all below are left with the server's markup and without their code; each is
+said, with what to do - a flat list with the depth as a number, or the whole
+thread as one client component - and the page is alive. **Plain React has
+code for more than these**, and that is the price.
+
+The server counts, because it alone sees every one: a client component that
+a server component without a hook drew among another's children is written
+in that one's record and has no marker of its own. One that is too deep is
+a boundary of its own whose record says so (2 in its sixth value), and the
+runtime leaves what says it. A record is the server's; a number of a
+visitor's decides only how many there are.
+
+On the server both renderers go down by recursion too, and both answered 500
+to a thread of 300 made of a few functions each. After every twenty client
+components the next is a task of its own, from the bottom of the stack: a
+thread of 900 is served by both. What stands in one another and is no
+client component is bounded as in plain React.
+
+Tests: `thread-*` and `fat-*`, 99 and 100 held to plain React, 300 and 500
+to what is said here; `test/boundaries-react.test.ts` ("client components in
+one another, as deep as the data"), 600 on both renderers, described and
+each a slot.
+
+Tests: the comparison pages `bindx-*` (a visitor's HTML holding a link, a
+button, a form, a list item, a paragraph, table parts, a select, an option,
+a heading, the row's own tag again, tags left open, end tags too many —
+inside a client component inside a row of each such tag, followed by more
+rows and by a separate client component that reads its children's props;
+and raw HTML left open or closed too often, among server children and in
+the page's own markup), on both renderers; `test/boundaries-dom.test.ts`
+("a slot comment with no number is no marker…", "both comments of two rows
+exchanged, as only a script can…", "the account and boot never throw…").
+
+**What the rule costs.** A slot is two comments with its number where it
+was one, or two without. On 500 rows of one slot each the document grows by
+about 4 B gzip a row, and such a page is now larger than the same page
+hydrated whole from props (`rows-seq` 4,445 B against 3,812; 500 rows that
+are links with their own URL 6,828 B against 4,753, where it was 4,513;
+figures in the study note). The numbers are written in decimal: in base 36
+the same document measured 262 B larger, since the digits of a row's number
+are often in the row already. The rule is not traded for those bytes.
+
 ## The pieces
 
 | File | What it is | Runs |
@@ -33,6 +256,7 @@ renderer runs code of its own are listed under
 | `engine.js` | the renderer: elements in, HTML string (or shell + stream) out | render process, per request |
 | `index.ts` | the boot check, the per-route fallback, the transform's loader and cache | render process |
 | `transform.js` | the static-segment transform: app `.tsx`/`.jsx` source in, module source out | render process at boot, `borgo build` |
+| `drawing.js` | what children written apart are elements of (HTML, SVG, MathML), and what their `<template>` says | render process, per request |
 | `static-runtime.js` | what a transformed module calls | render process, per request |
 | `instructions.generated.js` | React's two streaming scripts, extracted from the installed `react-dom` | written by `scripts/extract-ssr-instructions.ts` |
 | `pinned.js`, `switches.ts` | the React versions it is on for; the environment switches | boot |
@@ -345,6 +569,272 @@ the document with its markers removed by their exact grammar equals React's
 document; every boundary's props decode to the values passed; the bytes
 inside a boundary equal `react-dom/server`'s for that component).
 
+### Server children the browser builds from the document's nodes
+
+**The rule.** A server child is built as elements ONLY where the server wrote
+a complete description of it; wherever it did not, the child is a *kept slot* —
+markup React places and never reads, lossless when drawn. Never is anything
+built from nodes alone beyond what the closed list below allows AND the page
+could have lost nothing by it.
+
+"Complete" has two forms, both decided on the server (`boundaries.ts`,
+`describe`, *BUILT OR KEPT*): what the nodes do not say stands beside the slot
+in the page's script (the *sidecar*), or nothing is written because the nodes
+say all of it (tags, the listed attributes, texts). Kept are: what a server
+component drew that only the renderer can call (it calls a hook, it is a
+class), what a provider of the server's holds, what a `<Suspense>` holds below
+the first level or after the first flush, a child with a handler or an element
+in its own props, what stands in `<OnlyIfDrawn>`, and any slot whose nodes are
+not what was written beside them when the page's entry reads them.
+
+What the entry does, before any app code and after any other script or
+extension: for every built slot it reads the slot's nodes
+(`boundary-runtime.js`, `ofNode`, `level`, `every`) and makes React elements.
+
+- **C1. The list of what a node may yield is closed.** A tag name — never
+  `script`, `style`, `iframe`, `object`, `embed`, `base`, `meta`, `link`,
+  `form` (`NEVER`): each of those exists as an element only if the server's
+  script wrote it. The string value of `class`, `id`, `title`, `lang`, `dir`,
+  `role`, `data-*`, `aria-*` (`FROM`). A text. Nothing else: no component, no
+  function, no ref, no key, no `dangerouslySetInnerHTML`, no `href`, `src`,
+  `srcdoc`, `action`, `formaction`, `style`, `on*`. Every other prop is the
+  server's, from the script. *Held by:* `boundaries-dom.test.ts`, "made of
+  nodes that something else changed before the entry ran" (eleven forged
+  attributes on a node, a changed text, a changed `href`, changed inner HTML:
+  the props are the listed ones and the server's, the types are tag names and
+  the one recorded component).
+- **C2. An unchanged document yields only what the server escaped**: a text or
+  a listed attribute value. The builder never serialises to HTML; React
+  creates what it later redraws with `createElement`, `setAttribute` and text
+  nodes.
+- **C3. What a changed document can do**: make a component receive, at boot
+  and without ever looking, a text or a listed attribute value the server did
+  not write, which React then owns. Whoever can change the document before the
+  entry runs can run script already, or is an extension; the claim is that
+  building gives them nothing they could not do directly. It gives them no
+  element type, module reference, handler or URL-bearing attribute (C1).
+- **C4. A shape that is not what was written fails closed, per slot**: one
+  element more, one less, another tag, a `NEVER` tag among the nodes — nothing
+  is paired with anything and the slot is kept (same test, seven changes).
+  A record that cannot be read costs its own boundary.
+- **C5. Unchanged**: the render's token on every marker, records looked up as
+  own entries of a list, prototype keys refused in records.
+
+**The marks that save bytes**, each a thing the record says so that it is not
+written twice: a text mark and a number mark in the sidecar (`1`, `2`: "the
+next node as it stands", "the next text is a number" — and the node's
+content is held against what was written); key marks (the key follows the
+one before it, or is the node's `id`, `data-key`, `data-id`); `[2]` in a
+list (the slot after the previous element's); `[13, key]` (the row before,
+under this key). All four count inside ONE record, which is one JSON value
+of the server's script. Nothing of the document is found by counting: until
+the third review a slot comment could go without its number ("one more than
+the slot that ended last") and a slot that was all its element held went
+without a closing comment — a link inside a link ended the element, the
+slots after it were numbered on from the wrong place, and a separate client
+component was handed another row's props (note 53, F-1). Both forms are
+gone; see "The rule every binding follows". What remains of C3's bound: **a
+script that rewrites both comments of two slots can hand a boundary another
+slot's server-drawn nodes of the same page; it yields no element type,
+module reference, handler or URL-bearing attribute the page did not send.**
+A parser cannot: it moves comments, it does not rewrite them.
+*No element type* — C1: tag names of the nodes that
+are there, minus `NEVER`. *No module reference* — a component is made only of
+a marker with the token whose number names a record of the page's script, and
+of the entry's own table (tests "a forged pair of markers…", "a record that
+names what the table does not hold…"). *No handler* — no path from a node or a
+record to a function (records are JSON). *No URL-bearing attribute the page
+did not send* — by a test (`boundaries-dom.test.ts`, "no URL the page did not
+send is in what a client component is handed, whatever was done to the
+document first"): the document is changed before the entry runs — an `href`
+rewritten, an `href`, a handler, a `style` and a `srcset` added, a link added,
+a link swapped for a form with an `action`, images swapped for an `iframe`, an
+`object` and a `script`, the comments of rows exchanged or all given one
+number — and every `href`, `src`, `action`, `formAction`, `style`, `srcSet`,
+`data`, `poster`, `ping`, `srcDoc`, `dangerouslySetInnerHTML` and `on*` of
+every element the component is then handed is one the record held, name and
+value. They come only from the record; a node gives a tag, the listed
+attributes and its texts.
+
+**What renumbering gives, plainly.** The same test pins it: with the comments
+of two rows exchanged, the link the server wrote for one row is handed with
+the *text* of another row's link (`/r/751764` under "open 465938"). So is it
+with no renumbering at all: a text is the node's by design (that is what keeps
+the page's text out of the script), and whoever can move a comment can move
+the text. What it takes: writing to the DOM before the entry runs, which is a
+script running in the page or an extension. Raw HTML in data cannot do it: a
+marker needs the render's token, the comment that closes one too, and a
+comment without it is the app's own. Data alone could, once, and no longer
+can — see "A text a parser does not leave as written" below. What it gains over what that position has already: nothing new. It
+is not open-redirect class — the URL is one this page's server wrote, never
+one of the attacker's choosing — and as phishing ("Cancel" over the URL of
+"Delete") it is something that position does directly, on any page, by
+setting `textContent`. What is particular to borgo is only that React then
+draws the mispaired link again with its own hands when the children are drawn
+anew; under React the same position rewrites the DOM after every render.
+**Can the record bind a URL to its slot cheaply? No, and it would not help.**
+The slot's number is the binding and it is in the document; a second binding
+(a digest of the row's text beside the URL) would cost bytes on every link and
+stop only an attacker who cannot also change the record — and one who scripts
+the page changes `self.__b` before the entry reads it. The complete fix is to
+write every text in the record, which is the page twice. Left as it is.
+
+**A text a parser does not leave as written (security review A-1).** A text
+that is only NUL characters has no node once the document is parsed. Written
+beside a slot as itself, its entry took the next text's node, and every entry
+after it its neighbour's: the `href` the record wrote for one link stood on
+the element after it. Data alone did that. What holds now: a written text is
+matched to its node by content — what a parser makes of it (NUL dropped, CR
+and CRLF an LF, half a surrogate pair U+FFFD) must be what the node holds, a
+text a parser makes nothing of takes no node, and on any other node the slot
+is kept. The server writes every such text (and such attribute values), so
+none is left to "the next node as it stands". One text that is all its
+element holds is matched to nothing and left to React, which holds it against
+the element as on any page. 52 pages `text-*` in Chromium, each such text
+alone, first, last, between elements with record props, in a `<pre>` and a
+`<textarea>`. Not matched by content: a text the server did not write (mark
+`1`), which is exactly one node by the rule above.
+
+**The closing comment carries the token (S4-6, review B-1).** `<!--~/.<token>-->`,
+on both renderers; the browser takes no other. A `<p>` holding raw HTML of a
+`<div>` and `<!--~/-->` used to end a client component early: the parser ends
+the `<p>` at the `<div>` and moves the comment beside the markers. Such a
+comment closes nothing now (unit test, red without the check; pages
+`closer-hoisted-*`, `raw-stray-markers`).
+
+**What we do not do: re-read our own HTML.** For a short while (round 13 of
+the eager work) the server read every page's markup back as it left - its
+own HTML reader, checking the nesting a parser would move - and a part that
+held such a nesting left followed by a script that rebuilt it with
+`createElement` and `setAttribute` from what the reader had seen. Wherever
+that reader saw a tag where a browser's parser sees a text, bytes of the
+page's data became live elements under the page's nonce: JSON-LD in a
+`<script>`, escaped with the usual `</script>` replace, holding
+`x</script\u00a0><p><div></div></p><img src=x onerror=…>` ran its handler
+(second security review, N-1: four disagreements with the parser found, 11
+of 38 hostile strings made live, on both renderers). A reader of HTML that
+must agree with every browser's parser byte for byte is not made safe by
+fixing the disagreements found; the next one is always there. So the rule,
+which the tests hold (`test/nesting.test.ts`: the names of the removed
+pieces are in no file of the renderers, and the browser's half never sets
+markup): **no code of borgo's makes a node out of bytes it read back, and
+nothing in a render reads the page's HTML.** Raw HTML
+(`dangerouslySetInnerHTML`) is written into the document as the app gave it,
+whole or not, as before that work (`test/boundaries-raw.test.ts`): a reader
+without scripts, and a crawler, has it.
+
+**The floor in production, for markup a parser moves.** It is decided by the
+browser's half alone, from what it already walks - its own comments, each
+with the render's token, in pairs under one parent. (1) Nodes moved between
+the two comments of a server child (a `<div>` in a `<p>` among the
+children): the child is KEPT, markup React places and never reads; the
+client component works. (2) A pair the parser parted (the comment that
+closes is no longer under the parent of the one that opens: raw HTML with an
+end tag too many, a `<div>` in a `<p>` the component itself draws around its
+children): the client component it belongs to is LEFT AS THE BROWSER PARSED
+IT - not drawn, not hydrated, no node moved, none taken away, which is the
+page a visitor without scripts has - with one `console.error` that names it,
+and the scan goes on. What holds for the client components after it is this
+and no more: **one whose own pair of comments is whole, and which stands in nothing that
+was left, is drawn where it stands** — inside the element the parser left
+open, if that is where it now is — **and every other is left and said.** After
+`<div>unclosed`, an unclosed `<select>` or `<math>`, or end tags too many,
+the later pairs are whole and those components work. After an unclosed
+`<table>` (or `<table><tr>`) every later pair stands in the table with its
+elements moved before it: each is left, each is said, and nothing is drawn
+twice. (Until the third review this paragraph said "the client components
+after it are drawn as on any page": false for every component after an
+unclosed tag in the same parent, note 53, F-2.) A client component without
+its code is the accepted price of markup the developer was told about; lost
+content is not. What is asserted, and where: the comparison pages `nest-*`,
+`raw-unbalanced`, `closer-hoisted-*` assert the document after the page ran
+is, element for element and text for text, the document before any code
+ran; the pages `bindx-*` assert that no text the server sent is missing or
+stands twice after the page ran, and that every node is the same node
+wherever React drew no component anew. What is NOT covered: a client
+component that is alive and whose own nodes a parser changed is drawn anew
+by React, as plain React does, and its server nodes go with that (the text
+is the same, the nodes are new); and a component that draws table rows and,
+beside them, an element a table does not take, has that element twice (the
+table check above sees the rows and hydrates; said from reading the code,
+no page runs it). Known gap: on a document react-dom/server
+wrote, a client component INSIDE children that are kept for this reason is
+left without its code and nothing says so (named in the spec).
+
+**The errors in development.** (a) While the page is written: every element
+the renderer itself writes is held, as it opens, against React's closed
+table of parent and child (`validateDOMNesting`, react-dom 19.3.1) - tags
+the renderer is writing, never bytes read back - and a nesting is said once
+per page in React's words, with the elements it stands in, in the terminal
+and (through the page's last script, `self.__bn`, development only) in the
+browser, where borgo dev shows its overlay. On borgo's renderer the open
+elements are known through server components, and kept with a part that
+waits, so what is written later is held against what stands around it (a
+part that waits a second time, further in, keeps those of its first wait).
+On the react-dom/server path they are known within one component's own
+elements only. (b) Raw HTML, whose inside no renderer knows: the browser's
+half says it of each client component it leaves - "the browser moved nodes
+in or around <Name>: the HTML is not valid where it stands (often raw HTML
+with an unclosed or extra tag ...)". What is said while the page is read is
+one report, so the overlay shows all of it. A production entry holds one
+short line and none of these words (`test/boundaries-budget.test.ts`).
+
+**Every record is accounted for.** When the document has been read, each
+client component the server wrote a record for is held against what was
+found: one whose pair a parser parted, one inside it, one that could not be
+made (a child of its own cut short by the parser - a child that is all its
+element holds ends with that element, and a `<div>` ends a `<p>`; a record
+that names nothing of the page), one written among children that are kept
+after all, one whose comment is nowhere. Each is said by one line - `borgo:
+the browser moved nodes of <Name>, left without its code` - and none is
+thrown. The line says that the code does not run and no more: where React draws
+anew a client component AROUND it, as on any page whose markup a parser changed,
+the nodes of the one that was left can go with the old ones. A fault that drops a client
+component cannot be silent.
+
+**The records in the script (review D-2).** Past 400 levels of nesting the
+records are written as a string for `JSON.parse`, which nests nothing in the
+script: 300 nested client components with a prop 120 deep were 1,024 levels,
+and Chromium did not read the script.
+
+**A cached page's token is public (B4-6).** Whoever can write markup into a
+slot that is re-drawn (raw HTML of the app's own, `dangerouslySetInnerHTML`)
+and knows the token of a cached page can forge a marker there. What it can
+mount: nothing. A marker is a comment that was in the document when it was
+read, once, before any script of the app's put anything in it; slots that are
+drawn a second time are copied by node, not read again (R4-8, page
+`forged-copy`). Until the fourth review a copy was read, and the forger
+could have a component of the page drawn in his own markup, with the props
+the server wrote for it.
+
+**What is in scope of the prototype lookups, and what is not.** The runtime
+reads `parentNode`, `nextSibling`, `firstChild`, `localName`, attributes and
+calls `insertBefore` and the like through the prototypes' own getters and
+methods, because a form control's NAME is data: `<input name="parentNode">`
+makes `form.parentNode` the input, and a visitor's field name must not steer
+the runtime. A page script that replaces `Node.prototype.insertBefore` before
+the entry runs is out of scope: it is the page's own script, and can do
+anything the runtime can.
+One exception is written down because it is new: an element in which a slot
+is drawn when React is not hydrating gets two own methods, `insertBefore` and
+`appendChild` (`boundary-runtime.js`, `out`), so that React's calls that name
+the slot's `<template>` — which has left the document — reach the slot's
+nodes. They are set on an element React made, close over the slot and call
+the prototypes' methods; a form whose control is named `insertBefore` answers
+React with its control there, as it does on any page React renders.
+
+**For the reviewer to attack**: C3 (is there a listed attribute — `id`,
+`class`, `data-*` — that a library turns into behaviour once it is a prop?);
+the pairing of a sidecar with the nodes of a slot drawn twice; the two own
+methods above (can markup make React call them with a node of the forger's
+choosing, and does `into` then move a slot's nodes somewhere they were not?);
+the server component that is waited for (`describe`, *WAITED FOR*: what it
+drew is kept per element for the render — can one visitor's promise be read
+by another's render? It is per `boundaryLayers`, one per render, by reading);
+a slot's nodes read between its two comments (`now`): a node of the component
+around that React put between them is told from the slot's by not having been
+in its list.
+
 ## Where it is not React's code path
 
 The places where the renderer runs code of its own or decides something
@@ -655,15 +1145,17 @@ in it is a string wherever it sits.
 
 **Server children are out of band.** An element among the props is not
 written as data. The engine renders it where the client component draws it,
-between `<!--~s<k>.<token>-->` and `<!--~/-->` (or, undrawn, in a
-`<template>` after `<!--~l<k>.<token>-->`), and the record lists
+between `<!--~s<k>.<token>-->` and `<!--~/s<k>.<token>-->` (or, undrawn, at
+the end of the document, in a `<template data-b=~l<k>.<token>>` after
+`<!--~l<k>.<token>-->`), and the
+record lists
 `[k, ...path]`. Nothing *inside* the
 props says "this is a slot": there is no reserved string, so no string from
 a request can become one, and an object shaped like a React element that
 came from JSON has a string `$$typeof` and is refused by React as it always
 was.
 
-**Undrawn server children are sent.** A client component decides in the
+**Undrawn server children are sent.** (How: "What waits", above.) A client component decides in the
 browser what it shows, so what it is given is rendered and sent whether or
 not its server render drew it: `<Gate allowed={false}><AdminSecrets/></Gate>`
 puts the secrets in a `<template>`. This is React's own model and is kept
@@ -673,13 +1165,13 @@ it in three places: the documentation's section of that name, a line of
 `borgo dev` once per component and page (`BORGO_E4153`; `layers.undrawn`,
 counted in `BORGO_SSR_STATS` as `undrawn`), and `<OnlyIfDrawn>`: a slot
 whose element was wrapped in it is rendered only where the client component
-draws it, and otherwise *not rendered at all* - its components do not run
-(`renderUndrawn` skips `sl.g`). The wrapper is recognised by identity in
+draws it, and otherwise *not rendered at all* - also under a server component
+that waits and is taken up again later, or in the fallback of a Suspense -
+its components do not run (`renderWaits` skips `sl.g`). The wrapper is recognised by identity in
 `crossProps`, never by a prop or a string; drawn by a server component,
 where it would guard nothing, it throws `BORGO_E4152`. What to attack: a
-path by which a guarded slot is rendered without being drawn (the deferred
-"late" task of a boundary that suspended; the react-dom path's end-of-page
-pass), and a guarded slot drawn twice.
+path by which a guarded slot is rendered without being drawn and without
+passing `renderWaits` or `apart`, and a guarded slot drawn twice.
 
 **Markers data could forge.** The boundary and slot markers are comments.
 Text and attributes cannot write a comment (escaping, above). Raw HTML the
@@ -712,7 +1204,7 @@ each).
 
 **A failed Suspense boundary.** When the content of a `<Suspense>` in the
 server layer fails after a boundary inside it was recorded, its segment is
-dropped and so are its records: `req.unbound` blanks them (`0`, the index
+dropped and so are its records: `layers.written` blanks them (`0`, the index
 kept), so the props of a component that is in no markup are not in
 `self.__b` (`boundaries-dom` and `boundaries-react` tests).
 
@@ -722,20 +1214,24 @@ and when it hands a page back, the tree `react-dom/server` is given has a
 stand-in for every server component (which calls it and walks what it
 returns) and for every client component of the table (which records it
 through the same `boundaryLayers`/`crossProps` and writes the same markers).
-A marker is written as `<template data-borgo-m="…">` and exchanged for the
-comment on the way out (`swapMarkers`). Only a template whose value ends in
-this render's token is exchanged, the closing one too (`/.<token>`, written
-out as `<!--~/-->`). Until the third review the token was not compared there
+A marker is written as an element whose name is this render's token,
+`<borgo-<token> m="…">`, and exchanged for the comment on the way out
+(`swapMarkers`). The name is what makes it one, and it is not known to
+anybody before the page is sent: whatever attributes react-dom/server adds
+to it - a `<ViewTransition>` puts its names on every element directly in it
+- and whatever they hold, a `>` in a value too, it is read to its own end
+(R5-1). One that says what this version does not know is said and taken
+out. Until the third review it was a `<template>`, the token was not compared
 and the closing template carried none: raw HTML of the app's holding
 `<!-- <template data-borgo-m="/"></template><img …> -->` - one harmless
 comment to a sanitiser that keeps comments - left the server as
 `<!-- <!--~/--><img …> -->`, a comment that ends at the marker and an
 element after it that nothing had sanitised. The page's CSP stops a script
 there and not markup (a form, a link, an image request). A test holds each
-forged shape inside a comment, cut at every byte. The end of a marker is
-also looked for within a marker's length of its beginning: before, a long
-piece of raw HTML made of beginnings cost its length squared (measured: 0.4 s
-of the server's time for 480 kB in one piece). Boundaries are marked `~c`: their ids are those of their place in the
+forged shape inside a comment, cut at every byte. What is held
+back, a marker cut between two pieces of the stream, is not read again until
+a piece with a quote in it comes: a value of any length costs its own
+length, and all else of the page has gone out before it. Boundaries are marked `~c`: their ids are those of their place in the
 whole page's tree, so each record carries that place as its fifth value -
 a string of numbers and dots the server computes from the lengths of the
 lists of children on the way (nothing of the request's is in it but those
@@ -759,29 +1255,15 @@ replaced only when React is handed them, in `rewrite`, so what a server
 component *receives* is the app's own elements); `<Island>`, which is left
 whole so that a client component inside it stays the island's.
 
-**Context across server children.** A boundary inside another's server
-children is a root of its own, mounted by the root around it: where the
-slot is drawn, a class component reads the fiber above it
-(`_reactInternals`, `.return`, `tag === 10` whose `type` is the context)
-to learn which contexts are provided there, a function component reads each
-with `use`, and the inner root is rendered inside providers of the same
-contexts with those values. This reads React internals that no API
-promises: on another React the worst case is that no provider is found and
-the inner boundaries see defaults (the tests in `boundaries-dom` fail on a
-React where that happens; the pin is react-dom 19.3.1). Only what a *client*
-provider provides crosses in the browser; a context a *server* component
-provides reaches client components during the server render only, and the
-two then disagree - documented, not detected. Where an inner boundary's
-nodes stand directly among the slot's nodes, the outer root is shown them as
-a Suspense boundary that never hydrates, so that it never touches them; a
-context change that React propagates "to the whole tree"
-(`forcePropagateEntireTree`: a slot inside a hidden or suspended part of
-the client component) could still reach that boundary and make React
-discard those nodes - the inner root would then hold detached nodes. Not
-reproduced; not ruled out.
+**Context across server children.** The page is one React tree: a client
+component among another's server children is a portal drawn by the slot it
+stands in, so what a *client* provider around it provides reaches it as in
+any React tree, on both sides. A context a *server* component provides
+reaches client components during the server render only, and the two then
+disagree - documented, not detected.
 
 **The browser side.** The entry imports the page's client modules by name
-and nothing else; `self.__b` is read once. A boundary is `hydrateRoot` on a
+and nothing else; `self.__b` is read once. A boundary is a portal into a
 container object that stands for the nodes between two comments; slots are
 adopted as elements with `dangerouslySetInnerHTML: {__html: ""}` and
 `suppressHydrationWarning` — the markup is the server's, already parsed by

@@ -1,6 +1,6 @@
 // <OnlyIfDrawn>: for a server page with "use client" boundaries (BORGO_ENGINE=2). Children a server component
 // passes to a client component are rendered and sent whether or not that component draws them - they are in the
-// document, hidden, for the moment it shows them. Wrapped in this, directly as the prop, they are rendered and
+// document, hidden, for the moment it shows them. Wrapped in this - as the prop itself or anywhere among the children - they are rendered and
 // sent only where the client component draws them while the server renders it, and are otherwise not rendered at
 // all: nothing of them runs and nothing of them is in the document.
 //

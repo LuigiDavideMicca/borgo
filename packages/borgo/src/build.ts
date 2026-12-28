@@ -618,16 +618,19 @@ export function scanCode(source: string): Scan {
   return { code: chars.join(""), strings };
 }
 
-// anchored to the start of a line: an `export` is a top-level statement
-const hydrateRe = /^[ \t]*export\s+const\s+hydrate\s*(?::[^=\n]+)?=\s*(false|true|["']visible["'])/gm;
+// where a statement begins: a line's start, or after the end of the one before it - an `export` is a top-level statement
+const hydrateRe = /(?:^|[;}])[ \t]*export\s+const\s+hydrate\s*(?::[^=\n]+)?=\s*(false|true|["']visible["'])/gm;
+// the same export in a spelling that is not read: let, a list, a value that is no literal, export { hydrate }
+const hydrateUnread = /(?:^|[;}])[ \t]*export\s+(?:(?:const|let|var)\s+(?:[^;]*,\s*)?hydrate\b|\{[^}]*\bhydrate\s*[,}])/gm;
 
-export function parseHydrate(source: string): "false" | "true" | '"visible"' {
+// `warn` hears of an export that is there and is not read: the page would ship its JavaScript and nobody would know why
+export function parseHydrate(source: string, warn?: () => void): "false" | "true" | '"visible"' {
   const { code, strings } = scanCode(source);
+  const isCode = (match: RegExpMatchArray) => !strings.some(([from, to]) => match.index! >= from && match.index! < to);
   for (const match of code.matchAll(hydrateRe)) {
-    const at = match.index;
-    if (strings.some(([from, to]) => at >= from && at < to)) continue;
-    return match[1] === "false" ? "false" : match[1] === "true" ? "true" : '"visible"';
+    if (isCode(match)) return match[1] === "false" ? "false" : match[1] === "true" ? "true" : '"visible"';
   }
+  if (warn && [...code.matchAll(hydrateUnread)].some(isCode)) warn();
   return "true";
 }
 
@@ -1724,8 +1727,13 @@ export async function generateManifest(dev = false, imagesConfig?: Promise<Image
 
   // hydrate=false pages ship no js at all
   const hydrateOf = new Map<string, string>();
-  for (const p of pages) hydrateOf.set(p.file, parseHydrate(sources.get(p.file)!));
-  if (files.includes("_404.tsx")) hydrateOf.set("_404.tsx", parseHydrate(sources.get("_404.tsx")!));
+  for (const file of [...pages.map((p) => p.file), ...(files.includes("_404.tsx") ? ["_404.tsx"] : [])])
+    hydrateOf.set(
+      file,
+      parseHydrate(sources.get(file)!, () =>
+        console.warn(`  ${c.red(g.err)} pages/${file}: its hydrate export is not read, and the page hydrates - write it as a statement of its own: export const hydrate = false`),
+      ),
+    );
 
   const clientEntry = (pattern: string, file: string, fixed?: Record<string, string>) => {
     const importPath = `../pages/${file.replace(/\.tsx$/, "")}`;

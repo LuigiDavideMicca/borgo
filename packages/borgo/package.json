@@ -13,6 +13,7 @@
     "./cache": "./src/cache.ts",
     "./client": "./src/client.ts",
     "./internal": "./src/internal.ts",
+    "./kept": "./src/kept.ts",
     "./mutation": "./src/mutation.ts",
     "./only-if-drawn": "./src/only-if-drawn.ts",
     "./permissions": "./src/permissions.ts",

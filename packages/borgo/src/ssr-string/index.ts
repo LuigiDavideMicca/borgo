@@ -375,7 +375,7 @@ function parserVersion(): string {
 // exported for its test
 export function segmentCacheKey(React: { version: string }, runtime: string): string {
   let made = "";
-  for (const file of ["transform.js", "engine.js", "static-runtime.js"]) made += Bun.hash(readFileSync(join(here, file))).toString(36) + ".";
+  for (const file of ["transform.js", "engine.js", "drawing.js", "static-runtime.js"]) made += Bun.hash(readFileSync(join(here, file))).toString(36) + ".";
   // what a file's transform depends on besides the file: the code above, react, the parser that read it (another
   // version may read the same source into another tree), and the runtime that will run what was written
   return `2.${made}${React.version}.oxc-${parserVersion()}.bun-${Bun.version}.${runtime}`;
