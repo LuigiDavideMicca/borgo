@@ -413,7 +413,7 @@ function newSeg(last, embedded) {
 const CTX_DEPTH = Symbol("borgo.ssr.providers");
 // (a server component among the server children of a client component that was not rendered: what it reads may be that
 // component's to give, so the client components are rendered after all - wireComponent)
-const readCtx = (c) => (wire !== null && inSlot && !wire.rendered && !waiting && !wire.own.has(c) ? wireAgain() : c[CTX_DEPTH] > 0 ? c._currentValue : c._currentValue2);
+const readCtx = (c) => (wire !== null && wireGiven(c) ? wireAgain() : c[CTX_DEPTH] > 0 ? c._currentValue : c._currentValue2);
 function switchTo(target) {
   while (ctxTop !== target) {
     const c = ctxTop.context;
@@ -697,10 +697,7 @@ const HintDispatcher = { f: null, r: null, D: hint, C: hint, L: preloadHint, m: 
 function renderNode(node) {
   // the suspension point: host elements and text cannot suspend themselves
   // (their children have their own renderNode), so they skip the try
-  if (wire !== null) {
-    if (taking) { taking = false; taken = node; takenFmt = fmt; return; }
-    if (wireLeaf(node)) return;
-  }
+  if (wire !== null && wireNode(node)) return;
   const t = typeof node;
   if (t === "string") {
     if (node !== "") {
@@ -2294,6 +2291,13 @@ function wireRetire(w) {
 }
 // (a parser drops a NUL from a text, and puts U+FFFD for it in a drawing, a formula, a <textarea>)
 const nulIn = (mode) => (mode === 4 || mode === 5 ? "\uFFFD" : "");
+const wireGiven = (c) => inSlot && !wire.rendered && !waiting && !wire.own.has(c);
+// (at the head of renderNode)
+function wireNode(node) {
+  if (!taking) return wireLeaf(node);
+  taking = false; taken = node; takenFmt = fmt;
+  return true;
+}
 function wirePut(text) {
   row = 0;
   if (++wire.nodes > LIMITS.nodes) unsupported("limit");

@@ -558,12 +558,16 @@ func (r *reader) asElements(v any, into *list, c place) {
 	kids := &list{}
 	switch kind {
 	case "s":
-		if len(n) != 3 {
+		if len(n) != 3 && len(n) != 4 {
 			refuse("number")
 		}
 		r.number(n[1])
 		r.node(n[2], kids, c.step("s"))
-		into.of = append(into.of, described{head: arr{"#s"}, kids: kids})
+		head := arr{"#s"}
+		if len(n) == 4 { // the key of the child, which a component may read
+			head = append(head, obj{"key": text(n[3])})
+		}
+		into.of = append(into.of, described{head: head, kids: kids})
 		return
 	case "c":
 		r.node(n, into, c)
@@ -581,11 +585,19 @@ func (r *reader) asElements(v any, into *list, c place) {
 	default:
 		refuse("node")
 	}
-	full, tag, _ := named(n[1], "?")
+	// "": a fragment, which has a key and children and nothing else
+	full, tag := "", ""
+	if n[1] != "" {
+		full, tag, _ = named(n[1], "?")
+	}
+	var key any
 	if n[2] != nil {
-		str(n[2], "node")
+		key = text(n[2])
 	}
 	props := checkProps(n[3])
+	if tag == "" && len(props) > 0 {
+		refuse("attribute")
+	}
 	for name, value := range props {
 		switch name {
 		case "dangerouslySetInnerHTML", "ref", "children", "key", "nonce":
@@ -601,7 +613,7 @@ func (r *reader) asElements(v any, into *list, c place) {
 	for i, kid := range n[4:] {
 		r.asElements(kid, kids, c.step(strconv.Itoa(i)))
 	}
-	into.of = append(into.of, described{head: arr{"#e", full, n[2], props}, kids: kids, apart: true})
+	into.of = append(into.of, described{head: arr{"#e", full, key, props}, kids: kids, apart: true})
 }
 
 func checkProps(given any) obj {

@@ -55,7 +55,7 @@ function treeOf(lines: Json[], templates: Record<string, Json>): React.ReactElem
   const elements = (n: Json): Json => {
     if (!Array.isArray(n)) return n;
     if (n[0] === "a") return n.slice(1).map(elements);
-    if (n[0] === "s") return h(Kept, null, node(n[2]));
+    if (n[0] === "s") return h(Kept, n.length === 4 ? { key: n[3] } : null, node(n[2]));
     if (n[0] === "c") return node(n);
     return h(n[1] || React.Fragment, { ...n[3], ...(n[2] === null ? {} : { key: n[2] }) }, ...n.slice(4).map(elements));
   };

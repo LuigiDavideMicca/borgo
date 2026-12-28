@@ -262,7 +262,7 @@ export function decode(bytes: Uint8Array, tab: Tab): Drawn | { load: string } | 
     if (n[0] !== "e" || n.length < 4) refuse("node");
     // ("": a fragment, which has a key and children and nothing else)
     const { full, tag } = n[1] === "" ? { full: "", tag: "" } : element(n[1]!, "?");
-    if (n[2] !== null && typeof n[2] !== "string" && !count(n[2])) refuse("node");
+    const key = n[2] === null ? null : text(n[2]!);
     const props = checkProps(n[3]!);
     if (tag === "" && Object.keys(props).length) refuse("attribute");
     for (const [name, value] of Object.entries(props)) {
@@ -271,7 +271,7 @@ export function decode(bytes: Uint8Array, tab: Tab): Drawn | { load: string } | 
     }
     const kids: Json[] = [];
     n.slice(4).forEach((kid, i) => asElements(kid, kids, { ...c, at: `${c.at}/${i}` }));
-    list.push(["#e", full, n[2] === null ? null : text(n[2]!), props, ...kids]);
+    list.push(["#e", full, key, props, ...kids]);
   };
   const checkProps = (given: Json): Record<string, Json> => {
     if (!isObject(given)) return refuse("props");
