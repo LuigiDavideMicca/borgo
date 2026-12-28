@@ -736,6 +736,37 @@ test("<OnlyIfDrawn> under a server component that waits, among children the comp
   }
 });
 
+// WHAT WAITS IS THE TEMPLATE'S THAT SAYS SO, in its own tag: the comment before it is no proof
+test("a template that says another number, another token or nothing is not taken: it is said once, and the page is alive", async () => {
+  const Page = () => h("main", null, h(Later, null, h("p", { className: "late" }, "late")), h(Like, { start: 1 }));
+  const waits = () => document.querySelector("template")!;
+  for (const [what, change] of Object.entries({
+    "another number": () => waits().setAttribute("data-b", waits().getAttribute("data-b")!.replace(/\d+/, "77")),
+    "another kind": () => waits().setAttribute("data-b", waits().getAttribute("data-b")!.replace("~l", "~f")),
+    "another token": () => waits().setAttribute("data-b", waits().getAttribute("data-b")!.replace(/\..*/, ".x")),
+    "more than the token": () => waits().setAttribute("data-b", waits().getAttribute("data-b") + "x"),
+    nothing: () => waits().removeAttribute("data-b"),
+    "no template": () => waits().remove(),
+    "an element of the app's before it": () => waits().before(Object.assign(document.createElement("div"), { className: "app", textContent: "the app's" })),
+    "a template of the app's, in the place of the one": () => waits().replaceWith(Object.assign(document.createElement("template"), { innerHTML: '<p class="late">not ours</p>' })),
+  })) {
+    await load(Page, null, change);
+    expect(errors, what).toEqual([expect.stringMatching(/^borgo: the browser moved nodes [^:]*<\?>/)]);
+    if (what.startsWith("an element")) expect(document.querySelector(".app")!.textContent, what).toBe("the app's");
+    const like = document.querySelector("[data-like]")!;
+    await click(like);
+    expect(like.textContent, what).toBe("likes 2");
+    await click(document.querySelector(".open"));
+    expect(document.querySelector(".later .late"), what).toBeNull();
+    expect(reported, what).toEqual([]);
+  }
+  // as it was written, it is
+  await load(Page);
+  expect(errors).toEqual([]);
+  await click(document.querySelector(".open"));
+  expect(document.querySelector(".later .late")!.textContent).toBe("late");
+});
+
 test("<OnlyIfDrawn> that stands among no client component's children is an error, not children sent in silence", () => {
   for (const page of [
     () => h("main", null, h(HookedHolder, null, h(OnlyIfDrawn, null, h(AdminSecrets)))),

@@ -11,11 +11,11 @@
 // that root into "the nodes between its two comments", hydrated where they stand. The HTML between boundaries is
 // never described to React. A server child the component was given (a slot) is where the server wrote it,
 // <!--~s<k>--> ... <!--~/-->, or, when the component did not draw it, after the boundary in
-// <!--~l<k>--><template>: React is told of its top nodes one by one and never looks inside them. A boundary among
+// <!--~l<k>--><template data-b=~l<k>>: React is told of its top nodes one by one and never looks inside them. A boundary among
 // those nodes is a portal drawn by that slot, so it is a child of the component around it in React's tree:
 // context, Suspense, error boundaries, Activity, StrictMode, transitions and events are React's own, with nothing
 // bridged. A Suspense a server component wrote is in the tree as well (<!--~r<n>--> around React's own two
-// comments, its content a slot, its fallback in <!--~f<n>--><template>), and so is a StrictMode (<!--~m<n>-->).
+// comments, its content a slot, its fallback in <!--~f<n>--><template data-b=~f<n>>), and so is a StrictMode (<!--~m<n>-->).
 //
 // Where each is drawn is its number's doing (Heap), so that the server knows the place of a boundary in the tree,
 // and with it the ids useId gives there, while it writes it.
@@ -314,7 +314,7 @@ function place(k) {
   const f = slots[k] || (slots[k] = { n: [], q: {}, l: [] });
   running ||= (queueMicrotask(() => void (run++, (running = 0))), 1);
   for (const p of [f, ...(f.x || [])]) if (!p.c && p.u !== run) return (p.u = run), p;
-  const p = { n: [comment(), ...(f.t ? [...f.t.childNodes] : f.n.slice(1, -1)).map((n) => call(n, "cloneNode", true)), comment()], q: {}, l: [], h: 1, u: run };
+  const p = { n: [comment(), ...[...(f.t ? f.t.childNodes : f.n.slice(1, -1))].map((n) => call(n, "cloneNode", true)), comment()], q: {}, l: [], h: 1, u: run };
   const all = fragment();
   all.append(...p.n);
   scan(all, p.q, (p.s = f.s));
@@ -390,9 +390,9 @@ function Slot({ k }) {
   const hydrating = useHydrating();
   const [adopted] = useState(() => {
     const gather = m.t;
-    if (m.t) {
+    if (gather) {
       // not drawn by the server: its nodes wait in a template, and are put in place when it is shown
-      m.n = [comment(), ...m.t.childNodes, comment()];
+      m.n = [comment(), ...gather.childNodes, comment()];
       // (i: an island among them was not in the document when the islands' entry looked for its own)
       m.t = 0;
       m.i = 1;
@@ -833,30 +833,31 @@ function scan(root, q, ns) {
       const p = up.call(c);
       c.$n = kind.call(p) === 1 ? space.call(p) : ns;
       // (every client component the document holds, by its number, for the account boot makes: see lost)
-      if (seen && (x === "b" || x === "c")) seen[k] ||= c;
+      if (seen && /[bc]/.test(x)) seen[k] ||= c;
       // (a boundary react-dom/server wrote, and no word of where it stands: nothing of the document is hydrated)
       if (x === "c" && !where(k)) anew = 1;
       if (x === "l" || x === "f") {
-        // What waits is in the <template> after this comment, and THE TEMPLATE SAYS ITSELF whose it is: kind,
-        // number and token stand in its own tag, which no parser parts from it. To stand after the comment is
-        // no proof: one that says anything else is not taken, and it is said
-        const n = c.nextSibling;
+        // What waits is in the <template> after this comment - in SVG and in MathML the first thing in the element
+        // after it, which is there for a parser to make a template at all - and THE TEMPLATE SAYS ITSELF whose it
+        // is: kind, number and token stand in its own tag, which no parser parts from it. To stand after the
+        // comment is no proof: one that says anything else is not taken, and it is said
+        const held = c.nextSibling;
+        const n = !held || held instanceof HTMLTemplateElement ? held : head.call(held);
+        const says = n instanceof HTMLTemplateElement && attr.call(n, "data-b");
         const key = x === "f" ? x + k : k;
         if (slots[key]) continue;
-        if (!n || kind.call(n) !== 1 || attr.call(n, "data-b") !== d) {
+        if (says !== d && says !== d + "+") {
           lost("?", 1);
           continue;
         }
-        // (its content, never the control a form has under that name. In SVG and in MathML the parser makes it an
-        // element of the drawing, whose children stand in the document: they are taken out of it, to wait as a
-        // template's do, before the walk comes to them)
-        let t = fragment();
-        if (n instanceof HTMLTemplateElement) t = inside.call(n);
-        else {
-          for (let y; (y = head.call(n)); ) t.append(y);
-          drop(n);
-        }
-        const s = space.call(n);
+        // (its content, never the control a form has under that name)
+        if (n !== held) drop(held);
+        const t = inside.call(n);
+        // (+: elements of SVG's or MathML's, which the server wrote in the one <svg> or <math> that makes them so.
+        // It goes, and what it holds stands in its place - with what a parser put after it, where raw HTML ended it)
+        const w = says !== d && head.call(t);
+        let s;
+        if (w) (s = space.call(w)), w.replaceWith(...w.childNodes);
         scan(t, (slots[key] = { t, q: {}, l: [], s }).q, s);
       } else open.push(c);
     }

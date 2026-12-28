@@ -4,6 +4,7 @@
 // A factory over the APP's react and react-dom: borgo resolves both from the app.
 // test/ssr-string compares it with react-dom/server byte for byte; a react version that is not listed in
 // PINNED_REACT (pinned.js) leaves it off (index.ts).
+import { drawingOf, drawnAs, kept } from "./drawing.js";
 import { PINNED_REACT, pinReason } from "./pinned.js";
 import { StaticHtml, Template } from "./static-runtime.js";
 // React writes a host element's OWN props and a style object's own names (hasOwnProperty in every loop of
@@ -310,16 +311,22 @@ const fmtCache = new Map();
 function fmtOf(mode, scope) {
   const key = mode * 256 + scope;
   let f = fmtCache.get(key);
-  if (f === undefined) fmtCache.set(key, (f = { mode, sel: null, scope }));
+  if (f === undefined) fmtCache.set(key, (f = { mode, sel: null, scope, un: null }));
   return f;
 }
 const ROOT_FMT = fmtOf(0, 0);
 const FMT_HTML0 = fmtOf(2, 0);
+// the same place with another scope
+const scoped = (f, scope) => (f.sel === null && f.un === null ? fmtOf(f.mode, scope) : { mode: f.mode, sel: f.sel, scope, un: f.un });
+// What a place is one of: HTML, SVG, MathML (drawing.js). `un`: the place is among server children nobody drew whose
+// names do not say it, so its mode is a guess until they are rendered - { kind: what they turned out to be, or "" }:
+// see renderUndrawn. An <svg>, a <math>, a <foreignObject> or a table in it is sure again
+const drawnIn = (f) => (f.un !== null ? f.un.kind : f.mode === 4 ? "svg" : f.mode === 5 ? "math" : "html");
 function childFmt(parent, f, props) {
   const sub = parent.scope & -25;
   switch (f) {
     case F_NOSCRIPT: return fmtOf(2, sub | 1);
-    case F_SELECT: return { mode: 2, sel: props.value != null ? props.value : props.defaultValue, scope: sub };
+    case F_SELECT: return { mode: 2, sel: props.value != null ? props.value : props.defaultValue, scope: sub, un: null };
     case F_SVG: return fmtOf(4, sub);
     case F_PICTURE: return fmtOf(2, sub | 2);
     case F_MATH: return fmtOf(5, sub);
@@ -330,7 +337,7 @@ function childFmt(parent, f, props) {
     case F_TR: return fmtOf(8, sub);
   }
   if (parent.mode >= 6 || parent.mode < 2) return sub === 0 ? FMT_HTML0 : fmtOf(2, sub);
-  if (parent.scope !== sub) return parent.sel === null ? fmtOf(parent.mode, sub) : { mode: parent.mode, sel: parent.sel, scope: sub };
+  if (parent.scope !== sub) return scoped(parent, sub);
   return parent;
 }
 
@@ -369,7 +376,8 @@ let suspendedThenable = null;
 const SUSPENSE_EX = Error("ssr-string suspense exception (implementation detail of use())");
 
 function newSeg(last, embedded) {
-  return { b: false, chunks: [], lastText: last, embedded };
+  // (make: what is written here is only known when the page is written out: renderUndrawn)
+  return { b: false, chunks: [], lastText: last, embedded, make: null };
 }
 // ---- context, beside react-dom/server in one process.
 // A context's value lives on the context object (_currentValue), which react-dom/server writes too - and it
@@ -1282,7 +1290,7 @@ let boundSlots = null;
 const inComponent = () => rendering;
 const boundSlot = (node, guarded) => {
   // g: sent only where the component draws it (the framework's <OnlyIfDrawn>)
-  const sl = { k: req.n++, node, r: false, t: req.tk, g: guarded === true };
+  const sl = { k: req.n++, node, r: false, t: req.tk, g: guarded === true, d: "" };
   (boundSlots ??= []).push(sl);
   return [sl.k, React.createElement(SlotOut, { s: sl })];
 };
@@ -1331,13 +1339,55 @@ function renderUndrawn(slots, type) {
     sl.r = true;
     if (sl.g) continue;
     sent = true;
-    out += "<!--~l" + sl.k + sl.t + "--><template data-b=~l" + sl.k + sl.t + ">"; lastText = false;
-    const pIn = inSlot;
-    const pUn = inUndrawn;
+    lastText = false;
+    const pIn = inSlot, pUn = inUndrawn, pFmt = fmt, says = "~l" + sl.k + sl.t;
+    // WHAT THEY ARE ELEMENTS OF (drawing.js): what their names say; where only components stand there, what those
+    // drew; or else what the described elements around them are (`d`), or this place. A <template> is parsed as
+    // HTML, so elements of SVG's and MathML's are written in a wrapper of theirs. What opens the template is
+    // therefore written after what it holds: `before` is what stood before it
+    const guess = sl.d || (pFmt.mode === 4 ? "svg" : pFmt.mode === 5 ? "math" : "html");
+    const named = drawingOf(sl.node, guess);
+    const un = named === "" ? { kind: "" } : null;
+    const mode = (named || guess) === "svg" ? 4 : (named || guess) === "math" ? 5 : pFmt.mode === 4 || pFmt.mode === 5 ? 2 : pFmt.mode;
+    fmt = un === null && pFmt.un === null && mode === pFmt.mode ? pFmt : un === null ? fmtOf(mode, pFmt.scope) : { mode, sel: pFmt.sel, scope: pFmt.scope, un };
+    const before = out, into = seg.chunks, parts = into.length;
+    out = "";
     inSlot = sl.b === true ? 2 : 1;
     inUndrawn = true;
-    try { renderNode(sl.node); } finally { inSlot = pIn; inUndrawn = pUn; }
-    out += "</template>"; lastText = false;
+    // (a development server: a parser moves nothing between what a template holds and what stands around it)
+    const nest = req.nest === null ? null : req.nest.open();
+    if (nest !== null) req.nest.resume([...nest, "template"]);
+    try { renderNode(sl.node); } finally {
+      inSlot = pIn; inUndrawn = pUn; fmt = pFmt;
+      if (nest !== null) req.nest.resume(nest);
+    }
+    // Known now, unless something at the top of them waits, or they stand among others that are not known yet: then
+    // it is asked when the page is written out (flushSeg), where what opens a template comes before what it holds
+    const place = drawnIn(pFmt);
+    const kind = named || (into.length === parts && place !== "" ? (drawnAs(out, sl.d || place) || sl.d || place) : "");
+    if (un !== null) un.kind = kind;
+    if (kind !== "" && place !== "") {
+      const [open, close] = kept(says, place, kind);
+      if (into.length > parts) into[parts] = before + open + into[parts];
+      else out = before + open + out;
+      out += close;
+    } else {
+      const held = [...into.splice(parts), out];
+      let close = "";
+      const opens = newSeg(false, false), closes = newSeg(false, false);
+      opens.make = () => {
+        const at = drawnIn(pFmt);
+        const is = named || firstDrawn(held, sl.d || at) || sl.d || at;
+        if (un !== null) un.kind = is;
+        const [open, end] = kept(says, at, is);
+        close = end;
+        return open;
+      };
+      closes.make = () => close;
+      into.push(before, opens, ...held, closes);
+      out = "";
+    }
+    lastText = false;
   }
   if (sent && req.undrawn !== null) req.undrawn(type);
 }
@@ -1370,7 +1420,7 @@ function renderComponent(node, type, props) {
       if (r.own !== undefined) {
         const mine = (boundSlots ??= []);
         r.own((node, guarded) => {
-          const sl = { k: req.n++, node, r: false, t: req.tk, g: guarded === true };
+          const sl = { k: req.n++, node, r: false, t: req.tk, g: guarded === true, d: "" };
           mine.push(sl);
           return [sl.k, React.createElement(SlotOut, { s: sl })];
         });
@@ -1537,7 +1587,7 @@ function renderSuspense(props) {
   // is a slot of that tree (sk). What says so in the document is written when the Suspense is, once it is known
   // whether a boundary stands in it (flushBoundary): any other is written as it always was
   const rn = layer === 1 && req.place !== null && !req.nav ? req.place() : 0;
-  const b = { b: true, status: B_PENDING, pending: 0, content: null, fallback: null, id: -1, digest: undefined, mode: pFmt.mode, flushed: false, blocking: false, req: null, nav: req.nav, up: pBoundary, bn: null, rn, sk: 0, rt: req.tk, fbs: null, mk: false, within: inSlot };
+  const b = { b: true, status: B_PENDING, pending: 0, content: null, fallback: null, id: -1, digest: undefined, mode: pFmt.mode, flushed: false, blocking: false, req: null, nav: req.nav, up: pBoundary, bn: null, rn, sk: 0, rt: req.tk, fbs: null, mk: false, within: inSlot, waits: props.fallback, at: pFmt };
   const content = newSeg(false, false);
   pSeg.chunks.push(out, b);
   seg = content;
@@ -1552,7 +1602,7 @@ function renderSuspense(props) {
   }
   lastText = false;
   curBoundary = b;
-  fmt = pFmt.sel === null ? fmtOf(pFmt.mode, pFmt.scope | 16) : { mode: pFmt.mode, sel: pFmt.sel, scope: pFmt.scope | 16 };
+  fmt = scoped(pFmt, pFmt.scope | 16);
   let errored = false;
   try {
     renderNode(props.children);
@@ -1587,7 +1637,7 @@ function renderSuspense(props) {
   }
   const fb = newSeg(false, false);
   seg = fb;
-  fmt = pFmt.sel === null ? fmtOf(pFmt.mode, pFmt.scope | 12) : { mode: pFmt.mode, sel: pFmt.sel, scope: pFmt.scope | 12 };
+  fmt = scoped(pFmt, pFmt.scope | 12);
   renderNode(props.fallback);
   fb.chunks.push(out);
   b.fallback = fb;
@@ -2134,9 +2184,17 @@ function flushSeg(s) {
   let r = "";
   for (let i = 0; i < chunks.length; i++) {
     const c = chunks[i];
-    r += typeof c === "string" ? c : c.b ? flushBoundary(c) : flushSeg(c);
+    r += typeof c === "string" ? c : c.b ? flushBoundary(c) : c.make !== null ? c.make() : flushSeg(c);
   }
   return r;
+}
+// drawnAs of what is in pieces: the first element of the first piece that has one (null: none has)
+function firstDrawn(chunks, at) {
+  for (const c of chunks) {
+    const kind = typeof c === "string" ? drawnAs(c, at) : firstDrawn(c.b ? (c.status === B_COMPLETED ? c.content : c.fallback || c.content).chunks : c.chunks, at);
+    if (kind !== null) return kind;
+  }
+  return null;
 }
 // whether what is being written is what a marked Suspense holds (flushBoundary)
 let held = false;
@@ -2150,7 +2208,7 @@ function flushHeld(b, part) {
 // A Suspense of the server layer that the browser's one tree holds too (renderSuspense): <!--~r<n>--> before it and
 // <!--~/--> after it; what it holds - or, where it failed, its fallback, which is all there is to show - a slot of
 // that tree, <!--~s<k>--> ... <!--~/--> inside React's own two comments; and the fallback of one that did not
-// fail after it, in <!--~f<n>--><template data-b=~f<n>> (fallbackKept)
+// fail after it, in <!--~f<n>--><template data-b=~f<n>.<token>> (fallbackKept)
 function flushBoundary(b) {
   const among = b.rn !== 0 && !b.nav && (b.within || held);
   if (b.status === B_ERRORED) {
@@ -2161,7 +2219,7 @@ function flushBoundary(b) {
   if (b.status === B_COMPLETED) {
     if (b.nav) return flushSeg(b.content);
     if (!among && (b.rn === 0 || b.bn === null)) return "<!--$-->" + flushSeg(b.content) + "<!--/$-->";
-    return "<!--~r" + b.rn + b.rt + "--><!--$-->" + flushHeld(b, b.content) + "<!--/$--><!--~/r" + b.rn + b.rt + "-->" + fallbackKept(b);
+    return "<!--~r" + b.rn + b.rt + "--><!--$-->" + flushHeld(b, b.content) + "<!--/$--><!--~/r" + b.rn + b.rt + "-->" + fallbackKept(b, drawnIn(b.at));
   }
   const r = b.req;
   b.id = r.nextId++;
@@ -2176,11 +2234,14 @@ function flushBoundary(b) {
   return "<!--~r" + b.rn + b.rt + "-->" + pending + "<!--~s" + b.sk + b.rt + "-->" + b.fbs + "<!--~/s" + b.sk + b.rt + "--><!--/$--><!--~/r" + b.rn + b.rt + "-->";
 }
 // The fallback of a Suspense of the server layer in which a boundary stands, for the browser's tree to show when a
-// client component under it waits: in a template, after the Suspense
-function fallbackKept(b) {
+// client component under it waits: in a template, after the Suspense. `at`: what it is parsed in there (drawing.js)
+function fallbackKept(b, at) {
   if (b.rn === 0 || b.bn === null || b.fallback === null) return "";
   if (b.fbs === null) b.fbs = flushSeg(b.fallback);
-  return b.fbs === "" ? "" : "<!--~f" + b.rn + b.rt + "--><template data-b=~f" + b.rn + b.rt + ">" + b.fbs + "</template>";
+  if (b.fbs === "") return "";
+  const place = drawnIn(b.at);
+  const [open, close] = kept("~f" + b.rn + b.rt, at, drawingOf(b.waits, place) || drawnAs(b.fbs, place) || place);
+  return open + b.fbs + close;
 }
 function flushPreloads(r) {
   let s = "";
@@ -2231,7 +2292,7 @@ function flushLate(r) {
     const id = b.id.toString(16);
     const content = b.mk ? flushHeld(b, b.content) : flushSeg(b.content);
     body += segOpen(b.mode, r.idPrefix + "S:" + id) + content + segClose(b.mode);
-    body += r.script + ">" + (r.sentRC ? '$RC("' : RC_FN) + r.idPrefix + "B:" + id + '","' + r.idPrefix + "S:" + id + '")</script>' + fallbackKept(b);
+    body += r.script + ">" + (r.sentRC ? '$RC("' : RC_FN) + r.idPrefix + "B:" + id + '","' + r.idPrefix + "S:" + id + '")</script>' + fallbackKept(b, "html");
     r.sentRC = true;
   }
   r.completedQueue.length = 0;

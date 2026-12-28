@@ -15,6 +15,8 @@ import { BorgoError } from "./errors";
 import { Kept } from "./kept";
 import { nestingWatch, type NestingWatch } from "./nesting";
 import { OnlyIfDrawn } from "./only-if-drawn";
+// @ts-ignore javascript
+import { inside } from "./ssr-string/drawing.js";
 
 // ---------------------------------------------------------------- one module
 
@@ -974,8 +976,16 @@ export function describer(table: WeakMap<object, BoundaryRef>, React: DescriberR
   // (`cause`, written only where the server was asked why - development: "<name>|<letter>", the letter h: it
   // calls a hook; c: it is a class; s: it stands under a Suspense and is waited for there; k: the page wrapped
   // it in <Kept>; o: any other)
+  // what the described elements around what is being described say it is an element of - SVG, MathML, HTML - and ""
+  // where there is none: the slot is told (`d`), for a renderer that writes it apart (ssr-string/drawing.js)
+  let around = "";
+  const amid = (element: unknown): void => {
+    const held = (element as { props?: { s?: { d?: string } } } | null)?.props?.s;
+    if (around && held !== null && typeof held === "object") held.d = around;
+  };
   const opaque = (v: unknown, slot: SlotFn, given: unknown = v, cause = "o", guarded?: boolean): Described => {
     const [k, element] = guarded ? slot(given, true) : slot(given);
+    amid(element);
     const of = v as { $$typeof?: unknown; key?: unknown; type?: unknown } | null;
     const stands = element as { $$typeof?: unknown; type: unknown; props: object } | null;
     if (of === null || typeof of !== "object" || of.$$typeof !== ELEMENT || stands === null || typeof stands !== "object" || stands.$$typeof !== ELEMENT) return { w: [2, k], l: element };
@@ -1345,7 +1355,14 @@ export function describer(table: WeakMap<object, BoundaryRef>, React: DescriberR
       // was written: a textarea, a pre, a title)
       const texts = onlyText(children);
       if (texts ? NOT_AS_WRITTEN.test(type) || NEVER_OF_NODES.test(type) || !longer(children, ONCE) : d + 1 < depth) {
-        const c = describe(children, slot, d + 1, calls, looking, under);
+        const was = around;
+        around = inside(type, was);
+        let c: Described;
+        try {
+          c = describe(children, slot, d + 1, calls, looking, under);
+        } finally {
+          around = was;
+        }
         // (KEPT, SAID: an element whose one child turned out a kept slot is written as one that is not to be made
         // of its nodes - the 0. Without it the two are one shape, ["p", 0, 0, [2, k]], and the browser made
         // elements of the nodes of what a hook-calling component drew, which the component on the server had
@@ -1354,6 +1371,11 @@ export function describer(table: WeakMap<object, BoundaryRef>, React: DescriberR
       }
       const kids = expand(children, calls, under);
       const [k, standsFor] = slot(kids);
+      const within = inside(type, around);
+      const outer = around;
+      around = within;
+      amid(standsFor);
+      around = outer;
       const w: unknown[] = [type, key, crossed.wire ?? 0, [2, k]];
       const s = sidecar(kids);
       if (s !== undefined) w.push(s);
@@ -1384,12 +1406,15 @@ export function describer(table: WeakMap<object, BoundaryRef>, React: DescriberR
           if (!looking.reading() || (held && held.r)) return standsFor;
           // (what waits - a static segment not loaded yet - is thrown from here, and asked again when it is there)
           const was = nest;
+          const wasIn = around;
           nest = here;
+          around = within;
           let below: Described;
           try {
             below = describe(kids, looking.slot, d + 1, calls, looking, under);
           } finally {
             nest = was;
+            around = wasIn;
           }
           // the slot is nobody's now: neither drawn nor sent hidden
           if (held) held.r = true;

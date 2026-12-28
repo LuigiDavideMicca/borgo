@@ -52,7 +52,7 @@ async function visit(page: Page, id: string, r: "react" | "borgo", env: string, 
 }
 
 test("the comparison pages were read", () => {
-  expect(PAGES.length).toBe(387);
+  expect(PAGES.length).toBe(428);
 });
 
 // The ids themselves, printed: what the server wrote on the element and what useId gave in the browser, for a
@@ -287,7 +287,9 @@ for (const [env, via] of [["production", "engine"], ["development", "engine"], [
         expect(big.length).toBe(1);
         expect(big[0]).toMatch(/borgo: <PassShell> was handed 15\d\d\d elements built in \d+\.\d ms\. If it only draws them, wrap them in <Kept>\./);
       }
-      const heard = (said: string[]) => said.filter((line) => !line.includes("Received NaN for the") && !told.includes(line) && !big.includes(line)).map((line) => line.slice(0, 60));
+      // (undrawn-rows-nested: a client component that draws a <tr> is drawn while its nodes wait in a fragment, where
+      // React's development build is told no table is around it and says so; it stands in the table when it is shown)
+      const heard = (said: string[]) => said.filter((line) => !line.includes("Received NaN for the") && !told.includes(line) && !big.includes(line) && !(one.id === "undrawn-rows-nested" && line.includes("cannot be a child of"))).map((line) => line.slice(0, 60));
       expect(heard(borgo.said), "what the console heard").toEqual(heard(react.said));
     });
   }

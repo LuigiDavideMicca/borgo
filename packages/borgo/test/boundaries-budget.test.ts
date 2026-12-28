@@ -137,7 +137,11 @@ const MARGIN = 24;
 // checked - a comment is paired with the one that says the same kind and number under the same parent, instead of
 // with whatever closed next; what stood in a client component that is left is passed on and drawn where it
 // stands; a pair found bare in a table is not hydrated; the account cannot throw and names its cause)
-const BUDGET = { opaque: 4682 + MARGIN, elements: 6175 + MARGIN };
+// (4,816 and 6,317 after it, +134 and +142: server children nobody drew are taken only from a template that says in
+// its own tag whose they are, never from what stands after a comment; and they are what they were written as in SVG
+// and in MathML - the namespace a client component among them is made in, the wrapper the template says it has, the
+// element a template stands in inside a drawing. Reading them as HTML left every one of them unseen)
+const BUDGET = { opaque: 4816 + MARGIN, elements: 6317 + MARGIN };
 
 const dir = mkdtempSync(join(tmpdir(), "borgo-entry-budget-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));

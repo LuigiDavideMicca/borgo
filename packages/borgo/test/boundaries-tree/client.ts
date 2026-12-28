@@ -470,7 +470,7 @@ export function Hand({ name, as = "div", children }) {
 export function Shows({ children }) {
   return h("span", { className: "shows" }, children);
 }
-export const table = [Hand, Shows, Zeros, TurnInside, Bare, GateBox, LateRead, Around, Framed, FormGone, PassShell, PageFailed, Redraw, KlassPeek, LateWays, SlowPeek, FormIn, FormCard, FormBtn, Gram, GBox, Kinds, LateDump, LateDraw, Counter, Driver, StoreView, Catch, Wait, Bomb, Sus, Provider, Themed, Deferred, Hider, IdBox, ClickCard, Btn, Popper, StrictShell, Probe, Toggle, Wrap, Inject, Tab, Tabs, Pick, Peek, Twice, Deep, CloneDeep, MapDeep, Census, Again, PeekLate, GateIn, CountIn];
+export const table = [Hand, Shows, Zeros, TurnInside, Bare, GateBox, LateRead, Around, Framed, FormGone, PassShell, PageFailed, Redraw, KlassPeek, LateWays, SlowPeek, FormIn, FormCard, FormBtn, Gram, GBox, Kinds, LateDump, LateDraw, Counter, Driver, StoreView, Catch, Wait, Bomb, Sus, Provider, Themed, Deferred, Hider, IdBox, ClickCard, Btn, Popper, StrictShell, Probe, Toggle, Wrap, Inject, Tab, Tabs, Pick, Peek, Twice, Deep, CloneDeep, MapDeep, Census, Again, PeekLate, GateIn, CountIn, OwnIn, SusIn, RowGate];
 // returns its children bare: no element of its own stands around them
 export function Bare({ children }) {
   return children;
@@ -489,6 +489,22 @@ export function GateIn({ as, open = false, children }) {
 export function CountIn({ as }) {
   const [n, set] = useState(0);
   return h(as, { className: "countin", "data-n": n, onClick: (e) => (e.stopPropagation(), set(n + 1)) });
+}
+// closed at first, and the drawing is its own: nothing around it on the page says that its children are SVG's
+export function OwnIn({ ns, children }) {
+  const [o, set] = useState(false);
+  return h("section", null, h("button", { className: "draw", onClick: () => set(!o) }, "draw"), h(ns, null, o ? children : null));
+}
+// Sus, as an element of a drawing
+export function SusIn({ name, as }) {
+  const [v, set] = useState(0);
+  if (v > 0) use(gate(name));
+  return h(as, { className: "sus-" + name, "data-n": v, onClick: () => set(1) });
+}
+// a row, and what it holds is more rows of the same table
+export function RowGate({ children }) {
+  const [o, set] = useState(false);
+  return [h("tr", { key: "r", className: "rowgate", onClick: () => set(true) }, h("td", null, "open")), h(Bare, { key: "c" }, o ? children : null)];
 }
 // turns around what its one child holds, inside that child: React moves the nodes under the child's own element.
 // "swap" changes the first two only, so that the first is put BEFORE the third (the element's insertBefore);

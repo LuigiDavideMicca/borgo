@@ -26,6 +26,8 @@
 import type * as ReactTypes from "react";
 import { PageHolder, BoundaryGuardError, type boundaryLayers } from "./boundaries";
 import { OnlyIfDrawn } from "./only-if-drawn";
+// @ts-ignore javascript
+import { drawingOf, drawnAs, inside, kept } from "./ssr-string/drawing.js";
 
 const ELEMENT = Symbol.for("react.transitional.element");
 const MEMO = Symbol.for("react.memo");
@@ -202,10 +204,11 @@ export function treeIdOf(path: readonly number[]): string {
 
 type Layers = ReturnType<typeof boundaryLayers>;
 // (t: in development, the elements that were open around it where it was described - nesting.ts)
-type Slot = { k: number; node: unknown; g: boolean; r: boolean; b?: boolean; t?: string[] };
+// (d: what the described elements around it are elements of, where one says it - ssr-string/drawing.js)
+type Slot = { k: number; node: unknown; g: boolean; r: boolean; b?: boolean; t?: string[]; d?: string };
 // a Suspense a server component wrote: its number, the number of the slot that is what it holds, its fallback,
 // whether a boundary stands in it, the one around it, and the contexts' values at its place
-type Region = { n: number; k: number; fallback: unknown; has: boolean; up: Region | null; cs: unknown[] | null; vs: unknown[] };
+type Region = { n: number; k: number; fallback: unknown; has: boolean; up: Region | null; cs: unknown[] | null; vs: unknown[]; at: string };
 type Element = { $$typeof: symbol; type: unknown; key: string | null; props: Record<string, unknown>; _store?: { validated?: number } };
 
 export type ReactBoundaries = {
@@ -241,6 +244,10 @@ export function reactBoundaries(
   // the second. Outside every such child (0) it guards nothing, and that is said
   const InChild = React.createContext(0);
   const Drawn = ({ children }: { children?: unknown }) => h(InChild, { value: use(InChild) === 2 ? 2 : 1 }, children as never);
+  // What a place is one of - HTML, SVG, MathML: told by a provider around every <svg>, <math> and <foreignObject> a
+  // component of the page's stands in. (An <svg> a client component draws itself is not seen here: there the names of
+  // the children say it, or the described elements around them)
+  const In = React.createContext("html");
   const MAIN: Where = { r: [], a: [] };
   // an id React gave was not the one computed for its place: no place of this document is trusted
   let astray = false;
@@ -261,7 +268,7 @@ export function reactBoundaries(
   // server children it does not draw are rendered under, apart, at the end
   const provided = new Set<unknown>();
   // every boundary that was given server children, with them and with those contexts' values at its place
-  const given: { type: unknown; slots: Slot[]; cs: unknown[]; vs: unknown[] }[] = [];
+  const given: { type: unknown; slots: Slot[]; cs: unknown[]; vs: unknown[]; at: string }[] = [];
   const use = React.use as (context: unknown) => unknown;
   // the Suspense of the server's a place of the tree stands in, the nearest
   const Regions = React.createContext<Region | null>(null);
@@ -273,6 +280,7 @@ export function reactBoundaries(
     if (!r.cs) {
       r.cs = [...provided];
       r.vs = r.cs.map(use);
+      r.at = use(In) as string;
     }
     return h(Regions, { value: r }, children);
   }
@@ -288,9 +296,10 @@ export function reactBoundaries(
     const nest = s.t && layers.nest;
     const was = nest && nest.open();
     if (nest) nest.resume(s.t!);
+    const told = (held: unknown) => (s.d ? h(In, { value: s.d }, held) : held);
     try {
-      if (s.b) return around("s" + s.k, h(Drawn, null, h(At, { value: INSIDE }, rewrite(s.node, INSIDE, INSIDE))));
-      return h(React.Fragment, null, mark("s" + s.k + token), h(Drawn, null, h(At, { value: APART }, rewrite(s.node, APART, APART))), mark("/s" + s.k + token));
+      if (s.b) return around("s" + s.k, h(Drawn, null, told(h(At, { value: INSIDE }, rewrite(s.node, INSIDE, INSIDE)))));
+      return h(React.Fragment, null, mark("s" + s.k + token), h(Drawn, null, told(h(At, { value: APART }, rewrite(s.node, APART, APART)))), mark("/s" + s.k + token));
     } finally {
       if (nest) nest.resume(was as string[]);
     }
@@ -364,7 +373,7 @@ export function reactBoundaries(
     // (r.own: it may be given server children later, while it renders - when it looks inside a child)
     if (slots.length || r.own) {
       const cs = [...provided];
-      given.push({ type, slots, cs, vs: cs.map(use) });
+      given.push({ type, slots, cs, vs: cs.map(use), at: use(In) as string });
     }
     if (w.e) {
       // (drawn inline by the browser, where its nodes are: "i" is all the record says of its place)
@@ -508,7 +517,7 @@ export function reactBoundaries(
       // in the browser's tree too: its number before it, what it holds a slot of that tree, its fallback kept
       let region = regionOf.get(el);
       if (!region) {
-        regionOf.set(el, (region = { n: layers.place(), k: slotNumber++, fallback: el.props.fallback, has: false, up: null, cs: null, vs: [] }));
+        regionOf.set(el, (region = { n: layers.place(), k: slotNumber++, fallback: el.props.fallback, has: false, up: null, cs: null, vs: [], at: "html" }));
         regions.push(region);
         // the Suspense itself is the second of three; what it holds, the second of three again, is a slot of the
         // browser's tree, where the steps are counted anew
@@ -554,6 +563,7 @@ export function reactBoundaries(
       const fallback = props.fallback === undefined ? undefined : rewrite(props.fallback, { r: null, a: null }, w0);
       if (children === props.children && fallback === props.fallback) return node;
       next = h(type, { ...props, ...(el.key === null ? {} : { key: el.key }), children, ...(fallback === undefined ? {} : { fallback }) }) as Element;
+      if (type === "svg" || type === "math" || type === "foreignObject") next = h(In, el.key === null ? { value: inside(type, "") } : { value: inside(type, ""), key: el.key }, next) as Element;
     } else {
       const stand = standIn(type);
       if (stand === type) return node;
@@ -575,13 +585,31 @@ export function reactBoundaries(
     // rendered apart and whole; rendering one may give more of either
     const undrawn = async (): Promise<string> => {
       let html = "";
-      const apart = async (node: unknown, cs: unknown[], vs: unknown[], prefix: string) => {
+      // (`at`: what they are elements of where their names do not say it. The document's end, where they are written,
+      // is HTML: elements of SVG's or MathML's are rendered in the one <svg> or <math> that makes them so - which
+      // React then knows too - and the template says so, ssr-string/drawing.js. Where only a component stands there
+      // and what it drew says otherwise, the wrapper is put or taken away after)
+      const apart = async (node: unknown, cs: unknown[], vs: unknown[], prefix: string, at: string, says: string) => {
         const part = swap();
-        return part.push(await render(cs.reduce((inside, context, at) => h(context, { value: vs[at] }, inside), h(InChild, { value: 2 }, rewrite(node, APART, APART))), prefix)) + part.end();
+        const named = drawingOf(node, at);
+        const guess = named || at;
+        const drawn = h(In, { value: guess }, h(InChild, { value: 2 }, rewrite(node, APART, APART)));
+        let text = part.push(await render(cs.reduce((inside, context, i) => h(context, { value: vs[i] }, inside), guess === "html" ? drawn : h(guess, null, drawn)), prefix)) + part.end();
+        let before = "";
+        if (guess !== "html") {
+          // (what React writes before what it renders - the preload of an image - stays outside)
+          const from = text.indexOf(`<${guess}>`);
+          before = text.slice(0, from);
+          text = text.slice(from + guess.length + 2, -guess.length - 3);
+        }
+        // (a fallback that draws nothing is none; children that draw nothing are said all the same)
+        if (!text && says[1] === "f") return "";
+        const [open, close] = kept(says, "html", named || drawnAs(text, at) || at);
+        return before + open + text + close;
       };
       for (let i = 0, j = 0; i < given.length || j < regions.length; ) {
         for (; i < given.length; i++) {
-          const { type, slots, cs, vs } = given[i]!;
+          const { type, slots, cs, vs, at } = given[i]!;
           let sent = false;
           for (const s of slots) {
             if (s.r) continue;
@@ -589,15 +617,14 @@ export function reactBoundaries(
             // sent only where it is drawn (<OnlyIfDrawn>): not rendered at all
             if (s.g) continue;
             sent = true;
-            html += `<!--~l${s.k}${token}--><template data-b=~l${s.k}${token}>${await apart(s.node, cs, vs, `u${s.k}`)}</template>`;
+            html += await apart(s.node, cs, vs, `u${s.k}`, s.d || at, `~l${s.k}${token}`);
           }
           if (sent) layers.undrawn(type);
         }
         for (; j < regions.length; j++) {
           const region = regions[j]!;
           if (!region.has || region.fallback == null || !held.has(region.k)) continue;
-          const fallback = await apart(region.fallback, region.cs ?? [], region.vs, `f${region.n}`);
-          if (fallback) html += `<!--~f${region.n}${token}--><template data-b=~f${region.n}${token}>${fallback}</template>`;
+          html += await apart(region.fallback, region.cs ?? [], region.vs, `f${region.n}`, region.at, `~f${region.n}${token}`);
         }
       }
       return html;

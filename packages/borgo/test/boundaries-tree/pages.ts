@@ -6,7 +6,7 @@ import { Component, Fragment, Suspense, StrictMode, createElement as h, useId } 
 import { Kept } from "../../src/kept";
 import { grammar } from "./grammar";
 import { OnlyIfDrawn as GUARD } from "../../src/only-if-drawn";
-import { GateIn, CountIn, Hand, Shows, Zeros, TurnInside, Bare, GateBox, FormGone, PassShell, PageFailed, Redraw, KlassPeek, LateWays, SlowPeek, FormBtn, FormCard, FormIn, Kinds, LateDump, LateRead, Around, Framed, LateDraw, Theme, Again, PeekLate, Census, CloneDeep, Deep, MapDeep, Inject, Peek, Pick, Tab, Tabs, Twice, Wrap, Toggle, Btn, Bomb, Catch, ClickCard, Counter, Deferred, Driver, Hider, IdBox, Popper, Probe, Provider, StoreView, StrictShell, Sus, T, Themed, Wait, effects, ids, release, snap } from "./client";
+import { GateIn, CountIn, OwnIn, SusIn, RowGate, Hand, Shows, Zeros, TurnInside, Bare, GateBox, FormGone, PassShell, PageFailed, Redraw, KlassPeek, LateWays, SlowPeek, FormBtn, FormCard, FormIn, Kinds, LateDump, LateRead, Around, Framed, LateDraw, Theme, Again, PeekLate, Census, CloneDeep, Deep, MapDeep, Inject, Peek, Pick, Tab, Tabs, Twice, Wrap, Toggle, Btn, Bomb, Catch, ClickCard, Counter, Deferred, Driver, Hider, IdBox, Popper, Probe, Provider, StoreView, StrictShell, Sus, T, Themed, Wait, effects, ids, release, snap } from "./client";
 
 const two = (kind, slow) => () => h("main", null, h("p", null, h(Counter, { name: "A" })), h("p", null, h(Counter, { name: "B", slow })), h(Driver, { kind, targets: ["A", "B"] }));
 
@@ -1639,3 +1639,110 @@ for (const [ns, group, leaf] of [["svg", "g", "circle"], ["math", "mrow", "mi"]]
       log("counted: " + [...document.querySelectorAll(".countin")].map((e) => e.getAttribute("data-n")).join(" "));
     },
   });
+
+// ...WHATEVER DRAWS THE SVG, AND WHATEVER STANDS THERE. The template is parsed as HTML, so the server says in its tag
+// that what it holds is a drawing's (ssr-string/drawing.js): read here where the client component draws the <svg>
+// itself, where only a component stands (one that calls a hook is the renderer's to render), where the first name is one
+// HTML has too, where what is described holds a slot, where children nobody drew stand in others, where HTML
+// stands in a drawing, and for the fallback of a Suspense
+const Hooked = ({ children }) => (useId(), children);
+// (on borgo's side a component that waits; plain React is given what it draws)
+const Came = async ({ children }) => (await new Promise((r) => setTimeout(r, 5)), children);
+const DRAWN = {
+  svg: {
+    bare: () => h("circle", { className: "bare" }),
+    counter: () => h(CountIn, { as: "circle" }),
+    grouped: () => h("g", { className: "waited" }, h("circle", { className: "still" }), h(CountIn, { as: "circle" })),
+    hooked: () => h(Hooked, null, h("circle", { className: "still" }), h(CountIn, { as: "circle" })),
+    described: () => h("g", { className: "waited" }, h(Hooked, null, h("a", { className: "shared" }, h("circle", { className: "still" })))),
+    shared: () => h("a", { className: "shared" }, h("circle", { className: "still" }), h(CountIn, { as: "circle" })),
+    titled: () => [h("title", { key: "t", className: "shared" }, "a title"), h("circle", { key: "c", className: "still" })],
+    waits: () => h(Bare, null, h("circle", { className: "still" }), h(GateIn, { as: "g" }, h(CountIn, { as: "circle" }))),
+    nested: () => h(Hooked, null, h(GateIn, { as: "g" }, h("g", { className: "waited" }, h(CountIn, { as: "circle" })))),
+    "nested-shared": () => h(Hooked, null, h(GateIn, { as: "g" }, h("a", { className: "shared" }, h(CountIn, { as: "circle" })))),
+    foreign: () => h("g", { className: "waited" }, h("foreignObject", null, h("div", { className: "html" }, h(CountIn, { as: "b" })))),
+    "nested-foreign": () => h(GateIn, { as: "foreignObject" }, h("div", { className: "html" }, h(CountIn, { as: "b" }))),
+  },
+  math: {
+    bare: () => h("mi", { className: "bare" }),
+    counter: () => h(CountIn, { as: "mi" }),
+    hooked: () => h(Hooked, null, h("mi", { className: "still" }), h(CountIn, { as: "mi" })),
+    waits: () => h(Bare, null, h("mi", { className: "still" }), h(CountIn, { as: "mi" })),
+    nested: () => h(Hooked, null, h(GateIn, { as: "mrow" }, h("mrow", { className: "waited" }, h(CountIn, { as: "mi" })))),
+  },
+};
+const shapeOf = (all) => [...document.querySelectorAll(all)].map((e) => (e.namespaceURI.includes("xhtml") ? "HTML:" : "") + e.localName + "." + e.getAttribute("class")).join(" ");
+for (const ns of ["svg", "math"]) for (const [name, children] of Object.entries(DRAWN[ns])) for (const own of [true, false]) {
+  const page = (given) => h("main", null, own ? h(OwnIn, { ns }, given) : h(ns, { className: "around" }, h(GateIn, { as: ns === "svg" ? "g" : "mrow" }, given), h(ns === "svg" ? "rect" : "mn", { className: "after" })), h(ClickCard, { name: "later" }));
+  const waited = () => (ns === "svg" ? h(Came, null, h("circle", { className: "still" }), h(GateIn, { as: "g" }, h(Came, null, h(CountIn, { as: "circle" })))) : h(Came, null, h("mi", { className: "still" }), h(CountIn, { as: "mi" })));
+  scenarios.push({
+    id: `undrawn-${own ? "own" : "in"}-${ns}-${name}`,
+    title: `server children a client component did not draw (${name}), for ${own ? "an <" + ns + "> it draws itself" : "the <" + ns + "> it stands in"}: they are the drawing's once shown, and what they hold is alive`,
+    Page: () => page(children()),
+    ...(name === "waits" ? { Server: () => page(waited()) } : {}),
+    async run({ click, log, settle }) {
+      const press = async (el) => (el?.dispatchEvent(new MouseEvent("click", { bubbles: true })), await settle());
+      await click(".card-later");
+      log("closed: " + shapeOf("main " + ns + ", main " + ns + " *"));
+      await press(document.querySelector(own ? ".draw" : ".gatein"));
+      log("shown: " + shapeOf("main " + ns + ", main " + ns + " *"));
+      if (name.startsWith("nested") || (name === "waits" && ns === "svg")) {
+        await press([...document.querySelectorAll(".gatein")].pop());
+        log("inner shown: " + shapeOf("main " + ns + ", main " + ns + " *"));
+      }
+      await press(document.querySelector(".countin"));
+      log("counted: " + [...document.querySelectorAll(".countin")].map((e) => e.getAttribute("data-n")).join(" "));
+    },
+  });
+}
+// HTML that waits in a drawing, for a <foreignObject> the client component draws: bare in the <svg>, a <div> ends it
+for (const hooked of [false, true])
+  scenarios.push({
+    id: "undrawn-html-in-svg" + (hooked ? "-hooked" : ""),
+    title: "HTML a client component did not draw, for the <foreignObject> it draws in the page's <svg>: it waits as HTML, and the <svg> is whole",
+    Page: () => h("main", null, h("svg", null, h(GateIn, { as: "foreignObject" }, hooked ? h(Hooked, null, h("div", { className: "html" }, h(CountIn, { as: "b" }))) : h("div", { className: "html" }, h(CountIn, { as: "b" }), "text")), h("circle", { className: "after" })), h(ClickCard, { name: "later" })),
+    async run({ click, log, settle }) {
+      await click(".card-later");
+      log("closed: " + shapeOf("main *"));
+      document.querySelector(".gatein").dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      await settle();
+      log("shown: " + shapeOf("main *"));
+      await click(".countin");
+      log("counted: " + document.querySelector(".countin").getAttribute("data-n"));
+    },
+  });
+// the fallback of a Suspense a server component wrote in a drawing, shown when a client component under it waits
+for (const [ns, group, leaf] of [["svg", "g", "circle"], ["math", "mrow", "mi"]]) for (const hooked of [false, true])
+  scenarios.push({
+    id: `fallback-in-${ns}${hooked ? "-hooked" : ""}`,
+    title: `the fallback of a server Suspense in <${ns}>${hooked ? ", drawn by a component" : ""}: an element of the drawing when it is shown`,
+    Page: () => h("main", null, h(ns, null, h(Suspense, { fallback: hooked ? h(Hooked, null, h(leaf, { className: "fb" })) : h(leaf, { className: "fb" }) }, h(group, { className: "held" }, h(SusIn, { name: "s", as: leaf }))), h(leaf, { className: "after" })), h(ClickCard, { name: "later" })),
+    async run({ click, log, settle }) {
+      await click(".card-later");
+      const seen = () => shapeOf("main " + ns + " *") + " / hidden: " + [...document.querySelectorAll("main " + ns + " *")].filter((e) => e.closest('[style*="none"]')).map((e) => e.getAttribute("class")).join(" ");
+      log("before: " + seen());
+      document.querySelector(".sus-s").dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      await settle();
+      log("waiting: " + seen());
+      release("s");
+      // (React holds a fallback it has shown for 300 ms before it shows the content again)
+      await settle(450);
+      log("came: " + seen());
+    },
+  });
+// children nobody drew in children nobody drew, where the tag before the template is a table's row: nothing but a
+// <template> may stand there
+scenarios.push({
+  id: "undrawn-rows-nested",
+  title: "rows nobody drew, in rows nobody drew, drawn by a component that calls a hook: the template between rows stays between them",
+  Page: () => h("main", null, h("table", null, h("tbody", null, h(RowGate, null, h(Hooked, null, h(RowGate, null, h("tr", { className: "last" }, h("td", null, h(CountIn, { as: "b" })))))))), h(ClickCard, { name: "later" })),
+  async run({ click, log }) {
+    await click(".card-later");
+    await click(".rowgate");
+    log("shown: " + shapeOf("main table *:not(template)"));
+    await click(".rowgate + .rowgate, .rowgate + template + .rowgate");
+    log("inner shown: " + shapeOf("main table *:not(template)"));
+    await click(".countin");
+    log("counted: " + document.querySelector(".countin")?.getAttribute("data-n"));
+  },
+});

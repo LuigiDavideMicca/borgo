@@ -59,7 +59,8 @@ Where each binding of the browser's half stands under the rule:
 | --- | --- | --- |
 | a client component to its record | the number in its opening comment, `self.__b[n]`, an own entry of a list | token on both comments; the closing comment says the same kind and number and stands under the same parent |
 | a server child (slot) to its place in a record | the number in its opening comment; the record names the same number | the same pair check; a slot that is parted leaves the client component it is a child of |
-| a slot the server did not see drawn, a Suspense's fallback | the number in the comment directly before its `<template>` | token; the next node is a `<template>` element (the one place that is "the node after": checked for its kind only — a template of the app's own standing there would be shown as that child, markup the page already shows, and no marker in it has the token) |
+| a slot the server did not see drawn, a Suspense's fallback | the template's own tag: `<template data-b=~l<k>.<token>>`, `~f<n>` for a fallback | the kind, the number and the token of its tag are, whole, those of the comment before it. To stand after the comment proves nothing: a template that says anything else, or nothing, is not taken, and it is said |
+| whether what a template holds is an element of SVG's or MathML's | the same tag: `data-b=~l<k>.<token>+` | the server wrote it, by the names of the page's own elements; the browser never works it out from the content |
 | a Suspense or StrictMode of the server, the page's holder | the number in its opening comment | the pair check (a holder that lost its closer still draws what stands in it, and removes nothing) |
 | where a client component is drawn in React's tree (`useId`) | borgo's renderer: its own number; react-dom/server: the path in its record | — (no node is chosen by it) |
 | which holder draws a client component (the slot, StrictMode or page it stands in: React context) | the innermost pair of comments it stands between | that pair is whole; where it is not, what stood in it is passed to the holder around it and drawn all the same, never dropped |
@@ -78,6 +79,36 @@ the table without its code. So a pair directly in `table`, `tbody`,
 `thead`, `tfoot` or `tr` with no element and no text between is drawn only
 where the server says it wrote none (the closing comment's kind is `e`);
 otherwise it is left, and said.
+
+**What waits apart.** Children a client component did not draw (`~l`) and
+the fallback of a Suspense (`~f`) stand in a `<template>`, and the template
+says in its own tag whose it is: kind, number, token. That tag is what binds
+it, not that it stands after the comment; one that says another number,
+another token or nothing is left, said once, and the rest of the page is
+alive. Its content is not in the page until a client component shows it: no
+script in it runs, no image in it loads.
+
+In SVG and in MathML a parser makes no HTML template, but an element of the
+drawing whose content stands in the page, and where a `<div>` ends the
+drawing. So there the template is written in the one element a parser reads
+HTML in, `<desc>` or `<mtext>`, which the runtime takes away with it. And a
+template is always read as HTML, so elements of SVG's or MathML's are
+written in one `<svg>` or `<math>` inside it; a `+` after the token says
+so, and the runtime takes that one wrapper off. Which it is, the server
+decides (`drawing.js`), from the names of elements: those the page's
+components wrote; where only components stand there, the first element they
+drew, at the top; or else the elements described around the children, or the
+place of the client component. Never a text, an attribute or anything
+inside raw HTML, so no visitor's data decides it. A name both languages have
+(`a`, `title`, `style`, `script`) decides nothing. **What is not known:** a
+client component that draws the `<svg>` itself and is handed only such names,
+or a component that draws nothing on the server, is taken for HTML's where
+nothing else says otherwise: shown, those elements are not seen. That is a
+fault of drawing, not of binding.
+
+Tests: `undrawn-*`, `reshown-*` and `fallback-in-*` of the comparison pages,
+both renderers; `test/boundaries-dom.test.ts` ("a template that says another
+number, another token or nothing is not taken…").
 
 Tests: the comparison pages `bindx-*` (a visitor's HTML holding a link, a
 button, a form, a list item, a paragraph, table parts, a select, an option,
@@ -105,6 +136,7 @@ are often in the row already. The rule is not traded for those bytes.
 | `engine.js` | the renderer: elements in, HTML string (or shell + stream) out | render process, per request |
 | `index.ts` | the boot check, the per-route fallback, the transform's loader and cache | render process |
 | `transform.js` | the static-segment transform: app `.tsx`/`.jsx` source in, module source out | render process at boot, `borgo build` |
+| `drawing.js` | what children written apart are elements of (HTML, SVG, MathML), and what their `<template>` says | render process, per request |
 | `static-runtime.js` | what a transformed module calls | render process, per request |
 | `instructions.generated.js` | React's two streaming scripts, extracted from the installed `react-dom` | written by `scripts/extract-ssr-instructions.ts` |
 | `pinned.js`, `switches.ts` | the React versions it is on for; the environment switches | boot |
@@ -989,8 +1021,9 @@ in it is a string wherever it sits.
 
 **Server children are out of band.** An element among the props is not
 written as data. The engine renders it where the client component draws it,
-between `<!--~s<k>.<token>-->` and `<!--~/-->` (or, undrawn, in a
-`<template>` after `<!--~l<k>.<token>-->`), and the record lists
+between `<!--~s<k>.<token>-->` and `<!--~/s<k>.<token>-->` (or, undrawn, in
+a `<template data-b=~l<k>.<token>>` after `<!--~l<k>.<token>-->`), and the
+record lists
 `[k, ...path]`. Nothing *inside* the
 props says "this is a slot": there is no reserved string, so no string from
 a request can become one, and an object shaped like a React element that
@@ -1007,7 +1040,9 @@ it in three places: the documentation's section of that name, a line of
 `borgo dev` once per component and page (`BORGO_E4153`; `layers.undrawn`,
 counted in `BORGO_SSR_STATS` as `undrawn`), and `<OnlyIfDrawn>`: a slot
 whose element was wrapped in it is rendered only where the client component
-draws it, and otherwise *not rendered at all* - its components do not run
+draws it, and otherwise *not rendered at all* - also under a server component
+that waits and is taken up again later (it was sent then, until 28 December:
+the task did not keep that it stood among undrawn children) - its components do not run
 (`renderUndrawn` skips `sl.g`). The wrapper is recognised by identity in
 `crossProps`, never by a prop or a string; drawn by a server component,
 where it would guard nothing, it throws `BORGO_E4152`. What to attack: a

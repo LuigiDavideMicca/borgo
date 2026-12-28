@@ -23,8 +23,9 @@ const scenario = scenarios.find((s) => s.id === w.__PAGE)!;
 const settle = (ms = 60) => new Promise((r) => setTimeout(r, ms));
 
 if (scenario.prepare) scenario.prepare();
-// (nor what waits in a <template> of SVG's or MathML's: there it stands in the document, and is not the page's yet)
-const waits = (el: Element | null) => el?.closest("template") && el.closest("template")!.namespaceURI !== document.body.namespaceURI;
+// (nor the element a template stands in, in SVG and in MathML - ssr-string/drawing.js, kept - which goes before React
+// comes: with what waits in it, it is not the page's)
+const waits = (el: Element | null) => !!el?.closest("desc, mtext")?.querySelector("template[data-b]");
 const before = [...document.body.querySelectorAll("*")].filter((el) => el.tagName !== "SCRIPT" && !waits(el));
 // ...and every text with them (bindx-*: no content missing)
 const nodesBefore: Node[] = [...before];
