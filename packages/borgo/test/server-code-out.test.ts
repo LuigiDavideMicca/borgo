@@ -91,3 +91,42 @@ test("what the page itself uses, and what reads like a use, is not said", () => 
   expect(left('const a = make(); export default () => null;')).toEqual([]);
   expect(left('const a = "x"; export const loader = () => a; export default () => null;')).toEqual([]);
 });
+
+// docs/mutations.md says that no tag is told to the browser: asked of every file the build serves
+test("what a page says to the cache is in no file of the browser, however it is written; and a page that reads its own has it", async () => {
+  write("lib/tag.ts", 'export const TAG = "TAG_IMPORTED";\n');
+  write("islands/Counter.tsx", "export default function Counter() { return <b>isle</b>; }\n");
+  write("pages/_layout.tsx", 'export const tags = ["TAG_LAYOUT"];\nexport default ({ children }: { children: unknown }) => <div>{children as never}</div>;\n');
+  write(
+    "pages/top.tsx",
+    'import { TAG } from "../lib/tag";\nexport const revalidate = 86399, tags = ["TAG_PLAIN", TAG];\nexport const languages = ["x-lang"];\nexport const cacheQuery = ["QUERY_NAME"];\nexport const messages = ["MESSAGES_NAME"];\n' +
+      "// a prop of the same name is the page's own\nexport default ({ tags }: { tags?: string[] }) => <p>top {tags?.length}</p>;\n",
+  );
+  write("pages/named.tsx", 'const own = ["TAG_NAMED"];\nexport { own as tags };\nexport default () => <p>named</p>;\n');
+  write("pages/isle.tsx", 'import { Island } from "borgo-framework";\nexport const hydrate = false;\nexport const tags = ["TAG_ISLE"];\nexport default () => <Island name="Counter" props={{}} />;\n');
+  // a tags of the app's own, which the page renders: as it was before
+  write("pages/blog.tsx", 'export const tags = ["SHOWN_BY_THE_PAGE"];\nexport default () => <p>{tags.join()}</p>;\n');
+  // a form the build cannot take out: it passed before 2.0, and is said and not refused
+  write("pages/loose.tsx", 'const made = () => ({ tags: ["x"] });\nexport const { tags } = made();\nexport default () => <p>loose</p>;\n');
+  said.length = 0;
+  await build();
+  const js = shipped();
+  for (const name of ["TAG_", "86399", "x-lang", "QUERY_NAME", "MESSAGES_NAME"]) expect([name, js.includes(name)]).toEqual([name, false]);
+  expect(js).toContain("SHOWN_BY_THE_PAGE");
+  expect(said.filter((line) => line.includes("pages/loose.tsx") && line.includes("tags"))).toHaveLength(1);
+  for (const page of ["_layout", "named", "isle", "blog", "loose"]) rmSync(join(dir, `pages/${page}.tsx`));
+}, 60_000);
+
+// what of the runtime an app with borgo-framework/mutation needs is in its bundle, and in no other: the bundle itself is asked
+test("the graph of the bundle says whether the app imports borgo-framework/mutation, not only a look at its files", async () => {
+  const has = () => shipped().includes("could not be read again after a mutation");
+  write("pages/top.tsx", "// borgo-framework/mutation is named here and not imported\nexport default () => <p>top</p>;\n");
+  await build();
+  expect(has()).toBe(false);
+  // through a file the look leaves out
+  write("tests/hook.ts", 'export { useMutation } from "borgo-framework/mutation";\n');
+  write("pages/top.tsx", 'import { useMutation } from "../tests/hook";\nexport default () => <button onClick={() => useMutation("POST /api/x" as never)}>top</button>;\n');
+  await build();
+  expect(has()).toBe(true);
+  write("pages/top.tsx", "export default () => <p>top</p>;\n");
+}, 60_000);
