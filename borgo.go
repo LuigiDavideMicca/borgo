@@ -26,6 +26,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -276,7 +277,8 @@ func Middleware(h http.Handler) http.Handler {
 // 500 too; once bytes are committed the panic is only logged.
 func recoverMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		rw := &recoverWriter{ResponseWriter: w, req: r}
+		r, asked := watchPermissions(r)
+		rw := &recoverWriter{ResponseWriter: w, req: r, asked: asked}
 		// watched for one question: was it read before the connection is taken
 		if hasBody(r) {
 			rw.body = r.Body
@@ -384,6 +386,9 @@ type recoverWriter struct {
 	// the request's body when it has one, and whether it was read to its end
 	body      io.ReadCloser
 	bodyEnded bool
+	// set once the app's permission check was asked for this request; nil in
+	// an app that has none (permissions.go)
+	asked *atomic.Bool
 }
 
 // commit runs the Set-Cookie/Cache-Control guard as the headers reach the
@@ -394,6 +399,9 @@ type recoverWriter struct {
 func (w *recoverWriter) commit() {
 	if w.wrote {
 		return
+	}
+	if w.asked != nil && w.asked.Load() {
+		keepPrivate(w.Header())
 	}
 	privateIfCookies(w.Header())
 }
@@ -1560,7 +1568,7 @@ func apiOnlyHandler(security *securityConfig, maxBody int64, app *appMiddleware,
 func internalHandler(key string, app *appMiddleware, api http.Handler, pokes http.Handler) http.Handler {
 	// the dev channel's pokes are borgo's own, like the exports: behind the
 	// key, ahead of the app's middleware, and nothing in production
-	inner := withDevPokes(pokes, withSessionOnce(withExports(withholdFromCrossSite(withAppMiddleware(app, api)))))
+	inner := withDevPokes(pokes, withSessionOnce(withPermissions(withExports(withholdFromCrossSite(withAppMiddleware(app, api))))))
 	// behind the key the caller is the render service, on this machine: the
 	// id it passes on is the one the front gave the page's request
 	// and the trace it passes on is the page request's, with the hop to it as

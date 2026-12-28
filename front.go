@@ -1130,6 +1130,15 @@ func newFrontHandler(api http.Handler, opts frontOptions, renderer *url.URL, key
 		ModifyResponse: func(res *http.Response) error {
 			res.Header.Del(internalKeyHeader)
 			res.Header.Del(sessionHeader)
+			// a page that asked for a permission: said to the page cache,
+			// which reads its own renders, and held to here for this one
+			if _, asked := res.Header[privateRenderHeader]; asked {
+				delete(res.Header, privateRenderHeader)
+				keepPrivate(res.Header)
+				if res.Request != nil {
+					markAsked(res.Request.Context())
+				}
+			}
 			res.Header.Del(localsHeader)
 			res.Header.Del(countryHeader)
 			res.Header.Del(languageHeader)

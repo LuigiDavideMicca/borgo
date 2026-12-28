@@ -93,6 +93,7 @@ export const ERRORS: Record<string, ErrorEntry> = {
   BORGO_E4154: { where: "render", meaning: "A page with \"use client\" boundaries was rendered by react-dom/server: its boundaries are rendered anew in the browser, not hydrated." },
   BORGO_E4155: { where: "build", meaning: "A component is a client component of a server page only through a client module that exports it again, and a server module imports it directly too." },
   BORGO_E4156: { where: "build", meaning: "A client component of a server page imports <Island>, which a client component renders directly instead." },
+  BORGO_E4157: { where: "build", meaning: "Code for the browser imports borgo-framework/permissions, which asks on the server." },
   // 42xx: borgo's page renderer stepping aside for react-dom/server: a line of the log, never a failed page
   BORGO_E4201: { where: "boot", meaning: "The page renderer is off for this process: every page renders with react-dom/server." },
   BORGO_E4202: { where: "render", meaning: "A page was handed back to react-dom/server: it uses something the page renderer does not take." },
@@ -141,6 +142,9 @@ export const ERRORS: Record<string, ErrorEntry> = {
   BORGO_E7007: { where: "codegen", meaning: "The store= of a //borgo:route directive does not name a borgo.LimitStore of the package." },
   BORGO_E7008: { where: "codegen", meaning: "A cross-site route is not a POST." },
   BORGO_E7009: { where: "codegen", meaning: "A cross-site route needs a session, which it is never lent." },
+  BORGO_E7010: { where: "codegen", meaning: "The permit= or on= of a //borgo:route directive does not name an action, or what it is on." },
+  BORGO_E7011: { where: "codegen", meaning: "The function an app decides permissions with is missing, written twice, or of another shape." },
+  BORGO_E7012: { where: "codegen", meaning: "An action is not declared as a package-level variable with a name of its own." },
   // 8xxx: a borgo deploy push that was refused, or did not go through
   BORGO_E8001: { where: "cli", meaning: "`borgo deploy push` was run in a folder that is not in a git repository, or has no commit." },
   BORGO_E8002: { where: "cli", meaning: "`borgo deploy push` was run on a tree with uncommitted changes." },

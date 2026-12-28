@@ -14,6 +14,7 @@ package borgotest
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -107,4 +108,60 @@ func (a *Answer) Cookie(name string) *http.Cookie {
 		}
 	}
 	return nil
+}
+
+// Allowed asserts that the app's decision lets whoever session describes do
+// action, to the resource of that id for an action on one thing. A nil
+// session is a visitor who is not signed in. It asks what every door of the
+// app asks - a route's permit=, a page's guard, can() in a loader - so one
+// table of these is the test of who may do what:
+//
+//	func TestWhoMayDelete(t *testing.T) {
+//		borgotest.Allowed(t, Me{UserID: 1, Admin: true}, DeleteTask, "7")
+//		borgotest.Denied(t, Me{UserID: 2}, DeleteTask, "7")
+//		borgotest.Denied(t, nil, DeleteTask, "7")
+//	}
+//
+// The decision is the one borgogen mounted: the test is in the api package,
+// or imports it.
+func Allowed(t testing.TB, session any, action borgo.Action, resource ...string) {
+	t.Helper()
+	allowed, err := decide(session, action, resource)
+	if err != nil {
+		t.Errorf("%s could not be decided for %s: %v", asked(action, resource), whoIs(session), err)
+	} else if !allowed {
+		t.Errorf("%s may not %s, and should", whoIs(session), asked(action, resource))
+	}
+}
+
+// Denied asserts the opposite, and that it was decided: a decision that
+// failed with an error denies too, and fails the test, or a database that is
+// down would pass every one of these.
+func Denied(t testing.TB, session any, action borgo.Action, resource ...string) {
+	t.Helper()
+	allowed, err := decide(session, action, resource)
+	if err != nil {
+		t.Errorf("%s was denied to %s by an error, not by a decision: %v", asked(action, resource), whoIs(session), err)
+	} else if allowed {
+		t.Errorf("%s may %s, and should not", whoIs(session), asked(action, resource))
+	}
+}
+
+func decide(session any, action borgo.Action, resource []string) (bool, error) {
+	r := httptest.NewRequest(http.MethodGet, "/", nil)
+	if session != nil {
+		r = As(r, session)
+	}
+	return borgo.Decide(r, action, resource...)
+}
+
+func whoIs(session any) string {
+	if session == nil {
+		return "a visitor who is not signed in"
+	}
+	return fmt.Sprintf("%+v", session)
+}
+
+func asked(action borgo.Action, resource []string) string {
+	return strings.Join(append([]string{action.Name()}, resource...), " ")
 }
