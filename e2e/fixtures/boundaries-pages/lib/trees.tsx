@@ -43,7 +43,7 @@ export const trees = {
         </p>
         <Stamp />
       </Wrap>
-      <section className="deep">{nested(110, <Deepest data={deepData(120)} />)}</section>
+      <section className="deep">{nested(98, <Deepest data={deepData(120)} />)}</section>
       <Counter name="L" />
     </main>
   ),

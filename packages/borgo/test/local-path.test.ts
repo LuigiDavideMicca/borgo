@@ -271,7 +271,10 @@ describe("the guard is wired into the render path", () => {
     // that carries a needle (document-whole.test.ts holds that they agree)
     // whichever renderer wrote the stream (renderPageStream: react-dom/server,
     // or borgo's own in front of it), it leaves through pageStream
-    expect(wired).toContain("pageStream(await (route.module.hydrate === false ? renderPageStream : renderHydratedStream)(element, init, route.file), pathNeedles");
+    expect(wired).toContain("return pageStream((await renderPageStream(element, init, route.file)) as never, pathNeedles, rendered(route.file));");
+    expect(wired).toContain("return pageStream(await renderHydratedStream(element, init, route.file), pathNeedles, rendered(route.file));");
+    // (and nothing that writes a stream is called anywhere else on the way)
+    expect(wired.split("await renderPageStream(").length + wired.split("await renderHydratedStream(").length - 2).toBe(2);
     // react-dom/server is called directly in one place only, for a page with "use client" boundaries: the document,
     // straight into pageStream, and the parts of it rendered apart, which are text of that document's body
     const direct = wired.split("renderToReadableStream(").length - 1;
