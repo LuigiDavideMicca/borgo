@@ -116,3 +116,84 @@ func TestAFloodOfPagesDoesNotHoldTheProxysQuestion(t *testing.T) {
 		t.Error("the pages' slow lane was not full: nothing was proved")
 	}
 }
+
+// A flood asks for a customer's new name first. The question is in the
+// flood's slow lane, and may be pushed out of it; a visitor from another
+// address does not wait there with it.
+func TestAVisitorDoesNotWaitInTheLaneOfAFlood(t *testing.T) {
+	s := withShops(t)
+	s.set("new.example", "new")
+	s.set("later.example", "later")
+	look := tenants.Load()
+	l := &look.lanes
+	spend := func() {
+		for range tenantMissesPerPeer {
+			l.misses.failed("flood")
+		}
+	}
+	waits := func(lane *tenantLane, n int) {
+		eventually(t, func() bool { lane.mu.Lock(); defer lane.mu.Unlock(); return len(lane.waiting) == n })
+	}
+	ask := func(host, client string) chan error {
+		out := make(chan error, 1)
+		go func() { out <- resolveWithin(t, host, client, 5*time.Second) }()
+		return out
+	}
+	answered := func(what string, out chan error) {
+		t.Helper()
+		select {
+		case err := <-out:
+			if err != nil {
+				t.Errorf("%s: %v", what, err)
+			}
+		case <-time.After(2 * time.Second):
+			t.Errorf("%s: still waiting", what)
+		}
+	}
+	for range tenantLooksSlow {
+		if !l.slow.take(time.Second) {
+			t.Fatal("no place")
+		}
+	}
+	// the flood is within its budget when it asks for this one, and is not
+	// when its turn comes: the visitor has joined by then
+	for range tenantLooksAtOnce {
+		if !l.fresh.take(time.Second) {
+			t.Fatal("no place")
+		}
+	}
+	first := ask("later.example", "flood")
+	waits(l.fresh, 1)
+	joined := ask("later.example", "one")
+	time.Sleep(50 * time.Millisecond)
+	spend()
+	for range tenantLooksAtOnce {
+		l.fresh.give()
+	}
+	answered("a visitor who joined before the flood was slow", joined)
+
+	flood := ask("new.example", "flood")
+	waits(l.slow, 2)
+	calls := s.calls.Load()
+	var all []chan error
+	for range 20 {
+		all = append(all, ask("new.example", "one"))
+	}
+	for _, out := range all {
+		answered("a visitor who asks for what the flood asked for", out)
+	}
+	if n := s.calls.Load() - calls; n != 1 {
+		t.Errorf("the app was asked %d times for 20 visitors, want once", n)
+	}
+	select {
+	case err := <-flood:
+		t.Errorf("the flood was answered out of its lane: %v", err)
+	default:
+	}
+	// its turn comes, and it is answered as well
+	for range tenantLooksSlow {
+		l.slow.give()
+	}
+	answered("the flood, in its turn", flood)
+	answered("the flood's first, in its turn", first)
+}

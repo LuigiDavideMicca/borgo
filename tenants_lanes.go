@@ -131,25 +131,29 @@ func newTenantLanes() tenantLanes {
 	}
 }
 
-// enter waits for a turn to ask about a name; nil when there was none
-func (l *tenantLanes) enter(known bool, client string) *tenantLane {
+// over is whether a client has asked for too many names nobody has
+func (l *tenantLanes) over(client string) bool { return client != "" && l.misses.wait(client) > 0 }
+
+// enter waits for a turn to ask about a name; nil when there was none. slowed
+// is closed when the turn is one of the slow lane
+func (l *tenantLanes) enter(known bool, client string, slowed chan struct{}) *tenantLane {
 	if known {
 		if l.known.take(tenantPlaceWait) {
 			return l.known
 		}
 		return nil
 	}
-	over := func() bool { return client != "" && l.misses.wait(client) > 0 }
-	if !over() {
+	if !l.over(client) {
 		if !l.fresh.take(tenantPlaceWait) {
 			return nil
 		}
-		if !over() {
+		if !l.over(client) {
 			return l.fresh
 		}
 		// its budget went while it waited
 		l.fresh.give()
 	}
+	close(slowed)
 	slow := l.slow
 	if client == tenantAskClient {
 		slow = l.slowAsk
