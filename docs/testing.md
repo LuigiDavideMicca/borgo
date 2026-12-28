@@ -41,6 +41,7 @@ func TestCreateAnswersWhatWasMade(t *testing.T) {
 | `Do(t, handler, r)` | Runs the handler inside the chain `borgo.Serve` puts around every route, so a panic answers 500 and the cookie-and-cache guard runs, and returns what was written. |
 | `.Status(t, want)` | Fails the test when the status is another, and prints the body, which is usually where the reason is. |
 | `.JSON(t, &v)` | Decodes the body into `v`. |
+| `Allowed(t, session, action, id)`, `Denied(…)` | Since 2.0: asks the app's [permission](permissions.md#testing-who-may-do-what), with a `nil` session for nobody. |
 | `.Cookie(name)` | The cookie of that name the handler set, or `nil`. |
 
 What `Do` does not run is `api/middleware.go` and the CSRF check: those belong to the server, not to a handler. To test a middleware of your own, wrap the handler in it before handing it to `Do`. To test a rule that depends on a real session cookie — a revocation in `CheckSession`, say — set `SESSION_SECRET` with `t.Setenv`, write a session with `borgo.SetSession` in one request and send its cookie on the next.

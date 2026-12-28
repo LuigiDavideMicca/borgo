@@ -25,6 +25,8 @@ Loaders reach the api on its internal listener, and `api/middleware.go` guards t
 
 Which one: a rule about the api, or about everything the app serves, belongs in `api/middleware.go`. A rule about pages that wants the page's URL parameters or a redirect to a login page belongs in `middleware.ts`, or — when it is a rule about a folder of pages, and wants to hand what it found to their loaders — in a [`guard`](#guards-export-const-guard) on that folder's layout. A rule that takes a session away belongs in `CheckSession`. They compose — the Go middleware can decide a role once and [forward it](#handing-a-decision-on-with-value-forward) to `middleware.ts`.
 
+"Who may do this" is usually asked in more than one of these places. Since 2.0 the app writes that decision once, in Go, and each place asks it: [permissions](permissions.md).
+
 ## `api/middleware.go`
 
 One function with the shape every Go developer already writes, and an optional list of the paths it covers:

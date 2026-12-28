@@ -38,6 +38,8 @@ borgogen mounts the handler inside `borgo.Limit(5, time.Minute, nil)` - the same
 | `by=name` | what a request is counted under: a `func(*http.Request) string` of the `api` package. Left out, the client's address (`borgo.ByClient`); a request it returns `""` for is not counted |
 | `store=name` | where the count is kept: a package-level variable of `api` that is a `borgo.LimitStore`, for [a count every instance shares](security.md#a-count-every-instance-shares-borgolimitwith). The limit's name in the store is the pattern in the letters a name takes: `POST.api.contact` |
 | `cross-site` | since 1.6: [a route other sites may post to](security.md#a-route-other-sites-may-post-to) |
+| `permit=Action` | the action, a variable of `api` made by `borgo.NewAction`, that the app's [permission](permissions.md) is asked about before the handler runs. The route's errors gain `401` and `403`, and its record in `api-routes.json` carries `permit` |
+| `on=wildcard` | the path wildcard that holds the id, for an action made by `borgo.NewActionOn`: `on=id` for `/api/tasks/{id}` |
 
 Attributes come in any order, each at most once: `//borgo:route POST /api/paid cross-site limit=100/1s`. The route's record in `api-routes.json` carries `limit`, its [errors](#typed-errors-what-a-route-refuses-with) gain `429` (and `503` with a store, which refuses when it fails), and [`borgo openapi`](#an-openapi-document-borgo-openapi) writes both.
 
