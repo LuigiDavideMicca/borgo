@@ -11,6 +11,7 @@ import {
   actionPendingSnapshot,
   pageShown,
   holdPages,
+  registerIslands,
   registerNavigator,
   reportClientError,
   setActionPending,
@@ -611,14 +612,33 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
       fetchProps: (to) => fetchProps(to).promise,
       show: (route, module, props) => {
         currentModule = module;
-        if (globalThis.__BORGO_MUTATIONS__ !== false && currentProps) {
-          frames.set(props, frames.get(currentProps)!);
-          currentProps = props;
-        }
+        if (globalThis.__BORGO_MUTATIONS__ !== false && currentProps) frames.set(props, frames.get(currentProps)!);
+        currentProps = props;
         // the edit may be the repair of a page that threw
         shown++;
         root!.render(compose(createElement, route, module, props));
         applyHead(headOf(module, props));
+      },
+      shown: () => ({ module: currentModule!, props: currentProps ?? {} }),
+      reframe: ({ frames, islands }) => {
+        // a page open over this one is drawn by the frames it was opened from
+        if (globalThis.__BORGO_SLOTS__ !== false && overPage()) return false;
+        // a layout's own scripts ran, or did not, against this document
+        const scripts = (layouts: LayoutModule[]) => JSON.stringify(layouts.map((layout) => layout.scripts ?? null));
+        const mine = currentRoute && frames[currentRoute.file];
+        if (!mine || scripts(mine.layouts) !== scripts(currentRoute!.layouts)) return false;
+        // two languages of a page are two routes of one file
+        for (const route of notFound ? [...routes, notFound] : routes) {
+          const next = frames[route.file];
+          if (!next) continue;
+          route.layouts = next.layouts;
+          if (globalThis.__BORGO_SLOTS__ !== false) {
+            route.slots = next.slots;
+            route.intercepts = next.intercepts;
+          }
+        }
+        registerIslands(islands as never, createElement);
+        return true;
       },
     });
   }

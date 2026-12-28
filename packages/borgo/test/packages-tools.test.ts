@@ -259,7 +259,9 @@ describe("the types packages write, and tsconfig.json", () => {
 
   test("a pattern that reaches the folder covers it, and the app's own files do not", () => {
     expect(coversPackageTypes(["**/*", ".borgo/api-types.d.ts"])).toBe(false);
-    for (const one of [PACKAGE_TYPES_INCLUDE, ".borgo", "./.borgo/packages/", ".borgo/**/*", ".borgo/packages/**/*"]) expect(coversPackageTypes(["**/*", one])).toBe(true);
+    // ".borgo" has a dot in it: to tsc the name of a file, and there is none
+    for (const one of [".borgo", ".borgo/**", ".borgo/packages/*"]) expect(coversPackageTypes(["**/*", one])).toBe(false);
+    for (const one of [PACKAGE_TYPES_INCLUDE, "./.borgo/packages/", ".borgo/**/*", ".borgo/packages/**/*"]) expect(coversPackageTypes(["**/*", one])).toBe(true);
   });
 
   test("the pattern is added at the end of the list, in the file's own hand", () => {

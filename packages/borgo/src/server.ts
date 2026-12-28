@@ -67,7 +67,8 @@ import { reactBoundaries, type ReactBoundaries } from "./boundaries-react";
 import { readBoundaryIndex } from "./boundaries-build";
 import { answerThemePost } from "./theme-server";
 import { overlayHtml } from "./overlay";
-import { devCaller, devToken } from "./dev-errors";
+import { devAudience, devCaller, devToken } from "./dev-errors";
+import type { DevGraph } from "./dev-graph";
 import { answerForDoor, decidePage, leftOpen, resolvePageMiddleware } from "./page-middleware";
 import { NOT_FOUND_HEADER, canonicalPath, compileRoutes, interceptFor, interceptedRoute, makeRouteBoundary, slotFailureOf, routeGuards, safeDecode, slotProps, trimTrailingSlashes, splitLayoutData, type Head, type Route, type RouteParamValues } from "./router";
 import {
@@ -446,10 +447,12 @@ export async function serve({
   // the app's declared environment is checked before anything binds: a
   // missing or malformed variable refuses the boot naming every failure at
   // once, instead of surfacing at whichever request reads it first
-  const bootEnv = (await appEnvMetas(process.cwd(), { here: !dev })).metas;
+  const envRead = await appEnvMetas(process.cwd(), { here: !dev });
+  const bootEnv = envRead.metas;
   const refusal = envRefusal(bootEnv);
   if (refusal) throw new Error(`borgo: ${refusal}`);
   let chunkMap: Record<string, string> = {};
+  let graph: DevGraph | undefined;
   // every name the last build recorded: a production build names its outputs
   // after their content, and a tree missing any of them is rebuilt rather
   // than served as a document naming a file that is not there
@@ -465,7 +468,7 @@ export async function serve({
     // serve() is exported: an app importing it never passes through the cli's
     // framing, and reported a raw trace with borgo's own comments quoted in it
     try {
-      ({ chunkMap, names: assetNames } = await buildAssets(dev));
+      ({ chunkMap, graph, names: assetNames } = await buildAssets(dev, dev ? envRead : undefined));
     } catch (error) {
       reportBuildFailure(error);
       throw error;
@@ -731,9 +734,16 @@ export async function serve({
   const fontHead = fontHeadHtml(readBuildFonts());
   // one shell per site: its feeds and its analytics script in the head, which
   // the shell's own scripts' nonce reaches like every other
-  const shellOf = (entry: SiteEntry | null, devMark = "1") => {
-    const withFonts = withFontHead(source, fontHead + (pwaHead ?? "") + feedHeadBy.get(entry?.id ?? "")!.shell + analyticsTag(entry?.analytics, escapeHtml) + packaged.headHtml);
-    return { withFonts, shell: prepareShell(withFonts ?? source, dev, assetNames, switches.assetOrigin, devMark) };
+  // under borgo dev, beside the mark: which build the page is of, so that it
+  // knows what the next one changed. The document around the page is part of it
+  if (graph) {
+    const around = [source, fontHead, pwaHead ?? "", packaged.headHtml, ...siteEntries.map((entry) => feedHeadBy.get(entry?.id ?? "")!.shell + analyticsTag(entry?.analytics, escapeHtml))];
+    graph = { ...graph, entry: new Bun.CryptoHasher("sha256").update(JSON.stringify([graph.entry, ...around])).digest("hex").slice(0, 16) };
+  }
+  const buildMark = graph ? `;window.__BORGO_BUILD__=${JSON.stringify({ ...graph, moved: [] }).replaceAll("<", "\\u003c")}` : "";
+  const shellOf = (entry: SiteEntry | null, devMark = "1", devHead = "") => {
+    const withFonts = withFontHead(source, devHead + fontHead + (pwaHead ?? "") + feedHeadBy.get(entry?.id ?? "")!.shell + analyticsTag(entry?.analytics, escapeHtml) + packaged.headHtml);
+    return { withFonts, shell: prepareShell(withFonts ?? source, dev, assetNames, switches.assetOrigin, devMark + buildMark) };
   };
   const first = shellOf(siteEntries[0] ?? null);
   if (first.withFonts === null) {
@@ -746,7 +756,11 @@ export async function serve({
   // the document, where only a page of this origin reads it, and answered by
   // no endpoint. The developer is the caller the go front vouches for;
   // anybody else the dev server answers gets the page without it
-  const devShellsBy = dev ? new Map(siteEntries.map((entry) => [entry?.id ?? "", shellOf(entry, JSON.stringify(devToken)).shell])) : null;
+  // the bar of the dev tools comes with it, unless a package's panel brought it
+  const devBar = dev ? (await import("./dev-panels")).DEV_BAR_TAG : "";
+  const devShellsBy = dev
+    ? new Map(siteEntries.map((entry) => [entry?.id ?? "", shellOf(entry, JSON.stringify(devToken), packaged.headHtml.includes(devBar) ? "" : devBar).shell]))
+    : null;
   // <Image> on this side writes the same urls the shell does
   setAssetOrigin(switches.assetOrigin);
   // client/'s entries as this build wrote them, and every name a page or a
@@ -888,7 +902,7 @@ export async function serve({
   const devOverlay = (error: unknown, request?: Request): string => {
     const nonce = request && security?.needsNonce ? crypto.randomUUID().replaceAll("-", "") : "";
     if (nonce) overlayNonces.set(request!, nonce);
-    return overlayHtml(error, request, undefined, nonce, request !== undefined && devCaller(request, render));
+    return overlayHtml(error, request, undefined, nonce, request !== undefined && devAudience(request, render));
   };
 
   // csrf: one double-submit token, a cookie on rendered pages, echoed in a
@@ -965,6 +979,27 @@ export async function serve({
     renderToStream: (element, init) =>
       renderHydratedStream(element, init) as unknown as Promise<AsyncIterable<Uint8Array>>,
   };
+  // borgo dev's page inspector (dev-inspect.ts): what a build would keep of a
+  // page is asked of the table the front reads, one page at a time
+  type Inspectable = import("./dev-inspect").InspectedRoute & { source: Route };
+  const inspector = dev
+    ? (await import("./dev-inspect")).createInspector({
+        api,
+        policyFor: (inspected, why) => {
+          const { source } = inspected as Inspectable;
+          const [entry] = source === notFound ? (kept404 ? [kept404] : []) : policyOf([source], why);
+          return entry && entry.seconds !== null ? { ...entry, seconds: entry.seconds } : null;
+        },
+      })
+    : null;
+  const inspected = (route: Route): Inspectable => ({
+    pattern: route.pattern,
+    file: route.file,
+    layouts: layoutFiles?.[route.file] ?? [],
+    module: route.module,
+    ...(boundaryPages.has(route.file) ? { boundaries: true } : {}),
+    source: route,
+  });
   const renderPage = (
     req: Request,
     route: Route,
@@ -977,6 +1012,7 @@ export async function serve({
     // shared copies must know the 200 it drained completed as a fallback
     failed?: { errored: boolean },
   ) => {
+    inspector?.rendering(inspected(route));
     // the boundaries of this document, in the order the renderer met them, after the token its markers carry:
     // the n-th is <!--~b<n>.<token>-->, from 1
     // only such a page has a component that can ask: the import is refused in
@@ -1076,16 +1112,18 @@ export async function serve({
   // with theme.ts every page is kept in one copy per theme, and per language
   // when it has several: the front is told which entries are pages, and the
   // default a copy without a cookie is in
-  const policyTable = themedPolicies(
+  const policyOf = (of: Parameters<typeof isrPolicyTable>[0], warn: (line: string) => void) =>
     isrPolicyTable(
-      policyRoutes(routes, [...siteFiles.policies, ...cards.policies]),
-      (line) => console.error(`  ${c.red(g.err)} ${line}`),
+      of,
+      warn,
       (pattern) => pageMw?.guardsRoute(pattern) ?? false,
       (route) =>
         perRequest?.has(route) && !(Array.isArray(route.module.languages) && route.module.languages.length)
           ? `i18n.ts chooses the language per request (localePrefix: "never") and the page keeps one copy for every language - export const languages = i18n.languages, to keep one per language`
           : null,
-    ),
+    );
+  const policyTable = themedPolicies(
+    policyOf(policyRoutes(routes, [...siteFiles.policies, ...cards.policies]), (line) => console.error(`  ${c.red(g.err)} ${line}`)),
     new Set(routes.map((r) => r.pattern)),
     themeSettings?.default ?? null,
   );
@@ -1300,6 +1338,7 @@ export async function serve({
     }
 
     if (wantsProps) {
+      inspector?.rendering(inspected(matched.route));
       // (2.0) a navigation from a page that has an interceptor for this one:
       // asked of this table, from the address the browser says it is leaving
       const from = url.searchParams.get("__borgo_from");
@@ -1474,6 +1513,8 @@ export async function serve({
         // the errors of this session, a browser's report of one, and "open
         // in editor": dev-errors.ts, which only this branch ever imports
         // the bar of the dev tools and the panels of packages in it (dev-panels.ts)
+        const seen = inspector?.answer(req, url, { behindFront: render });
+        if (seen) return secure(seen);
         const { devPanels } = await import("./dev-panels");
         const panel = devPanels(req, url, { behindFront: render });
         if (panel) return secure(panel);
@@ -1504,7 +1545,7 @@ export async function serve({
       // what an action wrote before the page it ends in could not be drawn
       let written: string[] = [];
       try {
-        response = await handle(req, url);
+        response = inspector ? await inspector.watch(url, () => handle(req, url)) : await handle(req, url);
         // a component's question that nobody answered, under a Suspense whose
         // fallback the renderer put in its place: nothing has left yet
         const broken = askers?.getStore()?.broken();
@@ -1602,7 +1643,7 @@ export async function serve({
       method: "POST",
       headers: { ...apiDefaults, "Content-Type": "application/json" },
       redirect: "manual",
-      body: JSON.stringify({ files: changed, chunks: chunkMap, stamp: bootStamp }),
+      body: JSON.stringify({ files: changed, chunks: chunkMap, stamp: bootStamp, ...(graph ? { graph } : {}) }),
       signal: AbortSignal.timeout(2_000),
     }).catch((error) => console.error(`  the go front was not told about this build: ${error instanceof Error ? error.message : error}`));
   }

@@ -120,7 +120,7 @@ describe("withBuildLock", () => {
   test("every build asks with the real reader", () => {
     const src = readFileSync(join(import.meta.dir, "../src/build.ts"), "utf8");
     expect(src).toContain("startOf: (pid: number) => StartToken | null = processStart,");
-    expect(src).toContain("return withBuildLock(() => buildAssetsUnlocked(dev));");
+    expect(src).toContain("return withBuildLock(() => buildAssetsUnlocked(dev, envRead));");
   });
 
   // six processes woken at once against a lock a dead build left: each

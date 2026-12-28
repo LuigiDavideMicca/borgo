@@ -3,6 +3,7 @@ import { copyFileSync, cpSync, existsSync, mkdtempSync, readFileSync, readdirSyn
 import { createServer, type AddressInfo } from "node:net";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
+import { openRoots } from "./dev-session";
 
 // e2e/fixtures/packages-extra: an app with a package of its own folder, in a
 // browser. Built and started - the package's pages in a layout of its own
@@ -13,6 +14,8 @@ import { expect, test } from "@playwright/test";
 
 const repo = process.cwd();
 const cli = join(repo, "packages", "borgo", "src", "cli.ts");
+
+test.beforeEach(({ page }) => openRoots(page));
 
 const freePort = () =>
   new Promise<number>((resolve, reject) => {
@@ -176,7 +179,7 @@ test.describe("under borgo dev", () => {
     await expect(bar.locator("#notes-panel")).toHaveText("the panel notes (Notes) of package notes");
     expect(asked.filter((path) => path.startsWith("/__borgo/dev/panels/"))).toEqual(["/__borgo/dev/panels/notes.js"]);
     // in a shadow root inside the bar's own: the panel's rule paints the panel, not the page
-    expect(await page.evaluate(() => document.querySelector("borgo-dev-tools")!.shadowRoot!.querySelector('[role="tabpanel"]')!.shadowRoot !== null)).toBe(true);
+    expect(await page.evaluate(() => document.querySelector("borgo-dev-tools")!.shadowRoot!.querySelector('[role="tabpanel"][data-panel="notes"]')!.shadowRoot !== null)).toBe(true);
     await expect(bar.locator("#notes-panel")).toHaveCSS("color", "rgb(1, 2, 3)");
     await expect(page.locator("#home")).not.toHaveCSS("color", "rgb(1, 2, 3)");
     // pressed again, the tab closes its panel; the bar closes its tabs
@@ -192,7 +195,7 @@ test.describe("under borgo dev", () => {
     expect(readdirSync(join(dir, "public", "assets")).filter((name) => /panel/.test(name))).toEqual([]);
     expect((await fetch(base + "/assets/borgo-panels.js")).status).toBe(404);
     const token = await page.evaluate(() => String((window as unknown as { __BORGO_DEV__: unknown }).__BORGO_DEV__));
-    expect(token).toMatch(/^[0-9a-f]{32}$/);
+    expect(token).toMatch(/^[0-9a-f]{64}$/);
     const list = await fetch(base + "/__borgo/dev/panels.json", { headers: { "X-Borgo-Dev": token } });
     expect(list.status).toBe(200);
     const { panels } = (await list.json()) as { panels: Array<{ id: string; src: string }> };

@@ -3,7 +3,7 @@
 // Added at the end of the list, in the file's own hand; an include this
 // cannot read is a line a person adds.
 import { lineAt, type Finding, type Step } from "../../upgrade";
-import { PACKAGE_TYPES_INCLUDE, coversPackageTypes, tsconfigInclude, withPackageTypes } from "../../packages-types";
+import { PACKAGE_TYPES_INCLUDE, packageTypesUnread, tsconfigWithPackageTypes } from "../../packages-types";
 
 const step: Step = {
   id: "2.0/package-types",
@@ -15,11 +15,10 @@ const step: Step = {
     if (!app.exists("packages.ts")) return [];
     const text = app.read("tsconfig.json");
     if (text === null) return [];
-    const include = tsconfigInclude(text);
-    if (include && coversPackageTypes(include)) return [];
+    if (!packageTypesUnread(app.root, text)) return [];
     const found: Finding[] = [];
     const line = Math.max(1, lineAt(text, Math.max(0, text.indexOf('"include"'))));
-    if (include && withPackageTypes(text) !== null) {
+    if (tsconfigWithPackageTypes(app.root, text) !== null) {
       found.push({ file: "tsconfig.json", line, manual: false, message: `add "${PACKAGE_TYPES_INCLUDE}" to include: the types the packages of packages.ts write are in a folder "**/*" does not reach` });
     } else {
       found.push({
@@ -34,10 +33,8 @@ const step: Step = {
   apply(app, findings) {
     if (!findings.length) return;
     const text = app.read("tsconfig.json");
-    if (text === null) return;
-    const include = tsconfigInclude(text);
-    if (!include || coversPackageTypes(include)) return;
-    const next = withPackageTypes(text);
+    if (text === null || !packageTypesUnread(app.root, text)) return;
+    const next = tsconfigWithPackageTypes(app.root, text);
     if (next !== null) app.write("tsconfig.json", next);
   },
 };

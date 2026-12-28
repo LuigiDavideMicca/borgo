@@ -458,6 +458,10 @@ Packages write types under .borgo/packages/ and tsconfig.json does not include t
 
 The page renderer was asked for (`BORGO_SSR=borgo`, or `BORGO_ENGINE=2`) and would step aside at `borgo start`. A note, never printed for an app that did not ask: the installed React is not one the renderer was compared on, so every page renders with `react-dom/server` as in 1.x; or `BORGO_SSR_STATIC=1` is set and `oxc-parser` has no binary for this platform, so page modules load as written. Nothing is broken; `bunx borgo doctor` prints the versions it wants. [The page renderer](performance.md#the-page-renderer).
 
+## BORGO_E6027
+
+tsconfig.json does not include the types borgo writes under .borgo/. TypeScript passes over a folder whose name starts with a dot, whatever `"**/*"` says, so `.borgo/api-types.d.ts` (the api's routes) and `.borgo/page-routes.d.ts` (the pages', since 1.4) are read only where `include` names them. Without them nothing fails: `api()` and `href()` take any string, and a route that does not exist passes the check. `borgo doctor` asks the TypeScript of the app which files it reads, so an `exclude`, and the config an `extends` or a `references` names, count: `".borgo"` alone reads nothing, for a name with a dot in it is a file's to TypeScript. `bunx borgo upgrade --write` adds the lines (step `2.0/generated-types`) where that is enough for them to be read, and says what to write by hand where it is not. [The typed bridge](typed-bridge.md).
+
 ## BORGO_E7001
 
 A `//borgo:route` directive writes one attribute twice, as two `limit=`. Keep one. [Typed bridge](typed-bridge.md).

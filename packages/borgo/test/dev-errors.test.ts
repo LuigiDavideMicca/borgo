@@ -784,6 +784,17 @@ describe("the page of an error, for whoever is not the developer", () => {
     expect(devErrors().errors[0]).toMatchObject({ message: "the task has no owner", source: { file: "pages/index.tsx" } });
     expect(overlayHtml(new Error('<img src=x onerror="alert(1)">'), req, root, "", false)).not.toContain("<img");
   });
+
+  test("names no folder of the machine, and to a name that is not the app's says nothing of the error", () => {
+    const at = join(root, "pages", "index.tsx");
+    const error = new Error(`${at.replaceAll("\\", "/")}:9:3 - No matching export for "Nope" (${at})`);
+    const bare = overlayHtml(error, new Request("http://192.168.1.10:3000/"), root, "", false);
+    expect(bare).toContain("No matching export");
+    for (const spelled of [root, root.replaceAll("\\", "/")]) expect(bare).not.toContain(spelled);
+    const stranger = overlayHtml(error, new Request("http://rebound.evil.test:3000/"), root, "", "stranger");
+    for (const kept of ["No matching export", "index.tsx", root, devToken]) expect(stranger).not.toContain(kept);
+    expect(stranger).toContain("a name this app does not know");
+  });
 });
 
 // the attack: the render port is a loopback port, which every process on the
@@ -853,6 +864,22 @@ describe("the server that stands in when the build broke", () => {
       expect(bare).toContain("the build failed");
       expect(bare).not.toContain("borgo-error");
       expect(bare).not.toContain("copy for an agent");
+      // a name nobody gave this app: a page of another site, pointed here
+      const stranger = await ask("/tasks", { [INTERNAL]: key, "x-borgo-dev-caller": "0" });
+      expect(stranger.status).toBe(500);
+      const nothing = await stranger.text();
+      expect(nothing).toContain("a name this app does not know");
+      for (const kept of ["pages/", app.replaceAll("\\", "/"), app, "borgo-error"]) expect(nothing).not.toContain(kept);
+      // each under a policy that runs its own script and nothing else's
+      for (const [res, html] of [[far, bare], [stranger, nothing]] as const) {
+        const policy = res.headers.get("content-security-policy")!;
+        const nonce = /script-src 'nonce-([0-9a-f]{32})'/.exec(policy)![1]!;
+        expect(policy).toStartWith("default-src 'none';");
+        expect(policy).not.toContain("unsafe");
+        const tags = html.match(/<(?:script|style)[^>]*>/g)!;
+        expect(tags.length).toBeGreaterThan(0);
+        expect(tags.every((tag) => tag.includes(`nonce="${nonce}"`))).toBe(true);
+      }
       // and for the developer
       const near = await ask("/tasks", { [INTERNAL]: key, "x-borgo-dev-caller": "1" });
       const full = await near.text();
@@ -875,6 +902,35 @@ describe("the server that stands in when the build broke", () => {
 });
 
 describe(".borgo/dev.json", () => {
+  test("what a session keeps between two rebuilds begins with it and goes with it, is its owner's, and holds no secret", () => {
+    const secret = "5ec2e7".repeat(8);
+    const gen = join(root, ".borgo");
+    const kept = ["dev-names.json", "dev-homes.json", "dev-memo.json"].map((name) => join(gen, name));
+    const session = { port: 3000, apiPort: 3501, renderPort: 51000, secret };
+    mkdirSync(gen, { recursive: true });
+    // of a session that was killed, or of an older borgo
+    for (const file of kept) writeFileSync(file, secret, { mode: 0o644 });
+    const drop = writeDevFile(root, { pid: 7, ...session });
+    expect(kept.filter((file) => existsSync(file))).toEqual([]);
+    const ran = Bun.spawnSync([process.execPath, "-e", `
+      const graph = await import(${JSON.stringify(join(import.meta.dir, "../src/dev-graph.ts"))});
+      const memo = await import(${JSON.stringify(join(import.meta.dir, "../src/dev-memo.ts"))});
+      const { sessionOfDev } = graph;
+      graph.returningNames(".borgo", sessionOfDev(), new Map([["a-1.js", ""]])).save();
+      graph.libraryEra(".borgo", sessionOfDev(), {});
+      await memo.keptAnswer(process.cwd(), "x", () => "key", async () => 1);
+      memo.saveKept();
+    `], { cwd: root, env: { ...process.env, BORGO_DEV: "1", BORGO_DEV_SECRET: secret }, stderr: "pipe" });
+    expect(ran.stderr.toString()).toBe("");
+    for (const file of kept) {
+      const text = readFileSync(file, "utf8");
+      expect(text).not.toContain(secret);
+      if (process.platform !== "win32") expect(statSync(file).mode & 0o777).toBe(0o600);
+    }
+    drop();
+    expect(kept.filter((file) => existsSync(file))).toEqual([]);
+  });
+
   test("says where the session is, and goes when the session does - unless another wrote it since", () => {
     const drop = writeDevFile(root, { pid: 4242, port: 3000, apiPort: 3501, renderPort: 51000, secret: "ab".repeat(32) }, new Date("2026-12-24T10:00:00Z"));
     // the secret a tool reads the errors with is the user's alone
@@ -902,5 +958,25 @@ describe(".borgo/dev.json", () => {
       writeDevFile(root, { pid: 3, port: 3000, apiPort: 3501, renderPort: 51000, secret: "cd".repeat(32) });
       expect(statSync(join(root, DEV_FILE)).mode & 0o777).toBe(0o600);
     }
+  });
+});
+
+describe("the token of a page", () => {
+  const tokenUnder = (secret: string | undefined) => {
+    const env: Record<string, string | undefined> = { ...process.env, BORGO_DEV_SECRET: secret };
+    if (!secret) delete env.BORGO_DEV_SECRET;
+    const out = Bun.spawnSync([process.execPath, "-e", `console.log((await import(${JSON.stringify(join(import.meta.dir, "../src/dev-errors.ts"))})).devToken)`], { env });
+    return out.stdout.toString().trim();
+  };
+
+  test("is the session's, whichever render service writes it, and neither its secret nor another session's", () => {
+    const secret = "5ec2e7".repeat(8);
+    const token = tokenUnder(secret);
+    expect(token).toMatch(/^[0-9a-f]{64}$/);
+    expect(tokenUnder(secret)).toBe(token);
+    expect(tokenUnder("0ther".repeat(8))).not.toBe(token);
+    expect(token).not.toContain(secret);
+    // with no session around it, one per process
+    expect(tokenUnder(undefined)).not.toBe(tokenUnder(undefined));
   });
 });

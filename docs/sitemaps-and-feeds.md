@@ -204,7 +204,7 @@ Sitemap: https://example.com/sitemap.xml
 
 Next's shape and output, line for line: `rules` one group or a list of them, each `{ userAgent?, allow?, disallow?, crawlDelay? }`; `sitemap`, absolute addresses, or `false`; `host`. The sitemap of `sitemap.ts` is named under its origin unless `sitemap` says otherwise. A user agent is a crawler's name - letters, digits, `-`, `_` - or `*`; a path starts with `/` or `*`; a space, a `#` or a control character in either is refused where the file is written, since it would end a line or start a comment.
 
-The file is read once per boot and the front keeps the answer until the next build. **`BORGO_NOINDEX` comes first**: on a [staging copy](recipes.md#a-staging-copy-of-the-app) the front answers `/robots.txt` with `Disallow: /` before the render service is asked, whatever `robots.ts` says.
+The file is read once per boot and the front keeps the answer until the next build. **`BORGO_NOINDEX` comes first**: on a [staging copy](recipe-staging-copy.md) the front answers `/robots.txt` with `Disallow: /` before the render service is asked, whatever `robots.ts` says.
 
 ## Feeds
 

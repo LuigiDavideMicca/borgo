@@ -223,12 +223,12 @@ test("the api, a probe and a redirect", async ({ request }) => {
   expect(await recordOf(moved)).toMatchObject({ kind: "redirect" });
 });
 
-// the visit-count script of docs/recipes.md on the log the tests above
+// the visit-count script of docs/recipe-counting-visits.md on the log the tests above
 // wrote: each page as many times as it came on screen, whatever fetched it
 test("the recipe counts each page that came on screen, once", async () => {
-  const recipes = readFileSync(join(process.cwd(), "docs", "recipes.md"), "utf8");
+  const recipes = readFileSync(join(process.cwd(), "docs", "recipe-counting-visits.md"), "utf8");
   const script = /```ts\r?\n(\/\/ visits\.ts:[\s\S]*?)```/.exec(recipes)?.[1];
-  expect(script, "the visits.ts block of docs/recipes.md").toBeTruthy();
+  expect(script, "the visits.ts block of docs/recipe-counting-visits.md").toBeTruthy();
   const dir = mkdtempSync(join(tmpdir(), "borgo-visits-"));
   try {
     writeFileSync(join(dir, "visits.ts"), script!);

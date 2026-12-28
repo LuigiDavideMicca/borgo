@@ -35,6 +35,18 @@ type devJS struct {
 	Files  []string          `json:"files"`
 	Chunks map[string]string `json:"chunks"`
 	Stamp  int64             `json:"stamp"`
+	// what the build moved, said by the render service to the page
+	// (dev-graph.ts): passed on, but for the address the page imports
+	Graph *devGraph `json:"graph,omitempty"`
+}
+
+type devGraph struct {
+	Frames string   `json:"frames"`
+	Moved  []string `json:"moved"`
+	ID     string   `json:"id"`
+	Since  string   `json:"since"`
+	Entry  string   `json:"entry"`
+	CSS    string   `json:"css"`
 }
 
 const (
@@ -148,7 +160,13 @@ func (d *devChannel) pokes() http.Handler {
 		var frame []byte
 		switch kind {
 		case "reload":
-			frame = devFrame(map[string]any{"type": "reload", "stamp": time.Now().UnixMilli()})
+			// since: only the pages loaded before then, for a session that
+			// begins with pages of the one before it still open
+			stamp := time.Now().UnixMilli()
+			if since, err := strconv.ParseInt(r.URL.Query().Get("since"), 10, 64); err == nil && since > 0 && since < stamp {
+				stamp = since
+			}
+			frame = devFrame(map[string]any{"type": "reload", "stamp": stamp})
 		case "css":
 			frame = devFrame(map[string]any{"type": "css"})
 		case "js":
@@ -176,7 +194,18 @@ func (d *devChannel) pokes() http.Handler {
 					return
 				}
 			}
-			frame = devFrame(map[string]any{"type": "js", "files": poke.Files, "chunks": poke.Chunks, "stamp": poke.Stamp})
+			msg := map[string]any{"type": "js", "files": poke.Files, "chunks": poke.Chunks, "stamp": poke.Stamp}
+			if poke.Graph != nil {
+				if poke.Graph.Frames != "" && !strings.HasPrefix(poke.Graph.Frames, "/assets/") {
+					http.Error(w, "js poke: the frames are not under /assets/", http.StatusBadRequest)
+					return
+				}
+				if poke.Graph.Moved == nil {
+					poke.Graph.Moved = []string{}
+				}
+				msg["graph"] = poke.Graph
+			}
+			frame = devFrame(msg)
 		}
 		d.publish(kind, frame)
 		w.WriteHeader(http.StatusNoContent)

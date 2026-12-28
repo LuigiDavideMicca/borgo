@@ -326,7 +326,7 @@ describe("2.0/registration-owners", () => {
 });
 
 describe("2.0/package-types", () => {
-  const TSCONFIG = `{\n  "include": ["**/*", ".borgo/api-types.d.ts"]\n}\n`;
+  const TSCONFIG = `{\n  "include": ["**/*", ".borgo/api-types.d.ts", ".borgo/page-routes.d.ts"]\n}\n`;
   const app = (files: Record<string, string>) => {
     const root = mkdtempSync(join(tmpdir(), "borgo-upgrade-types-"));
     for (const [file, text] of Object.entries({ "package.json": JSON.stringify({ name: "a", dependencies: { "borgo-framework": "^1.7.0" } }), ...files })) writeFileSync(join(root, file), text);
@@ -340,7 +340,7 @@ describe("2.0/package-types", () => {
     try {
       expect(await lines(root)).toEqual(["rewrite tsconfig.json:2"]);
       await upgrade(root, { to: "2.0.0", write: true });
-      expect(readFileSync(join(root, "tsconfig.json"), "utf8")).toBe(`{\n  "include": ["**/*", ".borgo/api-types.d.ts", ".borgo/packages/**/*.d.ts"]\n}\n`);
+      expect(readFileSync(join(root, "tsconfig.json"), "utf8")).toBe(`{\n  "include": ["**/*", ".borgo/api-types.d.ts", ".borgo/page-routes.d.ts", ".borgo/packages/**/*.d.ts"]\n}\n`);
       expect(await lines(root)).toEqual([]);
     } finally {
       rmSync(root, { recursive: true, force: true });

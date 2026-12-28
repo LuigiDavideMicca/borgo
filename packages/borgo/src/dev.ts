@@ -6,6 +6,8 @@ import { c, g } from "./colors";
 import { renderBunWarning } from "./doctor";
 import { readContentFolders } from "./content-run";
 import { isReused, parentGone, processStart, readParent, selfStart, watchParent, type StartToken } from "./parent-watch";
+import { SESSION_FILES } from "./dev-graph";
+import { isPackageSource, linkedPackages } from "./linked-packages";
 import {
   encodeChanged,
   frontTopology,
@@ -416,6 +418,14 @@ export function writeDevFile(
   // the secret is what a tool that is not a browser reads the errors with
   // (X-Borgo-Dev): the file is the user's alone where the system has such a
   // thing - a new file, made closed, never one that was there and open
+  const forget = () => {
+    for (const name of SESSION_FILES) {
+      try {
+        unlinkSync(join(dirname(file), name));
+      } catch {}
+    }
+  };
+  forget();
   try {
     unlinkSync(file);
   } catch {}
@@ -429,7 +439,9 @@ export function writeDevFile(
   } catch {}
   return () => {
     try {
-      if ((JSON.parse(readFileSync(file, "utf8")) as { pid?: number }).pid === session.pid) unlinkSync(file);
+      if ((JSON.parse(readFileSync(file, "utf8")) as { pid?: number }).pid !== session.pid) return;
+      unlinkSync(file);
+      forget();
     } catch {}
   };
 }
@@ -498,10 +510,8 @@ export async function dev() {
   // the launcher is a shell bun did not start, so bun's job object does not
   // reach this process: a force-killed terminal on windows delivers no signal
   // and this poll is the only thing that frees both ports. Windows never
-  // reparents, so there a reused pid could read a stranger as the launcher:
-  // left open on purpose - a pid came back after 740 spawns at the soonest
-  // against ~180 processes created in the 2 s poll gap, and a wrong identity
-  // check would kill a healthy session instead
+  // reparents, and gives a freed pid to anybody: the watch holds the launcher
+  // itself (parent-watch.ts), and goes by the pid where it cannot
   watchParent(process.ppid, () => process.exit(0));
 
   // the render service is spawned with this very bun, process.execPath: a
@@ -644,6 +654,8 @@ export async function dev() {
   };
   const notifyFront = (path: string) => poke(renderBase, path);
   const notifyGo = (path: string) => poke(goBase, path);
+  // a page left open by the session before this one has its code and its token
+  const openedAt = Date.now();
 
   // a reload before the api listens lands the browser on a dead backend
   const apiReady = async (proc: Subprocess) => {
@@ -928,7 +940,10 @@ export async function dev() {
         // the build of the pages says what is wrong with images.ts
       }
     }
-    if (await startGo()) await startFront();
+    if (await startGo()) {
+      await startFront();
+      await notifyGo(`reload?since=${openedAt}`);
+    }
     if (outcome !== "failed" && goProc && frontProc) {
       saidReady = true;
       console.log(`  ${c.sage(g.ok)} ${timingLine("ready", performance.now() - sessionStarted, timer.take()).replace(/^ready in (\S+)/, (_, t) => `ready in ${c.bold(t)}`)}\n`);
@@ -1051,12 +1066,33 @@ export async function dev() {
     }
   };
   await readContentDirs();
+  // the packages of the workspace the app imports, each with a watcher of its
+  // own: a save in one is a save of the app's source
+  const packageWatchers = new Map<string, ReturnType<typeof watch>>();
+  const watchPackages = () => {
+    const linked = new Set(linkedPackages("."));
+    for (const [dir, w] of packageWatchers) if (!linked.has(dir)) (w.close(), packageWatchers.delete(dir));
+    for (const dir of linked) {
+      if (packageWatchers.has(dir)) continue;
+      try {
+        const w = watch(dir, { recursive: true }, (_, file) => {
+          if (!file || !isPackageSource(file)) return;
+          const normalized = `${dir}/${file.replaceAll("\\", "/")}`;
+          if (!dedup.isUnchanged(normalized)) schedule(normalized, "app");
+        });
+        w.on("error", () => {});
+        packageWatchers.set(dir, w);
+      } catch {}
+    }
+  };
+  watchPackages();
   const entered = (dir: string) => !watchIgnores(dir, gitignored);
   const directories = createDirectoryIndex(".", (file) => (watchIgnores(file, gitignored) ? [] : rebuildSides(file, contentDirs)));
   directories.scan("", entered);
   const watcher = watch(".", { recursive: true }, (event, file) => {
     if (file === ".gitignore") gitignored = readGitignore();
     if (file === "content.ts") void readContentDirs();
+    if (file === "package.json") watchPackages();
     if (file && watchIgnores(file, gitignored)) return;
     if (!file) {
       // events lost: unless it was our own rebuild writing, force a full reload

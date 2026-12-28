@@ -1,6 +1,7 @@
-// borgo dev's own bar, and in it the panels packages add (packages.ts,
-// dev.panels): a small button in a corner of every page of the developer's,
-// closed until it is pressed, with a tab for each panel.
+// borgo dev's own bar, and in it the inspector of the page (dev-inspect.ts)
+// and the panels packages add (packages.ts, dev.panels): a small button in a
+// corner of every page of the developer's, closed until it is pressed, with a
+// tab for each.
 //
 //   GET /__borgo/dev/panels.js        the bar's own script: borgo's code, no word of a package in it
 //   GET /__borgo/dev/panels.json      the panels, for a page that has the session's token
@@ -18,12 +19,15 @@ import { createHash, timingSafeEqual } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { devCaller, devToken } from "./dev-errors";
+import { DEV_INSPECT_PATH } from "./dev-inspect";
+import { INSPECTOR_CSS, inspectorView } from "./dev-inspect-view";
 import { DEV_PANEL_ID, DEV_PANELS_DIR, DEV_PANELS_INDEX, type DevPanel } from "./packages-panels";
 
 export const DEV_PANELS_SCRIPT = "/__borgo/dev/panels.js";
 export const DEV_PANELS_LIST = "/__borgo/dev/panels.json";
 export const DEV_PANELS_PREFIX = "/__borgo/dev/panels/";
 export const DEV_PANELS_VERSION = 1;
+export const DEV_BAR_TAG = `<script type="module" src="${DEV_PANELS_SCRIPT}" data-borgo-dev></script>`;
 
 export const panelKey = (id: string, token: string = devToken): string => createHash("sha256").update(`${token}\0panel\0${id}`).digest("hex").slice(0, 32);
 
@@ -73,86 +77,119 @@ export function devPanels(req: Request, url: URL, options: DevPanelsOptions = {}
   return script(readFileSync(file, "utf8"));
 }
 
-// The bar: borgo's own, the same for every app. It asks for the list with
-// the token the page was given - a page that was given none is not the
-// developer's, and shows nothing - and draws nothing when no package has a
-// panel. Its styles are in its shadow root, by constructed sheets a policy
-// of nonces has nothing to say about; each panel is drawn in a shadow root
-// of its own, so a panel's styles, the bar's and the page's never meet. A
-// panel's module is asked for when its tab is first opened
-export const DEV_PANELS_CLIENT = `// borgo dev: the bar of the dev tools, and the panels of packages in it
+const BAR_CSS =
+  ":host{--back:#fffaf3;--ink:#2b211a;--soft:#6d5a4b;--line:#dccbb8;--mark:#9c4524;--bad:#a3271b;--raised:#f4e9db}" +
+  "@media (prefers-color-scheme:dark){:host{--back:#221b16;--ink:#f5ead9;--soft:#b5a08f;--line:#3d2f24;--mark:#e8a07e;--bad:#ef9a8a;--raised:#2c221b}}" +
+  // each part is held by the corner it is in, and none moves as another opens:
+  // a box that grew would be counted among the page's own layout shifts
+  ".bar{color:var(--ink);font:13px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}" +
+  ".bar *{box-sizing:border-box}" +
+  "button{font:inherit;color:var(--ink);background:var(--raised);border:1px solid var(--line);border-radius:6px;padding:4px 10px;cursor:pointer}" +
+  "button:hover{border-color:var(--mark)}" +
+  "button:focus-visible,.view:focus-visible{outline:2px solid var(--mark);outline-offset:2px}" +
+  ".toggle{position:absolute;right:0;bottom:0;color:var(--mark);font-weight:700}" +
+  ".open{position:absolute;right:0;bottom:38px;width:min(460px,calc(100vw - 24px));display:flex;flex-direction:column-reverse;gap:6px}" +
+  ".row{display:flex;gap:6px;justify-content:space-between}" +
+  ".tabs{display:flex;gap:4px;flex-wrap:wrap}" +
+  "[role=tab][aria-selected=true]{background:var(--ink);color:var(--back);border-color:var(--ink)}" +
+  ".hide{color:var(--soft);background:transparent;border-color:transparent}" +
+  ".view:has(.page){height:min(70vh,calc(100vh - 110px))}" +
+  ".view{max-height:min(70vh,calc(100vh - 110px));overflow:auto;overscroll-behavior:contain;padding:12px 14px;border:1px solid var(--line);border-radius:8px;background:var(--back)}" +
+  "[hidden]{display:none!important}";
+
+// The bar: borgo's own, the same for every app: the inspector of the page
+// (dev-inspect-view.ts) in its first tab, and a tab for each panel of a
+// package. It asks for the list with the token the page was given - a page
+// that was given none is not the developer's, and shows nothing. Its styles
+// are in its shadow root, by constructed sheets a policy of nonces has
+// nothing to say about; each package's panel is drawn in a shadow root of its
+// own, so a panel's styles, the bar's and the page's never meet. A panel's
+// module is asked for when its tab is first opened. It is fixed over the
+// page, which is laid out as if it were not there. "Hide" takes it away from
+// this tab of the browser until the tab is closed.
+//
+// The colours are the error overlay's (overlay.ts), and on a light desktop
+// the same browns on paper
+export const DEV_PANELS_CLIENT = `// borgo dev: the bar of the dev tools, the page inspector and the panels of packages in it
+const inspectorView = ${inspectorView.toString()};
 const token = typeof window.__BORGO_DEV__ === "string" ? window.__BORGO_DEV__ : "";
 const sheet = (css) => { const s = new CSSStyleSheet(); s.replaceSync(css); return s; };
+const HIDDEN = "borgo:devbar";
+const hidden = () => { try { return sessionStorage.getItem(HIDDEN) === "hidden"; } catch { return false; } };
 async function bar() {
-  if (!token || document.querySelector("borgo-dev-tools")) return;
+  if (!token || hidden() || document.querySelector("borgo-dev-tools")) return;
   let data = null;
   try {
     const answer = await fetch(${JSON.stringify(DEV_PANELS_LIST)}, { headers: { "X-Borgo-Dev": token } });
     if (answer.ok) data = await answer.json();
   } catch {}
-  const panels = data && Array.isArray(data.panels) ? data.panels : [];
-  if (!panels.length || document.querySelector("borgo-dev-tools")) return;
+  if (!data || document.querySelector("borgo-dev-tools")) return;
+  const panels = Array.isArray(data.panels) ? data.panels : [];
   const host = document.createElement("borgo-dev-tools");
-  host.style.cssText = "position:fixed;right:12px;bottom:12px;z-index:2147483000";
-  const root = host.attachShadow({ mode: "open" });
-  root.adoptedStyleSheets = [sheet(
-    ":host{font:13px/1.4 system-ui,sans-serif;color:#1b1b1f}" +
-    ".bar{display:flex;flex-direction:column;align-items:flex-end;gap:6px}" +
-    "button{font:inherit;color:inherit;padding:4px 10px;border:1px solid #8886;border-radius:6px;background:#fff;cursor:pointer}" +
-    "button:focus-visible{outline:2px solid #3b6cf6;outline-offset:1px}" +
-    ".toggle{font-weight:600}" +
-    "[role=tablist]{display:flex;gap:4px;flex-wrap:wrap;justify-content:flex-end}" +
-    "[role=tab][aria-selected=true]{background:#1b1b1f;color:#fff;border-color:#1b1b1f}" +
-    "[role=tabpanel]{min-width:280px;max-width:min(520px,90vw);max-height:60vh;overflow:auto;padding:10px 12px;border:1px solid #8886;border-radius:8px;background:#fff;box-shadow:0 6px 24px #0003}" +
-    "[hidden]{display:none!important}" +
-    "@media (prefers-color-scheme:dark){:host{color:#eee}button,[role=tabpanel]{background:#1b1b1f}[role=tab][aria-selected=true]{background:#eee;color:#1b1b1f;border-color:#eee}}"
-  )];
-  const wrap = document.createElement("div");
-  wrap.className = "bar";
-  const views = document.createElement("div");
-  const tabs = document.createElement("div");
+  host.style.cssText = "all:initial;position:fixed;right:12px;bottom:12px;width:0;height:0;z-index:2147483000";
+  // closed: the bar is on every page of a session, and through an open root a
+  // test of the app that looks for its one button finds the bar's as well
+  const root = host.attachShadow({ mode: "closed" });
+  root.adoptedStyleSheets = [sheet(${JSON.stringify(BAR_CSS + INSPECTOR_CSS)})];
+  const make = (tag, name, text) => { const el = document.createElement(tag); if (name) el.className = name; if (text) el.textContent = text; return el; };
+  const button = (name, text) => { const el = make("button", name, text); el.type = "button"; return el; };
+  const wrap = make("div", "bar");
+  const views = make("div", "views");
+  const row = make("div", "row");
+  const opened = make("div", "open");
+  opened.hidden = true;
+  const tabs = make("div", "tabs");
   tabs.setAttribute("role", "tablist");
-  tabs.setAttribute("aria-label", "dev panels");
-  tabs.hidden = true;
-  const toggle = document.createElement("button");
-  toggle.type = "button";
-  toggle.className = "toggle";
-  toggle.textContent = "borgo";
-  toggle.title = "borgo dev: " + panels.length + (panels.length === 1 ? " panel" : " panels") + " of packages";
+  tabs.setAttribute("aria-label", "borgo dev");
+  const toggle = button("toggle", "borgo");
+  toggle.title = "borgo dev: inspect this page";
   toggle.setAttribute("aria-expanded", "false");
   let open = "";
-  const drawn = new Map();
+  const all = [];
   const show = (id) => {
     open = id;
-    for (const tab of tabs.children) tab.setAttribute("aria-selected", String(tab.dataset.panel === id));
-    for (const view of views.children) view.hidden = view.dataset.panel !== id;
+    for (const one of all) {
+      const on = one.id === id;
+      one.tab.setAttribute("aria-selected", String(on));
+      one.tab.tabIndex = on || (!id && one === all[0]) ? 0 : -1;
+      one.view.hidden = !on;
+      if (on) one.opened(); else one.closed();
+    }
   };
-  toggle.addEventListener("click", () => {
-    const now = toggle.getAttribute("aria-expanded") !== "true";
-    toggle.setAttribute("aria-expanded", String(now));
-    tabs.hidden = !now;
-    if (!now) show("");
-  });
-  for (const panel of panels) {
-    const tab = document.createElement("button");
-    tab.type = "button";
+  const add = (id, title, about, name, opened, closed) => {
+    const tab = button("", title);
     tab.setAttribute("role", "tab");
-    tab.setAttribute("aria-selected", "false");
-    tab.dataset.panel = panel.id;
-    tab.dataset.package = panel.package;
-    tab.textContent = panel.title;
-    tab.title = "package " + panel.package;
-    const view = document.createElement("div");
+    tab.id = "tab-" + name;
+    tab.dataset.panel = id;
+    tab.title = about;
+    const view = make("div", "view");
     view.setAttribute("role", "tabpanel");
-    view.setAttribute("aria-label", panel.title);
-    view.dataset.panel = panel.id;
-    view.hidden = true;
+    view.setAttribute("aria-labelledby", tab.id);
+    view.id = "view-" + name;
+    // what scrolls is reached by the keyboard as well
+    view.tabIndex = 0;
+    view.dataset.panel = id;
+    tab.setAttribute("aria-controls", view.id);
+    const one = { id, tab, view, opened: () => opened(view), closed: closed || (() => {}) };
+    tab.addEventListener("click", () => show(open === id ? "" : id));
+    all.push(one);
+    tabs.append(tab);
     views.append(view);
-    tab.addEventListener("click", async () => {
-      if (open === panel.id) return show("");
-      show(panel.id);
-      if (drawn.has(panel.id)) return;
-      drawn.set(panel.id, true);
+    return one;
+  };
+  const expand = (on) => {
+    toggle.setAttribute("aria-expanded", String(on));
+    opened.hidden = !on;
+    show(on ? "@page" : "");
+  };
+  const page = make("div", "page");
+  const inspector = inspectorView(page, token, ${JSON.stringify(DEV_INSPECT_PATH)});
+  add("@page", "Page", "this page: its route, its cache, its time and its bytes", "page", () => inspector.watch(), () => inspector.rest()).view.append(page);
+  for (const [n, panel] of panels.entries()) {
+    let drawn = false;
+    add(panel.id, panel.title, "package " + panel.package, "panel-" + n, async (view) => {
+      if (drawn) return;
+      drawn = true;
       // the panel's own root: what it styles stays in it
       const inside = view.attachShadow({ mode: "open" });
       const mount = document.createElement("div");
@@ -163,10 +200,37 @@ async function bar() {
       } catch (error) {
         mount.textContent = "the panel " + panel.id + " of package " + panel.package + " failed: " + (error && error.message ? error.message : error);
       }
-    });
-    tabs.append(tab);
+    }).tab.dataset.package = panel.package;
   }
-  wrap.append(views, tabs, toggle);
+  show("");
+  toggle.addEventListener("click", () => expand(toggle.getAttribute("aria-expanded") !== "true"));
+  tabs.addEventListener("keydown", (event) => {
+    const at = all.findIndex((one) => one.tab === root.activeElement);
+    const to = { ArrowRight: at + 1, ArrowLeft: at - 1, Home: 0, End: all.length - 1 }[event.key];
+    if (at < 0 || to === undefined) return;
+    event.preventDefault();
+    const next = all[(to + all.length) % all.length];
+    show(next.id);
+    next.tab.focus();
+  });
+  // Escape closes it, wherever the focus is in it, and is not the page's then
+  wrap.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape" || opened.hidden) return;
+    event.stopPropagation();
+    expand(false);
+    toggle.focus();
+  });
+  const hide = button("hide", "Hide");
+  hide.title = "until this tab of the browser is closed";
+  hide.addEventListener("click", () => {
+    inspector.rest();
+    try { sessionStorage.setItem(HIDDEN, "hidden"); } catch {}
+    host.remove();
+  });
+  row.append(tabs, hide);
+  // the button first for the keyboard and a reader, and last on the screen
+  opened.append(row, views);
+  wrap.append(toggle, opened);
   root.append(wrap);
   document.documentElement.append(host);
 }

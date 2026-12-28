@@ -14,7 +14,8 @@ export const llms = defineLlms({
     return [
       ...docGroups().map((group) => ({
         title: group.name,
-        links: group.pages.map((page) => links.get(`/docs/${page.slug}`)!),
+        // the page as Markdown (scripts/docs-md.ts), which is what a model reads best
+        links: group.pages.map((page) => ({ ...links.get(`/docs/${page.slug}`)!, url: `/docs/${page.slug}.md` })),
       })),
       {
         title: "Optional",

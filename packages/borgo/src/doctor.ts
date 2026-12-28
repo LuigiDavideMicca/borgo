@@ -17,7 +17,7 @@ import { patternToKey } from "./localized";
 import { inRange } from "./packages";
 import { contractVersion } from "./packages-build";
 import { terminalSafe } from "./packages-conventions";
-import { PACKAGE_TYPES_INCLUDE, coversPackageTypes, tsconfigInclude } from "./packages-types";
+import { API_TYPES, PACKAGE_TYPES_INCLUDE, PAGE_TYPES, filesOfTsc, missingGeneratedTypes } from "./packages-types";
 import { filePathToPattern, isRouteGroup, isSlotFolder, routeGroups, slotFolder } from "./router";
 // @ts-ignore javascript
 import { PINNED_REACT, pinReason } from "./ssr-string/pinned.js";
@@ -50,6 +50,9 @@ export type DoctorEnv = {
   // packages.ts as it is now, read in a process of its own: each package's
   // name, range and version. Absent, the build's record is read in its place
   packages?: () => Promise<Array<{ name: string; borgo: string; version?: string }> | null>;
+  // what the app's own tsc reads for its tsconfig.json; absent or null, the
+  // text of the file is judged in its place
+  filesOfTsc?: () => Set<string> | null;
   // the borgo this is, for the ranges of packages; this package's own when absent
   borgoVersion?: string;
 };
@@ -117,6 +120,7 @@ export function sweepProbes(
 }
 
 export const realEnv = (): DoctorEnv => ({
+  filesOfTsc: () => filesOfTsc(process.cwd()),
   packages: async () => {
     const { readAppModule } = await import("./app-module");
     const read = await readAppModule(process.cwd(), "packages.ts", "(Array.isArray(m.default) ? m.default : []).map((p) => ({ name: p.name, borgo: p.borgo, version: p.version }))");
@@ -1039,6 +1043,23 @@ export async function checkPackages(d: DoctorEnv): Promise<Check | null> {
   return { name: "packages", ok: true, detail: `${said} ${g.dot} \`borgo build\` prints what each one adds` };
 }
 
+// tsc passes over a folder that starts with a dot: the types borgo writes are
+// read where tsconfig.json names them, and an app that does not checks its
+// pages without them - api() and href() take any string - and says nothing
+export function checkGeneratedTypes(d: DoctorEnv): Check | null {
+  const written = [API_TYPES, PAGE_TYPES].filter((file) => d.exists(file));
+  const text = written.length ? d.readFile("tsconfig.json") : null;
+  const missing = text === null ? null : missingGeneratedTypes(text, written, d.filesOfTsc?.() ?? null);
+  if (missing === null) return null;
+  if (!missing.length) return { name: "generated types", ok: true, detail: `tsconfig.json reads ${written.join(" and ")}` };
+  return {
+    name: "generated types",
+    ok: false,
+    detail: `tsconfig.json does not read ${missing.join(" and ")}: tsc passes over a folder that starts with a dot, and checks the pages without these types`,
+    fix: `run \`bunx borgo upgrade --write\`, or add ${missing.map((one) => `"${one}"`).join(" and ")} to the include of tsconfig.json`,
+  };
+}
+
 // (packages) the types packages write are in .borgo/packages/, which no
 // "**/*" of a tsconfig reaches: an app that has some and does not name the
 // folder checks its pages without them, and says nothing
@@ -1054,8 +1075,8 @@ export function checkPackageTypes(d: DoctorEnv): Check | null {
   if (!written.length) return null;
   const text = d.readFile("tsconfig.json");
   if (text === null) return null;
-  const include = tsconfigInclude(text);
-  if (include && coversPackageTypes(include)) return { name: "package types", ok: true, detail: `tsconfig.json includes the ${written.length} file${written.length === 1 ? "" : "s"} of types the packages write` };
+  const files = d.listTree(".borgo/packages").map((p) => `.borgo/packages/${p.replaceAll("\\", "/")}`).filter((p) => p.endsWith(".d.ts"));
+  if (missingGeneratedTypes(text, files, d.filesOfTsc?.() ?? null)?.length === 0) return { name: "package types", ok: true, detail: `tsconfig.json includes the ${written.length} file${written.length === 1 ? "" : "s"} of types the packages write` };
   return {
     name: "package types",
     ok: false,
@@ -1097,6 +1118,7 @@ export async function runChecks(env: DoctorEnv): Promise<Check[]> {
     // project
     coded("BORGO_E6013", checkApiBinary(d)),
     coded("BORGO_E6014", checkApiTypes(d)),
+    coded("BORGO_E6027", checkGeneratedTypes(d)),
     coded("BORGO_E6015", checkNodeModules(d)),
     coded("BORGO_E6016", checkDeps(d)),
     coded("BORGO_E6017", checkImageEncoder(d)),
