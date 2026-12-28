@@ -8,12 +8,15 @@
 // machine, by a loopback name, from a page of this origin that has the
 // session's token. Imported by borgo dev alone.
 //
-// What is kept of a call is its method, its path, the names of its query and
+// What is kept of a call is its method, its route, the names of its query and
 // its status. Never a header, a cookie, a body, a prop, or the value of a
-// parameter; a segment of a path that reads as a key is cut, and a call to
-// another origin is that origin alone, whose paths may hold one anywhere.
+// parameter: a path the app has a route for is that route's pattern, and of
+// any other, as of the names of a query, only what reads as a word is said. A
+// call to another origin is that origin alone.
 import { AsyncLocalStorage } from "node:async_hooks";
 import { timingSafeEqual } from "node:crypto";
+import { readFileSync, statSync } from "node:fs";
+import { join } from "node:path";
 import { devCaller, devToken } from "./dev-errors";
 
 export const DEV_INSPECT_PATH = "/__borgo/dev/inspect.json";
@@ -40,13 +43,54 @@ type Record_ = { by: "document" | "navigation"; route: InspectedRoute | null; st
 
 const rounded = (ms: number) => Math.round(ms * 10) / 10;
 
-// a segment that is long and mixes letters and digits is an id or a key, and
-// nothing here can tell which
-export const shownPath = (path: string): string =>
+// the patterns of the app's Go routes as borgogen last wrote them, read again
+// when it does: a .go save that adds one is no restart of this process
+export function apiPatterns(root = process.cwd()): () => string[] {
+  const path = join(root, ".borgo", "api-routes.json");
+  let read = -1;
+  let patterns: string[] = [];
+  return () => {
+    try {
+      const { mtimeMs } = statSync(path);
+      if (mtimeMs === read) return patterns;
+      read = mtimeMs;
+      const file = JSON.parse(readFileSync(path, "utf8")) as { version?: unknown; routes?: { pattern?: unknown }[] };
+      patterns = file.version === 1 && Array.isArray(file.routes) ? file.routes.map((r) => r.pattern).filter((one): one is string => typeof one === "string") : [];
+    } catch {
+      patterns = [];
+    }
+    return patterns;
+  };
+}
+
+// An id, a code of a letter somebody was sent, an address: nothing here can
+// tell which, so what is shown is what can be none of them - a short word, a
+// small number
+const HIDDEN = "(hidden)";
+const shownPath = (path: string): string =>
   path
     .split("/")
-    .map((part) => (part.length >= 20 && /\d/.test(part) && /[A-Za-z]/.test(part) ? `${part.slice(0, 4)}...` : part))
+    .map((part) => (part === "" || /^(?:[a-z][a-z_.-]{0,11}|\d{1,4})$/i.test(part) ? part : HIDDEN))
     .join("/");
+const shownNames = (names: Iterable<string>): string[] => [...new Set([...names].map((name) => (/^[a-z][a-z_-]{0,15}$/i.test(name) ? name : HIDDEN)))];
+
+// the pattern of the app's own route a call goes to ("GET /api/tasks/{id}"),
+// the most precise first, as Go's mux takes them
+function routeOf(routes: readonly string[], method: string, path: string): string | null {
+  const parts = path.split("/");
+  const plain = (pattern: string) => pattern.split("/").findIndex((part) => part.startsWith("{")) >>> 0;
+  return (
+    routes
+      .filter((one) => one.startsWith(`${method} `) || (method === "HEAD" && one.startsWith("GET ")))
+      .map((one) => one.slice(one.indexOf(" ") + 1))
+      .filter((pattern) => {
+        const wanted = pattern.split("/");
+        const rest = wanted.at(-1)!.endsWith("...}");
+        return (rest ? parts.length >= wanted.length : parts.length === wanted.length) && wanted.every((part, at) => (part.startsWith("{") ? parts[at] !== "" || rest : part === parts[at]));
+      })
+      .sort((a, b) => plain(b) - plain(a))[0] ?? null
+  );
+}
 
 // the address of a page as its document has it: borgo's own parameters are not in it
 function pageAddress(url: URL): string {
@@ -57,11 +101,13 @@ function pageAddress(url: URL): string {
 export type InspectorOptions = {
   // where the app's own api answers: a call to it is said by its path
   api: string;
+  // the routes it has, "GET /api/tasks/{id}"; borgogen's record when absent
+  routes?: () => readonly string[];
   // what a build would keep of the page, or null with the reason said to `why`
   policyFor: (route: InspectedRoute, why: (line: string) => void) => Policy | null;
 };
 
-export function createInspector({ api, policyFor }: InspectorOptions) {
+export function createInspector({ api, routes = apiPatterns(), policyFor }: InspectorOptions) {
   const inside = new AsyncLocalStorage<Record_>();
   const pages = new Map<string, Record_>();
   const own = new URL(api).origin;
@@ -76,8 +122,8 @@ export function createInspector({ api, policyFor }: InspectorOptions) {
     try {
       const url = new URL(input instanceof Request ? input.url : String(input));
       if (url.origin === own) {
-        call.path = shownPath(url.pathname);
-        call.query = [...new Set(url.searchParams.keys())];
+        call.path = routeOf(routes(), call.method, url.pathname) ?? shownPath(url.pathname);
+        call.query = shownNames(url.searchParams.keys());
       } else call.origin = url.origin === "null" ? url.protocol : url.origin;
     } catch {}
     if (record.calls.length < MAX_CALLS) record.calls.push(call);

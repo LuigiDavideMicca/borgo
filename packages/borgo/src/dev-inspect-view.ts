@@ -114,7 +114,7 @@ export function inspectorView(root: HTMLElement, token: string, path: string): I
     const parts: Node[] = [];
     const section = (title: string, ...nodes: Node[]) => parts.push(el("h2", title), ...nodes);
     if (!data.route) {
-      parts.push(el("p", data.path, "lead"), el("p", "Nothing was rendered at this address since borgo dev last started the render service. Reload the page to inspect it.", "soft"));
+      parts.push(el("p", "Not inspected yet", "lead"), el("p", "Nothing was rendered at this address since borgo dev last started the render service. Reload the page to inspect it.", "soft"));
     } else {
       const { render, cache, api = [], more = 0 } = data;
       section("Route", el("p", data.route.pattern, "lead"), el("p", `pages/${data.route.file}`, "file"));

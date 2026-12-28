@@ -1,7 +1,7 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { createInspector, DEV_INSPECT_PATH, shownPath, type InspectedRoute } from "../src/dev-inspect";
+import { createInspector, DEV_INSPECT_PATH, type InspectedRoute } from "../src/dev-inspect";
 
 const TOKEN = "t".repeat(32);
 const DEV = { "x-borgo-dev-caller": "1", "x-borgo-dev": TOKEN };
@@ -9,7 +9,7 @@ const route = (over: Partial<InspectedRoute> = {}): InspectedRoute => ({ pattern
 
 const upstream = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: (req) => new Response("x", { status: new URL(req.url).pathname.endsWith("/none") ? 404 : 200 }) });
 const api = `http://127.0.0.1:${upstream.port}`;
-const inspector = createInspector({ api, policyFor: (one, why) => (one.pattern === "/news" ? { seconds: 60, tags: ["news"] } : (why(`${one.pattern}: exports revalidate but it is guarded`), null)) });
+const inspector = createInspector({ api, routes: () => ["GET /api/tasks/{id}", "GET /api/tasks/done", "GET /api/files/{path...}", "POST /api/{kind}/all"], policyFor: (one, why) => (one.pattern === "/news" ? { seconds: 60, tags: ["news"] } : (why(`${one.pattern}: exports revalidate but it is guarded`), null)) });
 afterAll(() => {
   inspector.restore();
   upstream.stop(true);
@@ -39,7 +39,7 @@ describe("what the inspector says of a page", () => {
     const seen = await read("/tasks/7");
     expect(seen).toMatchObject({ version: 1, path: "/tasks/7", route: { pattern: "/tasks/:id", file: "tasks/[id].tsx", layouts: ["_layout.tsx"] }, render: { by: "document", status: 200, hydrate: "full" } });
     expect(seen.api.map((call: Record<string, unknown>) => [call.method, call.path, call.query, call.status])).toEqual([
-      ["GET", "/api/tasks/7", ["key", "page"], 200],
+      ["GET", "/api/tasks/{id}", ["key", "page"], 200],
       ["POST", "/api/none", [], 404],
     ]);
     expect((await read("/news")).api).toHaveLength(1);
@@ -65,8 +65,32 @@ describe("what the inspector says of a page", () => {
     });
     const { api: calls } = await read("/x");
     expect(calls[0]).toMatchObject({ origin: "http://127.0.0.1:1", path: "", status: null });
-    expect(calls[1].path).toBe("/api/reset/abcd...");
-    expect(shownPath("/api/tasks/buy-some-milk-and-some-bread-today")).toBe("/api/tasks/buy-some-milk-and-some-bread-today");
+    expect(calls[1].path).toBe("/api/reset/(hidden)");
+  });
+
+  test("a call the app has a route for is said by the route, and of any other only what reads as a word", async () => {
+    await render("/y", route(), async () => {
+      for (const path of ["/api/tasks/K7Q2", "/api/tasks/done", "/api/files/a/b/secret", "/api/invite/QX7P", "/api/invite/483920", "/api/invite/12", "/api/user/jo@example.com", "/api/user/jo%40x", "/api/open/averylongsecret", "/api/open/sesame"]) await fetch(api + path);
+      await fetch(`${api}/api/tasks/9`, { method: "DELETE" });
+      await fetch(`${api}/api/list?page=1&pageSize=2&sort_by=x&QX7P=1&averyveryverylongsecretname=1&jo%40x.io=1&%3Cb%3E=1`);
+    });
+    const { api: calls } = await read("/y");
+    expect(calls.map((call: { path: string }) => call.path)).toEqual([
+      "/api/tasks/{id}",
+      "/api/tasks/done",
+      "/api/files/{path...}",
+      "/api/invite/(hidden)",
+      "/api/invite/(hidden)",
+      "/api/invite/12",
+      "/api/user/(hidden)",
+      "/api/user/(hidden)",
+      "/api/open/(hidden)",
+      "/api/open/sesame",
+      // not a route: no DELETE there
+      "/api/tasks/9",
+      "/api/list",
+    ]);
+    expect(calls.at(-1).query).toEqual(["page", "pageSize", "sort_by", "(hidden)"]);
   });
 
   test("an address nothing rendered, and a memory with an end", async () => {
