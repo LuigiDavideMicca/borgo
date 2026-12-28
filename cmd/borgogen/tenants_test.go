@@ -46,6 +46,11 @@ func TestEveryMistakeInTheTenantsStopsTheRun(t *testing.T) {
 		{"from the request", head + "//borgo:tenant\nfunc ByHost(ctx context.Context, r *http.Request) (borgo.Tenant[P, S], error) { return borgo.Tenant[P, S]{}, nil }\n", "which is not a func(ctx context.Context, host string)"},
 		{"twice", byHost + strings.TrimPrefix(strings.Replace(byHost, "func ByHost", "func Other", 1), head), "an app has one answer"},
 		{"by id twice", byHost + byID + strings.Replace(byID, "func ByID", "func Other", 1), "an app has one"},
+		{"in brackets", byHost + "func f() { (borgo.Revalidate)(\"/\") }\n", "borgo.RevalidateIn takes the context"},
+		{"under another name", byHost + "func f() { g := borgo.Revalidate; g(\"/\") }\n", "borgo.RevalidateIn takes the context"},
+		{"in a variable of the package", byHost + "var push = borgo.Push[int]\n", "borgo.PushIn takes the context"},
+		{"handed to somebody", byHost + "func use(func(string) error) {}\nfunc f() { use(borgo.RevalidateTag) }\n", "borgo.RevalidateTagIn takes the context"},
+		{"a method of a hub, handed on", byHost + "var hub = borgo.NewSSEHub()\nvar say = hub.Publish\n", "SSEHub.PublishIn takes the context"},
 		{"by id alone", head + byID, "no function carries //borgo:tenant"},
 		{"with a space", byHost + strings.Replace(byID, "//", "// ", 1), "is not the directive of any function"},
 		{"with an argument", strings.Replace(byHost, ":tenant", ":tenant all", 1), "is not the directive of any function"},
@@ -92,6 +97,8 @@ func TestWorkForATenantByItsIDNeedsTheFunction(t *testing.T) {
 	for name, c := range map[string]struct {
 		body, work, at string
 	}{
+		"a helper of the app names none":    {byID, "package work\n\nimport b \"github.com/LuigiDavideMicca/borgo\"\n\nfunc Of() { b.Revalidate(\"/\") }\n", "work.go:5"},
+		"a hub in a helper of the app":      {byID, "package work\n\nimport \"github.com/LuigiDavideMicca/borgo\"\n\nfunc Of(h *borgo.SSEHub) { h.Publish(\"a\", 1) }\n", "work.go:5"},
 		"in api/":                          {inAPI, "", "api.go:"},
 		"in api/, with it":                 {inAPI + byID, "", ""},
 		"jobs in another package":          {"", jobs, "work.go:3"},
@@ -128,8 +135,8 @@ func TestWorkForATenantByItsIDNeedsTheFunction(t *testing.T) {
 				}
 				return
 			}
-			if err == nil || !strings.Contains(err.Error(), c.at) || !strings.Contains(err.Error(), "[BORGO_E7014]") {
-				t.Errorf("want a refusal at %s with BORGO_E7014, got %v", c.at, err)
+			if err == nil || !strings.Contains(err.Error(), c.at) || !strings.Contains(err.Error(), "[BORGO_E701") {
+				t.Errorf("want a refusal at %s with its code, got %v", c.at, err)
 			}
 		})
 	}

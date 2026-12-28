@@ -49,6 +49,12 @@ func TestTenantsFindsAnAnswerThatHoldsAnothersData(t *testing.T) {
 			w.Header().Set("X-Last", "ACME-1")
 			io.WriteString(w, rows[of.ID])
 		}, 2},
+		"401 to everybody": {func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(401) }, 4},
+		"500 to everybody": {func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(500) }, 4},
+		"a 400 with both": {func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(400)
+			fmt.Fprint(w, rows)
+		}, 8},
 		"nothing at all": {func(w http.ResponseWriter, r *http.Request) {}, 4},
 	} {
 		got := &said{TB: t}

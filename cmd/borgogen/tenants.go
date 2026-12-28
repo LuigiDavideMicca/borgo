@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"go/ast"
-	"go/parser"
 	"go/token"
 	"go/types"
 	"os"
@@ -123,27 +122,36 @@ var unnamedCalls = map[string]string{
 // the same of an SSEHub's methods
 var unnamedHubCalls = map[string]string{"Publish": "PublishIn", "Subscribers": "SubscribersIn", "Forget": "ForgetIn"}
 
-// refuseUnnamedCalls: in an app with tenants these answer an error at run
-// time, or log one; here they are a line to change
-func (t tenantDecl) refuseUnnamedCalls(pkg *packages.Package) {
-	if t.byHost == "" {
-		return
+// refuseUnnamed: in an app with tenants these answer an error at run time, or
+// log one; here they are a line to change. Whatever names one is refused - a
+// call, a value handed on, a variable that holds it - in api/ and in every
+// package of the app that api/ reaches. A package of somebody else's module
+// is not read: there the refusal at run time is the guard.
+func (t tenantDecl) refuseUnnamed(pkgs []*packages.Package) {
+	for _, pkg := range pkgs {
+		inOrder(pkg, func(id *ast.Ident, fn *types.Func) {
+			instead, on := unnamedCalls[fn.Name()], "borgo."
+			if recv := fn.Signature().Recv(); recv != nil {
+				instead = ""
+				if strings.HasSuffix(recv.Type().String(), ".SSEHub") {
+					instead, on = unnamedHubCalls[fn.Name()], "SSEHub."
+				}
+			}
+			if instead != "" {
+				fail("%s: %s%s names no tenant, and the app has them: %s%s takes the context that does - the request's, borgo.InTenant's or borgo.AcrossTenants' [BORGO_E7013]", pkg.Fset.Position(id.Pos()), on, fn.Name(), on, instead)
+			}
+		})
 	}
+}
+
+// inOrder calls visit for each place of a package that names a function of
+// package borgo, however it is written
+func inOrder(pkg *packages.Package, visit func(*ast.Ident, *types.Func)) {
 	for _, file := range pkg.Syntax {
 		ast.Inspect(file, func(n ast.Node) bool {
-			if call, ok := n.(*ast.CallExpr); ok {
-				name, at := borgoFunc(pkg.TypesInfo, call)
-				instead, on := unnamedCalls[name], "borgo."
-				if at != nil {
-					if fn, ok := pkg.TypesInfo.Uses[at].(*types.Func); ok && fn.Signature().Recv() != nil {
-						instead = ""
-						if strings.HasSuffix(fn.Signature().Recv().Type().String(), ".SSEHub") {
-							instead, on = unnamedHubCalls[name], "SSEHub."
-						}
-					}
-				}
-				if instead != "" {
-					fail("%s: %s%s names no tenant, and the app has them: %s%s takes the context that does - the request's, borgo.InTenant's or borgo.AcrossTenants' [BORGO_E7013]", pkg.Fset.Position(call.Pos()), on, name, on, instead)
+			if id, ok := n.(*ast.Ident); ok {
+				if fn, ok := pkg.TypesInfo.Uses[id].(*types.Func); ok && fn.Pkg() != nil && fn.Pkg().Path() == borgoPath {
+					visit(id, fn.Origin())
 				}
 			}
 			return true
@@ -151,71 +159,64 @@ func (t tenantDecl) refuseUnnamedCalls(pkg *packages.Package) {
 	}
 }
 
-// requireByID: whatever works for a tenant with no request at hand names it by
-// its id - a job, borgo.InTenant - and needs the function that finds it, or a
-// tenant that was removed is worked for all the same. Looked for in api/ and
-// in every package of the app it reaches, since jobs are often one of those.
-// Asked of the go command only by an app with tenants and without the function
-func (t tenantDecl) requireByID(root, api string) {
-	if t.byHost == "" || t.byID != "" {
-		return
-	}
-	list := exec.Command("go", "list", "-e", "-deps", "-json=ImportPath,Dir,GoFiles,Module", "./api")
+// ownPackages are api/ and the packages of the app's own module it imports,
+// at any depth. Only an app with tenants asks
+func ownPackages(cfg *packages.Config, root string, api *packages.Package) []*packages.Package {
+	list := exec.Command("go", "list", "-e", "-deps", "-json=ImportPath,Module", "./api")
 	list.Dir = root
 	out, err := list.Output()
 	if err != nil {
 		fail("borgogen: the packages of the app could not be listed: %v", err)
 	}
-	type listed struct {
-		ImportPath, Dir string
-		GoFiles         []string
-		Module          *struct{ Main bool }
-	}
+	var paths []string
 	for dec := json.NewDecoder(bytes.NewReader(out)); ; {
-		var pkg listed
+		var pkg struct {
+			ImportPath string
+			Module     *struct{ Main bool }
+		}
 		if dec.Decode(&pkg) != nil {
-			return
+			break
 		}
 		// borgo's own are no app's, where borgo is the module being built
-		own := pkg.ImportPath == borgoPath || strings.HasPrefix(pkg.ImportPath, borgoPath+"/") && !strings.HasPrefix(pkg.ImportPath, strings.TrimSuffix(api, "/api")+"/")
-		if pkg.Module == nil || !pkg.Module.Main || own {
-			continue
-		}
-		for _, name := range pkg.GoFiles {
-			if what, at := tenantByIDUse(filepath.Join(pkg.Dir, name)); what != "" {
-				fail("%s: %s, and no function of api/ carries //borgo:tenant-by-id: work that has no request names its tenant by id, and without the function one that was removed would be worked for as if it were still there. Write %s [BORGO_E7014]", at, what, tenantByIDSig)
-			}
+		own := pkg.ImportPath == borgoPath || strings.HasPrefix(pkg.ImportPath, borgoPath+"/") && !strings.HasPrefix(pkg.ImportPath, strings.TrimSuffix(api.PkgPath, "/api")+"/")
+		if pkg.Module != nil && pkg.Module.Main && !own && pkg.ImportPath != api.PkgPath {
+			paths = append(paths, pkg.ImportPath)
 		}
 	}
+	if len(paths) == 0 {
+		return []*packages.Package{api}
+	}
+	pkgs, err := packages.Load(cfg, paths...)
+	if err != nil {
+		fail("borgogen: the packages of the app could not be read: %v", err)
+	}
+	return append([]*packages.Package{api}, pkgs...)
 }
 
-// tenantByIDUse is what in a file works for a tenant by its id, "" for nothing
-func tenantByIDUse(path string) (what string, at token.Position) {
-	fset := token.NewFileSet()
-	file, err := parser.ParseFile(fset, path, nil, 0)
-	if err != nil {
-		return "", at
+// requireByID: whatever works for a tenant with no request at hand names it by
+// its id - a job, borgo.InTenant - and needs the function that finds it, or a
+// tenant that was removed is worked for all the same
+func (t tenantDecl) requireByID(pkgs []*packages.Package) {
+	if t.byID != "" {
+		return
 	}
-	borgo := ""
-	for _, imp := range file.Imports {
-		switch strings.Trim(imp.Path.Value, `"`) {
-		case borgoPath + "/jobs":
-			return "borgo/jobs is used, and a job runs with the tenant it was queued for", fset.Position(imp.Pos())
-		case borgoPath:
-			if borgo = "borgo"; imp.Name != nil {
-				borgo = imp.Name.Name
+	refuse := func(at token.Position, what string) {
+		fail("%s: %s, and no function of api/ carries //borgo:tenant-by-id: work that has no request names its tenant by id, and without the function one that was removed would be worked for as if it were still there. Write %s [BORGO_E7014]", at, what, tenantByIDSig)
+	}
+	for _, pkg := range pkgs {
+		for _, file := range pkg.Syntax {
+			for _, imp := range file.Imports {
+				if strings.Trim(imp.Path.Value, `"`) == borgoPath+"/jobs" {
+					refuse(pkg.Fset.Position(imp.Pos()), "borgo/jobs is used, and a job runs with the tenant it was queued for")
+				}
 			}
 		}
-	}
-	ast.Inspect(file, func(n ast.Node) bool {
-		if sel, ok := n.(*ast.SelectorExpr); ok && what == "" && borgo != "" && sel.Sel.Name == "InTenant" {
-			if on, ok := sel.X.(*ast.Ident); ok && on.Name == borgo {
-				what, at = "borgo.InTenant names a tenant by its id", fset.Position(sel.Pos())
+		inOrder(pkg, func(id *ast.Ident, fn *types.Func) {
+			if fn.Name() == "InTenant" {
+				refuse(pkg.Fset.Position(id.Pos()), "borgo.InTenant names a tenant by its id")
 			}
-		}
-		return true
-	})
-	return what, at
+		})
+	}
 }
 
 func (t tenantDecl) mounting(qualifier string) string {

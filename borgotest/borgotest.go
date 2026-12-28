@@ -243,9 +243,11 @@ func (w *tenantWriter) BorgoTenant() *tenant.T { return w.of }
 //	}, map[string][]string{"acme": {"ACME-SECRET"}, "globex": {"GLOBEX-SECRET"}})
 //
 // The tenants are asked in turn, twice over, so the second time finds whatever
-// the first left behind. An answer of 2xx that holds none of its own tenant's
-// words fails too: it would prove nothing. A tenant whose marks are empty may
-// answer anything but the others' words.
+// the first left behind. The others' words are looked for whatever the status.
+// An answer that is not a 2xx, or that holds none of its own tenant's words,
+// fails as well: a 401 for everybody would prove nothing. A tenant whose marks
+// are empty may answer anything but the others' words. In JSON <, > and & are
+// written \u003c, \u003e and \u0026: choose marks without them.
 func Tenants(t testing.TB, h http.Handler, request func() *http.Request, marks map[string][]string) {
 	t.Helper()
 	ids := make([]string, 0, len(marks))
@@ -270,7 +272,11 @@ func Tenants(t testing.TB, h http.Handler, request func() *http.Request, marks m
 					}
 				}
 			}
-			own := len(marks[id]) == 0 || a.Code < 200 || a.Code > 299
+			own := len(marks[id]) == 0
+			if !own && (a.Code < 200 || a.Code > 299) {
+				t.Errorf("borgotest.Tenants: %s was answered %d: nothing was shown, of anybody's", id, a.Code)
+				own = true
+			}
 			for _, mark := range marks[id] {
 				own = own || strings.Contains(said, mark)
 			}

@@ -135,7 +135,7 @@ One for everybody, since the build makes it: the pages and their code, `public/`
 | `hub.Publish`, `hub.Subscribers`, `hub.Forget` on an `SSEHub` | `hub.PublishIn`, `hub.SubscribersIn`, `hub.ForgetIn` |
 | `Config` of [passkeys](auth-and-sessions.md) | `config.For(ctx)` |
 
-Each ends or reads what is of the tenant of `ctx`. **With `borgo.AcrossTenants(ctx, why)`** `DisconnectIn`, `ForgetForIn`, `ForgetReadersIn`, `RevalidateIn`, `RevalidateTagIn` and the hub's three act on every tenant; a push and a topic's history are one tenant's, always. The name without `In` does nothing in an app with tenants, and is an error or a line in the log at run time as well: account 7 of one customer is not account 7 of another.
+Each ends or reads what is of the tenant of `ctx`. **With `borgo.AcrossTenants(ctx, why)`** `DisconnectIn`, `ForgetForIn`, `ForgetReadersIn`, `RevalidateIn`, `RevalidateTagIn` and the hub's three act on every tenant; a push and a topic's history are one tenant's, always. The name without `In` does nothing in an app with tenants, and is an error or a line in the log at run time as well: account 7 of one customer is not account 7 of another. borgogen refuses it however it is written, a value handed on included, in `api/` and in every package of your own module that `api/` imports. It does not read a package of another module: there the refusal at run time is the guard, so look at the log of the first requests.
 
 ## Work with no request
 
@@ -203,7 +203,7 @@ Whatever you keep in a package variable - a cache, a map - is everybody's until 
 
 The table of [account links](account.md) is a table of yours too: the token's hash holds the tenant, so a link works for its own alone. Where two tenants may have an account with the same id, put `tenant_id` in the table's unique key as well, or asking for a link at one ends the link of the other.
 
-**Prove it.** `borgotest.Tenants` asks one thing as two tenants, twice over, and fails when an answer holds the other's words:
+**Prove it.** `borgotest.Tenants` asks one thing as two tenants, twice over, and fails when an answer holds the other's words, whatever its status, and when it is not a `2xx` with words of its own: a `401` to both would prove nothing.
 
 ```go no-check
 borgotest.Tenants(t, http.HandlerFunc(api.Tasks), func() *http.Request {
@@ -215,7 +215,7 @@ borgotest.Tenants(t, http.HandlerFunc(api.Tasks), func() *http.Request {
 
 ## A customer's own domain
 
-1. The customer writes the name in the app. Show them the record to add: `borgo.DomainRecord(host)` is its name, `_borgo.shop.acme.example`, and `borgo.DomainProof(tenantID, host)` its value. The proof is of this tenant and this name: one made for a customer proves nothing for another, and nobody can claim a name whose DNS they do not hold.
+1. The customer writes the name in the app. Show them the record to add: `borgo.DomainRecord(host)` is its name, `_borgo.shop.acme.example`, and `borgo.DomainProof(tenantID, host)` its value. Both put upper case and a last dot right, and answer an error for what is no domain: a whole address, a bare `com`. The proof is of this tenant and this name: one made for a customer proves nothing for another, and nobody can claim a name whose DNS they do not hold.
 2. `borgo.CheckDomain(ctx, tenantID, host)` looks it up: `true` when the record is there. Then mark the row verified and call `borgo.ForgetTenant(host)`. The function under `//borgo:tenant` answers **verified names only**.
 3. The customer points the name at your proxy.
 4. The proxy needs a certificate for it. borgo issues none for customers' names; a proxy that makes them on demand asks first whether the name is yours. Set `BORGO_TENANT_ASK_KEY`, 32 bytes at least, and point it at `/_tenant/ask`:
