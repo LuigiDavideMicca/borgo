@@ -127,7 +127,9 @@ async function bar() {
   const panels = Array.isArray(data.panels) ? data.panels : [];
   const host = document.createElement("borgo-dev-tools");
   host.style.cssText = "all:initial;position:fixed;right:12px;bottom:12px;width:0;height:0;z-index:2147483000";
-  const root = host.attachShadow({ mode: "open" });
+  // closed: the bar is on every page of a session, and through an open root a
+  // test of the app that looks for its one button finds the bar's as well
+  const root = host.attachShadow({ mode: "closed" });
   root.adoptedStyleSheets = [sheet(${JSON.stringify(BAR_CSS + INSPECTOR_CSS)})];
   const make = (tag, name, text) => { const el = document.createElement(tag); if (name) el.className = name; if (text) el.textContent = text; return el; };
   const button = (name, text) => { const el = make("button", name, text); el.type = "button"; return el; };

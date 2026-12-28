@@ -2,7 +2,7 @@ import { expect, test, type Page } from "@playwright/test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { request as httpRequest } from "node:http";
 import { join } from "node:path";
-import { startDev, type DevSession } from "./dev-session";
+import { openRoots, startDev, type DevSession } from "./dev-session";
 
 // the page inspector in borgo dev's bar, on e2e/fixtures/dev-frames with a few
 // pages more: what it says of a page, that it is the developer's alone, that
@@ -33,6 +33,18 @@ export default function Shop() { return <h1>Shop</h1>; }
   await expect.poll(async () => (await fetch(dev.base + "/plain").catch(() => null))?.status, { timeout: 60_000 }).toBe(200);
 });
 test.afterAll(() => dev?.stop());
+// one test sees the bar as an app's own tests do
+test.beforeEach(async ({ page }, info) => {
+  if (info.title !== CLOSED) await openRoots(page);
+});
+const CLOSED = "a test of the app does not find the bar's buttons among the page's";
+test(CLOSED, async ({ page }) => {
+  await page.goto(dev.base + "/plain");
+  await expect(page.locator("borgo-dev-tools")).toHaveCount(1);
+  // the layout's own, and no other
+  await expect(page.locator("button")).toHaveCount(1);
+  await expect(page.getByRole("button")).toHaveCount(1);
+});
 
 const bar = (page: Page) => page.locator("borgo-dev-tools");
 const toggle = (page: Page) => bar(page).getByRole("button", { name: "borgo" });

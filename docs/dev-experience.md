@@ -178,7 +178,7 @@ What it does not show, because a screen is shared and a screenshot is sent: head
 
 ### The dev tools' bar, and the panels of packages
 
-The inspector is the first tab of a bar, and a [package](packages.md#dev-panels) can add its own: one tab per panel, by the title the package gave it. A panel's module is asked for when its tab is first opened, and is drawn in a shadow root of its own, inside the bar's, so the styles of a panel, of the bar and of the page never meet.
+The inspector is the first tab of a bar, and a [package](packages.md#dev-panels) can add its own: one tab per panel, by the title the package gave it. A panel's module is asked for when its tab is first opened, and is drawn in a shadow root of its own, inside the bar's, so the styles of a panel, of the bar and of the page never meet. The bar's own root is closed: a browser test of the app that runs against `borgo dev` finds the app's buttons and not the bar's.
 
 Nothing of it is among the public assets. The build writes each panel's module and the list of them to `.borgo/dev-panels/`, a production build removes the folder, and four addresses serve them under `borgo dev` alone:
 

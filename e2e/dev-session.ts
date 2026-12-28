@@ -92,3 +92,13 @@ export async function openMarked(page: Page, url: string, ready = "main[data-rea
 }
 export const stayed = (page: Page) => page.evaluate(() => (window as unknown as { __stayed?: boolean }).__stayed === true).catch(() => false);
 export const expectStayed = async (page: Page) => expect(await stayed(page), "the page was loaded again").toBe(true);
+
+// the bar's shadow root is closed, so that a test of an app never finds it: a
+// test of the bar itself has every root opened before the page runs
+export const openRoots = (page: Page) =>
+  page.addInitScript(() => {
+    const attach = Element.prototype.attachShadow;
+    Element.prototype.attachShadow = function (init) {
+      return attach.call(this, { ...init, mode: "open" });
+    };
+  });

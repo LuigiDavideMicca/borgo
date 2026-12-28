@@ -3,6 +3,7 @@ import { copyFileSync, cpSync, existsSync, mkdtempSync, readFileSync, readdirSyn
 import { createServer, type AddressInfo } from "node:net";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
+import { openRoots } from "./dev-session";
 
 // e2e/fixtures/packages-extra: an app with a package of its own folder, in a
 // browser. Built and started - the package's pages in a layout of its own
@@ -13,6 +14,8 @@ import { expect, test } from "@playwright/test";
 
 const repo = process.cwd();
 const cli = join(repo, "packages", "borgo", "src", "cli.ts");
+
+test.beforeEach(({ page }) => openRoots(page));
 
 const freePort = () =>
   new Promise<number>((resolve, reject) => {
