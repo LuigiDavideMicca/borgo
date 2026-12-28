@@ -164,9 +164,9 @@ func run(root string) (err error) {
 	warnUnusedDecision(permissions)
 	tenants := collectTenants(pkg, decls)
 	if tenants.byHost != "" {
-		own := ownPackages(cfg, root, pkg)
-		tenants.refuseUnnamed(own)
-		tenants.requireByID(own)
+		inAPI, commands := ownPackages(cfg, root, pkg)
+		tenants.refuseUnnamed(append(inAPI, commands...))
+		tenants.requireByID(inAPI, commands)
 	}
 	directives := collectDirectives(pkg, decls, routes, permissions)
 	warnLooseRouteComments(pkg, decls)

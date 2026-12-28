@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
 	"golang.org/x/tools/go/packages"
@@ -124,9 +125,11 @@ var unnamedHubCalls = map[string]string{"Publish": "PublishIn", "Subscribers": "
 
 // refuseUnnamed: in an app with tenants these answer an error at run time, or
 // log one; here they are a line to change. Whatever names one is refused - a
-// call, a value handed on, a variable that holds it - in api/ and in every
-// package of the app that api/ reaches. A package of somebody else's module
-// is not read: there the refusal at run time is the guard.
+// call, a value handed on, a variable that holds it - in api/, in the app's
+// commands and in every package of the app that they reach. A package of
+// somebody else's module is not read, nor a file a build tag leaves out, a
+// call through an interface or by reflection: there the refusal at run time is
+// the guard.
 func (t tenantDecl) refuseUnnamed(pkgs []*packages.Package) {
 	for _, pkg := range pkgs {
 		inOrder(pkg, func(id *ast.Ident, fn *types.Func) {
@@ -159,51 +162,94 @@ func inOrder(pkg *packages.Package, visit func(*ast.Ident, *types.Func)) {
 	}
 }
 
-// ownPackages are api/ and the packages of the app's own module it imports,
-// at any depth. Only an app with tenants asks
-func ownPackages(cfg *packages.Config, root string, api *packages.Package) []*packages.Package {
-	list := exec.Command("go", "list", "-e", "-deps", "-json=ImportPath,Module", "./api")
+// ownPackages are api/ and the packages of the app's own module it imports, at
+// any depth; and beside them the app's commands - main.go, and what is under
+// cmd/ - with what they alone import. Only the commands api/ is in: another
+// program of the module has no tenants. Only an app with tenants asks
+func ownPackages(cfg *packages.Config, root string, api *packages.Package) (inAPI, commands []*packages.Package) {
+	args := []string{"list", "-e", "-deps", "-json=ImportPath,Name,Module,Deps", "./api", "."}
+	if at, err := os.Stat(filepath.Join(root, "cmd")); err == nil && at.IsDir() {
+		args = append(args, "./cmd/...")
+	}
+	list := exec.Command("go", args...)
 	list.Dir = root
 	out, err := list.Output()
 	if err != nil {
 		fail("borgogen: the packages of the app could not be listed: %v", err)
 	}
-	var paths []string
+	type listed struct {
+		ImportPath, Name string
+		Module           *struct{ Main bool }
+		Deps             []string
+	}
+	app := strings.TrimSuffix(api.PkgPath, "/api")
+	mine := map[string]bool{}
+	var all []listed
 	for dec := json.NewDecoder(bytes.NewReader(out)); ; {
-		var pkg struct {
-			ImportPath string
-			Module     *struct{ Main bool }
-		}
+		var pkg listed
 		if dec.Decode(&pkg) != nil {
 			break
 		}
 		// borgo's own are no app's, where borgo is the module being built
-		own := pkg.ImportPath == borgoPath || strings.HasPrefix(pkg.ImportPath, borgoPath+"/") && !strings.HasPrefix(pkg.ImportPath, strings.TrimSuffix(api.PkgPath, "/api")+"/")
-		if pkg.Module != nil && pkg.Module.Main && !own && pkg.ImportPath != api.PkgPath {
-			paths = append(paths, pkg.ImportPath)
+		borgos := (pkg.ImportPath == borgoPath || strings.HasPrefix(pkg.ImportPath, borgoPath+"/")) && pkg.ImportPath != app && !strings.HasPrefix(pkg.ImportPath, app+"/")
+		if pkg.Module != nil && pkg.Module.Main && !borgos && pkg.ImportPath != api.PkgPath {
+			mine[pkg.ImportPath] = true
+		}
+		all = append(all, pkg)
+	}
+	of := map[string]bool{}
+	var paths []string
+	add := func(path string, api bool) {
+		if _, had := of[path]; mine[path] && !had {
+			of[path] = api
+			paths = append(paths, path)
 		}
 	}
+	for _, pkg := range all {
+		if pkg.ImportPath == api.PkgPath {
+			for _, path := range pkg.Deps {
+				add(path, true)
+			}
+		}
+	}
+	for _, pkg := range all {
+		if pkg.Name == "main" && slices.Contains(pkg.Deps, api.PkgPath) {
+			for _, path := range append(pkg.Deps, pkg.ImportPath) {
+				add(path, false)
+			}
+		}
+	}
+	inAPI = []*packages.Package{api}
 	if len(paths) == 0 {
-		return []*packages.Package{api}
+		return inAPI, nil
 	}
 	pkgs, err := packages.Load(cfg, paths...)
 	if err != nil {
 		fail("borgogen: the packages of the app could not be read: %v", err)
 	}
-	return append([]*packages.Package{api}, pkgs...)
+	for _, pkg := range pkgs {
+		if of[pkg.PkgPath] {
+			inAPI = append(inAPI, pkg)
+		} else {
+			commands = append(commands, pkg)
+		}
+	}
+	return inAPI, commands
 }
 
 // requireByID: whatever works for a tenant with no request at hand names it by
 // its id - a job, borgo.InTenant - and needs the function that finds it, or a
-// tenant that was removed is worked for all the same
-func (t tenantDecl) requireByID(pkgs []*packages.Package) {
+// tenant that was removed is worked for all the same. A command that uses jobs
+// is let through: it may queue across tenants alone, which needs no function,
+// and a job of one tenant that nobody can find waits, with its error
+func (t tenantDecl) requireByID(inAPI, commands []*packages.Package) {
 	if t.byID != "" {
 		return
 	}
 	refuse := func(at token.Position, what string) {
 		fail("%s: %s, and no function of api/ carries //borgo:tenant-by-id: work that has no request names its tenant by id, and without the function one that was removed would be worked for as if it were still there. Write %s [BORGO_E7014]", at, what, tenantByIDSig)
 	}
-	for _, pkg := range pkgs {
+	for _, pkg := range inAPI {
 		for _, file := range pkg.Syntax {
 			for _, imp := range file.Imports {
 				if strings.Trim(imp.Path.Value, `"`) == borgoPath+"/jobs" {
@@ -211,6 +257,8 @@ func (t tenantDecl) requireByID(pkgs []*packages.Package) {
 				}
 			}
 		}
+	}
+	for _, pkg := range append(inAPI, commands...) {
 		inOrder(pkg, func(id *ast.Ident, fn *types.Func) {
 			if fn.Name() == "InTenant" {
 				refuse(pkg.Fset.Position(id.Pos()), "borgo.InTenant names a tenant by its id")

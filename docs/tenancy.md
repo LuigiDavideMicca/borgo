@@ -135,7 +135,9 @@ One for everybody, since the build makes it: the pages and their code, `public/`
 | `hub.Publish`, `hub.Subscribers`, `hub.Forget` on an `SSEHub` | `hub.PublishIn`, `hub.SubscribersIn`, `hub.ForgetIn` |
 | `Config` of [passkeys](auth-and-sessions.md) | `config.For(ctx)` |
 
-Each ends or reads what is of the tenant of `ctx`. **With `borgo.AcrossTenants(ctx, why)`** `DisconnectIn`, `ForgetForIn`, `ForgetReadersIn`, `RevalidateIn`, `RevalidateTagIn` and the hub's three act on every tenant; a push and a topic's history are one tenant's, always. The name without `In` does nothing in an app with tenants, and is an error or a line in the log at run time as well: account 7 of one customer is not account 7 of another. borgogen refuses it however it is written, a value handed on included, in `api/` and in every package of your own module that `api/` imports. It does not read a package of another module: there the refusal at run time is the guard, so look at the log of the first requests.
+Each ends or reads what is of the tenant of `ctx`. **With `borgo.AcrossTenants(ctx, why)`** `DisconnectIn`, `ForgetForIn`, `ForgetReadersIn`, `RevalidateIn`, `RevalidateTagIn` and the hub's three act on every tenant; a push and a topic's history are one tenant's, always. The name without `In` does nothing in an app with tenants, and is an error or a line in the log at run time as well: account 7 of one customer is not account 7 of another. borgogen refuses it however it is written, a value handed on included, in `api/`, in `main.go`, in the commands under `cmd/` that import `api/`, and in every package of your own module that these import. A command that does not import `api/` has no tenants, and there the plain names are right.
+
+What borgogen does not see: a package of another module, a file a build tag leaves out, a command kept somewhere else than `main.go` and `cmd/`, and a call through an interface or by reflection. There the refusal at run time is the guard - the call does nothing, for anybody - so look at the log of the first requests.
 
 ## Work with no request
 

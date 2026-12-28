@@ -142,7 +142,7 @@ borgo has no ORM and does not own them, so it cannot separate them, and says so.
 - **`sites.ts` and tenants in one app**: two answers to one question.
 - **A default tenant**, and the last known answer when the store is down: both are a wrong tenant at the worst moment.
 - **The private configuration in a loader.** What a loader needs of it is an API call or an export away.
-- **`borgo.Push`, `Revalidate`, `RevalidateTag` and the others that take no context**, in an app with tenants: an error of borgogen, wherever `api/` or a package of the app's own module it reaches names one, and one at run time - the only guard in a package of another module - that names the one that takes it (`PushIn`, `RevalidateIn`). Finding the tenant by goroutine would be guessing.
+- **`borgo.Push`, `Revalidate`, `RevalidateTag` and the others that take no context**, in an app with tenants: an error of borgogen, wherever `api/`, a command that has it in - `main.go`, `cmd/` - or a package of the app's own module they reach names one, and one at run time - the only guard in a package of another module, behind a build tag, an interface or reflection - that names the one that takes it (`PushIn`, `RevalidateIn`). Finding the tenant by goroutine would be guessing.
 - **`borgo export`**: a static host has no lookup.
 - **A tenant per metric label, a rate per tenant, a quota, turns between tenants' jobs**: useful, and not isolation. Turns need the tenants that have a job due at every claim: a second look at the index for each tenant, or a window over the jobs due that every worker then competes for. A kind of its own for what is urgent does it with neither.
 
