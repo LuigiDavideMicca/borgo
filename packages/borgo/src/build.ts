@@ -15,7 +15,7 @@ import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 
 import { fileURLToPath } from "node:url";
 import { readAppModule } from "./app-module";
 import { keptStyles, saveKept } from "./dev-memo";
-import { FRAMES_ENTRY, VENDOR_ENTRY, entryFiles, frameVendors, mixedFrames, readVendors, returningNames, vendorSource, writeVendors, type DevGraph, type DevMeta } from "./dev-graph";
+import { FRAMES_ENTRY, VENDOR_ENTRY, entryFiles, libraryEra, libraryHomes, mixedFrames, readVendors, returningNames, vendorSource, vendorsAsked, writeVendors, type DevGraph, type DevMeta } from "./dev-graph";
 import { c, g } from "./colors";
 import { errorAnchor, errorCodeOf } from "./errors";
 import { NO_BUILD_OUTPUTS, precompressAssets, type BuildOutputs } from "./compress";
@@ -2486,8 +2486,12 @@ async function namesOfThisBuild(outputs: ReadonlyArray<{ path: string; hash: str
     const file = basename(output.path);
     if (file.endsWith(".js") && nameCarriesHash(file, output.hash)) files.set(safeChunkName(file), (await Bun.file(output.path).text()).replaceAll("[name]", "chunk"));
   }
-  return returningNames(genDir, process.env.BORGO_DEV_SECRET ?? "", files);
+  return returningNames(genDir, sessionOfDev(), files);
 }
+
+// which borgo dev this is, for the files of .borgo/ that are of one session:
+// not its secret, which opens the errors of the app to whoever reads it
+const sessionOfDev = (): string => new Bun.CryptoHasher("sha256").update(`session\0${process.env.BORGO_DEV_SECRET ?? ""}`).digest("hex").slice(0, 32);
 
 // bun leaves the "[name]" token literal for a chunk it cannot name; brackets
 // in a url path are legal, but s3, some cdns and some proxies mangle them
@@ -3046,14 +3050,26 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
     takeBack(result.outputs.map((o) => o.path));
     result = await bundlePages();
   }
-  // a file of the frames that holds somebody else's module too: once more, with
-  // that module given a file of its own
-  if (dev && result.success && mixedFrames(result.metafile as DevMeta).length) {
-    const vendors = frameVendors(result.metafile as DevMeta);
-    writeVendors(genDir, vendors);
-    await writeIfChanged(`${genDir}/${VENDOR_ENTRY}`, vendorSource(vendors));
-    takeBack(result.outputs.map((o) => o.path));
-    result = await bundlePages();
+  if (dev) {
+    const withVendors = async (vendors: ReturnType<typeof readVendors>) => {
+      await writeIfChanged(`${genDir}/${VENDOR_ENTRY}`, vendorSource(vendors));
+      takeBack(result.outputs.map((o) => o.path));
+      result = await bundlePages();
+    };
+    // a file that holds a module of the app and a library's: once more, with
+    // the library given files of its own
+    const asked = result.success ? vendorsAsked(result.metafile as DevMeta, genDir) : null;
+    const before = readVendors(genDir);
+    const list = asked ?? before;
+    if (asked) await withVendors(asked);
+    // a package that lost a name since it was listed, or whose whole does not
+    // go in a browser: no fault of the app's, which is built without. Where it
+    // fails all the same, the fault is the app's and the list is as good as it was
+    if (!result.success && list.length) {
+      await withVendors([]);
+      if (result.success) writeVendors(genDir, [], list);
+      else await writeIfChanged(`${genDir}/${VENDOR_ENTRY}`, vendorSource(before));
+    } else if (asked) writeVendors(genDir, asked);
   }
   for (const [page, by] of serverWords?.told() ?? []) {
     console.warn(`  ${c.terracotta(g.change)} ${appRelative(page, appRoots()) ?? page}: its tags are in the browser's bundle, since ${by} imports them ${g.dot} take them from a file of their own, or the names are anybody's to read`);
@@ -3264,7 +3280,7 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
     }
     graph = devGraph(chunkMap, {
       framed: !mixedFrames(result.metafile as DevMeta).length,
-      entry: [JSON.stringify(define), ...ROUTE_SHAPING.map((path) => (existsSync(path) ? readFileSync(path, "utf8") : "")), ...entryFiles(result.metafile as DevMeta).flatMap((path) => [path, readFileSync(path, "utf8")])],
+      entry: [libraryEra(genDir, sessionOfDev(), libraryHomes(result.metafile as DevMeta, (file) => renamedNames.get(file) ?? file)), JSON.stringify(define), ...ROUTE_SHAPING.map((path) => (existsSync(path) ? readFileSync(path, "utf8") : "")), ...entryFiles(result.metafile as DevMeta).flatMap((path) => [path, readFileSync(path, "utf8")])],
       css: stylesheet,
     });
   }

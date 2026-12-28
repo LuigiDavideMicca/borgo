@@ -60,15 +60,18 @@ const put = (hash: Hash, ...parts: (string | Buffer | null)[]) => {
   }
 };
 
-// the names a statement takes from a module, "*" for a namespace or a default
+// the names a statement takes from a module, "*" for all of it
 export function importedNames(js: string, from: string): string[] {
   const names: string[] = [];
   const quoted = from.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
   for (const m of js.matchAll(new RegExp(`\\b(?:import|export)\\b([^;"']*?)\\bfrom\\s*["']${quoted}["']`, "g"))) {
     const clause = m[1]!.trim();
-    const braces = /^\{([^}]*)\}$/.exec(clause);
-    if (!braces) names.push("*");
-    else for (const one of braces[1]!.split(",")) if (one.trim()) names.push(one.trim().split(/\s+as\s+/)[0]!);
+    // "x", "x, { a }", "x, * as y", "{ a }", "* as y", "*"
+    const [, first, rest] = /^(?:([\w$]+)\s*(?:,\s*|$))?(.*)$/s.exec(clause)!;
+    if (first) names.push("default");
+    const braces = /^\{([^}]*)\}$/.exec(rest!);
+    if (braces) for (const one of braces[1]!.split(",")) if (one.trim()) names.push(one.trim().split(/\s+as\s+/)[0]!);
+    if (!braces && (rest || !first)) names.push("*");
   }
   return names;
 }
