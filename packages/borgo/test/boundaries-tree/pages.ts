@@ -4,6 +4,7 @@
 // @ts-nocheck
 import { Component, Fragment, Suspense, StrictMode, createElement as h, useId } from "react";
 import { Kept } from "../../src/kept";
+import { pages as waits } from "./waits";
 import { grammar } from "./grammar";
 import { OnlyIfDrawn as GUARD } from "../../src/only-if-drawn";
 import { GateIn, CountIn, OwnIn, SusIn, RowGate, Gives, Needs, Hand, Shows, Zeros, TurnInside, Bare, GateBox, FormGone, PassShell, PageFailed, Redraw, KlassPeek, LateWays, SlowPeek, FormBtn, FormCard, FormIn, Kinds, LateDump, LateRead, Around, Framed, LateDraw, Theme, Again, PeekLate, Census, CloneDeep, Deep, MapDeep, Inject, Peek, Pick, Tab, Tabs, Twice, Wrap, Toggle, Btn, Bomb, Catch, ClickCard, Counter, Deferred, Driver, Hider, IdBox, Popper, Probe, Provider, StoreView, StrictShell, Sus, T, Themed, Wait, effects, ids, release, snap } from "./client";
@@ -1692,6 +1693,9 @@ for (const ns of ["svg", "math"]) for (const [name, children] of Object.entries(
       }
       await press(document.querySelector(".countin"));
       log("counted: " + [...document.querySelectorAll(".countin")].map((e) => e.getAttribute("data-n")).join(" "));
+      // (taken away and shown again: the same elements, of the same drawing)
+      for (let i = 0; i < 2; i++) await press(document.querySelector(own ? ".draw" : ".gatein"));
+      log("again: " + shapeOf("main " + ns + ", main " + ns + " *"));
     },
   });
 }
@@ -1766,10 +1770,9 @@ for (const beside of [false, true])
     },
   });
 
-// WHAT IS PARTED FROM ITS HOLDER, AND WHOLE ITSELF, is drawn by a root of its own (boundary-runtime.js, alone): the ones
-// that belong to the page keep their places and with them their ids (IdBox says whether the hook gave the id the server
-// wrote on the element); a component that throws without the provider it was parted from takes nothing else away; and
-// it is drawn once, whatever was to be built of the nodes it stands among
+// WHAT IS PARTED FROM ITS HOLDER, AND WHOLE ITSELF, is left with it, and said: never drawn without what stood around it
+// (boundary-runtime.js, leave). The ones that belong to the page keep their places and with them their ids (IdBox says
+// whether the hook gave the id the server wrote on the element), and no error comes of it
 const PARTED: Record<string, () => unknown> = {
   ids: () => h(PassShell, null, h("div", { className: "o" }, h("div", { dangerouslySetInnerHTML: { __html: "x</div></div>" } }), h(Hooked, null, h(ClickCard, { name: "in" })))),
   throws: () => h(Gives, null, h("div", { className: "o" }, h("div", { dangerouslySetInnerHTML: { __html: "x</div></div>" } }), h(Hooked, null, h(Needs, { name: "in" })), h(ClickCard, { name: "in" }))),
@@ -1779,7 +1782,7 @@ const PARTED: Record<string, () => unknown> = {
 for (const [name, middle] of Object.entries(PARTED))
   scenarios.push({
     id: `parted-${name}`,
-    title: `a client component whose own pair is whole, in one that raw HTML parted (${name}): it is drawn on its own, and no other's place, id or error is touched`,
+    title: `a client component whose own pair is whole, in one that raw HTML parted (${name}): it is left with that one, and no other's place, id or error is touched`,
     Page: () => h("main", null, h(IdBox, { name: "one" }), middle(), h(IdBox, { name: "two" }), h(ClickCard, { name: "later" })),
     async run({ click, log }) {
       await click(".card-in");
@@ -1788,11 +1791,10 @@ for (const [name, middle] of Object.entries(PARTED))
     },
   });
 
-// A STRAY </template> IN RAW HTML, AMONG WHAT WAITS IN A TEMPLATE. A parser ends the template there: what was written
-// after it stands in the page, or in another template. Every marker of a template says which it was written in, so
-// none that got out - or in - is read: the client component behind the stray tag is left without its code and
-// said, once; every other is alive at its own place, whichever stands first. What stands behind the stray tag and
-// was sent can be SEEN (`out`): what the page guarded with <OnlyIfDrawn> was never sent
+// A STRAY </template> IN RAW HTML, AMONG WHAT WAITS IN A TEMPLATE. A parser would end the template there, and what was
+// written after it would stand in the page. No markup the app wrote is in a template (ssr-string/drawing.js, bare): it
+// is a record, and React makes it where it is shown. So the page is plain React's in everything, but for what it guards
+// with <OnlyIfDrawn>, which was never sent
 const STRAY: Record<string, string> = {
   whole: "",
   end: "</template>",
@@ -1812,7 +1814,7 @@ for (const [name, tag] of Object.entries(STRAY)) for (const ns of ["html", "svg"
   const r = (k: number) => h("a", { key: "k" + k, href: "/r/" + k, className: "row" }, h("span", null, "row " + k));
   scenarios.push({
     id: `stray-${name}-${ns}-${where}`,
-    title: `raw HTML that ends a template (${name}) in ${where === "fallback" ? "the fallback of a server Suspense" : where === "nested" ? "undrawn children of undrawn children" : "undrawn children"}${ns === "html" ? "" : ", in <" + ns + ">"}: every client component but the one behind it is alive, at its own place`,
+    title: `raw HTML that ends a template (${name}) in ${where === "fallback" ? "the fallback of a server Suspense" : where === "nested" ? "undrawn children of undrawn children" : "undrawn children"}${ns === "html" ? "" : ", in <" + ns + ">"}: every client component is alive`,
     Page: () =>
       h("main", null, h(ClickCard, { name: "first" }), waits("before"),
         h("div", { className: "middle" }, drawing(where === "fallback" ? h(Suspense, { fallback: given() }, h(SusIn, { name: "s", as: leaf })) : where === "nested" ? gate(h(Hooked, null, h(CountIn, { as: leaf }), gate(given(), guarded()))) : gate(given(), guarded()))),
@@ -1842,3 +1844,6 @@ for (const [name, tag] of Object.entries(STRAY)) for (const ns of ["html", "svg"
     },
   });
 }
+
+// The pages of the fourth security review (note 54)
+scenarios.push(...waits);

@@ -970,7 +970,9 @@ export async function serve({
               // ...and when the page is react-dom/server's - the renderer is loading, off, or does not take the
               // page - the same records and the same markers, from the tree itself
               const apart = async (part: unknown, identifierPrefix: string) => {
-                const stream = await renderToReadableStream(part as React.ReactNode, { ...init, identifierPrefix, bootstrapScripts: undefined, bootstrapModules: undefined, bootstrapScriptContent: undefined });
+                // (progressiveChunkSize: never in two parts, however long - nothing in a template runs what puts
+                // the second in its place)
+                const stream = await renderToReadableStream(part as React.ReactNode, { ...init, progressiveChunkSize: Infinity, identifierPrefix, bootstrapScripts: undefined, bootstrapModules: undefined, bootstrapScriptContent: undefined });
                 await stream.allReady;
                 return new Response(stream).text();
               };

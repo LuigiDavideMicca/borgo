@@ -146,7 +146,13 @@ const MARGIN = 24;
 // counted from, lists that do not agree are not placed; and what is parted from its holder and whole itself is drawn
 // by a root of its own, where it shared the page's tree, moved its neighbours' ids and took the page down with an
 // error of its own. One </template> in raw HTML left a whole page without its code)
-const BUDGET = { opaque: 5027 + MARGIN, elements: 6546 + MARGIN };
+// (28/12, the fourth security review, note 54: 5,450 and 6,960, +423 and +414. Taken out: the roots of their own for
+// what was parted, the reading of a copied slot, the component around each boundary, everything that knew of a stray
+// </template>. Put in: a part of the page that came late is moved into place by React's own instruction before anything
+// is read; a copied slot is bound node by node; what the server took for SVG's or MathML's is held against the place
+// React shows it in; markup of the app's among what waits is an element React makes of a record; a child that failed on
+// the server is an error where it is shown; and how deep client components may stand in one another)
+const BUDGET = { opaque: 5450 + MARGIN, elements: 6960 + MARGIN };
 
 const dir = mkdtempSync(join(tmpdir(), "borgo-entry-budget-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
@@ -205,7 +211,7 @@ test("the words a development entry has for markup a parser moved are not in a p
     expect(dev, piece).toContain(piece);
     expect(prod, piece).not.toContain(piece);
   }
-  expect(prod).toContain("left as the server wrote it");
+  expect(prod).toContain("left without its code");
 });
 
 for (const [name, elements] of [["opaque", false], ["elements", true]] as const) {

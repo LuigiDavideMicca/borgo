@@ -267,7 +267,9 @@ for (const name of Object.keys(pages)) {
     // (borgo's renderer writes a slot that is all its element holds as e, and no closing comment: a slot all the same)
     const count = (html: string, kind: string) => [...html.matchAll(new RegExp(`<!--~${kind === "s" ? "[se]" : kind}\\d*\\.([0-9a-z]{8})-->`, "g"))].length;
     expect(count(theirs.html, "c")).toBe(count(ours.html, "b"));
-    expect(count(theirs.html, "s")).toBe(count(ours.html, "s"));
+    // (the fallback a failed Suspense shows is what it holds: this renderer writes so before it knows whether a client
+    // component stands there, and borgo's only where one does)
+    expect(count(theirs.html, "s")).toBe(count(ours.html, "s") + (name === "failed" ? 1 : 0));
     expect(count(theirs.html, "l")).toBe(count(ours.html, "l"));
 
     // ...and under the browser's prefix every record says a place, which is all that differs
@@ -716,8 +718,8 @@ test("a slot's number is on both its comments wherever it stands - after the slo
   const met: number[] = [];
   const one = swapMarkers(T, (_kind, n) => void met.push(n));
   expect(one.push(whole) + one.end()).toBe(wanted);
-  // (and every slot is told of, numbered or not)
-  expect(met).toEqual([4, 5, 6, 8, 9, 10, 11, 12]);
+  // (and every marker is told of, in the order of the document)
+  expect(met).toEqual([4, 5, 6, 8, 1, 9, 10, 11, 12]);
   for (let a = 1; a < whole.length - 1; a += 3) {
     for (let b = a + 1; b < whole.length; b += 7) {
       const swap = swapMarkers(T);

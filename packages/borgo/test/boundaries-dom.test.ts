@@ -218,6 +218,70 @@ test("useId agrees across boundaries: a trigger finds its panel by the id the se
   expect(document.querySelector("[data-like]")!.getAttribute("data-like")).toMatch(/^_bR_/);
 });
 
+test("the place of a boundary is its number's, one digit of 32 or three: the ids are the server's, among the page's and in a slot, and none is another's", async () => {
+  // (one digit, two and three)
+  const Page = () => h("main", null, Array.from({ length: 1_090 }, (_, i) => h(Like, { key: i, start: i })), h(Card, { title: "t" }, h(HookedHolder, null, h(Like, { start: 7 }))));
+  const { before } = await load(Page);
+  expect(errors).toEqual([]);
+  expect(sameNodes(before)).toBe(true);
+  const ids = [...document.querySelectorAll("[data-like]")].map((e) => e.getAttribute("data-like"));
+  expect(ids.length).toBe(1_091);
+  expect(new Set(ids).size).toBe(ids.length);
+  // (React keeps an attribute that differs while it hydrates and says nothing in production: asked again of the hook)
+  const now: Record<string, string> = {};
+  for (const i of [0, 30, 31, 40, 1_021, 1_022, 1_023, 1_089, 1_090]) {
+    const el = document.querySelectorAll("[data-like]")[i]!;
+    const was = el.getAttribute("data-like")!;
+    el.setAttribute("data-like", "?");
+    const key = Object.keys(el).find((k) => k.startsWith("__reactProps"))!;
+    now[was] = (el as unknown as Record<string, Record<string, string>>)[key]!["data-like"]!;
+  }
+  expect(Object.keys(now).length).toBe(9);
+  for (const [was, is] of Object.entries(now)) expect(is).toBe(was);
+});
+
+// React's own script moves a late part in later still where a view transition is to show it: its queue is then not
+// empty when the runtime has asked for it
+test("a late part React puts in place in a view transition is waited for: nothing is read before, and then everything is alive", async () => {
+  const Page = () => h("main", null, h("div", { className: "late" }), h(Like, { start: 1 }));
+  const globals = globalThis as unknown as { $RB?: unknown[]; $RV?: (queue: unknown[]) => void };
+  let asked = 0;
+  let reveal = () => {};
+  try {
+    await load(Page, null, () => {
+      // (what came: a client component, which stands apart until the reveal)
+      const like = document.querySelector("[data-like]")!;
+      const [open, close] = [like.previousSibling!, like.nextSibling!];
+      const apart = document.createElement("div");
+      apart.hidden = true;
+      document.body.append(apart);
+      apart.append(open, like, close);
+      const queue = (globals.$RB = [document.querySelector(".late")!, apart]);
+      globals.$RV = (q) => {
+        asked++;
+        reveal = () => (document.querySelector(".late")!.append(...apart.childNodes), apart.remove(), void (q.length = 0));
+        expect(q).toBe(queue);
+      };
+    });
+    const like = document.querySelector("[data-like]")!;
+    expect(asked).toBe(1);
+    await click(like);
+    expect(like.textContent).toBe("likes 1");
+    await React.act(async () => {
+      reveal();
+      await Bun.sleep(5);
+    });
+    await click(like);
+    expect(like.isConnected && like.closest(".late") !== null).toBe(true);
+    expect(like.textContent).toBe("likes 2");
+    expect(asked).toBe(1);
+    expect(errors).toEqual([]);
+  } finally {
+    delete globals.$RB;
+    delete globals.$RV;
+  }
+});
+
 test("a boundary is a root that answers events, a boundary inside server children too, and an event in it reaches the client component around it", async () => {
   likes = cardClicks = 0;
   const Page = () => h("main", null, h(Card, { title: "t", footer: h("small", null, "server footer") }, h("p", { className: "srv" }, "server child ", h("b", null, "bold")), h(Like, { start: 5 })), h(Like, null));
@@ -266,7 +330,9 @@ test("server children the component did not draw wait in a template and are put 
   likes = 0;
   const Page = () => h("main", null, h(Later, null, h("p", { className: "late" }, "late text"), h(Like, { start: 7 })), h("p", null, "after"));
   const { html } = await load(Page);
-  expect(html).toMatch(/<!--~\/[a-z]\d+\.\w+--><!--~l\d+\.\w+--><template data-b=~l\d+\.\w+><p class="late">late text<\/p><\/template><!--~l\d+\.\w+--><template data-b=~l\d+\.\w+><!--~b\d+\.\w+--><button/);
+  // (at the end of the document, one after the other, and of the client component among them its two comments: its
+  // server render would be drawn by nobody)
+  expect(html).toMatch(/<p>after<\/p><\/main><!--~l\d+\.\w+--><template data-b=~l\d+\.\w+><p class="late">late text<\/p><\/template><!--~l\d+\.\w+--><template data-b=~l\d+\.\w+><!--~b(\d+)\.\w+--><!--~\/e\1\.\w+--><\/template>$/);
   expect(document.querySelector(".later .late")).toBeNull();
   await click(document.querySelector(".open"));
   for (let i = 0; i < 3; i++) await React.act(async () => void (await Bun.sleep(1)));
@@ -280,8 +346,9 @@ test("server children the component did not draw wait in a template and are put 
 test("a provider in a client component reaches the client components among its server children: on the server, in the browser, when its value changes, through another boundary and in children shown later", async () => {
   const Page = () => h("main", null, h(Provider, null, h("p", null, h(Themed, null)), h(Themed, null), h(Card, { title: "c" }, h("q", null, h(Themed, null))), h(Later, null, h(Themed, null))), h(Themed, null));
   const { html, before } = await load(Page);
-  // the server wrote what the browser's roots will read: the provider's value inside it, the default outside
-  expect([...html.matchAll(/<i class="theme">(\w+)<\/i>/g)].map((m) => m[1])).toEqual(["dark", "dark", "dark", "dark", "light"]);
+  // the server wrote what the browser's roots will read: the provider's value inside it, the default outside (and
+  // nothing of the one that waits: it is drawn when it is shown)
+  expect([...html.matchAll(/<i class="theme">(\w+)<\/i>/g)].map((m) => m[1])).toEqual(["dark", "dark", "dark", "light"]);
   expect(errors).toEqual([]);
   expect(sameNodes(before)).toBe(true);
   const themes = () => [...document.querySelectorAll(".theme")].map((el) => el.textContent);
@@ -470,7 +537,7 @@ test("a boundary whose record names no component of the page's entry stays the s
   expect(lost!.textContent).toBe("likes 1");
   // ...and it is said, once: every record the server wrote is accounted for (boundary-runtime.js, lost)
   expect(errors.length).toBe(1);
-  expect(errors[0]).toContain("<77,x> is left as the server wrote it, without its code");
+  expect(errors[0]).toContain("<77,x> is left without its code");
 });
 
 test("a forged pair of markers does not make the browser render a boundary of the page, with the props the server wrote for it, inside the app's raw HTML", async () => {
@@ -752,7 +819,16 @@ test("whatever place a record claims, no client component loses its own to it: t
       const buttons = [...document.querySelectorAll("[data-like]")];
       expect(buttons.length).toBe(3);
       for (const button of buttons) await click(button);
-      expect([name, last, ...buttons.map((b) => b.textContent)]).toEqual([name, last, "likes 2", "likes 11", "likes 101"]);
+      // (one that claims what is another's: the first of them has it, the others are left where they stand, and said - never drawn
+      // somewhere else, never in the other's stead)
+      const alive = buttons.map((b, i) => b.textContent === "likes " + (10 ** i + 1));
+      const dead = alive.filter((one) => !one).length;
+      expect(name === "none" ? dead === 0 : dead > 0 && dead < 3, name + " " + last + " " + dead).toBe(true);
+      expect(buttons.filter((b, i) => !alive[i] && b.textContent !== "likes " + 10 ** i).length).toBe(0);
+      if (name !== "none") {
+        expect(errors.flatMap((said) => String(said).split("\n\n")).filter((said) => said.includes("the browser moved nodes in or around <Like>")).length, name + " " + last).toBe(dead);
+        errors.splice(0, errors.length, ...errors.filter((said) => !String(said).includes("the browser moved nodes")));
+      }
       // (React says the ids differ: these places are not the ones the server gave its ids by)
       expect([errors.filter((said) => !String(said).includes("hydration-mismatch")), reported]).toEqual([[], []]);
     }
@@ -1526,12 +1602,11 @@ describe("what is not written because the place says it", () => {
     for (let i = 0; i < 4; i++) await React.act(async () => void (await Bun.sleep(1)));
     const all = [...document.querySelectorAll("[data-like]")];
     for (const one of all) await click(one);
-    // the second and third rows' slots are no slots: the Card cannot be given its rows, is left as the server
-    // wrote it and said, and every button - its own two comments are whole - is live where it stands, the first
-    // row's too. Every one shows its own number: none was given another row's
-    expect(all.map((b) => b.textContent)).toEqual(["likes 1", "likes 11", "likes 21"]);
-    expect(likes).toBe(3);
-    expect(errors.filter((line) => String(line).includes("the browser moved nodes")).length).toBe(1);
+    // the second and third rows' slots are no slots: the Card cannot be given its rows, is left where it stands
+    // with what stands in it, and each is said. None was given another row's number
+    expect(all.map((b) => b.textContent)).toEqual(["likes 0", "likes 10", "likes 20"]);
+    expect(likes).toBe(0);
+    expect(errors.flatMap((line) => String(line).split("\n\n")).filter((line) => line.includes("the browser moved nodes")).length).toBe(4);
   });
 });
 

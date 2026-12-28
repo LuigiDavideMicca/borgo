@@ -51,8 +51,27 @@ async function visit(page: Page, id: string, r: "react" | "borgo", env: string, 
   return page.evaluate(() => (window as unknown as { __RESULT: Result }).__RESULT);
 }
 
+// RAW HTML IN EVERY NAMESPACE (waits.ts, namespaces; security review, note 54, R4-7): pages made of their number - what
+// stands around a client component that is closed, what it draws around its children, what those are, the element that
+// holds the string, and the string, which a sanitiser that reads HTML lets pass. THE ORACLE IS PLAIN REACT'S PAGE, the
+// component opened by a click and the component open from the start: nothing is an element here that is a text in both
+for (const [from, to] of [[1, 24], [25, 48], [49, 72], [73, 96]] as const)
+  test(`raw HTML among children that wait is an element nowhere it is a text in plain React (pages ns-${from} to ns-${to})`, async ({ page }) => {
+    test.setTimeout(120_000);
+    const live = (log: string[]) => Number(log.find((line) => line.startsWith("live: "))!.slice(6));
+    const counted = (log: string[]) => log.filter((line) => line.startsWith("counters")).join();
+    for (let i = from; i <= to; i++) {
+      const react = await visit(page, `ns-${i}`, "react", "production");
+      const open = await visit(page, `ns-${i}-open`, "react", "production");
+      for (const via of ["engine", "react"]) {
+        const borgo = await visit(page, `ns-${i}`, "borgo", "production", via);
+        expect([i, via, live(borgo.log) <= Math.max(live(react.log), live(open.log)), counted(borgo.log)]).toEqual([i, via, true, counted(react.log)]);
+      }
+    }
+  });
+
 test("the comparison pages were read", () => {
-  expect(PAGES.length).toBe(497);
+  expect(PAGES.length).toBe(533);
 });
 
 // The ids themselves, printed: what the server wrote on the element and what useId gave in the browser, for a
@@ -111,6 +130,16 @@ for (const [env, via] of [["production", "engine"], ["development", "engine"], [
         expect(alone.log.filter((line) => / (text|tag it was not written under): (true|false)$/.test(line))).toEqual(["an href on an element that holds another text: false", "a text under a tag it was not written under: false"]);
         return;
       }
+      // DEEPER THAN A BROWSER HOLDS (boundary-runtime.js, DEEPEST): the ones too deep are left and said, each once, and
+      // the page is alive - the first of the thread folds it, and the component after it works
+      if (one.id === "thread-500") {
+        const deep = await visit(page, one.id, "borgo", env, via);
+        expect(deep.log.filter((line) => /^(fold|last|after)/.test(line))).toEqual(["fold: 500", "last: fold u500", "after the first is folded: 1, counters: later=1"]);
+        const lines = [...deep.said, ...deep.mount].join("\n").match(/stands (more than 300 client components deep|too deep)/g) || [];
+        expect(lines.length).toBe(env === "production" ? 100 : 200);
+        expect(deep.said.length + deep.mount.length).toBe(env === "production" ? 100 : 1);
+        return;
+      }
       const react = await visit(page, one.id, "react", env);
       const borgo = await visit(page, one.id, "borgo", env, via);
       // the steps did something: a page whose log is empty on both sides would be equal for nothing
@@ -154,21 +183,17 @@ for (const [env, via] of [["production", "engine"], ["development", "engine"], [
           // markup is left without its code: its record says "drawn where it stands among the elements", and the
           // children are kept after all (boundary-runtime.js, put). Its nodes are all there. THAT IS SAID, never
           // silent: every record the server wrote is accounted for when the scan ends (lost) - one line for each
-          // client component that is not drawn, with its name. (One page has a line more, with either renderer:
-          // a <form> in a <form>, whose inner form the parser drops: that parts a pair of the component around
-          // it or of a child of it, with either renderer, and the component is left - while the counter inside
-          // it, whose own two comments are whole, is drawn where it stands and works. And Firefox's parser
-          // does the same to one more, in nest-svg-drawn, that Chromium's and WebKit's leave together: with
-          // either renderer, in production and in development)
+          // client component that is not drawn, with its name. (A <form> in a <form>, whose inner form the parser
+          // drops, parts a pair of the component around it or of a child of it, with either renderer: that one is
+          // left, and the counter inside it with it. Firefox's parser does the same in nest-svg-drawn, where
+          // Chromium's and WebKit's leave the pair together)
           const parted = one.id === "nest-form-drawn" || (one.id === "nest-svg-drawn" && test.info().project.name.includes("firefox"));
-          // (where the wrapper itself is left - Firefox's svg page - the counter inside it, whose own two comments
-          // are whole, is drawn where it stands: so it is with the <form> page in every browser)
-          const inner = via === "react" && !parted && ["nest-host-drawn", "nest-host-redraw", "nest-host-read", "nest-list-drawn", "nest-suspense-drawn", "nest-svg-drawn", "nest-table-drawn", "nest-waiting-drawn"].includes(one.id);
+          const inner = parted || (via === "react" && ["nest-host-drawn", "nest-host-redraw", "nest-host-read", "nest-list-drawn", "nest-suspense-drawn", "nest-svg-drawn", "nest-table-drawn", "nest-waiting-drawn"].includes(one.id));
           expect(borgo.log.at(-1)).toMatch(inner ? /^counters: nested=0 later=1 \|/ : /^counters: nested=1 later=1 \|/);
           const lines = env === "production" ? left : reported.filter((line) => line.includes("the browser moved nodes"));
           if (one.id === "nest-form-drawn") expect(lines.some((line) => (env === "production" ? /of <\w+>, left/.test(line) : line.includes("in or around <Wrap>"))), lines.join(" | ")).toBe(true);
           expect(lines.length, lines.join(" | ")).toBe((inner ? 1 : 0) + (parted ? 1 : 0));
-          if (inner) expect(lines.some((line) => (env === "production" ? /^console\.error: borgo: the browser moved nodes of <\w+>, left as the server wrote it$/.test(line) : line.includes("the browser moved nodes in or around <ClickCard>"))), lines.join(" | ")).toBe(true);
+          if (inner) expect(lines.some((line) => (env === "production" ? /^console\.error: borgo: the browser moved nodes of <\w+>, left without its code$/.test(line) : line.includes("the browser moved nodes in or around <ClickCard>"))), lines.join(" | ")).toBe(true);
           // said while written, by a development server only, and they are the words React says of the same page
           // (React's development build says them as a format and what goes in it: "In HTML, %s cannot be a
           // descendant of <%s>." with "<div>" and "p")
@@ -186,42 +211,66 @@ for (const [env, via] of [["production", "engine"], ["development", "engine"], [
           // left as it stands with the client component among its children, and said once; the one after works)
           expect(borgo.log.at(-1)).toBe("counters: among=0 later=1");
           expect(left.length + reported.filter((line) => line.includes("the browser moved nodes")).length).toBe(1);
-          if (env === "production") expect(left[0]).toMatch(/^console\.error: borgo: the browser moved nodes of <\w+>, left as the server wrote it$/);
+          if (env === "production") expect(left[0]).toMatch(/^console\.error: borgo: the browser moved nodes of <\w+>, left without its code$/);
           else expect(reported.find((line) => line.includes("the browser moved nodes"))).toContain("often raw HTML with an unclosed or extra tag");
         } else expect(borgo.log.at(-1)).toBe("later: 1");
         return;
       }
-      // A STRAY </template> among what waits (pages.ts, stray-*). Plain React is given what the browser is not to be: a
-      // page without the stray tag in its document. The client component behind the tag is left and said once; all else
-      // is alive, in its place, with its own props, and what the page guarded is in nothing that was sent
+      // A STRAY </template> among what waits (pages.ts, stray-*): the string is in no template, and every client component is
+      // alive in its place, as on plain React's page
       if (one.id.startsWith("stray-")) {
         const sent = await (await fetch(`${base}/page?page=${encodeURIComponent(one.id)}&r=borgo&env=${env}&via=${via}`)).text();
-        expect([sent.includes("sk_live"), sent.includes("countin")], "sent: what waits, and not what is guarded").toEqual([false, true]);
-        const [tag, ns, where] = /^stray-(.+)-(html|svg|math)-(\w+)$/.exec(one.id)!.slice(1) as [string, string, string];
-        const lines = [...borgo.said, ...borgo.mount.flatMap((line) => line.split("\n\n"))].filter((line) => line.includes("the browser moved nodes"));
-        expect(lines.length, lines.join(" | ")).toBe(tag === "whole" ? 0 : 1);
-        if (tag !== "whole" && env === "development") expect(lines[0]).toContain("in or around <CountIn>");
-        expect(borgo.said.length, borgo.said.join(" | ")).toBe(env === "production" ? lines.length : 0);
-        expect(borgo.log.filter((line) => /^(counters|r links|guarded)/.test(line))).toEqual(["counters: first=1 later=1", "counters: first=1 before=1 after=1 later=2", "r links: " + [1, 2, 3].map((k) => `/r/${k} :: row ${k}`).join(" | "), "guarded: false"]);
-        expect(borgo.mount.filter((line) => /^(hand|id) /.test(line)), "handed its own, under the id the server wrote").toEqual(react.mount.filter((line) => /^(hand|id) /.test(line)));
-        expect(borgo.mount.filter((line) => line.startsWith("id two")).join()).toContain("true");
-        // (WHAT A STRAY TAG REVEALS: what stood behind it, where the tag ended the outermost template - in SVG and MathML
-        // borgo's renderer has the template in the drawing, where <desc> or <mtext> holds what gets out - and never alive)
-        const out = borgo.log.find((line) => line.startsWith("out: "));
-        const hidden = tag === "whole" || tag === "end-open" || (via === "engine" && (ns !== "html" || (where === "nested" && tag !== "ends")));
-        expect(out).toBe(hidden ? "out: 0 of 0" : "out: 1 of 1");
-        expect(borgo.log.find((line) => line.startsWith("behind it: "))).toBe(hidden ? "behind it: " : "behind it: 0");
-        return;
+        expect([sent.includes("sk_live"), sent.split("<script>self.__b")[0]!.includes("kept")], "sent: nothing that is guarded, and what waits as data").toEqual([false, false]);
+        expect(sent).toContain("kept");
+        // (plain React has no guard: what it holds is drawn there)
+        expect(borgo.log.pop()).toBe("guarded: false");
+        react.log.pop();
       }
-      // PARTED FROM ITS HOLDER AND WHOLE ITSELF (pages.ts, parted-*): drawn on its own
+      // PARTED FROM ITS HOLDER AND WHOLE ITSELF (pages.ts, parted-*): left with it, each said by its name
       if (one.id.startsWith("parted-")) {
         const lines = [...borgo.said, ...borgo.mount.flatMap((line) => line.split("\n\n"))].filter((line) => line.includes("the browser moved nodes"));
-        // (an open <table>: the two after it stand bare in the table, and are left and said too)
+        // (an open <table>: the two after it stand bare in the table, and are left and said too. And the parser puts the
+        // one before those in front of the table, before the comment that closes the list: it reads as one of the
+        // list's, and is left with it)
         const table = one.id === "parted-table";
-        expect(lines.length, lines.join(" | ")).toBe(table ? 3 : 1);
-        expect(borgo.log.at(-1)).toBe(`counters: in=1 later=${table ? 0 : 1}`);
+        expect(lines.length, lines.join(" | ")).toBe({ "parted-ids": 2, "parted-throws": 3, "parted-built": 2, "parted-table": 4 }[one.id]!);
+        expect(borgo.log.at(-1)).toBe(`counters: in=0 later=${table ? 0 : 1}`);
         expect(borgo.mount.filter((line) => line.startsWith("id ")), "each under the id the server wrote").toEqual(["one", ...(table ? [] : ["two"])].map((name) => `id ${name}: the hook's value is an element's id: true`));
-        expect(borgo.mount.filter((line) => line === "onClientError: <Needs> stands outside <Gives>").length, "its error is its own, and told once").toBe(one.id === "parted-throws" ? 1 : 0);
+        expect(borgo.mount.filter((line) => line.includes("<Needs> stands outside <Gives>")).length, "nothing is drawn without its provider").toBe(0);
+        return;
+      }
+      // A GUARD FAILS CLOSED (waits.ts, guarded-*; note 54, R4-2): parted from the client component that says "read only",
+      // or that catches its errors, a client component is left with it - never drawn as if nothing stood around it
+      if (one.id.startsWith("guarded-")) {
+        const lines = [...borgo.said, ...borgo.mount.flatMap((line) => line.split("\n\n"))].filter((line) => line.includes("the browser moved nodes"));
+        expect(borgo.log.at(-1)).toBe("granted: 0");
+        expect(borgo.log.some((line) => line === "counters: later=1")).toBe(true);
+        expect(lines.length, lines.join(" | ")).toBe({ "guarded-link": 3, "guarded-cut": 3, "guarded-errors": 2 }[one.id]!);
+        if (env === "development") expect(lines.filter((line) => /in or around <(Admin|FalseFront)>/.test(line)).length).toBe(one.id === "guarded-errors" ? 1 : 2);
+        expect([...borgo.said, ...borgo.mount].join(" "), "and it threw nowhere").not.toContain("a false front");
+        return;
+      }
+      // WHAT IS RENDERED ONLY TO WAIT COUNTS AS NOT DRAWN (held-*; R4-3, R4-9), and a child that fails is said to nobody but
+      // the server (throws-*; R4-5)
+      if (one.id.startsWith("held-")) {
+        const sent = await (await fetch(`${base}/page?page=${encodeURIComponent(one.id)}&r=borgo&env=${env}&via=${via}`)).text();
+        expect(sent).toContain("card-later");
+        expect(sent).not.toContain("sk_live");
+        expect(borgo.log.at(-1)).toMatch(/^counters: (in=1 )?later=1$/);
+        expect(borgo.said.filter((line) => line.includes("borgo: ") && !line.includes("read the props of"))).toEqual([]);
+        return;
+      }
+      if (one.id.startsWith("throws-")) {
+        const got = await fetch(`${base}/page?page=${encodeURIComponent(one.id)}&r=borgo&env=${env}&via=${via}`);
+        expect([got.status, (await got.text()).includes("sk_boom")]).toEqual([200, false]);
+        const steps = borgo.log.filter((line) => /^(counters|caught|in the document)/.test(line));
+        expect(steps).toEqual(["counters: later=1", "counters: in=1 later=1", "caught: caught: borgo: server children of this component failed on the server, whose log has the error", "in the document: false", "counters: in=1 later=2"]);
+        return;
+      }
+      if (one.id === "forged-copy") {
+        // (plain React has no markers to forge, and the same page otherwise)
+        expect(borgo.log).toEqual(react.log);
+        expect(borgo.log).toContain("forged, held by a component: 0 of 5");
         return;
       }
       // A PLACE IS BOUND BY WHAT IT CARRIES (pages.ts, bindx-*; security review, note 53): the oracle is plain
@@ -293,7 +342,10 @@ for (const [env, via] of [["production", "engine"], ["development", "engine"], [
         expect(borgo.log.at(-1)).not.toContain("boom");
         expect(borgo.said.filter((line) => line.includes("boom in render")).length).toBe(1);
       }
-      expect(borgo.mount, "the order of the first effects").toEqual(react.mount);
+      // (a page that came in parts: a client component of a late part has a number after those of the shell, whose
+      // effects run first)
+      if (/^(stream-|lost-swapped)/.test(one.id)) expect(borgo.mount.toSorted()).toEqual(react.mount.toSorted());
+      else expect(borgo.mount, "the order of the first effects").toEqual(react.mount);
       // what React itself says of the page (an error nobody catches, a mismatch) is the same, and nothing else is said
       // (ONE LINE IS LEFT OUT, on both sides: React's development build says "Received NaN for the `children`
       // attribute" when it is handed <p>{NaN}</p> to hydrate. Under borgo that <p> is the server's markup, which
@@ -320,7 +372,13 @@ for (const [env, via] of [["production", "engine"], ["development", "engine"], [
         expect(big.length).toBe(1);
         expect(big[0]).toMatch(/borgo: <PassShell> was handed 15\d\d\d elements built in \d+\.\d ms\. If it only draws them, wrap them in <Kept>\./);
       }
-      const heard = (said: string[]) => said.filter((line) => !line.includes("Received NaN for the") && !told.includes(line) && !big.includes(line)).map((line) => line.slice(0, 60));
+      // (a Suspense that failed on the server, or waits for ever there: React says so where it is hydrated, which is on
+      // one side only of a page that comes in parts)
+      const parts = /^(stream-|lost-swapped)/.test(one.id);
+      // (React's development build says it of a <g> made as HTML's: a client component shown first inside a drawing that
+      // another one drew is made twice, the first time before the runtime can know where it goes - boundary-runtime.js, B)
+      const twice = (line: string) => /^undrawn-own-/.test(one.id) && line.includes("The tag <%s> is unrecognized");
+      const heard = (said: string[]) => said.filter((line) => !twice(line) && !(parts && /#419|The server could not finish/.test(line)) && !line.includes("Received NaN for the") && !told.includes(line) && !big.includes(line)).map((line) => line.slice(0, 60));
       expect(heard(borgo.said), "what the console heard").toEqual(heard(react.said));
     });
   }

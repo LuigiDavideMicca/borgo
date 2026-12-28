@@ -62,9 +62,9 @@ const BUILT: Record<string, { why: string; source: string; flags: string }> = {
     source: '<borgo-0000aaaa m="([cs])(\\d+)">|</borgo-0000aaaa>',
     flags: "g",
   },
-  'boundaries-react.ts|const ours = new RegExp(`<!--~(/?)([csrmp])(\\\\d+)\\\\.${token}-->`, "g");': {
+  'boundaries-react.ts|const ours = new RegExp(`<!--~(/?)([cslrmp])(\\\\d+)\\\\.${token}-->|<!--(/?\\\\$)([?!~]?)-->|<template id="([^"]{1,99})"`, "g");': {
     why: "the render's own token (eight of 0-9a-z, boundaryToken) and nothing else is put in it; it runs over markup",
-    source: "<!--~(/?)([csrmp])(\\d+)\\.0000aaaa-->",
+    source: '<!--~(/?)([cslrmp])(\\d+)\\.0000aaaa-->|<!--(/?\\$)([?!~]?)-->|<template id="([^"]{1,99})"',
     flags: "g",
   },
   "ssr-string/engine.js|const VALID_ATTRIBUTE_NAME_REGEX = RegExp(": {

@@ -157,6 +157,26 @@ for (const [name, clicks] of PAGES) {
   });
 }
 
+// Parts that come late, through the go front and compressed (security review, note 54, R4-1): React moves a part into
+// its place up to 300 ms after it arrived, and the entry can run before that. Read then, every component of the part
+// was left as it stood, without its code
+test("late: the client components of parts that came late are alive, whenever each came, and the fallback of one that failed", async ({ page }) => {
+  test.setTimeout(90_000);
+  const answer = await fetch(`${base}/s-late`, { headers: { "accept-encoding": "gzip" } });
+  expect(answer.headers.get("content-encoding")).toBe("gzip");
+  await answer.text();
+  const said: string[] = [];
+  page.on("console", (m) => void (m.type() === "error" && said.push(m.text())));
+  const names = ["shell", "slow", "quick", "middle", "fallback", "last"];
+  for (let i = 0; i < 6; i++) {
+    const seen = await visit(page, "/s-late", names.map((name) => ".counter." + name));
+    for (const name of names) await expect(page.locator(".counter." + name), name).toHaveText(/1$/);
+    // (what React says of the part that failed on the server, and nothing else)
+    expect(seen.errors.filter((e) => !e.includes("#419"))).toEqual([]);
+  }
+  expect(said).toEqual([]);
+});
+
 // A page the page cache keeps (export const revalidate): the copy is the document with its markers, its token and
 // its script, and a kept copy is replayed under another nonce. What must hold of the copy is what holds of the
 // page: an element whose slot ends with it (no closing comment), rows whose comments carry no number, a record
@@ -212,17 +232,16 @@ test("nested: a <div> in a <p>, a row without its <tbody> and raw HTML with end 
   expect(server.errors).toEqual([]);
   // The raw HTML's "</div>" too many closed the element the page stands in: what follows it in the page stands
   // after that element. So the client component around it (Wrap) is left as the browser parsed it, without its
-  // code, and that is said once; the counter inside it, whose own two comments the parser left together, is
-  // drawn where it stands and counts (a place is bound by its own comments: security review, note 53); every
+  // code, and so is the counter inside it, which is never drawn without what stood around it (security review,
+  // note 54, R4-2): each is said once; every
   // text the server sent is in the document; and the client component after it works where it stands
   const seen = await page.evaluate(() => ({ text: document.body.textContent ?? "", stamp: document.querySelector("p.stamp")?.outerHTML, templates: [...document.querySelectorAll("template")].filter((t) => t.getClientRects().length > 0).length }));
-  for (const text of ["in a p ", "a div in it ", "N=2", " tail", "a row without its tbody", "bold", "after the end tags", "kept ", "markup", "L=1"]) expect(seen.text, text).toContain(text);
+  for (const text of ["in a p ", "a div in it ", "N=0", " tail", "a row without its tbody", "bold", "after the end tags", "kept ", "markup", "L=1"]) expect(seen.text, text).toContain(text);
   expect(seen.stamp).toBe('<p class="stamp" data-hooked="true">kept <b>markup</b></p>');
   expect(seen.templates).toBe(0);
-  // (one line, for the one client component that is left: the wrapper - every record the server wrote is
-  // accounted for, and the counter inside it is drawn)
-  const line = expect.stringMatching(/^borgo: the browser moved nodes of <\w+>, left as the server wrote it$/);
-  expect(said.filter((line) => line.includes("the browser moved nodes"))).toEqual([line]);
+  // (one line for each that is left, the wrapper and the counter in it: every record the server wrote is accounted for)
+  const line = expect.stringMatching(/^borgo: the browser moved nodes of <\w+>, left without its code$/);
+  expect(said.filter((line) => line.includes("the browser moved nodes"))).toEqual([line, line]);
 });
 
 // A KEPT COPY THAT HOLDS EVERYTHING A COPY CAN GET WRONG: markup a parser moves (the script that puts it back is
@@ -275,18 +294,18 @@ test("heavy: a page with markup a parser moves and records past 400 levels, kept
   // not what it is held against)
   // THE WRAPPER AROUND THE MOVED MARKUP IS NOT HYDRATED, AND IT IS SAID: its first child is all a <p> holds, and
   // the parser ended that <p> at the <div> - the child was cut short, and the wrapper would not find the
-  // document it drew. It stays the server's markup (its layout effect does not run), the counter inside it and
-  // everything after it work, and one line names it (minified here): every record is accounted for
+  // document it drew. It stays the server's markup (its layout effect does not run), and so does the counter inside it; everything after
+  // it works, and a line names each (minified here): every record is accounted for
   const told: string[] = [];
   const hear = (m: { type(): string; text(): string }) => void (m.type() === "error" && told.push(m.text()));
   page.on("console", hear);
   const kept = await visit(page, "/s-heavy", heavyClicks);
   page.off("console", hear);
   expect(kept.errors).toEqual([]);
-  expect(told.length, told.join(" | ")).toBe(1);
-  expect(told[0]).toMatch(/^borgo: the browser moved nodes of <\w+>, left as the server wrote it$/);
+  expect(told.length, told.join(" | ")).toBe(2);
+  for (const line of told) expect(line).toMatch(/^borgo: the browser moved nodes of <\w+>, left without its code$/);
   expect(kept.log.filter((line) => line.startsWith("wrap "))).toEqual([]);
-  for (const text of ["in a p ", "a div in it ", "N=2", " tail", "120 deep, the innermost value, 1", "L=1"]) expect(kept.page, text).toContain(text);
+  for (const text of ["in a p ", "a div in it ", "N=0", " tail", "120 deep, the innermost value, 1", "L=1"]) expect(kept.page, text).toContain(text);
 });
 
 // (the last test of the file: `borgo export` writes its build of the scripts into the folder the server runs from)
@@ -326,7 +345,7 @@ test("heavy and cached, exported: the files `borgo export` writes, from a server
       const file = await visit(page, `${still}/s-${name}-still`, [...clicks]);
       expect(file.errors, name).toEqual([]);
       // (the page with moved markup is held against itself - see the heavy test; the other against React's)
-      if (name === "heavy") for (const text of ["in a p ", "a div in it ", "N=2", " tail", "120 deep, the innermost value, 1", "L=1"]) expect(file.page, text).toContain(text);
+      if (name === "heavy") for (const text of ["in a p ", "a div in it ", "N=0", " tail", "120 deep, the innermost value, 1", "L=1"]) expect(file.page, text).toContain(text);
       else {
         expect(file.log, name).toEqual(react.log);
         expect(file.page, name).toBe(react.page);

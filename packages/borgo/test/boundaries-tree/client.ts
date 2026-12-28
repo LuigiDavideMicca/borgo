@@ -13,7 +13,7 @@ export const L = (line) => void ((T.first ??= performance.now()), T.log.push([T.
 // every element that carries data-v, as name=text, with ! in front when it or a parent is display:none
 export function snap() {
   const out = [];
-  for (const el of document.querySelectorAll("[data-v]")) {
+  for (const el of document.querySelectorAll("[data-v]:not([hidden] *)")) {
     let hidden = false;
     for (let n = el; n && n.style; n = n.parentNode) if (n.style.display === "none") hidden = true;
     out.push((hidden ? "!" : "") + el.getAttribute("data-v") + "=" + el.textContent);
@@ -470,7 +470,7 @@ export function Hand({ name, as = "div", children }) {
 export function Shows({ children }) {
   return h("span", { className: "shows" }, children);
 }
-export const table = [Hand, Shows, Zeros, TurnInside, Bare, GateBox, LateRead, Around, Framed, FormGone, PassShell, PageFailed, Redraw, KlassPeek, LateWays, SlowPeek, FormIn, FormCard, FormBtn, Gram, GBox, Kinds, LateDump, LateDraw, Counter, Driver, StoreView, Catch, Wait, Bomb, Sus, Provider, Themed, Deferred, Hider, IdBox, ClickCard, Btn, Popper, StrictShell, Probe, Toggle, Wrap, Inject, Tab, Tabs, Pick, Peek, Twice, Deep, CloneDeep, MapDeep, Census, Again, PeekLate, GateIn, CountIn, OwnIn, SusIn, RowGate, Gives, Needs];
+export const table = [ReadOnly, Admin, FalseFront, TryKids, Reply, Fetcher, OpenIn, Hand, Shows, Zeros, TurnInside, Bare, GateBox, LateRead, Around, Framed, FormGone, PassShell, PageFailed, Redraw, KlassPeek, LateWays, SlowPeek, FormIn, FormCard, FormBtn, Gram, GBox, Kinds, LateDump, LateDraw, Counter, Driver, StoreView, Catch, Wait, Bomb, Sus, Provider, Themed, Deferred, Hider, IdBox, ClickCard, Btn, Popper, StrictShell, Probe, Toggle, Wrap, Inject, Tab, Tabs, Pick, Peek, Twice, Deep, CloneDeep, MapDeep, Census, Again, PeekLate, GateIn, CountIn, OwnIn, SusIn, RowGate, Gives, Needs];
 // returns its children bare: no element of its own stands around them
 export function Bare({ children }) {
   return children;
@@ -533,4 +533,58 @@ export function Needs({ name }) {
   if (!v) throw new Error("<Needs> stands outside <Gives>");
   const [n, set] = useState(0);
   return h("button", { className: "needs-" + name, onClick: () => set(n + 1) }, "needs " + v + " ", h("i", null, n));
+}
+
+// ---- the pages of waits.ts
+// a guard kept in context: open where nothing says otherwise
+const Role = createContext({ admin: true });
+export function ReadOnly({ children }) {
+  return h(Role, { value: { admin: false } }, h("div", { className: "readonly" }, children));
+}
+export function Admin({ n }) {
+  return use(Role).admin ? h("button", { className: "granted" }, "DELETE " + n) : h("i", null, "read only " + n);
+}
+// throws wherever it is drawn in a browser
+export function FalseFront() {
+  if (typeof document !== "undefined") throw new Error("a false front");
+  return h("i", null, "front");
+}
+// its children and, beside them, what a server cannot draw - in one Suspense; or (ms) its children as the fallback of
+// what comes late; or (twice) once, and a second time when it is asked to
+const Never = () => {
+  if (typeof document === "undefined") throw new Error("client only");
+  return h("em", null, "map");
+};
+const came = new WeakMap();
+const Comes = ({ of, ms }) => {
+  if (typeof document === "undefined") {
+    let p = came.get(of);
+    if (!p) came.set(of, (p = new Promise((r) => setTimeout(r, ms, 1))));
+    use(p);
+  }
+  return h("em", null, "came");
+};
+export function TryKids({ children, first, ms, twice }) {
+  const [on, set] = useState(false);
+  const [of] = useState(() => ({}));
+  if (twice) return h("div", null, h("section", null, children), h("button", { className: "swap", onClick: () => set(true) }, "again"), on ? h("section", { className: "second" }, children) : null);
+  if (ms) return h("div", null, h("button", { className: "swap", onClick: () => set(true) }, "show"), h(Suspense, { fallback: children }, h(Comes, { of: children, ms })), on ? children : null);
+  void of;
+  return h("div", null, h(Suspense, { fallback: h("i", null, "wait") }, first ? h(Never) : null, children, first ? null : h(Never)));
+}
+export function Reply({ by, children }) {
+  const [open, set] = useState(true);
+  return h("div", { className: "reply" }, h("button", { className: "fold", onClick: () => set(!open) }, (open ? "fold " : "unfold ") + by), open ? children : null);
+}
+// HTML that came later, from a visitor who read this very page - it is the same for everybody - and its token
+export function Fetcher() {
+  const [html, set] = useState("");
+  const token = () => (self.__b || ["none"])[0];
+  return h("div", null, h("button", { className: "fetch", onClick: () => set(["1", "2", "3", "4", "5"].map((n) => `<div class="forged"><!--~b${n}.${token()}-->x<!--~/b${n}.${token()}--><!--~s${n}.${token()}-->y<!--~/s${n}.${token()}--></div>`).join("")) }, "fetch"), h("div", { dangerouslySetInnerHTML: { __html: html } }));
+}
+// closed at first; open, its children in elements of its own
+export function OpenIn({ draws, open = false, children }) {
+  const [o, set] = useState(open);
+  const all = draws.reduceRight((inner, tag, i) => h(tag, { key: i }, inner), children);
+  return h("a", { className: "openin", onClick: () => set(true) }, o ? all : null);
 }

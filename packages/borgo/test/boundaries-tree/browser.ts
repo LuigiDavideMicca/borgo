@@ -11,6 +11,7 @@ import { hydrateRoot } from "react-dom/client";
 import { boot } from "../../src/boundary-runtime.js";
 import { L, T, effects, resetGates, table } from "./client";
 import { hookIds, scenarios } from "./pages";
+import { made } from "./waits";
 
 const w = window as any;
 const said: string[] = [];
@@ -19,14 +20,12 @@ console.error = (...a: unknown[]) => void said.push("console.error: " + a.map(sh
 console.warn = (...a: unknown[]) => void said.push("console.warn: " + a.map(short).join(" ").slice(0, 160));
 window.addEventListener("error", (e) => void said.push("window.error: " + short(e.message)));
 
-const scenario = scenarios.find((s) => s.id === w.__PAGE)!;
+const scenario = scenarios.find((s) => s.id === w.__PAGE) ?? made(w.__PAGE)!;
 const settle = (ms = 60) => new Promise((r) => setTimeout(r, ms));
 
 if (scenario.prepare) scenario.prepare();
-// (nor the element a template stands in, in SVG and in MathML - ssr-string/drawing.js, kept - which goes before React
-// comes: with what waits in it, it is not the page's)
-const waits = (el: Element | null) => !!el?.closest("desc, mtext")?.querySelector("template[data-b]");
-const before = [...document.body.querySelectorAll("*")].filter((el) => el.tagName !== "SCRIPT" && !waits(el));
+// (of a page that comes in parts nothing is asked here: React's reveal takes nodes away itself)
+const before = [...document.body.querySelectorAll("*")].filter((el) => el.tagName !== "SCRIPT" && !scenario.streamed);
 // ...and every text with them (bindx-*: no content missing)
 const nodesBefore: Node[] = [...before];
 // (each text that says something, a number aside - a counter's - and how often)
@@ -38,7 +37,7 @@ const textsOf = () => {
   }
   return all;
 };
-for (let w = Document.prototype.createTreeWalker.call(document, document.body, NodeFilter.SHOW_TEXT), n: Node | null; (n = w.nextNode()); ) if (n.parentElement?.tagName !== "SCRIPT" && !waits(n.parentElement)) nodesBefore.push(n);
+for (let w = Document.prototype.createTreeWalker.call(document, document.body, NodeFilter.SHOW_TEXT), n: Node | null; (n = w.nextNode()); ) if (n.parentElement?.tagName !== "SCRIPT" && !scenario.streamed) nodesBefore.push(n);
 const textsBefore = textsOf();
 // WHICH CLIENT COMPONENTS HAVE THEIR OWN PAIR WHOLE, read off the document before any code ran and by no code
 // of the runtime's: by the `name` its record carries, whether the comment that opens it and the one that closes

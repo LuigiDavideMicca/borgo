@@ -3,7 +3,7 @@
 // A page that exports `hydrate = false` is a server page: its components never reach a browser. With
 // BORGO_ENGINE=2 at the build and at the start, a module of its graph that begins with "use client" - the app's
 // own or a package's - is a boundary: the server renders its components where they stand, the browser gets the
-// module in a bundle of that page and hydrates each of them as a root of its own. Four parts are here:
+// module in a bundle of that page and hydrates each of them where it stands, all in one React tree. Four parts are here:
 //
 //   moduleFacts      one source file: has it the directive, what it imports, what it exports
 //   classifyPages    the graph of each server page, cut at its client modules; the table of what can cross
@@ -408,7 +408,8 @@ export function boundaryEntryName(file: string, taken: Set<string>): string {
 
 // A reference: which entry of the page's table a boundary's component is - the entry itself, or a component held
 // by it under a name (Tabs.List, where Tabs is what the module exports)
-export type BoundaryRef = number | [number, string];
+// - or, under no entry (""), the tag of an element (raw, below)
+export type BoundaryRef = number | [number | "", string];
 
 const ELEMENT = Symbol.for("react.transitional.element");
 const hasOwn = Object.prototype.hasOwnProperty;
@@ -697,7 +698,7 @@ const componentName = (type: unknown): string => {
 // StrictMode a server component wrote it takes a number among the boundaries and is in the browser's tree around
 // the client components that stand in it (<!--~p<n>--> ... <!--~/-->), and its record names no component: [-1],
 // or [-1, [the reference of the page's ErrorBoundary export]] where that is a client component of the page. There the browser draws
-// the boundary a hydrated page is rendered in (boundary-runtime.js, Heap): an error no error boundary of the app
+// the boundary a hydrated page is rendered in (boundary-runtime.js, InPage): an error no error boundary of the app
 // caught, thrown by a client component of the page, costs the page - the layouts stay - as on a page that
 // hydrates whole. Where the layers are not told of a page (`on.page`) it is a component that draws what it holds
 export const PageHolder = ({ children }: { children?: import("react").ReactNode }): import("react").ReactNode => children;
@@ -707,6 +708,7 @@ export function boundaryLayers(
   table: WeakMap<object, BoundaryRef>,
   records: (string | BoundaryRecord | 0)[],
   // `nest`: told, in development, of markup a parser will move, as the renderer writes it (nesting.ts)
+  // (`failed`: told of an error that is not a component's own, as the page's onError is of those)
   on: { undrawn?: (component: string) => void; page?: { fallback?: unknown }; nest?: (message: string) => void } = {},
   // server children cross as elements (describer): `React` is the page's own, `depth` how many levels of host
   // elements are described before what they hold is one slot (1 when not said)
@@ -765,6 +767,15 @@ export function boundaryLayers(
       else records[(n = waiting.n)] = boundaryRecord(ref, crossed);
       return looking.lazy ? { n, props: crossed.local, own: (given) => void (late = given) } : { n, props: crossed.local };
     },
+    // an element that holds markup the app wrote, among server children that wait (ssr-string/drawing.js, bare): recorded
+    // under its tag, with its props but for a function, which the server writes nothing of either
+    raw(type: string, props: Record<string, unknown>): number {
+      const said = Object.fromEntries(Object.entries(props).filter(([, v]) => typeof v !== "function" && typeof v !== "symbol"));
+      const none: SlotFn = () => {
+        throw new Error(`<${type}> holds an element where only a text can stand`);
+      };
+      return records.push(boundaryRecord(["", type], crossProps(said, none, type))) - 1;
+    },
     // a number among the boundaries for what is no boundary and is in the browser's tree all the same - a Suspense
     // or a StrictMode a server component wrote. Its record is blank: the number is where it is drawn
     place: (): number => records.push(0) - 1,
@@ -777,10 +788,11 @@ export function boundaryLayers(
           return records.push((shown === undefined ? [-1] : [-1, [shown]]) as unknown as BoundaryRecord) - 1;
         }
       : undefined,
-    // a Suspense that failed took these boundaries' markup with it: their props are not written either. The
+    // the document is finished, and `has` says which numbers are in it: what was recorded of the others - a Suspense
+    // that failed took their markup with it, a fallback was replaced, an attempt was abandoned - is not sent. The
     // place is kept, so that the ones after them keep their numbers
-    unbound(numbers: readonly number[]): void {
-      for (const n of numbers) records[n] = 0;
+    written(has: (n: number) => boolean): void {
+      for (let n = 1; n < records.length; n++) if (!has(n)) records[n] = 0;
     },
     // a client component did not draw server children it was given: they were sent all the same, in a template
     undrawn(type: unknown): void {
@@ -908,17 +920,17 @@ const NOT_AS_WRITTEN = /^(script|style|textarea|pre|listing|title|noscript|templ
 // of: what a visitor must not receive is not passed, or stands in <OnlyIfDrawn>.
 function watching(describe: (node: unknown, slot: SlotFn) => Described, slot: SlotFn): (node: unknown, slot: SlotFn) => Described {
   let unread = 0;
-  let probe: { r: boolean } | undefined;
+  let probe: { gone?: boolean } | undefined;
   const read = () => {
-    if (--unread === 0) probe!.r = true;
+    if (--unread === 0) probe!.gone = true;
   };
   const watch = (l: unknown): unknown => {
     if (Array.isArray(l)) return l.map(watch);
     if (l === null || typeof l !== "object" || (l as { $$typeof?: unknown }).$$typeof !== ELEMENT) return l;
     if (!probe) {
-      // (the renderer's own record of a slot is what its element carries: `r`, drawn)
+      // (the renderer's own record of a slot is what its element carries: `gone`, nobody's any more)
       const held = (slot(null)[1] as { props?: { s?: unknown } } | null)?.props?.s;
-      probe = held !== null && typeof held === "object" ? (held as { r: boolean }) : { r: false };
+      probe = held !== null && typeof held === "object" ? (held as { gone?: boolean }) : {};
     }
     unread++;
     const props = (l as { props: unknown }).props;
@@ -1401,7 +1413,7 @@ export function describer(table: WeakMap<object, BoundaryRef>, React: DescriberR
           drew = looking.drew;
           again = looking.again === true;
           // (the renderer's own record of the slot is what its element carries: `r`, drawn)
-          const held = (standsFor as { props?: { s?: { r?: boolean } } } | null)?.props?.s;
+          const held = (standsFor as { props?: { s?: { r?: boolean; gone?: boolean } } } | null)?.props?.s;
           // the renderer draws it; or it is drawn already, and what was written stays what the browser is told
           if (!looking.reading() || (held && held.r)) return standsFor;
           // (what waits - a static segment not loaded yet - is thrown from here, and asked again when it is there)
@@ -1417,7 +1429,7 @@ export function describer(table: WeakMap<object, BoundaryRef>, React: DescriberR
             around = wasIn;
           }
           // the slot is nobody's now: neither drawn nor sent hidden
-          if (held) held.r = true;
+          if (held) held.gone = true;
           w[3] = below.w;
           w.length = 4;
           // (see KEPT, SAID)

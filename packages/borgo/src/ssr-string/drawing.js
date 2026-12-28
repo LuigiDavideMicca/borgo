@@ -1,6 +1,6 @@
 // What the server children of a client component are elements OF - HTML, SVG or MathML - where they are written apart
 // from the place they are for: in the <template> of children the component did not draw, or of a Suspense's
-// fallback. A parser reads a template's content as HTML whatever is around it: a <circle> written there bare is an
+// fallback, at the end of the document. A parser reads a template's content as HTML whatever is around it: a <circle> written there bare is an
 // unknown element of HTML, and is never seen once it is shown. So such content is written inside one <svg> or one
 // <math>, and the template's own tag says so (kept, below; boundary-runtime.js, scan).
 //
@@ -15,9 +15,10 @@ for (const name of ("animate animateMotion animateTransform circle clipPath curs
 for (const name of "annotation annotation-xml maction maligngroup malignmark menclose merror mfenced mfrac mglyph mi mlabeledtr mlongdiv mmultiscripts mn mo mover mpadded mphantom mprescripts mroot mrow ms mscarries mscarry msgroup msline mspace msqrt msrow mstack mstyle msub msubsup msup mtable mtd mtext mtr munder munderover none semantics".split(" ")) KIND.set(name, "math");
 for (const name of ["a", "title", "style", "script", "template"]) KIND.set(name, "");
 
-/** What an element of this name is, where it is for a place of `at`: <svg> itself is HTML's anywhere but in SVG.
+/** What an element of this name is, where it is for a place of `at`: <svg> and <math> begin where HTML is, and in either
+ * of the two are elements of that one, by React's rule.
  * @param {string} name @param {Drawing} at @returns {Drawing} */
-const kindOf = (name, at) => (name === "svg" || name === "math" ? (at === name ? name : "html") : (KIND.get(name) ?? "html"));
+const kindOf = (name, at) => (name === "svg" || name === "math" ? (at || "html") : (KIND.get(name) ?? "html"));
 
 /** What the children of an element are, where the element stands in `at`.
  * @param {string} name @param {Drawing} at @returns {Drawing} */
@@ -65,27 +66,22 @@ export function drawnAs(html, at) {
   return null;
 }
 
-// IN SVG AND IN MATHML THERE IS NO HTML <template>: the parser makes an element of the drawing of it, whose content
-// stands in the page, where a <div> ends the drawing. So there the template stands in the one element of each in which
-// a parser reads HTML - <desc>, <mtext> - and is a template like any other, whose content is not in the page; the
-// browser takes that element away before React sees it
-/** @type {Record<Drawing, [string, string]>} */
-const HOLDS = { html: ["", ""], svg: ["<desc>", "</desc>"], math: ["<mtext>", "</mtext>"], "": ["", ""] };
-// EVERY MARKER IN A TEMPLATE SAYS WHICH TEMPLATE, after the token (`within`): a parser that spills one into the page, or
-// swallows one of the page's into a template, moves a comment that says so (boundary-runtime.js, scan). Written on
-// what was just rendered, by the token, which nothing the app renders can hold; what stands in a template of its
-// own in there says that one already
-/** @param {string} html @param {string} says @returns {string} */
-export function within(html, says) {
-  const dot = says.indexOf(".");
-  return html.replaceAll(says.slice(dot) + "-->", says.slice(dot) + says.slice(1, dot) + "-->");
+/** What is written before and after content that waits, at the end of the document: `says`, the kind, the number and
+ * the token; `kind`, what its content is, or "!" for one that failed and is not there. Both stand in the template's own
+ * tag: + for content in one wrapper of its kind, ! for none.
+ * @param {string} says @param {Drawing | "!"} kind @returns {[string, string]} */
+export function kept(says, kind) {
+  const wrapped = kind === "svg" || kind === "math";
+  return [`<!--${says}--><template data-b=${says}${wrapped ? `+><${kind}>` : kind === "!" ? "!>" : ">"}`, `${wrapped ? `</${kind}>` : ""}</template>`];
 }
 
-/** What is written before and after content that waits: `says`, the kind, the number and the token; `at`, what the
- * template is parsed in; `kind`, what its content is. The + in the template's own tag: the content is in one wrapper.
- * @param {string} says @param {Drawing} at @param {Drawing} kind @returns {[string, string]} */
-export function kept(says, at, kind) {
-  const [open, close] = HOLDS[at];
-  const wrapped = kind === "svg" || kind === "math";
-  return [`<!--${says}-->${open}<template data-b=${says}${wrapped ? `+><${kind}>` : ">"}`, `${wrapped ? `</${kind}>` : ""}</template>${close}`];
-}
+// MARKUP THE APP WROTE - raw HTML, or the text of a <style> or a <script>, which is written as it is - IS IN NO TEMPLATE
+// (security review, note 54, R4-7). One string is several documents: by the rules of HTML, of SVG or of MathML, of a
+// template or of a page with scripts. What a sanitiser read as the text of a <style> is an element with a handler where
+// a parser reads SVG, and from a template it is moved into the page as it is. And a string that ends a template would
+// spill the rest of it. So such an element is a record (boundaries.ts, raw), and React makes it, where and when it is
+// shown, as it makes any: the string goes through the parser once, in the element it is for.
+// 1: it is one. Otherwise the props it is written with: a <noscript> holds nothing, as where React makes one
+/** @param {string} type @param {{ children?: unknown, dangerouslySetInnerHTML?: unknown }} props @returns {1 | Record<string, unknown>} */
+export const bare = (type, props) =>
+  props.dangerouslySetInnerHTML != null || ((type === "style" || type === "script") && props.children != null) ? 1 : type === "noscript" ? { ...props, children: null } : props;
