@@ -1923,6 +1923,12 @@ func TestANameNobodyWroteToHasNoHistoryUntilItsFirstEvent(t *testing.T) {
 	}
 	// somebody who never asked to resume is told nothing, then or later
 	plain := joinRelay(t, base, "topics=room:new")
+	// the handshake is answered before the topic holds the socket
+	waitFor(t, func() bool {
+		relay.mu.Lock()
+		defer relay.mu.Unlock()
+		return len(relay.topics["room:new"]) == 2
+	}, "the relay to hold both sockets")
 	pushN(t, relay, "room:new", 3)
 	word := p.joined("room:new")
 	if word.Recovered || word.Epoch == "" || word.Seq != 0 || word.Resume == "" {

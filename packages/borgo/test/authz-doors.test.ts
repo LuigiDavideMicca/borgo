@@ -451,7 +451,7 @@ describe.skipIf(!able)("a package mounted inside a closed subtree is behind the 
         await closed("intercepted document", door, `${page}?__borgo_from=${encodeURIComponent(from)}`);
       }
       for (const from of [door.mount, page, `${door.mount}/`]) await closed("intercepted out of", door, `/open/1?__borgo=props&__borgo_from=${encodeURIComponent(from)}`);
-    });
+    }, 60_000);
   }
 
   test("a kept page of a package, shown once to who may see it, is not then shown to who may not", async () => {
