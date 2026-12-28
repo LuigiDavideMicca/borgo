@@ -915,7 +915,7 @@ export default function News({ page, sort }: { page: number; sort: string }) {
 ## Error pages
 
 - `pages/_404.tsx` renders unmatched routes, and routes whose loader returned [`notFound()`](#a-loader-can-answer-instead-of-returning-props), with status 404.
-- `pages/_500.tsx` renders server errors in production with status 500, without leaking the error.
+- `pages/_500.tsx` renders server errors in production with status 500, without leaking the error. A [permission that could not be decided](permissions.md#when-nobody-could-decide) is one with status 503.
 
 Both go through the normal layout chain, and both may have loaders. In development an SSR error renders as a readable overlay instead of `_500`, and the client runtime surfaces uncaught errors and unhandled rejections in the browser. If `_500` itself throws, the response degrades to a plain text 500 rather than a loop.
 

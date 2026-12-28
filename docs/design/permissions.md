@@ -55,7 +55,15 @@ Which request a call belongs to is followed with `AsyncLocalStorage`, so a compo
 
 ## What fails, fails closed
 
-Denied, and logged with the route: no decision registered, an action the app does not declare, a resource missing where one is needed or given where none is, an error, a panic, no decision within `BORGO_PERMISSION_TIMEOUT`, decisions of one request that take more than `BORGO_PERMISSION_BUDGET` together, more than `BORGO_PERMISSION_MAX` decisions in a request, a page that has ended, an answer that has left as public, Go not answering, a call outside a request (which throws). An error answers what a denial answers: a visitor is not told that the check broke. What a client or an error wrote is quoted in the log. A visitor who left is told no, and nothing is logged.
+Denied, and logged with the route: no decision registered, an action the app does not declare, a resource missing where one is needed or given where none is, an error, a panic, no decision within `BORGO_PERMISSION_TIMEOUT`, decisions of one request that take more than `BORGO_PERMISSION_BUDGET` together, more than `BORGO_PERMISSION_MAX` decisions in a request, a page that has ended, an answer that has left as public, Go not answering, a call outside a request (which throws). What the visitor is told depends on whether somebody said no:
+
+- **Undecided** is a 503 with `Retry-After`, without the reason: an error, a panic, a time or a budget that is over, Go not answering, and a middleware that failed or ran out of time as it was asked who is there now. The first version answered these as a denial. That was closed as well, and it was wrong: a customer was told that he may not see what is his, and a monitor saw a 200 or a 403 while the store was down. `can` has no third answer, so it throws `PermissionUndecidedError` into the error page. When a renderer hides the error behind the fallback of a `Suspense`, the page is given up for the error page all the same, until its headers have left. After that it is a no.
+- **Everything else is a denial.** What a client can cause at will must not look like a fault: cookies that leave it open who asks, and an id that is none. The ceiling of `BORGO_PERMISSION_MAX` is one too: it is reached by a page that asks once for each row, does so every time, and is repaired in the code - `Retry-After` would promise something else. An action nobody declared and an app without a decision are mistakes of the same kind.
+
+`borgo.Can` answers `false` for both, since it is a boolean in the middle of a handler; `borgo.Decide` tells them apart with `borgo.ErrUndecided`, and `permit=` uses it.
+
+A list whose `//borgo:permit-each` fails is asked again one by one, inside the same time and the same sixteen places, so one row that is broken is undecided alone. When the first sixteen fail too it is the store, and the rest is not asked.
+ What a client or an error wrote is quoted in the log. A visitor who left is told no, and nothing is logged.
 
 A promise is truthy, so a question nobody awaits fails open. The build reads the app's sources for it ([BORGO_E4158](../errors.md#borgo_e4158)).
 

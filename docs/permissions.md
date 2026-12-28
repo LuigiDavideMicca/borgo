@@ -46,18 +46,18 @@ borgogen finds the function by its directive and the actions by their declaratio
 - The function is **not given the request**, and `ctx` holds **none of the values** `api/middleware.go` put on it, at any door: a page's question and an API route's have been through different code, and a decision that read one would answer them differently. What it needs is in the session, or it loads it. Under `borgo dev` the log says when a decision reads a value that was kept from it.
 - `ctx` ends when the visitor leaves, and after `BORGO_PERMISSION_TIMEOUT` (`5s`). Hand it to the queries. **It carries none of the values your middleware put in the request's context**: a page's question could not have them all, and a rule such as "refuse when `ctx.Value(suspended)` is set" would refuse nobody. Put what the decision needs in the session, or load it there. Reading one is logged, once for each route.
 - Your function is run for several questions at the same time, up to 16 for one request, as handlers are.
-- Anything that is not a clean yes is a no: an error (whatever the boolean beside it says), a panic, no answer in time, an action nobody declared, a resource missing where one is needed. Each of these is logged as `permission … was denied, not decided`, with the route; the visitor sees the same refusal. `borgo dev` also shows it as an error of the page.
+- Nothing but a clean yes lets anybody in. An error (whatever the boolean beside it says), a panic and no answer in time are **undecided**: the visitor is told to come again, not that he may not ([below](#when-nobody-could-decide)). An action nobody declared, or a resource missing where one is needed, is a no. Each is logged as `permission … was denied, not decided`, with the route and the reason; `borgo dev` also shows it as an error of the page.
 
 ## At each door
 
-| Where | Write | Refused |
-| --- | --- | --- |
-| An API route | `//borgo:route DELETE /api/tasks/{id} permit=DeleteTask on=id` | 401 with no session, 403 with one; the handler does not run |
-| Inside a handler | `borgo.Can(r, DeleteTask, id)` | `false` |
-| A page, or every page under a layout | `export const guard = requires("tasks.list")` | 401 or 403; no loader, action or slot runs |
-| A loader, an action, a server component | `await can("tasks.delete", id)` | `false` |
-| The same, about a list | `await canEach("tasks.delete", ids)`, or `borgo.CanEach(r, DeleteTask, ids)` in Go | `false` in its place |
-| A loader or an action, as an answer | `await denied("tasks.delete", id)` | the 401 or 403 to return; `null` when allowed |
+| Where | Write | Refused | Undecided |
+| --- | --- | --- | --- |
+| An API route | `//borgo:route DELETE /api/tasks/{id} permit=DeleteTask on=id` | 401 with no session, 403 with one; the handler does not run | 503 |
+| Inside a handler | `borgo.Can(r, DeleteTask, id)` | `false` | `false`; `borgo.Decide` says which |
+| A page, or every page under a layout | `export const guard = requires("tasks.list")` | 401 or 403; no loader, action or slot runs | 503 |
+| A loader, an action, a server component | `await can("tasks.delete", id)` | `false` | throws: the error page, 503 |
+| The same, about a list | `await canEach("tasks.delete", ids)`, or `borgo.CanEach(r, DeleteTask, ids)` in Go | `false` in its place | throws; in Go `false` in its place |
+| A loader or an action, as an answer | `await denied("tasks.delete", id)` | the 401 or 403 to return; `null` when allowed | the 503 to return |
 
 ```tsx no-check
 import { canEach, denied, requires } from "borgo-framework/permissions";
@@ -110,9 +110,46 @@ func PermitEach(ctx context.Context, who borgo.Subject, action borgo.Action, res
 }
 ```
 
-It is asked for two ids or more, and an error is a no to all of them. The rules are then written twice: `borgotest.Allowed` and `Denied` ask both and fail when they differ, and `borgo dev` asks both about the first few ids and logs when they do. One request may ask for a thousand decisions, a page's and its API calls' together (`BORGO_PERMISSION_MAX`, `0` for no ceiling), and past that every answer is a no; a list under `//borgo:permit-each` counts as one. The decisions of one request may take ten seconds together (`BORGO_PERMISSION_BUDGET`), so ten that hang are not ten times `BORGO_PERMISSION_TIMEOUT`. An open event stream or websocket has neither ceiling: each of its questions has the timeout alone.
+It is asked for two ids or more. **They need not come from one `canEach`:** two components that each ask `can("tasks.delete", …)` at the same moment are a list too, so which of the two functions answers a `can` depends on what else the page asks just then. When the list form fails, each id is asked of the first function, within the same time, and only the ones that fail there are undecided; if the first sixteen all fail the rest is not asked. The rules are then written twice: `borgotest.Allowed` and `Denied` ask both and fail when they differ, and `borgo dev` asks both about the first few ids and logs when they do. One request may ask for a thousand decisions, a page's and its API calls' together (`BORGO_PERMISSION_MAX`, `0` for no ceiling), and past that every answer is a no; a list under `//borgo:permit-each` counts as one. The decisions of one request may take ten seconds together (`BORGO_PERMISSION_BUDGET`), so ten that hang are not ten times `BORGO_PERMISSION_TIMEOUT`. An open event stream or websocket has neither ceiling: each of its questions has the timeout alone.
 
 **Hiding a button is not a check.** A visitor can call `DELETE /api/tasks/7` without your page. Put `permit=` on the route; the `can()` in the page is for what the page shows.
+
+### When nobody could decide
+
+The store was down, the decision failed or panicked, it took longer than [its time](#a-list-in-one-query), Go was out of reach, or `api/middleware.go` could not say in time who asks now. That is no refusal, so the answer is a `503` with `Retry-After: 1`. It does not say why; the log does. Like every answer that asked it is `private, no-store`, and neither the page cache nor a CDN keeps it.
+
+`can` and `canEach` throw a `PermissionUndecidedError`. Left alone, it is `pages/_500.tsx` with the status 503, for a loader, an action, a slot and a component alike. A page that can do without the answer catches it:
+
+```tsx no-check
+import { can, PermissionUndecidedError } from "borgo-framework/permissions";
+
+export async function loader({ params }: LoaderContext) {
+  let mayEdit = false;
+  try {
+    mayEdit = await can("tasks.edit", params.id!);
+  } catch (error) {
+    if (!(error instanceof PermissionUndecidedError)) throw error;
+  }
+  return { mayEdit };
+}
+```
+
+**In a part that streams** after the page's headers have left, a status can no longer be changed: there the answer is `false`, and logged.
+
+In a Go handler `borgo.Can` has only yes and no. One that answers a refusal by itself asks with `Decide`, or puts `permit=` on the route:
+
+```go no-check
+may, err := borgo.Decide(r, EditTask, id)
+if errors.Is(err, borgo.ErrUndecided) {
+	w.Header().Set("Retry-After", "1")
+	borgo.Error(w, http.StatusServiceUnavailable, "unavailable")
+	return
+}
+```
+
+A page whose loader calls such a route is told by `api` as of any other 503: an `ApiError`, and the page's own error is a 500 unless the loader says otherwise.
+
+What a client can bring about at will stays a no, or anybody could make a page look broken: cookies that leave it open who asks, and more questions than a request may ask. The second is also a mistake of the page's, which asking again would only repeat.
 
 ### Sending a visitor to sign in
 
@@ -122,7 +159,7 @@ It is asked for two ids or more, and an error is a no to all of them. The rules 
 export const guard: Guard = async ({ url }) => {
   const no = await denied("tasks.list");
   if (no?.status === 401) return redirect(`/login?next=${encodeURIComponent(url.pathname)}`);
-  return no ?? undefined;
+  return no ?? undefined; // a 403, or the 503 of a question nobody answered
 };
 ```
 
@@ -134,10 +171,10 @@ export const guard: Guard = async ({ url }) => {
 
 The one the Go front verified on this request: signature, expiry and [`CheckSession`](auth-and-sessions.md#revoking-sessions). A session that `api/middleware.go` put there with `borgo.WithSession` counts, so "view as" holds in the pages too. No header or field a browser sends is read.
 
-**After a change, it is whoever this request would be if it were made again.** From the moment the page sends an API call that may change who asks - it is no `GET`, or it answers with a cookie - the questions that follow are about whoever would arrive if the same request came in now: the same method, address and headers, the cookies as they are now, and no body. Your `CheckSession` and your `api/middleware.go` say who that is, by running again. The rule: within one response nobody has a right that neither the request they made, nor the same one made now, would have. Where that cannot be told the answer is no, and the log says why:
+**After a change, it is whoever this request would be if it were made again.** From the moment the page sends an API call that may change who asks - it is no `GET`, or it answers with a cookie - the questions that follow are about whoever would arrive if the same request came in now: the same method, address and headers, the cookies as they are now, and no body. Your `CheckSession` and your `api/middleware.go` say who that is, by running again. The rule: within one response nobody has a right that neither the request they made, nor the same one made now, would have. Where that cannot be told the answer is no, and the log says why (where the middleware failed, or was too slow to say, nobody decided: a 503):
 
 - `api/middleware.go` answers by itself instead of handing the request on.
-- **A cookie of your own that says who is signed in** is written over one the browser had sent. A browser never says the `Path` and `Domain` of what it sends, so whether the new one replaces the old or stands beside it is unknown; both are tried, and unless they are the same person nobody is. Name it with the prefix `__Host-`, or use `borgo.SetSession`, whose cookie is always one. A cookie for another path or another host changes nothing here, as in a browser, and `Secure` over what looks like plain `http` counts as unknown: behind a proxy, set [`BORGO_TRUSTED_PROXIES`](deploy.md).
+- **A cookie of your own that says who is signed in** is written over one the browser had sent. A browser never says the `Path` and `Domain` of what it sends, so whether the new one replaces the old or stands beside it is unknown; both are tried, and unless they are the same person nobody is. A client that sends one name more than eight times is told no as well. Name it with the prefix `__Host-`, or use `borgo.SetSession`, whose cookie is always one. A cookie for another path or another host changes nothing here, as in a browser, and `Secure` over what looks like plain `http` counts as unknown: behind a proxy, set [`BORGO_TRUSTED_PROXIES`](deploy.md).
 - The browser's public suffix list is not consulted: a cookie written for `Domain=co.uk`, which a browser drops, is taken for one it holds.
 
 `ctx.session` and `locals` of a loader are not read again: they are what the request came with.
