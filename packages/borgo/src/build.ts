@@ -12,7 +12,9 @@ import {
   writeFileSync,
 } from "node:fs";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { readAppModule } from "./app-module";
+import { keptStyles, saveKept } from "./dev-memo";
 import { c, g } from "./colors";
 import { errorAnchor, errorCodeOf } from "./errors";
 import { NO_BUILD_OUTPUTS, precompressAssets, type BuildOutputs } from "./compress";
@@ -23,6 +25,7 @@ import {
   clientEnvFingerprint,
   clientEnvRefusal,
   envClientShim,
+  type AppEnv,
 } from "./env-app";
 import { stampWorkerFile, writeBuiltPublic } from "./pwa";
 import { MANIFEST_PATH, planPwa, readPwa } from "./pwa-build";
@@ -2048,8 +2051,12 @@ export async function compileCss(dev = false): Promise<boolean> {
         `  ${c.terracotta(g.change)} both style.scss and style.css exist - style.scss is compiled, and style.css, which does not import tailwindcss, is ignored`,
       );
     }
-    const sass = await import("sass-embedded");
-    css = (await sass.compileAsync("style.scss", { style: dev ? "expanded" : "compressed" })).css;
+    css = await keptStyles(process.cwd(), "style.scss", async () => {
+      const sass = await import("sass-embedded");
+      const compiled = await sass.compileAsync("style.scss", { style: dev ? "expanded" : "compressed" });
+      const files = compiled.loadedUrls.map((url) => (url.protocol === "file:" ? fileURLToPath(url) : null));
+      return { css: compiled.css, files: files.every((file) => file !== null) ? files : null };
+    });
     file = "style.scss";
   } else {
     css = await Bun.file("style.css").text();
@@ -2758,8 +2765,9 @@ export async function withBuildLock<T>(
   }
 }
 
-export function buildAssets(dev = false): Promise<BuildResult> {
-  return withBuildLock(() => buildAssetsUnlocked(dev));
+// `envRead`: env.ts as the caller read it a moment ago, for this very build
+export function buildAssets(dev = false, envRead?: AppEnv): Promise<BuildResult> {
+  return withBuildLock(() => buildAssetsUnlocked(dev, envRead));
 }
 
 const HASHED_NAME = /-[0-9a-z]{8}\.[0-9a-z.]+$/;
@@ -2774,7 +2782,7 @@ const assetFiles = (): string[] => {
 // A build that is refused halfway takes back what it had written and the last
 // one that worked had not: no record names those files, so no later build
 // would sweep them and every deployment would carry them
-async function buildAssetsUnlocked(dev: boolean): Promise<BuildResult> {
+async function buildAssetsUnlocked(dev: boolean, envRead?: AppEnv): Promise<BuildResult> {
   // read before the bundle, swept after it succeeds: swept first, one parse
   // error took the last good build with it
   const previous = readBuildInventory();
@@ -2805,7 +2813,7 @@ async function buildAssetsUnlocked(dev: boolean): Promise<BuildResult> {
   process.on("exit", stopped);
   const signals = exitOnSignals();
   try {
-    return await buildAssetsInto(dev, previous, wrote, running);
+    return await buildAssetsInto(dev, previous, wrote, running, envRead);
   } catch (error) {
     // what was still writing beside the step that failed writes no more
     await Promise.allSettled(running);
@@ -2816,10 +2824,12 @@ async function buildAssetsUnlocked(dev: boolean): Promise<BuildResult> {
   } finally {
     process.off("exit", stopped);
     signals();
+    // the answers of the config files, for the next rebuild of borgo dev
+    saveKept();
   }
 }
 
-async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: string[], running: Promise<unknown>[]): Promise<BuildResult> {
+async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: string[], running: Promise<unknown>[], envRead?: AppEnv): Promise<BuildResult> {
   const imagesRead = ahead(readImagesConfig());
   const fontsRead = ahead(readFonts());
   const contentRead = ahead(readContentFolders());
@@ -2856,7 +2866,7 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
   const contentConfig = withPackageCollections(await contentRead, await packageContentRead);
   const imagePlan = await planImages(process.cwd(), undefined, undefined, await imagesRead, contentImages(contentConfig));
   // before the bundle too: a broken link or a refused frontmatter fails the build early
-  const contentFiles = contentConfig ? await buildContent(imagePlan?.extra ?? {}, outDir) : [];
+  const contentFiles = contentConfig ? await buildContent(imagePlan?.extra ?? {}, outDir, undefined, undefined, contentConfig) : [];
   wrote.push(...contentFiles);
   // packages.ts: under borgo dev, the panels its packages add to the overlay
   const listed = (await packagesOfBuild()).list;
@@ -2868,7 +2878,7 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
   // to be frozen into every asset. server variables are the boot check's
   // fresh in dev: the memo hashes env.ts alone, and a rebuild triggered by a
   // file env.ts imports would otherwise keep serving the old schema
-  const appEnv = await appEnvMetas(process.cwd(), { fresh: dev });
+  const appEnv = envRead ?? (await appEnvMetas(process.cwd(), { fresh: dev }));
   const envBroken = clientEnvRefusal(appEnv.metas);
   if (envBroken) throw new Error(envBroken);
   // the client bundle replaces env.ts wholesale with a schema-less shim -
@@ -3511,6 +3521,11 @@ export function hocRegistrations(js: string, moduleId: string): string {
 // are found on the mask and applied to the original at the same indices,
 // back to front so the indices hold
 export function fixRefreshRedeclare(js: string): { code: string; removed: number } {
+  // the mask holds nothing the text does not, and it is most of the time a
+  // dev rebuild takes past the bundle: react-dom's file alone is a megabyte
+  // read one character at a time. A chunk with neither shape in its text has
+  // neither in its mask
+  if (!/^var ([A-Za-z_$][\w$]*) = \1;/m.test(js) && !/\$Refresh(?:Sig|Reg)\$\d/.test(js)) return { code: js, removed: 0 };
   let removed = 0;
   let code = js;
   let mask = codeMask(js);

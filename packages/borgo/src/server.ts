@@ -440,7 +440,8 @@ export async function serve({
   // the app's declared environment is checked before anything binds: a
   // missing or malformed variable refuses the boot naming every failure at
   // once, instead of surfacing at whichever request reads it first
-  const bootEnv = (await appEnvMetas(process.cwd(), { here: !dev })).metas;
+  const envRead = await appEnvMetas(process.cwd(), { here: !dev });
+  const bootEnv = envRead.metas;
   const refusal = envRefusal(bootEnv);
   if (refusal) throw new Error(`borgo: ${refusal}`);
   let chunkMap: Record<string, string> = {};
@@ -459,7 +460,7 @@ export async function serve({
     // serve() is exported: an app importing it never passes through the cli's
     // framing, and reported a raw trace with borgo's own comments quoted in it
     try {
-      ({ chunkMap, names: assetNames } = await buildAssets(dev));
+      ({ chunkMap, names: assetNames } = await buildAssets(dev, dev ? envRead : undefined));
     } catch (error) {
       reportBuildFailure(error);
       throw error;
