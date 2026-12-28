@@ -15,6 +15,7 @@ import { ASSET_ORIGIN_META } from "./asset-origin";
 import { LANGUAGE_HEADER, localizeHead, type I18nPayload } from "./i18n";
 import { createTranslator, type Translate } from "./messages";
 import { actionNameOf, reportServerError, withCsrf, withI18n, withIslandWatch, withSite, withTheme } from "./internal";
+import { PAGE_HEADER } from "./permission-scope";
 import { SITE_HEADER, type Site } from "./sites";
 import { lookAttributes, themeAttributes, type Theme } from "./theme";
 import { vitalsTag, type VitalsSetting } from "./vitals";
@@ -298,6 +299,8 @@ export function requestApiClient(
   cookie: string | null,
   onSetCookie: ((cookies: string[]) => void) | undefined,
   retries: number,
+  // what the api answered, before anything of it is read
+  answered?: (method: string, res: Response) => void,
 ): ApiClient {
   const headers: Record<string, string> = cookie ? { ...defaults, cookie } : { ...defaults };
   const set: string[] = [];
@@ -312,6 +315,12 @@ export function requestApiClient(
       onSetCookie?.(cookies);
     },
     retries,
+    answered &&
+      (async (url, init) => {
+        const res = await fetch(url, init);
+        answered(init.method ?? "GET", res);
+        return res;
+      }),
   );
 }
 
@@ -662,6 +671,9 @@ export function forwardedClient(req: Request, render: boolean): Record<string, s
     COUNTRY_HEADER,
     LANGUAGE_HEADER,
     SITE_HEADER,
+    // and which page the call is part of: a handler that asks for a permission
+    // makes the page private, and go knows whose question it is
+    PAGE_HEADER,
     "X-Forwarded-For",
     "X-Forwarded-Proto",
     "X-Request-Id",
@@ -1918,6 +1930,8 @@ export type ActionOptions = {
   renderOverlay: (error: unknown, request?: Request) => string;
   // injectable for tests
   onError?: (value: unknown) => void;
+  // the answer is the app's own Response, whose body may still be running
+  onAppResponse?: () => void;
 };
 
 // what bun's request.formData() throws for a body it cannot read as a form:
@@ -2041,6 +2055,7 @@ export async function runAction(
         ...(options.siteFor?.(req) ? { site: options.siteFor(req)! } : {}),
       });
       if (result instanceof Response) {
+        options.onAppResponse?.();
         const location = result.headers.get("Location");
         if (wantsJson && location) {
           return withCookies(carryHeaders(result, actionJson({ redirect: location })), apiCookies);

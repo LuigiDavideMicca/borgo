@@ -72,6 +72,8 @@ export async function callExport<T>(name: string, args: unknown[]): Promise<T> {
       await new Promise((r) => setTimeout(r, 250));
     }
   }
+  // by its symbol, as the link above: an app that asks no permission has none
+  (globalThis as unknown as Record<symbol, { current?: (() => { exported(): void } | undefined) | null } | undefined>)[Symbol.for("borgo.permissions")]?.current?.()?.exported();
   let body: unknown;
   try {
     body = await res.json();

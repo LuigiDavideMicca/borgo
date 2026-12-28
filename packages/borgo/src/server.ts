@@ -10,7 +10,7 @@ import { goGuard } from "./export";
 import { createTranslator } from "./messages";
 import { pathToFileURL } from "node:url";
 import { API_RETRIES } from "./api";
-import { permissionScope, permissionSlot, type PermissionScope } from "./permission-scope";
+import { PAGE_HEADER, PRIVATE_RENDER_HEADER, permissionScope, permissionSlot, sealPrivate, type PermissionScope } from "./permission-scope";
 import {
   buildAssets,
   buildReasons,
@@ -86,7 +86,6 @@ import {
   STRICT_RENDER_HEADER,
   BOOT_HEADER,
   ROUTES_PATH,
-  SESSION_HEADER,
   freshCookieHeader,
   sessionFrom,
   localsFrom,
@@ -792,7 +791,8 @@ export async function serve({
 
   // borgo-framework/permissions: which request a question belongs to. Made
   // with the first request that comes after the app imported it, so an app
-  // that does not is followed by nothing (permission-scope.ts)
+  // that does not is followed by nothing (permission-scope.ts). A front whose
+  // api decides says so on every page, since the app may import it late
   const permission = permissionSlot();
   let askers: AsyncLocalStorage<PermissionScope> | null = null;
   const scopeOf = (req: Request): PermissionScope =>
@@ -801,13 +801,16 @@ export async function serve({
       api,
       headers: { ...apiDefaults, ...forwardedClient(req, render) },
       retries: apiRetries,
-      stated: sessionFrom(req, render) ? req.headers.get(SESSION_HEADER) : null,
       kept: (Boolean(render) && req.headers.get(SHARED_RENDER_HEADER) === "1") || req.headers.get(STRICT_RENDER_HEADER) === "1",
       freshCookies: freshCookieHeader,
       warn: (line) => console.error(`  ${c.red(g.err)} ${line}`),
+      ...(dev ? { failed: (error: Error) => reportServerError(error, { request: req }) } : {}),
     });
+  // a page whose loader was answered by an api route that asked, in an app
+  // that asks in go alone and is followed by nothing here
+  const heardAsked = new WeakSet<Request>();
   const asOneRequest = (answer: (req: Request) => Promise<Response>) => (req: Request): Promise<Response> => {
-    if (!askers && permission.used) {
+    if (!askers && (permission.used || (render && req.headers.has(PAGE_HEADER)))) {
       const store = (askers = new AsyncLocalStorage<PermissionScope>());
       permission.current = () => store.getStore();
     }
@@ -820,14 +823,27 @@ export async function serve({
     const scope = askers?.getStore();
     const heard = scope
       ? (cookies: string[]) => {
-          scope.wrote(cookies);
+          scope.changed(cookies);
           onSetCookie?.(cookies);
         }
       : onSetCookie;
-    return requestApiClient(api, { ...apiDefaults, ...forwardedClient(req, render) }, req.headers.get("cookie"), heard, apiRetries);
+    const answered = (method: string, res: Response) => {
+      if (scope && method !== "GET" && method !== "HEAD" && !res.headers.getSetCookie().length) scope.changed();
+      if (res.headers.has(PRIVATE_RENDER_HEADER)) {
+        scope?.heard();
+        heardAsked.add(req);
+      }
+    };
+    return requestApiClient(api, { ...apiDefaults, ...forwardedClient(req, render) }, req.headers.get("cookie"), heard, apiRetries, answered);
   };
 
-  const { runLoader, runGuards } = routeLoaders({
+  // the app's own Response: its body may be a stream that asks as it runs
+  const appResponse = () => askers?.getStore()?.late();
+  const ofTheApp = <T,>(answer: T): T => {
+    if (answer instanceof Response) appResponse();
+    return answer;
+  };
+  const loaders = routeLoaders({
     apiUrl,
     serverError,
     apiFor,
@@ -841,6 +857,9 @@ export async function serve({
     sharedRender: (req) => Boolean(render) && req.headers.get(SHARED_RENDER_HEADER) === "1",
     warn: (line) => console.error(`  ${c.red(g.err)} ${line}`),
   });
+
+  const runLoader: typeof loaders.runLoader = async (...asked) => ofTheApp(await loaders.runLoader(...asked));
+  const runGuards: typeof loaders.runGuards = async (...asked) => ofTheApp(await loaders.runGuards(...asked));
 
   // defaults and env switches are documented on createSecurity; resolveSwitches
   // owns WHEN they are read, before this function could bind anything
@@ -953,6 +972,9 @@ export async function serve({
   ) => {
     // the boundaries of this document, in the order the renderer met them, after the token its markers carry:
     // the n-th is <!--~b<n>.<token>-->, from 1
+    // only such a page has a component that can ask: the import is refused in
+    // what hydrates (BORGO_E4157)
+    if (route.module.hydrate === false) askers?.getStore()?.late();
     const bounded = route.module.hydrate === false ? boundaryPages.get(route.file) : undefined;
     const records: (string | BoundaryRecord | 0)[] = [];
     return renderDocument(
@@ -1107,6 +1129,7 @@ export async function serve({
     renderPage,
     sendJson,
     renderOverlay: devOverlay,
+    onAppResponse: appResponse,
     build: dev ? undefined : assetNames["client.js"],
   };
   const propsOptions: PropsOptions = { runLoader, sendJson, build: actionOptions.build, i18n: i18nFor };
@@ -1181,7 +1204,7 @@ export async function serve({
         country: countryFrom(req, render),
         site: siteFor(req),
       });
-      if (decision.kind === "respond") return answerForDoor(req, url, decision.response, sendJson);
+      if (decision.kind === "respond") return answerForDoor(req, url, ofTheApp(decision.response), sendJson);
       pathname = decision.pathname;
       if (Object.keys(decision.headers).length > 0) middlewareHeaders.set(req, decision.headers);
     }
@@ -1528,6 +1551,7 @@ export async function serve({
       }
       // last: nothing after this says a cache may keep it
       askers?.getStore()?.seal(response);
+      if (heardAsked.has(req)) sealPrivate(response);
       return secure(response);
     }),
   })));

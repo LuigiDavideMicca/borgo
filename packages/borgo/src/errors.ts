@@ -60,6 +60,7 @@ export const ERRORS: Record<string, ErrorEntry> = {
   BORGO_E3130: { where: "boot", meaning: "LISTEN_FDS cannot be used: not a number, more than one socket, or not on this system." },
   BORGO_E3131: { where: "boot", meaning: "LISTEN_FDS is set for another process: the socket is not this one's." },
   BORGO_E3132: { where: "boot", meaning: "The descriptor systemd is said to have handed over is not a listening tcp socket." },
+  BORGO_E3140: { where: "boot", meaning: "A //borgo:route declares a guard this binary was built without: api/borgo.gen.go is older than the directive." },
   // 4xxx: a build refused, or warned, for what the app declares
   BORGO_E4001: { where: "build", meaning: "client.config.ts is not what the build can read." },
   BORGO_E4002: { where: "build", meaning: "A page file has a catch-all segment that is not the last one." },
@@ -94,6 +95,7 @@ export const ERRORS: Record<string, ErrorEntry> = {
   BORGO_E4155: { where: "build", meaning: "A component is a client component of a server page only through a client module that exports it again, and a server module imports it directly too." },
   BORGO_E4156: { where: "build", meaning: "A client component of a server page imports <Island>, which a client component renders directly instead." },
   BORGO_E4157: { where: "build", meaning: "Code for the browser imports borgo-framework/permissions, which asks on the server." },
+  BORGO_E4158: { where: "build", meaning: "A question to borgo-framework/permissions is not awaited, or its answer is not read." },
   // 42xx: borgo's page renderer stepping aside for react-dom/server: a line of the log, never a failed page
   BORGO_E4201: { where: "boot", meaning: "The page renderer is off for this process: every page renders with react-dom/server." },
   BORGO_E4202: { where: "render", meaning: "A page was handed back to react-dom/server: it uses something the page renderer does not take." },

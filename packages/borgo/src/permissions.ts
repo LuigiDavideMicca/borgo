@@ -39,12 +39,27 @@ function here(asked: string): PermissionScope {
  * id, for an action declared with `borgo.NewActionOn`. The app's decision, on
  * the server, for the session of this request. Anything that is not a yes is
  * `false`: an error in the decision, an action nobody declared, a Go process
- * that does not answer. The page that asked is private to its visitor.
+ * that does not answer. It is a promise: without `await` it is always truthy,
+ * and the build refuses that (BORGO_E4158). The page that asked is private to its visitor.
  *
  *     {(await can("tasks.delete", task.id)) && <DeleteButton id={task.id} />}
  */
 export async function can<A extends PermissionAction>(action: A, ...resource: On<A, Id>): Promise<boolean> {
-  return (await here(`can("${action}")`).ask(action, resource[0])).allowed;
+  return (await here(`can("${action}")`).ask(action, [resource[0]])).allowed[0] === true;
+}
+
+/** An action asked about one thing: declared with `borgo.NewActionOn`. */
+export type PermissionActionOn = [Declared] extends [never] ? string : { [A in Declared]: Permissions[A] extends true ? A : never }[Declared];
+
+/**
+ * `can` about a list: an answer for each id, in their order, for one call to
+ * Go - and one query, when the app wrote a `//borgo:permit-each`.
+ *
+ *     const may = await canEach("tasks.delete", tasks.map((t) => t.id));
+ *     return { tasks: tasks.map((t, i) => ({ ...t, mayDelete: may[i] })) };
+ */
+export async function canEach<A extends PermissionActionOn>(action: A, resources: readonly Id[]): Promise<boolean[]> {
+  return (await here(`canEach("${action}")`).ask(action, [...resources])).allowed;
 }
 
 /**
@@ -55,8 +70,8 @@ export async function can<A extends PermissionAction>(action: A, ...resource: On
  *     if (no) return no;
  */
 export async function denied<A extends PermissionAction>(action: A, ...resource: On<A, Id>): Promise<Response | null> {
-  const answer = await here(`denied("${action}")`).ask(action, resource[0]);
-  if (answer.allowed) return null;
+  const answer = await here(`denied("${action}")`).ask(action, [resource[0]]);
+  if (answer.allowed[0] === true) return null;
   const [status, said] = answer.session ? [403, "forbidden"] : [401, "unauthenticated"];
   return new Response(said as string, {
     status: status as number,

@@ -1,3 +1,4 @@
+import { appPermissionMistakes, mistakeLine } from "./permission-calls";
 import { permissionImportGuard } from "./permission-imports";
 import { Glob } from "bun";
 import { PACKAGES_LOCK, bootText, checkLock, packageSurface, resolveHeads, type PackageHeads, type PackageSurface } from "./packages-lock";
@@ -2782,6 +2783,7 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
   const imagesRead = ahead(readImagesConfig());
   const fontsRead = ahead(readFonts());
   const contentRead = ahead(readContentFolders());
+  const mistakesRead = ahead(appPermissionMistakes());
   const packageContentRead = ahead(readPackageContentFolders());
   const { hasIslands, hydratedPages, pwa, theme, slots, serverPages, themeClient, islandsEntry } = await generateManifest(dev, imagesRead);
   // BORGO_ENGINE=2: the "use client" modules of the server pages, an entry per page that has one. A build
@@ -2807,6 +2809,9 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
     })(),
   );
   running.push(css);
+  // a question nobody waits for is a yes to everybody (permission-calls.ts)
+  const mistakes = await mistakesRead;
+  if (mistakes.length) throw new Error(`a permission is asked and its answer is not used:\n${mistakes.map((m) => `    ${mistakeLine(m)}`).join("\n")}`);
   // read and measured before the bundle, written after it: a refused font fails the build early
   const fontDeclarations = await fontsRead;
   const fontPlan = fontDeclarations ? await planFonts(fontDeclarations) : null;
