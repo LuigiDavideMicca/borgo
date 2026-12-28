@@ -5,7 +5,7 @@
 // test/ssr-string compares it with react-dom/server byte for byte; a react version that is not listed in
 // PINNED_REACT (pinned.js) leaves it off (index.ts).
 import { bare, drawingOf, drawnAs, kept } from "./drawing.js";
-import { attributesOf, bracketsIn, keyOf, LIMITS, neverInAnAnswer, textOf, unescaped } from "./navigation-lines.js";
+import { attributesOf, bracketsIn, keyOf, LIMITS, namesScript, neverInAnAnswer, textOf, unescaped } from "./navigation-lines.js";
 import { PINNED_REACT, pinReason } from "./pinned.js";
 import { StaticHtml, Template } from "./static-runtime.js";
 // React writes a host element's OWN props and a style object's own names (hasOwnProperty in every loop of
@@ -387,6 +387,9 @@ let level = 0; // the brackets open around what is being written, in its line
 let keyed = null; // the element whose key is written already
 let taking = false; // renderNode is asked by wireHost what an element holds, and draws nothing
 let taken = null, takenFmt = null;
+// a row of a list, asked for its template: 1 until something is written of it, then that template if it is one, whose
+// name the row leaves out (wireList)
+let row = 0;
 let suspendedThenable = null;
 const SUSPENSE_EX = Error("ssr-string suspense exception (implementation detail of use())");
 
@@ -1661,7 +1664,7 @@ function renderSuspense(props) {
   // whether a boundary stands in it (flushBoundary): any other is written as it always was
   const rn = layer === 1 && req.place !== null && !req.nav ? req.place() : 0;
   const b = { b: true, status: B_PENDING, pending: 0, content: null, fallback: null, id: -1, digest: undefined, mode: pFmt.mode, flushed: false, blocking: false, req: null, nav: req.nav, up: pBoundary, bn: false, rn, sk: 0, rt: req.tk, mk: false, within: inSlot, waits: props.fallback, at: null, among: (pFmt.scope & 4) !== 0 };
-  if (wire !== null) wireOpen(1);
+  if (wire !== null) { wireOpen(1); row = 0; }
   if (rn !== 0) b.at = here(scoped(pFmt, pFmt.scope | 12));
   const content = newSeg(false, false);
   pSeg.chunks.push(out, b);
@@ -2292,6 +2295,7 @@ function wireRetire(w) {
 // (a parser drops a NUL from a text, and puts U+FFFD for it in a drawing, a formula, a <textarea>)
 const nulIn = (mode) => (mode === 4 || mode === 5 ? "\uFFFD" : "");
 function wirePut(text) {
+  row = 0;
   if (++wire.nodes > LIMITS.nodes) unsupported("limit");
   out += text;
 }
@@ -2328,10 +2332,12 @@ function wireLeaf(node) {
     if (found === undefined) return false;
     seg.notes.push(found);
     wireOpen(1);
-    wirePut(found.open);
+    const mine = row === 1;
+    wirePut(mine ? "" : found.open);
     if (type === Template) runTemplate(props.t, props.h);
     out += "]";
     level--;
+    if (mine) row = found;
     return true;
   }
   return false;
@@ -2380,8 +2386,10 @@ function wireHost(type, props) {
   if (neverInAnAnswer(type, fmt.mode === 4)) unsupported("element");
   const pOut = out, pFmt = fmt;
   out = ""; taking = true; taken = null;
+  // (raw HTML is not written to be thrown away)
+  const raw = props.dangerouslySetInnerHTML != null;
   let s;
-  try { renderHost(type, props); s = out; } finally { taking = false; out = pOut; fmt = pFmt; }
+  try { renderHost(type, raw ? { ...props, dangerouslySetInnerHTML: undefined } : props); s = out; } finally { taking = false; out = pOut; fmt = pFmt; }
   lastText = false;
   const holds = taken, holdsFmt = takenFmt;
   taken = null;
@@ -2390,9 +2398,10 @@ function wireHost(type, props) {
   const attrs = attributesOf(type, s.slice(1 + type.length, empty ? end - 1 : end), wire.facts, sanitizeURL);
   if (attrs === null) unsupported("element");
   wireOpen(2);
-  if (props.dangerouslySetInnerHTML != null) {
-    const html = innerHTMLOf(props.dangerouslySetInnerHTML, null);
-    if (/<\/?script/i.test(html) || type === "option" || type === "title") unsupported("raw");
+  if (raw) {
+    const html = innerHTMLOf(props.dangerouslySetInnerHTML, props.children);
+    // (and where React has an error to say, the document says it)
+    if (namesScript(html) || empty || type === "option" || type === "title" || type === "textarea" || type === "select") unsupported("raw");
     wirePut('["r",' + JSON.stringify(type) + "," + attrs + "," + JSON.stringify(html) + "]");
     level -= 2;
     return;
@@ -2451,8 +2460,8 @@ function wireList(children) {
     treeId = pId; treeOverflow = pOv;
     return;
   }
-  const before = out, rows = [], keys = [], seen = new Set(), chunks = seg.chunks;
-  let same = null; // the template of every row so far; "" where there is none
+  const before = out, rows = [], of = [], keys = [], seen = new Set(), chunks = seg.chunks;
+  let same = null; // the template of every row so far; 0 where there is none
   wireOpen(3);
   if (++wire.nodes > LIMITS.nodes) unsupported("limit");
   for (let i = 0; i < n; i++) {
@@ -2469,31 +2478,33 @@ function wireList(children) {
     }
     keys.push(key);
     out = "";
+    row = 1;
     renderNode(child);
+    const found = row === 1 ? 0 : row;
+    row = 0;
+    of.push(found);
     if (chunks.length === from) {
       rows.push(out);
-      const id = out.startsWith('["t","') ? out.slice(6, out.indexOf('"', 6)) : "";
-      same = same === null || same === id ? id : "";
+      same = same === null || same === found ? found : 0;
     } else {
       // (a part of it waits, or is a Suspense: its pieces are kept, in their order)
       rows.push([...chunks.splice(from), out]);
-      same = "";
+      same = 0;
     }
   }
   level -= 3;
   treeId = pId; treeOverflow = pOv;
   out = before;
   if (same) {
-    const head = 7 + same.length;
-    out += '["l","' + same + '"';
-    for (let i = 0; i < n; i++) out += ",[" + keys[i] + rows[i].slice(head);
+    out += '["l","' + same.id + '"';
+    for (let i = 0; i < n; i++) out += ",[" + keys[i] + rows[i];
   } else {
     out += '["k"';
     for (let i = 0; i < n; i++) {
-      out += ",[" + keys[i] + ",";
-      const row = rows[i];
-      if (typeof row === "string") out += row;
-      else for (const piece of row) {
+      out += ",[" + keys[i] + "," + (of[i] === 0 ? "" : of[i].open);
+      const parts = rows[i];
+      if (typeof parts === "string") out += parts;
+      else for (const piece of parts) {
         if (typeof piece === "string") out += piece;
         else { chunks.push(out, piece); out = ""; }
       }
@@ -2898,7 +2909,7 @@ function withState(r, fn) {
   // enter the renderer: save what the outer world had, install ours
   const prevH = Internals.H, prevD = DOMInternals.d;
   const sReq = req, sSeg = seg, sOut = out, sLast = lastText, sFmt = fmt, sCtx = ctxTop, sId = treeId, sOv = treeOverflow, sB = curBoundary, sNode = curNode, sLayer = layer, sScope = idScope, sIn = inSlot, sUn = waiting, sDeep = deep, sBase = base, sHold = holdId, sHoldOv = holdOv, sWire = wire, sLevel = level, sKeyed = keyed, sTaking = taking;
-  if (r.wire !== null || wire !== null) { wire = r.wire; level = 1; keyed = null; taking = false; }
+  if (r.wire !== null || wire !== null) { wire = r.wire; level = 1; keyed = null; taking = false; row = 0; }
   Internals.H = Dispatcher;
   HintDispatcher.f = prevD.f;
   HintDispatcher.r = prevD.r;
@@ -2956,7 +2967,7 @@ function runTask(r, task) {
   pendingThenState = task.ts;
   pendingThenNode = task.node;
   curNode = task.node;
-  if (r.wire !== null) { wire = task.wire; level = task.level; keyed = task.node; taking = false; }
+  if (r.wire !== null) { wire = task.wire; level = task.level; keyed = task.node; taking = false; row = 0; }
   if (task.nest) r.nest.resume(task.nest);
   try {
     renderDestructive(task.node);

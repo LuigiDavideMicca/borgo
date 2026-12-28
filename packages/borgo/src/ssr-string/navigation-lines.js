@@ -7,13 +7,19 @@ export const LIMITS = { line: 16 * 1024 * 1024, depth: 500, nodes: 200_000, wait
 
 // a text or an attribute's value, as a parser would have left it
 const UNPARSED = /[\r\0\ud800-\udfff]/;
-export const textOf = (s, nul) => JSON.stringify(UNPARSED.test(s) ? asParsed(s, nul) : s);
+// (what JSON writes as it is, and a parser leaves so: most texts)
+const NEITHER = /["\\\0-\x1f\ud800-\udfff]/;
+export const textOf = (s, nul) => (s.length < 200 && !NEITHER.test(s) ? '"' + s + '"' : JSON.stringify(UNPARSED.test(s) ? asParsed(s, nul) : s));
+// whether raw HTML names a script: the word after a "<" or a "</", in any case, wherever it stands
+// (the word first: an article has a thousand "<", and hardly ever that)
+export const namesScript = (html) => /script/i.test(html) && /<\/?script/i.test(html);
 
 // a key: "1" and 1 are one, and the shorter is written
 const DIGITS = /^(?:0|[1-9]\d{0,14})$/;
 export const keyOf = (key) => {
-  const s = asParsed("" + key, "");
-  return DIGITS.test(s) ? s : JSON.stringify(s);
+  let s = "" + key;
+  if (UNPARSED.test(s)) s = asParsed(s, "");
+  return DIGITS.test(s) ? s : textOf(s, "");
 };
 
 // the five entities the renderer writes, and no other

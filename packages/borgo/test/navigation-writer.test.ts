@@ -315,6 +315,8 @@ test("sent elsewhere, or to the document", () => {
 test("raw HTML is one node, and one that names a script is a document", async () => {
   const raw = (html: string) => h("div", { className: "c", dangerouslySetInnerHTML: { __html: html } });
   expect(linesOf((await answerOf(raw("<b>x</b>"))).text)[1][2]).toEqual(["r", "div", { class: "c" }, "<b>x</b>"]);
+  for (const type of ["img", "textarea", "option", "title"]) expect(read((await answerOf(h(type === "title" ? "svg" : "div", null, h(type, { dangerouslySetInnerHTML: { __html: "x" } })))).text)).toEqual({ load: expect.stringMatching(/^(?:raw|error)$/) as never });
+  expect(read((await answerOf(h("p", { dangerouslySetInnerHTML: { __html: "x" }, children: "y" } as never))).text)).toEqual({ load: "error" });
   for (const html of ["<script>x</script>", "a</SCRIPT>", "<svg><script/>"]) expect(read((await answerOf(raw(html))).text)).toEqual({ load: "raw" });
 });
 test("keys as a list writes them", async () => {
