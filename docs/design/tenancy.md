@@ -37,7 +37,7 @@ An app has one or the other. Both would be two answers to "whose origin is this 
 
 ## Who attacks
 
-- **A visitor** who writes any Host and any header. Invented names cost one line of a bounded memory each, and at most so many questions a minute from one address; known tenants keep answering from a memory of their own, which no invented name can evict.
+- **A visitor** who writes any Host and any header. Invented names cost one line of a bounded memory each and, past a budget, wait for one another; known tenants keep answering from a memory of their own, which no invented name can evict.
 - **A customer** - signed in, an administrator of their own tenant - who wants to read or change another's: sends their cookie, a job id, an upload key, a topic or an id of theirs to another's host; fills a shared limit; attaches a domain that is somebody else's.
 - **A page of a sibling subdomain**, which shares the registrable domain, and so SameSite, and may toss a cookie with `Domain=.example.com`.
 - **Time**: a domain that moves from A to B, a tenant removed with a tab open, a queue full of its jobs, an answer still in flight when the change is made.
@@ -45,7 +45,11 @@ An app has one or the other. Both would be two answers to "whose origin is this 
 
 ## The lookup
 
-The answer is kept for `BORGO_TENANT_TTL` (30 seconds), a refusal for a third of it, an error not at all. Two memories: 10,000 names that have a tenant, 10,000 that have none, the oldest going first. One question per name is in flight at a time. A name that was never seen is asked about within two bounds, 32 at once in the process and 120 a minute for one client; past either it is undecided, a 503. A name whose answer has merely aged is under neither, so a flood stops the first sight of a tenant at worst, and not one that was being served. The function has 3 seconds.
+The answer is kept for `BORGO_TENANT_TTL` (30 seconds), a refusal for a third of it, an error not at all. Two memories: 10,000 names that have a tenant, 10,000 that have none, the oldest going first. One question per name is in flight at a time, and the function has 3 seconds.
+
+Whether a name is invented is known only by its answer, so nobody is refused for asking; what is bounded is the outcome. A name that has a tenant costs its asker nothing. One that has none counts against the address it came from, and past 120 in a minute what that address asks about names never seen goes through a slow lane: 4 at once, one every 20 ms, the newest first, 256 waiting. Everybody else's goes through another, 32 at once with 2,048 waiting. A name that had a tenant - its answer has aged, or `ForgetTenant` named it - has a third lane, 32 at once, that no invented name enters. `/_tenant/ask` has a slow lane of its own. A question that had no turn in 8 seconds is undecided, a 503. So a restart with a thousand tenants and nothing in memory answers them all, and a flood reaches the app's store 50 times a second at worst.
+
+Behind a proxy that `BORGO_TRUSTED_PROXIES` does not name, every visitor is one address: a flood then makes the first request of a tenant never seen wait, and a flood faster than the slow lane can make it a 503. The boot says so, and the log when an address passes its budget.
 
 `borgo.ForgetTenant(idOrHost)` drops what is known, in this process at once and in the others through `borgo.FanOutTenants`, the bus every other thing of [several instances](../more-than-one-instance.md) uses. An answer that was in flight is not kept. With an id it drops the tenant's page copies too, here and at the CDN, and closes its sockets, which dial again and are judged afresh. Without a bus the other instances learn at the end of the TTL.
 

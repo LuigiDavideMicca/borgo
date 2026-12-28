@@ -1453,8 +1453,12 @@ func trustNotice(dev bool) string {
 	if dev || !trustUnset() {
 		return ""
 	}
+	said := ""
+	if tenants.Load() != nil {
+		said = ". This app has tenants: the names a stranger invents are then counted against every visitor, and a new tenant's first request waits behind them"
+	}
 	return "BORGO_TRUSTED_PROXIES is unset: X-Forwarded-For is believed from loopback alone, no longer from the private ranges (1.5.0). " +
-		"Behind a proxy in another container or on another host, name it - an address, a cidr, or \"private\" for the old rule - or every visitor is counted as the proxy"
+		"Behind a proxy in another container or on another host, name it - an address, a cidr, or \"private\" for the old rule - or every visitor is counted as the proxy" + said
 }
 
 // bannerCables is what the banner says of the two inner ends: an address

@@ -246,5 +246,6 @@ Two tenants under one domain, `acme.example.com` and `globex.example.com`, are o
 
 - **Every page is a `404` "nothing is served under that name"**: the function answered `ErrNoTenant` for this host. Behind a proxy, check that it passes the `Host`. `localhost` and `127.0.0.1` are nobody's either: under `borgo dev` open `http://acme.localhost:3000`, which every browser takes to this machine, and answer for `acme.localhost`.
 - **A `503`**: the function failed or took more than 3 seconds; the log has the reason, once.
+- **The log says an address asks for names no tenant has**: a scanner, or your own proxy that `BORGO_TRUSTED_PROXIES` does not name. Declare the proxy, or every visitor shares the budget a stranger spends.
 - **A `ErrTenantMissing`** in the log of a schedule or a command: say for whom with `borgo.InTenant` or `borgo.AcrossTenants`.
 - **A monitor**: `/healthz` and `/readyz` are answered under any name.

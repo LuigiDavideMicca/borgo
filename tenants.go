@@ -42,11 +42,7 @@ const (
 	// how many names are remembered, of those that have a tenant and of
 	// those that have none: two memories, so invented names push out only
 	// each other
-	tenantNamesMost = 10_000
-	// names never seen: this many questions at once, and this many a minute
-	// for one client
-	tenantLooksAtOnce   = 32
-	tenantLooksPerPeer  = 120
+	tenantNamesMost     = 10_000
 	tenantLookupTimeout = 3 * time.Second
 	// what the browser is sent of a tenant, in every document: a
 	// configuration, not content
@@ -109,15 +105,16 @@ type tenantLookup struct {
 	known   hostMemory
 	none    hostMemory
 	flights map[string]*tenantFlight
-	slots   chan struct{}
-	first   *attemptLimiter
+	lanes   tenantLanes
 	said    sparseLog
+	missed  sparseLog
 }
 
 type tenantFlight struct {
-	done chan struct{}
-	t    *tenant.T
-	err  error
+	// asked when its turn has come, done when it is answered
+	asked, done chan struct{}
+	t           *tenant.T
+	err         error
 }
 
 // tenants is the app's; nil in an app without //borgo:tenant
@@ -178,9 +175,8 @@ func newTenantLookup(ask tenantFunc) *tenantLookup {
 	return &tenantLookup{
 		ask: ask, ttl: defaultTenantTTL, now: time.Now,
 		known: newHostMemory(), none: newHostMemory(),
-		flights: map[string]*tenantFlight{}, slots: make(chan struct{}, tenantLooksAtOnce),
-		first: &attemptLimiter{most: tenantLooksPerPeer, per: time.Minute, now: time.Now, book: map[string]*attemptWindow{}},
-		said:  sparseLog{every: time.Second},
+		flights: map[string]*tenantFlight{}, lanes: newTenantLanes(),
+		said: sparseLog{every: time.Second}, missed: sparseLog{every: time.Minute},
 	}
 }
 
@@ -284,13 +280,13 @@ func (m *hostMemory) drop(host string) {
 	}
 }
 
-func (m *hostMemory) dropID(id string) {
-	for e := m.order.Front(); e != nil; {
-		next := e.Next()
-		if entry := e.Value.(*hostEntry); entry.t != nil && entry.t.ID == id {
-			m.drop(entry.host)
+// expire ends the answer of a name, and of every name of an id
+func (m *hostMemory) expire(what string) {
+	for e := m.order.Front(); e != nil; e = e.Next() {
+		if entry := e.Value.(*hostEntry); entry.host == what || entry.t.ID == what {
+			// another entry: this one may be being read
+			e.Value = &hostEntry{host: entry.host, t: entry.t}
 		}
-		e = next
 	}
 }
 
@@ -315,26 +311,16 @@ func (l *tenantLookup) resolve(ctx context.Context, host, client string) (*tenan
 	}
 	flight := l.flights[host]
 	if flight == nil {
-		// a name that had a tenant a moment ago is asked about whatever a
-		// flood of invented ones is doing
-		slot := known == nil
-		if slot {
-			if client != "" && l.first.take(client) > 0 {
-				l.mu.Unlock()
-				return nil, fmt.Errorf("%w: too many names never seen from one address", errTenantUndecided)
-			}
-			select {
-			case l.slots <- struct{}{}:
-			default:
-				l.mu.Unlock()
-				return nil, fmt.Errorf("%w: %d names never seen are being asked about", errTenantUndecided, tenantLooksAtOnce)
-			}
-		}
-		flight = &tenantFlight{done: make(chan struct{})}
+		flight = &tenantFlight{asked: make(chan struct{}), done: make(chan struct{})}
 		l.flights[host] = flight
-		go l.fly(flight, host, slot)
+		go l.fly(flight, host, client, known != nil)
 	}
 	l.mu.Unlock()
+	select {
+	case <-flight.asked:
+	case <-ctx.Done():
+		return nil, fmt.Errorf("%w: %w", errTenantUndecided, ctx.Err())
+	}
 	late := time.NewTimer(tenantLookupTimeout)
 	defer late.Stop()
 	select {
@@ -349,8 +335,14 @@ func (l *tenantLookup) resolve(ctx context.Context, host, client string) (*tenan
 
 // fly asks the app about one name, and remembers the answer unless the name
 // was forgotten meanwhile
-func (l *tenantLookup) fly(flight *tenantFlight, host string, slot bool) {
-	flight.t, flight.err = askTenant(context.Background(), l.ask, host)
+func (l *tenantLookup) fly(flight *tenantFlight, host, client string, known bool) {
+	lane := l.lanes.enter(known, client)
+	close(flight.asked)
+	if lane == nil {
+		flight.err = fmt.Errorf("%w: too many names are waiting to be asked about", errTenantUndecided)
+	} else {
+		flight.t, flight.err = askTenant(context.Background(), l.ask, host)
+	}
 	now := l.now()
 	l.mu.Lock()
 	if l.flights[host] == flight {
@@ -365,13 +357,25 @@ func (l *tenantLookup) fly(flight *tenantFlight, host string, slot bool) {
 		}
 	}
 	l.mu.Unlock()
-	if slot {
-		<-l.slots
+	if errors.Is(flight.err, ErrNoTenant) && !known && client != "" {
+		if l.lanes.misses.failed(client); l.lanes.misses.wait(client) > 0 {
+			l.sayMisses(client)
+		}
+	}
+	if lane != nil {
+		lane.give()
 	}
 	close(flight.done)
 	if flight.err != nil && !errors.Is(flight.err, ErrNoTenant) {
 		l.said.say(fmt.Sprintf("borgo: //borgo:tenant did not decide whose %s is, and its requests are answered 503: %s", logText(host, 260), logText(flight.err.Error(), 500)), func(line string) { log.Print(line) })
 	}
+}
+
+// sayMisses names an address whose invented names are over the budget: it is
+// either a stranger, or a proxy nobody declared that stands for everybody
+func (l *tenantLookup) sayMisses(client string) {
+	l.missed.say(fmt.Sprintf("borgo: %s asked for more than %d names in a minute that no tenant has, and names it asks for that were never seen are now looked up slowly. "+
+		"If it is your reverse proxy, name it in BORGO_TRUSTED_PROXIES: until then every visitor is counted as the proxy", logText(client, 64), tenantMissesPerPeer), func(line string) { log.Print(line) })
 }
 
 func askTenant(ctx context.Context, ask tenantFunc, name string) (t *tenant.T, err error) {
@@ -395,9 +399,10 @@ func (l *tenantLookup) forget(what string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	clear(l.flights)
-	l.known.drop(what)
+	// the names stay, with nothing to answer: one that had a tenant is asked
+	// about ahead of any that never had
+	l.known.expire(what)
 	l.none.drop(what)
-	l.known.dropID(what)
 	// a name that had nobody may be the one the id was just given
 	l.none = newHostMemory()
 }
@@ -908,7 +913,7 @@ func serveTenantAsk(w http.ResponseWriter, r *http.Request, trusted []*net.IPNet
 		refuseTenant(w, r, ErrNoTenant)
 		return true
 	}
-	if _, err := tenants.Load().resolve(r.Context(), host, "ask"); err != nil {
+	if _, err := tenants.Load().resolve(r.Context(), host, tenantAskClient); err != nil {
 		refuseTenant(w, r, err)
 		return true
 	}

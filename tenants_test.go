@@ -525,15 +525,14 @@ func TestTheLookupAsksOnceAndIsBounded(t *testing.T) {
 		t.Errorf("one name asked %d times", n)
 	}
 	// a flood of invented names from one address: bounded, and the known one is still answered
-	before := s.calls.Load()
-	refused := 0
-	for i := range 500 {
-		if _, err := l.resolve(ctx, fmt.Sprintf("x%d.example", i), "203.0.113.9"); err != nil && !errors.Is(err, ErrNoTenant) {
-			refused++
+	before, began := s.calls.Load(), time.Now()
+	for i := range 200 {
+		if _, err := l.resolve(ctx, fmt.Sprintf("x%d.example", i), "203.0.113.9"); !errors.Is(err, ErrNoTenant) {
+			t.Fatal(err)
 		}
 	}
-	if n := s.calls.Load() - before; n > tenantLooksPerPeer || refused < 300 {
-		t.Errorf("a flood reached the app %d times, %d refused", n, refused)
+	if n, most := s.calls.Load()-before, tenantMissesPerPeer+int64(time.Since(began)/tenantSlowEvery)+2; n > most {
+		t.Errorf("a flood reached the app %d times in %s, over %d", n, time.Since(began), most)
 	}
 	clock.Store(int64(l.ttl + time.Second))
 	if tn, err := l.resolve(ctx, "a.example", "203.0.113.9"); err != nil || tn.ID != "a" {
@@ -1118,5 +1117,112 @@ func TestADomainIsProvedByARecordOfThisTenantAndThisName(t *testing.T) {
 		if _, err := DomainProof("a", bad); err == nil {
 			t.Errorf("%q can be brought", bad)
 		}
+	}
+}
+
+// A restart with a thousand customers and nothing in memory, behind a proxy
+// nobody declared, so that they are all one client: each is asked for once,
+// and none is told to come back.
+func TestAThousandTenantsAfterABootAreAllAnswered(t *testing.T) {
+	for _, together := range []bool{false, true} {
+		dropTenants()
+		var at, most atomic.Int64
+		HandleTenants(func(_ context.Context, host string) (Tenant[noShop, noShop], error) {
+			if n := at.Add(1); n > most.Load() {
+				most.Store(n)
+			}
+			defer at.Add(-1)
+			if together {
+				time.Sleep(5 * time.Millisecond)
+			}
+			id, real := strings.CutSuffix(host, ".example")
+			if !real || strings.HasPrefix(id, "x") {
+				return Tenant[noShop, noShop]{}, ErrNoTenant
+			}
+			return Tenant[noShop, noShop]{ID: id}, nil
+		})
+		t.Cleanup(dropTenants)
+		get := func(host string) int {
+			r := httptest.NewRequest("GET", "/", nil)
+			r.Host, r.RemoteAddr = host, "203.0.113.9:4000"
+			w := httptest.NewRecorder()
+			if _, _, ok := serveTenant(w, r, nil); ok {
+				return 200
+			}
+			return w.Code
+		}
+		var wg sync.WaitGroup
+		var refused atomic.Int64
+		for i := range 1000 {
+			one := func() {
+				if get(fmt.Sprintf("t%d.example", i)) != 200 {
+					refused.Add(1)
+				}
+			}
+			if !together {
+				one()
+				continue
+			}
+			wg.Add(1)
+			go func() { defer wg.Done(); one() }()
+		}
+		wg.Wait()
+		if n := refused.Load(); n != 0 {
+			t.Errorf("together %v: %d of 1000 tenants were answered 503", together, n)
+		}
+		if n := most.Load(); n > tenantLooksAtOnce {
+			t.Errorf("%d questions at once, over %d", n, tenantLooksAtOnce)
+		}
+		if together {
+			continue
+		}
+		// a flood of invented names from that same address, past its budget
+		wg.Add(400)
+		for i := range 400 {
+			go func() { defer wg.Done(); get(fmt.Sprintf("x%d.example", i)) }()
+		}
+		// a tenant never seen, while it goes on
+		for i := range 5 {
+			if code := get(fmt.Sprintf("new%d.example", i)); code != 200 {
+				t.Errorf("a new tenant during the flood: %d", code)
+			}
+		}
+		// and one that was seen, and forgotten, at once
+		tenants.Load().forget("t7")
+		began := time.Now()
+		if code := get("t7.example"); code != 200 || time.Since(began) > time.Second {
+			t.Errorf("a tenant forgotten during the flood: %d after %s", code, time.Since(began))
+		}
+		wg.Wait()
+		for i := range 30 {
+			if code := get(fmt.Sprintf("later%d.example", i)); code != 200 {
+				t.Errorf("a new tenant after the flood: %d", code)
+			}
+		}
+	}
+}
+
+type noShop struct{}
+
+// The certificates of new customers, while somebody opens TLS connections
+// under names that do not exist.
+func TestInventedNamesDoNotStopTheCertificates(t *testing.T) {
+	withShops(t)
+	key := strings.Repeat("k", 32)
+	t.Setenv(tenantAskKeyEnv, key)
+	ask := func(host string) int {
+		r := httptest.NewRequest("GET", tenantAskPath+"?key="+key+"&domain="+host, nil)
+		r.RemoteAddr = "127.0.0.1:1"
+		w := httptest.NewRecorder()
+		serveTenantAsk(w, r, trustAll)
+		return w.Code
+	}
+	for i := range tenantMissesPerPeer + 10 {
+		if code := ask(fmt.Sprintf("x%d.example", i)); code != 404 {
+			t.Fatalf("an invented name: %d", code)
+		}
+	}
+	if code := ask("a.example"); code != 200 {
+		t.Errorf("a customer's name after them: %d", code)
 	}
 }
