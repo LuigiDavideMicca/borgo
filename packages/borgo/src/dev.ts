@@ -6,6 +6,7 @@ import { c, g } from "./colors";
 import { renderBunWarning } from "./doctor";
 import { readContentFolders } from "./content-run";
 import { isReused, parentGone, processStart, readParent, selfStart, watchParent, type StartToken } from "./parent-watch";
+import { isPackageSource, linkedPackages } from "./linked-packages";
 import {
   encodeChanged,
   frontTopology,
@@ -1049,12 +1050,33 @@ export async function dev() {
     }
   };
   await readContentDirs();
+  // the packages of the workspace the app imports, each with a watcher of its
+  // own: a save in one is a save of the app's source
+  const packageWatchers = new Map<string, ReturnType<typeof watch>>();
+  const watchPackages = () => {
+    const linked = new Set(linkedPackages("."));
+    for (const [dir, w] of packageWatchers) if (!linked.has(dir)) (w.close(), packageWatchers.delete(dir));
+    for (const dir of linked) {
+      if (packageWatchers.has(dir)) continue;
+      try {
+        const w = watch(dir, { recursive: true }, (_, file) => {
+          if (!file || !isPackageSource(file)) return;
+          const normalized = `${dir}/${file.replaceAll("\\", "/")}`;
+          if (!dedup.isUnchanged(normalized)) schedule(normalized, "app");
+        });
+        w.on("error", () => {});
+        packageWatchers.set(dir, w);
+      } catch {}
+    }
+  };
+  watchPackages();
   const entered = (dir: string) => !watchIgnores(dir, gitignored);
   const directories = createDirectoryIndex(".", (file) => (watchIgnores(file, gitignored) ? [] : rebuildSides(file, contentDirs)));
   directories.scan("", entered);
   const watcher = watch(".", { recursive: true }, (event, file) => {
     if (file === ".gitignore") gitignored = readGitignore();
     if (file === "content.ts") void readContentDirs();
+    if (file === "package.json") watchPackages();
     if (file && watchIgnores(file, gitignored)) return;
     if (!file) {
       // events lost: unless it was our own rebuild writing, force a full reload
