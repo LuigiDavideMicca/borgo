@@ -26,6 +26,7 @@
 //     content, so an edit undone brings an old name back, and a browser hands
 //     out the module it already has for a name: the page went on showing the
 //     edit. A name that comes back is given a new one.
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { extname, join } from "node:path";
 import { importedNames } from "./dev-memo";
@@ -36,6 +37,13 @@ export const VENDOR_ENTRY = "dev-vendor.ts";
 const VENDOR_LIST = "dev-vendor.json";
 const NAMES = "dev-names.json";
 const HOMES = "dev-homes.json";
+// what is kept between two rebuilds of a session: dev.ts removes them where it
+// removes dev.json, and each is its owner's to read
+export const SESSION_FILES = [NAMES, HOMES, "dev-memo.json"];
+
+// which borgo dev this is, for the files that are of one session: not its
+// secret, which opens the errors of the app to whoever reads it
+export const sessionOfDev = (): string => createHash("sha256").update(`session\0${process.env.BORGO_DEV_SECRET ?? ""}`).digest("hex").slice(0, 32);
 
 type Imports = { path: string; kind: string; original?: string; entryPoint?: string }[];
 export type DevMeta = {
@@ -137,7 +145,7 @@ export function libraryEra(genDir: string, session: string, homes: Readonly<Reco
     const stayed = held.session === session && typeof held.era === "string" && Object.entries(homes).every(([path, at]) => !Object.hasOwn(held.homes, path) || held.homes[path] === at);
     if (stayed) next = { ...held, homes: { ...held.homes, ...homes } };
   } catch {}
-  writeFileSync(file, JSON.stringify(next));
+  writeFileSync(file, JSON.stringify(next), { mode: 0o600 });
   return next.era;
 }
 
@@ -204,7 +212,7 @@ export function returningNames(genDir: string, session: string, files: ReadonlyM
       if (by) take(name, now.toString(36)), (more = true);
     }
   }
-  return { renames, save: () => writeFileSync(file, JSON.stringify({ session, gone, now: names } satisfies Names)) };
+  return { renames, save: () => writeFileSync(file, JSON.stringify({ session, gone, now: names } satisfies Names), { mode: 0o600 }) };
 }
 
 // The files client.js itself runs, beside the frames and the pages it opens: a

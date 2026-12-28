@@ -15,7 +15,7 @@ import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 
 import { fileURLToPath } from "node:url";
 import { readAppModule } from "./app-module";
 import { keptStyles, saveKept } from "./dev-memo";
-import { FRAMES_ENTRY, VENDOR_ENTRY, entryFiles, libraryEra, libraryHomes, mixedFrames, readVendors, returningNames, vendorSource, vendorsAsked, writeVendors, type DevGraph, type DevMeta } from "./dev-graph";
+import { FRAMES_ENTRY, VENDOR_ENTRY, entryFiles, libraryEra, libraryHomes, mixedFrames, readVendors, returningNames, sessionOfDev, vendorSource, vendorsAsked, writeVendors, type DevGraph, type DevMeta } from "./dev-graph";
 import { c, g } from "./colors";
 import { errorAnchor, errorCodeOf } from "./errors";
 import { NO_BUILD_OUTPUTS, precompressAssets, type BuildOutputs } from "./compress";
@@ -2489,9 +2489,6 @@ async function namesOfThisBuild(outputs: ReadonlyArray<{ path: string; hash: str
   return returningNames(genDir, sessionOfDev(), files);
 }
 
-// which borgo dev this is, for the files of .borgo/ that are of one session:
-// not its secret, which opens the errors of the app to whoever reads it
-const sessionOfDev = (): string => new Bun.CryptoHasher("sha256").update(`session\0${process.env.BORGO_DEV_SECRET ?? ""}`).digest("hex").slice(0, 32);
 
 // bun leaves the "[name]" token literal for a chunk it cannot name; brackets
 // in a url path are legal, but s3, some cdns and some proxies mangle them

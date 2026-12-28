@@ -902,6 +902,35 @@ describe("the server that stands in when the build broke", () => {
 });
 
 describe(".borgo/dev.json", () => {
+  test("what a session keeps between two rebuilds begins with it and goes with it, is its owner's, and holds no secret", () => {
+    const secret = "5ec2e7".repeat(8);
+    const gen = join(root, ".borgo");
+    const kept = ["dev-names.json", "dev-homes.json", "dev-memo.json"].map((name) => join(gen, name));
+    const session = { port: 3000, apiPort: 3501, renderPort: 51000, secret };
+    mkdirSync(gen, { recursive: true });
+    // of a session that was killed, or of an older borgo
+    for (const file of kept) writeFileSync(file, secret, { mode: 0o644 });
+    const drop = writeDevFile(root, { pid: 7, ...session });
+    expect(kept.filter((file) => existsSync(file))).toEqual([]);
+    const ran = Bun.spawnSync([process.execPath, "-e", `
+      const graph = await import(${JSON.stringify(join(import.meta.dir, "../src/dev-graph.ts"))});
+      const memo = await import(${JSON.stringify(join(import.meta.dir, "../src/dev-memo.ts"))});
+      const { sessionOfDev } = graph;
+      graph.returningNames(".borgo", sessionOfDev(), new Map([["a-1.js", ""]])).save();
+      graph.libraryEra(".borgo", sessionOfDev(), {});
+      await memo.keptAnswer(process.cwd(), "x", () => "key", async () => 1);
+      memo.saveKept();
+    `], { cwd: root, env: { ...process.env, BORGO_DEV: "1", BORGO_DEV_SECRET: secret }, stderr: "pipe" });
+    expect(ran.stderr.toString()).toBe("");
+    for (const file of kept) {
+      const text = readFileSync(file, "utf8");
+      expect(text).not.toContain(secret);
+      if (process.platform !== "win32") expect(statSync(file).mode & 0o777).toBe(0o600);
+    }
+    drop();
+    expect(kept.filter((file) => existsSync(file))).toEqual([]);
+  });
+
   test("says where the session is, and goes when the session does - unless another wrote it since", () => {
     const drop = writeDevFile(root, { pid: 4242, port: 3000, apiPort: 3501, renderPort: 51000, secret: "ab".repeat(32) }, new Date("2026-12-24T10:00:00Z"));
     // the secret a tool reads the errors with is the user's alone

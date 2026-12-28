@@ -6,6 +6,7 @@ import { c, g } from "./colors";
 import { renderBunWarning } from "./doctor";
 import { readContentFolders } from "./content-run";
 import { isReused, parentGone, processStart, readParent, selfStart, watchParent, type StartToken } from "./parent-watch";
+import { SESSION_FILES } from "./dev-graph";
 import { isPackageSource, linkedPackages } from "./linked-packages";
 import {
   encodeChanged,
@@ -417,6 +418,14 @@ export function writeDevFile(
   // the secret is what a tool that is not a browser reads the errors with
   // (X-Borgo-Dev): the file is the user's alone where the system has such a
   // thing - a new file, made closed, never one that was there and open
+  const forget = () => {
+    for (const name of SESSION_FILES) {
+      try {
+        unlinkSync(join(dirname(file), name));
+      } catch {}
+    }
+  };
+  forget();
   try {
     unlinkSync(file);
   } catch {}
@@ -430,7 +439,9 @@ export function writeDevFile(
   } catch {}
   return () => {
     try {
-      if ((JSON.parse(readFileSync(file, "utf8")) as { pid?: number }).pid === session.pid) unlinkSync(file);
+      if ((JSON.parse(readFileSync(file, "utf8")) as { pid?: number }).pid !== session.pid) return;
+      unlinkSync(file);
+      forget();
     } catch {}
   };
 }

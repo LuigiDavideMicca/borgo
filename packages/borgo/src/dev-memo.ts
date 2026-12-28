@@ -304,7 +304,7 @@ export async function keptAnswer<T>(root: string, label: string, key: () => stri
 export function saveKept(): void {
   if (!session?.changed) return;
   try {
-    writeFileSync(join(session.root, DEV_MEMO), JSON.stringify({ salt: session.salt, kept: session.kept }));
+    writeFileSync(join(session.root, DEV_MEMO), JSON.stringify({ salt: session.salt, kept: session.kept }), { mode: 0o600 });
     session.changed = false;
   } catch {
     // the next rebuild does it all again
