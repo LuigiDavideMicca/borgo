@@ -2510,6 +2510,25 @@ export function readBuildIslandScope(path = islandScopePath): boolean {
 // asked in the browser, and is true
 export const slotsDefine = (slots: boolean): Record<string, string> => ({ "globalThis.__BORGO_SLOTS__": slots ? "true" : "false" });
 
+// (2.0) The same for what borgo-framework/mutation asks of the runtime. True
+// under dev, where bytes are not counted and a file may import it at any edit
+export const mutationsDefine = (mutations: boolean): Record<string, string> => ({ "globalThis.__BORGO_MUTATIONS__": mutations ? "true" : "false" });
+
+// Whether a source of the app imports borgo-framework/mutation. Read as text,
+// before anything is bundled. A package's own page that imports it is not
+// looked for: the runtime then tells the hook nothing of what the browser
+// holds, and the hook has the page read again whenever a tag was invalidated
+const NOT_SOURCES = /^(?:public|dist|e2e|tests?)$/;
+export function importsMutations(root = "."): boolean {
+  const look = (dir: string, depth: number): boolean =>
+    readdirSync(dir, { withFileTypes: true }).some((entry) => {
+      const path = `${dir}/${entry.name}`;
+      if (entry.isDirectory()) return depth < 16 && entry.name !== "node_modules" && !entry.name.startsWith(".") && !(depth === 0 && NOT_SOURCES.test(entry.name)) && look(path, depth + 1);
+      return entry.isFile() && /\.[cm]?[jt]sx?$/.test(entry.name) && !/\.(?:test|spec|d)\.[cm]?[jt]sx?$/.test(entry.name) && readFileSync(path, "utf8").includes("borgo-framework/mutation");
+    });
+  return look(root, 0);
+}
+
 // bun reports file and position separately, and sometimes not at all
 export function formatBuildLog(log: unknown): string {
   const message = log instanceof Error ? log.message : String(log);
@@ -2846,6 +2865,7 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
   const define = {
     ...buildDefine(dev),
     ...slotsDefine(slots),
+    ...mutationsDefine(dev || importsMutations()),
     ...clientEnvDefine(appEnv.metas),
     // theme.ts for the browser (settingsOf), in the pages' bundle and in client/'s
     ...(theme ? { "globalThis.__BORGO_THEME__": JSON.stringify({ default: theme.default, themes: theme.themes, axes: theme.axes }) } : {}),

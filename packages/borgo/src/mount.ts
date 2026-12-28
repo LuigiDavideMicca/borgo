@@ -10,6 +10,7 @@ import {
   actionNameOf,
   actionPendingSnapshot,
   pageShown,
+  holdPages,
   registerNavigator,
   reportClientError,
   setActionPending,
@@ -220,6 +221,11 @@ type Overs = {
   forget: () => void;
 };
 let overs: Overs | null = null;
+// (2.0) when the data on screen was asked for, and the data of the page being
+// opened: what borgo-framework/mutation judges an accepted change by. Asked
+// for behind __BORGO_MUTATIONS__ alone, and here for the reason above
+let readAt = 0;
+let askedAt = 0;
 
 function compose(
   createElement: MountOptions["createElement"],
@@ -328,6 +334,7 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
           opening = address;
           const fresh = cached && performance.now() - cached.time < propsTtl;
           if (cached && !fresh) drainProps(cached);
+          if (globalThis.__BORGO_MUTATIONS__ !== false) askedAt = fresh ? cached!.time : performance.now();
           const asked = fresh ? cached! : fetchProps(to, false, renderedUrl);
           loading = asked.abort;
           const res = await asked.promise;
@@ -370,6 +377,7 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
         }
         const opened = over?.url !== address;
         over = { url: address, hit, props };
+        if (globalThis.__BORGO_MUTATIONS__ !== false) readAt = askedAt;
         answered = said;
         under = null;
         shown++;
@@ -443,6 +451,26 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
       navigate: (to, replace) => go(to, replace ? "replace" : true),
       revalidate: refresh,
     });
+    if (globalThis.__BORGO_MUTATIONS__ !== false) {
+      // the key of an answer fetched ahead is its address, and in an app with slots the address it was asked from
+      const patternOf = (key: string) => pageAt(key.split(/[?\n]/)[0]!)?.route.pattern;
+      const known = (patterns: Array<string | undefined>) => patterns.filter((pattern) => pattern !== undefined);
+      const onScreen = () =>
+        known([currentRoute?.pattern, going && opening ? patternOf(opening) : undefined, globalThis.__BORGO_SLOTS__ !== false ? patternOf(overs!.url() ?? "") : undefined]);
+      holdPages({
+        patterns: () => [...onScreen(), ...known([...propsCache.keys()].map(patternOf))],
+        drop(stale) {
+          for (const [key, entry] of propsCache) {
+            const pattern = patternOf(key);
+            if (pattern !== undefined && !stale(pattern)) continue;
+            propsCache.delete(key);
+            drainProps(entry);
+          }
+          return onScreen().some(stale);
+        },
+        readAt: () => readAt,
+      });
+    }
   }
 
   if (process.env.NODE_ENV !== "production" && window.__BORGO_DEV__) {
@@ -875,6 +903,7 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
       opening = cacheKey;
       const fresh = cached && performance.now() - cached.time < propsTtl;
       if (cached && !fresh) drainProps(cached);
+      if (globalThis.__BORGO_MUTATIONS__ !== false) askedAt = fresh ? cached!.time : performance.now();
       const asked = fresh ? cached! : fetchProps(to);
       loading = asked.abort;
       const propsPromise = asked.promise.then(
@@ -994,6 +1023,7 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
     currentRoute = matched.route;
     currentModule = module;
     currentProps = props;
+    if (globalThis.__BORGO_MUTATIONS__ !== false) readAt = askedAt;
     answered = said;
     renderedUrl = to.pathname + to.search;
     under = null;
@@ -1115,6 +1145,7 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
     // meanwhile was read before the action had finished
     clearProps();
     let res: Response;
+    if (globalThis.__BORGO_MUTATIONS__ !== false) askedAt = performance.now();
     let unsent = cannotLeave();
     let refused = false;
     const onRefused = (event: SecurityPolicyViolationEvent) => {
@@ -1274,6 +1305,7 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
     currentRoute = matched.route;
     currentModule = module;
     currentProps = props;
+    if (globalThis.__BORGO_MUTATIONS__ !== false) readAt = askedAt;
     answered = payload.actionData;
     const arrivedAt = renderedUrl;
     renderedUrl = page.pathname + page.search;

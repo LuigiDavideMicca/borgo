@@ -364,6 +364,8 @@ declare global {
   // not folded. Where nothing substitutes it - the server, a test, a bundle
   // made by hand - it is undefined, and the code is all there
   var __BORGO_SLOTS__: boolean | undefined;
+  // the same for an app that imports borgo-framework/mutation (build.ts, mutationsDefine)
+  var __BORGO_MUTATIONS__: boolean | undefined;
 }
 
 // The layouts' part alone: all there is to take apart in an app without

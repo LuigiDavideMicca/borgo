@@ -15,7 +15,11 @@
     },
     "slotted": {
       "bytes": 29028,
-      "gzip": 11385
+      "gzip": 11387
+    },
+    "mutating": {
+      "bytes": 34378,
+      "gzip": 13655
     }
   },
   "reference": {

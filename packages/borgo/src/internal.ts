@@ -242,6 +242,25 @@ export function clientNavigator() {
   return navigator;
 }
 
+// (2.0) what the runtime tells borgo-framework/mutation, and does for it: set
+// by mount.ts in the bundle of an app that imports it, null in every other
+export type HeldPages = {
+  // the route of each page whose data the browser holds: the one on screen,
+  // the one being opened, those fetched ahead
+  patterns(): string[];
+  // lets go of what was fetched ahead for a stale route, and says whether the
+  // page on screen, or the one being opened, is one
+  drop(stale: (pattern: string) => boolean): boolean;
+  // when the data on screen was asked for, on performance.now()'s clock
+  readAt(): number;
+};
+
+let pagesHeld: HeldPages | null = null;
+export function holdPages(pages: HeldPages): void {
+  pagesHeld = pages;
+}
+export const heldPages = (): HeldPages | null => pagesHeld;
+
 let registry: {
   components: Record<string, ComponentType<any>>;
   createElement: typeof CreateElement;
