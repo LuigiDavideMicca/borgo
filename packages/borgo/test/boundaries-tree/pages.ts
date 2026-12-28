@@ -6,7 +6,7 @@ import { Component, Fragment, Suspense, StrictMode, createElement as h, useId } 
 import { Kept } from "../../src/kept";
 import { grammar } from "./grammar";
 import { OnlyIfDrawn as GUARD } from "../../src/only-if-drawn";
-import { Hand, Shows, Zeros, TurnInside, Bare, GateBox, FormGone, PassShell, PageFailed, Redraw, KlassPeek, LateWays, SlowPeek, FormBtn, FormCard, FormIn, Kinds, LateDump, LateRead, Around, Framed, LateDraw, Theme, Again, PeekLate, Census, CloneDeep, Deep, MapDeep, Inject, Peek, Pick, Tab, Tabs, Twice, Wrap, Toggle, Btn, Bomb, Catch, ClickCard, Counter, Deferred, Driver, Hider, IdBox, Popper, Probe, Provider, StoreView, StrictShell, Sus, T, Themed, Wait, effects, ids, release, snap } from "./client";
+import { GateIn, CountIn, Hand, Shows, Zeros, TurnInside, Bare, GateBox, FormGone, PassShell, PageFailed, Redraw, KlassPeek, LateWays, SlowPeek, FormBtn, FormCard, FormIn, Kinds, LateDump, LateRead, Around, Framed, LateDraw, Theme, Again, PeekLate, Census, CloneDeep, Deep, MapDeep, Inject, Peek, Pick, Tab, Tabs, Twice, Wrap, Toggle, Btn, Bomb, Catch, ClickCard, Counter, Deferred, Driver, Hider, IdBox, Popper, Probe, Provider, StoreView, StrictShell, Sus, T, Themed, Wait, effects, ids, release, snap } from "./client";
 
 const two = (kind, slow) => () => h("main", null, h("p", null, h(Counter, { name: "A" })), h("p", null, h(Counter, { name: "B", slow })), h(Driver, { kind, targets: ["A", "B"] }));
 
@@ -1612,3 +1612,30 @@ for (const el of ["a", "li", "button"])
       });
     }
 
+// CHILDREN NOBODY DREW, IN SVG AND IN MATHML: they wait after the component in a <template>, and in either the
+// parser makes that an element of the drawing, whose children stand in the document, and not HTML's template,
+// whose content does not. Reading the content of one threw, and with it the start of every client component.
+// (`direct`: while a client component's place waits in a fragment nothing around it says what kind of element it
+// stands in: it would be made of HTML's, and never seen. `open`: drawn by the server, taken away and shown again)
+for (const [ns, group, leaf] of [["svg", "g", "circle"], ["math", "mrow", "mi"]]) for (const open of [false, true]) for (const direct of [false, true])
+  scenarios.push({
+    id: `${open ? "reshown" : "undrawn"}-in-${ns}${direct ? "-direct" : ""}`,
+    title: `server children ${open ? "taken away and shown again" : "a client component did not draw"}, inside <${ns}>, a client component ${direct ? "directly among" : "in"} them: they are the drawing's, and the rest of the page is alive`,
+    Page: () => h("main", null, h(ns, null, h(GateIn, { as: group, open }, direct ? h(CountIn, { key: "c", as: leaf }) : h(group, { key: "g", className: "waited" }, h(leaf, { className: "still" }), h(CountIn, { as: leaf })), h(leaf, { key: "s", className: "second" }))), h(ClickCard, { name: "later" })),
+    async run({ click, log, settle }) {
+      const shape = () => [...document.querySelectorAll("main " + ns + " *")].map((e) => (e.namespaceURI.includes("xhtml") ? "HTML:" : "") + e.localName + "." + e.getAttribute("class")).join(" ");
+      const press = async (sel) => (document.querySelector(sel)?.dispatchEvent(new MouseEvent("click", { bubbles: true })), await settle());
+      await click(".card-later");
+      log("counters: " + [...document.querySelectorAll("i[data-v=later]")].map((e) => e.textContent).join(" "));
+      if (open) {
+        await press(".countin");
+        await press(".gatein");
+        log("taken away: " + shape());
+      }
+      await press(".gatein");
+      log("shown: " + shape());
+      await press(".countin");
+      await press(".countin");
+      log("counted: " + [...document.querySelectorAll(".countin")].map((e) => e.getAttribute("data-n")).join(" "));
+    },
+  });

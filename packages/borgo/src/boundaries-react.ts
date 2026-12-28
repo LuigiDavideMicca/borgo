@@ -589,7 +589,7 @@ export function reactBoundaries(
             // sent only where it is drawn (<OnlyIfDrawn>): not rendered at all
             if (s.g) continue;
             sent = true;
-            html += `<!--~l${s.k}${token}--><template>${await apart(s.node, cs, vs, `u${s.k}`)}</template>`;
+            html += `<!--~l${s.k}${token}--><template data-b=~l${s.k}${token}>${await apart(s.node, cs, vs, `u${s.k}`)}</template>`;
           }
           if (sent) layers.undrawn(type);
         }
@@ -597,7 +597,7 @@ export function reactBoundaries(
           const region = regions[j]!;
           if (!region.has || region.fallback == null || !held.has(region.k)) continue;
           const fallback = await apart(region.fallback, region.cs ?? [], region.vs, `f${region.n}`);
-          if (fallback) html += `<!--~f${region.n}${token}--><template>${fallback}</template>`;
+          if (fallback) html += `<!--~f${region.n}${token}--><template data-b=~f${region.n}${token}>${fallback}</template>`;
         }
       }
       return html;

@@ -470,7 +470,7 @@ export function Hand({ name, as = "div", children }) {
 export function Shows({ children }) {
   return h("span", { className: "shows" }, children);
 }
-export const table = [Hand, Shows, Zeros, TurnInside, Bare, GateBox, LateRead, Around, Framed, FormGone, PassShell, PageFailed, Redraw, KlassPeek, LateWays, SlowPeek, FormIn, FormCard, FormBtn, Gram, GBox, Kinds, LateDump, LateDraw, Counter, Driver, StoreView, Catch, Wait, Bomb, Sus, Provider, Themed, Deferred, Hider, IdBox, ClickCard, Btn, Popper, StrictShell, Probe, Toggle, Wrap, Inject, Tab, Tabs, Pick, Peek, Twice, Deep, CloneDeep, MapDeep, Census, Again, PeekLate];
+export const table = [Hand, Shows, Zeros, TurnInside, Bare, GateBox, LateRead, Around, Framed, FormGone, PassShell, PageFailed, Redraw, KlassPeek, LateWays, SlowPeek, FormIn, FormCard, FormBtn, Gram, GBox, Kinds, LateDump, LateDraw, Counter, Driver, StoreView, Catch, Wait, Bomb, Sus, Provider, Themed, Deferred, Hider, IdBox, ClickCard, Btn, Popper, StrictShell, Probe, Toggle, Wrap, Inject, Tab, Tabs, Pick, Peek, Twice, Deep, CloneDeep, MapDeep, Census, Again, PeekLate, GateIn, CountIn];
 // returns its children bare: no element of its own stands around them
 export function Bare({ children }) {
   return children;
@@ -479,6 +479,16 @@ export function Bare({ children }) {
 export function GateBox({ open, children }) {
   const [o, set] = useState(open === true);
   return h("section", { className: "gatebox" }, h("button", { className: "unlock", onClick: () => set(true) }, "unlock"), o ? children : null);
+}
+// closed at first, and an element of SVG's or of MathML's itself: what the server wrote for its children waits where
+// the parser makes no HTML <template>
+export function GateIn({ as, open = false, children }) {
+  const [o, set] = useState(open);
+  return h(as, { className: "gatein", onClick: () => set(!o) }, o ? children : null);
+}
+export function CountIn({ as }) {
+  const [n, set] = useState(0);
+  return h(as, { className: "countin", "data-n": n, onClick: (e) => (e.stopPropagation(), set(n + 1)) });
 }
 // turns around what its one child holds, inside that child: React moves the nodes under the child's own element.
 // "swap" changes the first two only, so that the first is put BEFORE the third (the element's insertBefore);

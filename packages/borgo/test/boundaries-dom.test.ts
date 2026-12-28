@@ -266,7 +266,7 @@ test("server children the component did not draw wait in a template and are put 
   likes = 0;
   const Page = () => h("main", null, h(Later, null, h("p", { className: "late" }, "late text"), h(Like, { start: 7 })), h("p", null, "after"));
   const { html } = await load(Page);
-  expect(html).toMatch(/<!--~\/[a-z]\d+\.\w+--><!--~l\d+\.\w+--><template><p class="late">late text<\/p><\/template><!--~l\d+\.\w+--><template><!--~b\d+\.\w+--><button/);
+  expect(html).toMatch(/<!--~\/[a-z]\d+\.\w+--><!--~l\d+\.\w+--><template data-b=~l\d+\.\w+><p class="late">late text<\/p><\/template><!--~l\d+\.\w+--><template data-b=~l\d+\.\w+><!--~b\d+\.\w+--><button/);
   expect(document.querySelector(".later .late")).toBeNull();
   await click(document.querySelector(".open"));
   for (let i = 0; i < 3; i++) await React.act(async () => void (await Bun.sleep(1)));
@@ -559,7 +559,7 @@ test("server children of a client component that suspends at its root are render
   expect(ran).toBe(1);
   expect(html.match(/class="m"/g)!.length).toBe(1);
   // the one that was not drawn is still sent, once, in its template
-  expect(html.match(/<template>/g)!.length).toBe(1);
+  expect(html.match(/<template data-b=/g)!.length).toBe(1);
   expect(html).toMatch(/<div class="slow"><u>then<\/u><!--~s\d+\.\w+--><b class="m">member<\/b><!--~\/[a-z]\d+\.\w+-->/);
   errors.length = 0;
   document.body.innerHTML = html;
@@ -645,7 +645,7 @@ test("server children a client component does not draw are rendered and sent, in
   const Page = () => h("main", null, h(Gate, { allowed: false }, h(AdminSecrets)), h(Gate, { allowed: true }, h("p", null, "open")), h(Later, null, h("s", null, "x")));
   const { html } = await load(Page);
   expect(secretsRan).toBe(1);
-  expect(html).toContain("<template><pre class=\"secret\">API_KEY=sk_live_123</pre></template>");
+  expect(html).toContain("><pre class=\"secret\">API_KEY=sk_live_123</pre></template>");
   // once per boundary that left children undrawn, by the component's name
   expect(undrawn).toEqual(["Gate", "Later"]);
   await click(document.querySelector(".unlock"));
@@ -794,7 +794,7 @@ test("a boundary a server component draws among server children only once it has
   expect(html).toMatch(/<!--~r(\d+)\.\w+--><!--\$\?--><template id="[^"]+"><\/template><!--~s(\d+)\.\w+--><i>wait<\/i><!--~\/[a-z]\d+\.\w+--><!--\/\$--><!--~\/[a-z]\d+\.\w+-->/);
   expect(html).toMatch(/<div hidden id="S:0"><!--~s\d+\.\w+--><!--~b\d+\.\w+--><button/);
   // its fallback is kept for the browser's tree, which may show it again
-  expect(html).toMatch(/<!--~f\d+\.\w+--><template><i>wait<\/i><\/template>/);
+  expect(html).toMatch(/<!--~f\d+\.\w+--><template data-b=~f\d+\.\w+><i>wait<\/i><\/template>/);
 });
 
 // ---- the order React comes to the nodes in: a boundary that stands directly among server children is drawn after them
@@ -1180,20 +1180,20 @@ describe("server children as elements", () => {
     expect(JSON.stringify(shut.records)).toContain("SENT-ALL-THE-SAME");
     expect(shut.html).not.toContain("SENT-ALL-THE-SAME");
     // one template that holds nothing, where the renderer writes what was not drawn
-    expect(shut.html.match(/<!--~l\d+\.[a-z0-9]+--><template><\/template>/g)!.length).toBe(1);
+    expect(shut.html.match(/<!--~l\d+\.[a-z0-9]+--><template data-b=~l\d+\.[a-z0-9]+><\/template>/g)!.length).toBe(1);
     expect(errors).toEqual([]);
     await click(document.querySelector(".unlock"));
     expect(document.querySelector(".secret")!.textContent).toBe("SENT-ALL-THE-SAME");
     const open = await asElementsAt(1, Page(true));
     expect(undrawn).toEqual([]);
-    expect(open.html).not.toContain("<template>");
+    expect(open.html).not.toContain("<template");
     expect(errors).toEqual([]);
   });
 
   test("children the component does not draw are sent as they were - what is markup in a template, what is text in the record - and are shown by a click; <OnlyIfDrawn> still sends nothing", async () => {
     const Page = () => h("main", null, h(Later, null, h("p", { className: "kept" }, h("b", null, "markup")), h("q", null, "text only")), h(Gate, { allowed: false }, h(OnlyIfDrawn, null, h("p", { className: "secret" }, h("b", null, "API_KEY")))));
     const { html, records } = await asElementsAt(1, Page);
-    expect(html).toContain("<template><b>markup</b></template>");
+    expect(html).toMatch(/<template data-b=[^>]+><b>markup<\/b><\/template>/);
     expect(JSON.stringify(records)).toContain("text only");
     expect(html + JSON.stringify(records)).not.toContain("API_KEY");
     expect(undrawn).toEqual(["Later"]);

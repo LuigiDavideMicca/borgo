@@ -23,7 +23,9 @@ const scenario = scenarios.find((s) => s.id === w.__PAGE)!;
 const settle = (ms = 60) => new Promise((r) => setTimeout(r, ms));
 
 if (scenario.prepare) scenario.prepare();
-const before = [...document.body.querySelectorAll("*")].filter((el) => el.tagName !== "SCRIPT");
+// (nor what waits in a <template> of SVG's or MathML's: there it stands in the document, and is not the page's yet)
+const waits = (el: Element | null) => el?.closest("template") && el.closest("template")!.namespaceURI !== document.body.namespaceURI;
+const before = [...document.body.querySelectorAll("*")].filter((el) => el.tagName !== "SCRIPT" && !waits(el));
 // ...and every text with them (bindx-*: no content missing)
 const nodesBefore: Node[] = [...before];
 // (each text that says something, a number aside - a counter's - and how often)
@@ -35,7 +37,7 @@ const textsOf = () => {
   }
   return all;
 };
-for (let w = Document.prototype.createTreeWalker.call(document, document.body, NodeFilter.SHOW_TEXT), n: Node | null; (n = w.nextNode()); ) if (n.parentElement?.tagName !== "SCRIPT") nodesBefore.push(n);
+for (let w = Document.prototype.createTreeWalker.call(document, document.body, NodeFilter.SHOW_TEXT), n: Node | null; (n = w.nextNode()); ) if (n.parentElement?.tagName !== "SCRIPT" && !waits(n.parentElement)) nodesBefore.push(n);
 const textsBefore = textsOf();
 // WHICH CLIENT COMPONENTS HAVE THEIR OWN PAIR WHOLE, read off the document before any code ran and by no code
 // of the runtime's: by the `name` its record carries, whether the comment that opens it and the one that closes

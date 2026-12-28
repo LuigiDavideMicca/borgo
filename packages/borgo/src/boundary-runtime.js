@@ -229,7 +229,7 @@ function box(s, e, hydrating) {
     // (never a name whose element React clears by walking its siblings to the end)
     get tagName() { const name = of(tagName, "#") || "DIV"; return /^(HTML|HEAD|BODY)$/.test(name) ? "DIV" : name; },
     get nodeName() { return f.tagName; },
-    get namespaceURI() { return of(space) || space.call(body.call(document)); },
+    get namespaceURI() { return of(space) || s.$n || space.call(body.call(document)); },
     appendChild(n) { return f.insertBefore(n); },
     insertBefore(n, before) {
       // (a node the boundary hydrated is where it belongs: moving it would cost it its focus)
@@ -314,10 +314,10 @@ function place(k) {
   const f = slots[k] || (slots[k] = { n: [], q: {}, l: [] });
   running ||= (queueMicrotask(() => void (run++, (running = 0))), 1);
   for (const p of [f, ...(f.x || [])]) if (!p.c && p.u !== run) return (p.u = run), p;
-  const p = { n: [comment(), ...(f.t ? [...f.t.content.childNodes] : f.n.slice(1, -1)).map((n) => call(n, "cloneNode", true)), comment()], q: {}, l: [], h: 1, u: run };
+  const p = { n: [comment(), ...(f.t ? [...f.t.childNodes] : f.n.slice(1, -1)).map((n) => call(n, "cloneNode", true)), comment()], q: {}, l: [], h: 1, u: run };
   const all = fragment();
   all.append(...p.n);
-  scan(all, p.q);
+  scan(all, p.q, (p.s = f.s));
   (f.x ||= []).push(p);
   return p;
 }
@@ -392,7 +392,7 @@ function Slot({ k }) {
     const gather = m.t;
     if (m.t) {
       // not drawn by the server: its nodes wait in a template, and are put in place when it is shown
-      m.n = [comment(), ...m.t.content.childNodes, comment()];
+      m.n = [comment(), ...m.t.childNodes, comment()];
       // (i: an island among them was not in the document when the islands' entry looked for its own)
       m.t = 0;
       m.i = 1;
@@ -633,7 +633,7 @@ function build(d, s) {
 // wrote beside them: an element of another tag, one missing, one too many (a parser moved them - a <div> in a <p> -
 // or something changed them). Never a prop the server wrote on an element that holds another node's text.
 // (the nodes of a slot: its first, and where they end - the content of its template, where it was not drawn)
-const nodes = (f) => (f.t ? [head.call(inside.call(f.t)), null] : [f.n[1], f.n[f.n.length - 1]]);
+const nodes = (f) => (f.t ? [head.call(f.t), null] : [f.n[1], f.n[f.n.length - 1]]);
 // (said by a development entry only: a production entry holds nothing of it - the bundler is told the condition,
 // and the line is gone. `e`: the name of a tag that is never made of a node, where it gave up for one)
 const gaveUp = (e) => {
@@ -749,7 +749,9 @@ function tried(s) {
 // it is said. A pair that is whole is bound whatever was parted before it or around it: the client component
 // is drawn where it stands. Failing to bind one place never changes what another is bound to
 const TABLE = /^(table|tbody|thead|tfoot|tr)$/;
-function scan(root, q) {
+// (`ns`: the namespace of what `root`'s nodes stood in, where root is a fragment. Every marker keeps the one it was
+// read in, $n: a client component drawn while its nodes wait in a fragment is an element of SVG's where it was)
+function scan(root, q, ns) {
   const walker = call(document, "createTreeWalker", root, 128);
   const token = (self.__b || 0)[0];
   const open = [];
@@ -775,7 +777,7 @@ function scan(root, q) {
       const n = [];
       for (let y = s; y !== c; y = sib.call(y)) n.push(y);
       n.push(c);
-      const p = { n, q: s.$t || {}, l: [] };
+      const p = { n, q: s.$t || {}, l: [], s: s.$n };
       // (the first place it is drawn in, or one more)
       if (slots[s.$k]) (slots[s.$k].x ||= []).push(p);
       else slots[s.$k] = p;
@@ -828,15 +830,34 @@ function scan(root, q) {
       done(s, up.call(s) === up.call(c) && c);
     } else if (x !== "e") {
       c.$k = k;
+      const p = up.call(c);
+      c.$n = kind.call(p) === 1 ? space.call(p) : ns;
       // (every client component the document holds, by its number, for the account boot makes: see lost)
       if (seen && (x === "b" || x === "c")) seen[k] ||= c;
       // (a boundary react-dom/server wrote, and no word of where it stands: nothing of the document is hydrated)
       if (x === "c" && !where(k)) anew = 1;
       if (x === "l" || x === "f") {
-        const t = c.nextSibling;
+        // What waits is in the <template> after this comment, and THE TEMPLATE SAYS ITSELF whose it is: kind,
+        // number and token stand in its own tag, which no parser parts from it. To stand after the comment is
+        // no proof: one that says anything else is not taken, and it is said
+        const n = c.nextSibling;
         const key = x === "f" ? x + k : k;
-        // (a template, and its content: never the control a form has under that name)
-        if (!slots[key] && t && kind.call(t) === 1 && named.call(t) === "template") scan(inside.call(t), (slots[key] = { t, q: {}, l: [] }).q);
+        if (slots[key]) continue;
+        if (!n || kind.call(n) !== 1 || attr.call(n, "data-b") !== d) {
+          lost("?", 1);
+          continue;
+        }
+        // (its content, never the control a form has under that name. In SVG and in MathML the parser makes it an
+        // element of the drawing, whose children stand in the document: they are taken out of it, to wait as a
+        // template's do, before the walk comes to them)
+        let t = fragment();
+        if (n instanceof HTMLTemplateElement) t = inside.call(n);
+        else {
+          for (let y; (y = head.call(n)); ) t.append(y);
+          drop(n);
+        }
+        const s = space.call(n);
+        scan(t, (slots[key] = { t, q: {}, l: [], s }).q, s);
       } else open.push(c);
     }
   }

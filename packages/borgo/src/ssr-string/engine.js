@@ -1331,7 +1331,7 @@ function renderUndrawn(slots, type) {
     sl.r = true;
     if (sl.g) continue;
     sent = true;
-    out += "<!--~l" + sl.k + sl.t + "--><template>"; lastText = false;
+    out += "<!--~l" + sl.k + sl.t + "--><template data-b=~l" + sl.k + sl.t + ">"; lastText = false;
     const pIn = inSlot;
     const pUn = inUndrawn;
     inSlot = sl.b === true ? 2 : 1;
@@ -2150,7 +2150,7 @@ function flushHeld(b, part) {
 // A Suspense of the server layer that the browser's one tree holds too (renderSuspense): <!--~r<n>--> before it and
 // <!--~/--> after it; what it holds - or, where it failed, its fallback, which is all there is to show - a slot of
 // that tree, <!--~s<k>--> ... <!--~/--> inside React's own two comments; and the fallback of one that did not
-// fail after it, in <!--~f<n>--><template> (fallbackKept)
+// fail after it, in <!--~f<n>--><template data-b=~f<n>> (fallbackKept)
 function flushBoundary(b) {
   const among = b.rn !== 0 && !b.nav && (b.within || held);
   if (b.status === B_ERRORED) {
@@ -2180,7 +2180,7 @@ function flushBoundary(b) {
 function fallbackKept(b) {
   if (b.rn === 0 || b.bn === null || b.fallback === null) return "";
   if (b.fbs === null) b.fbs = flushSeg(b.fallback);
-  return b.fbs === "" ? "" : "<!--~f" + b.rn + b.rt + "--><template>" + b.fbs + "</template>";
+  return b.fbs === "" ? "" : "<!--~f" + b.rn + b.rt + "--><template data-b=~f" + b.rn + b.rt + ">" + b.fbs + "</template>";
 }
 function flushPreloads(r) {
   let s = "";

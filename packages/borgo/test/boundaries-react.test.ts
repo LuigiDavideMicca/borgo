@@ -429,8 +429,8 @@ test("both renderers mark the same things for the browser's one tree: boundaries
     expect(JSON.stringify(ours.records)).toContain('[4,0,["i",0,0,"three"],[2,');
     expect(ours.html).toContain("<!--$--><p>no boundary</p><!--/$-->");
     for (const served of [ours, theirs]) {
-      expect(served.html).toMatch(/<!--~f\d+\.\w+--><template><i>one<\/i><\/template>/);
-      expect(served.html).not.toContain("<template><i>two</i>");
+      expect(served.html).toMatch(/<!--~f\d+\.\w+--><template data-b=~f\d+\.\w+><i>one<\/i><\/template>/);
+      expect(served.html).not.toMatch(/<template[^>]*><i>two<\/i>/);
       said.length = 0;
       reported.length = 0;
       await open(served);
@@ -598,7 +598,7 @@ describe("a page with an island and a boundary", () => {
     for (const [i, by] of [islandsByEngine, islandsByReact].entries()) {
       const served = await by(page);
       expect(served.errors).toEqual([]);
-      expect(served.html).toMatch(/<template><div data-borgo-island="Counter"/);
+      expect(served.html).toMatch(/<template data-b=[^>]+><div data-borgo-island="Counter"/);
       said.length = reported.length = 0;
       const roots = await openBoth(served);
       expect(roots.map((el) => el.querySelector("label")!.textContent)).toEqual(["seen"]);
