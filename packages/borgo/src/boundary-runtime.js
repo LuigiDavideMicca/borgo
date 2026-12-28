@@ -217,6 +217,9 @@ function Heap({ t, x }) {
 // The container of a boundary: the nodes between s and e. `hydrating`: they are the server's and React takes
 // them as they are; otherwise React makes its own, which wait in a fragment until the layout of the commit
 // (placed) - by then the two comments are where they belong, and what stood between them goes
+// (NOWHERE: React's development build holds an element against the name of what it stands in, in lower case, and a <tr>
+// against any name but a table's is an error it says. Where there is no name yet it is given none, and says nothing)
+const NOWHERE = process.env.NODE_ENV !== "production" && { toLowerCase() {} };
 function box(s, e, hydrating) {
   let made = hydrating ? 0 : fragment();
   // (what the element the boundary stands in says of itself; a template's content, where it waits in one, nothing)
@@ -226,8 +229,9 @@ function box(s, e, hydrating) {
     ownerDocument: document,
     L: {},
     get parentNode() { return e.parentNode; },
-    // (never a name whose element React clears by walking its siblings to the end)
-    get tagName() { const name = of(tagName, "#") || "DIV"; return /^(HTML|HEAD|BODY)$/.test(name) ? "DIV" : name; },
+    // (never a name whose element React clears by walking its siblings to the end. While its nodes wait in a fragment
+    // what is around it is not known, and React's development build is told so: see NOWHERE)
+    get tagName() { const name = of(tagName, process.env.NODE_ENV !== "production" ? NOWHERE : "#") || "DIV"; return /^(HTML|HEAD|BODY)$/.test(name) ? "DIV" : name; },
     get nodeName() { return f.tagName; },
     get namespaceURI() { return of(space) || s.$n || space.call(body.call(document)); },
     appendChild(n) { return f.insertBefore(n); },
@@ -311,7 +315,9 @@ function B({ s }) {
 let run = 0;
 let running;
 function place(k) {
-  const f = slots[k] || (slots[k] = { n: [], q: {}, l: [] });
+  // (one the server wrote nothing for - <OnlyIfDrawn> - holds nothing, and has its two comments all the same: where it
+  // stands is known by them when it is taken away)
+  const f = slots[k] || (slots[k] = { n: [comment(), comment()], q: {}, l: [] });
   running ||= (queueMicrotask(() => void (run++, (running = 0))), 1);
   for (const p of [f, ...(f.x || [])]) if (!p.c && p.u !== run) return (p.u = run), p;
   const p = { n: [comment(), ...[...(f.t ? f.t.childNodes : f.n.slice(1, -1))].map((n) => call(n, "cloneNode", true)), comment()], q: {}, l: [], h: 1, u: run };
