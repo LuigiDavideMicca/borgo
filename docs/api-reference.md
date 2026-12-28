@@ -567,6 +567,14 @@ New in 2.0, provisional. See [packages](packages.md#the-go-half).
 | `(*Migrator).BackupPostgres(ctx, path, PostgresBackup{Source, RestoreInto, Content}) (BackupReport, error)` | New in 2.0. [A Postgres dump proved to restore](migrate.md#a-backup-proved-to-restore): a full `pg_dump` of an exported snapshot, owners and privileges in it, `pg_restore` into the scratch database named - without owners and grants where the scratch role cannot be them, which the report says -, then what the report lists compared. Refuses the source as scratch and a scratch that is not empty; `ErrNotVerified` without the tools on `PATH`. | provisional |
 | `Command`: `check [--json] [--fail-on <classes>] [--try\|--no-try] [--offline [--since <file>]]`, `backup <file> [--json] [--content] [--restore-into <url\|env:NAME> [--source <url\|env:NAME>]]`, `up --fail-on <classes>` | New in 2.0. A gate on a class stops on `unknown` too. `check` exits 1 when `Up` would refuse or the trial failed, 3 when `--fail-on` found a class unacknowledged; `backup` exits 0 only for a backup that was verified. | provisional |
 
+### For borgo's own modules: package `modules`
+
+`github.com/LuigiDavideMicca/borgo/modules`, new in 2.0. Not for an app: what a module of its own in borgo's repository needs of borgo and Go does not let it import from `internal/`, since its path, `borgo/saml/v2`, is not below borgo's. It seals what package `saml` leaves with a browser between two requests.
+
+| Export | What it does | Stability |
+| --- | --- | --- |
+| `Seal`, `Open`, `Key`, `Suffix`, `Tenants` | A value signed with a key made from `SESSION_SECRET` and bound to a purpose, a tenant and a provider; the name of a shared key; the end of a cookie's name; whether the app has tenants. | internal |
+
 ### Not exported, but worth knowing
 
 `bindLimit` (1 MB), `sessionCookie` (`"borgo_session"`), `sessionCookieMaxLen` (4096), `gzipMinBytes` (1024), `sseWriteTimeout` (10 s), the PBKDF2 parameters, `hashSlots` (`max(1, GOMAXPROCS/2)` unless `BORGO_HASH_SLOTS` overrides it) and `hashWait` (5 s) are all unexported constants and variables. They are *behaviour* users can observe, so they are covered by [api stability](api-stability.md) as behaviour, but there is no symbol to import.
