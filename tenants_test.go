@@ -1348,3 +1348,15 @@ func TestABurstTheSlowLaneCanServePushesNobodyOut(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestTheRecordOfADomainIsOfTheNameAndNotOfWhatWasTyped(t *testing.T) {
+	for typed, want := range map[string]string{
+		"shop.example.com": "_borgo.shop.example.com", "Shop.Example.COM.": "_borgo.shop.example.com", "xn--mller-kva.example": "_borgo.xn--mller-kva.example",
+		"https://shop.example.com/": "", "com": "", "müller.example": "", "*.example.com": "", "": "", "10.0.0.1": "", "a b.example": "", "acme.localhost": "",
+	} {
+		got, err := DomainRecord(typed)
+		if got != want || (err == nil) != (want != "") {
+			t.Errorf("%q: %q %v, want %q", typed, got, err, want)
+		}
+	}
+}
