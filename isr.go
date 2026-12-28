@@ -114,8 +114,8 @@ type policyEntry struct {
 	pattern string
 	// what the page says it reads, kept or not: InvalidateTags compares them
 	// with what a mutation dropped, for the browser that shows the page
-	tags []string
-	policy  *isrPolicy // nil: not cacheable
+	tags   []string
+	policy *isrPolicy // nil: not cacheable
 }
 
 // normalizeTag is the one spelling of a tag on both sides of the bridge:
