@@ -29,8 +29,9 @@ export type BoundaryPlan = {
 
 // Reads the graph of each server page from disk, writes the server's manifest and one entry per page that has a
 // boundary. `pages`: each server page with the files it is rendered from (itself, its layouts, its slots),
-// relative to the app's root. `islands`: whether the app has islands - false, and no entry asks for them
-export async function planBoundaries(root: string, genDir: string, pages: readonly { file: string; roots: readonly string[] }[], options: { theme?: string | null; dev?: boolean; islands?: boolean } = {}): Promise<BoundaryPlan> {
+// relative to the app's root. `islands`: whether the app has islands - false, and no entry asks for them. `ordered`: the
+// entries are one on every system (navigation-build.ts)
+export async function planBoundaries(root: string, genDir: string, pages: readonly { file: string; roots: readonly string[] }[], options: { theme?: string | null; dev?: boolean; islands?: boolean; ordered?: boolean } = {}): Promise<BoundaryPlan> {
   forgetBoundaries(genDir);
   let parse: ParseSync;
   try {
@@ -54,6 +55,7 @@ export async function planBoundaries(root: string, genDir: string, pages: readon
         }
       },
       parse,
+      ...(options.ordered ? { order: where } : {}),
       requires: (source) => {
         try {
           return scanner.scanImports(source).map((i) => i.path);

@@ -23,6 +23,10 @@
 //                           alone: a page that hydrates stays react-dom/server's.
 //                           With BORGO_SSR=react it brings nothing, and the
 //                           pages render as without it
+//   BORGO_NAVIGATION=1      with BORGO_ENGINE=2, at `borgo build`: the templates of a
+//                           navigation by data between server pages
+//                           (docs/design/navigation-format.md). In the making:
+//                           nothing reads them yet
 //   BORGO_SSR_STATS=<path>  one JSON file per render process, <path>.<pid>.json:
 //                           how many renders each route got from which renderer,
 //                           and the routes handed back to react-dom/server, with why
@@ -42,6 +46,7 @@ export type RendererSwitches = {
   // Needs the renderer, and a build made with the same variable (islandScopeBuild), whose islands read the scope
   islandScope: boolean;
   islandScopeBuild: boolean;
+  navigationBuild: boolean;
 };
 
 // What BORGO_SSR may be. One spelling each: a value that is neither is a mistake somebody should hear of at boot,
@@ -77,5 +82,6 @@ export function rendererSwitches(env: Record<string, string | undefined> = proce
     prewarm: asked && env.BORGO_SSR_STATIC === "1",
     islandScope: renderer === "string" && engine,
     islandScopeBuild: engine,
+    navigationBuild: engine && env.BORGO_NAVIGATION === "1",
   };
 }

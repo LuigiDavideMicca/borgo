@@ -112,6 +112,10 @@ export type GraphIo = {
   resolve: (request: string, from: string) => string | null;
   parse: ParseSync;
   requires?: (source: string) => string[];
+  // a navigation by data (navigation-build.ts): the client modules of a page in the order of these names, which is the
+  // same on every system. Their paths are not: what comes between a folder and a file sorts before the capitals on one
+  // and after them on another, and the order is the order of the bundle, and in its name
+  order?: (file: string) => string;
 };
 
 export type ClientModule = { file: string; names: string[] };
@@ -254,7 +258,8 @@ export function classifyPages(pages: readonly { file: string; roots: readonly st
     }
     const modules: ClientModule[] = [];
     let borgo = false;
-    for (const file of [...taken.keys()].sort()) {
+    const { order } = io;
+    for (const file of order ? [...taken.keys()].sort((a, b) => (order(a) < order(b) ? -1 : 1)) : [...taken.keys()].sort()) {
       client.add(file);
       if (!factsOf(file).esm) {
         throw new BoundaryBuildError(`${where(file)} begins with "use client" and has no import or export statement (a CommonJS file): which components it exports cannot be read from it, so it cannot be a boundary - import the package's ES module build, or wrap what you use of it in a "use client" module of the app`);

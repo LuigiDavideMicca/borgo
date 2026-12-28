@@ -54,8 +54,9 @@ import { field } from "./forms";
 import { compareRoutes, filePathToPattern, isRouteGroup, isSlotFolder, patternRefusal, routeGroups, slotFolder, slotFolderName, unwrappedSlotName, withoutGroups } from "./router";
 import { exitOnSignals, type AssetNames } from "./util";
 import { rendererSwitches } from "./ssr-string/switches";
-import { boundariesJoinPages, boundarySourceMaps, forgetBoundaries, indexBoundaries, keepBoundaryMaps, planBoundaries, writeBoundaryIndex, type BoundaryPlan } from "./boundaries-build";
+import { boundariesJoinPages, boundarySourceMaps, forgetBoundaries, indexBoundaries, keepBoundaryMaps, planBoundaries, readBoundaryIndex, writeBoundaryIndex, type BoundaryPlan } from "./boundaries-build";
 import { islandsShownLater } from "./boundaries";
+import { forgetNavigation, navigationBuildId, planNavigation, writeNavigation, type NavigationPlan } from "./navigation-build";
 import {
   PACKAGES_FILE,
   PACKAGES_SUMMARY,
@@ -1892,6 +1893,7 @@ export async function generateManifest(dev = false, imagesConfig?: Promise<Image
         .filter((file) => hydrateOf.get(file) === "false")
         .map((file) => ({
           file,
+          layouts: layoutsFor(file).map((dir) => `${dir ? dir + "/" : ""}_layout.tsx`),
           roots: [file, ...layoutsFor(file).map((dir) => `${dir ? dir + "/" : ""}_layout.tsx`), ...(shownSlots(file) ?? []).flatMap((layer) => Object.values(layer))].map((f) => `pages/${f}`),
         }))
     : [];
@@ -2548,6 +2550,9 @@ export const islandScopeBuild = (dev: boolean, env: NodeJS.ProcessEnv = process.
 // ...and the "use client" modules of such a page are boundaries, under dev as well: there react-dom/server renders
 // the page, and its boundaries are the same ones (boundaries-react.ts)
 export const boundariesBuild = (env: NodeJS.ProcessEnv = process.env): boolean => rendererSwitches(env).islandScopeBuild;
+// BORGO_NAVIGATION=1 beside it: the templates of a navigation by data (navigation-build.ts). Not under dev, and not in
+// an export, where nobody answers one
+export const navigationBuild = (dev: boolean, env: NodeJS.ProcessEnv = process.env): boolean => !dev && env.BORGO_STATIC !== "1" && rendererSwitches(env).navigationBuild;
 
 // what the last build was, for the server: it writes an island's scope only into a document whose bundle reads it
 const islandScopePath = `${genDir}/island-scope`;
@@ -2890,13 +2895,16 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
   // without the switch has no such entry and no such file: its bundles are what they were
   let boundaries: BoundaryPlan | null = null;
   if (boundariesBuild()) {
-    boundaries = await planBoundaries(process.cwd(), genDir, serverPages, { theme: themeClient, dev, islands: hasIslands });
+    boundaries = await planBoundaries(process.cwd(), genDir, serverPages, { theme: themeClient, dev, islands: hasIslands, ordered: navigationBuild(dev) });
     for (const warning of boundaries.classified.warnings) console.warn(`  ${c.terracotta(g.change)} ${warning}`);
     // the islands' entry, now that it is known whether a page has boundaries: an island among their server children
     // may be shown after the entry ran (boundaries.ts, islandsShownLater)
     await writeIfChanged(`${genDir}/islands-client.tsx`, islandsEntry(hasIslands && boundaries.entries.size > 0));
   }
   else forgetBoundaries(genDir);
+  forgetNavigation(genDir);
+  let navigation: NavigationPlan | null = null;
+  if (navigationBuild(dev)) navigation = await planNavigation(process.cwd(), serverPages, boundaries!.classified.server);
   const lastNames = readAssetNames();
   // sass starts a process and loads itself: beside the fonts, the images and
   // the content, which ask nothing of it
@@ -3203,10 +3211,14 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
   for (const { name, bytes } of pwa?.files ?? []) imageFiles.push(name), await Bun.write(`${outDir}/${name}`, bytes);
   writeBuiltPublic(MANIFEST_PATH, pwa?.manifest ?? null);
   // the stylesheet, the fonts and the images are not the bundler's: swept, recorded and vouched for alongside its output
-  const written = [...emitted, ...(stylesheet ? [stylesheet] : []), ...fontFiles, ...imageFiles, ...contentFiles];
+  // (the templates of a navigation are in no list a browser is given - the worker's precache above all: their names are
+  // what keeps a guarded page's words from who has not been drawn it)
+  const templateFiles = [...(navigation?.files.keys() ?? [])];
+  for (const name of templateFiles) await Bun.write(`${outDir}/${name}`, navigation!.files.get(name)!);
+  const written = [...emitted, ...(stylesheet ? [stylesheet] : []), ...fontFiles, ...imageFiles, ...contentFiles, ...templateFiles];
   wrote.push(...written);
   // the client entries' names were final when they were reported (renamed in buildClientEntries)
-  const hashed = [...hashedOutputNames(result.outputs, outPath), ...hashedOutputNames(clientOutputs), ...fontFiles, ...imageFiles, ...contentFiles];
+  const hashed = [...hashedOutputNames(result.outputs, outPath), ...hashedOutputNames(clientOutputs), ...fontFiles, ...imageFiles, ...contentFiles, ...templateFiles];
   if (stylesheet && stylesheet !== "style.css") hashed.push(stylesheet);
   // entry-point artifacts only: splitting also emits a shared chunk named
   // client-<hash>.js, and a document sent to that one hydrates nothing
@@ -3261,6 +3273,10 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
     clientEnvFingerprint(appEnv.metas),
   );
   sweepBuildOutput(outDir, previous, staying, staying);
+  if (navigation) {
+    const components = Object.values(readBoundaryIndex(genDir)).flatMap((page) => [page.entry, ...page.preload]);
+    writeNavigation(genDir, { build: navigationBuildId(templateFiles, components), routes: navigation.routes });
+  }
   await Bun.write(buildModePath, buildModeFor(dev));
   await Bun.write(islandScopePath, islandScopeBuild(dev) ? "1\n" : "0\n");
 
