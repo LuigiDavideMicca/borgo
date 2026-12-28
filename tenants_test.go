@@ -1023,6 +1023,20 @@ func TestAnAppHasSitesOrTenantsAndNotBoth(t *testing.T) {
 	}
 }
 
+func TestALineOfTheLogNamesTheTenant(t *testing.T) {
+	withShops(t)
+	for host, want := range map[string]string{"b.example": "b", "nobody.example": ""} {
+		label := &routeLabel{}
+		r := httptest.NewRequest("GET", "/api/x", nil)
+		r.Host = host
+		r = r.WithContext(context.WithValue(r.Context(), routeLabelKey{}, label))
+		serveTenant(httptest.NewRecorder(), r, nil)
+		if label.site != want || label.ofTenant != (want != "") {
+			t.Errorf("%s is logged as %q, a tenant's: %v", host, label.site, label.ofTenant)
+		}
+	}
+}
+
 func TestADecisionSeesTheTenant(t *testing.T) {
 	withShops(t)
 	ctx, _ := InTenant(context.Background(), "a")

@@ -1608,7 +1608,7 @@ func internalHandler(key string, app *appMiddleware, api http.Handler, pokes htt
 		took := time.Since(started)
 		countRenderCall(r, took)
 		if trace.sampled && activeExporter() != nil {
-			status := sw.status
+			status := int(sw.status)
 			if status == 0 {
 				status = http.StatusOK
 			}

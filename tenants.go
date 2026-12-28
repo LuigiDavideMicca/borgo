@@ -448,7 +448,7 @@ func serveTenant(w http.ResponseWriter, r *http.Request, trusted []*net.IPNet) (
 		t = &own
 	}
 	if l := labelOf(r); l != nil {
-		l.tenant = t.ID
+		l.site, l.ofTenant = t.ID, true
 	}
 	w, r = inTenantRequest(w, r, t)
 	return w, r, true

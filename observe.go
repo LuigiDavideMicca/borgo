@@ -273,10 +273,11 @@ func accessRecord(r *http.Request, label *routeLabel, names *pathNames, status i
 		attrs = append(attrs, slog.String("country", Country(r)))
 	}
 	if label.site != "" {
-		attrs = append(attrs, slog.String("site", label.site))
-	}
-	if label.tenant != "" {
-		attrs = append(attrs, slog.String("tenant", label.tenant))
+		name := "site"
+		if label.ofTenant {
+			name = "tenant"
+		}
+		attrs = append(attrs, slog.String(name, label.site))
 	}
 	if label.mirror != "" {
 		attrs = append(attrs, slog.String("mirror", label.mirror))
