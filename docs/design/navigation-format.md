@@ -1,6 +1,6 @@
 # Design note: the format of navigation by data
 
-Status: **decided, not built**. This is what the feature is built from. A reference reader and writer exist for the tests alone (`packages/borgo/test/navigation-format.ts`, `internal/navigation/format_test.go`), and both are held to one file of cases, `packages/borgo/test/fixtures/navigation-format.json`. Where the text and the cases differ, it is a bug of one of the two.
+Status: **decided, and being built**: step 1 of section 8 is done, behind a switch. This is what the feature is built from. A reference reader and writer exist for the tests alone (`packages/borgo/test/navigation-format.ts`, `internal/navigation/format_test.go`), and both are held to one file of cases, `packages/borgo/test/fixtures/navigation-format.json`. Where the text and the cases differ, it is a bug of one of the two.
 
 Going from one server page (`hydrate = false`, `BORGO_ENGINE=2`) to another loads a document today. With navigation by data the server renders the same components and sends the **values** they drew; the browser has the literal parts as **templates** from the build, makes or changes the DOM in place, and the client components that stay keep their state.
 
@@ -32,11 +32,11 @@ An answer is UTF-8, one JSON array per line, each ended by `\n` (JSON escapes th
 | `["load",token,reason]` | load the document; ends the answer |
 | `["z",token,lines before this one]` | the end |
 
-The fields of the header, all optional but `tpl`:
+The fields of the header, all optional, but a page line needs `tpl`:
 
 | Field | Value |
 | --- | --- |
-| `tpl` | name of the route's file of templates, `t-<hash>.json` |
+| `tpl` | name of the file of templates of the page drawn, `t-<hash>.json`; absent when no page is drawn (2.5) |
 | `csp` | the policy of the page as today's props answer says it, left out when empty |
 | `code` | `[[number, file, export], ...]`: the client components the page uses. Names of files of the build, never addresses: the tab puts its own asset base before them |
 | `head` | `{title, lang, meta: [{...}], links: [{...}], ld: [text, ...]}`, after the server's filters (`safeHeadAttrs`, `safeHeadLink`) |
@@ -110,9 +110,25 @@ At most 100 client components stand in one another (`DEEPEST`), as in a document
 
 `[number of holes, ...parts]`. A part is a literal text, the number of a hole, or `[name, {attributes}, ...parts]`; the value of an attribute is a text, a hole, or `["/tasks/", 0]`, a list of texts and holes. JSON, **not HTML**: elements are made with `createElementNS`, and there is no index path into something a parser built. The number of values must be the number of holes, and each hole must be used.
 
-An attribute that takes a URL is split into parts only after a literal that settles what kind of URL it is (`https://...`, or starts with `/`, `#` or `?`). Any other is one whole hole. The joined value is checked all the same.
+An attribute that takes a URL may be split into parts only after a literal that settles what kind of URL it is (`https://...`, or starts with `/`, `#` or `?`). Any other is one whole hole. The joined value is checked all the same. (The build of step 1 never splits: every value that is not a literal is one hole. A reader takes both.)
 
-Each route has one file, `/assets/t-<hash>.json`, hashed and `immutable` like every file of the build. It holds the templates of the page and of its layouts that are drawn **whatever the data is**. One that stands under a condition, in a list or after an early return comes with the answer as a `d` line, when it is drawn: its literal text may be for some visitors only ("Only administrators see this"), and a public file would say it to everybody. A `d` line may not replace a template of the route's file, and it belongs to its answer: the next one brings its own again.
+Templates are the second output of the pass that writes the HTML pieces of the renderer, with the same hole numbers, and the build compares the two: an element whose HTML is not exactly what its template says is no template. So the elements with rules of their own (`input`, `select`, `textarea`, a `pre` that begins with a line end), one that would carry a `nonce`, an `on...` attribute, one name twice or the CSRF value, and JSX written between the tags of a component that is not the page's own are drawn as `h` nodes.
+
+A template's id is 8 characters (48 bits of its SHA-256); two templates with one id stop the build.
+
+Each route has one file, `/assets/t-<hash>.json`, hashed (20 hex digits) and `immutable` like every file of the build. It holds the templates of the page and of its layouts that are drawn **whatever the data is**. Any other comes with the answer as a `d` line, when it is drawn: its literal text may be for some visitors only ("Only administrators see this"), and a public file would say it to everybody. A `d` line may not replace a template of the route's file, and it belongs to its answer: the next one brings its own again.
+
+"Whatever the data is" is what the build can prove, and what it cannot prove travels. A template is in the file when it is reached from the page, or from a layout, by these steps alone:
+
+- the component has **one** `return`, a statement of its body itself, or is an arrow with an expression. A second one anywhere (an early return, a `switch`, a loop, `try`) and nothing of that component is taken. A `throw` is no matter: outside a waiting part it takes the whole answer, which then names no file;
+- from there through elements, fragments, arrays, types and React's own transparent wrappers. Not through `?:`, `&&`, `||`, `??`, a call, a variable, a prop, `Suspense` or `Activity`;
+- into a component named by a tag whose name is bound once in its module, found through imports and barrels. Not one given as a prop or chosen at run time, nor a `"use client"` module, nor a package;
+- into what stands between a component's tags only if that component, by these same rules, draws its `children`, and never writes to them or hands its props on whole;
+- into the page only if every layout around it draws its `children` so. A layout that may show a sign-in form instead hides all that is inside it.
+
+A template drawn both under a condition and not is in the file: everybody sees it. A text imported from another module is a value in a hole, never a literal.
+
+**A page wholly behind a guard has its literal texts in a public file.** Its name cannot be guessed (80 bits) and is told in one place: the header of an answer in which that page was drawn. So `tpl` names the file of the page that was **drawn** (a 401, 403, 404 or error page names its own), and an answer that ends with `load` or `go` instead of a page line has no `tpl`. This holds as long as nothing served lists the names: not `precache.json`, a service worker, a source map, a script or a document. The records that do, `.borgo/navigation.json` and `.borgo/build-output.json`, are not served. Whoever saw the page once can pass the name on, as he can the text. *Tests*: `navigation-app.test.ts` builds an app and looks for every name in everything under `public/`; the endpoint's (step 2): a refused, redirected or failed answer has no `tpl`; the case "a page without the name of its templates".
 
 A file is found by its name in the header, and there is no table of routes in the browser: the patterns of server pages stay out of the bundle, as `X-Borgo-Held` already takes care. The price is one round trip the first time a route is opened, which a prefetch on hover hides.
 
@@ -221,9 +237,9 @@ What it does not defend: whoever controls the server's answer controls the page,
 
 ## 6. When a document is loaded instead
 
-Found by the **browser before asking**: a page without `BORGO_ENGINE=2` or without a build id; a page with nothing hydrated (no entry runs there, and it stays without JavaScript); a link the client router already leaves alone (another origin, `target`, `download`, a modified click, `data-borgo-native`); a page that loaded, or a target that asks for, a client entry (`scripts`); a page whose nodes are not where borgo put them, since another script moved them.
+Found by the **browser before asking**: a page without `BORGO_ENGINE=2` or without a build id; a page with nothing hydrated (no entry runs there, and it stays without JavaScript); a link the client router already leaves alone (another origin, `target`, `download`, a modified click, `data-borgo-native`); a page that loaded, or a target that asks for, a client entry (`scripts`) that does not say it can stay (until step 9a, any); a page whose nodes are not where borgo put them, since another script moved them.
 
-Said by the **server**, with `load` and one of these words: `build`; `element` and `raw` (2.6); `limit`; `hydrate`: the page is hydrated as a whole and belongs to today's router; `entry`: it asks for a client entry; `error`: the render failed before its first line, or a component gave something this format has no node for. In each case before the page line, so nothing was shown.
+Said by the **server**, with `load` and one of these words: `build`; `element` and `raw` (2.6); `limit`; `hydrate`: the page is hydrated as a whole and belongs to today's router; `entry`: it asks for a client entry that does not say it can stay (until step 9a, any client entry); `error`: the render failed before its first line, or a component gave something this format has no node for. In each case before the page line, so nothing was shown.
 
 Found by the **browser in the answer**: no answer (a reading nobody asked for gives up after 15 seconds and leaves the page, as today); a 5xx; another content type; any refusal (`utf8`, `json`, `frame`, `order`, `version`, `build`, `token`, `truncated`, `count`, `node`, `template`, `holes`, `value`, `key`, `name`, `attribute`, `url`, `html`, `number`, `slot`, `component`, `limit`, `csp`, `csrf`, `props`); a file of templates or a component that does not load; an exception while the DOM is changed.
 
@@ -244,7 +260,7 @@ What the router of hydrated pages does today is what this does too, by the same 
 9. **A mutation during a navigation**: the reading that follows it waits for the navigation. An answer asked for **before** the mutation's answer came does not cover it, so the page is shown and read once more (`docs/design/mutations.md`, the same clock). `X-Borgo-Held` says the route in the header's words, `=/path`, as server pages do.
 10. **Loading, per segment**: a slot's or a page's `Loading` is the fallback of a waiting part. While a navigation has no answer the old page stays, as today. In a **refresh** the content on screen stays while its place waits, and the fallback is not shown.
 11. **Client components**: those that go run their clean-ups before the new nodes are in; all changes of one line are one React commit.
-12. **Forms** post and load a document as they do now. An action answered in this format is step 9.
+12. **Forms** post and load a document as they do now. An action answered in this format is for later (step 10).
 
 ## 8. What it touches, and the steps
 
@@ -257,17 +273,18 @@ What the router of hydrated pages does today is what this does too, by the same 
 | 5.6 permissions | `permissions.go`, nothing new |
 | 7 behaviour | `mount.ts`, `mutation.ts` |
 
-Each step is up to a day of an agent, is reviewed alone, and leaves the switch off until step 8.
+Each step is up to a day of an agent, is reviewed alone, and leaves the switch off until step 8. The switch is `BORGO_NAVIGATION=1` beside `BORGO_ENGINE=2`; without it a build is byte for byte what it was. It does nothing under `borgo dev` and in an export.
 
-1. **Templates from the build**: the second output of the transform, the files `t-*.json`, which templates are unconditional, the build id. Test: template and values drawn give the DOM of the HTML renderer, for every component of its corpus.
-2. **The endpoint without a page**: the request, header, id, statuses, `load`, cache keys, cross-origin, tenants, permissions. It answers `["load",token,"error"]` for every page. All of section 4 and invariants 6 to 9 are testable here.
+1. **Templates from the build**: the second output of the transform, the files `t-*.json`, which templates are unconditional, the build id. Test: template and values drawn give the DOM of the HTML renderer, for every component of its corpus. *Done*: `navigation-templates.js`, `navigation-build.ts`. The id of the build is a hash of the format's version and of the names of the `t-*.json` and of the components' files, 16 hex digits, in `.borgo/navigation.json` with the file of each route. It is one for LF and CRLF sources but where a client component has a line break inside a quoted JSX attribute: the bundler keeps the CR, the component's file is another one, and tabs of the other build load a document. The files of `examples/tasks` are 268 to 465 bytes gzip, those of `site/` 1.5 to 5.4 kB, and the build of `site/` is about 0.2 s longer (3.1 to 3.2 s).
+2. **The endpoint without a page**: the request, header, id, statuses, `load`, cache keys, cross-origin, tenants, permissions. `BORGO_ASSET_ORIGIN`: `crossOriginAsset` in `static.go` does not know `.json` yet. It answers `["load",token,"error"]` for every page. All of section 4 and invariants 6 to 9 are testable here.
 3. **The writer**: nodes, slots, waiting parts, `x`, `go`, head. Test: this file of cases with the real writer; for each page of the corpus the drawn answer equals the document's DOM; invariant 1. Sizes published again. Its cost: the prototype's was 2 to 19 µs a page over HTML.
 4. **The reader and applier, first drawing**: all kinds, limits, one `innerHTML`; no router. Test: the cases in Chromium, Firefox and WebKit; the stack; half-applied failures.
 5. **The router**: `mount.ts` taken apart so that both kinds of page share history, scroll, focus, prefetch and overtaking. No change for hydrated pages, and their bundle may not grow by more than 100 bytes.
 6. **Changing in place**: places, lists, conditions, client components kept or not. Test: random pairs of answers; the DOM after a change equals the DOM drawn anew, and kept nodes are the same objects.
 7. **The first navigation after a document**: places in the records, moving live components (`moveBefore` where the browser has it, `insertBefore` elsewhere: an `iframe` in a component reloads there).
 8. **Mutations, intercepted routes, view transitions, loading**: then the switch, the page in `docs/client-navigation.md`, and one security review of the whole.
-9. **Later, on its own decision**: actions answered in this format; an adjustment of the rule on client entries.
+9. (9a) **An entry that says it can stay**, inside this release: a client entry declares that it outlives a navigation, and a page that has only such entries is navigated by data. What it must settle: how it is said, what the entry is told when a page comes and goes, two pages with different entries, an entry that says nothing (a document, as before). borgo's own site is the first to use it, and its sizes and times are published.
+10. **Later, on its own decision**: actions answered in this format.
 
 **Bytes in the browser**, gzip:
 
@@ -292,13 +309,13 @@ Each is a fork with a real other side.
 2. **An unknown thing is refused, not skipped.** Skipping is for halves of different ages, and the id excludes those. A skipped node is a wrong page.
 3. **The build id is a hash of what the halves share, not of the deploy.** A deploy of a loader keeps tabs working. The other side: such a deploy cannot force open tabs to load.
 4. **Templates are data, not HTML.** Some more code than `cloneNode` of a parsed template and slower for long lists (it can make one and clone it); in return no parser and no index paths.
-5. **Templates under a condition travel with the answer.** They repeat in every answer that draws them: up to 6 kB gzip on the site's home page, 0.4 to 1.9 kB on the others, if every one of them were conditional. The other side is publishing texts that only some may see.
+5. **Templates under a condition travel with the answer.** They repeat in every answer that draws them. Few do: of the site's 39 templates the 23 that travel are 1.1 kB gzip together, and the 16 in files 9.4 kB. The other side is publishing texts that only some may see.
 6. **No projection of rows.** The prototype's sent the columns a component reads and was twice as fast on 200 rows (20.5 against 47.5 µs); it also sends what is read and not drawn.
 7. **Every layout is rendered and sent.** Less work if the tab said what it has; but then the page is a mix of two moments, and of two users after a sign-in.
 8. **The first navigation makes the page anew and moves the components.** Walking the server's DOM saves that work and binds by position.
 9. **Another pathname is another page, another query is the same.** Otherwise what was typed at one record shows at the next.
 10. **A header is required, beside the address.** One of the two would do for caches; only the header keeps the address from being a page and from being read by another site.
 11. **Pages with nothing hydrated keep loading documents.** Zero JavaScript is what they were chosen for.
-12. **A page with a client entry keeps loading documents**, today's rule. borgo's own site has one in its root layout, so **it gains nothing until that rule is changed**; an entry that says it can stay is the likely way (step 9).
+12. **A client entry may say that it can stay** (step 9a), and then its pages are navigated by data; one that says nothing keeps today's rule, a document. borgo's own site has an entry in its root layout and would gain nothing otherwise. Staying by default would run entries written for one document on many.
 13. **`OnlyIfDrawn` renders the client components for a navigation.** Slower for those pages; the promise is a security one.
 14. **500 brackets, not 1,000.** The reader failed at 700 with half a stack.

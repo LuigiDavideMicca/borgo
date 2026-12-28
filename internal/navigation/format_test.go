@@ -151,6 +151,7 @@ type reader struct {
 	code      map[int64]bool
 	ids       []string
 	nodes     int
+	named     bool
 }
 
 func (r *reader) id(at, what string) { r.ids = append(r.ids, at+" "+what) }
@@ -758,6 +759,9 @@ func decode(source []byte, t tab) (out drawn, err error) {
 			if tree != nil {
 				refuse("order")
 			}
+			if !r.named {
+				refuse("template")
+			}
 			tree = &list{}
 			r.node(frame[2], tree, place{})
 		case "w", "x":
@@ -840,6 +844,7 @@ func (r *reader) first(frame arr, t tab) (token, route string, head any) {
 	for name, value := range given {
 		switch name {
 		case "tpl":
+			r.named = true
 			if s, ok := value.(string); !ok || !fileRe.MatchString(s) || s != t.File {
 				refuse("template")
 			}
@@ -1042,6 +1047,8 @@ func encode(p source, templates obj) (out string) {
 			if !ok {
 				panic(r)
 			}
+			// (nobody was drawn the page: the name of its file is not told, 2.5)
+			first[5] = obj{}
 			out = quote(first) + "\n" + quote(arr{"load", p.Token, string(why)}) + "\n"
 		}
 	}()

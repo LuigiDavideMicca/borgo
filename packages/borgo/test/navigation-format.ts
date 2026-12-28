@@ -63,6 +63,7 @@ export function decode(bytes: Uint8Array, tab: Tab): Drawn | { load: string } | 
   let head: Json = {};
   let tree: Json[] | null = null;
   let ended = false;
+  let named = false;
 
   const attributes = (tag: string, given: Json, holes?: (n: number) => Json): Record<string, Json> => {
     if (!isObject(given)) return refuse("attribute");
@@ -293,6 +294,7 @@ export function decode(bytes: Uint8Array, tab: Tab): Drawn | { load: string } | 
       if (frame[3] !== tab.build) refuse("build");
       [, , token, , route] = frame as [string, number, string, string, string];
       head = header(frame[5], tab, code);
+      named = Object.hasOwn(frame[5], "tpl");
       continue;
     }
     if (typeof frame[0] !== "string") return refuse("frame");
@@ -315,6 +317,8 @@ export function decode(bytes: Uint8Array, tab: Tab): Drawn | { load: string } | 
       }
       case "n": {
         if (frame.length !== 3) refuse("frame");
+        // (a page names the file of its templates, whether it uses one or not)
+        if (!named) refuse("template");
         if (tree) refuse("order");
         tree = [];
         node(frame[2]!, tree, { at: "", space: "", clients: 0 });
@@ -495,7 +499,8 @@ export function encode(page: Page, templates: Record<string, Json>): string {
     lines.push(["z", page.token, lines.length]);
   } catch (error) {
     if (!(error instanceof Whole)) throw error;
-    lines = [first, ["load", page.token, error.message]];
+    // (nobody was drawn the page: the name of its file is not told, section 2.5)
+    lines = [["borgo", 1, page.token, page.build, page.route, {}], ["load", page.token, error.message]];
   }
   return lines.map((line) => JSON.stringify(line) + "\n").join("");
 }
