@@ -195,7 +195,7 @@ test.describe("under borgo dev", () => {
     expect(readdirSync(join(dir, "public", "assets")).filter((name) => /panel/.test(name))).toEqual([]);
     expect((await fetch(base + "/assets/borgo-panels.js")).status).toBe(404);
     const token = await page.evaluate(() => String((window as unknown as { __BORGO_DEV__: unknown }).__BORGO_DEV__));
-    expect(token).toMatch(/^[0-9a-f]{32}$/);
+    expect(token).toMatch(/^[0-9a-f]{64}$/);
     const list = await fetch(base + "/__borgo/dev/panels.json", { headers: { "X-Borgo-Dev": token } });
     expect(list.status).toBe(200);
     const { panels } = (await list.json()) as { panels: Array<{ id: string; src: string }> };
