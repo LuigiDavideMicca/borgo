@@ -14,6 +14,7 @@ import (
 	"github.com/LuigiDavideMicca/borgo/internal/tenant"
 	"github.com/LuigiDavideMicca/borgo/mail"
 	"github.com/LuigiDavideMicca/borgo/passkey"
+	"github.com/LuigiDavideMicca/borgo/passkey/passkeytest"
 	"github.com/LuigiDavideMicca/borgo/storage"
 	"github.com/LuigiDavideMicca/borgo/totp"
 )
@@ -148,6 +149,48 @@ func TestAPasskeyIsOfTheTenantsOwnName(t *testing.T) {
 	}
 	if _, err := c.For(context.Background()); err == nil {
 		t.Error("For with no tenant did not fail")
+	}
+}
+
+// Two tenants under one name - an origin that was moved, a table of
+// ceremonies for the whole app - and still not each other's.
+func TestACeremonyIsFinishedByTheTenantItWasBegunAt(t *testing.T) {
+	two(t)
+	at := func(id string) *passkey.Config {
+		own, err := (&passkey.Config{RPName: "App"}).For(tenant.With(context.Background(), &tenant.T{ID: id, Origin: "https://app.example"}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return own
+	}
+	key := &passkeytest.Authenticator{Origin: "https://app.example", Alg: passkey.AlgES256, UserVerified: true}
+	options, begun, err := at("a").BeginRegistration(passkey.User{ID: []byte("0123456789abcdef"), Name: "ada"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	answer, err := key.Create(options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := at("b").FinishRegistration(begun, answer); err == nil {
+		t.Error("a registration begun at a was finished at b")
+	}
+	stored, err := at("a").FinishRegistration(begun, answer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	options, begun, err = at("a").BeginLogin(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if answer, err = key.Get(options); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := at("b").FinishLogin(begun, stored, answer); err == nil {
+		t.Error("a sign-in begun at a was finished at b")
+	}
+	if _, err := at("a").FinishLogin(begun, stored, answer); err != nil {
+		t.Error(err)
 	}
 }
 

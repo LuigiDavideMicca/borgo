@@ -240,8 +240,9 @@ func take(ctx context.Context, store Store, purpose, token string, now time.Time
 	if err != nil {
 		return Token{}, fmt.Errorf("account: the store of links: %w", err)
 	}
-	// the store is not taken at its word on the time, nor on the purpose
-	if !ok || t.Purpose != purpose || !t.Expires.After(now) {
+	// the store is not taken at its word on the time, the purpose, nor on
+	// which link it found, where it says: the hash holds the tenant
+	if !ok || t.Purpose != purpose || !t.Expires.After(now) || t.Hash != "" && t.Hash != hash {
 		return Token{}, ErrToken
 	}
 	return t, nil

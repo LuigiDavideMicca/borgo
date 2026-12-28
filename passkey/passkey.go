@@ -241,6 +241,10 @@ type Ceremony struct {
 	// of a sign-in begun for some credentials: the SHA-256 of each id, in
 	// base64url. Empty for a sign-in with no username
 	Allowed []string `json:"allowed,omitempty"`
+	// the name it was begun under, and the tenant in an app that has them:
+	// a ceremony of one finished on the Config of another is refused
+	RPID   string `json:"rpId"`
+	Tenant string `json:"tenant,omitempty"`
 }
 
 const (
@@ -276,10 +280,10 @@ type Credential struct {
 
 var b64 = base64.RawURLEncoding.Strict()
 
-func newCeremony(kind string, userID []byte, d time.Duration) Ceremony {
+func (c *Config) newCeremony(kind string, userID []byte, d time.Duration) Ceremony {
 	raw := make([]byte, 32)
 	rand.Read(raw)
-	return Ceremony{Kind: kind, Challenge: b64.EncodeToString(raw), UserID: userID, Expires: time.Now().Add(d)}
+	return Ceremony{Kind: kind, Challenge: b64.EncodeToString(raw), UserID: userID, Expires: time.Now().Add(d), RPID: c.RPID, Tenant: c.of}
 }
 
 type descriptor struct {
@@ -313,7 +317,7 @@ func (c *Config) BeginRegistration(u User, exclude []Credential) (json.RawMessag
 	if u.DisplayName == "" {
 		u.DisplayName = u.Name
 	}
-	cer := newCeremony(kindCreate, u.ID, c.timeout())
+	cer := c.newCeremony(kindCreate, u.ID, c.timeout())
 	resident := c.ResidentKey
 	if resident == "" {
 		resident = "preferred"
@@ -348,7 +352,7 @@ func (c *Config) BeginLogin(allow []Credential) (json.RawMessage, Ceremony, erro
 	if err := c.Usable(); err != nil {
 		return nil, Ceremony{}, err
 	}
-	cer := newCeremony(kindGet, nil, c.timeout())
+	cer := c.newCeremony(kindGet, nil, c.timeout())
 	for _, cred := range allow {
 		cer.Allowed = append(cer.Allowed, allowedKey(cred.ID))
 	}
@@ -415,6 +419,9 @@ func readAnswer(response []byte) (a answer, id, clientData []byte, err error) {
 func (c *Config) checkClient(cer Ceremony, kind string, clientData []byte) error {
 	if cer.Challenge == "" || cer.Kind != kind {
 		return stale("no ceremony of this kind was begun")
+	}
+	if cer.Tenant != c.of || cer.RPID != c.RPID {
+		return stale("the ceremony was begun for another tenant, or under another name")
 	}
 	if time.Now().After(cer.Expires) {
 		return stale("the ceremony is over")

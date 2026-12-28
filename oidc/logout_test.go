@@ -270,8 +270,14 @@ func TestBackChannelAsksTheAppsReplayCheck(t *testing.T) {
 	if code, _, _ := postLogout(t, app, tok); code != 200 {
 		t.Fatal(code)
 	}
-	until, ok := asked[c["jti"].(string)]
-	if !ok || until.Before(time.Unix(c["exp"].(int64), 0)) {
+	var until time.Time
+	for id, end := range asked {
+		until = end
+		if len(id) != 64 || id == c["jti"] {
+			t.Errorf("remembered as %q: the token's id, with nothing of whose it is", id)
+		}
+	}
+	if len(asked) != 1 || until.Before(time.Unix(c["exp"].(int64), 0)) {
 		t.Errorf("remembered until %v, the token ends %v", until, c["exp"])
 	}
 	if code, _, _ := postLogout(t, app, tok); code != 400 {

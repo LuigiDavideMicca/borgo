@@ -2,6 +2,8 @@ package oidc
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -10,8 +12,10 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/LuigiDavideMicca/borgo"
+	"github.com/LuigiDavideMicca/borgo/internal/tenant"
 )
 
 type me struct {
@@ -224,5 +228,112 @@ func TestAProviderThatCannotBeReachedFailsTheStart(t *testing.T) {
 	res, _ := c.Get(app.URL + "/api/sso/start")
 	if res.Header.Get("Location") != "/login?from=sso&error=unavailable" {
 		t.Fatalf("%d %s", res.StatusCode, res.Header.Get("Location"))
+	}
+}
+
+// tenantWriter is the answer of a tenant's request, as the front makes it
+type tenantWriter struct {
+	*httptest.ResponseRecorder
+	of *tenant.T
+}
+
+func (w tenantWriter) BorgoTenant() *tenant.T { return w.of }
+
+func atTenant(h http.HandlerFunc, id string, r *http.Request) *http.Response {
+	of := &tenant.T{ID: id, Origin: "https://" + id + ".example.com"}
+	w := tenantWriter{httptest.NewRecorder(), of}
+	h(w, r.WithContext(tenant.With(r.Context(), of)))
+	return w.Result()
+}
+
+// The cookie of a sign-in in progress is a thing a page of a sibling subdomain
+// can write: what is redeemed is what this app wrote, for this tenant, for
+// this client of this provider, and not yet over.
+func TestASignInIsRedeemedByTheTenantAndTheClientItWasBegunFor(t *testing.T) {
+	f, p := newIdP(t)
+	_, flow := newApp(t, f, p, func(fl *Flow[me]) { fl.FailURL = "/login" })
+	p.RedirectURL = "https://a.example.com/api/sso/callback"
+	tenant.Set(true)
+	t.Cleanup(func() { tenant.Set(false) })
+	noRedirect := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	begin := func() (cookie *http.Cookie, back string) {
+		t.Helper()
+		res := atTenant(flow.Start, "a", httptest.NewRequest("GET", "https://a.example.com/api/sso/start", nil))
+		if len(res.Cookies()) != 1 {
+			t.Fatalf("start: %d %v", res.StatusCode, res.Header)
+		}
+		at, err := noRedirect.Get(res.Header.Get("Location"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		u, _ := url.Parse(at.Header.Get("Location"))
+		return res.Cookies()[0], u.RawQuery
+	}
+	call := func(id string, c *http.Cookie, query string) (signedIn bool, at string) {
+		r := httptest.NewRequest("GET", "https://"+id+".example.com/api/sso/callback?"+query, nil)
+		r.AddCookie(c)
+		res := atTenant(flow.Callback, id, r)
+		for _, c := range res.Cookies() {
+			signedIn = signedIn || strings.Contains(c.Name, "borgo_session") && c.MaxAge > 0
+		}
+		return signedIn, res.Header.Get("Location")
+	}
+	cookie, query := begin()
+	if cookie.Name != "__Host-borgo_oidc" || cookie.Path != "/" || !cookie.Secure || cookie.Domain != "" {
+		t.Errorf("a sibling could toss %v", cookie)
+	}
+	if in, _ := call("b", cookie, query); in {
+		t.Error("begun at a, and signed in at b")
+	}
+	if in, at := call("a", cookie, query); !in {
+		t.Errorf("begun at a, and not signed in there: %s", at)
+	}
+	// written by hand, as the flow kept it before
+	_, query = begin()
+	state, _ := url.ParseQuery(query)
+	raw, _ := json.Marshal(trip{State: state.Get("state"), Next: "/", Tenant: "a"})
+	for _, value := range []string{base64.RawURLEncoding.EncodeToString(raw), base64.RawURLEncoding.EncodeToString(raw) + ".", base64.RawURLEncoding.EncodeToString(raw) + ".AAAA"} {
+		if in, at := call("a", &http.Cookie{Name: "__Host-borgo_oidc", Value: value}, query); in || at != "/login?error=state" {
+			t.Errorf("a cookie written by hand: signed in %v, %s", in, at)
+		}
+	}
+	// under the name a sibling can set
+	cookie, query = begin()
+	if in, _ := call("a", &http.Cookie{Name: "borgo_oidc", Value: cookie.Value}, query); in {
+		t.Error("read under the name a sibling can set")
+	}
+	// another client of the same provider
+	cookie, query = begin()
+	id := p.ClientID
+	p.ClientID = "another"
+	if _, at := call("a", cookie, query); at != "/login?error=state" {
+		t.Errorf("begun for one client and redeemed by another: %s", at)
+	}
+	p.ClientID = id
+}
+
+func TestTheProviderOfOneTenantSpendsNoLogoutOfAnother(t *testing.T) {
+	f, p := newIdP(t)
+	seen := map[string]bool{}
+	_, flow := newApp(t, f, p, func(fl *Flow[me]) {
+		fl.SignOut = func(context.Context, Logout) error { return nil }
+		fl.SeenLogout = func(_ context.Context, id string, _ time.Time) (bool, error) {
+			was := seen[id]
+			seen[id] = true
+			return was, nil
+		}
+	})
+	tenant.Set(true)
+	t.Cleanup(func() { tenant.Set(false) })
+	token := url.Values{"logout_token": {f.signWith(logoutHeader(f), logoutClaims(f))}}.Encode()
+	for _, c := range []struct {
+		id   string
+		want int
+	}{{"a", 200}, {"b", 200}, {"a", 400}} {
+		r := httptest.NewRequest("POST", "/api/sso/backchannel", strings.NewReader(token))
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		if res := atTenant(flow.BackChannel, c.id, r); res.StatusCode != c.want {
+			t.Errorf("at %s: %d, want %d", c.id, res.StatusCode, c.want)
+		}
 	}
 }

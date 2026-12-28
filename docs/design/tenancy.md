@@ -77,7 +77,7 @@ The scope is `tenant:<id>`. "Own" is a store that exists once per tenant.
 | Reset and confirmation links | the tenant is in the token's hash |
 | TOTP steps | scope in `MemoryStore`; the app's table is the app's |
 | Passkeys | the RP id and the origin are the tenant's; `Config.For(ctx)` |
-| OIDC and SAML sign-ins in progress | the tenant is in the state |
+| OIDC and SAML sign-ins in progress | sealed for the tenant and the client; [below](#what-one-request-writes-and-another-redeems) |
 | LDAP connections | shared: they hold no answer; a directory per tenant is a `Directory` per tenant |
 | Mail sender | the tenant's `MailFrom` when the letter names none |
 | Sitemap, robots.txt, feeds, `llms.txt`, cards, canonical links | written under the tenant's origin, made on request |
@@ -87,6 +87,38 @@ The scope is `tenant:<id>`. "Own" is a store that exists once per tenant.
 | Lookup memory | keyed by host |
 | In the render service: shell with the theme, files, feeds, cards, languages of a tenant | made from what the front stated of the tenant and kept under that text, 512 at most |
 | In the render service: a card that failed to be drawn | the same text is in the key |
+
+## What one request writes and another redeems
+
+A thing written by one request and spent by another is where a tenant of the first can become a tenant of the second. The rule: **whose it is, and which provider's, are in the key or the signature, and in the value where there is one, and whoever redeems it compares**. A provider - an identity provider, a directory - belongs to a customer, whose administrator can make it say anything, the name of another customer's app included; so what one provider vouched for is worth nothing at another, whatever the two have in common.
+
+`internal/sealed` signs what is left in a cookie, with a key made from `SESSION_SECRET`: a purpose, the tenant, the client of the provider, an end. A cookie alone is no proof of who wrote it, since a page of a sibling subdomain can set one.
+
+| What is written | Where | Bound to, and compared at |
+| --- | --- | --- |
+| SAML: the request a browser waits for (`borgo_saml`, a cookie) | <<saml/flow.go:func (f *Flow[U]) Start>> | sealed: tenant, `EntityID`, `ACSURL`, 10 minutes. Opened at <<saml/flow.go:sealed.Open(>> |
+| SAML: the accepted answer, waiting for its browser | <<saml/flow.go:"waiting", token>> | key: tenant, `EntityID`, `ACSURL`, token. Value: the same three, compared at <<saml/flow.go:got.Tenant != tenantOf>> |
+| SAML: the assertions already used | <<saml/saml.go:"assertion", a.Issuer>> | key: tenant, `EntityID`, `ACSURL`, issuer, id: a provider spends only its own ids |
+| SAML: `RelayState` | nowhere | never read, never sent |
+| SAML: the name the answer is posted under | <<saml/flow.go:) here(>> | in an app with tenants the host must be the one of `ACSURL`: an app that picks the wrong provider signs nobody in |
+| SAML: logout | none | borgo has no SAML logout |
+| OIDC: state, nonce, verifier (`borgo_oidc`, a cookie) | <<oidc/flow.go:sealed.Seal(>> | sealed: tenant, issuer, client, callback, 10 minutes. The value has the tenant too, compared at <<oidc/flow.go:t.Tenant>> |
+| OIDC: what `Then` keeps between `Callback` and `Finish` | <<oidc/flow.go:) Finish(>> | the app's: a session of its own is of its tenant |
+| OIDC: logout tokens already used | <<oidc/flow.go:"oidc logout">> | key: tenant, issuer, client, id |
+| LDAP | nothing | a name and a password are answered in the request that brought them |
+| Reset and confirmation links | <<account/account.go:func hashIn>> | the kept hash holds the tenant; the row's own is compared at <<account/account.go:t.Hash != hash>> |
+| Invitations, links to sign in with | none | borgo has none; an app that makes one puts the tenant in its row |
+| Passkey challenge (`passkey.Ceremony`) | <<passkey/passkey.go:) newCeremony(>> | value: tenant and `RPID`, compared at <<passkey/passkey.go:cer.Tenant != c.of>>; and the browser signs the RP id and the origin |
+| TOTP enrolment | nothing | the secret is handed to the app, which keeps it in a session or a row of its own |
+| TOTP step already used | <<totp/totp.go:) Advance(>> | key: tenant, user |
+| Session | <<session.go:func sessionSigned>> | signature: tenant |
+| CSRF token | <<csrf.go:func csrfCookieValue>> | the cookie against the field, on one host |
+| A signed address of storage | <<storage/tenants.go:tenant.Folder>> | the folder `tenants/<id>/` is in what is signed |
+| A page's cursor | <<page.go:func NewCursor>> | a position in a list and not a permission: the query it goes into is the app's, and asks for the tenant |
+| Resume tokens of a stream | <<ws_relay.go:epoch>> | a random mark of the one relay that wrote it, and there is a relay per tenant |
+| Proof of a domain | <<tenants_domains.go:func DomainProof>> | tenant and name |
+
+A sign-in that was on its way to a provider when an app is upgraded to 2.0 begins again: its cookie was not sealed.
 
 ## The app's own tables
 

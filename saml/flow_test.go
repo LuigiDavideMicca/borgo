@@ -113,8 +113,8 @@ func TestASignInThroughTheFlow(t *testing.T) {
 	f := flowOf(r)
 	b := &browser{t: t}
 	request := b.starts(f, "/invoices?page=2")
-	c := b.cookies[cookieName]
-	if c == nil || !c.HttpOnly || !c.Secure || c.SameSite != http.SameSiteLaxMode || c.Path != "/api/saml/callback" {
+	c := b.cookies["__Host-"+cookieName]
+	if c == nil || !c.HttpOnly || !c.Secure || c.SameSite != http.SameSiteLaxMode || c.Path != "/" {
 		t.Fatalf("the cookie: %+v", c)
 	}
 	res := b.post(f.ACS, r.form(request, "ada"))
@@ -128,7 +128,7 @@ func TestASignInThroughTheFlow(t *testing.T) {
 		t.Fatal("no session")
 	}
 	// once, and the half in the browser is spent with it
-	if b.cookies[cookieName] != nil {
+	if len(b.cookies) != 1 { // the session
 		t.Error("the cookie stayed")
 	}
 	goesTo(t, "the callback again", b.get(f.Callback, at), "/login?error=state")
@@ -163,7 +163,7 @@ func TestAnAnswerSignsInTheBrowserThatAskedAndNoOther(t *testing.T) {
 	}
 
 	// a cookie of an empty request against an answer of none
-	visitor.cookies = map[string]*http.Cookie{cookieName: f.cookie("e30", 60)}
+	visitor.cookies = map[string]*http.Cookie{f.cookieName(): f.cookie("e30", 60)}
 	goesTo(t, "an unsolicited answer", visitor.post(f.ACS, r.form("", "eve")), "/login?error=state")
 	goesTo(t, "a token nobody gave", visitor.get(f.Callback, "/api/saml/callback?t=x"), "/login?error=state")
 	goesTo(t, "no token", visitor.get(f.Callback, "/api/saml/callback"), "/login?error=state")

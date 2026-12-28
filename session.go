@@ -18,6 +18,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/LuigiDavideMicca/borgo/internal/sealed"
 	"github.com/LuigiDavideMicca/borgo/internal/tenant"
 )
 
@@ -158,6 +159,11 @@ const sessionSecretMinLen = 32
 // does use them still learns on request one, once, and the request itself
 // fails closed beside the log line.
 var noSecretWarned sync.Once
+
+// what the sign-ins of oidc and saml leave with a browser is sealed under it
+func init() {
+	sealed.Secrets = func() (string, []string) { return sessionSecret(), previousSecrets() }
+}
 
 func sessionSecret() string {
 	secret := os.Getenv("SESSION_SECRET")

@@ -122,6 +122,8 @@ A page of one tenant is never another's even when a page forgets to say it depen
 
 One for everybody, since the build makes it: the pages and their code, `public/`, `redirects.ts`, `theme.ts`, the messages of `i18n.ts`, the collections of `content/`, the app a phone installs with `pwa.ts` - its name and its icons are the product's - and the OpenAPI document `borgo openapi` writes.
 
+**A customer's own sign-in provider.** With [OpenID Connect or SAML](auth-and-sessions.md) each tenant has a provider of its own, and so a `Provider` and a `Flow` of its own, made from its private configuration, with its own name in `RedirectURL` or `ACSURL`. A provider's administrator can make it vouch for any address and for any app: what one tenant's provider signed is spent at that tenant and at no other, the one table `saml.Config.Store` keeps for the whole app included. In `SignIn`, look the person up inside the tenant - `where tenant_id = $1 and email = $2` - as with every other query.
+
 **Calls that take a context.** Some functions are called with no request in sight. In an app with tenants they need to be told, and the ones that cannot be are refused by borgogen:
 
 | Instead of | Call |
