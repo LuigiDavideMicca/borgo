@@ -1,15 +1,18 @@
 import { content } from "borgo-framework";
 
-// docs/README.md lists the pages in reading order but as one flat table, so
-// the sidebar's groups are cut here: a group starts at the named page and
-// runs, in the collection's order (content.ts), until the next start.
+// docs/README.md lists the pages in reading order, group by group; the site
+// is not built with that file beside it, so its groups are said again here by
+// the page each starts at, and run in the collection's order (content.ts)
+// until the next start. scripts/links.test.ts holds the two together.
 const GROUP_STARTS: Record<string, string> = {
-  "getting-started": "Start here",
-  "pages-and-routing": "Pages and data",
-  "auth-and-sessions": "Access and state",
-  "dev-experience": "Development",
-  deploy: "Production",
+  "getting-started": "Start",
+  "pages-and-routing": "Pages",
+  realtime: "Go API",
+  "sitemaps-and-feeds": "Site features",
+  "dev-experience": "Develop",
+  security: "Operate",
   "faq-and-troubleshooting": "Reference",
+  recipes: "Recipes",
   "migration-0.30": "More",
 };
 // listed in the README, but history rather than reading: moved to the end

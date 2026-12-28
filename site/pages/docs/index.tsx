@@ -36,8 +36,8 @@ export default function Docs({ groups, search }: Props) {
         </div>
       </header>
       {groups.map((g) => (
-        <section key={g.name} className="doc-group" aria-labelledby={`g-${g.name}`}>
-          <h2 id={`g-${g.name}`}>{g.name}</h2>
+        <section key={g.name} className="doc-group" aria-labelledby={`g-${g.name.replaceAll(" ", "-")}`}>
+          <h2 id={`g-${g.name.replaceAll(" ", "-")}`}>{g.name}</h2>
           <ul className="doc-cards">
             {g.pages.map((p) => (
               <li key={p.slug}>

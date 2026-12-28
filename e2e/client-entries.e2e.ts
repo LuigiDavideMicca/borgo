@@ -145,7 +145,7 @@ test.describe("a production server", () => {
     expect(errors).toEqual([]);
   });
 
-  // docs/recipes.md, "A web component": defined by an entry, it renders on a
+  // docs/recipe-web-component.md: defined by an entry, it renders on a
   // page react hydrates, stays through react's renders and through the page
   // rendered again in place, and is defined anew by the page load that a
   // navigation to its page is

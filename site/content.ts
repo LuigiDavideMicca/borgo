@@ -11,7 +11,7 @@ import { GROUPED_LAST } from "@/lib/docs";
 const REPO = "https://github.com/LuigiDavideMicca/borgo";
 const root = import.meta.dir;
 
-// docs/README.md lists the pages in reading order, as one table: that order
+// docs/README.md lists the pages in reading order, a table per group: that order
 // is the order of the collection. Read by the build alone, when it sorts.
 let listed: Map<string, number> | undefined;
 function place(slug: string): number {

@@ -40,8 +40,11 @@ type Props = Exclude<Awaited<ReturnType<typeof loader>>, Response>;
 export const head = ({ doc }: Props, ctx: HeadContext): Head => {
   const { origin } = ctx;
   const path = docHref(doc.slug);
+  const page = seo(ctx, path, doc.title, doc.description);
   return {
-    ...seo(ctx, path, doc.title, doc.description),
+    ...page,
+    // the same page as Markdown, for whoever reads it with a program
+    links: [...(page.links ?? []), { rel: "alternate", type: "text/markdown", href: `${path}.md` }],
     // what a search engine reads about the page beyond its text
     jsonLd: origin
       ? [
@@ -121,7 +124,8 @@ export default function Doc({ doc, prev, next, groups, search }: Props) {
             {doc.minutes} min read ·{" "}
             <a href={`${REPO}/edit/main/docs/${doc.slug}.md`} rel="noopener">
               Edit this page on GitHub
-            </a>
+            </a>{" "}
+            · <a href={`${docHref(doc.slug)}.md`}>Markdown</a>
           </p>
           <div dangerouslySetInnerHTML={{ __html: doc.html }} />
         </article>

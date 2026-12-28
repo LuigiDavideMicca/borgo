@@ -1,4 +1,4 @@
-// The visit-count script of docs/recipes.md, as the page prints it, run on a
+// The visit-count script of docs/recipe-counting-visits.md, as the page prints it, run on a
 // log that holds every kind of line the access log writes: what it counts is
 // what the page says it counts, and nothing else.
 import { expect, test } from "bun:test";
@@ -6,11 +6,11 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-const recipes = readFileSync(join(import.meta.dir, "../../../docs/recipes.md"), "utf8");
+const recipes = readFileSync(join(import.meta.dir, "../../../docs/recipe-counting-visits.md"), "utf8");
 
 const script = (() => {
   const found = /```ts\r?\n(\/\/ visits\.ts:[\s\S]*?)```/.exec(recipes);
-  if (!found) throw new Error("the visits.ts block of docs/recipes.md was not found");
+  if (!found) throw new Error("the visits.ts block of docs/recipe-counting-visits.md was not found");
   return found[1];
 })();
 
