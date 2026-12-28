@@ -688,6 +688,13 @@ type pageCache struct {
 	budget int64
 	// how many copies each page keeps of its queries, by the key without one
 	queries map[string]int
+	// what each tenant holds, by its id; nil in an app without tenants
+	held map[string]heldPages
+}
+
+type heldPages struct {
+	copies int
+	bytes  int64
 }
 
 // maxQueryCopies is how many copies one page keeps of its queries, when it
@@ -798,7 +805,14 @@ func (c *pageCache) oldestQuery(base string) string {
 
 // evictOne drops the copy that matters least: a query's before a page's,
 // each by how long it went unread. The copy just stored is the last resort
+//
+// With tenants it is one of the tenant that holds the most: what one can
+// fill, by asking for its own pages, takes no other's copy.
 func (c *pageCache) evictOne() {
+	if len(c.held) > 0 {
+		c.remove(c.leastOf(c.fullest()), true)
+		return
+	}
 	if len(c.queries) > 0 {
 		if key := c.oldestQuery(""); key != "" {
 			c.remove(key, true)
@@ -806,6 +820,58 @@ func (c *pageCache) evictOne() {
 		}
 	}
 	c.remove(c.order.Front().Value.(*cacheItem).key, true)
+}
+
+// count keeps what a tenant holds; a key of no tenant is of an app without
+func (c *pageCache) count(key string, copies int, bytes int64) {
+	id, _ := tenant.Split(key)
+	if id == "" {
+		return
+	}
+	if c.held == nil {
+		c.held = map[string]heldPages{}
+	}
+	of := c.held[id]
+	of.copies, of.bytes = of.copies+copies, of.bytes+bytes
+	if of.copies <= 0 {
+		delete(c.held, id)
+		return
+	}
+	c.held[id] = of
+}
+
+// fullest is the tenant that holds the largest part of the cache, by number
+// or by weight
+func (c *pageCache) fullest() string {
+	id, most := "", -1.0
+	for of, held := range c.held {
+		part := float64(held.copies) / maxCachedPages
+		if c.budget > 0 {
+			part = max(part, float64(held.bytes)/float64(c.budget))
+		}
+		if part > most || part == most && of < id {
+			id, most = of, part
+		}
+	}
+	return id
+}
+
+// leastOf is the copy of a tenant that matters least, in evictOne's order
+func (c *pageCache) leastOf(id string) string {
+	scope, oldest := tenant.ScopeOf(id), ""
+	for el := c.order.Front(); el != nil; el = el.Next() {
+		item := el.Value.(*cacheItem)
+		if !strings.HasPrefix(item.key, scope) {
+			continue
+		}
+		if _, query := queryBase(item.key); query && !item.entry.declaredQuery {
+			return item.key
+		}
+		if oldest == "" {
+			oldest = item.key
+		}
+	}
+	return oldest
 }
 
 func (c *pageCache) store(key string, entry *cachedPage) {
@@ -829,6 +895,7 @@ func (c *pageCache) store(key string, entry *cachedPage) {
 		c.queries[base]++
 	}
 	c.bytes += entry.weight()
+	c.count(key, 1, entry.weight())
 	el := c.order.PushBack(&cacheItem{key: key, entry: entry})
 	c.pages[key] = el
 	for _, tag := range entry.tags {
@@ -853,6 +920,7 @@ func (c *pageCache) remove(key string, notify bool) {
 	c.order.Remove(el)
 	delete(c.pages, key)
 	c.bytes -= entry.weight()
+	c.count(key, -1, -entry.weight())
 	if base, query := queryBase(key); query && !entry.declaredQuery {
 		if c.queries[base]--; c.queries[base] <= 0 {
 			delete(c.queries, base)

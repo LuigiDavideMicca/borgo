@@ -59,7 +59,7 @@ The scope is `tenant:<id>`. "Own" is a store that exists once per tenant.
 
 | What borgo keeps | Separated by |
 | --- | --- |
-| Page cache, ISR, refusals, renders in flight, copies on disk | scope in the key; the copy is rendered under the tenant's origin, or keyed by host as well when it names none |
+| Page cache, ISR, refusals, renders in flight, copies on disk | scope in the key; the copy is rendered under the tenant's origin. When it names none, that is the name it was looked up by, with no port but the server's own on `localhost` and under `borgo dev`, and the name is in the key. The room is shared, 512 copies and `BORGO_CACHE_BYTES`, and the copy that goes is one of the tenant that holds the most: nobody evicts another's by filling their own |
 | The kept 404 page | the same key |
 | Tags | a page's tag is stored and sent as `tenant:<id>/<tag>`, beside `tenant:<id>` |
 | CDN | the shared answer's surrogate keys are those tags; a path or a prefix is purged as the tenant's tag, since borgo does not know every name a tenant has |

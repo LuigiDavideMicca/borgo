@@ -360,7 +360,7 @@ func (c *renderClient) shared(anon *http.Request) (int, http.Header, string, err
 	named, answered := openTenant(anon)
 	defer answered()
 	stateTenant(named.Context(), req.Header)
-	if t := tenant.From(anon.Context()); t != nil && !t.ByHost {
+	if t := tenant.From(anon.Context()); t != nil {
 		if u, err := url.Parse(t.Origin); err == nil {
 			req.Host = u.Host
 			req.Header.Set("X-Forwarded-Host", u.Host)

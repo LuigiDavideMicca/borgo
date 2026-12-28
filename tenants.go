@@ -15,6 +15,7 @@ import (
 	"regexp"
 	"runtime/debug"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -449,7 +450,7 @@ func serveTenant(w http.ResponseWriter, r *http.Request, trusted []*net.IPNet) (
 	if t.Origin == "" {
 		scheme := schemeOf(r, peerTrusted(r.RemoteAddr, trusted))
 		own := *t
-		own.Origin, own.ByHost = scheme+"://"+cacheHost(r.Host, scheme), true
+		own.Origin, own.ByHost = scheme+"://"+originHost(r, host, scheme), true
 		t = &own
 	}
 	if l := labelOf(r); l != nil {
@@ -457,6 +458,30 @@ func serveTenant(w http.ResponseWriter, r *http.Request, trusted []*net.IPNet) (
 	}
 	w, r = inTenantRequest(w, r, t)
 	return w, r, true
+}
+
+// originHost is the host of the origin of a tenant that names none: the name
+// it was looked up by. A port is the client's own word, and would be in every
+// link and in the key of every copy, so it is left out - but under borgo dev,
+// and on this machine when it is the one the request arrived on.
+func originHost(r *http.Request, host, scheme string) string {
+	written := host
+	if strings.Contains(host, ":") {
+		written = "[" + host + "]"
+	}
+	_, port, err := net.SplitHostPort(r.Host)
+	if err != nil || port == "" || port == "443" && scheme == "https" || port == "80" && scheme == "http" {
+		return written
+	}
+	if dev, _ := strconv.ParseBool(os.Getenv("BORGO_DEV")); dev {
+		return written + ":" + port
+	}
+	if host == "localhost" || strings.HasSuffix(host, ".localhost") {
+		if at, ok := r.Context().Value(http.LocalAddrContextKey).(*net.TCPAddr); ok && strconv.Itoa(at.Port) == port {
+			return written + ":" + port
+		}
+	}
+	return written
 }
 
 func refuseTenant(w http.ResponseWriter, r *http.Request, err error) {

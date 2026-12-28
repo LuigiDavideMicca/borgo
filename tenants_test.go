@@ -1226,3 +1226,71 @@ func TestInventedNamesDoNotStopTheCertificates(t *testing.T) {
 		t.Errorf("a customer's name after them: %d", code)
 	}
 }
+
+// A tenant that names no origin is written under the name it was looked up
+// by: what else a client puts in the Host makes no copy and no link.
+func TestTheOriginOfATenantWithNoneIsTheNameItWasAskedUnder(t *testing.T) {
+	s := withShops(t)
+	s.origin = map[string]string{}
+	s.byHost["2001:db8::1"], s.byHost["a.localhost"] = "a", "a"
+	of := func(host string, mine int) string {
+		r := httptest.NewRequest("GET", "/", nil)
+		r.Host = host
+		r = r.WithContext(context.WithValue(r.Context(), http.LocalAddrContextKey, &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: mine}))
+		w := httptest.NewRecorder()
+		_, r, ok := serveTenant(w, r, nil)
+		if !ok {
+			return http.StatusText(w.Code)
+		}
+		return tenant.From(r.Context()).Origin
+	}
+	for _, c := range []struct{ host, want string }{
+		{"a.example", "http://a.example"}, {"A.Example.:80", "http://a.example"}, {"a.example:6666", "http://a.example"},
+		{"a.example:3000", "http://a.example"}, {"[2001:db8::1]:6666", "http://[2001:db8::1]"},
+		// on this machine the port it was opened on is part of the address
+		{"a.localhost:3000", "http://a.localhost:3000"}, {"a.localhost:6666", "http://a.localhost"},
+	} {
+		if got := of(c.host, 3000); got != c.want {
+			t.Errorf("%s: %s, want %s", c.host, got, c.want)
+		}
+	}
+	t.Setenv("BORGO_DEV", "1")
+	if got := of("a.example:6666", 3000); got != "http://a.example:6666" {
+		t.Errorf("under borgo dev: %s", got)
+	}
+}
+
+// What one tenant can fill, it fills with what is its own.
+func TestATenantsCopiesDoNotEvictAnothers(t *testing.T) {
+	c := newPageCache(nil)
+	c.budget = 1 << 20
+	page := func(id, path string) (string, *cachedPage) {
+		return tenant.ScopeOf(id) + keyHostSep + path, &cachedPage{body: []byte(strings.Repeat("x", 1000)), tags: []string{tenantTag(id)}}
+	}
+	for i := range 3 {
+		c.store(page("b", fmt.Sprintf("/p%d", i)))
+	}
+	c.store(page("b", "/list?page=1"))
+	for i := range 3 * maxCachedPages {
+		c.store(page("a", fmt.Sprintf("/x%d", i)))
+	}
+	if n := len(c.byTag["tenant:b"]); n != 4 {
+		t.Errorf("%d of b's four copies are left", n)
+	}
+	if c.size() != maxCachedPages {
+		t.Errorf("%d copies", c.size())
+	}
+	// by weight too
+	key, big := page("a", "/big")
+	big.body = []byte(strings.Repeat("y", 900<<10))
+	c.store(key, big)
+	if n := len(c.byTag["tenant:b"]); n != 4 || c.bytes > c.budget {
+		t.Errorf("%d of b's four copies are left, %d bytes", n, c.bytes)
+	}
+	for key := range c.pages {
+		c.remove(key, false)
+	}
+	if len(c.held) != 0 {
+		t.Errorf("%v is still counted", c.held)
+	}
+}

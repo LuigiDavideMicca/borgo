@@ -65,7 +65,7 @@ func tenantWhere(ctx context.Context, where, value string) (borgo.Tenant[Brand, 
 The fields of a `borgo.Tenant`:
 
 - **`ID`** is what everything is kept under: `a-z`, `0-9` and hyphens, 64 at most. It never changes, and is **never given again to another customer** - old sessions, files and jobs would be theirs. Use the primary key, not the name in the address.
-- **`Origin`** is the scheme and host every absolute address is written under: canonical links, the sitemap, feeds, cards, the links of letters. Left empty, it is the name the request was made under, and each name of the tenant keeps copies of its own.
+- **`Origin`** is the scheme and host every absolute address is written under: canonical links, the sitemap, feeds, cards, the links of letters. Left empty, it is the name the request was made under, without a port, and each name of the tenant keeps copies of its own. An app opened by hand on another port than 80 or 443, other than on `localhost`, says its `Origin`.
 - **`Public`** is any type `encoding/json` writes. It is in every document of the tenant: **nothing secret goes here**. With the theme, 3 KiB at most.
 - **`Private`** never leaves the Go process. No loader is sent it.
 - **`Theme`** is CSS custom properties, written last in the head: `:root{--brand:#aa0011}`. A value that names an address or closes the rule is refused.
