@@ -1,12 +1,16 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { createElement } from "react";
 import { cardRoutes } from "../src/card-routes";
+import { tenantsRefusal } from "../src/export";
 import { defineFeeds } from "../src/feeds";
 import { useSite, useTenant } from "../src/index";
 import { feedLinks, siteFileRoutes } from "../src/metadata-routes";
 import { placeFact } from "../src/tenants";
 import { readTenant, refuseWithTenants, TENANT_HEADER, TENANT_TEMPLATE_ORIGIN, tenantMemory, tenantName, tenantStyle } from "../src/tenants-server";
-import { forwardedClient, NONCE_SLOT, prepareShell } from "../src/util";
+import { forwardedClient, NONCE_SLOT, prepareShell, runPropsRequest } from "../src/util";
 
 const state = (said: Record<string, unknown>, name = "4f2a") => `${name}.${Buffer.from(JSON.stringify(said)).toString("base64url")}`;
 const acme = { id: "acme", origin: "https://acme.example", data: { name: "Acme", tags: ["a"] }, theme: [["--brand", "#aa0011"]] };
@@ -112,4 +116,26 @@ describe("an app with tenants", () => {
 test("useTenant and useSite with no react registered say what to do", () => {
   expect(() => useTenant()).toThrow();
   expect(() => useSite()).toThrow();
+});
+
+test("the data of a navigation says which tenant it is of, beside the build", async () => {
+  const options = { build: "client.js", sendJson: (_: Request, value: unknown) => Response.json(value), runLoader: async () => ({}) };
+  const ask = async (more: object) => ((await runPropsRequest(new Request("http://x/?__borgo=props"), { file: "a.tsx", module: {}, layouts: [] } as never, {}, { ...options, ...more } as never)).json() as Promise<{ build: string }>);
+  expect((await ask({})).build).toBe("client.js");
+  expect((await ask({ buildFor: () => "client.js#acme" })).build).toBe("client.js#acme");
+});
+
+test("borgo export is refused in an app with tenants, before it builds", () => {
+  const dir = mkdtempSync(join(tmpdir(), "borgo-tenants-"));
+  try {
+    expect(tenantsRefusal(join(dir, "tenants.json"))).toBeNull();
+    writeFileSync(join(dir, "tenants.json"), "{}");
+    expect(tenantsRefusal(join(dir, "tenants.json"))).toContain("serve it with borgo start");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+  const source = readFileSync(join(import.meta.dir, "../src/export.ts"), "utf8");
+  const site = source.slice(source.indexOf("export async function exportSite"));
+  expect(site.indexOf("tenantsRefusal()")).toBeGreaterThan(site.indexOf("runBorgogen()"));
+  expect(site.indexOf("tenantsRefusal()")).toBeLessThan(site.indexOf("buildAssets("));
 });

@@ -1360,3 +1360,222 @@ func TestTheRecordOfADomainIsOfTheNameAndNotOfWhatWasTyped(t *testing.T) {
 		}
 	}
 }
+
+// --- each of these has a line of the code that nothing else stood on ---------------
+
+// The header that states a tenant to the render service is nobody's to send:
+// not to the app's handlers, and not to the render service of an app with none.
+func TestTheHeaderOfATenantIsNobodysToSend(t *testing.T) {
+	said := make(chan string, 1)
+	api := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { said <- strings.Join(r.Header.Values(tenantHeader), ",") })
+	renderer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != routesPath {
+			api(w, r)
+		}
+	}))
+	defer renderer.Close()
+	at, _ := url.Parse(renderer.URL)
+	for _, shops := range []bool{false, true} {
+		dropTenants()
+		if shops {
+			withShops(t)
+		}
+		front := newFrontHandler(api, frontOptions{trusted: trustAll}, at, testInternalKey, time.Second)
+		alone := apiOnlyHandler(&securityConfig{}, 1<<20, nil, api, nil)
+		for name, c := range map[string]struct {
+			h    http.Handler
+			path string
+		}{"the front's api": {front, "/api/x"}, "a page": {front, "/x"}, "an api with no front": {alone, "/api/x"}} {
+			if shops && name == "a page" {
+				continue // there the front states its own
+			}
+			r := httptest.NewRequest("GET", c.path, nil)
+			r.Host = "a.example"
+			r.Header[tenantHeader] = []string{"x.e30", "y.e30"}
+			c.h.ServeHTTP(httptest.NewRecorder(), r)
+			select {
+			case got := <-said:
+				if got != "" {
+					t.Errorf("tenants %v, %s: the client's %q reached it", shops, name, got)
+				}
+			case <-time.After(time.Second):
+				t.Errorf("tenants %v, %s: not called", shops, name)
+			}
+		}
+		// the second deletion, where the statement is written: a request that
+		// reached it by a way of its own has the client's header still
+		h := http.Header{tenantHeader: {"x.e30"}}
+		stateTenant(context.Background(), h)
+		if len(h) != 0 {
+			t.Errorf("a request of no tenant states %v", h)
+		}
+	}
+	dropTenants()
+}
+
+// The store is down when an answer has aged: undecided, and not as it was.
+func TestAnAgedAnswerIsNotGivenWhenTheStoreIsDown(t *testing.T) {
+	s := withShops(t)
+	front, _ := tenantFront(t, frontOptions{})
+	if w := hostGet(t, front, "GET", "a.example", "/api/who"); w.Code != 200 {
+		t.Fatal(w.Code)
+	}
+	l := tenants.Load()
+	late := time.Now().Add(l.ttl + time.Second)
+	l.mu.Lock()
+	l.now = func() time.Time { return late }
+	l.mu.Unlock()
+	s.mu.Lock()
+	s.down = errors.New("the database is away")
+	s.mu.Unlock()
+	w := hostGet(t, front, "GET", "a.example", "/api/who")
+	if w.Code != 503 || w.Header().Get("Retry-After") == "" {
+		t.Errorf("%d %q, want a 503 that says when to come back", w.Code, w.Body.String())
+	}
+	s.mu.Lock()
+	s.down = nil
+	s.mu.Unlock()
+	if w := hostGet(t, front, "GET", "a.example", "/api/who"); w.Code != 200 {
+		t.Errorf("the store is back, and a is answered %d", w.Code)
+	}
+}
+
+// A mirror keeps the pages of one site: it is told to keep none of a tenant's.
+func TestAMirrorIsToldToKeepNoTenantsPage(t *testing.T) {
+	for _, shops := range []bool{false, true} {
+		dropTenants()
+		if shops {
+			withShops(t)
+		}
+		front, _ := tenantFront(t, frontOptions{isr: newIsr(nil, nil, func(string) {})})
+		var kept string
+		for range 2 {
+			r := httptest.NewRequest("GET", "/news", nil)
+			r.Host = "a.example"
+			r = r.WithContext(context.WithValue(r.Context(), mirrorFactsKey{}, &mirrorFacts{name: "fra", proto: "https"}))
+			w := httptest.NewRecorder()
+			front.ServeHTTP(w, r)
+			kept = w.Header().Get("CDN-Cache-Control") + w.Header().Get("Cache-Control")
+		}
+		if shares := strings.Contains(kept, "s-maxage") || strings.Contains(kept, "public"); shares == shops {
+			t.Errorf("tenants %v: a mirror is told %q", shops, kept)
+		}
+	}
+	dropTenants()
+}
+
+// ForgetTenant by id takes the tenant's kept pages with it, and nobody else's.
+func TestForgettingATenantDropsItsKeptPages(t *testing.T) {
+	s := withShops(t)
+	pages := newIsr(nil, nil, func(string) {})
+	prev := localIsr()
+	setFrontIsr(pages)
+	defer setFrontIsr(prev)
+	front, _ := tenantFront(t, frontOptions{isr: pages})
+	state := func(host string) string {
+		return hostGet(t, front, "GET", host, "/news").Header().Get(cacheStateHeader)
+	}
+	for _, host := range []string{"a.example", "b.example"} {
+		state(host)
+		if got := state(host); got != "hit" {
+			t.Fatalf("%s: %q", host, got)
+		}
+	}
+	s.mu.Lock()
+	s.origin["a"] = "https://a.example"
+	s.mu.Unlock()
+	if err := ForgetTenant("a"); err != nil {
+		t.Fatal(err)
+	}
+	if a, b := state("a.example"), state("b.example"); a == "hit" || b != "hit" {
+		t.Errorf("after ForgetTenant(a): a %q, b %q", a, b)
+	}
+}
+
+// An api with no pages decides whose a request is as the front does.
+func TestAnApiWithNoFrontDecidesTheTenant(t *testing.T) {
+	withShops(t)
+	h := apiOnlyHandler(&securityConfig{}, 1<<20, nil, http.HandlerFunc(whoIs), nil)
+	for host, want := range map[string]string{"a.example": "a/sk_a", "b.example": "b/sk_b"} {
+		if w := hostGet(t, h, "GET", host, "/api/who"); w.Code != 200 || w.Body.String() != want {
+			t.Errorf("%s: %d %q", host, w.Code, w.Body.String())
+		}
+	}
+	if w := hostGet(t, h, "GET", "nobody.example", "/api/who"); w.Code != 404 {
+		t.Errorf("nobody's: %d", w.Code)
+	}
+}
+
+// A tenant that names no origin has its addresses written under the name it
+// is asked by: one name's copy is not the other's.
+func TestAKeptPageWithNoOriginIsOfTheNameItWasAskedUnder(t *testing.T) {
+	s := withShops(t)
+	s.origin["a"] = ""
+	front, _ := tenantFront(t, frontOptions{isr: newIsr(nil, nil, func(string) {})})
+	for range 2 {
+		for _, host := range []string{"a.example", "www.a.example"} {
+			if body := hostGet(t, front, "GET", host, "/news").Body.String(); !strings.Contains(body, "://"+host+" ") {
+				t.Errorf("%s: %q", host, body)
+			}
+		}
+	}
+}
+
+// Nobody called ForgetTenant: what is open under a name ends when the answer
+// has aged and the next question says the name is nobody's, or another's.
+func TestWhatIsOpenEndsWhenTheNextAnswerIsAnother(t *testing.T) {
+	for name, becomes := range map[string]string{"nobody's": "", "another's": "b", "the same": "a"} {
+		t.Run(name, func(t *testing.T) {
+			s := withShops(t)
+			relay := newWSRelay(wsRelayOptions{dev: true})
+			prev := processRelay.Swap(relay)
+			defer processRelay.Store(prev)
+			hub := NewSSEHub()
+			defer hub.Close()
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if w, r, ok := serveTenant(w, r, trustAll); ok {
+					if r.URL.Path == "/ws" {
+						relay.ServeHTTP(w, r)
+					} else if r.URL.Path == "/hub" {
+						hub.ServeHTTP(w, r)
+					}
+				}
+			}))
+			defer srv.Close()
+			get := func(path string) *http.Response {
+				r, _ := http.NewRequest("GET", srv.URL+path, nil)
+				r.Host = "a.example"
+				res, err := http.DefaultClient.Do(r)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return res
+			}
+			stream := get("/hub")
+			defer stream.Body.Close()
+			dialTenant(t, srv, "a.example", "orders")
+			a, _ := InTenant(context.Background(), "a")
+			there := func() int {
+				n, _ := hub.SubscribersIn(a)
+				m, _ := SubscriberCountIn(a, "orders")
+				return n + m
+			}
+			eventually(t, func() bool { return there() == 2 })
+			s.set("a.example", becomes)
+			l := tenants.Load()
+			late := time.Now().Add(l.ttl + time.Second)
+			l.mu.Lock()
+			l.now = func() time.Time { return late }
+			l.mu.Unlock()
+			get("/").Body.Close()
+			if becomes == "a" {
+				time.Sleep(50 * time.Millisecond)
+				if n := there(); n != 2 {
+					t.Errorf("%d are left of 2 that are still a's", n)
+				}
+				return
+			}
+			eventually(t, func() bool { return there() == 0 })
+		})
+	}
+}

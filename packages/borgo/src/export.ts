@@ -572,6 +572,12 @@ export function inOrder<T, R>(items: readonly T[], ahead: number, work: (item: T
   };
 }
 
+// written by borgogen, in an app with //borgo:tenant and in no other
+export const tenantsRefusal = (file = TENANTS_FILE): string | null =>
+  existsSync(file)
+    ? "the app has tenants (//borgo:tenant): whose page an address is depends on the host it is asked under, and a folder of files answers every host alike - serve it with borgo start"
+    : null;
+
 export async function exportSite(options: { language?: string } = {}): Promise<number> {
   const t0 = performance.now();
   console.log(`\n  ${banner("export")}\n`);
@@ -592,8 +598,9 @@ export async function exportSite(options: { language?: string } = {}): Promise<n
   }
 
   if (!(await runBorgogen())) return 1;
-  if (existsSync(TENANTS_FILE)) {
-    console.log(`  ${c.red(g.err)} the app has tenants (//borgo:tenant): whose page an address is depends on the host it is asked under, and a folder of files answers every host alike - serve it with borgo start\n`);
+  const tenantRefusal = tenantsRefusal();
+  if (tenantRefusal) {
+    console.log(`  ${c.red(g.err)} ${tenantRefusal}\n`);
     return 1;
   }
   const hadCsp = process.env.BORGO_CSP !== undefined;

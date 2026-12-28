@@ -349,8 +349,12 @@ func (l *tenantLookup) fly(flight *tenantFlight, host, client string, known bool
 	}
 	now := l.now()
 	l.mu.Lock()
+	moved := false
 	if l.flights[host] == flight {
 		delete(l.flights, host)
+		if was := l.known.get(host); was != nil {
+			moved = flight.t != nil && flight.t.ID != was.t.ID || errors.Is(flight.err, ErrNoTenant)
+		}
 		switch {
 		case flight.err == nil:
 			l.none.drop(host)
@@ -361,6 +365,11 @@ func (l *tenantLookup) fly(flight *tenantFlight, host, client string, known bool
 		}
 	}
 	l.mu.Unlock()
+	if moved {
+		// what is open under the name was let in for somebody else
+		ageTenant(host)
+		endForgotten()
+	}
 	if errors.Is(flight.err, ErrNoTenant) && !known && client != "" {
 		if l.lanes.misses.failed(client); l.lanes.misses.wait(client) > 0 {
 			l.sayMisses(client)
