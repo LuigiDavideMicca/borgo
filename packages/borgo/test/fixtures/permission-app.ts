@@ -15,6 +15,7 @@ const API = `package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"os"
@@ -67,6 +68,60 @@ func Permit(ctx context.Context, who borgo.Subject, action borgo.Action, resourc
 	return false, nil
 }
 
+// the same about many, in one line of the log
+//
+//borgo:permit-each
+func PermitEach(ctx context.Context, who borgo.Subject, action borgo.Action, resources []string) ([]bool, error) {
+	user, _ := borgo.SubjectAs[me](who)
+	ran("decide each " + user.User + " " + action.Name() + " " + strings.Join(resources, ","))
+	switch user.User {
+	case "eve":
+		return []bool{true, true, true}, errors.New("the store is down")
+	case "mal":
+		panic("a decision nobody tested")
+	}
+	out := make([]bool, len(resources))
+	for i, id := range resources {
+		out[i] = action == ReadDoc && user.User == "ada" && id != "hidden"
+	}
+	return out, nil
+}
+
+// whose sessions are over, whatever cookie they hold
+var revoked sync.Map
+
+func init() {
+	borgo.CheckSession(func(_ *http.Request, s borgo.SessionInfo) bool {
+		var who me
+		json.Unmarshal(s.Data, &who)
+		_, gone := revoked.Load(who.User)
+		return !gone
+	})
+}
+
+//borgo:route POST /api/revoke/{user}
+func revoke(w http.ResponseWriter, r *http.Request) {
+	revoked.Store(r.PathValue("user"), true)
+	borgo.JSON(w, http.StatusOK, 1)
+}
+
+//borgo:route POST /api/restore/{user}
+func restore(w http.ResponseWriter, r *http.Request) {
+	revoked.Delete(r.PathValue("user"))
+	borgo.JSON(w, http.StatusOK, 1)
+}
+
+// the headers leave, public, and then it asks
+//
+//borgo:route GET /api/flushed
+func flushed(w http.ResponseWriter, r *http.Request) {
+	borgo.Cache(w, time.Hour)
+	http.NewResponseController(w).Flush()
+	if borgo.Can(r, ReadSecret) {
+		w.Write([]byte(ran("api.flushed")))
+	}
+}
+
 //borgo:route GET /api/secret permit=ReadSecret
 func secret(w http.ResponseWriter, r *http.Request) {
 	borgo.Cache(w, time.Hour)
@@ -104,13 +159,17 @@ func logout(w http.ResponseWriter, r *http.Request) {
 	borgo.JSON(w, http.StatusOK, 1)
 }
 
-// "view as": under /as/ every request is bob's, whatever cookie it brings
-var Matcher = []string{"/as/*"}
+// "view as": under /as/ every request is bob's, whatever cookie it brings;
+// under /low/ nobody is more than bob, and nobody stays nobody
+var Matcher = []string{"/as/*", "/low/*", "/same/*"}
 
 func Middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/as/") {
 			w.Header().Set("CDN-Cache-Control", "max-age=600")
+			r = borgo.WithSession(r, me{User: "bob"})
+		}
+		if _, ok := borgo.GetSession[me](r); ok && strings.HasPrefix(r.URL.Path, "/low/") {
 			r = borgo.WithSession(r, me{User: "bob"})
 		}
 		next.ServeHTTP(w, r)
@@ -254,6 +313,12 @@ export async function loader() {
 }
 export default ({ secret }: { secret: string }) => <h1>{secret}</h1>;
 `,
+    // nor one whose loader read a route that asks
+    "pages/kept-viaapi.tsx": `import type { LoaderContext } from "borgo-framework";
+export const revalidate = 300;
+export const loader = async ({ api }: LoaderContext) => api("GET /api/asked");
+export default ({ secret }: { secret: string }) => <h1>{secret || "not for you"}</h1>;
+`,
     // asks nothing, and is kept as in any app
     "pages/plain.tsx": `export const revalidate = 300;
 export const hydrate = false;
@@ -277,6 +342,62 @@ export default () => (
 );
 `,
 
+    // the loader asks nothing: the route it reads does
+    "pages/cdn/viaapi.tsx": `import type { LoaderContext } from "borgo-framework";
+export const loader = async ({ api }: LoaderContext) => api("GET /api/asked");
+export default ({ secret }: { secret: string }) => <h1>{secret || "not for you"}</h1>;
+`,
+    // a loader's own answer, which asks as it runs
+    "pages/cdn/csv.tsx": `${RAN(1)}${CAN}export async function loader() {
+  const lines = async function* () {
+    yield "name\\n";
+    await new Promise((done) => setTimeout(done, 40));
+    if (await can("secret.read")) yield ran("csv");
+  };
+  return new Response(ReadableStream.from(lines()).pipeThrough(new TextEncoderStream()), { headers: { "Content-Type": "text/csv" } });
+}
+export default () => null;
+`.replaceAll('"../lib', '"../../lib'),
+    // streams, and has nothing that could ask once its headers are gone
+    "pages/cdn/hydrated.tsx": `import { Suspense, use } from "react";
+const later = new Promise<string>((done) => setTimeout(done, 40, "late"));
+const Late = () => <p>{use(later)}</p>;
+export default () => (
+  <main>
+    <Suspense fallback={<p>waiting</p>}>
+      <Late />
+    </Suspense>
+  </main>
+);
+`,
+
+    // --- many at once, and work that is not one request's
+    "pages/each.tsx": `import { canEach } from "borgo-framework/permissions";
+const docs = ["1", "hidden", "3"];
+export async function loader() {
+  const may = await canEach("doc.read", docs);
+  return { may, shown: docs.filter((_, i) => may[i]) };
+}
+export default ({ may, shown }: { may: boolean[]; shown: string[] }) => <h1>{JSON.stringify({ may, shown })}</h1>;
+`,
+    "lib/batch.ts": `${CAN}const wait = (ms: number) => new Promise((done) => setTimeout(done, ms));
+let started: Promise<boolean> | null = null;
+const ask = async () => {
+  await wait(150);
+  return can("secret.read");
+};
+// the first to come starts it and leaves; the next one is told what it came to
+export async function batched() {
+  if (started) return started;
+  started = ask();
+  return false;
+}
+`,
+    "pages/shared.tsx": `import { batched } from "../lib/batch";
+export const loader = async () => ({ may: await batched() });
+export default ({ may }: { may: boolean }) => <h1>{String(may)}</h1>;
+`,
+
     // --- the request's own session
     "pages/as/view.tsx": serverPage("as").replaceAll('"../lib', '"../../lib'),
     "pages/switch.tsx": `${CAN}import type { ActionContext, LoaderContext } from "borgo-framework";
@@ -288,6 +409,18 @@ export async function action({ api, request }: ActionContext) {
   const before = await can("secret.read");
   if (to) await api("POST /api/login/{user}", { params: { user: to } });
   else await api("POST /api/logout");
+  return { before, after: await can("secret.read") };
+}
+export default ({ may, actionData }: { may: boolean; actionData?: { before: boolean; after: boolean } }) => (
+  <h1>{JSON.stringify({ may, ...actionData })}</h1>
+);
+`,
+    // signed out by the server alone: no cookie is written
+    "pages/revoke.tsx": `${CAN}import type { ActionContext } from "borgo-framework";
+export const loader = async () => ({ may: await can("secret.read") });
+export async function action({ api }: ActionContext) {
+  const before = await can("secret.read");
+  await api("POST /api/revoke/{user}", { params: { user: "ada" } });
   return { before, after: await can("secret.read") };
 }
 export default ({ may, actionData }: { may: boolean; actionData?: { before: boolean; after: boolean } }) => (
@@ -307,5 +440,52 @@ export async function loader() {
 export default ({ said }: { said: boolean[] }) => <h1>{JSON.stringify(said)}</h1>;
 `,
   };
+  files["pages/same/revoke.tsx"] = files["pages/revoke.tsx"]!;
+  files["pages/low/switch.tsx"] = files["pages/switch.tsx"]!;
   return files;
+}
+
+// The same decision in an app of another shape: two sites of sites.ts, a
+// language in the path, and the question imported by nothing until a page has
+// asked it. The decision goes by the site: ada may on "other", under its name.
+export function sitesPermissionFiles(): Record<string, string> {
+  const shared = appFiles();
+  const api = API.replace(/\/\/borgo:permit\nfunc Permit[\s\S]*?\n}\n/, `//borgo:permit
+func Permit(ctx context.Context, who borgo.Subject, action borgo.Action, resource string) (bool, error) {
+	user, _ := borgo.SubjectAs[me](who)
+	ran("decide " + user.User + " on " + who.Site() + " at " + who.Host())
+	if user.User == "eve" {
+		return true, errors.New("the store is down")
+	}
+	return user.User == "ada" && who.Site() == "other" && who.Host() == "other.test", nil
+}
+`);
+  return {
+    "api/api.go": api,
+    "lib/doors.ts": shared["lib/doors.ts"]!,
+    "style.scss": shared["style.scss"]!,
+    "package.json": JSON.stringify({ name: "permission-sites", private: true, type: "module" }),
+    "i18n.ts": `import { defineI18n } from "borgo-framework";
+export const i18n = defineI18n({ languages: ["en", "it"], defaultLanguage: "en" });
+`,
+    "messages/en.json": "{}\n",
+    "messages/it.json": "{}\n",
+    "sites.ts": `import { defineSites } from "borgo-framework";
+export const sites = defineSites({
+  default: "family",
+  sites: { family: { origin: "http://family.test" }, other: { origin: "http://other.test", hosts: ["other.test", "www.other.test"] } },
+});
+`,
+    "pages/[lang]/index.tsx": "export default () => <h1>home</h1>;\n",
+    "pages/[lang]/loader.tsx": `${RAN(2)}export async function loader() {
+  const { can } = await import("borgo-framework/permissions");
+  return { secret: (await can("secret.read")) ? ran("loader") : "not for you" };
+}
+export default ({ secret }: { secret: string }) => <h1>{secret}</h1>;
+`,
+    "pages/[lang]/viaapi.tsx": `import type { LoaderContext } from "borgo-framework";
+export const loader = async ({ api }: LoaderContext) => api("GET /api/asked");
+export default ({ secret }: { secret: string }) => <h1>{secret || "not for you"}</h1>;
+`,
+  };
 }

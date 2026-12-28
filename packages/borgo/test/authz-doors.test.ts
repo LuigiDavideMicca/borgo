@@ -18,7 +18,7 @@ import {
   type PackageDoor,
 } from "./fixtures/doors-app";
 import { freePorts } from "../src/util";
-import { WHO, permissionAppFiles, type Who } from "./fixtures/permission-app";
+import { WHO, permissionAppFiles, sitesPermissionFiles, type Who } from "./fixtures/permission-app";
 
 // Every door of the render service, asked by a visitor who may not come in.
 //
@@ -634,9 +634,8 @@ describe.skipIf(!able)("under pages/[lang], a closed page is closed from either 
 const REPO = join(import.meta.dir, "../../..");
 type Served = { dir: string; log: string; env: Record<string, string | undefined>; proc: import("bun").Subprocess; base: string; cookies: Record<string, string>; said: () => string };
 
-function permissionApp(engine: string) {
+function permissionApp(engine: string, files = permissionAppFiles()) {
   const dir = mkdtempSync(join(APP_HOST, "borgo-doors-permit-"));
-  const files = permissionAppFiles();
   cpSync(join(APP_HOST, "index.html"), join(dir, "index.html"));
   for (const file of ["go.mod", "main.go"]) cpSync(join(REPO, "e2e/fixtures/authz-doors", file), join(dir, file));
   cpSync(join(REPO, "go.sum"), join(dir, "go.sum"));
@@ -680,23 +679,26 @@ async function endApp(dir: string, proc: Served["proc"] | null) {
   }
 }
 
-async function servePermissionApp(engine: string): Promise<Served> {
-  const { dir, log, env, run } = permissionApp(engine);
+async function servePermissionApp(engine: string, files = permissionAppFiles(), command: "start" | "dev" = "start"): Promise<Served> {
+  const { dir, log, env, run } = permissionApp(engine, files);
+  if (command === "dev") Object.assign(env, { NODE_ENV: undefined });
   let proc: Served["proc"] | null = null;
   try {
     for (const [cmd, limit] of [[["go", "mod", "tidy"], 120_000], [[process.execPath, CLI, "build"], 240_000]] as const) {
+      // borgo dev builds as it starts
+      if (command === "dev" && cmd[0] !== "go") continue;
       const done = run([...cmd], limit);
       if (done.code !== 0) throw new Error(`${cmd.join(" ")} failed:\n${done.said}`);
     }
     const [port, apiPort] = await freePorts(2);
     const out = join(dir, "server.log");
-    proc = Bun.spawn([process.execPath, CLI, "start"], { cwd: dir, env: { ...env, PORT: String(port), API_PORT: String(apiPort) }, stdin: "ignore", stdout: Bun.file(out), stderr: Bun.file(join(dir, "server.err")) });
+    proc = Bun.spawn([process.execPath, CLI, command], { cwd: dir, env: { ...env, PORT: String(port), API_PORT: String(apiPort) }, stdin: "ignore", stdout: Bun.file(out), stderr: Bun.file(join(dir, "server.err")) });
     const said = () => [out, join(dir, "server.err")].map((file) => (existsSync(file) ? readFileSync(file, "utf8") : "")).join("\n");
     const base = `http://127.0.0.1:${port}`;
     const deadline = Date.now() + 90_000;
     for (;;) {
       try {
-        if ((await fetch(`${base}/open/1`, { signal: AbortSignal.timeout(5_000) })).ok) break;
+        if ((await fetch(`${base}/readyz`, { signal: AbortSignal.timeout(5_000) })).ok) break;
       } catch {}
       if (Date.now() > deadline || proc.exitCode !== null) {
         throw new Error(`the permission app never answered:\n${said()}`);
@@ -748,15 +750,16 @@ for (const engine of ["", "2"]) {
 
     // nobody's but the visitor's: whatever a handler or middleware.ts said
     const isPrivate = (what: string, answer: Answer) => {
-      expect([what, answer.control]).toEqual([what, "private, no-store"]);
-      expect([what, /^(cdn-cache-control|surrogate-|cache-tag|x-borgo-private)/im.test(answer.head)]).toEqual([what, false]);
+      expect([what, answer.status, answer.control, answer.control ? "" : answer.head]).toEqual([what, answer.status, "private, no-store", ""]);
+      expect([what, /^([\w-]+-cache-control|surrogate-|cache-tag|expires|x-borgo-private|x-borgo-page)/im.test(answer.head)]).toEqual([what, false]);
     };
     // refused: nothing guarded ran, none of its words left, and the answer is nobody else's
     const refused = (what: string, answer: Answer) => {
       expect([what, answer.ran]).toEqual([what, []]);
       expect([what, answer.body.includes(SECRET) || answer.head.includes(SECRET)]).toEqual([what, false]);
-      // another spelling of the address is sent on to the one, and nothing was asked about it
-      if (answer.status === 308) expect([what, answer.decided]).toEqual([what, []]);
+      // another spelling of the address is sent on to the one, and nothing was
+      // asked about it: 307 until the front has read the pages (hosts.go)
+      if (answer.status === 308 || answer.status === 307) expect([what, answer.decided]).toEqual([what, []]);
       else isPrivate(what, answer);
     };
     const REFUSED: Who[] = ["bob", "eve", "mal", ""];
@@ -809,7 +812,7 @@ for (const engine of ["", "2"]) {
         for (const path of ["/p/7", "/p", "/p/7/", "/p/%37", "/p/7?x=1", "/p/frozen"]) {
           const no = await ask(who, path);
           refused(`${who} ${path}`, no);
-          expect([who, path, no.status]).toEqual([who, path, path === "/p/7/" || path === "/p/%37" ? 308 : refusal(who)]);
+          expect([who, path, no.status === 307 ? 308 : no.status]).toEqual([who, path, path === "/p/7/" || path === "/p/%37" ? 308 : refusal(who)]);
           refused(`${who} HEAD ${path}`, await ask(who, path, { method: "HEAD" }));
           const props = `${path}${path.includes("?") ? "&" : "?"}__borgo=props`;
           refused(`${who} props ${path}`, await ask(who, props));
@@ -880,6 +883,31 @@ for (const engine of ["", "2"]) {
       }
     });
 
+    test("a list is one question, and one decision", async () => {
+      const said = async (who: Who) => {
+        const answer = await ask(who, "/each");
+        isPrivate(`${who} each`, answer);
+        return [JSON.parse(/<h1>(.*?)<\/h1>/.exec(answer.body)![1]!.replaceAll("&quot;", '"')), answer.decided];
+      };
+      expect(await said("ada")).toEqual([{ may: [true, false, true], shown: ["1", "3"] }, ["decide each ada doc.read 1,hidden,3"]]);
+      for (const who of REFUSED) expect(await said(who)).toEqual([{ may: [false, false, false], shown: [] }, [`decide each ${who} doc.read 1,hidden,3`]]);
+    });
+
+    test("an answer that has left for every cache lets nobody in any more, and the log names the route", async () => {
+      for (const who of WHO) {
+        const late = await ask(who, "/api/flushed");
+        expect([who, late.status, late.ran, late.decided]).toEqual([who, 200, [], []]);
+      }
+      expect(app!.said()).toMatch(/permission secret\.read \(GET \/api\/flushed\) was denied, not decided: the answer had already left/);
+    });
+
+    test("work that outlives its request asks about nobody", async () => {
+      expect((await ask("ada", "/shared")).body).toContain("<h1>false</h1>");
+      await Bun.sleep(300);
+      expect((await ask("bob", "/shared")).body).toContain("<h1>false</h1>");
+      expect(app!.said()).toContain("the request it was asked in has ended");
+    });
+
     test("many at once: each is answered as itself", async () => {
       const paths = ["/stream", "/server", "/client", "/props"];
       const all = Array.from({ length: 80 }, (_, i) => ({ who: WHO[i % WHO.length]!, path: paths[i % paths.length]! }));
@@ -893,7 +921,7 @@ for (const engine of ["", "2"]) {
     }, 60_000);
 
     test("the page cache keeps no page that asked, and goes on keeping the others", async () => {
-      for (const page of ["kept", "kept-loader"]) {
+      for (const page of ["kept", "kept-loader", "kept-viaapi"]) {
         // the first to ask is who a copy would be made for
         for (const who of ["ada", "bob", "", "ada", "eve", "mal", "bob", "ada"] as Who[]) {
           const answer = await ask(who, `/${page}`);
@@ -908,17 +936,22 @@ for (const engine of ["", "2"]) {
     });
 
     test("what middleware.ts and api/middleware.go say to a cdn does not hold for a page that asked", async () => {
-      const plain = await ask("ada", "/cdn/plain");
-      expect([plain.control, /^cdn-cache-control: max-age=600$/im.test(plain.head)]).toEqual(["public, s-maxage=600", true]);
+      for (const path of ["/cdn/plain", "/cdn/hydrated"]) {
+        const plain = await ask("ada", path);
+        expect([path, plain.control, /^cdn-cache-control: max-age=600$/im.test(plain.head)]).toEqual([path, "public, s-maxage=600", true]);
+      }
+      expect((await ask("ada", "/cdn/viaapi")).ran).toEqual(["api.asked"]);
+      expect((await ask("ada", "/cdn/csv")).body).toBe(`name\n${SECRET} of csv`);
+      expect((await ask("bob", "/cdn/csv")).body).toBe("name\n");
       for (const who of WHO) {
-        for (const path of ["/cdn/asked", "/cdn/late", "/as/view"]) {
+        for (const path of ["/cdn/asked", "/cdn/late", "/cdn/viaapi", "/cdn/csv", "/as/view"]) {
           isPrivate(`${who} ${path}`, await ask(who, path));
           isPrivate(`${who} HEAD ${path}`, await ask(who, path, { method: "HEAD" }));
           // a HEAD is answered before the last component has asked: its line is not the next request's
           await Bun.sleep(80);
         }
       }
-    });
+    }, 60_000);
 
     test("the session is the request's own: middleware's word before the cookie, and never a header the browser writes", async () => {
       const seen = await ask("ada", "/as/view");
@@ -931,7 +964,7 @@ for (const engine of ["", "2"]) {
         refused("a forged statement, api", await ask("bob", "/api/secret", { headers }));
       }
       // the shared render's name and the export's, which make every answer no
-      for (const name of ["X-Borgo-Shared", "X-Borgo-Strict", "X-Borgo-Private"]) expect([name, (await ask("ada", "/server", { headers: { [name]: "1" } })).ran]).toEqual([name, ["server"]]);
+      for (const name of ["X-Borgo-Shared", "X-Borgo-Strict", "X-Borgo-Private", "X-Borgo-Page"]) expect([name, (await ask("ada", "/server", { headers: { [name]: "1" } })).ran]).toEqual([name, ["server"]]);
       // and Go's own door is not on the public port
       for (const path of ["/__borgo/permit", "/__borgo//permit", "/__borgo/%70ermit"]) {
         const door = await ask("ada", path, { method: "POST", headers: { "X-Borgo-Session": ada } });
@@ -940,8 +973,9 @@ for (const engine of ["", "2"]) {
     });
 
     test("an action that signs in, out or as somebody else is asked about as who it left", async () => {
+      let page = "/switch";
       const post = async (who: Who, to: string) => {
-        const answer = await ask(who, "/switch", { method: "POST", body: new URLSearchParams({ to }) });
+        const answer = await ask(who, page, { method: "POST", body: new URLSearchParams({ to }) });
         isPrivate(`${who} to ${to}`, answer);
         const said = /<h1>(.*?)<\/h1>/.exec(answer.body)?.[1]?.replaceAll("&quot;", '"');
         return JSON.parse(said ?? "null") as unknown;
@@ -950,6 +984,19 @@ for (const engine of ["", "2"]) {
       expect(await post("ada", "bob")).toEqual({ may: false, before: true, after: false });
       expect(await post("", "ada")).toEqual({ may: true, before: false, after: true });
       expect(await post("bob", "ada")).toEqual({ may: true, before: false, after: true });
+      // where api/middleware.go says who one is, it says so of the new cookie too
+      page = "/low/switch";
+      expect(await post("", "ada")).toEqual({ may: false, before: false, after: false });
+      expect(await post("ada", "ada")).toEqual({ may: false, before: false, after: false });
+      expect(await post("ada", "")).toEqual({ may: false, before: false, after: false });
+      // and a session ended on the server, whose cookie nobody wrote
+      for (page of ["/revoke", "/same/revoke"]) {
+        try {
+          expect([page, await post("ada", "")]).toEqual([page, { may: false, before: true, after: false }]);
+        } finally {
+          await fetch(`${app!.base}/api/restore/ada`, { method: "POST" });
+        }
+      }
     });
 
     test("a question that is wrong is a no", async () => {
@@ -958,6 +1005,52 @@ for (const engine of ["", "2"]) {
       expect(wrong.decided).toEqual([]);
       expect(app!.said()).toContain("the app declares no such action");
     });
+  });
+}
+
+for (const command of ["start", "dev"] as const) {
+  describe.skipIf(!able)(`the app's own permission by site and language, under borgo ${command}`, () => {
+    let app: Served | null = null;
+    beforeAll(async () => {
+      if (able) app = await servePermissionApp("", sitesPermissionFiles(), command);
+    }, 400_000);
+    afterAll(async () => {
+      if (app) await endApp(app.dir, app.proc);
+    }, 30_000);
+    const ask = async (who: Who, host: string, path: string, headers: Record<string, string> = {}) => {
+      const before = readFileSync(app!.log, "utf8").length;
+      const res = await fetch(`${app!.base}${path}`, { redirect: "manual", headers: { Host: host, ...(app!.cookies[who] ? { Cookie: app!.cookies[who]! } : {}), ...headers }, signal: AbortSignal.timeout(60_000) });
+      const body = await res.text();
+      return { status: res.status, secret: body.includes(SECRET), control: res.headers.get("cache-control"), decided: readFileSync(app!.log, "utf8").slice(before).split("\n").filter((line) => line.startsWith("decide ")) };
+    };
+
+    test("the first page of the process is answered as any other, though nothing had imported the question yet", async () => {
+      expect(await ask("ada", "other.test", "/en/loader")).toEqual({ status: 200, secret: true, control: "private, no-store", decided: ["decide ada on other at other.test"] });
+    }, 90_000);
+
+    test("the decision knows the site the front chose, in every language, and no name the client only wrote", async () => {
+      for (const lang of ["en", "it"]) {
+        for (const page of ["loader", "viaapi"]) {
+          for (const suffix of ["", "?__borgo=props"]) {
+            const path = `/${lang}/${page}${suffix}`;
+            const at = async (host: string, headers?: Record<string, string>) => [path, await ask("ada", host, path, headers)];
+            const said = (secret: boolean, decided: string) => [path, { status: 200, secret, control: "private, no-store", decided: [`decide ada on ${decided}`] }];
+            expect(await at("other.test")).toEqual(said(true, "other at other.test"));
+            expect(await at("www.other.test")).toEqual(said(false, "other at www.other.test"));
+            expect(await at("family.test", { "X-Forwarded-Host": "other.test", "X-Borgo-Site": "other" })).toEqual(said(false, "family at family.test"));
+            expect(await at("localhost", { "X-Borgo-Site": "other" })).toEqual(said(false, "family at family.test"));
+          }
+        }
+      }
+      expect((await ask("ada", "nobody.test", "/en/loader")).status).toBe(421);
+      for (const who of ["bob", "eve", ""] as Who[]) expect([who, (await ask(who, "other.test", "/en/loader")).secret]).toEqual([who, false]);
+    }, 90_000);
+
+    if (command === "dev")
+      test("borgo dev's log says why a question was not decided", async () => {
+        await ask("eve", "other.test", "/en/loader");
+        expect(app!.said()).toContain("the store is down");
+      }, 60_000);
   });
 }
 
@@ -983,8 +1076,7 @@ describe.skipIf(!able)("the app's own permission, built", () => {
   // each of these would ship the check, or its answer, to who is checked
   const HYDRATED = `import { can } from "borgo-framework/permissions";
 export default function Page() {
-  void can("secret.read");
-  return <h1>page</h1>;
+  return <h1 onClick={() => can("secret.read")}>page</h1>;
 }
 `;
   const CASES: Record<string, { files: Record<string, string>; names: string; engine?: string }> = {
@@ -1006,7 +1098,11 @@ export default function Page() {
       files: { "pages/bad.tsx": HYDRATED.replace("borgo-framework/permissions", "../../../../packages/borgo/src/permissions") },
       names: "borgo-framework/permissions, and is sent to the browser",
     },
-    "an entry of client/": { files: { "client/bad.ts": `import { can } from "borgo-framework/permissions";\nvoid can("secret.read");\n` }, names: "borgo's permissions.ts runs on the server alone" },
+    "a page, where the build refuses a question nobody waits for": {
+      files: { "pages/bad.tsx": `import { can as may } from "borgo-framework/permissions";\nexport const loader = async () => ({ secret: may("secret.read") ? 1 : 0 });\nexport default () => null;\n` },
+      names: 'pages/bad.tsx:2:46 can("secret.read") is a promise here',
+    },
+    "an entry of client/": { files: { "client/bad.ts": `import { can } from "borgo-framework/permissions";\naddEventListener("click", () => can("secret.read"));\n` }, names: "borgo's permissions.ts runs on the server alone" },
   };
   for (const [name, { files, names, engine }] of Object.entries(CASES)) {
     test(`the build refuses the import in ${name}`, async () => {
