@@ -55,9 +55,12 @@ The route, its params, body, answer and refusals are typed from the Go, as [`api
 - a refused call takes its own change away and leaves the others;
 - an accepted change stays until the page has been read again since, and the server's value then replaces it.
 
+A change belongs to the page it was made on: its address, params and query included. On the next record - `/notes/2` after `/notes/1`, where React keeps the component - it is not shown, and neither are the `error`, `data` and `pending` of its call; no `key` is needed. The same holds for a layout's data. Two things start a page over at the same address: a form answered with a redirect, as a sign-out is, and [`resubscribe()`](realtime.md#who-is-sent-what), which an app calls where its reader changes without a reload. The changes and the calls of the reader before are not shown to the next, nor joined.
+
 Two consequences for `optimistic`:
 
-- **It runs more than once**, over each newer value of the server's. Keep it pure, and write what is so, not what is different: set the title, take the item out by its id. A page read while a call is on its way may already hold its change, so adding an item is best made harmless twice, by a key the browser chose.
+- **It runs more than once**, over each newer value of the server's. Keep it pure, and write what is so, not what is different: set the title, take the item out by its id. A page read while a call is on its way may already hold its change, so adding an item is best made harmless twice, by a key the browser chose. `now + 1` is not harmless: a page read between the server's write and its answer shows the number one too high until the answer.
+- **One that throws shows nothing.** The call is sent all the same, and the error is reported once, to the console and to [`onClientError`](api-reference.md).
 - **It is given `value`'s type and gives it back.** Derive - filter, sort, count - from `tasks.value`, after `useShown`.
 
 Several mutations of the same data share one `useShown`: call it where the data comes in and hand the result down. One component's button and another's list then agree.
@@ -71,9 +74,11 @@ Several mutations of the same data share one `useShown`: call it where the data 
 | `error` | Why the last call that failed did, until the next `run`. The success of another call does not hide it. |
 | `fields` | The fields that call was refused for, `{ title: "too short" }`: what a handler answered with [`borgo.Invalid`](typed-bridge.md). |
 | `data` | What the last accepted call was answered. |
-| `abort()` | Gives up the calls without an answer. |
+| `abort()` | Gives up this hook's calls without an answer. |
 
-**The same call twice is one call.** While a call is on its way, `run` with the same params, query and body returns the first one's answer: a button clicked twice. `{ repeat: true }` sends each, for a counter.
+**The same call twice is one call.** `run` with the same params, query, body and headers as the last call sent, still on its way, joins it and is told its answer: a button clicked twice. Only the last: on, off, on is three calls, from one hook or from several that share a `useShown`. A call with a file, a form or anything else that cannot be compared by its value is always sent. `{ repeat: true }` sends each, for a counter - where `optimistic` is `now + 1`, and may be [one too high for a moment](#what-is-on-screen).
+
+`abort()` and a `signal` give up for the one who asked: a call that somebody else joined goes on for them.
 
 **Leaving the page does not cancel the call.** It ends where it was going, and the page the visitor went to is read again if it has to be. `abort()`, or the `signal`, cancels it; the server may have acted already, so the page is read again.
 
@@ -97,25 +102,28 @@ export function Add() {
 
 - **A `4xx`** - 401, 403, 409, 422 - was refused: the change is taken back. On a 409 the page may want the newer data: call `revalidate()`.
 - **No answer, or a `5xx`,** says nothing of whether it was stored: the change is taken back and the page is read, which shows what is so.
+- **The page cannot be read again**: it stays as it is, with what is typed in it, and `error` is the call's. This reading was nobody's click, so nothing it is answered with leaves the page - not a failure, nor a redirect to the sign-in, nor a 404 because the record is gone. It is read again at the next answer. After a call that deletes what the page is about, go elsewhere yourself: `if (said.ok) navigate("/notes")`.
 - **Nothing is ever sent twice** on its own.
 
 The CSRF header and the same-origin rules are those of [`apiFetch`](security.md).
 
 ## Which pages are read again
 
-`borgo.InvalidateTags(w, r, tags...)` does what `borgo.RevalidateTag` does for each tag - every [cached page](pages-and-routing.md#cached-pages) that lists it is dropped, here and at a CDN - and tells the browser that sent `r` which of the pages it holds list one too: the page on screen, which is then read again in place, and pages fetched ahead, which are let go. Call it once the data is stored and before writing the answer.
+`borgo.InvalidateTags(w, r, tags...)` does what `borgo.RevalidateTag` does for each tag - every [cached page](pages-and-routing.md#cached-pages) that lists it is dropped, here and at a CDN - and tells the browser that sent `r` which of the pages it holds list one too: the page on screen, and the one under it when it is [shown in a modal](pages-and-routing.md), which are then read again in place, and pages fetched ahead, which are let go. Call it once the data is stored and before writing the answer.
 
 | The handler | The browser |
 | --- | --- |
-| calls `InvalidateTags` with tags | reads again the page on screen if it lists one |
+| calls `InvalidateTags` with tags | reads again the page on screen if it lists one, or shows a change of this call |
 | calls `InvalidateTags(w, r)` with no tag | reads nothing: nothing it shows has changed |
 | does not call it | reads the page on screen again, not knowing |
 
-A page says what it reads in its `tags` export, what its layouts' loaders read included. Since 2.0 that is read on a page that is not cached too, where it serves the browser alone.
+Several answers are not several readings: the first is followed by one at once, and those that come while other calls are out share the next.
 
-**No tag is ever told to the browser.** It sends the route patterns of the pages it holds - `/tasks/:id`, never the address - and is answered with positions in that list. What it sends invalidates nothing: only the names the handler gives do. [The design note](design/mutations.md) has the exchange in full.
+A page says what it reads in its `tags` export, what its layouts' loaders read included. Since 2.0 that is read on a page that is not cached too, where it serves the browser alone. A page that shows a change and lists none of the tags has forgotten one: it is read again all the same, and `borgo dev` says so once in the browser's console.
 
-A page without client navigation - `hydrate = false`, with an island that calls `useMutation` - is reloaded when the server says it is stale, as `revalidate()` does, and otherwise left alone.
+**No tag is ever told to the browser.** The build takes `tags` out of what the browser is sent, with `revalidate`, `languages`, `cacheQuery` and `messages`, unless the page itself renders the value. The hook sends the route patterns of the pages it holds - `/tasks/:id`, never the address - and is answered with positions in that list. What it sends invalidates nothing: only the names the handler gives do. [The design note](design/mutations.md) has the exchange in full.
+
+A page without client navigation - `hydrate = false`, with an island that calls `useMutation` - is reloaded when the server says it is stale, once no call of the page is on its way, and otherwise left alone. **A reload empties what is typed in the page.** For a page where people write beside a list they change, leave the page hydrated: it is read again in place.
 
 ## Testing
 

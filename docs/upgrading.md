@@ -89,7 +89,9 @@ What says so: a `guard` export that is not a function refuses the request with `
 
 What to do: rename the export in each file `borgo doctor` lists, unless a guard is what it is. `grep -rnE 'export (const|function|async function) guard\b' pages/` finds them without borgo.
 
-**`tags` is read on a page without `revalidate`.** It was ignored there; it now says when [a mutation](mutations.md) has the browser read the page again, and a value that is not an array of non-empty strings is named in the log at boot. Nothing is cached that was not.
+**`tags` is read on a page without `revalidate`.** It was ignored there; it now says when [a mutation](mutations.md) has the browser read the page again. A value that is not a list of names - an export of yours that means something else - is passed over without a word, and nothing is cached that was not.
+
+**What a page says to the cache is not in the browser's bundle any more**: `tags`, `revalidate`, `languages`, `cacheQuery` and `messages`. A page that renders one of them keeps it. Nothing to do.
 
 ### Floors and dependencies
 
