@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { isrPolicyTable, normalizeTag, readIsrPolicy } from "../src/isr";
+import { borrowsTag, isrPolicyTable, normalizeTag, readIsrPolicy } from "../src/isr";
 
 // What a page declares about being shareable is read in this process,
 // which imports the page module. The cache that acts on it is the go
@@ -119,14 +119,41 @@ describe("the tags of a page the front keeps no copy of", () => {
       ],
       (line) => warned.push(line),
     );
+    warned.splice(warned.findIndex((line) => line.startsWith("/closed")), 1);
     expect(table).toEqual([
       { pattern: "/personal", seconds: null, tags: ["tasks"] },
       { pattern: "/closed", seconds: null, tags: ["tasks"] },
       { pattern: "/wrong", seconds: null, tags: [] },
       { pattern: "/none", seconds: null, tags: [] },
     ]);
-    expect(warned.filter((line) => line.startsWith("/wrong"))).toEqual(['/wrong: tags must be an array of non-empty strings, got "tasks" - no mutation refreshes it']);
+    // a page of 1.x may export a tags of its own: not a word at each boot
+    expect(warned).toEqual([]);
   });
+
+  // an app of 1.x that never heard of mutations: its own `tags`, of any shape
+  const circle: Record<string, unknown> = {};
+  circle.self = circle;
+  test.each([
+    ["objects", [{ id: 1 }]], ["a circle", [circle]], ["a bigint", [1n]], ["a map", new Map()], ["a function", () => 1], ["a proxy that throws", new Proxy([], { get: () => { throw new Error("no"); } })],
+    ["thousands", Array.from({ length: 5000 }, (_, i) => `t${i}`)], ["a page of text", ["x".repeat(5000)]],
+  ])("a tags that means something else changes nothing, and is not printed: %s", (_, tags) => {
+    const warned: string[] = [];
+    expect(isrPolicyTable([{ pattern: "/x", module: { tags } }], (line) => warned.push(line))).toEqual([{ pattern: "/x", seconds: null, tags: [] }]);
+    expect(warned).toEqual([]);
+    // a cached page said it for the cache, and is told why it is not kept: in a line, whatever the value
+    isrPolicyTable([{ pattern: "/x", module: { revalidate: 60, tags: _ === "thousands" || _ === "a page of text" ? [...(tags as string[]), 1] : tags } }], (line) => warned.push(line));
+    expect(warned).toHaveLength(1);
+    expect(warned[0]!.length).toBeLessThan(400);
+  });
+});
+
+test("a tag of borgo's own shape stops an app with sites on a cached page alone: another one's is its own", () => {
+  const table = isrPolicyTable([
+    { pattern: "/own", module: { tags: ["site:mine"] } },
+    { pattern: "/cached", module: { revalidate: 60, tags: ["site:a"] } },
+  ]);
+  expect(borrowsTag(table, "site:")?.pattern).toBe("/cached");
+  expect(borrowsTag(table.slice(0, 1), "site:")).toBeUndefined();
 });
 
 describe("normalizeTag", () => {
