@@ -3,7 +3,9 @@ package borgo
 import (
 	"bufio"
 	"context"
+	"crypto/tls"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -272,6 +274,15 @@ func TestTheHostOfAnAbsoluteTargetAndOfHTTP2(t *testing.T) {
 	res.Body.Close()
 	if res.ProtoMajor != 2 || string(body) != "b/sk_b" {
 		t.Errorf("h%d :authority: %d %q", res.ProtoMajor, res.StatusCode, body)
+	}
+	// both in one request, which no client library writes: :authority is whose
+	// it is, and a Host beside it is no second opinion
+	for _, c := range []struct{ authority, host, want string }{
+		{"b.example", "a.example", "b/sk_b"}, {"b.example", "", "b/sk_b"}, {"", "a.example", "a/sk_a"}, {"nobody.example", "a.example", ""}, {"", "", ""},
+	} {
+		if status, body := http2Raw(t, srv, c.authority, c.host); body != c.want && (c.want != "" || strings.Contains(body, "sk_")) {
+			t.Errorf(":authority %q and host %q: %s %q, want %q", c.authority, c.host, status, body, c.want)
+		}
 	}
 	plain := httptest.NewServer(front)
 	defer plain.Close()
@@ -873,7 +884,12 @@ func TestPushesStayInTheirTenant(t *testing.T) {
 
 func dialTenant(t *testing.T, srv *httptest.Server, host, topic string, cookies ...string) net.Conn {
 	t.Helper()
-	c, err := net.Dial("tcp", srv.Listener.Addr().String())
+	return dialTenantAt(t, srv.Listener.Addr().String(), host, topic, cookies...)
+}
+
+func dialTenantAt(t *testing.T, addr, host, topic string, cookies ...string) net.Conn {
+	t.Helper()
+	c, err := net.Dial("tcp", addr)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1645,6 +1661,61 @@ func TestAMovedDomainClearsABrowserOnce(t *testing.T) {
 		w := httptest.NewRecorder()
 		if ClearSiteData(w, r.WithContext(ctx)) || len(w.Header()) != 0 {
 			t.Errorf("%v: %v", of, w.Header())
+		}
+	}
+}
+
+// http2Raw is GET /api/who in frames written by hand, each field a literal
+// with no index and no huffman (RFC 7541 6.2.2)
+func http2Raw(t *testing.T, srv *httptest.Server, authority, host string) (status, body string) {
+	t.Helper()
+	c, err := tls.Dial("tcp", srv.Listener.Addr().String(), &tls.Config{InsecureSkipVerify: true, NextProtos: []string{"h2"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	c.SetDeadline(time.Now().Add(10 * time.Second))
+	frame := func(kind, flags byte, stream uint32, payload []byte) {
+		head := []byte{byte(len(payload) >> 16), byte(len(payload) >> 8), byte(len(payload)), kind, flags, 0, 0, 0, 0}
+		binary.BigEndian.PutUint32(head[5:], stream)
+		c.Write(append(head, payload...))
+	}
+	var fields []byte
+	field := func(name, value string) {
+		fields = append(fields, 0, byte(len(name)))
+		fields = append(append(fields, name...), byte(len(value)))
+		fields = append(fields, value...)
+	}
+	field(":method", "GET")
+	field(":scheme", "https")
+	field(":path", "/api/who")
+	if authority != "" {
+		field(":authority", authority)
+	}
+	if host != "" {
+		field("host", host)
+	}
+	io.WriteString(c, "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n")
+	frame(4, 0, 0, nil)    // settings
+	frame(1, 5, 1, fields) // headers, the last, and all of them
+	r := bufio.NewReader(c)
+	for {
+		head := make([]byte, 9)
+		if _, err := io.ReadFull(r, head); err != nil {
+			return "closed", body
+		}
+		payload := make([]byte, int(head[0])<<16|int(head[1])<<8|int(head[2]))
+		if _, err := io.ReadFull(r, payload); err != nil || binary.BigEndian.Uint32(head[5:]) != 1 {
+			continue
+		}
+		switch head[3] {
+		case 0:
+			body += string(payload)
+		case 3:
+			return "reset", body
+		}
+		if head[4]&1 != 0 {
+			return "answered", body
 		}
 	}
 }
