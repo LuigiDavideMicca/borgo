@@ -252,11 +252,11 @@ if movedLately(r.Host) {
 }
 ```
 
-It sends `Clear-Site-Data: "storage"` once to each browser, over https alone. Two limits: a service worker that answers from its own cache keeps the header away until something it lets through comes back - at the latest its own script, which a browser asks for again within a day of use, so the middleware must cover that path - and not every browser honours the header.
+It sends `Clear-Site-Data: "storage"` once to each browser, over https alone. Three limits. Requests that leave together before the first answer is back are each told to clear, so what the new customer's page has just written to `localStorage` can go once with the rest: a page should not count on what it wrote in the first seconds of a first visit. A service worker that answers from its own cache keeps the header away until something it lets through comes back - at the latest its own script, which a browser asks for again within a day of use, so the middleware must cover that path. And not every browser honours the header.
 
 **What borgo does not do**: watch a domain after it was verified - ask again now and then, since a name that lapses is somebody else's to register; or notice a customer whose DNS still points at you after they left.
 
-Two tenants under one domain, `acme.example.com` and `globex.example.com`, are one site to a browser. borgo's cookies are host-only and signed for their tenant, and a post from a sibling's page is refused, with a CSRF cookie it planted as well: where a request comes from is looked at first. Over https the names are `__Host-`, which no sibling can set; over plain http one can, and sign a visitor in as somebody else or out. **An app that lets a customer write script into their pages** should give each a domain on the [public suffix list](https://publicsuffix.org), as hosting services do.
+Two tenants under one domain, `acme.example.com` and `globex.example.com`, are one site to a browser. borgo's cookies are host-only and signed for their tenant, and a post from a sibling's page is refused, with a CSRF cookie it planted as well: where a request comes from is looked at first. Over https the names are `__Host-borgo_session` and `__Host-borgo_csrf`, which no sibling can set, and a tenant reads no other: a visitor whose session was made before the app had tenants, or by borgo 1.x, signs in again. Over plain http the names are `borgo_session` and `borgo_csrf`, which a sibling can set, and so sign a visitor in as somebody else or out. **An app that lets a customer write script into their pages** should give each a domain on the [public suffix list](https://publicsuffix.org), as hosting services do.
 
 ## When it goes wrong
 

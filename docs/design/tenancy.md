@@ -51,7 +51,7 @@ Whether a name is invented is known only by its answer, so nobody is refused for
 
 Behind a proxy that `BORGO_TRUSTED_PROXIES` does not name, every visitor is one address: a flood then makes the first request of a tenant never seen wait, and a flood faster than the slow lane can make it a 503. The boot says so, and the log when an address passes its budget.
 
-`borgo.ForgetTenant(idOrHost)` drops what is known, in this process at once and in the others through `borgo.FanOutTenants`, the bus every other thing of [several instances](../more-than-one-instance.md) uses. With an id it drops the tenant's page copies too, here and at the CDN. Each call has a number, and an answer of the lookup carries the one before it was asked for: whatever is about to be kept for longer than a request - the answer itself, a page's copy, a header that lets a CDN keep one, a websocket that joins, an event stream that opens - compares the two, and one of before is not kept. Then what is open for an answer of before is closed, sockets and streams, by id or by the name it was opened under, and comes back to be judged afresh. Without a bus the other instances learn at the end of the TTL.
+`borgo.ForgetTenant(idOrHost)` drops what is known, in this process at once and in the others through `borgo.FanOutTenants`, the bus every other thing of [several instances](../more-than-one-instance.md) uses. With an id it drops the tenant's page copies too, here and at the CDN. Each call has a number, and an answer of the lookup carries the one before it was asked for: whatever is about to be kept for longer than a request - the answer itself, a page's copy, a header that lets a CDN keep one, a websocket that joins, an event stream that opens - compares the two, and one of before is not kept. Then what is open for an answer of before is closed, sockets and streams, by id or by the name it was opened under, and comes back to be judged afresh. Without a bus the other instances learn at the end of the TTL. The numbers of the last 10,000 names are kept: an answer from before the last one let go of may have been of that name, and is asked for again, while what is open ends for its own name alone, however many are forgotten.
 
 ## Every store, and what separates it
 
@@ -102,15 +102,15 @@ A thing written by one request and spent by another is where a tenant of the fir
 
 | What is written | Where | Bound to, and compared at |
 | --- | --- | --- |
-| SAML: the request a browser waits for (`borgo_saml`, a cookie) | `saml/flow.go:190` | sealed: tenant, `EntityID`, `ACSURL`, 10 minutes. Opened at `saml/flow.go:264` |
-| SAML: the accepted answer, waiting for its browser | `saml/flow.go:245` | key: tenant, `EntityID`, `ACSURL`, token. Value: the same three, compared at `saml/flow.go:291` |
+| SAML: the request a browser waits for (`borgo_saml`, a cookie) | `saml/flow.go:191` | sealed: tenant, `EntityID`, `ACSURL`, 10 minutes. Opened at `saml/flow.go:265` |
+| SAML: the accepted answer, waiting for its browser | `saml/flow.go:246` | key: tenant, `EntityID`, `ACSURL`, token. Value: the same three, compared at `saml/flow.go:292` |
 | SAML: the assertions already used | `saml/saml.go:479` | key: tenant, `EntityID`, `ACSURL`, issuer, id: a provider spends only its own ids |
 | SAML: `RelayState` | nowhere | never read, never sent |
 | SAML: the name the answer is posted under | `saml/flow.go:116` | in an app with tenants the host must be the one of `ACSURL`: an app that picks the wrong provider signs nobody in |
 | SAML: logout | none | borgo has no SAML logout |
-| OIDC: state, nonce, verifier (`borgo_oidc`, a cookie) | `oidc/flow.go:222` | sealed: tenant, issuer, client, callback, 10 minutes. The value has the tenant too, compared at `oidc/flow.go:245` |
-| OIDC: what `Then` keeps between `Callback` and `Finish` | `oidc/flow.go:295` | the app's: a session of its own is of its tenant |
-| OIDC: logout tokens already used | `oidc/flow.go:427` | key: tenant, issuer, client, id |
+| OIDC: state, nonce, verifier (`borgo_oidc`, a cookie) | `oidc/flow.go:229` | sealed: tenant, issuer, client, callback, 10 minutes. The value has the tenant too, compared at `oidc/flow.go:252` |
+| OIDC: what `Then` keeps between `Callback` and `Finish` | `oidc/flow.go:302` | the app's: a session of its own is of its tenant |
+| OIDC: logout tokens already used | `oidc/flow.go:434` | key: tenant, issuer, client, id |
 | LDAP | nothing | a name and a password are answered in the request that brought them |
 | Reset and confirmation links | `account/account.go:199` | the kept hash holds the tenant; the row's own is compared at `account/account.go:245` |
 | Invitations, links to sign in with | none | borgo has none; an app that makes one puts the tenant in its row |
