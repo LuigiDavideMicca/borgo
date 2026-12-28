@@ -49,6 +49,7 @@ const Cells = () => <main><h1>Still</h1><p title={people[0].name} hidden={false}
 const Nested = () => <ul>{people.map((r) => <li key={r.id}>{r.name}<ol>{[1, 2].map((n) => <li key={n}>{n}<Id /></li>)}</ol></li>)}</ul>;
 const Mixed = () => <div>{people.map((r) => (r.c ? <p key={r.id}>p {r.name}</p> : <b key={r.id}>b {r.name}</b>))}</div>;
 const Empty = () => <div>{people.map((r) => (r.c ? null : <b key={r.id}>b {r.name}</b>))}{[].map(() => <i key="x" />)}</div>;
+const Ids = () => <div><b>x</b><Id /> and <Id /> and <span>in <Id /> it <Id /></span></div>;
 const Shelf = () => <div>{people.map((r) => <Box key={r.id} n={r.id} header={<h3>{r.name}</h3>}><p>held {r.name}</p><Row r={r} /></Box>)}</div>;
 const Rows = () => <ul>{people.map((r) => <li key={r.id}>{r.name}<Panel open={r.id > 1}><em>more {r.name}</em></Panel></li>)}</ul>;
 const Page = () => <Segment name="" address="/"><header>H {people.length}</header><Segment name="page" address="/x"><List /></Segment></Segment>;
@@ -62,6 +63,7 @@ export const cases = [
   C("page: a list in a list", () => <Nested />),
   C("page: rows of two templates", () => <Mixed />),
   C("page: rows and nothing", () => <Empty />),
+  C("page: ids", () => <Ids />),
   C("page: components in a list", () => <Shelf />),
   C("page: rows with components", () => <Rows />),
   C("page: segments", () => <Page />),

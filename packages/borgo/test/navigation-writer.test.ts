@@ -256,7 +256,9 @@ test("answers made at once are each its own: token, ids, numbers, components", a
     const who = ["alpha", "beta", "gamma", "delta"][i]!;
     for (const other of ["alpha", "beta", "gamma", "delta"]) if (other !== who) expect(text).not.toContain(other);
     for (const line of linesOf(text).slice(1)) expect(line[1]).toBe(tokens[i]);
-    for (const [, id] of text.matchAll(/"id":"_([a-z0-9]{8})/g)) expect(id).toBe(tokens[i]);
+    const ids = [...text.matchAll(/"id":"([^"]*R_[^"]*)"/g)].map(([, id]) => id!);
+    expect(new Set(ids).size).toBe(4);
+    for (const id of ids) expect(id).toContain(tokens[i]);
     expect(read(text)).toHaveProperty("dom");
   }
   // a document rendered while an answer waits is a document, and the answer goes on as an answer
