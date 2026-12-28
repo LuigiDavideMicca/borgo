@@ -178,5 +178,5 @@ test("markup a parser moves, in borgo dev: the overlay shows the pair HTML does 
   expect(overlay.text).toMatch(/pages\/s-nested\.tsx/);
   // (b)
   expect(overlay.text).toContain("the browser moved nodes in or around <Wrap>");
-  expect(overlay.text).toContain("is left as the server wrote it, without its code");
+  expect(overlay.text).toContain("<Wrap> is left without its code");
 });
