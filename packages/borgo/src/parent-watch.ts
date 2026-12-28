@@ -8,7 +8,13 @@ import { readFileSync } from "node:fs";
 // ppid moving off the parent (at its exit, before the reap) is the one answer a
 // recycled pid cannot forge. Off linux there is no /proc: the signal decides.
 //
-// imports node:fs and nothing else: cli.ts loads this lazily and a bare `borgo`
+// On windows a pid alone can be a stranger's: the system gives it to another
+// process once nobody holds the one that had it. So a watch holds it: an open
+// handle is that process and no other, whatever became of its number, and while
+// it is open the number is given to nobody. Where none can be had - a process
+// this one may not open, a bun without ffi - the pid's word stays, as before.
+//
+// imports node:fs and nothing else at the top: cli.ts loads this lazily and a bare `borgo`
 // outside a project must not reach ./server and the app's react
 export type ParentReading = {
   /** parentPid was this process's parent when the watch started */
@@ -18,7 +24,69 @@ export type ParentReading = {
   killError: string | null;
   /** /proc/<pid>/stat, or null off linux and for a pid that is gone */
   stat: string | null;
+  /** windows: whether the process a handle is held of has ended; null or absent with no handle */
+  held?: boolean | null;
 };
+
+export type HeldProcess = {
+  /** null once released, or when the system cannot say */
+  ended: () => boolean | null;
+  release: () => void;
+};
+
+const SYNCHRONIZE = 0x00100000;
+const PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
+
+// a handle to a running process, on windows, or null. `before`: only if it
+// started no later than this one did - a launcher did, and a pid whose holder
+// did not has changed hands already. It asks to be told when the process ends
+// and when it began, and for no right to end it
+export function holdProcess(pid: number, { before = false }: { before?: boolean } = {}): HeldProcess | null {
+  if (process.platform !== "win32" || !Number.isInteger(pid) || pid <= 0 || pid > 0xffffffff) return null;
+  try {
+    // read here and not at the top: nothing but this asks for ffi
+    const { dlopen, FFIType, ptr } = require("bun:ffi") as typeof import("bun:ffi");
+    const { symbols } = dlopen("kernel32.dll", {
+      OpenProcess: { args: [FFIType.u32, FFIType.i32, FFIType.u32], returns: FFIType.u64 },
+      GetCurrentProcess: { args: [], returns: FFIType.i64 },
+      GetProcessTimes: { args: [FFIType.i64, FFIType.ptr, FFIType.ptr, FFIType.ptr, FFIType.ptr], returns: FFIType.i32 },
+      WaitForSingleObject: { args: [FFIType.u64, FFIType.u32], returns: FFIType.u32 },
+      CloseHandle: { args: [FFIType.u64], returns: FFIType.i32 },
+    });
+    let handle: bigint | null = BigInt(symbols.OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, 0, pid));
+    if (handle === 0n) return null;
+    const release = () => {
+      if (handle !== null) symbols.CloseHandle(handle);
+      handle = null;
+    };
+    const ended = () => {
+      if (handle === null) return null;
+      const said = symbols.WaitForSingleObject(handle, 0);
+      // 0: it is over. 0x102: not yet. Anything else is no answer
+      return said === 0 ? true : said === 0x102 ? false : null;
+    };
+    if (before) {
+      const startOf = (of: bigint): bigint | null => {
+        const times = new BigUint64Array(4);
+        const at = (n: number) => ptr(times, n * 8);
+        return symbols.GetProcessTimes(of, at(0), at(1), at(2), at(3)) ? times[0]! : null;
+      };
+      const [its, own] = [startOf(handle), startOf(BigInt(symbols.GetCurrentProcess()))];
+      if (its === null || own === null || its > own) {
+        release();
+        return null;
+      }
+    }
+    // one that was over already says nothing of the pid, which others may have
+    if (ended() !== false) {
+      release();
+      return null;
+    }
+    return { ended, release };
+  } catch {
+    return null;
+  }
+}
 
 export function readParent(parentPid: number, direct: boolean): ParentReading {
   let killError: string | null = null;
@@ -51,6 +119,8 @@ export function isCorpse(stat: string | null): boolean {
 export function parentGone(parentPid: number, reading: ParentReading): boolean {
   // windows never reparents: there the probe below is the whole answer
   if (reading.direct && reading.ppid !== parentPid) return true;
+  // ...unless the process itself is held, which no other can be taken for
+  if (typeof reading.held === "boolean") return reading.held;
   if (reading.killError !== null && reading.killError !== "EPERM") return true;
   return isCorpse(reading.stat);
 }
@@ -76,8 +146,10 @@ export function watchParent(
   // a pid already gone is the first tick's exit, not a mismatch to report
   const mismatch = describeParentMismatch(parentPid, process.ppid, name);
   if (mismatch && !parentGone(parentPid, readParent(parentPid, direct))) console.error(mismatch);
+  // a launcher started before what it launched: a pid of a later one is not held
+  const held = holdProcess(parentPid, { before: direct });
   return setInterval(() => {
-    if (parentGone(parentPid, readParent(parentPid, direct))) onGone();
+    if (parentGone(parentPid, { ...readParent(parentPid, direct), held: held?.ended() ?? null })) onGone();
   }, intervalMs);
 }
 

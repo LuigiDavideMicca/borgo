@@ -498,10 +498,8 @@ export async function dev() {
   // the launcher is a shell bun did not start, so bun's job object does not
   // reach this process: a force-killed terminal on windows delivers no signal
   // and this poll is the only thing that frees both ports. Windows never
-  // reparents, so there a reused pid could read a stranger as the launcher:
-  // left open on purpose - a pid came back after 740 spawns at the soonest
-  // against ~180 processes created in the 2 s poll gap, and a wrong identity
-  // check would kill a healthy session instead
+  // reparents, and gives a freed pid to anybody: the watch holds the launcher
+  // itself (parent-watch.ts), and goes by the pid where it cannot
   watchParent(process.ppid, () => process.exit(0));
 
   // the render service is spawned with this very bun, process.execPath: a
