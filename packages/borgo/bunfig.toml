@@ -1,0 +1,3 @@
+# (for `bun test` run from this folder; the root's bunfig.toml says the same for the whole suite)
+[test]
+preload = ["./test/preload.ts"]

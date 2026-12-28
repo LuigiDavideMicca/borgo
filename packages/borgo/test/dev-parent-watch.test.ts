@@ -454,7 +454,7 @@ describe("every pid borgo hands a child is that child's direct parent", () => {
   const cli = readFileSync(CLI_SRC, "utf8");
   const strip = (src: string) => src.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
 
-  test("all six spawn sites pass process.pid, and there are exactly six", () => {
+  test("all eight spawn sites pass process.pid, and there are exactly eight", () => {
     const sites: Array<[string, string]> = [];
     for (const [name, src] of [["dev.ts", dev], ["cli.ts", cli]] as const) {
       for (const m of strip(src).matchAll(/BORGO_(?:PARENT|SUPERVISOR)_PID:\s*String\(([^)]*)\)/g)) {
@@ -472,9 +472,14 @@ describe("every pid borgo hands a child is that child's direct parent", () => {
       ["cli.ts", "process.pid"],
       // the other render processes of BORGO_RENDER_PROCESSES
       ["cli.ts", "process.pid"],
+      // build, export or mirror started again with NODE_ENV=production, where a socket was handed to it: the one
+      // that serves on the socket is told whose it was (BORGO_SUPERVISOR_PID)
+      ["cli.ts", "process.pid"],
+      // borgo start --front, the go binary alone
+      ["cli.ts", "process.pid"],
     ]);
     // and the stripper has to leave the assignments behind, or an empty list
-    // reads identical to six correct ones
+    // reads identical to eight correct ones
     expect(strip(dev)).toContain("BORGO_PARENT_PID: String(process.pid)");
   });
 

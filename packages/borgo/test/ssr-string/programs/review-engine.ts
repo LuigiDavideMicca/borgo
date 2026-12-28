@@ -73,7 +73,16 @@ if (which === "retired") {
     const before = live();
     for (let i = 0; i < 6; i++) await render(i);
     await sleep(10);
-    const kept = Math.round((live() - before) / MB);
+    // (ONE collection does not free everything that is free: the collector reads the stack as it finds it, and
+    // a word left there from the last render keeps a page alive until the stack is written over - on Linux two
+    // to four of the six pages, in five runs of eight, and never the same way twice. What a request HOLDS is
+    // there after any number of collections: so it is asked again, a few times, with a turn of the loop between,
+    // and the least is what is held - a page that is held stays through all of them, and the test fails as before)
+    let kept = Math.round((live() - before) / MB);
+    for (let again = 0; again < 20 && kept >= 4; again++) {
+      await sleep(25);
+      kept = Math.min(kept, Math.round((live() - before) / MB));
+    }
     check(`N6 a request ${name} does not hold its page (24 MB rendered)`, "under 4 MB", kept < 4 ? "under 4 MB" : `${kept} MB`);
   }
   for (const t of timers) clearInterval(t);
