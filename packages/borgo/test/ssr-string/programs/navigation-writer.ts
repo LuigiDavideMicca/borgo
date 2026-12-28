@@ -69,7 +69,7 @@ for (const everyFunctionRenders of [true, false]) {
   registerTemplates(t.nav.templates);
   const file = `${GEN}${name}.writer-${everyFunctionRenders}.tsx`;
   // (the modules it is written beside are a folder nearer)
-  writeFileSync(file, t.code.replaceAll('"../../src/', '"../../../src/'));
+  writeFileSync(file, t.code.replaceAll('"../../src/', '"../../../src/').replaceAll('"./navigation-components"', '"../navigation-components"'));
   const mod = (await import(file)) as Module;
   for (const c of mod.cases) await draw(everyFunctionRenders ? "every function" : "compiled", c, mod);
 }

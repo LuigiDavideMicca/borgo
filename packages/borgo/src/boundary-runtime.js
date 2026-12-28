@@ -37,6 +37,14 @@
 import { Component, Fragment, StrictMode, Suspense, createElement as h, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import { createRoot, hydrateRoot } from "react-dom/client";
+// <navigation>
+// WHAT A NAVIGATION BY DATA NEEDS OF THIS RUNTIME (docs/design/navigation-format.md), in an entry built with
+// BORGO_NAVIGATION and in no other: what stands between these two marks, here and below, is cut out of the rest
+// (boundaries.ts, NAVIGATION). An answer is read and drawn by a file of its own (navigation-client.js), which is handed
+// `kit` and makes the comments, the slots and the heaps a document has, by hand and not by scan; they are drawn by what draws a document's
+import { useInsertionEffect } from "react";
+import { flushSync } from "react-dom";
+// </navigation>
 
 const EMPTY = { __html: "" };
 const heard = {};
@@ -215,6 +223,19 @@ function order(t, out = [], x) {
 function useHeap(t, again = "") {
   const hydrating = useHydrating();
   const [boxes] = useState(() => ({}));
+  // <navigation>
+  // (r: draws it again. w: what a line of an answer changes in the document, done once, in the commit that draws the
+  // client components of that line: after the ones that go have cleaned up, before a layout effect of one that comes)
+  const [, turn] = useState();
+  useInsertionEffect(() => {
+    if (t) {
+      const w = t.w;
+      t.r = turn;
+      t.w = 0;
+      w && w();
+    }
+  });
+  // </navigation>
   // (once each, when it is first committed)
   useLayoutEffect(() => {
     for (const k in boxes) if (boxes[k].placed) boxes[k].placed(), (boxes[k].placed = 0);
@@ -224,6 +245,9 @@ function useHeap(t, again = "") {
     const s = x.s;
     if (!s) return Array.from({ length: x.n }, (_, i) => draw(x[i]));
     const key = again + s.$k;
+    // <navigation>
+    if (s.$w) return h(Suspense, { key, fallback: null }, h(Heap, { t: s.$t }));
+    // </navigation>
     if (!s.$t) return createPortal((s.$l ||= element(s)), (boxes[key] ||= box(s, s.$e, hydrating)), key);
     return s.data[1] === "m" ? h(StrictMode, { key }, draw(s.$t.p)) : h(InPage, { key, s });
   };
@@ -335,6 +359,10 @@ function place(k) {
   if (f.z) throw Error("borgo: server children of this component failed on the server, whose log has the error");
   running ||= (queueMicrotask(() => (run++, (running = 0))), 1);
   for (const p of [f, ...(f.x || [])]) if (!p.c && p.u !== run) return (p.u = run), p;
+  // <navigation>
+  // (server children of an answer are made for each place anew)
+  if (f.m) return f.m(run);
+  // </navigation>
   const twin = new Map();
   const all = (n) => call(document, "createTreeWalker", n, 128);
   const n = [...(f.t ? f.t.childNodes : f.n.slice(1, -1))].map((n) => {
@@ -464,6 +492,9 @@ function Slot({ k }) {
     unlead(m.l);
     m.h = m.c = 1;
     const is = m.e && space.call(m.e);
+    // <navigation>
+    if (m.o && m.o(is)) draw(2);
+    else // </navigation>
     if (m.t === 0 && is !== (m.w || home())) (astray(m, is), m.w) ? leave(order(m.q), 3) : (order(m.q).forEach((s) => void (s.$n = is)), (m.w = is), draw(2));
     else if (!drawn) draw(1);
     // when it is taken away, what stands between its two comments now is what is shown the next time
@@ -955,6 +986,9 @@ function InPage({ s }) {
   try {
     fallback = named$(self.__b[s.$k][1][0]);
   } catch {}
+  // <navigation>
+  if (s.$f) fallback = s.$f;
+  // </navigation>
   return h(Stopped || Fragment, Stopped && { s, fallback: fallback || void 0, report: told }, h(Heap, { t: s.$t }));
 }
 // What is shown in the page's stead, between the page's two comments. What stood there - the server's markup, and
@@ -1017,6 +1051,9 @@ function Page() {
   useLayoutEffect(() => (unlead(led), () => void clear.call(root, "")), []);
   return h(Heap, { t: tops });
 }
+// <navigation>
+export const kit = () => ({ h, Slot, slots, owns, now, drop, flushSync, root, tops, call, sib, up, comment, fragment, home: body.call(document) });
+// </navigation>
 
 const nothing = () => {};
 // WHAT REACT HAS NOT PUT IN ITS PLACE YET IS PUT THERE FIRST. A part of the page that came late is in the document

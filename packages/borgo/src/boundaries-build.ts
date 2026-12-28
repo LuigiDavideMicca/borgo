@@ -80,7 +80,7 @@ export async function planBoundaries(root: string, genDir: string, pages: readon
   const taken = new Set<string>();
   for (const file of Object.keys(classified.pages).sort()) {
     const name = boundaryEntryName(file, taken);
-    writeFileSync(join(genAbs, `${name}.tsx`), boundaryEntrySource(classified.pages[file]!, runtime, specifier, { theme: options.theme, islands: options.islands, elements: true, stopped: own("./route-boundary.ts"), ...(options.dev ? { devReport: own("./dev-report.ts") } : {}) }));
+    writeFileSync(join(genAbs, `${name}.tsx`), boundaryEntrySource(classified.pages[file]!, runtime, specifier, { theme: options.theme, islands: options.islands, elements: true, stopped: own("./route-boundary.ts"), navigation: options.ordered, ...(options.dev ? { devReport: own("./dev-report.ts") } : {}) }));
     entries.set(file, `${genDir}/${name}.tsx`);
   }
   return { classified, entries };

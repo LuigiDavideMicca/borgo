@@ -9,6 +9,7 @@ import { createHash } from "node:crypto";
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { makeTransform } from "./ssr-string/index";
 // @ts-ignore javascript
 import { pinReason } from "./ssr-string/pinned.js";
@@ -182,15 +183,23 @@ export async function planNavigation(root: string, pages: readonly NavigationPag
   return { routes, files, all: named([...followed].flatMap((file) => [...(io.module(file)?.templates.values() ?? [])])) };
 }
 
-export type NavigationRecord = { build: string; routes: Record<string, string> };
+// The browser half that reads an answer and draws it: one file for the app, of no app's code, which no document loads by
+// itself. In the id of the build: the tab that has another one loads a document
+export async function navigationClient(outdir: string) {
+  const built = await Bun.build({ entrypoints: [fileURLToPath(new URL("./navigation-client.js", import.meta.url))], outdir, minify: true, target: "browser", naming: "nav-[hash].[ext]", throw: false });
+  if (!built.success) throw new Error("the browser half of navigation by data did not build: " + built.logs.join("\n"));
+  return built.outputs[0]!;
+}
+
+export type NavigationRecord = { build: string; client: string; routes: Record<string, string> };
 export const forgetNavigation = (genDir: string) => rmSync(join(genDir, RECORD), { force: true });
 // in .borgo/, which nobody is served: the one place that says which file is whose
 export const writeNavigation = (genDir: string, record: NavigationRecord) => writeFileSync(join(genDir, RECORD), JSON.stringify(record) + "\n");
 export function readNavigation(genDir: string): NavigationRecord | null {
   try {
-    const { build, routes } = JSON.parse(readFileSync(join(genDir, RECORD), "utf8")) as Partial<NavigationRecord>;
-    if (typeof build !== "string" || !/^[0-9a-f]{16}$/.test(build) || !routes || typeof routes !== "object") return null;
-    return { build, routes: Object.fromEntries(Object.entries(routes).filter(([, name]) => typeof name === "string" && /^t-[0-9a-f]{20}\.json$/.test(name))) };
+    const { build, client, routes } = JSON.parse(readFileSync(join(genDir, RECORD), "utf8")) as Partial<NavigationRecord>;
+    if (typeof build !== "string" || !/^[0-9a-f]{16}$/.test(build) || !routes || typeof routes !== "object" || typeof client !== "string" || !/^nav-[a-z0-9]+\.js$/.test(client)) return null;
+    return { build, client, routes: Object.fromEntries(Object.entries(routes).filter(([, name]) => typeof name === "string" && /^t-[0-9a-f]{20}\.json$/.test(name))) };
   } catch {
     return null;
   }

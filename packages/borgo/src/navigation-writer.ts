@@ -26,8 +26,9 @@ function find(as: string | object): FoundTemplate | undefined {
   return found;
 }
 
-// ---- where a layout, a slot of a layout or the page begins (2.2, "g"). It draws what it holds
-export const Segment = ({ children }: { name: string; address: string; children?: ReactNode }): ReactNode => children;
+// ---- where a layout, a slot of a layout or the page begins (2.2, "g"). It draws what it holds. `fallback`: given for the
+// page and for nothing else - its ErrorBoundary export, null where it has none
+export const Segment = ({ children }: { name: string; address: string; fallback?: unknown; children?: ReactNode }): ReactNode => children;
 
 // ---- the client components of a page: the values of its table (boundaries.gen.ts), and the file that holds them
 export type PageComponents = { table: WeakMap<object, BoundaryRef>; numbers: ReadonlyMap<string, number>; code: [number, string, string][] };

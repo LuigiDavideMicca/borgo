@@ -53,7 +53,6 @@ var (
 	scriptTag   = regexp.MustCompile(`(?i)</?script`)
 	addressRe   = regexp.MustCompile(`(?i)^(?:https?://|/(?:$|[^/\\]))`)
 	badInURL    = regexp.MustCompile(`[\x00-\x20\\]`)
-	headHref    = regexp.MustCompile(`(?i)^(?:https?://|/(?:$|[^/]))`)
 )
 
 const (
@@ -362,10 +361,17 @@ func (r *reader) node(v any, into *list, c place) {
 			r.node(row[0], into, at)
 		})
 	case "g":
-		if len(n) != 4 {
+		if len(n) != 4 && len(n) != 5 {
 			refuse("node")
 		}
 		name, address := str(n[1], "node"), str(n[2], "node")
+		// the page says so: what stands in for it if a client component of its fails, or null, the plain notice
+		if len(n) == 5 && n[4] != nil {
+			ref, ok := count(n[4], 0)
+			if !ok || !r.code[ref] {
+				refuse("component")
+			}
+		}
 		r.node(n[3], into, c.step("g"+quote(name+"|"+address)))
 	case "w":
 		if len(n) != 3 {
@@ -897,7 +903,7 @@ func (r *reader) first(frame arr, t tab) (token, route string, head any) {
 							refuse("attribute")
 						}
 					}
-					if href, ok := tag["href"].(string); ok && !headHref.MatchString(href) {
+					if href, ok := tag["href"].(string); ok && !addressRe.MatchString(href) {
 						refuse("url")
 					}
 				}

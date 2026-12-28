@@ -224,7 +224,7 @@ test("the record of a build is read back, and one that is not a record is none",
   const dir = mkdtempSync(join(tmpdir(), "borgo-nav-"));
   try {
     expect(readNavigation(dir)).toBeNull();
-    const record = { build: "0123456789abcdef", routes: { "index.tsx": "t-0123456789abcdef0123.json" } };
+    const record = { build: "0123456789abcdef", client: "nav-abc123.js", routes: { "index.tsx": "t-0123456789abcdef0123.json" } };
     writeNavigation(dir, record);
     expect(readNavigation(dir)).toEqual(record);
     writeNavigation(dir, { ...record, routes: { ...record.routes, "x.tsx": "../../etc" } });

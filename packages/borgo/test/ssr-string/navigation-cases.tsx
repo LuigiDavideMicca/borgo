@@ -3,34 +3,12 @@
 // written and compiled. `values`: the table of client components, as boundaries.gen.ts has it.
 // @ts-nocheck the cases write on purpose what the types refuse
 import * as React from "react";
-import { Children, cloneElement, createContext, Fragment, isValidElement, Suspense, use, useContext, useId, useState } from "react";
+import { Fragment, Suspense, use, useContext, useId } from "react";
 import { OnlyIfDrawn } from "../../src/only-if-drawn";
 import { Kept } from "../../src/kept";
 import { Segment } from "../../src/navigation-writer";
-
-let cache = new Map<string, Promise<string>>();
-export const resetCache = () => void (cache = new Map());
-const res = (key: string, ms: number) => {
-  if (!cache.has(key)) cache.set(key, new Promise((r) => setTimeout(() => r("data:" + key), ms)));
-  return cache.get(key)!;
-};
-const Theme = createContext("no theme");
-
-// ---- client components
-const Box = ({ n, title, header, children, ...rest }: any) => { const [a] = useState(n ?? 0); return <section title={title} data-rest={JSON.stringify(rest)}>{header}<b>{a}</b>{children}</section>; };
-const Panel = ({ open, children, otherwise }: any) => { const [is] = useState(open); return <div className="panel">{is ? children : (otherwise ?? "closed")}</div>; };
-const Themed = ({ value, children }: any) => <Theme value={value}><div data-theme={value}>{children}</div></Theme>;
-const Items = ({ children }: any) => <ul>{Children.map(children, (c, i) => (isValidElement(c) ? cloneElement(c, { "data-i": i, "data-key": c.key }) : <li>{c}</li>))}</ul>;
-const Slot = ({ children, ...more }: any) => cloneElement(Children.only(children), more);
-const Tabs = ({ children }: any) => <div role="tablist">{children}</div>;
-Tabs.List = ({ children, id }: any) => <nav id={id}>{children}</nav>;
-const Ided = ({ children }: any) => <p id={useId()}>{children}<i id={useId()} /></p>;
-const Reads = () => <em>{useContext(Theme)}</em>;
-const Waits = ({ k, ms }: any) => <u>{use(res(k, ms))}</u>;
-const Twice = ({ children }: any) => <div><i>{children}</i><b>{children}</b></div>;
-const Count = ({ children }: any) => <output>{Children.count(children)}</output>;
-const WaitsAndShows = ({ k, ms, children }: any) => <div>{use(res(k, ms))}<style>{".x{}"}</style>{children}</div>; // (a <style> is no answer's, and a component may draw one)
-export const values = [Box, Panel, Themed, Items, Slot, Tabs, Ided, Reads, Waits, Twice, Count, WaitsAndShows];
+import { Box, Count, Counter, Drawing, Ided, Items, Measured, Panel, Reads, res, Slot, Tabs, Theme, Themed, Toggle, Turned, Twice, Waits, WaitsAndShows } from "./navigation-components";
+export { resetCache, values } from "./navigation-components";
 
 // ---- server components
 const Late = ({ k, ms, children }: any) => <span>{use(res(k, ms))}{children}</span>;
@@ -114,7 +92,7 @@ export const cases = [
   C("client: ids", () => <div><Id /><Ided><Id /></Ided><Ided><Id /><Id /></Ided></div>),
   C("client: keys", () => <div>{[1, 2].map((n) => <Box key={n} n={n} />)}<Box key="alone" /></div>),
   C("client: in a list with server children", () => <ul>{[1, 2].map((n) => <li key={n}><Box n={n}><Row r={{ name: n }} /></Box></li>)}</ul>),
-  C("client: table rows", () => { const Body = values[9]; return <table><tbody><tr><td><Box><b>x</b></Box></td></tr></tbody></table>; }),
+  C("client: table rows", () => { return <table><tbody><tr><td><Box><b>x</b></Box></td></tr></tbody></table>; }),
   C("client: waits", () => <Suspense fallback="w"><Waits k="cw" ms={3} /></Suspense>, { own: true }),
   C("client: a server child that waits", () => <Suspense fallback="w"><Box><Late k="sw" ms={3} /></Box></Suspense>),
   C("client: a Suspense among its children", () => <Box><Suspense fallback={<i>w</i>}><Late k="sx" ms={3} /></Suspense><p>x</p></Box>),
@@ -126,4 +104,23 @@ export const cases = [
   C("client: context, given after a wait", () => <div><Suspense fallback="w"><WaitsAndShows k="wt" ms={3}><Themed value="late"><Told /></Themed></WaitsAndShows></Suspense></div>),
   C("client: guarded, shown twice", () => <Twice><OnlyIfDrawn><Row r={{ name: "2g" }} /></OnlyIfDrawn></Twice>),
   C("client: kept", () => <Kept><Box n={4}><Told /></Box></Kept>),
+  // ---- what a click changes: compared after each click, in a browser (e2e/navigation-client.e2e.ts)
+  C("click: counters", () => <main><Counter label="a" start={3} /><p>between</p><Counter label="b" /></main>),
+  C("click: server children shown, hidden and shown", () => <Toggle><p className="x">held <i>in</i></p><Counter label="inside" /></Toggle>),
+  C("click: open from the start", () => <Toggle open><ul>{people.map((r) => <li key={r.id}>{r.name}<Counter label={"of " + r.id} /></li>)}</ul></Toggle>),
+  C("click: a kept child", () => <Toggle><Kept><p>kept</p><Counter label="kept" /> text</Kept></Toggle>),
+  C("click: a component in one in one", () => <Toggle name="a" open><Toggle name="b"><Toggle name="c"><Counter label="deep" /></Toggle></Toggle></Toggle>),
+  C("click: a list turned round", () => <Turned>{people.map((r) => <div key={r.id}>{r.name}<Counter label={"n" + r.id} /></div>)}</Turned>),
+  C("click: kept children turned round", () => <Turned>{people.map((r) => <Kept key={r.id}><b>{r.name}</b><Counter label={"k" + r.id} /></Kept>)}</Turned>),
+  C("click: shown twice", () => <Twice><Kept><Counter label="twice" /> and <i>x</i></Kept></Twice>),
+  C("click: a part that waited in a shown child", () => <Toggle open><Suspense fallback={<i>wait</i>}><Late k="cl1" ms={5}><Counter label="late" /></Late></Suspense></Toggle>),
+  C("click: a part that waited in a child not shown yet", () => <Toggle><Kept><Suspense fallback={<i>wait</i>}><Late k="cl2" ms={5}><Counter label="late" /></Late></Suspense> after</Kept></Toggle>),
+  C("click: a part at the top of kept children", () => <Toggle open><Kept>before <Suspense fallback="wait"><Late k="cl3" ms={5} /></Suspense> after</Kept></Toggle>),
+  C("click: shown in a drawing", () => <Drawing><Kept><circle r="3" /><a href="/x"><text>t</text></a></Kept></Drawing>),
+  C("click: a component shown in a drawing", () => <Drawing><Kept><circle r="3" /><Themed value="dark"><Reads /></Themed></Kept></Drawing>),
+  C("click: a context through server children", () => <Themed value="dark"><section><Reads /><Toggle><Reads /></Toggle></section></Themed>),
+  C("measured in a layout effect", () => <Measured><p>one</p><p>two <b>three</b></p><Counter label="c" /></Measured>),
+  C("measured, kept", () => <Measured><Kept><p>one</p><Measured><i>in</i></Measured></Kept></Measured>),
+  C("fields", () => <form action="/x"><input name="appendChild" defaultValue="a" /><input type="checkbox" name="insertBefore" defaultChecked /><input name="parentNode" /><select name="childNodes" defaultValue="2"><option value="1">one</option><option value="2">two</option></select><textarea name="nextSibling" defaultValue={"x\ny"} /><Counter label="in a form" /></form>),
+  C("two parts in one line of siblings, late first", () => <div>a<Suspense fallback={<i>w1</i>}><Late k="s1" ms={12} /></Suspense>b<Suspense fallback={null}><Late k="s2" ms={3} /></Suspense><Suspense fallback="w3"><Late k="s3" ms={7} /></Suspense>c</div>),
 ];

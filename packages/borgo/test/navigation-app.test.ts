@@ -24,6 +24,11 @@ test("a page's file holds what everybody is drawn, and its name is in nothing a 
   const told = Object.entries(first).filter(([, text]) => Object.values(routes).some((name) => text.includes(name) || text.includes(name.slice(2, 22)))).map(([path]) => path);
   expect(told.sort()).toEqual([".borgo/build-output.json", ".borgo/navigation.json"]);
   expect(first["public/assets/precache.json"]).toContain("/assets/");
+  // what reads an answer is one file, whose name the build's record says and nothing a page or the worker asks for
+  const { client } = JSON.parse(first[".borgo/navigation.json"]!);
+  expect(Object.keys(first).filter((path) => path.includes("/nav-"))).toEqual(["public/assets/" + client]);
+  expect(first["public/assets/" + client]).toContain("innerHTML");
+  expect(Object.entries(first).filter(([, text]) => text.includes(client)).map(([path]) => path).sort()).toEqual([".borgo/build-output.json", ".borgo/navigation.json"]);
   expect(Object.entries(first).filter(([path, text]) => path.startsWith("public/") && !/\/t-/.test(path) && /EVERYBODY|BEHIND A GUARD|FOR SOME/.test(text))).toEqual([]);
 }, 120_000);
 
@@ -43,8 +48,9 @@ test("without its switch nothing is written, and the rest of the build is what i
   const off = await build(["nav-one"], { ...ON, BORGO_NAVIGATION: "" });
   expect(names(off)).toEqual([]);
   expect(off[".borgo/navigation.json"]).toBeUndefined();
+  expect(Object.keys(off).filter((path) => path.includes("/nav-"))).toEqual([]);
   // (the entry of a page has its client modules in an order that is one on every system only when a navigation asks)
-  const rest = (left: Left) => Object.keys(left).filter((path) => !/navigation\.json$|\/t-|\/b-|boundaries|build-output|precache/.test(path)).map((path) => [path, left[path]]);
+  const rest = (left: Left) => Object.keys(left).filter((path) => !/navigation\.json$|\/t-|\/b-|\/nav-|boundaries|build-output|precache/.test(path)).map((path) => [path, left[path]]);
   expect(rest(off)).toEqual(rest(first));
   const none = await build(["nav-one"], { ...ON, BORGO_ENGINE: "" });
   expect(names(none)).toEqual([]);

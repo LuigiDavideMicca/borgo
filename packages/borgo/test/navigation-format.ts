@@ -148,8 +148,10 @@ export function decode(bytes: Uint8Array, tab: Tab): Drawn | { load: string } | 
           node(row[0]!, list, { ...c, at });
         }, c);
       case "g": {
-        const [, name, address, kid] = n;
-        if (n.length !== 4 || typeof name !== "string" || typeof address !== "string") return refuse("node");
+        const [, name, address, kid, fallback] = n;
+        if (n.length < 4 || n.length > 5 || typeof name !== "string" || typeof address !== "string") return refuse("node");
+        // (the page says so: what stands in for it if a client component of its fails, or null - the plain notice)
+        if (n.length === 5 && fallback !== null && !code.has(fallback as number)) refuse("component");
         return node(kid!, list, step(`g${JSON.stringify(name + "|" + address)}`));
       }
       case "w": {
@@ -381,7 +383,7 @@ function header(given: Record<string, Json>, tab: Tab, code: Set<number>): Json 
           for (const tag of (list as Json[]) ?? []) {
             if (!isObject(tag)) return refuse("frame");
             for (const [key, v] of Object.entries(tag)) if (!/^[a-zA-Z][\w:-]*$/.test(key) || /^on/i.test(key) || typeof v !== "string") refuse("attribute");
-            if (typeof tag.href === "string" && !/^(?:https?:\/\/|\/(?!\/))/i.test(tag.href)) refuse("url");
+            if (typeof tag.href === "string" && !/^(?:https?:\/\/|\/(?![\/\\]))/i.test(tag.href)) refuse("url");
           }
         }
         break;

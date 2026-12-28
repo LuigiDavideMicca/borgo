@@ -12,6 +12,8 @@ export default defineConfig({
   ...base,
   projects: [
     { name: "boundaries-firefox", testMatch: /boundaries-tree\.e2e\.ts$/, use: { browserName: "firefox" } },
+    { name: "navigation-firefox", testMatch: /navigation-client\.e2e\.ts$/, use: { browserName: "firefox" } },
+    { name: "navigation-webkit", testMatch: /navigation-client\.e2e\.ts$/, use: { browserName: "webkit" } },
     { name: "boundaries-webkit", testMatch: /boundaries-tree\.e2e\.ts$/, use: { browserName: "webkit" } },
   ],
 });

@@ -2530,6 +2530,8 @@ function wireComponent(node, type, props) {
     wireOpen(1);
     wirePut('["g",' + JSON.stringify(props.name) + "," + JSON.stringify(props.address) + ",");
     renderNode(props.children);
+    // (the page, between its layouts: what is shown in its stead where a client component of it fails)
+    if (props.fallback !== undefined) out += "," + wire.bound.number(props.fallback);
     out += "]";
     level--;
     return true;

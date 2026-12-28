@@ -47,7 +47,7 @@ test("the pages of examples/tasks are their documents, and hold no word of the d
 test("the cases of the format, given to the writer as components, are drawn as the file says", async () => {
   const got = await program("navigation-cases");
   expect(got.wrong).toEqual([]);
-  expect([got.drawn, got.said, got.refused]).toEqual([53, 8, 73]);
+  expect([got.drawn, got.said, got.refused]).toEqual([55, 8, 75]);
 });
 
 test("an attribute, an address and a value of any kind say in an answer what they say in the document", async () => {

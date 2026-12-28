@@ -56,7 +56,7 @@ import { exitOnSignals, type AssetNames } from "./util";
 import { rendererSwitches } from "./ssr-string/switches";
 import { boundariesJoinPages, boundarySourceMaps, forgetBoundaries, indexBoundaries, keepBoundaryMaps, planBoundaries, readBoundaryIndex, writeBoundaryIndex, type BoundaryPlan } from "./boundaries-build";
 import { islandsShownLater } from "./boundaries";
-import { forgetNavigation, navigationBuildId, planNavigation, writeNavigation, type NavigationPlan } from "./navigation-build";
+import { forgetNavigation, navigationBuildId, navigationClient, planNavigation, writeNavigation, type NavigationPlan } from "./navigation-build";
 import {
   PACKAGES_FILE,
   PACKAGES_SUMMARY,
@@ -1879,7 +1879,7 @@ export async function generateManifest(dev = false, imagesConfig?: Promise<Image
             'const scoped = ((el: Element, tree: Parameters<typeof hydrateRoot>[1]) => hydrateRoot(el, tree, { identifierPrefix: el.getAttribute("data-borgo-iid") ?? "" })) as typeof hydrateRoot;',
           ]
         : []),
-      ...(shown ? islandsShownLater(scoped ? "scoped" : "hydrateRoot") : [`mountIslands({ createElement, hydrateRoot${scoped ? ": scoped" : ""}, islands });`]),
+      ...(shown ? islandsShownLater(scoped ? "scoped" : "hydrateRoot", navigationBuild(dev)) : [`mountIslands({ createElement, hydrateRoot${scoped ? ": scoped" : ""}, islands });`]),
       "",
     ].join("\n");
   };
@@ -3202,7 +3202,9 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
       throw error;
     }
   }
-  const clientOutputs = [...(clientBuild?.outputs ?? []), ...boundaryOutputs];
+  // (what reads an answer is for whoever navigates, so neither a page nor the worker's precache asks for it)
+  const reader = navigation ? await navigationClient(outDir) : null;
+  const clientOutputs = [...(clientBuild?.outputs ?? []), ...boundaryOutputs, ...(reader ? [{ path: reader.path, kind: reader.kind, hash: reader.hash, size: reader.size }] : [])];
   const emitted = [...assets, ...clientOutputs].map((a) => named(a.path));
   // the chunk graph names what the bundler wrote, renameUnsafeChunks moved some
   const renamedNames = new Map(result.outputs.map((o) => [named(o.path), named(outPath(o.path))]));
@@ -3235,7 +3237,7 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
   sweepBuildOutput(outDir, null, written, packed);
 
   if (!dev) {
-    const files = [...result.outputs.map((o) => outPath(o.path)), ...clientOutputs.map((o) => o.path)]
+    const files = [...result.outputs.map((o) => outPath(o.path)), ...clientOutputs.map((o) => o.path).filter((path) => path !== reader?.path)]
       .filter((path) => path.endsWith(".js"))
       .map((path) => "/assets/" + named(path));
     // the emitted name: cache.addAll rejects as a whole on one missing url, and
@@ -3275,7 +3277,7 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
   sweepBuildOutput(outDir, previous, staying, staying);
   if (navigation) {
     const components = Object.values(readBoundaryIndex(genDir)).flatMap((page) => [page.entry, ...page.preload]);
-    writeNavigation(genDir, { build: navigationBuildId(templateFiles, components), routes: navigation.routes });
+    writeNavigation(genDir, { build: navigationBuildId(templateFiles, [...components, named(reader!.path)]), client: named(reader!.path), routes: navigation.routes });
   }
   await Bun.write(buildModePath, buildModeFor(dev));
   await Bun.write(islandScopePath, islandScopeBuild(dev) ? "1\n" : "0\n");
