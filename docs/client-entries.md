@@ -101,7 +101,7 @@ export const client = defineClient({
 - `shared` names the packages the entries and the pages' bundle load as one module: [below](#one-module-for-the-islands-and-the-entries-shared).
 - `defineClient` refuses anything else where it is written.
 
-The file is imported by the process that builds, at each build: the plugins are functions, and a function cannot be handed from another process. A dev edit to it restarts the render service, which builds again with a fresh copy. The [recipes](recipes.md#widgets-in-vue-solid-and-svelte) have the plugins for Vue single-file components, Solid and Svelte 5.
+The file is imported by the process that builds, at each build: the plugins are functions, and a function cannot be handed from another process. A dev edit to it restarts the render service, which builds again with a fresh copy. The [recipes](recipe-widgets.md) have the plugins for Vue single-file components, Solid and Svelte 5.
 
 ## One module for the islands and the entries: shared
 
@@ -233,7 +233,7 @@ What to know before using it:
 - **`t` needs the page's messages**, which the server sends with a page React hydrates. On a `hydrate = false` page it throws, and `language()` answers with what `<html lang>` says and no alternates: render the text on the server there. `t.rich` returns React elements and stays with `useT()`.
 - **Imported from a page or an island** it is the pages' own copy, the same module the hooks use: an island written for another framework ([`islands: true`](#a-component-of-another-framework-in-an-island-islands)) calls it freely, and `navigate` there is a client navigation.
 
-A custom element built on it is [a recipe](recipes.md#a-web-component).
+A custom element built on it is [a recipe](recipe-web-component.md).
 
 ## Content Security Policy
 

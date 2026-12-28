@@ -87,7 +87,7 @@ var statClock = time.Now()
 // types worth compressing; images, fonts and media are already compressed
 var compressibleExt = map[string]bool{
 	".js": true, ".mjs": true, ".css": true, ".html": true, ".htm": true, ".svg": true,
-	".json": true, ".map": true, ".txt": true, ".xml": true, ".webmanifest": true,
+	".json": true, ".map": true, ".txt": true, ".md": true, ".xml": true, ".webmanifest": true,
 }
 
 func isCompressiblePath(p string) bool {
@@ -127,7 +127,7 @@ var assetTypes = map[string]string{
 	".css": "text/css; charset=utf-8", ".html": "text/html; charset=utf-8", ".htm": "text/html; charset=utf-8",
 	".json": "application/json; charset=utf-8", ".map": "application/json; charset=utf-8",
 	".webmanifest": "application/manifest+json", ".xml": "application/xml; charset=utf-8",
-	".txt": "text/plain; charset=utf-8", ".svg": "image/svg+xml", ".png": "image/png",
+	".txt": "text/plain; charset=utf-8", ".md": "text/markdown; charset=utf-8", ".svg": "image/svg+xml", ".png": "image/png",
 	".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp",
 	".avif": "image/avif", ".ico": "image/x-icon", ".wasm": "application/wasm",
 	".woff": "font/woff", ".woff2": "font/woff2", ".ttf": "font/ttf", ".otf": "font/otf",

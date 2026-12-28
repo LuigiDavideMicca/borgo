@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { keptAnswer, pureKey } from "./dev-memo";
 
 // An app file read at build in a process of its own: a dev rebuild after an
 // edit must not get the module the first build imported, and a list computed
@@ -18,8 +19,13 @@ let reading = 0;
 const queued: Array<() => void> = [];
 
 export async function readAppModule(dir: string, name: string, pick: string, timeout = 30_000): Promise<{ value: unknown } | null> {
+  if (!existsSync(join(dir, name))) return null;
+  // under borgo dev, a file whose answer cannot have changed is not asked again (dev-memo.ts)
+  return keptAnswer(dir, `${name}\n${pick}`, () => pureKey(dir, name), () => readApart(dir, name, pick, timeout));
+}
+
+async function readApart(dir: string, name: string, pick: string, timeout: number): Promise<{ value: unknown }> {
   const file = join(dir, name);
-  if (!existsSync(file)) return null;
   // between two markers: the file and what it imports print on this stdout too, before and after
   const marker = `borgo-module-${crypto.randomUUID()}`;
   const script =

@@ -170,7 +170,7 @@ A site's `analytics` is one `<script defer>` in the head of every document of th
 
 That is what a visit counter such as Umami or Plausible needs to count each site under its own id, with nothing generated per host and no script that reads `location.hostname` to pick an id. A `src` of the site's own, as above, is allowed by the default policy's `'self'`, and keeps a page a CDN may keep shareable; the counter's endpoint is then proxied there - `/_u/` in Caddy, say. An `https://` address of another host needs that host in `script-src` and `connect-src` of [`BORGO_CSP`](security.md#content-security-policy), and a page that loads it is not shared at a CDN, which would have to trade the nonce of a third-party script for nothing.
 
-The access log names the site of every request in `site`, beside `route` and `country`, so the [visit counting from the log](recipes.md#counting-visits-without-following-anyone) is per site too.
+The access log names the site of every request in `site`, beside `route` and `country`, so the [visit counting from the log](recipe-counting-visits.md) is per site too.
 
 ## The page cache and a CDN
 

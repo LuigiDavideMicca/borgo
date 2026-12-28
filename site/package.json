@@ -3,10 +3,10 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "borgo dev",
-    "build": "borgo build",
+    "dev": "bun scripts/docs-md.ts && borgo dev",
+    "build": "bun scripts/docs-md.ts && borgo build",
     "start": "borgo start",
-    "export": "borgo export",
+    "export": "bun scripts/docs-md.ts && borgo export",
     "typecheck": "go tool borgogen && tsc --noEmit",
     "doctor": "borgo doctor"
   },

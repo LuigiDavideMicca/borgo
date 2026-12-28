@@ -39,7 +39,7 @@ const APP_BOX: Array<{ title: string; say: string; href: string }> = [
 const NEW: Array<{ title: string; say: string; href: string }> = [
   { title: "Pages on more than one core", say: "BORGO_RENDER_PROCESSES=2 runs two render processes behind the one Go front, and each request goes to the less busy one. The page cache and the limits stay shared; variables in your page modules do not.", href: doc("deploy", "more-than-one-core-for-the-pages") },
   { title: "Switched off when idle", say: "borgo deploy init fly and borgo deploy init cloudrun write the platform's configuration, for the image your Dockerfile already builds. An app with cron or jobs keeps one instance on.", href: doc("deploy", "switched-off-when-idle-fly-cloud-run") },
-  { title: "Every module of a folder", say: "import.meta.glob imports them all in one line, on the server and in the browser.", href: doc("recipes", "every-module-of-a-folder") },
+  { title: "Every module of a folder", say: "import.meta.glob imports them all in one line, on the server and in the browser.", href: doc("recipe-import-glob") },
   { title: "Pictures without sharp", say: "In an app without sharp, Bun now makes each picture in several sizes, in WebP and its own format. With sharp nothing changes, and you still get AVIF.", href: doc("images", "the-encoder") },
 ];
 

@@ -312,7 +312,7 @@ test("a go syntax error mid-edit keeps the previous api serving, a fix recovers"
   await expect.poll(pong, { timeout: 90_000 }).toBe("v1");
 });
 
-test("layout edits fall back to a full reload", async ({ page }) => {
+test("a layout edit is on screen without a page load", async ({ page }) => {
   await page.goto(base + "/");
   await page.waitForFunction(() => (window as any).__borgoDevConnected, undefined, { timeout: 30_000 });
   await page.evaluate(() => ((window as any).__stayed = true));
@@ -326,14 +326,6 @@ test("layout edits fall back to a full reload", async ({ page }) => {
   );
 
   await expect(page.locator("footer")).toContainText("framework — edited", { timeout: 20_000 });
-  // the reload that carried the new footer may still be settling (or a
-  // deduped second reload lands late); evaluating mid-navigation destroys
-  // the execution context, so poll instead of asserting once
-  await expect
-    .poll(
-      () => page.evaluate(() => (window as any).__stayed).catch(() => "navigating"),
-      { timeout: 15_000 },
-    )
-    .toBeUndefined();
+  expect(await page.evaluate(() => (window as any).__stayed)).toBe(true);
   writeFileSync(layoutFile, originals.get(layoutFile)!);
 });

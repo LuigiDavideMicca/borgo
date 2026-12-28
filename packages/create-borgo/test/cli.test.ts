@@ -1620,6 +1620,10 @@ describe("the export script every template advertises", () => {
   // the command itself, exit code read: a page export refuses (a csrf token, a
   // nonce) is invisible to the partition above and still exits 1. Skipped
   // where there is no go, the way the golden borgogen test is; ci has one.
+  // go mod tidy, a go build and a bundle, in that order and mostly the first: 6 to 10
+  // seconds with the modules on disk, more than 80 with a cache that is cold or
+  // a machine at other work. The limit is for a hang, not for that
+  const EXPORT_LIMIT = 600_000;
   for (const template of ["minimal", "base", "full"] as const) {
     test.skipIf(!hasGo)(`${template}'s \`bun run export\` exits 0 and publishes a site`, () => {
       expect(run([template, "--template", template, NG]).code).toBe(0);
@@ -1632,7 +1636,7 @@ describe("the export script every template advertises", () => {
       const site = join(cwd, template, "dist", "site");
       const pages = [...new Bun.Glob("**/*.html").scanSync({ cwd: site })];
       expect(`${template}: ${pages.length > 0}`).toBe(`${template}: true`);
-    }, 180_000);
+    }, EXPORT_LIMIT);
   }
 
   // base's home is the page a static host serves first, so it is the one page
@@ -1648,7 +1652,7 @@ describe("the export script every template advertises", () => {
     expect(existsSync(home)).toBe(true);
     expect(readFileSync(home, "utf8")).not.toContain("__borgo_csrf");
     expect(out).toMatch(/\/hello\/:name\s+skipped/);
-  }, 180_000);
+  }, EXPORT_LIMIT);
 
   // minimal has one page and that page has a loader, so it can only be
   // exportable by opting in - there is no second page to carry the export

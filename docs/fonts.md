@@ -349,7 +349,7 @@ A font is software with a licence, and the ones Google Fonts serves are almost a
 - **Any address.** [`borgo font add --url`](#a-font-from-an-address) downloads one file from an `https` address and pins its bytes.
 - **google-webfonts-helper.** A site that packs the `.woff2` files of a Google font in the weights and subsets you pick, with the CSS for them.
 
-Once, at development time, by you: nothing in borgo fetches a font but `borgo font add`, when you run it - from Fontsource, or from the address you give it. [Recipes](recipes.md#fonts-from-google-fonts-served-by-the-app) has the whole move from `next/font/google`.
+Once, at development time, by you: nothing in borgo fetches a font but `borgo font add`, when you run it - from Fontsource, or from the address you give it. [Recipes](recipe-google-fonts.md) has the whole move from `next/font/google`.
 
 ## What a path may name
 

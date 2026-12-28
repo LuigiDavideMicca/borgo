@@ -51,7 +51,8 @@ afterAll(async () => {
     proc.kill();
     await proc.exited;
   }
-  for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
+  // windows lets go of the folder of an ended process a moment after the process
+  for (const dir of dirs) rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 });
 
 function session(dir: string, ports: [string, string, string]) {

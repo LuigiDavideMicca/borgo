@@ -134,6 +134,7 @@ export const ERRORS: Record<string, ErrorEntry> = {
   BORGO_E6024: { where: "doctor", meaning: "A package of packages.ts is built for a range of borgo this one is outside of." },
   BORGO_E6025: { where: "doctor", meaning: "Packages write types under .borgo/packages/ and tsconfig.json does not include them." },
   BORGO_E6026: { where: "doctor", meaning: "The page renderer was asked for and would step aside: a react it was not compared on, or no parser for this platform." },
+  BORGO_E6027: { where: "doctor", meaning: "tsconfig.json does not include the types borgo writes under .borgo/." },
   // 7xxx: a //borgo:route directive borgogen cannot read
   BORGO_E7001: { where: "codegen", meaning: "A //borgo:route directive writes one attribute twice." },
   BORGO_E7002: { where: "codegen", meaning: "An attribute of a //borgo:route directive is not written the way it is read." },

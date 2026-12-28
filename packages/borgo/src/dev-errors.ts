@@ -19,7 +19,7 @@
 // What a browser reports is data from the browser: no path it names is ever
 // opened. A place in the source is shown for a frame that is one of this
 // session's own built files, read back through the map the build made.
-import { timingSafeEqual } from "node:crypto";
+import { createHmac, timingSafeEqual } from "node:crypto";
 import { readFileSync, realpathSync, statSync } from "node:fs";
 import { extname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -61,9 +61,14 @@ export type DevError = {
   docs: string;
 };
 
-// one per process: a page of this session reads it from its own origin, a
-// page of another origin cannot
-export const devToken: string = crypto.randomUUID().replaceAll("-", "");
+// a page of this session reads it from its own origin, a page of another
+// origin cannot. Of the session and not of the process: an edit starts a new
+// render service under a page that stays, with the token it was given. Made
+// from the secret one way, so a page that has it cannot read the errors a
+// tool reads with the secret
+export const devToken: string = process.env.BORGO_DEV_SECRET
+  ? createHmac("sha256", process.env.BORGO_DEV_SECRET).update("borgo dev: token of a page").digest("hex")
+  : crypto.randomUUID().replaceAll("-", "");
 
 let nextId = 1;
 // one ring for each: what a browser sends, however much of it, pushes out
@@ -626,6 +631,13 @@ export function devCaller(req: Request, behindFront: boolean): boolean {
   if (behindFront && req.headers.get(DEV_CALLER_HEADER) !== "1") return false;
   return loopbackCaller(req, !behindFront);
 }
+
+// how much of an error whoever asked is shown: all of it, what failed, or for
+// a name that is not the app's - a page of another site, pointed at this
+// machine - that something did
+export type DevAudience = boolean | "stranger";
+export const devAudience = (req: Request, behindFront: boolean): DevAudience =>
+  devCaller(req, behindFront) || (behindFront && req.headers.get(DEV_CALLER_HEADER) === "0" ? "stranger" : false);
 
 export type DevToolOptions = {
   root?: string;

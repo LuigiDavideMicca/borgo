@@ -43,12 +43,12 @@ func TestDevToolCaller(t *testing.T) {
 }
 
 func TestDevToolPaths(t *testing.T) {
-	for _, p := range []string{"/__borgo/dev/errors.json", "/__borgo/dev/error", "/__borgo/dev/open", "/__borgo/dev/panels.js", "/__borgo/dev/panels.json", "/__borgo/dev/panels/stats-views.js"} {
+	for _, p := range []string{"/__borgo/dev/errors.json", "/__borgo/dev/error", "/__borgo/dev/open", "/__borgo/dev/panels.js", "/__borgo/dev/panels.json", "/__borgo/dev/panels/stats-views.js", "/__borgo/dev/inspect.json"} {
 		if !devToolPath(p) {
 			t.Errorf("%s is one", p)
 		}
 	}
-	for _, p := range []string{"/__borgo/dev", "/__borgo/dev/css", "/__borgo/dev/js", "/__borgo/routes", "/__borgo/dev/open/x", "/__borgo/dev/panels", "/__borgo/dev/panels/", "/__borgo/dev/panels/a/b.js"} {
+	for _, p := range []string{"/__borgo/dev", "/__borgo/dev/css", "/__borgo/dev/js", "/__borgo/routes", "/__borgo/dev/open/x", "/__borgo/dev/inspect", "/__borgo/dev/inspect.json/x", "/__borgo/dev/panels", "/__borgo/dev/panels/", "/__borgo/dev/panels/a/b.js"} {
 		if devToolPath(p) {
 			t.Errorf("%s is not one", p)
 		}
@@ -178,7 +178,11 @@ func TestFrontStatesTheDevCallerItself(t *testing.T) {
 	for _, headers := range strangers {
 		// and each of them writes the header itself, as an attacker would
 		headers[devCallerHeader] = "1"
-		if code, got := ask(dev.URL, "/tasks", headers); got != "" {
+		want := ""
+		if headers["Host"] != "" {
+			want = "0"
+		}
+		if code, got := ask(dev.URL, "/tasks", headers); got != want {
 			t.Errorf("%v: %d, the render service was told %q", headers, code, got)
 		}
 	}

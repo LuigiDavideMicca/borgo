@@ -29,7 +29,7 @@ if (import.meta.main) {
     // a broken build keeps the port: serve the error, the next rebuild reloads
     console.error(error);
     const { overlayHtml, overlayPanel } = await import("./overlay");
-    const { devCaller, devTools, recordError } = await import("./dev-errors");
+    const { devAudience, devTools, recordError } = await import("./dev-errors");
     const { internalKeyRejects } = await import("./util");
     // kept once, for /__borgo/dev/errors.json: an agent reads a failed build there
     recordError(error, { kind: "build" });
@@ -57,9 +57,16 @@ if (import.meta.main) {
           }
           // every browser waits on the go front's channel: the poke below,
           // and the next boot that builds, tell it, and the overlay reloads
-          return new Response(overlayHtml(error, { kind: "build", route: `${req.method} ${url.pathname}${url.search}` }, undefined, "", devCaller(req, switches.render)), {
+          // under a policy of its own: the go front's takes no inline script,
+          // and the page would neither copy its text nor see the next build
+          const nonce = crypto.randomUUID().replaceAll("-", "");
+          return new Response(overlayHtml(error, { kind: "build", route: `${req.method} ${url.pathname}${url.search}`, nonce }, undefined, "", devAudience(req, switches.render)), {
             status: 500,
-            headers: { "Content-Type": "text/html; charset=utf-8", "x-borgo-fallback": "1" },
+            headers: {
+              "Content-Type": "text/html; charset=utf-8",
+              "Content-Security-Policy": `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
+              "x-borgo-fallback": "1",
+            },
           });
         },
       });
