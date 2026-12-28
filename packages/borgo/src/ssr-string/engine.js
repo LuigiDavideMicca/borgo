@@ -5,6 +5,7 @@
 // test/ssr-string compares it with react-dom/server byte for byte; a react version that is not listed in
 // PINNED_REACT (pinned.js) leaves it off (index.ts).
 import { bare, drawingOf, drawnAs, kept } from "./drawing.js";
+import { attributesOf, bracketsIn, keyOf, LIMITS, neverInAnAnswer, textOf, unescaped } from "./navigation-lines.js";
 import { PINNED_REACT, pinReason } from "./pinned.js";
 import { StaticHtml, Template } from "./static-runtime.js";
 // React writes a host element's OWN props and a style object's own names (hasOwnProperty in every loop of
@@ -375,6 +376,17 @@ let pendingThenState = null;
 // the node a retried task is taken up from: the only one that may be given pendingThenState (renderFunction)
 let pendingThenNode = null;
 let rendering = false;
+// THE OTHER SINK. A page is walked for its HTML or, for a navigation by data (docs/design/navigation-format.md), for the
+// lines of an answer: `wire` is then the answer (createRequest), and null everywhere else. It is one walk - components,
+// hooks, contexts, Suspense, what waits and is taken up again, errors, keys, attributes and URLs - and it parts where
+// something is WRITTEN: a leaf and a host element (wireLeaf), a list (wireList), a template's holes (wireOps), a client
+// component and its server children (wireComponent), and the flush (wireFlush). Everywhere a call of renderNode or
+// renderDestructive writes exactly one node of the answer, `null` where nothing is drawn, as JSON, to the same `out`
+let wire = null;
+let level = 0; // the brackets open around what is being written, in its line
+let keyed = null; // the element whose key is written already
+let taking = false; // renderNode is asked by wireHost what an element holds, and draws nothing
+let taken = null, takenFmt = null;
 let suspendedThenable = null;
 const SUSPENSE_EX = Error("ssr-string suspense exception (implementation detail of use())");
 
@@ -396,7 +408,9 @@ function newSeg(last, embedded) {
 // CTX_DEPTH counts, on the context object and under a symbol nobody else has, the providers of this walk that are
 // open for it.
 const CTX_DEPTH = Symbol("borgo.ssr.providers");
-const readCtx = (c) => (c[CTX_DEPTH] > 0 ? c._currentValue : c._currentValue2);
+// (a server component among the server children of a client component that was not rendered: what it reads may be that
+// component's to give, so the client components are rendered after all - wireComponent)
+const readCtx = (c) => (wire !== null && inSlot && !wire.rendered && !waiting && !wire.own.has(c) ? wireAgain() : c[CTX_DEPTH] > 0 ? c._currentValue : c._currentValue2);
 function switchTo(target) {
   while (ctxTop !== target) {
     const c = ctxTop.context;
@@ -680,6 +694,10 @@ const HintDispatcher = { f: null, r: null, D: hint, C: hint, L: preloadHint, m: 
 function renderNode(node) {
   // the suspension point: host elements and text cannot suspend themselves
   // (their children have their own renderNode), so they skip the try
+  if (wire !== null) {
+    if (taking) { taking = false; taken = node; takenFmt = fmt; return; }
+    if (wireLeaf(node)) return;
+  }
   const t = typeof node;
   if (t === "string") {
     if (node !== "") {
@@ -703,7 +721,7 @@ function renderNode(node) {
     else renderClient(node.props);
     return;
   }
-  const pFmt = fmt, pCtx = ctxTop, pId = treeId, pOv = treeOverflow, pOut = out, pLen = seg.chunks.length, pNotes = seg.notes.length, pLast = lastText;
+  const pFmt = fmt, pCtx = ctxTop, pId = treeId, pOv = treeOverflow, pOut = out, pLen = seg.chunks.length, pNotes = seg.notes.length, pLast = lastText, pLevel = level;
   try {
     renderDestructive(node);
     return;
@@ -722,6 +740,7 @@ function renderNode(node) {
     seg.chunks.length = pLen;
     seg.notes.length = pNotes;
     lastText = pLast;
+    if (wire !== null) level = pLevel;
     if (thrown !== null && typeof thrown === "object" && typeof thrown.then === "function" && !(thrown instanceof Unsupported)) {
       spawn(thrown, ts);
       fmt = pFmt; treeId = pId; treeOverflow = pOv;
@@ -740,7 +759,7 @@ function spawn(thenable, ts) {
   out = "";
   lastText = false;
   // (nest: the elements open around it now, for a development server's layers.nest - see renderHost)
-  const task = { node: curNode, seg: child, boundary: curBoundary, fmt, ctx: ctxTop, treeId, treeOverflow, ts, req, layer, idScope, inSlot, waiting, deep, holdId, holdOv, nest: req.nest === null ? null : req.nest.open() };
+  const task = { node: curNode, seg: child, boundary: curBoundary, fmt, ctx: ctxTop, treeId, treeOverflow, ts, req, layer, idScope, inSlot, waiting, deep, holdId, holdOv, nest: req.nest === null ? null : req.nest.open(), wire, level };
   if (curBoundary !== null) curBoundary.pending++;
   else req.pendingRoot++;
   req.pendingAll++;
@@ -750,6 +769,7 @@ function spawn(thenable, ts) {
 }
 
 function renderDestructive(node) {
+  if (wire !== null && wireLeaf(node)) return;
   if (node == null) return;
   switch (typeof node) {
     case "string":
@@ -796,6 +816,7 @@ function renderDestructive(node) {
       const list = [];
       for (let step = it.next(); !step.done; step = it.next()) list.push(step.value);
       if (list.length > 0) renderArray(list);
+      else if (wire !== null) wirePut("null");
       return;
     }
   }
@@ -828,6 +849,7 @@ function renderDestructive(node) {
 }
 
 function renderArray(children) {
+  if (wire !== null) return wireList(children);
   const pId = treeId, pOv = treeOverflow, n = children.length;
   for (let i = 0; i < n; i++) {
     setTree(pId, pOv, n, i);
@@ -942,7 +964,7 @@ const tStack = []; // format/tree saves of open template elements; a throw unwin
 let tTop = 0;
 function runTemplate(ops, h) {
   const base = tTop;
-  try { runOps(ops, h); } finally { tTop = base; }
+  try { if (wire === null) runOps(ops, h); else wireOps(ops, h); } finally { tTop = base; }
 }
 function runOps(ops, h) {
   for (let i = 0; i < ops.length; ) {
@@ -1277,6 +1299,7 @@ let allOf = null;
 // parser that ends the element early would end the slot with it, and every slot after it would be another's
 // (security review, note 53, F-1; boundary-runtime.js, scan)
 function renderSlot(sl) {
+  if (req.wire !== null) return wireDrawn(sl);
   // server content inside a client component: back to the server layer; context provided by client ancestors stays
   // (r: it was drawn once, which a component that looks into it is told by - boundaries.ts. Whether it is in the
   // finished document is another question, and the notes of its segment answer it: renderWaits)
@@ -1372,7 +1395,7 @@ let waiting = false;
 // how many client components stand around what is rendered now, and how many did where its task began
 let deep = 0, base = 0;
 // the place in the page a part rendered later is rendered in
-const here = (f) => ({ fmt: f, ctx: ctxTop, treeId, treeOverflow, layer, idScope, inSlot, deep, holdId, holdOv, nest: req.nest === null ? null : [...req.nest.open(), "template"] });
+const here = (f) => ({ fmt: f, ctx: ctxTop, treeId, treeOverflow, layer, idScope, inSlot, deep, holdId, holdOv, wire: null, level: 1, nest: req.nest === null ? null : [...req.nest.open(), "template"] });
 function renderWait(r, says, node, at, inSlot, d, deep = at.deep) {
   // WHAT THEY ARE ELEMENTS OF (drawing.js): what their names say; where only components stand there, what those
   // drew; or else what the described elements around them are (`d`), or the place
@@ -1402,6 +1425,7 @@ function read(s, drawn, held) {
 }
 // (called when nothing is pending; what it renders may be, and it is called again then)
 function renderWaits(r) {
+  if (r.wire !== null) return wireWaits(r);
   if (r.bound === null) return;
   if (r.waits.length === 0 && r.unread.length === 0) r.unread.push({ seg: r.root, wait: null });
   while (r.unread.length > 0 && r.pendingAll === 0 && r.fatal === null) {
@@ -1444,6 +1468,7 @@ function flushWaits(r) {
 }
 const EMPTY_PROPS = {};
 function renderComponent(node, type, props) {
+  if (wire !== null && wireComponent(node, type, props)) return;
   if (inSlot && req.guard !== null && req.guard(type)) {
     if (!waiting) renderNode(props.children);
     return;
@@ -1485,6 +1510,12 @@ function renderComponent(node, type, props) {
   }
   if (typeof type === "function") {
     const mark = markOf(type);
+    if (wire !== null && mark !== 0 && mark !== 3) {
+      // (compiled JSX no template is known of: the JSX it was made from, which is what the function draws)
+      if (mark > 2 || type === RawHtml) unsupported("raw");
+      renderFunction(node, type, props, undefined);
+      return;
+    }
     if (mark === 1) {
       out += props.html;
       lastText = false;
@@ -1526,7 +1557,8 @@ function renderComponent(node, type, props) {
       renderSuspense(props);
       return;
     case REACT_ACTIVITY_TYPE:
-      if (props.mode !== "hidden") {
+      if (wire !== null) renderNode(props.mode !== "hidden" ? props.children : null);
+      else if (props.mode !== "hidden") {
         out += "<!--&-->";
         lastText = false;
         renderNode(props.children);
@@ -1619,7 +1651,7 @@ function logError(error) {
   return d != null && typeof d === "string" ? d : undefined;
 }
 function renderSuspense(props) {
-  const pSeg = seg, pFmt = fmt, pCtx = ctxTop, pId = treeId, pOv = treeOverflow, pBoundary = curBoundary, pHold = holdId, pHoldOv = holdOv;
+  const pSeg = seg, pFmt = fmt, pCtx = ctxTop, pId = treeId, pOv = treeOverflow, pBoundary = curBoundary, pHold = holdId, pHoldOv = holdOv, pLevel = level;
   // A Suspense a server component wrote, on a page whose boundaries are one tree in the browser (layers.place):
   // it is in that tree too when a boundary stands in it, so that a client component under it that waits later
   // shows this fallback and hides this content, as React does - and when it stands among nodes React is told of
@@ -1628,7 +1660,8 @@ function renderSuspense(props) {
   // is a slot of that tree (sk). What says so in the document is written when the Suspense is, once it is known
   // whether a boundary stands in it (flushBoundary): any other is written as it always was
   const rn = layer === 1 && req.place !== null && !req.nav ? req.place() : 0;
-  const b = { b: true, status: B_PENDING, pending: 0, content: null, fallback: null, id: -1, digest: undefined, mode: pFmt.mode, flushed: false, blocking: false, req: null, nav: req.nav, up: pBoundary, bn: false, rn, sk: 0, rt: req.tk, mk: false, within: inSlot, waits: props.fallback, at: null };
+  const b = { b: true, status: B_PENDING, pending: 0, content: null, fallback: null, id: -1, digest: undefined, mode: pFmt.mode, flushed: false, blocking: false, req: null, nav: req.nav, up: pBoundary, bn: false, rn, sk: 0, rt: req.tk, mk: false, within: inSlot, waits: props.fallback, at: null, among: (pFmt.scope & 4) !== 0 };
+  if (wire !== null) wireOpen(1);
   if (rn !== 0) b.at = here(scoped(pFmt, pFmt.scope | 12));
   const content = newSeg(false, false);
   pSeg.chunks.push(out, b);
@@ -1652,6 +1685,7 @@ function renderSuspense(props) {
     seg = pSeg; curBoundary = pBoundary; fmt = pFmt; treeId = pId; treeOverflow = pOv; holdId = pHold; holdOv = pHoldOv;
     switchTo(pCtx);
     thenState = null; pendingThenState = null; rendering = false;
+    if (wire !== null) level = pLevel + 1;
     if (x instanceof Unsupported) throw x;
     if (isOverflow(x)) unsupported(TOO_DEEP); // the first walk: the page can still be handed back
     b.status = B_ERRORED;
@@ -1666,12 +1700,14 @@ function renderSuspense(props) {
   if (!errored && b.pending === 0) {
     // (the fallback of one that holds a boundary is sent all the same, for the browser to show later: renderWaits)
     b.status = B_COMPLETED;
+    if (wire !== null) level = pLevel;
     return;
   }
   // a pending boundary outside every host element could still render the
   // document preamble: Fizz holds the shell until it settles, so do we
   // (a navigation fragment waits for everything and carries no boundary markers: the browser creates, it does not hydrate)
-  if (!errored && (pFmt.mode < 2 || req.nav)) {
+  // (and in an answer what stands in for one thing does not wait for another: section 3)
+  if (!errored && (pFmt.mode < 2 || req.nav || (wire !== null && b.among))) {
     b.blocking = true;
     req.blockers++;
   }
@@ -1681,6 +1717,7 @@ function renderSuspense(props) {
   renderNode(props.fallback);
   fb.chunks.push(out);
   b.fallback = fb;
+  if (wire !== null) level = pLevel;
   seg = pSeg; fmt = pFmt;
   out = "";
   lastText = false;
@@ -2228,6 +2265,525 @@ function renderSpecial(info, type, props) {
   lastText = false;
 }
 
+// ---------------------------------------------------------------- the lines of a navigation by data (`wire`, above)
+// (section numbers are those of docs/design/navigation-format.md)
+// options.wire: { token, build, route, header, find, file, bound, guard, segment, own, rendered, facts }
+//   find(html | ops)   the template a compiled element is an instance of (navigation-writer.ts), or undefined
+//   file               the ids in the file of the route: any other template travels, before the line that draws it
+//   bound              boundaries.ts, navigationLayers: what crosses to a client component, or null for any other
+//   guard, segment     <OnlyIfDrawn>; the component that says where a layout or the page begins
+//   own                the contexts of borgo's own, which no component of an app provides
+//   needed()           told that they must be
+//   rendered           the client components are rendered here too: see wireComponent
+//   facts              told of what the caller must know: { csrf }
+function wireAnswer(o) {
+  return { ...o, stop: noop, again: false, nodes: 0, waits: 0, lines: 0, sent: new Set(), failed: [] };
+}
+// (kept too: a component may catch what a hook throws)
+function wireAgain() {
+  wire.again = true;
+  wire.needed();
+  unsupported("rendered");
+}
+function wireRetire(w) {
+  w.sent.clear();
+  w.failed.length = 0;
+}
+// (a parser drops a NUL from a text, and puts U+FFFD for it in a drawing, a formula, a <textarea>)
+const nulIn = (mode) => (mode === 4 || mode === 5 ? "\uFFFD" : "");
+function wirePut(text) {
+  if (++wire.nodes > LIMITS.nodes) unsupported("limit");
+  out += text;
+}
+// (counted on the way down, and so before anything goes deeper: section 3)
+function wireOpen(n) {
+  if ((level += n) > LIMITS.depth) unsupported("limit");
+}
+// What is written at once and holds no component of its own to call. False: an element the walk goes into, or what
+// only the walk can say
+function wireLeaf(node) {
+  switch (typeof node) {
+    case "string": wirePut(node === "" ? "null" : textOf(node, nulIn(fmt.mode))); return true;
+    case "number": wirePut(Number.isSafeInteger(node) ? "" + (node + 0) : '"' + node + '"'); return true;
+    case "bigint": wirePut('"' + node + '"'); return true;
+    case "object": break;
+    default: wirePut("null"); return true;
+  }
+  if (node === null) { wirePut("null"); return true; }
+  if (node.$$typeof !== REACT_ELEMENT_TYPE) return false;
+  const type = node.type;
+  // a key outside a list: an element under another key is another one (a client component says its own)
+  if (node.key != null && node !== keyed && !(layer === 1 && wire.bound.has(type))) {
+    wireOpen(2);
+    wirePut('["k",[' + keyOf(node.key) + ",");
+    keyed = node;
+    renderNode(node);
+    out += "]]";
+    level -= 2;
+    return true;
+  }
+  if (typeof type === "string") { wireHost(type, node.props); return true; }
+  if (type === StaticHtml || type === Template) {
+    const props = node.props, found = wire.find(type === StaticHtml ? props.html : props.t);
+    if (found === undefined) return false;
+    seg.notes.push(found);
+    wireOpen(1);
+    wirePut(found.open);
+    if (type === Template) runTemplate(props.t, props.h);
+    out += "]";
+    level--;
+    return true;
+  }
+  return false;
+}
+// the values of a template, in the order of its holes: the places are the operations' (runOps), so that useId and what
+// an element is among are the document's
+function wireOps(ops, h) {
+  for (let i = 0; i < ops.length; ) {
+    switch (ops[i]) {
+      case 3: {
+        const b = treeId, o = treeOverflow, ci = ops[i + 2];
+        if (ci >= 0) setTree(b, o, ops[i + 3], ci);
+        out += ",";
+        renderNode(h[ops[i + 1]]);
+        treeId = b; treeOverflow = o;
+        i += 4;
+        break;
+      }
+      case 4: case 7: {
+        const v = h[ops[i + 2]];
+        out += "," + (v == null ? "null" : ops[i] === 7 && v === "" ? '""' : wireValue(attr(ops[i + 1], v)));
+        i += 3;
+        break;
+      }
+      case 5: {
+        tStack[tTop] = fmt; tStack[tTop + 1] = treeId; tStack[tTop + 2] = treeOverflow; tTop += 3;
+        const f = ops[i + 1], ci = ops[i + 2];
+        if (ci >= 0) setTree(treeId, treeOverflow, ops[i + 3], ci);
+        const pFmt = fmt;
+        fmt = f === F_NONE && pFmt.mode === 2 && (pFmt.scope & 24) === 0 ? pFmt : childFmt(pFmt, f, EMPTY_PROPS);
+        i += 4;
+        break;
+      }
+      case 6: tTop -= 3; fmt = tStack[tTop]; treeId = tStack[tTop + 1]; treeOverflow = tStack[tTop + 2]; tStack[tTop] = null; i += 1; break;
+      default: i += 2; // a literal: the template has it
+    }
+  }
+}
+// ' name="value"' as the document's own rules wrote it (attr), or "": the value
+const wireValue = (s) => (s === "" ? "null" : textOf(unescaped(s.slice(s.indexOf('="') + 2, -1)), "\uFFFD"));
+
+// An element the build has no template for. Its tag is written by the document's own functions (renderHost) - every rule
+// of an <input>, a <select>, an attribute or an address is there, once - and read back: `taking`, renderNode hands over
+// what the element holds in place of drawing it
+function wireHost(type, props) {
+  if (neverInAnAnswer(type, fmt.mode === 4)) unsupported("element");
+  const pOut = out, pFmt = fmt;
+  out = ""; taking = true; taken = null;
+  let s;
+  try { renderHost(type, props); s = out; } finally { taking = false; out = pOut; fmt = pFmt; }
+  lastText = false;
+  const holds = taken, holdsFmt = takenFmt;
+  taken = null;
+  // (an attribute's value holds no ">": it is escaped)
+  const end = s.indexOf(">"), empty = s.charCodeAt(end - 1) === 47;
+  const attrs = attributesOf(type, s.slice(1 + type.length, empty ? end - 1 : end), wire.facts, sanitizeURL);
+  if (attrs === null) unsupported("element");
+  wireOpen(2);
+  if (props.dangerouslySetInnerHTML != null) {
+    const html = innerHTMLOf(props.dangerouslySetInnerHTML, null);
+    if (/<\/?script/i.test(html) || type === "option" || type === "title") unsupported("raw");
+    wirePut('["r",' + JSON.stringify(type) + "," + attrs + "," + JSON.stringify(html) + "]");
+    level -= 2;
+    return;
+  }
+  wirePut('["h",' + JSON.stringify(type) + "," + attrs);
+  level--;
+  if (holds !== null && type === "option") {
+    // (a text and nothing else, as a parser leaves it)
+    let text = "";
+    React.Children.forEach(holds, (c) => {
+      if (c === null || c === undefined) return;
+      if (typeof c === "object") unsupported("element");
+      text += c;
+    });
+    if (text !== "") { out += ","; wirePut(textOf(text, "")); }
+  } else if (holds !== null) {
+    fmt = holdsFmt;
+    if (Array.isArray(holds) && holds.length > 0 && !holds.some(hasKey)) {
+      const pId = treeId, pOv = treeOverflow;
+      for (let i = 0; i < holds.length; i++) {
+        setTree(pId, pOv, holds.length, i);
+        out += ",";
+        renderNode(holds[i]);
+      }
+      treeId = pId; treeOverflow = pOv;
+    } else {
+      out += ",";
+      renderNode(holds);
+    }
+    fmt = pFmt;
+  } else if (!empty) {
+    // a text the tag's writer wrote itself. (after <textarea> a parser drops one line end: it was written twice)
+    let text = typeof props.children === "string" && type !== "textarea" ? props.children : unescaped(s.slice(end + 1, s.lastIndexOf("</")));
+    if (type === "textarea" && text[0] === "\n") text = text.slice(1);
+    if (text !== "") { out += ","; wirePut(textOf(text, type === "textarea" ? "\uFFFD" : nulIn(type === "svg" ? 4 : type === "math" ? 5 : type === "foreignObject" ? 2 : fmt.mode))); }
+  }
+  out += "]";
+  level--;
+}
+const hasKey = (c) => c !== null && typeof c === "object" && c.key != null && c.$$typeof === REACT_ELEMENT_TYPE;
+
+// What an array draws: its rows with their keys, as rows of one template where every row is one
+function wireList(children) {
+  const pId = treeId, pOv = treeOverflow, n = children.length;
+  if (n === 0) return wirePut("null");
+  if (!children.some(hasKey)) {
+    wireOpen(1);
+    wirePut('["f"');
+    for (let i = 0; i < n; i++) {
+      setTree(pId, pOv, n, i);
+      out += ",";
+      renderNode(children[i]);
+    }
+    out += "]";
+    level--;
+    treeId = pId; treeOverflow = pOv;
+    return;
+  }
+  const before = out, rows = [], keys = [], seen = new Set(), chunks = seg.chunks;
+  let same = null; // the template of every row so far; "" where there is none
+  wireOpen(3);
+  if (++wire.nodes > LIMITS.nodes) unsupported("limit");
+  for (let i = 0; i < n; i++) {
+    const child = children[i], from = chunks.length;
+    setTree(pId, pOv, n, i);
+    let key = "null";
+    if (hasKey(child)) {
+      key = keyOf(child.key);
+      // (a key that comes twice is the first row's)
+      const own = key.charCodeAt(0) === 34 ? key : '"' + key + '"';
+      if (seen.has(own)) key = "null";
+      else seen.add(own);
+      keyed = child;
+    }
+    keys.push(key);
+    out = "";
+    renderNode(child);
+    if (chunks.length === from) {
+      rows.push(out);
+      const id = out.startsWith('["t","') ? out.slice(6, out.indexOf('"', 6)) : "";
+      same = same === null || same === id ? id : "";
+    } else {
+      // (a part of it waits, or is a Suspense: its pieces are kept, in their order)
+      rows.push([...chunks.splice(from), out]);
+      same = "";
+    }
+  }
+  level -= 3;
+  treeId = pId; treeOverflow = pOv;
+  out = before;
+  if (same) {
+    const head = 7 + same.length;
+    out += '["l","' + same + '"';
+    for (let i = 0; i < n; i++) out += ",[" + keys[i] + rows[i].slice(head);
+  } else {
+    out += '["k"';
+    for (let i = 0; i < n; i++) {
+      out += ",[" + keys[i] + ",";
+      const row = rows[i];
+      if (typeof row === "string") out += row;
+      else for (const piece of row) {
+        if (typeof piece === "string") out += piece;
+        else { chunks.push(out, piece); out = ""; }
+      }
+      out += "]";
+    }
+  }
+  out += "]";
+}
+
+// CLIENT COMPONENTS are not rendered for a navigation: the browser has their code. What crosses to one is what crosses in
+// a document (boundaries.ts), and its server children are drawn here, where it stands. Two things only a render can say:
+// whether a component draws what stands in <OnlyIfDrawn>, which is otherwise not sent; and what a server component
+// among its children reads of a context, which the component may provide. The first time an answer meets either it is
+// given up ("rendered") and made again with `rendered`: then each is rendered beside its node, its markup thrown
+// away, and a server child is drawn when the component draws it, in the contexts around it there (wireDrawn). What it
+// did not draw is drawn at the end, guards left out (wireWaits), and nothing is sent before that is known
+function wireComponent(node, type, props) {
+  if (type === wire.segment) {
+    wireOpen(1);
+    wirePut('["g",' + JSON.stringify(props.name) + "," + JSON.stringify(props.address) + ",");
+    renderNode(props.children);
+    out += "]";
+    level--;
+    return true;
+  }
+  if (inSlot && wire.guard(type)) {
+    if (!wire.rendered && !waiting) wireAgain();
+    renderNode(waiting ? null : props.children);
+    return true;
+  }
+  if (type === SlotOut) unsupported("a server child outside its client component");
+  if (layer !== 1) return false;
+  boundSlots = null;
+  const r = wire.bound.bound(type, props, boundSlot, undefined, undefined, deep + 1);
+  if (r === null) return false;
+  if (deep >= LIMITS.clients) unsupported("limit");
+  const { ref, crossed, inner } = r, slots = boundSlots ?? [];
+  const aside = wire.rendered && !waiting;
+  wireOpen(1);
+  const json = crossed.wire === undefined ? "{}" : JSON.stringify(crossed.wire);
+  // (128 levels at the most: counted only where that could be too many)
+  if (level + 131 > LIMITS.depth && level + bracketsIn(json) > LIMITS.depth) unsupported("limit");
+  wirePut('["c",' + ref + "," + (node.key == null || node === keyed ? "null" : keyOf(node.key)) + "," + json + ",");
+  wireSlots(crossed, crossed.local, slots, inner, aside);
+  out += "]";
+  level--;
+  if (!aside) return true;
+  // the component, rendered for what it draws of its children
+  const draw = newSeg(false, false), into = seg;
+  seg.chunks.push(out, { b: false, chunks: [], notes: [], bound: { draw, slots } });
+  const pLayer = layer, pScope = idScope, pId = treeId, pOv = treeOverflow, pIn = inSlot, pWire = wire, pLevel = level;
+  seg = draw; out = ""; wire = null; layer = 2; idScope = "bR_"; inSlot = false; lastText = false;
+  try {
+    const drawn = React.createElement(type, crossed.local);
+    if (++deep - base >= 20) {
+      curNode = drawn;
+      spawn(Promise.resolve(), null);
+    } else renderNode(drawn);
+    draw.chunks.push(out);
+  } finally {
+    deep--;
+    seg = into; out = ""; wire = pWire; layer = pLayer; idScope = pScope; treeId = pId; treeOverflow = pOv; inSlot = pIn; level = pLevel; lastText = false;
+  }
+  return true;
+}
+// [[number, path, built, node], ...]: section 2.4
+function wireSlots(crossed, local, slots, inner, aside) {
+  wireOpen(2);
+  out += "[";
+  let comma = "";
+  for (const [k, ...path] of crossed.slots) {
+    out += comma + "[" + k + "," + JSON.stringify(path) + ",0,";
+    comma = ",";
+    wireSlot(slots.find((sl) => sl.k === k), aside);
+    out += "]";
+  }
+  for (const [, ...path] of crossed.els) {
+    out += comma + "[" + req.n++ + "," + JSON.stringify(path) + ",1,";
+    comma = ",";
+    wireElements(path.reduce((at, key) => at[key], local), slots, inner, aside);
+    out += "]";
+  }
+  out += "]";
+  level -= 2;
+}
+// what a client component reads of its children: elements by their React props. A value here is the page's and not a
+// component's answer, so nothing is called
+function wireElements(v, slots, inner, aside) {
+  if (typeof v === "boolean") return wirePut("" + v);
+  if (typeof v === "number") return wirePut(Number.isFinite(v) && !Object.is(v, -0) ? "" + v : '"' + (Object.is(v, -0) ? "-0" : v) + '"');
+  if (v === "") return wirePut('""');
+  if (v === null || typeof v !== "object") return wireLeaf(v);
+  if (Array.isArray(v)) {
+    wireOpen(1);
+    wirePut('["a"');
+    for (const one of v) {
+      out += ",";
+      wireElements(one, slots, inner, aside);
+    }
+    out += "]";
+    level--;
+    return;
+  }
+  // (a Set, a Map, what can be gone through once: this format has a list and nothing else)
+  if (v.$$typeof !== REACT_ELEMENT_TYPE) unsupported("element");
+  const key = v.key == null ? "null" : keyOf(v.key);
+  if (v.type === SlotOut) {
+    wireOpen(1);
+    wirePut('["s",' + v.props.s.k + ",");
+    wireSlot(v.props.s, aside);
+    out += key === "null" ? "]" : "," + key + "]";
+    level--;
+    return;
+  }
+  const client = inner.get(v);
+  if (client !== undefined) {
+    wireOpen(1);
+    const json = client.crossed.wire === undefined ? "{}" : JSON.stringify(client.crossed.wire);
+    if (level + bracketsIn(json) > LIMITS.depth) unsupported("limit");
+    wirePut('["c",' + client.ref + "," + key + "," + json + ",");
+    wireSlots(client.crossed, v.props, slots, inner, aside);
+    out += "]";
+    level--;
+    return;
+  }
+  const { children, ...rest } = v.props;
+  if (v.type === REACT_FRAGMENT_TYPE) out += "";
+  else if (typeof v.type !== "string" || neverInAnAnswer(v.type, false)) unsupported("element");
+  const json = JSON.stringify(rest);
+  wireOpen(1);
+  if (level + bracketsIn(json) > LIMITS.depth) unsupported("limit");
+  wirePut('["e",' + (v.type === REACT_FRAGMENT_TYPE ? '""' : JSON.stringify(v.type)) + "," + key + "," + json);
+  if ("children" in v.props) {
+    out += ",";
+    wireElements(children, slots, inner, aside);
+  }
+  out += "]";
+  level--;
+}
+// a server child of a client component, where it stands in the answer. `aside`: it is drawn when the component, rendered
+// after this, draws it
+function wireSlot(sl, aside) {
+  sl.in = Math.max(sl.in, deep + 1);
+  if (aside) {
+    sl.seg = newSeg(false, false);
+    sl.at = here(fmt);
+    sl.level = level;
+    seg.chunks.push(out, sl.seg);
+    out = "";
+    return;
+  }
+  if (sl.g) {
+    if (!waiting) wireAgain();
+    return wirePut("null");
+  }
+  wireInto(sl);
+}
+function wireInto(sl) {
+  const pLayer = layer, pScope = idScope, pId = treeId, pOv = treeOverflow, pIn = inSlot, pDeep = deep;
+  // (its ids are its own number's)
+  layer = 1; idScope = req.idPrefix + "s" + sl.k + "R_"; treeId = 1; treeOverflow = ""; inSlot = 1; deep = sl.in;
+  try {
+    if (deep - base >= 20) {
+      curNode = sl.node;
+      spawn(Promise.resolve(), null);
+    } else renderNode(sl.node);
+  } finally {
+    layer = pLayer; idScope = pScope; treeId = pId; treeOverflow = pOv; inSlot = pIn; deep = pDeep;
+  }
+}
+// (renderSlot) a client component rendered beside its node draws a server child of an answer: into its place there, once
+function wireDrawn(sl) {
+  sl.r = true;
+  seg.notes.push("s" + sl.k);
+  if (sl.by !== undefined && (sl.by === null || sl.by.status !== B_ERRORED)) return;
+  sl.by = curBoundary;
+  sl.seg.chunks.length = sl.seg.notes.length = 0;
+  const into = seg, pOut = out, pWire = wire, pLevel = level;
+  seg = sl.seg; out = ""; wire = req.wire; level = sl.level;
+  try {
+    wireInto(sl);
+    seg.chunks.push(out);
+  } finally {
+    seg = into; out = pOut; wire = pWire; level = pLevel;
+  }
+}
+// (renderWaits) nothing is pending: of what the answer holds, the server children no component drew. A guarded one is
+// nothing; any other is drawn now, and its error is its own
+function wireWaits(r) {
+  if (!r.wire.rendered || r.root === null) return;
+  let again = [];
+  const look = (s) => {
+    if (s.bound !== undefined) {
+      const drawn = new Set();
+      read(s.bound.draw, drawn, []);
+      for (const sl of s.bound.slots) {
+        if (sl.seg === undefined || sl.late) { if (sl.seg !== undefined) look(sl.seg); continue; }
+        if (drawn.has("s" + sl.k)) { look(sl.seg); continue; }
+        sl.late = true;
+        sl.seg.notes.length = 0;
+        if (sl.g) sl.seg.chunks = ["null"];
+        else again.push(sl);
+      }
+      return;
+    }
+    for (const c of s.chunks) if (typeof c !== "string") {
+      if (!c.b) look(c);
+      else look(c.status === B_COMPLETED ? c.content : c.fallback);
+    }
+  };
+  look(r.root);
+  for (const sl of again) {
+    const content = newSeg(false, false), nothing = newSeg(false, false);
+    nothing.chunks.push("null");
+    const b = { b: true, status: B_PENDING, pending: 1, content, fallback: nothing, flushed: false, blocking: false, up: null, bn: false, rn: 0, nav: false, digest: undefined, among: false };
+    sl.seg.chunks = [b];
+    r.pendingAll++;
+    runTask(r, { ...sl.at, node: sl.node, seg: content, boundary: b, ts: null, req: r, layer: 1, idScope: r.idPrefix + "s" + sl.k + "R_", treeId: 1, treeOverflow: "", inSlot: 1, deep: sl.in, waiting: true, wire: r.wire, level: sl.level + 1 });
+  }
+}
+
+// What a segment holds, as text, and the templates it is made of (its notes: what was thrown away with a Suspense that
+// failed left none)
+function wireFlush(r, s, used) {
+  for (const n of s.notes) if (typeof n === "object") used.add(n);
+  let text = "";
+  for (const c of s.chunks) {
+    if (typeof c === "string") text += c;
+    else if (!c.b) text += wireFlush(r, c, used);
+    else if (c.status === B_COMPLETED) text += '["w",0,' + wireFlush(r, c.content, used) + "]";
+    else if (c.among) text += '["w",0,' + wireFlush(r, c.fallback, used) + "]";
+    else {
+      if (++r.wire.waits > LIMITS.waits) unsupported("limit");
+      c.id = r.wire.waits;
+      if (c.status === B_ERRORED) r.wire.failed.push(c);
+      else { c.flushed = true; r.flushedPending++; }
+      text += '["w",' + c.id + "," + wireFlush(r, c.fallback, used) + "]";
+    }
+  }
+  return text;
+}
+function wireLine(r, text) {
+  if (text.length * 3 > LIMITS.line && Buffer.byteLength(text) > LIMITS.line) unsupported("limit");
+  r.wire.lines++;
+  return text + "\n";
+}
+const wireFailed = (r, b) => wireLine(r, '["x","' + r.wire.token + '",' + b.id + "," + JSON.stringify(typeof b.digest === "string" && /^[\w-]{0,64}$/.test(b.digest) ? b.digest : "") + "]");
+// the templates a line needs, the line, and what is known already of the parts it waits for
+function wireLines(r, says, s) {
+  const w = r.wire, used = new Set();
+  if (w.again) unsupported("rendered");
+  const line = '["' + says + '","' + w.token + '",' + wireFlushed(r, s, used) + "]";
+  let text = "";
+  for (const { id, template } of used) {
+    if (w.file.has(id) || w.sent.has(id)) continue;
+    w.sent.add(id);
+    text += wireLine(r, '["d","' + w.token + '","' + id + '",' + template + "]");
+  }
+  text += wireLine(r, line);
+  for (const b of w.failed) text += wireFailed(r, b);
+  w.failed.length = 0;
+  return text;
+}
+const wireFlushed = (r, s, used) => (typeof s === "string" ? s : Array.isArray(s) ? s[0] + "," + wireFlush(r, s[1], used) : wireFlush(r, s, used));
+function wireShell(r) {
+  const w = r.wire;
+  const text = wireLine(r, JSON.stringify(["borgo", 1, w.token, w.build, w.route, w.header])) + wireLines(r, "n", r.root);
+  r.shellSent = true;
+  return text;
+}
+const wireEnd = (r) => '["z","' + r.wire.token + '",' + r.wire.lines + "]\n";
+// what completed or failed since the last lines. An answer that cannot be finished ends with the word that has the
+// document loaded, whatever was sent of it
+function wireLate(r) {
+  let text = "";
+  try {
+    if (r.fatal === null) {
+      for (const b of r.erroredQueue) text += wireFailed(r, b);
+      for (const b of r.completedQueue) text += wireLines(r, "w", [b.id, b.content]);
+      r.erroredQueue.length = r.completedQueue.length = 0;
+      if (r.pendingAll === 0) text += wireEnd(r);
+      return text;
+    }
+  } catch (x) {
+    r.fatal = { error: x };
+  }
+  return '["load","' + r.wire.token + '",' + JSON.stringify(wireWord(r.fatal.error)) + "]\n";
+}
+// what an answer that is given up says (section 6)
+const wireWord = (x) => (x instanceof Unsupported && (x.reason === "element" || x.reason === "raw" || x.reason === "limit") ? x.reason : x instanceof Unsupported && x.reason === TOO_DEEP ? "limit" : "error");
 // ---------------------------------------------------------------- flushing
 function flushSeg(s) {
   const chunks = s.chunks;
@@ -2313,6 +2869,7 @@ function jsString(input) {
   return JSON.stringify(input).replace(/[<\u2028\u2029]/g, (m) => (m === "<" ? "\\u003c" : m === "\u2028" ? "\\u2028" : "\\u2029"));
 }
 function flushLate(r) {
+  if (r.wire !== null) return wireLate(r);
   // one flush of everything that completed since the last one, in Fizz's order
   let body = "";
   for (const b of r.erroredQueue) {
@@ -2340,7 +2897,8 @@ function withState(r, fn) {
   if (als && als.getStore() !== r) return als.run(r, withState, r, fn);
   // enter the renderer: save what the outer world had, install ours
   const prevH = Internals.H, prevD = DOMInternals.d;
-  const sReq = req, sSeg = seg, sOut = out, sLast = lastText, sFmt = fmt, sCtx = ctxTop, sId = treeId, sOv = treeOverflow, sB = curBoundary, sNode = curNode, sLayer = layer, sScope = idScope, sIn = inSlot, sUn = waiting, sDeep = deep, sBase = base, sHold = holdId, sHoldOv = holdOv;
+  const sReq = req, sSeg = seg, sOut = out, sLast = lastText, sFmt = fmt, sCtx = ctxTop, sId = treeId, sOv = treeOverflow, sB = curBoundary, sNode = curNode, sLayer = layer, sScope = idScope, sIn = inSlot, sUn = waiting, sDeep = deep, sBase = base, sHold = holdId, sHoldOv = holdOv, sWire = wire, sLevel = level, sKeyed = keyed, sTaking = taking;
+  if (r.wire !== null || wire !== null) { wire = r.wire; level = 1; keyed = null; taking = false; }
   Internals.H = Dispatcher;
   HintDispatcher.f = prevD.f;
   HintDispatcher.r = prevD.r;
@@ -2353,7 +2911,7 @@ function withState(r, fn) {
     Internals.H = prevH;
     DOMInternals.d = prevD;
     rendering = false; tracked = null; thenState = null; pendingThenState = null;
-    allOf = null; req = sReq; seg = sSeg; out = sOut; lastText = sLast; fmt = sFmt; ctxTop = sCtx; treeId = sId; treeOverflow = sOv; curBoundary = sB; curNode = sNode; layer = sLayer; idScope = sScope; inSlot = sIn; waiting = sUn; deep = sDeep; base = sBase; holdId = sHold; holdOv = sHoldOv;
+    allOf = null; req = sReq; seg = sSeg; out = sOut; lastText = sLast; fmt = sFmt; ctxTop = sCtx; treeId = sId; treeOverflow = sOv; curBoundary = sB; curNode = sNode; layer = sLayer; idScope = sScope; inSlot = sIn; waiting = sUn; deep = sDeep; base = sBase; holdId = sHold; holdOv = sHoldOv; if (r.wire !== null || sWire !== null) { wire = sWire; level = sLevel; keyed = sKeyed; taking = sTaking; }
   }
 }
 
@@ -2398,6 +2956,7 @@ function runTask(r, task) {
   pendingThenState = task.ts;
   pendingThenNode = task.node;
   curNode = task.node;
+  if (r.wire !== null) { wire = task.wire; level = task.level; keyed = task.node; taking = false; }
   if (task.nest) r.nest.resume(task.nest);
   try {
     renderDestructive(task.node);
@@ -2429,7 +2988,7 @@ function runTask(r, task) {
       // threw and what surrounded it - as React does, whose task carries the last node it entered. The node it
       // was first suspended on may be several steps back (a promise that resolved to <A />, an async A that
       // returned a promise of its own): retried from there, A would be called again at every ping, for ever.
-      task.node = curNode; task.fmt = fmt; task.ctx = ctxTop; task.treeId = treeId; task.treeOverflow = treeOverflow; task.layer = layer; task.idScope = idScope; task.inSlot = inSlot; task.waiting = waiting; task.deep = deep; task.holdId = holdId; task.holdOv = holdOv;
+      task.node = curNode; task.fmt = fmt; task.ctx = ctxTop; task.treeId = treeId; task.treeOverflow = treeOverflow; task.layer = layer; task.idScope = idScope; task.inSlot = inSlot; task.waiting = waiting; task.deep = deep; task.holdId = holdId; task.holdOv = holdOv; task.wire = wire; task.level = level;
     }
     switchTo(null);
     if (again) {
@@ -2443,6 +3002,8 @@ function runTask(r, task) {
     if (!r.shellSent && isOverflow(thrown)) thrown = new Unsupported(TOO_DEEP);
     if (thrown instanceof Unsupported) {
       r.unsupported = thrown;
+      // (an answer can still say, at any line, that the document is to be loaded: wireLate)
+      if (r.wire !== null) return void (r.fatal = { error: thrown });
       // what the page's onError is told, with the code docs/errors.md explains it under
       if (r.shellSent) {
         thrown.message = "the page renderer met " + thrown.reason + " after the first bytes were sent: the browser renders that part [BORGO_E4203]";
@@ -2528,11 +3089,12 @@ function createRequest(options) {
     nest: (options && options.layers && options.layers.nest) || null,
     guard: (options && options.layers && options.layers.guard) || null,
     raw: (options && options.layers && options.layers.raw) || null,
+    wire: (options && options.wire && wireAnswer(options.wire)) || null,
     layered: !!(options && options.layers),
     doc: !!(options && options.document),
     cache: null,
     inHead: false,
-    n: 0,
+    n: options && options.wire ? 1 : 0, // (0 is no number of an answer)
   };
   return r;
 }
@@ -2553,6 +3115,7 @@ function markBoundaries(s, r) {
   }
 }
 function flushShell(r) {
+  if (r.wire !== null) return wireShell(r);
   const root = r.root;
   let body;
   if (root.chunks.length === 1) body = root.chunks[0];
@@ -2590,10 +3153,13 @@ function retire(r) {
   r.imgBulk.clear();
   r.completedQueue.length = 0;
   r.erroredQueue.length = 0;
+  if (r.wire !== null) wireRetire(r.wire);
   r.onProgress = noop;
 }
 function renderToHtml(element, options) {
   const r = createRequest(options);
+  // (an answer can be given up before its first line, by who asked for it)
+  if (r.wire !== null) options.wire.cancel = () => { retire(r); r.wire.stop(new Error("the answer was given up")); };
   const root = newSeg(false, false);
   r.root = root;
   try {
@@ -2605,7 +3171,7 @@ function renderToHtml(element, options) {
     ctxTop = null;
     treeId = 1;
     treeOverflow = "";
-    layer = options && options.layers ? 1 : 0;
+    layer = options && (options.layers || options.wire) ? 1 : 0;
     idScope = null;
     inSlot = false; waiting = false; deep = base = 0; allOf = null;
     holdId = 1;
@@ -2619,7 +3185,7 @@ function renderToHtml(element, options) {
    if (r.fatal !== null) throw r.fatal.error;
    if (r.pendingAll === 0 && r.blockers === 0) {
      const waits = flushWaits(r);
-     const html = flushShell(r) + waits;
+     const html = flushShell(r) + waits + (r.wire === null ? "" : wireEnd(r));
      retire(r);
      return html;
    }
@@ -2636,6 +3202,7 @@ function renderToHtml(element, options) {
     throw x;
   }
   return new Promise((resolve, reject) => {
+    if (r.wire !== null) r.wire.stop = reject;
     let waiter = null; // resolver of a pending rest.next()
     const queue = [];
     let done = false;
@@ -2690,6 +3257,22 @@ function renderToHtml(element, options) {
           return;
         }
         if (r.pendingRoot > 0 || r.blockers > 0) return;
+        if (r.wire !== null) {
+          // (whether a client component draws what it was given is known when all of it was rendered, not before)
+          if (r.wire.rendered && r.pendingAll > 0) return;
+          let first;
+          try {
+            first = withState(r, () => flushShell(r));
+            if (r.pendingAll === 0 && r.completedQueue.length === 0 && r.erroredQueue.length === 0) first += wireEnd(r);
+          } catch (x) {
+            retire(r);
+            reject(x);
+            return;
+          }
+          if (r.pendingAll === 0 && r.completedQueue.length === 0 && r.erroredQueue.length === 0) { done = true; retire(r); }
+          resolve({ shell: first, rest });
+          return;
+        }
         if (r.pendingAll > 0 && options && options.noClient) {
           if (r.waits.length > 0) return;
           retire(r);
@@ -2700,6 +3283,14 @@ function renderToHtml(element, options) {
         const shell = withState(r, () => flushShell(r)) + waits;
         if (r.pendingAll === 0 && r.completedQueue.length === 0 && r.erroredQueue.length === 0) { done = true; retire(r); }
         resolve({ shell, rest });
+        return;
+      }
+      if (r.wire !== null) {
+        // (a Suspense in another's fallback is waited for with it, whatever completed meanwhile)
+        if (r.fatal === null && r.blockers > 0) return;
+        const text = flushLate(r);
+        if (text) pushChunk(text);
+        if (r.fatal !== null || r.pendingAll === 0) finish();
         return;
       }
       if (r.completedQueue.length > 0 || r.erroredQueue.length > 0) {
@@ -2742,5 +3333,5 @@ function internalsShapeOk() {
 
 // what the renderer keeps between requests, for the tests that hold it bounded
 const sizes = () => ({ propNames: pKey1.size, attrNames: ATTR.size, styleNames: styleNames.size });
-return { PINNED_REACT, Unsupported, escapeHtml, useNativeEscape, compileHelpers, cache, RawHtml, ServerRegion, ClientBound, scoping, renderToHtml, internalsShapeOk, sizes };
+return { PINNED_REACT, Unsupported, escapeHtml, useNativeEscape, compileHelpers, cache, RawHtml, ServerRegion, ClientBound, scoping, renderToHtml, wireWord, internalsShapeOk, sizes };
 }

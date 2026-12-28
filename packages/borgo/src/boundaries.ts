@@ -421,11 +421,12 @@ const hasOwn = Object.prototype.hasOwnProperty;
 
 // The table of a page as the server reads it: a component -> its reference, by identity. No name and no path
 // comes from a request: a reference is found only for a value the page's own modules exported
-export function referenceTable(values: readonly unknown[]): WeakMap<object, BoundaryRef> {
+// `list`: told of each reference as it is given
+export function referenceTable(values: readonly unknown[], list: BoundaryRef[] = []): WeakMap<object, BoundaryRef> {
   const table = new WeakMap<object, BoundaryRef>();
   const holds = (v: unknown): v is object => v !== null && (typeof v === "function" || typeof v === "object");
   values.forEach((value, i) => {
-    if (holds(value) && !table.has(value)) table.set(value, i);
+    if (holds(value) && !table.has(value)) table.set(value, i), list.push(i);
   });
   // then what each holds under a name of its own: <Dialog.Title>, <Tabs.List>. After every export, so that a
   // component exported by itself is found as itself
@@ -435,7 +436,7 @@ export function referenceTable(values: readonly unknown[]): WeakMap<object, Boun
       const desc = Object.getOwnPropertyDescriptor(value, key);
       const inner = desc && "value" in desc ? desc.value : undefined;
       if (!holds(inner) || table.has(inner)) continue;
-      if (typeof inner === "function" || (inner as { $$typeof?: unknown }).$$typeof !== undefined) table.set(inner, [i, key]);
+      if (typeof inner === "function" || (inner as { $$typeof?: unknown }).$$typeof !== undefined) table.set(inner, [i, key]), list.push([i, key]);
     }
   });
   return table;
@@ -810,6 +811,40 @@ export function boundaryLayers(
   };
 }
 
+// What crosses to the client components of a page in an answer of a navigation by data (engine.js, wireComponent): what
+// crosses in a document, by the same walk, but for the server children, which are described to the end (describer,
+// `whole`) - there are no nodes for the browser to make the rest of. Nothing is recorded: each stands in the answer
+// `numbers`: what each reference is called there
+export function navigationLayers(table: WeakMap<object, BoundaryRef>, React: DescriberReact, numbers: ReadonlyMap<string, number>) {
+  const deep = { n: 0 };
+  const inner: Inner = new WeakMap();
+  const whole: Whole = (l, ref, crossed) => void inner.set(l, { ref: numbers.get(String(ref))!, crossed });
+  const describe = describer(table, React, Infinity, false, deep, whole);
+  const drew = new WeakMap<object, WeakMap<object, unknown>>();
+  return {
+    has: (type: unknown): boolean => type !== null && (typeof type === "function" || typeof type === "object") && table.has(type),
+    bound(type: unknown, props: unknown, slot: SlotFn, _inside?: boolean, _reading?: () => boolean, depth = 1): { ref: number; crossed: Crossed; inner: Inner } | null {
+      if (type === OnlyIfDrawn) throw new BoundaryGuardError();
+      if (type === null || (typeof type !== "function" && typeof type !== "object")) return null;
+      const ref = table.get(type);
+      if (ref === undefined) return null;
+      // (a server component among its children that waits: see boundaryLayers, WAITED FOR)
+      const waited = typeof props === "object" && props !== null ? drew.get(props) : undefined;
+      const looking: Looking = { reading: () => true, slot, lazy: false, drew: waited ?? new WeakMap(), again: waited !== undefined };
+      deep.n = depth;
+      try {
+        return { ref: numbers.get(String(ref))!, crossed: crossProps(props, slot, componentName(type), (node, s) => describe(node, s, looking)), inner };
+      } catch (thrown) {
+        if (waited === undefined && typeof props === "object" && props !== null && thrown !== null && typeof thrown === "object" && typeof (thrown as { then?: unknown }).then === "function") drew.set(props, looking.drew!);
+        throw thrown;
+      }
+    },
+  };
+}
+// of an element that stands for a client component among server children: what crossed to it
+export type Inner = WeakMap<object, { ref: number; crossed: Crossed }>;
+type Whole = (element: object, ref: BoundaryRef, crossed: Crossed) => void;
+
 // One boundary of a document, as the page's script carries it: [reference, props?, slots?], shortest first
 export type BoundaryRecord =
   | [BoundaryRef]
@@ -995,7 +1030,9 @@ type Looking = { reading: () => boolean; slot: SlotFn; lazy: boolean; drew?: Wea
 // the server components seen to call a hook, for as long as the process has them (describer, ONCE)
 const HOOKED = new WeakSet<object>();
 
-export function describer(table: WeakMap<object, BoundaryRef>, React: DescriberReact, depth: number, why = false, deep = { n: 0 }): (node: unknown, slot: SlotFn, looking?: Looking) => Described {
+// `whole`: described to the end, for an answer that has no nodes to read the rest from (navigationLayers): no text and no
+// element is a slot for its length or its depth. A Suspense and markup the app wrote are kept, and drawn by the server
+export function describer(table: WeakMap<object, BoundaryRef>, React: DescriberReact, depth: number, why = false, deep = { n: 0 }, whole?: Whole): (node: unknown, slot: SlotFn, looking?: Looking) => Described {
   const h = React.createElement as (type: unknown, props: unknown, ...children: unknown[]) => unknown;
   const internals = (React as unknown as Record<string, { H: unknown } | undefined>)[INTERNALS];
   const text = (v: unknown) => typeof v === "string" || typeof v === "number";
@@ -1379,6 +1416,7 @@ export function describer(table: WeakMap<object, BoundaryRef>, React: DescriberR
         return opaque(v, slot);
       }
       if (crossed.dropped) return opaque(v, slot);
+      if (whole && rest.dangerouslySetInnerHTML != null) return opaque(v, slot);
       // (children that are undefined are there, for a component that asks: [5])
       if (children === undefined) return { w: "children" in o.props ? [type, key, crossed.wire ?? 0, [5]] : crossed.wire ? [type, key, crossed.wire] : key !== 0 ? [type, key] : [type], l: v };
       // (dangerouslySetInnerHTML beside children is React's error to say, where it renders the element)
@@ -1387,7 +1425,7 @@ export function describer(table: WeakMap<object, BoundaryRef>, React: DescriberR
       // the text stands in the markup and not a second time in the script, S4-2. Not where the node is not what
       // was written: a textarea, a pre, a title)
       const texts = onlyText(children);
-      if (texts ? NOT_AS_WRITTEN.test(type) || NEVER_OF_NODES.test(type) || !longer(children, ONCE) : d + 1 < depth) {
+      if (whole || texts ? NOT_AS_WRITTEN.test(type) || NEVER_OF_NODES.test(type) || !longer(children, ONCE) : d + 1 < depth) {
         const was = around;
         around = inside(type, was);
         let c: Described;
@@ -1470,6 +1508,7 @@ export function describer(table: WeakMap<object, BoundaryRef>, React: DescriberR
       const c = describe(o.props.children, slot, d, calls, looking, under);
       return { w: [1, key, o.props.children === undefined ? [5] : c.w], l: c.l === o.props.children ? v : h(type, key === 0 ? null : keyed, c.l) };
     }
+    if (type === SUSPENSE && whole) return opaque(v, slot);
     if (type === SUSPENSE) {
       // (under: what a Suspense of the server's holds, and its fallback, wait for nothing here)
       const f = describe(o.props.fallback, slot, d, calls, looking, true);
@@ -1495,7 +1534,9 @@ export function describer(table: WeakMap<object, BoundaryRef>, React: DescriberR
           if (!inner.wire) w.pop();
         }
       }
-      return { w, l: h(type, { ...inner.local, ...keyed }) };
+      const l = h(type, { ...inner.local, ...keyed });
+      whole?.(l as object, table.get(type as object)!, inner);
+      return { w, l };
     }
     // <Kept>, among the children at any level: what it holds is kept, and nothing of it is called or written here
     if (type === Kept) return opaque(v, slot, o.props.children, "k");
