@@ -56,8 +56,17 @@ test.afterAll(async () => {
     else server.kill("SIGINT");
     if (server.exitCode === null) await new Promise<void>((resolve) => (setTimeout(resolve, 15_000), server!.once("exit", () => resolve())));
   }
-  // tried again: on Windows a file of a process just killed stays held for a moment
-  if (dir) rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });
+  // tried again, here: on Windows the folder a process just killed ran in stays
+  // held for a moment, and rmSync's own retries do not cover the folder itself
+  for (let tries = 0; dir; tries++) {
+    try {
+      rmSync(dir, { recursive: true, force: true });
+      break;
+    } catch (error) {
+      if (tries === 60) throw error;
+      await new Promise((r) => setTimeout(r, 250));
+    }
+  }
 });
 
 const ask = async (path: string) => {
