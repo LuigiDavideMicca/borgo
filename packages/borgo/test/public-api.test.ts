@@ -134,6 +134,9 @@ const INTERNAL_VALUES = [
   // 2.0: what the runtime tells borgo-framework/mutation of the data the browser holds
   "heldPages",
   "holdPages",
+  // and which page a component is rendered in: its address, and when its data was asked for
+  "pageFrames",
+  "withFrame",
   "islandRegistry",
   "registerCsrf",
   "registerIslands",

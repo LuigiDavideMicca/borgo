@@ -18,6 +18,8 @@ var (
 	mu    sync.Mutex
 	tasks []string
 	calls int
+	// the list cannot be read: a database that is down
+	down bool
 	// the calls waiting for the spec's word, by the title they are about
 	waiting = map[string]chan int{}
 )
@@ -63,7 +65,25 @@ func init() {
 	borgo.Handle("GET /api/tasks", func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		defer mu.Unlock()
+		if down {
+			http.Error(w, "down", http.StatusInternalServerError)
+			return
+		}
 		borgo.JSON(w, http.StatusOK, append([]string{}, tasks...))
+	})
+	// accepted at once, and nothing changed
+	borgo.Handle("POST /api/quiet", func(w http.ResponseWriter, r *http.Request) {
+		if err := borgo.InvalidateTags(w, r); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		borgo.JSON(w, http.StatusOK, true)
+	})
+	borgo.Handle("GET /api/down", func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		down = r.URL.Query().Get("is") == "true"
+		mu.Unlock()
+		borgo.JSON(w, http.StatusOK, true)
 	})
 	borgo.Handle("POST /api/tasks", func(w http.ResponseWriter, r *http.Request) {
 		body, err := borgo.Bind[newTask](r)
@@ -98,7 +118,7 @@ func init() {
 	})
 	borgo.Handle("GET /api/reset", func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
-		tasks, calls = []string{"one"}, 0
+		tasks, calls, down = []string{"one"}, 0, false
 		mu.Unlock()
 		if err := borgo.RevalidateTag("tasks"); err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)

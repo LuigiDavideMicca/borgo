@@ -15,8 +15,10 @@ import {
   reportClientError,
   setActionPending,
   withCsrf,
+  withFrame,
   withI18n,
   withSite,
+  type PageFrame,
 } from "./internal";
 import { adoptLanguage, csrfToken, pageLanguage, pageSite, propsPathEnabled, setPageLanguage } from "./page-state";
 import type { Site } from "./sites";
@@ -221,11 +223,30 @@ type Overs = {
   forget: () => void;
 };
 let overs: Overs | null = null;
-// (2.0) when the data on screen was asked for, and the data of the page being
-// opened: what borgo-framework/mutation judges an accepted change by. Asked
-// for behind __BORGO_MUTATIONS__ alone, and here for the reason above
-let readAt = 0;
+// (2.0) what borgo-framework/mutation is told of the pages on screen, asked
+// for behind __BORGO_MUTATIONS__ alone, and here for the reason above.
+// Of which address the props of a page are, and when they were asked for
+const frames = /* @__PURE__ */ new WeakMap<object, PageFrame>();
+// when those of the page being opened were
 let askedAt = 0;
+// one more with each form that was answered with a redirect: a sign-out is
+// one, and nothing of the page before it goes on after it, at the same address too
+let visit = 0;
+// when a page still being opened was said to be old: it is, if it was asked for before
+let openStale = 0;
+// the page shown over the page on screen, and its props read again
+type OverPage = { url: string; hit: Intercept; props: Record<string, unknown> };
+let overNow: { get: () => OverPage | null; put: (props: Record<string, unknown>) => void } | null = null;
+let readStale: (() => Promise<void>) | null = null;
+
+const overPage = () => (globalThis.__BORGO_SLOTS__ !== false ? (overNow?.get() ?? null) : null);
+
+// was: the frame of the same page on screen until now. A mark later than the
+// asking of these props is theirs too
+function framed(props: object, url: string, readAt: number, was?: PageFrame): void {
+  const stale = Math.max(openStale, was?.url === url ? was.stale : 0);
+  frames.set(props, { key: `${visit} ${url}`, url, readAt, stale: stale > readAt ? stale : 0 });
+}
 
 function compose(
   createElement: MountOptions["createElement"],
@@ -233,11 +254,12 @@ function compose(
   module: ClientPageModule,
   props: Record<string, unknown>,
   // an intercepted page, shown in a slot over this one
-  over?: { layout: number; slot: string; module: SlotModule; props: Record<string, unknown> } | null,
+  over?: { layout: number; slot: string; module: SlotModule; props: Record<string, unknown>; framed?: (element: any) => any } | null,
 ) {
   const slotted = globalThis.__BORGO_SLOTS__ !== false ? splitLayoutData(props) : null;
   const { page, layouts, bare } = globalThis.__BORGO_SLOTS__ !== false ? slotted! : splitFrames(props);
   let element = createElement(module.default, page);
+  if (globalThis.__BORGO_MUTATIONS__ !== false && over) over.framed = (element) => withFrame(element, frames.get(over.props));
   if (Boundary) {
     element = createElement(Boundary, { fallback: module.ErrorBoundary, resetOn: shown, report: reportClientError }, element);
   }
@@ -249,6 +271,7 @@ function compose(
         : null;
     element = createElement(route.layouts[i].default, given ? { ...(layouts[i] ?? {}), ...given } : (layouts[i] ?? null), element);
   }
+  if (globalThis.__BORGO_MUTATIONS__ !== false) element = withFrame(element, frames.get(props)) as typeof element;
   return withCsrf(withSite(withI18n(element, pageLanguage()), pageSite()), csrfToken());
 }
 
@@ -376,8 +399,13 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
           entryKey = arriving;
         }
         const opened = over?.url !== address;
+        if (globalThis.__BORGO_MUTATIONS__ !== false) {
+          const was = over ? frames.get(over.props) : undefined;
+          // read again meanwhile, and asked for later than this
+          if (push === false && was?.url === address && was.readAt > askedAt) return true;
+          framed(props, address, askedAt, was);
+        }
         over = { url: address, hit, props };
-        if (globalThis.__BORGO_MUTATIONS__ !== false) readAt = askedAt;
         answered = said;
         under = null;
         shown++;
@@ -401,7 +429,10 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
         shown++;
         root!.render(compose(createElement, currentRoute!, currentModule!, currentProps ?? {}));
         pageShown();
+        // old, and could not be read again while it was covered
+        if (globalThis.__BORGO_MUTATIONS__ !== false && currentProps && frames.get(currentProps)?.stale) void readStale?.();
       }
+      if (globalThis.__BORGO_MUTATIONS__ !== false) overNow = { get: () => over, put: (props) => void (over = { ...over!, props }) };
 
       return {
         leaving,
@@ -430,6 +461,8 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
     const module = await route.load();
     currentRoute = route;
     currentModule = module;
+    // the document's props are as old as the document
+    if (globalThis.__BORGO_MUTATIONS__ !== false) framed((currentProps = window.__PROPS__ ??= {}), renderedUrl, 0);
     root = hydrateRoot(container, compose(createElement, route, module, window.__PROPS__ ?? {}), {
       // what no boundary caught, and what react recovered from by itself:
       // told to onClientError, where before only the console heard
@@ -455,20 +488,99 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
       // the key of an answer fetched ahead is its address, and in an app with slots the address it was asked from
       const patternOf = (key: string) => pageAt(key.split(/[?\n]/)[0]!)?.route.pattern;
       const known = (patterns: Array<string | undefined>) => patterns.filter((pattern) => pattern !== undefined);
-      const onScreen = () =>
-        known([currentRoute?.pattern, going && opening ? patternOf(opening) : undefined, globalThis.__BORGO_SLOTS__ !== false ? patternOf(overs!.url() ?? "") : undefined]);
+      const onScreen = (): Array<[props: Record<string, unknown>, pattern: string | undefined, over?: OverPage]> => {
+        const over = overPage();
+        return [[currentProps!, currentRoute!.pattern], ...(over ? [[over.props, patternOf(over.url), over] as [Record<string, unknown>, string | undefined, OverPage]] : [])];
+      };
+      // One page on screen read again in place. revalidate() is the app's
+      // word, and where it cannot be kept the browser loads the page; this is
+      // nobody's: whatever is not simply newer data of this very page - a
+      // failure, a redirect, another build, policy or page - changes nothing,
+      // and the page stays marked. What is typed in it is worth more
+      const readAgain = async (was: Record<string, unknown>, over: OverPage | undefined, signal: AbortSignal): Promise<void> => {
+        const { url } = frames.get(was)!;
+        const asked = performance.now();
+        try {
+          if (!propsPathEnabled()) throw new Error("a static export has no data to ask for");
+          const one = fetchProps(new URL(url, location.origin), false, over && renderedUrl);
+          signal.addEventListener("abort", one.abort);
+          const res = await one.promise;
+          if (!res.ok) {
+            void res.body?.cancel().catch(() => {});
+            throw new Error(`props fetch failed: ${res.status}`);
+          }
+          const data = await res.json();
+          // the page was left, or read by somebody else meanwhile
+          const gone = () => (over ? overPage()?.props : currentProps) !== was;
+          if (gone()) return;
+          const slot = data.intercept;
+          if (
+            data.redirect ||
+            (typeof data.build === "string" && ownBuild && data.build !== ownBuild) ||
+            (typeof data.csp === "string" ? data.csp : "") !== (window.__BORGO_CSP__ ?? "") ||
+            (over ? slot?.layout !== over.hit.layout || slot?.slot !== over.hit.slot : typeof data.route === "string" && data.route !== currentRoute!.file)
+          ) {
+            throw new Error("the server answers with something else than this page's data");
+          }
+          let props = asProps(data.props);
+          if ("actionData" in was) props = { ...props, actionData: was.actionData };
+          if (data.i18n && typeof data.i18n === "object") {
+            const adopted = adoptLanguage(data.i18n as I18nPayload);
+            if (!adopted) throw new Error("the page's messages are not held here");
+            setPageLanguage(adopted);
+          }
+          await loadTranslator();
+          if (gone()) return;
+          const head = over ? null : headOf(currentModule!, props);
+          framed(props, url, asked, frames.get(was));
+          if (over) overNow!.put(props);
+          else currentProps = props;
+          shown++;
+          show(
+            () => {
+              const above = overPage();
+              root!.render(compose(createElement, currentRoute!, currentModule!, currentProps!, above && { layout: above.hit.layout, slot: above.hit.slot, module: above.hit.module, props: above.props }));
+              if (head) applyHead(head);
+            },
+            () => {},
+            observeLinks,
+            null,
+            navSeq,
+          );
+        } catch (error) {
+          if (!signal.aborted) console.warn(`borgo: ${url} could not be read again after a mutation, and stays as it was:`, error);
+        }
+      };
       holdPages({
-        patterns: () => [...onScreen(), ...known([...propsCache.keys()].map(patternOf))],
+        patterns: () => known([...onScreen().map(([, pattern]) => pattern), going && opening ? patternOf(opening) : undefined, ...[...propsCache.keys()].map(patternOf)]),
         drop(stale) {
+          const now = performance.now();
+          // an address of no route here - a rewrite - is asked about as a page not known
+          const isStale = (pattern: string | undefined, key?: string) => stale(pattern ?? "", key);
           for (const [key, entry] of propsCache) {
-            const pattern = patternOf(key);
-            if (pattern !== undefined && !stale(pattern)) continue;
+            if (!isStale(patternOf(key))) continue;
             propsCache.delete(key);
             drainProps(entry);
           }
-          return onScreen().some(stale);
+          // the page a form will be answered with is not known yet either
+          const opens = (sent.size > 0 && isStale(undefined)) || (going !== null && opening !== null && isStale(patternOf(opening)));
+          if (opens) openStale = now;
+          return onScreen().reduce((any, [props, pattern]) => {
+            const frame = frames.get(props)!;
+            if (isStale(pattern, frame.key)) frame.stale = now;
+            return frame.stale > 0 || any;
+          }, opens);
         },
-        readAt: () => readAt,
+        read: (readStale = async () => {
+          for (let first; (first = going ?? sent.values().next().value); ) await first;
+          const stop = new AbortController();
+          const others = loading;
+          const mine = (loading = () => (others?.(), stop.abort()));
+          await Promise.all(onScreen().map(([props, , over]) => (frames.get(props)!.stale ? readAgain(props, over, stop.signal) : undefined)));
+          if (loading === mine) loading = others;
+          // given up for a link or a form: the page that left on screen is looked at again
+          if (stop.signal.aborted && (going || sent.size)) return readStale!();
+        }),
       });
     }
   }
@@ -482,6 +594,10 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
       fetchProps: (to) => fetchProps(to).promise,
       show: (route, module, props) => {
         currentModule = module;
+        if (globalThis.__BORGO_MUTATIONS__ !== false && currentProps) {
+          frames.set(props, frames.get(currentProps)!);
+          currentProps = props;
+        }
         // the edit may be the repair of a page that threw
         shown++;
         root!.render(compose(createElement, route, module, props));
@@ -1000,6 +1116,13 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
       return;
     }
 
+    if (globalThis.__BORGO_MUTATIONS__ !== false) {
+      const was = currentProps ? frames.get(currentProps) : undefined;
+      const url = to.pathname + to.search;
+      // revalidate(), and the page was read again meanwhile: asked for later than this
+      if (quiet && was?.url === url && was.readAt > askedAt) return;
+      framed(props, url, askedAt, was);
+    }
     // decided before the page on screen stops being the current one: a view
     // transition asks both pages
     const transition = !keepScroll && to.pathname + to.search !== renderedUrl && transitionWanted(matched.route, module);
@@ -1023,7 +1146,6 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
     currentRoute = matched.route;
     currentModule = module;
     currentProps = props;
-    if (globalThis.__BORGO_MUTATIONS__ !== false) readAt = askedAt;
     answered = said;
     renderedUrl = to.pathname + to.search;
     under = null;
@@ -1241,6 +1363,7 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
     }
     if (seq !== navSeq) return;
     if (payload.redirect) {
+      if (globalThis.__BORGO_MUTATIONS__ !== false) visit++;
       answered = undefined;
       const dest = redirectUrl(payload.redirect);
       if (!dest) return location.reload();
@@ -1272,10 +1395,12 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
     // for the component here. The page is loaded whole - unless the action
     // said something, which that would lose with what is typed in the form:
     // it is shown over the props this page already has
+    if (globalThis.__BORGO_MUTATIONS__ !== false && currentProps) framed(props, page.pathname + page.search, askedAt, frames.get(currentProps));
     if (typeof payload.build === "string" && ownBuild && payload.build !== ownBuild) {
       if (!samePage) return location.assign(page.href);
       if (payload.actionData == null || !currentProps || matched.route !== currentRoute || payload.route !== matched.route.file) return location.reload();
       props = { ...currentProps, actionData: payload.actionData };
+      if (globalThis.__BORGO_MUTATIONS__ !== false) frames.set(props, frames.get(currentProps)!);
     }
     try {
       // the page the action's answer is for, when a rewrite made it another one
@@ -1305,7 +1430,6 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
     currentRoute = matched.route;
     currentModule = module;
     currentProps = props;
-    if (globalThis.__BORGO_MUTATIONS__ !== false) readAt = askedAt;
     answered = payload.actionData;
     const arrivedAt = renderedUrl;
     renderedUrl = page.pathname + page.search;

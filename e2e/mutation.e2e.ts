@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { copyFileSync, cpSync, mkdtempSync, openSync, rmSync } from "node:fs";
+import { copyFileSync, cpSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -22,6 +22,8 @@ const run = (args: string[], cwd: string) => {
   if (done.status !== 0) throw new Error(`${args.join(" ")} failed:\n${done.stdout}\n${done.stderr}`);
 };
 
+// another engine's than the project's: BORGO_E2E_MUTATION_BROWSER=firefox, or webkit
+test.use({ browserName: (process.env.BORGO_E2E_MUTATION_BROWSER ?? "chromium") as "chromium" | "firefox" | "webkit" });
 // one server and one list: a test at a time
 test.describe.configure({ mode: "serial" });
 
@@ -174,8 +176,100 @@ test("the server's kept copies with the tag are dropped and no other, and the br
   expect(await kept("/archive")).not.toBe(archive);
   expect(await kept("/calm")).toBe(calm);
   expect(told).toEqual([{ held: "/", stale: "0", csrf: true }]);
-  // nor is a tag anywhere in the document
+  // nor is a tag anywhere in the document, or in a file of the build
   expect(await (await fetch(base + "/archive")).text()).not.toContain("tags");
+  expect(await (await fetch(base + "/notes/1")).text()).not.toContain("acme");
+  const files = (readdirSync(join(dir, "public"), { recursive: true }) as string[]).filter((name) => name.endsWith(".js"));
+  expect(files.length).toBeGreaterThan(5);
+  for (const name of files) expect(readFileSync(join(dir, "public", name), "utf8"), name).not.toMatch(/acme-secret|"weather"/);
+});
+
+test("a change made on one record is not shown on the next one", async ({ page }) => {
+  await page.goto(base + "/notes/1");
+  await page.click("#save");
+  await expect(page.locator("#note-title")).toHaveText("edited");
+  await page.click("#next");
+  await expect(page.locator("h1")).toHaveText("Note 2");
+  await expect(page.locator("#note-title")).toHaveText("title of 2");
+  await release("edited");
+  await expect(page.locator("#note-title")).toHaveText("title of 2");
+});
+
+test("a page that cannot be read again stays, with what is typed in it, and is read when it can be", async ({ page }) => {
+  await add(page, "a");
+  await expect(list(page)).toHaveText("one,a");
+  await ask("/api/down?is=true");
+  const answered = page.waitForResponse((answer) => answer.url().includes("__borgo=props"));
+  await release("a", 500);
+  expect((await answered).status()).toBe(500);
+  await expect(list(page)).toHaveText("one");
+  await expect(page.locator("#error")).toContainText("500");
+  await sameDocument(page);
+  await ask("/api/down?is=false");
+  await add(page, "b");
+  await release("b");
+  await expect(page.locator("#state")).toHaveText("saved");
+  await expect(list(page)).toHaveText("one,b");
+  await sameDocument(page);
+});
+
+test("a page of islands is loaded again once no call is out: none is cut off", async ({ page }) => {
+  await page.goto(base + "/isle");
+  await page.waitForLoadState("networkidle");
+  const failed: string[] = [];
+  page.on("requestfailed", (request) => failed.push(request.url()));
+  await page.fill("#note", "typed");
+  await page.click("#add-a");
+  await page.click("#add-b");
+  await expect(list(page)).toHaveText("one,a,b");
+  await release("a");
+  await page.waitForTimeout(500);
+  await expect(page.locator("#note")).toHaveValue("typed");
+  await release("b");
+  // the document is another one, and has what both stored
+  await expect(page.locator("#note")).toHaveValue("");
+  await expect(list(page)).toHaveText("one,a,b");
+  expect(await ask("/api/tasks")).toEqual(["one", "a", "b"]);
+  expect(failed.filter((url) => url.includes("/api/"))).toEqual([]);
+});
+
+test("a page that forgot its tags is read again all the same", async ({ page }) => {
+  await page.goto(base + "/isle-untagged");
+  await page.waitForLoadState("networkidle");
+  await page.fill("#note", "typed");
+  await page.click("#add-a");
+  await release("a");
+  await expect(page.locator("#note")).toHaveValue("");
+  await expect(list(page)).toHaveText("one,a");
+  expect(told).toEqual([{ held: "=/isle-untagged", stale: "-", csrf: true }]);
+});
+
+test("the list under a modal is read again with it, and the modal stays open", async ({ page }) => {
+  await page.goto(base + "/pics");
+  await page.waitForLoadState("networkidle");
+  await page.fill("#note", "kept");
+  await page.click("#open");
+  await page.click("#modal-add");
+  await release("m");
+  await expect(page.locator("#pics")).toHaveText("one,m");
+  await expect(page.locator("#modal")).toBeVisible();
+  expect(new URL(page.url()).pathname).toBe("/pics/1");
+  await page.goBack();
+  await expect(page.locator("#modal")).toHaveCount(0);
+  await expect(page.locator("#pics")).toHaveText("one,m");
+  await sameDocument(page);
+});
+
+test("an accepted number is not shown old for a moment when a modal opens over it", async ({ page }) => {
+  await page.goto(base + "/pics");
+  await page.waitForLoadState("networkidle");
+  await page.click("#like");
+  await expect(page.locator("#number")).toHaveText("2");
+  await page.waitForTimeout(200);
+  await page.click("#open");
+  await expect(page.locator("#modal")).toBeVisible();
+  await expect(page.locator("#number")).toHaveText("2");
+  expect(await page.evaluate(() => (window as unknown as { __numbers: string[] }).__numbers)).toEqual(["1", "2"]);
 });
 
 test("a header that names other pages, or tags, invalidates nothing of its own", async () => {

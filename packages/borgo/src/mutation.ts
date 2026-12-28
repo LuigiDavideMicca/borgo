@@ -3,20 +3,24 @@
 // the few lines it needs in the runtime (mount.ts, __BORGO_MUTATIONS__) are in
 // the bundle of an app that uses it and in no other. The model, and what the
 // browser is told of tags, is docs/design/mutations.md.
-import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
+import { useContext, useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { ApiError, makeApiClient, type ApiArgs, type ApiOptions, type ApiResponse, type ApiRouteKey } from "./api";
-import { apiFetch } from "./client-api";
-import { clientNavigator, heldPages } from "./internal";
+import { apiFetch, live } from "./client-api";
+import { heldPages, pageFrames, reportClientError } from "./internal";
+
+declare const process: { env: { NODE_ENV?: string } };
 
 // A change on its way, or accepted and not yet in a page read since
 type Layer = {
   update: (now: any) => unknown;
   // when the server accepted it; absent while there is no answer
   accepted?: number;
-  // the server's value that was on screen then
+  // the server's value on screen then - or in a page that came since and was
+  // asked for before - and when the page it came with was asked for
   base?: unknown;
-  // the page is being read again for it
-  reading?: boolean;
+  readAt?: number;
+  // the update threw: it is never tried again
+  failed?: boolean;
 };
 
 // something components read with useSyncExternalStore: replaced, never changed
@@ -38,7 +42,8 @@ function cell<S>(state: S): Cell<S> {
   return own;
 }
 
-type Store = { layers: Cell<readonly Layer[]>; base: unknown };
+// last: the call sent last on this data, by any hook
+type Store = { layers: Cell<readonly Layer[]>; base: unknown; readAt?: number; last?: Call };
 const STORE = Symbol("borgo.shown");
 
 /** What the server said, with the changes still on their way: `useShown`'s answer, and what `useMutation`'s `on` takes. */
@@ -62,15 +67,50 @@ function same(a: unknown, b: unknown): boolean {
   return keys.length === Object.keys(b).length && keys.every((key) => Object.hasOwn(b, key) && Object.is((a as any)[key], (b as any)[key]));
 }
 
-// Whether the server's value already answers for an accepted change: it was
-// read after the server had accepted it. A value that no reading of the page
-// brought - a socket's - is taken for newer as soon as it is another one,
-// unless the page is being read again just now. `readAt` is undefined, and
-// compares false, where the runtime does not say when its page was read
+// Whether the server's value already answers for an accepted change: it came
+// with a page asked for after the answer. A page asked for before it says
+// nothing of the change, whatever else is new in it. A value that no reading
+// of the page brought - a socket's - is taken for newer as soon as it is
+// another one. The identity is for a value the page holds in state: a reading
+// it did not take is none. readAt is undefined where there is no runtime
 function covered(layer: Layer, server: unknown, readAt: number | undefined): boolean {
   if (layer.accepted === undefined) return false;
   if (readAt! >= layer.accepted) return layer.base !== server || server === null || typeof server !== "object";
-  return !layer.reading && !same(server, layer.base);
+  return readAt === layer.readAt && !same(server, layer.base);
+}
+
+// an update that throws shows nothing, and is told once: while rendering, so
+// not here and now
+function apply(layer: Layer, now: unknown): unknown {
+  if (layer.failed) return now;
+  try {
+    return layer.update(now);
+  } catch (error) {
+    layer.failed = true;
+    setTimeout(() => {
+      reportClientError(error, {});
+      typeof reportError === "function" ? reportError(error) : console.error(error);
+    });
+    return now;
+  }
+}
+
+// one more whenever the app says that its reader is another one (resubscribe())
+const reader = cell(0);
+live.add(() => reader.set(reader.state + 1));
+
+// The page a component is rendered in, and what the component holds of it:
+// made anew for another address, another visit, another reader. A change, a
+// call and its error are of the page's data and not of the component, which
+// react keeps from one record to the next
+function useOfPage<H>(make: () => H): { held: H; key: string | undefined; readAt: number | undefined } {
+  const context = pageFrames();
+  // the same answer for the life of the document
+  const frame = context ? useContext(context) : null;
+  const turn = `${useSyncExternalStore(reader.listen, reader.get, reader.get)} ${frame?.key}`;
+  const ref = useRef<{ turn: string; held: H } | null>(null);
+  if (ref.current?.turn !== turn) ref.current = { turn, held: make() };
+  return { held: ref.current.held, key: frame?.key, readAt: frame?.readAt };
 }
 
 /**
@@ -81,12 +121,14 @@ function covered(layer: Layer, server: unknown, readAt: number | undefined): boo
  */
 export function useShown<T>(server: T): Shown<T> {
   if (onServer()) return { value: server, pending: false, [STORE]: { store: { layers: cell(none), base: server } } };
-  const held = useRef<Store | null>(null);
-  const store = (held.current ??= { layers: cell(none), base: server });
+  const { held: store, readAt } = useOfPage<Store>(() => ({ layers: cell(none), base: server }));
   const layers = useSyncExternalStore(store.layers.listen, store.layers.get, store.layers.get);
-  const readAt = heldPages()?.readAt();
   useEffect(() => {
-    store.base = server;
+    for (const layer of store.layers.state) {
+      // a page asked for before the answer: what comes after it is compared with it
+      if (readAt! < layer.accepted!) Object.assign(layer, { base: server, readAt });
+    }
+    Object.assign(store, { base: server, readAt });
     const left = store.layers.state.filter((layer) => !covered(layer, server, readAt));
     if (left.length !== store.layers.state.length) store.layers.set(left);
   });
@@ -95,11 +137,11 @@ export function useShown<T>(server: T): Shown<T> {
     let pending = false;
     for (const layer of layers) {
       if (covered(layer, server, readAt)) continue;
-      value = layer.update(value) as T;
+      value = apply(layer, value) as T;
       pending ||= layer.accepted === undefined;
     }
     return { value, pending, [STORE]: { store } };
-  }, [server, layers, readAt]);
+  }, [server, layers, readAt, store]);
 }
 
 /** The routes a mutation may call: every one of the app's that is not a GET. */
@@ -117,9 +159,9 @@ export type MutationResult<K extends string> =
 
 export type MutationOptions<K extends string, T> = {
   /**
-   * Sends a call that is the same as one still on its way - the same params,
-   * query and body - as a call of its own. Without it the second is the
-   * first: a button clicked twice.
+   * Sends a call that is the same as the last one, still on its way - the
+   * same params, query, body and headers - as a call of its own. Without it
+   * the second is the first: a button clicked twice.
    */
   repeat?: boolean;
 } & (
@@ -139,7 +181,7 @@ export type MutationOptions<K extends string, T> = {
 export type Mutation<K extends string> = {
   /** Sends it. Never rejects: what happened is the answer. */
   run: (...sent: MutationArgs<K>) => Promise<MutationResult<K>>;
-  /** Gives up every call still without an answer. The server may have acted on one: the page is read again. */
+  /** Gives up every call of this hook, on this page, still without an answer. The server may have acted on one: the page is read again. */
   abort: () => void;
   /** A call is on its way, or the page is being read again after one. */
   pending: boolean;
@@ -155,8 +197,12 @@ type Sent = ApiOptions<string> & { signal?: AbortSignal };
 type Settings = { route: string; on?: Shown<unknown>; optimistic?: (now: any, sent: any) => unknown; repeat?: boolean };
 type Result = { ok: true; data: unknown } | { ok: false; error: Error; aborted: boolean };
 type State = { busy: number; error: Error | null; data: unknown };
-type Running = { key: string; stop: AbortController; answer: Promise<Result> };
-type Owner = { settings: Settings; state: Cell<State>; running: Set<Running>; run: (sent?: Sent) => Promise<Result>; abort: () => void };
+// one run() of a call, which other runs may have joined. until: when the page
+// has been read again after it
+type Caller = (result: Result, until?: Promise<void>) => void;
+// key: what the call is, null once it cannot be joined
+type Call = { key: string | null; at: number; stop: AbortController; callers: Set<Caller> };
+type Owner = { settings: Settings; page: string | undefined; state: Cell<State>; leave: Set<() => void>; run: (sent?: Sent) => Promise<Result>; abort: () => void };
 
 const idle: State = { busy: 0, error: null, data: undefined };
 const noFields: Record<string, string> = {};
@@ -182,8 +228,8 @@ export function useMutation<K extends MutationRoute, T = unknown>(route: K, opti
     };
     return { run: refuse, abort: refuse, pending: false, error: null, fields: noFields, data: undefined };
   }
-  const held = useRef<Owner | null>(null);
-  const owner = (held.current ??= makeOwner(settings));
+  const { held: owner, key } = useOfPage(() => makeOwner(settings));
+  owner.page = key;
   useEffect(() => void (owner.settings = settings));
   const { busy, error, data } = useSyncExternalStore(owner.state.listen, owner.state.get, owner.state.get);
   return {
@@ -199,81 +245,139 @@ export function useMutation<K extends MutationRoute, T = unknown>(route: K, opti
 function makeOwner(settings: Settings): Owner {
   const owner: Owner = {
     settings,
+    page: undefined,
     state: cell(idle),
-    running: new Set(),
+    leave: new Set(),
     run: (sent = {}) => run(owner, sent),
     abort() {
-      for (const { stop } of [...owner.running]) stop.abort();
+      for (const leave of [...owner.leave]) leave();
     },
   };
   return owner;
 }
 
-// what tells two calls apart, by value; a file, by which file it is
-const files = new WeakMap<Blob, number>();
-let filed = 0;
-const callKey = (route: string, { params, query, body }: Sent): string => {
+// What reaches the server, by value; null for what cannot be told by value -
+// a file, a form, a stream, an instance of anything: never taken for another
+function callKey(owner: Owner, sent: ApiOptions<string>): string | null {
+  let plain = true;
   try {
-    return JSON.stringify([route, params, query, body], (_, value) => {
-      if (value instanceof FormData) return [...value];
-      if (!(value instanceof Blob)) return value;
-      if (!files.has(value)) files.set(value, ++filed);
-      return ["file", files.get(value)];
+    const key = JSON.stringify([reader.state, owner.page, owner.settings.route, sent], function (this: Record<string, unknown>, name, said) {
+      // as it is and not as its toJSON says it: a form has one in some browsers
+      const value = this[name];
+      const kind = value && typeof value === "object" && !Array.isArray(value) ? Object.getPrototypeOf(value) : null;
+      if ((kind && kind !== Object.prototype && kind !== Date.prototype) || Number.isNaN(value)) plain = false;
+      return said;
     });
+    return plain ? key : null;
   } catch {
     // what json cannot say, the call itself will refuse
-    return `call ${++filed}`;
+    return null;
   }
-};
+}
+
+// the calls without an answer, over the whole page; how many were ever sent;
+// the last of them, and the last by a hook that names no data
+let out = 0;
+let sentSoFar = 0;
+let last: Call | undefined;
+let lastLoose = 0;
+
+// The call this one is the same as: the last one sent on the same data, still
+// on its way. Not one before it: on, off, on is three calls. What a hook
+// without `on` changes is not known, so its calls come between any other two
+function joinable(key: string | null, store: Store | undefined): Call | undefined {
+  const one = store ? store.last : last;
+  return key !== null && one?.key === key && (!store || one.at >= lastLoose) ? one : undefined;
+}
 
 function run(owner: Owner, sent: Sent): Promise<Result> {
   const { route, on, optimistic, repeat } = owner.settings;
-  const key = callKey(route, sent);
-  if (!repeat) for (const one of owner.running) if (one.key === key) return one.answer;
-
   const { signal, ...options } = sent;
-  const stop = new AbortController();
-  const given = () => stop.abort(signal!.reason);
-  if (signal?.aborted) given();
-  else signal?.addEventListener("abort", given, { once: true });
-
+  const { state, leave } = owner;
   const store = on?.[STORE].store;
-  const layer: Layer | null = store && optimistic ? { update: (now) => optimistic(now, options) } : null;
-  // the state of the hook and the data it changes move in one event, and react renders them as one
-  if (layer) store!.layers.set([...store!.layers.state, layer]);
-  const { state } = owner;
+  const key = repeat ? null : callKey(owner, options);
+  const joined = signal?.aborted ? undefined : joinable(key, store);
+  const call: Call = joined ?? { key, at: ++sentSoFar, stop: new AbortController(), callers: new Set() };
+
+  let layer: Layer | null = null;
+  if (!joined && store && optimistic) {
+    layer = { update: (now) => optimistic(now, options) };
+    // the state of the hook and the data it changes move in one event, and react renders them as one
+    store.layers.set([...store.layers.state, layer]);
+  }
   state.set({ ...state.state, busy: state.state.busy + 1, error: null });
 
-  const one: Running = { key, stop, answer: null! };
-  owner.running.add(one);
-  return (one.answer = send(route, options, stop.signal).then(({ result, stale }) => {
-    owner.running.delete(one);
-    signal?.removeEventListener("abort", given);
+  const said = new Promise<Result>((resolve) => {
+    const caller: Caller = (result, until) => {
+      call.callers.delete(caller);
+      leave.delete(give);
+      signal?.removeEventListener("abort", give);
+      const { busy, error, data } = state.state;
+      state.set(result.ok ? { busy, error, data: result.data } : { busy, error: result.aborted ? error : result.error, data });
+      const done = () => state.set({ ...state.state, busy: state.state.busy - 1 });
+      until ? void until.then(done) : done();
+      resolve(result);
+    };
+    // Giving up is one caller's. The call is given up with the last of them
+    const give = () => {
+      const error = signal?.aborted ? signal.reason : new DOMException("the call was given up", "AbortError");
+      if (call.callers.size > 1) return caller({ ok: false, error, aborted: true });
+      call.key = null;
+      call.stop.abort(error);
+    };
+    call.callers.add(caller);
+    leave.add(give);
+    if (signal?.aborted) give();
+    else signal?.addEventListener("abort", give, { once: true });
+  });
+  if (joined) return said;
+
+  last = call;
+  if (store) store.last = call;
+  else lastLoose = call.at;
+  out++;
+  void send(route, options, call.stop.signal, layer ? (owner.page ?? "") : undefined).then(({ result, stale }) => {
+    if (!--out) {
+      readLast = -Infinity;
+      quiet?.();
+    }
+    call.key = null;
     if (layer) {
-      if (result.ok) Object.assign(layer, { accepted: performance.now(), base: store!.base, reading: true });
+      if (result.ok) Object.assign(layer, { accepted: performance.now(), base: store!.base, readAt: store!.readAt });
       // the layers of the other calls stay as they are: this one's change alone is taken back
       store!.layers.set(store!.layers.state.filter((l) => result.ok || l !== layer));
     }
-    const { busy, error, data } = state.state;
-    state.set(result.ok ? { busy, error, data: result.data } : { busy, error: result.aborted ? error : result.error, data });
-    const done = () => {
-      if (layer) {
-        layer.reading = false;
-        store!.layers.set([...store!.layers.state]);
-      }
-      state.set({ ...state.state, busy: state.state.busy - 1 });
-    };
-    if (stale()) readAgain().then(done, done);
-    else done();
-    return result;
-  }));
+    const until = stale() ? again() : undefined;
+    for (const caller of [...call.callers]) caller(result, until);
+  });
+  return said;
 }
 
-function readAgain(): Promise<void> {
-  const navigator = clientNavigator();
-  if (navigator) return navigator.revalidate();
-  location.reload();
-  return Promise.resolve();
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+let next: Promise<void> | null = null;
+let reading: Promise<void> | null = null;
+// when, among the answers of calls that were out together
+let readLast = -Infinity;
+let quiet: (() => void) | null = null;
+
+// The page read again, asked for after now. One reading at a time, and one
+// for all who ask before it starts: the first answer is followed by one at
+// once, and while other calls are out the next waits for them, up to a
+// second - their answers would have the page read again anyway.
+// A page with no runtime is loaded again: that ends the calls that are out, so
+// it waits until there is none, nor one sent from the answer of the last
+function again(): Promise<void> {
+  return (next ??= (async () => {
+    await reading;
+    const pages = heldPages();
+    if (pages) for (let left; out && (left = readLast + 1000 - performance.now()) > 0; ) await Promise.race([sleep(left), new Promise<void>((resolve) => (quiet = resolve))]);
+    else do await sleep(50);
+    while (out);
+    next = null;
+    if (out) readLast = performance.now();
+    if (pages) await (reading = pages.read());
+    else location.reload();
+  })());
 }
 
 // The two headers of borgo.InvalidateTags (invalidate.go)
@@ -281,18 +385,32 @@ const HELD = "X-Borgo-Held";
 const STALE = "X-Borgo-Stale";
 const MOST_HELD = 32;
 
-// Sends the call once, whatever becomes of it. `stale` says whether the page
-// on screen is to be read again, and drops what was fetched ahead of others
-// that are: asked after the answer, about what the browser holds by then
-async function send(route: string, options: ApiOptions<string>, signal: AbortSignal): Promise<{ result: Result; stale: () => boolean }> {
-  const asked = clientNavigator() ? [...new Set(heldPages()?.patterns())].slice(0, MOST_HELD) : null;
-  // a page with no runtime to say its route is known by its address, without the query
-  const held = asked ? asked.map(encodeURI) : [`=${location.pathname}`];
+// the pages already told of, in development
+const told = new Set<string>();
+function warnUntagged(route: string, page: string) {
+  if (process.env.NODE_ENV === "production" || told.has(page)) return;
+  told.add(page);
+  console.warn(
+    `borgo: ${route} changed what useShown() shows on ${page}, and its handler invalidated tags of which this page's \`tags\` lists none. ` +
+      `The page is read again all the same, but a kept copy of it would not be, nor the page when it was fetched ahead: add the tag to its \`export const tags\``,
+  );
+}
+
+// Sends the call once, whatever becomes of it. `stale` says whether a page on
+// screen is to be read again, and drops what was fetched ahead of others that
+// are: asked after the answer, about what the browser holds by then.
+// changed: the page on screen that shows a change of this call
+async function send(route: string, options: ApiOptions<string>, signal: AbortSignal, changed: string | undefined): Promise<{ result: Result; stale: () => boolean }> {
+  let asked: string[] = [];
+  let held: string[] = [];
   let left = false;
   let answer: Response | undefined;
   let result: Result;
   try {
     signal.throwIfAborted();
+    asked = [...new Set(heldPages()?.patterns())].slice(0, MOST_HELD);
+    // a page with no runtime to say its route is known by its address, without the query
+    held = heldPages() ? asked.map(encodeURI) : [`=${location.pathname}`];
     // the client of api(), with the answer's headers read on the way
     const client = makeApiClient(location.origin, {}, undefined, 0, async (url, init) => {
       left = true;
@@ -306,19 +424,25 @@ async function send(route: string, options: ApiOptions<string>, signal: AbortSig
     result,
     stale() {
       const said = answer?.headers.get(STALE);
+      const pages = heldPages();
       if (said == null) {
         // Not told: the handler names no tag. What it accepted has changed
         // something of this page's or nothing, and a call without an answer,
         // or with a 5xx for one, may have been accepted. The page is read again, where that costs
         // the visitor nothing they typed
-        return (answer ? answer.ok || answer.status >= 500 : left) && clientNavigator() !== null;
+        return (answer ? answer.ok || answer.status >= 500 : left) && pages !== null && pages.drop(() => true);
       }
+      const nothing = said === "none";
+      // tags were invalidated, and none of them is one of the page's that shows the change: it has forgotten one
+      const forgot = (page: string) => (warnUntagged(route, page), true);
+      if (!pages) return !nothing && (said !== "-" || (result.ok && changed !== undefined && forgot(location.pathname)));
       const old = new Set(said.split(" ").map((at) => held[Number(at)]));
-      const pages = clientNavigator() && heldPages();
-      if (!pages || !asked) return said !== "-";
-      // a page that came after the call was sent was read before the server
-      // had finished with it, for all that is known here
-      return pages.drop((pattern) => said === "*" || !asked.includes(pattern) || old.has(encodeURI(pattern)));
+      return pages.drop(
+        (pattern, page) =>
+          // a page that came after the call was sent was read before the server
+          // had finished with it, for all that is known here
+          !nothing && (said === "*" || !asked.includes(pattern) || old.has(encodeURI(pattern)) || (result.ok && page !== undefined && page === changed && forgot(pattern))),
+      );
     },
   };
 }

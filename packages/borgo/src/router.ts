@@ -408,7 +408,7 @@ export function slotProps(
   resetOn: unknown,
   report?: (error: unknown, info: unknown) => void,
   // an intercepted page, shown in one slot in place of the slot's own page
-  over?: { layout: number; slot: string; module: SlotModule; props: Record<string, unknown> } | null,
+  over?: { layout: number; slot: string; module: SlotModule; props: Record<string, unknown>; framed?: (element: any) => any } | null,
 ): Record<string, unknown> {
   const modules = route.slots?.[index];
   if (!modules) return {};
@@ -425,6 +425,8 @@ export function slotProps(
         : createElement(module.default, own ?? null);
     if (Suspense) element = createElement(Suspense, { fallback: module.Loading ? createElement(module.Loading) : null }, element);
     if (Boundary) element = createElement(Boundary, { fallback, resetOn, report }, element);
+    // the data of a page shown over another is of its own address
+    if (globalThis.__BORGO_MUTATIONS__ !== false && covered && over.framed) element = over.framed(element);
     out[name] = element;
   }
   return out;
