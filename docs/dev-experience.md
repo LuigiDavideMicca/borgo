@@ -242,6 +242,7 @@ Nineteen checks, in three groups. A check that has nothing to say about your app
 | social cards | project | a page or a `_layout.tsx` exports `card` and `satori` or `@resvg/resvg-wasm` is not installed: the boot refuses |
 | write access | project | `.borgo`, `public/assets` or `dist` not writable — a read-only checkout, a synced folder, an antivirus |
 | playwright | project | playwright is a dependency but no browsers are installed |
+| generated types | project | (2.0) `.borgo/api-types.d.ts` or `.borgo/page-routes.d.ts` is there and `tsconfig.json` does not include it, so `tsc` checks the pages without it ([BORGO_E6027](errors.md#borgo_e6027)): `borgo upgrade --write` adds the line |
 | package types | project | (2.0) packages write types under `.borgo/packages/` and `tsconfig.json` does not include them ([BORGO_E6025](errors.md#borgo_e6025)): `borgo upgrade --write` adds `".borgo/packages/**/*.d.ts"` |
 
 Every failing check prints its one-line fix. The exit code is 1 when a *real* check fails, so you can gate a script on it; the informational ones print a note in blue and are deliberately kept out of it, because not having Docker on a laptop is not a broken environment. On Windows it reads `netstat` by row shape rather than by the English word `LISTENING`, so it still names the process holding a port on a localized system.

@@ -17,7 +17,7 @@ import { patternToKey } from "./localized";
 import { inRange } from "./packages";
 import { contractVersion } from "./packages-build";
 import { terminalSafe } from "./packages-conventions";
-import { PACKAGE_TYPES_INCLUDE, coversPackageTypes, tsconfigInclude } from "./packages-types";
+import { API_TYPES, PACKAGE_TYPES_INCLUDE, PAGE_TYPES, coversPackageTypes, missingGeneratedTypes, tsconfigInclude } from "./packages-types";
 import { filePathToPattern, isRouteGroup, isSlotFolder, routeGroups, slotFolder } from "./router";
 // @ts-ignore javascript
 import { PINNED_REACT, pinReason } from "./ssr-string/pinned.js";
@@ -1039,6 +1039,23 @@ export async function checkPackages(d: DoctorEnv): Promise<Check | null> {
   return { name: "packages", ok: true, detail: `${said} ${g.dot} \`borgo build\` prints what each one adds` };
 }
 
+// tsc passes over a folder that starts with a dot: the types borgo writes are
+// read where tsconfig.json names them, and an app that does not checks its
+// pages without them - api() and href() take any string - and says nothing
+export function checkGeneratedTypes(d: DoctorEnv): Check | null {
+  const written = [API_TYPES, PAGE_TYPES].filter((file) => d.exists(file));
+  const text = written.length ? d.readFile("tsconfig.json") : null;
+  const missing = text === null ? null : missingGeneratedTypes(text, written);
+  if (missing === null) return null;
+  if (!missing.length) return { name: "generated types", ok: true, detail: `tsconfig.json includes ${written.join(" and ")}` };
+  return {
+    name: "generated types",
+    ok: false,
+    detail: `tsconfig.json does not include ${missing.join(" and ")}: tsc passes over a folder that starts with a dot, and checks the pages without these types`,
+    fix: `run \`bunx borgo upgrade --write\`, or add ${missing.map((one) => `"${one}"`).join(" and ")} to the include of tsconfig.json`,
+  };
+}
+
 // (packages) the types packages write are in .borgo/packages/, which no
 // "**/*" of a tsconfig reaches: an app that has some and does not name the
 // folder checks its pages without them, and says nothing
@@ -1097,6 +1114,7 @@ export async function runChecks(env: DoctorEnv): Promise<Check[]> {
     // project
     coded("BORGO_E6013", checkApiBinary(d)),
     coded("BORGO_E6014", checkApiTypes(d)),
+    coded("BORGO_E6027", checkGeneratedTypes(d)),
     coded("BORGO_E6015", checkNodeModules(d)),
     coded("BORGO_E6016", checkDeps(d)),
     coded("BORGO_E6017", checkImageEncoder(d)),
