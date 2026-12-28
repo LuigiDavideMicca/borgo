@@ -68,6 +68,8 @@ export function permissionMistakes(file: string, source: string, parse: ParseSyn
     }
     let at = call;
     let waited = false;
+    // where the answer is read, when nothing above it hands it on
+    let read: Node | undefined;
     for (let i = up.length - 1; i >= 0; i--) {
       const node = up[i]!;
       const is = (key: string) => node[key] === at;
@@ -101,11 +103,20 @@ export function permissionMistakes(file: string, source: string, parse: ParseSyn
         const callee = node.callee;
         if (isNode(callee) && callee.type === "MemberExpression" && nameOf(callee.object) === "Promise" && ["all", "allSettled", "race", "any"].includes(nameOf(callee.property))) {
           at = node;
-        } else break;
+        } else {
+          read = node;
+          break;
+        }
       } else if (node.type === "ExpressionStatement" || (node.type === "UnaryExpression" && node.operator === "void")) {
         return say(call, `the answer of ${text} is not read, and nothing is refused: ${name === "denied" ? `const no = await ${text}; if (no) return no` : `if (!(await ${text})) ...`}`);
-      } else break;
+      } else {
+        read = node;
+        break;
+      }
     }
+    // canEach answers a list, and a list is truthy whatever is in it
+    const asOne = read && (read.test === at || (read.type === "UnaryExpression" && read.operator === "!") || (read.type === "LogicalExpression" && read.left === at));
+    if (waited && name === "canEach" && asOne) return say(call, `${text} answers a list, one yes or no for each id, and a list is always truthy: read its places, or ask can() about one`);
     if (!waited) say(call, `${text} is a promise here, and a promise is always truthy: write await ${text}`);
   };
 

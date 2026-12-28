@@ -49,6 +49,9 @@ describe("refused", () => {
     "requires, awaited": `await requires("a");`,
     "canEach indexed": `return canEach("a", ids)[0];`,
     "canEach destructured": `const [a] = canEach("a", ids); return a;`,
+    "canEach as one answer": `if (await canEach("a", ids)) return secret;`,
+    "canEach as one answer, negated": `if (!(await canEach("a", ids))) return no;`,
+    "canEach as one answer, before &&": `return (await canEach("a", ids)) && secret;`,
     "later": `setTimeout(() => can("a"), 10);`,
   }))
     test(name, () => expect(inside(body)).toHaveLength(name === "a statement in Promise.all" ? 2 : 1));
@@ -84,6 +87,8 @@ describe("let by", () => {
     "a spread": `return Promise.all([...rows.map((r) => can("a", r.id)), can("b")]);`,
     ".then, awaited": `return await can("a").then((x) => !x);`,
     "canEach": `const may = await canEach("a", ids); return rows.filter((_, i) => may[i]);`,
+    "canEach, read": `if ((await canEach("a", ids)).every(Boolean)) return secret;`,
+    "denied, read at once": `if (await denied("a")) return no;`,
     "a function that hands it on": `const ask = (id) => can("a", id); if (await ask(1)) return secret;`,
     "somebody else's can": `const can2 = { can: () => true }; if (can2.can("a")) return x;`,
   }))
