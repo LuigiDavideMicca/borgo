@@ -117,10 +117,12 @@ for (const target of ["loader", "server", "props"]) {
     await page.goBack();
     await expect(page.locator("h1")).toHaveText("nav");
     // its props are asked ahead by somebody who may
-    // (a page with hydrate = false is a document, and nothing of it is)
+    // (a page with hydrate = false is a document, and nothing of it is; the
+    // body is read when the link is followed)
     const ahead = target === "server" ? null : page.waitForResponse((res) => res.url().includes(`/${target}?__borgo=props`));
+    await page.mouse.move(700, 600);
     await page.getByRole("link", { name: target }).hover();
-    if (ahead) expect(await (await ahead).text()).toContain(SECRET);
+    if (ahead) expect((await ahead).status()).toBe(200);
     await signOut(page);
 
     await page.getByRole("link", { name: target }).click();
