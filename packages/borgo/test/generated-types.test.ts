@@ -37,7 +37,7 @@ describe("against the tsc of the app", () => {
   }
   const FILES = [".borgo/page-routes.d.ts", ".borgo/packages/cms/a.d.ts"];
   // each asked of tsc, and of the text alone, for an app with no tsc in it
-  const CASES = [
+  const CASES: { include?: string[]; exclude?: string[]; files?: string[] }[] = [
     ...[".borgo", "./.borgo/", ".borgo/**", ".borgo/*", ".borgo/**/*", "**/.borgo/*", "**/.borgo/**/*", "${configDir}/.borgo/*", ".borgo/page-routes.d.ts", ".borgo/packages", ".borgo/packages/", ".borgo/packages/**/*.d.ts", ".borgo/packages/*", ".borgo/p?ge*", "*", ".*/*", "src/../.borgo/*"].map((one) => ({ include: ["**/*", one] })),
     ...[".borgo", "**/*.d.ts", ".borgo/packages", "node_modules", "**/.*", "?borgo", ".borgo/page*"].map((one) => ({ include: ["**/*", ".borgo/**/*"], exclude: [one] })),
     { files: ["a.ts", "./.borgo/page-routes.d.ts"] },

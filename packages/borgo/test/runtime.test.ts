@@ -48,6 +48,14 @@ describe("asProps", () => {
 // decided on the whole set: two files 20 ms apart in one rebuild, while on `/`,
 // must apply even when the one that survived the debounce is the other
 describe("devUpdatePlan", () => {
+  test("_500 is no page's, and _404 is the 404 page's alone, where the frames can be taken again", () => {
+    expect(devUpdatePlan(["pages/_500.tsx"], "index.tsx", false, true)).toBe("skip");
+    expect(devUpdatePlan(["pages/_404.tsx"], "index.tsx", false, true)).toBe("skip");
+    expect(devUpdatePlan(["pages/_404.tsx"], "_404.tsx", false, true)).toBe("apply");
+    expect(devUpdatePlan(["pages/_500.tsx", "pages/index.tsx"], "index.tsx", false, true)).toBe("apply");
+    expect(devUpdatePlan(["pages/_500.tsx"], "index.tsx")).toBe("reload");
+  });
+
   test("the page on screen refreshes", () => {
     expect(devUpdatePlan(["pages/index.tsx"], "index.tsx")).toBe("apply");
   });
