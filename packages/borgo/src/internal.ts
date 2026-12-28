@@ -242,6 +242,50 @@ export function clientNavigator() {
   return navigator;
 }
 
+// (2.0) what the runtime tells borgo-framework/mutation, and does for it: set
+// by mount.ts in the bundle of an app that imports it, null in every other
+export type HeldPages = {
+  // the route of each page whose data the browser holds: the one on screen
+  // and the one under a modal, the one being opened, those fetched ahead
+  patterns(): string[];
+  // lets go of what was fetched ahead for a stale route, marks the pages on
+  // screen and the one being opened, and says whether any is marked. key: of
+  // a page on screen, its frame's
+  drop(stale: (pattern: string, key?: string) => boolean): boolean;
+  // reads the marked pages again, once what the visitor asked for has come.
+  // Never rejects and never leaves the page: one that fails, or takes longer
+  // than a reading may, stays marked. True when the server is of another
+  // deploy than the document: its data is not for this page, which has to be
+  // loaded, and stays marked until it is
+  read(): Promise<boolean>;
+};
+
+let pagesHeld: HeldPages | null = null;
+export function holdPages(pages: HeldPages | null): void {
+  pagesHeld = pages;
+}
+export const heldPages = (): HeldPages | null => pagesHeld;
+
+// The data a page is rendered with, said to what renders under it: of which
+// address, and asked for when (performance.now()). By context, so that it
+// always goes with the props it is about - a render of the page on screen,
+// while another page is being put there, still reads its own
+export type PageFrame = {
+  // the address, and which visit of it: a form that led back to it starts another
+  key: string;
+  url: string;
+  readAt: number;
+  // when an answer said it is old; 0, it is not
+  stale: number;
+};
+let frameContext: Context<PageFrame | null> | null = null;
+// null until an entry has registered its react
+export const pageFrames = () => (runtime ? (frameContext ??= runtime.react.createContext<PageFrame | null>(null)) : null);
+export function withFrame(element: ReactNode, frame: PageFrame | undefined) {
+  const context = pageFrames();
+  return context ? runtime!.react.createElement(context.Provider, { value: frame ?? null }, element) : element;
+}
+
 let registry: {
   components: Record<string, ComponentType<any>>;
   createElement: typeof CreateElement;

@@ -110,6 +110,9 @@ const notFoundSharedPath = "/__borgo/not-found"
 
 type policyEntry struct {
 	pattern string
+	// what the page says it reads, kept or not: InvalidateTags compares them
+	// with what a mutation dropped, for the browser that shows the page
+	tags []string
 	policy  *isrPolicy // nil: not cacheable
 }
 
@@ -143,6 +146,11 @@ func parsePolicyTable(raw []byte) (boot string, entries []policyEntry, err error
 			continue
 		}
 		e := policyEntry{pattern: r.Pattern}
+		for _, t := range r.Tags {
+			if t = normalizeTag(t); t != "" {
+				e.tags = append(e.tags, t)
+			}
+		}
 		switch s := strings.TrimSpace(string(r.Seconds)); {
 		case s == `"manual"`:
 			e.policy = &isrPolicy{manual: true}
@@ -155,11 +163,7 @@ func parsePolicyTable(raw []byte) (boot string, entries []policyEntry, err error
 		}
 		if e.policy != nil {
 			e.policy.pattern = r.Pattern
-			for _, t := range r.Tags {
-				if t = normalizeTag(t); t != "" {
-					e.policy.tags = append(e.policy.tags, t)
-				}
-			}
+			e.policy.tags = e.tags
 			e.policy.languages = policyLanguages(r.Languages)
 			e.policy.anyHost = r.AnyHost
 			if r.Query != nil {

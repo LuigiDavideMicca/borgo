@@ -17,10 +17,12 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/LuigiDavideMicca/borgo"
+	"github.com/LuigiDavideMicca/borgo/internal/tagwatch"
 )
 
 // Request is a request as the generated client sends it: target is
@@ -67,6 +69,7 @@ func SetPath(r *http.Request, pairs ...string) *http.Request {
 // Answer is what a handler wrote.
 type Answer struct {
 	*httptest.ResponseRecorder
+	tags *tagwatch.Watch
 }
 
 // Do runs a handler on a request inside borgo's own chain - the panic
@@ -76,8 +79,33 @@ type Answer struct {
 func Do(t testing.TB, h http.Handler, r *http.Request) *Answer {
 	t.Helper()
 	w := httptest.NewRecorder()
-	borgo.Middleware(h).ServeHTTP(w, r)
-	return &Answer{w}
+	ctx, tags := tagwatch.With(r.Context())
+	borgo.Middleware(h).ServeHTTP(w, r.WithContext(ctx))
+	return &Answer{ResponseRecorder: w, tags: tags}
+}
+
+// Invalidated fails the test unless the handler invalidated exactly these
+// tags with borgo.InvalidateTags, in any order and each named once; with no
+// tag, unless it invalidated none:
+//
+//	borgotest.Do(t, h, r).Status(t, http.StatusCreated).Invalidated(t, "tasks")
+//
+// A tag dropped with borgo.RevalidateTag is not counted: that call is not
+// told whose request it is for.
+func (a *Answer) Invalidated(t testing.TB, want ...string) *Answer {
+	t.Helper()
+	once := func(tags []string) []string {
+		for i, tag := range tags {
+			tags[i] = strings.TrimSpace(tag)
+		}
+		slices.Sort(tags)
+		return slices.Compact(tags)
+	}
+	got, wanted := once(a.tags.Tags()), once(slices.Clone(want))
+	if !slices.Equal(got, wanted) {
+		t.Fatalf("invalidated tags %q, want %q", got, wanted)
+	}
+	return a
 }
 
 // Status fails the test when the status is another, and shows the body:

@@ -89,6 +89,14 @@ What says so: a `guard` export that is not a function refuses the request with `
 
 What to do: rename the export in each file `borgo doctor` lists, unless a guard is what it is. `grep -rnE 'export (const|function|async function) guard\b' pages/` finds them without borgo.
 
+**`tags` is read on a page without `revalidate`.** It was ignored there; it now says when [a mutation](mutations.md) has the browser read the page again. A value that is not a list of names - an export of yours that means something else - is passed over without a word, and nothing is cached that was not.
+
+**What a page says to the cache is not in the browser's bundle any more**: `tags`, `revalidate`, `languages`, `cacheQuery` and `messages`. One stays where it is used: by the page itself, or by a component, another page or an island that imports it from the page - `import { languages } from "../pages/index"` works as it did. A file of `pages/` that is not a page is not touched.
+
+What says so: the build names each page whose `tags` are still in the bundle since another file imports them, and each page that writes one of the five in a form it cannot take out - `export const { tags } = make()`, `export * from "../lib/cache"`, `tags.push(...)`. These are warnings, and such an app builds and runs as before.
+
+What to do: nothing, unless a tag's name is private (`customer:acme`). Then have no client code import the page's `tags`, and write `export const tags = [...]` whole.
+
 ### Floors and dependencies
 
 Go and Bun stay where 1.7 left them: the `go` directive is `go 1.27.5` and `engines.bun` is `>=1.5.0`, the newest stable release of each. What moves:

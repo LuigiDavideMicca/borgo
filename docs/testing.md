@@ -43,6 +43,7 @@ func TestCreateAnswersWhatWasMade(t *testing.T) {
 | `.JSON(t, &v)` | Decodes the body into `v`. |
 | `Allowed(t, session, action, id)`, `Denied(…)` | Since 2.0: asks the app's [permission](permissions.md#testing-who-may-do-what), with a `nil` session for nobody. |
 | `.Cookie(name)` | The cookie of that name the handler set, or `nil`. |
+| `.Invalidated(t, tags...)` | New in 2.0. Fails the test unless the handler invalidated exactly these tags with `borgo.InvalidateTags`; with none given, unless it invalidated none. See [mutations](mutations.md#testing). |
 
 What `Do` does not run is `api/middleware.go` and the CSRF check: those belong to the server, not to a handler. To test a middleware of your own, wrap the handler in it before handing it to `Do`. To test a rule that depends on a real session cookie — a revocation in `CheckSession`, say — set `SESSION_SECRET` with `t.Setenv`, write a session with `borgo.SetSession` in one request and send its cookie on the next.
 

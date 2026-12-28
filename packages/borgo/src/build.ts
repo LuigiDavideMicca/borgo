@@ -13,7 +13,7 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { basename, dirname, extname, isAbsolute, join, relative } from "node:path";
+import { basename, dirname, extname, isAbsolute, join, relative, resolve } from "node:path";
 import { readAppModule } from "./app-module";
 import { c, g } from "./colors";
 import { errorAnchor, errorCodeOf } from "./errors";
@@ -2512,6 +2512,48 @@ export function readBuildIslandScope(path = islandScopePath): boolean {
 // asked in the browser, and is true
 export const slotsDefine = (slots: boolean): Record<string, string> => ({ "globalThis.__BORGO_SLOTS__": slots ? "true" : "false" });
 
+// (2.0) The same for what borgo-framework/mutation asks of the runtime. True
+// under dev, where bytes are not counted and a file may import it at any edit
+export const mutationsDefine = (mutations: boolean): Record<string, string> => ({ "globalThis.__BORGO_MUTATIONS__": mutations ? "true" : "false" });
+
+// Whether a source of the app imports borgo-framework/mutation, as far as its
+// text says, before anything is bundled. A guess, and a quick one: what the
+// bundler then found is the answer (bundlesMutations), and where the two
+// differ the pages are bundled again. So what cannot be read - a folder of a
+// database's user beside the sources - is passed over, and no build stops at it
+const NOT_SOURCES = /^(?:public|dist|e2e|tests?)$/;
+export function importsMutations(root = "."): boolean {
+  const readable = <T>(read: () => T, otherwise: T): T => {
+    try {
+      return read();
+    } catch {
+      return otherwise;
+    }
+  };
+  const look = (dir: string, depth: number): boolean =>
+    readable(() => readdirSync(dir, { withFileTypes: true }), []).some((entry) => {
+      const path = `${dir}/${entry.name}`;
+      if (entry.isDirectory()) return depth < 16 && entry.name !== "node_modules" && !entry.name.startsWith(".") && !(depth === 0 && NOT_SOURCES.test(entry.name)) && look(path, depth + 1);
+      return entry.isFile() && /\.[cm]?[jt]sx?$/.test(entry.name) && !/\.(?:test|spec|d)\.[cm]?[jt]sx?$/.test(entry.name) && readable(() => readFileSync(path, "utf8"), "").includes("borgo-framework/mutation");
+    });
+  return look(root, 0);
+}
+
+// whether a bundle holds borgo-framework/mutation, by the graph it was made from
+const MUTATION_MODULE = realPath(join(import.meta.dir, "mutation.ts"));
+function bundlesMutations(metafile: { outputs: Record<string, { inputs: Record<string, unknown> }> } | undefined, otherwise: boolean): boolean {
+  if (!metafile) return otherwise;
+  const inputs = new Set(Object.values(metafile.outputs).flatMap((output) => Object.keys(output.inputs)));
+  return [...inputs].some((path) => /(?:^|[\\/])mutation\.ts$/.test(path) && realPath(resolve(path)) === MUTATION_MODULE);
+}
+function realPath(path: string): string {
+  try {
+    return realpathSync.native(path);
+  } catch {
+    return path;
+  }
+}
+
 // bun reports file and position separately, and sometimes not at all
 export function formatBuildLog(log: unknown): string {
   const message = log instanceof Error ? log.message : String(log);
@@ -2849,9 +2891,11 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
     appEnv.envExports.length > 0
       ? { path: join(process.cwd(), APP_ENV_FILE), contents: envClientShim(appEnv) }
       : null;
-  const define = {
+  let mutations = dev || importsMutations();
+  const define: Record<string, string> = {
     ...buildDefine(dev),
     ...slotsDefine(slots),
+    ...mutationsDefine(mutations),
     ...clientEnvDefine(appEnv.metas),
     // theme.ts for the browser (settingsOf), in the pages' bundle and in client/'s
     ...(theme ? { "globalThis.__BORGO_THEME__": JSON.stringify({ default: theme.default, themes: theme.themes, axes: theme.axes }) } : {}),
@@ -2899,7 +2943,10 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
   // for the entries of client/ too: unwrapped, a package's plugin was shown
   // what those import of borgo itself
   const entriesConfig = packagePlugins.length ? { ...(clientConfig ?? {}), plugins: [...(clientConfig?.plugins ?? []), ...forPackages] } : clientConfig;
-  const result = await Bun.build({
+  // what a page is told of while it is bundled, said once if it is bundled twice
+  const saidOfPages = new Set<string>();
+  const serverWords = dev ? null : new ServerWords(genDir);
+  const bundlePages = () => Bun.build({
     entrypoints: [
       `${genDir}/client.tsx`,
       ...(hasIslands ? [`${genDir}/islands-client.tsx`] : []),
@@ -2923,7 +2970,7 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
     // dev keeps the entry name fixed: the shell is resolved once at boot
     naming: { entry: dev ? "[name].[ext]" : "[name]-[hash].[ext]", chunk: "[name]-[hash].[ext]" },
     define,
-    plugins: [permissionImportGuard(), ...(shared ? [shared.plugin] : []), ...forIslands, ...forPackages, appTranspile(define, dev, envSwap), imageImportPlugin(imagePlan?.images ?? null)],
+    plugins: [permissionImportGuard(), ...(shared ? [shared.plugin] : []), ...forIslands, ...forPackages, appTranspile(define, dev, envSwap, saidOfPages, serverWords), imageImportPlugin(imagePlan?.images ?? null)],
     // bun's own fast-refresh transform, in place of the babel plugin this
     // codebase carried for it. A test pins what it emits
     reactFastRefresh: dev,
@@ -2939,6 +2986,25 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
     // bun's own throw is an AggregateError whose message is a bare trace
     throw: false,
   });
+  let result = await bundlePages();
+  // the graph has the last word on what the runtime is asked to hold for
+  // borgo-framework/mutation - a file the look at the sources left out, a
+  // package's own page, or a name in a comment - and on what a page may keep
+  // from the browser. One bundle more where either was not as it was taken to be
+  while (serverWords) {
+    let more: boolean;
+    if (result.success) {
+      const has = bundlesMutations(result.metafile, mutations);
+      more = serverWords.learn(result.metafile as Graph | undefined) || has !== mutations;
+      Object.assign(define, mutationsDefine((mutations = has)));
+    } else more = serverWords.failed(result.logs);
+    if (!more) break;
+    takeBack(result.outputs.map((o) => o.path));
+    result = await bundlePages();
+  }
+  for (const [page, by] of serverWords?.told() ?? []) {
+    console.warn(`  ${c.terracotta(g.change)} ${appRelative(page, appRoots()) ?? page}: its tags are in the browser's bundle, since ${by} imports them ${g.dot} take them from a file of their own, or the names are anybody's to read`);
+  }
   if (!result.success) {
     if (shared) takeBack(shared.outputs.map((o) => o.path));
     throw new BundleFailed(result.logs);
@@ -3516,11 +3582,177 @@ function appRoots(): string[] {
 // what a file of pages/ keeps for the server: taken out of the browser's
 // bundle with whatever only it imports. guard since 2.0
 export const SERVER_EXPORTS = ["loader", "action", "actions", "guard", "prerender", "prerenderPaths", "card", "csp"];
+// ...and what it says to the front's cache and to the render service, which
+// read it from the page on the server: names of data, of queries and of
+// languages are nobody's business in public/assets. Kept where the page
+// renders one of them, which is then a value of its own
+export const SERVER_WORDS = ["tags", "revalidate", "languages", "cacheQuery", "messages"];
 const PURE = "/* @__PURE__ */ ";
 const FIELD_KINDS = Object.keys(field).join("|");
 const exportScanner = new Bun.Transpiler({ loader: "js" });
 // a file of pages/ as it is written, for the names it exports
 const exportScannerTsx = new Bun.Transpiler({ loader: "tsx" });
+
+// The page without the words it says to the server. One the page itself reads
+// stays as it was written: taken out, the name would be of nothing. Whether
+// it is read is asked of the transpiler, which replaces a name only where it
+// is bound to nothing - a prop called tags is another tags. left: what is
+// written in a form that cannot be taken out, `export const { tags } = make()`
+// or as a list changed after it was made, which reads it too.
+// words: those that may go
+export function withoutServerWords(js: string, words: readonly string[] = SERVER_WORDS): { js: string; left: string[] } {
+  const said = (code: string) => exportScanner.scan(code).exports.filter((name) => words.includes(name));
+  const without = (names: string[]) =>
+    names.length ? new Bun.Transpiler({ loader: "js", exports: { eliminate: names }, trimUnusedImports: true, treeShaking: true }).transformSync(js) : js;
+  const names = said(js);
+  if (!names.length) return { js, left: [] };
+  const free = (name: string) => `globalThis.__borgo_unbound_${name}`;
+  const probe = new Bun.Transpiler({ loader: "js", define: Object.fromEntries(names.map((name) => [name, free(name)])) }).transformSync(without(names));
+  const taken = names.filter((name) => !probe.includes(free(name)));
+  const out = without(taken);
+  const mask = codeMask(out);
+  const changed = (name: string) => new RegExp(`(?<![\\w$.])${name}(?:\\.(?:push|unshift|splice|length ?=)|(?:\\[[^\\]]*\\])? ?=(?![=>]))`).test(mask.replace(new RegExp(`\\b(?:const|let|var) ${name}\\b`, "g"), ""));
+  return { js: out, left: said(out).filter((name) => taken.includes(name) || changed(name)) };
+}
+
+// Which names of a module another one takes, from its text as the transpiler
+// writes it: null for all of them, or where that cannot be told. statements:
+// how many times it asks for it, by the graph - an import() is one, and is no
+// statement found here
+export function namesTaken(js: string, from: string, statements: number): Set<string> | null {
+  const names = new Set<string>();
+  let found = 0;
+  for (const [, clause, at] of js.matchAll(/^(?:import|export)\b([^;"'`]*?)\s*(?:\bfrom\s*)?("(?:[^"\\\n]|\\.)*")/gm)) {
+    if (at !== JSON.stringify(from)) continue;
+    found++;
+    if (clause!.includes("*")) return null;
+    for (const one of (clause!.match(/\{([^}]*)\}/)?.[1] ?? "").split(",")) names.add(one.trim().split(/\s+as\s+/)[0]!);
+  }
+  return found < statements ? null : names;
+}
+
+type Graph = { inputs: Record<string, { imports: { path: string; kind: string; original?: string; entryPoint?: string }[] }>; outputs: Record<string, { inputs: Record<string, unknown> }> };
+
+// (2.0) Which of SERVER_WORDS leave a page. One is taken out where the runtime
+// alone asks for the page; a page is a module like another, though, and what a
+// component, another page or a file beside it takes from it stays as it was:
+// `languages` for a switcher. Only the bundler knows who asks, so the pages are
+// bundled as if nobody did, and once more where its graph says otherwise.
+// A file of pages/ that is no page keeps everything
+class ServerWords {
+  private readonly pages = new Set<string>();
+  // each page as it is before they are taken out
+  private readonly source = new Map<string, string>();
+  // by page: the words others take, and who takes its tags
+  private keep = new Map<string, Set<string>>();
+  private readonly tagged = new Map<string, string>();
+  // after a bundle that failed for a name that was not there: nothing goes, to have the graph
+  private nothing = false;
+  // it failed so once already: what this class says of the graph is not what the bundler does with it, and all is kept
+  private wrong = false;
+
+  constructor(genDir: string) {
+    const manifest = resolve(genDir, "client-routes.gen.ts");
+    for (const { path } of new Bun.Transpiler({ loader: "ts" }).scanImports(readFileSync(manifest, "utf8"))) {
+      try {
+        this.pages.add(realPath(Bun.resolveSync(path, dirname(manifest))));
+      } catch {
+        // the bundler says it better
+      }
+    }
+  }
+
+  of(path: string, js: string): { js: string; left: string[] } {
+    const page = realPath(path);
+    if (!this.pages.has(page)) return { js, left: [] };
+    this.source.set(page, js);
+    return this.nothing ? { js, left: [] } : this.without(page, js);
+  }
+  private without(page: string, js: string) {
+    return withoutServerWords(js, SERVER_WORDS.filter((word) => !this.keep.get(page)?.has(word)));
+  }
+
+  // whether the bundle that failed is to be made again, whole
+  failed(logs: readonly unknown[]): boolean {
+    if (this.nothing || !this.source.size || !logs.some((log) => String((log as Error)?.message).startsWith("No matching export"))) return false;
+    this.wrong = this.keep.size > 0;
+    return (this.nothing = true);
+  }
+
+  // whether the bundle is to be made again, for what its graph says
+  learn(graph: Graph | undefined): boolean {
+    if (!graph || this.wrong) return false;
+    const had = this.nothing;
+    this.nothing = false;
+    // who asks for a page with such a word, and the runtime's list of pages is not one
+    const asks: Array<{ page: string; by: string; from: string; statements: number }> = [];
+    const manifest = "client-routes.gen.ts";
+    const worded = new Set([...this.source].filter(([, js]) => withoutServerWords(js).js !== js).map(([page]) => page));
+    if (!worded.size) return had;
+    const real = new Map<string, string>();
+    const file = (path: string) => real.get(path) ?? (real.set(path, realPath(resolve(path))), real.get(path)!);
+    for (const [by, { imports }] of Object.entries(graph.inputs)) {
+      if (basename(by) === manifest) continue;
+      const statements = new Map<string, number>();
+      for (const one of imports) statements.set(one.original ?? "", (statements.get(one.original ?? "") ?? 0) + 1);
+      for (const one of imports) {
+        const page = file(one.entryPoint ?? one.path);
+        if (worded.has(page)) asks.push({ page, by, from: one.original ?? "", statements: statements.get(one.original ?? "")! });
+      }
+    }
+    const text = (by: string): string => {
+      const page = this.source.get(file(by));
+      if (page !== undefined) return this.without(file(by), page).js;
+      const loader = /\.([cm]?[jt]sx?)$/.exec(by)?.[1]?.replace(/^[cm]/, "");
+      return new Bun.Transpiler({ loader: (loader ?? "tsx") as "tsx", trimUnusedImports: true }).transformSync(readFileSync(resolve(by), "utf8"));
+    };
+    let grew = had;
+    // a page that keeps a word it is lent by another has that one keep it too
+    for (let again = true; again; ) {
+      again = false;
+      for (const { page, by, from, statements } of asks) {
+        let names: Set<string> | null = null;
+        try {
+          names = namesTaken(text(by), from, statements);
+        } catch {
+          // a file only a plugin can read
+        }
+        // an import that went with a word: the page asks for nothing any more
+        if (names === null && this.source.has(file(by)) && !text(by).includes(JSON.stringify(from))) continue;
+        const kept = this.keep.get(page) ?? new Set<string>();
+        for (const word of withoutServerWordsOf(this.source.get(page)!)) {
+          if (kept.has(word) || (names && !names.has(word))) continue;
+          kept.add(word);
+          if (word === "tags") this.tagged.set(page, by);
+          again = grew = true;
+        }
+        this.keep.set(page, kept);
+      }
+    }
+    return grew;
+  }
+
+  // the pages whose tags the browser is sent since another file takes them
+  told(): Array<[page: string, by: string]> {
+    return [...this.tagged];
+  }
+}
+const withoutServerWordsOf = (js: string) => exportScanner.scan(js).exports.filter((name) => SERVER_WORDS.includes(name));
+
+// the words a page has by `export * from`, which no reading of the page shows
+function wordsByStar(js: string, path: string, seen = new Set<string>()): string[] {
+  return [...js.matchAll(/^export \* from "((?:[^"\\\n]|\\.)*)"/gm)].flatMap(([, from]) => {
+    try {
+      const file = Bun.resolveSync(from!, dirname(path));
+      if (seen.has(file)) return [];
+      seen.add(file);
+      const next = exportScannerTsx.transformSync(readFileSync(file, "utf8"));
+      return [...withoutServerWordsOf(next), ...wordsByStar(next, file, seen)];
+    } catch {
+      return [];
+    }
+  });
+}
 
 // What the transpiler could not take out of a page. refused: a server export
 // still there, which `export const { loader } = make()` leaves whole. left: a
@@ -3580,8 +3812,15 @@ function appTranspile(
   define: Record<string, string>,
   dev: boolean,
   envSwap: { path: string; contents: string } | null = null,
+  said: Set<string> = new Set(),
+  // the pages' own bundle, in production: what else a page says stays on the server
+  serverWords: ServerWords | null = null,
 ): import("bun").BunPlugin {
   const roots = appRoots();
+  const warn = (line: string) => {
+    if (!said.has(line)) console.warn(line);
+    said.add(line);
+  };
   const pageTranspiler = new Bun.Transpiler({
     loader: "tsx",
     exports: { eliminate: SERVER_EXPORTS },
@@ -3633,8 +3872,16 @@ function appTranspile(
               `${rel} exports ${refused.join(", ")} in a form the build cannot take out of the browser's bundle - write each as its own export: export const ${refused[0]} = ..., or export async function ${refused[0]}()`,
             );
           }
+          if (serverWords) {
+            const own = serverWords.of(args.path, js);
+            const words = [...new Set([...own.left, ...(own.js.includes("export * from") ? wordsByStar(own.js, args.path) : [])])];
+            js = own.js;
+            if (words.length) {
+              warn(`  ${c.terracotta(g.change)} ${rel}: ${words.join(", ")} ${words.length === 1 ? "is" : "are"} exported in a form the build cannot take out of the browser's bundle ${g.dot} write each as its own export, whole, and change nothing in it after: export const ${words[0]} = ...`);
+            }
+          }
           if (left.length && !dev) {
-            console.warn(
+            warn(
               `  ${c.terracotta(g.change)} ${rel}: ${left.join(", ")} ${left.length === 1 ? "is" : "are"} used by the server's half alone, and ${left.length === 1 ? "its value is" : "their values are"} made by a call at the top of the file ${g.dot} ` +
                 `the call and what it imports go to the browser: make it inside the loader, or in a function it calls`,
             );

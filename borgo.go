@@ -1010,6 +1010,7 @@ func serveFront(ctx context.Context, onShutdown func(), renderer *url.URL, apiPo
 	}
 	setFrontIsr(pages)
 	defer setFrontIsr(nil)
+	defer frontPolicies.Store(nil)
 	metricsOn, err := metricsEnabled()
 	if err != nil {
 		return err
