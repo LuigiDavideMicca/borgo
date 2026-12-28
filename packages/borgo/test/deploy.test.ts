@@ -363,6 +363,11 @@ describe("the platforms that switch an idle app off", () => {
     expect(projectContext(dir).background).toBe(false);
     writeFileSync(join(dir, "api", "mail", "queue.go"), 'package mail\nimport "github.com/LuigiDavideMicca/borgo/jobs"\n');
     expect(projectContext(dir).background).toBe(true);
+    // the module's path ends in its major from 2.0 on, and a later one is no other
+    for (const [path, own] of [["borgo/v2/jobs", true], ["borgo/v2/cron", true], ["borgo/v3/jobs", true], ["borgo/v2/mail", false], ["borgo-extras/jobs", false]] as const) {
+      writeFileSync(join(dir, "api", "mail", "queue.go"), `package mail\nimport "github.com/LuigiDavideMicca/${path}"\n`);
+      expect(`${path}: ${projectContext(dir).background}`).toBe(`${path}: ${own}`);
+    }
     writeFileSync(join(dir, "api", "mail", "queue.go"), "package mail\n");
     writeFileSync(join(dir, "main.go"), 'package main\nfunc main() { borgo.Cron("@daily", nil) }\n');
     expect(projectContext(dir).background).toBe(true);

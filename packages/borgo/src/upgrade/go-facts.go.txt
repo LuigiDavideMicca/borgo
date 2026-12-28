@@ -21,12 +21,17 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
 )
 
 const borgoPath = "github.com/LuigiDavideMicca/borgo"
+
+// package borgo itself, at any major: .../borgo of 1.x, .../borgo/v2 after it.
+// An app is read before it is moved and again after
+var borgoRoot = regexp.MustCompile("^" + regexp.QuoteMeta(borgoPath) + `(/v[0-9]+)?$`)
 
 type use struct {
 	Name   string `json:"name"`
@@ -95,7 +100,7 @@ func walk(root string, names map[string]bool) []fileFacts {
 				continue
 			}
 			facts.Imports = append(facts.Imports, imp{Path: p, Line: fset.Position(spec.Pos()).Line})
-			if p == borgoPath {
+			if borgoRoot.MatchString(p) {
 				facts.Alias = "borgo"
 				if spec.Name != nil {
 					facts.Alias = spec.Name.Name

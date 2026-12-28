@@ -60,6 +60,35 @@ func TestTheCallerOfARegistrationIsReadFromTheStack(t *testing.T) {
 	}
 }
 
+// The codecs register an encoder and a decoder from their init(), and are a
+// module of their own: its path is not under this one's. Taken for a
+// dependency's, every app that imports them would be refused at boot
+func TestTheModulesBesideBorgoAreItsOwn(t *testing.T) {
+	for pkg, own := range map[string]bool{
+		"github.com/LuigiDavideMicca/borgo":               true,
+		"github.com/LuigiDavideMicca/borgo/jobs":          true,
+		"github.com/LuigiDavideMicca/borgo/imagecodec":    true,
+		"github.com/LuigiDavideMicca/borgo/saml":          true,
+		"github.com/LuigiDavideMicca/borgo/saml/samltest": true,
+		"github.com/LuigiDavideMicca/borgo/ldap":          true,
+		"github.com/LuigiDavideMicca/borgo/examples/pwa":  false,
+		"github.com/LuigiDavideMicca/borgo-codecs":        false,
+		"github.com/acme/borgo/imagecodec":                false,
+	} {
+		if got := borgoOwn(pkg); got != own {
+			t.Errorf("borgoOwn(%q) = %v", pkg, got)
+		}
+	}
+	freshOwners(t)
+	const codecs = "github.com/LuigiDavideMicca/borgo/imagecodec"
+	owners.mu.Lock()
+	owners.list = []registration{{kind: "image encoder", what: "avif", owner: codecs, at: "imagecodec.go:40"}}
+	owners.mu.Unlock()
+	if err := checkRegistrations("example.com/shop"); err != nil {
+		t.Errorf("the codecs' own registration: %v", err)
+	}
+}
+
 // the attack: a dependency the app imports registers in its init()
 func TestWhatADependencyRegistersInItsInitStopsTheBoot(t *testing.T) {
 	noop := func(http.ResponseWriter, *http.Request) {}

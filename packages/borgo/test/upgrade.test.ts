@@ -569,6 +569,33 @@ describe.skipIf(!hasGo)("an app in the shape of 1.7", () => {
 
   // an attack: the helper used to be run from a name anybody can work out,
   // in the shared temp folder, when a file of that name was already there
+  test("an app already on /v2 is read as one of 1.x is: its imports, its sessions, the renames of a later release", async () => {
+    if (!hasGo) return;
+    const files = {
+      "package.json": PACKAGE_17.replace("^1.7.0", "^2.0.0"),
+      "go.mod": `module shop\n\ngo 1.27.5\n\nrequire ${BORGO}/v2 v2.0.0\n`,
+      "api/notes.go": `package api\n\nimport "${BORGO}/v2"\n\nfunc Notes() { borgo.WriteJSON(nil, 200, nil) }\n`,
+      "api/named.go": `package api\n\nimport b "${BORGO}/v3"\n\nfunc Named() { b.WriteJSON(nil, 200, nil) }\n`,
+      "api/jobs.go": `package api\n\nimport "${BORGO}/v2/jobs"\n\nvar _ = jobs.Schema\n`,
+    };
+    const v2 = new UpgradeApp(app("facts-v2", files), "2.0.0", "2.1.0");
+    try {
+      const found = (await v2.goFacts(["WriteJSON"]))!;
+      expect(found.map((f) => [f.file, f.alias, f.uses.length])).toEqual([["api/jobs.go", "", 0], ["api/named.go", "b", 1], ["api/notes.go", "borgo", 1]]);
+      await v2.goRename({ WriteJSON: "JSON" });
+      expect(read(v2.root, "api/notes.go")).toContain("borgo.JSON(nil");
+      expect(read(v2.root, "api/named.go")).toContain("b.JSON(nil");
+    } finally {
+      v2.dispose();
+    }
+    // the module of a company sign-in, at the end of whose path the major is
+    for (const module of ["saml", "saml/v2", "ldap/v2", "v2/oidc"]) {
+      const root = app(`session-${module.replace("/", "-")}`, { ...files, "api/notes.go": "package api\n", "api/sso.go": `package api\n\nimport _ "${BORGO}/${module}"\n` });
+      const report = await upgrade(root, { to: "2.0.0" });
+      expect(report.steps.find((s) => s.id === "2.0/session-secret")?.findings[0]?.message).toContain(`package ${/saml|ldap|oidc/.exec(module)![0]}`);
+    }
+  }, 180_000);
+
   test("a file planted where the helper used to be kept is never run, and nothing of a run stays behind", async () => {
     if (!hasGo) return;
     const hash = Bun.hash(readFileSync(join(import.meta.dir, "../src/upgrade/go-facts.go.txt"))).toString(16);

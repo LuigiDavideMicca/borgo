@@ -910,7 +910,7 @@ function runsInBackground(dir: string): boolean {
   return [...files, "main.go"].some((file) => {
     if (!file.endsWith(".go") || file.endsWith("_test.go")) return false;
     try {
-      return /\bborgo\.Cron\b|"github\.com\/LuigiDavideMicca\/borgo\/(?:jobs|cron)"/.test(readFileSync(join(dir, file), "utf8"));
+      return /\bborgo\.Cron\b|"github\.com\/LuigiDavideMicca\/borgo(?:\/v\d+)?\/(?:jobs|cron)"/.test(readFileSync(join(dir, file), "utf8"));
     } catch {
       return false;
     }

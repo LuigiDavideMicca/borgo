@@ -25,7 +25,18 @@ import (
 // linked into the binary can do anything the binary can, and a package that
 // means harm does not need borgo.Handle to do it.
 
-const borgoImport = "github.com/LuigiDavideMicca/borgo"
+// the repository, the suffix its major version puts at the end of a module's
+// path - "" for 1.x, "/v2" for 2.x - and the import path of this package
+const (
+	borgoRepo   = "github.com/LuigiDavideMicca/borgo"
+	borgoMajor  = ""
+	borgoImport = borgoRepo + borgoMajor
+)
+
+// the modules of their own in this repository that an app imports. The
+// suffix is at the end of each one's own path, borgo/saml/v2, so none of them
+// is under borgoImport
+var borgoModules = []string{"imagecodec", "saml", "ldap"}
 
 // registration is one thing somebody registered
 type registration struct {
@@ -226,10 +237,15 @@ func within(pkg, root string) bool {
 }
 
 // borgo's own packages: the module's, the examples left out - an example is
-// a package like any other, mounted or refused
+// a package like any other, mounted or refused - and those of borgoModules
 func borgoOwn(pkg string) bool {
 	if pkg == borgoImport || pkg == borgoImport+"_test" {
 		return true
+	}
+	for _, name := range borgoModules {
+		if within(pkg, borgoRepo+"/"+name+borgoMajor) {
+			return true
+		}
 	}
 	return within(pkg, borgoImport) && !within(pkg, borgoImport+"/examples")
 }
