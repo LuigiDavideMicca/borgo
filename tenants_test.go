@@ -1620,7 +1620,7 @@ func TestAMovedDomainClearsABrowserOnce(t *testing.T) {
 			next.ServeHTTP(w, r)
 		})
 	}}
-	front, _ := tenantFront(t, frontOptions{isr: newIsr(nil, nil, func(string) {}), app: mw})
+	front, _ := tenantFront(t, frontOptions{isr: newIsr(nil, nil, func(string) {}), app: mw, cdn: true})
 	ask := func(cookie string) (string, string) {
 		r := httptest.NewRequest("GET", "/news", nil)
 		r.Host = "a.example"
@@ -1634,6 +1634,9 @@ func TestAMovedDomainClearsABrowserOnce(t *testing.T) {
 		}
 		for _, c := range w.Result().Cookies() {
 			if c.Name == "__Host-borgo_cleared" {
+				if got := w.Header().Get("Cache-Control"); got != "private, no-store" {
+					t.Errorf("one browser's answer may be kept for others: %q (%s)", got, w.Header().Get(cacheStateHeader))
+				}
 				return w.Header().Get("Clear-Site-Data"), c.Name + "=" + c.Value
 			}
 		}
