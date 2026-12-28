@@ -42,8 +42,10 @@ borgogen finds the function by its directive and the actions by their declaratio
 
 - `who` is the session the request carries. `borgo.SubjectAs[T]` reads it as `borgo.GetSession[T]` does, and `who.SignedIn()` says whether there is one.
 - `resource` is the id of the thing an action declared with `NewActionOn` is about, and `""` for one declared with `NewAction`. It comes from the address or the caller: look it up, do not trust it.
-- The function is **not given the request**, so its answer cannot depend on which door asked.
-- Anything that is not a clean yes is a no: an error (whatever the boolean beside it says), a panic, an action nobody declared, a resource missing where one is needed. Each of these is logged as `permission … was denied, not decided`; the visitor sees the same refusal.
+- `who.Site()` and `who.Host()` say which [site](sites.md) the request is for and under which of its names, as the Go front decided from `sites.ts`. Both are `""` in an app without `sites.ts`: there nothing says which names are the app's, and borgo does not repeat one only the client wrote.
+- The function is **not given the request**, and `ctx` holds **none of the values** `api/middleware.go` put on it, at any door: a page's question and an API route's have been through different code, and a decision that read one would answer them differently. What it needs is in the session, or it loads it. Under `borgo dev` the log says when a decision reads a value that was kept from it.
+- `ctx` ends when the visitor leaves, and after `BORGO_PERMISSION_TIMEOUT` (`5s`). Hand it to the queries.
+- Anything that is not a clean yes is a no: an error (whatever the boolean beside it says), a panic, no answer in time, an action nobody declared, a resource missing where one is needed. Each of these is logged as `permission … was denied, not decided`, with the route; the visitor sees the same refusal. `borgo dev` also shows it as an error of the page.
 
 ## At each door
 
@@ -53,10 +55,11 @@ borgogen finds the function by its directive and the actions by their declaratio
 | Inside a handler | `borgo.Can(r, DeleteTask, id)` | `false` |
 | A page, or every page under a layout | `export const guard = requires("tasks.list")` | 401 or 403; no loader, action or slot runs |
 | A loader, an action, a server component | `await can("tasks.delete", id)` | `false` |
+| The same, about a list | `await canEach("tasks.delete", ids)`, or `borgo.CanEach(r, DeleteTask, ids)` in Go | `false` in its place |
 | A loader or an action, as an answer | `await denied("tasks.delete", id)` | the 401 or 403 to return; `null` when allowed |
 
 ```tsx no-check
-import { can, denied, requires } from "borgo-framework/permissions";
+import { canEach, denied, requires } from "borgo-framework/permissions";
 
 export const guard = requires("tasks.list");
 // about one thing: the id comes from the address
@@ -64,8 +67,9 @@ export const guard = requires("tasks.list");
 
 export async function loader({ api }: LoaderContext) {
   const { tasks } = await api("GET /api/tasks");
-  // one question per task: what the page may show, decided on the server
-  return { tasks: await Promise.all(tasks.map(async (t) => ({ ...t, mayDelete: await can("tasks.delete", t.id) }))) };
+  // one question for the list: what the page may show, decided on the server
+  const may = await canEach("tasks.delete", tasks.map((t) => t.id));
+  return { tasks: tasks.map((t, i) => ({ ...t, mayDelete: may[i] })) };
 }
 
 export async function action({ request, api }: ActionContext) {
@@ -80,6 +84,23 @@ export async function action({ request, api }: ActionContext) {
 In a [server component](client-navigation.md#server-pages-borgo_engine2) there is nothing to pass: `{(await can("tasks.delete", id)) && <DeleteButton id={id} />}`.
 
 The names are typed. `can("tasks.delte", id)` and `can("tasks.delete")` without its id fail `tsc`, from the `Permissions` interface borgogen writes in `.borgo/api-types.d.ts`.
+
+### A question has to be awaited
+
+`can` answers a promise, and a promise is truthy: `if (!can("x")) return no` lets everybody in, and `rows.filter((r) => can("x", r.id))` keeps every row. TypeScript accepts both. `borgo build`, `borgo dev` and `borgo check` refuse them with [BORGO_E4158](errors.md#borgo_e4158): a question is awaited, returned, or one of a list handed to `Promise.all`, and it is asked inside a function, never as a module loads. The import is followed under any name. What is not seen: `can` assigned to a variable or handed on, or exported again from a module of yours, and a caller that forgets to await **your** function that returns a question.
+
+### A list in one query
+
+`canEach` and `borgo.CanEach` are one call, and by default one run of your function for each id. When that is one query too many, write the same decision for many beside the first:
+
+```go no-check
+//borgo:permit-each
+func PermitEach(ctx context.Context, who borgo.Subject, action borgo.Action, resources []string) ([]bool, error) {
+	// one answer for each resource, in their order; an error, or another number of answers, denies them all
+}
+```
+
+It is asked for two ids or more. `borgotest.Allowed` and `Denied` ask both and fail when they differ. One request may ask for a thousand decisions, a page's and its API calls' together (`BORGO_PERMISSION_MAX`, `0` for no ceiling), and past that every answer is a no; a list under `//borgo:permit-each` counts as one.
 
 **Hiding a button is not a check.** A visitor can call `DELETE /api/tasks/7` without your page. Put `permit=` on the route; the `can()` in the page is for what the page shows.
 
@@ -101,15 +122,22 @@ export const guard: Guard = async ({ url }) => {
 
 ## Which session is asked about
 
-The one the Go front verified on this request: signature, expiry and [`CheckSession`](auth-and-sessions.md#revoking-sessions). A session that `api/middleware.go` put there with `borgo.WithSession` counts, so "view as" holds in the pages too. After an action's api call signs somebody in or out, the page rendered in the same request is asked about as the new session. No header or field a browser sends is read.
+The one the Go front verified on this request: signature, expiry and [`CheckSession`](auth-and-sessions.md#revoking-sessions). A session that `api/middleware.go` put there with `borgo.WithSession` counts, so "view as" holds in the pages too. No header or field a browser sends is read.
 
-An answer is remembered for the rest of one `GET`, so asking the same thing in five components is one call. Nothing is remembered between requests.
+**After a change, it is whoever a new request would be.** Once an API call of the page may have changed who asks - it was no `GET`, or it wrote a cookie - the questions that follow are about whoever would open this address now, with the cookies as they are now. Your `CheckSession` and your `api/middleware.go` say who that is: the middleware runs again for it, once for each such call, on a `GET` of the page whose answer nobody sees. So a middleware that counts or writes does it once more. When it answers by itself instead of handing the request on, nobody is asked about and the answer is no, logged. `ctx.session` and `locals` of a loader are not read again: they are what the request came with.
+
+An answer is remembered for the rest of one `GET`, until such a change, so asking the same thing in five components is one call. Nothing is remembered between requests.
+
+**Ask inside the request.** A question asked after its page was answered - from a timer, or work started and not awaited - is a no, logged. Work that several requests share (a cached promise, a batching loader) must not ask while it runs: it belongs to the request that started it, and as long as that one is open the answer is about its visitor. Ask first, and share what does not depend on who asks.
 
 ## Caches
 
-A page or an `/api` answer that asked is its visitor's alone. `Cache-Control` becomes `private, no-store`, over whatever a handler or `middleware.ts` set, and the headers CDNs read are removed. A page with [`revalidate`](pages-and-routing.md) that asks is rendered for each visitor and not kept (`X-Borgo-Cache: bypass`), and `borgo export` fails on it by name.
+A page or an `/api` answer that asked is its visitor's alone. `Cache-Control` becomes `private, no-store`, over whatever a handler or `middleware.ts` set, and `Expires` and the headers CDNs read are removed (every `…-Cache-Control`, `Surrogate-Control`, cache tags). A page whose loader calls a route that asked is one that asked. A page with [`revalidate`](pages-and-routing.md) that asks is rendered for each visitor and not kept (`X-Borgo-Cache: bypass`), and `borgo export` fails on it by name.
 
-In an app that imports `borgo-framework/permissions`, every document that streams is `private, no-store`: its headers leave before its last component could ask.
+Headers leave before the last part of a stream runs, and cannot be taken back:
+
+- A page with `hydrate = false` that streams, and a `Response` of your own with a body that streams (a CSV from a loader), are `private, no-store` in an app that decides, asked or not. A page that hydrates is not: nothing in it can ask by then.
+- Anywhere else, once an answer has left with headers that let a cache keep it, every question is a no and the log names the route. In a Go handler, ask before the first flush.
 
 ## Testing who may do what
 
@@ -122,6 +150,10 @@ func TestWhoDeletes(t *testing.T) {
 ```
 
 A decision that ends in an error fails both, so a broken lookup does not pass for a denial.
+
+## A guard the build did not write
+
+`permit=` and `limit=` are mounted by `api/borgo.gen.go`, which `borgo build` and `borgo dev` write. A bare `go build` after adding one compiles the old file, and the route would be open. The binary compares the two where it starts beside its sources and refuses to boot ([BORGO_E3140](errors.md#borgo_e3140)); `borgo check` compares them in the app's folder. An image that holds the binary alone has nothing to compare: build with `borgo build`.
 
 ## What it does not do
 
