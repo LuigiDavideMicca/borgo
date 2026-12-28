@@ -9,6 +9,7 @@ import * as ReactDOM from "react-dom";
 import { PageHolder, boundaryLayers, referenceTable, type BoundaryRecord } from "../src/boundaries";
 import { makeRouteBoundary } from "../src/route-boundary";
 import { OnlyIfDrawn } from "../src/only-if-drawn";
+import { Kept } from "../src/kept";
 import { scriptJson } from "../src/util";
 // @ts-ignore javascript
 import { createEngine } from "../src/ssr-string/engine.js";
@@ -130,7 +131,9 @@ const undrawn: string[] = [];
 let asElements = 0;
 // inPage: the layers are told of a page between its layouts (PageHolder), and of its ErrorBoundary export
 let inPage: { fallback?: unknown } | undefined;
-const layersFor = (records: (string | BoundaryRecord | 0)[]) => ({ plain: true, ...boundaryLayers(refs, records, { undrawn: (component) => void undrawn.push(component), page: inPage }, asElements ? { React, depth: asElements } : undefined) });
+// (why: the server of a development build writes, beside a kept child, what it is and why it is kept)
+let sayWhy = false;
+const layersFor = (records: (string | BoundaryRecord | 0)[]) => ({ plain: true, ...boundaryLayers(refs, records, { undrawn: (component) => void undrawn.push(component), page: inPage }, asElements ? { React, why: sayWhy, depth: asElements } : undefined) });
 async function serveLate(page: () => unknown, go: () => void): Promise<{ html: string; records: (string | BoundaryRecord | 0)[] }> {
   const records: (string | BoundaryRecord | 0)[] = [];
   const r = engine.renderToHtml(page(), { onError(e: unknown) { throw e; }, layers: layersFor(records) });
@@ -171,7 +174,8 @@ afterAll(async () => {
 });
 
 // the document as a browser has it once the entry runs: the body parsed, self.__b set by the page's script
-async function load(page: () => unknown, change?: (records: (string | BoundaryRecord | 0)[]) => void) {
+// (tamper: what something else did to the document before the page's entry ran)
+async function load(page: () => unknown, change?: ((records: (string | BoundaryRecord | 0)[]) => void) | null, tamper?: () => void) {
   const { html, records } = serve(page);
   change?.(records);
   errors.length = 0;
@@ -180,6 +184,7 @@ async function load(page: () => unknown, change?: (records: (string | BoundaryRe
   // through the escaping the document uses for it, and back as a script would read it
   (globalThis as { __b?: unknown }).__b = (0, eval)(`(${scriptJson(records)})`);
   const before = [...document.body.querySelectorAll("*")];
+  tamper?.();
   forget();
   await React.act(async () => boot(table));
   // the boundaries inside server children hydrate after their parent, each in a task of its own
@@ -211,6 +216,199 @@ test("useId agrees across boundaries: a trigger finds its panel by the id the se
   // React's own form under the one root's identifierPrefix: ids of one tree, the place of each boundary in them
   for (const id of served) expect(id).toMatch(/^_bR_[0-9a-v]+(H[0-9a-v]+)?_$/);
   expect(document.querySelector("[data-like]")!.getAttribute("data-like")).toMatch(/^_bR_/);
+});
+
+test("the place of a boundary is its number's, one digit of 32 or three: the ids are the server's, among the page's and in a slot, and none is another's", async () => {
+  // (one digit, two and three)
+  const Page = () => h("main", null, Array.from({ length: 1_090 }, (_, i) => h(Like, { key: i, start: i })), h(Card, { title: "t" }, h(HookedHolder, null, h(Like, { start: 7 }))));
+  const { before } = await load(Page);
+  expect(errors).toEqual([]);
+  expect(sameNodes(before)).toBe(true);
+  const ids = [...document.querySelectorAll("[data-like]")].map((e) => e.getAttribute("data-like"));
+  expect(ids.length).toBe(1_091);
+  expect(new Set(ids).size).toBe(ids.length);
+  // (React keeps an attribute that differs while it hydrates and says nothing in production: asked again of the hook)
+  const now: Record<string, string> = {};
+  for (const i of [0, 30, 31, 40, 1_021, 1_022, 1_023, 1_089, 1_090]) {
+    const el = document.querySelectorAll("[data-like]")[i]!;
+    const was = el.getAttribute("data-like")!;
+    el.setAttribute("data-like", "?");
+    const key = Object.keys(el).find((k) => k.startsWith("__reactProps"))!;
+    now[was] = (el as unknown as Record<string, Record<string, string>>)[key]!["data-like"]!;
+  }
+  expect(Object.keys(now).length).toBe(9);
+  for (const [was, is] of Object.entries(now)) expect(is).toBe(was);
+});
+
+// React's own script moves a late part in later still where a view transition is to show it: its queue is then not
+// empty when the runtime has asked for it. (With React's own scripts, not these: react-reveal.test.ts)
+type Moving = { skipped: number; ready: Promise<void>; updateCallbackDone: Promise<void>; finished: Promise<void>; skipTransition(): void };
+const reveals = async (run: (g: { $RB?: unknown; $RV?: unknown; $RC?: unknown }, like: () => HTMLElement, start: (q: unknown[]) => { moving: Moving; move(): void; end(): void }) => Promise<void>) => {
+  const g = globalThis as unknown as { $RB?: unknown; $RV?: unknown; $RC?: unknown };
+  const doc = document as unknown as { __reactViewTransition?: Moving | null };
+  const start = (q: unknown[]) => {
+    let end = () => {};
+    let moved = () => {};
+    const updated = new Promise<void>((r) => (moved = r));
+    const moving: Moving = { skipped: 0, ready: updated, updateCallbackDone: updated, finished: new Promise<void>((r) => (end = r)), skipTransition: () => void moving.skipped++ };
+    doc.__reactViewTransition = moving;
+    return { moving, move: () => ((q[0] as Element).append(...(q[1] as Element).childNodes), void (q.length = 0), moved()), end: () => ((doc.__reactViewTransition = null), end()) };
+  };
+  try {
+    await run(g, () => document.querySelector<HTMLElement>("[data-like]")!, start);
+  } finally {
+    delete g.$RB;
+    delete g.$RV;
+    delete g.$RC;
+    delete doc.__reactViewTransition;
+  }
+};
+// (what came: a client component, which stands apart until the reveal)
+const Revealed = () => h("main", null, h("div", { className: "late" }), h(Like, { start: 1 }));
+const stands = () => {
+  const like = document.querySelector("[data-like]")!;
+  const [open, close] = [like.previousSibling!, like.nextSibling!];
+  const apart = document.createElement("div");
+  apart.hidden = true;
+  document.body.append(apart);
+  apart.append(open, like, close);
+  return [document.querySelector(".late")!, apart];
+};
+const soon = () => React.act(async () => void (await Bun.sleep(5)));
+test("a late part React puts in place in a view transition is waited for until it is there, and its animation goes on: nothing is read before, and then everything is alive", () =>
+  reveals(async (g, like, start) => {
+    let asked = 0;
+    let t!: ReturnType<typeof start>;
+    await load(Revealed, null, () => {
+      const queue = (g.$RB = stands());
+      g.$RC = () => {};
+      g.$RV = (q: unknown[]) => {
+        expect(q).toBe(queue);
+        asked++;
+        t = start(q);
+      };
+    });
+    expect(asked).toBe(1);
+    await click(like());
+    expect(like().textContent).toBe("likes 1");
+    // (moved, and its animation may still go on)
+    t.move();
+    await soon();
+    await click(like());
+    expect(like().closest(".late") !== null).toBe(true);
+    expect(like().textContent).toBe("likes 2");
+    expect([asked, t.moving.skipped]).toEqual([1, 0]);
+    expect(errors).toEqual([]);
+  }));
+test("a transition that began before the page's script ran is waited for until its parts are in their place", () =>
+  reveals(async (g, like, start) => {
+    let first!: ReturnType<typeof start>;
+    await load(Revealed, null, () => {
+      // (React's queue is a new one from the moment a transition begins: what this one moves is nowhere to be read)
+      const queue = stands();
+      g.$RB = [];
+      g.$RC = () => {};
+      g.$RV = () => {};
+      first = start(queue);
+    });
+    await click(like());
+    expect(like().textContent).toBe("likes 1");
+    first.move();
+    await soon();
+    await click(like());
+    expect([like().textContent, first.moving.skipped]).toEqual(["likes 2", 0]);
+    expect(errors).toEqual([]);
+  }));
+test("a part that stands behind a transition under way: that one is told to end, once it is on the way, and the page does not wait for an animation that never ends", () =>
+  reveals(async (g, like, start) => {
+    let first!: ReturnType<typeof start>;
+    await load(Revealed, null, () => {
+      const queue = (g.$RB = stands());
+      g.$RC = () => {};
+      first = start([document.createElement("i"), document.createElement("i")]);
+      // (as React's does: it comes back when the one under way has ended)
+      const move = (g.$RV = (q: unknown[]) => {
+        const doc = document as unknown as { __reactViewTransition?: Moving | null };
+        if (doc.__reactViewTransition) return void doc.__reactViewTransition.finished.then(() => move(q));
+        if (q[0]) (q[0] as Element).append(...(q[1] as Element).childNodes);
+        q.length = 0;
+      });
+      expect(queue.length).toBe(2);
+    });
+    expect(first.moving.skipped).toBe(0);
+    first.move();
+    await soon();
+    expect(first.moving.skipped).toBe(1);
+    await click(like());
+    expect(like().textContent).toBe("likes 1");
+    first.end();
+    await soon();
+    await click(like());
+    expect(like().textContent).toBe("likes 2");
+    expect(errors).toEqual([]);
+  }));
+test("a version of react-dom whose instructions are others: it is said, and the page is alive", async () => {
+  const gone: ((g: { $RB?: unknown; $RV?: unknown; $RC?: unknown }) => void)[] = [
+    // (another name for the queue, for the function, a queue of another shape, one the function leaves as it was)
+    (g) => void (g.$RV = () => {}),
+    (g) => void (g.$RB = stands()),
+    (g) => ((g.$RB = new Map()), (g.$RV = () => {})),
+    (g) => ((g.$RB = stands()), (g.$RV = () => {})),
+    (g) => ((g.$RB = stands()), (g.$RV = () => { throw new Error("other arguments"); })),
+  ];
+  for (const change of gone)
+    await reveals(async (g, like) => {
+      await load(Revealed, null, () => {
+        g.$RC = () => {};
+        change(g);
+      });
+      expect(errors.length).toBe(1);
+      expect(errors[0]).toContain("react-dom is not the one borgo reads");
+      await click(like());
+      expect(like().textContent).toBe("likes 2");
+    });
+});
+test("an element of the page's own under the names of React's is none of React's", async () => {
+  await load(Revealed, null, () => {
+    for (const name of ["$RB", "$RV", "$RC"]) document.body.insertAdjacentHTML("beforeend", `<a id="${name}"></a>`);
+    // (what a browser answers by those names)
+    for (const name of ["$RB", "$RV", "$RC"]) (globalThis as Record<string, unknown>)[name] = document.getElementById(name);
+  });
+  for (const name of ["$RB", "$RV", "$RC"]) delete (globalThis as Record<string, unknown>)[name];
+  expect(errors).toEqual([]);
+  await click(document.querySelector("[data-like]"));
+  expect(document.querySelector("[data-like]")!.textContent).toBe("likes 2");
+});
+
+test("a client component the server recorded and whose marker is nowhere in the document is said, and the others are alive", async () => {
+  await load(() => h("main", null, h(Like, { start: 1 }), h(Swap, null)), null, () => {
+    const swap = document.querySelector(".swap")!;
+    swap.previousSibling!.remove();
+    swap.nextSibling!.remove();
+  });
+  expect(errors.length).toBe(1);
+  expect(errors[0]).toContain("<Swap>");
+  await click(document.querySelector(".swap"));
+  expect(document.querySelector(".swap")!.textContent).toBe("old");
+  await click(document.querySelector("[data-like]"));
+  expect(document.querySelector("[data-like]")!.textContent).toBe("likes 2");
+});
+
+// (a form answers `id` with its control of that name: asked of the element, no element would be the page's, and what
+// an error nothing caught takes away would be the whole document)
+test("the element the page is the content of is found by its attribute, a form with a control named id too", async () => {
+  const { html, records } = serve(() => h("main", null, h(Boom)));
+  document.body.innerHTML = '<p class="outside">outside</p><form id="root"><input name="id">' + html + "</form>";
+  const form = document.querySelector("form")!;
+  // (happy-dom does not answer as a browser does: as one would)
+  Object.defineProperty(form, "id", { value: form.firstChild });
+  (globalThis as { __b?: unknown }).__b = (0, eval)(`(${scriptJson(records)})`);
+  forget();
+  await React.act(async () => boot(table, undefined, makeRouteBoundary, () => {}));
+  await click(document.querySelector(".boom"));
+  expect(document.querySelector(".boom")).toBe(null);
+  expect(document.querySelector(".outside")!.textContent).toBe("outside");
+  expect(form.textContent).toContain("This page stopped working");
 });
 
 test("a boundary is a root that answers events, a boundary inside server children too, and an event in it reaches the client component around it", async () => {
@@ -261,7 +459,9 @@ test("server children the component did not draw wait in a template and are put 
   likes = 0;
   const Page = () => h("main", null, h(Later, null, h("p", { className: "late" }, "late text"), h(Like, { start: 7 })), h("p", null, "after"));
   const { html } = await load(Page);
-  expect(html).toMatch(/<!--~\/--><!--~l\d+\.\w+--><template><p class="late">late text<\/p><\/template><!--~l\d+\.\w+--><template><!--~b\d+\.\w+--><button/);
+  // (at the end of the document, one after the other, and of the client component among them its two comments: its
+  // server render would be drawn by nobody)
+  expect(html).toMatch(/<p>after<\/p><\/main><!--~l\d+\.\w+--><template data-b=~l\d+\.\w+><p class="late">late text<\/p><\/template><!--~l\d+\.\w+--><template data-b=~l\d+\.\w+><!--~b(\d+)\.\w+--><!--~\/e\1\.\w+--><\/template>$/);
   expect(document.querySelector(".later .late")).toBeNull();
   await click(document.querySelector(".open"));
   for (let i = 0; i < 3; i++) await React.act(async () => void (await Bun.sleep(1)));
@@ -275,8 +475,9 @@ test("server children the component did not draw wait in a template and are put 
 test("a provider in a client component reaches the client components among its server children: on the server, in the browser, when its value changes, through another boundary and in children shown later", async () => {
   const Page = () => h("main", null, h(Provider, null, h("p", null, h(Themed, null)), h(Themed, null), h(Card, { title: "c" }, h("q", null, h(Themed, null))), h(Later, null, h(Themed, null))), h(Themed, null));
   const { html, before } = await load(Page);
-  // the server wrote what the browser's roots will read: the provider's value inside it, the default outside
-  expect([...html.matchAll(/<i class="theme">(\w+)<\/i>/g)].map((m) => m[1])).toEqual(["dark", "dark", "dark", "dark", "light"]);
+  // the server wrote what the browser's roots will read: the provider's value inside it, the default outside (and
+  // nothing of the one that waits: it is drawn when it is shown)
+  expect([...html.matchAll(/<i class="theme">(\w+)<\/i>/g)].map((m) => m[1])).toEqual(["dark", "dark", "dark", "light"]);
   expect(errors).toEqual([]);
   expect(sameNodes(before)).toBe(true);
   const themes = () => [...document.querySelectorAll(".theme")].map((el) => el.textContent);
@@ -372,23 +573,82 @@ test("a lone closing comment in raw HTML among server children closes nothing: i
   expect(document.querySelector(".cms")).toBeNull();
 });
 
-test("a boundary whose closing comment a browser moved out of its parent (<p><Client/></p> drawing a <div>) is lost alone", async () => {
+test("a boundary whose closing comment a browser moved out of its parent (<p><Client/></p> drawing a <div>) is left as it stands, alone, and said once", async () => {
   const { html, records } = serve(() => h("main", null, h(Like, { start: 1 }), h(Like, { start: 2 })));
   errors.length = 0;
   // what a parser makes of <p><!--~b0--><div>..</div><!--~/--></p>: the <p> ends at the <div>
   const [first, second] = html.replace(/^<main>|<\/main>$/g, "").split(/(?=<!--~b2)/);
   const open = first!.slice(0, first!.indexOf("-->") + 3);
-  document.body.innerHTML = `<main><p>${open}</p><div>${first!.slice(open.length).replace("<!--~/-->", "")}</div><!--~/--><p></p>${second}</main>`;
+  const closing = `<!--~/b1.${String(records[0])}-->`;
+  expect(first).toContain(closing);
+  document.body.innerHTML = `<main><p>${open}</p><div>${first!.slice(open.length).replace(closing, "")}</div>${closing}<p></p>${second}</main>`;
   (globalThis as { __b?: unknown }).__b = (0, eval)(`(${scriptJson(records)})`);
   forget();
+  const before = document.body.innerHTML;
   await React.act(async () => boot(table));
-  const [, live] = [...document.querySelectorAll("[data-like]")];
+  const [inert, live] = [...document.querySelectorAll("[data-like]")];
   await click(live!);
   expect(live!.textContent).toBe("likes 3");
+  // the one the parser parted: every node of it where it was, none added, and it answers nothing
+  await click(inert!);
+  expect(inert!.textContent).toBe("likes 1");
+  expect(document.body.innerHTML.replace("-->3<", "-->2<")).toBe(before);
+  expect(errors.length).toBe(1);
+  expect(errors[0]).toContain("the browser moved nodes");
+  expect(errors[0]).toContain("Like");
+});
+
+test("the account and boot never throw, whatever shape a record has: each such place stays the server's markup, and the client component beside them is alive", async () => {
+  // (security review, note 53, L-1: no server writes these, and "never thrown" is to hold all the same)
+  const { html, records } = serve(() => h("main", null, h(Like, { start: 1 })));
+  const token = String(records[0]);
+  const odd: unknown[] = [null, 5, "x", {}, [], [null], [{}], [[]], [["a", "b"]], [-1], [-1, 5], [-1, [null]], [0, 0, 5, 7], [NaN], [undefined], [{ pop: 1 }], [1e9], ["__proto__"], [["constructor", "name"]], [0, { children: 1 }, 7, 7]];
+  const from = records.length;
+  // each with its two comments in the document, one as a page's holder around a client component, one nowhere
+  const marks = odd.map((_, i) => (i === 10 ? "" : `<!--~${i === 11 ? "p" : "b"}${from + i}.${token}--><i class="odd">odd ${i}</i><!--~/${i === 11 ? "p" : "b"}${from + i}.${token}-->`)).join("");
+  errors.length = 0;
+  document.body.innerHTML = html.replace("</main>", marks + "</main>");
+  (globalThis as { __b?: unknown }).__b = [...(0, eval)(`(${scriptJson(records)})`), ...odd];
+  forget();
+  let threw: unknown;
+  try {
+    await React.act(async () => boot(table));
+  } catch (e) {
+    threw = e;
+  }
+  expect(threw).toBeUndefined();
+  expect(document.querySelectorAll("i.odd").length).toBe(odd.length - 1);
+  const like = document.querySelector("[data-like]");
+  await click(like);
+  expect(like!.textContent).toBe("likes 2");
+  // (and each place that is left is said, once: every one but the page's holder)
+  expect(errors.flatMap((line) => String(line).split("\n\n")).filter((line) => /is not drawn|the browser moved nodes/.test(line)).length).toBe(odd.length - 2);
+});
+
+test("a closing comment without this render's token, standing where a parser may move one - beside a boundary's own nodes - closes nothing", async () => {
+  // (the app's own HTML may hold <!--~/-->, and a parser moves a comment out of a <p> with the <div> before it:
+  // security review, note 51, B-1. A boundary ended there drew its rows with no content)
+  const { html, records } = serve(() => h("main", null, h(Like, { start: 1 }), h(Like, { start: 2 })));
+  errors.length = 0;
+  const forged = "<!--~/--><!--~/.0000aaaa--><!--~/.--><!--~/x--><!--~/b1.0000aaaa--><!--~/b2--><!--~/b1.-->";
+  document.body.innerHTML = html.replace(/(<!--~b\d+\.\w+-->)/g, "$1" + forged);
+  expect(document.body.innerHTML.split(forged).length).toBe(3);
+  (globalThis as { __b?: unknown }).__b = (0, eval)(`(${scriptJson(records)})`);
+  forget();
+  const before = [...document.querySelectorAll("[data-like]")];
+  await React.act(async () => boot(table));
+  const live = [...document.querySelectorAll("[data-like]")];
+  // (hydrated in place: the buttons are the server's own nodes, and both answer)
+  expect(live.length).toBe(2);
+  expect(live[0]).toBe(before[0]!);
+  expect(live[1]).toBe(before[1]!);
+  await click(live[0]!);
+  await click(live[1]!);
+  expect(live.map((b) => b.textContent)).toEqual(["likes 2", "likes 3"]);
   expect(errors).toEqual([]);
 });
 
-test("a boundary whose record names no component of the page's entry stays the server's markup, and stops nothing", async () => {
+test("a boundary whose record names no component of the page's entry stays the server's markup, stops nothing, and is said", async () => {
   const Page = () => h("main", null, h(Like, { start: 1 }), h(Like, { start: 2 }));
   const { html, records } = serve(Page);
   errors.length = 0;
@@ -404,7 +664,9 @@ test("a boundary whose record names no component of the page's entry stays the s
   expect(live!.textContent).toBe("likes 3");
   await click(lost!);
   expect(lost!.textContent).toBe("likes 1");
-  expect(errors).toEqual([]);
+  // ...and it is said, once: every record the server wrote is accounted for (boundary-runtime.js, lost)
+  expect(errors.length).toBe(1);
+  expect(errors[0]).toContain("<77,x> is left without its code");
 });
 
 test("a forged pair of markers does not make the browser render a boundary of the page, with the props the server wrote for it, inside the app's raw HTML", async () => {
@@ -493,8 +755,8 @@ test("server children of a client component that suspends at its root are render
   expect(ran).toBe(1);
   expect(html.match(/class="m"/g)!.length).toBe(1);
   // the one that was not drawn is still sent, once, in its template
-  expect(html.match(/<template>/g)!.length).toBe(1);
-  expect(html).toMatch(/<div class="slow"><u>then<\/u><!--~s\d+\.\w+--><b class="m">member<\/b><!--~\/-->/);
+  expect(html.match(/<template data-b=/g)!.length).toBe(1);
+  expect(html).toMatch(/<div class="slow"><u>then<\/u><!--~s\d+\.\w+--><b class="m">member<\/b><!--~\/[a-z]\d+\.\w+-->/);
   errors.length = 0;
   document.body.innerHTML = html;
   (globalThis as { __b?: unknown }).__b = (0, eval)(`(${scriptJson(records)})`);
@@ -579,7 +841,7 @@ test("server children a client component does not draw are rendered and sent, in
   const Page = () => h("main", null, h(Gate, { allowed: false }, h(AdminSecrets)), h(Gate, { allowed: true }, h("p", null, "open")), h(Later, null, h("s", null, "x")));
   const { html } = await load(Page);
   expect(secretsRan).toBe(1);
-  expect(html).toContain("<template><pre class=\"secret\">API_KEY=sk_live_123</pre></template>");
+  expect(html).toContain("><pre class=\"secret\">API_KEY=sk_live_123</pre></template>");
   // once per boundary that left children undrawn, by the component's name
   expect(undrawn).toEqual(["Gate", "Later"]);
   await click(document.querySelector(".unlock"));
@@ -607,14 +869,133 @@ test("children wrapped in <OnlyIfDrawn> are not rendered and not sent unless the
   // drawn on the server: where the component put them, hydrated as any server children
   const drawn = await load(Page(true));
   expect(secretsRan).toBe(1);
-  expect(drawn.html).toMatch(/<!--~s\d+\.\w+--><pre class="secret">API_KEY=sk_live_123<\/pre><em>more<\/em><!--~\/-->/);
+  expect(drawn.html).toMatch(/<!--~s\d+\.\w+--><pre class="secret">API_KEY=sk_live_123<\/pre><em>more<\/em><!--~\/[a-z]\d+\.\w+-->/);
   expect(errors).toEqual([]);
   expect(sameNodes(drawn.before)).toBe(true);
 });
 
-test("<OnlyIfDrawn> anywhere but directly in a prop of a client component is an error, not children sent in silence", () => {
+// (security review, note 51, O-1: beside a sibling and in a list the guard was BORGO_E4152 once a list was described
+// as one - it had worked while each child of a list crossed on its own. It guards wherever it stands among the
+// children that are described: what it holds is a kept slot that is drawn where the component draws it, or not sent)
+const HookedHolder = ({ children }: { children?: unknown }) => h("section", { "data-id": React.useId() }, children as never);
+test("<OnlyIfDrawn> beside a sibling, in a keyed list, in a Fragment, inside an element and under a server component among the children guards what it holds", async () => {
+  const guard = (key?: string) => h(OnlyIfDrawn, key ? { key } : null, h(AdminSecrets), h("em", null, "more"));
+  const places: Record<string, () => unknown> = {
+    "beside a sibling": () => [guard("g"), h("p", { key: "p" }, "beside")],
+    "after a sibling": () => [h("p", { key: "p" }, "beside"), guard("g")],
+    "in a keyed list": () => ["a", "b"].map((k) => (k === "b" ? guard(k) : h("p", { key: k }, k))),
+    "in a Fragment": () => h(React.Fragment, null, guard(), h("p", null, "beside")),
+    "in an element": () => h("div", { className: "holds" }, guard(), h("p", null, "beside")),
+    "under a server component whose markup is kept": () => h(HookedHolder, null, guard(), h("p", null, "beside")),
+    "under a server component in a list": () => [h("p", { key: "p" }, "beside"), h(HookedHolder, { key: "h" }, h("span", null, guard()))],
+    "in an element in a list": () => [h("p", { key: "p" }, "beside"), h("div", { key: "d" }, h("span", null, guard()))],
+  };
+  for (const [name, children] of Object.entries(places)) {
+    secretsRan = 0;
+    const Page = (allowed: boolean) => () => h("main", null, h(Gate, { allowed }, children() as never), h(Like, { start: 1 }));
+    const { html, records } = await load(Page(false));
+    expect(secretsRan, name).toBe(0);
+    expect(html, name).not.toContain("sk_live");
+    expect(scriptJson(records), name).not.toContain("sk_live");
+    expect(errors, name).toEqual([]);
+    await click(document.querySelector(".unlock"));
+    expect(document.querySelector(".gate .secret"), name).toBeNull();
+    const like = document.querySelector("[data-like]")!;
+    await click(like);
+    expect(like.textContent, name).toBe("likes 2");
+    expect(errors, name).toEqual([]);
+    // drawn on the server: there, once, and the page hydrates on the server's nodes
+    const drawn = await load(Page(true));
+    expect(secretsRan, name).toBe(1);
+    expect(drawn.html, name).toContain('<pre class="secret">API_KEY=sk_live_123</pre><em>more</em>');
+    expect(errors, name).toEqual([]);
+    expect(sameNodes(drawn.before), name).toBe(true);
+  }
+});
+
+// (what waits is taken up again later, in a task of its own: that it stands among children nobody drew is kept with it)
+test("<OnlyIfDrawn> under a server component that waits, among children the component does not draw, guards what it holds", async () => {
+  for (const depth of [0, 1]) {
+    secretsRan = 0;
+    let go!: () => void;
+    const wait = new Promise<void>((resolve) => void (go = resolve));
+    const Waits = async ({ children }: { children?: unknown }) => (await wait, h("section", null, h("em", null, "came"), children as never));
+    asElements = depth;
+    try {
+      const { html, records } = await serveLate(() => h("main", null, h(Gate, { allowed: false }, h(Waits as never, null, h(OnlyIfDrawn, null, h(AdminSecrets))))), go);
+      expect(html).toContain("<em>came</em>");
+      expect(html + scriptJson(records)).not.toContain("sk_live");
+      expect(secretsRan).toBe(0);
+    } finally {
+      asElements = 0;
+    }
+  }
+});
+
+// WHAT WAITS IS THE TEMPLATE'S THAT SAYS SO, in its own tag: the comment before it is no proof
+test("whatever place a record claims, no client component loses its own to it: the same place, one under it, a list of another length, no number, another holder - in either order", async () => {
+  const claims: Record<string, string> = { none: "3.1", "the same place": "3.0", "a place under another's": "3.0.2.1", "a list of another length": "7.1", "a list one shorter than its place": "3.3", "no numbers": "x.y", "half a place": "3", "another holder": "s9:3.1", "a holder there is none of": "constructor:3.1" };
+  for (const [name, claim] of Object.entries(claims))
+    for (const last of [false, true]) {
+      likes = 0;
+      const Page = () => h("main", null, h(Like, { start: 1 }), h(Like, { start: 10 }), h(Like, { start: 100 }));
+      const { before } = await load(Page, (records) => {
+        // (the one that claims stands before the two that belong there, or after them)
+        const places = last ? ["3.0", "3.2", claim] : [claim, "3.0", "3.2"];
+        places.forEach((place, i) => ((records[i + 1] as unknown[])[4] = place));
+      });
+      expect([name, last, sameNodes(before)]).toEqual([name, last, true]);
+      const buttons = [...document.querySelectorAll("[data-like]")];
+      expect(buttons.length).toBe(3);
+      for (const button of buttons) await click(button);
+      // (one that claims what is another's: the first of them has it, the others are left where they stand, and said - never drawn
+      // somewhere else, never in the other's stead)
+      const alive = buttons.map((b, i) => b.textContent === "likes " + (10 ** i + 1));
+      const dead = alive.filter((one) => !one).length;
+      expect(name === "none" ? dead === 0 : dead > 0 && dead < 3, name + " " + last + " " + dead).toBe(true);
+      expect(buttons.filter((b, i) => !alive[i] && b.textContent !== "likes " + 10 ** i).length).toBe(0);
+      if (name !== "none") {
+        expect(errors.flatMap((said) => String(said).split("\n\n")).filter((said) => said.includes("the browser moved nodes in or around <Like>")).length, name + " " + last).toBe(dead);
+        errors.splice(0, errors.length, ...errors.filter((said) => !String(said).includes("the browser moved nodes")));
+      }
+      // (React says the ids differ: these places are not the ones the server gave its ids by)
+      expect([errors.filter((said) => !String(said).includes("hydration-mismatch")), reported]).toEqual([[], []]);
+    }
+});
+
+test("a template that says another number, another token or nothing is not taken: it is said once, and the page is alive", async () => {
+  const Page = () => h("main", null, h(Later, null, h("p", { className: "late" }, "late")), h(Like, { start: 1 }));
+  const waits = () => document.querySelector("template")!;
+  for (const [what, change] of Object.entries({
+    "another number": () => waits().setAttribute("data-b", waits().getAttribute("data-b")!.replace(/\d+/, "77")),
+    "another kind": () => waits().setAttribute("data-b", waits().getAttribute("data-b")!.replace("~l", "~f")),
+    "another token": () => waits().setAttribute("data-b", waits().getAttribute("data-b")!.replace(/\..*/, ".x")),
+    "more than the token": () => waits().setAttribute("data-b", waits().getAttribute("data-b") + "x"),
+    nothing: () => waits().removeAttribute("data-b"),
+    "no template": () => waits().remove(),
+    "an element of the app's before it": () => waits().before(Object.assign(document.createElement("div"), { className: "app", textContent: "the app's" })),
+    "a template of the app's, in the place of the one": () => waits().replaceWith(Object.assign(document.createElement("template"), { innerHTML: '<p class="late">not ours</p>' })),
+  })) {
+    await load(Page, null, change);
+    expect(errors, what).toEqual([expect.stringMatching(/^borgo: the browser moved nodes [^:]*<\?>/)]);
+    if (what.startsWith("an element")) expect(document.querySelector(".app")!.textContent, what).toBe("the app's");
+    const like = document.querySelector("[data-like]")!;
+    await click(like);
+    expect(like.textContent, what).toBe("likes 2");
+    await click(document.querySelector(".open"));
+    expect(document.querySelector(".later .late"), what).toBeNull();
+    expect(reported, what).toEqual([]);
+  }
+  // as it was written, it is
+  await load(Page);
+  expect(errors).toEqual([]);
+  await click(document.querySelector(".open"));
+  expect(document.querySelector(".later .late")!.textContent).toBe("late");
+});
+
+test("<OnlyIfDrawn> that stands among no client component's children is an error, not children sent in silence", () => {
   for (const page of [
-    () => h("main", null, h(Gate, { allowed: false }, h("div", null, h(OnlyIfDrawn, null, h(AdminSecrets))))),
+    () => h("main", null, h(HookedHolder, null, h(OnlyIfDrawn, null, h(AdminSecrets)))),
     () => h("main", null, h(OnlyIfDrawn, null, h(AdminSecrets))),
   ]) {
     let thrown: unknown;
@@ -686,10 +1067,10 @@ test("a boundary a server component draws among server children only once it has
   const { html } = await serveLate(() => h(Page), () => release("then"));
   expect(html).toContain("likes ");
   // (until what it waits for arrives its fallback is what it holds: the slot the content takes the place of)
-  expect(html).toMatch(/<!--~r(\d+)\.\w+--><!--\$\?--><template id="[^"]+"><\/template><!--~s(\d+)\.\w+--><i>wait<\/i><!--~\/--><!--\/\$--><!--~\/-->/);
+  expect(html).toMatch(/<!--~r(\d+)\.\w+--><!--\$\?--><template id="[^"]+"><\/template><!--~s(\d+)\.\w+--><i>wait<\/i><!--~\/[a-z]\d+\.\w+--><!--\/\$--><!--~\/[a-z]\d+\.\w+-->/);
   expect(html).toMatch(/<div hidden id="S:0"><!--~s\d+\.\w+--><!--~b\d+\.\w+--><button/);
   // its fallback is kept for the browser's tree, which may show it again
-  expect(html).toMatch(/<!--~f\d+\.\w+--><template><i>wait<\/i><\/template>/);
+  expect(html).toMatch(/<!--~f\d+\.\w+--><template data-b=~f\d+\.\w+><i>wait<\/i><\/template>/);
 });
 
 // ---- the order React comes to the nodes in: a boundary that stands directly among server children is drawn after them
@@ -726,7 +1107,7 @@ test("a Suspense that failed on the server, among the server children of a clien
   const Page = () => h("main", null, h(Card, { title: "t" }, h("p", { className: "srv" }, "one"), h(React.Suspense, { fallback: h("i", { className: "fb" }, "unavailable") }, h(Throws)), h(Like, { start: 1 }), h("p", { className: "srv" }, "two")));
   const html = engine.renderToHtml(h(Page), { onError(e: unknown) { failed.push(e); }, noClient: true, layers: layersFor(records) });
   expect(failed.length).toBe(1);
-  expect(html).toMatch(/<!--~r\d+\.\w+--><!--\$!--><template[^>]*><\/template><!--~s\d+\.\w+--><i class="fb">unavailable<\/i><!--~\/--><!--\/\$--><!--~\/-->/);
+  expect(html).toMatch(/<!--~r\d+\.\w+--><!--\$!--><template[^>]*><\/template><!--~s\d+\.\w+--><i class="fb">unavailable<\/i><!--~\/[a-z]\d+\.\w+--><!--\/\$--><!--~\/[a-z]\d+\.\w+-->/);
   errors.length = 0;
   reported.length = 0;
   document.body.innerHTML = html;
@@ -789,7 +1170,7 @@ test("an error no error boundary of the app caught costs the page and not its la
     arming = false;
     try {
       const { html, records } = serve(() => h(Layout, null, h(PageHolder, null, h("article", null, h("em", null, "server text"), h("p", null, h(Bomb, null)), h(Like, { start: 5 })))));
-      expect(html).toMatch(/<main><!--~p\d+\.[^>]+-->.*<!--~\/--><\/main>/);
+      expect(html).toMatch(/<main><!--~p\d+\.[^>]+-->.*<!--~\/[a-z]\d+\.\w+--><\/main>/);
       document.body.innerHTML = html;
       (globalThis as { __b?: unknown }).__b = (0, eval)(`(${scriptJson(records)})`);
       const header = document.querySelector("header")!;
@@ -829,55 +1210,6 @@ test("an error no error boundary of the app caught costs the page and not its la
 // ---- server children as elements (boundaryLayers, elements): what the page comparison in a browser
 // (e2e/boundaries-tree.e2e.ts) does not hold - server components among the children, children not drawn, and
 // what a visitor's data can and cannot become
-// The runtime tells a component's reading of `child.props.children` from React's own by two things React does
-// not document (boundary-runtime.js, late), and boundaries.ts and boundaries-react.ts swap the same `H` on the
-// server. A React that renames them, or stops setting them as it does, would bring the slot back in silence where
-// a component looks late: this is where it is said instead, by name. (Supported: react and react-dom 19.3.x, the
-// range the package asks for; the weekly react-release job runs this file on latest, next and canary.)
-test("React's internals are what the late read takes them to be: A is set while React is at work, H is the hooks inside a function component and one function that throws between components, and A is not set in an effect or a handler", async () => {
-  expect(React.version).toMatch(/^19\./);
-  const internals = (React as unknown as Record<string, { H: null | Record<string, unknown>; A: unknown } | undefined>).__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE;
-  expect(internals, "React.__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE").toBeDefined();
-  expect("H" in internals! && "A" in internals!, "its H (the hooks) and its A (set while React works)").toBe(true);
-  const state = () => `${internals!.A ? "at work" : "idle"}, ${!internals!.H ? "no hooks" : internals!.H.useState === internals!.H.useEffect ? "hooks that throw" : "hooks"}`;
-  expect(state()).toMatch(/^idle, /);
-  const seen: Record<string, string> = {};
-  // an element whose children React itself reads, as it reads the ones the runtime makes
-  const made = h("p", null) as unknown as object;
-  const child = Object.create(Object.getPrototypeOf(made), { ...Object.getOwnPropertyDescriptors(made), props: { enumerable: true, value: Object.defineProperty({}, "children", { enumerable: true, get: () => ((seen.react ??= state()), "text") }) } });
-  class Klass extends React.Component<{ children?: React.ReactNode }> {
-    render() {
-      seen.klass = state();
-      return this.props.children;
-    }
-  }
-  function Fn() {
-    seen.fn = state();
-    seen.memo = React.useMemo(state, []);
-    React.useLayoutEffect(() => void (seen.layout = state()), []);
-    React.useEffect(() => void (seen.effect = state()), []);
-    return h("div", { onClick: () => void (seen.handler = state()) }, h(Klass, null, child));
-  }
-  const { createRoot } = await import("react-dom/client");
-  document.body.innerHTML = "<div id=at></div>";
-  const root = createRoot(document.getElementById("at")!);
-  await React.act(async () => root.render(h(Fn)));
-  await click(document.querySelector("#at div"));
-  await React.act(async () => root.unmount());
-  expect(seen).toEqual({
-    fn: "at work, hooks",
-    memo: "at work, hooks",
-    // (a class's render is not told from React's own reading by these two: the runtime wraps the render of a
-    // client component that is a class, and a class it does not know reads the slot)
-    klass: "at work, hooks that throw",
-    react: "at work, hooks that throw",
-    // (once React has rendered, H stays the hooks that throw: what says a handler or an effect is A)
-    layout: "idle, hooks that throw",
-    effect: "idle, hooks that throw",
-    handler: "idle, hooks that throw",
-  });
-});
-
 describe("server children as elements", () => {
   const asElementsAt = async (depth: number, page: () => unknown) => {
     asElements = depth;
@@ -928,7 +1260,7 @@ describe("server children as elements", () => {
     return out;
   };
 
-  test("read late: the server writes beside a slot only what its nodes do not say - nothing for tags, classes and texts; a key, a prop that is no attribute, a number; and 0 where a server component stands in it", async () => {
+  test("beside a slot the server writes only what its nodes do not say - nothing for tags, classes and texts; a key, a prop that is no attribute, a number; and 0 where a server component the renderer must call stands in it", async () => {
     const Srv = () => h("s", null, "server");
     const record = (child: unknown) => {
       asElements = 1;
@@ -941,43 +1273,58 @@ describe("server children as elements", () => {
     // nothing beside the slot
     expect(record(h("ul", null, h("li", { className: "a", id: "i", "data-x": "1", "aria-label": "l" }, h("b", null, "x"), " and ", h("i", null, "y")), h("li", null, "two")))).toBe('[[["ul",0,0,[2,0]],"children"]]');
     // a key; a style; a number; a place that holds nothing; an href (which React may rewrite on its way out)
-    expect(record(h("ul", null, h("li", { key: "k" }, "one"), h("li", null, "two")))).toBe('[[["ul",0,0,[2,0],[[0,[["li","k",0,[9]],[8]]]]],"children"]]');
+    expect(record(h("ul", null, h("li", { key: "k" }, "one"), h("li", null, "two")))).toBe('[[["ul",0,0,[2,0],[[0,[["li","k",0,[9]],1]]]],"children"]]');
     expect(record(h("p", null, h("b", { style: { color: "red" } }, "x")))).toBe('[[["p",0,0,[2,0],[["b",0,{"style":{"color":"red"}},[9]]]],"children"]]');
-    expect(record(h("p", null, h("b", null, 1), h("i", null, "y")))).toBe('[[["p",0,0,[2,0],[[0,[["b",0,0,1],[8]]]]],"children"]]');
-    expect(record(h("p", null, h("b", null, "x"), null))).toBe('[[["p",0,0,[2,0],[[0,[[8],null]]]],"children"]]');
+    expect(record(h("p", null, h("b", null, 1), h("i", null, "y")))).toBe('[[["p",0,0,[2,0],[[0,[["b",0,0,2],1]]]],"children"]]');
+    expect(record(h("p", null, h("b", null, "x"), null))).toBe('[[["p",0,0,[2,0],[[0,[1,null]]]],"children"]]');
     expect(record(h("p", null, h("a", { href: "/x" }, "x")))).toBe('[[["p",0,0,[2,0],[["a",0,{"href":"/x"},[9]]]],"children"]]');
     // what the nodes are not as it was written: a first line break dropped, a tbody added
     expect(record(h("div", null, h("pre", null, "\nx")))).toBe('[[["div",0,0,[2,0],[["pre",0,0,"\\nx"]]],"children"]]');
     // an attribute on the list whose value a parser changes (\r\n, a NUL): written, the node's would differ
     expect(record(h("p", null, h("b", { title: "a\r\nb" }, "x")))).toBe('[[["p",0,0,[2,0],[["b",0,{"title":"a\\r\\nb"},[9]]]],"children"]]');
     expect(record(h("p", null, h("b", { "data-x": "a\0b" }, "x")))).toContain('{"data-x":"a\\u0000b"}');
+    // ...and a text of that kind, or half a surrogate pair (U+FFFD once the page is bytes), in a text or a value:
+    // written, never left to a node that would say something else or not be there (note 51, A-1)
+    expect(record(h("p", null, h("b", null, "x"), "\0"))).toContain('[1,"\\u0000"]');
+    expect(record(h("p", null, h("b", null, "x"), "a\rb"))).toContain('[1,"a\\rb"]');
+    expect(record(h("p", null, h("b", null, "x"), "half \ud83d"))).toContain('[1,"half \\ud83d"]');
+    expect(record(h("p", null, h("b", { title: "half \ud83d" }, "x")))).toContain('{"title":"half \\ud83d"}');
+    expect(record(h("p", null, h("b", null, "x"), "whole \ud83d\ude00"))).toBe('[[["p",0,0,[2,0]],"children"]]');
     // a tag the browser never makes of a node is written, with what it holds left to the nodes
     expect(record(h("div", null, h("form", null, h("b", null, "x"))))).toBe('[[["div",0,0,[2,0],[["form",0,0,[9]]]],"children"]]');
-    for (const tag of ["object", "embed", "base", "meta", "link"]) expect(record(h("div", null, h(tag)))).toBe(`[[["div",0,0,[2,0],[["${tag}"]]],"children"]]`);
+    for (const tag of ["object", "embed", "base", "link"]) expect(record(h("div", null, h(tag)))).toBe(`[[["div",0,0,[2,0],[["${tag}"]]],"children"]]`);
+    // (a tag React moves to the head - a meta, a title - among children the browser builds is React's to move
+    // there: borgo's renderer hands the page to react-dom/server, as it does for one inside a client component)
+    expect(() => record(h("div", null, h("meta")))).toThrow("hoisted");
     // a server component in it: not to be made of the nodes
-    expect(record(h("p", null, h("b", null, "x"), h(Srv)))).toBe('[[["p",0,0,[2,0],0],"children"]]');
+    // (a server component in it is called first, and what it drew is what is written of: its nodes say all here)
+    expect(record(h("p", null, h("b", null, "x"), h(Srv)))).toBe('[[["p",0,0,[2,0]],"children"]]');
+    // (...but one that is the renderer's to call - it calls a hook: nothing can be written of the child)
+    const SrvHook = () => h("s", { id: React.useId() }, "server");
+    expect(record(h("p", null, h("b", null, "x"), h(SrvHook)))).toBe('[[["p",0,0,[2,0],0],"children"]]');
     // names every object has are props like any other, and never reach a prototype
     expect(record(h("p", null, h("b", { "data-ok": "1", ...JSON.parse('{"__proto__":"x"}') }, "x")))).not.toContain("__proto__");
   });
 
-  test("read late, after the document was changed by something else: a node gives a tag, a listed attribute and a text and nothing more - never a component, a ref, a key, a function, a style or dangerouslySetInnerHTML the server did not write", async () => {
+  test("made of nodes that something else changed before the entry ran: a node gives a tag, a listed attribute and a text and nothing more - never a component, a ref, a key, a function, a style or dangerouslySetInnerHTML the server did not write", async () => {
     const Page = () =>
       h("main", null, h(Holds, null, h("ul", null, h("li", { className: "plain" }, h("b", null, "x"), " text"), h("li", null, h("a", { href: "/safe", title: "t" }, "link"), h("span", { dangerouslySetInnerHTML: { __html: "<em>server</em>" } })), h("li", null, h(Like, { start: 1 })))));
+    // what a script or an extension may have done to the document before the page's entry reads it
+    const tamper = () => {
+      const plain = document.querySelector("li.plain")!;
+      for (const [name, value] of [["onclick", "alert(1)"], ["ref", "r"], ["key", "forged"], ["style", "color:red"], ["is", "x-evil"], ["dangerouslysetinnerhtml", "<img>"], ["children", "c"], ["__proto__", "p"], ["constructor", "c"], ["href", "javascript:alert(1)"], ["data-added", "seen"]] as const) plain.setAttribute(name, value);
+      plain.querySelector("b")!.textContent = "changed";
+      document.querySelector("a")!.setAttribute("href", "javascript:alert(2)");
+      document.querySelector("span")!.innerHTML = "<img src=x onerror=alert(3)>";
+    };
     asElements = 1;
     let loaded;
     try {
-      loaded = await load(Page);
+      loaded = await load(Page, null, tamper);
     } finally {
       asElements = 0;
     }
-    expect(errors).toEqual([]);
     const token = (globalThis as unknown as { __b: unknown[] }).__b[0] as string;
-    // what a script or an extension may have done to the document since
-    const plain = document.querySelector("li.plain")!;
-    for (const [name, value] of [["onclick", "alert(1)"], ["ref", "r"], ["key", "forged"], ["style", "color:red"], ["is", "x-evil"], ["dangerouslysetinnerhtml", "<img>"], ["children", "c"], ["__proto__", "p"], ["constructor", "c"], ["href", "javascript:alert(1)"], ["data-added", "seen"]] as const) plain.setAttribute(name, value);
-    plain.querySelector("b")!.textContent = "changed";
-    document.querySelector("a")!.setAttribute("href", "javascript:alert(2)");
-    document.querySelector("span")!.innerHTML = "<img src=x onerror=alert(3)>";
     const read = all(held!.props.children);
     // a type is a tag's name, or a client component the server recorded
     for (const type of read.types) expect(typeof type === "string" || type === Like).toBe(true);
@@ -994,7 +1341,7 @@ describe("server children as elements", () => {
     void token;
     // A tag that does something by being there is never made of a node; and where the nodes are not the ones the
     // server wrote beside them - one more, one less, another tag - nothing is paired with anything: the component
-    // is handed the slot, as it was before there was a late read
+    // is handed the slot: markup it draws and does not read
     const changes: [string, () => void][] = [
       ["a script among the nodes", () => document.querySelector("li.plain")!.append(document.createElement("script"))],
       ["a style", () => document.querySelector("li.plain b")!.append(document.createElement("style"))],
@@ -1007,11 +1354,10 @@ describe("server children as elements", () => {
     for (const [said, change] of changes) {
       asElements = 1;
       try {
-        await load(Page);
+        await load(Page, null, change);
       } finally {
         asElements = 0;
       }
-      change();
       const got = all(held!.props.children);
       expect(got.types.filter((type) => typeof type === "string"), said).toEqual([]);
       expect(got.types.length, said).toBe(1);
@@ -1093,7 +1439,7 @@ describe("server children as elements", () => {
     try {
       const first = await serveLate(Page, () => release());
       expect(plain(first.html)).toContain('<ol class="reads" data-count="2"><li><a href="/s">segment</a></li><li><i>after</i></li></ol>');
-      expect(JSON.stringify(first.records[1])).toBe('[11,{"children":[0,0]},0,[[["a",0,{"href":"/s"},"segment"],"children",0],[["i",0,0,"after"],"children",1]]]');
+      expect(JSON.stringify(first.records[1])).toBe('[11,0,0,[[[0,[["a",0,{"href":"/s"},"segment"],["i",0,0,"after"]]],"children"]]]');
       expect(first.records.length).toBe(2);
       expect(calls).toBe(2);
       const second = serve(Page);
@@ -1110,20 +1456,20 @@ describe("server children as elements", () => {
     expect(JSON.stringify(shut.records)).toContain("SENT-ALL-THE-SAME");
     expect(shut.html).not.toContain("SENT-ALL-THE-SAME");
     // one template that holds nothing, where the renderer writes what was not drawn
-    expect(shut.html.match(/<!--~l\d+\.[a-z0-9]+--><template><\/template>/g)!.length).toBe(1);
+    expect(shut.html.match(/<!--~l\d+\.[a-z0-9]+--><template data-b=~l\d+\.[a-z0-9]+><\/template>/g)!.length).toBe(1);
     expect(errors).toEqual([]);
     await click(document.querySelector(".unlock"));
     expect(document.querySelector(".secret")!.textContent).toBe("SENT-ALL-THE-SAME");
     const open = await asElementsAt(1, Page(true));
     expect(undrawn).toEqual([]);
-    expect(open.html).not.toContain("<template>");
+    expect(open.html).not.toContain("<template");
     expect(errors).toEqual([]);
   });
 
   test("children the component does not draw are sent as they were - what is markup in a template, what is text in the record - and are shown by a click; <OnlyIfDrawn> still sends nothing", async () => {
     const Page = () => h("main", null, h(Later, null, h("p", { className: "kept" }, h("b", null, "markup")), h("q", null, "text only")), h(Gate, { allowed: false }, h(OnlyIfDrawn, null, h("p", { className: "secret" }, h("b", null, "API_KEY")))));
     const { html, records } = await asElementsAt(1, Page);
-    expect(html).toContain("<template><b>markup</b></template>");
+    expect(html).toMatch(/<template data-b=[^>]+><b>markup<\/b><\/template>/);
     expect(JSON.stringify(records)).toContain("text only");
     expect(html + JSON.stringify(records)).not.toContain("API_KEY");
     expect(undrawn).toEqual(["Later"]);
@@ -1278,5 +1624,522 @@ describe("a server component among the children is called as often as React woul
     waited = null;
     expect(oursHeld.html).toContain("<b>plain</b>");
     expect({ react: reactHeld, borgo: calls.plain }).toEqual({ react: 1, borgo: 1 });
+  });
+});
+
+// Security review 4, B4-4 and B4-5: a record somebody changed. A reference is a place of the page's table and
+// never a name every list answers to; a number by its name is one of three names; a kind nobody writes is refused
+test("a record that names what the table does not hold itself, a number by another name, or a kind nobody writes, costs that boundary and makes nothing", async () => {
+  const Page = () => h("main", null, h(Card, { title: "t" }, h(Like, { start: 1 }), h(Like, { start: 2 })));
+  for (const [what, change] of [
+    ["a reference that is a name of every list", (r: unknown[][]) => void (r[2] = ["constructor"])],
+    ["a reference into a member that is no table", (r: unknown[][]) => void (r[2] = [["constructor", "name"]])],
+    ["a number by a name that is none of the three", (r: unknown[][]) => void (r[2] = [r[2]![0], 0, 0, [[[12, "0x41"], "children"]]])],
+    ["a kind nobody writes", (r: unknown[][]) => void (r[2] = [r[2]![0], 0, 0, [[[99, ["x"]], "children"]]])],
+  ] as [string, (r: unknown[][]) => void][]) {
+    const { html, records } = serve(Page);
+    errors.length = 0;
+    document.body.innerHTML = html;
+    const broken = JSON.parse(JSON.stringify(records));
+    change(broken);
+    (globalThis as { __b?: unknown }).__b = broken;
+    forget();
+    await React.act(async () => boot(table));
+    for (let i = 0; i < 4; i++) await React.act(async () => void (await Bun.sleep(1)));
+    const [dead, live] = [...document.querySelectorAll("[data-like]")];
+    // the changed boundary stays the server's markup: nothing was made of the record
+    expect([what, dead!.textContent]).toEqual([what, "likes 1"]);
+    await click(dead!);
+    expect([what, dead!.textContent]).toEqual([what, "likes 1"]);
+    await click(live!);
+    expect([what, live!.textContent]).toEqual([what, "likes 3"]);
+  }
+});
+
+describe("what is not written because the place says it", () => {
+  const elements = async (page: () => unknown) => {
+    asElements = 1;
+    try {
+      return await load(page);
+    } finally {
+      asElements = 0;
+    }
+  };
+
+  test("a server child that is all its element holds has its two comments like any other, each with its number: nothing ends where an element ends, and what stands in it is live and the component's to take away and put back", async () => {
+    likes = 0;
+    const Page = () => h("main", null,
+      h(Disclosure, { label: "one" }, h("p", null, h("b", null, "inside"), h(Like, { start: 1 })), h("p", null, h(Like, { start: 5 }), " after")));
+    const { html } = await elements(Page);
+    // (each says its own number, the one that closes too: security review, note 53, F-1)
+    const opened = html.match(/<!--~[se]\d*\.\w+-->/g)!.map((c) => c.slice(5, c.indexOf(".")));
+    expect(opened.length).toBe(2);
+    for (const k of opened) expect(k).toMatch(/^s\d+$/);
+    expect(html.match(/<!--~\/s\d+\.\w+-->/g)!.map((c) => c.slice(6, c.indexOf(".")))).toEqual(opened);
+    expect(html).toMatch(/<\/button><!--~\/[be]\d+\.\w+--><!--~\/s\d+\.\w+--><\/p>/);
+    expect(html).toMatch(/ after<!--~\/s\d+\.\w+--><\/p>/);
+    expect(errors).toEqual([]);
+    const [first, second] = [...document.querySelectorAll("[data-like]")];
+    await click(first!);
+    await click(second!);
+    expect([first!.textContent, second!.textContent, likes]).toEqual(["likes 2", "likes 6", 2]);
+    await click(document.querySelector("section > button"));
+    expect(document.querySelector('[role="region"]')).toBeNull();
+    await click(document.querySelector("section > button"));
+    expect(document.querySelector('[role="region"] p b')!.textContent).toBe("inside");
+    expect(errors).toEqual([]);
+  });
+
+  test("the number of a slot that follows the one before it in a list is not in the script - the record is one piece, and the server's - and is in the document on every comment: every row is live, also in a list whose rows were looked into", async () => {
+    likes = 0;
+    const rows = (n: number) => Array.from({ length: n }, (_, i) => h("li", { key: "k" + i }, h(Like, { start: i }), " row"));
+    const Page = () => h("main", null, h(Card, { title: "rows" }, rows(6)), h(Walks, null, rows(3)));
+    const { records, html } = await elements(Page);
+    // (in the document every comment says its number, and the one that closes says the same: nothing is counted)
+    const opened = html.match(/<!--~[se]\d*\./g)!;
+    expect(opened.length).toBeGreaterThanOrEqual(6);
+    for (const c of opened) expect(c).toMatch(/~s\d+\.$/);
+    expect(html.match(/<!--~\/s\d+\./g)!.map((c) => c.replace("/", ""))).toEqual(opened);
+    const written = scriptJson(records);
+    // six rows: the first slot said, five that follow it - the second written with [2], the four after it as the
+    // row before them ([13]: what follows is the same again)
+    expect((written.match(/,\[2\]/g) ?? []).length + (written.match(/\[13[,\]]/g) ?? []).length).toBeGreaterThanOrEqual(5);
+    expect(errors).toEqual([]);
+    const all = [...document.querySelectorAll("[data-like]")];
+    expect(all.length).toBe(9);
+    for (const one of all) await click(one);
+    expect(likes).toBe(9);
+    expect(all.map((b) => b.textContent)).toEqual(all.map((_, i) => "likes " + ((i < 6 ? i : i - 6) + 1)));
+  });
+  test("a slot comment with no number is no marker, wherever it stands - right after the end of the slot one less too: nothing is made of it, and no row gets another row's number", async () => {
+    likes = 0;
+    const rows = (n: number) => Array.from({ length: n }, (_, i) => h("li", { key: "k" + i }, h(Like, { start: i * 10 }), " row"));
+    const Page = () => h("main", null, h(Card, { title: "rows" }, rows(3)));
+    asElements = 1;
+    const { html, records } = serve(Page);
+    asElements = 0;
+    const token = (records[0] as string);
+    // (what the runtime counted on until note 53: the second and third rows' comments without their numbers)
+    const at = html.indexOf("</li>") + 5;
+    expect(html.slice(at, at + 11)).toMatch(/^<li><!--~s\d/);
+    const changed = html.slice(0, at) + html.slice(at).replace(/<!--~(\/?)s\d+\./g, "<!--~$1s.");
+    errors.length = 0;
+    document.body.innerHTML = changed;
+    (globalThis as { __b?: unknown }).__b = (0, eval)(`(${scriptJson(records)})`);
+    forget();
+    await React.act(async () => boot(table));
+    for (let i = 0; i < 4; i++) await React.act(async () => void (await Bun.sleep(1)));
+    const all = [...document.querySelectorAll("[data-like]")];
+    for (const one of all) await click(one);
+    // the second and third rows' slots are no slots: the Card cannot be given its rows, is left where it stands
+    // with what stands in it, and each is said. None was given another row's number
+    expect(all.map((b) => b.textContent)).toEqual(["likes 0", "likes 10", "likes 20"]);
+    expect(likes).toBe(0);
+    expect(errors.flatMap((line) => String(line).split("\n\n")).filter((line) => line.includes("the browser moved nodes")).length).toBe(4);
+  });
+});
+
+// A list of rows of one shape repeats, row after row, what the server knows is the same: the tag, the props, what
+// stands beside the slot - and often the row's own key again, in a link. The record says a row is the one before
+// it with this key in place of that one's ([13, key]; [13]: the same). The value is the record's, never the node's
+describe("a row that is the row before it under another key is written as that", () => {
+  const Row = ({ k, i }: { k: string; i: number }) => h("p", { className: "row" }, h("b", null, i), " row ", h("a", { href: "/r/" + k + "?from=" + k, target: "_blank", rel: "noopener" }, "open ", k));
+  const keys = ["751764", "166333", "465938", "201571", "888640"];
+  for (const [said, page] of [
+    ["rows directly among the children", () => h("main", null, h(Holds, null, h(React.Fragment, null, keys.map((k, i) => h(Row, { key: k, k, i })))))],
+    ["rows inside an element", () => h("main", null, h(Holds, null, h("div", null, keys.map((k, i) => h(Row, { key: k, k, i })))))],
+  ] as const)
+    test(`${said}: the key and the link are written once per row, and every row has its own in the browser`, async () => {
+      asElements = 1;
+      let loaded;
+      try {
+        loaded = await load(page);
+      } finally {
+        asElements = 0;
+      }
+      expect(errors).toEqual([]);
+      const script = JSON.stringify(loaded.records);
+      // (the first row is written out, and the second where its slot is said by [2]: from the third on, the key once)
+      for (const k of keys.slice(2)) expect(script.split(k).length - 1, k).toBe(1);
+      expect(script).toContain("[13,");
+      const links = [...document.querySelectorAll("a")].map((a) => a.getAttribute("href"));
+      expect(links).toEqual(keys.map((k) => "/r/" + k + "?from=" + k));
+      // what the component is handed: every row its key, every link its own href, from the record
+      const seen: string[] = [];
+      const walk = (v: unknown): void => {
+        if (Array.isArray(v)) return v.forEach(walk);
+        const e = v as React.ReactElement<{ href?: string; children?: unknown }> | null;
+        if (!e || typeof e !== "object" || !("props" in e)) return;
+        if (e.type === "a") seen.push(e.key + "|" + e.props.href);
+        if (e.type === "p") seen.push("p:" + e.key);
+        walk(e.props.children);
+      };
+      walk(held!.props.children);
+      expect(seen.filter((x) => x.startsWith("p:"))).toEqual(keys.map((k) => "p:" + k));
+      expect(seen.filter((x) => !x.startsWith("p:"))).toEqual(keys.map((k) => "null|/r/" + k + "?from=" + k));
+    });
+
+  test("a key that is part of another text of the row, or of the row before, is replaced only where the server saw that it gives this row", async () => {
+    // keys "1" and "11": "1" is in the class, in the number and in the other key - what is written must read back as written
+    const Odd = ({ k }: { k: string }) => h("p", { className: "c1" }, h("a", { href: "/1/" + k, title: "t" + k }, "x"));
+    asElements = 1;
+    try {
+      await load(() => h("main", null, h(Holds, null, h(React.Fragment, null, ["1", "11", "1x", "2"].map((k) => h(Odd, { key: k, k }))))));
+    } finally {
+      asElements = 0;
+    }
+    expect(errors).toEqual([]);
+    const rows = held!.props.children as unknown as React.ReactElement<{ className: string; children: React.ReactElement<{ href: string; title: string }> }>[];
+    expect(rows.map((r) => [r.key, r.props.className, r.props.children.props.href, r.props.children.props.title].join(" "))).toEqual(["1 c1 /1/1 t1", "11 c1 /1/11 t11", "1x c1 /1/1x t1x", "2 c1 /1/2 t2"]);
+  });
+});
+
+// A kept child - a server component that calls a hook, a class, what stands under a server Suspense - is markup
+// React places and the client component cannot read: under React's server components it would be the elements
+// the component drew. That is the one difference, and the one who writes the page is told when it bites: in
+// development, when a client component reads a prop of what stands for a kept child, one line says who read
+// which child, why it is kept and what to do. A production server writes nothing of it, and a production entry
+// holds nothing of it (boundaries-budget.test.ts)
+describe("a client component that reads a kept child is told so in development", () => {
+  const Hooks = () => h("p", { className: "hooked", title: React.useId() }, "hook");
+  class Classy extends React.Component { render() { return h("p", { className: "classy" }, "class"); } }
+  function Peeks({ children }: { children?: React.ReactNode }) {
+    const titles = React.Children.map(children, (c) => (React.isValidElement(c) ? String((c.props as { className?: string }).className) : "")) ?? [];
+    return h("div", { className: "peeks", "data-read": titles.join(",") }, children);
+  }
+  function Draws({ children }: { children?: React.ReactNode }) {
+    return h("div", { className: "draws" }, React.Children.count(children), children);
+  }
+  table.push(Peeks, Draws);
+  const more = referenceTable(table);
+  for (const c of [Peeks, Draws]) refs.set(c, more.get(c)!);
+  const warned: string[] = [];
+  const run = async (page: () => unknown, why = true) => {
+    const was = console.warn;
+    warned.length = 0;
+    console.warn = (...a: unknown[]) => void warned.push(a.join(" "));
+    asElements = 1;
+    sayWhy = why;
+    try {
+      return await load(page);
+    } finally {
+      console.warn = was;
+      asElements = 0;
+      sayWhy = false;
+    }
+  };
+  test("a server component that calls a hook: the line names the reader, the child, the cause and the way out - once", async () => {
+    await run(() => h("main", null, h(Peeks, null, h(Hooks), h(Hooks))));
+    expect(errors).toEqual([]);
+    const lines = warned.filter((l) => l.includes("<Hooks>"));
+    expect(lines.length).toBe(1);
+    expect(lines[0]).toContain("<Peeks>");
+    expect(lines[0]).toContain("calls a hook");
+    expect(lines[0]).toContain("client component");
+    // and the page is what it was: the kept children are drawn
+    expect(document.querySelectorAll(".peeks .hooked").length).toBe(2);
+  });
+  test("a class: with its cause", async () => {
+    await run(() => h("main", null, h(Peeks, null, h(Classy))));
+    expect(errors).toEqual([]);
+    expect(warned.find((l) => l.includes("<Classy>"))).toContain("is a class");
+  });
+  test("what an element of the page holds, where it holds a kept child: the element is read, and reading below it is told", async () => {
+    function Below({ children }: { children?: React.ReactNode }) {
+      const one = React.Children.only(children) as React.ReactElement<{ className: string; children: React.ReactElement<{ className?: string }> }>;
+      return h("div", { className: "below", "data-outer": one.props.className, "data-inner": String(one.props.children.props.className) }, children);
+    }
+    table.push(Below);
+    refs.set(Below, referenceTable(table).get(Below)!);
+    // (first on a server that was not asked why: what the component read on the server is what it reads in the
+    // browser - the one element that stands for the kept child, never an element made of its nodes)
+    await run(() => h("main", null, h(Below, null, h("section", { className: "outer" }, h(Hooks)))), false);
+    expect(errors).toEqual([]);
+    expect(document.querySelector(".below")!.getAttribute("data-inner")).toBe("undefined");
+    await run(() => h("main", null, h(Below, null, h("section", { className: "outer" }, h(Hooks)))));
+    expect(errors).toEqual([]);
+    expect(document.querySelector(".below")!.getAttribute("data-outer")).toBe("outer");
+    expect(warned.length).toBe(1);
+    // (the component read below the element on the server, so what is written is the kept child itself)
+    expect(warned[0]).toContain("<Below> read the props of <Hooks>");
+    expect(document.querySelectorAll(".below .outer .hooked").length).toBe(1);
+  });
+  test("a client component that only draws and counts its kept children is told nothing", async () => {
+    await run(() => h("main", null, h(Draws, null, h(Hooks), h(Classy))));
+    expect(errors).toEqual([]);
+    expect(warned).toEqual([]);
+    expect(document.querySelectorAll(".draws .hooked, .draws .classy").length).toBe(2);
+  });
+  test("a server that is not asked for it writes nothing of it: the record of a kept child is its slot and no more", async () => {
+    const { records } = await run(() => h("main", null, h(Peeks, null, h(Hooks))), false);
+    expect(warned).toEqual([]);
+    expect(JSON.stringify(records)).not.toContain("Hooks");
+    expect(JSON.stringify(records)).not.toContain("hook");
+  });
+});
+
+// What the page's script may hold is not without end: Chromium refuses a script whose literal nests 988 levels
+// deep (Firefox near there), and the records are one literal - a script that is refused is every client component
+// of the page dead. So what is written of server children stops well before: below 100 levels of elements a child
+// is kept - markup, drawn whole - whether the component looked that deep or a link stands that deep
+describe("server children nested deeper than a script may hold are kept from there on, and the page lives", () => {
+  const nesting = (json: string) => {
+    let depth = 0;
+    let max = 0;
+    let inString = false;
+    for (let i = 0; i < json.length; i++) {
+      const c = json[i];
+      if (inString) {
+        if (c === "\\") i++;
+        else if (c === '"') inString = false;
+      } else if (c === '"') inString = true;
+      else if (c === "[" || c === "{") max = Math.max(max, ++depth);
+      else if (c === "]" || c === "}") depth--;
+    }
+    return max;
+  };
+  const tower = (levels: number, bottom: React.ReactNode): React.ReactNode => (levels ? h("div", null, tower(levels - 1, bottom)) : bottom);
+  for (const [said, Around] of [["only drawn", Holds], ["looked into at every level", Walks]] as const)
+    test(`400 levels of elements with a link at the bottom, ${said}: the script nests less than 400 deep, and the link is in the page with its href`, async () => {
+      asElements = 1;
+      let loaded;
+      try {
+        loaded = await load(() => h("main", null, h(Around as React.FC<{ children?: React.ReactNode }>, null, tower(400, h("a", { href: "/deep", className: "bottom" }, "deep")))));
+      } finally {
+        asElements = 0;
+      }
+      expect(errors).toEqual([]);
+      expect(nesting(scriptJson(loaded.records))).toBeLessThan(400);
+      expect(document.querySelector("a.bottom")!.getAttribute("href")).toBe("/deep");
+      expect(document.querySelectorAll("main div").length).toBeGreaterThanOrEqual(400);
+    });
+});
+
+// S4-2. A text that is all an element holds was written in the element's description, whatever its length: a
+// paragraph a client component is handed stood in the page twice, once as markup and once in the script (1 MB of
+// text: 1 MB of script). A text is what a node says: past a few characters it is written once, in the markup, and
+// the browser reads it there. A short one stays where it was (the comment that marks a slot is longer than it),
+// and so does the text of an element whose node is not what was written (a textarea, a pre, a title)
+describe("a long text that is all an element holds is written once", () => {
+  const long = "A paragraph of the page, long enough that writing it twice is a waste: " + "word ".repeat(40);
+  const once = async (page: () => unknown) => {
+    asElements = 1;
+    try {
+      return await load(page);
+    } finally {
+      asElements = 0;
+    }
+  };
+  test("in the markup and not in the script, and the component reads the same text", async () => {
+    const { records, html } = await once(() => h("main", null, h(Holds, null, h("p", { className: "prose" }, long))));
+    expect(errors).toEqual([]);
+    expect(html.split("long enough that writing it twice").length - 1).toBe(1);
+    expect(scriptJson(records)).not.toContain("long enough");
+    expect(held!.type).toBe("p");
+    expect(held!.props.children).toBe(long);
+    expect(document.querySelector("p.prose")!.textContent).toBe(long);
+  });
+  test("a text and a number, long together: once, and read as a text and a number", async () => {
+    const { records } = await once(() => h("main", null, h(Holds, null, h("p", null, long, 42))));
+    expect(errors).toEqual([]);
+    expect(scriptJson(records)).not.toContain("long enough");
+    expect(held!.props.children).toEqual([long, 42]);
+  });
+  test("a short text is written as it was, and a long one in a pre too", async () => {
+    const short = await once(() => h("main", null, h(Holds, null, h("p", null, "short"))));
+    expect(scriptJson(short.records)).toContain('"short"');
+    expect(short.html).not.toContain("<!--~s");
+    for (const tag of ["pre"]) {
+      const kept = await once(() => h("main", null, h(Holds, null, h(tag, null, long))));
+      expect(errors).toEqual([]);
+      expect(scriptJson(kept.records), tag).toContain("long enough");
+      expect(held!.props.children).toBe(long);
+    }
+  });
+});
+
+// THE GUARD AGAINST AN ERROR WITHOUT END. What is shown in a failed page's stead is put where the page stood, and
+// what stood there is taken away with its first node (Fallen). Taking away can fail - a node something else moved
+// or removed first - and an error thrown from there would be the page's boundary's own again: caught, the notice
+// drawn again, the taking away failing again. So it is caught where it happens, said once, and the notice is
+// placed all the same
+test("taking the failed page's nodes away fails: it is said once, the notice stands where the page stood, and nothing goes round", async () => {
+  const Layout = ({ children }: { children?: React.ReactNode }) => h("div", { id: "root" }, h("header", null, h(Like, { start: 1 })), h("main", null, children));
+  inPage = { fallback: undefined };
+  const told: string[] = [];
+  const removeChild = Node.prototype.removeChild;
+  let failing = 0;
+  let calls = 0;
+  try {
+    const { html, records } = serve(() => h(Layout, null, h(PageHolder, null, h("article", null, h("em", null, "server text"), h("p", null, h(Boom, null))))));
+    document.body.innerHTML = html;
+    (globalThis as { __b?: unknown }).__b = (0, eval)(`(${scriptJson(records)})`);
+    forget();
+    reported.length = 0;
+    await React.act(async () => boot(table, undefined, makeRouteBoundary, (error) => void told.push(String(error))));
+    for (let i = 0; i < 4; i++) await React.act(async () => void (await Bun.sleep(1)));
+    // the page's own element cannot be taken away, as often as it is tried (what React itself removes - the
+    // component that threw - goes as ever)
+    Node.prototype.removeChild = function <T extends Node>(this: Node, n: T): T {
+      if (failing && (n as unknown as Element).localName === "article") {
+        calls++;
+        throw new Error("taking away failed");
+      }
+      return removeChild.call(this, n) as T;
+    };
+    failing = 1;
+    await click(document.querySelector(".boom"));
+    for (let i = 0; i < 4; i++) await React.act(async () => void (await Bun.sleep(1)));
+    failing = 0;
+    // said once, however often it failed; the app is told of the page's error and of nothing else
+    expect(reported.filter((line) => line.includes("taking away failed")).length).toBe(1);
+    expect(told).toEqual(["Error: boom"]);
+    expect(calls).toBeLessThan(50);
+    // the layout lives
+    await click(document.querySelector("header [data-like]"));
+    expect(document.querySelector("header [data-like]")!.textContent).toBe("likes 2");
+    // and the notice is in the page
+    expect(document.querySelector("main [data-borgo-error]")).not.toBeNull();
+  } finally {
+    Node.prototype.removeChild = removeChild;
+    inPage = undefined;
+  }
+});
+
+// THE URL CLAUSE, by a test (it was by reading): no element the browser builds of the document's nodes carries a
+// URL-bearing prop the page's record did not hold. The document is changed before the entry runs, as something
+// with the DOM in its hands would change it - an attribute rewritten, an attribute added, a link added, a link
+// swapped for another element, the numbers of two slots exchanged - and every href, src, action, formAction,
+// xlinkHref, srcSet, poster, data, ping and style of every element the component is then handed is one the
+// server wrote in the script. What the DOM itself holds is the changer's already: this is about what React is
+// HANDED, and so writes again with its own hands when the children are drawn anew
+describe("no URL the page did not send is in what a client component is handed, whatever was done to the document first", () => {
+  const URLISH = ["href", "src", "action", "formAction", "xlinkHref", "srcSet", "poster", "data", "ping", "style", "dangerouslySetInnerHTML", "srcDoc"];
+  const keys = ["751764", "166333", "465938", "201571"];
+  const Row = ({ k, i }: { k: string; i: number }) => h("p", { className: "row", "data-k": k }, h("b", null, i), " row ", h("a", { href: "/r/" + k, className: "open" }, "open ", k), h("img", { src: "/i/" + k + ".png", alt: "" }));
+  // (each row a slot of its own: its comment is the row's first node, numbered in the first and not in the others)
+  const page = () => h("main", null, h(Holds, null, h(React.Fragment, null, keys.map((k, i) => h(Row, { key: k, k, i })))));
+  const EVIL = "javascript:alert(document.domain)//evil.example";
+  const handed = (): { urls: string[]; rows: string[] } => {
+    const urls: string[] = [];
+    const rows: string[] = [];
+    const walk = (v: unknown): void => {
+      if (Array.isArray(v)) return v.forEach(walk);
+      const e = v as React.ReactElement<Record<string, unknown>> | null;
+      if (!e || typeof e !== "object" || !("props" in e)) return;
+      for (const name of Object.keys(e.props)) if (URLISH.includes(name) || /^on/i.test(name)) urls.push(name + "=" + JSON.stringify(e.props[name]));
+      if (e.type === "a") rows.push(String(e.props.href) + " <- " + [e.props.children].flat().join(""));
+      walk(e.props.children);
+    };
+    walk(held);
+    return { urls, rows };
+  };
+  const sent = keys.flatMap((k) => ['href="/r/' + k + '"', 'src="/i/' + k + '.png"']);
+  const changes: [string, () => void][] = [
+    ["nothing", () => {}],
+    ["the href of a link rewritten", () => document.querySelectorAll("a.open")[1]!.setAttribute("href", EVIL)],
+    ["an href put on an element that had none, and handlers and a style on others", () => { document.querySelector("p.row b")!.setAttribute("href", EVIL); document.querySelector("p.row")!.setAttribute("onclick", "alert(1)"); document.querySelectorAll("p.row")[2]!.setAttribute("style", "background:url(" + EVIL + ")"); document.querySelector("img")!.setAttribute("srcset", EVIL + " 1x"); }],
+    ["a link added in a row", () => { const a = document.createElement("a"); a.setAttribute("href", EVIL); a.textContent = "free"; document.querySelectorAll("p.row")[1]!.append(a); }],
+    ["a link swapped for a form with an action", () => { const f = document.createElement("form"); f.setAttribute("action", EVIL); document.querySelectorAll("a.open")[2]!.replaceWith(f); }],
+    ["an image swapped for an iframe, an object and a script", () => { const images = [...document.querySelectorAll("img")]; for (const [i, tag] of ["iframe", "object", "script"].entries()) { const x = document.createElement(tag); x.setAttribute(tag === "object" ? "data" : "src", EVIL); images[i]!.replaceWith(x); } }],
+    ["the comments of two rows exchanged", () => {
+      const marks = [...document.querySelectorAll("p.row")].map((p) => p.firstChild as Comment);
+      const a = marks[0]!.data;
+      marks[0]!.data = marks[2]!.data;
+      marks[2]!.data = a;
+    }],
+    ["every row's comment given the number of the first", () => { const marks = [...document.querySelectorAll("p.row")].map((p) => p.firstChild as Comment); for (const m of marks) m.data = marks[0]!.data; }],
+  ];
+  for (const [said, change] of changes)
+    test(said, async () => {
+      asElements = 1;
+      const was = console.warn;
+      console.warn = () => {};
+      try {
+        await load(page, null, change);
+      } finally {
+        asElements = 0;
+        console.warn = was;
+      }
+      const { urls } = handed();
+      // every one of them is one the server wrote, name and value - and nothing is a handler
+      for (const u of urls) {
+        const [name, value] = [u.slice(0, u.indexOf("=")), JSON.parse(u.slice(u.indexOf("=") + 1))];
+        expect(/^on/i.test(name), u).toBe(false);
+        expect(sent, said + ": " + u).toContain(name + '="' + value + '"');
+      }
+      expect(JSON.stringify(urls)).not.toContain("evil.example");
+      // (and where nothing was changed they are all there: the test reads what it thinks it reads)
+      if (said === "nothing") expect(urls.length).toBe(8);
+    });
+
+  // WHAT RENUMBERING GIVES. The URL of a link is the record's, found by the number of the slot its row stands in,
+  // and the number is in the document, on both comments of the slot. One comment given another number is a pair
+  // parted, and binds nothing (the test above: no row is handed another's). Whoever rewrites BOTH comments of
+  // two rows - a script in the page, never a parser - has the record of one row read with the nodes of the
+  // other. Pinned here so that it is known, not so that it stays
+  test("both comments of two rows exchanged, as only a script can: a row is handed the link the server wrote for the other - a URL of this page, on another link of this page", async () => {
+    asElements = 1;
+    const was = console.warn;
+    console.warn = () => {};
+    try {
+      await load(page, null, () => {
+        const rows = [...document.querySelectorAll("p.row")];
+        const marks = (p: Element) => [...p.childNodes].filter((n) => n.nodeType === 8 && /^~\/?s\d/.test((n as Comment).data)) as Comment[];
+        const [a, b] = [marks(rows[0]!), marks(rows[2]!)];
+        const was = [a[0]!.data, a.at(-1)!.data];
+        [a[0]!.data, a.at(-1)!.data] = [b[0]!.data, b.at(-1)!.data];
+        [b[0]!.data, b.at(-1)!.data] = was;
+      });
+    } finally {
+      asElements = 0;
+      console.warn = was;
+    }
+    const { rows } = handed();
+    // every URL is one of the page's four, and at least one stands with the text of another row's link
+    for (const row of rows) expect(keys.map((k) => "/r/" + k)).toContain(row.split(" <- ")[0]!);
+    const crossed = rows.filter((row) => !row.endsWith(row.split(" <- ")[0]!.slice(3)));
+    expect(crossed.length).toBeGreaterThan(0);
+  });
+});
+
+// <Kept>: the author's word for it. Server children wrapped in it are markup the browser places and never
+// reads - nothing is written of them beside the markup, nothing is built of their nodes - whatever they hold: the
+// one way to hand a client component five thousand rows it only passes on, at the cost of the markup alone. They
+// are sent whether or not they are drawn (that is <OnlyIfDrawn>'s to change), and drawn they are whole
+describe("<Kept>: server children the browser is to place and not read", () => {
+  const rows = () => h("ul", { className: "rows" }, ["a", "b", "c"].map((k) => h("li", { key: k, className: "row" }, h("a", { href: "/r/" + k }, "open ", k))));
+  const run = async (page: () => unknown) => {
+    asElements = 1;
+    try {
+      return await load(page);
+    } finally {
+      asElements = 0;
+    }
+  };
+  test("directly in the prop: one slot, nothing written of what it holds, and the page draws it whole, also after it was hidden", async () => {
+    const { records, html } = await run(() => h("main", null, h(Gate, { allowed: true }, h(Kept, null, rows())), h(Holds, null, h(Kept, null, rows()))));
+    expect(errors).toEqual([]);
+    const script = scriptJson(records);
+    expect(script).not.toContain("/r/a");
+    expect(script).not.toContain("row");
+    expect(html.split('href="/r/a"').length - 1).toBe(2);
+    // what the component is handed is one thing that stands for the markup: no <ul> to read
+    expect(typeof held!.type).toBe("function");
+    expect(document.querySelectorAll(".holds a").length).toBe(3);
+    expect([...document.querySelectorAll(".holds a")].map((a) => a.getAttribute("href"))).toEqual(["/r/a", "/r/b", "/r/c"]);
+  });
+  test("below an element of the page: the element is read, what <Kept> holds in it is not", async () => {
+    const { records } = await run(() => h("main", null, h(Holds, null, h("section", { className: "outer", title: "t" }, h("h2", null, "head"), h(Kept, null, rows())))));
+    expect(errors).toEqual([]);
+    expect(scriptJson(records)).not.toContain("/r/a");
+    expect(held!.type).toBe("section");
+    expect((held!.props as { title?: string }).title).toBe("t");
+    expect(document.querySelectorAll("section.outer .rows a").length).toBe(3);
+  });
+  test("children that are not drawn are sent all the same, hidden: it is not <OnlyIfDrawn>", async () => {
+    const { html } = await run(() => h("main", null, h(Gate, { allowed: false }, h(Kept, null, rows()))));
+    expect(html).toContain('href="/r/a"');
+    expect(document.querySelectorAll("main > ul.rows").length).toBe(0);
   });
 });

@@ -866,11 +866,11 @@ for (const engine of ["", "2"]) {
     });
 
     test("a server component: at once, streamed, and among a client component's children", async () => {
-      for (const page of ["server", "stream", "client"]) {
+      for (const page of ["server", "stream", "client", "waits"]) {
         const yes = await ask("ada", `/${page}`);
         // without BORGO_ENGINE a "use client" module is markup like any other,
         // and children it does not draw are never rendered
-        const drawn = page !== "client" || engine === "2";
+        const drawn = (page !== "client" && page !== "waits") || engine === "2";
         // (a page borgo's renderer hands to react-dom/server is drawn a second time)
         expect([page, yes.status, [...new Set(yes.ran)], yes.body.includes(`${SECRET} of ${page}`)]).toEqual([page, 200, drawn ? [page] : [], drawn]);
         if (drawn) isPrivate(page, yes);

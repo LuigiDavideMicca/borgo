@@ -19,56 +19,104 @@ const native = { Response: globalThis.Response, Request: globalThis.Request, Hea
 const h = React.createElement;
 const engine = createEngine(React, ReactDOM, RC_FN, RX_FN);
 
+// (console.error, for the length of a test)
+const hearing = async (run: () => unknown): Promise<string[]> => {
+  const said: string[] = [];
+  const was = console.error;
+  console.error = (...a: unknown[]) => void said.push(a.join(" "));
+  try {
+    await run();
+  } finally {
+    console.error = was;
+  }
+  return said;
+};
 describe("the markers on their way out", () => {
-  const doc = '<main><template data-borgo-m="c1.ab12cd34"></template><p>x</p><template data-borgo-m="s0.ab12cd34"></template>y<template data-borgo-m="/.ab12cd34"></template><template data-borgo-m="/.ab12cd34"></template><template data-borgo-m="l12.ab12cd34"></template><template>kept</template></main>';
-  const want = "<main><!--~c1.ab12cd34--><p>x</p><!--~s0.ab12cd34-->y<!--~/--><!--~/--><!--~l12.ab12cd34--><template>kept</template></main>";
+  const T = "ab12cd34";
+  const m = (says: string, more = "") => `<borgo-${T} m="${says}"${more}></borgo-${T}>`;
+  const doc = `<main>${m("c1")}<p>x</p>${m("s0")}y${m("/s0")}${m("/c1")}${m("r12")}<template>kept</template><ul><borgo-${T} m="+s4"><li><borgo-${T} m="+c5">z</borgo-${T}></li></borgo-${T}></ul></main>`;
+  const want = "<main><!--~c1.ab12cd34--><p>x</p><!--~s0.ab12cd34-->y<!--~/s0.ab12cd34--><!--~/c1.ab12cd34--><!--~r12.ab12cd34--><template>kept</template><ul><!--~s4.ab12cd34--><li><!--~c5.ab12cd34-->z<!--~/c5.ab12cd34--></li><!--~/s4.ab12cd34--></ul></main>";
+  // what React writes on whatever stands directly in a <ViewTransition>, with the name the app gave it
+  const VT = ` vt-name="a &gt; > b=/> <!-- <borgo- &quot;" vt-update="auto" vt-anything-new="x>" lone`;
+  const cutAnywhere = (whole: string, wanted: string) => {
+    for (let cut = 0; cut <= whole.length; cut++) {
+      const swap = swapMarkers(T);
+      expect(swap.push(whole.slice(0, cut)) + swap.push(whole.slice(cut)) + swap.end()).toBe(wanted);
+    }
+    const swap = swapMarkers(T);
+    let out = "";
+    for (const ch of whole) out += swap.push(ch);
+    expect(out + swap.end()).toBe(wanted);
+  };
   test("each is the comment the browser's runtime reads, and every one that opens is heard", () => {
     const met: string[] = [];
-    const swap = swapMarkers("ab12cd34", (kind, n) => void met.push(`${kind}${n}`));
+    const swap = swapMarkers(T, (kind, n) => void met.push(`${kind}${n}`));
     expect(swap.push(doc) + swap.end()).toBe(want);
-    expect(met).toEqual(["c1", "s0", "l12"]);
+    expect(met).toEqual(["c1", "s0", "r12", "s4", "c5"]);
   });
-  test("wherever the bytes are cut in two, or into single characters", () => {
-    for (let cut = 0; cut <= doc.length; cut++) {
-      const swap = swapMarkers("ab12cd34");
-      expect(swap.push(doc.slice(0, cut)) + swap.push(doc.slice(cut)) + swap.end()).toBe(want);
-    }
-    const swap = swapMarkers("ab12cd34");
-    let out = "";
-    for (const ch of doc) out += swap.push(ch);
-    expect(out + swap.end()).toBe(want);
+  test("wherever the bytes are cut in two, or into single characters", () => cutAnywhere(doc, want));
+  test("whatever attributes React adds, and whatever their values hold, wherever the bytes are cut", () => cutAnywhere(doc.replaceAll('"></borgo', `"${VT}></borgo`).replaceAll('"><li>', `"${VT}><li>`), want));
+  test("a value of any length: none is too long for a marker, and it costs its own length", async () => {
+    const long = "n>".repeat(1_000_000);
+    const said = await hearing(() => {
+      const from = performance.now();
+      const swap = swapMarkers(T);
+      const whole = `<p>${m("c1", ` vt-name="${long}" vt-update="auto"`)}x${m("/c1")}</p>`;
+      let out = "";
+      for (let i = 0; i < whole.length; i += 2048) out += swap.push(whole.slice(i, i + 2048));
+      expect(out + swap.end()).toBe("<p><!--~c1.ab12cd34-->x<!--~/c1.ab12cd34--></p>");
+      expect(performance.now() - from).toBeLessThan(1_000);
+    });
+    expect(said).toEqual([]);
   });
-  test("a template of the app's own is left as it is, also one that looks like the beginning of a marker", () => {
-    for (const own of ['<template data-borgo-m="x1.ab12cd34"></template>', '<template data-borgo-m="c1"></template>', '<template data-borgo-m="c1.ab12cd34">text</template>', `<template data-borgo-m="${"c".repeat(400)}`, '<template data-borgo-m="c1.AB12CD34"></template>', "<template data-borgo", "<template"]) {
-      const swap = swapMarkers("ab12cd34");
-      expect(swap.push(own) + swap.push("<i>after</i>") + swap.end()).toBe(own + "<i>after</i>");
+  test("nothing is held back but a tag that is not whole: what comes goes on", () => {
+    const swap = swapMarkers(T);
+    expect(swap.push(`<p>one</p>${m("c1", VT)}<b>`)).toBe("<p>one</p><!--~c1.ab12cd34--><b>");
+    expect(swap.push(`text with a " and > and`)).toBe(`text with a " and > and`);
+    expect(swap.push(`x<borgo-${T} m="/c1" vt-name="a`)).toBe("x");
+    expect(swap.push("b".repeat(5_000))).toBe("");
+    expect(swap.push(`"></borgo-${T}><p>two</p>`)).toBe("<!--~/c1.ab12cd34--><p>two</p>");
+    expect(swap.end()).toBe("");
+  });
+  // (it cannot be exchanged, so its component is dead: that is never silent, and no browser is sent the element)
+  test("a marker in a form nobody knows is taken out, and said", async () => {
+    for (const odd of [`<borgo-${T} m="x1"></borgo-${T}>`, `<borgo-${T} data-new m="c1"></borgo-${T}>`, `<borgo-${T}></borgo-${T}>`, `<borgo-${T} m="c1" vt-name="never ends`]) {
+      const said = await hearing(() => {
+        const met: string[] = [];
+        const swap = swapMarkers(T, (kind) => void met.push(kind));
+        expect(swap.push("<i>a</i>" + odd) + swap.end()).toBe("<i>a</i>");
+        expect(met).toEqual([]);
+      });
+      expect(said.length).toBe(1);
+      expect(said[0]).toContain("a marker of this page in a form this version of borgo does not read");
     }
   });
   // Raw HTML an app writes (user content through a sanitiser that keeps comments) may hold the text of a marker.
   // Exchanged for a comment INSIDE a comment, it would end that comment early and leave what follows it as markup
-  // the sanitiser never saw as markup. Only a template that carries this render's token is a marker - the one
-  // that closes too - and that token did not exist when the app's HTML was written
-  test("a template without this render's token is no marker, opening or closing: what an app's own comment holds stays in the comment", () => {
-    for (const forged of ['<template data-borgo-m="/"></template>', '<template data-borgo-m="/.zzzzzzzz"></template>', '<template data-borgo-m="c1.zzzzzzzz"></template>', '<template data-borgo-m="s0.ab12cd3"></template>', '<template data-borgo-m="l2.ab12cd34x"></template>']) {
+  // the sanitiser never saw as markup. The name of a marker holds this render's token, which did not exist when the
+  // app's HTML was written
+  test("an element without this render's token in its name is no marker, opening or closing: what an app's own comment holds stays in the comment", () => {
+    for (const forged of ['<borgo-zzzzzzzz m="c1"></borgo-zzzzzzzz>', '<borgo- m="/c1"></borgo->', '<borgo-AB12CD34 m="c1"></borgo-AB12CD34>', '<borgo-ab12cd3 m="s0"></borgo-ab12cd3>', '<template data-borgo-m="c1.ab12cd34"></template>', "<borgo", "</borgo-"]) {
       const raw = `<div><!-- ${forged}<img src=x onerror=alert(1)> --></div>`;
       const met: string[] = [];
-      const swap = swapMarkers("ab12cd34", (kind, n) => void met.push(`${kind}${n}`));
+      const swap = swapMarkers(T, (kind, n) => void met.push(`${kind}${n}`));
       expect(swap.push(raw) + swap.end()).toBe(raw);
       expect(met).toEqual([]);
-      for (let cut = 0; cut <= raw.length; cut++) {
-        const cutSwap = swapMarkers("ab12cd34");
-        expect(cutSwap.push(raw.slice(0, cut)) + cutSwap.push(raw.slice(cut)) + cutSwap.end()).toBe(raw);
-      }
+      cutAnywhere(raw, raw);
     }
   });
   test("many beginnings of a marker and no end cost what their bytes cost, not their square", () => {
-    const raw = '<template data-borgo-m="'.repeat(40_000) + '"></template>';
-    const from = performance.now();
-    const swap = swapMarkers("ab12cd34");
-    // (in one piece, as React hands on a long string of raw HTML)
-    const out = swap.push(raw) + swap.end();
-    expect(out).toBe(raw);
-    expect(performance.now() - from).toBeLessThan(1_000);
+    for (const raw of ['<borgo-ab12cd3 m="'.repeat(60_000) + '"></template>', "<".repeat(1_000_000), "<borgo-".repeat(150_000)]) {
+      const from = performance.now();
+      const swap = swapMarkers(T);
+      // (in one piece, as React hands on a long string of raw HTML, and in its usual pieces)
+      expect(swap.push(raw) + swap.end()).toBe(raw);
+      const cut = swapMarkers(T);
+      let out = "";
+      for (let i = 0; i < raw.length; i += 2048) out += cut.push(raw.slice(i, i + 2048));
+      expect(out + cut.end()).toBe(raw);
+      expect(performance.now() - from).toBeLessThan(1_000);
+    }
   });
 });
 
@@ -261,19 +309,23 @@ for (const name of Object.keys(pages)) {
     expect([...theirs.undrawn].sort()).toEqual([...ours.undrawn].sort());
     expect(theirs.errors.length).toBe(ours.errors.length);
     // every marker React wrote is a comment by now, a boundary's says "render anew", and each carries the token
-    expect(theirs.html).not.toContain("data-borgo-m");
+    expect(theirs.html).not.toMatch(/<\/?borgo-/);
     expect(ours.html).not.toMatch(/<!--~c/);
     expect(theirs.html).not.toMatch(/<!--~b/);
-    const count = (html: string, kind: string) => [...html.matchAll(new RegExp(`<!--~${kind}\\d+\\.([0-9a-z]{8})-->`, "g"))].length;
+    // (borgo's renderer writes a slot that is all its element holds as e, and no closing comment: a slot all the same)
+    const count = (html: string, kind: string) => [...html.matchAll(new RegExp(`<!--~${kind === "s" ? "[se]" : kind}\\d*\\.([0-9a-z]{8})-->`, "g"))].length;
     expect(count(theirs.html, "c")).toBe(count(ours.html, "b"));
-    expect(count(theirs.html, "s")).toBe(count(ours.html, "s"));
+    // (the fallback a failed Suspense shows is what it holds: this renderer writes so before it knows whether a client
+    // component stands there, and borgo's only where one does)
+    expect(count(theirs.html, "s")).toBe(count(ours.html, "s") + (name === "failed" ? 1 : 0));
     expect(count(theirs.html, "l")).toBe(count(ours.html, "l"));
 
     // ...and under the browser's prefix every record says a place, which is all that differs
     const placed = await byReact(pages[name]!, "b");
     const places = placed.records.slice(1).filter(Array.isArray).map((r) => (r as unknown[])[4]);
     expect(places.length).toBeGreaterThan(0);
-    for (const place of places) expect(place).toMatch(/^\d+(\.\d+)+$/);
+    // ("i": one that stands among server children the browser builds is drawn where its nodes are)
+    for (const place of places) expect(place).toMatch(/^(i|\d+(\.\d+)+)$/);
     for (const r of theirs.records.slice(1)) if (Array.isArray(r)) expect(r.length).toBeLessThan(5);
     const bare = (r: Served) => r.records.slice(1).filter(Array.isArray).map((x) => JSON.stringify((x as unknown[]).slice(0, 4).filter((v, i, all) => all.slice(i).some(Boolean)))).sort();
     expect(bare(placed)).toEqual(bare(theirs));
@@ -345,6 +397,15 @@ test("what the pages above hold: the secrets a gate does not draw are sent unles
   }
 });
 
+test("<OnlyIfDrawn> under a server component that waits, among children a gate does not draw, is not sent by react-dom/server either", async () => {
+  const Waits = (async ({ children }: { children?: React.ReactNode }) => (await Bun.sleep(5), h("section", null, h("em", null, "came"), children))) as never;
+  secretsRan = 0;
+  const served = await byReact(() => h(Layout, null, h(Gate, { allowed: false }, h(Waits, null, h(OnlyIfDrawn, null, h(Secrets))))));
+  expect(served.html).toContain("<em>came</em>");
+  expect(served.html + scriptJson(served.records)).not.toContain("sk_live");
+  expect(secretsRan).toBe(0);
+});
+
 test("the props of a boundary inside a Suspense that failed are not in the document react-dom/server wrote either", async () => {
   const served = await byReact(pages.failed!);
   expect(served.html).toContain("unavailable");
@@ -404,7 +465,11 @@ test("both renderers mark the same things for the browser's one tree: boundaries
   // boundary stands in it, or it stands among nodes React is told of - and react-dom/server's path every one
   const marks = (html: string) => {
     const count: Record<string, number> = {};
-    for (const m of html.matchAll(/<!--~([bcslrfm])\d+\.\w+-->/g)) count[m[1] === "c" ? "b" : m[1]!] = (count[m[1] === "c" ? "b" : m[1]!] ?? 0) + 1;
+    // (c is b by the other renderer, and e a slot that is all its element holds)
+    for (const m of html.matchAll(/<!--~([bcselrfm])\d*\.\w+-->/g)) {
+      const kind = m[1] === "c" ? "b" : m[1] === "e" ? "s" : m[1]!;
+      count[kind] = (count[kind] ?? 0) + 1;
+    }
     return count;
   };
   for (const [name, page] of Object.entries({ ...pages, ...more })) {
@@ -423,8 +488,8 @@ test("both renderers mark the same things for the browser's one tree: boundaries
     expect(JSON.stringify(ours.records)).toContain('[4,0,["i",0,0,"three"],[2,');
     expect(ours.html).toContain("<!--$--><p>no boundary</p><!--/$-->");
     for (const served of [ours, theirs]) {
-      expect(served.html).toMatch(/<!--~f\d+\.\w+--><template><i>one<\/i><\/template>/);
-      expect(served.html).not.toContain("<template><i>two</i>");
+      expect(served.html).toMatch(/<!--~f\d+\.\w+--><template data-b=~f\d+\.\w+><i>one<\/i><\/template>/);
+      expect(served.html).not.toMatch(/<template[^>]*><i>two<\/i>/);
       said.length = 0;
       reported.length = 0;
       await open(served);
@@ -592,7 +657,7 @@ describe("a page with an island and a boundary", () => {
     for (const [i, by] of [islandsByEngine, islandsByReact].entries()) {
       const served = await by(page);
       expect(served.errors).toEqual([]);
-      expect(served.html).toMatch(/<template><div data-borgo-island="Counter"/);
+      expect(served.html).toMatch(/<template data-b=[^>]+><div data-borgo-island="Counter"/);
       said.length = reported.length = 0;
       const roots = await openBoth(served);
       expect(roots.map((el) => el.querySelector("label")!.textContent)).toEqual(["seen"]);
@@ -650,4 +715,223 @@ describe("a page with an island and a boundary", () => {
       delete (globalThis as { __bi?: unknown }).__bi;
     }
   });
+});
+
+test("a marker that stands around what it marks is the same two comments, only under this render's token, and cut anywhere", () => {
+  const whole = '<ul><borgo-ab12cd34 m="+s0"><li title="</borgo-zz99zz99><borgo-zz99zz99 m=&quot;c9&quot;>">a</li><borgo-ab12cd34 m="+c3"><b>x</b></borgo-ab12cd34></borgo-ab12cd34></ul>';
+  const wanted = '<ul><!--~s0.ab12cd34--><li title="</borgo-zz99zz99><borgo-zz99zz99 m=&quot;c9&quot;>">a</li><!--~c3.ab12cd34--><b>x</b><!--~/c3.ab12cd34--><!--~/s0.ab12cd34--></ul>';
+  const met: string[] = [];
+  const one = swapMarkers("ab12cd34", (kind, n) => void met.push(`${kind}${n}`));
+  expect(one.push(whole) + one.end()).toBe(wanted);
+  expect(met).toEqual(["s0", "c3"]);
+  for (let cut = 1; cut < whole.length; cut++) {
+    const swap = swapMarkers("ab12cd34");
+    expect(swap.push(whole.slice(0, cut)) + swap.push(whole.slice(cut)) + swap.end()).toBe(wanted);
+  }
+});
+
+// The element around a slot or a boundary must never reach a browser as an element (a parser moves an unknown
+// element out of a table): whatever the pieces of the stream are, and wherever the stream stops
+test("no piece of a stream leaves a marker's element unexchanged: three pieces cut anywhere, and a stream that stops midway", () => {
+  const whole = '<table><tbody><borgo-ab12cd34 m="+s12"><tr><borgo-ab12cd34 m="+c3"><td a="<">x</td></borgo-ab12cd34></tr></borgo-ab12cd34></tbody></table>';
+  const wanted = '<table><tbody><!--~s12.ab12cd34--><tr><!--~c3.ab12cd34--><td a="<">x</td><!--~/c3.ab12cd34--></tr><!--~/s12.ab12cd34--></tbody></table>';
+  for (let a = 1; a < whole.length - 1; a++) {
+    for (let b = a + 1; b < whole.length; b++) {
+      const swap = swapMarkers("ab12cd34");
+      expect(swap.push(whole.slice(0, a)) + swap.push(whole.slice(a, b)) + swap.push(whole.slice(b)) + swap.end()).toBe(wanted);
+    }
+  }
+  // stopped after any number of bytes: what was written is what the whole would have begun with, exchanged, and
+  // never a whole tag of the element - at most the beginning of one, at the very end, which no parser makes an
+  // element of
+  for (let cut = 0; cut <= whole.length; cut++) {
+    const swap = swapMarkers("ab12cd34");
+    const sent = swap.push(whole.slice(0, cut));
+    expect(wanted.startsWith(sent)).toBe(true);
+    expect(sent).not.toMatch(/<\/?borgo-/);
+    const all = sent + swap.end();
+    expect(all).not.toMatch(/<borgo-ab12cd34 m="[^"]*">|<\/borgo-ab12cd34>/);
+  }
+});
+
+// The number of a slot is left out only where the browser's runtime counts the same: right after the slot numbered
+// one less, with end tags and start tags between and nothing else. A text, another marker, a number that is not
+// the next, or an element react-dom/server sends late and moves (hidden): the number is written
+test("a slot's number is on both its comments wherever it stands - after the slot one less and tags alone too - and wherever the stream is cut", () => {
+  const T = "ab12cd34";
+  const slot = (n: number, text: string) => `<borgo-${T} m="+s${n}">${text}</borgo-${T}>`;
+  const whole = `<ul><li>${slot(4, "a")}</li><li class="x"><p>${slot(5, "b")}</p></li>text<li>${slot(6, "c")}</li><li>${slot(8, "d")}</li><!--~r1.${T}--><li>${slot(9, "e")}</li><li>${slot(10, "f")}</li></ul><div hidden id="S:0">${slot(11, "g")}</div><table hidden><tbody id="S:1"><tr><td>${slot(12, "h")}</td></tr></tbody></table>`;
+  const c = (n: number, text: string) => `<!--~s${n}.${T}-->${text}<!--~/s${n}.${T}-->`;
+  const wanted = `<ul><li>${c(4, "a")}</li><li class="x"><p>${c(5, "b")}</p></li>text<li>${c(6, "c")}</li><li>${c(8, "d")}</li><!--~r1.${T}--><li>${c(9, "e")}</li><li>${c(10, "f")}</li></ul><div hidden id="S:0">${c(11, "g")}</div><table hidden><tbody id="S:1"><tr><td>${c(12, "h")}</td></tr></tbody></table>`;
+  const met: number[] = [];
+  const one = swapMarkers(T, (_kind, n) => void met.push(n));
+  expect(one.push(whole) + one.end()).toBe(wanted);
+  // (and every marker is told of, in the order of the document)
+  expect(met).toEqual([4, 5, 6, 8, 1, 9, 10, 11, 12]);
+  for (let a = 1; a < whole.length - 1; a += 3) {
+    for (let b = a + 1; b < whole.length; b += 7) {
+      const swap = swapMarkers(T);
+      expect(swap.push(whole.slice(0, a)) + swap.push(whole.slice(a, b)) + swap.push(whole.slice(b)) + swap.end()).toBe(wanted);
+    }
+  }
+});
+
+// What stands in no client boundary costs nothing: it is react-dom/server's bytes, by either renderer. On a page
+// with no boundary the whole document; on a page whose boundary holds nothing a server component wrote, all of it
+// but the two comments around the boundary
+describe("what stands in no client boundary is react-dom/server's bytes", () => {
+  function Plain({ start = 0 }: { start?: number }) {
+    return h("button", { "data-plain": "" }, "likes ", start);
+  }
+  const refs = referenceTable([Plain]);
+  const page = (boundary: boolean) =>
+    h(
+      "main",
+      null,
+      h("h1", null, "a", "b", 3, null, "&<", false, "c"),
+      h("p", { className: "x", style: { color: "red" }, title: 'q"' }, h("b", null, "x"), " and ", h("i", null, "y")),
+      h("ul", null, [1, 2].map((n) => h("li", { key: n }, "row ", n))),
+      h("input", { defaultValue: "v", disabled: true }),
+      h("textarea", { defaultValue: "t" }),
+      h("pre", null, "\nx"),
+      boundary ? h(Plain, { start: 4 }) : h("button", { "data-plain": "" }, "likes ", 4),
+      h("footer", null, "end ", "of ", "page"),
+    );
+  const written = async (boundary: boolean) => {
+    const { renderToString } = await import("react-dom/server");
+    const react = renderToString(page(boundary));
+    const records: (string | BoundaryRecord | 0)[] = [];
+    const layers = boundaryLayers(refs, records, {}, { React });
+    const ours = engine.renderToHtml(page(boundary), { onError(e: unknown) { throw e; }, noClient: true, layers: { plain: true, ...layers } }) as string;
+    const records2: (string | BoundaryRecord | 0)[] = [];
+    const layers2 = boundaryLayers(refs, records2, {}, { React });
+    const apart = async (element: unknown, identifierPrefix: string) => {
+      const stream = await renderToReadableStream(element as React.ReactNode, { identifierPrefix });
+      await stream.allReady;
+      return new native.Response(stream).text();
+    };
+    const made = reactBoundaries(React, page(boundary), layers2 as never, records2, apart);
+    const stream = await renderToReadableStream(made.element as React.ReactNode, { identifierPrefix: "b" });
+    await stream.allReady;
+    const handed = await new native.Response(made.body(stream)).text();
+    const bare = (html: string, token: string) => html.replaceAll(`<!--~b1.${token}-->`, "").replaceAll(`<!--~c1.${token}-->`, "").replaceAll(`<!--~/b1.${token}-->`, "").replaceAll(`<!--~/c1.${token}-->`, "");
+    return { react, ours, handed, oursBare: bare(ours, layers.token), handedBare: bare(handed, layers2.token), records, records2 };
+  };
+  test("a page with no boundary: the document is react-dom/server's, byte for byte, and no record is written", async () => {
+    const w = await written(false);
+    expect(w.ours).toBe(w.react);
+    expect(w.handed).toBe(w.react);
+    expect(w.records.filter((r) => typeof r !== "string")).toEqual([]);
+    expect(w.records2.filter((r) => typeof r !== "string")).toEqual([]);
+  });
+  test("a page whose boundary holds nothing a server component wrote: react-dom/server's bytes and two comments", async () => {
+    const w = await written(true);
+    expect(w.oursBare).toBe(w.react);
+    expect(w.handedBare).toBe(w.react);
+    expect(w.ours.length - w.react.length).toBe(w.handed.length - w.react.length);
+    expect(w.ours.length - w.react.length).toBeLessThan(40);
+  });
+});
+
+// AN ASYNC SERVER COMPONENT THAT NEVER SETTLES, with no Suspense around it. React holds the page: react-dom/server
+// does not write the first byte of a document while a component of its shell waits, and waits as long as the
+// promise does (a server gives up by its own deadline). borgo waits for a server child before it renders the
+// client component it is handed to, so that the component reads what the child drew - and holds the same page
+// the same way: nothing is written. With a Suspense of the page around it, both write the page with the
+// fallback at once. Pinned as EQUAL
+describe("an async server component that never settles", () => {
+  const Never = async () => {
+    await new Promise(() => {});
+    return h("p", null, "never");
+  };
+  const started = async (make: () => Promise<unknown>): Promise<"held" | "written"> => {
+    let state: "held" | "written" = "held";
+    void make().then(() => (state = "written"), () => (state = "written"));
+    await Bun.sleep(250);
+    return state;
+  };
+  const quiet = { onError() {} };
+  const react = (tree: unknown) => () => renderToReadableStream(tree as React.ReactNode, quiet);
+  const borgo = (tree: unknown) => () => {
+    const records: (string | BoundaryRecord | 0)[] = [];
+    const apart = async (element: unknown, identifierPrefix: string) => new native.Response(await renderToReadableStream(element as React.ReactNode, { identifierPrefix, ...quiet })).text();
+    const made = reactBoundaries(React, tree, boundaryLayers(refs, records, {}, elements), records, apart);
+    return renderToReadableStream(made.element as React.ReactNode, { ...quiet, identifierPrefix: "b" });
+  };
+  test("outside a Suspense: react-dom/server holds the whole page, and so does borgo, with the component among a client component's children", async () => {
+    // (what plain React is given: the same tree, the client component an ordinary component of it)
+    expect(await started(react(h("main", null, h(Disclosure, { title: "d" }, h(Never))))), "react-dom/server").toBe("held");
+    expect(await started(borgo(h("main", null, h(Disclosure, { title: "d" }, h(Never))))), "borgo, on react-dom/server").toBe("held");
+    // (and not held by anything else: the same page without the component is written at once, by both)
+    expect(await started(react(h("main", null, h(Disclosure, { title: "d" }, h("p", null, "now")))))).toBe("written");
+    expect(await started(borgo(h("main", null, h(Disclosure, { title: "d" }, h("p", null, "now")))))).toBe("written");
+  });
+  test("inside a Suspense of the page: both write the page with the fallback, and wait for nothing", async () => {
+    const tree = () => h("main", null, h(Disclosure, { title: "d" }, h(React.Suspense, { fallback: h("i", null, "wait") }, h(Never))));
+    expect(await started(react(tree()))).toBe("written");
+    expect(await started(borgo(tree()))).toBe("written");
+  });
+  test("borgo's own renderer holds it too: the child is waited for before the client component is rendered", async () => {
+    expect(await started(() => byEngine(() => h("main", null, h(Disclosure, { title: "d" }, h(Never)))))).toBe("held");
+    expect(await started(() => byEngine(() => h("main", null, h(Disclosure, { title: "d" }, h("p", null, "now")))))).toBe("written");
+  });
+});
+
+// DEEP. A thread as deep as its data, of client components made of several functions each: both renderers go on, and are
+// not at the end of the stack; what is past the hundredth is a boundary whose record says so - and every one is counted,
+// a client component drawn as an element of another's children too
+describe("client components in one another, as deep as the data", () => {
+  const One = React.createContext(0);
+  const F1 = ({ children }: { children?: React.ReactNode }) => h(One, { value: React.use(One) + 1 }, children);
+  const F2 = ({ children }: { children?: React.ReactNode }) => h(F1, null, children);
+  const F3 = ({ children }: { children?: React.ReactNode }) => h(F2, null, h(F2, null, children));
+  function Deep({ n, children }: { n: number; children?: React.ReactNode }) {
+    return h(F3, null, h("div", { "data-n": n }, children));
+  }
+  const deepRefs = referenceTable([Deep]);
+  const Plain = ({ n, of }: { n: number; of: number }): React.ReactElement => h(Deep, { n }, h("p", null, "text " + n), n < of ? h(Plain, { n: n + 1, of }) : null);
+  const Hooked = ({ n, of }: { n: number; of: number }): React.ReactElement => (React.useId(), h(Deep, { n }, h("p", null, "text " + n), n < of ? h(Hooked, { n: n + 1, of }) : null));
+  type Records = (string | BoundaryRecord | 0)[];
+  const quiet = { onError() {} };
+  const written = async (via: "engine" | "react", page: unknown, records: Records): Promise<string> => {
+    const layers = boundaryLayers(deepRefs, records, {}, { React });
+    if (via === "engine") {
+      const r = engine.renderToHtml(page, { ...quiet, noClient: true, layers: { plain: true, ...layers } });
+      if (typeof r === "string") return r;
+      const { shell, rest } = await r;
+      let html = shell;
+      for await (const chunk of rest) html += chunk;
+      return html;
+    }
+    const made = reactBoundaries(React, page, layers, records, async (el) => new native.Response(await renderToReadableStream(el as React.ReactNode, quiet)).text());
+    const stream = await renderToReadableStream(made.element as React.ReactNode, { ...quiet, identifierPrefix: "b" });
+    await stream.allReady;
+    return new native.Response(made.body(stream)).text();
+  };
+  for (const via of ["engine", "react"] as const)
+    for (const [name, C] of [["described", Plain], ["each a slot", Hooked]] as const)
+      test(`600, by ${via === "react" ? "react-dom/server" : "borgo's renderer"} (${name}): the whole thread is written, and what is past the hundredth is marked`, async () => {
+        for (const of of [100, 600]) {
+          const records: Records = [];
+          const html = await written(via, h("main", null, h(C, { n: 1, of })), records);
+          expect(html.match(/data-n="/g)!.length).toBe(of);
+          expect(html).toContain(`text ${of}`);
+          const deep = records.filter((r) => Array.isArray(r) && (((r as unknown[])[5] as number) & 2) !== 0) as BoundaryRecord[];
+          expect(deep.length).toBe(of - 100);
+          expect(deep.map((r) => (r[1] as { n: number }).n).sort((a, b) => a - b)[0]).toBe((of > 100 ? 101 : undefined) as number);
+        }
+      });
+});
+
+// (what stood in the fallback of a Suspense of the server's that came has no known place - and is not in the document:
+// it must not cost the others theirs, without which the browser draws the page anew)
+test("a client component in a fallback that went: the records of the ones that are there say their places", async () => {
+  const Late = async () => (await Bun.sleep(10), h(Counter, { start: 1 }));
+  const records: (string | BoundaryRecord | 0)[] = [];
+  const page = h("main", null, h(Counter, { start: 2 }), h(React.Suspense, { fallback: h(Counter, { start: 3 }) }, h(Late as never)));
+  const made = reactBoundaries(React, page, boundaryLayers(refs, records, {}, elements), records, async (el) => new native.Response(await renderToReadableStream(el as React.ReactNode)).text());
+  const html = await new native.Response(made.body(await renderToReadableStream(made.element as React.ReactNode, { identifierPrefix: "b" }))).text();
+  expect(html).toContain("$RC(");
+  const place = (start: number) => (records.find((r) => Array.isArray(r) && (r[1] as { start?: number }).start === start) as unknown[] | undefined)?.[4];
+  expect([place(2), typeof place(1)]).toEqual(["2.0.4.2", "string"]);
 });

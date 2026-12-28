@@ -85,7 +85,20 @@ describe("parseHydrate", () => {
     ["visible double quotes", 'export const hydrate = "visible";', '"visible"'],
     ["visible single quotes", "export const hydrate = 'visible';", '"visible"'],
     ["typed export", "export const hydrate: HydrateMode = false;", "false"],
+    // (a statement begins where the one before it ends: security review, note 54, R4-10e)
+    ["after another statement on its line", "import { x } from './x'; export const hydrate = false;", "false"],
+    ["after a function on its line", "function a() {} export const hydrate = false;", "false"],
+    ["in a jsx text", "export default () => <p>export const hydrate = false</p>;", "true"],
   ];
+  test("an export that is there and cannot be read is told", () => {
+    const told = (source: string) => {
+      let n = 0;
+      expect(parseHydrate(source, () => void n++)).toBe("true");
+      return n;
+    };
+    for (const source of ["export let hydrate = false;", "const hydrate = false;\nexport { hydrate };", "export const a = 1, hydrate = false;", "export const hydrate = !1;"]) expect([source, told(source)]).toEqual([source, 1]);
+    for (const source of ["export default function P() {}", "const s = `\nexport let hydrate = false`;", "// export { hydrate }", "export const hydrated = 1;", "export { a } from './hydrate';"]) expect([source, told(source)]).toEqual([source, 0]);
+  });
   for (const [name, source, want] of cases) {
     test(name, () => {
       expect(parseHydrate(source)).toBe(want);

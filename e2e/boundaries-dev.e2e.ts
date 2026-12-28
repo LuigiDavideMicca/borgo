@@ -158,3 +158,25 @@ test("an error no error boundary of the app catches, in borgo dev: the page show
   expect(overlay.text).toMatch(/components\/kit\.tsx/);
   expect(overlay.text).toContain("Bomb");
 });
+
+// MARKUP A PARSER MOVES, IN borgo dev: both things borgo says of it are in the overlay, not only in a console.
+// (a) while the page is written, the server names the pair HTML does not allow, in React's words, and where it
+// stands; (b) in the browser, the client component whose nodes were moved is named, and what happens to it. One
+// report holds them all: the overlay shows one error
+test("markup a parser moves, in borgo dev: the overlay shows the pair HTML does not allow - a <div> in a <p> among server children - and the client component the browser moved nodes of, for raw HTML with end tags too many", async ({ page }, info) => {
+  const said: string[] = [];
+  page.on("console", (m) => void (m.type() === "error" && said.push(m.text().slice(0, 300))));
+  await page.goto(`${base}/s-nested`, { waitUntil: "load" });
+  await page.waitForFunction(() => /the browser moved nodes/.test(document.getElementById("borgo-overlay")?.textContent ?? ""), null, { timeout: 20_000 }).catch(() => {});
+  await page.screenshot({ path: info.outputPath("moved-in-dev.png"), fullPage: true });
+  const overlay = await page.evaluate(() => ({ panels: document.querySelectorAll("#borgo-overlay").length, text: (document.getElementById("borgo-overlay")?.textContent ?? "").replace(/\s+/g, " ").slice(0, 9000) }));
+  console.log("MOVED-IN-DEV " + JSON.stringify({ overlay, console: said }));
+  expect(overlay.panels).toBe(1);
+  // (a)
+  expect(overlay.text).toContain("In HTML, <div> cannot be a descendant of <p>.");
+  expect(overlay.text).toContain("A browser moves it when it reads the page: a client component around it may be left without its code.");
+  expect(overlay.text).toMatch(/pages\/s-nested\.tsx/);
+  // (b)
+  expect(overlay.text).toContain("the browser moved nodes in or around <Wrap>");
+  expect(overlay.text).toContain("<Wrap> is left without its code");
+});

@@ -59,7 +59,7 @@ function build(s: Spec, key?: number): any {
 const silent = { onError: () => "d" };
 const fizz = async (el: any) => { const st = await renderToReadableStream(el, silent); await st.allReady; return new Response(st).text(); };
 const ours = async (el: any) => { const r: any = renderToHtml(el, { ...silent, layers: { ref: (t: any) => CLIENT.get(t) } }); if (typeof r === "string") return r; const { shell, rest } = await r; let s = shell; for await (const c of rest) s += c; return s; };
-const MARK = /<!--~b\d+(?::[^]*?)?-->|<!--~\/-->|<!--~s\d+-->|<!-- -->/g;
+const MARK = /<!--~b\d+(?::[^]*?)?-->|<!--~\/(?:s\d+)?-->|<!--~s\d+-->|<!-- -->/g;
 function strip(s: string) { // late slots first (their templates do not nest: Hide never contains Hide)
   return s.replace(/<!--~l\d+--><template>[^]*?<\/template>(?=<!--~l|<!--~\/|<|[^<]|$)/g, (m) => (lateOk(m) ? "" : m)).replace(MARK, "");
 }

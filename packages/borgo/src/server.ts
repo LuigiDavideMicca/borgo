@@ -1021,6 +1021,7 @@ export async function serve({
     if (route.module.hydrate === false) scope?.late();
     const bounded = route.module.hydrate === false ? boundaryPages.get(route.file) : undefined;
     const records: (string | BoundaryRecord | 0)[] = [];
+    const said: string[] = [];
     return renderDocument(
       req,
       route,
@@ -1032,7 +1033,7 @@ export async function serve({
         // (a number alone is the place of a Suspense or a StrictMode of the server's: a page that drew no client
         // component is sent no script and no entry)
         // (nor is one whose only record is the one that says where the page stands)
-        ...(bounded ? { compose: (r: Route, p: Record<string, unknown>) => composeElement(r, p, r.module.hydrate === false), boundaries: () => (records.some((record) => Array.isArray(record) && !isPageHolder(record)) ? { records, entry: bounded.entry, preload: bounded.preload } : null) } : {}),
+        ...(bounded ? { compose: (r: Route, p: Record<string, unknown>) => composeElement(r, p, r.module.hydrate === false), boundaries: () => (records.some((record) => Array.isArray(record) && !isPageHolder(record)) ? { records, entry: bounded.entry, preload: bounded.preload, said } : null) } : {}),
         ...(failed || scope
           ? {
               onError: (error: unknown) => {
@@ -1052,17 +1053,31 @@ export async function serve({
             let layers: Record<string, unknown> | undefined = islandLayers;
             let handBack: ((why: string) => ReactBoundaries) | undefined;
             if (bounded) {
+              // (a development server says, as the page is written, what a parser will move: in the terminal,
+              // and in the document's last script for the browser's half to show - nesting.ts)
+              said.length = 0;
+              const nest = dev
+                ? (message: string) => {
+                    // (a line of the terminal, and one message: what a tag's name holds is the page's data until
+                    // the renderer has refused it - no control character, and no more than a line's length)
+                    message = message.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, "?").slice(0, 400);
+                    said.push(`pages/${route.file}: ${message}`);
+                    console.error(`  ${c.red(g.err)} pages/${route.file}: ${message}`);
+                  }
+                : undefined;
               // a client component of this page's table, met in the server layer: recorded with what crosses, and
               // rendered with what the browser will read back. Anything else is a server component
               const table = await bounded.table();
               // (each call starts the records over: what a render that was given up had recorded is not sent)
               // (elements: a server child crosses as an element the client component can read - count, map, clone,
               // its type, key and props - and not as one opaque slot; the page's entry is built to make them)
-              const made = () => boundaryLayers(table, records, { undrawn: undrawnOn(route.file), page: { fallback: route.module.ErrorBoundary } }, { React });
+              const made = () => boundaryLayers(table, records, { undrawn: undrawnOn(route.file), page: { fallback: route.module.ErrorBoundary }, nest }, { React, why: dev });
               // ...and when the page is react-dom/server's - the renderer is loading, off, or does not take the
               // page - the same records and the same markers, from the tree itself
               const apart = async (part: unknown, identifierPrefix: string) => {
-                const stream = await renderToReadableStream(part as React.ReactNode, { ...init, identifierPrefix, bootstrapScripts: undefined, bootstrapModules: undefined, bootstrapScriptContent: undefined });
+                // (progressiveChunkSize: never in two parts, however long - nothing in a template runs what puts
+                // the second in its place)
+                const stream = await renderToReadableStream(part as React.ReactNode, { ...init, progressiveChunkSize: Infinity, identifierPrefix, bootstrapScripts: undefined, bootstrapModules: undefined, bootstrapScriptContent: undefined });
                 await stream.allReady;
                 return new Response(stream).text();
               };
@@ -1085,8 +1100,9 @@ export async function serve({
               layers = { ...layers, ...made() };
             }
             init = { ...init, noClient: true, ...(layers ? { layers } : {}), ...(handBack ? { handBack } : {}) } as typeof init;
+            return pageStream((await renderPageStream(element, init, route.file)) as never, pathNeedles, rendered(route.file));
           }
-          return pageStream(await (route.module.hydrate === false ? renderPageStream : renderHydratedStream)(element, init, route.file), pathNeedles, rendered(route.file));
+          return pageStream(await renderHydratedStream(element, init, route.file), pathNeedles, rendered(route.file));
         },
         redactText: (text) => redactLocalPathText(text, pathNeedles, rendered(route.file)),
       },
