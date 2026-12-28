@@ -280,7 +280,7 @@ func TestASignInIsRedeemedByTheTenantAndTheClientItWasBegunFor(t *testing.T) {
 		return signedIn, res.Header.Get("Location")
 	}
 	cookie, query := begin()
-	if cookie.Name != "__Host-borgo_oidc" || cookie.Path != "/" || !cookie.Secure || cookie.Domain != "" {
+	if !strings.HasPrefix(cookie.Name, "__Host-borgo_oidc") || cookie.Path != "/" || !cookie.Secure || cookie.Domain != "" {
 		t.Errorf("a sibling could toss %v", cookie)
 	}
 	if in, _ := call("b", cookie, query); in {
@@ -294,7 +294,7 @@ func TestASignInIsRedeemedByTheTenantAndTheClientItWasBegunFor(t *testing.T) {
 	state, _ := url.ParseQuery(query)
 	raw, _ := json.Marshal(trip{State: state.Get("state"), Next: "/", Tenant: "a"})
 	for _, value := range []string{base64.RawURLEncoding.EncodeToString(raw), base64.RawURLEncoding.EncodeToString(raw) + ".", base64.RawURLEncoding.EncodeToString(raw) + ".AAAA"} {
-		if in, at := call("a", &http.Cookie{Name: "__Host-borgo_oidc", Value: value}, query); in || at != "/login?error=state" {
+		if in, at := call("a", &http.Cookie{Name: cookie.Name, Value: value}, query); in || at != "/login?error=state" {
 			t.Errorf("a cookie written by hand: signed in %v, %s", in, at)
 		}
 	}
@@ -306,12 +306,12 @@ func TestASignInIsRedeemedByTheTenantAndTheClientItWasBegunFor(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if in, at := call("b", &http.Cookie{Name: "__Host-borgo_oidc", Value: forged}, query); in || at != "/login?error=state" {
+	if in, at := call("b", &http.Cookie{Name: cookie.Name, Value: forged}, query); in || at != "/login?error=state" {
 		t.Errorf("a trip of a, sealed for b: signed in %v, %s", in, at)
 	}
 	// under the name a sibling can set
 	cookie, query = begin()
-	if in, _ := call("a", &http.Cookie{Name: "borgo_oidc", Value: cookie.Value}, query); in {
+	if in, _ := call("a", &http.Cookie{Name: strings.TrimPrefix(cookie.Name, "__Host-"), Value: cookie.Value}, query); in {
 		t.Error("read under the name a sibling can set")
 	}
 	// another client of the same provider
@@ -347,5 +347,36 @@ func TestTheProviderOfOneTenantSpendsNoLogoutOfAnother(t *testing.T) {
 		if res := atTenant(flow.BackChannel, c.id, r); res.StatusCode != c.want {
 			t.Errorf("at %s: %d, want %d", c.id, res.StatusCode, c.want)
 		}
+	}
+}
+
+// Google in one tab and GitHub in another: over https the cookie is of the
+// whole host, and one does not write over the other's.
+func TestSignInsWithTwoProvidersInTwoTabs(t *testing.T) {
+	t.Setenv("SESSION_SECRET", strings.Repeat("s", 40))
+	names := map[string]bool{}
+	for _, c := range []struct{ name, cookie string }{{"google", ""}, {"github", ""}, {"google", "mine"}} {
+		_, p := newIdP(t)
+		p.RedirectURL = "https://app.test/api/" + c.name + "/callback"
+		flow := &Flow[me]{Provider: p, Cookie: c.cookie}
+		w := httptest.NewRecorder()
+		flow.Start(w, httptest.NewRequest("GET", "https://app.test/api/start", nil))
+		set := w.Result().Cookies()
+		if len(set) != 1 || !strings.HasPrefix(set[0].Name, "__Host-") {
+			t.Fatalf("%s: %v", c.name, set)
+		}
+		if c.cookie != "" && set[0].Name != "__Host-mine" {
+			t.Errorf("a name the app chose: %s", set[0].Name)
+		}
+		names[set[0].Name] = true
+		// the same flow finds its own again
+		w = httptest.NewRecorder()
+		flow.Start(w, httptest.NewRequest("GET", "https://app.test/api/start", nil))
+		if again := w.Result().Cookies()[0].Name; again != set[0].Name {
+			t.Errorf("%s, then %s", set[0].Name, again)
+		}
+	}
+	if len(names) != 3 {
+		t.Errorf("one sign-in ends another: %v", names)
 	}
 }

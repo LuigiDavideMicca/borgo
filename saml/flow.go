@@ -145,10 +145,11 @@ func (f *Flow[U]) cookie(value string, maxAge int) *http.Cookie {
 }
 
 // over https the name is one no page of a sibling subdomain can set, which a
-// browser grants to a cookie of the whole host alone
+// browser grants to a cookie of the whole host alone. With no path to tell one
+// provider's from another's, the name does it
 func (f *Flow[U]) cookieName() string {
 	if f.Provider.callback().Scheme == "https" {
-		return "__Host-" + cookieName
+		return "__Host-" + cookieName + sealed.Suffix(f.Provider.cfg.EntityID, f.Provider.cfg.ACSURL)
 	}
 	return cookieName
 }
