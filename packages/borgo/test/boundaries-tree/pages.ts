@@ -1360,16 +1360,17 @@ for (const [kind, text] of Object.entries(ODD_TEXTS)) {
   }
 }
 
-// 300 CLIENT COMPONENTS HANDED ONE ANOTHER AS CHILDREN, the innermost with a prop 120 objects deep: the records
-// nest past a thousand levels, and a browser does not read a script whose literal nests that deep - every client
+// 98 CLIENT COMPONENTS HANDED ONE ANOTHER AS CHILDREN, the innermost with a prop 120 objects deep: the records
+// nest past four hundred levels (a hundred components is how many may stand in one another: boundaries.ts, DEEPEST; at
+// 300 it was past a thousand), and a browser does not read a script whose literal nests that deep - every client
 // component of the page was dead (security review, note 51, D-2). Past a depth the records are written as a text
 // JSON.parse reads, which has no such limit
 const deepData = (n) => { let v = { end: "the innermost value" }; for (let i = 0; i < n; i++) v = { in: v }; return v; };
 const nestedCards = (n, inner) => { let v = inner; for (let i = n; i > 0; i--) v = h(Provider, null, v); return v; };
 scenarios.push({
   id: "deep-nest",
-  title: "300 client components nested as children, the innermost with a prop 120 levels deep: the page's client components all work",
-  Page: () => h("main", null, h(ClickCard, { name: "first" }), nestedCards(300, h(ClickCard, { name: "inner", data: deepData(120) })), h(ClickCard, { name: "last" })),
+  title: "98 client components nested as children, the innermost with a prop 120 levels deep: the page's client components all work",
+  Page: () => h("main", null, h(ClickCard, { name: "first" }), nestedCards(98, h(ClickCard, { name: "inner", data: deepData(120) })), h(ClickCard, { name: "last" })),
   async run({ click, log }) {
     await click(".card-first");
     await click(".card-inner");
