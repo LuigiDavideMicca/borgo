@@ -1,0 +1,114 @@
+# Many customers from one app
+
+One app, many customers, each under a name of its own - `acme.example.com`, `www.acme-shop.it` - with a configuration and a look of its own, and nothing of one ever answered to another. This note is the design: the model, what must hold, who is assumed to attack it, what is refused, and every place borgo keeps something, with how it is separated. The guide is [tenancy](../tenancy.md).
+
+## The model
+
+A **tenant** is data of the app's, not input of the build. The app has one Go function that says whose a host name is:
+
+```go no-check
+//borgo:tenant
+func Tenants(ctx context.Context, host string) (borgo.Tenant[Config, Secrets], error)
+```
+
+1. The host is the request's own, normalised: lower case, no port, no trailing dot, an IDN in its `xn--` form. The function answers a tenant, `borgo.ErrNoTenant`, or any other error.
+2. A `Tenant` is an **ID** that never changes and is never given to anybody else, an **Origin**, a **Public** configuration that reaches the browser, a **Private** one that never leaves the Go process, a **Theme** of CSS custom properties and a **MailFrom**.
+3. The front asks once per request, after `redirects.ts`'s hosts and the monitors and before the app's middleware, the files, the page cache and the render. What it learns is held in memory and goes with the request; nothing later asks again.
+4. Everything borgo keeps is under the tenant of the context it was written in. The key is built inside borgo, in one place (`internal/tenant`), and no handler writes it.
+5. `borgo.InTenant(ctx, id)` and `borgo.AcrossTenants(ctx, why)` are the two ways a program with no request says for whom it works. With neither, whatever needs a tenant is an error.
+
+An app without the function has none of this: no header, no wrapper, no key changed.
+
+### Why not sites.ts
+
+[`sites.ts`](../sites.md) answers another question. Its sites are a handful, written by the developer, checked by the build and known at boot: their files, feeds and shells are made once, and a mistake refuses the build. A tenant signs up at three in the morning, is suspended, moves its domain. Making `sites.ts` dynamic would take from sites what the build proves of them; and what a site shares on purpose - one session key, one storage, one queue, one set of topics - is exactly what a tenant must not share. So the *carriage* is one and the *source* is two: the render service is told a tenant where it is told a site, and the per-site shells, sitemaps, feeds, cards and heads are the same code asked for a tenant.
+
+An app has one or the other. Both would be two answers to "whose origin is this page written under", so the boot refuses it. The names of the product itself - its landing page, the operator's admin - are a tenant the function answers like any other.
+
+## Invariants
+
+- **I1. Decided once, in Go, from the Host.** No header, query, cookie, path or body chooses a tenant. `X-Borgo-Tenant` is deleted at the door; `X-Forwarded-Host` is not read, from anybody: a proxy passes the Host on, as for sites.
+- **I2. Unknown is 404, undecided is 503.** Neither renders, neither is cached by anything further out, and neither ever becomes another tenant or a default one.
+- **I3. By construction.** A key borgo writes holds the tenant. A new store without a decision turns a test red (`TestTenantStoresAreDecided`).
+- **I4. Missing is an error.** Work outside a request names one tenant or says it is across them. No function reads "no tenant" as "all".
+- **I5. A session is of one tenant.** Its signature covers the tenant, so a cookie moved, copied or tossed from another is a cookie nobody signed.
+- **I6. The private configuration stays in Go.** The render service is never sent it, so no loader can hand it on by mistake.
+- **I7. Nothing without the function.** An app that has none sends the same bytes and allocates the same.
+
+## Who attacks
+
+- **A visitor** who writes any Host and any header. Invented names cost one line of a bounded memory each, and at most so many questions a minute from one address; known tenants keep answering from a memory of their own, which no invented name can evict.
+- **A customer** - signed in, an administrator of their own tenant - who wants to read or change another's: sends their cookie, a job id, an upload key, a topic or an id of theirs to another's host; fills a shared limit; attaches a domain that is somebody else's.
+- **A page of a sibling subdomain**, which shares the registrable domain, and so SameSite, and may toss a cookie with `Domain=.example.com`.
+- **Time**: a domain that moves from A to B, a tenant removed with a tab open, a queue full of its jobs, an answer still in flight when the change is made.
+- **Not** an attacker: the app's own code, and the operator.
+
+## The lookup
+
+The answer is kept for `BORGO_TENANT_TTL` (30 seconds), a refusal for a third of it, an error not at all. Two memories: 10,000 names that have a tenant, 10,000 that have none, the oldest going first. One question per name is in flight at a time. A name that was never seen is asked about within two bounds, 32 at once in the process and 120 a minute for one client; past either it is undecided, a 503. A name whose answer has merely aged is under neither, so a flood stops the first sight of a tenant at worst, and not one that was being served. The function has 3 seconds.
+
+`borgo.ForgetTenant(idOrHost)` drops what is known, in this process at once and in the others through `borgo.FanOutTenants`, the bus every other thing of [several instances](../more-than-one-instance.md) uses. An answer that was in flight is not kept. With an id it drops the tenant's page copies too, here and at the CDN, and closes its sockets, which dial again and are judged afresh. Without a bus the other instances learn at the end of the TTL.
+
+## Every store, and what separates it
+
+The scope is `tenant:<id>`. "Own" is a store that exists once per tenant.
+
+| What borgo keeps | Separated by |
+| --- | --- |
+| Page cache, ISR, refusals, renders in flight, copies on disk | scope in the key; the copy is rendered under the tenant's origin, or keyed by host as well when it names none |
+| The kept 404 page | the same key |
+| Tags | a page's tag is stored and sent as `tenant:<id>/<tag>`, beside `tenant:<id>` |
+| CDN | the shared answer's surrogate keys are those tags; a path or a prefix is purged as the tenant's tag, since borgo does not know every name a tenant has |
+| Mirrors | an app with tenants lets a mirror keep no page |
+| `redirects.ts`, route table, asset index, compiled policies | shared: the build's, the same for everybody |
+| Pictures of `public/` and remote pictures at another size | shared: made from the build's files, or from an address fetched as nobody. One the middleware guards is not kept for others |
+| Prefetched and visited pages in a tab | the browser's, per origin; an answer of another tenant than the document's reloads the page |
+| Session cookie | the tenant is in what is signed; host-only, no `Domain` |
+| Session check memo, permission answers, open pages | live as long as one request |
+| CSRF cookie | host-only; a post another origin's page made is refused before the token is read |
+| Sign-in attempts, `borgo.Limit`, `LimitWith`, account limits | scope in the key |
+| Connections, bodies being sent, renders in flight, websocket handshakes per client | shared: they protect the machine from one client, whatever name it uses |
+| Uploads, `storage.Disk`, `storage.S3` | folder `tenants/<id>/`, a signed URL's included |
+| Realtime relay: topics, counts, histories, resume tokens, revocations | one relay per tenant |
+| `SSEHub` | one hub per tenant inside it |
+| `FanOut`, `FanOutForget` messages | the scope travels with them |
+| Jobs, graphs of jobs, the mail queue | scope in the row's key: the run has the tenant, and the admin's reads see one tenant |
+| Cron locks and history | shared: a schedule is the app's. Its run has no tenant until it names one |
+| Reset and confirmation links | the tenant is in the token's hash |
+| TOTP steps | scope in `MemoryStore`; the app's table is the app's |
+| Passkeys | the RP id and the origin are the tenant's; `Config.For(ctx)` |
+| OIDC and SAML sign-ins in progress | the tenant is in the state |
+| LDAP connections | shared: they hold no answer; a directory per tenant is a `Directory` per tenant |
+| Mail sender | the tenant's `MailFrom` when the letter names none |
+| Sitemap, robots.txt, feeds, `llms.txt`, cards, canonical links | written under the tenant's origin, made on request |
+| Metrics, vitals, traces | shared: the operator's, never answered to a tenant. A tenant per label would be a series per customer |
+| Access log | names the tenant of each request |
+| Migrations, leases, deploy state | shared: the app's |
+| Lookup memory | keyed by host |
+
+## The app's own tables
+
+borgo has no ORM and does not own them, so it cannot separate them, and says so. It gives the patterns with their SQL ([tenancy](../tenancy.md#your-own-tables)); `borgo.TenantTx(ctx, db, fn)`, a transaction with `borgo.tenant` set in it for row level security, local to the transaction so a pooled connection carries nothing on; and `borgotest.Tenants`, which makes the same request as two tenants and fails when an answer holds the other's data.
+
+## Custom domains
+
+- **Whose it is.** `borgo.DomainProof(tenantID, host)` is a TXT record, `_borgo.<host>`, whose value is an HMAC of the tenant and the name; `borgo.CheckDomain` looks it up. Bound to the tenant, so a record made for A proves nothing for B. The app marks the row verified, and its function answers verified names only.
+- **TLS** is the proxy's. `GET /_tenant/ask?domain=...&key=...` answers a proxy that issues certificates on demand: 200, 404, 503. It exists only when `BORGO_TENANT_ASK_KEY` is set, and to a caller without the key or from a peer that is not a [declared proxy](../environment.md) it is the 404 of any unknown address, whatever the domain: no oracle. It uses the lookup and its memories, under a bound of its own.
+- **Not done**: borgo issues no certificate, does not watch a domain after it was verified (a customer who lets it lapse should be asked again), and cannot see a DNS record that still points here after the customer left.
+
+## Refused, and why
+
+- **A tenant from a path, a header or a claim.** `/t/acme/...` shares one origin: cookies, storage, service workers and script between customers. No key separates that.
+- **A default tenant**, and the last known answer when the store is down: both are a wrong tenant at the worst moment.
+- **The private configuration in a loader.** What a loader needs of it is an API call or an export away.
+- **`borgo.Push`, `Revalidate`, `RevalidateTag`, `Uploads.Save` and the others that take no context**, in an app with tenants: an error that names the one that takes it. Finding the tenant by goroutine would be guessing.
+- **`borgo export`**: a static host has no lookup.
+- **A tenant per metric label, a rate per tenant, a quota**: useful, and not isolation.
+
+## Not covered
+
+- The app's queries, its own caches, its package variables and its files opened by path.
+- An id given again to another customer: old sessions, files and jobs would be theirs. Use the primary key and never a slug.
+- The body of an answer already streaming when a tenant is removed, and an `SSE` stream the app writes itself.
+- One tenant that makes the machine slow for the others.
+- A browser's own storage of a domain that moved: a service worker or `localStorage` of the customer before.
