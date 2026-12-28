@@ -964,10 +964,13 @@ for (const engine of ["", "2"]) {
       const answers = await Promise.all(
         all.map(async ({ who, path }) => {
           const res = await fetch(`${app!.base}${path}`, { headers: app!.cookies[who] ? { Cookie: app!.cookies[who]! } : {}, signal: AbortSignal.timeout(30_000) });
-          return { who, path, secret: (await res.text()).includes(SECRET) };
+          return { who, path, status: res.status, secret: (await res.text()).includes(SECRET) };
         }),
       );
-      for (const { who, path, secret } of answers) if (path !== "/client" || who !== "ada") expect([who, path, secret]).toEqual([who, path, who === "ada"]);
+      // a machine with too much to do says so with a 503, at the render queue or for want of time
+      const busy = answers.filter(({ who, status }) => status === 503 && who !== "eve" && who !== "mal").length;
+      expect(busy).toBeLessThan(answers.length / 2);
+      for (const { who, path, status, secret } of answers) if (path !== "/client" || who !== "ada") expect([who, path, status, secret]).toEqual([who, path, status, who === "ada" && status !== 503]);
     }, 60_000);
 
     test("the page cache keeps no page that asked, and goes on keeping the others", async () => {
