@@ -30,8 +30,9 @@ export type BoundaryPlan = {
 // Reads the graph of each server page from disk, writes the server's manifest and one entry per page that has a
 // boundary. `pages`: each server page with the files it is rendered from (itself, its layouts, its slots),
 // relative to the app's root. `islands`: whether the app has islands - false, and no entry asks for them. `ordered`: the
-// entries are one on every system (navigation-build.ts)
-export async function planBoundaries(root: string, genDir: string, pages: readonly { file: string; roots: readonly string[] }[], options: { theme?: string | null; dev?: boolean; islands?: boolean; ordered?: boolean } = {}): Promise<BoundaryPlan> {
+// entries are one on every system (navigation-build.ts). `runtime`: one entry more, of no page and under no name (""): what
+// a tab that began with a hydrated page draws a server page with
+export async function planBoundaries(root: string, genDir: string, pages: readonly { file: string; roots: readonly string[] }[], options: { theme?: string | null; dev?: boolean; islands?: boolean; ordered?: boolean; runtime?: boolean } = {}): Promise<BoundaryPlan> {
   forgetBoundaries(genDir);
   let parse: ParseSync;
   try {
@@ -82,6 +83,11 @@ export async function planBoundaries(root: string, genDir: string, pages: readon
     const name = boundaryEntryName(file, taken);
     writeFileSync(join(genAbs, `${name}.tsx`), boundaryEntrySource(classified.pages[file]!, runtime, specifier, { theme: options.theme, islands: options.islands, elements: true, stopped: own("./route-boundary.ts"), navigation: options.ordered, ...(options.dev ? { devReport: own("./dev-report.ts") } : {}) }));
     entries.set(file, `${genDir}/${name}.tsx`);
+  }
+  if (options.runtime) {
+    const name = boundaryEntryName("runtime", taken);
+    writeFileSync(join(genAbs, `${name}.tsx`), boundaryEntrySource({ modules: [], borgo: false }, runtime, specifier, { islands: options.islands, elements: true, stopped: own("./route-boundary.ts"), navigation: true }));
+    entries.set("", `${genDir}/${name}.tsx`);
   }
   return { classified, entries };
 }

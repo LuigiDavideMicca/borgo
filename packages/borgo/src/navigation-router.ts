@@ -1,0 +1,291 @@
+// The router of pages by data (docs/design/navigation-format.md, section 7): asks for the answer of a link, hands it to
+// what reads and draws it (navigation-client.js) and does to the tab what mount.ts does for hydrated pages, with the same
+// code (tab.ts). One file of the build with the reader (navigation-build.ts, navigationClient), asked for by the entry of
+// a server page once it runs, or by the hydrated pages when a link is not theirs.
+//
+// EVERY DOUBT IS A DOCUMENT, ONCE. What cannot be answered, read or drawn is left to the browser (away), and a document
+// never comes back here by itself: it asks for an answer when somebody goes somewhere. Between the two kinds of page a
+// navigation counts its hops, as it does for redirects, and after the tenth it is the browser's too
+// @ts-expect-error no types: it is written for the browser and bundled as it is
+import { clear, navigate } from "./navigation-client.js";
+import {
+  arrive, askAhead, asking, attachTab, browserGoes, dropAhead, enterTab, go, isApi, landed, langOf, leaveTab, newest, noteView,
+  openTab, readdress, redirectUrl, replayScroll, restoreScroll, savedScroll, scrollToPage, stopWith, takeAhead, takeEntry,
+  writeHead, type Kinds, type Pages, type Push, type Stand,
+} from "./tab";
+import * as tab from "./tab";
+
+export { navigate };
+
+type Language = { locale: string; version?: string; messages?: unknown };
+// what an entry of a server page exports (boundaries.ts, boundaryEntrySource)
+type Entry = { nav: [table: unknown, wrap: unknown, kit: () => any] };
+type Head = { title?: string; lang?: string; meta?: Record<string, string>[]; links?: Record<string, string>[]; ld?: string[] };
+type Asked = AbortController & { promise: Promise<Response> };
+
+const [build, , client, islands, runtime] = window.__BORGO_NAV__ ?? ["", "", 0, 0, 0];
+const file = (name: string): string => new URL(name, import.meta.url) as never;
+const kinds: Kinds = (globalThis.__bt ??= {});
+const place = document.getElementById("root")!;
+const title = window.__BORGO_TITLE__ ?? "";
+// what the entry of a page exports: of the one this tab began with, or of the one that is no page's
+let own: Entry["nav"] | undefined;
+// the answer the page on screen is drawn from, while it may still say more; and that it broke off
+let live: Asked | undefined;
+let broken = false;
+// the browser is loading a document
+let left = false;
+
+// (client-api.ts, csrfCookieValue, in fewer bytes: over https the cookie is the __Host- one; two that disagree are none)
+export const csrf = () => {
+  for (const name of [/^ *__Host-borgo_csrf *=(.*)/, /^ *borgo_csrf *=(.*)/]) {
+    const held = document.cookie.split(";").flatMap((one) => name.exec(one)?.[1]!.trim() ?? []);
+    if (held[0] != null) return held.some((one) => one !== held[0]) ? "" : held[0];
+  }
+  return "";
+};
+
+const away = (href: string, push: Push) => {
+  left = true;
+  browserGoes(href, push);
+};
+// (to this very address the browser goes by loading it again)
+const reload = () => {
+  left = true;
+  location.reload();
+};
+
+// ---------------------------------------------------------------- the language
+// Every version of the messages this tab was sent through here: an answer in one of them comes without
+const held = new Map<string, unknown>();
+let language: Language | null = null;
+const data = (id: string) => document.getElementById(id);
+function speak(said: Language | null) {
+  if (said?.version) said.messages ? held.set(said.version, said.messages) : (said = { ...said, messages: held.get(said.version) });
+  language = said;
+}
+try {
+  speak(JSON.parse(data("borgo-i18n")!.textContent!));
+} catch {}
+
+// ---------------------------------------------------------------- the request
+function ask(to: URL, ahead = false): Asked {
+  const stop = new AbortController();
+  return Object.assign(stop, { promise: fetch(`${to.pathname}${to.search}${to.search ? "&" : "?"}__borgo=nav&__borgo_build=${build}${language?.version ? `&__borgo_i18n=${encodeURIComponent(language.version)}` : ""}`, {
+    headers: { "X-Borgo-Nav": "1", ...(ahead ? { "X-Borgo-Prefetch": "1" } : {}) },
+    signal: stop.signal,
+  }) });
+}
+// (what was asked for with another token was asked for by another visitor)
+const nameOf = (to: URL) => `${csrf()} ${to.pathname}${to.search}`;
+// an address with an ending is a file's; and a build that has no entry of its own for a tab that began with a hydrated
+// page draws none there
+const isPage = (to: URL) => !!build && (own || runtime) && !isApi(to.pathname) && !/\.[^/]*$/.test(to.pathname);
+
+// (`client`: an address the hydrated pages hold is theirs)
+const prefetch = (to: URL, data: boolean) => {
+  if (kinds.h?.has!(to.pathname)) return kinds.on !== kinds.h && kinds.h.prefetch(to, data);
+  if (!data || !isPage(to)) return;
+  askAhead(nameOf(to), () => ask(to, true));
+  ready().catch(() => {});
+};
+const ready = async () => (own ??= ((await import(file(runtime as string))) as Entry).nav);
+
+// ---------------------------------------------------------------- a navigation
+async function visit(to: URL, push: Push, keep = false, hops = 0, arriving?: string, back = false): Promise<void> {
+  const seq = newest();
+  const current = () => seq === tab.seq;
+  const browser = () => {
+    if (current()) away(to.href, push);
+  };
+  const hydrated = (by: Pages) => {
+    asking(to.pathname + to.search, by.stop!);
+    return by.visit(to, push, keep, hops + 1, arriving, back) as Promise<void>;
+  };
+  if (hops > 9 || !isPage(to)) return browser();
+  // (from a hydrated page it is one that is not theirs)
+  if (kinds.on !== kinds.h && kinds.h?.has!(to.pathname)) return hydrated(kinds.h);
+  const asked = (takeAhead(nameOf(to)) as Asked | undefined) ?? ask(to);
+  asking(to.pathname + to.search, () => asked.abort());
+  let res: Response;
+  try {
+    [res] = await Promise.all([asked.promise, ready()]);
+  } catch {
+    return browser();
+  }
+  if (!current()) return void res.body?.cancel().catch(() => {});
+  if (res.redirected) {
+    // (the front's own word on how the address is written: a slash more or less, and nothing else)
+    const { pathname } = new URL(res.url);
+    if (pathname.replace(/\/$/, "") !== to.pathname.replace(/\/$/, "")) return browser();
+    to = new URL(to.href);
+    to.pathname = pathname;
+  }
+  if (!res.body || !res.headers.get("content-type")?.startsWith("application/x-borgo-nav")) return browser();
+
+  // the page has taken its place in history
+  let taken = false;
+  let saved: string | null = null;
+  let stood = "";
+  let moved = false;
+  const stand = () => `${scrollX},${scrollY}`;
+  await new Promise<void>((done) => {
+    const load = async (reason: string) => {
+      if (asked.signal.aborted) return;
+      if (taken) {
+        // a part of the page on screen will not come: the document has it. Not while the visitor is on the way to
+        // another page; if they stay after all, then
+        broken = true;
+        done();
+        await tab.going;
+        if (broken && live === asked && !left) reload();
+      } else if (current() && reason === "hydrate" && client) {
+        // the page is hydrated: what does that is asked for the first time a tab comes to one
+        try {
+          if (!kinds.h) await import(file(client));
+        } catch {}
+        if (current()) kinds.h?.has!(to.pathname) ? await hydrated(kinds.h) : browser();
+      } else browser();
+      done();
+    };
+    void navigate(own![2](), res.body!, {
+      build,
+      csp: window.__BORGO_CSP__,
+      csrf,
+      signal: asked.signal,
+      islands: islands || undefined,
+      whole: kinds.on === kinds.h,
+      load,
+      go(address: string) {
+        const dest = redirectUrl(address);
+        if (current()) {
+          if (!dest) browser();
+          else {
+            // a redirect that names no fragment keeps the one asked for
+            dest.hash ||= to.hash;
+            if (dest.origin !== location.origin) away(dest.href, push);
+            else {
+              // (a step through history has its address already: it is put right)
+              if (!push && arriving && !taken) readdress(dest.pathname + dest.search + dest.hash, arriving);
+              // the page on screen, or one drawn already, is sent elsewhere: another page, which takes its entry
+              else if (!push || taken) push = "replace";
+              return void visit(dest, push, keep, hops + 1, arriving, back).then(done, done);
+            }
+          }
+        }
+        done();
+      },
+      // the page is checked and is drawn next, in this same task: all that it reads of the tab is put in its place
+      before({ head = {}, i18n = null }: { head?: Head; i18n?: Language | null }) {
+        taken = true;
+        const from = kinds.on !== pages && kinds.on!.quit!();
+        if (from) enterTab(from[0]);
+        const address = to.pathname + to.search;
+        takeEntry(push, address + to.hash, arriving);
+        moved = address !== tab.url;
+        landed(address);
+        live?.abort();
+        live = asked;
+        broken = false;
+        document.body.style.overflowAnchor = "";
+        // what the document says to every page stands in the page, and stays when it goes
+        for (const el of document.querySelectorAll('script[type="application/json"][id^="borgo-"]')) document.head.appendChild(el);
+        speak(i18n);
+        if (i18n) {
+          const el = data("borgo-i18n") ?? document.head.appendChild(document.createElement("script"));
+          Object.assign(el, { type: "application/json", id: "borgo-i18n", textContent: JSON.stringify(language) });
+        }
+        const tags = <T extends "meta" | "link">(name: T, all: Record<string, string>[] = []) => all.map((one) => [name, Object.entries(one)] as const);
+        writeHead(head.title ?? title, langOf(head.lang), [...tags("meta", head.meta), ...tags("link", head.links)], head.ld ?? []);
+        if (from) {
+          from[1]();
+          kinds.on = pages;
+          if (!own![2]().tops?.r) own![2]().begin(place);
+        }
+        tell();
+        return own![2]();
+      },
+      shown() {
+        // (nothing is asked for that a later one has to give up: what is still to come is this page's)
+        stopWith(null);
+        saved = push ? null : savedScroll(tab.key);
+        if (!keep) scrollToPage(push, to.hash, tab.key);
+        stood = stand();
+        // (a part that comes above what is on screen would move the page, and pass for the visitor's doing)
+        if (saved && saved !== stood) document.body.style.overflowAnchor = "none";
+        if (moved && !to.hash) arrive(place);
+        attachTab(pages);
+        if (moved) noteView(to);
+        done();
+      },
+    }).then(() => {
+      // every part is there: the page is as long as it was when it was left
+      // (asked first: it is what lays the last part out, while nothing may be moved for it)
+      const still = stood === stand();
+      if (taken && live === asked && !broken) {
+        document.body.style.overflowAnchor = "";
+        if (!keep && still) push ? scrollToPage(push, to.hash, tab.key) : restoreScroll("", saved);
+      }
+      done();
+    });
+  });
+}
+
+// what the files of the page know of the tab, each with a copy of its own where the build makes two of them: the entries of
+// server pages (boundary.ts, tellPage) and the islands' (boundaries.ts, islandsShownLater)
+const door = (name: "__bl" | "__bi") => (self as unknown as Record<string, ((...said: unknown[]) => void) | undefined>)[name];
+const tell = () => {
+  door("__bl")?.(language, roads);
+  if (language) door("__bi")?.(undefined, language);
+};
+const roads = {
+  // (whoever calls it may have changed what was fetched ahead: a sign-out, above all)
+  navigate(to: URL, replace: boolean) {
+    dropAhead();
+    return go(to, replace ? "replace" : true);
+  },
+  revalidate: async () => reload(),
+};
+
+const pages: Pages = {
+  visit,
+  prefetch,
+  stop: newest,
+  quit(): [Stand, () => void] {
+    live?.abort();
+    live = undefined;
+    door("__bl")?.(null, null);
+    return [leaveTab(), () => clear(own![2]())];
+  },
+};
+
+// `of`: what the entry of the server page this tab began with exports; none in a tab that began with a hydrated page
+export function start(of?: Entry["nav"]): Pages {
+  if (kinds.n) return pages;
+  kinds.n = pages;
+  // Another visitor, in another tab or window: nobody signs out without going there. What was fetched ahead is dropped,
+  // for both kinds of page
+  const drop = () => {
+    dropAhead();
+    kinds.h?.drop!();
+  };
+  addEventListener("blur", drop);
+  document.addEventListener("visibilitychange", drop);
+  // the browser goes, and may come back to this very page: what was on its way is not taken up then, and a page that had
+  // broken off is loaded again
+  addEventListener("pagehide", () => void (newest(), drop()));
+  addEventListener("pageshow", (event: PageTransitionEvent) => {
+    if (!event.persisted) return;
+    left = false;
+    if (broken) reload();
+  });
+  if (of) {
+    own = of;
+    openTab();
+    kinds.on = pages;
+    if (!scrollX && !scrollY) replayScroll();
+    attachTab(pages);
+    tell();
+  }
+  return pages;
+}

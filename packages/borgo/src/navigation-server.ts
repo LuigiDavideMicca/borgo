@@ -63,7 +63,8 @@ export type NavigationDeps = {
   stampFor?: (req: Request) => string;
   slotFailure: (req: Request) => string | null;
 };
-export type PageSaid = { head: Head; language: unknown; around: (element: import("react").ReactNode) => import("react").ReactNode };
+// `told`: the language as the tab is told of it, without the messages it holds
+export type PageSaid = { head: Head; told: unknown; around: (element: import("react").ReactNode) => import("react").ReactNode };
 export type NavigationServer = ReturnType<typeof navigationServer>;
 
 const text = (status: number, said: string, headers: Record<string, string> = {}) =>
@@ -185,7 +186,7 @@ export function navigationServer(record: NavigationRecord, files: ReadonlyMap<st
         ...(csp ? { csp } : {}),
         ...(Object.keys(head).length ? { head } : {}),
         ...(viewTransitionOf(route.module as never, route.layouts as never) ? { vt: true } : {}),
-        ...(said.language ? { i18n: said.language } : {}),
+        ...(said.told ? { i18n: said.told } : {}),
       },
     }, {
       own: borgoContexts(),
@@ -246,9 +247,10 @@ export function navigationServer(record: NavigationRecord, files: ReadonlyMap<st
   };
 
   return {
-    client: record.client,
     build: record.build,
     idFor,
+    // what a document says to the tab it is opened in (tab.ts, __BORGO_NAV__)
+    forTab: (req: Request) => [idFor(req), record.client, record.pages ?? 0, record.islands ?? 0, record.runtime ?? 0],
     asked: (url: URL) => url.searchParams.get("__borgo") === "nav",
     // Whoever may not ask at all, before anything of the app has run: another method; an address opened as a page, or
     // taken by a cache, which has no header; another site's page, by the browser's own word

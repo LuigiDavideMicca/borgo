@@ -189,15 +189,24 @@ export async function planNavigation(root: string, pages: readonly NavigationPag
   return { routes, files, all, compiled };
 }
 
-// The browser half that reads an answer and draws it: one file for the app, of no app's code, which no document loads by
-// itself. In the id of the build: the tab that has another one loads a document
+// The browser half - what asks for an answer, reads it and draws it: one file for the app, of no app's code, which no
+// document loads before its page is drawn. In the id of the build: the tab that has another one loads a document
 export async function navigationClient(outdir: string) {
-  const built = await Bun.build({ entrypoints: [fileURLToPath(new URL("./navigation-client.js", import.meta.url))], outdir, minify: true, target: "browser", naming: "nav-[hash].[ext]", throw: false });
+  const built = await Bun.build({
+    entrypoints: [fileURLToPath(new URL("./navigation-router.ts", import.meta.url))],
+    outdir, minify: true, target: "browser", naming: "nav-[hash].[ext]", throw: false,
+    // (its pages have no slots of their own that a link opens a page in: section 8, step 8)
+    define: { ...navigationDefine(true), "globalThis.__BORGO_SLOTS__": "false", "process.env.NODE_ENV": '"production"' },
+  });
   if (!built.success) throw new Error("the browser half of navigation by data did not build: " + built.logs.join("\n"));
   return built.outputs[0]!;
 }
+// whether the browser's files are of an app that navigates by data (router.ts, __BORGO_NAVIGATION__)
+export const navigationDefine = (on: boolean): Record<string, string> => ({ "globalThis.__BORGO_NAVIGATION__": on ? "true" : "false" });
 
-export type NavigationRecord = { build: string; client: string; routes: Record<string, string> };
+// `pages`, `islands`, `runtime`: the entry of the hydrated pages, of the islands, and of a server page with no client
+// component, where the app has them
+export type NavigationRecord = { build: string; client: string; pages?: string; islands?: string; runtime?: string; routes: Record<string, string> };
 export const forgetNavigation = (genDir: string) => {
   rmSync(join(genDir, RECORD), { force: true });
   forgetModules(genDir);
@@ -206,9 +215,10 @@ export const forgetNavigation = (genDir: string) => {
 export const writeNavigation = (genDir: string, record: NavigationRecord) => writeFileSync(join(genDir, RECORD), JSON.stringify(record) + "\n");
 export function readNavigation(genDir: string): NavigationRecord | null {
   try {
-    const { build, client, routes } = JSON.parse(readFileSync(join(genDir, RECORD), "utf8")) as Partial<NavigationRecord>;
+    const { build, client, pages, islands, runtime, routes } = JSON.parse(readFileSync(join(genDir, RECORD), "utf8")) as Partial<NavigationRecord>;
     if (typeof build !== "string" || !/^[0-9a-f]{16}$/.test(build) || !routes || typeof routes !== "object" || typeof client !== "string" || !/^nav-[a-z0-9]+\.js$/.test(client)) return null;
-    return { build, client, routes: Object.fromEntries(Object.entries(routes).filter(([, name]) => typeof name === "string" && /^t-[0-9a-f]{20}\.json$/.test(name))) };
+    const script = (name: unknown) => typeof name === "string" && /^[\w.-]+\.js$/.test(name);
+    return { build, client, ...(script(pages) ? { pages } : {}), ...(script(islands) ? { islands } : {}), ...(script(runtime) ? { runtime } : {}), routes: Object.fromEntries(Object.entries(routes).filter(([, name]) => typeof name === "string" && /^t-[0-9a-f]{20}\.json$/.test(name))) };
   } catch {
     return null;
   }

@@ -1,6 +1,6 @@
 // browser runtime: react is injected by the generated client entry, from the app's own node_modules
 import type { createElement as CreateElement } from "react";
-import type { hydrateRoot as HydrateRoot, Root } from "react-dom/client";
+import type { createRoot as CreateRoot, hydrateRoot as HydrateRoot, Root } from "react-dom/client";
 import { CSRF_FIELD } from "./index";
 import type { I18nPayload } from "./i18n";
 import { localizeHead } from "./localize-head";
@@ -56,9 +56,11 @@ import {
   attachTab,
   browserGoes,
   dropAhead,
+  enterTab,
   go,
   isApi,
   landed,
+  leaveTab,
   langOf,
   newest,
   noteView,
@@ -73,7 +75,10 @@ import {
   takeAhead,
   takeEntry,
   writeHead,
+  type Kinds,
+  type Pages,
   type Push,
+  type Stand,
 } from "./tab";
 import * as tab from "./tab";
 
@@ -219,6 +224,8 @@ export type MountOptions = {
   // react-dom's flushSync: a view transition's callback has to leave the new
   // page in the document when it returns. Without it, no view transitions
   flushSync?: (fn: () => void) => void;
+  // (BORGO_NAVIGATION) for a tab that comes here from a page by data
+  createRoot?: typeof CreateRoot;
 };
 
 // set by mount, once it knows react's Component: the boundary of server.ts
@@ -259,6 +266,15 @@ let overNow: { get: () => OverPage | null; put: (props: Record<string, unknown>)
 let readStale: (() => Promise<boolean>) | null = null;
 // how long a page read again for nobody may take
 const READ_LIMIT = 15_000;
+
+// (BORGO_NAVIGATION) here for the same reason. The two kinds of page of this tab (tab.ts); what goes to the pages by
+// data, asked for when something first does - null in a tab that has none: its document came from a server without them,
+// or runs scripts of its own; a root of react's where a page by data was, and what took that page over
+let kinds: Kinds | null = null;
+let byData: (() => Promise<Pages | null>) | null = null;
+let takeRoot: (() => void) | null = null;
+let taken: [Stand, () => void] | null = null;
+let formsHeard = false;
 
 const overPage = () => (globalThis.__BORGO_SLOTS__ !== false ? (overNow?.get() ?? null) : null);
 
@@ -462,13 +478,47 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
     console.error("borgo: this page is shown as the server rendered it, and is not interactive - its script did not load:", error);
   }
 
+  if (globalThis.__BORGO_NAVIGATION__ === true) {
+    const { createRoot } = arguments[0] as MountOptions;
+    kinds = globalThis.__bt ??= {};
+    byData = () =>
+      window.__BORGO_NAV__ && !ownEntries
+        ? import(new URL(window.__BORGO_NAV__[1], import.meta.url).href).then((reader) => reader.start(), () => null)
+        : Promise.resolve(null);
+    takeRoot = () => enliven((options) => createRoot!(container, options as never));
+    kinds.h = {
+      visit: navigate,
+      prefetch,
+      ...(globalThis.__BORGO_SLOTS__ !== false ? { close: overs!.close } : {}),
+      has: pageAt,
+      stop: newest,
+      drop: dropAhead,
+      quit() {
+        const gone = root!;
+        root = undefined;
+        currentRoute = currentModule = currentProps = null;
+        registerNavigator(null);
+        if (globalThis.__BORGO_MUTATIONS__ !== false) holdPages(null);
+        if (globalThis.__BORGO_SLOTS__ !== false) overs!.forget();
+        const stand = leaveTab();
+        observeLinks();
+        return [stand, () => gone.unmount()];
+      },
+    };
+  }
+
   async function hydrate(route: ClientRoute) {
     const module = await route.load();
     currentRoute = route;
     currentModule = module;
     // the document's props are as old as the document
     if (globalThis.__BORGO_MUTATIONS__ !== false) framed((currentProps = window.__PROPS__ ??= {}), tab.url, 0);
-    root = hydrateRoot(container, compose(createElement, route, module, window.__PROPS__ ?? {}), {
+    enliven((options) => hydrateRoot(container, compose(createElement, route, module, window.__PROPS__ ?? {}), options as never));
+  }
+
+  // a root to render into, and with it the tab is this page's to move
+  function enliven(make: (options: object) => Root) {
+    root = make({
       // what no boundary caught, and what react recovered from by itself:
       // told to onClientError, where before only the console heard
       // and the console, and the dev overlay's listener, still hear: these
@@ -479,9 +529,10 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
       onRecoverableError: (error: unknown, info: unknown) => (
         process.env.NODE_ENV !== "production" && window.__BORGO_DEV__ && noteRecovered(error), aloud(error), reportClientError(error, info)
       ),
-    } as never);
+    });
     attachForms();
-    attachTab({ visit: navigate, prefetch, ...(globalThis.__BORGO_SLOTS__ !== false ? { close: overs!.close } : {}) });
+    attachTab(globalThis.__BORGO_NAVIGATION__ === true ? (kinds!.on = kinds!.h!) : { visit: navigate, prefetch, ...(globalThis.__BORGO_SLOTS__ !== false ? { close: overs!.close } : {}) });
+    observeLinks();
     // navigate() and revalidate() from the app's own code take the road a
     // clicked link takes: registered once there is a root to render into
     // the first navigation then finds it here
@@ -643,19 +694,21 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
   }
 
   // a page with no route (and no _404) still edits like any other: the dev channel reloads it
-  if (!initialRoute) return;
+  if (!initialRoute && !(globalThis.__BORGO_NAVIGATION__ === true && kinds!.on)) return;
 
-  if (initialRoute.hydrate === "visible") {
+  // (BORGO_NAVIGATION) a tab that runs a page by data asked for this file: nothing here is on screen yet
+  if (globalThis.__BORGO_NAVIGATION__ === true && kinds!.on) leaveTab();
+  else if (initialRoute!.hydrate === "visible") {
     const target = document.querySelector("[data-borgo-visible]") ?? container;
     const observer = new IntersectionObserver((entries) => {
       if (entries.some((e) => e.isIntersecting)) {
         observer.disconnect();
-        hydrate(initialRoute).catch(hydrationFailed);
+        hydrate(initialRoute!).catch(hydrationFailed);
       }
     });
     observer.observe(target);
   } else {
-    hydrate(initialRoute).catch(hydrationFailed);
+    hydrate(initialRoute!).catch(hydrationFailed);
   }
 
   // the build this tab runs: its client entry, by the name the shell loaded it
@@ -701,6 +754,7 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
 
   function prefetch(to: URL, withProps: boolean) {
     const matched = pageAt(to.pathname);
+    if (globalThis.__BORGO_NAVIGATION__ === true && !matched && withProps && !isApi(to.pathname)) void byData!().then((others) => others?.prefetch(to, true));
     if (!matched) return;
     // an import failing here (offline, dev server mid-restart) must not surface
     // as an unhandled rejection, in dev the error overlay, over a healthy page
@@ -771,7 +825,7 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
     });
   }
 
-  replayScroll();
+  if (!(globalThis.__BORGO_NAVIGATION__ === true && kinds!.on)) replayScroll();
 
   // What the action said to the page on screen. The props read again by
   // revalidate() do not carry it, and a form's errors went with the first
@@ -787,6 +841,8 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
   let waiting: Promise<void> | null = null;
 
   function refresh(): Promise<void> {
+    // a form's answer that came after its page had gone: the one on screen was read before it
+    if (globalThis.__BORGO_NAVIGATION__ === true && !root) return kinds!.on!.visit(new URL(location.href), "replace", true) as Promise<void>;
     const first = tab.going ?? sent.values().next().value;
     if (!first) {
       // read again means read now: what was fetched ahead, of this page or of
@@ -817,7 +873,9 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
     // is being asked about: its props say which page they are for. Sent to
     // the browser instead, the page was loaded whole and lost what it held.
     const matched =
-      pageAt(to.pathname) ?? (currentRoute && to.pathname === location.pathname ? { route: currentRoute, params: {} } : null);
+      pageAt(to.pathname) ??
+      // (with BORGO_NAVIGATION a step through history to an address of no hydrated page is a page by data's)
+      (currentRoute && to.pathname === location.pathname && !(globalThis.__BORGO_NAVIGATION__ === true && arriving) ? { route: currentRoute, params: {} } : null);
     // the address as the site spells it: a link written /about in a site
     // whose pages end in a slash is pushed, and asked for, as /about/ - the
     // front would answer the other spelling with a 308
@@ -827,6 +885,12 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
     }
     // a static export has no props endpoint: the navigation goes to the browser
     // at once instead of fetching that document twice to discover it
+    if (globalThis.__BORGO_NAVIGATION__ === true && !matched && !isApi(to.pathname)) {
+      asking(to.pathname + to.search, () => kinds!.n?.stop!());
+      const others = await byData!();
+      if (seq !== tab.seq) return;
+      if (others) return void (await others.visit(to, push, keepScroll, hops + 1, arriving, back));
+    }
     if (!matched || !propsPathEnabled()) {
       browserGoes(to.href, push);
       return;
@@ -958,6 +1022,11 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
     // decided before the page on screen stops being the current one: a view
     // transition asks both pages
     const transition = !keepScroll && to.pathname + to.search !== tab.url && transitionWanted(matched.route, module);
+    // from a page by data: the tab is taken over where it stands, and the page goes as this one comes
+    if (globalThis.__BORGO_NAVIGATION__ === true && !root) {
+      taken = kinds!.on!.quit!();
+      enterTab(taken[0]);
+    }
     takeEntry(push, to.pathname + to.search + to.hash, arriving);
     const moved = to.pathname !== location.pathname || currentRoute !== matched.route || push === true;
     const arrivedAt = tab.url;
@@ -969,9 +1038,16 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
     if (globalThis.__BORGO_SLOTS__ !== false) overs!.forget();
     shown++;
     const key = tab.key;
+    if (globalThis.__BORGO_NAVIGATION__ === true && taken) {
+      taken[1]();
+      takeRoot!();
+    }
     show(
       () => {
-        root!.render(compose(createElement, matched.route, module, props));
+        // (after a page by data nothing is on screen until this is)
+        if (globalThis.__BORGO_NAVIGATION__ === true && taken) flushSync!(() => root!.render(compose(createElement, matched.route, module, props)));
+        else root!.render(compose(createElement, matched.route, module, props));
+        if (globalThis.__BORGO_NAVIGATION__ === true) taken = null;
         applyHead(head);
       },
       () => {
@@ -1258,13 +1334,17 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
   }
 
   function attachForms() {
+    if (globalThis.__BORGO_NAVIGATION__ === true) {
+      if (formsHeard) return;
+      formsHeard = true;
+    }
     document.addEventListener("submit", (event) => {
       const form = event.target as HTMLFormElement;
       if (nativePass === form) {
         nativePass = null;
         return;
       }
-      if (event.defaultPrevented) return;
+      if (event.defaultPrevented || (globalThis.__BORGO_NAVIGATION__ === true && !root)) return;
       stay();
       if (inFlight.has(form)) {
         // double-click, enter mashed twice: the first submit wins

@@ -15,9 +15,13 @@ export type Pages = {
   prefetch: (to: URL, data: boolean) => void;
   // a step back to the page on screen, from one shown over it
   close?: () => void;
-  // with BORGO_NAVIGATION: whether it has a page at that address; the page on screen goes, another kind's comes
+  // With BORGO_NAVIGATION, of a tab that goes from one kind to the other. Whether it holds a page of that address
   has?: (path: string) => unknown;
-  quit?: () => void;
+  // its page leaves the screen: where the tab stands, and what takes the page away once that has been taken over
+  quit?: () => [Stand, () => void];
+  // what it is asking for is not wanted any more; and nothing it fetched ahead
+  stop?: () => void;
+  drop?: () => void;
 };
 
 // Bindings and not one object: what is read is read by its name, which the minifier shortens, and only this file writes.
@@ -29,7 +33,7 @@ let at: number;
 export let url: string;
 // back and forward change the address at once, and the page only when it comes: the address of the page still on
 // screen meanwhile, null when the two agree
-let under: string | null;
+let under: string | null = null;
 // the newest navigation wins: a slower one must not render over it
 export let seq = 0;
 // and what it asked for is not waited for: the loader behind it runs for nobody, and holds one of the few
@@ -43,7 +47,42 @@ export const ahead = new Map<string, Ahead>();
 // index.html's icon and manifest links, taken out of the document while a page's head names its own
 let shell: HTMLLinkElement[] = [];
 // whose page is on screen
-let on: Pages;
+let on: Pages | null;
+
+// (BORGO_NAVIGATION) The two kinds of page are two files of the build with this module in each. One at a time has the
+// tab: it listens, and what it knows of the tab goes to the other with the page (leaveTab, enterTab). Both are found here
+export type Kinds = {
+  // the hydrated pages, and those by data
+  h?: Pages;
+  n?: Pages;
+  // whose page is on screen
+  on?: Pages;
+};
+declare global {
+  var __bt: Kinds | undefined;
+  interface Window {
+    // the build, and the files of it a tab may ask for: what reads an answer, the hydrated pages' entry, the islands',
+    // and the entry of a server page that has no client component (util.ts, end)
+    __BORGO_NAV__?: [build: string, reader: string, client: string | 0, islands: string | 0, runtime: string | 0];
+  }
+}
+export type Stand = [key: string, at: number, url: string, shell: HTMLLinkElement[]];
+let listening = false;
+export function leaveTab(): Stand {
+  on = null;
+  // (not newest: whoever takes the tab over is what the newest one here waits for)
+  seq++;
+  loading = null;
+  dropAhead();
+  const stand: Stand = [key, at, url, shell];
+  shell = [];
+  // (a write of the scroll that is still to come is of no entry)
+  key = url = "";
+  return stand;
+}
+export function enterTab(stand: Stand): void {
+  [key, at, url, shell] = stand;
+}
 
 // every history entry gets a key; positions are saved to sessionStorage
 const newKey = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
@@ -55,8 +94,10 @@ export function openTab(): void {
 }
 
 export const newest = () => {
-  loading?.();
+  // (let go of first: what is given up may be the other kind of page's, waiting for this one)
+  const stop = loading;
   loading = null;
+  stop?.();
   return ++seq;
 };
 // what the newest navigation asked for, and what gives it up
@@ -72,7 +113,7 @@ export function landed(address: string): void {
 }
 
 export function go(...args: Parameters<Pages["visit"]>): Promise<void> {
-  const work = on.visit(...args) as Promise<void>;
+  const work = on!.visit(...args) as Promise<void>;
   const mine: Promise<unknown> = work
     .catch(() => {})
     .then(() => {
@@ -150,7 +191,7 @@ export function saveScroll() {
   } catch {}
 }
 
-const savedScroll = (of: string): string | null => {
+export const savedScroll = (of: string): string | null => {
   try {
     return sessionStorage.getItem(`borgo:scroll:${of}`);
   } catch {
@@ -158,8 +199,8 @@ const savedScroll = (of: string): string | null => {
   }
 };
 
-export function restoreScroll(of: string) {
-  const [x = 0, y = 0] = (savedScroll(of) || "0,0").split(",").map(Number);
+export function restoreScroll(of: string, saved = savedScroll(of)) {
+  const [x = 0, y = 0] = (saved || "0,0").split(",").map(Number);
   scrollTo(x, y);
 }
 
@@ -289,7 +330,7 @@ export function askAhead(name: string, ask: () => Omit<Ahead, "time">) {
   dropAhead(name);
   const asked = ask();
   asked.promise.catch(() => {});
-  ahead.set(name, { ...asked, time: performance.now() });
+  ahead.set(name, Object.assign(asked, { time: performance.now() }));
   for (const [old, one] of ahead) {
     if (ahead.size <= AHEAD_MAX && isFresh(one)) break;
     dropAhead(old);
@@ -312,32 +353,39 @@ function linkTarget(anchor: HTMLAnchorElement | null): URL | null {
 }
 
 // links scrolled into view get their route chunk prefetched
-let linkObserver: IntersectionObserver | undefined;
+let looking: IntersectionObserver | undefined;
 
 // an observer holds its targets strongly: without the disconnect every
 // anchor of every page visited stays alive for the session
 export function observeLinks() {
-  linkObserver ??= new IntersectionObserver((entries) => {
+  looking ??= new IntersectionObserver((entries) => {
     for (const entry of entries) {
       if (!entry.isIntersecting) continue;
-      linkObserver!.unobserve(entry.target);
+      looking!.unobserve(entry.target);
       const to = linkTarget(entry.target as HTMLAnchorElement);
-      if (to) on.prefetch(to, false);
+      if (to) on!.prefetch(to, false);
     }
   });
-  linkObserver.disconnect();
-  for (const anchor of document.querySelectorAll("a[href]")) linkObserver.observe(anchor);
+  looking.disconnect();
+  // (its page has left the screen)
+  if (globalThis.__BORGO_NAVIGATION__ === true && !on) return;
+  for (const anchor of document.querySelectorAll("a[href]")) looking.observe(anchor);
 }
 
 export function attachTab(pages: Pages) {
   on = pages;
-  observeLinks();
   history.scrollRestoration = "manual";
   if (!history.state?.__borgo) write("replaceState", undefined, history.state);
+  // (a tab that comes back to this kind of page: it has been listening, and answered nothing)
+  if (globalThis.__BORGO_NAVIGATION__ === true) {
+    if (listening) return;
+    listening = true;
+  }
   let scrollTimer: ReturnType<typeof setTimeout> | undefined;
   addEventListener(
     "scroll",
     () => {
+      if (globalThis.__BORGO_NAVIGATION__ === true && !on) return;
       clearTimeout(scrollTimer);
       scrollTimer = setTimeout(saveScroll, 100);
     },
@@ -345,6 +393,7 @@ export function attachTab(pages: Pages) {
   );
   // leaving natively (external link, document swap, tab close) can beat the debounce
   addEventListener("pagehide", () => {
+    if (globalThis.__BORGO_NAVIGATION__ === true && !on) return;
     clearTimeout(scrollTimer);
     saveScroll();
   });
@@ -354,19 +403,21 @@ export function attachTab(pages: Pages) {
   // focus and touch are deliberate already
   let intentTimer: ReturnType<typeof setTimeout> | undefined;
   const onIntent = (delay: number) => (event: Event) => {
+    if (globalThis.__BORGO_NAVIGATION__ === true && !on) return;
     clearTimeout(intentTimer);
     const anchor = (event.target as Element).closest?.("a");
     const to = anchor && linkTarget(anchor);
     // the search too, or paginated links to the current page never get their props
     if (!to || to.pathname + to.search === location.pathname + location.search || to.pathname + to.search === opening) return;
-    if (delay) intentTimer = setTimeout(() => on.prefetch(to, true), delay);
-    else on.prefetch(to, true);
+    if (delay) intentTimer = setTimeout(() => on?.prefetch(to, true), delay);
+    else on!.prefetch(to, true);
   };
   document.addEventListener("mouseover", onIntent(60));
   document.addEventListener("focusin", onIntent(0));
   document.addEventListener("touchstart", onIntent(0), { passive: true });
 
   document.addEventListener("click", (event) => {
+    if (globalThis.__BORGO_NAVIGATION__ === true && !on) return;
     if (event.defaultPrevented || event.button !== 0) return;
     if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
 
@@ -390,6 +441,7 @@ export function attachTab(pages: Pages) {
   // the browser pushes a fragment entry with no state of ours: claim it, or
   // the scroll writes that follow land on the key of the entry just left
   window.addEventListener("hashchange", () => {
+    if (globalThis.__BORGO_NAVIGATION__ === true && !on) return;
     if (history.state?.__borgo) return;
     key = newKey();
     at++;
@@ -397,6 +449,7 @@ export function attachTab(pages: Pages) {
   });
 
   window.addEventListener("popstate", () => {
+    if (globalThis.__BORGO_NAVIGATION__ === true && !on) return;
     // flush under the key of the page being left, or the pending timer saves
     // the old position under the restored entry's key
     clearTimeout(scrollTimer);
@@ -414,7 +467,7 @@ export function attachTab(pages: Pages) {
       if (stamped && going) newest();
       under = null;
       // back from an intercepted page to the page it was shown over
-      if (globalThis.__BORGO_SLOTS__ !== false) on.close?.();
+      if (globalThis.__BORGO_SLOTS__ !== false) on!.close?.();
       key = arriving;
       if (!stamped) write("replaceState", undefined, history.state);
       const target = fragmentTarget(location.hash);

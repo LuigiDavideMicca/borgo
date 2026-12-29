@@ -348,7 +348,7 @@ function draw(n, to, l, up, el, ns, heap) {
     const s = n.length > 4 && holder(heap, kit.comment());
     if (s) {
       add(to, p.o, s);
-      s.$f = n[4] === null ? 0 : a.types.get(n[4]);
+      s.$f = a.code.get(n[4])?.[0];
     }
     p.k = [draw(n[3], to, p.o, p, el, ns, s ? region(s.$t) : heap)];
     if (s) add(to, p.o, (s.$e = kit.comment()));
@@ -361,7 +361,8 @@ function draw(n, to, l, up, el, ns, heap) {
   } else {
     const s = add(to, p.o, put(heap, kit.comment()));
     s.$n = ns;
-    s.$l = a.wraps.get(x)(component(n, ns));
+    const c = component(n, ns);
+    s.$l = a.code.get(x)[1]?.(c) || c;
     add(to, p.o, (s.$e = kit.comment()));
   }
   return p;
@@ -412,7 +413,7 @@ function component([, ref, key, given, slots], ns) {
       o[path.at(-1)] = built ? child(n, ns) : slot(n, ns);
     }
   }
-  return keyed(a.types.get(ref), key, given);
+  return keyed(a.code.get(ref)[0], key, given);
 }
 const keyed = (type, key, given, ...kids) => kit.h(type, key === null ? given : { ...given, key }, ...kids);
 function child(n, ns) {
@@ -511,33 +512,63 @@ function replace(p, old, all) {
 
 // ---------------------------------------------------------------- an answer
 let shown;
-// `source`: a stream of bytes. `tab`: { build, csp, csrf(), signal, shown(header), load(why, page), go(url) } - and, for who
-// keeps what was read before, templates(name) and module(file). One of `load`, `go` or nothing is called, once: `page` says
+function page(n) {
+  // (the runtime has no tree where no client component of the document was drawn, or an error took it)
+  const { tops, slots } = kit;
+  if (kit.root === kit.home) throw 0;
+  const mine = a;
+  const root = { o: [] };
+  const heap = { p: { n: 0 } };
+  const all = kit.fragment();
+  const old = Object.keys(slots);
+  draw(n, all, root.o, root, 0, HTML, region(heap));
+  shown = mine;
+  mine.drawn = root;
+  tops.p = heap.p;
+  tops.w = () => {
+    islands()?.(null);
+    kit.call(kit.root, "replaceChildren", all);
+  };
+  kit.flushSync(() => tops.r({}));
+  if (tops.w) throw 0;
+  for (const k of old) delete slots[k];
+  islands()?.();
+}
+// the page on screen goes, and nothing comes: the tab is another kind of page's
+export const clear = (given) => {
+  kit = given;
+  a = {};
+  page(null);
+};
+// `source`: a stream of bytes. `tab`: { build, csp, csrf(), signal, shown(header), load(why, page), go(url) } - and before(header), called
+// when the page is checked and drawn next, which gives the kit back; `whole`: the page on screen is one hydrated whole. One of `load`, `go` or nothing is called, once: `page` says
 // whether the page was drawn before what went wrong
 export async function navigate(given, source, tab) {
   kit = given;
-  const mine = { waits: new Map(), open: 0, slots: new Set(), code: new Map(), nodes: 0, types: new Map(), wraps: new Map(), csrf: tab.csrf };
+  const mine = { waits: new Map(), open: 0, slots: new Set(), code: new Map(), nodes: 0, csrf: tab.csrf };
   const over = () => tab.signal?.aborted || (mine.drawn && shown !== mine);
   // (every file of the browser's stands beside this one)
-  const file = tab.file || ((name) => new URL(name, import.meta.url).href);
+  const file = tab.file || ((name) => new URL(name, import.meta.url));
   const reader = source.getReader();
   let lines = 0;
   let ended;
   let files;
   let token;
+  let head;
   const take = async (bytes) => {
     if (ended) refuse("order");
     a = mine;
     const line = parse(bytes);
     const [kind, , x, y] = line;
     if (!lines++) {
-      const [, version, of, build, route, head] = line;
+      const [, version, of, build, route] = line;
+      head = line[5];
       if (kind !== "borgo") refuse("frame");
       if (version !== 1) refuse("version");
       if (line.length !== 6 || !isText(of) || !/^[0-9a-z]{8}$/.test(of) || !isText(build) || !isText(route) || !isObject(head)) refuse("frame");
       if (build !== tab.build) refuse("build");
       token = of;
-      header((mine.head = head), tab);
+      header(head, tab);
       // what the page is made of, asked for while it is on its way
       if (hasOwn(head, "tpl"))
         files = Promise.all([
@@ -546,8 +577,8 @@ export async function navigate(given, source, tab) {
             try {
               const [table, wrap] = (await import(file(name))).nav;
               const type = as.split(".").reduce((o, key) => (hasOwn(o, key) ? o[key] : 0), table);
-              mine.types.set(ref, type || refuse());
-              mine.wraps.set(ref, wrap || ((e) => e));
+              // (from here the file and the name are what they stood for)
+              mine.code.set(ref, [type || refuse(), wrap]);
             } catch {
               refuse("component");
             }
@@ -569,16 +600,23 @@ export async function navigate(given, source, tab) {
     } else if (kind === "n") {
       if (line.length !== 3) refuse("frame");
       if (!files) refuse("template");
-      if (mine.drawn || mine.seen) refuse("order");
+      if (mine.seen) refuse("order");
       mine.seen = 1;
       await ready();
       if (over()) return;
       a = mine;
       check(x, "", 0, 0);
-      if (mine.islands && !islands()) await (tab.islands ? import(file(tab.islands)) : refuse("component"));
+      // (the islands of a page hydrated whole are that page's: the entry leaves them, as it starts)
+      if (mine.islands && !islands()) {
+        self.__bq = tab.whole;
+        await (tab.islands ? import(file(tab.islands)) : refuse("component"));
+      }
       if (over()) return;
+      // (before: the page on screen may be told to go by it, which is drawing nothing in its place)
+      kit = tab.before?.(head) || kit;
+      a = mine;
       page(x);
-      tab.shown?.(mine.head);
+      tab.shown?.(head);
     } else if (kind === "w" || kind === "x") {
       if (!mine.drawn) refuse("order");
       if (line.length !== 4 || !count(x, 1)) refuse("frame");
@@ -600,29 +638,7 @@ export async function navigate(given, source, tab) {
   const ready = async () => {
     if (!files) refuse("template");
     if (mine.templates) return;
-    mine.templates = Object.assign(Object.create(null), (await files)[0]);
-  };
-  const page = (n) => {
-    a = mine;
-    // (the runtime has no tree where no client component of the document was drawn, or an error took it)
-    const { tops, slots } = kit;
-    if (kit.root === kit.home) throw 0;
-    const root = { o: [] };
-    const heap = { p: { n: 0 } };
-    const all = kit.fragment();
-    const old = Object.keys(slots);
-    draw(n, all, root.o, root, 0, HTML, region(heap));
-    shown = mine;
-    mine.drawn = root;
-    tops.p = heap.p;
-    tops.w = () => {
-      islands()?.(null);
-      kit.call(kit.root, "replaceChildren", all);
-    };
-    kit.flushSync(() => tops.r({}));
-    if (tops.w) throw 0;
-    for (const k of old) delete slots[k];
-    islands()?.();
+    mine.templates = { __proto__: null, ...(await files)[0] };
   };
   const late = (wait, n) => {
     wait.n = n;
@@ -635,7 +651,7 @@ export async function navigate(given, source, tab) {
         heap.w = () => replace(p, old, all);
         return heap;
       });
-    kit.flushSync(() => heaps.forEach((t) => t.r && t.r({})));
+    kit.flushSync(() => heaps.forEach((t) => t.r?.({})));
     // (where React did not come to it - it is in server children that are not shown now, or waits for a component in it -
     // it is done here, and what React draws finds it so)
     for (const t of heaps) if (t.w) t.w(), (t.w = 0);

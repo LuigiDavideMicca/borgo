@@ -1052,7 +1052,30 @@ function Page() {
   return h(Heap, { t: tops });
 }
 // <navigation>
-export const kit = () => ({ h, Slot, slots, owns, now, drop, flushSync, root, tops, call, sib, up, comment, fragment, home: body.call(document) });
+let begin;
+export const kit = () => ({ h, Slot, slots, owns, now, drop, flushSync, root, tops, call, sib, up, comment, fragment, home: body.call(document), begin });
+// The router of pages by data (navigation-router.ts), asked for when the page is at rest or a link is come to. Until it
+// is here a link loads a document, and so does a step through history to an entry that an earlier life of this document
+// pushed: at once after a reload or a step back, which are when there are such entries
+export const travel = (nav) => {
+  const files = self.__BORGO_NAV__;
+  // (a tab that began with a hydrated page: mount.ts has the links there)
+  if (!files || self.__bt) return;
+  const was = location.href.split("#")[0];
+  const pop = () => location.href.split("#")[0] !== was && !location.reload();
+  addEventListener("popstate", pop);
+  let asked;
+  const ask = () => {
+    if (asked) return;
+    asked = 1;
+    import(new URL(files[1], import.meta.url)).then((router) => {
+      removeEventListener("popstate", pop);
+      pop() || router.start(nav);
+    }, () => {});
+  };
+  for (const type of ["pointerover", "focusin", "touchstart"]) addEventListener(type, ask, { once: true, passive: true });
+  performance.getEntriesByType("navigation")[0]?.type !== "navigate" ? ask() : (self.requestIdleCallback || setTimeout)(ask);
+};
 // </navigation>
 
 const nothing = () => {};
@@ -1132,6 +1155,13 @@ function start(components, wrapped = (element) => element, stopped, report) {
   // (a slot in a template, or in one, is not in the document: it is never hydrated)
   // (nor is one inside a boundary that is left as it stands: see left)
   if (!anew) for (const k in slots) for (const p of [slots[k], ...(slots[k].x || [])]) if (!p.q.E && p.n && p.n[0].isConnected && !p.g) adopt(p);
+  // <navigation>
+  // A tab that comes to its first page by data from one hydrated whole: there is no client component to hydrate, and the
+  // root is made in the element it is given
+  const at = arguments[4];
+  begin = (at) => flushSync(() => start(components, wrapped, stopped, report, at));
+  if (at) anew = 1, call(at, "appendChild", (firsts[0] = comment()));
+  // </navigation>
   if (!firsts[0]) return;
   // The element the page is the content of: the outermost one with that id AROUND the first client component the
   // runtime found by its own marker - never whatever element of the document answers to the id, which data may be

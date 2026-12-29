@@ -59,7 +59,7 @@ import { boundariesJoinPages, boundarySourceMaps, forgetBoundaries, indexBoundar
 import { islandsShownLater } from "./boundaries";
 import { writeModules } from "./navigation-modules";
 import { createRequire } from "node:module";
-import { forgetNavigation, navigationBuildId, navigationClient, planNavigation, writeNavigation, type NavigationPlan } from "./navigation-build";
+import { forgetNavigation, navigationBuildId, navigationClient, navigationDefine, planNavigation, writeNavigation, type NavigationPlan } from "./navigation-build";
 import {
   PACKAGES_FILE,
   PACKAGES_SUMMARY,
@@ -1837,7 +1837,7 @@ export async function generateManifest(dev = false, imagesConfig?: Promise<Image
     ...(dev ? ['import "./refresh";'] : []),
     `import { Component, Fragment, ${slots ? "Suspense, " : ""}createContext, createElement, useContext, useSyncExternalStore } from "react";`,
     'import { flushSync, preload } from "react-dom";',
-    'import { hydrateRoot } from "react-dom/client";',
+    `import { ${navigationBuild(dev) ? "createRoot, " : ""}hydrateRoot } from "react-dom/client";`,
     'import { registerCsrf, registerImageRuntime, registerIslands } from "borgo-framework/internal";',
     ...remoteImport,
     ...themeImport,
@@ -1850,7 +1850,7 @@ export async function generateManifest(dev = false, imagesConfig?: Promise<Image
     "registerIslands(islands, createElement);",
     "registerCsrf({ createElement, createContext, useContext, useSyncExternalStore, Fragment, preload });",
     ...themeLines,
-    `mount({ createElement, hydrateRoot, Component, ${slots ? "Suspense, " : ""}routes, notFound, flushSync${trailingSlash === "always" ? ", trailingSlash: true" : ""} });`,
+    `mount({ createElement, hydrateRoot, Component, ${slots ? "Suspense, " : ""}routes, notFound, flushSync${navigationBuild(dev) ? ", createRoot" : ""}${trailingSlash === "always" ? ", trailingSlash: true" : ""} });`,
     "",
   ].join("\n");
   await writeIfChanged(`${genDir}/client.tsx`, entry);
@@ -2899,7 +2899,7 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
   // without the switch has no such entry and no such file: its bundles are what they were
   let boundaries: BoundaryPlan | null = null;
   if (boundariesBuild()) {
-    boundaries = await planBoundaries(process.cwd(), genDir, serverPages, { theme: themeClient, dev, islands: hasIslands, ordered: navigationBuild(dev) });
+    boundaries = await planBoundaries(process.cwd(), genDir, serverPages, { theme: themeClient, dev, islands: hasIslands, ordered: navigationBuild(dev), runtime: navigationBuild(dev) && hydratedPages });
     for (const warning of boundaries.classified.warnings) console.warn(`  ${c.terracotta(g.change)} ${warning}`);
     // the islands' entry, now that it is known whether a page has boundaries: an island among their server children
     // may be shown after the entry ran (boundaries.ts, islandsShownLater)
@@ -2967,6 +2967,7 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
     ...slotsDefine(slots),
     ...tenantsDefine(existsSync(TENANTS_FILE)),
     ...mutationsDefine(mutations),
+    ...navigationDefine(navigationBuild(dev)),
     ...clientEnvDefine(appEnv.metas),
     // theme.ts for the browser (settingsOf), in the pages' bundle and in client/'s
     ...(theme ? { "globalThis.__BORGO_THEME__": JSON.stringify({ default: theme.default, themes: theme.themes, axes: theme.axes }) } : {}),
@@ -3281,9 +3282,17 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
   );
   sweepBuildOutput(outDir, previous, staying, staying);
   if (navigation) {
-    const components = Object.values(readBoundaryIndex(genDir)).flatMap((page) => [page.entry, ...page.preload]);
+    const index = readBoundaryIndex(genDir);
+    const components = Object.values(index).flatMap((page) => [page.entry, ...page.preload]);
     writeModules(genDir, process.cwd(), createRequire(join(process.cwd(), "package.json"))("react"), navigation.compiled);
-    writeNavigation(genDir, { build: navigationBuildId(templateFiles, [...components, named(reader!.path)]), client: named(reader!.path), routes: navigation.routes });
+    writeNavigation(genDir, {
+      build: navigationBuildId(templateFiles, [...components, named(reader!.path)]),
+      client: named(reader!.path),
+      ...(hydratedPages && names["client.js"] ? { pages: names["client.js"] } : {}),
+      ...(hasIslands && names["islands-client.js"] ? { islands: names["islands-client.js"] } : {}),
+      ...(index[""] ? { runtime: index[""].entry } : {}),
+      routes: navigation.routes,
+    });
   }
   await Bun.write(buildModePath, buildModeFor(dev));
   await Bun.write(islandScopePath, islandScopeBuild(dev) ? "1\n" : "0\n");
