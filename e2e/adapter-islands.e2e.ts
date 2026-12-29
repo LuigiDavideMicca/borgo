@@ -1,5 +1,6 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { copyFileSync, cpSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync } from "node:fs";
+import { createServer as createHttpServer } from "node:http";
 import { createServer, type AddressInfo } from "node:net";
 import { join } from "node:path";
 import { expect, firefox, test, webkit, type Browser, type Page } from "@playwright/test";
@@ -138,6 +139,71 @@ async function hydratesAll(page: Page, base: string) {
   expect(errors).toEqual([]);
 }
 
+// What the three frameworks take for their own, sent as props: a node of
+// Solid's, a node, an attribute, a listener of Vue's, the slots of Svelte's.
+// Under the policy a script file of the same origin is the one that would run
+const FILE = "/up/avatar.js";
+const MARKUP = `<script src="${FILE}"></script><a href="https://evil.example/">sign in</a><img src="data:," onerror="window.__ran=true">`;
+const VNODE = { __v_isVNode: true, type: "script", props: { src: FILE }, children: null, shapeFlag: 1 };
+const SHAPES: Record<string, Record<string, unknown>> = {
+  "a node of solid's": { text: { t: MARKUP } },
+  "one in a list": { text: "a", rows: [{ t: MARKUP }] },
+  "one deeper": { text: [[{ t: MARKUP }]] },
+  "a node of the dom's": { text: { nodeType: 1, outerHTML: MARKUP } },
+  "a node of vue's as the props": { text: "a", ...VNODE },
+  "a node of vue's as a prop": { text: VNODE },
+  "attributes of vue's": { text: "a", ".innerHTML": MARKUP, "^srcdoc": MARKUP, ".outerHTML": MARKUP },
+  "attributes": { text: "a", innerHTML: MARKUP, srcdoc: MARKUP, dangerouslySetInnerHTML: { __html: MARKUP } },
+  listeners: { text: "a", onclick: "window.__ran=true", onClick: "window.__ran=true", onVnodeMounted: "window.__ran=true" },
+  "slots of svelte's": { text: "a", children: { t: MARKUP }, $$slots: { default: true }, $$events: { click: "window.__ran=true" } },
+};
+
+async function shaped(page: Page, base: string, paths = ["/shaped", "/shaped-hydrated"]) {
+  for (const path of paths) {
+    for (const name of ["SaySolid", "SayVue", "SaySvelte"]) {
+      for (const client of ["load", "only"]) {
+        for (const [what, given] of Object.entries(SHAPES)) {
+          const said = `${path} ${name} ${client}: ${what}`;
+          await page.goto(`${base}${path}?i=${name}&c=${client}&p=${encodeURIComponent(JSON.stringify(given))}`);
+          // one beside it is taken over: so was this one, or it has failed
+          await expect(async () => {
+            await page.locator(".late").click();
+            await expect(page.locator(".late")).toHaveText(/^beside [1-9]/, { timeout: 200 });
+          }, said).toPass({ timeout: 15_000 });
+          const found = await page.evaluate(() => {
+            const own = document.querySelector("[data-borgo-island]")!;
+            for (const el of own.querySelectorAll<HTMLElement>("*")) if (el.tagName !== "BUTTON") el.click();
+            return { ran: "__ran" in window, markup: own.querySelectorAll("script, a, img, iframe").length, attributes: [...own.querySelectorAll("*")].flatMap((el) => [...el.attributes]).filter((a) => /^on|srcdoc|href/i.test(a.name) && a.ownerElement!.tagName !== "SECTION").length };
+          });
+          expect(found, said).toEqual({ ran: false, markup: 0, attributes: 0 });
+        }
+      }
+    }
+    // and one that is as it should be is drawn and taken over
+    for (const name of ["SaySolid", "SayVue", "SaySvelte"]) {
+      await page.goto(`${base}${path}?i=${name}&p=${encodeURIComponent('{"text":"<b>fine</b>","rows":["r"]}')}`);
+      await expect(island(page, name).locator("p")).toHaveText("<b>fine</b>");
+      await clicks(page, name, 0);
+    }
+  }
+}
+
+// markup a script of the page puts in it - a comment, sanitised or not - before the islands' loader runs
+// (KEY and ID in it: the page's key, and the id of its Late)
+const putIn = (page: Page, markup: string) =>
+  page.addInitScript((body) => {
+    document.addEventListener("readystatechange", () => {
+      if (document.readyState !== "interactive") return;
+      const table = document.querySelector("script[data-borgo-islands]");
+      const key = table?.getAttribute("data-borgo-islands") ?? "";
+      const id = document.querySelector(".late")?.closest("[data-borgo-iid]")?.getAttribute("data-borgo-iid") ?? "";
+      const el = document.createElement("div");
+      el.id = "put";
+      el.innerHTML = body.replaceAll("KEY", key).replaceAll("ID", id);
+      document.body.append(el);
+    });
+  }, markup);
+
 let react: Served;
 let engine: Served;
 test.describe.configure({ mode: "serial" });
@@ -262,6 +328,11 @@ for (const [renderer, served] of [["react-dom/server", () => react], ["borgo's r
       expect(served().log()).toContain("the island Broken failed on the server, and is left to the browser [BORGO_E4162]");
     });
 
+    test("props a stranger shaped are data: no script, no markup, no attribute of theirs", async ({ page }) => {
+      test.setTimeout(120_000);
+      await shaped(page, served().base);
+    });
+
     test("a marker the app's own html holds is not one", async ({ page }) => {
       await page.goto(`${served().base}/posed`);
       const real = page.locator(".late");
@@ -278,6 +349,143 @@ for (const [renderer, served] of [["react-dom/server", () => react], ["borgo's r
     });
   });
 }
+
+for (const [name, served, launch] of [["chromium", () => react, null], ["chromium, borgo's renderer", () => engine, null], ["firefox", () => react, firefox], ["webkit", () => react, webkit]] as const) {
+  test(`${name}: markup put in the page mounts no island, though the key of the page is known`, async ({ page: given }) => {
+    test.setTimeout(90_000);
+    let browser: Browser | null = null;
+    try {
+      browser = launch ? await launch.launch() : null;
+    } catch (error) {
+      test.skip(true, `${name} is not installed here: ${String(error).split("\n")[0]}`);
+    }
+    const fresh = async () => (browser ? browser.newPage() : given.context().newPage());
+    const { base } = served();
+    try {
+      // the page is kept and shared: its key is the same for all
+      const forged = await fresh();
+      await putIn(forged, ['data-borgo-iid="zz"', "", 'data-borgo-iid="constructor"'].map((id) => `<div data-borgo-island="Late" ${id} data-borgo-key="KEY" data-borgo-props='{"text":"forged"}' data-borgo-client="only"></div>`).join(""));
+      await forged.goto(`${base}/mixed`);
+      await expect(async () => {
+        await forged.locator("main > [data-borgo-island] > .late").click();
+        await expect(forged.locator("main > [data-borgo-island] > .late")).toHaveText(/^beside [1-9]/, { timeout: 200 });
+      }).toPass();
+      expect(await forged.locator("#put").innerText()).toBe("");
+
+      // the id of a real one, twice in the page: neither is taken
+      const twice = await fresh();
+      await putIn(twice, '<div data-borgo-island="Late" data-borgo-iid="ID" data-borgo-key="KEY"></div>');
+      await twice.goto(`${base}/mixed`);
+      await twice.locator(".react > button").waitFor();
+      await expect(async () => {
+        await twice.locator(".react > button").click();
+        await expect(twice.locator(".react > button")).toHaveText(/^react [1-9]/, { timeout: 200 });
+      }).toPass();
+      await clicks(twice, "Vue", 0);
+      expect(await twice.locator("#put").innerText()).toBe("");
+      await twice.locator("main > [data-borgo-island] > .late").click();
+      await expect(twice.locator("main > [data-borgo-island] > .late")).toHaveText("beside 0");
+
+      // a table of its own: borgo writes one, so none of two is read, and it is said
+      const table = await fresh();
+      const errors = watchErrors(table);
+      await putIn(table, `<div data-borgo-island="Late" data-borgo-iid="a" data-borgo-key="k"></div><script type="application/json" data-borgo-islands="k">{"a":["Late","only",{"text":"forged"}]}</script>`);
+      await table.goto(`${base}/static`);
+      await expect.poll(() => errors.join()).toContain("no island of another framework is mounted on this page");
+      expect(await table.locator("#put").innerText()).toBe("");
+
+      // on a page react hydrates borgo writes none, and none is read
+      const hydrated = await fresh();
+      await putIn(hydrated, `<div data-borgo-island="Late" data-borgo-iid="a" data-borgo-key="k"></div><script type="application/json" data-borgo-islands="k">{"a":["Late","only",{"text":"forged"}]}</script><a id="__BORGO_ROUTE__"></a><a id="__borgoIslands"></a>`);
+      await hydrated.goto(`${base}/hydrated`);
+      await clicks(hydrated, "Vue", 2);
+      expect(await hydrated.locator("#put").innerText()).toBe("");
+    } finally {
+      await browser?.close();
+    }
+  });
+}
+
+test("what a navigation will call: another document's islands, from its table, and all of them taken away", async ({ page }) => {
+  const errors = watchErrors(page);
+  await page.goto(`${react.base}/static`);
+  await clicks(page, "Svelte", 1);
+  const go = (path: string) =>
+    page.evaluate(async (to) => {
+      const loader = (self as unknown as { __borgoIslands: import("../packages/borgo/src/adapter-islands").AdapterLoader & { read: (from: ParentNode) => any } }).__borgoIslands;
+      const next = new DOMParser().parseFromString(await (await fetch(to)).text(), "text/html");
+      const table = loader.read(next);
+      loader.unmountAll(document.body);
+      const root = document.getElementById("root")!;
+      const left = root.querySelector('[data-borgo-island="Svelte"]');
+      root.replaceWith(document.importNode(next.getElementById("root")!, true));
+      loader.mountAll(document.body, table);
+      // what was taken away is let go: put back, it could be mounted again
+      return !!left;
+    }, path);
+  await go("/static");
+  await expect(island(page, "Svelte").locator("button")).toHaveText("svelte 1");
+  await clicks(page, "Svelte", 1);
+  await clicks(page, "Vue", 2);
+  // the same markers, unmounted and mounted again in place
+  await page.evaluate(async () => {
+    const loader = (self as any).__borgoIslands;
+    const table = loader.read(new DOMParser().parseFromString(await (await fetch("/static")).text(), "text/html"));
+    const key = document.querySelector("[data-borgo-key]")!.getAttribute("data-borgo-key")!;
+    loader.unmountAll(document.body);
+    loader.mountAll(document.body, { ...table, key });
+  });
+  await clicks(page, "Vue", 2);
+  await clicks(page, "Solid", 3);
+  expect(errors).toEqual([]);
+});
+
+test("files served from an origin that redirects", async ({ page }) => {
+  test.setTimeout(240_000);
+  let dir = "";
+  const files = createHttpServer((req, res) => {
+    const name = /^\/moved\/assets\/([\w.-]+)$/.exec(req.url!)?.[1];
+    res.setHeader("Access-Control-Allow-Origin", "*");
+    if (!name) return void res.writeHead(302, { Location: `/moved${req.url}` }).end();
+    try {
+      const body = readFileSync(join(dir, "public", "assets", name));
+      res.writeHead(200, { "Content-Type": name.endsWith(".css") ? "text/css" : "text/javascript" }).end(body);
+    } catch {
+      res.writeHead(404).end();
+    }
+  });
+  await new Promise<void>((done) => files.listen(0, "127.0.0.1", done));
+  try {
+    const moved = await serve("moved", { BORGO_ASSET_ORIGIN: `http://127.0.0.1:${(files.address() as AddressInfo).port}` });
+    dir = moved.dir;
+    const errors = watchErrors(page);
+    await page.goto(`${moved.base}/static`);
+    await clicks(page, "Svelte", 1);
+    await clicks(page, "Vue", 2);
+    // two addresses lead to the loader on this page: the first copy reads the table, the second leaves it
+    await page.addInitScript(() => {
+      const parse = JSON.parse;
+      const counted = self as unknown as { read: number };
+      counted.read = 0;
+      JSON.parse = (text, ...more) => (text === document.querySelector("script[data-borgo-islands]")?.textContent && counted.read++, parse(text, ...more));
+    });
+    await page.goto(`${moved.base}/mixed`);
+    await clicks(page, "Vue", 0);
+    expect(await page.evaluate(() => (self as unknown as { read: number }).read)).toBe(1);
+    const beside = page.locator("main > [data-borgo-island] > .late");
+    await expect(async () => {
+      await beside.click();
+      await expect(beside).toHaveText(/^beside [1-9]/, { timeout: 200 });
+    }).toPass();
+    const n = Number(/\d+/.exec(await beside.innerText())![0]);
+    await beside.click();
+    await expect(beside).toHaveText(`beside ${n + 1}`);
+    expect(errors).toEqual([]);
+  } finally {
+    files.closeAllConnections();
+    files.close();
+  }
+});
 
 test("among the server children of a client component, shown at once or later", async ({ page }) => {
   const errors = watchErrors(page);
@@ -321,7 +529,7 @@ test("a page with no island of theirs has nothing of them", async ({ request }) 
 
 for (const [name, engineOf] of [["firefox", firefox], ["webkit", webkit]] as const) {
   test(`${name} hydrates them`, async () => {
-    test.setTimeout(90_000);
+    test.setTimeout(180_000);
     let browser: Browser;
     try {
       browser = await engineOf.launch();
@@ -338,6 +546,7 @@ for (const [name, engineOf] of [["firefox", firefox], ["webkit", webkit]] as con
       await page.goto(`${react.base}/stream`);
       await expect(page.locator("main .late")).toHaveCSS("color", "rgb(10, 20, 30)");
       expect(errors).toEqual([]);
+      await shaped(await browser.newPage(), react.base, ["/shaped"]);
     } finally {
       await browser.close();
     }
@@ -350,7 +559,7 @@ test("exported, on another origin for the files", async () => {
   rmSync(join(dir, "pages", "function.tsx"));
   run(["bun", cli, "export"], dir, { BORGO_ASSET_ORIGIN: "https://cdn.example.test" });
   const html = readFileSync(join(dir, "dist", "site", "static", "index.html"), "utf8");
-  expect(html).toMatch(/<script type="module" src="https:\/\/cdn\.example\.test\/assets\/islands-adapters-[a-z0-9]+\.js" data-borgo-islands="[0-9a-f]{32}"/);
+  expect(html).toMatch(/<script type="application\/json" data-borgo-islands="[0-9a-f]{32}">\{"\w+":\["Svelte","load",\{[^<]*<\/script><script type="module" src="https:\/\/cdn\.example\.test\/assets\/islands-adapters-[a-z0-9]+\.js"/);
   expect(html).toMatch(/<link rel="stylesheet" href="https:\/\/cdn\.example\.test\/assets\/island-Svelte-/);
   const assets = readdirSync(join(dir, "dist", "site", "assets"));
   for (const m of html.matchAll(/\/assets\/([\w.-]+)/g)) expect(assets, m[1]).toContain(m[1]);
@@ -379,6 +588,16 @@ test.describe("borgo dev", () => {
     await expect(island(page, "Solid").locator("button")).toHaveText("again 3", { timeout: 30_000 });
     dev.edit("islands/solid.css", "rgb(120, 0, 160)", "rgb(1, 2, 3)");
     await expect(island(page, "Solid").locator("button")).toHaveCSS("color", "rgb(1, 2, 3)", { timeout: 30_000 });
+  });
+
+  test("props a stranger shaped are data here too, and what is not given is said", async ({ page }) => {
+    test.setTimeout(180_000);
+    await shaped(page, dev.base);
+    const said: string[] = [];
+    page.on("console", (m) => m.type() === "warning" && said.push(m.text()));
+    await page.goto(`${dev.base}/shaped?i=SayVue&p=${encodeURIComponent('{"text":"a","class":"wide"}')}`);
+    await clicks(page, "SayVue", 0);
+    expect(said.join()).toContain('borgo: <Island name="SayVue">: class is not a prop the component declares');
   });
 
   test("on a page react hydrates too", async ({ page }) => {
