@@ -54,7 +54,8 @@ export async function buildApp(files: Record<string, string>, env: Record<string
 export async function startApp(app: { dir: string; env: Record<string, string | undefined> }, more: Record<string, string | undefined> = {}): Promise<ServedApp> {
   const [port, apiPort] = await freePorts(2);
   const out = join(app.dir, `server-${port}.log`);
-  const proc = Bun.spawn([process.execPath, CLI, "start"], { cwd: app.dir, env: { ...app.env, ...more, PORT: String(port), API_PORT: String(apiPort) }, stdin: "ignore", stdout: Bun.file(out), stderr: Bun.file(`${out}.err`), windowsHide: true });
+  // 127.0.0.1 whatever the caller hands over: on every interface Windows asks the person at the screen about each new api.exe
+  const proc = Bun.spawn([process.execPath, CLI, "start"], { cwd: app.dir, env: { ...app.env, ...more, PORT: String(port), API_PORT: String(apiPort), BORGO_HOST: "127.0.0.1" }, stdin: "ignore", stdout: Bun.file(out), stderr: Bun.file(`${out}.err`), windowsHide: true });
   const read = (file: string) => (existsSync(join(app.dir, file)) ? readFileSync(join(app.dir, file), "utf8") : "");
   const said = () => [out, `${out}.err`].map((file) => (existsSync(file) ? readFileSync(file, "utf8") : "")).join("\n");
   const stop = async () => {
