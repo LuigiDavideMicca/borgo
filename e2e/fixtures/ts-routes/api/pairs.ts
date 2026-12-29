@@ -7,6 +7,7 @@ export const echo = route("POST /api/ts/echo", {
   handler: ({ input }) => (ran("echo"), { title: input.title }),
 });
 export const me = route("GET /api/ts/me", { session: "required", handler: ({ session }) => session as { name: string } });
+export const word = route("GET /api/ts/word", { session: "required", handler: ({ session }) => session as unknown as string });
 export const note = route("POST /api/ts/notes/{id}", { permit: "notes.write", on: "id", handler: ({ params }) => params.id });
 export const limited = route("GET /api/ts/limited", { limit: "3/1h", handler: () => 1 });
 export const limitedBy = route("GET /api/ts/limited-by", { limit: "2/1h", by: "ByUser", store: "Kept", handler: () => 1 });

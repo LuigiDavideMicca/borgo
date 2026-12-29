@@ -37,8 +37,8 @@ describe.skipIf(!able)("a TypeScript route and a Go one, through the public port
     const res = await fetch(base() + path, { method, body, redirect: "manual", signal: AbortSignal.timeout(20_000), headers: { Host: host, "X-Forwarded-For": from, ...(typeof body === "string" ? { "Content-Type": "application/json" } : {}), ...headers } });
     return { status: res.status, text: await res.text(), headers: res.headers };
   };
-  const signIn = async (name: string, host = "acme.localhost") => {
-    const res = await ask(`/api/sign-in/${name}`, { method: "POST", host });
+  const signIn = async (name: string, host = "acme.localhost", how = "sign-in") => {
+    const res = await ask(`/api/${how}/${name}`, { method: "POST", host });
     expect(res.status).toBe(200);
     return { Cookie: [...res.headers.getSetCookie().map((line) => line.split(";")[0]), "borgo_csrf=t0ken"].join("; "), "X-CSRF-Token": "t0ken" };
   };
@@ -106,6 +106,7 @@ describe.skipIf(!able)("a TypeScript route and a Go one, through the public port
     ["a session somebody made up", "me", { headers: { Cookie: "borgo_session=eyJuYW1lIjoiYWRhIn0.AAAA" } }, 401],
     ["a session", "me", async () => ({ headers: await signIn("ada") }), 200],
     ["a session of another tenant", "me", async () => ({ headers: await signIn("ada", "globex.localhost") }), 401],
+    ["a session that is a text", "word", async () => ({ headers: await signIn("ada", "acme.localhost", "sign-in-word") }), 200],
     ["no permission: nobody", "notes/7", { method: "POST" }, 401],
     ["no permission: the wrong one", "notes/7", async () => ({ method: "POST", headers: await signIn("bob") }), 403],
     ["no permission: on this one", "notes/hidden", async () => ({ method: "POST", headers: await signIn("ada") }), 403],
@@ -116,6 +117,7 @@ describe.skipIf(!able)("a TypeScript route and a Go one, through the public port
     ["another tenant's", "tenant", { host: "globex.localhost" }, 200],
     ["a host that is nobody's", "tenant", { host: "nobody.localhost" }, 404],
     ["headers only borgo writes", "tenant", { headers: { "X-Borgo-Tenant": "globex", "X-Borgo-Session": "eyJuYW1lIjoiYWRhIn0", "X-Borgo-Internal": "x" } }, 200],
+    ["a wildcard of 7,000 bytes, escaped", `files/${"%2F".repeat(2333)}`, {}, 200],
     ["an address past the cap", `echo?${"x".repeat(20_000)}`, { method: "POST", body: `{"title":"a"}` }, 414],
   ];
   for (const [what, path, how, status, holds = {}] of table) {
@@ -162,6 +164,11 @@ describe.skipIf(!able)("a TypeScript route and a Go one, through the public port
     for (const body of ["[".repeat(500_000), `{"title":"a","x":${"[".repeat(10_000)}${"]".repeat(10_000)}}`]) {
       const res = await ask("/api/ts/echo", { method: "POST", body });
       expect([res.status, res.text]).toEqual([400, `{"error":"the body nests more than 64 levels"}\n`]);
+    }
+    // and so many objects, whatever the rules say of them
+    for (const row of ["{}", "null"]) {
+      const res = await ask("/api/ts/echo", { method: "POST", body: `{"title":"a","x":[${`${row},`.repeat(10_000)}${row}]}` });
+      expect([res.status, res.text]).toEqual([400, `{"error":"the body holds more than 10000 objects"}\n`]);
     }
     // brackets in a text are a text
     expect((await ask("/api/ts/echo", { method: "POST", body: JSON.stringify({ title: '\\"' + "[".repeat(100) }) })).status).toBe(200);

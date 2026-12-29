@@ -70,6 +70,32 @@ func signIn(w http.ResponseWriter, r *http.Request) {
 	borgo.JSON(w, http.StatusOK, Note{})
 }
 
+// a session that is a text, not an object
+//
+//borgo:route POST /api/sign-in-word/{name}
+func signInWord(w http.ResponseWriter, r *http.Request) {
+	if err := borgo.SetSession(w, r.PathValue("name"), time.Hour); err != nil {
+		borgo.JSON(w, http.StatusInternalServerError, Note{})
+		return
+	}
+	borgo.JSON(w, http.StatusOK, Note{})
+}
+
+//borgo:route GET /api/go/word
+func word(w http.ResponseWriter, r *http.Request) {
+	name, ok := borgo.GetSession[string](r)
+	if !ok {
+		borgo.JSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthenticated"})
+		return
+	}
+	borgo.JSON(w, http.StatusOK, name)
+}
+
+//borgo:route GET /api/go/files/{path...}
+func files(w http.ResponseWriter, r *http.Request) {
+	borgo.JSON(w, http.StatusOK, map[string]string{"path": r.PathValue("path")})
+}
+
 //borgo:route POST /api/go/echo
 func echo(w http.ResponseWriter, r *http.Request) {
 	in, err := borgo.BindValid[Note](r)

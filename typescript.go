@@ -3,6 +3,7 @@ package borgo
 import (
 	"bytes"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -11,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -46,6 +48,12 @@ const (
 	// how deep a body may nest: a shape is a few levels, and what is under it
 	// is dropped unread, after JSON.parse has gone down to it
 	typeScriptDepth = 64
+	// how many objects a body may hold, wherever they are in it and whatever its
+	// size: a row costs the render service each field of its shape, sent or not,
+	// so what a list may hold is no bound where lists nest. 10,000 rows of 50
+	// fields are 9 ms of the process that renders the pages, and the 350,000
+	// that fit in 1 MiB were 360 (packages/borgo/src/route.ts has the same number)
+	typeScriptObjects = 10_000
 	// the largest answer, held whole so that a client that reads slowly holds
 	// memory here and no place there
 	typeScriptAnswer = 32 << 20
@@ -93,6 +101,21 @@ func newTypeScriptLane(renderer *url.URL, key string, transport http.RoundTrippe
 	}
 }
 
+// exportTypeScript is the lane of borgo export's api, which is no front: to
+// the render service of that export, on this machine
+func exportTypeScript(render string) error {
+	key, err := internalKey()
+	if err != nil {
+		return err
+	}
+	u, err := url.Parse(render)
+	if err != nil || u.Scheme != "http" || u.Hostname() != "127.0.0.1" {
+		return errors.New("borgo: BORGO_EXPORT_RENDER is written by borgo export: unset it")
+	}
+	typeScript.Store(newTypeScriptLane(u, key, &http.Transport{}, 0, renderQueueWait, defaultRenderTimeout))
+	return nil
+}
+
 // TypeScript is the handler of a route written in api/*.ts, for
 // api/borgo.gen.go
 func TypeScript(route TypeScriptRoute) http.HandlerFunc {
@@ -125,7 +148,10 @@ func TypeScript(route TypeScriptRoute) http.HandlerFunc {
 // has seen a byte of it
 func (route TypeScriptRoute) body(r *http.Request) ([]byte, error) {
 	if route.MaxBody == 0 {
-		// read, and not taken from what was stated: a chunked body states nothing
+		// what was stated is not waited for; a chunked body states nothing, and is read
+		if r.ContentLength > 0 {
+			return nil, errors.New("this route takes no body")
+		}
 		if n, _ := io.ReadFull(r.Body, make([]byte, 1)); n > 0 {
 			return nil, errors.New("this route takes no body")
 		}
@@ -140,31 +166,40 @@ func (route TypeScriptRoute) body(r *http.Request) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if nestsPast(body, typeScriptDepth) {
-		return nil, fmt.Errorf("the body nests more than %d levels", typeScriptDepth)
-	}
-	return body, nil
+	return body, pastBounds(body)
 }
 
-// nestsPast counts the brackets that are open at once outside of any text
-func nestsPast(body []byte, most int) bool {
-	depth, text := 0, false
+// pastBounds counts the brackets that are open at once outside of any text,
+// and the objects: each {, and each null of a list, which is a row with
+// nothing in it to a list of objects
+func pastBounds(body []byte) error {
+	depth, objects, text := 0, 0, false
+	before := byte(0) // the last byte that is no space
 	for i := 0; i < len(body); i++ {
-		switch c := body[i]; {
+		c := body[i]
+		if !text && (c == '{' || c == 'n' && (before == '[' || before == ',')) {
+			if objects++; objects > typeScriptObjects {
+				return fmt.Errorf("the body holds more than %d objects", typeScriptObjects)
+			}
+		}
+		if c > ' ' {
+			before = c
+		}
+		switch {
 		case text && c == '\\':
 			i++
 		case c == '"':
 			text = !text
 		case text:
 		case c == '[' || c == '{':
-			if depth++; depth > most {
-				return true
+			if depth++; depth > typeScriptDepth {
+				return fmt.Errorf("the body nests more than %d levels", typeScriptDepth)
 			}
 		case c == ']' || c == '}':
 			depth--
 		}
 	}
-	return false
+	return nil
 }
 
 func (l *typeScriptLane) serve(w http.ResponseWriter, r *http.Request, route TypeScriptRoute, session []byte, body []byte) {
@@ -180,9 +215,11 @@ func (l *typeScriptLane) serve(w http.ResponseWriter, r *http.Request, route Typ
 		typeScriptBusy(w, r)
 		return
 	}
-	status, answer, err := l.ask(r, route, session, body)
-	// before the answer is written: the place is the render service's time, not the client's
-	l.gate.leave()
+	status, answer, err := func() (int, []byte, error) {
+		// before the answer is written: the place is the render service's time, not the client's
+		defer l.gate.leave()
+		return l.ask(r, route, session, body)
+	}()
 	var ne net.Error
 	switch {
 	case err == nil:
@@ -193,8 +230,13 @@ func (l *typeScriptLane) serve(w http.ResponseWriter, r *http.Request, route Typ
 	case r.Context().Err() != nil:
 		w.WriteHeader(statusClientClosed)
 	default:
+		late := errors.As(err, &ne) && ne.Timeout()
+		if late {
+			// net/http has more than one way to put it
+			err = fmt.Errorf("it took longer than %s", l.client.Timeout)
+		}
 		l.log.say(fmt.Sprintf("borgo: %s %s, a route of TypeScript, was not answered: %v", r.Method, logText(r.URL.Path, logPathMax), err), func(line string) { log.Print(line) })
-		if errors.As(err, &ne) && ne.Timeout() {
+		if late {
 			writeJSON(w, http.StatusGatewayTimeout, map[string]string{"error": "the route took too long to answer"})
 			return
 		}
@@ -202,17 +244,23 @@ func (l *typeScriptLane) serve(w http.ResponseWriter, r *http.Request, route Typ
 	}
 }
 
-// ask is the call: the address says which route and which wildcards, the
-// headers what this process has verified - never a header of the client's -
-// and the body is the client's bytes
+// ask is the call: the address says which route, the headers what this process
+// has verified - never a header of the client's - and the body, in its first
+// line, the path and its wildcards, whose length a head has no room for; the
+// rest of it is the client's bytes
 func (l *typeScriptLane) ask(r *http.Request, route TypeScriptRoute, session []byte, body []byte) (int, []byte, error) {
 	named, answered := openTenant(r)
 	defer answered()
-	query := url.Values{"route": {route.Declared}, "at": {r.URL.EscapedPath()}}
+	params := map[string]string{}
 	for _, m := range route.wildcards {
-		query.Set("p."+m, r.PathValue(m))
+		params[m] = r.PathValue(m)
 	}
-	req, err := http.NewRequestWithContext(r.Context(), http.MethodPost, l.url+"?"+query.Encode(), bytes.NewReader(body))
+	first, err := json.Marshal(map[string]any{"at": r.URL.EscapedPath(), "params": params})
+	if err != nil {
+		return 0, nil, err
+	}
+	sent := slices.Concat(first, []byte{'\n'}, body)
+	req, err := http.NewRequestWithContext(r.Context(), http.MethodPost, l.url+"?route="+url.QueryEscape(route.Declared), bytes.NewReader(sent))
 	if err != nil {
 		return 0, nil, err
 	}

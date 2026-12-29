@@ -757,14 +757,15 @@ export function localsFrom(req: Request, render: boolean): import("./router").Lo
 // failure direction is always "no session", never "somebody's session":
 // absent, not render mode, not base64url, not a json object - all null.
 export function sessionFrom(req: Request, render: boolean): import("./router").Session | null {
-  if (!render) return null;
+  const value = render ? sessionStated(req)?.value : null;
+  return typeof value === "object" && !Array.isArray(value) ? (value as import("./router").Session | null) : null;
+}
+// the same header, whatever the app keeps in its session: for a caller the key was checked for
+export function sessionStated(req: Request): { value: unknown } | null {
   const raw = req.headers.get(SESSION_HEADER);
   if (!raw) return null;
   try {
-    const value: unknown = JSON.parse(Buffer.from(raw, "base64url").toString("utf8"));
-    return value !== null && typeof value === "object" && !Array.isArray(value)
-      ? (value as import("./router").Session)
-      : null;
+    return { value: JSON.parse(Buffer.from(raw, "base64url").toString("utf8")) };
   } catch {
     return null;
   }

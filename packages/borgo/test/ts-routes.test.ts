@@ -1,5 +1,5 @@
 import { describe, expect, spyOn, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { parseSync } from "oxc-parser";
@@ -89,12 +89,12 @@ export type Note = { id: number };
 const made = (pattern: string, options: object) => {
   const value = route(pattern as "GET /api/x", options as never);
   const found = declarationOf(value)!;
-  return [routeLine(found.pattern, found.options), value] as const;
+  return [routeLine(found.pattern, found.options), value, found.options.input?.rules] as const;
 };
 const quiet = (of: Partial<Served> = {}): Served => ({ dev: false, report: () => {}, say: () => {}, ...of });
-const ask = (serve: ReturnType<typeof routeServer>, line: string, body?: string, more: { headers?: Record<string, string>; query?: string; method?: string } = {}) => {
-  const url = new URL(`http://x${ROUTE_PATH}?route=${encodeURIComponent(line)}${more.query ?? ""}`);
-  return serve(new Request(url, { method: more.method ?? "POST", headers: more.headers, body: more.method === "GET" ? undefined : (body ?? "") }), url);
+const ask = (serve: ReturnType<typeof routeServer>, line: string, body?: string, more: { headers?: Record<string, string>; at?: string; params?: Record<string, string>; method?: string } = {}) => {
+  const url = new URL(`http://x${ROUTE_PATH}?route=${encodeURIComponent(line)}`);
+  return serve(new Request(url, { method: more.method ?? "POST", headers: more.headers, body: more.method === "GET" ? undefined : `${JSON.stringify({ at: more.at ?? "/", params: more.params ?? {} })}\n${body ?? ""}` }), url);
 };
 
 describe("what the render service runs", () => {
@@ -102,8 +102,8 @@ describe("what the render service runs", () => {
 
   test("a route is found by its whole line, and by nothing near it", async () => {
     let ran = 0;
-    const [line, value] = made("POST /api/x", { session: "required", handler: () => ++ran });
-    const serve = routeServer([[line, value]], quiet());
+    const [line, value, rules] = made("POST /api/x", { session: "required", handler: () => ++ran });
+    const serve = routeServer([[line, value, rules]], quiet());
     for (const near of ["POST /api/x", "post /api/x session=required", `${line} `, `${line}/`, line.toUpperCase(), "", "constructor", "__proto__", "toString", "get", "size"]) {
       const res = await ask(serve, near);
       expect([near, res.status, res.headers.get(ROUTE_HEADER)]).toEqual([near, 404, null]);
@@ -118,7 +118,7 @@ describe("what the render service runs", () => {
   test("an export that is no route, or not the one the build read, is not in the table", async () => {
     let ran = 0;
     const said: string[] = [];
-    const [line, value] = made("POST /api/x", { handler: () => ++ran });
+    const [line, value, rules] = made("POST /api/x", { handler: () => ++ran });
     const serve = routeServer([["POST /api/f", () => ++ran], ["POST /api/o", { pattern: "POST /api/o", handler: () => ++ran }], [`${line} session=required`, value]], quiet({ say: (l) => said.push(l) }));
     for (const at of ["POST /api/f", "POST /api/o", `${line} session=required`, line]) expect((await ask(serve, at)).status).toBe(404);
     expect([ran, said.length]).toEqual([0, 3]);
@@ -126,11 +126,11 @@ describe("what the render service runs", () => {
 
   test("the input is the shape's names and no others", async () => {
     let got: Record<string, unknown> = {};
-    const [line, value] = made("POST /api/x", {
+    const [line, value, rules] = made("POST /api/x", {
       input: shape({ title: field.text(), then: field.text({ optional: true }), constructor: field.text({ optional: true }), at: field.object(shape({ x: field.number() }), { optional: true }), rows: field.objects(shape({ n: field.number() })) }),
       handler: ({ input }: { input: Record<string, unknown> }) => ((got = input), input),
     });
-    const serve = routeServer([[line, value]], quiet());
+    const serve = routeServer([[line, value, rules]], quiet());
     const res = await ask(serve, line, `{"title":"a","title":"b","admin":true,"then":"t","__proto__":{"polluted":1,"title":"p"},"constructor":{"prototype":{"polluted":1}},"at":{"x":1,"__proto__":{"y":2},"z":3},"rows":[{"n":1,"m":2}]}`);
     // constructor is a text here, and an object is none
     expect(res.status).toBe(422);
@@ -147,8 +147,8 @@ describe("what the render service runs", () => {
 
   test("a body that is not an object of JSON is refused, and nothing of it is said", async () => {
     let ran = 0;
-    const [line, value] = made("POST /api/x", { input: shape({ title: field.text({ max: 3 }) }), handler: () => ++ran });
-    const serve = routeServer([[line, value]], quiet());
+    const [line, value, rules] = made("POST /api/x", { input: shape({ title: field.text({ max: 3 }) }), handler: () => ++ran });
+    const serve = routeServer([[line, value, rules]], quiet());
     for (const body of ["", "null", "[]", '"sssecret"', "sssecret", "{sssecret", '{"title":"a"} sssecret', "[".repeat(200_000)]) {
       const res = await ask(serve, line, body);
       const text = await res.text();
@@ -159,22 +159,22 @@ describe("what the render service runs", () => {
     expect(ran).toBe(0);
   });
 
-  test("a list of a hundred thousand wrong rows names a hundred", async () => {
-    const [line, value] = made("POST /api/x", { input: shape({ rows: field.objects(shape({ a: field.text() })) }), handler: () => 1 });
-    const res = await ask(routeServer([[line, value]], quiet()), line, `{"rows":[${"{},".repeat(100_000)}{}]}`);
+  test("a list of ten thousand wrong rows names a hundred", async () => {
+    const [line, value, rules] = made("POST /api/x", { input: shape({ rows: field.objects(shape({ a: field.text() }), { max: 10_000 }) }), handler: () => 1 });
+    const res = await ask(routeServer([[line, value, rules]], quiet()), line, `{"rows":[${"{},".repeat(9_999)}{}]}`);
     expect(Object.keys(((await res.json()) as { codes: object }).codes)).toHaveLength(100);
   });
 
   test("the wildcards, and what is refused on purpose", async () => {
-    const [line, value] = made("GET /api/x/{id}/{rest...}", {
+    const [line, value, rules] = made("GET /api/x/{id}/{rest...}", {
       handler: ({ params }: { params: Record<string, string> }) => {
         if (params.id === "0") throw refuse(404, "no such note");
         return params;
       },
     });
-    const serve = routeServer([[line, value]], quiet());
-    expect(await (await ask(serve, line, "", { query: "&p.id=7%2F8&p.rest=a/b&p.other=1&p.__proto__=1" })).json()).toEqual({ id: "7/8", rest: "a/b" });
-    const res = await ask(serve, line, "", { query: "&p.id=0" });
+    const serve = routeServer([[line, value, rules]], quiet());
+    expect(await (await ask(serve, line, "", { params: JSON.parse(`{"id":"7/8","rest":"a/b","other":"1","__proto__":"1"}`) })).json()).toEqual({ id: "7/8", rest: "a/b" });
+    const res = await ask(serve, line, "", { params: { id: "0" } });
     expect([res.status, await res.json()]).toEqual([404, { error: "no such note" }]);
     expect(() => refuse(500, "x")).toThrow();
     expect(() => refuse(200, "x")).toThrow();
@@ -184,25 +184,82 @@ describe("what the render service runs", () => {
     const told: [unknown, string, string, number][] = [];
     const log = silent();
     for (const thrown of [new Error("password of the database"), { password: "of the database" }, "password", null, new Response("password")]) {
-      const [line, value] = made("POST /api/x/{id}", { handler: () => Promise.reject(thrown) });
-      const serve = routeServer([[line, value]], quiet({ report: (error, { request } = {}) => void told.push([error, request!.method, new URL(request!.url).pathname, [...request!.headers].length]) }));
-      const res = await ask(serve, line, "", { query: "&at=/api/x/7", headers: { "X-Borgo-Session": "secret" } });
+      const [line, value, rules] = made("POST /api/x/{id}", { handler: () => Promise.reject(thrown) });
+      const serve = routeServer([[line, value, rules]], quiet({ report: (error, { request } = {}) => void told.push([error, request!.method, new URL(request!.url).pathname, [...request!.headers].length]) }));
+      const res = await ask(serve, line, "", { at: "/api/x/7", headers: { "X-Borgo-Session": "secret" } });
       expect([res.status, await res.text()]).toEqual([500, '{"error":"internal server error"}']);
       expect(told.at(-1)).toEqual([thrown, "POST", "/api/x/7", 0]);
     }
     // what JSON has no word for
     for (const answer of [() => 1n, () => new Response("x")]) {
-      const [line, value] = made("GET /api/y", { handler: answer });
-      expect((await ask(routeServer([[line, value]], quiet()), line)).status).toBe(500);
+      const [line, value, rules] = made("GET /api/y", { handler: answer });
+      expect((await ask(routeServer([[line, value, rules]], quiet()), line)).status).toBe(500);
     }
-    const [line, value] = made("GET /api/y", { handler: () => { throw new Error("why"); } });
-    expect(await (await ask(routeServer([[line, value]], quiet({ dev: true })), line)).json()).toEqual({ error: "internal server error", dev: "why" });
+    const [line, value, rules] = made("GET /api/y", { handler: () => { throw new Error("why"); } });
+    expect(await (await ask(routeServer([[line, value, rules]], quiet({ dev: true })), line)).json()).toEqual({ error: "internal server error", dev: "why" });
     log.mockRestore();
   });
 
+  test("what is thrown and cannot be looked at is a 500 as well", async () => {
+    const log = silent();
+    const hostile = new Proxy({}, { getPrototypeOf() { throw new Error("no"); }, get() { throw new Error("no"); } });
+    for (const dev of [false, true])
+      for (const thrown of [hostile, Object.create(null)]) {
+        const [line, value, rules] = made("GET /api/y", { handler: () => { throw thrown; } });
+        const res = await ask(routeServer([[line, value, rules]], quiet({ dev })), line);
+        expect([res.status, ((await res.json()) as { error: string }).error]).toEqual([500, "internal server error"]);
+      }
+    log.mockRestore();
+  });
+
+  test("the address that is reported is a path of this app, whatever was asked for", async () => {
+    const log = silent();
+    const told: string[] = [];
+    const [line, value, rules] = made("GET /api/y", { handler: () => { throw new Error("why"); } });
+    const serve = routeServer([[line, value, rules]], quiet({ report: (_, { request } = {}) => void told.push(request!.url) }));
+    for (const at of ["//evil.example/x", "https://evil.example/", "/api/y"]) await ask(serve, line, "", { at });
+    expect(told).toEqual(["http://localhost/", "http://localhost/", "http://localhost/api/y"]);
+    log.mockRestore();
+  });
+
+  test("a session is whatever the app kept in it", async () => {
+    const [line, value, rules] = made("GET /api/x", { session: "required", handler: ({ session }: { session: unknown }) => [session] });
+    const serve = routeServer([[line, value, rules]], quiet());
+    for (const kept of ["ada", 7, ["a"], { id: 1 }, null]) expect(await (await ask(serve, line, "", { headers: { "X-Borgo-Session": Buffer.from(JSON.stringify(kept)).toString("base64url") } })).json()).toEqual([kept]);
+    for (const none of ["", "!!", "bm8"]) expect((await ask(serve, line, "", { headers: { "X-Borgo-Session": none } })).status).toBe(401);
+  });
+
+  test("rules the build did not read are no route's", async () => {
+    const said: string[] = [];
+    const kinds = ["a"];
+    const input = shape({ k: field.choice(kinds) });
+    kinds.push("b");
+    const [line, value, rules] = made("POST /api/x", { input, handler: () => 1 });
+    // the shape has its own copy
+    expect((await ask(routeServer([[line, value, rules]], quiet()), line, `{"k":"b"}`)).status).toBe(422);
+    const [, other] = made("POST /api/x", { input: shape({ k: field.choice(kinds) }), handler: () => 1 });
+    const [, byHand] = made("POST /api/x", { input: { rules }, handler: () => 1 });
+    for (const [one, of] of [[other, rules], [byHand, rules], [value, undefined]] as const) expect((await ask(routeServer([[line, one, of]], quiet({ say: (l) => said.push(l) })), line, `{"k":"a"}`)).status).toBe(404);
+    expect(said).toHaveLength(3);
+  });
+
+  test("half a character is the sign for none, and a mark of the byte order no JSON, as in Go", async () => {
+    const [line, value, rules] = made("POST /api/x", { input: shape({ t: field.text(), l: field.list("text") }), handler: ({ input }: { input: unknown }) => input });
+    const serve = routeServer([[line, value, rules]], quiet());
+    expect(await (await ask(serve, line, `{"t":"a\\ud800","l":["\\udc00"]}`)).json()).toEqual({ t: "a\ufffd", l: ["\ufffd"] });
+    expect((await ask(serve, line, `\ufeff{"t":"a"}`)).status).toBe(400);
+  });
+
+  test("a list of objects has a bound unless another is said, and none past a body's", () => {
+    const row = shape({ a: field.text() });
+    expect([field.objects(row).rule.max, field.objects(row, { max: 5 }).rule.max, field.objects(row, { max: undefined, min: 2 }).rule.max]).toEqual([1000, 5, 1000]);
+    expect(() => field.objects(row, { max: 10_001 })).toThrow("10000 objects");
+    expect(readFileSync(join(import.meta.dir, "../../../typescript.go"), "utf8")).toContain("typeScriptObjects = 10_000");
+  });
+
   test("a handler that answers nothing answers null", async () => {
-    const [line, value] = made("DELETE /api/x", { handler: () => {} });
-    const res = await ask(routeServer([[line, value]], quiet()), line);
+    const [line, value, rules] = made("DELETE /api/x", { handler: () => {} });
+    const res = await ask(routeServer([[line, value, rules]], quiet()), line);
     expect([res.status, await res.text()]).toEqual([200, "null"]);
   });
 
@@ -215,11 +272,14 @@ describe("what the render service runs", () => {
 type Vector = { body: string; refused?: Record<string, RuleRefusal>; raw?: boolean };
 const vectors = JSON.parse(readFileSync(join(import.meta.dir, "../../../testdata/check-vectors.json"), "utf8")) as { forms: Record<string, { rules: Rules; cases: Vector[] }> };
 
+// a shape whose rules are the vectors' own words, Go's kinds of numbers among
+// them, which field has no way to write
+const ofRules = (rules: Rules) => shape(Object.fromEntries(Object.entries(rules).map(([name, rule]) => [name, { rule }])));
 test("the vectors shared with Go, through a route", async () => {
   let lines = 0;
   for (const [name, form] of Object.entries(vectors.forms)) {
-    const [line, value] = made("POST /api/v", { input: { rules: form.rules }, handler: ({ input }: { input: unknown }) => input });
-    const serve = routeServer([[line, value]], quiet());
+    const [line, value, rules] = made("POST /api/v", { input: ofRules(form.rules), handler: ({ input }: { input: unknown }) => input });
+    const serve = routeServer([[line, value, rules]], quiet());
     for (const { body, refused, raw } of form.cases) {
       if (raw) continue;
       lines++;
@@ -241,7 +301,7 @@ test("shape writes the rules of the vectors' vocabulary, every one of them", () 
   expect(rules).toEqual({
     t: { kind: "text", required: true, min: 2, max: 5 }, o: { kind: "text", optional: true }, e: { kind: "text", required: true, max: 254, format: "email" }, u: { kind: "text", required: true, max: 100, format: "url" }, c: { kind: "text", required: true, oneof: ["a", "b"] },
     n: { kind: "float", optional: true, required: true, integer: true, min: 0 }, m: { kind: "float", optional: true }, b: { kind: "bool", optional: true, required: true }, l: { kind: "list", of: "float", min: 1, max: 2 },
-    g: { kind: "objects", fields: { t: { kind: "text", required: true } } }, h: { kind: "object", optional: true, required: true, fields: { t: { kind: "text", required: true } } },
+    g: { kind: "objects", max: 1000, fields: { t: { kind: "text", required: true } } }, h: { kind: "object", optional: true, required: true, fields: { t: { kind: "text", required: true } } },
   });
   const words = new Set(Object.values(vectors.forms).flatMap((form) => JSON.stringify(form.rules).match(/"(kind|optional|required|min|max|integer|oneof|format|fields|of)":/g) ?? []));
   for (const word of JSON.stringify(rules).match(/"(\w+)":/g)!) if (!/^"(t|o|e|u|c|n|m|b|l|g|h)":$/.test(word)) expect([...words]).toContain(word);
@@ -263,13 +323,15 @@ export const createNote = route("POST /api/notes/{id}", { input: shape({ title: 
 export const listNotes = route("GET /api/notes", { handler: () => [SECRET] });
 `;
   const DB = `export const SECRET = "the-secret-of-lib-db"; console.log("db opened");\n`;
-  const bundle = async (files: Record<string, string>) => {
-    const dir = app({ "api/notes.ts": NOTES, "lib/db.ts": DB, ...files });
+  const COPY = Object.fromEntries(["route.ts", "rules.ts"].map((name) => [`copy/${name === "route.ts" ? "words.ts" : name}`, readFileSync(join(src, name), "utf8")]));
+  const bundle = async (files: Record<string, string>, { read = true, minify = false, copy = false, link = false } = {}) => {
+    const dir = app({ ...(link ? {} : { "api/notes.ts": NOTES }), "lib/db.ts": DB, ...files });
+    if (link) symlinkSync(join(dir, "backend"), join(dir, "api"), "junction");
     try {
-      await writeRoutes(dir);
+      if (read) await writeRoutes(dir);
       const built = await Bun.build({
-        entrypoints: [join(dir, "page.tsx")], target: "browser", throw: false, sourcemap: "external",
-        plugins: [...serverRoutes(dir), { name: "alias", setup: (build) => void build.onResolve({ filter: /^(borgo-framework|@\/)/ }, ({ path }) => (path === "borgo-framework" ? { path: join(dir, "borgo.ts") } : path === "borgo-framework/server" ? { path: join(src, "route.ts") } : { path: join(dir, path.slice(2)) })) }],
+        entrypoints: [join(dir, "page.tsx")], target: "browser", throw: false, minify, sourcemap: "external",
+        plugins: [...serverRoutes(dir), { name: "alias", setup: (build) => void build.onResolve({ filter: /^(borgo-framework|@\/)/ }, ({ path }) => (path === "borgo-framework" ? { path: join(dir, "borgo.ts") } : path === "borgo-framework/server" ? { path: copy ? join(dir, "copy/words.ts") : join(src, "route.ts") } : { path: join(dir, path.slice(2)) })) }],
       }).catch((error: unknown) => ({ success: false, outputs: [], logs: [error] }));
       return { code: (await built.outputs.find((one) => one.kind === "entry-point")?.text()) ?? "", text: (await Promise.all(built.outputs.map((one) => one.text()))).join("\n"), ok: built.success, said: built.logs.map(String).join("\n") + built.logs.flatMap((one) => ((one as { errors?: unknown[] })?.errors ?? []).map(String)).join("\n") };
     } finally {
@@ -309,6 +371,65 @@ export const listNotes = route("GET /api/notes", { handler: () => [SECRET] });
     });
   }
 
+  // every way around that a review found, beside no route the reader knows: the
+  // reader stops it, and where the reader is not asked the bundler does
+  const WAYS: [string, Record<string, string>][] = [
+    ["route handed on by lib/", { "lib/route.ts": `export { route } from "borgo-framework/server";`, "api/n.ts": `import { route } from "../lib/route"; import { SECRET } from "../lib/db"; export const n = route("GET /api/n", { handler: () => SECRET });` }],
+    ["route handed on by lib/, all of it", { "lib/route.ts": `export * from "borgo-framework/server";`, "api/n.ts": `import { route } from "../lib/route"; import { SECRET } from "../lib/db"; export const n = route("GET /api/n", { handler: () => SECRET });` }],
+    ["route handed on by lib/, in two steps", { "lib/route.ts": `import { route } from "borgo-framework/server"; export { route };`, "api/n.ts": `import { route } from "../lib/route"; import { SECRET } from "../lib/db"; export const n = route("GET /api/n", { handler: () => SECRET });` }],
+    ["import()", { "api/n.ts": `import { SECRET } from "../lib/db"; const { route } = await import("borgo-framework/server"); export const n = route("GET /api/n", { handler: () => SECRET });` }],
+    ["require()", { "api/n.ts": `import { SECRET } from "../lib/db"; const { route } = require("borgo-framework/server"); export const n = route("GET /api/n", { handler: () => SECRET });` }],
+    ["import *", { "api/n.ts": `import { SECRET } from "../lib/db"; import * as s from "borgo-framework/server"; export const n = s.route("GET /api/n", { handler: () => SECRET });` }],
+    ["import * below api/", { "api/in/n.ts": `import { SECRET } from "../../lib/db"; import * as s from "borgo-framework/server"; export const n = s.route("GET /api/n", { handler: () => SECRET });`, "api/n.ts": `export * from "./in/n";` }],
+    ["another name", { "api/n.ts": `import { SECRET } from "../lib/db"; import { route as r } from "borgo-framework/server"; export const n = r("GET /api/n", { handler: () => SECRET });` }],
+    ["an escaped name", { "api/n.ts": `import { SECRET } from "../lib/db"; import * as s from "borgo-framework\\u002fserver"; export const n = s.route("GET /api/n", { handler: () => SECRET });` }],
+    ["a name escaped otherwise", { "api/n.ts": `import { SECRET } from "../lib/db"; import * as s from "\\x62orgo\\-framework/\\u{0073}erver"; export const n = s.route("GET /api/n", { handler: () => SECRET });` }],
+    ["a script that is no .ts", { "api/n.tsx": `import { SECRET } from "../lib/db"; import { route } from "borgo-framework/server"; export const n = route("GET /api/n", { handler: () => SECRET });` }],
+  ];
+  for (const [how, files] of WAYS) {
+    const page = { "page.tsx": `import { n } from "@/api/${"api/n.tsx" in files ? "n.tsx" : "n.ts"}"; globalThis.run = n;` };
+    test(`${how}: refused by the reader`, async () => {
+      const dir = app({ "lib/db.ts": DB, ...files });
+      await expect(writeRoutes(dir)).rejects.toThrow(/^(api|lib)\/[^:]+:1: .*BORGO_E7017/);
+      rmSync(dir, { recursive: true, force: true });
+    });
+    for (const minify of [false, true]) {
+      test(`${how}: refused by the bundler${minify ? ", minified" : ""}`, async () => {
+        const { text, ok, said } = await bundle({ ...BORGO, "api/notes.ts": "", ...files, ...page }, { read: false, minify });
+        expect([ok, text]).toEqual([false, ""]);
+        expect(said).toContain("BORGO_E4159");
+      });
+      // a copy of borgo's module under another name is not the file the plugin
+      // knows: what comes out is searched all the same
+      test(`${how}: found in what comes out${minify ? ", minified" : ""}`, async () => {
+        const { ok, said } = await bundle({ ...BORGO, "api/notes.ts": "", ...files, ...page, ...COPY }, { read: false, minify, copy: true });
+        expect([ok, said.includes("BORGO_E4159"), said.includes("would hold a route of api/ as the server runs it")]).toEqual([false, true, true]);
+      });
+    }
+  }
+
+  test("a word of the module that is no way to take it is nobody's business", async () => {
+    const dir = app({
+      "api/notes.ts": NOTES,
+      "lib/db.ts": DB,
+      "lib/guard.ts": `import { refuse } from "borgo-framework/server"; import type { Json } from "borgo-framework/server"; export type { Shape } from "borgo-framework/server"; export const no = (x: Json<1>) => refuse(404, String(x));`,
+      "pages/docs.tsx": `// import * as s from "borgo-framework/server"
+export default () => <code>{"import { route } from 'borgo-framework/server'"}</code>; console.log("borgo-framework/server");`,
+    });
+    await writeRoutes(dir);
+    expect(JSON.parse(readFileSync(join(dir, ".borgo/ts-routes.json"), "utf8")).routes).toHaveLength(2);
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  test("api/ as a link to a folder of another name", async () => {
+    const files = { "backend/notes.ts": NOTES, "backend/keys.ts": `export const K = "key-of-the-server";`, "lib/db.ts": DB, ...BORGO };
+    for (const [page, stops] of [[`import { listNotes } from "@/api/notes.ts"; globalThis.run = listNotes;`, false], [`import { K } from "@/api/keys.ts"; console.log(K);`, true]] as const) for (const at of ["@/api/", "./api/"]) {
+      const { text, ok, said } = await bundle({ ...files, "page.tsx": page.replace("@/api/", at) }, { link: true });
+      expect([ok, /key-of|secret-of/.test(text), said.includes("BORGO_E4159")]).toEqual([!stops, false, stops]);
+      if (!stops) expect(text).toContain("GET /api/notes");
+    }
+  });
+
   test("the stub makes the call api() would", async () => {
     const { code: text } = await bundle({ ...BORGO, "page.tsx": `import { createNote, listNotes } from "@/api/notes.ts"; globalThis.run = [createNote, listNotes];` });
     const sent: unknown[] = [];
@@ -319,20 +440,17 @@ export const listNotes = route("GET /api/notes", { handler: () => [SECRET] });
     expect(sent).toEqual([["POST /api/notes/{id}", { params: { id: 7 }, body: { title: "a" } }], ["GET /api/notes", { timeout: 5 }]]);
   });
 
-  test("an app without routes gets no plugin, no file and no refusal", async () => {
+  test("an app without routes gets no file, and no refusal but of the module", async () => {
     const dir = app({ "api/tasks.go": "package api\n", "api/shared.ts": `export const PAGE = 20;` });
     try {
       await writeRoutes(dir);
-      expect(serverRoutes(dir)).toEqual([]);
       expect(() => readFileSync(join(dir, ".borgo", "ts-routes.json"))).toThrow();
       // and one that had them has nothing left of them
       writeFileSync(join(dir, "api", "notes.ts"), NOTES);
       await writeRoutes(dir);
-      expect(serverRoutes(dir)).toHaveLength(1);
       expect(readFileSync(join(dir, ".borgo", "ts-routes.gen.ts"), "utf8")).toContain(`import * as file0 from "../api/notes";`);
       rmSync(join(dir, "api", "notes.ts"));
       await writeRoutes(dir);
-      expect(serverRoutes(dir)).toEqual([]);
       expect(() => readFileSync(join(dir, ".borgo", "ts-routes.gen.ts"))).toThrow();
     } finally {
       rmSync(dir, { recursive: true, force: true });
