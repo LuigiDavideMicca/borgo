@@ -229,8 +229,12 @@ test("another key, or another component, starts anew with all that is in it; a c
     out.row = [(await say(rows("axbc"))).said.join(), here().textContent];
     // (an island that comes while the server children it stands in are hidden)
     const told = []; self.__bi = (el) => { if (!el) told.push([...document.querySelectorAll("[data-borgo-island]")].map((one) => one.title).join()); };
-    const isle = (title) => ["c", ${TOGGLE}, null, { open: true }, [[1, ["children"], 0, ["h", "i", { "data-borgo-island": "A", title }]]]];
-    await say(isle("one")); await click(0); await say(isle("two")); told.length = 0; await click(0); out.island = told;
+    const isle = (name, title) => ["c", ${TOGGLE}, null, { open: true }, [[1, ["children"], 0, ["h", "i", { "data-borgo-island": name, title }, title]]]];
+    await say(isle("A", "one")); await click(0); await say(isle("B", "two")); told.length = 0; await click(0); out.island = [...told];
+    // (one that is there stays, with what is in it, and its element says what the new answer says)
+    const marker = () => at("[data-borgo-island]"); const there = marker(); there.append(" its own");
+    await say(isle("B", "three")); out.stays = [marker() === there, there.title, there.textContent];
+    await say(isle("A", "three")); out.other = [marker() === there, marker().textContent];
     return out;`);
   expect(got).toEqual({
     "the same": ["", true, true, true, " 1"],
@@ -244,6 +248,8 @@ test("another key, or another component, starts anew with all that is in it; a c
     alive: "onehide 1",
     row: ["", "axbc"],
     island: ["two"],
+    stays: [true, "three", "two its own"],
+    other: [false, "three"],
   });
 });
 

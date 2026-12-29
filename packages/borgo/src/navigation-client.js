@@ -657,7 +657,6 @@ function change(p, n, heap) {
     old.forEach(goes);
   } else if (kind === "f") kids(p.o, r, n, 1, heap);
   else if (kind === "h" || kind === "r") {
-    if (ISLAND in y) return;
     const { el } = p.e;
     const old = was[2];
     ours(n);
@@ -665,6 +664,8 @@ function change(p, n, heap) {
       const v = y[as] ?? null;
       if (v !== (old[as] ?? null)) todo.push(() => say(el, as, v, SPACES[x] || r.ns, 1));
     }
+    // (what is in an island is its own)
+    if (ISLAND in y) return;
     // (what the visitor chose stays, as what they typed does: a browser goes to another default by itself)
     if (x === "select") {
       const { value, options } = el;
@@ -1056,7 +1057,7 @@ export async function navigate(given, source, tab) {
       await (tab.around ? tab.around(head, put) : put());
     } else if (globalThis.__BORGO_ADAPTERS__ && kind === "i") {
       const all = line[4];
-      if (line.length !== 5 || !isText(x) || !FILE.test(x) || !isArray(y) || !y.every((name) => isText(name) && FILE.test(name)) || !isObject(all)) refuse("frame");
+      if (line.length !== 5 || !isText(x) || !FILE.test(x) || !isArray(y) || !y.every((name) => isText(name) && FILE.test(name)) || !isObject(all) || !Object.values(all).every((row) => isArray(row) && row.length === 3 && isText(row[0]) && isText(row[1]) && isObject(row[2]))) refuse("frame");
       mine.rows = Object.assign(mine.rows || { __proto__: null }, all);
       try {
         // (loaded by an answer, it looks for no table in the document it finds: that one never asked for it)

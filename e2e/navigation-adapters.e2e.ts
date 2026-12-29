@@ -379,8 +379,9 @@ test("a page whose islands are all of other frameworks ships no React: come to b
 test("a loader that does not come has the document loaded", async ({ page }) => {
   const tab = new Tab(page);
   // the file is not there; it is named as no file of the build is; the line has something else in it
+  const row = (of: (one: unknown[]) => unknown) => (text: string) => text.replace(/^\["i",.*$/m, (line) => { const all = JSON.parse(line); const [id] = Object.keys(all[4]); all[4][id!] = of(all[4][id!]); return JSON.stringify(all); });
   const name = /"islands-adapters-\w+\.js"/;
-  for (const [what, said, why] of [["gone", (text: string) => text.replace(name, '"islands-adapters-gone.js"'), "component"], ["elsewhere", (text: string) => text.replace(name, '"//evil.example/x.js"'), "frame"], ["above", (text: string) => text.replace(name, '"../up/avatar.js"'), "frame"], ["a sheet", (text: string) => text.replace('["island-', '["../island-'), "frame"], ["rows", (text: string) => text.replace(/^\["i",.*$/m, (line) => JSON.stringify(JSON.parse(line).with(4, 0))), "frame"]] as const) {
+  for (const [what, said, why] of [["gone", (text: string) => text.replace(name, '"islands-adapters-gone.js"'), "component"], ["elsewhere", (text: string) => text.replace(name, '"//evil.example/x.js"'), "frame"], ["above", (text: string) => text.replace(name, '"../up/avatar.js"'), "frame"], ["a sheet", (text: string) => text.replace('["island-', '["../island-'), "frame"], ["rows", (text: string) => text.replace(/^\["i",.*$/m, (line) => JSON.stringify(JSON.parse(line).with(4, 0))), "frame"], ["a number for a row", row(() => 5), "frame"], ["a row of nothing", row(() => []), "frame"], ["a row without props", row((one) => one.slice(0, 2)), "frame"], ["a row whose client is a list", row((one) => one.with(1, ["load"])), "frame"], ["a row whose props are a text", row((one) => one.with(2, "x")), "frame"]] as const) {
     tab.why = [];
     await tab.open("/plain");
     await page.route("**/two?*", async (route) => {

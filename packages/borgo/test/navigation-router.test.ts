@@ -22,8 +22,8 @@ test("the token it asks with is the one csrfCookieValue reads", async () => {
   }
 });
 
-// (docs/design/navigation-format.md, section 10. Decision 59: 4 B of it are that an island of a layout stays. Decision 53: 790 B of it are the forms of a page whose address changes. Decision 56: 330 are what a page is made of, that must not break the tab. Decision 47: 415 B of it are what puts a page on screen before all of it is laid out)
-const BUDGET = 14_483;
+// (docs/design/navigation-format.md, section 10. Decision 53: 790 B of it are the forms of a page whose address changes. Decision 56: 330 are what a page is made of, that must not break the tab. Decision 47: 415 B of it are what puts a page on screen before all of it is laid out)
+const BUDGET = 14_480;
 test(`the reader, the applier and the router are within ${BUDGET} B gzip`, async () => {
   const { navigationDefine } = await import("../src/navigation-build");
   const weighs = async (entries: boolean, overs = "false", adapters = false) => {
@@ -36,5 +36,5 @@ test(`the reader, the applier and the router are within ${BUDGET} B gzip`, async
   // (in an app that has a page shown over another, and in no other: decision 50. It has a file of its own beside)
   expect(await weighs(false, '"nav-over-abcdefgh.js"')).toBeLessThanOrEqual(BUDGET + 1000);
   // (in an app that has islands of other frameworks, and in no other: decision 58)
-  expect(await weighs(false, "false", true)).toBeLessThanOrEqual(BUDGET + 166);
+  expect(await weighs(false, "false", true)).toBeLessThanOrEqual(BUDGET + 201);
 });

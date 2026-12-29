@@ -351,7 +351,7 @@ Say it only of a form that names no record of the page: borgo changes the hidden
 
 **A file and a password are kept nowhere** at another address, with `data-borgo-keep` too, and a password not while it is shown in clear either. Two fields are the client component's that draws them: a password whose value it holds in its state (`value={password}`), and a file field outside any form.
 
-No handler of yours runs for it, neither `change` nor `reset`, nor `blur` when the field the keyboard is in goes away: one that sends or saves the form would do it by itself, half way between two records.
+No handler of yours runs for it, neither `change` nor `reset`, nor `blur` when the field the keyboard is in goes away: one that sends or saves the form would do it by itself, half way between two records. The one exception is a listener of yours on `window` itself, in the capture phase, added before the change: it still hears `reset`, `blur` and `focusout`, so nothing that sends or saves belongs there.
 
 What to know:
 
