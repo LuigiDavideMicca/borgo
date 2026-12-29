@@ -363,11 +363,11 @@ describe("a run of some groups says which", () => {
       expect(text.out).not.toMatch(/none of the mistakes this command knows(?! in the groups)/);
       expect(text.out).toContain("not run:");
       const json = JSON.parse((await run(root, [...argv, "--json"], root, fake(root))).out) as AuditReport & { groups: { ran: string[]; notRun: string[] } };
-      expect([...json.groups.ran, ...json.groups.notRun].sort()).toEqual(["config", "csp", "deps", "images", "secrets", "versions"]);
+      expect([...json.groups.ran, ...json.groups.notRun].sort()).toEqual(["code", "config", "csp", "deps", "images", "secrets", "versions"]);
       expect(json.groups.notRun.length).toBeGreaterThan(0);
     }
     const csp = JSON.parse((await run(root, ["--only", "csp", "--json"], root, fake(root))).out) as AuditReport & { groups: { ran: string[]; notRun: string[] } };
-    expect(csp.groups).toEqual({ ran: ["csp"], notRun: ["config", "secrets", "images", "versions", "deps"] });
+    expect(csp.groups).toEqual({ ran: ["csp"], notRun: ["config", "secrets", "images", "versions", "code", "deps"] });
   });
 
   test("a full run keeps its sentence, with deps named as not run unless --deps", async () => {
@@ -378,7 +378,7 @@ describe("a run of some groups says which", () => {
     // the dependencies, and here the client bundle that was not built
     expect(text.out).toContain("no open finding: 0 accepted, 2 not checked");
     const json = JSON.parse((await run(root, ["--json"], root, fake(root))).out) as AuditReport & { groups: { ran: string[]; notRun: string[] } };
-    expect(json.groups).toEqual({ ran: ["config", "secrets", "csp", "images", "versions"], notRun: ["deps"] });
+    expect(json.groups).toEqual({ ran: ["config", "secrets", "csp", "images", "versions", "code"], notRun: ["deps"] });
   });
 
   test("no group at all is a usage error", async () => {

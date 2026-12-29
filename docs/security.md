@@ -557,7 +557,7 @@ New in 2.0, [provisional](api-stability.md). `bunx borgo audit`, run in the app,
 ```bash
 bunx borgo audit                    # the findings, the worst first; exit 1 on a high one, 2 when it cannot run
 bunx borgo audit --fail-on medium   # where the exit code's line is: high (default), medium or low
-bunx borgo audit --only csp,secrets # or --skip: the groups are config, secrets, csp, images, versions, deps
+bunx borgo audit --only csp,secrets # or --skip: the groups are config, secrets, csp, images, versions, code, deps
 bunx borgo audit --deps             # in your own project: also asks bun audit and govulncheck, which ask the network
 bunx borgo audit ../their-app       # a folder you do not trust, from outside it: read as text, nothing started
 bunx borgo audit --env /etc/app/production.env   # an environment file kept outside the tree
@@ -670,6 +670,7 @@ There are two modes and nothing between them. Which one a run is in is decided o
 | `versions/borgo-halves-differ` | medium | package.json and go.mod name two different releases of borgo |
 | `versions/go-directive` | low | the go line of go.mod is below borgo's floor |
 | `versions/image-unpinned` | low | the Dockerfile builds from an image with no tag, with latest, or with a tag only a build argument says |
+| `code/fill-unguarded` | medium | a middleware in Go lets the call of a kept component (borgo.IsFill) past the check it makes of everybody else |
 | `deps/npm` | as the tool says | a known vulnerability of an npm dependency, as bun audit reports it (--deps) |
 | `deps/go` | as the tool says | a known vulnerability of a Go module, as govulncheck reports it (--deps) |
 
@@ -677,6 +678,7 @@ Four severities: **high** is exposed now or will be at the next deploy, **medium
 
 A few of the rules, where the line is not obvious:
 
+- **`borgo.IsFill` and a check.** The api call of a [kept component](api-reference.md#borgo-frameworkkeep) comes with no session, and its answer is shown to everybody. `if !borgo.IsFill(r) { … 401 … }`, or `if borgo.IsFill(r) { next.ServeHTTP(w, r); return }` above the check, answers a protected route to nobody and has that kept. The rule reads the text of the app's `.go` files for these two shapes; it does not see a check inside another function, unless that is given `w` and its name says it (`requireSession(w, r)`), nor one in a `switch`. Under *not checked* it says so whenever the app uses `IsFill`.
 - **`SESSION_SECRET` absent is not a finding.** No file can show it - the key belongs on the host - and an app that uses sessions [refuses to start without it](#cookies-and-sessions). What is found is a key *written in a file* that is short or a placeholder.
 - **The policy audited is the one the app would send.** A value of `BORGO_CSP` in a file is read with the function the server reads it with: a switch word is the switch, a bare word the server refuses at start is said under *not checked*, anything else is the policy. With no file setting it, the policy is [borgo's own](#content-security-policy), and that one is audited too; its `style-src 'unsafe-inline'` and `img-src data: blob:` are explained above and are not findings. `'unsafe-inline'` in `script-src` beside a `{nonce}` or a hash is not one either: browsers ignore it there. [A page's own sources](#a-pages-own-sources) are read from the text of its `csp` export, never run: the origins written out there are listed (`csp/page-origins`), one fetched in clear text is a finding, and an export that is code with no source written in it is named under *not checked* - the build is what refuses `'unsafe-*'` and a bare wildcard there.
 - **A value given by reference** - `${NAME}`, `$NAME`, `${NAME:-default}` - is resolved from the same files where they set the name, and a default is read as the value a host that sets nothing runs on. Only a reference no file resolves is passed over, and each is listed under *not checked* with the variable it waits for. A `$` in single quotes, or one that names nothing, is a character.
