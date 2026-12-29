@@ -131,7 +131,7 @@ for (const place of PLACES)
 test("what is typed before a late part of the form comes stays, on the first visit and at another record", async ({ tab }) => {
   await tab.comes();
   for (const id of ["1", "2"]) {
-    await tab.goes(`/forms/page?id=${id}`);
+    await tab.goes(`/forms/slow?id=${id}`);
     await expect(tab.page.locator("[data-id]")).toHaveText(id);
     await tab.page.locator('[data-form="late"] [name=note]').fill("early " + id);
     expect(await tab.page.locator("[data-late]").count()).toBe(0);
@@ -167,11 +167,11 @@ test("a part that waits with a form without an action in it shows that it waits:
 });
 
 test("a late form that goes on showing one record is of the next when that comes, whatever was read in between", async ({ tab }) => {
-  await tab.comes("/forms/whole?id=1");
+  await tab.comes("/forms/slowly?id=1");
   await tab.is("1");
   await tab.fill();
   // (the part of 2 is given up for a reading of the same address, which brings it)
-  await tab.goes("/forms/whole?id=2");
+  await tab.goes("/forms/slowly?id=2");
   await expect(tab.page.locator("[data-id]")).toHaveText("1");
   await tab.page.evaluate(() => document.querySelector<HTMLElement>("[data-go]")!.click());
   await tab.is("2");

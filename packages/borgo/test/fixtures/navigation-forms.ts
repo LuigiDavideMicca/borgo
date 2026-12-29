@@ -75,17 +75,17 @@ import { Go } from "${up}components/Counter";
 `;
 const loader = 'export const loader = ({ request }: any) => ({ id: new URL(request.url).searchParams.get("id") ?? "0" });\n';
 const after = "const after = (ms: number) => new Promise((done) => setTimeout(done, ms));\n";
-const late = `${after}async function Late({ id }: { id: string }) {
-  await after(250);
+const late = `${after}async function Late({ id, ms = 250 }: { id: string; ms?: number }) {
+  await after(ms);
   return <p><input type="hidden" name="id" data-late="" value={id} /></p>;
 }
-async function Whole({ id }: { id: string }) {
-  await after(150);
+async function Whole({ id, ms = 150 }: { id: string; ms?: number }) {
+  await after(ms);
   return <section>${all.replace(forms.bare!, "")}</section>;
 }
 // (a part with a form that sends to the address in it, made by React)
 async function Bare({ id }: { id: string }) {
-  await after(400);
+  await after(1500);
   return <Card><b data-id="">{id}</b>${forms.bare}${forms.same}</Card>;
 }
 const Plain = ({ id }: { id: string }) => (
@@ -110,6 +110,9 @@ export const navigationForms: Record<string, string> = {
   "pages/forms/spread.tsx": page("spread", `<Spread>${all}</Spread>`),
   "pages/forms/twice.tsx": page("twice", `<Twice>${all}</Twice>`),
   "pages/forms/whole.tsx": page("whole", "<Suspense fallback={<i>waits</i>}><Whole id={id} /></Suspense>"),
+  // (long enough to do something meanwhile, however slow the machine)
+  "pages/forms/slow.tsx": page("slow", `<b data-id="">{id}</b>${forms.late!.replace("<Late ", "<Late ms={2000} ")}`),
+  "pages/forms/slowly.tsx": page("slowly", "<Suspense fallback={<i>waits</i>}><Whole ms={2000} id={id} /></Suspense>"),
   "pages/forms/bare.tsx": page("bare", "<Suspense fallback={<i>waits</i>}><Bare id={id} /></Suspense>"),
   "pages/forms/layout/_layout.tsx": `${head("../../../")}export default ({ children, id }: any) => <div>${all}{children}</div>;\n`,
   "pages/forms/layout/index.tsx": page("layout", "").replaceAll('"../../', '"../../../'),
