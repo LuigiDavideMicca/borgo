@@ -36,9 +36,10 @@ export const rawStore = <T>(store: AsyncLocalStorage<T>): T | undefined => own.c
 // `follow`: what is asked of such a page from here on is to be told apart
 // `aside`: runs what is no part of what is being drawn, until it returns
 // `began`: told of each part another than borgo's renderer begins, where it does
+// `sees`: another React, or another copy of it, whose pages are nobody's from here on
 // `queued`: whether what draws here may have been begun by anybody's turn, and not by its own starter's
-type DrawnByReact = { home: (() => Home | null | undefined) | null; broken: string | null; follow: (() => void) | null; aside: Home; began: (() => void) | null; queued: () => boolean };
-export const drawnByReact: DrawnByReact = { home: null, broken: null, follow: null, aside: (run) => run(), began: null, queued: () => true };
+type DrawnByReact = { home: (() => Home | null | undefined) | null; broken: string | null; follow: (() => void) | null; aside: Home; began: (() => void) | null; sees: ((internals: object) => void) | null; queued: () => boolean };
+export const drawnByReact: DrawnByReact = { home: null, broken: null, follow: null, aside: (run) => run(), began: null, sees: null, queued: () => true };
 /** Whether something draws that nobody can say the page of. */
 export const nobodys = (): boolean => drawnByReact.broken === null && drawnByReact.home?.() === null;
 

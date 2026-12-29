@@ -19,6 +19,11 @@
 // Their tree is never looked at: `page` still says there what the last page
 // react-dom drew has left in it, whoever's that was.
 //
+// One is followed in a process, the first that asks to be: a React is known
+// by its internals, which its namespace and its CommonJS exports share. What
+// another React draws, or another build of react-dom/server, is nobody's, and
+// whoever hands it here is told so.
+//
 // None of that is promised by React, so it is tried once before it is relied
 // on. Where it does not hold nothing is answered, an app that has questions
 // does not start, and server pages of one that has them later are refused.
@@ -49,8 +54,8 @@ export type ReactContexts = {
 
 const PATIENCE = 5_000;
 
-// one for each React there is: what it says of a part is said of every page
-const made = new WeakMap<object, ReactContexts>();
+// one for each React there is and each build of react-dom/server it is drawn with
+const made = new WeakMap<object, Map<unknown, ReactContexts>>();
 
 const INTERNALS = "__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE";
 // react as the process has loaded it, each copy of it there is by now
@@ -58,15 +63,21 @@ const loaded = (): Internals[] =>
   Object.entries(createRequire(import.meta.url).cache).flatMap(([file, module]) => (/[\\/]react[\\/]cjs[\\/]react\.\w+\.js$/.test(file) && module?.exports?.[INTERNALS]) || []);
 
 export function reactContexts(React: typeof import("react"), server: Server, log: (line: string) => void = console.error): ReactContexts {
-  const known = made.get(React);
-  if (known) return known;
+  const internals = (React as unknown as Record<string, Internals>)[INTERNALS]!;
   const render = server.renderToReadableStream as Render;
+  // (one without them is not followed, whoever hands it)
+  const react: object = internals && typeof internals === "object" ? internals : React;
+  const builds = made.get(react) ?? new Map<unknown, ReactContexts>();
+  made.set(react, builds);
+  const known = builds.get(render);
+  if (known) return known;
   let on = false;
+  // why this one is not followed, where another is
+  let second: string | null = null;
   let asked = false;
   let trying: Promise<void> | null = null;
   const page = React.createContext<Home | null>(null) as import("react").Context<Home | null> & { _currentValue: Home | null };
   const drawn = new AsyncLocalStorage<Part>();
-  const internals = (React as unknown as Record<string, Internals>)[INTERNALS]!;
   // the two dispatchers that are known, as what they draw finds them:
   // renderToReadableStream's, and renderToString's, which never waits
   let streams: unknown;
@@ -95,7 +106,9 @@ export function reactContexts(React: typeof import("react"), server: Server, log
   };
 
   const Learns = () => ((strings = internals.A), null);
+  const installed = new WeakSet<object>();
   const install = (internals: Internals) => {
+    if (installed.has(internals)) return;
     let now = internals.A;
     const held = Object.getOwnPropertyDescriptor(internals, "A");
     Object.defineProperty(internals, "A", {
@@ -122,6 +135,7 @@ export function reactContexts(React: typeof import("react"), server: Server, log
         }
       },
     });
+    installed.add(internals);
   };
   const aside: Home = (run) => {
     const was = part;
@@ -162,9 +176,22 @@ export function reactContexts(React: typeof import("react"), server: Server, log
     log(`borgo: ${drawnByReact.broken}`);
   };
 
+  // another is followed: what this one draws is nobody's there too, and is not left to the context it runs in
+  const refuse = () => {
+    if (second) return;
+    second = `pages are drawn by two Reacts, or two builds of react-dom/server, in this process, and borgo follows the first alone: nothing may ask who its visitor is on a page of the other (React ${React.version}). Install one react for all - borgo doctor names what brings its own [BORGO_E4213]`;
+    log(`borgo: ${second}`);
+    try {
+      drawnByReact.sees?.(internals);
+    } catch {
+      broke();
+    }
+  };
+
   const follow = (asks = false) => {
     asked ||= asks;
     if (on || drawnByReact.broken) return;
+    if (drawnByReact.home) return refuse();
     try {
       (server.renderToString as (element: unknown) => string)(React.createElement(Learns));
       install(internals);
@@ -174,7 +201,7 @@ export function reactContexts(React: typeof import("react"), server: Server, log
       return broke();
     }
     on = true;
-    Object.assign(drawnByReact, { home: homeHere, aside, queued: () => (part ?? rawStore(drawn))?.queued !== false });
+    Object.assign(drawnByReact, { home: homeHere, aside, sees: install, queued: () => (part ?? rawStore(drawn))?.queued !== false });
     let patience: ReturnType<typeof setTimeout>;
     const late = new Promise<boolean>((resolve) => (patience = setTimeout(() => resolve(false), PATIENCE)));
     trying = Promise.race([holds().catch(() => false), late]).then((yes) => {
@@ -183,20 +210,23 @@ export function reactContexts(React: typeof import("react"), server: Server, log
       if (!yes) broke();
     });
   };
-  drawnByReact.follow = () => follow();
+  // (cache() asks the one that was there first)
+  drawnByReact.follow ??= () => follow();
 
   const contexts: ReactContexts = {
     follow,
-    ready: async () => (await trying, drawnByReact.broken),
+    ready: async () => (await trying, drawnByReact.broken ?? second),
     render(element, init) {
       const go = () => {
-        if (drawnByReact.broken && asked && init?.noClient) throw new Error(drawnByReact.broken);
+        if (!on && !drawnByReact.broken && drawnByReact.home) refuse();
+        const why = drawnByReact.broken ?? second;
+        if (why && asked && init?.noClient) throw new Error(why);
         return on ? followed(element, init) : render(element, init);
       };
       // (in the context of whoever asked for the page: a promise of the platform keeps it)
       return trying ? trying.then(go) : new Promise((resolve) => resolve(go()));
     },
   };
-  made.set(React, contexts);
+  builds.set(render, contexts);
   return contexts;
 }

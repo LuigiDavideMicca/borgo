@@ -23,7 +23,7 @@ const ALLOWED: Record<string, [line: string, why: string][]> = {
     ["turn = { of: internals, before: was, under: turn, was: part, outside: rawStore(drawn) };", "put back when what draws is done"],
     ["const whose = new AsyncLocalStorage<string>();", "the self-check's own"],
     ["return home === undefined ? \"nothing\" : home === null ? \"nobody\" : home(() => rawStore(whose));", "the self-check's own"],
-    ["Object.assign(drawnByReact, { home: homeHere, aside, queued: () => (part ?? rawStore(drawn))?.queued !== false });", "by what kind of renderer: no request's"],
+    ["Object.assign(drawnByReact, { home: homeHere, aside, sees: install, queued: () => (part ?? rawStore(drawn))?.queued !== false });", "by what kind of renderer: no request's"],
   ],
   "keep-watch.ts": [
     ["export const fillAmbient = (): Watching | undefined => filling.ambient();", "to compare"],
