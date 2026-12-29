@@ -459,7 +459,8 @@ test("islands, by the entry a build writes: each works where it stands, in a chi
   const got = await run<unknown[]>(page, `
     self.log = []; const seen = [];
     const island = (label) => ["h", "div", { "data-borgo-island": "Clock", "data-borgo-props": JSON.stringify({ label }) }, ["h", "button", { id: label }, label + " 0"]];
-    const press = async (id) => { document.getElementById(id).click(); await settle(here); };
+    // (the first answer waits for the islands' file, and a browser takes its time over it)
+    const press = async (id) => { for (let i = 0; i < 400 && !document.getElementById(id); i++) await new Promise((r) => setTimeout(r, 5)); document.getElementById(id).click(); await settle(here); };
     const a = byLine({ islands: "i.js", files: { ...files, "i.js": "/file/islands.js" } });
     await a.feed(first());
     await a.feed(["n", T, ["f", island("a"), ["c", ${TOGGLE}, null, {}, [[1, ["children"], 0, island("b")]]], ["w", 1, "wait"]]]);
