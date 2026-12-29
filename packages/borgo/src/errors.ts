@@ -18,6 +18,8 @@ export const ERRORS: Record<string, ErrorEntry> = {
   BORGO_E1003: { where: "build", meaning: "The app has both style.scss and a style.css that imports Tailwind." },
   BORGO_E1004: { where: "build", meaning: "style.css is the app's only stylesheet and its first import is not Tailwind's." },
   BORGO_E1005: { where: "cli", meaning: "A command was given --tailwind, which decides nothing since 2.0." },
+  BORGO_E1006: { where: "codegen", meaning: "A Go file of the app, or a package it uses, imports another major of borgo." },
+  BORGO_E1007: { where: "boot", meaning: "The binary was built with two majors of borgo." },
   // 2xxx: a boot refused, for the environment or for what the app's Go asks of it
   BORGO_E2001: { where: "boot", meaning: "The app uses sessions and SESSION_SECRET is not set." },
   BORGO_E2002: { where: "boot", meaning: "A variable env.ts declares is missing or not valid." },

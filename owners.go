@@ -631,8 +631,43 @@ func releaseBootLatch() {
 	crons.mu.Unlock()
 }
 
+// anotherBorgo is whether a module's path is borgo's at another major: 1.x's,
+// which ends in none, or that of a major after this one
+func anotherBorgo(module string) bool {
+	if module == borgoImport {
+		return false
+	}
+	major, ok := strings.CutPrefix(module, borgoRepo+"/v")
+	return module == borgoRepo || ok && major != "" && strings.Trim(major, "0123456789") == ""
+}
+
+// buildDeps is the modules the binary was built with. A variable, for the tests.
+var buildDeps = func() []*debug.Module {
+	info, ok := debug.ReadBuildInfo()
+	if !ok {
+		return nil
+	}
+	return info.Deps
+}
+
+// refuseAnotherBorgo: two majors of a module are two modules to Go, which
+// links both without a word. Each has registries of its own, and only this
+// one's are served: what a package made for the other registers - routes,
+// jobs, a migration - is nowhere, and nothing else would say so
+func refuseAnotherBorgo() error {
+	for _, dep := range buildDeps() {
+		if anotherBorgo(dep.Path) {
+			return fmt.Errorf("borgo: this binary holds two borgos, %s %s beside %s: a package of the app is made for the other one, and nothing it registers there is served - its routes, its jobs, its migrations. Install a version of it made for this borgo, or remove it; `go mod why -m %s` names it, and `borgo upgrade --write` moves the app's own files [BORGO_E1007]", dep.Path, dep.Version, borgoImport, dep.Path)
+		}
+	}
+	return nil
+}
+
 // checkPackagesAtBoot is every refusal of a boot that is about packages
 func checkPackagesAtBoot() error {
+	if err := refuseAnotherBorgo(); err != nil {
+		return err
+	}
 	if err := checkRegistrations(appModule()); err != nil {
 		return err
 	}

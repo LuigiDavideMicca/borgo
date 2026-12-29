@@ -26,6 +26,14 @@ The app has both `style.scss` and a `style.css` that imports Tailwind. In 1.x `-
 
 A command was given `--tailwind`. It is accepted so that the scripts of 1.x run, and does nothing: a `style.css` whose first import is `@import "tailwindcss";` is compiled by Tailwind on every command. A notice, not a failure. Remove the flag from the scripts; `bunx borgo upgrade --write` does. [Upgrading](upgrading.md#tightened-defaults-and-conventions).
 
+## BORGO_E1006
+
+A Go file of the app, or a package it uses, imports another major of borgo: `github.com/LuigiDavideMicca/borgo`, the path of 1.x, where 2.0 is `github.com/LuigiDavideMicca/borgo/v2`. Raised by the code generation of `borgo build` and `borgo dev`. To Go the two are two modules: it builds both into one binary and says nothing, and what a package registers with the other one - routes, jobs, migrations - is served by nobody. A file of the app is named by file and line, and `bunx borgo upgrade --write` moves it. A package is named with its version: install one made for borgo 2, or remove it; one of your own, in a module beside the app, is moved by the same command in its folder. [Upgrading](upgrading.md#the-go-path-ends-in-v2).
+
+## BORGO_E1007
+
+The binary was built with two majors of borgo, and the boot refuses. The same as [BORGO_E1006](#borgo_e1006), found in what Go wrote into the binary, for a build that did not go through borgogen. `go mod why -m github.com/LuigiDavideMicca/borgo` names what brings the other one in. [Upgrading](upgrading.md#the-go-path-ends-in-v2).
+
 ## BORGO_E2001
 
 The app uses sessions and `SESSION_SECRET` is not set, so the production boot refuses rather than answer the first sign-in with a `500`. Set it to 32 random bytes or more in the environment of the deployment: `openssl rand -base64 48`. [Auth and sessions](auth-and-sessions.md).

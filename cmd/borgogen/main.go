@@ -124,6 +124,7 @@ func run(root string) (err error) {
 	}
 	// before the load: what it refuses is a package that no longer compiles
 	refuseRemoved(root)
+	refuseTwoBorgos(root)
 
 	// no NeedDeps: dependency types come from export data instead of a full
 	// source re-typecheck of the import graph, which dominates wall time
