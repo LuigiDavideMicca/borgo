@@ -181,11 +181,9 @@ func TestTagsNobodyEnforcesAreRefused(t *testing.T) {
 			"api/a.go":    strings.Replace(handler("forms.Reader{}.Read(r)"), "\"net/http\"\n", "\"net/http\"\n\n\t\"APP/forms\"", 1),
 			"forms/of.go": "package forms\n\nimport (\n\t\"net/http\"\n\n\t\"github.com/LuigiDavideMicca/borgo/v2\"\n)\n\ntype Reader struct{}\n\ntype Mine struct {\n\tA string `check:\"required\"`\n}\n\nfunc (Reader) Read(r *http.Request) { borgo.Bind[Mine](r) }\n",
 		}, []string{"of.go:15:45", "forms.Mine has check tags"}},
-		{"through a generic helper", map[string]string{"api/a.go": handler("read[Form](r)") + "\nfunc read[T any](r *http.Request) (T, error) { return inner[int, T](r) }\n\nfunc inner[A, T any](r *http.Request) (T, error) { return borgo.Bind[T](r) }\n"}, []string{"a.go:20:2", "through api.inner, through borgo.Bind does not"}},
-		{"through a generic helper of another package", map[string]string{
-			"api/a.go":    strings.Replace(handler("forms.Read[Form](r)"), "\"net/http\"\n", "\"net/http\"\n\n\t\"APP/forms\"", 1),
-			"forms/of.go": "package forms\n\nimport (\n\t\"net/http\"\n\n\t\"github.com/LuigiDavideMicca/borgo/v2\"\n)\n\nfunc Read[T any](r *http.Request) (T, error) { return borgo.Bind[T](r) }\n",
-		}, []string{"a.go:21:8", "forms.Read, through borgo.Bind does not"}},
+		{"a generic form with tags of its own", map[string]string{"api/a.go": handler("read[int](r)") + "\ntype Of[T any] struct {\n\tName string `check:\"required\"`\n\tV T\n}\n\nfunc read[T any](r *http.Request) (Of[T], error) { return borgo.Bind[Of[T]](r) }\n"}, []string{"api.Of[T] has check tags"}},
+		{"a tag of an export's argument", map[string]string{"api/a.go": strings.Replace(bindApp, "check:\"required\"", "check:\"mail\"", 1) + "var _ http.Handler\n\n//borgo:export\nfunc Place(ctx context.Context, n int, f Form) error { return nil }\n"}, []string{"a.go:20:", `"mail" is not a rule`, "BORGO_E7015"}},
+		{"an export of a list of forms", map[string]string{"api/a.go": bindApp + "var _ http.Handler\n\n//borgo:export\nfunc Place(ctx context.Context, f []Form) error { return nil }\n"}, []string{"a.go:20:", "has to be that struct"}},
 		{"an unknown rule", map[string]string{"api/a.go": strings.Replace(handler("borgo.BindValid[Form](r)"), "check:\"required\"", "check:\"requird\"", 1)}, []string{"a.go:20:2", `api.Form.Name: check:"requird": "requird" is not a rule`, "BORGO_E7015"}},
 		{"a rule on another type", map[string]string{"api/a.go": strings.Replace(handler("borgo.BindValid[Form](r)"), "Name string", "Name bool", 1)}, []string{"a.go:20:2", "api.Form.Name", "required cannot tell"}},
 		{"a time", map[string]string{"api/a.go": strings.Replace(strings.Replace(handler("borgo.BindValid[Form](r)"), "Name string", "Name time.Time", 1), "\"net/http\"\n", "\"net/http\"\n\t\"time\"\n", 1)}, []string{"time.Time reads its own JSON"}},
@@ -234,19 +232,56 @@ func generic(w http.ResponseWriter, r *http.Request) { read[Form](r) }
 
 func read[T any](r *http.Request) (T, error) { return borgo.BindValid[T](r) }
 
+//borgo:route POST /api/helper
+func helper(w http.ResponseWriter, r *http.Request) { plain[Form](r) }
+
+func plain[T any](r *http.Request) (T, error) { return borgo.Bind[T](r) }
+
+type Page[T any] struct {
+	Items []T
+	One   T ` + "`check:\"required\"`" + `
+}
+
+type Bare[T any] struct{ V T }
+
+//borgo:route POST /api/inside
+func inside(w http.ResponseWriter, r *http.Request) { page[string](r) }
+
+func page[T any](r *http.Request) (Page[T], error) { return borgo.BindValid[Page[T]](r) }
+
+//borgo:route POST /api/ofbare
+func ofbare(w http.ResponseWriter, r *http.Request) { bare[Form](r) }
+
+func bare[T any](r *http.Request) (*Bare[T], error) { return borgo.BindValid[*Bare[T]](r) }
+
+type reader[T any] struct{}
+
+func (reader[T]) read(r *http.Request) (T, error) { return borgo.BindValid[T](r) }
+
+//borgo:route POST /api/receiver
+func receiver(w http.ResponseWriter, r *http.Request) {
+	other[int]()
+	forms.read(r)
+}
+
+func other[T any]() {}
+
+var forms reader[Form]
+
 //borgo:route POST /api/untagged
 func untagged(w http.ResponseWriter, r *http.Request) { read[Other](r) }
 `})
 	if err != nil {
 		t.Fatal(err)
 	}
-	for i, want := range []string{"more than one form", "through a type parameter"} {
+	const param = "through a type parameter"
+	for i, want := range []string{"more than one form", param, param, param, param, param} {
 		r := routeFileOf(t, root).Routes[i]
 		if r.Rules != nil || !strings.Contains(strings.Join(r.Notes, "\n"), want) {
 			t.Errorf("%s: rules %s, notes %q", r.Pattern, r.Rules, r.Notes)
 		}
 	}
-	if notes := routeFileOf(t, root).Routes[2].Notes; len(notes) > 0 {
+	if notes := routeFileOf(t, root).Routes[6].Notes; len(notes) > 0 {
 		t.Errorf("a form without tags has a note: %q", notes)
 	}
 	if _, err := os.Stat(filepath.Join(root, ".borgo", "rules.ts")); !os.IsNotExist(err) {

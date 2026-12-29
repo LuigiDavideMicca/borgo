@@ -7,7 +7,6 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/LuigiDavideMicca/borgo/v2/internal/check"
 	"golang.org/x/tools/go/packages"
 )
 
@@ -141,7 +140,7 @@ func (sw *statusWalker) frameworkRefusals(pkg *packages.Package, loader *helperL
 	if len(sw.validated) > 0 {
 		shape := fieldsShape
 		for _, form := range sw.validated {
-			if rules, err := check.Compile(goType{form}); rules != nil || err != nil {
+			if hasTags(form) {
 				shape = codesShape
 			}
 		}

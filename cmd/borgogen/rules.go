@@ -121,17 +121,33 @@ type routeForms struct {
 	rules check.Rules
 	// bound through a type parameter: which form that is, a call says
 	generic bool
-	// and a call of a generic function names a type with check tags
+	// what the calls the walk followed say of it: how many type arguments
+	// they name, and whether one of them has check tags
+	args   int
 	tagged bool
 }
 
-// called notes the type arguments of a call the walk follows
+// called notes the type arguments of a call the walk follows, its receiver's
+// among them
 func (f *routeForms) called(info *types.Info, call *ast.CallExpr) {
+	note := func(args *types.TypeList) {
+		for i := range args.Len() {
+			f.args++
+			f.tagged = f.tagged || hasTags(args.At(i))
+		}
+	}
 	ast.Inspect(call.Fun, func(n ast.Node) bool {
-		if id, ok := n.(*ast.Ident); ok {
-			for i := range info.Instances[id].TypeArgs.Len() {
-				if rules, err := check.Compile(goType{info.Instances[id].TypeArgs.At(i)}); rules != nil || err != nil {
-					f.tagged = true
+		switch n := n.(type) {
+		case *ast.Ident:
+			note(info.Instances[n].TypeArgs)
+		case *ast.SelectorExpr:
+			if s := info.Selections[n]; s != nil {
+				recv := s.Recv()
+				if p, ok := recv.Underlying().(*types.Pointer); ok {
+					recv = p.Elem()
+				}
+				if named, ok := types.Unalias(recv).(*types.Named); ok {
+					note(named.TypeArgs())
 				}
 			}
 		}
@@ -139,9 +155,42 @@ func (f *routeForms) called(info *types.Info, call *ast.CallExpr) {
 	})
 }
 
+func hasTags(t types.Type) bool {
+	rules, err := check.Compile(goType{t})
+	return rules != nil || err != nil
+}
+
+// holdsParam is whether a type parameter is anywhere in t: T, or Page[T], or
+// a struct declared in a generic function
+func holdsParam(t types.Type, seen map[types.Type]bool) bool {
+	t = types.Unalias(t)
+	if seen[t] {
+		return false
+	}
+	seen[t] = true
+	switch t := t.(type) {
+	case *types.TypeParam:
+		return true
+	case *types.Named:
+		return holdsParam(t.Underlying(), seen)
+	case *types.Map:
+		return holdsParam(t.Key(), seen) || holdsParam(t.Elem(), seen)
+	case interface{ Elem() types.Type }:
+		return holdsParam(t.Elem(), seen)
+	case *types.Struct:
+		for f := range t.Fields() {
+			if holdsParam(f.Type(), seen) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func (f *routeForms) add(form types.Type, name string, pos token.Position) {
-	if _, param := types.Unalias(form).(*types.TypeParam); param {
+	if holdsParam(form, map[types.Type]bool{}) {
 		f.generic = true
+		f.tagged = f.tagged || hasTags(form)
 		return
 	}
 	for _, have := range f.types {
@@ -161,8 +210,8 @@ func (f *routeForms) add(form types.Type, name string, pos token.Position) {
 // say which they are: a page is told nothing rather than the wrong thing
 func (f *routeForms) one() (check.Rules, string) {
 	switch {
-	case f.generic && f.tagged:
-		return nil, "the form is bound through a type parameter, so which one it is is not read here: its check tags are enforced, and rules() has none for this route"
+	case f.generic && (f.tagged || f.args == 0):
+		return nil, "the form is bound through a type parameter, so which one it is is not read here, and rules() has none for this route: if it has check tags, borgo.BindValid enforces them, and any other Bind answers 500"
 	case f.rules != nil && len(f.types) > 1:
 		return nil, "the handler binds more than one form, so which one a body is for is decided at run time: the check tags are enforced, and rules() has none for this route"
 	}
@@ -170,80 +219,26 @@ func (f *routeForms) one() (check.Rules, string) {
 }
 
 // refuseTaggedBinds ends the run at a Bind, BindMax or BindMultipart of a type
-// with check tags, which none of them enforces: anywhere in the packages that
-// were read, called or handed on as a value, and through a generic function
-// of theirs that binds its type parameter. What is in no package that was
-// read is refused by the binary, request by request (validate_tags.go)
+// with check tags, which none of them enforces, anywhere in the packages that
+// were read. It is the early word of what the binary says in any case: there
+// every one of them refuses such a type, whoever calls it (validate_tags.go)
 func refuseTaggedBinds(pkgs []*packages.Package) {
-	// the generic functions that hand a type parameter on to one of the three,
-	// and which: by name, since two loads have two objects for one function
-	binders := map[string]map[int]string{}
-	each := func(found func(pkg *packages.Package, id *ast.Ident, arg types.Type, reader string)) {
-		for _, pkg := range pkgs {
-			for id, inst := range pkg.TypesInfo.Instances {
-				fn, ok := pkg.TypesInfo.Uses[id].(*types.Func)
-				if !ok || fn.Pkg() == nil {
-					continue
-				}
-				into := binders[fn.Origin().FullName()]
-				if fn.Pkg().Path() == borgoPath && (fn.Name() == "Bind" || fn.Name() == "BindMax" || strings.HasPrefix(fn.Name(), "BindMultipart")) {
-					into = map[int]string{0: "borgo." + fn.Name()}
-				}
-				for i, reader := range into {
-					if i < inst.TypeArgs.Len() {
-						found(pkg, id, inst.TypeArgs.At(i), reader)
-					}
-				}
-			}
-		}
-	}
-	for again := true; again; {
-		again = false
-		each(func(pkg *packages.Package, id *ast.Ident, arg types.Type, reader string) {
-			param, ok := types.Unalias(arg).(*types.TypeParam)
-			if !ok {
-				return
-			}
-			fn := enclosing(pkg, id)
-			if fn == nil || fn.Signature().TypeParams().Len() <= param.Index() || fn.Signature().TypeParams().At(param.Index()) != param {
-				return // a method's: its receiver says the type, out of sight here
-			}
-			name := fn.FullName()
-			if binders[name][param.Index()] == "" {
-				if binders[name] == nil {
-					binders[name] = map[int]string{}
-				}
-				binders[name][param.Index()] = fn.Pkg().Name() + "." + fn.Name() + ", through " + reader
-				again = true
-			}
-		})
-	}
 	var refused []string
-	each(func(pkg *packages.Package, id *ast.Ident, arg types.Type, reader string) {
-		if rules, err := check.Compile(goType{arg}); rules != nil || err != nil {
-			refused = append(refused, fmt.Sprintf("%s: %s has check tags, and %s does not enforce them: a tag nobody checks is one somebody trusts; bind the form with borgo.BindValid, or take the tags away [BORGO_E7016]", pkg.Fset.Position(id.Pos()), goType{arg}, reader))
+	for _, pkg := range pkgs {
+		for id, inst := range pkg.TypesInfo.Instances {
+			fn, ok := pkg.TypesInfo.Uses[id].(*types.Func)
+			if !ok || fn.Pkg() == nil || fn.Pkg().Path() != borgoPath || fn.Name() != "Bind" && fn.Name() != "BindMax" && !strings.HasPrefix(fn.Name(), "BindMultipart") {
+				continue
+			}
+			if form := inst.TypeArgs.At(0); hasTags(form) {
+				refused = append(refused, fmt.Sprintf("%s: %s has check tags, and borgo.%s does not enforce them: a tag nobody checks is one somebody trusts; bind the form with borgo.BindValid, or take the tags away [BORGO_E7016]", pkg.Fset.Position(id.Pos()), goType{form}, fn.Name()))
+			}
 		}
-	})
+	}
 	if len(refused) > 0 {
 		sort.Strings(refused)
 		fail("%s", strings.Join(refused, "\n"))
 	}
-}
-
-// enclosing is the function whose declaration holds the identifier
-func enclosing(pkg *packages.Package, id *ast.Ident) *types.Func {
-	for _, file := range pkg.Syntax {
-		if id.Pos() < file.FileStart || id.Pos() >= file.FileEnd {
-			continue
-		}
-		for _, d := range file.Decls {
-			if fd, ok := d.(*ast.FuncDecl); ok && fd.Pos() <= id.Pos() && id.Pos() < fd.End() {
-				fn, _ := pkg.TypesInfo.Defs[fd.Name].(*types.Func)
-				return fn
-			}
-		}
-	}
-	return nil
 }
 
 // fieldNames is the TypeScript union of the names checkField takes: the
