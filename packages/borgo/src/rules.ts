@@ -106,26 +106,29 @@ function one(rule: Rule, v: unknown): RuleRefusal | null {
 }
 
 // most: how many fields are named before the rest is left unread
-function every(rules: Rules, values: unknown, at: string, errors: Record<string, RuleRefusal>, room: { most: number }): void {
-  const refuse = (name: string, why: RuleRefusal) => {
-    errors[name] = why;
-    room.most--;
-  };
-  for (const [name, rule] of Object.entries(rules)) {
+// rules: as entries, read once for all the rows of a list
+function every(rules: [string, Rule][], values: unknown, at: string, errors: Record<string, RuleRefusal>, room: { most: number }): void {
+  for (const [name, rule] of rules) {
     if (room.most < 1) return;
     const v = values && Object.hasOwn(values, name) ? (values as Record<string, unknown>)[name] : undefined;
     const wrong = one(rule, v);
-    if (wrong) refuse(at + name, wrong);
-    else if (!rule.fields || (rule.optional && v == null)) continue;
-    else if (rule.kind === "object") every(rule.fields, v, `${at}${name}.`, errors, room);
-    else
-      for (const [i, item] of ((v as unknown[] | null | undefined) ?? []).entries()) {
-        if (room.most < 1) return;
-        const where = `${at}${name}[${i}]`;
-        const wrong = item == null ? null : misfit("object", item);
-        if (wrong) refuse(where, wrong);
-        else if (item != null || !rule.optional) every(rule.fields, item, where + ".", errors, room);
-      }
+    if (wrong) {
+      errors[at + name] = wrong;
+      room.most--;
+    } else if (rule.fields && !(rule.optional && v == null)) {
+      const fields = Object.entries(rule.fields);
+      if (rule.kind === "object") every(fields, v, `${at}${name}.`, errors, room);
+      else
+        for (const [i, item] of ((v as unknown[] | null | undefined) ?? []).entries()) {
+          if (room.most < 1) return;
+          const where = `${at}${name}[${i}]`;
+          const wrong = item == null ? null : misfit("object", item);
+          if (wrong) {
+            errors[where] = wrong;
+            room.most--;
+          } else if (item != null || !rule.optional) every(fields, item, where + ".", errors, room);
+        }
+    }
   }
 }
 
@@ -133,7 +136,7 @@ function every(rules: Rules, values: unknown, at: string, errors: Record<string,
 // written in TypeScript, whose own judge this is (route-serve.ts)
 export function refusedBy(rules: Rules, values: unknown, most = Infinity): Record<string, RuleRefusal> | null {
   const errors: Record<string, RuleRefusal> = {};
-  every(rules, values, "", errors, { most });
+  every(Object.entries(rules), values, "", errors, { most });
   return Object.keys(errors).length ? errors : null;
 }
 
