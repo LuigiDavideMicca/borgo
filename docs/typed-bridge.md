@@ -766,9 +766,13 @@ A handler is given `input`, `params`, `session`, `tenant` and `signal`, which en
 
 ### The input
 
-`field` has the vocabulary of the [`check` tags](#rules-written-once-check-tags), and is judged by the same rules: `text` (with `min`, `max` and `format`: `email`, `url`, `date`, `uuid`, `slug`), `choice`, `number` (`min`, `max`, `integer`), `boolean`, `list` of one of those, `object` and `objects` of a shape. A field has to be sent, and a text not empty, unless it is `optional`; a list that is not sent is an empty one. Give a list a `max`: without one it is bounded by the body alone, and a megabyte of `{},` is 350,000 rows, a fifth of a second of the process that renders the pages. What does not fit is a `422` with `fields` and `codes`, the body a Go form is refused with, and `rules("POST /api/notes/{project}")` gives a form of the browser the same rules before it sends.
+`field` has the vocabulary of the [`check` tags](#rules-written-once-check-tags), and is judged by the same rules: `text` (with `min`, `max` and `format`: `email`, `url`, `date`, `uuid`, `slug`), `choice`, `number` (`min`, `max`, `integer`), `boolean`, `list` of one of those, `object` and `objects` of a shape. A field has to be sent, and a text not empty, unless it is `optional`; a list that is not sent is an empty one. `objects` takes 1,000 rows unless its `max` says otherwise, 10,000 at most. What does not fit is a `422` with `fields` and `codes`, the body a Go form is refused with, and `rules("POST /api/notes/{project}")` gives a form of the browser the same rules before it sends.
 
-The handler's `input` is made from the shape, name by name. What else was sent is dropped, and there is no way to turn the check off: what a handler reads has a rule, or it is not there. The body is JSON and nothing else. A date is a text that was checked; a file goes to Go's [`Uploads`](#storing-and-serving-borgouploads), or to a page's action. There is no `"use server"`, no function without an address, and nothing that turns what a browser sent back into anything but the values of the shape.
+The handler's `input` is made from the shape, name by name. What else was sent is dropped, and there is no way to turn the check off: what a handler reads has a rule, or it is not there.
+
+**A body holds 10,000 objects at most**, however they nest, and a `null` in a list counts as one; the front counts them and answers `400` before the render service is asked. `maxBody` does not raise it: a megabyte of `{},` is 350,000 rows, and every one of them, judged against every field, is time in which that process renders no page. Within it the most a default body can ask is under about 20 ms. A larger `maxBody` still costs what it takes to parse: an import of a long file is for Go.
+
+The body is JSON and nothing else. A key is the one of the shape, letter for letter, where Go takes `Title` for `title`; and a value of the wrong type is a `422` here, a `400` in Go. A date is a text that was checked; a file goes to Go's [`Uploads`](#storing-and-serving-borgouploads), or to a page's action. There is no `"use server"`, no function without an address, and nothing that turns what a browser sent back into anything but the values of the shape.
 
 **An address is public.** Importing the function does not make it private: anybody can send that request, with any body the shape lets through. What the caller may do is for `session`, `permit` and the handler to say, and an id in `input` is a claim to look up, not a fact.
 
@@ -782,15 +786,21 @@ A return type JSON does not carry as it is - a `Date`, a `Map`, a function, a `R
 
 The declarations are read from the source, not run, as `borgogen` reads Go. So `route()` is called at the top of a file directly in `api/`, as an `export const`, with its pattern and its options written there; a value may be a literal, a `const` of the same file, or a `shape`. A route in a function, in `lib/` or in a folder below `api/`, an option that is computed, an export that is no route: each stops the build with the file and the line ([`BORGO_E7017`](errors.md#borgo_e7017)). So does a pattern that a Go route has ([`BORGO_E7018`](errors.md#borgo_e7018)). Types may be exported. A `.ts` file of `api/` that does not import `borgo-framework/server` is no file of routes, and is left alone as before - but in an app with routes in TypeScript, code for the browser that reaches one, or any other file under `api/`, stops the build ([`BORGO_E4159`](errors.md#borgo_e4159)).
 
+`borgo-framework/server` is imported in one way, `import { route, shape } from "borgo-framework/server"`, by its own names. An `import *`, an `import()`, a `require`, a name changed with `as`, a file that hands the names on: each stops the build, because a route the build does not see is one whose handler nothing would keep from the browser. And whatever the way in, every script the build made for a browser is searched for a route as the server runs it; one that holds it is not published.
+
+An image needs what the routes import, so the Dockerfiles of the templates copy all of `api/` but its Go files.
+
 The generated files are the same ones: `.borgo/api-types.d.ts`, `.borgo/api-routes.json` (with `"runtime": "ts"`), `api/borgo.gen.go`. `borgo routes` marks the handler `(ts)`, and `borgo openapi` has the body and the refusals. The answer's type is TypeScript's to infer, so it is in `api()` and not in the document: `response` is `"unknown"` there, and a change of it alone changes neither the bridge nor `borgo openapi diff`.
 
 ### When they are slow, and when the render service is down
 
 They have places of their own: half of `BORGO_MAX_RENDERS` at once, 32 unless it is set, 16 of them for one client. Every place of a page is still a page's. One more waits a second for a place and is then answered `503` with `Retry-After`. A handler that has not answered within `BORGO_RENDER_TIMEOUT` is `504`, its place is given back and its `signal` ends. JavaScript cannot be stopped from outside, though: a handler that ignores `signal` goes on in the render service, and one in a loop stops that process. [`BORGO_RENDER_PROCESSES`](performance.md) is the way out of the second; a limit on the route is the way to keep one caller from trying.
 
-With the render service down these routes answer `503`, and the Go ones go on. The same while the two halves are of different builds: the render service runs a route only when it has that very declaration, guards included, so a front of the last deploy cannot run one that has been given a `permit` since ([`BORGO_E3141`](errors.md#borgo_e3141)).
+With the render service down, or killed in the middle of a call, these routes answer `503`, and the Go ones go on. Under `borgo start` the two halves live and end together, so that is a state of halves started apart. The same while the two halves are of different builds: the render service runs a route only when it has that very declaration, guards included, so a front of the last deploy cannot run one that has been given a `permit` since ([`BORGO_E3141`](errors.md#borgo_e3141)).
 
-A loader that wants a route's work calls `api()` as for a Go one, and pays the way there and back. Two callers on the server share a function better: put it in `lib/`, and let the route and the loader import it. Called on the server, the imported route says so.
+A promise the handler starts and does not wait for - `void mail.send(...)` - may be rejected: it is logged, told to [`onServerError`](api-reference.md), and the process goes on.
+
+A loader that wants a route's work calls `api()` as for a Go one, and pays the way there and back; `borgo export` runs the routes its pages' loaders call. Two callers on the server share a function better: put it in `lib/`, and let the route and the loader import it. Called on the server, the imported route says so.
 
 ## What each route reads and answers: api-routes.json
 

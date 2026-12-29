@@ -11,6 +11,9 @@ What is built otherwise, and why:
 - **Fields are required unless they are `optional`**, where a Go struct's are the other way about: a shape has no zero values to fall back to.
 - **The address of the visitor and the request's id are not sent to the handler.** A limit by address is the front's, and nothing in the handler needed them. The trace is sent.
 - **The answer's type is `"unknown"` in `.borgo/api-routes.json`.** TypeScript infers it, and borgogen does not run TypeScript. `api()` and the import have it whole; `borgo openapi diff` and the bridge do not see it change.
+- **A call is one document.** The path and the wildcards go in the first line of the body, as JSON, and the client's bytes follow. In the query, as the note had it, a wildcard of 7,000 bytes that needs escaping was more than the render service's head takes.
+- **What comes out is searched, too.** The note kept handlers from the browser by the way in: the file's stub. A route the build had not seen (an `import *`, a file that hands `route` on) had none. The reader now refuses every way but the plain import, `route.ts` is refused in every bundle, and each script made for a browser is searched for a mark that every route carries.
+- **10,000 objects in a body**, counted by the front whatever the shape or `maxBody` say. Rows cost the render service their number times the shape's fields, which bytes do not bound.
 - **No step of `borgo upgrade`.** A file of `api/*.ts` that does not import `borgo-framework/server` is left alone, so none that exists changes meaning.
 - **In an app with such routes, nothing under `api/` reaches the browser** but the calls: another file of it, a `.go` or a `.json` too, stops the build.
 

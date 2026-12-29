@@ -196,7 +196,7 @@ A `//borgo:route` in `api/*.go` declares a guard - `permit=` or `limit=` - that 
 
 ## BORGO_E3141
 
-The front asked the render service for a route of `api/*.ts` and it has none with that pattern and those guards. The two are of different builds: a deploy half way, or an image that holds `dist/` of one build and `api/` or `.borgo/` of another. The route is answered `503` and the Go routes go on. Run `borgo build` and start both halves from what it wrote; an image holds `api/*.ts` beside `.borgo/`, see [Upgrading](upgrading.md#the-typed-bridge). [Routes in TypeScript](typed-bridge.md#routes-in-typescript).
+The front asked the render service for a route of `api/*.ts` and it has none with that pattern, those guards and those rules of its input. The two are of different builds: a deploy half way, or an image that holds `dist/` of one build and `api/` or `.borgo/` of another. The route is answered `503` and the Go routes go on. Run `borgo build` and start both halves from what it wrote; an image holds `api/*.ts` beside `.borgo/`, see [Upgrading](upgrading.md#the-typed-bridge). [Routes in TypeScript](typed-bridge.md#routes-in-typescript).
 
 ## BORGO_E4001
 
@@ -336,7 +336,9 @@ A question to `borgo-framework/permissions` whose answer nobody waits for, or no
 
 ## BORGO_E4159
 
-Code for the browser reaches a file of `api/` that declares no route, or `borgo-framework/server` itself. In an app with routes in TypeScript a page may import a file of routes, and is given one call for each; every other file under `api/` is the server's, and the build stops rather than send it to a visitor - also when the import goes through a file of `lib/`. The message names the file. Move what both sides need to `lib/`. [Routes in TypeScript](typed-bridge.md#routes-in-typescript).
+Code for the browser reaches a file of `api/` that declares no route, or `borgo-framework/server` itself. In an app with routes in TypeScript a page may import a file of routes, and is given one call for each; every other file under `api/` is the server's, and the build stops rather than send it to a visitor - also when the import goes through a file of `lib/`. The message names the file. Move what both sides need to `lib/`.
+
+The same code when a script made for the browser *would hold a route of api/ as the server runs it*: the build searched what it had made and found one, handler and all. Something reaches `borgo-framework/server` by a way that is not a plain import - a copy of the file, a bundler plugin of the app that rewrites it. Nothing of that build is published. [Routes in TypeScript](typed-bridge.md#routes-in-typescript).
 
 ## BORGO_E4201
 
@@ -552,7 +554,7 @@ A struct with `check` tags is read by `borgo.Bind`, `borgo.BindMax`, `borgo.Bind
 
 ## BORGO_E7017
 
-A file of `api/*.ts` that imports `borgo-framework/server` holds something the build cannot take as a route. Such a file exports routes and types, and nothing else; each route is `export const name = route("METHOD /api/...", { ... })` at the top of the file, and its pattern, its guards and its `input` are written there - the build reads them and runs nothing, so a value that is computed, spread or imported is not one it can read. `route()` in a function, in `lib/`, in `pages/` or in a folder below `api/` is refused with the same code. The message has the file and the line. [Routes in TypeScript](typed-bridge.md#routes-in-typescript).
+A file of `api/*.ts` that imports `borgo-framework/server` holds something the build cannot take as a route. Such a file exports routes and types, and nothing else; each route is `export const name = route("METHOD /api/...", { ... })` at the top of the file, and its pattern, its guards and its `input` are written there - the build reads them and runs nothing, so a value that is computed, spread or imported is not one it can read. The module is imported by its own names, with a plain `import { route } from "borgo-framework/server"`: no `import *`, `import()`, `require` or `as`, and no file that hands them on. `route()` in a function, in `lib/`, in `pages/` or in a folder below `api/` is refused with the same code. The message has the file and the line. [Routes in TypeScript](typed-bridge.md#routes-in-typescript).
 
 ## BORGO_E7018
 
