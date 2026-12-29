@@ -722,7 +722,6 @@ Since 1.1 the page also says how close the process is to its limits, which is wh
 - `borgo_api_requests_in_flight`, `borgo_overload_refusals_total`, `borgo_handler_timeouts_total` — the [in-flight cap and the handler timeout](#a-cap-on-requests-in-flight-and-a-time-for-a-handler): requests counted against the cap now, requests refused past it, handlers that ran past their time
 - `borgo_panics_total` — counter: handlers that panicked and were answered `500`
 - `borgo_bridge_skew_total{route}` — counter, since 2.0: api calls from a page, or a render service, [built with another bridge](typed-bridge.md#two-builds-that-meet). It rises at a deploy that changed the api and stops when the last old tab is gone. Every client can send the header, so a rise with no deploy behind it is somebody's script
-- `borgo_validation_refusals_total{route}` — counter, since 2.0: forms answered `422` by their [`check` tags](typed-bridge.md#rules-written-once-check-tags)
 - `borgo_login_refusals_total` — counter: sign-ins answered `429` by the attempt limit
 - `borgo_ws_handshake_refusals_total` — counter: websocket handshakes answered `429` past `BORGO_WS_HANDSHAKES_PER_CLIENT` or `BORGO_WS_HANDSHAKES_PER_SESSION` (1.5.0)
 - `borgo_ws_refusals_unlogged_total` — counter: refused `/ws` handshakes whose log line was not written - one line a client in ten seconds, ten a second in all (1.5.0)

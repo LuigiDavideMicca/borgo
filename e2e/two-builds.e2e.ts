@@ -102,7 +102,6 @@ test("the browser and the server say the same of a form, from one struct", async
   await fill(page, "nobody", "<b>far too long</b>");
   const both = "email: Enter an email address. | lines[0].name: This field is required. | note: Use at most 10 characters.";
   for (const id of ["#here", "#there"]) await expect.poll(async () => (await page.locator(id).textContent())!.split(" | ").sort().join(" | ")).toBe(both);
-  expect(await metric("borgo_validation_refusals_total")).toEqual(['borgo_validation_refusals_total{route="POST /api/orders"} 1']);
   // one build: nobody is behind
   expect(await metric("borgo_bridge_skew_total")).toEqual([]);
   // and /plain goes without a document

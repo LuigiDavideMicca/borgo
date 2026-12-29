@@ -73,10 +73,7 @@ func BindValid[T any](r *http.Request) (T, error) {
 	// a pointer that has no methods at all - asked that way, a *Form was
 	// never judged (found by the verifier of 1.1)
 	type judge interface{ Validate() error }
-	if rv := reflect.ValueOf(&v).Elem(); rv.Kind() == reflect.Pointer {
-		if rv.IsNil() {
-			return v, errNullForm
-		}
+	if reflect.TypeFor[T]().Kind() == reflect.Pointer {
 		if j, ok := any(v).(judge); ok {
 			return v, j.Validate()
 		}

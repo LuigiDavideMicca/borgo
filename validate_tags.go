@@ -56,21 +56,31 @@ func bindTagged[T any](r *http.Request) (T, error) {
 		return none, &multipartTypeError{"borgo.BindValid: " + plan.err.Error() + " [BORGO_E7015]"}
 	}
 	v, err := decodeBody[T](r, bindLimit)
-	if err != nil || plan == untagged {
+	if err != nil {
 		return v, err
 	}
 	rv := reflect.ValueOf(&v).Elem()
-	if rv.Kind() == reflect.Pointer {
-		if rv.IsNil() {
-			return v, errNullForm
+	if rv.Kind() == reflect.Pointer && rv.IsNil() {
+		return v, errNullForm
+	}
+	return v, plan.enforce(rv)
+}
+
+// enforce is what the tags refuse in a decoded value; a nil pointer has none
+func (p *formPlan) enforce(v reflect.Value) error {
+	if p.rules == nil {
+		return nil
+	}
+	if v.Kind() == reflect.Pointer {
+		if v.IsNil() {
+			return nil
 		}
-		rv = rv.Elem()
+		v = v.Elem()
 	}
-	if refused := plan.rules.Check(rv); len(refused) > 0 {
-		tagRefusals.add(r.Pattern)
-		return v, tagsRefused(refused)
+	if refused := p.rules.Check(v); len(refused) > 0 {
+		return tagsRefused(refused)
 	}
-	return v, nil
+	return nil
 }
 
 var errNullForm = Refuse(http.StatusBadRequest, map[string]string{"error": "the body is null where a form is expected"})
@@ -96,5 +106,3 @@ func tagsRefused(refused []check.Refused) error {
 	}
 	return e
 }
-
-var tagRefusals routeCounter

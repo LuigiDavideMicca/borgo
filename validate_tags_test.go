@@ -165,6 +165,23 @@ func TestSignupEnforcesTheTags(t *testing.T) {
 	if w.Code != 422 || !strings.Contains(w.Body.String(), `"codes":{"email":["notEmail"]}`) {
 		t.Errorf("%d %s", w.Code, w.Body)
 	}
+	// a body that is null is an empty form: what one by pointer would be is
+	// nil, and Signup refuses such a form where it runs
+	r = httptest.NewRequest("POST", "/api/signup", strings.NewReader("null"))
+	r.Header.Set("Content-Type", "application/json")
+	w = httptest.NewRecorder()
+	h(w, r)
+	if w.Code != 422 || !strings.Contains(w.Body.String(), `"email":["required"]`) {
+		t.Errorf("null: %d %s", w.Code, w.Body)
+	}
+	func() {
+		defer func() {
+			if said, _ := recover().(string); !strings.Contains(said, "not through a pointer") {
+				t.Errorf("a form by pointer: %q", said)
+			}
+		}()
+		Signup(a, func(ctx context.Context, form *taggedSignup, hash string) (string, error) { return "", nil })
+	}()
 	defer func() {
 		if recover() == nil {
 			t.Error("a form with a tag that cannot be enforced was taken")
@@ -175,20 +192,4 @@ func TestSignupEnforcesTheTags(t *testing.T) {
 		Email string `check:"mail"`
 	}
 	Signup(a, func(ctx context.Context, form bad, hash string) (string, error) { return "", nil })
-}
-
-func TestValidationRefusalsAreCountedByPattern(t *testing.T) {
-	tagRefusals = routeCounter{}
-	defer func() { tagRefusals = routeCounter{} }()
-	answerTo(t, BindValid[taggedForm], `{}`)
-	answerTo(t, BindValid[taggedForm], `{}`)
-	if got := renderGauges(); !strings.Contains(got, `borgo_validation_refusals_total{route="POST /api/form/{id}"} 2`+"\n") {
-		t.Error("not counted by the route's pattern")
-	}
-	for i := range 1000 {
-		tagRefusals.add(strings.Repeat("x", i))
-	}
-	if n := len(tagRefusals.n); n > maxMetricRoutes+1 {
-		t.Errorf("%d labels", n)
-	}
 }
