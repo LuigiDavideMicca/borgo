@@ -42,7 +42,7 @@ export function Hi() {
   return <i data-hi="client">{t("hi")}</i>;
 }
 `,
-    "islands/Bell.tsx": 'import { useState } from "react";\nimport { useT } from "borgo-framework";\nexport default function Bell({ name }: { name: string }) {\n  const [n, set] = useState(0);\n  const t = useT();\n  return <button data-bell={name} onClick={() => set(n + 1)}>{t("hi")} {n}</button>;\n}\n',
+    "islands/Bell.tsx": 'import { useEffect, useState } from "react";\nimport { useT } from "borgo-framework";\nexport default function Bell({ name }: { name: string }) {\n  const [n, set] = useState(0);\n  const t = useT();\n  useEffect(() => void ((self as any).bells = ((self as any).bells ?? 0) + 1), []);\n  return <button data-bell={name} onClick={() => set(n + 1)}>{t("hi")} {n}</button>;\n}\n',
     "pages/_layout.tsx": `const paths = ${JSON.stringify(ROUTER_PATHS)};
 export default function Layout({ children }: any) {
   return (
@@ -66,7 +66,7 @@ export default function Layout({ children }: any) {
     "pages/two.tsx": live + loader + page("two", '<Counter name="two" /><p id="q">{props.q}</p>', 'export const loader = ({ request }: LoaderContext) => ({ q: new URL(request.url).searchParams.get("q") ?? "-" });\nexport const head = () => ({ title: "Two", links: [{ rel: "canonical", href: "/two" }] });\n') + data,
     "pages/plain.tsx": page("plain") + data,
     "pages/hyd.tsx": `import { useState } from "react";\nimport { useT } from "borgo-framework";\nexport const head = () => ({ title: "Hydrated" });\nexport default function Page() {\n  const [n, set] = useState(0);\n  return <main data-page="hyd"><h1>hyd</h1><button data-counter="hyd" onClick={() => set(n + 1)}>hyd {n}</button></main>;\n}\n`,
-    "pages/hyd2.tsx": page("hyd2", '<p>{props.q}</p><form method="post"><button name="b" value="1">post</button></form><i id="said">{props.actionData?.said}</i>', 'export const loader = () => ({ q: "loaded" });\nexport const action = async () => { await new Promise((done) => setTimeout(done, 300)); return { said: "posted" }; };\n'),
+    "pages/hyd2.tsx": 'import { Island } from "borgo-framework";\nimport Bell from "../islands/Bell";\n' + page("hyd2", '<p>{props.q}</p><Island name="Bell" component={Bell} props={{ name: "hyd2" }} /><form method="post"><button name="b" value="1">post</button></form><i id="said">{props.actionData?.said}</i>', 'export const loader = () => ({ q: "loaded" });\nexport const action = async () => { await new Promise((done) => setTimeout(done, 300)); return { said: "posted" }; };\n'),
     "pages/late.tsx": live + 'import { Suspense } from "react";\n' + after + 'async function Part() {\n  await after(500);\n  return <div id="part" style={{ height: 3000 }}><Counter name="part" /><p id="late-end">end</p></div>;\n}\n' + page("late", '<Counter name="late" /><Suspense fallback={<i id="waits">waits</i>}><Part /></Suspense>') + data,
     // (its answer is cut by the test on the way)
     "pages/broken.tsx": live + 'import { Suspense } from "react";\n' + after + 'async function Part() {\n  await after(300);\n  return <p id="part">part</p>;\n}\n' + page("broken", '<Counter name="broken" /><Suspense fallback={<i id="waits">waits</i>}><Part /></Suspense>') + data,

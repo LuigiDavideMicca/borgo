@@ -174,6 +174,17 @@ test("scroll: the top, a hash, and where each entry was left - again once a part
   await tab.page.goBack();
   await tab.shows("tall");
   expect(await tab.scroll()).toBe(2000);
+  // where it is at the click, the moment before it is noted: from one kind of page to the other
+  for (const [here, name, there, other] of [["/tall", "tall", "/hyd", "hyd"], ["/hyd", "hyd", "/two", "two"]] as const) {
+    await tab.goes(here, name);
+    // (a hydrated page is put at its top two frames after it is drawn, as ever)
+    await tab.page.waitForTimeout(100);
+    await tab.page.evaluate((there) => (scrollTo(0, 777), document.querySelector<HTMLElement>(`[data-to="${there}"]`)!.click()), there);
+    await tab.shows(other);
+    await tab.page.goBack();
+    await tab.shows(name);
+    await expect.poll(tab.scroll).toBe(777);
+  }
   // a hash of another page, there with the page or in a part that comes later
   await tab.goes("/two", "two");
   await tab.goes("/tall#deep", "tall");
@@ -283,6 +294,26 @@ test("a page that sends elsewhere is followed, across both kinds and in the addr
   }
 });
 
+test("a step back to a page that sends elsewhere now shows that one, in the same entry", async ({ tab }) => {
+  for (const [to, name] of [["/hyd", "hyd"], ["/tall", "tall"]] as const) {
+    await tab.open("/");
+    await tab.goes("/plain", "plain");
+    await tab.goes("/two", "two");
+    await tab.page.route(/plain\?.*__borgo=nav/, (route) => route.fulfill({ contentType: "application/x-borgo-nav; charset=utf-8", body: `["borgo",1,"abcdefgh","${app.build}","plain.tsx",{}]\n["go","abcdefgh","${to}"]\n` }));
+    await tab.page.goBack();
+    await tab.shows(name);
+    await tab.at(to);
+    await tab.page.goBack();
+    await tab.shows("home");
+    await tab.page.goForward();
+    await tab.shows(name);
+    await tab.page.goForward();
+    await tab.shows("two");
+    expect([tab.documents(), await tab.same()]).toEqual([[], true]);
+    await tab.page.unroute(/plain\?.*__borgo=nav/);
+  }
+});
+
 test("NO LOOP: whatever goes wrong ends in one document, and nothing is asked for after it", async ({ tab }) => {
   test.setTimeout(100_000);
   const nav = (body: string) => ({ contentType: "application/x-borgo-nav; charset=utf-8", body });
@@ -312,7 +343,7 @@ test("NO LOOP: whatever goes wrong ends in one document, and nothing is asked fo
       await tab.page.waitForLoadState("load");
       const asked = tab.data().length;
       await tab.page.waitForTimeout(120);
-      expect([from, name, tab.documents(), tab.data().length - asked, asked < 12]).toEqual([from, name, ["/two"], 0, true]);
+      expect([from, name, tab.documents(), tab.data().length - asked, asked <= (name === "sent to itself for ever" ? 10 : 1)]).toEqual([from, name, ["/two"], 0, true]);
       await tab.page.unroute(/[?&]__borgo=nav/);
     }
   }
@@ -397,6 +428,8 @@ test("clicks one after the other: the last one's page is shown, and the others a
   }
 });
 test("a click while parts still wait: they go on coming until the next page is there, and not after", async ({ tab }) => {
+  const gone: string[] = [];
+  tab.page.on("requestfailed", (request) => gone.push(new URL(request.url()).pathname));
   for (const from of ["/", "/hyd"]) {
     await tab.open(from);
     await tab.goes("/late", "late");
@@ -406,8 +439,15 @@ test("a click while parts still wait: they go on coming until the next page is t
     const part = await tab.page.waitForFunction(() => document.querySelector("#part [data-counter]") && document.querySelector("main")!.dataset.page);
     expect(await part.jsonValue()).toBe("late");
     await tab.shows("slow");
-    await tab.goes("/late", "late");
-    await tab.goes("/two", "two");
+    expect(gone).toEqual([]);
+    // (the server is told: what the parts wait for runs for nobody)
+    for (const [to, name] of [["/hyd", "hyd"], ["/two", "two"]] as const) {
+      await tab.goes("/late", "late");
+      await tab.goes(to, name);
+      // (at once, and not when the part is there half a second later)
+      await tab.page.waitForTimeout(100);
+      expect(gone.splice(0)).toEqual(["/late"]);
+    }
     await tab.page.waitForTimeout(900);
     expect([await tab.page.locator("#part").count(), await tab.same(), tab.documents()]).toEqual([0, true, []]);
     await tab.press("two");
@@ -484,6 +524,40 @@ test("islands: live in every page they come in, and gone with it", async ({ tab 
     }
     expect([from, await tab.same()]).toEqual([from, true]);
   }
+});
+
+test("the islands of a hydrated page stay its own when a page with islands was asked for and given up", async ({ tab }) => {
+  await tab.page.route(/islands-client/, async (route) => {
+    await new Promise((done) => setTimeout(done, 300));
+    await route.continue();
+  });
+  await tab.open("/hyd2");
+  const bells = () => tab.page.evaluate(() => (self as any).bells);
+  expect(await bells()).toBe(1);
+  const file = tab.page.waitForResponse(/islands-client/);
+  await tab.click("/isle");
+  await tab.page.waitForRequest(/islands-client/);
+  await tab.click("/slow");
+  await file;
+  await tab.page.waitForTimeout(150);
+  await tab.shows("hyd2");
+  expect(await bells()).toBe(1);
+  await tab.shows("slow");
+  await tab.goes("/isle", "isle");
+  await tab.page.locator('[data-bell="isle"]').click();
+  await expect(tab.page.locator('[data-bell="isle"]')).toHaveText("Hello 1");
+});
+test("a form of a hydrated page answered after a page by data has taken its place: that page is read again, and stays", async ({ tab }) => {
+  await tab.open("/hyd2");
+  await tab.page.locator('[name="b"]').click();
+  await tab.goes("/two", "two");
+  await tab.page.waitForTimeout(700);
+  await tab.shows("two");
+  expect([tab.documents(), await tab.same(), tab.data()]).toEqual([[], true, ["/two", "/two"]]);
+  await tab.press("two");
+  await tab.count("two", 1);
+  await tab.page.goBack();
+  await tab.shows("hyd2");
 });
 
 test("navigate() in a client component goes by data; revalidate() loads the page, for now", async ({ tab }) => {
@@ -635,11 +709,14 @@ test("a page the browser kept: what was fetched ahead is gone, what was on its w
       setTimeout(() => {
         stop();
         for (const type of ["pagehide", "pageshow"]) dispatchEvent(new PageTransitionEvent(type, { persisted: true }));
-      }, 400);
+      }, 800);
     });
     seen.observe(document, { childList: true, subtree: true });
   });
   await tab.click("/broken");
+  await expect.poll(tab.documents).toEqual(["/note.txt"]);
+  await page.waitForTimeout(250);
+  expect(tab.documents()).toEqual(["/note.txt"]);
   await expect.poll(tab.documents).toEqual(["/note.txt", "/broken"]);
   await expect(page.locator("#part")).toHaveText("part");
   await page.waitForTimeout(150);
