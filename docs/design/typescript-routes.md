@@ -17,7 +17,7 @@ What is built otherwise, and why:
 - **No step of `borgo upgrade`.** A file of `api/*.ts` that does not import `borgo-framework/server` is left alone, so none that exists changes meaning.
 - **In an app with such routes, nothing under `api/` reaches the browser** but the calls: another file of it, a `.go` or a `.json` too, stops the build.
 
-What it costs, measured with `bench/ts-route.ts`: about 0.1 ms a call, and half the calls a second ([the figures](../../bench/README.md#a-route-in-typescript-beside-the-same-in-go)).
+What it costs, measured with `bench/ts-route.ts`: about 0.15 ms a call, and less than half the calls a second ([the figures](../../bench/README.md#a-route-in-typescript-beside-the-same-in-go)).
 
 One constraint comes before the design. borgo 2.0 renders with its own engine, and one reason is to stay out of a class of vulnerability: a server that accepts a serialised call from the browser and *revives* it — references, promises, functions, bound arguments — through a general decoder. That decoder is where CVE-2025-55182 was: "unauthenticated remote code execution by exploiting a flaw in how React decodes payloads sent to React Server Function endpoints", CVSS 10.0, in `react-server-dom-webpack`, `-parcel` and `-turbopack`, and "even if your app does not implement any React Server Function endpoints it may still be vulnerable" (https://react.dev/blog/2025/12/03/critical-security-vulnerability-in-react-server-components, read 24 December 2026). Nothing below uses those packages or a decoder of that kind. A call is a JSON document, checked against a schema the route declares, at an address the build printed.
 

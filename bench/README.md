@@ -137,15 +137,15 @@ Honest limits of this metric:
 
 ### A route in TypeScript beside the same in Go
 
-`bun bench/ts-route.ts` asks one borgo app for `GET /api/hello`, written in Go, and `GET /api/hello-ts`, the same in `api/*.ts`: a second of one, a second of the other, in changing order (`bench/tools/pair`, a client in Go). It compares borgo with borgo, so it is no scenario of `run.ts`. On the desktop these notes were written on, 29 December 2026, Windows 11, 4 cores, with other work going on, 20 rounds of each:
+`bun bench/ts-route.ts` asks one borgo app for `GET /api/hello`, written in Go, and `GET /api/hello-ts`, the same in `api/*.ts`: a second of one, a second of the other, in changing order (`bench/tools/pair`, a client in Go). It compares borgo with borgo, so it is no scenario of `run.ts`. On the desktop these notes were written on, 29 December 2026, Windows 11, 4 cores, with other work going on, 20 rounds of each (10 for the second line):
 
 | asked at once | Go | TypeScript | |
 | --- | --- | --- | --- |
-| 1 | 9,684/s, mean 101 µs, p99 0.53 ms | 4,766/s, mean 205 µs, p99 0.56 ms | 2.0 times |
-| 16 | 41,962/s, mean 392 µs, p99 1.4 ms | 20,141/s, mean 807 µs, p99 2.5 ms | 2.1 times |
-| 32 | 41,538/s, mean 773 µs, p99 3.2 ms | 18,167/s, mean 1.7 ms, p99 22 ms | 2.2 times |
+| 1 | 8,376/s, mean 125 µs, p99 0.58 ms | 3,715/s, mean 275 µs, p99 0.74 ms | 2.2 times |
+| 16 | 39,106/s, mean 427 µs, p99 1.6 ms | 17,760/s, mean 938 µs, p99 3.1 ms | 2.2 times |
+| 32 | 40,842/s, mean 789 µs, p99 3.4 ms | 17,703/s, mean 1.9 ms, p99 22 ms | 2.4 times |
 
-The hop is the first line: about 0.1 ms. The last one's 22 ms are the queue: one client has 16 places among these routes, and past them it waits for its own.
+The hop is the first line: about 0.15 ms. The last one's 22 ms are the queue: one client has 16 places among these routes, and past them it waits for its own.
 
 ### What is deliberately *not* measured
 
