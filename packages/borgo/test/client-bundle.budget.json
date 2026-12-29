@@ -6,20 +6,20 @@
   },
   "recorded": {
     "page": {
-      "bytes": 25613,
-      "gzip": 10459
+      "bytes": 25605,
+      "gzip": 10455
     },
     "islands": {
       "bytes": 3731,
       "gzip": 1759
     },
     "slotted": {
-      "bytes": 28502,
-      "gzip": 11412
+      "bytes": 28494,
+      "gzip": 11405
     },
     "mutating": {
-      "bytes": 38970,
-      "gzip": 15629
+      "bytes": 38962,
+      "gzip": 15625
     }
   },
   "reference": {
