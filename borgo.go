@@ -286,7 +286,12 @@ func Middleware(h http.Handler) http.Handler {
 // 500 too; once bytes are committed the panic is only logged.
 func recoverMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// a copy, where the app decides permissions: what the mux writes on it
+		// is given back, as guardRequests does, or the front counts every
+		// request of such an app under /api/*
+		outer := r
 		r, asked := watchPermissions(r)
+		defer func() { outer.Pattern = r.Pattern }()
 		rw := &recoverWriter{ResponseWriter: w, req: r, asked: asked}
 		// watched for one question: was it read before the connection is taken
 		if hasBody(r) {
