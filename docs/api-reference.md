@@ -26,6 +26,7 @@ The module is the repository root. It has zero runtime dependencies; `golang.org
 | Symbol | What it is for | Stability |
 | --- | --- | --- |
 | `Handle(pattern string, h http.HandlerFunc)` | Registers a handler under a `"METHOD /path"` pattern. Panics on a malformed pattern, a nil handler, a duplicate, or a call after `Serve`. | stable |
+| `TypeScript(route TypeScriptRoute) http.HandlerFunc`, `TypeScriptRoute` | New in 2.0. The handler of a [route written in TypeScript](typed-bridge.md#routes-in-typescript), as `api/borgo.gen.go` mounts it. An app calls neither. | internal |
 | `HandleCrossSite(pattern string, h http.HandlerFunc)` | New in 1.6. `Handle` for a `POST` any site may send: the CSRF check lets it through, and the request comes with no cookies and no session. Panics on another method. See [a route other sites may post to](security.md#a-route-other-sites-may-post-to). | stable |
 | `Serve()` | Mounts every registered route, adds `GET /healthz` unless an app route claims it, listens: under `borgo start` or `borgo dev` on `PORT`, the public port, with `API_PORT` on loopback for the render service; with no render service, an api-only app, on `API_PORT` on every interface, handles signals and graceful shutdown. Blocks, and calls `log.Fatal` if the listener fails. | stable |
 | `ServeContext(ctx) error` | The same server, ended by cancelling `ctx` and returning the error instead of exiting. For embedding in a larger program, and for tests. | stable |
@@ -760,6 +761,18 @@ Imported by the generated `.borgo/routes.gen.tsx` for `type Route`. Since 0.21 n
 
 **The subpath itself is internal.** It exists because generated code needs a stable specifier.
 
+### `borgo-framework/server`
+
+New in 2.0. What a file of routes in `api/*.ts` imports: [routes in TypeScript](typed-bridge.md#routes-in-typescript). The server's alone: code for the browser that reaches it stops the build.
+
+| Export | What it is for | Stability |
+| --- | --- | --- |
+| `route(pattern, { input?, session?, limit?, by?, store?, permit?, on?, maxBody?, handler })` | An API route, as an `export const` at the top of a file of `api/`. Imported by the browser's code, it is the call of itself: `createNote(body, { params?, headers?, timeout? })`. | stable |
+| `shape(fields)`, `field.text`, `.choice`, `.number`, `.boolean`, `.list`, `.object`, `.objects` | The body a route takes, in the vocabulary of the [`check` tags](typed-bridge.md#rules-written-once-check-tags). | stable |
+| `refuse(status, message)` | Thrown by a handler: answers that status, 400 to 499, with `{"error": message}`. | stable |
+| `Field`, `Fields`, `Shape`, `Shaped`, `Json`, `RouteContext`, `RouteOptions`, `RouteCall` | Types of the above. | stable |
+| `RouteEntry`, `RouteRefusal`, `Declared`, `declarationOf`, `routeLine`, `MAX_BODY` | What the generated types and the render service read a declaration with. | internal |
+
 ### `borgo-framework/runtime`
 
 The browser runtime. Imported by the generated client entries (`.borgo/client.tsx`, `.borgo/islands-client.tsx`, `.borgo/client-routes.gen.ts`), never by application code.
@@ -1095,6 +1108,7 @@ These are as much a public API as any function: an app depends on them, and chan
 | --- | --- | --- |
 | `//borgo:route METHOD /path` | Mounts the following package-level handler. Must be the function's doc comment, no space after `//`, and the handler must be `func(http.ResponseWriter, *http.Request)` with no type parameters. | stable |
 | `//borgo:route POST /path cross-site` | New in 1.6. The same, mounted with `borgo.HandleCrossSite`. | stable |
+| `api/*.ts` with `route()` | New in 2.0. No directive: a [route in TypeScript](typed-bridge.md#routes-in-typescript) says the same things as options. | stable |
 | `//borgo:permit` | New in 2.0. Makes the following function of `api` the app's [permission](permissions.md): one per app, `func(context.Context, borgo.Subject, borgo.Action, string) (bool, error)`. | stable |
 | `//borgo:permit-each` | New in 2.0. The same decision about many resources at once: optional, one per app, beside `//borgo:permit`. [A list in one query](permissions.md#a-list-in-one-query). | stable |
 | `//borgo:route DELETE /path/{id} permit=Action on=id` | New in 2.0. The same as `//borgo:route`, mounted with `borgo.Permit`. | stable |
