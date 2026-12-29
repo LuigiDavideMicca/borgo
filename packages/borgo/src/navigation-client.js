@@ -285,19 +285,27 @@ const W3 = "http://www.w3.org/";
 const HTML = W3 + "1999/xhtml";
 const SPACES = { svg: W3 + "2000/svg", math: W3 + "1998/Math/MathML" };
 const { appendChild, insertBefore } = Node.prototype;
-const { setAttribute } = Element.prototype;
+const { setAttribute, removeAttribute } = Element.prototype;
+const real = (name) => Object.getOwnPropertyDescriptor(Node.prototype, name).get;
+const sib = real("nextSibling");
+const up = real("parentNode");
+const comment = () => kit.call(document, "createComment", "");
 let kit;
 let made = 0;
 
-const say = (el, name, v, ns) => {
-  if (v === null) return;
+// (`kept`: the element was there. Its attributes change and never its properties: what is typed in a field stays)
+const say = (el, name, v, ns, kept) => {
+  if (v === null) return kept && removeAttribute.call(el, name);
   const of = ns !== HTML && /^(xlink|xml|xmlns)\b/.exec(name);
   if (of) kit.call(el, "setAttributeNS", W3 + { xml: "XML/1998/namespace", xlink: "1999/xlink", xmlns: "2000/xmlns/" }[of[1]], name, v);
   else setAttribute.call(el, name, v);
+  if (kept) return;
   // (the one attribute a browser reads when it makes the element and never again)
   if (name === "muted") el.muted = true;
-  if (name === "data-borgo-island") islands()?.(el);
+  if (name === ISLAND) islands()?.(el);
 };
+const ISLAND = "data-borgo-island";
+const markup = (el, html) => (el.innerHTML = html);
 // (the islands' entry of the page, which leaves its door there: boundaries.ts, islandsShownLater)
 const islands = () => (typeof self.__bi === "function" ? self.__bi : void 0);
 const element = (name, ns) => (ns === HTML ? kit.call(document, "createElement", name) : kit.call(document, "createElementNS", ns, name));
@@ -308,140 +316,164 @@ const add = (to, o, node) => {
   return node;
 };
 const words = (text, to, o) => add(to, o, kit.call(document, "createTextNode", text));
-const place = (n, l, up, el) => {
-  const p = { n, o: [], l, up, el, k: 0 };
-  l.push(p);
+// A RUN is what stands directly in one element, or at the top of server children (`m`): the list of it, and the language.
+// A PLACE is in the list of a run, or in another place's: the node of the answer it was drawn from (`n`), what stands at
+// its top (`o`: nodes and places) and what is in it (`k`: by hole, by child or by key)
+const place = (n, o, r) => {
+  const p = { n, o: [], r, k: 0 };
+  o.push(p);
   return p;
 };
-function draw(n, to, l, up, el, ns, heap) {
-  const p = place(n, l, up, el);
+const draw = (n, to, o, r, heap) => fill(place(n, o, r), n, to, heap);
+// (one shape for the rows of both kinds of list)
+const listed = (n) => (n[0] === "k" ? n.slice(1) : n.slice(2).map((row) => [row[0], ["t", n[1], ...row.slice(1)]]));
+function fill(p, n, to, heap) {
+  p.n = n;
   if (n === null || n === "") return p;
   if (!isArray(n)) return words(n, to, p.o), p;
+  const { r } = p;
+  const { ns } = r;
   const [kind, x, y, z] = n;
-  const kid = (n) => draw(n, to, p.o, p, el, ns, heap);
-  if (kind === "t") fill(p, x, n, 2, to, ns, heap);
-  else if (kind === "l" || kind === "k") {
+  const kid = (n, heap) => draw(n, to, p.o, r, heap);
+  if (kind === "t") {
+    p.k = [];
+    const build = (part, to, o, r) => {
+      if (isNumber(part)) {
+        const q = draw(n[2 + part], to, o, r, heap);
+        q.i = 2 + part;
+        p.k.push(q);
+      } else if (isText(part)) words(part, to, o);
+      else {
+        const [x, given] = part;
+        const ns = SPACES[x] || r.ns;
+        const e = element(x, ns);
+        for (const as in given) {
+          const v = given[as];
+          if (isText(v)) say(e, as, v, ns);
+          else say(e, as, joined(v, n, 2), ns), p.k.push({ e, as, v, ns });
+        }
+        const run = { o: [], el: e, ns: under(x, ns, SPACES.svg, HTML) };
+        for (let i = 2; i < part.length; i++) build(part[i], e, run.o, run);
+        add(to, o, e);
+      }
+    };
+    a.templates[x].forEach((part, i) => i && build(part, to, p.o, r));
+  } else if (kind === "l" || kind === "k") {
     p.k = new Map();
     let bare = 0;
-    for (let i = kind === "l" ? 2 : 1; i < n.length; i++) {
-      const row = n[i];
-      let q;
-      if (kind === "k") q = kid(row[1]);
-      else fill((q = place(row, p.o, p, el)), x, row, 1, to, ns, heap);
-      p.k.set(row[0] === null ? bare++ : "" + row[0], q);
-    }
-  } else if (kind === "f") p.k = n.slice(1).map(kid);
+    for (const [key, node] of listed(n)) p.k.set(key === null ? bare++ : "" + key, kid(node, heap));
+    [...p.k.values()].forEach((q, i) => (q.i = i));
+  } else if (kind === "f") n.slice(1).forEach((n) => kid(n, heap));
   else if (kind === "h" || kind === "r") {
     const inner = SPACES[x] || ns;
     const e = element(x, inner);
+    ours(n);
     for (const as in y) say(e, as, y[as], inner);
-    // the visitor's own token is in their cookie, and in no answer
-    if (x === "input" && y.name === CSRF) say(e, "value", a.csrf(), inner);
-    if (kind === "r") e.innerHTML = z;
-    else {
-      const list = [];
-      p.k = n.slice(3).map((n) => draw(n, e, list, 0, e, under(x, inner, SPACES.svg, HTML), heap));
-    }
+    p.e = { o: [], el: e, ns: under(x, inner, SPACES.svg, HTML) };
+    if (kind === "r") markup(e, z);
+    else n.slice(3).forEach((n) => draw(n, e, p.e.o, p.e, heap));
     add(to, p.o, e);
   } else if (kind === "g") {
     // the page between its layouts: an error of its client components costs the page, and not the layouts
-    const s = n.length > 4 && holder(heap, kit.comment());
+    const s = (p.s = n.length > 4 && holder(heap, comment()));
     if (s) {
       add(to, p.o, s);
       s.$f = a.code.get(n[4])?.[0];
     }
-    p.k = [draw(n[3], to, p.o, p, el, ns, s ? region(s.$t) : heap)];
-    if (s) add(to, p.o, (s.$e = kit.comment()));
+    p.k = kid(z, s ? s.$t : heap);
+    if (s) add(to, p.o, (s.$e = comment()));
   } else if (kind === "w") {
-    const wait = x && a.waits.get(x);
-    const of = wait ? region(heap) : { p: { n: 0 } };
-    p.k = [draw(wait && "n" in wait ? wait.n : y, to, p.o, p, el, ns, of)];
-    if (wait) wait.at.push({ p, ns, heap: of });
-    else if (of.p.n) region(heap, of);
+    const wait = a.waits.get(x);
+    p.s = region(heap);
+    p.f = wait && !("n" in wait);
+    p.k = kid(wait && !p.f ? wait.n : y, p.s.$t);
+    wait?.at.push(p);
   } else {
-    const s = add(to, p.o, put(heap, kit.comment()));
-    s.$n = ns;
-    const c = component(n, ns);
-    s.$l = a.code.get(x)[1]?.(c) || c;
-    add(to, p.o, (s.$e = kit.comment()));
+    const s = add(to, p.o, put(heap, Object.assign(comment(), { $k: "n" + ++made, $n: ns })));
+    s.$l = component(p, n);
+    add(to, p.o, (s.$e = comment()));
   }
   return p;
 }
+// (the visitor's own token is in their cookie, and in no answer)
+const ours = ([, x, y]) => {
+  if (x === "input" && y.name === CSRF) y.value = a.csrf();
+};
 // what a heap of the runtime's holds besides client components: the page (`s`, its first comment), and a part that is
 // there or waits - drawn again alone, and a component in it that waits in the browser holds up what is in it and no more
 const put = (heap, s) => {
-  s.$k = "n" + ++made;
   heap.p[heap.p.n++] = { s };
   return s;
 };
-const holder = (heap, s, of = { p: { n: 0 } }) => put(heap, Object.assign(s, { $t: of }));
-const region = (heap, of) => holder(heap, { $w: 1 }, of).$t;
+const holder = (heap, s) => put(heap, Object.assign(s, { $k: "n" + ++made, $t: { p: { n: 0 } } }));
+const region = (heap) => holder(heap, { $w: 1 });
 
-function fill(p, name, row, from, to, ns, heap) {
-  const template = a.templates[name];
-  p.k = [];
-  const build = (part, to, l, up, el, ns) => {
-    if (isNumber(part)) p.k[part] = draw(row[from + part], to, l, up, el, ns, heap);
-    else if (isText(part)) words(part, to, l);
-    else {
-      const [x, given] = part;
-      const inner = SPACES[x] || ns;
-      const e = element(x, inner);
-      for (const as in given) {
-        const v = given[as];
-        if (isText(v)) say(e, as, v, inner);
-        else {
-          say(e, as, joined(v, row, from), inner);
-          for (const hole of isArray(v) ? v : [v]) if (isNumber(hole)) p.k[hole] = e;
-        }
-      }
-      const list = [];
-      for (let i = 2; i < part.length; i++) build(part[i], e, list, 0, e, under(x, inner, SPACES.svg, HTML));
-      add(to, l, e);
-    }
+// A client component, as React is given it: its props, and its server children in them. `p.k`: those by where they go in
+// the props, which is what they are known by in the next answer
+function component(p, [, ref, key, given, all]) {
+  const was = p.k;
+  const { ns } = p.r;
+  const is = (p.k = new Map());
+  const [type, wrap] = a.code.get(ref);
+  p.c = type;
+  const slot = (n, at, more) => {
+    const s = (was && !is.has(at) && was.get(at)) || serverChildren(ns);
+    is.set(at, s);
+    if (s.a) {
+      // (each place that shows them, or has shown them)
+      // (i: an island among them that is drawn while they are not shown is looked for when they are)
+      for (const m of s.m) (m.i = 1), change(m.p, n, renew(m.q));
+      pre.push(() => ((s.n = n), (s.a = of)));
+    } else (s.n = n), (s.a = of);
+    return kit.h(kit.Slot, { k: s.k, key: s.k, ...more });
   };
-  for (let i = 1; i < template.length; i++) build(template[i], to, p.o, p, p.el, ns);
-}
-
-// A client component, as React is given it: its props, and its server children in them
-function component([, ref, key, given, slots], ns) {
-  if (slots[0]) {
-    given = structuredClone(given);
-    for (const [, path, built, n] of slots) {
-      let o = given;
-      for (const key of path.slice(0, -1)) o = o[key];
-      o[path.at(-1)] = built ? child(n, ns) : slot(n, ns);
+  const of = a;
+  const made = (type, key, given, slots, at) => {
+    if (slots[0]) {
+      given = structuredClone(given);
+      for (const [, path, built, n] of slots) {
+        let o = given;
+        for (const key of path.slice(0, -1)) o = o[key];
+        const on = at + JSON.stringify(path);
+        o[path.at(-1)] = built ? child(n, on) : slot(n, on);
+      }
     }
-  }
-  return keyed(a.code.get(ref)[0], key, given);
+    return keyed(type, key, given);
+  };
+  // (a child that has a key is known by it, as to React)
+  const each = (list, at) => list.map((n, i) => child(n, at + "/" + (isArray(n) && isText(n[0]) && n[0] !== "a" ? called(n[0] === "s" ? n[3] : n[2], i, n[0] === "e" && n[1]) : i)));
+  const called = (key, i, type) => JSON.stringify([key == null ? i : "" + key, type]);
+  const child = (n, at) => {
+    if (!isArray(n)) return n;
+    const [kind, x, key, given] = n;
+    if (kind === "a") return each(n.slice(1), at);
+    if (kind === "c") return made(a.code.get(x)[0], key, given, n[4], at);
+    if (kind === "s") return slot(key, at, n.length > 3 && { key: given });
+    return keyed(x || Symbol.for("react.fragment"), key, given, ...each(n.slice(4), at));
+  };
+  const c = made(type, key, given, all, "");
+  was && was.forEach((s, at) => is.get(at) !== s && ends(s));
+  return wrap?.(c) || c;
 }
 const keyed = (type, key, given, ...kids) => kit.h(type, key === null ? given : { ...given, key }, ...kids);
-function child(n, ns) {
-  if (!isArray(n)) return n;
-  const [kind, x, key, given] = n;
-  if (kind === "a") return n.slice(1).map((one) => child(one, ns));
-  if (kind === "c") return component(n, ns);
-  if (kind === "s") return slot(key, ns, n.length > 3 ? { key: given } : {});
-  return keyed(x || Symbol.for("react.fragment"), key, given, ...n.slice(4).map((one) => child(one, ns)));
-}
 // Server children a component places and does not read. They are made when it does, once for each place it shows them
-// in, and in the language of that place: as of the component until it is known, and anew where it is another
-function slot(n, ns, more) {
-  const k = "n" + ++made;
-  const of = a;
+// in (`m`), and in the language of that place: as of the component until it is known, and anew where it is another.
+// (`n`: the node; `a`: the answer it is of)
+function serverChildren(ns) {
+  const s = { k: "n" + ++made, m: [] };
   const { slots } = kit;
   // (`run`: which of React's runs takes it - boundary-runtime.js, place)
   const anew = (run) => {
     const m = { l: [], u: run };
     const make = (is) => {
       // (whoever draws says whose answer it is: nothing goes on with `a` after React has drawn)
-      a = of;
-      const root = { m, o: [] };
+      a = s.a;
+      const r = { o: [], m, ns: is };
       // (the first place is the slot's own: boundary-runtime.js, Slot)
-      m.q = { p: { n: 1 } };
+      m.q = { p: { n: 1 }, z: 1 };
       m.w = is;
       const all = kit.fragment();
-      draw(n, all, root.o, root, 0, is, m.q);
+      m.p = draw(s.n, all, r.o, r, m.q);
       return all;
     };
     m.t = make(ns);
@@ -449,99 +481,342 @@ function slot(n, ns, more) {
     m.o = (is) => {
       if (is === (m.w || HTML)) return;
       kit.now(m);
-      swap(m, m.n.slice(1, -1), make(is), m.n.at(-1));
+      const x = new Set(m.n.slice(1, -1));
+      const was = m.p;
+      left = new Set();
+      leaves(was);
+      make(is);
+      const { r } = m.p;
+      sync(r, new Set(flat(r.o)), x);
+      gone(x);
       return 1;
     };
-    if (run) (slots[k].x ||= []).push(m);
+    s.m.push(m);
+    if (run) (slots[s.k].x ||= []).push(m);
     return m;
   };
-  Object.defineProperty(slots, k, {
+  Object.defineProperty(slots, s.k, {
     configurable: true,
     enumerable: true,
     get() {
       const m = anew();
       m.m = anew;
-      Object.defineProperty(slots, k, { value: m });
+      Object.defineProperty(slots, s.k, { value: m });
       return m;
     },
   });
-  return kit.h(kit.Slot, { k, ...(more || { key: k }) });
+  return s;
 }
 
 // ---------------------------------------------------------------- a change
-// the first node of a place, or its last
-const edge = (of, back) => {
-  if (!of.o) return of;
-  for (const one of back ? of.o.toReversed() : of.o) {
-    const n = edge(one, back);
-    if (n) return n;
-  }
+// FROM ONE ANSWER TO ANOTHER. What has the same place, kind and name in both is changed where it stands, and the rest is
+// made anew (section 2.3). It goes in two halves. The first reads the two answers, makes what is new outside the page and
+// writes down what is to be done: if it cannot, the page is as it was. The second does it, in one commit of React's:
+// `heaps`, the lists of client components, with what they were; `pre`, what React is to find; `runs`, whose nodes come,
+// go or move (r.f: those that are put in their place, r.x: those that go); `todo`, texts and attributes; `after`, choices; `left`,
+// the server children that go with the components they were given to
+let heaps, pre, runs, todo, after, left;
+const renew = (t) => {
+  heaps.set(t, t.p);
+  t.p = { n: t.z || 0 };
+  return t;
 };
-// the node that comes after a place in the element it stands in, and what is at the top there
-const after = (p) => {
-  for (; p.l; p = p.up) {
-    const n = edge({ o: p.l.slice(p.l.indexOf(p) + 1) });
-    if (n || !p.up) return n;
-  }
+const touch = (r) => {
+  if (!runs.has(r)) runs.add(r), (r.f = new Set()), (r.x = new Set());
+  return r;
 };
-const rootOf = (p) => (p.up ? rootOf(p.up) : p);
-// what one place at the top of server children holds: they are the runtime's list, whether or not they are shown now
-function swap(m, gone, all, next) {
-  const end = m.n.at(-1);
-  const fresh = [...all.childNodes];
-  const at = m.n.indexOf(gone[0] || next);
-  gone.forEach(kit.drop);
-  m.n.splice(at, gone.length, ...fresh);
-  const p = kit.up.call(next);
-  if (!p) return fresh.forEach(kit.drop);
-  insertBefore.call(p, all, next);
-  for (const n of fresh) kit.owns.set(n, kit.owns.get(end));
+// every node at the top of a list, in order. (`f`: those that move, and with the two comments of a client component what
+// it has drawn between them. Where the page failed and something else is shown in its stead, its nodes are nowhere)
+const flat = (o, f, out = []) => {
+  for (const x of o) {
+    if (x.o) flat(x.s?.$d ? [x.s, x.s.$e] : x.o, f, out);
+    else {
+      out.push(x);
+      if (x.$l && f?.has(x)) for (let y = x; (y = sib.call(y)) && y !== x.$e; ) f.add(y), out.push(y);
+    }
+  }
+  return out;
+};
+const home = ({ el, m }) => el || (m.n ? up.call(m.n.at(-1)) : m.t);
+const moves = (p) => {
+  const { f } = touch(p.r);
+  flat(p.o).forEach((n) => f.add(n));
+};
+const ends = (s) => {
+  left.add(s);
+  s.m.forEach((m) => leaves(m.p));
+};
+const leaves = (p) => {
+  // (a part that waits is not drawn where its place no longer is)
+  p.z = 1;
+  if (p.c) p.k.forEach(ends);
+  else for (const q of [...(isArray(p.k) ? p.k : p.o), ...(p.e ? p.e.o : [])]) q.r && leaves(q);
+};
+// (the runtime keeps server children by their number; and islands stand in them)
+const gone = (nodes) => {
+  for (const { k, m } of left) {
+    for (const { n } of m) n?.forEach((n) => nodes.add(n));
+    delete kit.slots[k];
+  }
+  end(nodes);
+};
+const goes = (p) => {
+  leaves(p);
+  const { x } = touch(p.r);
+  flat(p.o).forEach((n) => x.add(n));
+};
+const comes = (n, o, r, heap) => {
+  const p = draw(n, kit.fragment(), o, r, heap);
+  moves(p);
+  return p;
+};
+const remake = (p, n, heap) => {
+  goes(p);
+  p.o = [];
+  p.k = p.s = p.c = p.e = p.z = 0;
+  fill(p, n, kit.fragment(), heap);
+  moves(p);
+};
+// the children of an element or of a fragment, each by its number
+const kids = (o, r, n, from, heap) => {
+  o.splice(n.length - from).forEach(goes);
+  for (let i = from; i < n.length; i++) o[i - from] ? change(o[i - from], n[i], heap) : comes(n[i], o, r, heap);
+};
+const same = (p, was, n) => {
+  const [kind, x, y] = n;
+  if (/[lk]/.test(kind)) return /[lk]/.test(was[0]);
+  if (kind !== was[0]) return;
+  if (kind === "c") return p.c === a.code.get(x)[0] && (y === null ? was[2] === y : was[2] !== null && "" + y === "" + was[2]);
+  // (an island is its own: with another word in its marker it is another one)
+  if (kind === "h") return x === was[1] && (!(ISLAND in y || ISLAND in was[2]) || JSON.stringify(y) === JSON.stringify(was[2]));
+  if (kind === "g") return x === was[1] && y === was[2] && n.length === was.length && !p.s?.$d;
+  return /[fw]/.test(kind) || x === was[1];
+};
+function change(p, n, heap) {
+  const was = p.n;
+  if (!isArray(n) || !isArray(was)) {
+    if (n === was) return;
+    if (isArray(n) || isArray(was) || !p.o[0] || n === null || n === "") return remake(p, n, heap);
+    const [t] = p.o;
+    if (up.call(t) !== home(p.r)) refuse("moved");
+    p.n = n;
+    return todo.push(() => (t.data = n));
+  }
+  if (!same(p, was, n)) return remake(p, n, heap);
+  p.n = n;
+  const { r, s } = p;
+  const [kind, x, y, z] = n;
+  if (kind === "t") {
+    for (const u of p.k) {
+      if (u.r) change(u, n[u.i], heap);
+      else {
+        const v = joined(u.v, n, 2);
+        if (v !== joined(u.v, was, 2)) todo.push(() => say(u.e, u.as, v, u.ns, 1));
+      }
+    }
+  } else if (kind === "l" || kind === "k") {
+    const old = p.k;
+    let bare = 0;
+    let last = -1;
+    p.k = new Map();
+    p.o = [];
+    listed(n).forEach(([key, node], i) => {
+      const by = key === null ? bare++ : "" + key;
+      let q = old.get(by);
+      if (q) {
+        old.delete(by);
+        p.o.push(q);
+        change(q, node, heap);
+        // (as React does: a row that stood after the ones before it stays, and the others go to it)
+        q.i < last ? moves(q) : (last = q.i);
+      } else q = comes(node, p.o, r, heap);
+      q.i = i;
+      p.k.set(by, q);
+    });
+    old.forEach(goes);
+  } else if (kind === "f") kids(p.o, r, n, 1, heap);
+  else if (kind === "h" || kind === "r") {
+    if (ISLAND in y) return;
+    const { el } = p.e;
+    const old = was[2];
+    ours(n);
+    for (const as in { ...old, ...y }) {
+      const v = y[as] ?? null;
+      if (v !== (old[as] ?? null)) todo.push(() => say(el, as, v, SPACES[x] || r.ns, 1));
+    }
+    // (what the visitor chose stays, as what they typed does: a browser goes to another default by itself)
+    if (x === "select") {
+      const { value, options } = el;
+      const first = [...options].findLast((o) => o.defaultSelected) || options[0];
+      first && !first.selected && !el.multiple && after.push(() => (el.value = value));
+    }
+    if (kind === "h") kids(p.e.o, p.e, n, 3, heap);
+    else if (z !== was[3]) todo.push(() => markup(el, z));
+  } else if (kind === "g") {
+    if (s) {
+      put(heap, s);
+      const f = a.code.get(n[4])?.[0];
+      pre.push(() => (s.$f = f));
+    }
+    change(p.k, z, s ? renew(s.$t) : heap);
+  } else if (kind === "w") {
+    put(heap, s);
+    const wait = a.waits.get(x);
+    if (wait) wait.at.push(p);
+    // (what is there stays while its place waits: a part that waits again at each page would lose what is typed in it)
+    if (wait && !("n" in wait)) p.f && change(p.k, y, renew(s.$t));
+    else shows(p, wait ? wait.n : y);
+  } else {
+    const [s] = p.o;
+    put(heap, s);
+    const l = component(p, n);
+    pre.push(() => (s.$l = l));
+  }
 }
-function replace(p, old, all) {
-  const from = edge(old);
-  const to = edge(old, 1);
-  const next = after(p);
-  const m = !p.el && rootOf(p).m;
-  if (m && m.n) {
-    const at = m.n.indexOf(from);
-    return swap(m, from ? m.n.slice(at, m.n.indexOf(to) + 1) : [], all, next || m.n.at(-1));
+// what a part waited for, in the place of what stood in for it or of what it showed before
+const shows = (p, n) => {
+  const t = renew(p.s.$t);
+  p.f ? remake(p.k, n, t) : change(p.k, n, t);
+  p.f = 0;
+};
+// the nodes of a run, each where the list says: what goes, then from the last to the first what is put before the next one.
+// (moveBefore, where a browser has it: a node that moves keeps its focus, and a frame in it what it shows)
+function sync(r, f = r.f, x = r.x) {
+  const { m } = r;
+  let el = home(r);
+  const hidden = !el;
+  // server children no component shows now are in no element: they are the runtime's list
+  if (hidden) kit.call((el = kit.fragment()), "append", ...m.n);
+  const end = m?.n ? m.n.at(-1) : null;
+  let next = end;
+  const all = flat(r.o, f).reverse();
+  for (const n of x) {
+    // (server children that are not shown hold what a component drew in them when they were)
+    if (n.$l && up.call(n) === up.call(n.$e)) for (let y; (y = sib.call(n)) && y !== n.$e; ) kit.drop(y);
+    kit.drop(n);
   }
-  for (let n = from, x; n; n = x) (x = n !== to && kit.sib.call(n)), kit.drop(n);
-  insertBefore.call(p.el || (m ? m.t : kit.root), all, next || null);
+  for (const n of all) {
+    if (f.has(n)) {
+      if (up.call(n) === el && "moveBefore" in el) kit.call(el, "moveBefore", n, next);
+      else insertBefore.call(el, n, next);
+      if (end && !kit.owns.get(n)) kit.owns.set(n, kit.owns.get(end));
+    }
+    next = n;
+  }
+  if (end) {
+    const n = [m.n[0]];
+    while (n.at(-1) !== end) n.push(sib.call(n.at(-1)));
+    m.n = n;
+    if (hidden) n.forEach(kit.drop);
+  }
+}
+// the islands in what goes: their roots end, and their clean-ups run
+const end = (gone) =>
+  gone.size &&
+  islands()?.((el) => {
+    for (; el; el = up.call(el)) if (gone.has(el)) return true;
+  });
+// `plan` is the first half. (`first`: there is nothing to change, and what it drew is the whole page)
+function commit(plan, first) {
+  const { tops } = kit;
+  heaps = new Map();
+  runs = new Set();
+  pre = [];
+  todo = [];
+  after = [];
+  left = new Set();
+  try {
+    plan();
+    // (another script may have taken a node elsewhere - a translation does it with every text - and what is put before it
+    // would be nowhere)
+    for (const r of runs) for (const n of flat(r.o)) r.f.has(n) || up.call(n) === home(r) || refuse("moved");
+  } catch (e) {
+    heaps.forEach((p, t) => (t.p = p));
+    throw e;
+  }
+  // (from here the page is this answer's, and what goes wrong is after it was touched)
+  shown = a;
+  a.drawn = 1;
+  const by = [...heaps.keys()];
+  const all = [...runs];
+  const then = todo;
+  const last = after;
+  const of = left;
+  pre.forEach((f) => f());
+  tops.w =
+    first ||
+    (() => {
+      end(new Set(all.flatMap((r) => [...r.x])));
+      then.forEach((f) => f());
+      all.forEach((r) => sync(r));
+      last.forEach((f) => f());
+    });
+  kit.flushSync(() => {
+    tops.r({});
+    by.forEach((t) => t.r?.({}));
+  });
+  if (tops.w) throw 0;
+  left = of;
+  gone(new Set());
+  // (the box a client component had in its heap goes with it. "+": boundary-runtime.js, Slot)
+  for (const t of by) {
+    const is = new Set(Object.values(t.p).map(({ s }) => s?.$k));
+    for (const k in t.b) is.has(k.replace("+", "")) || delete t.b[k];
+  }
+  islands()?.();
 }
 
 // ---------------------------------------------------------------- an answer
+// the answer on screen; and its places, with whose it is
 let shown;
-function page(n) {
+let tree;
+function page(n, who) {
   // (the runtime has no tree where no client component of the document was drawn, or an error took it)
-  const { tops, slots } = kit;
   if (kit.root === kit.home) throw 0;
   const mine = a;
-  const root = { o: [] };
-  const heap = { p: { n: 0 } };
-  const all = kit.fragment();
-  const old = Object.keys(slots);
-  draw(n, all, root.o, root, 0, HTML, region(heap));
-  shown = mine;
-  mine.drawn = root;
-  tops.p = heap.p;
-  tops.w = () => {
-    islands()?.(null);
-    kit.call(kit.root, "replaceChildren", all);
-  };
-  kit.flushSync(() => tops.r({}));
-  if (tops.w) throw 0;
-  for (const k of old) delete slots[k];
-  islands()?.();
+  const { root } = kit;
+  const held = Object.keys(kit.slots);
+  const old = tree;
+  tree = 0;
+  if (old && old.who === who && old.p.r.el === root) {
+    try {
+      commit(() => change(old.p, n, renew(old.t)));
+      tree = old;
+    } catch (e) {
+      // (something was done already: only a document is whole)
+      if (!(e instanceof Refusal)) throw e;
+    }
+  }
+  if (!tree) {
+    a = mine;
+    a.waits.forEach((wait) => (wait.at = []));
+    const all = kit.fragment();
+    const heap = { p: { n: 0 } };
+    const t = region(heap).$t;
+    const p = draw(n, all, [], { o: [], el: root, ns: HTML }, t);
+    p.r.o.push(p);
+    commit(
+      () => (kit.tops.p = heap.p),
+      () => {
+        islands()?.(() => true);
+        kit.call(root, "replaceChildren", all);
+      },
+    );
+    tree = { p, t, who };
+  }
+  if (tree !== old) held.forEach((k) => delete kit.slots[k]);
 }
 // the page on screen goes, and nothing comes: the tab is another kind of page's
 export const clear = (given) => {
   kit = given;
-  a = {};
+  a = { waits: new Map() };
+  tree = 0;
   page(null);
+  tree = 0;
 };
 // `source`: a stream of bytes. `tab`: { build, csp, csrf(), signal, shown(header), load(why, page), go(url) } - and before(header), called
-// when the page is checked and drawn next, which gives the kit back; `whole`: the page on screen is one hydrated whole. One of `load`, `go` or nothing is called, once: `page` says
+// when the page is checked and drawn next, which gives the kit back; `whole`: the page on screen is one hydrated whole. `who`: whose the answer is, in the front's word (navigation.go,
+// sayWho) - only a page of the same visitor's is changed into it. One of `load`, `go` or nothing is called, once: `page` says
 // whether the page was drawn before what went wrong
 export async function navigate(given, source, tab) {
   kit = given;
@@ -615,7 +890,7 @@ export async function navigate(given, source, tab) {
       // (before: the page on screen may be told to go by it, which is drawing nothing in its place)
       kit = tab.before?.(head) || kit;
       a = mine;
-      page(x);
+      page(x, tab.who);
       tab.shown?.(head);
     } else if (kind === "w" || kind === "x") {
       if (!mine.drawn) refuse("order");
@@ -625,9 +900,16 @@ export async function navigate(given, source, tab) {
       wait.done = 1;
       mine.open--;
       // (a part that failed leaves what stands in for it, and says a digest and nothing else)
-      if (kind === "x") return isText(y) && /^[\w-]{0,64}$/.test(y) ? void 0 : refuse("frame");
-      check(y, wait.space, wait.clients, 0);
-      late(wait, y);
+      if (kind === "x") {
+        if (!isText(y) || !/^[\w-]{0,64}$/.test(y)) refuse("frame");
+        // (what the place showed before is of the page before, and has waited long enough)
+        const held = wait.at.filter((p) => !p.f && !p.z);
+        if (held[0]) commit(() => held.forEach((p) => (remake(p.k, p.n[2], renew(p.s.$t)), (p.f = 1))));
+      } else {
+        check(y, wait.space, wait.clients, 0);
+        wait.n = y;
+        commit(() => wait.at.forEach((p) => p.z || shows(p, y)));
+      }
     } else if (kind === "z") {
       if (line.length !== 3 || x !== lines - 1) refuse("count");
       if (!mine.drawn) refuse("order");
@@ -639,23 +921,6 @@ export async function navigate(given, source, tab) {
     if (!files) refuse("template");
     if (mine.templates) return;
     mine.templates = { __proto__: null, ...(await files)[0] };
-  };
-  const late = (wait, n) => {
-    wait.n = n;
-    const heaps = wait.at.map(({ p, ns, heap }) => {
-        const [old] = p.o;
-        const all = kit.fragment();
-        heap.p = { n: 0 };
-        p.o = [];
-        p.k = [draw(n, all, p.o, p, p.el, ns, heap)];
-        heap.w = () => replace(p, old, all);
-        return heap;
-      });
-    kit.flushSync(() => heaps.forEach((t) => t.r?.({})));
-    // (where React did not come to it - it is in server children that are not shown now, or waits for a component in it -
-    // it is done here, and what React draws finds it so)
-    for (const t of heaps) if (t.w) t.w(), (t.w = 0);
-    islands()?.();
   };
   try {
     let rest = [];

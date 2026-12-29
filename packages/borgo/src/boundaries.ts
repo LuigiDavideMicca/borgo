@@ -364,11 +364,12 @@ export function boundaryEntrySource(page: PageBoundaries, runtime: string, speci
         // (Fragment and useSyncExternalStore are the runtime's own imports, above)
         'import { createContext, useContext } from "react";',
         'import { preload } from "react-dom";',
-        `import { ${options.theme ? "configureTheme, " : ""}registerCsrf, registerImageRuntime${options.stopped ? ", reportClientError" : ""} } from "borgo-framework/internal";`,
+        `import { ${options.theme ? "configureTheme, " : ""}${options.navigation ? "csrfRuntime, " : ""}registerCsrf, registerImageRuntime${options.stopped ? ", reportClientError" : ""} } from "borgo-framework/internal";`,
         `import { ${options.navigation ? "tellPage, " : ""}wrapBoundary } from "borgo-framework/boundary";`,
         'import { imagesRuntime } from "./images-runtime.gen";',
         "registerImageRuntime(imagesRuntime);",
-        "registerCsrf({ createElement: h, createContext, useContext, useSyncExternalStore, Fragment, preload });",
+        // (once in a tab: contexts made again by the entry of another page would take the state of what a layout keeps)
+        `${options.navigation ? "csrfRuntime() || " : ""}registerCsrf({ createElement: h, createContext, useContext, useSyncExternalStore, Fragment, preload });`,
         ...(options.theme ? [`configureTheme(${options.theme});`] : []),
       ]
     : [];
@@ -399,7 +400,7 @@ export function boundaryEntrySource(page: PageBoundaries, runtime: string, speci
 // and not an import: the two entries may be two bundles (borgo dev), and either may run first.
 // `hydrate`: the name the entry hydrates an island by
 // `navigation`: it is told of the islands an answer drew too - an element, that its root is to be made anew (what the
-// server wrote in it has no comment between two texts); null, that the page they are of goes; and the language of the one
+// server wrote in it has no comment between two texts); a function, that those it says yes to go; and the language of the one
 // that comes, which this entry's copy of borgo would read once and keep
 export const islandsShownLater = (hydrate: string, navigation = false): string[] => navigation ? [
   'import { createRoot, type Root } from "react-dom/client";',
@@ -416,12 +417,12 @@ export const islandsShownLater = (hydrate: string, navigation = false): string[]
   "const mountAll = () => mountIslands({ createElement, hydrateRoot: once, islands });",
   "// (asked for by an answer while a page hydrated whole is on screen: the islands in it are that page's)",
   "if (!(self as unknown as { __bq?: boolean }).__bq) mountAll();",
-  "(self as unknown as { __bi?: (el?: Element | null, language?: Parameters<typeof setPageLanguage>[0]) => void }).__bi = (el, language) => {",
+  "(self as unknown as { __bi?: (el?: Element | ((at: Element) => boolean), language?: Parameters<typeof setPageLanguage>[0]) => void }).__bi = (el, language) => {",
   "  if (language) return setPageLanguage(language);",
-  "  if (el) return void drawn.add(el);",
-  "  if (el !== null) return mountAll();",
-  "  for (const root of roots.values()) root.unmount();",
-  "  roots.clear();",
+  '  if (typeof el === "function") {',
+  "    for (const [at, root] of roots) if (el(at)) roots.delete(at), root.unmount();",
+  "  } else if (el) drawn.add(el);",
+  "  else mountAll();",
   "};",
 ] : [
   "// an island among server children that a client component of the page shows later: the page's boundaries ask",

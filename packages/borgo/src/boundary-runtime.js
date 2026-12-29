@@ -226,11 +226,13 @@ function useHeap(t, again = "") {
   // <navigation>
   // (r: draws it again. w: what a line of an answer changes in the document, done once, in the commit that draws the
   // client components of that line: after the ones that go have cleaned up, before a layout effect of one that comes)
+  // (b: the boxes of what went are let go by that answer: a heap outlives what is in it)
   const [, turn] = useState();
   useInsertionEffect(() => {
     if (t) {
-      const w = t.w;
+      const { w } = t;
       t.r = turn;
+      t.b = boxes;
       t.w = 0;
       w && w();
     }
@@ -493,7 +495,7 @@ function Slot({ k }) {
     m.h = m.c = 1;
     const is = m.e && space.call(m.e);
     // <navigation>
-    if (m.o && m.o(is)) draw(2);
+    if (m.o?.(is)) draw(2);
     else // </navigation>
     if (m.t === 0 && is !== (m.w || home())) (astray(m, is), m.w) ? leave(order(m.q), 3) : (order(m.q).forEach((s) => void (s.$n = is)), (m.w = is), draw(2));
     else if (!drawn) draw(1);
@@ -512,6 +514,11 @@ function Slot({ k }) {
   // name while no entry has set it, and a call that throws here would take the page's tree with it)
   const all = held || [];
   all[0] = adopted || h("template", { key: "t", ref: (t) => { if (t) { now(m); m.f = 0; for (const n of m.n) owns.set(n, owns.get(t)); t.before(...m.n); if (m.i) try { m.i = self.__bi?.(); } catch {} out((m.e = t), m); } else { const t = m.e, first = m.n[0]; if (outs.delete(t) && first && up.call(first)) call(up.call(first), "insertBefore", t, first); for (const n of m.n) drop(n); } } });
+  // <navigation>
+  // (one element for as long as it is this place: a component that is given its children again, as by each answer, would
+  // have them taken out and put back, and what stands in them would lose its focus, its scroll, a frame what it shows)
+  if (!adopted) all[0] = m.j ||= all[0];
+  // </navigation>
   return all;
 }
 
@@ -995,6 +1002,9 @@ function InPage({ s }) {
 // what the page's client components drew - goes when the first node of it is put there: in the commit that takes
 // the page's components away and before any effect of that commit, as React replaces a hydrated page
 function Fallen({ s, children }) {
+  // <navigation>
+  s.$d = 1;
+  // </navigation>
   const [b] = useState(() => {
     const b = box(s, s.$e);
     const put = b.insertBefore;
@@ -1053,7 +1063,7 @@ function Page() {
 }
 // <navigation>
 let begin;
-export const kit = () => ({ h, Slot, slots, owns, now, drop, flushSync, root, tops, call, sib, up, comment, fragment, home: body.call(document), begin });
+export const kit = () => ({ h, Slot, slots, owns, now, drop, flushSync, root, tops, call, fragment, home: body.call(document), begin });
 // The router of pages by data (navigation-router.ts), asked for when the page is at rest or a link is come to. Until it
 // is here a link loads a document, and so does a step through history to an entry that an earlier life of this document
 // pushed: at once after a reload or a step back, which are when there are such entries
@@ -1061,19 +1071,18 @@ export const travel = (nav) => {
   const files = self.__BORGO_NAV__;
   // (a tab that began with a hydrated page: mount.ts has the links there)
   if (!files || self.__bt) return;
-  const was = location.href.split("#")[0];
-  const pop = () => location.href.split("#")[0] !== was && !location.reload();
+  const here = () => location.href.split("#")[0];
+  const was = here();
+  const pop = () => here() !== was && !location.reload();
   addEventListener("popstate", pop);
   let asked;
   const ask = () => {
-    if (asked) return;
-    asked = 1;
-    import(new URL(files[1], import.meta.url)).then((router) => {
+    asked ||= import(new URL(files[1], import.meta.url)).then((router) => {
       removeEventListener("popstate", pop);
       pop() || router.start(nav);
-    }, () => {});
+    }, () => 1);
   };
-  for (const type of ["pointerover", "focusin", "touchstart"]) addEventListener(type, ask, { once: true, passive: true });
+  for (const type of ["pointerover", "focusin", "touchstart"]) addEventListener(type, ask);
   performance.getEntriesByType("navigation")[0]?.type !== "navigate" ? ask() : (self.requestIdleCallback || setTimeout)(ask);
 };
 // </navigation>

@@ -9,6 +9,7 @@ const loader = 'import type { LoaderContext } from "borgo-framework";\n';
 export const ROUTER_PATHS = [
   "/", "/two", "/two?q=1", "/two?q=2", "/plain", "/hyd", "/hyd2", "/late", "/broken", "/tall", "/tall#deep", "/tall#later", "/isle", "/entry", "/note.txt", "/sent", "/sent/hyd",
   "/cycle/a", "/cycle/hyd", "/out", "/csp", "/slow", "/slow2", "/slowhyd", "/x/any", "/x/server", "/who", "/en/hello", "/it/hello", "/en/ciao", "/it/ciao", "/throws", "/none/such", "/form",
+  "/in/a", "/in/b", "/in/hyd", "/in/list", "/in/list?keys=cxab", "/in/list?keys=ba",
 ];
 
 export function navigationRouterFiles(): Record<string, string> {
@@ -66,6 +67,46 @@ export default function Layout({ children }: any) {
   );
 }
 `,
+    // two pages, and one of another kind, in a layout that stays: what is typed, open and scrolled in it is the visitor's
+    "components/Side.tsx": `"use client";
+import { useEffect, useState } from "react";
+import { apiFetch } from "borgo-framework";
+export function Side() {
+  const [n, set] = useState(0);
+  useEffect(() => {
+    const w = window as any;
+    (w.sides ??= []).push("+");
+    return () => void w.sides.push("-");
+  }, []);
+  return <aside><button data-side="" onClick={() => set(n + 1)}>side {n}</button><input data-side-typed="" /></aside>;
+}
+export const As = ({ user }: { user: string }) => <button data-as={user} onClick={() => void apiFetch("/api/sign?as=" + user, { method: "POST" }).then((res) => (document.body.dataset.as = res.ok ? user : "refused"))}>{user}</button>;
+`,
+    "api/sign.go": `package api
+
+import (
+	"net/http"
+	"time"
+
+	"github.com/LuigiDavideMicca/borgo"
+)
+
+//borgo:route POST /api/sign
+func Sign(w http.ResponseWriter, r *http.Request) {
+	if as := r.URL.Query().Get("as"); as == "" {
+		borgo.ClearSession(w)
+	} else if err := borgo.SetSession(w, map[string]string{"name": as}, time.Hour); err != nil {
+		http.Error(w, err.Error(), 500)
+		return
+	}
+	w.WriteHeader(204)
+}
+`,
+    "pages/in/_layout.tsx": 'import { As, Side } from "../../components/Side";\nexport default function Layout({ children }: any) {\n  return <section id="in"><Side /><input id="find" /><div id="box" style={{ height: 40, overflow: "auto" }}><div style={{ height: 400 }}>tall</div></div><As user="ada" /><As user="bob" /><As user="" />{children}</section>;\n}\n',
+    "pages/in/a.tsx": live.replace("../", "../../") + page("in-a", '<Counter name="in-a" />') + data,
+    "pages/in/b.tsx": live.replace("../", "../../") + page("in-b", '<Counter name="in-b" />') + data,
+    "pages/in/hyd.tsx": page("in-hyd"),
+    "pages/in/list.tsx": loader + live.replace("../", "../../") + page("in-list", '<input id="filter" /><p id="say">{props.keys.join()}</p><ul>{props.keys.map((key: string) => <li key={key} data-row={key}><Counter name={key} /><input /></li>)}</ul>', 'export const loader = ({ request }: LoaderContext) => ({ keys: [...(new URL(request.url).searchParams.get("keys") ?? "abc")] });\n') + data,
     "pages/index.tsx": live.replace("Counter }", "Counter, Go, Sign }") + page("home", '<Sign /><Counter name="home"><b>child</b></Counter><Go to="/two" /><Go to="" again /><input name="typed" />', 'export const head = () => ({ title: "Home", meta: [{ name: "description", content: "of home" }] });\n') + data,
     "pages/two.tsx": live + loader + page("two", '<Counter name="two" /><p id="q">{props.q}</p>', 'export const loader = ({ request }: LoaderContext) => ({ q: new URL(request.url).searchParams.get("q") ?? "-" });\nexport const head = () => ({ title: "Two", links: [{ rel: "canonical", href: "/two" }] });\n') + data,
     "pages/plain.tsx": page("plain") + data,

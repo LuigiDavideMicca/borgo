@@ -156,6 +156,7 @@ async function visit(to: URL, push: Push, keep = false, hops = 0, arriving?: str
       signal: asked.signal,
       islands: islands || undefined,
       whole: kinds.on === kinds.h,
+      who: res.headers.get("x-borgo-who"),
       load,
       go(address: string) {
         const dest = redirectUrl(address);
@@ -214,7 +215,8 @@ async function visit(to: URL, push: Push, keep = false, hops = 0, arriving?: str
         stood = stand();
         // (a part that comes above what is on screen would move the page, and pass for the visitor's doing)
         if (saved && saved !== stood) document.body.style.overflowAnchor = "none";
-        if (moved && !to.hash) arrive(place);
+        // (what has the focus still is in a layout that stayed, and keeps it: the title is said)
+        if (moved && !to.hash) arrive(document.activeElement === document.body ? place : document.createElement("i"));
         attachTab(pages);
         if (moved) noteView(to);
         done();

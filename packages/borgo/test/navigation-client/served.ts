@@ -10,7 +10,7 @@ import { buildApp, removeApp, startApp } from "../served-app";
 const given = process.argv[2];
 const env = { BORGO_ENGINE: "2", BORGO_NAVIGATION: "1" };
 const files = process.env.BORGO_SERVED_APP === "router" ? navigationRouterFiles() : navigationAppFiles();
-const app = given ? { dir: given, env: { ...process.env, NODE_ENV: "production", BORGO_HOST: "127.0.0.1", ...env } } : await buildApp(files, env);
+const app = given ? { dir: given, env: { ...process.env, NODE_ENV: "production", BORGO_HOST: "127.0.0.1", SESSION_SECRET: "served-app-secret-0123456789abcdef0123", ...env } } : await buildApp(files, env);
 const over = async (code: number) => {
   await served?.stop();
   if (!given) await removeApp(app.dir);

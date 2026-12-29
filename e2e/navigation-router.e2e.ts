@@ -114,7 +114,7 @@ test("from page to page by data and back: one document, the head, the focus, the
   expect(await tab.same()).toBe(true);
   expect(tab.documents()).toEqual([]);
   expect(tab.data()).toEqual(["/two?q=1", "/two?q=2", "/plain", "/two?q=2", "/two?q=1", "/", "/two?q=1"]);
-  expect(await tab.page.evaluate(() => (self as any).ran)).toEqual(["+home", "-home", "+two", "-two", "+two", "-two", "+two", "-two", "+two", "-two", "+home", "-home", "+two"]);
+  expect(await tab.page.evaluate(() => (self as any).ran)).toEqual(["+home", "-home", "+two", "-two", "+two", "-two", "+home", "-home", "+two"]);
 });
 
 test("a hydrated page and pages by data, forward and back, from either as the document", async ({ tab }) => {
@@ -501,6 +501,8 @@ test("a link is fetched ahead when it is hovered, and what was fetched for anoth
     expect(tab.data()).toEqual(["/who"]);
     // signed in elsewhere: the visitor was not here
     await tab.goes("/two", "two");
+    // (the link is the layout's, which stayed: the mouse has to come to it again)
+    await page.mouse.move(1, 1);
     await page.locator('[data-to="/who"]').hover();
     await expect.poll(() => ahead().length).toBe(2);
     await user("ada");
@@ -509,6 +511,8 @@ test("a link is fetched ahead when it is hovered, and what was fetched for anoth
     await expect(page.locator("#who")).toHaveText("ada");
     // the token of the forms is another one: so is the visitor
     await tab.goes("/two", "two");
+    // (the link is the layout's, which stayed: the mouse has to come to it again)
+    await page.mouse.move(1, 1);
     await page.locator('[data-to="/who"]').hover();
     await expect.poll(() => ahead().length).toBeGreaterThan(2);
     await page.waitForTimeout(80);
@@ -584,6 +588,122 @@ test("a form of a page by data that posts to a hydrated page is the browser's, i
   await tab.shows("hyd2");
   await expect(tab.page.locator("#said")).toHaveText("posted");
   expect(tab.documents()).toEqual(["/hyd2"]);
+});
+
+// ---- step 6: from a page by data to another, in place
+// (an object of the page is known by a mark on it: a node made anew has none)
+const marks = (page: Page, selectors: string[]) => page.evaluate((all) => all.map((s) => ((document.querySelector(s) as any).kept = s)), selectors);
+const kept = (page: Page, selectors: string[]) => page.evaluate((all) => all.filter((s) => (document.querySelector(s) as any)?.kept === s), selectors);
+const IN = ["#in", "[data-side]", "[data-side-typed]", "#find", "#box"];
+async function use(page: Page) {
+  await page.locator("[data-side]").click();
+  await page.locator("[data-side-typed]").fill("in the component");
+  await page.locator("#find").fill("typed");
+  await page.evaluate(() => {
+    document.getElementById("box")!.scrollTop = 123;
+    const find = document.getElementById("find") as HTMLInputElement;
+    find.focus();
+    find.setSelectionRange(1, 3);
+  });
+}
+const used = (page: Page) =>
+  page.evaluate(() => {
+    const find = document.getElementById("find") as HTMLInputElement;
+    return [document.querySelector("[data-side]")!.textContent, (document.querySelector("[data-side-typed]") as HTMLInputElement).value, find.value, document.activeElement === find, find.selectionStart, find.selectionEnd, document.getElementById("box")!.scrollTop, (self as any).sides?.join("")];
+  });
+const USED = ["side 1", "in the component", "typed", true, 1, 3, 123, "+"];
+test("a layout that stays keeps its nodes, its component, what is typed, chosen, focused and scrolled in it; another page of it is new", async ({ tab }) => {
+  const { page } = tab;
+  await tab.open("/two");
+  await tab.goes("/in/a", "in-a");
+  await marks(page, [...IN, "main"]);
+  await tab.press("in-a");
+  await use(page);
+  await tab.goes("/in/b", "in-b");
+  expect(await used(page)).toEqual(USED);
+  expect(await kept(page, [...IN, "main"])).toEqual(IN);
+  await tab.count("in-b", 0);
+  await page.goBack();
+  await tab.shows("in-a");
+  expect(await used(page)).toEqual(USED);
+  // (another page came between: what was done in this one is not in it)
+  await tab.count("in-a", 0);
+  await page.goForward();
+  await tab.shows("in-b");
+  expect(await used(page)).toEqual(USED);
+  expect(await page.evaluate(() => (self as any).ran.join())).toBe("+two,-two,+in-a,-in-a,+in-b,-in-b,+in-a,-in-a,+in-b");
+  // what has the focus and is not typed in, a link of the menu above all, keeps it too; of a page that went it goes to the
+  // new one's title
+  await page.locator("[data-side]").focus();
+  await tab.goes("/in/list", "in-list");
+  expect(await page.evaluate(() => document.activeElement!.hasAttribute("data-side"))).toBe(true);
+  await page.locator("#filter").focus();
+  await tab.goes("/in/b", "in-b");
+  expect(await tab.focus()).toBe("H1");
+  // a page of another layout, and a hydrated page: the layout goes, once
+  await tab.goes("/two", "two");
+  await tab.goes("/in/a", "in-a");
+  await use(page);
+  await tab.goes("/in/hyd", "in-hyd");
+  await tab.goes("/in/b", "in-b");
+  expect((await used(page)).slice(0, 3)).toEqual(["side 0", "", ""]);
+  expect(await page.evaluate(() => (self as any).sides.join(""))).toMatch(/^\+-(\+-)*\+$/);
+  expect([await tab.same(), tab.documents()]).toEqual([true, []]);
+});
+test("another query of the same page: rows by their key, with what was typed and counted in each; the field that asked keeps the focus", async ({ tab }) => {
+  const { page } = tab;
+  await tab.open("/two");
+  await tab.goes("/in/list", "in-list");
+  const rows = () => page.evaluate(() => [...document.querySelectorAll("[data-row]")].map((li) => [(li as any).kept ?? "new", li.querySelector("button")!.textContent, li.querySelector("input")!.value].join(" ")));
+  await page.evaluate(() => document.querySelectorAll("[data-row]").forEach((li) => ((li as any).kept = li.getAttribute("data-row"))));
+  for (const key of ["a", "b", "c"]) {
+    await page.locator(`[data-row="${key}"] input`).fill("of " + key);
+    await tab.press(key);
+  }
+  await marks(page, IN);
+  await page.locator("#filter").fill("abc");
+  await tab.click("/in/list?keys=cxab");
+  await expect(page.locator("#say")).toHaveText("c,x,a,b");
+  expect(await rows()).toEqual(["c c 1 of c", "new x 0 ", "a a 1 of a", "b b 1 of b"]);
+  expect(await page.evaluate(() => [document.activeElement!.id, (document.activeElement as HTMLInputElement).value])).toEqual(["filter", "abc"]);
+  await tab.click("/in/list?keys=ba");
+  await expect(page.locator("#say")).toHaveText("b,a");
+  expect(await rows()).toEqual(["b b 1 of b", "a a 1 of a"]);
+  await page.goBack();
+  await expect(page.locator("#say")).toHaveText("c,x,a,b");
+  expect(await rows()).toEqual(["new c 0 ", "new x 0 ", "a a 1 of a", "b b 1 of b"]);
+  expect(await kept(page, IN)).toEqual(IN);
+  expect((await page.evaluate(() => (self as any).ran.join())).replace("+two,-two,", "")).toBe("+a,+b,+c,+x,-c,-x,+c,+x");
+});
+test("NOBODY'S PAGE IS CHANGED INTO ANOTHER VISITOR'S: after a sign-in, another account and a sign-out the page is made anew, layouts too", async ({ tab }) => {
+  const { page } = tab;
+  await tab.open("/two");
+  await tab.goes("/in/a", "in-a");
+  let from = "a";
+  const over = async () => {
+    from = from === "a" ? "b" : "a";
+    await tab.goes("/in/" + from, "in-" + from);
+    return kept(page, IN);
+  };
+  const as = async (user: string) => {
+    await page.evaluate(() => delete document.body.dataset.as);
+    await page.locator(`[data-as="${user}"]`).click();
+    await expect(page.locator("body")).toHaveAttribute("data-as", user);
+  };
+  await marks(page, IN);
+  await use(page);
+  expect(await over()).toEqual(IN);
+  for (const user of ["ada", "bob", "", "ada"]) {
+    await as(user);
+    expect([user, await over(), (await used(page)).slice(0, 3)]).toEqual([user, [], ["side 0", "", ""]]);
+    await marks(page, IN);
+    await use(page);
+    expect([user, await over()]).toEqual([user, IN]);
+    // (signed in again as who they are, with a session written anew)
+    await as(user);
+    expect([user, await over()]).toEqual([user, IN]);
+  }
+  expect([await tab.same(), tab.documents()]).toEqual([true, []]);
 });
 
 test("languages: the page, its client components and its islands read the language of the page they are drawn in", async ({ tab }) => {

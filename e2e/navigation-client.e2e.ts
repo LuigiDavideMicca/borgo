@@ -78,6 +78,215 @@ test("the cases of the format: drawn as the reference reads them, or refused by 
   expect(await page.evaluate("self.said")).toEqual([]);
 });
 
+test("the cases with a second answer: what is the same place is the same element, and the rest is new or gone", async ({ page }) => {
+  await start(page);
+  const { tab, cases } = await (await fetch(base + "/fixtures")).json();
+  const then = cases.filter((c: { then?: unknown }) => c.then);
+  expect(then.length).toBeGreaterThan(5);
+  for (const c of then) expect(await page.evaluate(([c, tab]) => (window as any).nc.thenCase(c, tab), [c, c.tab ?? tab])).toBe(null);
+  expect(await page.evaluate("self.said")).toEqual([]);
+});
+
+// ---- from one answer to another. In a frame each page is drawn anew too, and the two are to be the same page: what stays
+// is the same element, what goes has its clean-ups run once, nothing is left behind (test/navigation-client/change.ts).
+// BORGO_NAV_CHAINS=<from>-<to> runs more of them
+const CHAINS = (process.env.BORGO_NAV_CHAINS ?? "1-40").split("-").map(Number) as [number, number];
+for (const [steps, change] of [
+  [6, 0.04],
+  [6, 0.15],
+  [6, 0.4],
+  // (two answers that have next to nothing in common)
+  [3, 1],
+] as const)
+  test(`chains of ${steps} answers, ${change * 100}% of each another: the page is as if drawn anew`, async ({ page }) => {
+    test.setTimeout(60_000 + (CHAINS[1] - CHAINS[0]) * 1500);
+    await start(page);
+    await page.evaluate(async () => {
+      const frame = document.createElement("iframe");
+      frame.src = "/start";
+      document.body.append(frame);
+      await new Promise((done) => (frame.onload = done));
+      const script = frame.contentDocument!.createElement("script");
+      Object.assign(script, { type: "module", src: "/file/page.js" });
+      frame.contentDocument!.head.append(script);
+      while (!(frame.contentWindow as any).nc) await new Promise((done) => setTimeout(done, 20));
+      (window as any).anew = frame.contentWindow;
+    });
+    const seeds = 1000 * steps * change;
+    for (let seed = CHAINS[0]; seed <= CHAINS[1]; seed++) expect(await page.evaluate(([seed, steps, change]) => (window as any).nc.change.chain(seed, steps, change, (window as any).anew), [seeds + seed, steps, change] as const)).toBe(null);
+    expect(await page.evaluate("self.said")).toEqual([]);
+  });
+
+// (`page`: the lines of one answer after its first, whose parts may wait)
+const CHANGES = `
+  const say = async (n, tab = {}, late = [], end = true) => { const a = byLine({ files, ...tab }); await a.feed(first()); await a.feed(["n", T, n]); for (const l of late) await a.feed(l); if (end) { await a.feed(["z", T, late.length + 2]); await a.end(); } await settle(here); return a; };
+  const at = (s) => here().querySelector(s);`;
+test("a change where it stands: attributes and never what was typed or chosen, texts, a drawing, a frame, what is scrolled, the island beside it", async ({ page }) => {
+  await start(page);
+  const got = await run<Record<string, unknown>>(page, `${CHANGES}
+    const page = (n) => ["f",
+      ["h", "form", { id: "form", class: "c" + n, ...(n > 1 ? { title: "t" } : { lang: "en" }) }, ["h", "input", { name: "typed", value: "given " + n }], ["h", "input", { name: "left", value: "given " + n }], ["h", "input", { name: "box", type: "checkbox", ...(n > 1 ? { checked: "" } : {}) }],
+        ["h", "textarea", { name: "area" }, "area " + n], ["h", "select", { name: "one" }, ["h", "option", {}, "a"], ["h", "option", n > 1 ? { selected: "" } : {}, "b"], ["h", "option", {}, "c"]], ["h", "select", { name: "left" }, ["h", "option", {}, "a"], ["h", "option", n > 1 ? { selected: "" } : {}, "b"]], ["h", "select", { name: "come" }, ["h", "option", {}, "a"], ["h", "option", {}, "c"], n > 1 ? ["h", "option", { selected: "" }, "b"] : null], ["h", "input", { type: "hidden", name: "__borgo_csrf" }]],
+      ["h", "svg", { viewBox: "0 0 9 " + n }, ["h", "text", { "xlink:href": "#" + n }, "drawn " + n, ["h", "a", {}, n > 1 ? ["h", "circle", {}] : "a"]]],
+      ["h", "math", {}, ["h", "mi", {}, n]],
+      ["h", "iframe", { id: "frame" }],
+      ["h", "div", { id: "scrolls", style: "height:20px;overflow:auto" }, ["h", "div", { style: "height:900px" }, "tall " + n]],
+      ["r", "div", { id: "raw" }, n > 1 ? "<b>two</b>" : "<i>one</i>"], ["r", "div", { id: "same" }, "<i>one</i>"],
+      n > 1 ? ["h", "b", {}, "now an element"] : "a text", n > 1 ? null : "gone", n > 1 ? "came" : null];
+    const one = await say(page(1));
+    const form = at("form").elements;
+    const all = [...here().querySelectorAll("form, form *, svg, text, math, mi, iframe, div, #same i")];
+    form[0].value = "mine"; form[3].value = "mine"; form[4].value = "c"; form[6].value = "c"; form[2].click(); form[2].click();
+    form[0].focus(); form[0].setSelectionRange(1, 3);
+    at("#scrolls").scrollTop = 77; at("iframe").contentWindow.mine = 1; at("text").firstChild.mine = 1;
+    const two = await say(page(2));
+    const texts = [...here().childNodes].slice(-2).map((n) => n.outerHTML ?? n.data);
+    return { said: [one.said, two.said], kept: all.filter((el) => !el.isConnected).map((el) => el.outerHTML), typed: [form[0].value, form[0].defaultValue, form[1].value, form[2].checked, form[2].defaultChecked, form[3].value, form[3].defaultValue, form[4].value, form[5].value, form[6].value, form[7].getAttribute("value")],
+      focus: [document.activeElement === form[0], form[0].selectionStart, form[0].selectionEnd], attributes: [at("form").className, at("form").title, at("form").hasAttribute("lang"), at("svg").getAttribute("viewBox"), at("text").getAttributeNS("http://www.w3.org/1999/xlink", "href"), at("circle").namespaceURI, at("mi").textContent],
+      text: at("text").firstChild.mine, frame: at("iframe").contentWindow.mine, scrolls: at("#scrolls").scrollTop, raw: at("#raw").innerHTML, texts };`);
+  expect(got).toEqual({
+    said: [[], []],
+    kept: [],
+    // (what nobody touched follows its default, as in a document; the visitor's own token, whatever the answer says)
+    typed: ["mine", "given 2", "given 2", false, true, "mine", "area 2", "c", "b", "c", "token"],
+    focus: [true, 1, 3],
+    attributes: ["c2", "t", false, "0 0 9 2", "#2", "http://www.w3.org/2000/svg", "2"],
+    text: 1,
+    frame: 1,
+    scrolls: 77,
+    raw: "<b>two</b>",
+    texts: ["<b>now an element</b>", "came"],
+  });
+});
+
+test("a part that waits again shows what it showed, with what is typed in it, until its content comes or fails", async ({ page }) => {
+  await start(page);
+  const got = await run<unknown[]>(page, `${CHANGES}
+    const seen = []; const part = (n) => ["f", ["h", "input", {}], ["c", ${COUNTER}, null, { label: "n" + n }, []]];
+    const page = (w) => ["f", "page ", ["w", w, "waits"]];
+    await say(page(1), {}, [["w", T, 1, part(1)]]);
+    const input = at("input"); input.value = "typed"; await click(0);
+    const b = await say(page(1), {}, [], false); seen.push(here().textContent, at("input") === input);
+    await b.feed(["w", T, 1, part(2)]); await b.feed(["z", T, 3]); await b.end(); await settle(here); seen.push(here().textContent, at("input") === input, input.value);
+    const c = await say(page(1), {}, [["x", T, 1, "d1"]]); seen.push(here().textContent, at("input"));
+    const d = await say(page(1), {}, [], false); seen.push(here().textContent);
+    await d.feed(["w", T, 1, part(3)]); await d.feed(["z", T, 3]); await d.end(); await settle(here); seen.push(here().textContent);
+    // (in time, this once: the same place)
+    const again = at("input"); await say(["f", "page ", ["w", 0, part(4)]]); seen.push(here().textContent, at("input") === again);
+    return [b.said, c.said, d.said, ...seen];`);
+  expect(got).toEqual([[], [], [], "page n1 1", true, "page n2 1", true, "typed", "page waits", null, "page waits", "page n3 0", "page n4 0", true]);
+});
+
+test("a page that another script changed, one whose own segment failed, and one of another visitor are drawn anew and whole, and no document is loaded", async ({ page }) => {
+  await start(page);
+  const got = await run<Record<string, unknown>>(page, `${CHANGES}
+    const out = {};
+    const page = (n, more = null) => ["g", "layout", "", ["h", "main", {}, ["c", ${COUNTER}, null, {}, []], ["g", "page", "/p", ["f", ["h", "p", {}, "text " + n, ["h", "b", {}, n]], more], null]]];
+    const count = async () => { await click(0); return at("[data-click]").textContent; };
+    await say(page(1)); await count();
+    const see = async (name, n, tab) => { const main = at("main"); const a = await say(page(n), tab); out[name] = [a.said.join(), here().textContent, at("main") === main]; };
+    await see("the same", 2); await count();
+    // (a translation puts each text in an element of its own; an extension takes one away)
+    const p = at("p"); const font = document.createElement("font"); p.firstChild.replaceWith(font); font.append("testo");
+    await see("a text that was moved", 3); await count();
+    at("b").remove(); await see("an element that is gone, and nothing goes before it", 4); await see("and after", 5);
+    await count(); await see("another visitor", 6, { who: "bob" }); await count(); await see("the same one", 7, { who: "bob" }); await see("nobody", 8);
+    const c = await say(page(9, ["c", 17, null, {}, []])); await count(); await click(1); await settle(here); out.failed = here().textContent.replace(/This page.*/, "NOTICE");
+    await see("after an error of the page, which its layout outlived", 10);
+    return out;`);
+  expect(got).toEqual({
+    "the same": ["", " 1text 22", true],
+    "a text that was moved": ["", " 0text 33", false],
+    "an element that is gone, and nothing goes before it": expect.anything(),
+    "and after": expect.anything(),
+    "another visitor": ["", " 0text 66", false],
+    "the same one": ["", " 1text 77", true],
+    nobody: ["", " 0text 88", false],
+    failed: " 1NOTICE",
+    "after an error of the page, which its layout outlived": ["", " 1text 1010", true],
+  });
+});
+
+test("another key, or another component, starts anew with all that is in it; a change that fails before the page is touched leaves it whole and alive; a row goes before one that was taken away", async ({ page }) => {
+  await start(page);
+  const got = await run<Record<string, unknown>>(page, `${CHANGES}
+    const out = {};
+    const held = (c, key, n = 1) => ["c", c, key, { open: true }, [[n, ["children"], 0, ["h", "p", {}, ["h", "input", {}], ["h", "iframe", {}], ["c", ${COUNTER}, null, {}, []]]]]];
+    const counted = () => at("p").textContent;
+    for (const [name, next] of Object.entries({ "the same": held(${TOGGLE}, "a"), "another key": held(${TOGGLE}, "b"), "no key": held(${TOGGLE}, null), "another component": held(0, "a") })) {
+      await say(null); await say(held(${TOGGLE}, "a"));
+      const input = at("input"); await click(1); input.focus(); at("iframe").contentWindow.mine = 1;
+      out[name] = [(await say(next)).said.join(), at("input") === input, document.activeElement === input, at("iframe").contentWindow.mine === 1, counted()];
+    }
+    await say(null); await say(["f", "one", held(${TOGGLE}, "a")]); await click(1);
+    // (what it makes for a new row cannot be made: the server children before it are changed already, on paper)
+    let left = 0;
+    const a = await say(["f", "two", ["c", ${TOGGLE}, "a", { open: true }, [[1, ["children"], 0, ["h", "p", {}, ["h", "input", {}]]]]], ["w", 0, "new"], held(${TOGGLE}, "c", 2)], { of: (kit) => ({ ...kit, fragment: () => { if (left++) throw new TypeError("no more"); return kit.fragment(); } }) });
+    out.failed = [a.said.join(), here().textContent];
+    await click(0); out.hidden = here().textContent; await click(0); out.shown = here().textContent; await click(1); out.alive = here().textContent;
+    const rows = (keys) => ["k", ...[...keys].map((k) => [k, ["h", "p", { id: k }, k]])];
+    await say(rows("abc")); at("#b").remove();
+    out.row = [(await say(rows("axbc"))).said.join(), here().textContent];
+    // (an island that comes while the server children it stands in are hidden)
+    const told = []; self.__bi = (el) => { if (!el) told.push([...document.querySelectorAll("[data-borgo-island]")].map((one) => one.title).join()); };
+    const isle = (title) => ["c", ${TOGGLE}, null, { open: true }, [[1, ["children"], 0, ["h", "i", { "data-borgo-island": "A", title }]]]];
+    await say(isle("one")); await click(0); await say(isle("two")); told.length = 0; await click(0); out.island = told;
+    return out;`);
+  expect(got).toEqual({
+    "the same": ["", true, true, true, " 1"],
+    "another key": ["", false, false, false, " 0"],
+    "no key": ["", false, false, false, " 0"],
+    "another component": ["", false, false, false, " 0"],
+    failed: ["load error false", "onehide 1"],
+    hidden: "oneshow",
+    // (it was away: a counter of its own again)
+    shown: "onehide 0",
+    alive: "onehide 1",
+    row: ["", "axbc"],
+    island: ["two"],
+  });
+});
+
+test("rows that move keep the focus and the frame in them, where the browser can move a node", async ({ page }) => {
+  await start(page);
+  const got = await run<unknown[]>(page, `${CHANGES}
+    const rows = (keys) => ["k", ...[...keys].map((k) => [k, ["h", "p", { id: k }, ["h", "input", {}], ["h", "iframe", {}], ["c", ${COUNTER}, null, { label: k }, []]]])];
+    await say(rows("abcde"));
+    for (const k of "abcde") at("#" + k + " iframe").contentWindow.mine = k;
+    const seen = [];
+    for (const keys of ["edcba", "xaybz", "a", "cab", "ca"]) {
+      at("#a input").focus();
+      const was = at("#a"); await say(rows(keys));
+      const moves = "moveBefore" in Element.prototype;
+      seen.push([[...here().children].map((p) => p.id).join(""), at("#a") === was, !moves || document.activeElement === at("#a input"), !moves || at("#a iframe").contentWindow.mine]);
+    }
+    return seen;`);
+  expect(got.map((one) => (one as unknown[]).map((v) => (v === "a" ? true : v)))).toEqual([["edcba", true, true, true], ["xaybz", true, true, true], [true, true, true, true], ["cab", true, true, true], ["ca", true, true, true]]);
+});
+
+test("a layout that stays holds nothing of the pages that went in it", async ({ page, browserName }) => {
+  test.skip(browserName !== "chromium", "the count of a page's nodes is Chromium's");
+  test.setTimeout(60_000);
+  await start(page);
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("Performance.enable");
+  const nodes = async (from: number) => {
+    const said = await run<unknown[]>(page, `${CHANGES}
+      const all = [];
+      for (let i = ${from}; i < ${from} + 60; i++) {
+        const rows = Array.from({ length: 10 }, (_, j) => ["k" + ((i * 7 + j) % 40), ["f", ["w", j + 1, "waits"], ["c", ${TOGGLE}, null, { open: true }, [[j + 1, ["children"], 0, ["h", "p", {}, ["h", "b", {}, i]]]]]]]);
+        all.push(...(await say(["g", "layout", "", ["h", "main", {}, ["k", ...rows]]], {}, rows.map((_, j) => ["w", T, j + 1, ["c", ${COUNTER}, null, {}, []]]))).said);
+      }
+      return all;`);
+    expect(said).toEqual([]);
+    await cdp.send("HeapProfiler.collectGarbage");
+    return (await cdp.send("Performance.getMetrics")).metrics.find((one) => one.name === "Nodes")!.value;
+  };
+  const one = await nodes(0);
+  await nodes(60);
+  expect(await nodes(120)).toBeLessThan(one + 150);
+});
+
 // ---- what an answer does over time. `run`: a function of the page, given what test/navigation-client/page.ts exports
 const run = <T>(page: Page, body: string) => page.evaluate(`(async () => { const { byLine, app, T, first, read, settle, here, nodesOf } = nc; const files = { "app.js": app, "t.json": { "p-1": [2, ["h1", {}, 0], ["p", { class: 1 }, "x"]] } }; const html = () => JSON.stringify(nodesOf(here())); const click = async (at) => { here().querySelectorAll("[data-click]")[at].dispatchEvent(new MouseEvent("click", { bubbles: true })); await settle(here); }; ${body} })()`) as Promise<T>;
 const COUNTER = 13;
@@ -236,7 +445,7 @@ test("islands: the entry is asked for before the page is touched, told of each e
     const answer = async (tab, n) => { const a = byLine({ files, ...tab }); await a.feed(first()); await a.feed(["n", T, n]); await a.feed(["z", T, 2]); await a.end(); return a.said; };
     const island = ["f", "page ", ["h", "div", { "data-borgo-island": "i" }], ["c", 0, null, {}, []]];
     const was = html(); const out = [await answer({}, island), html() === was];
-    self.log = []; self.see = (x) => self.log.push([x === undefined ? "look" : x === null ? "goes" : x.getAttribute("data-borgo-island") + " " + x.isConnected, here().textContent.includes("page ")]);
+    self.log = []; self.see = (x) => self.log.push([x === undefined ? "look" : typeof x === "function" ? "goes" : x.getAttribute("data-borgo-island") + " " + x.isConnected, here().textContent.includes("page ")]);
     self.entry = () => { self.log.push(["entry", here().textContent.includes("page ")]); self.__bi = self.see; };
     const entry = URL.createObjectURL(new Blob(["self.entry()"], { type: "text/javascript" }));
     out.push(await answer({ islands: "i.js", files: { ...files, "i.js": entry } }, island), self.log); self.log = [];

@@ -29,7 +29,7 @@ const clickAll = async (root: () => ParentNode & Node) => {
   return seen;
 };
 
-const here = () => document.getElementById("root")!;
+export const here = () => document.getElementById("root")!;
 export const load = (path: string) => import(/* @vite-ignore */ new URL(path, location.href).href);
 export async function answer(url: string | ReadableStream<Uint8Array>, tab: Tab = {}): Promise<string[]> {
   const [entry, client] = (await Promise.all([load("/file/entry.js"), load("/file/nav.js")])) as [Entry, { navigate: Navigate }];
@@ -63,9 +63,12 @@ export async function documentOf(url: string, clicks: boolean): Promise<string[]
 export async function compare(query: string, clicks: boolean) {
   const whole = await documentOf("/doc?" + query, clicks);
   w.said.length = 0;
-  let said = await answer("/nav?" + query);
+  // (`who`: another visitor each time, for whom the page is drawn anew: the cases share their components, and those would
+  // stay as the clicks of the case before left them)
+  const who = query + performance.now();
+  let said = await answer("/nav?" + query, { who });
   // (a guard met when the page's line had gone: the document this once, and the next answer knows)
-  if (said[0] === "load error true by the server") said = await answer("/nav?" + query);
+  if (said[0] === "load error true by the server") said = await answer("/nav?" + query, { who });
   await settle(here);
   // (a client component that waits in the browser: React shows it at most every 300 ms)
   for (let i = 0; i < 40 && !said.length && read(here()) !== whole[0]; i++) await new Promise((r) => setTimeout(r, 25));
@@ -188,6 +191,18 @@ export async function formatCase(c: FormatCase, tab: FormatTab): Promise<unknown
   const [a, b] = [sorted(nodesOf(here())), sorted(expected(c.dom))];
   return a === b ? null : [c.name, a.slice(0, 700), b.slice(0, 700)];
 }
+// A case with an answer that comes after the first: what was there is the same element, or is gone, or is new. (Every place the
+// cases name begins with one of these)
+export async function thenCase(c: FormatCase & { then: { wire: FormatCase["wire"]; kept: string[]; made: string[]; gone: string[] } }, tab: FormatTab): Promise<unknown[] | null> {
+  const there = () => [...here().querySelectorAll("x-c, p, header")];
+  const first = await formatCase({ name: c.name, wire: c.wire }, tab);
+  const was = there();
+  const then = await formatCase({ name: c.name, wire: c.then.wire }, tab);
+  const now = there();
+  const kept = was.filter((el) => now.includes(el));
+  const got = [kept.length, now.length - kept.length, was.length - kept.length];
+  return !first && !then && got.join() === [c.then.kept.length, c.then.made.length, c.then.gone.length].join() ? null : [c.name, first, then, got];
+}
 // (`f` with `n` calls below it, none of them the last thing its caller does; and how many of them there is room for)
 const down = (n: number, f: () => void): number => {
   if (n > 0) return down(n - 1, f) + 1;
@@ -214,7 +229,8 @@ export function byLine(tab: Tab = {}) {
   const source = new ReadableStream<Uint8Array>({ start: (c) => void (to = c), cancel: () => void (one.cancelled = true) });
   const said: string[] = [];
   const stop = new AbortController();
-  const { files = {}, spent = 0, ...more } = tab as { files?: Record<string, unknown>; spent?: number };
+  // (`of`: what the runtime gives the reader, with something of it changed)
+  const { files = {}, spent = 0, of = (kit) => kit, ...more } = tab as { files?: Record<string, unknown>; spent?: number; of?: (kit: any) => any };
   const file = (name: string) => {
     const of = files[name];
     if (typeof of === "string") return of;
@@ -222,16 +238,17 @@ export function byLine(tab: Tab = {}) {
   };
   const done = (async () => {
     const [entry, client] = (await Promise.all([load("/file/entry.js"), load("/file/nav.js")])) as [Entry, { navigate: Navigate }];
-    const kit = entry.nav[2]() as { flushSync: (f: () => void) => void };
+    const kit = of(entry.nav[2]()) as { flushSync: (f: () => void) => void };
     // (`spent`: how much of the stack is in use already where React is asked to draw)
     const at = Math.floor(spent && spent * room());
-    await client.navigate(spent ? { ...kit, flushSync: (f: () => void) => void down(at, () => kit.flushSync(f)) } : kit, source, { build: "b", csrf: () => "token", file, signal: stop.signal, load: (why: string, page: boolean) => said.push(`load ${why} ${page}`), go: (at: string) => said.push("go " + at), ...more });
+    await client.navigate(spent ? { ...kit, flushSync: (f: () => void) => void down(at, () => kit.flushSync(f)) } : kit, source, { build: "b", csrf: () => "token", file, signal: stop.signal, load: (why: string, page: boolean, e?: Error) => (said.push(`load ${why} ${page}`), (one.error = e?.stack)), go: (at: string) => said.push("go " + at), ...more });
   })();
   const one = {
     said,
     done,
     stop,
     cancelled: false,
+    error: undefined as string | undefined,
     // (a line, or text as it is)
     feed: async (line: unknown) => {
       if (!one.cancelled) to.enqueue(new TextEncoder().encode(typeof line === "string" ? line : JSON.stringify(line) + "\n"));
@@ -250,4 +267,5 @@ const { values } = await import("../ssr-string/navigation-components");
 export const app = URL.createObjectURL(new Blob(["export const nav = [self.__values];"], { type: "text/javascript" }));
 export const T = "abcdefgh";
 export const first = (more: object = {}, refs: number[] = values.map((_: unknown, i: number) => i)) => ["borgo", 1, T, "b", "p", { tpl: "t.json", code: refs.map((i) => [i, "app.js", String(i)]), ...more }];
-Object.assign(window, { nc: { room, byLine, app, T, first, nodesOf, formatCase, read, settle, load, answer, documentOf, compare, clickAll, here, React } });
+import * as change from "./change";
+Object.assign(window, { nc: { change, room, byLine, app, T, first, nodesOf, formatCase, thenCase, read, settle, load, answer, documentOf, compare, clickAll, here, React } });

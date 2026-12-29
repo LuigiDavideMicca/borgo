@@ -14,15 +14,19 @@ const count = (re: RegExp) => code.match(re)?.length ?? 0;
 
 test("one place where text is read as markup, and none where it is read as code", () => {
   expect(count(/innerHTML/g)).toBe(1);
-  expect(code).toContain('if (kind === "r") e.innerHTML = z;');
+  expect(code).toContain("const markup = (el, html) => (el.innerHTML = html);");
+  // (called for the raw node alone, where it is made and where it changes)
+  expect(code.match(/.*\bmarkup\(.*/g)!.map((line) => line.trim())).toEqual(['if (kind === "r") markup(e, z);', "else if (z !== was[3]) todo.push(() => markup(el, z));"]);
+  expect(code).toContain('if (kind === "h") kids(p.e.o, p.e, n, 3, heap);\n    else if (z !== was[3])');
   expect(count(/outerHTML|insertAdjacentHTML|createContextualFragment|setHTML|DOMParser|srcdoc|document\.write|\beval\b|\bFunction\b|setTimeout|<template/g)).toBe(0);
-  // the one thing written on an element that is not an attribute
-  expect(code.match(/\bel?\.(?!innerHTML|message)\w+ = /g)).toEqual(["el.muted = "]);
+  // what is written on an element that is not an attribute: a sound that is off, and the choice a select had
+  expect(code.match(/\bel?\.(?!innerHTML|message)\w+ = /g)).toEqual(["el.muted = ", "el.value = "]);
   // and a node is asked nothing by name: a form answers with its control of that name
   expect(count(/\.(nextSibling|previousSibling|parentNode|firstChild|lastChild|remove|append|replaceWith)\b/g)).toBe(0);
 });
 
-const BUDGET = 6000;
+// (6,000 of them before it changed a page in place)
+const BUDGET = 8000;
 test(`the reader and applier are within ${BUDGET} B gzip`, async () => {
   const built = await Bun.build({ entrypoints: [at("../src/navigation-client.js")], minify: true, target: "browser" });
   const out = await built.outputs[0]!.text();

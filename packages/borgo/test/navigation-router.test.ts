@@ -8,7 +8,7 @@ const at = (path: string) => fileURLToPath(new URL(path, import.meta.url));
 test("the token it asks with is the one csrfCookieValue reads", async () => {
   const had = { window: globalThis.window, document: globalThis.document, Node: globalThis.Node, Element: globalThis.Element };
   const page = { cookie: "", getElementById: () => null };
-  Object.assign(globalThis, { window: {}, document: page, Node: class {}, Element: class {} });
+  Object.assign(globalThis, { window: {}, document: page, Node: class { get nextSibling() { return null; } get parentNode() { return null; } }, Element: class {} });
   try {
     const { csrf } = (await import("../src/navigation-router")) as unknown as { csrf: () => string };
     const names = ["borgo_csrf", "__Host-borgo_csrf", "x_borgo_csrf", "borgo_csrf2", "other"];
