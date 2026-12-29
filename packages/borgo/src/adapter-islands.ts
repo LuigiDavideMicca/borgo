@@ -21,15 +21,28 @@ export type IslandWatch = (() => void) & {
 // the page can at most name an island the server drew, with the props it was drawn with
 export type IslandTable = { key: string; rows: Record<string, [name: string, client: string, props: unknown]>; taken: Map<string, Element> };
 
-// The table of a document. More than one element that says to be it is none:
-// borgo writes one, so another was put there by somebody else
+// Asked of the prototype and not of the object: an <img name="querySelectorAll">
+// is a property of the document, and an <input name="contains"> one of its form,
+// that stand in front of the method
+const find = <E extends Element = Element>(root: ParentNode, selector: string): E[] => {
+  const kind = root instanceof Document ? Document : root instanceof DocumentFragment ? DocumentFragment : Element;
+  return [...kind.prototype.querySelectorAll.call(root, selector)] as E[];
+};
+const ofDocument = <K extends "head" | "styleSheets">(name: K): Document[K] => Reflect.get(Document.prototype, name, document);
+
+// The table of a document: the one with the key that the loader's own tag, the
+// last of the page, says. Markup can hold a table, and an open <script> before
+// the real one can swallow it, but it does not know the key. More than one tag,
+// or more than one table of that key, is none: borgo writes one of each
 export function readIslandTable(from: ParentNode): IslandTable | null {
-  const found = from.querySelectorAll('script[type="application/json"][data-borgo-islands]');
-  if (!found.length) return null;
+  const tags = find(from, "script[data-borgo-loader]");
+  if (!tags.length) return null;
   try {
-    if (found.length > 1) throw new Error("the page holds more than one table of its islands");
+    const key = tags[0]!.getAttribute("data-borgo-loader")!;
+    const found = find(from, 'script[type="application/json"][data-borgo-islands]').filter((one) => one.getAttribute("data-borgo-islands") === key);
+    if (tags.length > 1 || found.length !== 1) throw new Error(`the page holds ${tags.length > 1 ? `${tags.length} tags of the loader` : `${found.length} tables of its islands`}, and borgo writes one`);
     const rows = JSON.parse(found[0]!.textContent!) as IslandTable["rows"];
-    return { key: found[0]!.getAttribute("data-borgo-islands")!, rows, taken: new Map() };
+    return { key, rows, taken: new Map() };
   } catch (error) {
     console.error("borgo: no island of another framework is mounted on this page", error);
     return null;
@@ -58,10 +71,11 @@ export type AdapterLoader = {
   unmountAll: (root: Node) => void;
 };
 
-const MARKER = "[data-borgo-island]";
+// (a <div>, whose properties no child can stand in front of)
+const MARKER = "div[data-borgo-island]";
 
 // where the component stands: the marker, or the element after a stylesheet that came with it
-const inside = (el: Element) => el.querySelector(":scope>[data-borgo-at]") ?? el;
+const inside = (el: Element) => find(el, ":scope>div[data-borgo-at]")[0] ?? el;
 
 // `at`: the loader's own address, which its stylesheets stand beside
 export function adapterLoader(table: AdapterTable, at: string): AdapterLoader {
@@ -73,13 +87,13 @@ export function adapterLoader(table: AdapterTable, at: string): AdapterLoader {
         const href = new URL(name, at).href;
         // by its name, which holds its hash: `at` is where a redirect of the files' origin led, the document's link is not
         const same = (one: { href: string | null }) => one.href === href || !!one.href?.endsWith(`/assets/${name}`);
-        if ([...document.styleSheets].some(same)) return;
-        let link = [...document.querySelectorAll<HTMLLinkElement>('link[rel="stylesheet"]')].find(same);
+        if ([...ofDocument("styleSheets")].some(same)) return;
+        let link = find<HTMLLinkElement>(document, 'link[rel="stylesheet"]').find(same);
         if (!link) {
-          link = document.createElement("link");
+          link = Document.prototype.createElement.call(document, "link") as HTMLLinkElement;
           link.rel = "stylesheet";
           link.href = href;
-          document.head.append(link);
+          ofDocument("head").append(link);
         }
         // one that does not come is no reason to show nothing
         return new Promise((done) => (link!.addEventListener("load", done, { once: true }), link!.addEventListener("error", done, { once: true }), setTimeout(done, 3_000)));
@@ -170,7 +184,7 @@ export function adapterLoader(table: AdapterTable, at: string): AdapterLoader {
     mountAll(root, page) {
       if (!page) return;
       const found = new Map<string, Element | null>();
-      for (const el of root.querySelectorAll(MARKER)) {
+      for (const el of find(root, MARKER)) {
         const id = el.getAttribute("data-borgo-iid") ?? "";
         if (el.getAttribute("data-borgo-key") !== page.key || !Object.hasOwn(page.rows, id)) continue;
         // two of one id: one of them is not the server's, and which is not known
@@ -181,13 +195,13 @@ export function adapterLoader(table: AdapterTable, at: string): AdapterLoader {
         // the marker an id was mounted in keeps it for as long as it is in the page
         const before = page.taken.get(id);
         // drawn by a React island: a part of that one's tree, which mounts it
-        if (!el || !Object.hasOwn(table, name) || live.has(el) || (before && before !== el && before.isConnected) || el.parentElement?.closest(MARKER)) continue;
+        if (!el || !Object.hasOwn(table, name) || live.has(el) || (before && before !== el && before.isConnected) || el.matches(`${MARKER} ${MARKER}`)) continue;
         page.taken.set(id, el);
         mount(el, name, JSON.stringify(props), client, id);
       }
     },
     unmountAll(root) {
-      for (const [el, island] of [...live]) if (root.contains(el)) island.unmount();
+      for (const [el, island] of [...live]) if (Node.prototype.contains.call(root, el)) island.unmount();
     },
   };
 }
@@ -206,10 +220,11 @@ export function startAdapterIslands(table: AdapterTable, at: string): AdapterLoa
   const all = () => loader.mountAll(document, own);
   all();
   // a navigation that puts another document's body in place of this one's
-  page.__borgoIslands ??= { read: readIslandTable, mountAll: loader.mountAll, unmountAll: loader.unmountAll };
+  if (!Object.hasOwn(self, "__borgoIslands")) page.__borgoIslands = { read: readIslandTable, mountAll: loader.mountAll, unmountAll: loader.unmountAll };
   // server children a client component shows later (boundaries.ts, islandsShownLater)
   // - which React's islands wait for by the same name, before this ran or after
-  let theirs = page.__bi;
+  // (an element with that id is not one)
+  let theirs = Object.hasOwn(self, "__bi") ? page.__bi : undefined;
   const both = () => (theirs?.(), all());
   Object.defineProperty(page, "__bi", { configurable: true, get: () => both, set: (next) => void (theirs = next) });
   return loader;

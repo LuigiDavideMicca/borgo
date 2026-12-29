@@ -82,11 +82,11 @@ export class DocumentIslands {
       redact(this.head)
     );
   }
-  // the table and the loader's own tag, at the end of a page that does not hydrate
+  // the table and the loader's own tag, which says the key of the table, at the end of a page that does not hydrate
   tail(nonceAttr: string, redact: (text: string) => string = (text) => text): string {
     if (!this.any || !this.key) return "";
     const table = redact(inScript(`{${[...this.rows.values()].join(",")}}`));
-    return `<script type="application/json" data-borgo-islands="${this.key}">${table}</script><script type="module" src="${escapeAttr(this.base + this.index.js)}"${nonceAttr}></script>`;
+    return `<script type="application/json" data-borgo-islands="${this.key}">${table}</script><script type="module" src="${escapeAttr(this.base + this.index.js)}" data-borgo-loader="${this.key}"${nonceAttr}></script>`;
   }
 }
 
