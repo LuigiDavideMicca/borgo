@@ -404,4 +404,21 @@ describe("ApiError.fields", () => {
     expect(refused('{"fields":{"email":7,"seats":"x"}}').fields()).toEqual({ seats: "x" });
     expect(refused("null").fields()).toEqual({});
   });
+
+  test("codes() reads the codes of a 422, and only what is shaped like one", () => {
+    const refused = (body: string) => new ApiError(422, body, "POST /api/x");
+    expect(refused('{"codes":{"name":["tooLong",80],"email":["notEmail"]},"fields":{"name":"x"}}').codes()).toEqual({ name: ["tooLong", 80], email: ["notEmail"] });
+    expect(refused('{"codes":{"a":"tooLong","b":[80],"c":["tooLong","<b>"],"d":["ok"]}}').codes()).toEqual({ d: ["ok"] } as never);
+    for (const body of ["null", "7", "<html>", '{"codes":[1]}', '{"fields":{}}']) expect(refused(body).codes()).toEqual({});
+  });
+
+  // a hundred refused fields, the most a 422 names, said twice each
+  test("a long form's 422 is read whole, another refusal by its head", async () => {
+    const all = Object.fromEntries(Array.from({ length: 100 }, (_, i) => [`lines[${i}].description`, "Use at most 80 characters."]));
+    const body = JSON.stringify({ error: "x", fields: all, codes: Object.fromEntries(Object.keys(all).map((k) => [k, ["tooLong", 80]])) });
+    const failure = async (status: number) => (await (makeApiClient("http://x", {}, undefined, 0, async () => new Response(body, { status })) as (route: string) => Promise<unknown>)("POST /api/x").catch((e) => e)) as ApiError;
+    const refused = await failure(422);
+    expect([Object.keys(refused.fields()).length, Object.keys(refused.codes()).length]).toEqual([100, 100]);
+    expect((await failure(500)).body.length).toBe(2048);
+  });
 });

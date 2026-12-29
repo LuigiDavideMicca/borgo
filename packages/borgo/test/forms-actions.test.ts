@@ -23,6 +23,43 @@ const formOf = (entries: Array<[string, string | Blob]>) => {
   return data;
 };
 
+describe("defineForm at once, in the browser", () => {
+  const task = defineForm({
+    title: field.text({ min: 3, max: 10 }),
+    count: field.number({ integer: true }),
+    done: field.checkbox(),
+    tags: field.choices(["x", "y"], { min: 1 }),
+    photo: field.file({ optional: true, maxSize: 3 }),
+  });
+
+  test("check says what parse says, without a promise", async () => {
+    for (const entries of [[["title", "hello"], ["count", "3"], ["tags", "x"]], [["title", "no"], ["count", "x"]]] as [string, string][][]) {
+      const checked = task.check(formOf(entries));
+      expect(checked).toEqual(await task.parse(formOf(entries)));
+      expect(checked.ok).toBe(entries.length === 3);
+    }
+    expect(task.check(formOf([["title", "no"]]), { required: "serve", tooShort: (n) => `almeno ${n}` }).failure?.errors).toEqual({ title: "almeno 3", count: "serve", tags: "serve" });
+  });
+
+  test("checkField takes what a component holds", () => {
+    expect(task.checkField("title", "hello")).toBeNull();
+    expect(task.checkField("title", "no")).toBe("Use at least 3 characters.");
+    expect(task.checkField("title", undefined, { required: "serve" })).toBe("serve");
+    expect(task.checkField("count", 3)).toBeNull();
+    expect(task.checkField("count", 3.5)).toBe("Enter a whole number.");
+    expect(task.checkField("done", false)).toBeNull();
+    expect(task.checkField("tags", ["x", "y"])).toBeNull();
+    expect(task.checkField("tags", [])).toBe("This field is required.");
+    expect(task.checkField("photo", new File(["four"], "a.txt"))).toBe("The file is larger than 3 bytes.");
+    expect(() => task.checkField("toString" as "title", "x")).toThrow('no field "toString"');
+  });
+
+  test("the methods need no this", async () => {
+    const { parse } = task;
+    expect((await parse(formOf([]))).ok).toBe(false);
+  });
+});
+
 describe("defineForm", () => {
   const task = defineForm({
     title: field.text({ min: 3, max: 10 }),

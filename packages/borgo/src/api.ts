@@ -2,6 +2,7 @@
 // ApiRoutes interface (declared in index.ts so `declare module "borgo-framework"`
 // merges with it) with one entry per go route pattern.
 import type { ApiRoutes } from "./index";
+import type { RuleRefusal } from "./rules";
 
 // a refused connection never reached the api, so a call may be retried. The
 // one copy: util.ts hands this on, and could not be the one to hold it,
@@ -106,7 +107,8 @@ export function multipartBody(body: unknown): FormData | null {
 export class ApiError extends Error {
   constructor(
     public status: number,
-    // the response's text, its first 2 kB: not an object, whatever a cast
+    // the response's text, its first 2 kB - 32 of a 422, which names every
+    // field of a long form twice: not an object, whatever a cast
     // says - `error.body as { error?: string }` compiles, and reads undefined
     // from every field. json() is the way to what the api wrote
     public body: string,
@@ -133,7 +135,7 @@ export class ApiError extends Error {
   /**
    * What the api answered, parsed: the `{error, field}` a handler wrote with
    * its refusal. undefined when the body is not json - a proxy's html page, a
-   * plain-text http.Error, a body longer than the 2 kB an error keeps - so a
+   * plain-text http.Error, a body longer than what an error keeps - so a
    * caller narrows one value instead of catching a parse error.
    */
   json(): unknown {
@@ -151,15 +153,23 @@ export class ApiError extends Error {
    * asking first what kind of error it holds.
    */
   fields(): Record<string, string> {
-    const body = this.json();
-    if (typeof body !== "object" || body === null) return {};
-    const fields = (body as { fields?: unknown }).fields;
-    if (typeof fields !== "object" || fields === null || Array.isArray(fields)) return {};
-    const out: Record<string, string> = {};
-    for (const [name, said] of Object.entries(fields)) {
-      if (typeof said === "string") out[name] = said;
-    }
-    return out;
+    return this.said("fields", (said) => typeof said === "string");
+  }
+
+  /**
+   * The same fields as codes, for a page that says them in its own words:
+   * `{ name: ["tooLong", 80] }`, what `rules(route).check` answers and
+   * `formMessage` puts into a sentence. Filled where the struct's `check` tags
+   * refused the body, empty where `Validate()` did.
+   */
+  codes(): Record<string, RuleRefusal> {
+    return this.said("codes", (said) => Array.isArray(said) && typeof said[0] === "string" && ["undefined", "number"].includes(typeof said[1]));
+  }
+
+  private said<T>(key: "fields" | "codes", fits: (value: unknown) => boolean): Record<string, T> {
+    const all = (this.json() as Record<string, unknown> | null | undefined)?.[key];
+    if (typeof all !== "object" || all === null || Array.isArray(all)) return {};
+    return Object.fromEntries(Object.entries(all).filter(([, value]) => fits(value))) as Record<string, T>;
   }
 }
 
@@ -322,7 +332,7 @@ export function makeApiClient(
       }
       const setCookies = res.headers.getSetCookie?.() ?? [];
       if (setCookies.length) onSetCookie?.(setCookies);
-      if (!res.ok) throw new ApiError(res.status, await errorBody(res), route);
+      if (!res.ok) throw new ApiError(res.status, await errorBody(res, res.status === 422 ? 32_768 : undefined), route);
       // a handler that answered with headers only: json() would throw on ""
       if (res.status === 204 || res.headers.get("content-length") === "0") return undefined;
       try {

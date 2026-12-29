@@ -19,6 +19,8 @@
 //     },
 //   };
 
+import type { RuleRefusal } from "./rules";
+
 // one field: what it reads from the form, and what it gives
 export type Field<T> = {
   readonly kind: string;
@@ -82,6 +84,13 @@ export const DEFAULT_FORM_MESSAGES: FormMessages = {
   fileTooLarge: (max) => `The file is larger than ${formatBytes(max)}.`,
   fileType: (types) => `The file is not one of: ${types.join(", ")}.`,
 };
+
+// A refusal of rules(route), or one of error.codes(), in words: the English
+// ones, or a site's own, the same it passes to parse
+export function formMessage([code, limit = 0]: RuleRefusal, messages: Partial<FormMessages> = {}): string {
+  const said = messages[code] ?? DEFAULT_FORM_MESSAGES[code];
+  return typeof said === "string" ? said : said(limit);
+}
 
 function formatBytes(n: number): string {
   if (n >= 1024 * 1024) return `${Math.round((n / (1024 * 1024)) * 10) / 10} MB`;
@@ -269,7 +278,21 @@ export type Form<S extends FormSchema> = {
   // an error for each field that is wrong. Fields the schema does not name
   // are dropped, the csrf field among them
   parse(input: Request | FormData, messages?: Partial<FormMessages>): Promise<FormResult<S>>;
+  // the same of form data at hand, at once: in the browser, before it is
+  // sent. What the action's own parse says is what counts
+  check(input: FormData, messages?: Partial<FormMessages>): FormResult<S>;
+  // what is wrong with one field, or null: value is what the input holds - its
+  // text, true for a checked box, an array for a group, a File
+  checkField(name: Extract<keyof S, string>, value: unknown, messages?: Partial<FormMessages>): string | null;
 };
+
+// a value a component holds, as the entries the form would send for it
+function entriesOf(value: unknown): FormDataEntryValue[] {
+  if (Array.isArray(value)) return value.flatMap(entriesOf);
+  if (value === undefined || value === null || value === false) return [];
+  if (value === true) return ["on"];
+  return [typeof value === "object" ? (value as File) : String(value)];
+}
 
 // A schema of the fields of a form. parse reads a request or its form data
 // and gives the typed values, or the failure to return from the action.
@@ -280,10 +303,17 @@ export function defineForm<const S extends FormSchema>(schema: S): Form<S> {
       throw new Error(`defineForm: "${name}" is not a field - make it with field.text(), field.number(), field.checkbox()...`);
     }
   }
-  return {
+  const form: Form<S> = {
     schema,
-    async parse(input, messages = {}) {
-      const data = input instanceof Request ? await input.formData() : input;
+    async parse(input, messages) {
+      return form.check(input instanceof Request ? await input.formData() : input, messages);
+    },
+    checkField(name, value, messages) {
+      if (!Object.hasOwn(schema, name)) throw new Error(`checkField: the form has no field "${name}"`);
+      const read = schema[name]!.read(entriesOf(value), { ...DEFAULT_FORM_MESSAGES, ...messages });
+      return read.ok ? null : read.error;
+    },
+    check(data, messages) {
       const words = { ...DEFAULT_FORM_MESSAGES, ...messages };
       const out: Record<string, unknown> = {};
       const errors: Record<string, string> = {};
@@ -303,4 +333,5 @@ export function defineForm<const S extends FormSchema>(schema: S): Form<S> {
       return { ok: true, data: out as FormValues<S> };
     },
   };
+  return form;
 }
