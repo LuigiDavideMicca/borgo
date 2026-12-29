@@ -1037,6 +1037,23 @@ describe("project checks", () => {
     expect(r!.fix).toContain("tool github.com/LuigiDavideMicca/borgo/v2/cmd/borgogen");
   });
 
+  test("a go.mod on another major than borgo-framework fails, and names the command that moves it", () => {
+    const at = (framework: string, path: string) =>
+      checkDeps(
+        appFs({
+          "borgo-framework/package.json": `{"version":"${framework}"}`,
+          "react/package.json": '{"version":"19.3.1"}',
+          "react-dom/package.json": '{"version":"19.3.1"}',
+          "go.mod": `module app\n\ngo 1.27.5\n\ntool ${path}/cmd/borgogen\n\nrequire (\n\t${path} v1.7.0\n)\n`,
+        }),
+      )!;
+    const borgo = "github.com/LuigiDavideMicca/borgo";
+    expect(at("2.0.0", borgo)).toMatchObject({ ok: false, detail: expect.stringContaining(`goes with ${borgo}/v2`), fix: expect.stringContaining("borgo upgrade --write") });
+    expect(at("2.0.0", `${borgo}/v2`).ok).toBe(true);
+    expect(at("2.0.0-rc.1", `${borgo}/v2`).ok).toBe(true);
+    expect(at("1.7.0", borgo).ok).toBe(true);
+  });
+
   test("sane deps pass", () => {
     const r = checkDeps(
       appFs({

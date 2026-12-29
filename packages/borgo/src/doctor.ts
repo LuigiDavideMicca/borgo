@@ -22,6 +22,7 @@ import { filePathToPattern, isRouteGroup, isSlotFolder, routeGroups, slotFolder 
 // @ts-ignore javascript
 import { PINNED_REACT, pinReason } from "./ssr-string/pinned.js";
 import { rendererSwitches } from "./ssr-string/switches";
+import { BORGO_GO_MODULE, majorSuffix } from "./upgrade";
 
 // info: bad news worth printing that is not a broken environment; never counts
 // towards the exit code, never renders red
@@ -833,7 +834,19 @@ export function checkDeps(d: DoctorEnv): Check | null {
       fix: `bun add react@^${MIN_REACT} react-dom@^${MIN_REACT}`,
     };
   }
-  if (d.exists("api") && !/cmd\/borgogen/.test(d.readFile("go.mod") ?? "")) {
+  const mod = d.readFile("go.mod") ?? "";
+  // 2.x is borgo/v2 to Go, and 1.x borgo: another module, not another version
+  const suffix = majorSuffix(framework);
+  const paths = [...mod.matchAll(/^[ \t]*(?:require[ \t]+)?(github\.com\/LuigiDavideMicca\/borgo(?:\/v\d+)?)[ \t]+v\d/gm)].map((m) => m[1]!);
+  if (paths.length > 0 && !paths.includes(`${BORGO_GO_MODULE}${suffix}`)) {
+    return {
+      name,
+      ok: false,
+      detail: `go.mod requires ${paths[0]}, and borgo-framework ${framework} goes with ${BORGO_GO_MODULE}${suffix}`,
+      fix: "bunx borgo upgrade --write, then go mod tidy",
+    };
+  }
+  if (d.exists("api") && !/cmd\/borgogen/.test(mod)) {
     return {
       name,
       ok: false,

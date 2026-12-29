@@ -24,6 +24,22 @@ export const UPGRADE_USAGE = "borgo upgrade [--write] [--check] [--json] [--to <
 export const CONFIRMED_FILE = "borgo-upgrade.json";
 export const BORGO_GO_MODULE = "github.com/LuigiDavideMicca/borgo";
 
+// what a major adds to the path of a Go module, from the second on
+export function majorSuffix(version: string): string {
+  const major = parseVersion(version)?.[0] ?? 0;
+  return major >= 2 ? `/v${major}` : "";
+}
+
+// Go paths of borgo's in a text, at the major of suffix: borgo and what is in
+// it, and the modules beside it, whose major stands after their own name. An
+// address of the repository (https://, pkg.go.dev/, a clone's .git) is none
+export function movedGoPath(text: string, suffix: string): string {
+  return text.replace(
+    /(?<![\w./:@-])github\.com\/LuigiDavideMicca\/borgo(\/(?:imagecodec|saml|ldap)(?![\w-]))?(\/v\d+(?![\w-]))?(?![\w-])(?!\.git\b)/g,
+    (_, beside: string | undefined) => `${BORGO_GO_MODULE}${beside ?? ""}${suffix}`,
+  );
+}
+
 export type Finding = {
   // from the app root, with forward slashes
   file: string;
@@ -291,7 +307,7 @@ export class UpgradeApp {
     })());
   }
 
-  async #run(mode: "find" | "rename", args: string[]): Promise<GoFile[] | null> {
+  async #run(mode: "find" | "rename" | "imports" | "move", args: string[]): Promise<GoFile[] | null> {
     const bin = await this.#helper();
     if (!bin) return null;
     // an argument vector, never a shell: a name is passed as it is
@@ -315,6 +331,18 @@ export class UpgradeApp {
   async goRename(renames: Record<string, string>): Promise<GoFile[] | null> {
     this.#facts.clear();
     return this.#run("rename", Object.entries(renames).map(([from, to]) => `${from}=${to}`));
+  }
+
+  // the imports of a borgo that is not at this major ("/v2"), of every Go
+  // file of the app, the generated ones too
+  goImports(suffix: string): Promise<GoFile[] | null> {
+    return this.#run("imports", [suffix]);
+  }
+
+  // moves them there, byte for byte
+  async goMove(suffix: string): Promise<GoFile[] | null> {
+    this.#facts.clear();
+    return this.#run("move", [suffix]);
   }
 
   hasGoFiles(): boolean {
