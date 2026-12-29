@@ -821,9 +821,10 @@ const posting = () => {
   const forms = [...select("form[method=post i]"), ...select("[formmethod=post i]").map((el) => el.form)].filter((el) => el && known(el) && getAttribute.call(el, "data-borgo-keep") === null);
   return [...forms, ...select("[form]").filter((el) => el.form === null || forms.includes(el.form))];
 };
-// No handler of the app hears of what is done here: one that sends the form would send it by itself
+// No handler of the app hears of what is done here, nor that the field the keyboard is in goes: one that sends the form would
+// send it by itself
 const quiet = (e) => e.stopImmediatePropagation();
-const hush = (does) => ["reset"].forEach((on) => does(on, quiet, true));
+const hush = (does) => ["reset", "blur", "focusout", "change"].forEach((on) => does(on, quiet, true));
 // All as the answer says it
 const back = (all) =>
   all.forEach((form) => {

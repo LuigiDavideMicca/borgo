@@ -114,6 +114,12 @@ export function Shut({ children }: Given) {
   const [open, set] = useState(true);
   return <div><button type="button" data-shut="" onClick={() => set(!open)}>shut</button>{open ? children : null}</div>;
 }
+// (saves when the keyboard leaves it, without React)
+export function Leaves() {
+  const ref = useRef<HTMLInputElement>(null);
+  useEffect(() => ["blur", "focusout", "change"].forEach((on) => ref.current!.addEventListener(on, (e) => (e.target as HTMLInputElement).form!.requestSubmit())), []);
+  return <input ref={ref} name="leaves" />;
+}
 export const Read = ({ children }: Given) => <Dialog><Cloned>{children}</Cloned></Dialog>;
 // sends the form it stands in, or its own, as soon as something in it is another
 const send = (e: { target: EventTarget | null; currentTarget: any }) => ((e.target as HTMLInputElement).form ?? e.currentTarget).requestSubmit();
@@ -127,7 +133,7 @@ export const Upload = () => <input type="file" data-upload="own" />;
 `;
 const uses = (up: string) => `import { createElement, Suspense, useId } from "react";
 import { CsrfField } from "borgo-framework";
-import { Card, Cloned, Dialog, Draft, Effect, Far, Field, Frame, Hears, Own, Read, Said, Secret, Sends, SendsOwn, Shadow, Shut, Spread, Still, Twice, Upload } from "${up}components/Forms";
+import { Card, Cloned, Dialog, Draft, Effect, Far, Field, Frame, Hears, Leaves, Own, Read, Said, Secret, Sends, SendsOwn, Shadow, Shut, Spread, Still, Twice, Upload } from "${up}components/Forms";
 import { Go } from "${up}components/Counter";
 `;
 // (what a page finds in no document: known by a name)
@@ -212,7 +218,7 @@ export const navigationForms: Record<string, string> = {
   "pages/forms/outside/index.tsx": page("outside", `<b data-id="">{id}</b><form key={id} id="keyed" method="post" action="/api/x">${hidden}</form><Suspense fallback={<u>waits</u>}><Keyed id={id} /></Suspense><form id="stays" method="post" action="/api/x"><textarea name="note" /></form><form id="asks"></form><form id="held" method="post" data-borgo-keep></form>
     {["keyed", "waited", "asks", "held", "nowhere"].map((form) => <p key={form}><textarea name="note" form={form} /><input type="checkbox" name="tick" form={form} /></p>)}<Card><textarea name="note" form="keyed" /><textarea name="note" form="asks" /></Card><form key={"d" + id} method="post" action="/api/x"><Draft id={id} /></form><p><textarea name="note" form="keyed" /></p>
     <input key={id} type="hidden" name="id" form="stays" value={id} /><input type="hidden" name="id" form="above" value={id} />`).replaceAll('"../../', '"../../../'),
-  "pages/forms/sends.tsx": page("sends", `<b data-id="">{id}</b><form method="post" action="/api/x" data-sends="">${hidden}<textarea name="note" /><Sends /></form><Hears><form method="post" action="/api/x" data-sends="">${hidden}<textarea name="note" /><input type="file" name="file" /><input type="password" name="pass" /></form></Hears><SendsOwn id={id} />`),
+  "pages/forms/sends.tsx": page("sends", `<b data-id="">{id}</b><form method="post" action="/api/x" data-sends="">${hidden}<textarea name="note" /><Sends /></form><Hears><form method="post" action="/api/x" data-sends="">${hidden}<textarea name="note" /><input type="file" name="file" /><input type="password" name="pass" /></form></Hears><SendsOwn id={id} /><form method="post" action="/api/x" data-sends="">${hidden}<Leaves /></form>`),
   "pages/forms/bare.tsx": page("bare", "<Suspense fallback={<i>waits</i>}><Bare id={id} /></Suspense>"),
   "pages/forms/layout/_layout.tsx": `${head("../../../")}export default ({ children, id }: any) => <div>${all}{children}</div>;\n`,
   "pages/forms/layout/index.tsx": page("layout", "").replaceAll('"../../', '"../../../'),

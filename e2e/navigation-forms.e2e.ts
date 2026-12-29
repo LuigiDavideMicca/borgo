@@ -360,8 +360,11 @@ test("a component that sends a form as soon as something in it changes sends not
     await tab.is(id);
     await page.waitForTimeout(300);
     expect(await page.evaluate(() => (self as any).sent)).toEqual([]);
-    expect(await page.evaluate(() => [...document.querySelectorAll<HTMLInputElement>("main textarea, main input:not([type=hidden])")].map((el) => el.value))).toEqual(["", "", "", "", "", "", "", "", "secret"]);
+    expect(await page.evaluate(() => [...document.querySelectorAll<HTMLInputElement>("main textarea, main input:not([type=hidden])")].map((el) => el.value))).toEqual(["", "", "", "", "", "", "", "", "secret", ""]);
     await fill();
+    // (the keyboard stays in a field that goes, with what was typed in it)
+    await page.locator("[name=leaves]").pressSequentially("mine");
+    await page.evaluate(() => (self as any).sent.splice(0));
   }
   // (and what the visitor resets is heard as before)
   expect(await page.evaluate(() => { let heard = 0; addEventListener("reset", () => heard++); (document.querySelector("form[data-sends]") as HTMLFormElement).reset(); return heard; })).toBe(1);
