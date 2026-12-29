@@ -1,7 +1,8 @@
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, chownSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { freePorts } from "../src/util";
+import { sendOrder } from "../src/control";
+import { freePorts, startEnv } from "../src/util";
 
 // borgo reload on a whole app: a build is changed under a server that answers,
 // under load, and every document that comes back is of one build. The app says
@@ -80,6 +81,15 @@ export default ({ data, n }: { data: string; n: number }) => <main><i>page:{WORD
   "pages/slow.tsx": `import { Suspense, use } from "react";\n` + page(`export const hydrate = false;
 const Late = ({ of }: { of: Promise<string> }) => <i>data:{use(of)}</i>;
 export default () => <main><i>page:{WORD}</i> {"x".repeat(4000)} <Suspense fallback="...">{<Late of={Bun.sleep(3_000).then(() => WORD)} />}</Suspense></main>;\n`),
+  // longer than what a stop used to leave the build before
+  "pages/long.tsx": `import { Suspense, use } from "react";\n` + page(`export const hydrate = false;
+const Late = ({ of }: { of: Promise<string> }) => <i>data:{use(of)}</i>;
+export default () => <main data-pid={process.pid}><i>page:{WORD}</i> {"x".repeat(4000)} <Suspense fallback="...">{<Late of={Bun.sleep(8_000).then(() => WORD)} />}</Suspense></main>;\n`),
+  // every render process beside borgo start leaves its number as it reads the pages
+  "pages/born.tsx": `import { appendFileSync } from "node:fs";
+if (process.argv[1]?.includes("render-process")) appendFileSync("born", process.pid + "\\n");
+export const hydrate = false;
+export default () => null;\n`,
   "pages/act.tsx": page(`export const hydrate = false;
 export const action = async ({ request }: import("borgo-framework").ActionContext) => (await request.formData(), await Bun.sleep(800), { did: WORD });
 export default ({ actionData }: { actionData?: { did: string } }) => <main><i>page:{WORD}</i> <i>did:{actionData?.did}</i></main>;\n`),
@@ -97,7 +107,8 @@ describe.skipIf(!able)("borgo reload", () => {
   const env = (more: Record<string, string> = {}) => {
     const all: Record<string, string | undefined> = { ...process.env, NODE_ENV: "production", BORGO_HOST: "127.0.0.1", SESSION_SECRET: "reload-secret-0123456789abcdef0123", NO_COLOR: "1", BORGO_METRICS: "1" };
     for (const name of ["PORT", "API_PORT", "BORGO_RENDER_PORT", "BORGO_RENDER_PROCESSES", "BORGO_RENDER", "BORGO_INTERNAL_KEY", "BORGO_LINK_DIR"]) delete all[name];
-    return { ...all, ...more };
+    // or borgo start starts itself again, and its pid is not the one here
+    return { ...all, ...startEnv(process.env), ...more };
   };
   // awaited, never spawnSync: the load goes on while a build or a reload runs
   const run = async (args: string[], fails = false) => {
@@ -359,9 +370,10 @@ describe.skipIf(!able)("borgo reload", () => {
     rmSync(at);
     await still(await reload(true), "is missing");
     writeFileSync(at, bytes);
-    writeFileSync(join(dir, ".borgo/build-running"), "1");
+    const mark = join(dir, ".borgo/build-running/7");
+    writeFileSync(mark, "1");
     await still(await reload(true), "a borgo build is running");
-    rmSync(join(dir, ".borgo/build-running"));
+    rmSync(mark);
 
     // built, and it throws when it is imported
     writeFileSync(extra, `throw new Error("no such table");\nexport default () => null;\n`);
@@ -391,10 +403,10 @@ describe.skipIf(!able)("borgo reload", () => {
 
     // the server killed in the middle of the next one, while the new pages are
     // being imported: nothing of either is left, and the app starts
-    const born = join(dir, "born");
+    const born = join(dir, "importing");
     writeFileSync(extra, `import { appendFileSync } from "node:fs";
 if (process.argv[1]?.includes("render-process")) {
-  appendFileSync("born", process.pid + "\\n");
+  appendFileSync("importing", process.pid + "\\n");
   await Bun.sleep(8_000);
 }
 export const hydrate = false;
@@ -416,14 +428,153 @@ export default () => null;
     expect(await reload(true)).toContain("no borgo start is serving this folder");
   });
 
+  const bornHere = () => (existsSync(join(dir, "born")) ? readFileSync(join(dir, "born"), "utf8").trim().split("\n").map(Number) : []);
+  // an order from this process: the command's own start is not to be timed
+  const ordered = async (heard: (line: string) => void = () => {}) => {
+    const was = process.cwd();
+    process.chdir(dir);
+    try {
+      return await sendOrder(heard);
+    } finally {
+      process.chdir(was);
+    }
+  };
+
+  // Windows has no signal that asks a process to end
+  for (const [who, before] of [["borgo start itself", 0], ["a process beside it", 1]] as const) {
+    test.skipIf(windows)(`a stop while ${who} is finishing a page of the build before: it comes whole`, async () => {
+      await build("alpha");
+      const app = await start({ BORGO_SHUTDOWN_TIMEOUT: "20s" });
+      if (before) {
+        await build("bravo");
+        await reload();
+      }
+      const word = before ? "bravo" : "alpha";
+      await build("charlie");
+      const res = await fetch(`${app.base}/long`, { signal: AbortSignal.timeout(30_000) });
+      const reader = res.body!.getReader();
+      const decoder = new TextDecoder();
+      let text = decoder.decode((await reader.read()).value, { stream: true });
+      expect(await reload()).toContain("serving build");
+      app.child.kill("SIGTERM");
+      for (let part = await reader.read(); !part.done; part = await reader.read()) text += decoder.decode(part.value, { stream: true });
+      expect([words(text), text.includes("</html>")]).toEqual([[word, word], true]);
+      expect(pidOf(text) === app.child.pid).toBe(!before);
+      expect(await app.child.exited).toBe(0);
+      await until("no render process is left", () => !bornHere().some(alive));
+    }, 180_000);
+  }
+
+  test("callers that say nothing and keep their side open do not keep an order out", async () => {
+    await build("alpha");
+    const app = await start();
+    await build("bravo");
+    const was = process.cwd();
+    process.chdir(dir);
+    const silent = await Promise.all(Array.from({ length: 8 }, () => Bun.connect({ unix: ".borgo/control/reload.sock", allowHalfOpen: true, socket: { data() {}, end() {}, error() {} } } as never) as Promise<{ terminate(): void }>)).finally(() => process.chdir(was));
+    await Bun.sleep(6_000);
+    expect(await reload()).toContain("serving build");
+    for (const socket of silent) socket.terminate();
+    await stop(app.child);
+  }, 120_000);
+
+  test("borgo start killed at any moment of a reload leaves no process, and a socket the next one takes over", async () => {
+    await build("alpha");
+    for (let i = 0; i < 20; i++) {
+      const app = await start();
+      // the socket of the one that was killed is there from the first moment
+      let told = "";
+      await until("the socket answers", async () => ordered((line) => (told = line)), () => app.said);
+      expect(told).toContain("is being served already");
+      await build(i % 2 ? "alpha" : "bravo");
+      const order = ordered().catch(() => null);
+      await Bun.sleep(i * 21);
+      app.child.kill("SIGKILL");
+      await app.child.exited;
+      await order;
+      for (const deadline = Date.now() + 5_000; bornHere().some(alive) && Date.now() < deadline; ) await Bun.sleep(50);
+      expect([i, bornHere().filter(alive)]).toEqual([i, []]);
+    }
+    await Bun.sleep(5_000);
+    expect(bornHere().length).toBeGreaterThan(5);
+    expect(bornHere().filter(alive)).toEqual([]);
+  }, 900_000);
+
+  // Three users: a server, whoever builds, and the group they share. It takes
+  // root to be all of them, and setpriv
+  const root = process.platform === "linux" && process.getuid?.() === 0 && !!Bun.which("setpriv");
+  test.skipIf(!root)("a build of another user leaves the files of the server that is running", async () => {
+    const [server, builder, group] = [23_901, 23_902, 23_900];
+    const home = mkdtempSync(join(repo, "examples/tasks/borgo-reload-home-"));
+    chmodSync(home, 0o777);
+    const as = (uid: number, umask: string, command: string[]) => ["setpriv", `--reuid=${uid}`, `--regid=${group}`, "--clear-groups", "sh", "-c", `umask ${umask}; exec "$@"`, "sh", ...command];
+    const share = (path: string, owner: number, mode: number) => {
+      chownSync(path, owner, group);
+      const info = lstatSync(path);
+      if (!info.isDirectory()) return chmodSync(path, (mode & 0o666) | (info.mode & 0o111));
+      chmodSync(path, mode);
+      for (const name of readdirSync(path)) share(join(path, name), owner, mode);
+    };
+    // the assets alone: the Go side of a build is not what is asked here
+    const rebuild = (word: string) => (write(of(word)), run(as(builder, "0002", ["env", `HOME=${home}`, process.execPath, "-e", `import { buildAssets } from ${JSON.stringify(join(repo, "packages/borgo/src/build.ts"))}; await buildAssets(false); process.exit(0)`])));
+    const startAs = async (owner: number, mode: number, up: (app: App) => boolean) => {
+      rmSync(join(dir, ".borgo/served.json"), { force: true });
+      rmSync(join(dir, ".borgo/control"), { recursive: true, force: true });
+      share(dir, builder, 0o755);
+      for (const path of [".borgo", "public"]) share(join(dir, path), owner, mode);
+      const [port, apiPort] = await freePorts(2);
+      const child = Bun.spawn(as(server, "0077", [process.execPath, CLI, "start"]), { cwd: dir, env: env({ PORT: String(port), API_PORT: String(apiPort), HOME: home }), stdin: "ignore", stdout: "pipe", stderr: "pipe", windowsHide: true });
+      running.push(child);
+      const app: App = { child, said: "", base: `http://127.0.0.1:${port}`, api: "" };
+      for (const stream of [child.stdout, child.stderr]) void (async () => {
+        for await (const chunk of stream) app.said += new TextDecoder().decode(chunk);
+      })();
+      await until("ready, as another user (the repository and bun have to be readable by everybody)", async () => (await get(app, "/readyz")).status === 200 && up(app), () => app.said);
+      return app;
+    };
+    try {
+      await build("alpha");
+      const record = join(dir, ".borgo/served.json");
+      const app = await startAs(builder, 0o775, () => existsSync(record));
+      expect([lstatSync(record).uid, lstatSync(record).mode & 0o777]).toEqual([server, 0o644]);
+      const live = assets((await get(app, "/")).text);
+      const whole = async () => {
+        expect(live.length).toBeGreaterThan(1);
+        for (const file of live) expect([file, (await get(app, file)).status]).toEqual([file, 200]);
+      };
+      await rebuild("bravo");
+      await rebuild("charlie");
+      await whole();
+      // a record that is there and cannot be read
+      chmodSync(record, 0o600);
+      expect(await rebuild("delta")).toContain("does not say which build is being served");
+      await whole();
+      await stop(app.child);
+
+      // the server may not write in .borgo: it serves, and says what that costs.
+      // No build can know of it, so nothing is asked of the files here
+      await build("alpha");
+      const mute = await startAs(builder, 0o755, (app) => app.said.includes("borgo reload will not find this server"));
+      expect(mute.said).toContain("served.json could not be written");
+      expect(oneOf((await get(mute, "/")).text)).toBe("alpha");
+      await stop(mute.child);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  }, 300_000);
+
   // the link is refused on Windows by itself: link.ts
   test.skipIf(windows)("the halves apart say why not", async () => {
     const link = join(dir, "link");
     mkdirSync(link, { recursive: true, mode: 0o700 });
-    const child = Bun.spawn([process.execPath, CLI, "start", "--render"], { cwd: dir, env: env({ BORGO_LINK_DIR: "link", BORGO_INTERNAL_KEY: "k".repeat(40) }), stdin: "ignore", stdout: "ignore", stderr: "pipe", windowsHide: true });
+    const child = Bun.spawn([process.execPath, CLI, "start", "--render"], { cwd: dir, env: env({ BORGO_LINK_DIR: link, BORGO_INTERNAL_KEY: "k".repeat(40) }), stdin: "ignore", stdout: "ignore", stderr: "pipe", windowsHide: true });
     running.push(child);
     let told = "";
-    await until("an answer", async () => (told = await reload(true)).includes("not reloaded"), () => told);
+    let said = "";
+    void (async () => {
+      for await (const chunk of child.stderr) said += new TextDecoder().decode(chunk);
+    })();
+    await until("an answer", async () => (told = await reload(true)).includes("not reloaded"), () => `${told}\n${said}`);
     expect(told).toContain("two commands here, joined by BORGO_LINK_DIR");
     await stop(child);
   });
