@@ -19,8 +19,8 @@ RUN bun run build
 # source. Chosen by what is left out, not by a list of what to take: a list
 # goes stale the day somebody adds a directory, the image still builds, and
 # the page that imports from it fails on its first request. What stays
-# behind is Go's, already compiled into dist/ - of api/, all but the routes
-# written in TypeScript - and the build's own files
+# behind is Go's, already compiled into dist/ - of api/ its .go files, not
+# the routes written in TypeScript and what they import - and the build's own files
 # and of what is installed, sass-embedded goes: a compiler for the build that
 # has made its stylesheet, with a copy for each C library. So do the packages
 # it alone brought, which no package.json left here names: with it, five
@@ -28,7 +28,7 @@ RUN bun run build
 RUN mkdir /out \
  && for f in * .borgo; do \
       case "$f" in \
-        api) for r in api/*.ts; do [ ! -f "$r" ] || { mkdir -p /out/api && cp "$r" /out/api/; }; done ;; \
+        api) mkdir /out/api && cp -r api/. /out/api && find /out/api -name '*.go' -delete && find /out/api -type d -empty -delete ;; \
         node_modules|main.go|go.mod|go.sum|Dockerfile|docker-compose.yml) ;; \
         *) cp -r "$f" /out/ ;; \
       esac; \

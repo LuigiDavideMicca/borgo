@@ -41,7 +41,8 @@ RUN bun run build
 RUN mkdir /out \
  && for f in * .borgo; do \
       case "$f" in \
-        node_modules|api|scripts|content|deploy|main.go|go.mod|go.sum|Dockerfile*|docker-compose.yml|README.md) ;; \
+        api) mkdir /out/api && cp -r api/. /out/api && find /out/api -name '*.go' -delete && find /out/api -type d -empty -delete ;; \
+        node_modules|scripts|content|deploy|main.go|go.mod|go.sum|Dockerfile*|docker-compose.yml|README.md) ;; \
         *) cp -r "$f" /out/ ;; \
       esac; \
     done \
