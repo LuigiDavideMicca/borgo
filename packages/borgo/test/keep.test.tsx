@@ -19,7 +19,9 @@ import { permissionImportGuard } from "../src/permission-imports";
 import { callExport } from "../src/go-call";
 import { reactContexts } from "../src/react-contexts";
 import { permissionSlot } from "../src/permission-scope";
-import { can, canEach, denied } from "../src/permissions";
+import { permissionsOf } from "../src/given-permissions";
+import { withPermissions } from "../src/permission-context";
+import { can, canEach, denied, usePermissions } from "../src/permissions";
 import { onceFor } from "../src/util";
 import { collect, engine } from "./ssr-string/engine";
 
@@ -155,6 +157,12 @@ const May = keep("can", { revalidate: 60, per: ["visitor"], can: ({ id }: { id: 
   <p>{String(await may(id))} {String(await (api as AnyApi)("GET /api/may"))}</p>
 ));
 const MayNot = keep("can.other", { revalidate: 60, can: [["tasks.delete", "8"]] }, async () => <p>{String(await may("7"))}</p>);
+// the hook in a component inside of it: the fill's own, whatever stands around the page
+const Asks = async ({ id }: { id: string }) => { const { can } = usePermissions(); await Bun.sleep(1); return <p>{String(await can("tasks.delete", id))}</p>; };
+const MayHook = keep("can.hook", { revalidate: 60, can: ({ id }: { id: string }) => [["tasks.delete", id]] }, ({ id }: { id: string }) => <Asks id={id} />);
+const MayHookOther = keep("can.hook-other", { revalidate: 60, can: [["tasks.delete", "8"]] }, () => <Asks id="7" />);
+// what the page provides: here, of a visitor who may do everything
+const all = permissionsOf(() => ({ ask: async (_: string, ids: unknown[]) => ({ allowed: ids.map(() => true), session: true }) }) as never);
 const Said = keep("language", { revalidate: 60, per: ["language"] }, (_: object, { lang, t }) => <p>{lang} {t("hello")} {useLanguage().lang}</p>);
 const Unsaid = keep("language.undeclared", { revalidate: 60 }, (_: object, ctx) => <p>{(ctx as Ctx).t("hello")}</p>);
 const UnsaidHook = keep("language.hook", { revalidate: 60 }, () => <p>{useLanguage().lang}</p>);
@@ -332,6 +340,10 @@ describe("what a kept component reads without declaring it is refused, and its v
     await visit(<MayNot />, { permissions: { "tasks.delete/7": true, "tasks.delete/8": true } });
     refused("can.other", '["tasks.delete","7"]');
   });
+  test("nor the one a component inside it asks with the hook", async () => {
+    await visit(<MayHookOther />, { around: (tree) => withPermissions(tree, all) as React.ReactElement });
+    refused("can.hook-other", '["tasks.delete","7"]');
+  });
   test("what another kept component inside it declares, and it does not", async () => {
     await visit(<OuterOfReader />);
     refused("nested.reader", "the session");
@@ -363,6 +375,13 @@ describe("what it is given", () => {
     expect(await visit(<May id="7" />, { permissions: { "tasks.delete/7": true } })).toContain("<p>true true</p>");
     expect(await visit(<May id="7" />, { name: "bob" })).toContain("<p>false true</p>");
     expect(questions).toEqual([["ada", "tasks.delete", "7"], ["bob", "tasks.delete", "7"]]);
+    kept();
+  });
+  test("and of a component inside it that takes them with the hook", async () => {
+    const may = { permissions: { "tasks.delete/7": true } };
+    for (const [who, says] of [[may, "true"], [{ name: "bob" }, "false"], [may, "true"]] as const) {
+      expect(await visit(<MayHook id="7" />, { ...who, around: (tree) => withPermissions(tree, all) as React.ReactElement })).toContain(`<p>${says}</p>`);
+    }
     kept();
   });
   test("the language, the theme and the site", async () => {

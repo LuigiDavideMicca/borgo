@@ -16,6 +16,7 @@ import { answers as fetched, drawing, fillAmbient, fillHere, ignoreStore, inFill
 import { createTranslator } from "./messages";
 import { OnlyIfDrawn } from "./only-if-drawn";
 import { nobodysPermissions, permissionsOf, type GivenPermissions } from "./given-permissions";
+import { withPermissions } from "./permission-context";
 import { PAGE_HEADER, PRIVATE_RENDER_HEADER, permissionSlot, type PermissionAnswer, type PermissionScope } from "./permission-scope";
 import { RequestStore, lost, rawStore } from "./request-store";
 import type { ApiClient } from "./api";
@@ -214,6 +215,8 @@ export function keepServer(slot: KeepSlot, wiring: KeepWiring): KeepServer {
     // a part of it failed under a Suspense, which drew its fallback
     failed = false;
     gone: string | null = null;
+    // can, canEach and denied, of what it declares and nothing else
+    mine = permissionsOf(() => this.scope!);
     renders = false;
     // what the page did not provide, and would have been refused if it had
     contexts = new Set<object>();
@@ -382,7 +385,7 @@ export function keepServer(slot: KeepSlot, wiring: KeepWiring): KeepServer {
         api: requestApiClient(wiring.api, headers, visitor ? facts.cookie : null, undefined, wiring.retries, (method, res) => this.judge(res, `${method} ${new URL(res.url || wiring.api).pathname}`, true, !!facts.tenant)),
         once: onceFor(),
         ...placeFact(facts.site),
-        ...permissionsOf(() => this.scope!),
+        ...this.mine,
       };
       const never = (name: string, door: string, refusal: () => KeepRefusal) =>
         Object.defineProperty(given, name, {
@@ -411,7 +414,7 @@ export function keepServer(slot: KeepSlot, wiring: KeepWiring): KeepServer {
       let node: Node = h(named(kept, () => kept.draw(props, this.given)), null);
       if (kept.per.has("language") && facts.language) node = withI18n(node, pagePayload(languages!, facts.language, {}, {})) as Node;
       if (kept.per.has("theme") && facts.look) node = withTheme(node, facts.look.theme, facts.look.axes) as Node;
-      return withSite(node, facts.site);
+      return withPermissions(withSite(node, facts.site), this.mine);
     }
   }
 

@@ -14,6 +14,7 @@ import { API_RETRIES } from "./api";
 import { reactContexts } from "./react-contexts";
 import { RequestStore, drawnByReact, lost } from "./request-store";
 import { permissionsOf } from "./given-permissions";
+import { withPermissions } from "./permission-context";
 import { PAGE_HEADER, PRIVATE_RENDER_HEADER, permissionScope, permissionSlot, sealPrivate, type PermissionScope } from "./permission-scope";
 import {
   buildAssets,
@@ -1233,6 +1234,7 @@ export async function serve({
           // a page that is never hydrated, with BORGO_ENGINE=2: server components, its islands roots of their own
           // (noClient: nothing in the browser could render a part the renderer refuses after the shell)
           if (route.module.hydrate === false) {
+            element = withPermissions(element, permissionsFor(req));
             let layers: Record<string, unknown> | undefined = islandLayers;
             let handBack: ((why: string) => ReactBoundaries) | undefined;
             if (bounded) {

@@ -1,14 +1,20 @@
-// `import { can, denied, requires } from "borgo-framework/permissions"`: the
-// app's own decision (//borgo:permit in api/), asked from a guard, a loader,
-// an action or a server component. The decision is Go's: this file only
-// carries the question, for the session Go itself stated on the request.
+// `import { requires, usePermissions } from "borgo-framework/permissions"`: the
+// app's own decision (//borgo:permit in api/), asked from a guard or a server
+// component. The decision is Go's: this file only carries the question, for
+// the session Go itself stated on the request. A guard, a loader, an action
+// and a route are handed can, canEach and denied (given-permissions.ts). The
+// ones exported here find out whose request is running, and throw where that
+// cannot be known. In two places nothing says that it cannot, and they answer
+// about whoever runs them: a plain callback that another request calls back,
+// and the effects of a renderer made with react-reconciler.
 //
 // An entry of its own, and refused by every bundle for a browser
 // (permission-imports.ts): a check a browser runs is one its user can edit.
 
 import type { Permissions } from "./index";
 import type { Guard, GuardContext, RouteParamValues } from "./router";
-import { permissionsOf } from "./given-permissions";
+import { permissionsOf, type GivenPermissions } from "./given-permissions";
+import { readPermissions } from "./permission-context";
 import { permissionSlot, type PermissionScope } from "./permission-scope";
 
 export { PermissionUndecidedError } from "./undecided";
@@ -70,6 +76,22 @@ export type PermissionActionOn = [Declared] extends [never] ? string : { [A in D
  */
 export function canEach<A extends PermissionActionOn>(action: A, resources: readonly Id[]): Promise<boolean[]> {
   return found.canEach(action, resources);
+}
+
+/**
+ * `can`, `canEach` and `denied` for a server component: those of the page it
+ * is drawn in, whoever goes on with the drawing. In a component given to
+ * `keep`, those of what that one declares. As any hook, at the top of the
+ * component and before the first `await`.
+ *
+ *     async function Task({ id }: { id: string }) {
+ *       const { can } = usePermissions();
+ *       const task = await load(id);
+ *       return <li>{task.title} {(await can("tasks.delete", id)) && <DeleteButton id={id} />}</li>;
+ *     }
+ */
+export function usePermissions(): GivenPermissions {
+  return readPermissions();
 }
 
 /**

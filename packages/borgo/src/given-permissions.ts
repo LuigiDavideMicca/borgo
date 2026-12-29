@@ -29,6 +29,14 @@ const decided = ({ undecided, allowed }: PermissionAnswer, action: string): bool
   return allowed;
 };
 
+// A loader of a page that hydrates returns data, written as JSON: a function in
+// it is dropped without a word, and the component would find no can there
+let told = false;
+function toJSON() {
+  if (!told) console.warn("borgo: can, canEach or denied is in what a loader, an action or a route returns, and is written as JSON for the browser: a function is left out of it. Return its answer: { mayDelete: await can(...) }");
+  told = true;
+}
+
 /** `scope` is asked for with each question, by the words of the call: it may throw, and then nobody is asked. */
 export function permissionsOf(scope: (asked: string) => PermissionScope): GivenPermissions {
   const ask = async (asked: string, action: string, resources: unknown[]) => scope(`${asked}("${action}")`).ask(action, resources);
@@ -45,6 +53,7 @@ export function permissionsOf(scope: (asked: string) => PermissionScope): GivenP
       });
     },
   };
+  for (const one of Object.values(given)) Object.assign(one, { toJSON });
   // (typed by the actions the app declares, where they are written)
   return given as unknown as GivenPermissions;
 }

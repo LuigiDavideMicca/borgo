@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { parseSync } from "oxc-parser";
-import { appPermissionMistakes, permissionMistakes } from "../src/permission-calls";
+import { appPermissionMistakes, permissionMistakes, readQuestions } from "../src/permission-calls";
 import { directivesOf, goTarget, guardedDirective, staleGuards } from "../src/route-attributes";
 import table from "./fixtures/go-files.json";
 
@@ -173,6 +173,21 @@ describe("one that was handed over", () => {
       }
     });
   }
+  test("the imported one, asked where one is handed over, is said and is no mistake", () => {
+    const top = `import { can, denied, requires } from "borgo-framework/permissions";\nimport * as perms from "borgo-framework/permissions";\n${FRAME}`;
+    const imported = (source: string) => {
+      const { mistakes, imported } = readQuestions("pages/x.tsx", top + source, parseSync as never);
+      return [mistakes.length, ...imported.map((one) => `${one.line - top.split("\n").length + 1} ${one.said.split(",")[0]}`)];
+    };
+    const line = 'can("a") is the imported one';
+    for (const at of Object.values(PLACES)) {
+      expect(imported(at("ctx", `return await can("a");`))).toEqual([0, `1 ${line}`]);
+      expect(imported(at("ctx", `return Promise.all(rows.map(async () => await perms.can("a")));`))).toEqual([0, `1 ${line}`]);
+    }
+    expect(imported(`export async function loader() { return { may: await can("a") }; }`)).toEqual([0, `1 ${line}`]);
+    // a helper, a component, a guard that is made, one that takes its own
+    for (const source of [`async function helper() { return await can("a"); }`, `export default async () => (await can("a")) && <p />;`, `export const guard = requires("a");`, `export async function loader({ can }) { return await can("a"); }`, `export async function loader(ctx) { return requires("a")(ctx); }`]) expect([source, imported(source)]).toEqual([source, [0]]);
+  });
   // what docs/permissions.md says is not followed: a change of this is one of that
   test("not where nothing says what it is", () => {
     for (const source of [
@@ -211,7 +226,8 @@ const app = (files: Record<string, string>) => {
 
 test("the app's sources are read, and not its tests, its api or what it installed", async () => {
   const wrong = `${head}export const f = async () => { if (can("a")) x(); };`;
-  const root = app({ "pages/deep/x.tsx": wrong, "lib/may.ts": wrong, "test/x.ts": wrong, "pages/x.test.tsx": wrong, "node_modules/a/x.ts": wrong, "pages/node_modules/x.ts": wrong, ".borgo/x.ts": wrong, "pages/fine.tsx": "export default () => null" });
+  const root = app({ "pages/deep/x.tsx": wrong, "lib/may.ts": wrong, "test/x.ts": wrong, "pages/x.test.tsx": wrong, "node_modules/a/x.ts": wrong, "pages/node_modules/x.ts": wrong, ".borgo/x.ts": wrong, "pages/fine.tsx": "export default () => null",
+    "api/notes.ts": `import { route } from "borgo-framework/server";\nexport const x = route("GET /api/x", { handler: ({ can }) => { if (!can("a")) throw 1; } });` });
   try {
     expect((await appPermissionMistakes(root)).map((m) => m.file).sort()).toEqual(["lib/may.ts", "pages/deep/x.tsx"]);
   } finally {

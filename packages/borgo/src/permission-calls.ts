@@ -79,8 +79,11 @@ function* namesIn(pattern: unknown): Generator<Node> {
   else if (pattern.type === "TSParameterProperty") yield* namesIn(pattern.parameter);
 }
 
-export function permissionMistakes(file: string, source: string, parse: ParseSync): PermissionMistake[] {
-  if (!mayAsk(file, source)) return [];
+export const permissionMistakes = (file: string, source: string, parse: ParseSync): PermissionMistake[] => readQuestions(file, source, parse).mistakes;
+
+/** The mistakes of a file, and where it asks with an imported question in a function that is handed its own: no mistake. */
+export function readQuestions(file: string, source: string, parse: ParseSync): { mistakes: PermissionMistake[]; imported: PermissionMistake[] } {
+  if (!mayAsk(file, source)) return { mistakes: [], imported: [] };
   const { program } = parse(file, source);
   const parents = new Map<Node, Node>();
   const nodes: Node[] = [];
@@ -146,12 +149,16 @@ export function permissionMistakes(file: string, source: string, parse: ParseSyn
   // borgo's functions that hand them over, and the types that say so
   const hands = new Map<Node, string>();
   const contexts = new Set<Node>();
+  // the functions that are handed one, and the names that were imported
+  const given = new Set<Node>();
+  const brought = new Set<Node>();
   const makers = new Set<Node>();
   for (const node of program.body as Node[]) {
     if (node.type !== "ImportDeclaration") continue;
     const from = nameOf(node.source);
     for (const one of (node.specifiers as Node[]) ?? []) {
       const [local, name] = [one.local as Node, one.type === "ImportSpecifier" ? nameOf(one.imported) : ""];
+      if (from === MODULE) brought.add(local);
       if (from === MODULE && one.type === "ImportNamespaceSpecifier") spaces.add(local);
       else if (from === MODULE && name && name !== "usePermissions") asks.set(local, name);
       else if ((from === MODULE && name) || (from === "borgo-framework/keep" && name === "keep") || (from === "borgo-framework/server" && name === "route")) hands.set(local, name);
@@ -181,8 +188,11 @@ export function permissionMistakes(file: string, source: string, parse: ParseSyn
     return declared?.type === "FunctionDeclaration" ? declared : declared?.type === "VariableDeclarator" ? functionOf(declared.init) : undefined;
   };
   const handed = (value: unknown, place = 0) => {
-    const params = functionOf(value)?.params as Node[] | undefined;
-    if (params?.[place]) takes(params[place]);
+    const fn = functionOf(value);
+    if (!fn) return;
+    given.add(fn);
+    const params = fn.params as Node[];
+    if (params[place]) takes(params[place]);
   };
   const membersOf = (value: unknown): Node[] => {
     let node = bare(value);
@@ -215,7 +225,9 @@ export function permissionMistakes(file: string, source: string, parse: ParseSyn
     if (FUNCTIONS.has(node.type)) {
       for (const param of node.params as Node[]) {
         const said = param.typeAnnotation ?? (param.type === "AssignmentPattern" ? (param.left as Node).typeAnnotation : undefined);
-        if (contexts.size && typed(said, contexts)) takes(param);
+        if (!contexts.size || !typed(said, contexts)) continue;
+        given.add(node);
+        takes(param);
       }
     } else if (makers.size && node.type === "VariableDeclarator") {
       if (typed((node.id as Node).typeAnnotation, makers)) madeAs(node.init);
@@ -224,9 +236,9 @@ export function permissionMistakes(file: string, source: string, parse: ParseSyn
     } else if (node.type === "CallExpression") {
       const callee = bare(node.callee);
       const by = callee?.type === "Identifier" ? hands.get(meaning(callee)!) : undefined;
-      const given = node.arguments as Node[];
-      if (by === "keep") handed(given[2], 1);
-      else if (by === "route") for (const one of membersOf(given[1])) if (nameOf(one.key) === "handler") handed(one.value);
+      const passed = node.arguments as Node[];
+      if (by === "keep") handed(passed[2], 1);
+      else if (by === "route") for (const one of membersOf(passed[1])) if (nameOf(one.key) === "handler") handed(one.value);
     }
   }
   const has = (value: unknown): boolean => {
@@ -244,9 +256,13 @@ export function permissionMistakes(file: string, source: string, parse: ParseSyn
   };
 
   const found = new Map<number, PermissionMistake>();
-  const say = (at: Node, said: string) => {
+  const imported = new Map<number, PermissionMistake>();
+  const place = (at: Node, said: string): PermissionMistake => {
     const before = source.slice(0, at.start).split("\n");
-    if (!found.has(at.start)) found.set(at.start, { file, line: before.length, column: before.at(-1)!.length + 1, said });
+    return { file, line: before.length, column: before.at(-1)!.length + 1, said };
+  };
+  const say = (at: Node, said: string) => {
+    if (!found.has(at.start)) found.set(at.start, place(at, said));
   };
   let newNames = false;
   const stands = (id: unknown, name: string) => {
@@ -378,6 +394,8 @@ export function permissionMistakes(file: string, source: string, parse: ParseSyn
       const text = first !== call ? `requires(${JSON.stringify(nameOf(about))})(...)` : `${word}(${about?.type === "Literal" ? JSON.stringify(nameOf(about)) : about ? "..." : ""})`;
       const inside: Node[] = [];
       for (let at = up(call); at; at = up(at)) if (FUNCTIONS.has(at.type)) inside.push(at);
+      const root = callee.type === "MemberExpression" ? bare(callee.object) : callee;
+      if (first === call && root?.type === "Identifier" && brought.has(meaning(root)!) && inside.some((fn) => given.has(fn))) imported.set(call.start, place(call, `${text} is the imported one, which has to find out whose request is running, and this function is handed its own: take ${name} from its argument`));
       if (!inside.length) return say(call, `${text} is asked as the module loads, for whichever request loaded it first: ask inside the loader, the guard, the action or the component`);
       // forEach waits for nobody: what is thrown in it refuses nothing
       const caller = up(inside[0]!);
@@ -415,10 +433,11 @@ export function permissionMistakes(file: string, source: string, parse: ParseSyn
       }
     }
   } while (newNames);
-  return [...found.values()].sort((a, b) => a.line - b.line || a.column - b.column);
+  const inOrder = (all: Map<number, PermissionMistake>) => [...all.values()].sort((a, b) => a.line - b.line || a.column - b.column);
+  return { mistakes: inOrder(found), imported: inOrder(imported) };
 }
 
-const SKIPPED = new Set(["node_modules", "public", "dist", "api", ".git", ".borgo", "test", "tests", "e2e"]);
+const SKIPPED = new Set(["node_modules", "public", "dist", ".git", ".borgo", "api", "test", "tests", "e2e"]);
 
 function* sourcesOf(dir: string, at = ""): Generator<string> {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -428,17 +447,26 @@ function* sourcesOf(dir: string, at = ""): Generator<string> {
   }
 }
 
-/** Every mistake in the app's own sources. Nothing is parsed in an app that never names the module. */
-export async function appPermissionMistakes(root = process.cwd()): Promise<PermissionMistake[]> {
+/** Every mistake in the app's own sources. */
+export const appPermissionMistakes = async (root = process.cwd()): Promise<PermissionMistake[]> => (await appQuestions(root)).mistakes;
+
+/** What readQuestions says of the app's own sources. Nothing is parsed in an app where nothing asks. */
+export async function appQuestions(root = process.cwd()): Promise<ReturnType<typeof readQuestions>> {
+  const said: ReturnType<typeof readQuestions> = { mistakes: [], imported: [] };
   const asking: Array<{ file: string; source: string }> = [];
-  if (!existsSync(join(root, "pages"))) return [];
+  if (!existsSync(join(root, "pages"))) return said;
   for (const file of sourcesOf(root)) {
     const source = readFileSync(join(root, file), "utf8");
     if (mayAsk(file, source)) asking.push({ file, source });
   }
-  if (!asking.length) return [];
+  if (!asking.length) return said;
   const { parseSync } = (await import("oxc-parser")) as unknown as { parseSync: ParseSync };
-  return asking.flatMap(({ file, source }) => permissionMistakes(file, source, parseSync));
+  for (const { file, source } of asking) {
+    const one = readQuestions(file, source, parseSync);
+    said.mistakes.push(...one.mistakes);
+    said.imported.push(...one.imported);
+  }
+  return said;
 }
 
 export const mistakeLine = (m: PermissionMistake): string => `${m.file}:${m.line}:${m.column} ${m.said} [BORGO_E4158]`;

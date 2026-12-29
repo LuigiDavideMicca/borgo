@@ -56,25 +56,26 @@ borgogen finds the function by its directive and the actions by their declaratio
 | An API route | `//borgo:route DELETE /api/tasks/{id} permit=DeleteTask on=id` | 401 with no session, 403 with one; the handler does not run | 503 |
 | Inside a handler | `borgo.Can(r, DeleteTask, id)` | `false` | `false`; `borgo.Decide` says which |
 | A page, or every page under a layout | `export const guard = requires("tasks.list")` | 401 or 403; no loader, action or slot runs | 503 |
-| A loader, an action, a server component | `await can("tasks.delete", id)` | `false` | throws: the error page, 503 |
+| A guard, a loader, an action, a server component, a [kept one](api-reference.md#borgo-frameworkkeep), a [route in TypeScript](typed-bridge.md#routes-in-typescript) | `await can("tasks.delete", id)` | `false` | throws: the error page, 503 |
 | The same, about a list | `await canEach("tasks.delete", ids)`, or `borgo.CanEach(r, DeleteTask, ids)` in Go | `false` in its place | throws; in Go `false` in its place |
-| A loader or an action, as an answer | `await denied("tasks.delete", id)` | the 401 or 403 to return; `null` when allowed | the 503 to return |
+| A guard, a loader or an action, as an answer | `await denied("tasks.delete", id)` | the 401 or 403 to return; `null` when allowed | the 503 to return |
 
 ```tsx no-check
-import { canEach, denied, requires } from "borgo-framework/permissions";
+import type { ActionContext, LoaderContext } from "borgo-framework";
+import { requires } from "borgo-framework/permissions";
 
 export const guard = requires("tasks.list");
 // about one thing: the id comes from the address
 // export const guard = requires("tasks.delete", ({ params }) => params.id);
 
-export async function loader({ api }: LoaderContext) {
+export async function loader({ api, canEach }: LoaderContext) {
   const { tasks } = await api("GET /api/tasks");
   // one question for the list: what the page may show, decided on the server
   const may = await canEach("tasks.delete", tasks.map((t) => t.id));
   return { tasks: tasks.map((t, i) => ({ ...t, mayDelete: may[i] })) };
 }
 
-export async function action({ request, api }: ActionContext) {
+export async function action({ request, api, denied }: ActionContext) {
   const id = String((await request.formData()).get("id"));
   const no = await denied("tasks.delete", id);
   if (no) return no;
@@ -83,13 +84,43 @@ export async function action({ request, api }: ActionContext) {
 }
 ```
 
-In a [server component](client-navigation.md#server-pages-borgo_engine2) there is nothing to pass: `{(await can("tasks.delete", id)) && <DeleteButton id={id} />}`.
+`can`, `canEach` and `denied` are **handed over**: they are members of the context of a guard, a loader and an action, of the second argument of a component made with `keep`, and, `can` and `canEach` alone, of what a route in `api/*.ts` is given. Each is made for one request and answers for it, whoever runs it.
+
+A [server component](client-navigation.md#server-pages-borgo_engine2) takes them with a hook:
+
+```tsx no-check
+import { usePermissions } from "borgo-framework/permissions";
+
+async function Task({ id }: { id: string }) {
+  const { can } = usePermissions(); // before the first await, as any hook
+  const task = await load(id);
+  return <li>{task.title} {(await can("tasks.delete", id)) && <DeleteButton id={id} />}</li>;
+}
+```
+
+It reads who the page is drawn for from React's tree, so it answers in a component of a page with `hydrate = false` and nowhere else: called after an `await`, in a page that hydrates, or in a render you start yourself, it throws. A document of your own - an e-mail, a PDF - is given `can` as a prop, and that one answers for the page's visitor inside it too, in an effect as well. In a component that is [kept](api-reference.md#borgo-frameworkkeep) the hook answers what its `can:` declares, as the one it is given.
+
+A route in TypeScript asks as `borgo.Can(r, …)` does in a Go handler: about whoever `permit=` would have asked, before and beside it.
+
+```ts no-check
+export const readNote = route("GET /api/notes/{id}", {
+  async handler({ params, can }) {
+    const note = await db.note(params.id);
+    if (!note) throw refuse(404, "no such note");
+    return { ...note, mayEdit: await can("notes.edit", params.id) };
+  },
+});
+```
+
+### The one you import
+
+`can`, `canEach` and `denied` are exports of `borgo-framework/permissions` too, for a helper deep in the code that nobody hands one to. That one has to find out whose request is running. Where borgo sees that it cannot know, it throws ([BORGO_E4213](errors.md#borgo_e4213)). In two places nothing says so, and **it answers about whoever runs it**: a plain callback that another visitor's request calls back, `batch.then(() => can("x"))`, and the effects of a document drawn by `@react-pdf/renderer`, `ink` or another renderer made with `react-reconciler`. The one you are given has neither gap: where you are given one, use that, or pass it to the helper. `borgo check` notes an imported question in a loader, an action, a guard, a kept component or a route, and counts it as nothing.
 
 The names are typed. `can("tasks.delte", id)` and `can("tasks.delete")` without its id fail `tsc`, from the `Permissions` interface borgogen writes in `.borgo/api-types.d.ts`.
 
 ### A question has to be awaited
 
-`can` answers a promise, and a promise is truthy: `if (!can("x")) return no` lets everybody in, and `rows.filter((r) => can("x", r.id))` keeps every row. TypeScript accepts both. `borgo build`, `borgo dev` and `borgo check` refuse them with [BORGO_E4158](errors.md#borgo_e4158): a promise read as a yes, a list of answers read as one yes, an answer nobody reads, a question in an async `forEach` callback, and one asked as a module loads.
+`can` answers a promise, and a promise is truthy: `if (!can("x")) return no` lets everybody in, and `rows.filter((r) => can("x", r.id))` keeps every row. TypeScript accepts both. `borgo build`, `borgo dev` and `borgo check` refuse them with [BORGO_E4158](errors.md#borgo_e4158): a promise read as a yes, a list of answers read as one yes, an answer nobody reads, a question in an async `forEach` callback, and one asked as a module loads. It follows the one you import and the ones you are given.
 
 ```tsx no-check
 if (await can("tasks.list")) …                                 // one
@@ -98,7 +129,19 @@ const may = await canEach("tasks.delete", ids);                // a list: read b
 const p = can("x"); …; if (await p) …                          // asked early, awaited where it is read
 ```
 
-The import is followed under any name, in a variable, and through a function of the same file: `const isAdmin = () => can("admin.open")` has to be awaited too. A promise handed to a function, `use()`, or a prop of a component is theirs to await. What is not seen: a function of **another** file that returns a question and is not awaited, `can` in an object, an array or a class, or exported again from a module of yours, a promise assigned to a variable declared earlier, and an answer that is read and not acted on.
+A promise handed to a function, `use()`, or a prop of a component is theirs to await. What is followed, and what is not:
+
+| Followed | Not followed |
+| --- | --- |
+| The import, under any name, and `import * as` | The import, exported again from a module of yours |
+| The first argument of an exported `loader`, `action` or `guard` of `pages/`, and of each function of `actions` - a declaration, a `const`, `export { x as loader }` | One that a wrapper makes: `export const loader = withUser(async ({ can }) => …)`, unless the argument has its type |
+| The second argument of the component given to `keep()`, what the `handler` of a `route()` is given, and what `usePermissions()` returns | The same, when the function comes from another file |
+| Anywhere, an argument with one of borgo's types: `LoaderContext`, `ActionContext`, `GuardContext`, `KeepContext`, `RouteContext`, `GivenPermissions`, also inside `Pick<…>` or `&`; and what is written `: Guard` or `: Actions` | An argument of a helper with no type, or with one of yours; `import("borgo-framework").LoaderContext` written in place |
+| `{ can }`, `{ can: may }`, `{ ...rest }`, `ctx.can(…)`, `const { can } = ctx`, `const c = ctx` | `ctx` or `can` in an object, an array or a class; `ctx["c" + "an"]`; `let can; can = ctx.can` |
+| A function of the same file that returns a question: `const isAdmin = () => can("admin.open")` | A function of **another** file that does |
+| | A promise assigned to a variable declared earlier, and an answer that is read and not acted on |
+
+Give a helper's argument its type, `{ can }: Pick<LoaderContext, "can">`, and it is on the left.
 
 ### A list in one query
 
@@ -119,12 +162,12 @@ It is asked for two ids or more. **They need not come from one `canEach`:** two 
 
 The store was down, the decision failed or panicked, it took longer than [its time](#a-list-in-one-query), Go was out of reach, or `api/middleware.go` could not say in time who asks now. That is no refusal, so the answer is a `503` with `Retry-After: 1`. It does not say why; the log does. Like every answer that asked it is `private, no-store`, and neither the page cache nor a CDN keeps it.
 
-`can` and `canEach` throw a `PermissionUndecidedError`. Left alone, it is `pages/_500.tsx` with the status 503, for a loader, an action, a slot and a component alike. A page that can do without the answer catches it:
+`can` and `canEach` throw a `PermissionUndecidedError`. Left alone, it is `pages/_500.tsx` with the status 503, for a loader, an action, a slot and a component alike; in a route of `api/*.ts` it is a `503` with `Retry-After`. A page that can do without the answer catches it:
 
 ```tsx no-check
-import { can, PermissionUndecidedError } from "borgo-framework/permissions";
+import { PermissionUndecidedError } from "borgo-framework/permissions";
 
-export async function loader({ params }: LoaderContext) {
+export async function loader({ params, can }: LoaderContext) {
   let mayEdit = false;
   try {
     mayEdit = await can("tasks.edit", params.id!);
@@ -154,10 +197,10 @@ What a client can bring about at will stays a no, or anybody could make a page l
 
 ### Sending a visitor to sign in
 
-`requires` answers 401. To redirect instead, write the guard with `denied`:
+`requires` answers 401. To redirect instead, write the guard with the `denied` it is given:
 
 ```tsx no-check
-export const guard: Guard = async ({ url }) => {
+export const guard: Guard = async ({ url, denied }) => {
   const no = await denied("tasks.list");
   if (no?.status === 401) return redirect(`/login?next=${encodeURIComponent(url.pathname)}`);
   return no ?? undefined; // a 403, or the 503 of a question nobody answered
@@ -166,7 +209,7 @@ export const guard: Guard = async ({ url }) => {
 
 ### In the browser
 
-`borgo-framework/permissions` in anything that is bundled for a browser fails the build with [BORGO_E4157](errors.md#borgo_e4157), naming the file. A client component is given the answer as a prop. Do not give it the protected content as well: what stands between the tags of a client component is sent whether or not it is drawn, so `<Gate open={await can("x")}><Secret /></Gate>` sends the secret. Write `{(await can("x")) && <Secret />}` in the server component.
+`borgo-framework/permissions` in anything that is bundled for a browser fails the build with [BORGO_E4157](errors.md#borgo_e4157), naming the file. A client component is given the answer as a prop: `can` itself is a function and does not cross. Do not give it the protected content as well: what stands between the tags of a client component is sent whether or not it is drawn, so `<Gate open={await can("x")}><Secret /></Gate>` sends the secret. Write `{(await can("x")) && <Secret />}` in the server component.
 
 ## Which session is asked about
 
@@ -211,6 +254,8 @@ Headers leave before the last part of a stream runs, and cannot be taken back:
 
 ## Testing who may do what
 
+`loaderContext` and `actionContext` of `borgo-framework/testing` take the answers, by action: `can: { "tasks.list": true, "tasks.delete": ["1"] }`, a list being the ids it is a yes for. A question the test gave no answer for fails it with the action's name ([testing](testing.md#typescript-borgo-frameworktesting)). The decision itself is Go's, and is tested there:
+
 ```go no-check
 func TestWhoDeletes(t *testing.T) {
 	borgotest.Allowed(t, Me{UserID: 7}, DeleteTask, "1")
@@ -230,7 +275,8 @@ A decision that ends in an error fails both, so a broken lookup does not pass fo
 - **Filter a list.** `tasks.list` says whether one may list; which rows come back is the query's.
 - **Take an answer back.** An event stream or a websocket already open keeps the answer it was opened with. `borgo.Can` may be called in it for as long as it is open, and runs your decision each time - about the session it was opened with, whether or not it has been revoked since. `borgo.CanSubscribe` may call `borgo.Can`.
 - **Guard work with no request**, such as a job, or a [`//borgo:export`](middleware-and-authorization.md#calling-go-borgoexport) function, which your own server code calls with no session.
-- **Answer in a render you start yourself.** In a tree your own code gives to a stream or a prerender of `react-dom`, for an e-mail or a fragment, `can()` throws ([BORGO_E4213](errors.md#borgo_e4213)): ask before, and pass the answer as a prop.
+- **Answer in a render you start yourself.** In a tree your own code gives to a stream or a prerender of `react-dom`, for an e-mail or a fragment, the imported `can()` and `usePermissions()` throw ([BORGO_E4213](errors.md#borgo_e4213)): pass the answer as a prop, or the `can` of the page.
+- **Follow a hook out of its component.** `usePermissions()` called in a plain callback, which breaks the rules of hooks, may run while another visitor's component is being drawn, and reads that one. Take `can` at the top of the component.
 - **Reach into a mounted package.** A package cannot name the app's actions; put `api/middleware.go` or a guard in front of what it mounts.
 
 The reasons behind this shape are in [the design note](design/permissions.md).

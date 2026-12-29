@@ -88,6 +88,7 @@ test("a name that is taken comes back as the form's error", async () => {
 | `session` | Who is signed in. Nobody when absent. |
 | `locals` | What `api/middleware.go` would have handed over. |
 | `headers`, `method`, `body` | For the `Request`. |
+| `can` | (2.0) What the visitor [may do](permissions.md#testing-who-may-do-what), by action: `true`, `false`, or the ids it is a yes for. `denied` answers from it too: 401 with no `session`, 403 with one. An action that is asked and not listed fails the test with its name. |
 | `api` | The answers of the api routes the loader calls, by route: a value, or a function of the `params`, `query` and `body` it was called with. An `Error` as an answer is what the call throws; `refused(status, body)` makes the `ApiError` a refusal is. |
 
 A route the loader calls and the test gave no answer for fails the test with the route's name: a loader that starts calling another route should say so in its tests. The calls made are in `context.calls`, in order.

@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { ApiError } from "../src/api";
 import type { ActionContext, LoaderContext } from "../src/router";
 import { actionContext, loaderContext, refused } from "../src/testing";
@@ -62,4 +62,15 @@ test("what the visitor may is the test's to say", async () => {
   expect([await can("tasks.list"), await can("tasks.delete", "7"), await can("tasks.delete", 9), await canEach("tasks.delete", [8, 9])]).toEqual([true, true, false, [true, false]]);
   expect([await denied("tasks.list"), (await denied("tasks.delete", 9)).status, (await (actionContext({ can: { "tasks.list": false } }) as any).denied("tasks.list")).status]).toEqual([null, 403, 401]);
   await expect(can("tasks.edit", 1)).rejects.toThrow('can("tasks.edit") was asked, and this test does not say what the visitor may: can: { "tasks.edit": true }');
+});
+
+test("a loader that returns can itself is told that it does not reach the browser", () => {
+  const warned = spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    const { can, denied } = loaderContext({ can: { a: true } });
+    expect([JSON.stringify({ a: 1, can }), JSON.stringify({ denied })]).toEqual(['{"a":1}', "{}"]);
+    expect(warned.mock.calls.map(String)).toEqual([expect.stringContaining("Return its answer")]);
+  } finally {
+    warned.mockRestore();
+  }
 });
