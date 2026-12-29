@@ -61,6 +61,8 @@ describe.skipIf(!canServe)("a navigation by data is answered as its document is,
     ),
     "/docs/hidden", "/g/7/", "/g/%37", "/g/7?x=1", "/m", "/m/7?a=b", "/moved/4", "/moved/closed", "/away", "/mw/said", "/mw/none", "/mw/other", "/mw/page", "/nothing/here", "/g/none/such", "/p/none/such",
   ];
+  // (whose questions the app's store does not answer)
+  const undecided = ["eve", "mal"];
   const strings = (value: unknown, into: Set<string>) => {
     if (typeof value === "string") into.add(value);
     else if (Array.isArray(value)) for (const one of value) strings(one, into);
@@ -88,6 +90,13 @@ describe.skipIf(!canServe)("a navigation by data is answered as its document is,
           continue;
         }
         const came = outcome(answer.body);
+        // A question nobody answers is an error before the headers and a no after them, and these two pages ask while they are
+        // drawn: each of the two answers has its own of the two refusals, and there is no third
+        if (undecided.includes(who) && /^\/(held|stream)$/.test(path) && answer.status !== document.status) {
+          const refusal = (it: typeof answer) => !it.body.includes(SECRET) && !it.ran.some((line) => line !== "e500" && !line.startsWith("decide")) && (it.status === 503 || (it.status === 200 && it.body.includes("not for you")));
+          if (!refusal(document) || !refusal(answer) || ("load" in came && came.load !== "error")) no("not refused");
+          continue;
+        }
         if (!drawn) {
           if ("page" in came && document.status !== 404) no("a page, where the document is none");
           if (document.status >= 400 && answer.status !== document.status) no("another status");
@@ -119,7 +128,7 @@ describe.skipIf(!canServe)("a navigation by data is answered as its document is,
         if (answer.headers.get("cache-control") !== "private, no-store" || caches.length) no(`a cache may keep it: ${answer.headers.get("cache-control")} ${caches}`);
         if (answer.headers.get("cross-origin-resource-policy") !== "same-origin" || answer.headers.get("x-content-type-options") !== "nosniff" || answer.headers.get("x-borgo") !== "nav") no("a header of the format is missing");
       }
-      expect(wrong).toEqual([]);
+      if (wrong[0]) throw new Error(`${wrong.length} of ${addresses.length} addresses are answered otherwise:\n${wrong.join("\n")}`);
       // (the table is not one of refusals alone)
       expect(pages).toBeGreaterThan(20);
       if (who === "both") expect(pages).toBeGreaterThan(40);
