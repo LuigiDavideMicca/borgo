@@ -393,6 +393,16 @@ describe("a build", () => {
     }
   }, 200_000);
 
+  test("a page of a package of packages.ts, named by its path", () => {
+    const dir = fixture("packages-extra", { "react-compiler.json": '{ "compile": { "notes/pages/index.tsx": ["Notes"] } }' });
+    // what an app keeps in its repository, and this fixture has made where it is copied
+    const accepted = Bun.spawnSync([process.execPath, join(import.meta.dir, "../src/cli.ts"), "packages", "accept"], { cwd: dir, stdout: "pipe", stderr: "pipe", windowsHide: true, timeout: 60_000 });
+    expect(accepted.exitCode, accepted.stdout.toString() + accepted.stderr.toString()).toBe(0);
+    const built = build(dir);
+    expect(built.report, built.out).toEqual({ compiled: 1, memo: 0, left: 0 });
+    expect(cached(dir)).toBe(true);
+  }, 120_000);
+
   test("a component of the workspace beside the app, named by its path", () => {
     const dir = fixture("react-compiler", {
       "pages/index.tsx": 'import { Named } from "../../borgo-react-compiler-beside/named";\nexport default function Page() { return <Named a="x" />; }\n',
