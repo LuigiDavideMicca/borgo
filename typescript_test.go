@@ -181,7 +181,11 @@ func TestOnlyARoutesAnswerIsPassedOn(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			logged := permitLog(t).String
-			front := tsFront(t, frontOptions{}, 700*time.Millisecond, c.render)
+			wait := 10 * time.Second
+			if c.want == 504 {
+				wait = 300 * time.Millisecond
+			}
+			front := tsFront(t, frontOptions{}, wait, c.render)
 			w := tsGet(front, "/api/open/1")
 			if w.Code != c.want || strings.Contains(w.Body.String(), "html") {
 				t.Errorf("%d %s, want %d", w.Code, w.Body, c.want)

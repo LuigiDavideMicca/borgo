@@ -271,7 +271,7 @@ export const listNotes = route("GET /api/notes", { handler: () => [SECRET] });
         entrypoints: [join(dir, "page.tsx")], target: "browser", throw: false, sourcemap: "external",
         plugins: [...serverRoutes(dir), { name: "alias", setup: (build) => void build.onResolve({ filter: /^(borgo-framework|@\/)/ }, ({ path }) => (path === "borgo-framework" ? { path: join(dir, "borgo.ts") } : path === "borgo-framework/server" ? { path: join(src, "route.ts") } : { path: join(dir, path.slice(2)) })) }],
       }).catch((error: unknown) => ({ success: false, outputs: [], logs: [error] }));
-      return { text: (await Promise.all(built.outputs.map((one) => one.text()))).join("\n"), ok: built.success, said: built.logs.map(String).join("\n") + built.logs.flatMap((one) => ((one as { errors?: unknown[] })?.errors ?? []).map(String)).join("\n") };
+      return { code: (await built.outputs.find((one) => one.kind === "entry-point")?.text()) ?? "", text: (await Promise.all(built.outputs.map((one) => one.text()))).join("\n"), ok: built.success, said: built.logs.map(String).join("\n") + built.logs.flatMap((one) => ((one as { errors?: unknown[] })?.errors ?? []).map(String)).join("\n") };
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -306,7 +306,7 @@ export const listNotes = route("GET /api/notes", { handler: () => [SECRET] });
   }
 
   test("the stub makes the call api() would", async () => {
-    const { text } = await bundle({ ...BORGO, "page.tsx": `import { createNote, listNotes } from "@/api/notes.ts"; globalThis.run = [createNote, listNotes];` });
+    const { code: text } = await bundle({ ...BORGO, "page.tsx": `import { createNote, listNotes } from "@/api/notes.ts"; globalThis.run = [createNote, listNotes];` });
     const sent: unknown[] = [];
     const world = { sent: (...a: unknown[]) => void sent.push(a) } as { sent: unknown; run?: ((...a: unknown[]) => void)[] };
     new Function("globalThis", text)(world);
