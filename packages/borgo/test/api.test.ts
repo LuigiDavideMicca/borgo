@@ -422,4 +422,13 @@ describe("ApiError.fields", () => {
     expect([Object.keys(refused.fields()).length, Object.keys(refused.codes()).length]).toEqual([100, 100]);
     expect((await failure(500)).body.length).toBe(2048);
   });
+
+  // another service's, passed on by a handler: never kept or even read whole
+  test("a 422 past 1 MB is cut, and the rest is not read", async () => {
+    let sent = 0;
+    const endless = new ReadableStream({ pull: (to) => (++sent > 100 ? to.close() : to.enqueue(new Uint8Array(100_000).fill(120))) });
+    const client = makeApiClient("http://x", {}, undefined, 0, async () => new Response(endless, { status: 422 })) as (route: string) => Promise<unknown>;
+    const error = (await client("POST /api/x").catch((e) => e)) as ApiError;
+    expect([error.body.length, sent < 20]).toEqual([1 << 20, true]);
+  });
 });

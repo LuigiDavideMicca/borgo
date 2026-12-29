@@ -176,8 +176,8 @@ export class ApiError extends Error {
 // an api that fails can answer with megabytes (a go panic dump, an html error
 // page from a proxy) and ApiError.body tends to be logged whole: read only the
 // useful head off the stream, then drop the rest instead of buffering it. A
-// 422 is read whole, like an answer that went well: it is what a form shows,
-// and cut anywhere it is not JSON
+// 422 has 1 MB, the most a Bind reads: it is what a form shows, and cut
+// anywhere it is not JSON
 async function errorBody(res: Response, max = 2048): Promise<string> {
   const reader = res.body?.getReader();
   if (!reader) return "";
@@ -342,7 +342,7 @@ export function makeApiClient(
       }
       const setCookies = res.headers.getSetCookie?.() ?? [];
       if (setCookies.length) onSetCookie?.(setCookies);
-      if (!res.ok) throw new ApiError(res.status, await errorBody(res, res.status === 422 ? Infinity : undefined), route);
+      if (!res.ok) throw new ApiError(res.status, await errorBody(res, res.status === 422 ? 1 << 20 : undefined), route);
       // a handler that answered with headers only: json() would throw on ""
       if (res.status === 204 || res.headers.get("content-length") === "0") return undefined;
       try {
