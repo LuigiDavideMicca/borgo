@@ -1042,7 +1042,8 @@ test("a page that hides what the document answers to is left as any other, or by
     await tab.page.waitForTimeout(400);
     await tab.page.waitForFunction(() => document.readyState === "complete" && !!Document.prototype.querySelector.call(document, "[data-page=clash-names] img"));
     await tab.page.evaluate(() => void setTimeout(() => (Document.prototype.querySelector.call(document, '[data-to="/two"]') as HTMLElement).click()));
-    await tab.shows("two");
+    // (asked by the prototype: Playwright's own look at a page asks the document, and in WebKit it is given the picture)
+    await expect.poll(() => tab.page.evaluate(() => [location.pathname, (Document.prototype.querySelector.call(document, "main[data-page]") as HTMLElement | null)?.dataset.page]).catch(() => null)).toEqual(["/two", "two"]);
     await expect(tab.page).toHaveTitle("Two");
     tab.wrong.length = 0;
   }
