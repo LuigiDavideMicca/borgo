@@ -61,8 +61,10 @@ const bare = (node: unknown): Node => {
 function takenPlainly(program: Node, inApi: boolean, refuse: (at: Node, said: string) => never): void {
   const plain = `write import { ${inApi ? "route, shape, field" : "refuse"} } from "${MODULE}"`;
   const named = (node: unknown) => isNode(node) && (node.value === MODULE || (node.type === "TemplateLiteral" && ((node.quasis as Node[])[0]!.value as { cooked: string }).cooked === MODULE));
+  const sources = new Set<unknown>();
   const visit = (node: Node) => {
-    const types = node.importKind === "type" || node.exportKind === "type";
+    sources.add(node.source);
+    const types = node.importKind === "type" || node.exportKind === "type" || node.type === "TSImportType";
     if (named(node.source) && !types) {
       if (node.type !== "ImportDeclaration") refuse(node, `${MODULE} is imported by name, and not handed on or asked for as the code runs: ${plain}`);
       for (const one of node.specifiers as Node[]) {
@@ -73,6 +75,8 @@ function takenPlainly(program: Node, inApi: boolean, refuse: (at: Node, said: st
     }
     if ((node.type === "CallExpression" && (node.arguments as Node[]).some(named) && /require|import|resolve/i.test(nameOf(node.callee) + nameOf((node.callee as Node).property))) || (node.type === "TSExternalModuleReference" && named(node.expression)))
       refuse(node, `${MODULE} is imported by name, and not required: ${plain}`);
+    // in api/, the name as a text is somebody's way to ask for it as the code runs
+    if (inApi && named(node) && !sources.has(node)) refuse(node, `${MODULE} is written in an import and nowhere else here: ${plain}`);
     for (const value of Object.values(node)) for (const one of Array.isArray(value) ? value : [value]) if (isNode(one)) visit(one);
   };
   visit(program);

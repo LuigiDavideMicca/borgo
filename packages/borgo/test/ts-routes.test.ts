@@ -408,6 +408,22 @@ export const listNotes = route("GET /api/notes", { handler: () => [SECRET] });
     }
   }
 
+  for (const [how, code] of [
+    ["createRequire()", `import { createRequire } from "node:module"; const { route } = createRequire(import.meta.url)("borgo-framework/server");`],
+    ["require by another name", `const r = require; const { route } = r("borgo-framework/server");`],
+    ["a const that has the name", `const m = \`borgo-framework/server\`; const { route } = await import(m);`],
+  ] as const)
+    test(`${how}: the name is a text of api/, and refused`, async () => {
+      const dir = app({ "lib/db.ts": DB, "api/n.ts": `import { SECRET } from "../lib/db"; ${code} export const n = route("GET /api/n", { handler: () => SECRET });` });
+      await expect(writeRoutes(dir)).rejects.toThrow(/^api\/n.ts:1: .*BORGO_E7017/);
+      rmSync(dir, { recursive: true, force: true });
+    });
+  test("a type of the module is asked for in either way", async () => {
+    const dir = app({ "api/notes.ts": `${NOTES}\nexport type A = import("borgo-framework/server").Shape<1>; export type { Shape } from "borgo-framework/server";`, "lib/db.ts": DB });
+    await writeRoutes(dir);
+    rmSync(dir, { recursive: true, force: true });
+  });
+
   test("a word of the module that is no way to take it is nobody's business", async () => {
     const dir = app({
       "api/notes.ts": NOTES,
