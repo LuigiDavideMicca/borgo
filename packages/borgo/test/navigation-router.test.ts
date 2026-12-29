@@ -22,8 +22,8 @@ test("the token it asks with is the one csrfCookieValue reads", async () => {
   }
 });
 
-// (docs/design/navigation-format.md, section 8: the whole file may weigh 12 kB, and a part of that is of the steps to come)
-const BUDGET = 13_200;
+// (docs/design/navigation-format.md, section 10, decision 47: 415 B of it are what puts a page on screen before all of it is laid out)
+const BUDGET = 13_350;
 test(`the reader, the applier and the router are within ${BUDGET} B gzip`, async () => {
   const { navigationDefine } = await import("../src/navigation-build");
   const weighs = async (entries: boolean) => {
@@ -32,5 +32,5 @@ test(`the reader, the applier and the router are within ${BUDGET} B gzip`, async
   };
   expect(await weighs(false)).toBeLessThanOrEqual(BUDGET);
   // (in an app that has a client entry that stays, and in no other: section 10, decision 45)
-  expect(await weighs(true)).toBeLessThanOrEqual(BUDGET + 100);
+  expect(await weighs(true)).toBeLessThanOrEqual(BUDGET + 300);
 });

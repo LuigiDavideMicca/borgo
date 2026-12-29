@@ -421,7 +421,9 @@ test("an entry that comes by data first is told once, and not of a page that has
   });
   await tab.open("/two");
   const file = page.waitForResponse(/assets\/stay-[^/]*\.js/);
+  const asked = page.waitForRequest(/assets\/stay-[^/]*\.js/);
   await tab.goes("/stay/a", "stay-a");
+  await asked;
   await tab.goes("/two", "two");
   await file;
   await expect.poll(told).toEqual(["stay runs"]);
@@ -870,6 +872,73 @@ test("a page of islands alone is the start of a tab like any other, and a page i
     await tab.page.locator("[data-bell]").click();
     await expect(tab.page.locator("[data-bell]")).toHaveText("Hello 1");
   }
+  expect([await tab.same(), tab.documents()]).toEqual([true, []]);
+});
+
+// (what is on screen first: navigation-router.ts, inSteps)
+test("a long page is on screen before what is below the screen is laid out, and nothing of that is left in it", async ({ tab }) => {
+  await tab.open("/stay/a");
+  await tab.page.evaluate(() => {
+    scrollTo({ top: 1500, behavior: "instant" });
+    // at the first picture of the page: what stands on the screen, and what still waits
+    new MutationObserver((_, o) => {
+      if (!document.querySelector("main[data-page=long]")) return;
+      o.disconnect();
+      requestAnimationFrame(() => {
+        const all = [...document.querySelectorAll<HTMLElement>("[data-left], [data-right]")];
+        const waits = (el: HTMLElement) => el.style.contentVisibility === "hidden" || !!el.querySelector('[style*="content-visibility"]');
+        (self as any).first = {
+          y: scrollY,
+          empty: all.filter((el) => waits(el) && el.getBoundingClientRect().top < innerHeight).length,
+          shown: [all.some((el) => el.dataset.left && !waits(el)), all.some((el) => el.dataset.right && !waits(el))],
+          waiting: all.filter(waits).length,
+        };
+      });
+    }).observe(document, { childList: true, subtree: true });
+  });
+  await tab.goes("/long", "long");
+  await expect.poll(() => tab.page.evaluate(() => !!(self as any).first)).toBe(true);
+  const first = await tab.page.evaluate(() => (self as any).first);
+  expect({ ...first, waiting: first.waiting > 100 }).toEqual({ y: 0, empty: 0, shown: [true, true], waiting: true });
+  // all of it in the end, with the attributes the server wrote and no others
+  await expect.poll(() => tab.page.evaluate(() => [document.querySelectorAll('main[data-page=long] [style*="content-visibility"], main[data-page=long] [style=""]').length, document.querySelectorAll("[data-left] p[style]").length, document.querySelectorAll("[data-right] [style], [data-right][style]").length])).toEqual([0, 60, 0]);
+  await tab.press("long");
+  await tab.count("long", 1);
+  // back to where one stood in it: whole at once
+  await tab.page.evaluate(() => scrollTo({ top: 5000, behavior: "instant" }));
+  await expect.poll(tab.scroll).toBe(5000);
+  await tab.goes("/two", "two");
+  await tab.page.goBack();
+  await tab.shows("long");
+  await expect.poll(tab.scroll).toBe(5000);
+  expect([await tab.same(), tab.documents()]).toEqual([true, []]);
+});
+test("between hydrated pages too a page is at its top, or where it was left, at once where scrolling is animated", async ({ tab }) => {
+  await tab.open("/hyd");
+  await tab.page.addStyleTag({ content: "html { scroll-behavior: smooth }" });
+  // every place the page is seen in, once it has begun to move
+  const seen = (until: string) => tab.page.evaluate((until) => {
+    const at: number[] = ((self as any).seen = []);
+    const look = () => { at.push(Math.round(scrollY)); if (at.length < 40) requestAnimationFrame(look); };
+    new MutationObserver((_, o) => {
+      if (!document.querySelector(`main[data-page=${until}]`)) return;
+      o.disconnect();
+      // (it is moved a frame or two after it is drawn)
+      requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(look)));
+    }).observe(document, { childList: true, subtree: true, attributes: true });
+  }, until);
+  const places = async () => {
+    await expect.poll(() => tab.page.evaluate(() => (self as any).seen.length)).toBe(40);
+    return tab.page.evaluate(() => [...new Set((self as any).seen)]);
+  };
+  const left = await tab.page.evaluate(() => (scrollTo({ top: 1200, behavior: "instant" }), scrollY));
+  await seen("hyd2");
+  await tab.goes("/hyd2", "hyd2");
+  expect(await places()).toEqual([0]);
+  await seen("hyd");
+  await tab.page.goBack();
+  await tab.shows("hyd");
+  expect(await places()).toEqual([left]);
   expect([await tab.same(), tab.documents()]).toEqual([true, []]);
 });
 

@@ -143,16 +143,42 @@ const prefetch = (to: URL, data: boolean) => {
 };
 const ready = async () => (own ??= ((await import(file(runtime as string))) as Entry).nav);
 
-// (a page is where it is at once, as a document is, also in an app that has its scrolling animated)
-const placed = (put: () => void) => {
-  const root = document.documentElement;
-  const was = root.style.scrollBehavior;
-  root.style.scrollBehavior = "auto";
-  // (read: Chromium scrolls by the style it computed last)
-  void getComputedStyle(root).scrollBehavior;
-  put();
-  root.style.scrollBehavior = was;
+// ---------------------------------------------------------------- what is on screen first
+// The first layout of a page's text is most of what a page costs a slow processor, and a document pays it in pieces: what
+// the parser has read is on screen while the rest is still to be laid out. So here: what is new is cut in pieces, and those
+// below the screen are not laid out until the first of the page is painted; then a few at a time. All of it is in the page
+// from the start, and only its layout waits. (A browser without content-visibility lays it out at once, as before)
+// (in letters: a piece, and what is laid out at a time)
+const PIECE = 600;
+const STEP = 2000;
+// (what begins with text of its own is one piece, and so is a table: its rows cannot wait)
+const cut = (el: Element): Element[] =>
+  el.textContent!.length < PIECE || !el.childElementCount || el.localName === "table" || (el.firstChild as Text).wholeText?.trim() ? [el] : [...el.children].flatMap(cut);
+const wait = (el: HTMLElement, is: string, high: string) => {
+  el.style.contentVisibility = is;
+  el.style.containIntrinsicHeight = high;
+  el.getAttribute("style") || el.removeAttribute("style");
 };
+const show = (el: HTMLElement) => wait(el, "", "");
+async function inSteps(drawn: MutationRecord[], scroll: () => void) {
+  let rest = [...new Set(drawn.flatMap((it) => [...it.addedNodes] as Element[]).filter((el) => el.localName && el.isConnected).flatMap(cut))].filter(
+    (el) => (el as HTMLElement).style && !el.contains(document.activeElement),
+  ) as HTMLElement[];
+  for (const el of rest) wait(el, "hidden", "200px");
+  scroll();
+  // (each look lays out what the one before it has shown)
+  for (let is = 1; is; ) {
+    is = 0;
+    // (what is not drawn at all has no box; what waits may have one of no width)
+    const at = rest.map((el) => el.getClientRects()[0]);
+    rest = rest.filter((el, i) => !(at[i] && at[i].top < innerHeight && at[i].bottom >= 0 && (show(el), (is = 1))));
+  }
+  while (rest[0]) {
+    // (a tab nobody sees has no frames)
+    await new Promise((done) => (requestAnimationFrame(() => setTimeout(done)), setTimeout(done, 200)));
+    for (let size = 0; rest[0] && size < STEP; show(rest.shift()!)) size += rest[0].textContent!.length;
+  }
+}
 
 // ---------------------------------------------------------------- a navigation
 // `say`: a reading after a mutation, which nobody asked for. It changes the page or changes nothing, and says whether the
@@ -209,6 +235,8 @@ async function visit(to: URL, push: Push, keep = false, hops = 0, arriving?: str
   let stood = "";
   let moved = false;
   let turned = false;
+  let laid: Promise<void> | undefined;
+  const drawn = new MutationObserver(() => {});
   const stand = () => `${scrollX},${scrollY}`;
   await new Promise<void>((done) => {
     const load = async (reason: string) => {
@@ -280,6 +308,7 @@ async function visit(to: URL, push: Push, keep = false, hops = 0, arriving?: str
       // the page is checked and is drawn next, in this same task: all that it reads of the tab is put in its place
       before({ head = {}, i18n = null, vt, js }: { head?: Head; i18n?: Language | null; vt?: true; js?: Js }) {
         taken = true;
+        if (push && !keep && !to.hash && !vt) drawn.observe(place, { childList: true, subtree: true });
         if (globalThis.__BORGO_ENTRIES__ !== false) leave((entries = js));
         kinds.v = vt;
         kinds.d!.add(to.pathname);
@@ -319,7 +348,8 @@ async function visit(to: URL, push: Push, keep = false, hops = 0, arriving?: str
         // (nothing is asked for that a later one has to give up: what is still to come is this page's)
         stopWith(null);
         saved = push || keep ? null : savedScroll(tab.key);
-        if (!keep) placed(() => scrollToPage(push, to.hash, tab.key));
+        laid = inSteps(drawn.takeRecords(), () => keep || scrollToPage(push, to.hash, tab.key));
+        drawn.disconnect();
         stood = stand();
         // (a part that comes above what is on screen would move the page, and pass for the visitor's doing)
         if (saved && saved !== stood) document.body.style.overflowAnchor = "none";
@@ -328,14 +358,15 @@ async function visit(to: URL, push: Push, keep = false, hops = 0, arriving?: str
         if (moved) noteView(to);
         done();
       },
-    }).then(() => {
+    }).then(async () => {
+      await laid;
       // every part is there: the page is as long as it was when it was left
       // (asked first: it is what lays the last part out, while nothing may be moved for it)
       const still = stood === stand();
       if (taken && live === asked && !broken) {
         document.body.style.overflowAnchor = "";
         if (globalThis.__BORGO_ENTRIES__ !== false) void enter(entries);
-        if (!keep && still) placed(() => (push ? scrollToPage(push, to.hash, tab.key) : restoreScroll(saved)));
+        if (!keep && still) push ? scrollToPage(push, to.hash, tab.key) : restoreScroll(saved);
       }
       done();
     });

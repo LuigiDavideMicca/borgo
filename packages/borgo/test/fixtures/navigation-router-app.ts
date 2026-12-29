@@ -9,7 +9,7 @@ const loader = 'import type { LoaderContext } from "borgo-framework";\n';
 export const ROUTER_PATHS = [
   "/", "/two", "/two?q=1", "/two?q=2", "/plain", "/hyd", "/hyd2", "/late", "/broken", "/tall", "/tall#deep", "/tall#later", "/isle", "/entry", "/note.txt", "/sent", "/sent/hyd",
   "/cycle/a", "/cycle/hyd", "/out", "/csp", "/slow", "/slow2", "/slowhyd", "/x/any", "/x/server", "/who", "/en/hello", "/it/hello", "/en/ciao", "/it/ciao", "/throws", "/none/such", "/form",
-  "/in/a", "/in/b", "/in/hyd", "/in/list", "/in/list?keys=cxab", "/in/list?keys=ba", "/tasks", "/tasks2", "/untagged", "/tasksslow", "/untaggedslow", "/vt/a", "/vt/b", "/vt/hyd", "/vt/off", "/seg/a", "/seg/b", "/stay/a", "/stay/b", "/stay/slow", "/stay/both", "/isles", "/drawn",
+  "/in/a", "/in/b", "/in/hyd", "/in/list", "/in/list?keys=cxab", "/in/list?keys=ba", "/tasks", "/tasks2", "/untagged", "/tasksslow", "/untaggedslow", "/vt/a", "/vt/b", "/vt/hyd", "/vt/off", "/seg/a", "/seg/b", "/stay/a", "/stay/b", "/stay/slow", "/stay/both", "/isles", "/drawn", "/long",
 ];
 
 export function navigationRouterFiles(): Record<string, string> {
@@ -212,6 +212,8 @@ export function Tasks({ tasks }: { tasks: Record<string, boolean> }) {
     "pages/isle.tsx": 'import { Island } from "borgo-framework";\nimport Bell from "../islands/Bell";\n' + live + page("isle", '<Counter name="isle" /><Island name="Bell" component={Bell} props={{ name: "isle" }} />') + data,
     // (islands and nothing else of the browser's; a drawing and attributes put together, which go with the page)
     "pages/isles.tsx": 'import { Island } from "borgo-framework";\nimport Bell from "../islands/Bell";\n' + page("isles", '<Island name="Bell" component={Bell} props={{ name: "isles" }} /><div style={{ height: 3000 }} />') + data,
+    // (text enough for many screens: in one column, beside a table, and in a part that comes later)
+    "pages/long.tsx": live + 'import { Suspense } from "react";\n' + after + 'const text = "Words that take a while to be laid out. ".repeat(6);\nasync function Part() {\n  await after(150);\n  return <p id="part">{text}</p>;\n}\n' + page("long", '<Counter name="long" /><div id="cols" style={{ display: "flex" }}><nav>{Array.from({ length: 60 }, (_, i) => <section key={i} data-left={i}><p style={{ color: "#222" }}>{text}</p></section>)}</nav><article>{Array.from({ length: 90 }, (_, i) => <section key={i} data-right={i}><p>{text}</p></section>)}<table><tbody>{Array.from({ length: 40 }, (_, i) => <tr key={i}><td>{text}</td></tr>)}</tbody></table></article></div><Suspense fallback={<i>waits</i>}><Part /></Suspense>') + data,
     "pages/drawn.tsx": page("drawn", '<svg viewBox="0 0 9 9"><g><circle r="3" id={`c-${props.url}`} /></g></svg>') + data,
     "pages/stay/a.tsx": live.replace("../", "../../").replace("Counter }", "Counter, Go }") + page("stay-a", '<Counter name="stay-a" /><Go to="" again />', 'export const scripts = ["stay"];\n') + data,
     "pages/stay/b.tsx": live.replace("../", "../../") + page("stay-b", '<Counter name="stay-b" />', 'export const scripts = ["other", "stay"];\n') + data,
