@@ -133,6 +133,29 @@ func TestApartTheTableIsReadByNoVisitor(t *testing.T) {
 	}
 }
 
+// A page's own first reading of a restarted render service's table is the one
+// there is: the watch does not start a second beside it
+func TestApartTheWatchJoinsNoReading(t *testing.T) {
+	var reads atomic.Int64
+	asked, answer := make(chan struct{}), make(chan struct{})
+	p := &policySource{fetch: func() (string, []policyEntry, []redirectRule, error) {
+		if reads.Add(1) == 1 {
+			close(asked)
+			<-answer
+		}
+		return "b1", nil, nil, nil
+	}}
+	done := make(chan struct{})
+	go func() { p.routes(); close(done) }()
+	<-asked
+	p.reread()
+	close(answer)
+	<-done
+	if n := reads.Load(); n != 1 {
+		t.Errorf("%d readings at once", n)
+	}
+}
+
 // The grace is counted from the first table that did not match, not from the
 // last: read again and again, it is over all the same, and stays over
 func TestTheGraceEndsOnce(t *testing.T) {
