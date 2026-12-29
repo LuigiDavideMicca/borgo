@@ -371,6 +371,8 @@ declare global {
   // true in the bundle of an app built with BORGO_NAVIGATION (navigation-build.ts, navigationDefine), and asked for as
   // `=== true`: everywhere else, where nothing substitutes it too, the code is not there
   var __BORGO_NAVIGATION__: boolean | undefined;
+  // ...and in one that has a page shown over a page by data; in the files of that router, the name of its own (navigation-over.ts)
+  var __BORGO_OVERS__: string | boolean | undefined;
 }
 
 // The layouts' part alone: all there is to take apart in an app without

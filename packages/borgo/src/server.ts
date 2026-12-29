@@ -180,8 +180,8 @@ function leftPath(from: string): string {
 }
 
 // `held`: a server page with client components - where it stands between its layouts is written for the browser
-// (boundaries.ts, PageHolder)
-function composeElement(route: Route, props: Record<string, unknown>, held = false) {
+// (boundaries.ts, PageHolder). `placed`: a slot another page may be shown in, over this one (navigation-server.ts)
+function composeElement(route: Route, props: Record<string, unknown>, held = false, placed?: (route: Route, layout: number, shown: Record<string, unknown>) => void) {
   if (typeof route.module.default !== "function") {
     throw new Error(`pages/${route.file} must default-export a react component`);
   }
@@ -198,6 +198,7 @@ function composeElement(route: Route, props: Record<string, unknown>, held = fal
     }
     // (2.0) the layout's slots, each an element under its name, beside its own data
     const shown = slotProps({ createElement: React.createElement, Boundary: RouteBoundary, Suspense: React.Suspense }, route, i, slots, 0);
+    placed?.(route, i, shown);
     element = React.createElement(layout.default, route.slots?.[i] ? { ...(layouts[i] ?? {}), ...shown } : (layouts[i] ?? null), element);
   }
   return element;
@@ -1148,7 +1149,7 @@ export async function serve({
         // (a number alone is the place of a Suspense or a StrictMode of the server's: a page that drew no client
         // component is sent no script and no entry)
         // (nor is one whose only record is the one that says where the page stands)
-        ...(bounded ? { compose: (r: Route, p: Record<string, unknown>) => composeElement(r, p, r.module.hydrate === false), boundaries: () => (records.some((record) => Array.isArray(record) && !isPageHolder(record)) ? { records, entry: bounded.entry, preload: bounded.preload, said } : null) } : {}),
+        ...(bounded ? { compose: (r: Route, p: Record<string, unknown>) => composeElement(r, p, r.module.hydrate === false, r.module.hydrate === false ? navigation?.placed : undefined), boundaries: () => (records.some((record) => Array.isArray(record) && !isPageHolder(record)) ? { records, entry: bounded.entry, preload: bounded.preload, said } : null) } : {}),
         ...(failed || scope
           ? {
               onError: (error: unknown) => {
@@ -1236,6 +1237,7 @@ export async function serve({
         layoutsOf: (route) => layoutFiles?.[route.file] ?? [],
         components: boundaryPages,
         Boundary: RouteBoundary,
+        Place: (await import("./navigation-place")).Place,
         entries: clientEntries,
         redact: (route) => (text) => redactLocalPathText(text, pathNeedles, () => noteLeak(`pages/${route.file}`, "rendered into its answer to a navigation")),
         onError: (req, error) => {
@@ -1503,13 +1505,9 @@ export async function serve({
       return new Response("not found", { status: 404 });
     }
 
-    if (nav) {
-      askers?.getStore()?.late();
-      return nav.page(req, url, matched.route, matched.params, 200);
-    }
-    if (wantsProps) {
-      inspector?.rendering(inspected(matched.route));
-      // (2.0) a navigation from a page that has an interceptor for this one:
+    // (2.0) What a navigation is shown in, over the page it comes from. For both of its doors, by one rule
+    const interceptor = async () => {
+      // a navigation from a page that has an interceptor for this one:
       // asked of this table, from the address the browser says it is leaving
       const from = url.searchParams.get("__borgo_from");
       const leftAt = from ? leftPath(from) : "";
@@ -1530,9 +1528,17 @@ export async function serve({
       ) {
         hit = null;
       }
-      if (hit) {
-        return runPropsRequest(req, interceptedRoute(matched.route, hit, left!.route, left!.params), matched.params, propsOptions, { layout: hit.layout, slot: hit.slot });
-      }
+      return hit && { hit, route: interceptedRoute(matched.route, hit, left!.route, left!.params), origin: left!.route };
+    };
+    if (nav) {
+      askers?.getStore()?.late();
+      const over = await interceptor();
+      return over ? nav.over(req, url, over.route, matched.params, over.hit, over.origin) : nav.page(req, url, matched.route, matched.params, 200);
+    }
+    if (wantsProps) {
+      inspector?.rendering(inspected(matched.route));
+      const over = await interceptor();
+      if (over) return runPropsRequest(req, over.route, matched.params, propsOptions, { layout: over.hit.layout, slot: over.hit.slot });
       return runPropsRequest(req, matched.route, matched.params, propsOptions);
     }
 

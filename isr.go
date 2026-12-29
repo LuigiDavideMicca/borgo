@@ -1099,8 +1099,9 @@ const interceptedFromParam = "__borgo_from"
 
 // interceptedQuery reports whether a query is an intercepted navigation's:
 // a request for props ("__borgo=props", the first __borgo as the render
-// service reads it) that names interceptedFromParam, each in any spelling the
-// render service would read as that name. The parameter alone, on a document,
+// service reads it), or for the answer to a navigation where the app has them,
+// that names interceptedFromParam, each in any spelling the render service
+// would read as that name. The parameter alone, on a document,
 // means nothing to the render service and is a parameter like any other here:
 // a link that carried it is no way past the page cache.
 func interceptedQuery(raw string) bool {
@@ -1125,7 +1126,7 @@ func interceptedQuery(raw string) bool {
 			}
 		}
 	}
-	return from && door == "props"
+	return from && (door == "props" || (door == navigationDoor && navigationOn.Load()))
 }
 
 // cacheKeyWith is cacheKey with the query given, which is keyQuery's

@@ -26,11 +26,13 @@ test("the token it asks with is the one csrfCookieValue reads", async () => {
 const BUDGET = 13_350;
 test(`the reader, the applier and the router are within ${BUDGET} B gzip`, async () => {
   const { navigationDefine } = await import("../src/navigation-build");
-  const weighs = async (entries: boolean) => {
-    const built = await Bun.build({ entrypoints: [at("../src/navigation-router.ts")], minify: true, target: "browser", define: { ...navigationDefine(true), "globalThis.__BORGO_SLOTS__": "false", "globalThis.__BORGO_ENTRIES__": `${entries}`, "process.env.NODE_ENV": '"production"' } });
+  const weighs = async (entries: boolean, overs = "false") => {
+    const built = await Bun.build({ entrypoints: [at("../src/navigation-router.ts")], minify: true, target: "browser", define: { ...navigationDefine(true), "globalThis.__BORGO_SLOTS__": `${overs !== "false"}`, "globalThis.__BORGO_OVERS__": overs, "globalThis.__BORGO_ENTRIES__": `${entries}`, "process.env.NODE_ENV": '"production"' } });
     return Bun.gzipSync(Buffer.from(await built.outputs[0]!.text()), { level: 9 }).length;
   };
   expect(await weighs(false)).toBeLessThanOrEqual(BUDGET);
   // (in an app that has a client entry that stays, and in no other: section 10, decision 45)
   expect(await weighs(true)).toBeLessThanOrEqual(BUDGET + 300);
+  // (in an app that has a page shown over another, and in no other: decision 50. It has a file of its own beside)
+  expect(await weighs(false, '"nav-over-abcdefgh.js"')).toBeLessThanOrEqual(BUDGET + 1000);
 });

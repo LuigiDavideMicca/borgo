@@ -26,6 +26,8 @@ test("a page's set of templates holds what everybody is drawn, and is in nothing
   const { client } = JSON.parse(first[".borgo/navigation.json"]!);
   expect(Object.keys(first).filter((path) => path.includes("/nav-"))).toEqual(["public/assets/" + client]);
   expect(first["public/assets/" + client]).toContain("innerHTML");
+  // (and of a page shown over another there is nothing, in an app that has none: navigation-over.test.ts)
+  expect(Object.entries(first).filter(([, text]) => /__bo\b|__borgo_from|navigation-place/.test(text))).toEqual([]);
   expect(Object.entries(first).filter(([, text]) => text.includes(client)).map(([path]) => path).sort()).toEqual([".borgo/build-output.json", ".borgo/navigation.json"]);
   expect(Object.entries(first).filter(([path, text]) => path.startsWith("public/") && /EVERYBODY|BEHIND A GUARD|FOR SOME/.test(text))).toEqual([]);
 }, 120_000);

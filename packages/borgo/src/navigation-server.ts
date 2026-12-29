@@ -13,9 +13,9 @@ import { gzipStream, pickEncoding } from "./compress";
 import { entriesStay, routeScripts, type ClientEntryIndex } from "./client-entries";
 import { routeCsp } from "./csp";
 import { csrfRuntime, pageFrames, withCsrf } from "./internal";
-import { readNavigation, type NavigationRecord } from "./navigation-build";
+import { overKey, readNavigation, type NavigationRecord } from "./navigation-build";
 import { goAnswer, loadAnswer, navigationAnswer, pageComponents, Segment, type LoadReason, type PageComponents } from "./navigation-writer";
-import { jsonLdTexts, NOT_FOUND_HEADER, safeHeadAttrs, safeHeadLink, slotProps, splitLayoutData, type Head, type Route, type RouteParamValues } from "./router";
+import { jsonLdTexts, NOT_FOUND_HEADER, safeHeadAttrs, safeHeadLink, slotProps, splitLayoutData, type Head, type Intercept, type Route, type RouteParamValues } from "./router";
 import { errorStatus } from "./undecided";
 import { fulfilledNow, SHARED_RENDER_HEADER, withCookies, type RunLoaderFn } from "./util";
 import { viewTransitionOf } from "./view-transition";
@@ -59,6 +59,8 @@ export type NavigationDeps = {
   // the client components of a page: the values of its table, and its entry
   components: ReadonlyMap<string, { file: string; values: () => Promise<readonly unknown[]> }>;
   Boundary: unknown;
+  // (navigation-place.ts)
+  Place: unknown;
   // the scripts of client/, as the build wrote them
   entries: ClientEntryIndex;
   redact: (route: Route) => (text: string) => string;
@@ -127,6 +129,11 @@ export function navigationServer(record: NavigationRecord, deps: NavigationDeps)
     return nothing(req, goAnswer(nobody(req), to), 200);
   };
 
+  // the slots a page may be shown in over another one, each in the component that shows it there: here, and in the document
+  const places = new Set(Object.keys(record.overs ?? {}).map((key) => key.split(" ")[0]!));
+  const placed = (layout: string, shown: Record<string, unknown>) => {
+    for (const slot in shown) if (places.has(`${layout}@${slot}`)) shown[slot] = h(deps.Place, { name: `${layout}@${slot}` }, shown[slot]);
+  };
   // the page in its layouts, each under its name: what a document draws (server.ts, composeElement), with a segment where
   // that has a boundary
   const compose = (route: Route, props: Record<string, unknown>, params: RouteParamValues, address: string) => {
@@ -136,12 +143,16 @@ export function navigationServer(record: NavigationRecord, deps: NavigationDeps)
     for (let i = bare ? -1 : route.layouts.length - 1; i >= 0; i--) {
       const name = around[i] ?? `${i}`;
       const shown = slotProps({ createElement: h, Boundary: deps.Boundary as never, Suspense: React.Suspense }, route, i, slots, 0);
-      for (const slot in shown) shown[slot] = h(Segment, { name: `${name}@${slot}`, address: "" }, shown[slot]);
+      for (const slot in shown) if (!places.has(`${name}@${slot}`)) shown[slot] = h(Segment, { name: `${name}@${slot}`, address: "" }, shown[slot]);
+      placed(name, shown);
       const given = route.slots?.[i] ? { ...(layouts[i] ?? {}), ...shown } : (layouts[i] ?? null);
       element = h(Segment, { name, address: layoutAddress(name, params) }, h(route.layouts[i]!.default, given, element));
     }
     return element;
   };
+  // a page shown over another: what goes in the slot, and nothing around it
+  const composeOver = ({ slot, module }: Intercept, props: Record<string, unknown>) =>
+    slotProps({ createElement: h, Boundary: deps.Boundary as never, Suspense: React.Suspense }, { slots: [{ [slot]: module }] }, 0, [{ [slot]: splitLayoutData(props).page }] as never, 0)[slot];
   const headOf = (head: Head) => {
     const meta = (head.meta ?? []).map((one) => Object.fromEntries(safeHeadAttrs(one)));
     const links = (head.links ?? []).map((one) => safeHeadLink(one)).filter((one) => one !== null).map((one) => Object.fromEntries(one));
@@ -155,13 +166,20 @@ export function navigationServer(record: NavigationRecord, deps: NavigationDeps)
     };
   };
 
-  async function page(req: Request, url: URL, route: Route, params: RouteParamValues, status: number, cookies: string[] = []): Promise<Response> {
+  // The interceptor `hit` stands in the slot of a layout above `origin`: what draws it was asked of the route table, and
+  // where it goes is that layout's file and the slot (server.ts, interceptor)
+  const over = (req: Request, url: URL, route: Route, params: RouteParamValues, hit: Intercept, origin: Route) =>
+    page(req, url, route, params, 200, [], { hit, layout: deps.layoutsOf(origin)[hit.layout] ?? "" });
+
+  async function page(req: Request, url: URL, route: Route, params: RouteParamValues, status: number, cookies: string[] = [], shown?: { hit: Intercept; layout: string }): Promise<Response> {
     // before a loader runs: what it would draw is not for this tab
     if (url.searchParams.get("__borgo_build") !== idFor(req)) return load(req, "build", status);
     if (route.module.hydrate !== false) return load(req, "hydrate", status);
-    const entries = routeScripts(route);
+    // (over a page, the scripts, the title and the transitions are those of the page under it)
+    const entries = shown ? [] : routeScripts(route);
     if (!entriesStay(entries, deps.entries)) return load(req, "entry", status);
-    const tpl = record.routes[route.file];
+    const drawn = shown ? record.overs?.[overKey(shown.layout, shown.hit.slot, route.file)] : route.file;
+    const tpl = drawn === undefined ? undefined : record.routes[drawn];
     const file = tpl === undefined ? undefined : sets.get(tpl);
     const engine = await deps.engine();
     // (a page the build knew no template file of, or a renderer that is off here: the document is as ever)
@@ -170,20 +188,20 @@ export function navigationServer(record: NavigationRecord, deps: NavigationDeps)
     const props = await deps.runLoader(req, route, params, (c) => set.push(...c));
     if (props instanceof Response) return withCookies(respond(req, props), set);
     const said = deps.parts(req, route, props, params, status, url.searchParams.get("__borgo_i18n"));
-    const table = deps.components.get(route.file);
+    const table = deps.components.get(drawn!);
     let components: PageComponents | undefined;
     if (table) {
-      let made = kept.get(route.file);
-      if (!made) kept.set(route.file, (made = table.values().then((values) => pageComponents(values, table.file))));
-      made.catch(() => kept.delete(route.file));
+      let made = kept.get(drawn!);
+      if (!made) kept.set(drawn!, (made = table.values().then((values) => pageComponents(values, table.file))));
+      made.catch(() => kept.delete(drawn!));
       components = await made;
     }
     const redact = deps.redact(route);
-    const head = headOf(said.head);
+    const head = shown ? {} : headOf(said.head);
     const csp = routeCsp(route).key;
     let failed = false;
     // (the token of a form is the tab's own, read where it is: it is in no answer, and not in the render either)
-    const { lines, facts } = navigationAnswer(engine, React as never, withCsrf(said.around(compose(route, props, params, url.pathname)) as never, ""), {
+    const { lines, facts } = navigationAnswer(engine, React as never, withCsrf(said.around(shown ? composeOver(shown.hit, props) : compose(route, props, params, url.pathname)) as never, ""), {
       build: idFor(req), route: route.file, tpl: tpl!, file,
       ...(components ? { components } : {}),
       header: {
@@ -192,7 +210,7 @@ export function navigationServer(record: NavigationRecord, deps: NavigationDeps)
         ...(csp ? { csp } : {}),
         ...(entries.length ? { js: entries.map((name) => [deps.entries[name]!.js, ...deps.entries[name]!.css]) } : {}),
         ...(Object.keys(head).length ? { head } : {}),
-        ...(viewTransitionOf(route.module as never, route.layouts as never) ? { vt: true } : {}),
+        ...(shown ? { over: [shown.layout, shown.hit.slot] } : viewTransitionOf(route.module as never, route.layouts as never) ? { vt: true } : {}),
         ...(said.told ? { i18n: said.told } : {}),
       },
     }, {
@@ -281,6 +299,8 @@ export function navigationServer(record: NavigationRecord, deps: NavigationDeps)
     },
     mayAdd: (name: string): boolean => !OURS.test(name),
     page,
+    over,
+    placed: (route: Route, layout: number, shown: Record<string, unknown>) => placed(deps.layoutsOf(route)[layout] ?? "", shown),
     go,
     respond,
     load,

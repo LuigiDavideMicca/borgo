@@ -31,8 +31,9 @@ export type BoundaryPlan = {
 // boundary. `pages`: each server page with the files it is rendered from (itself, its layouts, its slots),
 // relative to the app's root. `islands`: whether the app has islands - false, and no entry asks for them. `ordered`: the
 // entries are one on every system (navigation-build.ts). `runtime`: one entry more, of no page and under no name (""): what
-// a tab that began with a hydrated page draws a server page with
-export async function planBoundaries(root: string, genDir: string, pages: readonly { file: string; roots: readonly string[] }[], options: { theme?: string | null; dev?: boolean; islands?: boolean; ordered?: boolean; runtime?: boolean } = {}): Promise<BoundaryPlan> {
+// a tab that began with a hydrated page draws a server page with. `places`: the pages where another may be shown over them
+// (navigation-place.ts): one client component more, which no module of theirs imports
+export async function planBoundaries(root: string, genDir: string, pages: readonly { file: string; roots: readonly string[] }[], options: { theme?: string | null; dev?: boolean; islands?: boolean; ordered?: boolean; runtime?: boolean; places?: readonly string[] } = {}): Promise<BoundaryPlan> {
   forgetBoundaries(genDir);
   let parse: ParseSync;
   try {
@@ -74,6 +75,7 @@ export async function planBoundaries(root: string, genDir: string, pages: readon
     return isAbsolute(rel) || /^[A-Za-z]:/.test(rel) ? slashes(file) : rel.startsWith(".") ? rel : `./${rel}`;
   };
   const own = (file: string) => fileURLToPath(new URL(file, import.meta.url));
+  for (const file of options.places ?? []) (classified.pages[file] ??= { modules: [], borgo: false }).modules.push({ file: own("./navigation-place.ts"), names: ["Place"] });
   const runtime = readFileSync(own("./boundary-runtime.js"), "utf8").replaceAll("\r\n", "\n");
   mkdirSync(genAbs, { recursive: true });
   writeFileSync(join(genAbs, MANIFEST), serverManifestSource(classified.pages, specifier));

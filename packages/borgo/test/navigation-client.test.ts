@@ -28,7 +28,7 @@ test("one place where text is read as markup, and none where it is read as code"
 // (6,000 of them before it changed a page in place)
 const BUDGET = 8000;
 test(`the reader and applier are within ${BUDGET} B gzip`, async () => {
-  const built = await Bun.build({ entrypoints: [at("../src/navigation-client.js")], minify: true, target: "browser" });
+  const built = await Bun.build({ entrypoints: ["/reader.js"], files: { "/reader.js": `export { clear, navigate } from ${JSON.stringify(at("../src/navigation-client.js"))};` }, minify: true, target: "browser", define: { "globalThis.__BORGO_OVERS__": "false" } });
   const out = await built.outputs[0]!.text();
   expect(out).not.toContain("import{");
   expect(Bun.gzipSync(Buffer.from(out), { level: 9 }).length).toBeLessThanOrEqual(BUDGET);

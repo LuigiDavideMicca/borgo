@@ -732,6 +732,7 @@ function commit(plan, first) {
   todo = [];
   after = [];
   left = new Set();
+  if (globalThis.__BORGO_OVERS__) turn = 0;
   try {
     plan();
     // (another script may have taken a node elsewhere - a translation does it with every text - and what is put before it
@@ -742,7 +743,7 @@ function commit(plan, first) {
     throw e;
   }
   // (from here the page is this answer's, and what goes wrong is after it was touched)
-  shown = a;
+  if (!globalThis.__BORGO_OVERS__ || !a.over) shown = a;
   a.drawn = 1;
   const by = [...heaps.keys()];
   const all = [...runs];
@@ -761,7 +762,9 @@ function commit(plan, first) {
   kit.flushSync(() => {
     tops.r({});
     by.forEach((t) => t.r?.({}));
+    if (globalThis.__BORGO_OVERS__ && turn) turn();
   });
+  if (globalThis.__BORGO_OVERS__) turn = 0;
   if (tops.w) throw 0;
   left = of;
   gone(new Set());
@@ -772,6 +775,53 @@ function commit(plan, first) {
   }
   islands()?.();
 }
+
+// ---------------------------------------------------------------- a page over the page
+// (in an app that has some: navigation-over.ts. Of any other build this is nothing)
+// Another answer, in a slot of the page on screen, as server children of the component that stands around it in the document
+// and in an answer (navigation-place.ts): what is under it is not touched, whether an answer drew it or the document's
+// parser. `cover`: { of: the slot, s: those server children, a: the answer }. `turn`: tells the component, in the commit
+let cover, turn;
+const board = () => hasOwn(self, "__bo") && self.__bo;
+const tells = (of, is) => () => {
+  const at = board();
+  Object.assign(at, { of, is });
+  at.all.forEach(({ draw }) => draw());
+};
+const lay = (of, n) => {
+  const mine = (a.over = a);
+  commit(() => {
+    const was = cover?.of === of && cover.s;
+    if (cover && !was) ends(cover.s);
+    const s = was || serverChildren(HTML);
+    for (const m of s.m) (m.i = 1), change(m.p, n, renew(m.q));
+    pre.push(() => {
+      s.n = n;
+      s.a = mine;
+      cover = { of, s, a: mine };
+      if (!was) turn = tells(of, kit.h(kit.Slot, { k: s.k, key: s.k }));
+    });
+  });
+  return cover.s.m.flatMap(({ n }) => n || []).filter((n) => n.isConnected);
+};
+const bare = () => {
+  if (!cover) return;
+  ends(cover.s);
+  pre.push(() => {
+    cover = 0;
+    turn = tells();
+  });
+};
+// (what the router says of the answer it hands over next: { opens: it may be shown over the page, under: the page under one is read again })
+let asks;
+export const asking = (what) => (asks = what);
+// what is shown over the page goes, and the slot is as the page has it
+export const uncover = (given) => {
+  kit = given;
+  a = { waits: new Map() };
+  a.over = a;
+  commit(bare);
+};
 
 // ---------------------------------------------------------------- an answer
 // the answer on screen; and its places, with whose it is
@@ -787,7 +837,7 @@ function page(n, who, still) {
   tree = 0;
   if (old && old.who === who && old.p.r.el === root) {
     try {
-      commit(() => change(old.p, n, renew(old.t)));
+      commit(() => (globalThis.__BORGO_OVERS__ && !mine.under && bare(), change(old.p, n, renew(old.t))));
       tree = old;
     } catch (e) {
       // (something was done already: only a document is whole)
@@ -803,7 +853,7 @@ function page(n, who, still) {
     const p = draw(n, all, [], { o: [], el: root, ns: HTML }, t);
     p.r.o.push(p);
     commit(
-      () => (kit.tops.p = heap.p),
+      () => (globalThis.__BORGO_OVERS__ && !mine.under && bare(), (kit.tops.p = heap.p)),
       () => {
         islands()?.(() => true);
         kit.call(root, "replaceChildren", all);
@@ -811,7 +861,7 @@ function page(n, who, still) {
     );
     tree = { p, t, who };
   }
-  if (tree !== old) held.forEach((k) => delete kit.slots[k]);
+  if (tree !== old) held.forEach((k) => (globalThis.__BORGO_OVERS__ && cover && k === cover.s.k) || delete kit.slots[k]);
 }
 // the page on screen goes, and nothing comes: the tab is another kind of page's
 export const clear = (given) => {
@@ -828,7 +878,9 @@ export const clear = (given) => {
 export async function navigate(given, source, tab) {
   kit = given;
   const mine = { waits: new Map(), open: 0, slots: new Set(), code: new Map(), nodes: 0, csrf: tab.csrf };
-  const over = () => tab.signal?.aborted || (mine.drawn && shown !== mine);
+  // (of a page over the page: whether it still is. And whether it was asked for, and what this is an answer to: `asks`)
+  if (globalThis.__BORGO_OVERS__) Object.assign(mine, asks);
+  const over = () => tab.signal?.aborted || (globalThis.__BORGO_OVERS__ && mine.over ? cover?.a !== mine : mine.drawn && shown !== mine);
   // (every file of the browser's stands beside this one)
   const file = tab.file || ((name) => new URL(name, import.meta.url));
   const reader = source.getReader();
@@ -896,12 +948,14 @@ export async function navigate(given, source, tab) {
       }
       if (over()) return;
       // (a reading nobody asked for takes nothing from the visitor: `still`)
-      if (tab.still && tree?.who !== tab.who) refuse("anew");
+      if (tab.still && tree?.who !== tab.who && !(globalThis.__BORGO_OVERS__ && head.over)) refuse("anew");
+      if (globalThis.__BORGO_OVERS__ && head.over && (!mine.opens || (tree && tree.who !== tab.who) || ![...(board()?.all || [])].some(({ name }) => name === head.over.join("@")))) refuse("over");
       const put = () => {
         if (over()) return;
         // (before: the page on screen may be told to go by it, which is drawing nothing in its place)
         kit = tab.before?.(head) || kit;
         a = mine;
+        if (globalThis.__BORGO_OVERS__ && head.over) return tab.shown?.(head, lay(head.over.join("@"), x));
         page(x, tab.who, tab.still);
         tab.shown?.(head);
       };

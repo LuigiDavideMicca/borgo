@@ -276,6 +276,8 @@ export type HeldPages = {
   // loaded, and stays marked until it is. idle: nothing is typed in it, and
   // no call is out: a page by data may be drawn anew
   read(idle?: boolean): Promise<boolean>;
+  // (a page by data that was not read, since another was shown over it: asks for that once it may be, as after a mutation)
+  again?: () => void;
 };
 
 let pagesHeld: HeldPages | null = null;

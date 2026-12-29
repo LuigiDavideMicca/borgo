@@ -8,7 +8,8 @@
 // navigation counts its hops, as it does for redirects, and after the tenth it is the browser's too
 import { CHANGED } from "./changed";
 // @ts-expect-error no types: it is written for the browser and bundled as it is
-import { clear, navigate } from "./navigation-client.js";
+import { asking as reading, clear, navigate, uncover } from "./navigation-client.js";
+import type { Overs } from "./navigation-over";
 import { safeDecode } from "./router";
 import {
   arrive, askAhead, asking, attachTab, browserGoes, dropAhead, enterTab, go, isApi, landed, langOf, leaveTab, newest, noteView,
@@ -24,7 +25,8 @@ type Language = { locale: string; version?: string; messages?: unknown };
 // what an entry of a server page exports (boundaries.ts, boundaryEntrySource)
 type Entry = { nav: [table: unknown, wrap: unknown, kit: () => any] };
 type Head = { title?: string; lang?: string; meta?: Record<string, string>[]; links?: Record<string, string>[]; ld?: string[] };
-type Asked = AbortController & { promise: Promise<Response> };
+// (`left`, `over`: of an answer that may be shown over the page - where it was asked from, and what is shown)
+type Asked = AbortController & { promise: Promise<Response>; left?: string; over?: Over };
 
 const [build, , client, islands, runtime, animates] = window.__BORGO_NAV__ ?? ["", "", 0, 0, 0];
 const file = (name: string): string => new URL(name, import.meta.url) as never;
@@ -79,6 +81,8 @@ try {
   speak(JSON.parse(data("borgo-i18n")!.textContent!));
 } catch {}
 
+const messagesHere = () => data("borgo-i18n") ?? document.head.appendChild(Object.assign(document.createElement("script"), { type: "application/json", id: "borgo-i18n" }));
+
 // ---------------------------------------------------------------- the client entries that stay (client-entries.ts)
 // [script, its stylesheets] of each entry the next page asks for. A sheet comes with the page, as in a document, and says
 // nothing until the page is there; one of an entry the page does not ask for goes
@@ -106,11 +110,40 @@ const enter = async (js: Js = []) => {
   for (const [name] of js) {
     try {
       const { onPage } = await import(file(name));
-      signal.aborted || onPage({ url: new URL(location.href), signal });
+      signal.aborted || onPage({ url: globalThis.__BORGO_OVERS__ ? under() : new URL(location.href), signal });
     } catch (e) {
       reportError(e);
     }
   }
+};
+
+// ---------------------------------------------------------------- a page over the page
+// (in an app that has some, and nothing in any other: navigation-over.ts, and the file of it by name)
+// what is shown over the page on screen, whose address is still tab.url: of which address, by which answer, read when.
+// (The page a visitor landed on, which no answer drew - no `live` - can only be drawn anew, and what is over it would start
+// again with it: it is read when that is closed)
+type Over = { url: string; by: Asked; readAt: number; stale?: number };
+let over: Over | undefined;
+let overs: Overs | undefined;
+// where the navigation that is asked for next would open over
+let origin: string | undefined;
+const coming = globalThis.__BORGO_OVERS__ && import(file(globalThis.__BORGO_OVERS__ as string)).then((it) => {
+  (overs = it.default as Overs).escape(() => over, stepOut);
+}).catch(() => {});
+// an entry of history that was made for a page over this one, and how many steps after this one's it stands
+const stands = () => history.state?.__borgo_over === tab.url && history.state;
+const stepOut = () => {
+  const { __borgo_up: up } = stands() || {};
+  if (up) history.go(-up);
+  return !!up;
+};
+// Where a link goes that opens over the page: from here, or nowhere. (A page read again is none)
+const from = (to: URL) => (kinds.on === pages && to.pathname + to.search !== tab.url && overs?.may(tab.url, to.pathname) ? tab.url : undefined);
+// (while something is over it, its address is not the one of the tab)
+const under = () => new URL(tab.url, location.href);
+const dropOver = () => {
+  over?.by.abort();
+  over = undefined;
 };
 
 // ---------------------------------------------------------------- the request
@@ -118,7 +151,7 @@ const enter = async (js: Js = []) => {
 const templates = new Map<string, unknown>();
 function ask(to: URL, ahead = false): Asked {
   const stop = new AbortController();
-  return Object.assign(stop, { promise: fetch(`${to.pathname}${to.search}${to.search ? "&" : "?"}__borgo=nav&__borgo_build=${build}${language?.version ? `&__borgo_i18n=${encodeURIComponent(language.version)}` : ""}`, {
+  return Object.assign(stop, { promise: fetch(`${to.pathname}${to.search}${to.search ? "&" : "?"}__borgo=nav&__borgo_build=${build}${language?.version ? `&__borgo_i18n=${encodeURIComponent(language.version)}` : ""}${globalThis.__BORGO_OVERS__ && origin ? `&__borgo_from=${encodeURIComponent(origin)}` : ""}`, {
     headers: { "X-Borgo-Nav": "1", "X-Borgo-Tpl": [...templates.keys()].slice(-20).join(), ...(ahead ? { "X-Borgo-Prefetch": "1" } : {}) },
     signal: stop.signal,
   }).then((res) => {
@@ -129,7 +162,7 @@ function ask(to: URL, ahead = false): Asked {
   }) });
 }
 // (what was asked for with another token was asked for by another visitor)
-const nameOf = (to: URL) => `${csrf()} ${to.pathname}${to.search}`;
+const nameOf = (to: URL) => `${csrf()} ${to.pathname}${to.search}${globalThis.__BORGO_OVERS__ && origin ? `\n${origin}` : ""}`;
 // an address with an ending is a file's; and a build that has no entry of its own for a tab that began with a hydrated
 // page draws none there
 const isPage = (to: URL) => !!build && (own || runtime) && !isApi(to.pathname) && !/\.[^/]*$/.test(to.pathname);
@@ -138,6 +171,7 @@ const isPage = (to: URL) => !!build && (own || runtime) && !isApi(to.pathname) &
 const prefetch = (to: URL, data: boolean) => {
   if (kinds.h?.has!(to.pathname)) return kinds.on !== kinds.h && kinds.h.prefetch(to, data);
   if (!data || !isPage(to)) return;
+  if (globalThis.__BORGO_OVERS__) origin = from(to);
   askAhead(nameOf(to), () => ask(to, true));
   ready().catch(() => {});
 };
@@ -197,15 +231,24 @@ async function visit(to: URL, push: Push, keep = false, hops = 0, arriving?: str
   if (hops > 9 || !isPage(to)) return browser("address");
   // (from a hydrated page it is one that is not theirs)
   if (kinds.on !== kinds.h && kinds.h?.has!(to.pathname)) return hydrated(kinds.h);
+  // A page that is shown over this one: by a click or navigate(), or by a step to the entry that was pushed for it. (Its
+  // own way back to this page is that step, with all that was here)
+  if (globalThis.__BORGO_OVERS__) {
+    if (over && push === true && !to.hash && to.pathname + to.search === tab.url && stepOut()) return;
+    await coming;
+    if (!current()) return;
+    origin = push === true || stands() ? from(to) : undefined;
+  }
   const ahead = takeAhead(nameOf(to));
   // NO PAGE BY DATA IS THE SLOWER ONE: the file of its components may still be to come, after its answer, and a document is on
   // screen without its own. So it is a page this tab has shown, or that was come to a moment before it was clicked, or that
   // a step through history leads back to; any other is loaded
-  if (!kinds.d!.has(to.pathname) && push && !keep && !(performance.now() - ahead?.time! > HEAD_START)) {
+  if (!(globalThis.__BORGO_OVERS__ && origin) && !kinds.d!.has(to.pathname) && push && !keep && !(performance.now() - ahead?.time! > HEAD_START)) {
     ahead?.abort();
     return browser("cold");
   }
   const asked = (ahead as Asked | undefined) ?? ask(to);
+  if (globalThis.__BORGO_OVERS__) asked.left = origin;
   const readAt = ahead?.time ?? performance.now();
   asking(to.pathname + to.search, () => asked.abort());
   let res: Response;
@@ -241,9 +284,13 @@ async function visit(to: URL, push: Push, keep = false, hops = 0, arriving?: str
   await new Promise<void>((done) => {
     const load = async (reason: string) => {
       if (asked.signal.aborted) return;
-      if (say) {
+      if (globalThis.__BORGO_OVERS__ && asked.over && !say) {
+        // (a part of what is over the page will not come: the address is its own, and so is the document of it)
+        if (over === asked.over && !left) reload("over");
+      } else if (say) {
         // (a part of it will not come: it is as old as before)
-        if (taken) stale = performance.now();
+        if (globalThis.__BORGO_OVERS__ && asked.over) asked.over.stale = performance.now();
+        else if (taken) stale = performance.now();
         say(reason !== "error");
       }
       else if (taken) {
@@ -262,6 +309,7 @@ async function visit(to: URL, push: Push, keep = false, hops = 0, arriving?: str
       } else browser(reason);
       done();
     };
+    if (globalThis.__BORGO_OVERS__) reading({ opens: asked.left, under: keep });
     void navigate(own![2](), res.body!, {
       build,
       csp: window.__BORGO_CSP__,
@@ -308,6 +356,22 @@ async function visit(to: URL, push: Push, keep = false, hops = 0, arriving?: str
       // the page is checked and is drawn next, in this same task: all that it reads of the tab is put in its place
       before({ head = {}, i18n = null, vt, js }: { head?: Head; i18n?: Language | null; vt?: true; js?: Js }) {
         taken = true;
+        if (globalThis.__BORGO_OVERS__ && arguments[0].over) {
+          // the page under it stays: its entries, its scroll, its title, and what is still to come of it
+          const url = to.pathname + to.search;
+          takeEntry(push, url + to.hash, arriving, { __borgo_over: tab.url, __borgo_up: (stands()?.__borgo_up ?? 0) + +(push === true) });
+          landed(tab.url);
+          moved = over?.url !== url;
+          if (moved) overs!.before();
+          over?.by.abort();
+          over = asked.over = { url, by: asked, readAt };
+          // (what a mutation waits for: data read since, here too)
+          if (stale <= kinds.f!.readAt) kinds.f = { ...kinds.f!, readAt };
+          speak(i18n);
+          if (i18n) messagesHere().textContent = JSON.stringify(language);
+          return own![2]();
+        }
+        if (globalThis.__BORGO_OVERS__ && over && !keep) dropOver(), overs!.closed();
         if (push && !keep && !to.hash && !vt) drawn.observe(place, { childList: true, subtree: true });
         if (globalThis.__BORGO_ENTRIES__ !== false) leave((entries = js));
         kinds.v = vt;
@@ -347,6 +411,11 @@ async function visit(to: URL, push: Push, keep = false, hops = 0, arriving?: str
       shown() {
         // (nothing is asked for that a later one has to give up: what is still to come is this page's)
         stopWith(null);
+        if (globalThis.__BORGO_OVERS__ && asked.over) {
+          if (moved) overs!.opened((arguments as unknown as [unknown, Node[]])[1]), noteView(to);
+          tell();
+          return done();
+        }
         saved = push || keep ? null : savedScroll(tab.key);
         laid = inSteps(drawn.takeRecords(), () => keep || scrollToPage(push, to.hash, tab.key));
         drawn.disconnect();
@@ -393,20 +462,29 @@ const roads: NonNullable<Kinds["r"]> = {
   async revalidate() {
     await waited();
     dropAhead();
+    if (globalThis.__BORGO_OVERS__ && over) live ? await visit(under(), false, true) : (stale = performance.now());
     await visit(new URL(location.href), false, true);
   },
   // (after a mutation: HeldPages, internal.ts. The page is known by its address, as every server page is; what is on its
   // way was asked for before, and is read once more)
-  patterns: () => ["=" + safeDecode(tab.url.split("?")[0]!)],
+  patterns: () =>
+    globalThis.__BORGO_OVERS__ && over
+      ? [tab.url, over.url].map((one) => "=" + safeDecode(one.split("?")[0]!))
+      : ["=" + safeDecode(tab.url.split("?")[0]!)],
   drop(old) {
     dropAhead();
     if (old(roads.patterns()[0]!, kinds.f?.key) || tab.going) stale = performance.now();
+    if (globalThis.__BORGO_OVERS__ && over) {
+      if (old(roads.patterns()[1]!, kinds.f?.key)) over.stale = performance.now();
+      if (over.stale) return true;
+    }
     return stale > (kinds.f?.readAt ?? 0);
   },
   async read(idle) {
     await waited();
     let load = false;
-    if (stale > (kinds.f?.readAt ?? 0)) await visit(new URL(location.href), false, true, 0, undefined, false, (it) => (load = it), idle);
+    if (stale > (kinds.f?.readAt ?? 0) && !(globalThis.__BORGO_OVERS__ && over && !live)) await visit(globalThis.__BORGO_OVERS__ ? under() : new URL(location.href), false, true, 0, undefined, false, (it) => (load = it), idle);
+    if (globalThis.__BORGO_OVERS__ && !load && !tab.going && over?.stale) await visit(new URL(location.href), false, true, 0, undefined, false, (it) => (load = it), idle);
     return tab.going ? roads.read(idle) : load;
   },
 };
@@ -420,9 +498,24 @@ const pages: Pages = {
     live = undefined;
     kinds.r = null;
     if (globalThis.__BORGO_ENTRIES__ !== false) leave();
+    if (globalThis.__BORGO_OVERS__ && over) dropOver(), overs!.closed();
     return [leaveTab(), () => clear(own![2]())];
   },
 };
+
+if (globalThis.__BORGO_OVERS__)
+  // a step back to the page, which is as it was
+  pages.close = () => {
+    if (!over) return;
+    dropOver();
+    try {
+      uncover(own![2]());
+      overs!.closed(true);
+      if (stale > (kinds.f?.readAt ?? 0)) roads.again ? roads.again() : void visit(under(), false, true, 0, undefined, false, () => {}, true);
+    } catch {
+      reload("over");
+    }
+  };
 
 // `of`: what the entry of the server page this tab began with exports; none in a tab that began with a hydrated page
 export function start(of?: Entry["nav"]): Pages {

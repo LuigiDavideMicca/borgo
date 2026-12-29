@@ -364,6 +364,7 @@ function again(): Promise<void> {
     const pages = heldPages();
     for (let left; pages &&  out && (left = readLast + 1000 - performance.now()) > 0; ) await Promise.race([sleep(left), new Promise<void>((resolve) => (quiet = resolve))]);
     next = null;
+    if (globalThis.__BORGO_OVERS__ === true && pages) pages.again = again;
     if (out) readLast = performance.now();
     if (!pages || (await readIn(pages))) void load();
   })());
