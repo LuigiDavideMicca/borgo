@@ -1,7 +1,7 @@
 <!-- proposal: not built -->
 # Design note: a component that is kept, and a kept page with live parts
 
-Status: **a proposal, not built.** Nothing on this page exists. It covers row G6 of the 2.0 gap list: a component whose output is reused, and a page kept for everybody with parts drawn for one visitor. Both are for server pages (`hydrate = false`) with `BORGO_ENGINE=2`. The decisions asked for are [at the end](#decisions-asked-for).
+Status: **approved, not built.** Nothing on this page exists yet; steps 1 to 3 are first. It covers row G6 of the 2.0 gap list: a component whose output is reused, and a page kept for everybody with parts drawn for one visitor. Both are for server pages (`hydrate = false`) with `BORGO_ENGINE=2`. The decisions are [at the end](#decisions).
 
 The numbers were measured for this note on 29 December 2026 with Bun 1.5.0, Go 1.27.5 and React 19.3.1, on loopback, on a four-core i7-1165G7 with Windows **busy with other test runs**. Read the ratios, not the microseconds. The probes were small throwaway programs, not borgo.
 
@@ -26,7 +26,7 @@ export const TopTasks = keep(
   "top-tasks",
   { revalidate: 60, tags: ["tasks"], per: ["language"] },
   async ({ limit }: { limit: number }, { api, t }) => {
-    const tasks = await api.get("/api/tasks/top", { query: { limit } });
+    const tasks = await api("GET /api/tasks/top", { query: { limit } });
     return <ol aria-label={t("top")}>{tasks.map((x) => <li key={x.id}>{x.title}</li>)}</ol>;
   },
 );
@@ -48,11 +48,12 @@ export default () => <main><UserMenu /><TopTasks limit={10} /></main>;
 | --- | --- |
 | `revalidate` | as on a page: seconds, or `"manual"` |
 | `tags` | as on a page, or a function of the props: `({ id }) => ["task:" + id]` |
-| `per` | what it may read besides its props: `"visitor"`, `"tenant"`, `"site"`, `"language"`, `"theme"` |
+| `per` | what it may read besides its props: `"visitor"`, `"language"`, `"theme"`. The tenant and the site are not in the list: they are always in the key, and may always be read |
 | `can` | actions, or a function of the props: `can: ["tasks.create"]`. Asked at **every** request, before the lookup; the answers are part of the key |
 
 - **Everything else goes in as a prop**, and a prop is always in the key: `<TopTasks limit={10} country={country} />`.
-- **The second argument has only what `per` declares.** `session` without `per: ["visitor"]` is a type error, and at run time a refusal.
+- **A visitor's own value as a prop is correct, and a cost.** What a loader fetched is a prop like any other: `<Greeting name={me.name} />` is in the key, so nobody gets another's. It is also one copy for each visitor, pushed into the store by whoever comes. Pass what many visitors share.
+- **The second argument has only what `per` declares**, with `site` or `tenant` always. `session` without `per: ["visitor"]` is a type error, and at run time a refusal.
 - **`live` on a page that is not kept is an ordinary component.** So the page can start without `revalidate` and gain it later. That the kept part plus the live parts equals the whole render is a test, not a hope.
 - **The name is part of the contract**: it is in the key, the error, the log line and the metric. Two components with one name stop the boot. `keep()` called while a request is being answered is refused, because it could close over that request.
 
@@ -67,7 +68,7 @@ export default () => <main><UserMenu /><TopTasks limit={10} /></main>;
 
 ## The rule, and how it is held
 
-**The key declares the context. What reads the session, cookies, headers, permissions or tenant without declaring it is never stored, and is refused by name.** Detection alone cannot hold such a rule: there is always one more way to read. So the design is **take away first, then detect**. The function runs in a render of its own (a *fill*), as nobody, with only what is in the key. If a read escapes detection, what it finds is nothing, and what is stored is the logged-out version. For a leak, the app itself must have put one visitor's data where all visitors can reach it.
+**The key declares the context. What reads the session, cookies, headers or permissions without declaring it is never stored, and is refused by name.** The tenant and the site borgo declares itself, in every key. Detection alone cannot hold such a rule: there is always one more way to read. So the design is **take away first, then detect**. The function runs in a render of its own (a *fill*), as nobody, with only what is in the key. If a read escapes detection, what it finds is nothing, and what is stored is the logged-out version. For a leak, the app itself must have put one visitor's data where all visitors can reach it.
 
 ### The key
 
@@ -77,20 +78,31 @@ export default () => <main><UserMenu /><TopTasks limit={10} /></main>;
 - **The component gets the props read back from the key, frozen.** What is not in the key cannot be read, whatever the caller passed.
 - **The key is the string itself, not a hash**: no collision to reason about. A hash buys memory only, and the cap already bounds that.
 - **`visitor` is everything of the visitor the fill is given**: the whole `Cookie` header, the session, `locals`. Hashed, so no cookie sits in the store. An app with its own session cookie is safe without telling borgo. The price: a cookie that changes at each request (some analytics do) makes every lookup a miss.
-- **Tenant and site are always in the key** in an app that has them, declared or not. Reading them must still be declared.
-- **The address, country and user agent are never given.** The address goes to the api for its rate limits and log only.
+- **Tenant and site are always in the key** in an app that has them, so reading them needs no declaration. One function builds keys, and it **throws when the app has tenants or sites and the request's is not known**: no key, no lookup, no copy.
+- **A visitor known in another way than by a cookie** - an `Authorization` header, a client certificate - is given to the fill by neither: the fill is nobody, and gets nobody's version. That can be the wrong page for them, never somebody else's. An app that signs in that way passes who it is from its middleware with `borgo.Forward`: that is `locals`, which `visitor` holds.
+- **The address, country and user agent are never given**, to the component or to the api it calls. So a limit by client counts a fill as the render service's.
+
+### A fill has a memory of its own
+
+`cache()`, React's own `cache` and `ctx.once` remember a value for one request, and touch no door when they give it back. So:
+
+- A page that called `getUser = cache(() => api("GET /api/me"))` before the kept component would hand it the visitor's own answer, or the promise of it still in flight. **A fill starts with an empty memory**, as nobody: `getUser()` asks again inside it, and the api says that the session was read.
+- What a fill remembers is not given back to the visitor's render, nor to another fill.
 
 ### Every way to read, and what happens
 
 | The read | Detected by |
 | --- | --- |
 | `ctx.session`, `ctx.locals`, `ctx.request`, `guarded` | the type; then a getter that refuses |
-| `useLanguage`, `useSite`, `useTenant`, `useTheme`, or any React context provided **above** the component | the one function the engine reads contexts through (`readCtx`). The fill has no provider from outside. The entry remembers each context it read and found unprovided; a hit under a provider of one of them is refused too |
+| `useLanguage`, `useTheme`, or any React context provided **above** the component | the one function the engine reads contexts through (`readCtx`). The fill has no provider from outside. The entry remembers each context it read and found unprovided; a hit under a provider of one of them is refused too |
 | `can()`, `canEach()`, `denied()` | the permission scope: only the declared actions have an answer, any other is refused |
 | **A helper**, however deep | nothing special: a helper has only the doors in this table |
 | **An async context** (`AsyncLocalStorage`), the app's or a package's | the fill runs in the empty context taken at boot, so the store is `undefined`; and `getStore` is watched: if the caller's context has a value there, it is refused. A store set *inside* the fill works. The entry remembers stores found empty, as with contexts |
-| **The app's own api**, by `ctx.api` or by `fetch` | no cookie and no session is sent, and the request says it is a fill. Go's `GetSession`, `Can`, `Subject`, `Tenant`, `Site`, `Language`, `Country`, `ClientIP` then mark the answer with what was read; the answer is held whole, so a late read is still said. `Set-Cookie`, `X-Borgo-Private`, `private`, `no-store` and `Vary: Cookie` also refuse. A `Cookie` or `Authorization` header set by hand on a call to the own api is refused |
-| **A handler called in process** (the typed bridge) | the same mark: it goes through one function (`go-call.ts`) |
+| **The app's own api**, by `ctx.api` or by `fetch` | no cookie and no session is sent, and the request says it is a fill. Go's `GetSession`, `Can`, `Language`, `Country`, `ClientIP` then mark the answer with what was read; the answer is held whole, so a late read is still said. `Set-Cookie`, `X-Borgo-Private`, `private`, `no-store` and `Vary: Cookie` also refuse. A `Cookie` or `Authorization` header set by hand on a call to the own api is refused |
+| **A route in TypeScript** (`api/*.ts`) | the same marks. Its `session` is a getter that says it was read, `session: "required"` has read it, and what it asks of the app's own api is asked as the fill. It is always reached through the front: called as a function on the server it throws, as before |
+| **A Go function called by name** (the typed bridge) | it is given its arguments and no request, so it has no visitor to read |
+| **Memory of the request**: `cache()`, `ctx.once` | nothing to detect: the fill's is its own, and starts empty |
+| **A promise made outside**, given to `use()` or thrown | as a prop, refused by the key. Through a React context, refused as that context. At the top of a module, it is the module value of the next section |
 | **A third-party package** | through the doors above: a React context, an async context, or its arguments |
 | `CsrfField` | always refused in `keep`: a token is one visitor's |
 
@@ -103,10 +115,11 @@ Two facts the probes found, which the build must respect:
 
 ### What cannot be detected
 
-- **A value at the top of a module** (`let current`, a `Map` filled by a request). JavaScript gives no way to see it read. This is the one real leak left, and it leaks today without any cache.
+- **A value at the top of a module** (`let current`, a `Map` or a promise filled by a request). JavaScript gives no way to see it read. This is the one real leak left, and it leaks today without any cache.
 - **`r.Header` and `r.Cookies()` read raw in a Go handler.** The cookie is absent, so the logged-out answer is kept: wrong perhaps, never another visitor's.
 - **A package that keeps the request in a global of its own**: the same as the module value.
 - **A native addon, or a package holding its own copy of `getStore`** taken before borgo loaded: it finds nothing, and is not named.
+- **A call to the app's own public address** (`fetch("https://this.site/api/me")`): it is a stranger's request and carries no mark. Without a cookie it is answered as nobody; a cookie or an `Authorization` header set by hand on it is refused.
 - **The clock and `Math.random()`**: kept as they came out, as on a kept page.
 
 Against the first and third, **`borgo dev` draws a kept component again when a different visitor asks for the same key, and compares**. Two outputs is an error that names both causes. It finds what a second visitor happens to show, not all there is. `borgo-framework/testing` gets the same comparison as a function.
@@ -126,6 +139,8 @@ BORGO_E4210  <top-tasks> (components/top-tasks.tsx) read the session, and does n
 - **`borgo dev` and tests**: an error, on the overlay.
 - **Production**: the visitor still gets the page. The component is drawn again with the whole context, for this request only, and never kept; one log line per component and door, and a counter. The refusal is remembered for a few seconds for that key, so it does not cost two draws each time. Never for the whole component: one visitor's props must not switch the cache off for all.
 - **In the shared render of a kept page** a refusal means the page is not kept either.
+
+**An error thrown inside a fill is never stored.** The visitor whose request began the fill gets that error. Those who waited for the same fill get another one, which names the component and nothing else: a message can carry what the first visitor's data said, and the next request tries again.
 
 ## Where the copies live
 
@@ -155,6 +170,8 @@ The same calls as today: `borgo.Revalidate`, `RevalidateTag`, the `In` forms for
 2. Every render request the front sends to a process that uses `keep` states the number.
 3. A process that is behind asks the front for what it missed **before its first lookup**. No answer, a gap, or another front's log: it drops everything.
 4. An entry carries the number known when its fill **began**. A purge drops every matching entry begun before it, and nobody joins a fill in flight that is older than a purge that matches.
+
+The number and its log belong to the front's process, not to a build. After `borgo reload` the old build finishes its requests beside the new one, and both are told of the same purges.
 
 So once `RevalidateTag("tasks")` has returned, no later request is given the old component, in any process. A purge during a fill: those already waiting get it, it is not stored. For ordinary requests the cost is one number in a header.
 
@@ -284,15 +301,17 @@ About **3,200 lines** without step 9, and as many of tests. Steps 1 to 4 are use
 
 **Files shared with `2.0/navigation`.** Both change `front.go`, `isr.go`, `isr_front.go`, `server.ts`, `util.ts`, `internal.ts`, `boundaries.ts`, `build.ts` and, most of all, `ssr-string/engine.js`, where that branch adds more than 600 lines. New code goes in files of its own: `keep.ts`, `keep-key.ts`, `keep-watch.ts`, `live.ts`, `purgelog.go`, `keepmark.go`, `isr_live.go`. Steps 1 to 3 touch the shared files in a few lines; steps 4, 5 and 7 should start after that branch is merged.
 
-## Decisions asked for
+## Decisions
 
-1. **Two functions, `keep` and `live`, in `borgo-framework/keep`; no directive.** Recommended. The names can change until step 1 is merged.
-2. **Components in Bun, pages in Go, a purge number between them** (option C). Recommended.
-3. **Tenant and site: always in the key, and reading them undeclared is still refused.** Recommended, to the letter of the rule. The softer choice, letting them be read because the key has them anyway, is as safe and saves a word in every app with tenants.
-4. **A refusal in production draws the component for that visitor, unkept, and logs it.** Recommended. The other choice, an error page, is stricter to notice and worse to receive; nothing is stored in either.
-5. **A guarded page may be kept, with the verdict first.** Recommended, as its own step. Without it, the pages behind a login, which gain most, stay out.
-6. **100 ms in place, then late.** Recommended. Zero shows every fallback for a moment; no limit lets one slow query hold back the end of the page.
-7. **A redirect or a cookie from a live part is always an error.** Recommended over a client-side redirect, which would show a page before leaving it.
-8. **Pages kept today, without `live`: a warning when the shared render reads the session, not a refusal.** Recommended for 2.0: they keep the logged-out version and leak nothing, and a refusal would turn off caches that work. Pages with live parts follow the rule in full from the first day.
-9. **The two allowances, `borgo.IsFill(r)` and `ignoreContext(storage)`.** Recommended: without them a session-reading middleware or a tracer makes `keep` useless, and both are written down by the author.
-10. **Steps 1 to 3 now, 4 to 8 after `2.0/navigation` is merged, 9 only if 2.0 has room.** Recommended.
+Taken on 29 December 2026.
+
+1. **Two functions, `keep` and `live`, in `borgo-framework/keep`; no directive.** The names can change until step 1 is merged.
+2. **Components in Bun, pages in Go, a purge number between them** (option C).
+3. **Tenant and site are always in the key, and may be read without a word.** The first draft asked for the word too. The rule holds either way, because borgo declares them; so it must be impossible to make a key without them, which one function and its test hold.
+4. **A refusal in production draws the component for that visitor, unkept, and logs it.** An error page would be stricter to notice and worse to receive; nothing is stored in either.
+5. **A guarded page may be kept, with the verdict first**, as its own step.
+6. **100 ms in place, then late.** Zero shows every fallback for a moment; no limit lets one slow query hold back the end of the page.
+7. **A redirect or a cookie from a live part is always an error.** A client-side redirect would show a page before leaving it.
+8. **Pages kept today, without `live`: a warning when the shared render reads the session, not a refusal.** They keep the logged-out version and leak nothing. Pages with live parts follow the rule in full from the first day.
+9. **The two allowances, `borgo.IsFill(r)` and `ignoreContext(storage)`.** Without them a session-reading middleware or a tracer makes `keep` useless, and both are written down by the author.
+10. **Steps 1 to 3 now, 4 to 8 after `2.0/navigation` is merged, 9 only if 2.0 has room.**
