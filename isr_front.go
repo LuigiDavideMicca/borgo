@@ -311,6 +311,7 @@ func (c *renderClient) policies() (string, []policyEntry, []redirectRule, error)
 		}
 		c.mu.Unlock()
 		c.languages.store(raw)
+		navigationOn.Store(parseNavigation(raw))
 		c.themes.Store(parseThemeRules(raw))
 	}
 	return boot, entries, redirects, err

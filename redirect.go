@@ -277,8 +277,11 @@ func (f *front) serveRedirect(w http.ResponseWriter, r *http.Request) bool {
 	}
 	t := loaded.redirects
 	props := r.URL.Query().Get("__borgo") == "props"
+	navigation := asksNavigation(r)
 	query := r.URL.RawQuery
-	if props {
+	if navigation {
+		query = withoutNavigation(query)
+	} else if props {
 		query = withoutBorgoQuery(query)
 	}
 	rule, location, ok := t.lookup(path.Clean(r.URL.EscapedPath()), query)
@@ -300,6 +303,10 @@ func (f *front) serveRedirect(w http.ResponseWriter, r *http.Request) bool {
 	if l := labelOf(r); l != nil {
 		l.redirect = rule.to
 		l.kind = kindRedirect
+	}
+	if navigation {
+		goNavigation(w, r, location)
+		return true
 	}
 	action := r.Method == http.MethodPost && r.Header.Get("X-Borgo-Action") == "1"
 	if props || action {

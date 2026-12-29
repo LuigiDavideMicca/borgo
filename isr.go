@@ -1063,7 +1063,7 @@ func keyQuery(raw string, policy *isrPolicy) string {
 			}
 		}
 	}
-	return strings.Join(append(kept, propsQuery(pairs)...), "&")
+	return strings.Join(append(append(kept, propsQuery(pairs)...), navigationKey(pairs)...), "&")
 }
 
 // propsQuery is what a request for a page's props says beside the page's own
@@ -1557,6 +1557,11 @@ func (i *isr) handle(w http.ResponseWriter, r *http.Request, policy *isrPolicy) 
 		// not in its key, and not in what it is rendered from
 		keyed, query = atPath(r, notFoundSharedPath), ""
 	}
+	// an answer to a navigation under a name no document can have, whatever
+	// else the query says: no client can write a "#" in one
+	if asksNavigation(r) {
+		query += "#" + navigationDoor
+	}
 	key := themeKey(languageKey(cacheKeyWith(keyed, policy.anyHost, query), language), theme)
 	// a mirror keys its own copy of the page: it is told which names of the
 	// query the page reads, since it has no other way to know
@@ -1678,6 +1683,7 @@ func (i *isr) regenerate(key string, r *http.Request, policy *isrPolicy, backgro
 	if policy.notFound {
 		anon = atPath(anon, notFoundSharedPath)
 	}
+	asNavigation(anon)
 	// the render is part of the trace of the request that asked for it: a
 	// trace of its own to carry, since the render may outlive that request
 	// and the hop it would write belongs to one goroutine
@@ -1771,11 +1777,11 @@ func (i *isr) regenerate(key string, r *http.Request, policy *isrPolicy, backgro
 			if policy.notFound && status == http.StatusNotFound {
 				storedAs = http.StatusOK
 			}
-			if reason = unstorable(storedAs, header, html); reason == "" {
+			if reason = cmp.Or(notTheAnswer(anon, header), unstorable(storedAs, header, html)); reason == "" {
 				entry = newCachedPage(status, header, html, policy, i.now())
 				// the version of the messages is a client's word, not one of the
 				// queries the page declared: among the few a page keeps
-				if strings.Contains(anon.URL.RawQuery, heldMessagesParam+"=") {
+				if strings.Contains(anon.URL.RawQuery, heldMessagesParam+"=") || asksNavigation(anon) {
 					entry.declaredQuery = false
 				}
 			}

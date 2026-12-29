@@ -361,7 +361,7 @@ type assetIndex struct {
 // shows: a script, a stylesheet, a font, an image. Not a source map, not
 // precache.json, not whatever else lands in the directory
 func (ix *assetIndex) allowCrossOrigin(h http.Header, r *http.Request) {
-	if ix.crossOrigin && strings.HasPrefix(r.URL.Path, "/assets/") && crossOriginAsset[strings.ToLower(path.Ext(r.URL.Path))] {
+	if ix.crossOrigin && strings.HasPrefix(r.URL.Path, "/assets/") && (crossOriginAsset[strings.ToLower(path.Ext(r.URL.Path))] || ix.templates(r.URL.Path)) {
 		h.Set("Access-Control-Allow-Origin", "*")
 	}
 }

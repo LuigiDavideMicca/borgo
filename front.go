@@ -866,6 +866,14 @@ func (f *front) serveGuarded(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
+	// the answer to a navigation, for whoever may ask for one (navigation.go):
+	// behind the app's middleware like the document, ahead of all that answers
+	if asksNavigation(r) {
+		if refuseNavigation(w, r) {
+			return
+		}
+		answersAlone(w.Header())
+	}
 	// redirects.ts, read with the table just consulted: behind the app's
 	// middleware like every door, ahead of the cache and the render, so a
 	// moved address costs this answer and nothing more
