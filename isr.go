@@ -1559,7 +1559,7 @@ func (i *isr) handle(w http.ResponseWriter, r *http.Request, policy *isrPolicy) 
 		keyed, query = atPath(r, notFoundSharedPath), ""
 	}
 	// an answer to a navigation under a name no document can have, whatever
-	// else the query says: no client can write a "#" in one
+	// else the query says: one with a "#" is refused before (front.go)
 	if asksNavigation(r) {
 		query += "#" + navigationDoor
 	}

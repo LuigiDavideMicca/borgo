@@ -698,6 +698,12 @@ func (f *front) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// comes before the app's middleware, whose matcher must see one spelling
 	// /_image is never a page and has one spelling: its picture is in the query
 	if !inProcess(cleaned) && cleaned != imagePath {
+		// no address has a "#" in it: what follows one is the browser's own. One written on the wire is kept in the query
+		// here and cut off by the render service, so the two would read two addresses
+		if strings.Contains(r.URL.RawQuery, "#") {
+			http.Error(w, "a # in an address is refused: write %23", http.StatusBadRequest)
+			return
+		}
 		spelled, slash, status := f.pageSpelling(r, cleaned)
 		if redirectToSpelling(w, r, spelled, status) {
 			setKind(r, kindRedirect)

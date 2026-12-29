@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -662,5 +663,29 @@ func TestQueryNameReadsAsTheRenderServiceDoes(t *testing.T) {
 		if got := queryName(raw, "__borgo"); got != want {
 			t.Errorf("%q: %q, want %q", raw, got, want)
 		}
+	}
+}
+
+// a client of its own can write one, which no browser sends: this process kept it in the query and the render service cut
+// it off, so the first took "__borgo=nav#x" for a document's address and the second for an answer's
+func TestAnAddressWithAHashIsRefused(t *testing.T) {
+	front, renders := navFront(t, true, frontOptions{cdn: true, ownCSP: true})
+	server := httptest.NewServer(front)
+	defer server.Close()
+	for _, target := range []string{"/news?__borgo=nav#x", navTarget("/news") + "#x", "/news?a=1#", "/plain?a#b"} {
+		conn, err := net.Dial("tcp", server.Listener.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		conn.SetDeadline(time.Now().Add(10 * time.Second))
+		fmt.Fprintf(conn, "GET %s HTTP/1.1\r\nHost: app.example\r\n%s: 1\r\nConnection: close\r\n\r\n", target, navigationHeader)
+		said, _ := io.ReadAll(conn)
+		conn.Close()
+		if !strings.HasPrefix(string(said), "HTTP/1.1 400 ") {
+			t.Errorf("%s: %.200q", target, said)
+		}
+	}
+	if renders.Load() != 0 {
+		t.Errorf("%d renders for an address that is none", renders.Load())
 	}
 }
