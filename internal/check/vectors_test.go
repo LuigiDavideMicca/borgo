@@ -217,6 +217,14 @@ func TestVectors(t *testing.T) {
 		}
 		rules := compile(t, form)
 		written, _ := json.Marshal(rules)
+		// and read back, as borgogen reads a route's of api/*.ts, they are the same
+		var read check.Rules
+		if err := json.Unmarshal(written, &read); err != nil {
+			t.Fatal(err)
+		}
+		if again, _ := json.Marshal(read); string(again) != string(written) {
+			t.Errorf("rules read back: %s, want %s", again, written)
+		}
 		var a, b any
 		json.Unmarshal(written, &a)
 		json.Unmarshal(f.Rules, &b)

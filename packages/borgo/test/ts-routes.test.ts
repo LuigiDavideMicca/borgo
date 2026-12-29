@@ -295,6 +295,10 @@ export const listNotes = route("GET /api/notes", { handler: () => [SECRET] });
     ["another file of api/", { "page.tsx": `import { K } from "@/api/keys.ts"; console.log(K);`, "api/keys.ts": `export const K = "key-of-the-server";` }, "api/keys.ts"],
     ["another file of api/, through lib/", { "page.tsx": `import { K } from "@/lib/again.ts"; console.log(K);`, "lib/again.ts": `export { K } from "../api/keys";`, "api/keys.ts": `export const K = "key-of-the-server";` }, "api/keys.ts"],
     ["a file below api/", { "page.tsx": `import { K } from "@/api/in/keys.ts"; console.log(K);`, "api/in/keys.ts": `export const K = "key-of-the-server";` }, "api/in/keys.ts"],
+    ["a Go file, as text", { "page.tsx": `import K from "@/api/keys.go" with { type: "text" }; console.log(K);`, "api/keys.go": `package api // key-of-the-server` }, "api/keys.go"],
+    ["a file of api/ that is no script", { "page.tsx": `import K from "@/api/keys.json"; console.log(K);`, "api/keys.json": `{"k":"key-of-the-server"}` }, "api/keys.json"],
+    // one folder where the disk does not tell the two apart, and none where it does
+    ...(process.platform === "win32" ? [["api/ in capitals", { "page.tsx": `import { K } from "@/API/keys.ts"; console.log(K);`, "api/keys.ts": `export const K = "key-of-the-server";` }, "keys.ts"]] : []),
     ["borgo-framework/server", { "page.tsx": `import { shape } from "borgo-framework/server"; console.log(shape);` }, "borgo-framework/server"],
   ] as [string, Record<string, string>, string][]) {
     test(`${how} stops the build`, async () => {

@@ -259,7 +259,7 @@ export function serverRoutes(root = process.cwd()): BunPlugin[] {
     {
       name: "borgo-server-routes",
       setup(build) {
-        build.onLoad({ filter: /[\\/]api[\\/].*\.[cm]?[jt]sx?$|[\\/]route\.ts$/ }, (args) => {
+        build.onLoad({ filter: /[\\/]api[\\/]|[\\/]route\.ts$/i }, (args) => {
           if (sameFile(args.path, SERVER_ONLY)) throw new Error(`code for the browser imports ${MODULE}, where the routes of api/*.ts are declared: import the route itself, from its file in api/ [BORGO_E4159]`);
           let dir = dirname(args.path);
           if (!sameFile(dir, api)) {
