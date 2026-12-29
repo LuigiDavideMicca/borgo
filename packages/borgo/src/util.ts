@@ -277,13 +277,14 @@ export function createSecurity(
 export const boundaryTail = (
   // `said`: what a development server said of the page while it wrote it (nesting.ts), for the browser's half
   // to show; a production server says nothing
-  bound: { records: readonly unknown[]; entry: string; preload: readonly string[]; said?: readonly string[] },
+  // `nav`: the build a tab says when it asks for an answer, and the file that reads one (navigation-server.ts)
+  bound: { records: readonly unknown[]; entry: string; preload: readonly string[]; said?: readonly string[]; nav?: string },
   nonceAttr: string,
   redactText: (text: string) => string = (text) => text,
 ): string =>
   `<script${nonceAttr}>self.__b=${recordsLiteral(bound.records, redactText)}${bound.said && bound.said.length ? ";self.__bn=" + redactText(scriptJson(bound.said)) : ""}</script>` +
   bound.preload.map((href) => `<link rel="modulepreload" href="${escapeHtml(href)}"${nonceAttr}>`).join("") +
-  `<script type="module" src="${escapeHtml(bound.entry)}"${nonceAttr}></script>`;
+  `<script type="module" src="${escapeHtml(bound.entry)}"${bound.nav ? ` data-borgo-nav="${escapeHtml(bound.nav)}"` : ""}${nonceAttr}></script>`;
 
 // THE RECORDS, AS A SCRIPT HOLDS THEM. A browser does not read a script whose literal nests too deep - Chromium
 // stops at 988 levels, and then no client component of the page works - and how deep the records nest is the
@@ -1565,7 +1566,7 @@ export type RenderStream = AsyncIterable<Uint8Array> & {
 // whether a promise has already settled as fulfilled, asked without waiting
 // on it: a reaction attached to a settled promise runs before the
 // continuation of an await queued after it. A pending or rejected one is no
-const fulfilledNow = async (promise: Promise<unknown> | undefined): Promise<boolean> => {
+export const fulfilledNow = async (promise: Promise<unknown> | undefined): Promise<boolean> => {
   if (!promise) return false;
   let fulfilled = false;
   promise.then(
@@ -1575,6 +1576,19 @@ const fulfilledNow = async (promise: Promise<unknown> | undefined): Promise<bool
   await Promise.resolve();
   return fulfilled;
 };
+
+// What stands around a page whoever draws it - its document, or the answer to a navigation: the language, the head as
+// the page and its cards say it, and the contexts a component reads
+export type PageParts = Pick<RenderPageOptions, "site" | "i18n" | "origin" | "cardHead" | "theme" | "axes">;
+export function pageParts(req: Request, route: Route, params: RouteParamValues, status: number, props: Record<string, unknown>, options: PageParts, held?: string | null) {
+  const site = options.site?.(req) ?? null;
+  const language = options.i18n?.(req, route, params, held) ?? null;
+  const localized = localizeHead(resolveHead(route.module, props, headContextOf(language, site, options.origin ?? null)), language);
+  const head = options.cardHead && status === 200 ? options.cardHead(req, route, localized, props, language, params) : localized;
+  const theme = options.theme?.(req) ?? null;
+  const axes = options.axes?.(req);
+  return { site, language, head, theme, axes, around: (element: import("react").ReactNode) => withTheme(withSite(withI18n(element, language), site), theme, axes) };
+}
 
 const gatherBody = async (chunks: AsyncIterable<Uint8Array>): Promise<Uint8Array> => {
   const parts: Uint8Array[] = [];
@@ -1605,7 +1619,6 @@ export async function renderPage(
 
   const csrfCookieAttrs = options.tenantSecure?.(req) && !attrs.includes("Secure") ? `${attrs}; Secure` : attrs;
   const shell = options.shellFor?.(req) ?? options.shell;
-  const site = options.site?.(req) ?? null;
   const apiCookies = [...extraCookies];
   const loaded = await runLoader(req, route, params, (c) => apiCookies.push(...c));
   // a loader may short-circuit with a response, e.g. redirect() as a guard
@@ -1642,17 +1655,13 @@ export async function renderPage(
   // render already in flight would be walked to the end for nobody
   const propsJson = route.module.hydrate === false ? "" : redactText(scriptJson(props));
 
-  const language = options.i18n?.(req, route, params) ?? null;
-  const localized = localizeHead(resolveHead(route.module, props, headContextOf(language, site, options.origin ?? null)), language);
-  const head = options.cardHead && status === 200 ? options.cardHead(req, route, localized, props, language, params) : localized;
+  const { site, language, head, theme, axes, around } = pageParts(req, route, params, status, props, options);
   // whether an <Island> rendered, wherever it sits: the page, a layout, a
   // component either of them draws. Read when the stream has ended, which
   // is after every suspense boundary has resolved
   const islands = { rendered: false };
-  const theme = options.theme?.(req) ?? null;
-  const axes = options.axes?.(req);
   const tree = withCsrf(
-    withTheme(withSite(withI18n(withIslandWatch(compose(route, props), () => (islands.rendered = true)), language), site), theme, axes),
+    around(withIslandWatch(compose(route, props), () => (islands.rendered = true))),
     csrfToken,
     () => (csrf.used = true),
   );

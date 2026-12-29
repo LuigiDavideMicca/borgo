@@ -1,0 +1,270 @@
+// The door of a navigation by data (docs/design/navigation-format.md, section 4): `?__borgo=nav` with the header
+// X-Borgo-Nav. It is the props' door with another answer: the same middleware, guards, loaders and permissions have
+// spoken before anything here draws, and server.ts asks it at the places where it asks for props. Open only where the
+// build left what an answer is made from and BORGO_NAVIGATION=1 is set; otherwise a request for one is a request for the
+// document, as it was before this existed.
+//
+// What leaves is always an answer in the format, or a refusal in plain text, and never a document. An answer that draws
+// no page says why and nothing else: no name of a file of templates, of a component or of the page.
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { gzipStream, pickEncoding } from "./compress";
+import { routeScripts } from "./client-entries";
+import { routeCsp } from "./csp";
+import { borgoContexts, withCsrf } from "./internal";
+import { readNavigation, type NavigationRecord } from "./navigation-build";
+import { goAnswer, loadAnswer, navigationAnswer, pageComponents, Segment, type LoadReason, type PageComponents } from "./navigation-writer";
+import { jsonLdTexts, NOT_FOUND_HEADER, safeHeadAttrs, safeHeadLink, slotProps, splitLayoutData, type Head, type Route, type RouteParamValues } from "./router";
+import { errorStatus } from "./undecided";
+import { fulfilledNow, SHARED_RENDER_HEADER, withCookies, type RunLoaderFn } from "./util";
+import { viewTransitionOf } from "./view-transition";
+import { RENDER_ERRORED_HEADER } from "./isr";
+
+export const NAV_HEADER = "X-Borgo-Nav";
+// on a shared render: the front's page cache must not keep this one, and why (navigation.go)
+export const NAV_PRIVATE_HEADER = "X-Borgo-Nav-Private";
+// what the document says of the build it is of, for the tab: the id, and the file that reads answers
+export const NAV_ATTRIBUTE = "data-borgo-nav";
+
+const SAID: Record<string, string> = {
+  "Content-Type": "application/x-borgo-nav; charset=utf-8",
+  "Cache-Control": "private, no-store",
+  "X-Content-Type-Options": "nosniff",
+  "Cross-Origin-Resource-Policy": "same-origin",
+  "X-Borgo": "nav",
+  Vary: "Accept-Encoding",
+};
+// what the app may add to an answer (next({ headers })), and what is the format's alone: an answer that another cache
+// kept, or that a browser took for something else, is what these are for
+const OURS = /^(?:content-.*|cross-origin-resource-policy|cache-control|(?:.*-)?cdn-cache-control|surrogate-.*|edge-.*|expires|pragma|etag|last-modified|x-content-type-options|x-borgo.*|vary|location)$/i;
+
+export type NavigationDeps = {
+  React: typeof import("react");
+  // borgo's renderer, or null where it is off in this process
+  engine: () => Promise<any>;
+  runLoader: RunLoaderFn;
+  // the head, the language and the tree around a page, as its document has them (util.ts, pageParts)
+  parts: (req: Request, route: Route, props: Record<string, unknown>, params: RouteParamValues, status: number, held: string | null) => PageSaid;
+  // the files of the layouts above a page, from the outermost in
+  layoutsOf: (route: Route) => readonly string[];
+  // the client components of a page: the values of its table, and its entry
+  components: ReadonlyMap<string, { file: string; values: () => Promise<readonly unknown[]> }>;
+  Boundary: unknown;
+  redact: (route: Route) => (text: string) => string;
+  onError: (req: Request, error: unknown) => void;
+  // whose page it is, in an app with tenants: a tab of another's, or of a configuration that is no more, loads a document
+  stampFor?: (req: Request) => string;
+  slotFailure: (req: Request) => string | null;
+};
+export type PageSaid = { head: Head; language: unknown; around: (element: import("react").ReactNode) => import("react").ReactNode };
+export type NavigationServer = ReturnType<typeof navigationServer>;
+
+const text = (status: number, said: string, headers: Record<string, string> = {}) =>
+  new Response(said, { status, headers: { "Content-Type": "text/plain; charset=utf-8", "X-Content-Type-Options": "nosniff", "Cache-Control": "no-store", ...headers } });
+
+// A layout is the same one from page to page while the parameters of its own path are (section 2.3)
+export const layoutAddress = (file: string, params: RouteParamValues): string =>
+  [...file.matchAll(/\[(?:\[?\.\.\.)?(\w+)\]?\]\//g)].map(([, name]) => `${name}=${JSON.stringify((params as Record<string, unknown>)[name!] ?? null)}`).join("&");
+
+export function openNavigation(genDir: string, outDir: string, deps: NavigationDeps): ReturnType<typeof navigationServer> | null {
+  const record = readNavigation(genDir);
+  if (!record) return null;
+  const files = new Map<string, ReadonlySet<string>>();
+  for (const name of Object.values(record.routes)) files.set(name, new Set(Object.keys(JSON.parse(readFileSync(join(outDir, name), "utf8")))));
+  return navigationServer(record, files, deps);
+}
+
+export function navigationServer(record: NavigationRecord, files: ReadonlyMap<string, ReadonlySet<string>>, deps: NavigationDeps) {
+  const { React } = deps;
+  const h = React.createElement as (...args: any[]) => any;
+  const encoder = new TextEncoder();
+  const kept = new Map<string, Promise<PageComponents>>();
+  const stamped = new Map<string, string>();
+  const idFor = (req: Request): string => {
+    const stamp = deps.stampFor?.(req);
+    if (stamp === undefined) return record.build;
+    let id = stamped.get(stamp);
+    if (!id) {
+      if (stamped.size > 4096) stamped.clear();
+      stamped.set(stamp, (id = createHash("sha256").update(`${record.build}#${stamp}`).digest("hex").slice(0, 16)));
+    }
+    return id;
+  };
+  const isShared = (req: Request) => req.headers.get(SHARED_RENDER_HEADER) === "1";
+
+  const send = (req: Request, body: BodyInit, status: number, more: Record<string, string> = {}) => new Response(body, { status, headers: { ...SAID, ...more } });
+  // an answer that draws nothing. (The front keeps none: what it says is of one build, or of one visitor)
+  // (a status that has no body has nothing to say it with)
+  const nothing = (req: Request, lines: string, status: number) => send(req, lines, status === 204 || status === 205 || status === 304 ? 200 : status, isShared(req) ? { [NAV_PRIVATE_HEADER]: "it draws no page" } : {});
+  // (a request of no tenant is an error wherever it is asked, here too: then no build is named)
+  const nobody = (req: Request) => {
+    try {
+      return { build: idFor(req), route: "" };
+    } catch {
+      return { build: "", route: "" };
+    }
+  };
+  const load = (req: Request, reason: LoadReason, status = 200) => nothing(req, loadAnswer(nobody(req), reason), status);
+  const go = (req: Request, location: string) => {
+    const at = new URL(req.url);
+    let to = location;
+    // (an address written from where it stands, as a browser reads Location: from the page, not from what asked for its data)
+    if (!/^(?:[a-z][\w+.-]*:|\/)/i.test(location)) {
+      const from = new URL(location, `http://from.invalid${at.pathname}${withoutOurs(at.search)}`);
+      to = from.pathname + from.search + from.hash;
+    }
+    return nothing(req, goAnswer(nobody(req), to), 200);
+  };
+
+  // the page in its layouts, each under its name: what a document draws (server.ts, composeElement), with a segment where
+  // that has a boundary
+  const compose = (route: Route, props: Record<string, unknown>, params: RouteParamValues, address: string) => {
+    const { page, layouts, slots, bare } = splitLayoutData(props);
+    const around = deps.layoutsOf(route);
+    let element = h(Segment, { name: route.file, address, fallback: route.module.ErrorBoundary ?? null }, h(route.module.default, page));
+    for (let i = bare ? -1 : route.layouts.length - 1; i >= 0; i--) {
+      const name = around[i] ?? `${i}`;
+      const shown = slotProps({ createElement: h, Boundary: deps.Boundary as never, Suspense: React.Suspense }, route, i, slots, 0);
+      for (const slot in shown) shown[slot] = h(Segment, { name: `${name}@${slot}`, address: "" }, shown[slot]);
+      const given = route.slots?.[i] ? { ...(layouts[i] ?? {}), ...shown } : (layouts[i] ?? null);
+      element = h(Segment, { name, address: layoutAddress(name, params) }, h(route.layouts[i]!.default, given, element));
+    }
+    return element;
+  };
+  const headOf = (head: Head) => {
+    const meta = (head.meta ?? []).map((one) => Object.fromEntries(safeHeadAttrs(one)));
+    const links = (head.links ?? []).map((one) => safeHeadLink(one)).filter((one) => one !== null).map((one) => Object.fromEntries(one));
+    const ld = jsonLdTexts(head);
+    return {
+      ...(head.title ? { title: String(head.title) } : {}),
+      ...(head.lang ? { lang: String(head.lang) } : {}),
+      ...(meta.length ? { meta } : {}),
+      ...(links.length ? { links } : {}),
+      ...(ld.length ? { ld } : {}),
+    };
+  };
+
+  async function page(req: Request, url: URL, route: Route, params: RouteParamValues, status: number, cookies: string[] = []): Promise<Response> {
+    // before a loader runs: what it would draw is not for this tab
+    if (url.searchParams.get("__borgo_build") !== idFor(req)) return load(req, "build", status);
+    if (route.module.hydrate !== false) return load(req, "hydrate", status);
+    if (routeScripts(route).length) return load(req, "entry", status);
+    const tpl = record.routes[route.file];
+    const file = tpl === undefined ? undefined : files.get(tpl);
+    const engine = await deps.engine();
+    // (a page the build knew no template file of, or a renderer that is off here: the document is as ever)
+    if (!file || !engine) return load(req, "error", status);
+    const set = [...cookies];
+    const props = await deps.runLoader(req, route, params, (c) => set.push(...c));
+    if (props instanceof Response) return withCookies(respond(req, props), set);
+    const said = deps.parts(req, route, props, params, status, url.searchParams.get("__borgo_i18n"));
+    const table = deps.components.get(route.file);
+    let components: PageComponents | undefined;
+    if (table) {
+      let made = kept.get(route.file);
+      if (!made) kept.set(route.file, (made = table.values().then((values) => pageComponents(values, table.file))));
+      made.catch(() => kept.delete(route.file));
+      components = await made;
+    }
+    const redact = deps.redact(route);
+    const head = headOf(said.head);
+    const csp = routeCsp(route).key;
+    let failed = false;
+    // (the token of a form is the tab's own, read where it is: it is in no answer, and not in the render either)
+    const { lines, facts } = navigationAnswer(engine, React as never, withCsrf(said.around(compose(route, props, params, url.pathname)) as never, ""), {
+      build: idFor(req), route: route.file, tpl: tpl!, file,
+      ...(components ? { components } : {}),
+      header: {
+        ...(csp ? { csp } : {}),
+        ...(Object.keys(head).length ? { head } : {}),
+        ...(viewTransitionOf(route.module as never, route.layouts as never) ? { vt: true } : {}),
+        ...(said.language ? { i18n: said.language } : {}),
+      },
+    }, {
+      own: borgoContexts(),
+      onError(error) {
+        failed = true;
+        deps.onError(req, error);
+      },
+    });
+    // whoever asked has gone: nothing more of it is drawn
+    const gone = () => void lines.return!();
+    if (req.signal.aborted) gone();
+    else req.signal.addEventListener("abort", gone, { once: true });
+    const first = (await lines.next()).value as string | undefined;
+    if (first === undefined) throw new Error("the visitor left before the page was drawn");
+    // the page itself threw: an error like a document's, with its status, its line in the log and its report
+    if (facts.thrown) throw facts.thrown.error;
+    const gzip = !!pickEncoding(req.headers.get("accept-encoding"), ["gzip"]);
+    const coded: Record<string, string> = gzip ? { "Content-Encoding": "gzip" } : {};
+    const whole = (all: string, more: Record<string, string> = {}) => {
+      const bytes = encoder.encode(redact(all));
+      const sent = gzip ? Bun.gzipSync(bytes) : bytes;
+      return withCookies(send(req, sent, status, { ...coded, ...more, "Content-Length": String(sent.byteLength) }), set);
+    };
+    // the front's page cache asks: read to its end, since only then is it known whether everybody may have it
+    if (isShared(req)) {
+      let all = first;
+      for await (const more of lines) all += more;
+      const slot = deps.slotFailure(req);
+      const why = facts.csrf ? "it holds a form with a token, which a document that is kept may not" : /\n\["load"/.test(all) ? "it draws no page" : "";
+      return whole(all, { ...(failed ? { [RENDER_ERRORED_HEADER]: "a part of the answer threw" } : slot ? { [RENDER_ERRORED_HEADER]: slot } : {}), ...(why ? { [NAV_PRIVATE_HEADER]: why } : {}) });
+    }
+    let ahead: Promise<IteratorResult<string>> | null = lines.next();
+    if ((await fulfilledNow(ahead)) && (await ahead).done) return whole(first);
+    const body = new ReadableStream<Uint8Array>({
+      start(c) {
+        c.enqueue(encoder.encode(redact(first)));
+      },
+      async pull(c) {
+        const got = await (ahead ?? lines.next());
+        ahead = null;
+        if (got.done) c.close();
+        else c.enqueue(encoder.encode(redact(got.value)));
+      },
+      cancel: gone,
+    });
+    return withCookies(send(req, gzip ? gzipStream(body) : body, status, coded), set);
+  }
+
+  // A Response of the app's in place of the page - a loader's, a guard's, middleware.ts's: sent elsewhere is said, and
+  // anything else is for the document to show. Its body stays here, and so do its headers but the cookies. notFound()
+  // goes on as it is: what it means is decided where the document's is (server.ts, notFound)
+  const respond = (req: Request, said: Response): Response => {
+    if (said.status === 404 && said.headers.has(NOT_FOUND_HEADER)) return said;
+    const location = said.headers.get("Location");
+    const cookies = said.headers.getSetCookie();
+    void said.body?.cancel().catch(() => {});
+    return withCookies(location !== null && said.status >= 300 && said.status < 400 ? go(req, location) : load(req, "error", said.status >= 300 && said.status < 400 ? 200 : said.status), cookies);
+  };
+
+  return {
+    client: record.client,
+    build: record.build,
+    idFor,
+    asked: (url: URL) => url.searchParams.get("__borgo") === "nav",
+    // Whoever may not ask at all, before anything of the app has run: another method; an address opened as a page, or
+    // taken by a cache, which has no header; another site's page, by the browser's own word
+    refused(req: Request): Response | null {
+      if (req.method !== "GET" && req.method !== "HEAD") return text(405, "a navigation is asked for with GET\n", { Allow: "GET, HEAD" });
+      const from = req.headers.get("sec-fetch-site");
+      if (req.headers.get(NAV_HEADER) !== "1" || (from !== null && from !== "same-origin")) return text(400, "this address is asked for by borgo's own navigation, and is no page\n");
+      return null;
+    },
+    mayAdd: (name: string): boolean => !OURS.test(name),
+    page,
+    go,
+    respond,
+    load,
+    // an error that reached nobody's catch: the document has the app's page for it
+    failed: (req: Request, error: unknown) => load(req, "error", errorStatus(error)),
+  };
+}
+
+// the names a navigation adds to a page's address
+export const withoutOurs = (search: string): string => {
+  const kept = new URLSearchParams(search);
+  for (const name of ["__borgo", "__borgo_build", "__borgo_from", "__borgo_i18n"]) kept.delete(name);
+  return kept.size ? `?${kept}` : "";
+};

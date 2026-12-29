@@ -94,6 +94,8 @@ import {
   BOOT_HEADER,
   ROUTES_PATH,
   pageAddress,
+  pageParts,
+  withCookies,
   sessionFrom,
   localsFrom,
   countryFrom,
@@ -697,7 +699,7 @@ export async function serve({
   // pages have their boundaries whatever renders them - borgo's renderer, or react-dom/server under borgo dev,
   // with BORGO_SSR=react, and for a page that renderer hands back (boundaries-react.ts). A build made without the
   // variable left no index, and nothing below is reached
-  const boundaryPages = new Map<string, { entry: string; preload: string[]; table: () => Promise<WeakMap<object, BoundaryRef>> }>();
+  const boundaryPages = new Map<string, { entry: string; file: string; preload: string[]; values: () => Promise<unknown[]>; table: () => Promise<WeakMap<object, BoundaryRef>> }>();
   {
     const index = readBoundaryIndex(".borgo");
     if (Object.keys(index).length) {
@@ -707,6 +709,8 @@ export async function serve({
         if (!load) continue;
         boundaryPages.set(file, {
           entry: `${switches.assetOrigin}/assets/${one.entry}`,
+          file: one.entry,
+          values: load,
           preload: one.preload.map((name) => `${switches.assetOrigin}/assets/${name}`),
           table: onceLoaded(() => load().then(referenceTable)),
         });
@@ -1084,7 +1088,7 @@ export async function serve({
         // (a number alone is the place of a Suspense or a StrictMode of the server's: a page that drew no client
         // component is sent no script and no entry)
         // (nor is one whose only record is the one that says where the page stands)
-        ...(bounded ? { compose: (r: Route, p: Record<string, unknown>) => composeElement(r, p, r.module.hydrate === false), boundaries: () => (records.some((record) => Array.isArray(record) && !isPageHolder(record)) ? { records, entry: bounded.entry, preload: bounded.preload, said } : null) } : {}),
+        ...(bounded ? { compose: (r: Route, p: Record<string, unknown>) => composeElement(r, p, r.module.hydrate === false), boundaries: () => (records.some((record) => Array.isArray(record) && !isPageHolder(record)) ? { records, entry: bounded.entry, preload: bounded.preload, said, ...(navigation ? { nav: `${navigation.idFor(req)} ${navigation.client}` } : {}) } : null) } : {}),
         ...(failed || scope
           ? {
               onError: (error: unknown) => {
@@ -1161,6 +1165,27 @@ export async function serve({
       extraCookies,
     );
   };
+
+  // BORGO_NAVIGATION=1, and a build made with it: the third door of a server page, beside its document and its props
+  const navigation = rendererSwitches().navigation && "engine" in renderPageStream
+    ? (await import("./navigation-server")).openNavigation(".borgo", "public/assets", {
+        React,
+        engine: (renderPageStream as unknown as { engine: () => Promise<unknown> }).engine,
+        runLoader,
+        parts: (req, route, props, params, status, held) => pageParts(req, route, params, status, props, renderOptions, held),
+        layoutsOf: (route) => layoutFiles?.[route.file] ?? [],
+        components: boundaryPages,
+        Boundary: RouteBoundary,
+        redact: (route) => (text) => redactLocalPathText(text, pathNeedles, () => noteLeak(`pages/${route.file}`, "rendered into its answer to a navigation")),
+        onError: (req, error) => {
+          askers?.getStore()?.broke(error);
+          if (!isUndecided(error)) (renderOptions.onError ?? console.error)(error);
+        },
+        ...(tenanted ? { stampFor: (req: Request) => tenantOf(req).stamp } : {}),
+        slotFailure: slotFailureOf,
+      })
+    : null;
+  if (rendererSwitches().navigation && !navigation) console.error("borgo: BORGO_NAVIGATION=1 needs a build made with it; going from one server page to another loads a document, as without it");
 
   // production only, like the asset index: dev rebuilds under stable names
   // and a cached page would fight the reload the dev channel just asked for.
@@ -1264,6 +1289,10 @@ export async function serve({
   const middlewareHeaders = new WeakMap<Request, Record<string, string>>();
 
   async function handle(req: Request, url: URL): Promise<Response> {
+    // the door of a navigation by data, where the request is for it (navigation-server.ts)
+    const nav = navigation?.asked(url) ? navigation : null;
+    const unasked = nav?.refused(req);
+    if (unasked) return unasked;
     // decoded form, so files with spaces or unicode resolve and traversal is
     // checked on what will be opened; on windows also ntfs alternate streams
     // (file.css::$DATA) and reserved characters, which alias a file under names
@@ -1325,6 +1354,7 @@ export async function serve({
         country: countryFrom(req, render),
         site: siteFor(req),
       });
+      if (decision.kind === "respond" && nav) return nav.respond(req, ofTheApp(decision.response));
       if (decision.kind === "respond") return answerForDoor(req, url, ofTheApp(decision.response), sendJson);
       pathname = decision.pathname;
       if (Object.keys(decision.headers).length > 0) middlewareHeaders.set(req, decision.headers);
@@ -1385,9 +1415,11 @@ export async function serve({
         const search = new URLSearchParams(url.search);
         search.delete("__borgo");
         search.delete("__borgo_i18n");
+        if (nav) search.delete("__borgo_build"), search.delete("__borgo_from");
         const location = target + (search.size ? `?${search}` : "");
         const varies = { "Cache-Control": "private, no-store", Vary: "Cookie, Accept-Language" };
         if (wantsProps) return sendJson(req, { redirect: location }, { headers: varies });
+        if (nav) return nav.go(req, location);
         return new Response(null, { status: 307, headers: { Location: location, ...varies } });
       }
     }
@@ -1403,11 +1435,16 @@ export async function serve({
         }
       }
       if (wantsProps) return sendJson(req, { notFound: true }, { status: 404 });
+      if (nav) return navigationNotFound(nav, req, url, []);
       if (notFound && req.headers.get(STRICT_RENDER_HEADER) === "1") return keptRender(req, notFound, {}, 404, false);
       if (notFound) return renderPage(req, notFound, {}, 404);
       return new Response("not found", { status: 404 });
     }
 
+    if (nav) {
+      askers?.getStore()?.late();
+      return nav.page(req, url, matched.route, matched.params, 200);
+    }
     if (wantsProps) {
       inspector?.rendering(inspected(matched.route));
       // (2.0) a navigation from a page that has an interceptor for this one:
@@ -1450,6 +1487,15 @@ export async function serve({
     if (keeps) return keptRender(req, matched.route, matched.params, 200, shared);
 
     return renderPage(req, matched.route, matched.params, 200);
+  }
+
+  // the app's 404 page as an answer, with what the door that said so had set. One whose own loader says it finds nothing
+  // has nothing left to say it with, as in answerNotFound
+  async function navigationNotFound(nav: NonNullable<typeof navigation>, req: Request, url: URL, cookies: string[]): Promise<Response> {
+    if (!notFound) return withCookies(nav.load(req, "error", 404), cookies);
+    askers?.getStore()?.late();
+    const page = await nav.page(req, url, notFound, {}, 404, cookies);
+    return page.headers.has(NOT_FOUND_HEADER) ? withCookies(nav.load(req, "error", 404), cookies) : page;
   }
 
   // a document for somebody who keeps it: drained, and marked when it
@@ -1607,6 +1653,8 @@ export async function serve({
           ...(themeSettings ? { theme: themeRules(themeSettings) } : {}),
           ...(hosts ? { hosts } : {}),
           ...(trailingSlash ? { trailingSlash } : {}),
+          // that this process answers a navigation, whose cache keys and refusals are the front's too (navigation.go)
+          ...(navigation ? { navigation: true } : {}),
           // sites.ts's names and origins, for a front that read no site file
           ...(sites ? { sites: compileSites(sites) } : {}),
         });
@@ -1615,6 +1663,7 @@ export async function serve({
       let response: Response;
       // what an action wrote before the page it ends in could not be drawn
       let written: string[] = [];
+      const nav = navigation?.asked(url) ? navigation : null;
       try {
         response = inspector ? await inspector.watch(url, () => handle(req, url)) : await handle(req, url);
         // a component's question that nobody answered, under a Suspense whose
@@ -1632,7 +1681,7 @@ export async function serve({
           // the copy the go front may share is asked for as one: its 404 is
           // rendered like it, for no visitor in particular
           const shared = Boolean(render) && req.headers.get(SHARED_RENDER_HEADER) === "1";
-          response = await answerNotFound(req, url, response, {
+          response = nav ? await navigationNotFound(nav, req, url, response.headers.getSetCookie()) : await answerNotFound(req, url, response, {
             page: notFound ? (cookies) => renderPage(req, notFound, {}, 404, undefined, cookies, shared) : null,
             sendJson,
           });
@@ -1640,7 +1689,7 @@ export async function serve({
         const added = middlewareHeaders.get(req);
         if (added) {
           response = new Response(response.body, response);
-          for (const [name, value] of Object.entries(added)) response.headers.set(name, value);
+          for (const [name, value] of Object.entries(added)) if (!nav || nav.mayAdd(name)) response.headers.set(name, value);
         }
       } catch (error) {
         // the client is already gone: building the 500 document (loader, api
@@ -1654,7 +1703,9 @@ export async function serve({
             console.error(error);
             reportServerError(error, { request: req });
           }
-          if (dev) {
+          if (nav) {
+            response = nav.failed(req, error);
+          } else if (dev) {
             response = new Response(devOverlay(error, req), {
               status: errorStatus(error),
               headers: { "Content-Type": "text/html; charset=utf-8" },

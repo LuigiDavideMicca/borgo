@@ -1,6 +1,6 @@
 // The writer of a navigation by data (docs/design/navigation-format.md): a server page and its layouts, rendered by
 // borgo's renderer (ssr-string/engine.js, `wire`) into the lines of an answer. A function, and no door: what asks for a
-// page, who may have it and what is kept is step 2 of section 8. Behind BORGO_NAVIGATION, and nothing calls it yet.
+// page, who may have it and what is kept is navigation-server.ts. Behind BORGO_NAVIGATION.
 import { boundaryToken, navigationLayers, referenceTable, type BoundaryRef, type DescriberReact } from "./boundaries";
 import { templateId, type Template } from "./navigation-build";
 import { OnlyIfDrawn } from "./only-if-drawn";
@@ -62,8 +62,9 @@ export type NavigationOptions = {
 export type Answer = {
   // the lines, in pieces of whole lines. Leaving the loop, or `return()`, gives the render up
   lines: AsyncIterableIterator<string>;
-  // what the caller must know and the lines do not say. Whole when the lines are at their end
-  facts: { csrf: boolean };
+  // what the caller must know and the lines do not say. Whole when the lines are at their end. `thrown`: the page itself
+  // threw before its first line, and there is no page
+  facts: { csrf: boolean; thrown?: { error: unknown } };
 };
 
 const line = (value: unknown) => JSON.stringify(value) + "\n";
@@ -81,7 +82,7 @@ const rendered = new WeakSet<object>();
 
 export function navigationAnswer(engine: Engine, React: DescriberReact, element: unknown, page: NavigationPage, options: NavigationOptions = {}): Answer {
   const components = page.components ?? NONE;
-  const facts = { csrf: false };
+  const facts: Answer["facts"] = { csrf: false };
   const token = boundaryToken();
   const { code } = components;
   const header = { tpl: page.tpl, ...(code.length ? { code } : {}), ...page.header };
@@ -120,7 +121,10 @@ export function navigationAnswer(engine: Engine, React: DescriberReact, element:
         if (!again && error instanceof engine.Unsupported && error.reason === "rendered") continue;
         done = true;
         // (an error of the page's is the caller's to hear of: the renderer tells of those a Suspense holds)
-        if (!(error instanceof engine.Unsupported)) options.onError?.(error);
+        if (!(error instanceof engine.Unsupported)) {
+          facts.thrown = { error };
+          options.onError?.(error);
+        }
         return says(page, token, "load", engine.wireWord(error));
       }
     }
