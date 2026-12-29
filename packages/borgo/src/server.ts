@@ -918,7 +918,7 @@ export async function serve({
   const asOneRequest = (answer: (req: Request) => Promise<Response>) => (req: Request): Promise<Response> => {
     if (!askers && (permission.used || (render && req.headers.has(PAGE_HEADER)))) {
       const store = (askers = new AsyncLocalStorage<PermissionScope>());
-      permission.current = () => store.getStore();
+      permission.current = () => keeping?.permissions() ?? store.getStore();
     }
     return askers ? askers.run(scopeOf(req), answer, req) : answer(req);
   };
@@ -1095,6 +1095,30 @@ export async function serve({
     renderToStream: (element, init) =>
       renderHydratedStream(element, init) as unknown as Promise<AsyncIterable<Uint8Array>>,
   };
+  // borgo-framework/keep, in an app that imports it: every page is loaded by
+  // now, and what the app keeps is declared (keep-server.ts)
+  const keepSlot = (globalThis as Record<symbol, unknown>)[Symbol.for("borgo.keep")] as import("./keep").KeepSlot | undefined;
+  const keeping = keepSlot
+    ? (await import("./keep-server")).keepServer(keepSlot, {
+        asked: rendererSwitches().islandScopeBuild,
+        React,
+        renderToReadableStream,
+        dev,
+        renderer: renderPageStream as never,
+        layers: () => islandLayers,
+        tenantOf: tenanted ? tenantOf : null,
+        siteId: sites ? (req) => (render && !pinned ? sites.get(req.headers.get(SITE_HEADER) ?? "")?.id : siteEntryFrom(req)?.id) : null,
+        siteFor,
+        languages,
+        look: themeFor ? (req) => ({ theme: themeFor(req), axes: lookFromCookie(req.headers.get("cookie")).axes }) : null,
+        render,
+        api,
+        apiDefaults,
+        retries: apiRetries,
+        apiFor,
+        origin: headOrigin,
+      })
+    : null;
   // borgo dev's page inspector (dev-inspect.ts): what a build would keep of a
   // page is asked of the table the front reads, one page at a time
   type Inspectable = import("./dev-inspect").InspectedRoute & { source: Route };
@@ -1136,6 +1160,7 @@ export async function serve({
     const scope = askers?.getStore();
     if (route.module.hydrate === false) scope?.late();
     const bounded = route.module.hydrate === false ? boundaryPages.get(route.file) : undefined;
+    keeping?.page(route);
     const records: (string | BoundaryRecord | 0)[] = [];
     const said: string[] = [];
     return renderDocument(
@@ -1184,6 +1209,7 @@ export async function serve({
               // a client component of this page's table, met in the server layer: recorded with what crosses, and
               // rendered with what the browser will read back. Anything else is a server component
               const table = await bounded.table();
+              keeping?.page(route, table);
               // (each call starts the records over: what a render that was given up had recorded is not sent)
               // (elements: a server child crosses as an element the client component can read - count, map, clone,
               // its type, key and props - and not as one opaque slot; the page's entry is built to make them)
@@ -1532,6 +1558,7 @@ export async function serve({
     const slot = slotFailureOf(req);
     if (failed?.errored) headers.set(RENDER_ERRORED_HEADER, "a suspense boundary threw during the shared render");
     else if (slot) headers.set(RENDER_ERRORED_HEADER, slot);
+    keeping?.seal(headers);
     return new Response(body, { status: res.status, headers });
   }
 
@@ -1603,7 +1630,7 @@ export async function serve({
         }),
       );
     },
-    fetch: withRoutes(asOneRequest(async (req) => {
+    fetch: withRoutes((keeping?.around ?? ((page) => page))(asOneRequest(async (req) => {
       const t0 = performance.now();
       const url = new URL(req.url);
       // render mode: before the path is even looked at. a request without
@@ -1758,7 +1785,7 @@ export async function serve({
       askers?.getStore()?.seal(response);
       if (heardAsked.has(req)) sealPrivate(response);
       return secure(response);
-    })),
+    }))),
   })));
   // the name must go on leading here: a render service whose socket somebody
   // else bound over is reachable by nobody, and ends instead of looking healthy

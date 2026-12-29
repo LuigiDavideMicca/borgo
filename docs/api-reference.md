@@ -582,7 +582,7 @@ New in 2.0, provisional. See [packages](packages.md#the-go-half).
 
 ## TypeScript: `borgo-framework`
 
-`packages/borgo/package.json` declares fifteen importable entry points — the root, `/boundary`, `/cache`, `/client`, `/internal`, `/kept`, `/mutation`, `/only-if-drawn`, `/permissions`, `/refresh-runtime`, `/router`, `/rules`, `/runtime`, `/tailwind` and `/testing` — plus `./package.json`. Only the root is intended for application code, with `/mutation` for [`useMutation` and `useShown`](mutations.md) (new in 2.0), `/only-if-drawn` for [`<OnlyIfDrawn>`](client-navigation.md#server-children-are-sent-whether-or-not-they-are-drawn) (new in 2.0, with `BORGO_ENGINE=2`: what stands in it is rendered and sent only if the client component it was given to draws it on the server), `/kept` for [`<Kept>`](client-navigation.md#use-client-in-a-server-page) (new in 2.0, with `BORGO_ENGINE=2`: server children the client component is to place and not read), `/cache` for [`cache()`](client-navigation.md#server-pages-borgo_engine2) (new in 2.0, experimental: one answer per request where borgo's renderer renders the page, a plain call elsewhere), `/permissions` for [`can`, `canEach`, `denied` and `requires`](permissions.md#at-each-door) (new in 2.0; refused in a browser bundle) and `/testing` for an app's tests ([testing your app](testing.md)); the others exist because generated code has to import from somewhere, and their names say so.
+`packages/borgo/package.json` declares sixteen importable entry points — the root, `/boundary`, `/cache`, `/client`, `/internal`, `/keep`, `/kept`, `/mutation`, `/only-if-drawn`, `/permissions`, `/refresh-runtime`, `/router`, `/rules`, `/runtime`, `/tailwind` and `/testing` — plus `./package.json`. Only the root is intended for application code, with `/mutation` for [`useMutation` and `useShown`](mutations.md) (new in 2.0), `/only-if-drawn` for [`<OnlyIfDrawn>`](client-navigation.md#server-children-are-sent-whether-or-not-they-are-drawn) (new in 2.0, with `BORGO_ENGINE=2`: what stands in it is rendered and sent only if the client component it was given to draws it on the server), `/kept` for [`<Kept>`](client-navigation.md#use-client-in-a-server-page) (new in 2.0, with `BORGO_ENGINE=2`: server children the client component is to place and not read), `/cache` for [`cache()`](client-navigation.md#server-pages-borgo_engine2) (new in 2.0, experimental: one answer per request where borgo's renderer renders the page, a plain call elsewhere), `/permissions` for [`can`, `canEach`, `denied` and `requires`](permissions.md#at-each-door) (new in 2.0; refused in a browser bundle) and `/testing` for an app's tests ([testing your app](testing.md)); the others exist because generated code has to import from somewhere, and their names say so.
 
 ### `borgo-framework/mutation`
 
@@ -593,6 +593,16 @@ New in 2.0: [mutations from the browser](mutations.md). An entry of its own, so 
 | `useMutation(route, options?)` | A React hook around a call that changes something, typed from the route: `{ run, abort, pending, error, fields, data }`. `options`: `on`, the `useShown` it changes; `optimistic(now, sent)`, that value as it will be; `repeat`, to send a call that is the same as the last one, still on its way. | stable |
 | `useShown(value)` | The server's value with every change made on this page and still on its way applied over it: `{ value, pending }`. What `on` takes. | stable |
 | `Mutation`, `MutationResult`, `MutationError`, `MutationOptions`, `MutationArgs`, `MutationRoute`, `Shown` | Their types. | stable |
+
+### `borgo-framework/keep`
+
+New in 2.0, for the [server pages](client-navigation.md#server-pages-borgo_engine2) of `BORGO_ENGINE=2`: a component whose output is kept and used again. The rule and its limits are in [the design note](design/component-cache.md). Refused in what a browser is sent ([`BORGO_E4212`](errors.md#borgo_e4212)).
+
+| Export | What it is for | Stability |
+| --- | --- | --- |
+| `keep(name, options, component)` | A component whose output is kept under its name, its props, the tenant and the site, and what it declares. `options`: `revalidate`, seconds or `"manual"`; `tags`, a list or a function of the props; `per`, what it reads besides: `"visitor"`, `"language"`, `"theme"`; `can`, the permissions it asks, `["tasks.create"]` or a function of the props that returns `[["tasks.delete", id]]`. The component is called with its props, which are null, booleans, numbers, strings, plain arrays and objects (2 KiB at most), and with `{ api, once }`, `site` or `tenant`, and what `per` names: `session` and `locals`, `lang` and `t`, `theme`. One that reads anything else of the request is not kept ([`BORGO_E4210`](errors.md#borgo_e4210)). Called at the top of a module. | new |
+| `ignoreContext(storage)` | An `AsyncLocalStorage` whose value says nothing of who the visitor is, a tracer's: a kept component may read it. | new |
+| `KeepOptions`, `KeepContext`, `KeepPer` | Their types. | new |
 
 ### `borgo-framework` — values
 

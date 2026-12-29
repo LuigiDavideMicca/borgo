@@ -394,7 +394,17 @@ function newSeg(last, embedded) {
 // CTX_DEPTH counts, on the context object and under a symbol nobody else has, the providers of this walk that are
 // open for it.
 const CTX_DEPTH = Symbol("borgo.ssr.providers");
-const readCtx = (c) => (c[CTX_DEPTH] > 0 ? c._currentValue : c._currentValue2);
+// (bare: a render of a kept component is told of a context read with no provider of its own - keep-server.ts)
+const readCtx = (c) => {
+  if (c[CTX_DEPTH] > 0) return c._currentValue;
+  if (req !== null && req.bare !== null) req.bare(c);
+  return c._currentValue2;
+};
+// where the walk is now, for a component that is drawn apart from it and written here: the providers open around it
+// (a list, never changed), what a tag is written as, and whether markup made apart may stand here at all. Null
+// while nothing is being rendered here
+const around = () =>
+  req === null ? null : { ctx: ctxTop, fmt, plain: layer === 1 && inSlot === false && !waiting && !req.inHead && fmt.sel === null && fmt.un === null };
 function switchTo(target) {
   while (ctxTop !== target) {
     const c = ctxTop.context;
@@ -2510,6 +2520,7 @@ function createRequest(options) {
     guard: (options && options.layers && options.layers.guard) || null,
     raw: (options && options.layers && options.layers.raw) || null,
     layered: !!(options && options.layers),
+    bare: (options && options.bare) || null,
     doc: !!(options && options.document),
     cache: null,
     inHead: false,
@@ -2582,7 +2593,7 @@ function renderToHtml(element, options) {
     seg = root;
     out = "";
     lastText = false;
-    fmt = options && options.fragment ? FMT_HTML0 : ROOT_FMT; // fragment: the caller wrote <html>/<body> itself
+    fmt = options && options.at ? options.at : options && options.fragment ? FMT_HTML0 : ROOT_FMT; // fragment: the caller wrote <html>/<body> itself; at: where around() was
     ctxTop = null;
     treeId = 1;
     treeOverflow = "";
@@ -2723,5 +2734,5 @@ function internalsShapeOk() {
 
 // what the renderer keeps between requests, for the tests that hold it bounded
 const sizes = () => ({ propNames: pKey1.size, attrNames: ATTR.size, styleNames: styleNames.size });
-return { PINNED_REACT, Unsupported, escapeHtml, useNativeEscape, compileHelpers, cache, RawHtml, ServerRegion, ClientBound, scoping, renderToHtml, internalsShapeOk, sizes };
+return { PINNED_REACT, Unsupported, escapeHtml, useNativeEscape, compileHelpers, cache, RawHtml, ServerRegion, ClientBound, scoping, renderToHtml, around, storage: () => als, internalsShapeOk, sizes };
 }

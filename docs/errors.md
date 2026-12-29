@@ -356,6 +356,20 @@ The page renderer met something it does not take after the first bytes of a page
 
 `BORGO_SSR_STATIC=1` is set and the static-segment transform is off for this process: its parser, `oxc-parser`, could not be loaded (a platform it has no binary for, an install without optional dependencies) or a file could not be transformed. Page modules load as written and render as without the variable. Install with optional dependencies on the platform that runs the app. [The page renderer](performance.md#the-page-renderer).
 
+## BORGO_E4210
+
+A component made with `keep()` of `borgo-framework/keep` read something that is not in its key: the session, a cookie, a permission, a React context the page provides around it, an async context that holds a value of the request; or the app's api answered it with what is one visitor's, or with a cookie; or a prop cannot be part of a key. A copy of it would be shown to others, so none is kept. The line names the component, its file, what it read, through which call, and what to write instead. Under `borgo dev` it is the error of the page. In production the page is served: the component is drawn in its place for that request, as if `keep` were not there, and the line is logged once for each component and cause. A page kept with `revalidate` that has such a component in it is not kept either.
+
+What to do is one of four things. Declare it, `per: ["visitor"]`, `"language"` or `"theme"`, or `can` for a permission: it is then part of the key, and each has a copy of its own. Pass it as a prop. Call a handler that does not ask who is there. Or do not keep that component. An `api/middleware.go` that reads the session of every request marks every answer: see [`borgo.IsFill`](api-reference.md#cache-invalidation). An async context that says nothing of the visitor, a tracer's, is allowed with `ignoreContext(storage)`.
+
+## BORGO_E4211
+
+A call of `keep()` that cannot be. Its name is not letters, digits, `_`, `.`, `/` and `-` (64 at most), or another component of the app has it: a name is in the key of its copies, so two components may not share one. Its `revalidate` is no positive number and not `"manual"`, its `tags` are no names, its `per` holds something else than `visitor`, `language` and `theme`. The app runs without `BORGO_ENGINE=2`, whose server pages it is for. Or it is called while requests are being answered: call it at the top of a module that a page imports, never inside a component, a loader or a function. The message names the component and the module.
+
+## BORGO_E4212
+
+A module that reaches a browser bundle imports `borgo-framework/keep`: a page that hydrates, a layout such a page shares, a `"use client"` module, an island or a file of `client/`. A component is kept on the server, for the [server pages](client-navigation.md#server-pages-borgo_engine2) of `BORGO_ENGINE=2`. The build names the file. Draw the kept component in a page that exports `hydrate = false`, outside of its client components.
+
 ## BORGO_E5001
 
 `borgo upgrade` was run outside the root of a borgo app: no `borgo-framework` in `package.json` and no borgo module in `go.mod`. Run it where `package.json` is. [borgo upgrade](dev-experience.md#borgo-upgrade).

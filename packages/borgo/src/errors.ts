@@ -106,6 +106,10 @@ export const ERRORS: Record<string, ErrorEntry> = {
   BORGO_E4202: { where: "render", meaning: "A page was handed back to react-dom/server: it uses something the page renderer does not take." },
   BORGO_E4203: { where: "render", meaning: "The page renderer met something it does not take after the first bytes of a page were sent." },
   BORGO_E4204: { where: "boot", meaning: "The static-segment transform is off for this process: page modules load as written." },
+  // 421x: borgo-framework/keep
+  BORGO_E4210: { where: "render", meaning: "A kept component read something of the visitor it does not declare, and was not kept." },
+  BORGO_E4211: { where: "boot", meaning: "A call of keep() that cannot be: its name, its options, or where it stands." },
+  BORGO_E4212: { where: "build", meaning: "Code for the browser imports borgo-framework/keep, which keeps components on the server." },
   // 5xxx: a command that cannot run where it was run
   BORGO_E5001: { where: "cli", meaning: "`borgo upgrade` was run outside the root of a borgo app." },
   BORGO_E5002: { where: "cli", meaning: "`borgo audit` was run outside the root of a borgo app, or was given an environment file it cannot read." },
