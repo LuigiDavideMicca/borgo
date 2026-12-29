@@ -3,11 +3,11 @@
 // render service runs them from; and what a browser's bundle has in their
 // place. An app whose api/ declares none is left as it was by all of it.
 import type { BunPlugin } from "bun";
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, relative } from "node:path";
 import { someSource } from "./app-sources";
 import { sameFile } from "./client-entries";
-import { field, MAX_BODY, routeLine, shape, type Declared, type Shape } from "./route";
+import { field, isShape, MAX_BODY, routeLine, SERVER_MARK, shape, type Declared, type Shape } from "./route";
 import type { Rule, Rules } from "./rules";
 
 type Node = { type: string; start: number; end: number; [key: string]: unknown };
@@ -15,8 +15,11 @@ type ParseSync = (filename: string, source: string) => { program: Node; errors: 
 
 const MODULE = "borgo-framework/server";
 const SERVER_ONLY = join(import.meta.dir, "route.ts");
-// a file of api/ is a file of routes when it takes something of the module's
-const speaksOf = (source: string) => /["']borgo-framework\/server["']/.test(source);
+// whether a source names the module, however the letters are written
+const speaksOf = (source: string) =>
+  source.includes(MODULE) ||
+  (source.includes("\\") &&
+    source.replace(/\\(?:u\{0*([\da-f]+)\}|u([\da-f]{4})|x([\da-f]{2})|\r?\n|([^]))/gi, (_, a, b, c, d) => d ?? (a || b || c ? String.fromCharCode(parseInt(a || b || c, 16)) : "")).includes(MODULE));
 const isSource = (name: string) => /\.ts$/.test(name) && !/\.(?:d|test|spec)\.ts$/.test(name);
 
 /** One route as borgogen reads it from .borgo/ts-routes.json (cmd/borgogen/tsroutes.go). */
@@ -52,6 +55,29 @@ const bare = (node: unknown): Node => {
   return at;
 };
 
+// One way to take the module's words, so that what the reader reads is what is
+// there: import { route, shape } from "borgo-framework/server", and route in a
+// file directly in api/ alone. Every other would be a route that nobody mounts.
+function takenPlainly(program: Node, inApi: boolean, refuse: (at: Node, said: string) => never): void {
+  const plain = `write import { ${inApi ? "route, shape, field" : "refuse"} } from "${MODULE}"`;
+  const named = (node: unknown) => isNode(node) && (node.value === MODULE || (node.type === "TemplateLiteral" && ((node.quasis as Node[])[0]!.value as { cooked: string }).cooked === MODULE));
+  const visit = (node: Node) => {
+    const types = node.importKind === "type" || node.exportKind === "type";
+    if (named(node.source) && !types) {
+      if (node.type !== "ImportDeclaration") refuse(node, `${MODULE} is imported by name, and not handed on or asked for as the code runs: ${plain}`);
+      for (const one of node.specifiers as Node[]) {
+        if (one.importKind === "type") continue;
+        if (one.type !== "ImportSpecifier" || nameOf(one.imported) !== nameOf(one.local)) refuse(one, `the words of ${MODULE} are taken by their own names: ${plain}`);
+        if (!inApi && nameOf(one.imported) === "route") refuse(one, "a route is declared at the top of a .ts file directly in api/, and one written anywhere else is served by nobody");
+      }
+    }
+    if ((node.type === "CallExpression" && (node.arguments as Node[]).some(named) && /require|import|resolve/i.test(nameOf(node.callee) + nameOf((node.callee as Node).property))) || (node.type === "TSExternalModuleReference" && named(node.expression)))
+      refuse(node, `${MODULE} is imported by name, and not required: ${plain}`);
+    for (const value of Object.values(node)) for (const one of Array.isArray(value) ? value : [value]) if (isNode(one)) visit(one);
+  };
+  visit(program);
+}
+
 /** The routes one file of api/ declares, or an error that names the line. */
 export function readRoutes(file: string, source: string, parse: ParseSync): TsRoute[] {
   const { program, errors } = parse(file, source);
@@ -59,16 +85,14 @@ export function readRoutes(file: string, source: string, parse: ParseSync): TsRo
     throw new Error(`${file}:${source.slice(0, at.start).split("\n").length}: ${said} [BORGO_E7017]`);
   };
   if (errors.length) refuse(program, `it does not parse: ${errors[0]!.message}`);
+  takenPlainly(program, true, refuse);
 
   const body = program.body as Node[];
   const words = new Set<string>();
   const consts = new Map<string, Node>();
   for (const node of body) {
     if (node.type === "ImportDeclaration" && nameOf(node.source) === MODULE)
-      for (const one of node.specifiers as Node[]) {
-        if (one.type !== "ImportSpecifier" || nameOf(one.imported) !== nameOf(one.local)) refuse(one, `take route, shape and field from ${MODULE} by their own names: import { route, shape, field }`);
-        words.add(nameOf(one.local));
-      }
+      for (const one of node.specifiers as Node[]) words.add(nameOf(one.local));
     const declaration = node.type === "ExportNamedDeclaration" ? (node.declaration as Node | null) : node;
     if (declaration?.type === "VariableDeclaration" && declaration.kind === "const")
       for (const one of declaration.declarations as Node[]) if (nameOf(one.id) && isNode(one.init)) consts.set(nameOf(one.id), one.init);
@@ -156,7 +180,7 @@ export function readRoutes(file: string, source: string, parse: ParseSync): TsRo
       if (!members.has("handler")) refuse(call, "a route has a handler");
       if (options.session !== undefined && options.session !== "required") refuse(members.get("session")!, 'session is "required", or is left out');
       const input = options.input as Shape<unknown> | undefined;
-      if (input !== undefined && !input?.rules) refuse(members.get("input")!, "input is a shape({ ... })");
+      if (input !== undefined && !isShape(input)) refuse(members.get("input")!, "input is a shape({ ... })");
       if (input && matched![1] === "GET") refuse(members.get("input")!, "a GET has no body: an id goes in the path");
       const maxBody = options.maxBody as number | undefined;
       if (maxBody !== undefined && (!input || !Number.isInteger(maxBody) || maxBody < 1 || maxBody > 8 << 20)) refuse(members.get("maxBody")!, "maxBody is the largest input in bytes, a whole number up to 8 MiB");
@@ -203,16 +227,27 @@ const names = (root: string) => (existsSync(join(root, "api")) ? readdirSync(joi
 
 /** Every route api/*.ts declares. Nothing is parsed in an app that names the module nowhere. */
 export async function appRoutes(root = process.cwd()): Promise<TsRoute[]> {
-  const files = names(root).map((name) => ({ file: `api/${name}`, source: readFileSync(join(root, "api", name), "utf8") })).filter(({ source }) => speaksOf(source));
-  const takes = (source: string) => [...source.matchAll(/import\s*\{([^}]*)\}\s*from\s*["']borgo-framework\/server["']/g)].some((one) => /\broute\b/.test(one[1]!));
-  let taking = 0;
-  someSource(root, (text) => {
-    if (takes(text)) taking++;
+  const own = names(root).map((name) => `api/${name}`);
+  // the same files by their own address, where api/ is a link to another folder of the app
+  const linked = own.length ? relative(realpathSync.native(root), realpathSync.native(join(root, "api"))).replaceAll("\\", "/") : "";
+  const ours = new Set([...own, ...names(root).map((name) => `${linked}/${name}`)]);
+  const files = own.map((file) => ({ file, source: readFileSync(join(root, file), "utf8") })).filter(({ source }) => speaksOf(source));
+  const others: typeof files = [];
+  someSource(root, (source, path) => {
+    const file = path.slice(root.length + 1);
+    if (!ours.has(file) && speaksOf(source)) others.push({ file, source });
     return false;
   });
-  if (taking > files.filter(({ source }) => takes(source)).length) throw new Error(`a file outside api/*.ts takes route from ${MODULE}: a route is declared at the top of a .ts file directly in api/, and one written anywhere else is served by nobody [BORGO_E7017]`);
-  if (!files.length) return [];
+  if (!files.length && !others.length) return [];
   const { parseSync } = (await import("oxc-parser")) as unknown as { parseSync: ParseSync };
+  for (const { file, source } of others) {
+    const { program, errors } = parseSync(file, source);
+    // one that does not parse is the bundler's to say
+    if (!errors.length)
+      takenPlainly(program, false, (at, said) => {
+        throw new Error(`${file}:${source.slice(0, at.start).split("\n").length}: ${said} [BORGO_E7017]`);
+      });
+  }
   return files.flatMap(({ file, source }) => readRoutes(file, source, parseSync));
 }
 
@@ -238,8 +273,8 @@ export async function writeRoutes(root = process.cwd()): Promise<void> {
       "// render service runs, and all it runs (packages/borgo/src/route-serve.ts).",
       ...files.map(([file], i) => `import * as file${i} from ${JSON.stringify(`../${file.replace(/\.ts$/, "")}`)};`),
       "",
-      "export const routes: [declared: string, route: unknown][] = [",
-      ...files.flatMap(([, all], i) => all.map((one) => `  [${JSON.stringify(one.declared)}, file${i}.${one.name}],`)),
+      "export const routes: [declared: string, route: unknown, rules?: unknown][] = [",
+      ...files.flatMap(([, all], i) => all.map((one) => `  [${JSON.stringify(one.declared)}, file${i}.${one.name}${one.rules ? `, ${JSON.stringify(one.rules)}` : ""}],`)),
       "];",
       "",
     ].join("\n"),
@@ -248,19 +283,31 @@ export async function writeRoutes(root = process.cwd()): Promise<void> {
 
 // What a browser is sent of api/: for a file of routes a call for each of
 // them, for any other file nothing - the build stops, as it does at the module
-// of route() itself. By the file on disk, so through whatever imports it.
+// of route() itself, routes or none. By the file on disk, so through whatever
+// imports it. And, whatever the way in, what comes out is searched: a bundle
+// that holds a route() as the server runs it is no bundle.
 export function serverRoutes(root = process.cwd()): BunPlugin[] {
   const list = join(root, ".borgo", "ts-routes.json");
   const routes = existsSync(list) ? (JSON.parse(readFileSync(list, "utf8")) as { routes: TsRoute[] }).routes : [];
-  if (!routes.length) return [];
   const api = join(root, "api");
+  // api/ may be a link to a folder of another name, which is the one the bundler says
+  const real = existsSync(api) ? realpathSync.native(api).replace(/[^\w]/g, "\\$&") : "";
+  const filter = new RegExp(`[\\\\/]route\\.ts$${routes.length ? `|[\\\\/]api[\\\\/]|^${real}` : ""}`, "i");
   const refused = (path: string, why: string) => new Error(`${relative(root, path).replaceAll("\\", "/")} ${why} [BORGO_E4159]`);
   return [
     {
       name: "borgo-server-routes",
       setup(build) {
-        build.onLoad({ filter: /[\\/]api[\\/]|[\\/]route\.ts$/i }, (args) => {
+        build.onEnd(async (result) => {
+          const held = await Promise.all(result.outputs.map(async (one) => /\.js$/.test(one.path) && (await one.text()).includes(SERVER_MARK) && basename(one.path)));
+          const files = held.filter(Boolean);
+          if (!files.length) return;
+          (result as { success: boolean }).success = false;
+          (result.logs as unknown[]).push(new Error(`${files.join(", ")} would hold a route of api/ as the server runs it, handler and all: code for the browser reaches ${MODULE} by a way the build cannot follow. Import the route itself, from its file in api/ [BORGO_E4159]`));
+        });
+        build.onLoad({ filter }, (args) => {
           if (sameFile(args.path, SERVER_ONLY)) throw new Error(`code for the browser imports ${MODULE}, where the routes of api/*.ts are declared: import the route itself, from its file in api/ [BORGO_E4159]`);
+          if (!routes.length) return undefined;
           let dir = dirname(args.path);
           if (!sameFile(dir, api)) {
             while (dir !== dirname(dir) && !sameFile(dir, api)) dir = dirname(dir);

@@ -100,7 +100,7 @@ export const ERRORS: Record<string, ErrorEntry> = {
   BORGO_E4156: { where: "build", meaning: "A client component of a server page imports <Island>, which a client component renders directly instead." },
   BORGO_E4157: { where: "build", meaning: "Code for the browser imports borgo-framework/permissions, which asks on the server." },
   BORGO_E4158: { where: "build", meaning: "A question to borgo-framework/permissions is not awaited, or its answer is not read." },
-  BORGO_E4159: { where: "build", meaning: "Code for the browser reaches a file of api/ that is not one of routes, or borgo-framework/server." },
+  BORGO_E4159: { where: "build", meaning: "Code for the browser reaches a file of api/ that is not one of routes, or borgo-framework/server, or holds a route as the server runs it." },
   // 42xx: borgo's page renderer stepping aside for react-dom/server: a line of the log, never a failed page
   BORGO_E4201: { where: "boot", meaning: "The page renderer is off for this process: every page renders with react-dom/server." },
   BORGO_E4202: { where: "render", meaning: "A page was handed back to react-dom/server: it uses something the page renderer does not take." },

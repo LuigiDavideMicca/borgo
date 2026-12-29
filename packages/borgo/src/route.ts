@@ -52,6 +52,12 @@ const FORMAT_MAX: Record<string, number> = { email: 254, url: 2048, date: 10, uu
 const LISTED = { text: "text", number: "float", boolean: "bool" } as const;
 type Listed = { text: string; number: number; boolean: boolean };
 
+// how many rows a list of objects holds unless it is said, and how many
+// objects a whole body may (typeScriptObjects of typescript.go): a row costs
+// each field of its shape, sent or not
+const ROWS = 1_000;
+const OBJECTS = 10_000;
+
 /** The fields a shape is made of. Each has to be sent, and a text not empty, unless it is `optional`. */
 export const field = {
   text: <O extends boolean = false>({ optional, format, ...given }: Presence<O> & Limits & { format?: "email" | "url" | "date" | "uuid" | "slug" } = {}): Field<string, O> => {
@@ -72,9 +78,16 @@ export const field = {
     return made({ kind: "list", of: LISTED[of], ...limits("length", given) });
   },
   object: <T, O extends boolean = false>(of: Shape<T>, { optional }: Presence<O> = {}): Field<T, O> => made({ kind: "object", ...pointer(optional), fields: of.rules }),
-  /** A list of objects of one shape. One that is not sent is an empty one. */
-  objects: <T>(of: Shape<T>, given: Limits = {}): Field<T[]> => made({ kind: "objects", ...limits("length", given), fields: of.rules }),
+  /** A list of objects of one shape, 1,000 at most unless `max` says another. One that is not sent is an empty one. */
+  objects: <T>(of: Shape<T>, { min, max = ROWS }: Limits = {}): Field<T[]> => {
+    if (max > OBJECTS) throw new Error(`max: a whole body holds ${OBJECTS} objects at most, whatever its size`);
+    return made({ kind: "objects", ...limits("length", { min, max }), fields: of.rules });
+  },
 };
+
+const shapes = new WeakSet<object>();
+/** Not for application code: whether shape() made it, and not somebody's hand. */
+export const isShape = (value: unknown): value is Shape<unknown> => typeof value === "object" && value !== null && shapes.has(value);
 
 /** What a route takes: an object of these fields. What else is sent is dropped. */
 export function shape<const F extends Fields>(fields: F): Shape<Shaped<F>> {
@@ -84,7 +97,9 @@ export function shape<const F extends Fields>(fields: F): Shape<Shaped<F>> {
     if (!one?.rule) throw new Error(`${name} is not a field: write it with field.text(), field.number()...`);
     rules[name] = one.rule;
   }
-  return Object.freeze({ rules: Object.freeze(rules) });
+  const whole = Object.freeze({ rules: Object.freeze(rules) });
+  shapes.add(whole);
+  return whole;
 }
 
 /** What JSON carries as it is. A `Date` is a text and a `Map` nothing: say which text, and which list. */
@@ -142,6 +157,8 @@ export type RouteEntry<R> = R extends RouteCall<string, infer In, infer Out> ? {
 
 export type Declared = { pattern: string; options: RouteOptions<string, unknown, "required" | undefined, unknown> };
 const declared = new WeakMap<object, Declared>();
+/** What every bundle for the browser is searched for (ts-routes.ts): a route() that is run is in it with this text, which no minifier can write otherwise. */
+export const SERVER_MARK = "borgo:route:this-runs-on-the-server-alone";
 /** Not for application code: what route() was told. */
 export const declarationOf = (value: unknown): Declared | undefined => (typeof value === "function" ? declared.get(value) : undefined);
 
@@ -166,6 +183,7 @@ export function route<const P extends `${Method} /api/${string}`, Out, In = neve
   const call = () => {
     throw new Error(`${pattern} was called on the server: the import is for the browser's code. What two callers share on the server belongs in lib/, imported by both; a loader that wants the route itself, and its checks, asks api(${JSON.stringify(pattern)})`);
   };
+  Object.defineProperty(call, SERVER_MARK, { value: true });
   declared.set(call, { pattern, options: Object.freeze({ ...options }) as Declared["options"] });
   return call as unknown as RouteCall<P, In, Out>;
 }

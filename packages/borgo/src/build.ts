@@ -3080,7 +3080,8 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
     console.warn(`  ${c.terracotta(g.change)} ${appRelative(page, appRoots()) ?? page}: its tags are in the browser's bundle, since ${by} imports them ${g.dot} take them from a file of their own, or the names are anybody's to read`);
   }
   if (!result.success) {
-    if (shared) takeBack(shared.outputs.map((o) => o.path));
+    // a bundle refused for what is in it (ts-routes.ts) is on the disk already
+    takeBack([...result.outputs, ...(shared?.outputs ?? [])].map((o) => o.path));
     throw new BundleFailed(result.logs);
   }
   // a page or an island took a part of a shared package the config does not name

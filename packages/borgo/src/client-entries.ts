@@ -607,13 +607,12 @@ export async function buildClientEntries(options: ClientBuildOptions, format: (l
   // before the bundler's own verdict: a build that compiled is refused all the
   // same, and its files are never recorded or served
   guard.inspect((result as unknown as BuiltMeta).metafile?.inputs);
-  if (guard.refused.length) {
+  if (guard.refused.length || !result.success) {
     // a file of the last build that worked, written again with the same bytes, stays
     const kept = new Set(options.previous ?? []);
     for (const output of result.outputs) if (!kept.has(fileName(output.path))) rmSync(output.path, { force: true });
-    throw new ClientBundleFailed(guard.refused);
+    throw new ClientBundleFailed(guard.refused.length ? guard.refused : result.logs.map(format));
   }
-  if (!result.success) throw new ClientBundleFailed(result.logs.map(format));
   // an entry took a part of a shared package the config does not name
   if (options.shared?.unnamed.length) {
     const kept = new Set(options.previous ?? []);
