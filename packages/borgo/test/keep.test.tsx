@@ -214,8 +214,8 @@ const atTheTop = Promise.resolve("a module's");
 const UsesModule = keep("promise.module", { revalidate: 60 }, () => <p>{React.use(atTheTop)}</p>);
 const UsesProp = keep("promise.prop", { revalidate: 60 }, ({ of }: { of: Promise<string> }) => <p>{React.use(of)}</p>);
 const Throws = keep("throws", { revalidate: 60 }, async (): Promise<React.ReactNode> => { throw new Error("the row of ada"); });
-const Client = () => <button>client</button>;
-const HoldsClient = keep("holds.client", { revalidate: 60 }, () => <div><Client /></div>);
+const Client = (_: { children?: React.ReactNode }) => <button>client</button>;
+const HoldsClient = keep("holds.client", { revalidate: 60 }, () => <div><Client><b>server</b></Client></div>);
 const HoldsSuspense = keep("holds.suspense", { revalidate: 60 }, () => <React.Suspense fallback="wait"><Later /></React.Suspense>);
 const Later = async () => (await Bun.sleep(2), <p>later</p>);
 const Row = keep("row", { revalidate: 60 }, ({ n }: { n: number }) => <tr><td>{n}</td></tr>);
@@ -493,7 +493,7 @@ describe("a promise made outside", () => {
 describe("what is not kept, and is no mistake", () => {
   test("a client component, a part still waiting, an option of a <select>: drawn in its place, and said once", async () => {
     expect(await visit(<HoldsClient />)).toContain("<div><button>client</button></div>");
-    expect(lines.splice(0)).toEqual([expect.stringContaining("it holds a client component")]);
+    expect(lines.splice(0)).toEqual([expect.stringContaining("the client component Client is given server children")]);
     expect(await visit(<HoldsSuspense />)).toContain("later");
     expect(lines.splice(0)).toEqual([expect.stringContaining("the renderer does not take")]);
     expect(await visit(<select defaultValue="b"><Options /></select>)).toContain('<option value="b" selected="">');

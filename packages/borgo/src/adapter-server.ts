@@ -5,7 +5,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { createElement as CreateElement, use as Use, useContext as UseContext, useId as UseId } from "react";
-import { markerOf, refuseNotData, type DrawnIsland, type IslandWatch } from "./adapter-islands";
+import { markerOf, refuseNotData, type DrawnIsland, type HeldIsland, type IslandWatch } from "./adapter-islands";
 import { csrfRuntime } from "./internal";
 
 export const ADAPTERS_INDEX = "adapter-islands.json";
@@ -152,7 +152,7 @@ export function adapterServerElement(
     const name = marker["data-borgo-island"]!;
     const watch = useContext(csrfRuntime()!.island) as IslandWatch | null;
     refuseNotData(name, props);
-    let drawn: { html: string; head?: string } = { html: "" };
+    let drawn: { html: string; head?: string; failed?: true } = { html: "" };
     if (marker["data-borgo-client"] !== "only") {
       let asked = waiting.get(given);
       if (!asked) {
@@ -160,16 +160,24 @@ export function adapterServerElement(
           // what the browser will read, and nothing the page still holds
           const made = renders[name]!(JSON.parse(marker["data-borgo-props"]!), { id, warn: warned(name) });
           if (typeof (made as Promise<unknown>).then !== "function") drawn = made as typeof drawn;
-          else waiting.set(given, (asked = (made as Promise<typeof drawn>).catch((error) => (options.failed(name, error), { html: "" }))));
+          else waiting.set(given, (asked = (made as Promise<typeof drawn>).catch((error) => (options.failed(name, error), { html: "", failed: true as const }))));
         } catch (error) {
           options.failed(name, error);
+          drawn.failed = true;
         }
       }
       if (asked) drawn = use(asked);
     }
+    const put: HeldIsland["put"] = (watch, text) => placed(watch, marker, name, text(id), { html: text(drawn.html), head: text(drawn.head ?? "") });
+    if (watch?.held) return watch.held({ put, chars: drawn.html.length + (drawn.head?.length ?? 0) + marker["data-borgo-props"]!.length, failed: drawn.failed === true }) as never;
+    return put(watch, (said) => said) as never;
+  }
+
+  // the island in its document, which is told what it brings
+  function placed(watch: IslandWatch | null, marker: Record<string, string>, name: string, id: string, drawn: { html: string; head: string }) {
     const files = index.islands[name]!;
     watch?.adapter?.row(id, name, marker["data-borgo-client"]!, marker["data-borgo-props"]!);
-    const early = watch?.adapter?.drawn({ css: files.css, js: marker["data-borgo-client"] === "load" || marker["data-borgo-client"] === "only" ? files.js : [], head: drawn.head ?? "" }) ?? true;
+    const early = watch?.adapter?.drawn({ css: files.css, js: marker["data-borgo-client"] === "load" || marker["data-borgo-client"] === "only" ? files.js : [], head: drawn.head }) ?? true;
     // the head has left: the sheet comes in front of what it styles, and holds back the script that shows this part
     const html =
       early || !files.css.length

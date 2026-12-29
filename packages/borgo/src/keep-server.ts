@@ -5,12 +5,13 @@
 // its place, as any component. What was kept is in keep-store.ts, and is used
 // only for a request whose front's purges were all applied.
 import { AsyncLocalStorage } from "node:async_hooks";
-import { csrfRuntime, withI18n, withSite, withTheme } from "./internal";
+import { csrfRuntime, withI18n, withIslandWatch, withSite, withTheme } from "./internal";
+import type { IslandWatch } from "./adapter-islands";
 import { LANGUAGE_HEADER } from "./i18n";
 import { pageLanguage, pagePayload, serverTranslator, type I18nRuntime } from "./i18n-server";
 import { areTags, type Kept, type KeepSlot } from "./keep";
-import { decodeProps, encodeProps, keepKey, KeepRefusal } from "./keep-key";
-import { KeepStore, purgedBy, PurgeCount, type Copy, type Purge } from "./keep-store";
+import { carryProps, decodeProps, encodeProps, keepKey, KeepRefusal } from "./keep-key";
+import { KEEP_COPY_BYTES, KeepStore, purgedBy, PurgeCount, type Copy, type Hole, type Purge } from "./keep-store";
 import { FILL_HEADER, READ_HEADER } from "./route-serve";
 import { answers as fetched, drawing, fillAmbient, fillHere, ignoreStore, inFill, nothingIn, outOfFill, type Watching } from "./keep-watch";
 import { createTranslator } from "./messages";
@@ -50,6 +51,7 @@ type Node = import("react").ReactNode;
 type Around = { ctx: { context: object; parent: Around["ctx"] } | null; fmt: { mode: number; scope: number }; plain: boolean; wire?: boolean };
 type Engine = {
   RawHtml: unknown;
+  Placed: unknown;
   Unsupported: new () => Error & { reason: string };
   renderToHtml(element: unknown, options: object): string | Promise<{ shell: string; rest: AsyncIterable<string> }>;
   around(): Around | null;
@@ -217,6 +219,17 @@ export function keepServer(slot: KeepSlot, wiring: KeepWiring): KeepServer {
     refusal: KeepRefusal | null = null;
     // a part of it failed under a Suspense, which drew its fallback
     failed = false;
+    // what it holds and this version does not keep: said first, so that no Suspense around it hides it
+    unkeepable: string | null = null;
+    // what is drawn anew on each page, in the order it was met: `hole` says what stands for it in the html
+    holes: Hole[] = [];
+    islands = 0;
+    readonly token = `k${crypto.randomUUID().replaceAll("-", "")}`;
+    hole = (one: Hole): string => `<!--${this.token}h${this.holes.push(one) - 1}-->`;
+    notKept(why: string): NotKept {
+      this.unkeepable ??= why;
+      return new NotKept(why);
+    }
     gone: string | null = null;
     // its drawing ended, or was given up on: whatever of it still runs, or was
     // kept by somebody, is nobody's. Not when its visitor leaves: the drawing
@@ -293,7 +306,7 @@ export function keepServer(slot: KeepSlot, wiring: KeepWiring): KeepServer {
     // a React context read with no provider inside the component
     bare = (context: object): void => {
       const borgo = csrfRuntime();
-      if (context === borgo?.island) throw new NotKept("it holds an <Island>");
+
       if (context === borgo?.context || context === borgo?.read) {
         throw this.refuse("csrf", "draws a form token (<CsrfField />), and a token is one visitor's", "draw the form outside of it");
       }
@@ -431,6 +444,19 @@ export function keepServer(slot: KeepSlot, wiring: KeepWiring): KeepServer {
       if (kept.per.has("theme") && facts.look) node = withTheme(node, facts.look.theme, facts.look.axes) as Node;
       return withPermissions(withSite(node, facts.site), this.mine);
     }
+
+    // What it is told of its islands, which is the document's to know: how many
+    // there are of React, whose html is whole but for its ids, and each one of
+    // another framework, which its document gives a key and a stylesheet
+    watched(element: unknown): unknown {
+      const watch: IslandWatch = () => void this.islands++;
+      watch.adapter = { key: null, mine: () => void this.islands--, drawn: () => true, row: () => {} };
+      watch.held = (island) => {
+        if (island.failed) throw this.notKept("the server half of an <Island> in it failed");
+        return h(Island, { island });
+      };
+      return withIslandWatch(element as Node, watch);
+    }
   }
 
   const undeclared = (what: string, per: "visitor" | "language" | "theme") =>
@@ -517,12 +543,52 @@ export function keepServer(slot: KeepSlot, wiring: KeepWiring): KeepServer {
     return outOfFill;
   };
 
-  // The output, as the pieces between the places of its ids; or why there is
-  // none. What it throws is the component's own error
-  const filled = async (engine: Engine, fill: Fill, props: object, around: Around): Promise<string[] | NotKept> => {
+  // where an island of another framework stands in a fill
+  const Island = (_: { island: Extract<Hole, { island: unknown }>["island"] }) => null;
+  // on a page: its count of the React islands in a copy, and an island of another framework put in it
+  const Told = ({ islands }: { islands: number }) => {
+    const watch = React.useContext(csrfRuntime()!.island) as IslandWatch | null;
+    for (let i = 0; i < islands; i++) watch?.();
+    return null;
+  };
+  const Put = ({ island, token, id }: { island: Extract<Hole, { island: unknown }>["island"]; token: string; id: string }) => {
+    const watch = React.useContext(csrfRuntime()!.island) as IslandWatch | null;
+    watch?.();
+    watch?.adapter?.mine();
+    return island.put(watch, (said) => said.replaceAll(token, id)) as Node;
+  };
+
+  // What of a fill is drawn again on every page it stands in, for the page is
+  // who hydrates it: a client component, with the props the fill gave it, and
+  // an island of another framework. Only what is known to come out the same as
+  // if it were drawn there; anything else, and the component is drawn in place
+  const drawnAnew = (fill: Fill, client: Asking["client"]) => (type: unknown, props: Record<string, unknown>, fmt: object, waits: boolean, plain: boolean): string | null => {
+    if (type === OnlyIfDrawn) throw fill.notKept("it holds an <OnlyIfDrawn>");
+    if (type === Island) return plain ? fill.hole({ island: (props as Parameters<typeof Island>[0]).island, fmt }) : raise(fill.notKept("it holds an <Island> inside a <select>"));
+    if (type === null || (typeof type !== "function" && typeof type !== "object") || !client?.(type)) return null;
+    const { displayName, name } = type as { displayName?: unknown; name?: unknown };
+    const called = `the client component ${[displayName, name].find((one) => typeof one === "string" && one) ?? "it holds"}`;
+    if (waits) throw fill.notKept(`${called} stands inside a <Suspense> of it`);
+    if (!plain) throw fill.notKept(`${called} stands inside a <select> or the head`);
+    if (Object.values(props).some((value) => holdsElement(value))) throw fill.notKept(`${called} is given server children`);
+    try {
+      return fill.hole({ type, props: carryProps(props, KEEP_COPY_BYTES), fmt });
+    } catch (error) {
+      if (error instanceof KeepRefusal) throw fill.notKept(`${called} is given what a copy cannot hold: ${error.message}`);
+      throw error;
+    }
+  };
+  const raise = (error: Error): never => {
+    throw error;
+  };
+  const holdsElement = (value: unknown, deep = 0): boolean =>
+    typeof value === "object" && value !== null && deep < 4 && ((value as { $$typeof?: unknown }).$$typeof !== undefined || (Array.isArray(value) && value.some((one) => holdsElement(one, deep + 1))));
+
+  // The output, as the pieces between its holes and the places of its ids; or
+  // why there is none. What it throws is the component's own error
+  const filled = async (engine: Engine, fill: Fill, props: object, around: Around): Promise<Pick<Copy, "html" | "holes" | "islands" | "token"> | NotKept> => {
     // in every id the component makes, and in nothing else: nobody can know it
-    const token = `k${crypto.randomUUID().replaceAll("-", "")}`;
-    const client = fill.at.client;
+    const { token } = fill;
     const options = {
       noClient: true,
       owner: fill,
@@ -533,22 +599,18 @@ export function keepServer(slot: KeepSlot, wiring: KeepWiring): KeepServer {
       layers: {
         ...wiring.layers(),
         plain: true,
-        bound: (type: unknown) => {
-          if (type === OnlyIfDrawn) throw new NotKept("it holds an <OnlyIfDrawn>");
-          if (type !== null && (typeof type === "function" || typeof type === "object") && client?.(type)) throw new NotKept("it holds a client component");
-          return null;
-        },
+        hole: drawnAnew(fill, fill.at.client),
       },
     };
     let html = "";
     try {
       // from a microtask, where no walk of the renderer has its contexts open
       drawn.add(fill);
-      html = await Promise.resolve().then(() => inFill(fill, () => collected(engine, engine.renderToHtml(fill.element(props), options))));
+      html = await Promise.resolve().then(() => inFill(fill, () => collected(engine, engine.renderToHtml(fill.watched(fill.element(props)), options))));
     } catch (error) {
       if (fill.refusal) throw fill.refusal;
       if (fill.gone) throw new Gone(fill.gone, !fill.renders);
-      if (error instanceof NotKept) return error;
+      if (fill.unkeepable) return new NotKept(fill.unkeepable);
       if (error instanceof engine.Unsupported) return new NotKept(`the renderer does not take ${error.reason} in it`);
       throw error;
     } finally {
@@ -556,8 +618,16 @@ export function keepServer(slot: KeepSlot, wiring: KeepWiring): KeepServer {
     }
     if (fill.refusal) throw fill.refusal;
     if (fill.gone) throw new Gone(fill.gone, !fill.renders);
+    if (fill.unkeepable) return new NotKept(fill.unkeepable);
     if (fill.failed) return new NotKept("a part of it failed, and its fallback was drawn");
-    return html.split(token);
+    // (a hole is in the html where it was drawn, and the ones of a part that was drawn twice, or thrown away, are not)
+    const pieces = html.split(new RegExp(`<!--${token}h(\\d+)-->`));
+    return {
+      html: pieces.filter((_, i) => i % 2 === 0).map((one) => one.split(token)),
+      holes: pieces.filter((_, i) => i % 2 === 1).map((n) => fill.holes[Number(n)]!),
+      islands: fill.islands,
+      token,
+    };
   };
 
   // borgo dev draws with react-dom, and keeps nothing: the component is drawn
@@ -643,7 +713,18 @@ export function keepServer(slot: KeepSlot, wiring: KeepWiring): KeepServer {
       at.until = Math.min(at.until ?? Infinity, copy.until);
       for (const tag of copy.tags) (at.tags ??= new Set()).add(tag);
     }
-    return h(engine.RawHtml, { html: copy.html.join(id) });
+    const [first] = copy.html;
+    if (copy.html.length === 1 && copy.islands === 0) return h(engine.RawHtml, { html: first!.join(id) });
+    return h(
+      React.Fragment,
+      null,
+      ...(copy.islands ? [h(Told, { islands: copy.islands })] : []),
+      h(engine.RawHtml, { html: first!.join(id) }),
+      ...copy.holes.flatMap((hole, i) => [
+        h(engine.Placed, { fmt: hole.fmt, node: "island" in hole ? h(Put, { island: hole.island, token: copy.token, id }) : h(hole.type, JSON.parse(hole.props)) }),
+        h(engine.RawHtml, { html: copy.html[i + 1]!.join(id) }),
+      ]),
+    );
   };
 
   // a copy that is there and good, without waiting for anything. Null for
@@ -672,9 +753,9 @@ export function keepServer(slot: KeepSlot, wiring: KeepWiring): KeepServer {
       timer = setTimeout(() => reject(new Error(`${where(kept)} was not drawn within ${most / 1000} seconds`)), most);
     });
     try {
-      const html = await Promise.race([filled(engine, fill, props, around), late]);
-      if (html instanceof NotKept) return html;
-      return { html, tenant: facts.tenant?.[0] ?? "", name: kept.name, tags: [...fill.tags], until: began + fill.seconds * 1000, contexts: fill.contexts, stores: fill.stores };
+      const out = await Promise.race([filled(engine, fill, props, around), late]);
+      if (out instanceof NotKept) return out;
+      return { ...out, tenant: facts.tenant?.[0] ?? "", name: kept.name, tags: [...fill.tags], until: began + fill.seconds * 1000, contexts: fill.contexts, stores: fill.stores };
     } finally {
       clearTimeout(timer);
       fill.over = true;

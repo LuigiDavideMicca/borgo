@@ -21,7 +21,7 @@ let dir = "";
 const servers: ChildProcess[] = [];
 
 const run = (args: string[], cwd: string, env: Record<string, string> = {}) => {
-  const done = spawnSync(args[0]!, args.slice(1), { cwd, encoding: "utf8", env: { ...process.env, BORGO_HOST: "127.0.0.1", ...env } });
+  const done = spawnSync(args[0]!, args.slice(1), { cwd, encoding: "utf8", windowsHide: true, env: { ...process.env, BORGO_HOST: "127.0.0.1", ...env } });
   if (done.status !== 0) throw new Error(`${args.join(" ")} failed:\n${done.stdout}\n${done.stderr}`);
 };
 const get = async (url: string) => {
@@ -39,6 +39,7 @@ const start = async (base: string, at: number, env: Record<string, string>) => {
   const server = spawn("bun", [cli, "start"], {
     cwd: dir,
     stdio: ["ignore", log, log],
+    windowsHide: true,
     env: {
       ...process.env,
       NODE_ENV: "production",
@@ -84,7 +85,7 @@ test.beforeAll(async () => {
 
 test.afterAll(() => {
   for (const server of servers) {
-    if (process.platform === "win32") spawnSync("taskkill", ["/pid", String(server.pid), "/T", "/F"]);
+    if (process.platform === "win32") spawnSync("taskkill", ["/pid", String(server.pid), "/T", "/F"], { windowsHide: true });
     else server.kill("SIGKILL");
   }
   if (dir) {
@@ -93,7 +94,7 @@ test.afterAll(() => {
         rmSync(dir, { recursive: true, force: true });
         break;
       } catch {
-        spawnSync(process.platform === "win32" ? "timeout" : "sleep", process.platform === "win32" ? ["/t", "1"] : ["0.3"]);
+        spawnSync(process.platform === "win32" ? "timeout" : "sleep", process.platform === "win32" ? ["/t", "1"] : ["0.3"], { windowsHide: true });
       }
     }
   }
@@ -216,4 +217,40 @@ test("the javascript of a server page is its islands' entry and nothing of the p
   for (const file of readdirSync(assets).filter((f) => f.endsWith(".js"))) {
     expect(readFileSync(join(assets, file), "utf8")).not.toContain("asked ");
   }
+});
+
+test("a kept component's islands and client components are the page's: hydrated, with ids of their own", async ({ page }) => {
+  const once = async () => {
+    const { html } = await get(engine + "/kept");
+    return [...html.matchAll(/data-testid="times-(\w+)">(\d+)</g)].map((m) => `${m[1]} ${m[2]}`);
+  };
+  await once();
+  const first = await once();
+  expect(first).toHaveLength(3);
+  expect(first[0]).toBe(first[2]);
+  expect(await once()).toEqual(first);
+  const settled = async (base: string) => settle((await get(`${base}/kept`)).html).replace(/ (id|for|aria-labelledby)="[^"]*"/g, "").replace(/(times-\w+">)\d+/g, "$1N");
+  expect((await settled(engine)).match(/<section[^]*<\/section>/)![0].replace(/<!--.*?-->/g, "")).toBe((await settled(classic)).match(/<section[^]*<\/section>/)![0].replace(/<!--.*?-->/g, ""));
+
+  const seen = messages(page);
+  await page.goto(engine + "/kept");
+  const [one, two, again] = [0, 1, 2].map((n) => page.locator("section").nth(n));
+  await one!.getByTestId("vote-one").locator("button").click();
+  await one!.getByTestId("vote-one").locator("button").click();
+  await expect(one!.getByTestId("vote-one").locator("button")).toHaveText("5");
+  await expect(again!.getByTestId("vote-one").locator("button")).toHaveText("3");
+  await two!.getByTestId("vote-two-again").locator("button").click();
+  await expect(two!.getByTestId("vote-two-again").locator("button")).toHaveText("1");
+  await page.getByTestId("vote-page").locator("button").click();
+  await expect(page.getByTestId("vote-page").locator("button")).toHaveText("1");
+  await again!.locator('[data-borgo-island="IdField"] input').fill("typed");
+  await expect(again!.getByTestId("echo")).toHaveText("typed");
+  await expect(one!.getByTestId("echo")).toHaveText("");
+  await again!.locator('[data-borgo-island="Counter"] button').click();
+  await expect(again!.getByTestId("count")).toHaveText("6");
+  // every id is of one element, and every label is of its own
+  const ids = await page.evaluate(() => [...document.querySelectorAll("main [id]")].map((el) => el.id));
+  expect(new Set(ids).size).toBe(ids.length);
+  expect(await page.evaluate(() => [...document.querySelectorAll("main label")].every((el) => el.parentElement!.contains((el as HTMLLabelElement).control)))).toBe(true);
+  expect(seen).toEqual([]);
 });

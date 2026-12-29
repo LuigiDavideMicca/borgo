@@ -653,7 +653,7 @@ test.each(["tenants", "sites"])("whoever asks, in whatever order and at once, is
 });
 
 describe("the limits", () => {
-  const copy = (name: string, tenant = "", size = 100): Copy => ({ html: ["x".repeat(size)], tenant, name, tags: [], until: Infinity, contexts: new Set(), stores: new Set() });
+  const copy = (name: string, tenant = "", size = 100): Copy => ({ html: [["x".repeat(size)]], holes: [], islands: 0, token: "", tenant, name, tags: [], until: Infinity, contexts: new Set(), stores: new Set() });
   test("a flood of one component's props empties nobody else's", async () => {
     const visit = open({ bytes: 40_000 });
     await visit(<Other />);
@@ -693,7 +693,7 @@ describe("the limits", () => {
     // letters outside latin weigh twice
     tight.set("w", copy("a", "", 1));
     const thin = tight.bytes;
-    tight.set("w", { ...copy("a"), html: ["\u4e00"] });
+    tight.set("w", { ...copy("a"), html: [["\u4e00"]] });
     expect(tight.bytes).toBe(2 * (thin - 576) + 576);
   });
   test("the longest unread goes first", () => {

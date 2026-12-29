@@ -11,9 +11,14 @@ export type DrawnIsland = { css: string[]; js: string[]; head: string };
 // What the document hands to its islands, beside the count of them: the key
 // of its markers, whether <head> can still take what one brings, and the row
 // of its table each one is
+// `held`: a drawing that is kept and stands in other documents (keep-server.ts)
+// is not one of these: it is handed the island, to put in each of them
 export type IslandWatch = (() => void) & {
   adapter?: { key: string | null; mine: () => void; drawn: (island: DrawnIsland) => boolean; row: (id: string, name: string, client: string, props: string) => void };
+  held?: (island: HeldIsland) => unknown;
 };
+// the island in a document that has `watch`; `text`: what each text of it is there
+export type HeldIsland = { put: (watch: IslandWatch | null, text: (said: string) => string) => unknown; chars: number; failed: boolean };
 
 // What a page that does not hydrate says of its islands, in the last script
 // of its body and nowhere else: by the id of each, its name, when it is taken

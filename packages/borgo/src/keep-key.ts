@@ -34,11 +34,23 @@ const said = (value: unknown): string => {
  * undefined is as if it were not there.
  */
 export function encodeProps(props: unknown): string {
+  return written(props, MAX_KEY_PROPS, true);
+}
+
+/**
+ * The same values as text for a client component inside a kept one, which is
+ * given them again on each page: no key, so in the order they were written.
+ */
+export function carryProps(props: unknown, most: number): string {
+  return written(props, most, false);
+}
+
+function written(props: unknown, most: number, key: boolean): string {
   // counted as it is written: a page must not build a megabyte to be told no
-  let left = MAX_KEY_PROPS;
+  let left = most;
   const put = (text: string): string => {
     left -= Buffer.byteLength(text);
-    if (left < 0) throw new KeepRefusal("props", `its props are over ${MAX_KEY_PROPS} bytes, and they are its key`, "pass an id, and read the rest inside");
+    if (left < 0) throw new KeepRefusal("props", `its props are over ${most} bytes${key ? ", and they are its key" : ""}`, "pass an id, and read the rest inside");
     return text;
   };
   const refuse = (path: string, value: unknown): never => {
@@ -79,7 +91,7 @@ export function encodeProps(props: unknown): string {
     if (names.some((name) => typeof name !== "string")) return refuse(path, value);
     let out = put("{");
     let first = true;
-    for (const name of (names as string[]).sort()) {
+    for (const name of key ? (names as string[]).sort() : (names as string[])) {
       const at = /^[A-Za-z_$][\w$]*$/.test(name) ? `${path}.${name}` : `${path}[${JSON.stringify(name).slice(0, 60)}]`;
       // what React puts on the props of an element with a key, in development, to warn who reads it
       if (depth === 0 && (Object.getOwnPropertyDescriptor(value, name)?.get as { isReactWarning?: boolean } | undefined)?.isReactWarning) continue;

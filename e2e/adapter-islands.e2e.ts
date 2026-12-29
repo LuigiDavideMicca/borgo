@@ -1,5 +1,5 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { copyFileSync, cpSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync } from "node:fs";
+import { copyFileSync, cpSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer as createHttpServer } from "node:http";
 import { createServer, type AddressInfo } from "node:net";
 import { join } from "node:path";
@@ -56,8 +56,9 @@ function app(name: string): string {
 }
 
 type Served = { base: string; dir: string; log: () => string };
-async function serve(name: string, env: Record<string, string>): Promise<Served> {
+async function serve(name: string, env: Record<string, string>, files: Record<string, string> = {}): Promise<Served> {
   const dir = app(name);
+  for (const [file, text] of Object.entries(files)) writeFileSync(join(dir, file), text);
   run(["bun", cli, "build"], dir, env);
   // production has no compiler and no framework: what the server renders with is in the build
   rmSync(join(dir, "node_modules"), { recursive: true, force: true });
@@ -211,7 +212,49 @@ test.describe.configure({ mode: "serial" });
 test.beforeAll(async () => {
   test.setTimeout(600_000);
   react = await serve("react", {});
-  engine = await serve("engine", { BORGO_ENGINE: "2" });
+  engine = await serve("engine", { BORGO_ENGINE: "2" }, KEPT);
+});
+
+// a kept component with one of each in it, twice on a page (borgo-framework/keep is for BORGO_ENGINE=2)
+const KEPT = {
+  "lib/kept.tsx": `import { Island } from "borgo-framework";
+import { keep } from "borgo-framework/keep";
+let times = 0;
+export const Three = keep("three", { revalidate: 3600 }, () => {
+  const label = { text: "static", tags: ["</script><b>"] };
+  return <div data-times={++times}><Island name="Svelte" props={{ label, start: 1 }} /><Island name="Vue" props={{ label, start: 2 }} /><Island name="Solid" props={{ label, start: 3 }} /><Island name="Away" client="only" /></div>;
+});
+`,
+  "pages/kept.tsx": `import { Three } from "../lib/kept";
+export const hydrate = false;
+export default () => <main><h1>kept</h1><Three /><Three /></main>;
+`,
+};
+test("in a kept component: the copy is one, and each page's are its own", async ({ page, request }) => {
+  const get = async () => (await request.get(`${engine.base}/kept`)).text();
+  // the renderer is loaded by the first server page
+  await expect(async () => expect(await get()).toContain("data-borgo-key")).toPass();
+  const times = async () => [...(await get()).matchAll(/data-times="(\d+)"/g)].map((m) => m[1]);
+  await times();
+  const [one, two] = await times();
+  expect(one).toBe(two);
+  expect(await times()).toEqual([one, one]);
+  const html = await get();
+  expect(html.slice(0, html.indexOf("</head>")).match(/<link rel="stylesheet" href="\/assets\/island-/g)).toHaveLength(3);
+  expect(html).not.toContain("<b>");
+  const errors = watchErrors(page);
+  await markServerButtons(page);
+  await page.goto(`${engine.base}/kept`);
+  for (const nth of [1, 0]) {
+    for (const [name, from] of [["Svelte", 1], ["Vue", 2], ["Solid", 3]] as const) {
+      await clicks(page, name, from, nth);
+      expect(await fromServer(page, name, nth), `${name} ${nth}`).toBe(true);
+    }
+    await expect(island(page, "Away", nth).locator(".away")).toHaveText(/^wide \d+$/);
+  }
+  const ids = await page.evaluate(() => [...document.querySelectorAll("main [id], main [data-borgo-iid]")].map((el) => el.id || el.getAttribute("data-borgo-iid")));
+  expect(new Set(ids).size).toBe(ids.length);
+  expect(errors).toEqual([]);
 });
 
 for (const [renderer, served] of [["react-dom/server", () => react], ["borgo's renderer", () => engine]] as const) {
