@@ -7,8 +7,8 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/LuigiDavideMicca/borgo"
-	"github.com/LuigiDavideMicca/borgo/cmd/borgogen/testdata/routefacts/paging"
+	"github.com/LuigiDavideMicca/borgo/v2"
+	"github.com/LuigiDavideMicca/borgo/v2/cmd/borgogen/testdata/routefacts/paging"
 )
 
 type Me struct {

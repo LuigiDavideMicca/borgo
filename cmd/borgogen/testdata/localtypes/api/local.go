@@ -3,7 +3,7 @@ package api
 import (
 	"net/http"
 
-	"github.com/LuigiDavideMicca/borgo"
+	"github.com/LuigiDavideMicca/borgo/v2"
 )
 
 // Declaring a one-off response struct inside the handler that answers with it

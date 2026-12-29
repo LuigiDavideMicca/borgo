@@ -12,7 +12,7 @@ package api
 import (
 	"context"
 
-	"github.com/LuigiDavideMicca/borgo"
+	"github.com/LuigiDavideMicca/borgo/v2"
 )
 
 // what can be done, each declared once

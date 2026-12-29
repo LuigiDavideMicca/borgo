@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/LuigiDavideMicca/borgo/jobs"
+	"github.com/LuigiDavideMicca/borgo/v2/jobs"
 )
 
 // The queue, on both backends: what was jobs/pgtest, with every test run on

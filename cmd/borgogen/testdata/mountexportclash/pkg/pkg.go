@@ -3,7 +3,7 @@ package pkg
 import (
 	"context"
 
-	"github.com/LuigiDavideMicca/borgo"
+	"github.com/LuigiDavideMicca/borgo/v2"
 )
 
 //borgo:package pkg

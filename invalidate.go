@@ -9,8 +9,8 @@ import (
 	"strings"
 	"sync/atomic"
 
-	"github.com/LuigiDavideMicca/borgo/internal/tagwatch"
-	"github.com/LuigiDavideMicca/borgo/internal/tenant"
+	"github.com/LuigiDavideMicca/borgo/v2/internal/tagwatch"
+	"github.com/LuigiDavideMicca/borgo/v2/internal/tenant"
 )
 
 // What a mutation tells the browser that sent it (docs/design/mutations.md).

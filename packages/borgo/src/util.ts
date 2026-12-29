@@ -2355,7 +2355,7 @@ export async function runBorgogen({ fresh = false, signal }: { fresh?: boolean; 
     // own handler (observed)
     const toolMissing = /no required module provides package|unknown tool|is not a tool/i.test(stderr);
     console.error(
-      `  ${c.red(g.err)} borgogen failed - api types are stale${toolMissing ? ` ${c.dim("(is `tool github.com/LuigiDavideMicca/borgo/cmd/borgogen` in go.mod?)")}` : ""}`,
+      `  ${c.red(g.err)} borgogen failed - api types are stale${toolMissing ? ` ${c.dim("(is `tool github.com/LuigiDavideMicca/borgo/v2/cmd/borgogen` in go.mod?)")}` : ""}`,
     );
     return false;
   }

@@ -1,9 +1,9 @@
 package main
 
 import (
-	"github.com/LuigiDavideMicca/borgo"
-	_ "github.com/LuigiDavideMicca/borgo/cmd/borgogen/testdata/mountcomputed/api"
-	"github.com/LuigiDavideMicca/borgo/cmd/borgogen/testdata/mountcomputed/pkg"
+	"github.com/LuigiDavideMicca/borgo/v2"
+	_ "github.com/LuigiDavideMicca/borgo/v2/cmd/borgogen/testdata/mountcomputed/api"
+	"github.com/LuigiDavideMicca/borgo/v2/cmd/borgogen/testdata/mountcomputed/pkg"
 )
 
 func place() string { return "/api/pkg" }

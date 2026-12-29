@@ -8,7 +8,7 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/LuigiDavideMicca/borgo/migrate"
+	"github.com/LuigiDavideMicca/borgo/v2/migrate"
 )
 
 // The proof that postgres's refusal does not lean on the reader. This file

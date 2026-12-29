@@ -1,4 +1,4 @@
-module github.com/LuigiDavideMicca/borgo/ldap
+module github.com/LuigiDavideMicca/borgo/ldap/v2
 
 go 1.27.5
 

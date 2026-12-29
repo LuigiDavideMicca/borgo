@@ -14,9 +14,9 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/LuigiDavideMicca/borgo/cron"
-	"github.com/LuigiDavideMicca/borgo/jobs"
-	"github.com/LuigiDavideMicca/borgo/migrate"
+	"github.com/LuigiDavideMicca/borgo/v2/cron"
+	"github.com/LuigiDavideMicca/borgo/v2/jobs"
+	"github.com/LuigiDavideMicca/borgo/v2/migrate"
 )
 
 // Packages: Go modules that add to an app. Provisional in 2.0: the names

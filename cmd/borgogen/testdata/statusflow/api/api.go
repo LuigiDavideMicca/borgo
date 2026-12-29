@@ -6,8 +6,8 @@ import (
 	"io"
 	"net/http"
 
-	"github.com/LuigiDavideMicca/borgo"
-	"github.com/LuigiDavideMicca/borgo/oidc"
+	"github.com/LuigiDavideMicca/borgo/v2"
+	"github.com/LuigiDavideMicca/borgo/v2/oidc"
 )
 
 type Me struct {

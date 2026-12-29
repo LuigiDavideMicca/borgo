@@ -5,7 +5,7 @@ import (
 	"log"
 	"net/http"
 
-	"github.com/LuigiDavideMicca/borgo"
+	"github.com/LuigiDavideMicca/borgo/v2"
 	"gorm.io/gorm"
 
 	"tasks/db"

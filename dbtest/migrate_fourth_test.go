@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/LuigiDavideMicca/borgo/migrate"
+	"github.com/LuigiDavideMicca/borgo/v2/migrate"
 )
 
 // The fourth review's set-up (note 45) for its sqlite texts: something to

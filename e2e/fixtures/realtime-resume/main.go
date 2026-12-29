@@ -6,7 +6,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/LuigiDavideMicca/borgo"
+	"github.com/LuigiDavideMicca/borgo/v2"
 )
 
 // the session: the account it belongs to, which ReaderKey reads

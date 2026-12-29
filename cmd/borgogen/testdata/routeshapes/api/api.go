@@ -10,7 +10,7 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/LuigiDavideMicca/borgo"
+	"github.com/LuigiDavideMicca/borgo/v2"
 )
 
 type Me struct {

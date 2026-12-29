@@ -3,7 +3,7 @@ package lib
 import (
 	"net/http"
 
-	b "github.com/LuigiDavideMicca/borgo"
+	b "github.com/LuigiDavideMicca/borgo/v2"
 )
 
 // another package of the app, under another name for the import

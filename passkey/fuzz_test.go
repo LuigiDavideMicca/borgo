@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	pt "github.com/LuigiDavideMicca/borgo/passkey/passkeytest"
+	pt "github.com/LuigiDavideMicca/borgo/v2/passkey/passkeytest"
 )
 
 // whatever the bytes, the reader returns: a value and the rest of the

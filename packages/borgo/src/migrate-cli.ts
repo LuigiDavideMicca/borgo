@@ -1,7 +1,7 @@
 // `borgo migrate status|up|check|backup`: the app's own binary asked about its database.
 // The migrations and the driver are compiled into it, so borgo builds it and
 // runs it with `migrate ...` and its main hands the arguments to
-// migrate.Command (github.com/LuigiDavideMicca/borgo/migrate). Nothing here
+// migrate.Command (github.com/LuigiDavideMicca/borgo/v2/migrate). Nothing here
 // reads the database or the files: a deployment with no Go toolchain runs
 // its binary the same way, `./app migrate up`.
 //

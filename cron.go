@@ -8,7 +8,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/LuigiDavideMicca/borgo/cron"
+	"github.com/LuigiDavideMicca/borgo/v2/cron"
 )
 
 // the jobs borgo.Cron registered, started by every Serve and ServeContext

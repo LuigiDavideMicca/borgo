@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/LuigiDavideMicca/borgo"
-	"github.com/LuigiDavideMicca/borgo/borgotest"
+	"github.com/LuigiDavideMicca/borgo/v2"
+	"github.com/LuigiDavideMicca/borgo/v2/borgotest"
 )
 
 type me struct {

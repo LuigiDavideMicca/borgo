@@ -43,8 +43,12 @@ import (
 )
 
 const (
-	borgoPath = "github.com/LuigiDavideMicca/borgo"
-	genGoFile = "api/borgo.gen.go"
+	// the repository, and the suffix its major version puts at the end of a
+	// module's path: 1.x had none
+	borgoRepo  = "github.com/LuigiDavideMicca/borgo"
+	borgoMajor = "/v2"
+	borgoPath  = borgoRepo + borgoMajor
+	genGoFile  = "api/borgo.gen.go"
 )
 
 var (
@@ -120,6 +124,7 @@ func run(root string) (err error) {
 	}
 	// before the load: what it refuses is a package that no longer compiles
 	refuseRemoved(root)
+	refuseTwoBorgos(root)
 
 	// no NeedDeps: dependency types come from export data instead of a full
 	// source re-typecheck of the import graph, which dominates wall time
@@ -1209,9 +1214,21 @@ var sessionNames = map[string]bool{
 
 // sessionModules set the session themselves, in their own code
 var sessionModules = map[string]string{
-	borgoPath + "/oidc": "borgo/oidc",
-	borgoPath + "/saml": "borgo/saml",
-	borgoPath + "/ldap": "borgo/ldap",
+	borgoPath + "/oidc":              "borgo/oidc",
+	borgoRepo + "/saml" + borgoMajor: "borgo/saml",
+	borgoRepo + "/ldap" + borgoMajor: "borgo/ldap",
+}
+
+// borgosOwn is whether a package is of borgo's module, or of one of the
+// modules of its own beside it: their paths end in the major,
+// borgo/saml/v2, so they are not under borgoPath
+func borgosOwn(path string) bool {
+	for _, module := range []string{borgoPath, borgoRepo + "/imagecodec" + borgoMajor, borgoRepo + "/saml" + borgoMajor, borgoRepo + "/ldap" + borgoMajor} {
+		if path == module || strings.HasPrefix(path, module+"/") {
+			return true
+		}
+	}
+	return false
 }
 
 // sessionUse is the first place api/ uses a session, as "api/auth.go:12:

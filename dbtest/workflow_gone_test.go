@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/LuigiDavideMicca/borgo/jobs"
+	"github.com/LuigiDavideMicca/borgo/v2/jobs"
 )
 
 func rvdb(t *testing.T, b backend) *sql.DB {

@@ -9,14 +9,14 @@
 //
 // It lives under testdata/ so the go tool never builds or vets it as part of
 // the repo module; golden.test.ts copies it into a throwaway module that
-// replaces github.com/LuigiDavideMicca/borgo with this checkout, and runs
+// replaces github.com/LuigiDavideMicca/borgo/v2 with this checkout, and runs
 // borgogen there.
 package api
 
 import (
 	"net/http"
 
-	"github.com/LuigiDavideMicca/borgo"
+	"github.com/LuigiDavideMicca/borgo/v2"
 )
 
 type Note struct {

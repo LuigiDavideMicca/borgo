@@ -5,8 +5,8 @@ import (
 	"log"
 	"net/http"
 
-	"github.com/LuigiDavideMicca/borgo"
-	"github.com/LuigiDavideMicca/borgo/saml"
+	"github.com/LuigiDavideMicca/borgo/saml/v2"
+	"github.com/LuigiDavideMicca/borgo/v2"
 )
 
 type Me struct{ ID int }

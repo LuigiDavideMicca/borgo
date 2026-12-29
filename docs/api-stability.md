@@ -12,12 +12,14 @@ borgo ships as four things that must agree:
 
 | Artifact | Where it lives | How it is versioned |
 | --- | --- | --- |
-| `github.com/LuigiDavideMicca/borgo` | the repository root | resolves the `vX.Y.Z` git tag |
+| `github.com/LuigiDavideMicca/borgo/v2` | the repository root | resolves the `vX.Y.Z` git tag |
 | `borgo-framework` | `packages/borgo` | npm, same `X.Y.Z` |
 | `create-borgo` | `packages/create-borgo` | npm, same `X.Y.Z` |
 | the `borgo` CLI | `bin` of `borgo-framework` | same package, so the same version |
 
 They move together. release-please maintains one release PR from conventional commits, which writes the one version into both `package.json` files and `borgo.Version`; merging it tags `vX.Y.Z`, and both npm packages are published by hand from that tag; the Go module resolves the same tag because it lives at the repository root. There is no combination of "Go module 1.4 with `borgo-framework` 1.2" that we test or support.
+
+**The Go path carries the major.** Go asks it of every module from its second major on: 1.x is `github.com/LuigiDavideMicca/borgo`, 2.x is `github.com/LuigiDavideMicca/borgo/v2`, and the two are different modules to it. So `go get -u` never moves an app across a major, and `@latest` of the path without `/v2` stays at the last 1.x. The modules of their own in the same repository end in it too, after their name: `github.com/LuigiDavideMicca/borgo/imagecodec/v2`, `…/borgo/saml/v2` and `…/borgo/ldap/v2`, tagged `imagecodec/vX.Y.Z`, `saml/vX.Y.Z` and `ldap/vX.Y.Z` beside borgo's own tag.
 
 The practical consequence: **a breaking change to any one of the four is a major bump for all four.** A Go-only rename does not get to be cheap because the npm packages were untouched.
 

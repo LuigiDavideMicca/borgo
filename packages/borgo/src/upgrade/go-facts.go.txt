@@ -7,6 +7,8 @@
 //
 //	facts find   <root> <Name>...        JSON on stdout
 //	facts rename <root> <Old=New>...     rewrites, then JSON of what it changed
+//	facts imports <root> </vN>           the imports of a borgo at another major
+//	facts move   <root> </vN>            moves them to this one, then the same JSON
 //
 // The walk is borgogen's own (cmd/borgogen/removed.go): what one finds the
 // other refuses.
@@ -21,12 +23,18 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 )
 
 const borgoPath = "github.com/LuigiDavideMicca/borgo"
+
+// package borgo itself, at any major: .../borgo of 1.x, .../borgo/v2 after it.
+// An app is read before it is moved and again after
+var borgoRoot = regexp.MustCompile("^" + regexp.QuoteMeta(borgoPath) + `(/v[0-9]+)?$`)
 
 type use struct {
 	Name   string `json:"name"`
@@ -35,9 +43,30 @@ type use struct {
 	offset int
 }
 
+// a module of borgo's beside it has the major after its own name; anything
+// else is in borgo, and has it after borgo's
+var borgoImport = regexp.MustCompile("^" + regexp.QuoteMeta(borgoPath) + `(/(?:imagecodec|saml|ldap))?(/v[0-9]+)?(/.*)?$`)
+
+func moved(path, suffix string) string {
+	m := borgoImport.FindStringSubmatch(path)
+	if m == nil {
+		return path
+	}
+	return borgoPath + m[1] + suffix + m[3]
+}
+
 type imp struct {
-	Path string `json:"path"`
-	Line int    `json:"line"`
+	Path   string `json:"path"`
+	Line   int    `json:"line"`
+	offset int
+	// as it is written, quotes and all
+	literal string
+}
+
+// an edit is what stands at an offset, and what will
+type edit struct {
+	offset   int
+	from, to string
 }
 
 type fileFacts struct {
@@ -49,7 +78,9 @@ type fileFacts struct {
 	path    string
 }
 
-func walk(root string, names map[string]bool) []fileFacts {
+// generated: borgo.gen.go too, which a build writes again and is read by no
+// step but the one that moves the imports
+func walk(root string, names map[string]bool, generated bool) []fileFacts {
 	var out []fileFacts
 	fset := token.NewFileSet()
 	filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
@@ -68,7 +99,7 @@ func walk(root string, names map[string]bool) []fileFacts {
 			}
 			return nil
 		}
-		if !strings.HasSuffix(path, ".go") || d.Name() == "borgo.gen.go" {
+		if !strings.HasSuffix(path, ".go") || d.Name() == "borgo.gen.go" && !generated {
 			return nil
 		}
 		// a link is not a file of the app: what it leads to is read by no
@@ -94,8 +125,8 @@ func walk(root string, names map[string]bool) []fileFacts {
 			if p != borgoPath && !strings.HasPrefix(p, borgoPath+"/") {
 				continue
 			}
-			facts.Imports = append(facts.Imports, imp{Path: p, Line: fset.Position(spec.Pos()).Line})
-			if p == borgoPath {
+			facts.Imports = append(facts.Imports, imp{Path: p, Line: fset.Position(spec.Path.Pos()).Line, offset: fset.Position(spec.Path.Pos()).Offset, literal: spec.Path.Value})
+			if borgoRoot.MatchString(p) {
 				facts.Alias = "borgo"
 				if spec.Name != nil {
 					facts.Alias = spec.Name.Name
@@ -128,12 +159,21 @@ func walk(root string, names map[string]bool) []fileFacts {
 
 func main() {
 	if len(os.Args) < 3 {
-		fmt.Fprintln(os.Stderr, "usage: facts find|rename <root> <names>...")
+		fmt.Fprintln(os.Stderr, "usage: facts find|rename|imports|move <root> <names>...")
 		os.Exit(2)
 	}
 	mode, root, args := os.Args[1], os.Args[2], os.Args[3:]
 	names := map[string]bool{}
 	renames := map[string]string{}
+	moves := mode == "imports" || mode == "move"
+	suffix := ""
+	if moves {
+		if len(args) != 1 || !regexp.MustCompile(`^(/v[1-9][0-9]*)?$`).MatchString(args[0]) {
+			fmt.Fprintln(os.Stderr, "facts: a major is /v2, /v3 or nothing")
+			os.Exit(2)
+		}
+		suffix, args = args[0], nil
+	}
 	for _, arg := range args {
 		if mode == "rename" {
 			from, to, ok := strings.Cut(arg, "=")
@@ -147,11 +187,31 @@ func main() {
 			names[arg] = true
 		}
 	}
-	found := walk(root, names)
-	if mode == "rename" {
+	found := walk(root, names, moves)
+	if moves {
+		var kept []fileFacts
+		for _, facts := range found {
+			facts.Imports = slices.DeleteFunc(facts.Imports, func(i imp) bool { return moved(i.Path, suffix) == i.Path })
+			if len(facts.Imports) > 0 {
+				kept = append(kept, facts)
+			}
+		}
+		found = kept
+	}
+	if mode == "rename" || mode == "move" {
 		changed := []fileFacts{}
 		for _, facts := range found {
-			if len(facts.Uses) == 0 {
+			var edits []edit
+			if moves {
+				for _, i := range facts.Imports {
+					edits = append(edits, edit{i.offset, i.literal, strconv.Quote(moved(i.Path, suffix))})
+				}
+			} else {
+				for _, u := range facts.Uses {
+					edits = append(edits, edit{u.offset, u.Name, renames[u.Name]})
+				}
+			}
+			if len(edits) == 0 {
 				continue
 			}
 			src, err := os.ReadFile(facts.path)
@@ -160,14 +220,14 @@ func main() {
 				os.Exit(1)
 			}
 			// from the end, so that an offset read before the edits still holds
-			sort.Slice(facts.Uses, func(i, j int) bool { return facts.Uses[i].offset > facts.Uses[j].offset })
-			for _, u := range facts.Uses {
-				end := u.offset + len(u.Name)
-				if end > len(src) || string(src[u.offset:end]) != u.Name {
-					fmt.Fprintf(os.Stderr, "facts: %s:%d: the file is not what was parsed\n", facts.File, u.Line)
+			sort.Slice(edits, func(i, j int) bool { return edits[i].offset > edits[j].offset })
+			for _, e := range edits {
+				end := e.offset + len(e.from)
+				if end > len(src) || string(src[e.offset:end]) != e.from {
+					fmt.Fprintf(os.Stderr, "facts: %s: the file is not what was parsed\n", facts.File)
 					os.Exit(1)
 				}
-				src = append(src[:u.offset:u.offset], append([]byte(renames[u.Name]), src[end:]...)...)
+				src = append(src[:e.offset:e.offset], append([]byte(e.to), src[end:]...)...)
 			}
 			// asked again at the moment of writing: still a file of its own
 			info, err := os.Lstat(facts.path)

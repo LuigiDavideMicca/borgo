@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/LuigiDavideMicca/borgo/migrate"
+	"github.com/LuigiDavideMicca/borgo/v2/migrate"
 )
 
 // The reader and the engine must agree on where a statement ends: wherever

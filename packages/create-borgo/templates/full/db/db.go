@@ -12,7 +12,7 @@ import (
 	"io"
 	"io/fs"
 
-	"github.com/LuigiDavideMicca/borgo/migrate"
+	"github.com/LuigiDavideMicca/borgo/v2/migrate"
 	_ "modernc.org/sqlite"
 )
 

@@ -21,9 +21,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/LuigiDavideMicca/borgo"
-	"github.com/LuigiDavideMicca/borgo/internal/tagwatch"
-	"github.com/LuigiDavideMicca/borgo/internal/tenant"
+	"github.com/LuigiDavideMicca/borgo/v2"
+	"github.com/LuigiDavideMicca/borgo/v2/internal/tagwatch"
+	"github.com/LuigiDavideMicca/borgo/v2/internal/tenant"
 )
 
 // Request is a request as the generated client sends it: target is

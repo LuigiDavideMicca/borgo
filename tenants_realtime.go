@@ -9,7 +9,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/LuigiDavideMicca/borgo/internal/tenant"
+	"github.com/LuigiDavideMicca/borgo/v2/internal/tenant"
 )
 
 // Realtime in an app with tenants: a relay for each, made when one is needed.

@@ -8,7 +8,7 @@ import (
 	"regexp"
 	"sync"
 
-	"github.com/LuigiDavideMicca/borgo/mail"
+	"github.com/LuigiDavideMicca/borgo/v2/mail"
 )
 
 // Recorder keeps what it is sent. The zero value is ready; it is safe to use

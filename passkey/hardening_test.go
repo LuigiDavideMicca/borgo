@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	pt "github.com/LuigiDavideMicca/borgo/passkey/passkeytest"
+	pt "github.com/LuigiDavideMicca/borgo/v2/passkey/passkeytest"
 )
 
 // a sign-in with no username is the passkey and nothing else: what makes it

@@ -41,7 +41,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/LuigiDavideMicca/borgo/internal/tenant"
+	"github.com/LuigiDavideMicca/borgo/v2/internal/tenant"
 )
 
 // Algorithm is the hash the code is made with, spelled as an authenticator

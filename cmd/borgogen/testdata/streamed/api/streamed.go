@@ -4,7 +4,7 @@ import (
 	"encoding/json/jsontext"
 	"net/http"
 
-	"github.com/LuigiDavideMicca/borgo"
+	"github.com/LuigiDavideMicca/borgo/v2"
 )
 
 // The converters encoding/json calls since Go 1.27, each on a value and on a

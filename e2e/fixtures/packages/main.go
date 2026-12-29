@@ -7,10 +7,10 @@ import (
 	"os"
 	"testing/fstest"
 
-	"github.com/LuigiDavideMicca/borgo"
-	"github.com/LuigiDavideMicca/borgo/examples/analytics"
-	"github.com/LuigiDavideMicca/borgo/jobs"
-	"github.com/LuigiDavideMicca/borgo/migrate"
+	"github.com/LuigiDavideMicca/borgo/v2"
+	"github.com/LuigiDavideMicca/borgo/v2/examples/analytics"
+	"github.com/LuigiDavideMicca/borgo/v2/jobs"
+	"github.com/LuigiDavideMicca/borgo/v2/migrate"
 	_ "modernc.org/sqlite"
 
 	_ "packagesapp/api"

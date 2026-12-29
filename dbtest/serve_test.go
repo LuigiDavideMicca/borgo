@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/LuigiDavideMicca/borgo"
-	"github.com/LuigiDavideMicca/borgo/jobs"
+	"github.com/LuigiDavideMicca/borgo/v2"
+	"github.com/LuigiDavideMicca/borgo/v2/jobs"
 )
 
 // a queue started beside borgo.ServeContext is stopped by its shutdown: it

@@ -234,7 +234,7 @@ if (snippets.length) {
 }
 
 // go snippets get the same treatment: each becomes one file in a scratch
-// package inside the example app's module, so "github.com/LuigiDavideMicca/borgo"
+// package inside the example app's module, so "github.com/LuigiDavideMicca/borgo/v2"
 // resolves as it does from a real api/ file, and one `go build` checks them
 // all. a block that is a fragment (no package-level declaration to hang the
 // imports off) marks itself no-check, like its typescript siblings
@@ -273,17 +273,17 @@ const GO_IMPORTS = `import (
 	"unicode/utf16"
 	"unicode/utf8"
 
-	"github.com/LuigiDavideMicca/borgo"
-	"github.com/LuigiDavideMicca/borgo/account"
-	"github.com/LuigiDavideMicca/borgo/cron"
-	"github.com/LuigiDavideMicca/borgo/jobs"
-	"github.com/LuigiDavideMicca/borgo/limitpg"
-	"github.com/LuigiDavideMicca/borgo/mail/mailtest"
-	"github.com/LuigiDavideMicca/borgo/oidc"
-	"github.com/LuigiDavideMicca/borgo/passkey"
-	"github.com/LuigiDavideMicca/borgo/totp"
-	"github.com/LuigiDavideMicca/borgo/migrate"
-	"github.com/LuigiDavideMicca/borgo/storage"
+	"github.com/LuigiDavideMicca/borgo/v2"
+	"github.com/LuigiDavideMicca/borgo/v2/account"
+	"github.com/LuigiDavideMicca/borgo/v2/cron"
+	"github.com/LuigiDavideMicca/borgo/v2/jobs"
+	"github.com/LuigiDavideMicca/borgo/v2/limitpg"
+	"github.com/LuigiDavideMicca/borgo/v2/mail/mailtest"
+	"github.com/LuigiDavideMicca/borgo/v2/oidc"
+	"github.com/LuigiDavideMicca/borgo/v2/passkey"
+	"github.com/LuigiDavideMicca/borgo/v2/totp"
+	"github.com/LuigiDavideMicca/borgo/v2/migrate"
+	"github.com/LuigiDavideMicca/borgo/v2/storage"
 )
 
 var (
@@ -335,7 +335,7 @@ const usesNetMail = (text: string) => /\bmail\.(ParseAddress|ParseAddressList|Re
 const goImportsFor = (text: string) =>
   usesNetMail(text)
     ? GO_IMPORTS
-    : GO_IMPORTS.replace('"net/mail"', '"github.com/LuigiDavideMicca/borgo/mail"').replace("_ = mail.ParseAddress", "_ = mail.Compose");
+    : GO_IMPORTS.replace('"net/mail"', '"github.com/LuigiDavideMicca/borgo/v2/mail"').replace("_ = mail.ParseAddress", "_ = mail.Compose");
 
 // the domain the docs write about. a page gets only the ones it does not
 // declare itself, so an example is free to define its own Task

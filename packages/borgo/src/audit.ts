@@ -2053,7 +2053,7 @@ function versionChecks(env: AuditEnv, notChecked: NotChecked[] = []): Finding[] 
     const half = /github\.com\/LuigiDavideMicca\/borgo(?:\/v\d+)?\s+v(\d+\.\d+\.\d+)/.exec(goMod);
     const goHalf = half ? parseVersion(half[1]!) : null;
     if (goHalf && askedParts && (goHalf[0] !== askedParts[0] || goHalf[1] !== askedParts[1])) {
-      out.push(finding("versions/borgo-halves-differ", `go.mod requires borgo v${half![1]} and package.json asks for borgo-framework from ${asked}: the two halves are released, and fixed, together`, "bring both to the same release: go get github.com/LuigiDavideMicca/borgo@latest and bun add borgo-framework@latest", { file: "go.mod", line: lineOf(goMod, /github\.com\/LuigiDavideMicca\/borgo(?:\/v\d+)?\s+v/) }));
+      out.push(finding("versions/borgo-halves-differ", `go.mod requires borgo v${half![1]} and package.json asks for borgo-framework from ${asked}: the two halves are released, and fixed, together`, goHalf[0] === askedParts[0] ? `bring both to the same release: go get github.com/LuigiDavideMicca/borgo${goHalf[0]! > 1 ? `/v${goHalf[0]}` : ""}@latest and bun add borgo-framework@^${goHalf[0]}` : "bring both to the same major: bunx borgo upgrade --write, then go mod tidy", { file: "go.mod", line: lineOf(goMod, /github\.com\/LuigiDavideMicca\/borgo(?:\/v\d+)?\s+v/) }));
     }
     // "go 1.21 // a note", "go 1.21rc1": the number is read, whatever follows it on the line
     const directive = /^go\s+(\d+(?:\.\d+){0,2})(?:(?:rc|beta|alpha)\d*|-[0-9A-Za-z.-]+)?[ \t]*(?:\/\/.*)?$/m.exec(goMod);

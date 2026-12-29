@@ -358,11 +358,16 @@ describe("the platforms that switch an idle app off", () => {
   test("a clock or a queue in api/ or main.go is work of its own; a test's is not", () => {
     const dir = mkdtempSync(join(tmpdir(), "borgo-deploy-"));
     mkdirSync(join(dir, "api", "mail"), { recursive: true });
-    writeFileSync(join(dir, "api", "tasks_test.go"), 'package api\nimport "github.com/LuigiDavideMicca/borgo/jobs"\n');
+    writeFileSync(join(dir, "api", "tasks_test.go"), 'package api\nimport "github.com/LuigiDavideMicca/borgo/v2/jobs"\n');
     writeFileSync(join(dir, "main.go"), "package main\n");
     expect(projectContext(dir).background).toBe(false);
-    writeFileSync(join(dir, "api", "mail", "queue.go"), 'package mail\nimport "github.com/LuigiDavideMicca/borgo/jobs"\n');
+    writeFileSync(join(dir, "api", "mail", "queue.go"), 'package mail\nimport "github.com/LuigiDavideMicca/borgo/v2/jobs"\n');
     expect(projectContext(dir).background).toBe(true);
+    // 1.x's path, 2.0's, and a later major's
+    for (const [path, own] of [["borgo/jobs", true], ["borgo/v2/jobs", true], ["borgo/v2/cron", true], ["borgo/v3/jobs", true], ["borgo/v2/mail", false], ["borgo-extras/jobs", false]] as const) {
+      writeFileSync(join(dir, "api", "mail", "queue.go"), `package mail\nimport "github.com/LuigiDavideMicca/${path}"\n`);
+      expect(`${path}: ${projectContext(dir).background}`).toBe(`${path}: ${own}`);
+    }
     writeFileSync(join(dir, "api", "mail", "queue.go"), "package mail\n");
     writeFileSync(join(dir, "main.go"), 'package main\nfunc main() { borgo.Cron("@daily", nil) }\n');
     expect(projectContext(dir).background).toBe(true);

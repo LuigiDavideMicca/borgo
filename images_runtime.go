@@ -24,7 +24,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/LuigiDavideMicca/borgo/storage"
+	"github.com/LuigiDavideMicca/borgo/v2/storage"
 )
 
 // /_image: a picture of public/, of images/ or of the app's Store, at one of
@@ -214,7 +214,7 @@ func newRuntimeImages(file string, isPublic func(string) bool, cdn bool, cacheDi
 	}
 	for _, f := range settings.Formats {
 		if imageEncoder(f) == nil {
-			return nil, fmt.Errorf(`borgo: images.ts serves %s at runtime, and this binary has no %s encoder: import _ "github.com/LuigiDavideMicca/borgo/imagecodec" in main.go, or leave %s out of runtime.formats`, f, f, f)
+			return nil, fmt.Errorf(`borgo: images.ts serves %s at runtime, and this binary has no %s encoder: import _ "github.com/LuigiDavideMicca/borgo/imagecodec/v2" in main.go, or leave %s out of runtime.formats`, f, f, f)
 		}
 	}
 	if cacheDir == "" {

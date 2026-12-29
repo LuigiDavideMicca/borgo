@@ -1,4 +1,4 @@
-module github.com/LuigiDavideMicca/borgo/imagecodec
+module github.com/LuigiDavideMicca/borgo/imagecodec/v2
 
 go 1.27.5
 
@@ -8,7 +8,7 @@ go 1.27.5
 // requires no dependency outside the standard library but golang.org/x/image.
 // Versions pinned exactly; a bump is a reviewed change of its own
 require (
-	github.com/LuigiDavideMicca/borgo v1.7.0 // x-release-please-version
+	github.com/LuigiDavideMicca/borgo/v2 v2.0.0 // x-release-please-version
 	github.com/gen2brain/avif v0.6.0
 	github.com/gen2brain/webp v0.6.4
 )
@@ -22,4 +22,4 @@ require (
 
 // developed beside the borgo it registers with; ignored where the module is
 // required from elsewhere, which resolves borgo at the version above
-replace github.com/LuigiDavideMicca/borgo => ../
+replace github.com/LuigiDavideMicca/borgo/v2 => ../

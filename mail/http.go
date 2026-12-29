@@ -13,7 +13,7 @@ import (
 	"net/url"
 	"time"
 
-	"github.com/LuigiDavideMicca/borgo/jobs"
+	"github.com/LuigiDavideMicca/borgo/v2/jobs"
 )
 
 // Provider is a mail service with an HTTP API, as HTTP speaks to one: it

@@ -17,7 +17,7 @@ Anything not listed here is not public, whatever its capitalization.
 
 What is catalogued below: the Go exports (struct fields and interface methods included), the TypeScript exports across six entry points, the environment variables, the `borgo` subcommands plus `create-borgo` and `borgogen`, and the file conventions. Deliberately without totals — no test counts any of them, so a number here would go stale between two commits while the tables underneath stayed right. The [findings](#findings) at the end say what to do about each entry still marked internal.
 
-## Go: `github.com/LuigiDavideMicca/borgo`
+## Go: `github.com/LuigiDavideMicca/borgo/v2`
 
 The module is the repository root. It has zero runtime dependencies; `golang.org/x/tools` is required only by `cmd/borgogen`.
 
@@ -284,11 +284,11 @@ New in 1.4: [a picture named at run time](images.md#a-picture-named-at-run-time)
 | `ImageEncoder`, `RegisterImageEncoder(format, enc)` | An encoder of `"avif"` or `"webp"`, `func(w io.Writer, img image.Image, quality, effort int) error`. Registered before `Serve`. A format `images.ts` lists with no encoder refuses the boot. | stable |
 | `ImageDecoder{Config, Decode, Magic, Sandboxed}`, `RegisterImageDecoder(format, dec)` | A decoder of `"avif"`; JPEG, PNG, GIF and WebP are read by borgo itself. `Sandboxed`, new in 2.0, says the decoder cannot reach outside itself whatever it is handed - Go code, or code run in WebAssembly - and only a decoder that says so is handed the bytes of [a picture of another site](images.md#a-picture-from-another-site); `imagecodec` says it when built with `-tags nodynamic`, or where no libavif of the host was loaded. | stable |
 
-Module `github.com/LuigiDavideMicca/borgo/imagecodec` - a module of its own, so its third-party dependencies are no requirement of borgo's ([what it brings](images.md#the-encoders)) - imported for its side effect (`import _`), registers the AVIF and WebP encoders and the AVIF decoder: libavif with aom and libwebp compiled to WebAssembly and run in the binary, with no cgo. `borgo build`, `dev` and `export` compile with `-tags nodynamic`, which keeps the binary static. Stable.
+Module `github.com/LuigiDavideMicca/borgo/imagecodec/v2/v2` - a module of its own, so its third-party dependencies are no requirement of borgo's ([what it brings](images.md#the-encoders)) - imported for its side effect (`import _`), registers the AVIF and WebP encoders and the AVIF decoder: libavif with aom and libwebp compiled to WebAssembly and run in the binary, with no cgo. `borgo build`, `dev` and `export` compile with `-tags nodynamic`, which keeps the binary static. Stable.
 
 ### File storage: package `storage`
 
-`github.com/LuigiDavideMicca/borgo/storage`, new in 1.4. See [file storage](storage.md).
+`github.com/LuigiDavideMicca/borgo/v2/storage`, new in 1.4. See [file storage](storage.md).
 
 | Symbol | What it is for | Stability |
 | --- | --- | --- |
@@ -304,7 +304,7 @@ Module `github.com/LuigiDavideMicca/borgo/imagecodec` - a module of its own, so 
 
 ### Background jobs: package `jobs`
 
-`github.com/LuigiDavideMicca/borgo/jobs`, new in 1.3: a queue on Postgres or, since 1.4, SQLite, through `database/sql` with whatever driver the app opened. See [background jobs](jobs.md). Provisional in 1.3, stable since 1.4, the shapes of `borgo_jobs` included: a change to `Schema` or `SchemaSQLite` waits for a major. 2.0 is one: the table has two more columns and the `borgo_job_deps` table beside it, and [a table made by 1.x](jobs.md#a-table-made-by-1x) is upgraded by `SchemaUpgrade`. What 2.0 added to the API is provisional and marked so.
+`github.com/LuigiDavideMicca/borgo/v2/jobs`, new in 1.3: a queue on Postgres or, since 1.4, SQLite, through `database/sql` with whatever driver the app opened. See [background jobs](jobs.md). Provisional in 1.3, stable since 1.4, the shapes of `borgo_jobs` included: a change to `Schema` or `SchemaSQLite` waits for a major. 2.0 is one: the table has two more columns and the `borgo_job_deps` table beside it, and [a table made by 1.x](jobs.md#a-table-made-by-1x) is upgraded by `SchemaUpgrade`. What 2.0 added to the API is provisional and marked so.
 
 | Symbol | What it is for | Stability |
 | --- | --- | --- |
@@ -344,7 +344,7 @@ Module `github.com/LuigiDavideMicca/borgo/imagecodec` - a module of its own, so 
 
 ### Sign-in through a provider: package `oidc`
 
-`github.com/LuigiDavideMicca/borgo/oidc`, new in 1.4: OpenID Connect's authorization code flow with PKCE, onto borgo's session. Standard library only. See [signing in through a provider](auth-and-sessions.md#signing-in-through-a-provider-borgooidc).
+`github.com/LuigiDavideMicca/borgo/v2/oidc`, new in 1.4: OpenID Connect's authorization code flow with PKCE, onto borgo's session. Standard library only. See [signing in through a provider](auth-and-sessions.md#signing-in-through-a-provider-borgooidc).
 
 | Symbol | What it is for | Stability |
 | --- | --- | --- |
@@ -372,7 +372,7 @@ Module `github.com/LuigiDavideMicca/borgo/imagecodec` - a module of its own, so 
 
 ### Sign-in through a SAML provider: package `saml`
 
-Module `github.com/LuigiDavideMicca/borgo/saml`, new in 1.6 - a module of its own, so that its dependencies are no requirement of borgo's: SAML 2.0, the service provider's half, onto borgo's session. See [signing in through a SAML provider](auth-and-sessions.md#signing-in-through-a-saml-provider-borgosaml).
+Module `github.com/LuigiDavideMicca/borgo/saml/v2/v2`, new in 1.6 - a module of its own, so that its dependencies are no requirement of borgo's: SAML 2.0, the service provider's half, onto borgo's session. See [signing in through a SAML provider](auth-and-sessions.md#signing-in-through-a-saml-provider-borgosaml).
 
 | Symbol | What it is for | Stability |
 | --- | --- | --- |
@@ -391,7 +391,7 @@ Module `github.com/LuigiDavideMicca/borgo/saml`, new in 1.6 - a module of its ow
 
 ### Sign-in against a directory: package `ldap`
 
-Module `github.com/LuigiDavideMicca/borgo/ldap`, new in 1.6 - a module of its own as well. See [signing in against a directory](auth-and-sessions.md#signing-in-against-a-directory-borgoldap).
+Module `github.com/LuigiDavideMicca/borgo/ldap/v2/v2`, new in 1.6 - a module of its own as well. See [signing in against a directory](auth-and-sessions.md#signing-in-against-a-directory-borgoldap).
 
 | Symbol | What it is for | Stability |
 | --- | --- | --- |
@@ -404,7 +404,7 @@ Module `github.com/LuigiDavideMicca/borgo/ldap`, new in 1.6 - a module of its ow
 
 ### Shared limits: package `limitpg`
 
-`github.com/LuigiDavideMicca/borgo/limitpg`, new in 1.4: a `LimitStore` on Postgres, through `database/sql` with the app's driver, for `LimitWith` limits every instance on one database shares. See [a count every instance shares](security.md#a-count-every-instance-shares-borgolimitwith).
+`github.com/LuigiDavideMicca/borgo/v2/limitpg`, new in 1.4: a `LimitStore` on Postgres, through `database/sql` with the app's driver, for `LimitWith` limits every instance on one database shares. See [a count every instance shares](security.md#a-count-every-instance-shares-borgolimitwith).
 
 | Symbol | What it is for | Stability |
 | --- | --- | --- |
@@ -416,7 +416,7 @@ Module `github.com/LuigiDavideMicca/borgo/ldap`, new in 1.6 - a module of its ow
 
 ### Mail: package `mail`
 
-`github.com/LuigiDavideMicca/borgo/mail`, new in 2.0: letters through a mail server or a provider's API, sent after the request through package `jobs`. Standard library only; the root package does not import it. See [mail](mail.md).
+`github.com/LuigiDavideMicca/borgo/v2/mail`, new in 2.0: letters through a mail server or a provider's API, sent after the request through package `jobs`. Standard library only; the root package does not import it. See [mail](mail.md).
 
 | Symbol | What it is for | Stability |
 | --- | --- | --- |
@@ -436,7 +436,7 @@ Module `github.com/LuigiDavideMicca/borgo/ldap`, new in 1.6 - a module of its ow
 
 ### Password reset and confirming an address: package `account`
 
-`github.com/LuigiDavideMicca/borgo/account`, new in 2.0, over `mail` and borgo's sessions. See [password reset and confirming an address](account.md).
+`github.com/LuigiDavideMicca/borgo/v2/account`, new in 2.0, over `mail` and borgo's sessions. See [password reset and confirming an address](account.md).
 
 | Symbol | What it is for | Stability |
 | --- | --- | --- |
@@ -455,7 +455,7 @@ Module `github.com/LuigiDavideMicca/borgo/ldap`, new in 1.6 - a module of its ow
 
 ### Codes from an authenticator app: package `totp`
 
-`github.com/LuigiDavideMicca/borgo/totp`, new in 2.0: RFC 6238 codes, each taken once, and recovery codes. Standard library only. See [codes from an authenticator app](totp.md).
+`github.com/LuigiDavideMicca/borgo/v2/totp`, new in 2.0: RFC 6238 codes, each taken once, and recovery codes. Standard library only. See [codes from an authenticator app](totp.md).
 
 | Symbol | What it is for | Stability |
 | --- | --- | --- |
@@ -476,7 +476,7 @@ Module `github.com/LuigiDavideMicca/borgo/ldap`, new in 1.6 - a module of its ow
 
 ### Passkeys: package `passkey`
 
-`github.com/LuigiDavideMicca/borgo/passkey`, new in 2.0: WebAuthn, the relying party's half. Standard library only. See [passkeys](passkey.md).
+`github.com/LuigiDavideMicca/borgo/v2/passkey`, new in 2.0: WebAuthn, the relying party's half. Standard library only. See [passkeys](passkey.md).
 
 | Symbol | What it is for | Stability |
 | --- | --- | --- |
@@ -540,7 +540,7 @@ New in 2.0, provisional. See [packages](packages.md#the-go-half).
 
 ### Migrations: package `migrate`
 
-`github.com/LuigiDavideMicca/borgo/migrate`, new in 1.4. See [migrations](migrate.md).
+`github.com/LuigiDavideMicca/borgo/v2/migrate`, new in 1.4. See [migrations](migrate.md).
 
 | Symbol | What it is for | Stability |
 | --- | --- | --- |
@@ -566,6 +566,14 @@ New in 2.0, provisional. See [packages](packages.md#the-go-half).
 | `(*Migrator).Backup(ctx, path, ...BackupOptions) (BackupReport, error)`, `BackupOptions{Content}`, `BackupReport{Path, Verified, Held, Tables, Rows, Migrations, Bytes, Compared, NotCompared, RestoredWithoutOwners}`, `ErrNotVerified`, `PostgresByHand` | New in 2.0. [A SQLite backup proved to restore](migrate.md#a-backup-proved-to-restore): written 0600 by `VACUUM INTO` under a `.partial` name, integrity-checked and compared with the source; the report lists what was compared and what was not. On Postgres writes nothing and returns `ErrNotVerified`. | provisional |
 | `(*Migrator).BackupPostgres(ctx, path, PostgresBackup{Source, RestoreInto, Content}) (BackupReport, error)` | New in 2.0. [A Postgres dump proved to restore](migrate.md#a-backup-proved-to-restore): a full `pg_dump` of an exported snapshot, owners and privileges in it, `pg_restore` into the scratch database named - without owners and grants where the scratch role cannot be them, which the report says -, then what the report lists compared. Refuses the source as scratch and a scratch that is not empty; `ErrNotVerified` without the tools on `PATH`. | provisional |
 | `Command`: `check [--json] [--fail-on <classes>] [--try\|--no-try] [--offline [--since <file>]]`, `backup <file> [--json] [--content] [--restore-into <url\|env:NAME> [--source <url\|env:NAME>]]`, `up --fail-on <classes>` | New in 2.0. A gate on a class stops on `unknown` too. `check` exits 1 when `Up` would refuse or the trial failed, 3 when `--fail-on` found a class unacknowledged; `backup` exits 0 only for a backup that was verified. | provisional |
+
+### For borgo's own modules: package `modules`
+
+`github.com/LuigiDavideMicca/borgo/v2/modules`, new in 2.0. Not for an app: what a module of its own in borgo's repository needs of borgo and Go does not let it import from `internal/`, since its path, `borgo/saml/v2`, is not below borgo's. It seals what package `saml` leaves with a browser between two requests.
+
+| Export | What it does | Stability |
+| --- | --- | --- |
+| `Seal`, `Open`, `Key`, `Suffix`, `Tenants` | A value signed with a key made from `SESSION_SECRET` and bound to a purpose, a tenant and a provider; the name of a shared key; the end of a cookie's name; whether the app has tenants. | internal |
 
 ### Not exported, but worth knowing
 

@@ -44,7 +44,7 @@ func TestTheCallerOfARegistrationIsReadFromTheStack(t *testing.T) {
 		"github.com/acme/stats.(*T).Mount.func1":        "github.com/acme/stats",
 		"gopkg.in/yaml%2ev3.Unmarshal":                  "gopkg.in/yaml.v3",
 		"main.main":                                     "main",
-		"github.com/LuigiDavideMicca/borgo.Handle":      "github.com/LuigiDavideMicca/borgo",
+		"github.com/LuigiDavideMicca/borgo/v2.Handle":   "github.com/LuigiDavideMicca/borgo/v2",
 		"github.com/acme/stats/internal/x.Export1[...]": "github.com/acme/stats/internal/x",
 	} {
 		if got := funcPackage(fn); got != want {
@@ -57,6 +57,35 @@ func TestTheCallerOfARegistrationIsReadFromTheStack(t *testing.T) {
 	t.Cleanup(func() { routesMu.Lock(); delete(routes, pattern); routesMu.Unlock() })
 	if got := RouteOwner(pattern); got != borgoImport {
 		t.Fatalf("RouteOwner = %q", got)
+	}
+}
+
+// The codecs register an encoder and a decoder from their init(), and are a
+// module of their own: its path is not under this one's. Taken for a
+// dependency's, every app that imports them would be refused at boot
+func TestTheModulesBesideBorgoAreItsOwn(t *testing.T) {
+	for pkg, own := range map[string]bool{
+		"github.com/LuigiDavideMicca/borgo/v2":               true,
+		"github.com/LuigiDavideMicca/borgo/v2/jobs":          true,
+		"github.com/LuigiDavideMicca/borgo/imagecodec/v2":    true,
+		"github.com/LuigiDavideMicca/borgo/saml/v2":          true,
+		"github.com/LuigiDavideMicca/borgo/saml/v2/samltest": true,
+		"github.com/LuigiDavideMicca/borgo/ldap/v2":          true,
+		"github.com/LuigiDavideMicca/borgo/v2/examples/pwa":  false,
+		"github.com/LuigiDavideMicca/borgo-codecs":           false,
+		"github.com/acme/borgo/imagecodec":                   false,
+	} {
+		if got := borgoOwn(pkg); got != own {
+			t.Errorf("borgoOwn(%q) = %v", pkg, got)
+		}
+	}
+	freshOwners(t)
+	const codecs = "github.com/LuigiDavideMicca/borgo/imagecodec/v2"
+	owners.mu.Lock()
+	owners.list = []registration{{kind: "image encoder", what: "avif", owner: codecs, at: "imagecodec.go:40"}}
+	owners.mu.Unlock()
+	if err := checkRegistrations("example.com/shop"); err != nil {
+		t.Errorf("the codecs' own registration: %v", err)
 	}
 }
 

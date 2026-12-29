@@ -1,6 +1,6 @@
 package api
 
-import "github.com/LuigiDavideMicca/borgo"
+import "github.com/LuigiDavideMicca/borgo/v2"
 
 // Every Auth here is declared with a literal that says Me, and answers Staff
 // at run time: its Principal is replaced by a road the literal does not show.

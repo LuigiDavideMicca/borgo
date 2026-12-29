@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/LuigiDavideMicca/borgo/jobs"
+	"github.com/LuigiDavideMicca/borgo/v2/jobs"
 )
 
 func TestHTTPPostsTheLetterAndReadsTheAnswer(t *testing.T) {

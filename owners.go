@@ -25,7 +25,18 @@ import (
 // linked into the binary can do anything the binary can, and a package that
 // means harm does not need borgo.Handle to do it.
 
-const borgoImport = "github.com/LuigiDavideMicca/borgo"
+// the repository, the suffix its major version puts at the end of a module's
+// path - 1.x had none - and the import path of this package
+const (
+	borgoRepo   = "github.com/LuigiDavideMicca/borgo"
+	borgoMajor  = "/v2"
+	borgoImport = borgoRepo + borgoMajor
+)
+
+// the modules of their own in this repository that an app imports. The
+// suffix is at the end of each one's own path, borgo/saml/v2, so none of them
+// is under borgoImport
+var borgoModules = []string{"imagecodec", "saml", "ldap"}
 
 // registration is one thing somebody registered
 type registration struct {
@@ -226,10 +237,15 @@ func within(pkg, root string) bool {
 }
 
 // borgo's own packages: the module's, the examples left out - an example is
-// a package like any other, mounted or refused
+// a package like any other, mounted or refused - and those of borgoModules
 func borgoOwn(pkg string) bool {
 	if pkg == borgoImport || pkg == borgoImport+"_test" {
 		return true
+	}
+	for _, name := range borgoModules {
+		if within(pkg, borgoRepo+"/"+name+borgoMajor) {
+			return true
+		}
 	}
 	return within(pkg, borgoImport) && !within(pkg, borgoImport+"/examples")
 }
@@ -615,8 +631,43 @@ func releaseBootLatch() {
 	crons.mu.Unlock()
 }
 
+// anotherBorgo is whether a module's path is borgo's at another major: 1.x's,
+// which ends in none, or that of a major after this one
+func anotherBorgo(module string) bool {
+	if module == borgoImport {
+		return false
+	}
+	major, ok := strings.CutPrefix(module, borgoRepo+"/v")
+	return module == borgoRepo || ok && major != "" && strings.Trim(major, "0123456789") == ""
+}
+
+// buildDeps is the modules the binary was built with. A variable, for the tests.
+var buildDeps = func() []*debug.Module {
+	info, ok := debug.ReadBuildInfo()
+	if !ok {
+		return nil
+	}
+	return info.Deps
+}
+
+// refuseAnotherBorgo: two majors of a module are two modules to Go, which
+// links both without a word. Each has registries of its own, and only this
+// one's are served: what a package made for the other registers - routes,
+// jobs, a migration - is nowhere, and nothing else would say so
+func refuseAnotherBorgo() error {
+	for _, dep := range buildDeps() {
+		if anotherBorgo(dep.Path) {
+			return fmt.Errorf("borgo: this binary holds two borgos, %s %s beside %s: a package of the app is made for the other one, and nothing it registers there is served - its routes, its jobs, its migrations. Install a version of it made for this borgo, or remove it; `go mod why -m %s` names it, and `borgo upgrade --write` moves the app's own files [BORGO_E1007]", dep.Path, dep.Version, borgoImport, dep.Path)
+		}
+	}
+	return nil
+}
+
 // checkPackagesAtBoot is every refusal of a boot that is about packages
 func checkPackagesAtBoot() error {
+	if err := refuseAnotherBorgo(); err != nil {
+		return err
+	}
 	if err := checkRegistrations(appModule()); err != nil {
 		return err
 	}

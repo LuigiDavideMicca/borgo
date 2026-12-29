@@ -1,6 +1,6 @@
 # Password reset and confirming an address
 
-What this covers: the two letters an account needs - the one that lets somebody who forgot a password set a new one, and the one that confirms an address is theirs - with tokens that are random, hashed at rest, good once and for a limited time, an answer that says nothing about who has an account, limits on who may ask and how often, and a new session after a reset. It is package `github.com/LuigiDavideMicca/borgo/account`, new in 2.0, [provisional](api-stability.md), over [package `mail`](mail.md) and borgo's [sessions](auth-and-sessions.md#sessions).
+What this covers: the two letters an account needs - the one that lets somebody who forgot a password set a new one, and the one that confirms an address is theirs - with tokens that are random, hashed at rest, good once and for a limited time, an answer that says nothing about who has an account, limits on who may ask and how often, and a new session after a reset. It is package `github.com/LuigiDavideMicca/borgo/v2/account`, new in 2.0, [provisional](api-stability.md), over [package `mail`](mail.md) and borgo's [sessions](auth-and-sessions.md#sessions).
 
 The package keeps nothing of its own. The accounts, their addresses and their passwords are the app's; so is the one small table the links are kept in.
 

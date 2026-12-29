@@ -13,7 +13,7 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/LuigiDavideMicca/borgo/borgotest"
+	"github.com/LuigiDavideMicca/borgo/v2/borgotest"
 )
 
 func TestOnlyTheOwnerDeletes(t *testing.T) {

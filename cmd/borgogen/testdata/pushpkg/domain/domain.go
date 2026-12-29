@@ -2,7 +2,7 @@
 // up if the walk over same-module imports is transitive.
 package domain
 
-import "github.com/LuigiDavideMicca/borgo"
+import "github.com/LuigiDavideMicca/borgo/v2"
 
 type Audit struct {
 	At string `json:"at"`

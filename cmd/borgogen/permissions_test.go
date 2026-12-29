@@ -91,7 +91,7 @@ func TestEveryMistakeInAPermissionStopsTheRun(t *testing.T) {
 			if err := os.Mkdir(filepath.Join(root, "api"), 0o755); err != nil {
 				t.Fatal(err)
 			}
-			source := "package api\n\nimport (\n\t\"context\"\n\t\"net/http\"\n\n\t\"github.com/LuigiDavideMicca/borgo\"\n)\n\nvar _ context.Context\nvar _ http.Handler\nvar _ borgo.Action\n\n" + c.source
+			source := "package api\n\nimport (\n\t\"context\"\n\t\"net/http\"\n\n\t\"github.com/LuigiDavideMicca/borgo/v2\"\n)\n\nvar _ context.Context\nvar _ http.Handler\nvar _ borgo.Action\n\n" + c.source
 			if err := os.WriteFile(filepath.Join(root, "api", "api.go"), []byte(source), 0o644); err != nil {
 				t.Fatal(err)
 			}

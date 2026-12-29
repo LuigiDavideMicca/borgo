@@ -1600,7 +1600,7 @@ describe("the export script every template advertises", () => {
     const gomod = join(cwd, app, "go.mod");
     writeFileSync(
       gomod,
-      `${readFileSync(gomod, "utf8")}\nreplace github.com/LuigiDavideMicca/borgo => ${repoRoot.replaceAll("\\", "/")}\n`,
+      `${readFileSync(gomod, "utf8")}\nreplace github.com/LuigiDavideMicca/borgo/v2 => ${repoRoot.replaceAll("\\", "/")}\n`,
     );
     writeFileSync(join(cwd, app, "go.sum"), readFileSync(join(repoRoot, "go.sum")));
     const tidy = Bun.spawnSync(["go", "mod", "tidy"], { cwd: join(cwd, app), stdout: "pipe", stderr: "pipe" });

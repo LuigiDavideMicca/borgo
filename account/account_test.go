@@ -13,9 +13,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/LuigiDavideMicca/borgo"
-	"github.com/LuigiDavideMicca/borgo/mail"
-	"github.com/LuigiDavideMicca/borgo/mail/mailtest"
+	"github.com/LuigiDavideMicca/borgo/v2"
+	"github.com/LuigiDavideMicca/borgo/v2/mail"
+	"github.com/LuigiDavideMicca/borgo/v2/mail/mailtest"
 )
 
 type me struct {

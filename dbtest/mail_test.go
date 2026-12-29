@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/LuigiDavideMicca/borgo/jobs"
-	"github.com/LuigiDavideMicca/borgo/mail"
-	"github.com/LuigiDavideMicca/borgo/mail/mailtest"
+	"github.com/LuigiDavideMicca/borgo/v2/jobs"
+	"github.com/LuigiDavideMicca/borgo/v2/mail"
+	"github.com/LuigiDavideMicca/borgo/v2/mail/mailtest"
 )
 
 // A letter through the queue, on both backends: sent after it is enqueued,

@@ -14,9 +14,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/LuigiDavideMicca/borgo"
-	"github.com/LuigiDavideMicca/borgo/internal/sealed"
-	"github.com/LuigiDavideMicca/borgo/internal/tenant"
+	"github.com/LuigiDavideMicca/borgo/v2"
+	"github.com/LuigiDavideMicca/borgo/v2/internal/sealed"
+	"github.com/LuigiDavideMicca/borgo/v2/internal/tenant"
 )
 
 type me struct {

@@ -2,7 +2,7 @@ module benchborgo
 
 go 1.27.5
 
-require github.com/LuigiDavideMicca/borgo v0.0.0
+require github.com/LuigiDavideMicca/borgo/v2 v2.0.0
 
 require (
 	golang.org/x/image v0.49.0 // indirect
@@ -12,6 +12,6 @@ require (
 )
 
 // the benchmark measures the borgo in this checkout, not a published release
-replace github.com/LuigiDavideMicca/borgo => ../../..
+replace github.com/LuigiDavideMicca/borgo/v2 => ../../..
 
-tool github.com/LuigiDavideMicca/borgo/cmd/borgogen
+tool github.com/LuigiDavideMicca/borgo/v2/cmd/borgogen

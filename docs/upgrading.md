@@ -7,7 +7,7 @@ Before 1.0 a minor version could break an app, and each breaking change is liste
 The four artifacts — the Go module, `borgo-framework`, `create-borgo` and `borgogen` — carry one version and are upgraded together:
 
 ```bash
-go get github.com/LuigiDavideMicca/borgo@latest && go mod tidy
+go get github.com/LuigiDavideMicca/borgo/v2@latest && go mod tidy
 bun add borgo-framework@latest
 bun run build
 ```
@@ -20,7 +20,17 @@ Both halves at the same version: a scaffold from 1.0 on pins the Go module in `g
 
 A major: it may break what it needs to, and [API stability](api-stability.md#what-a-major-may-do) says what it owes for each break - a line here with the edit that moves an app across, and a failure that names the fix.
 
-**`bunx borgo upgrade` does the mechanical part.** Install 2.0 (`bun add borgo-framework@^2`), run `bunx borgo upgrade` in the app for the plan, then `bunx borgo upgrade --write`: it renames `borgo.WriteJSON`, takes `--tailwind`, `--front-only` and `BORGO_CSRF=1` out of the scripts, moves the Tailwind import first, raises React, `borgo-framework` and the Go module in the manifests, and prints everything below that is left for a person, by file and line. [borgo upgrade](dev-experience.md#borgo-upgrade) has the rest.
+**`bunx borgo upgrade` does the mechanical part.** Install 2.0 (`bun add borgo-framework@^2`), run `bunx borgo upgrade` in the app for the plan, then `bunx borgo upgrade --write`: it moves the Go module to [its new path](#the-go-path-ends-in-v2), renames `borgo.WriteJSON`, takes `--tailwind`, `--front-only` and `BORGO_CSRF=1` out of the scripts, moves the Tailwind import first, raises React, `borgo-framework` and the Go module in the manifests, and prints everything below that is left for a person, by file and line. [borgo upgrade](dev-experience.md#borgo-upgrade) has the rest.
+
+### The Go path ends in /v2
+
+The Go module is `github.com/LuigiDavideMicca/borgo/v2`. Go asks it of every module from its second major on, and takes no version of one major under the path of another: `github.com/LuigiDavideMicca/borgo` stays 1.x, its `@latest` is the last 1.x, and no `go get -u` crosses from one to the other. The name in the code is still `borgo`. The modules beside it carry the major after their own name: `borgo/imagecodec/v2`, `borgo/saml/v2` and `borgo/ldap/v2`; every other package is below the module: `borgo/v2/jobs`, `borgo/v2/oidc`.
+
+What to do: `bunx borgo upgrade --write`, then `go mod tidy`. It rewrites `go.mod` (the `require` with its version, the `tool` line of borgogen, a `replace` that leads to a folder) and the import of every `.go` file of the app, tests and generated files too, and nothing else in them; run again, it finds nothing. It names, by file and line, what it leaves: a `replace` that leads to a version, a command in a `Dockerfile`, a script or a README that spells the path, and a `go.mod` in a folder of the app, which is moved by the same command run there. `gofmt` may want the imports of a file in another order afterwards; nothing depends on it.
+
+**Two borgos in one build are refused.** To Go, 1.x and 2.x are two modules, and it links both without a word; a package made for 1.x would register its routes, jobs and migrations with a borgo that serves nothing. So `borgo build` and `borgo dev` stop with [`BORGO_E1006`](errors.md#borgo_e1006), naming the package and its version, and a binary built another way refuses to boot with [`BORGO_E1007`](errors.md#borgo_e1007). Install a version of the package made for borgo 2, or remove it; `go mod why -m github.com/LuigiDavideMicca/borgo` names what asks for it.
+
+`borgo doctor` fails while `go.mod` and `borgo-framework` are of two majors. The scope name of the spans borgo exports is `github.com/LuigiDavideMicca/borgo`, as in 1.x: a dashboard that filters on it needs no edit.
 
 ### Tightened defaults and conventions
 

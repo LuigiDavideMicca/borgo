@@ -201,6 +201,7 @@ mirrorCache.dir                   setting a file or a folder of the machine
 runtimeImages.fingerprint         setting a file or a folder of the machine
 runtimeImages.imagesDir           setting a file or a folder of the machine
 runtimeImages.publicDir           setting a file or a folder of the machine
+buildDeps                         setting a function of borgo's own, a variable for its tests
 buildMain                         setting a function of borgo's own, a variable for its tests
 buildTags                         setting a function of borgo's own, a variable for its tests
 captureSubject                    setting a function of borgo's own, a variable for its tests

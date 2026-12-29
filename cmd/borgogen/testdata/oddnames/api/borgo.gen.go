@@ -4,11 +4,11 @@ package api
 import (
 	borgoctx "context"
 	borgojson "encoding/json"
-	borgo "github.com/LuigiDavideMicca/borgo"
+	borgo "github.com/LuigiDavideMicca/borgo/v2"
 )
 
 func init() {
-	borgo.ExpectMounted("github.com/LuigiDavideMicca/borgo")
+	borgo.ExpectMounted("github.com/LuigiDavideMicca/borgo/v2")
 	borgo.Handle("GET /api/first", first)
 	borgo.Handle("GET /api/holder", holder)
 	borgo.Handle("GET /api/second", second)

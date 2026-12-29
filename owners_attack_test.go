@@ -150,7 +150,7 @@ func TestABinaryWhoseDependencyClaimsToBeTheAppDoesNotServe(t *testing.T) {
 			goVersion = f[1]
 		}
 	}
-	write("app/go.mod", "module example.com/shop\n\ngo "+goVersion+"\n\nrequire (\n\t"+borgoImport+" v0.0.0\n\texample.com/dep v0.0.0\n"+strings.Join(requires, "\n")+"\n)\n\nreplace "+borgoImport+" => "+filepath.ToSlash(root)+"\n\nreplace example.com/dep => ../dep\n")
+	write("app/go.mod", "module example.com/shop\n\ngo "+goVersion+"\n\nrequire (\n\t"+borgoImport+" v2.0.0\n\texample.com/dep v0.0.0\n"+strings.Join(requires, "\n")+"\n)\n\nreplace "+borgoImport+" => "+filepath.ToSlash(root)+"\n\nreplace example.com/dep => ../dep\n")
 	write("app/go.sum", string(sum))
 	write("app/main.go", `package main
 
@@ -174,7 +174,7 @@ func main() {
 	}
 }
 `)
-	write("dep/go.mod", "module example.com/dep\n\ngo "+goVersion+"\n\nrequire "+borgoImport+" v0.0.0\n")
+	write("dep/go.mod", "module example.com/dep\n\ngo "+goVersion+"\n\nrequire "+borgoImport+" v2.0.0\n")
 	write("dep/dep.go", `package dep
 
 import (

@@ -1,9 +1,9 @@
 package main
 
 import (
-	"github.com/LuigiDavideMicca/borgo"
-	_ "github.com/LuigiDavideMicca/borgo/cmd/borgogen/testdata/mountrelative/api"
-	"github.com/LuigiDavideMicca/borgo/cmd/borgogen/testdata/mountrelative/pkg"
+	"github.com/LuigiDavideMicca/borgo/v2"
+	_ "github.com/LuigiDavideMicca/borgo/v2/cmd/borgogen/testdata/mountrelative/api"
+	"github.com/LuigiDavideMicca/borgo/v2/cmd/borgogen/testdata/mountrelative/pkg"
 )
 
 func main() {

@@ -63,7 +63,7 @@
     },
     "packages/borgo": {
       "name": "borgo-framework",
-      "version": "1.7.0",
+      "version": "2.0.0",
       "bin": {
         "borgo": "src/cli.ts",
       },
@@ -95,7 +95,7 @@
     },
     "packages/create-borgo": {
       "name": "create-borgo",
-      "version": "1.7.0",
+      "version": "2.0.0",
       "bin": {
         "create-borgo": "src/cli.ts",
       },

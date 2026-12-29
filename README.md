@@ -8,7 +8,7 @@
   <a href="https://www.npmjs.com/package/borgo-framework"><img src="https://img.shields.io/npm/v/borgo-framework?label=borgo-framework&amp;color=c2552b" alt="npm borgo-framework"/></a>
   <a href="https://www.npmjs.com/package/create-borgo"><img src="https://img.shields.io/npm/v/create-borgo?label=create-borgo&amp;color=c2552b" alt="npm create-borgo"/></a>
   <a href="https://github.com/LuigiDavideMicca/borgo/actions/workflows/ci.yml"><img src="https://github.com/LuigiDavideMicca/borgo/actions/workflows/ci.yml/badge.svg" alt="ci"/></a>
-  <a href="https://pkg.go.dev/github.com/LuigiDavideMicca/borgo"><img src="https://pkg.go.dev/badge/github.com/LuigiDavideMicca/borgo.svg" alt="go reference"/></a>
+  <a href="https://pkg.go.dev/github.com/LuigiDavideMicca/borgo/v2"><img src="https://pkg.go.dev/badge/github.com/LuigiDavideMicca/borgo/v2.svg" alt="go reference"/></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/license-MIT-sage" alt="license MIT"/></a>
 </p>
 
@@ -187,7 +187,7 @@ Two processes, one front door:
 ```
 packages/borgo          npm: the bun/typescript core (cli, ssr server, router, build, runtime, typed api client)
 packages/create-borgo   npm: project scaffolder (four templates: base, minimal, full, site)
-*.go                    go module github.com/LuigiDavideMicca/borgo: the public front (static files,
+*.go                    go module github.com/LuigiDavideMicca/borgo/v2: the public front (static files,
                         page cache, render proxy, health, metrics), route registry, sse, websocket
                         relay and push, sessions, middleware, uploads (standard library only)
 cmd/borgogen            go: static analysis codegen for the typed bridge and route mounting. same module,
@@ -241,7 +241,7 @@ Three layers, all run by CI on every pull request and on every push to `main`:
 
 ## Versioning and releases
 
-[release-please](https://github.com/googleapis/release-please) maintains one release PR from conventional commits, which writes the version into both `package.json` files and `borgo.Version`; merging it tags `vX.Y.Z`, and both npm packages (`borgo-framework`, `create-borgo`) are published by hand from that tag. The Go module `github.com/LuigiDavideMicca/borgo` lives at the repo root and resolves the **same** `vX.Y.Z` tag — one version number across all four artifacts that have to agree: the Go module, the two npm packages, and the `borgo` CLI that ships as `borgo-framework`'s `bin`. See [api stability](docs/api-stability.md#one-version-number-four-artifacts). Upgrading? [Upgrading](docs/upgrading.md) says, release by release, what can change for an app or a deployment and what to check; [upgrading to 0.30](docs/migration-0.30.md) covers the topology change; the borgo-framework README lists the earlier ones, one line each — [from 0.21](packages/borgo/README.md#upgrading-from-021) and [from 0.20](packages/borgo/README.md#upgrading-from-020) — and [the environment reference](docs/api-reference.md#environment-variables) has every variable with its grammar.
+[release-please](https://github.com/googleapis/release-please) maintains one release PR from conventional commits, which writes the version into both `package.json` files and `borgo.Version`; merging it tags `vX.Y.Z`, and both npm packages (`borgo-framework`, `create-borgo`) are published by hand from that tag. The Go module `github.com/LuigiDavideMicca/borgo/v2` lives at the repo root and resolves the **same** `vX.Y.Z` tag — one version number across all four artifacts that have to agree: the Go module, the two npm packages, and the `borgo` CLI that ships as `borgo-framework`'s `bin`. See [api stability](docs/api-stability.md#one-version-number-four-artifacts). Upgrading? [Upgrading](docs/upgrading.md) says, release by release, what can change for an app or a deployment and what to check; [upgrading to 0.30](docs/migration-0.30.md) covers the topology change; the borgo-framework README lists the earlier ones, one line each — [from 0.21](packages/borgo/README.md#upgrading-from-021) and [from 0.20](packages/borgo/README.md#upgrading-from-020) — and [the environment reference](docs/api-reference.md#environment-variables) has every variable with its grammar.
 
 ## How it compares
 

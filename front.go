@@ -20,7 +20,7 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/LuigiDavideMicca/borgo/internal/tenant"
+	"github.com/LuigiDavideMicca/borgo/v2/internal/tenant"
 )
 
 // Front mode: the go binary answers the public port itself. /api and /healthz

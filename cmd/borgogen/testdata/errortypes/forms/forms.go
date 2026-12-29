@@ -1,7 +1,7 @@
 // Package forms holds a form whose Validate lives outside api/.
 package forms
 
-import "github.com/LuigiDavideMicca/borgo"
+import "github.com/LuigiDavideMicca/borgo/v2"
 
 type Elsewhere struct {
 	Name string `json:"name"`

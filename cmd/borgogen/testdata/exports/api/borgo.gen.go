@@ -4,12 +4,12 @@ package api
 import (
 	borgoctx "context"
 	borgojson "encoding/json"
-	borgo "github.com/LuigiDavideMicca/borgo"
+	borgo "github.com/LuigiDavideMicca/borgo/v2"
 	time "time"
 )
 
 func init() {
-	borgo.ExpectMounted("github.com/LuigiDavideMicca/borgo")
+	borgo.ExpectMounted("github.com/LuigiDavideMicca/borgo/v2")
 	borgo.Export("Membership", func(borgoCtx borgoctx.Context, borgoArgs []borgojson.RawMessage) (any, error) {
 		if len(borgoArgs) != 2 {
 			return nil, borgo.ExportArity("Membership", 2, len(borgoArgs))

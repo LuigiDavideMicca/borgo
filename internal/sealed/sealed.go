@@ -18,7 +18,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/LuigiDavideMicca/borgo/internal/tenant"
+	"github.com/LuigiDavideMicca/borgo/v2/internal/tenant"
 )
 
 // Secrets is the app's SESSION_SECRET, "" when it cannot be used, and the ones

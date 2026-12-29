@@ -14,9 +14,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/LuigiDavideMicca/borgo"
-	"github.com/LuigiDavideMicca/borgo/internal/sealed"
-	"github.com/LuigiDavideMicca/borgo/internal/tenant"
+	"github.com/LuigiDavideMicca/borgo/v2"
+	"github.com/LuigiDavideMicca/borgo/v2/modules"
 )
 
 // Flow is a sign-in through a SAML provider put on borgo's session, in the
@@ -102,7 +101,7 @@ type waiting struct {
 // provider of the app may share: it holds whose it is and for which client of
 // which provider, so that what was accepted at one is nowhere at another
 func (p *Provider) storeKey(ctx context.Context, what string, parts ...string) (string, error) {
-	return sealed.Key(ctx, "saml "+what, append([]string{p.cfg.EntityID, p.cfg.ACSURL}, parts...)...)
+	return modules.Key(ctx, "saml "+what, append([]string{p.cfg.EntityID, p.cfg.ACSURL}, parts...)...)
 }
 
 func tenantOf(r *http.Request) string {
@@ -114,7 +113,7 @@ func tenantOf(r *http.Request) string {
 // one the provider answers to: the Provider is one tenant's, and an app that
 // picked the wrong one signs nobody in
 func (p *Provider) here(r *http.Request) error {
-	if !tenant.On() {
+	if !modules.Tenants() {
 		return nil
 	}
 	u, err := url.Parse(p.cfg.ACSURL)
@@ -149,7 +148,7 @@ func (f *Flow[U]) cookie(value string, maxAge int) *http.Cookie {
 // provider's from another's, the name does it
 func (f *Flow[U]) cookieName() string {
 	if f.Provider.callback().Scheme == "https" {
-		return "__Host-" + cookieName + sealed.Suffix(f.Provider.cfg.EntityID, f.Provider.cfg.ACSURL)
+		return "__Host-" + cookieName + modules.Suffix(f.Provider.cfg.EntityID, f.Provider.cfg.ACSURL)
 	}
 	return cookieName
 }
@@ -196,7 +195,7 @@ func (f *Flow[U]) Start(w http.ResponseWriter, r *http.Request) {
 		f.fail(w, r, err)
 		return
 	}
-	kept, err := sealed.Seal(r.Context(), "saml sign-in", trip{Request: id, Next: f.next(r.URL.Query().Get("next"))}, time.Now().Add(tripAge), f.Provider.cfg.EntityID, f.Provider.cfg.ACSURL)
+	kept, err := modules.Seal(r.Context(), "saml sign-in", trip{Request: id, Next: f.next(r.URL.Query().Get("next"))}, time.Now().Add(tripAge), f.Provider.cfg.EntityID, f.Provider.cfg.ACSURL)
 	if err != nil {
 		borgo.Log(r).Error("saml: the sign-in could not begin", "err", err)
 		f.fail(w, r, err)
@@ -262,7 +261,7 @@ func (f *Flow[U]) ACS(w http.ResponseWriter, r *http.Request) {
 func (f *Flow[U]) Callback(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	var t trip
-	if c, err := r.Cookie(f.cookieName()); err == nil && !sealed.Open(r.Context(), "saml sign-in", c.Value, &t, time.Now(), f.Provider.cfg.EntityID, f.Provider.cfg.ACSURL) {
+	if c, err := r.Cookie(f.cookieName()); err == nil && !modules.Open(r.Context(), "saml sign-in", c.Value, &t, time.Now(), f.Provider.cfg.EntityID, f.Provider.cfg.ACSURL) {
 		t = trip{}
 	}
 	// the half of the sign-in this browser kept is spent, whatever happens

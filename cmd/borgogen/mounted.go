@@ -13,7 +13,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/LuigiDavideMicca/borgo/migrate"
+	"github.com/LuigiDavideMicca/borgo/v2/migrate"
 	"golang.org/x/tools/go/packages"
 )
 
