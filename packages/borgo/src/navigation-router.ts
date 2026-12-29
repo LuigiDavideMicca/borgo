@@ -473,11 +473,10 @@ const roads: NonNullable<Kinds["r"]> = {
       : ["=" + safeDecode(tab.url.split("?")[0]!)],
   drop(old) {
     dropAhead();
-    if (old(roads.patterns()[0]!, kinds.f?.key) || tab.going) stale = performance.now();
-    if (globalThis.__BORGO_OVERS__ && over) {
-      if (old(roads.patterns()[1]!, kinds.f?.key)) over.stale = performance.now();
-      if (over.stale) return true;
-    }
+    const now = old(roads.patterns()[0]!, kinds.f?.key) || tab.going;
+    if (now) stale = performance.now();
+    // (the front does not tell two addresses apart, and says of both that they are old: invalidate.go, stalePages)
+    if (globalThis.__BORGO_OVERS__ && over && (now || over.stale)) return !!(over.stale = performance.now());
     return stale > (kinds.f?.readAt ?? 0);
   },
   async read(idle) {

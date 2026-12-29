@@ -4,7 +4,7 @@
 // slot is in the tree of the page, under the providers of the layout, and what is shown in its stead is there too; what
 // the slot had is kept by the runtime, as the children of any component that does not draw them now. In no app that has
 // no such page (navigation-build.ts).
-import { createElement, Suspense, useCallback, useSyncExternalStore, type ReactNode } from "react";
+import { useCallback, useSyncExternalStore, type ReactNode } from "react";
 
 // `is`, in the slot `of`; and the places of the page. What draws an answer (navigation-client.js, lay) is another file, and
 // the entries of two pages may each have a copy of this one: so it is the tab's. (Its own: a browser answers a name with the
@@ -19,6 +19,6 @@ export function Place({ name, children }: { name: string; children?: ReactNode }
     board.all.add(one);
     return () => void board.all.delete(one);
   }, [name]);
-  const is = useSyncExternalStore(on, () => (board.of === name ? board.is : null), () => null);
-  return is ? createElement(Suspense, { fallback: null }, is) : children;
+  // (a component of it that waits is held by the Suspense every page in a slot stands in: router.ts, slotProps)
+  return useSyncExternalStore(on, () => (board.of === name ? board.is : null), () => null) ?? children;
 }

@@ -878,9 +878,9 @@ export const clear = (given) => {
 export async function navigate(given, source, tab) {
   kit = given;
   const mine = { waits: new Map(), open: 0, slots: new Set(), code: new Map(), nodes: 0, csrf: tab.csrf };
-  // (of a page over the page: whether it still is. And whether it was asked for, and what this is an answer to: `asks`)
+  // (of a page over the page: whether it was asked for, and what this is an answer to - `asks`. The router aborts the one that goes)
   if (globalThis.__BORGO_OVERS__) Object.assign(mine, asks);
-  const over = () => tab.signal?.aborted || (globalThis.__BORGO_OVERS__ && mine.over ? cover?.a !== mine : mine.drawn && shown !== mine);
+  const over = () => tab.signal?.aborted || (!(globalThis.__BORGO_OVERS__ && mine.over) && mine.drawn && shown !== mine);
   // (every file of the browser's stands beside this one)
   const file = tab.file || ((name) => new URL(name, import.meta.url));
   const reader = source.getReader();

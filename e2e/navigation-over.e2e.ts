@@ -174,6 +174,66 @@ test("from one to another it is a page of its own in history; a link to the page
   }
 });
 
+test("Escape is one answer: where the app has taken a step back of its own, borgo takes none", async ({ tab }) => {
+  await tab.open("/photos");
+  await tab.click("/photos/1");
+  await expect(tab.page.locator("#over-id")).toHaveText("1");
+  await tab.click("next");
+  await expect(tab.page.locator("#over-id")).toHaveText("2");
+  await tab.page.evaluate(() => document.addEventListener("keydown", (event) => void (event.key === "Escape" && history.back()), { once: true }));
+  await tab.page.keyboard.press("Escape");
+  await expect(tab.page.locator("#over-id")).toHaveText("1");
+  await tab.page.waitForTimeout(250);
+  await tab.at("/photos/1");
+  // (nor where the app says no)
+  await tab.page.evaluate(() => document.addEventListener("keydown", (event) => event.preventDefault(), { once: true }));
+  await tab.page.keyboard.press("Escape");
+  await tab.page.waitForTimeout(250);
+  await tab.at("/photos/1");
+  await tab.page.keyboard.press("Escape");
+  await tab.at("/photos");
+});
+
+test("a component of it that waits in the browser holds up what is over the page, and not the page", async ({ tab }) => {
+  await tab.open("/photos");
+  await tab.visitors("/photos/later");
+  await tab.click("/photos/later");
+  await tab.at("/photos/later");
+  await expect(tab.page.locator("#typed")).toBeVisible();
+  await tab.kept();
+  await expect(tab.page.locator("[data-later]")).toHaveText("here");
+  await tab.kept();
+});
+
+test("a page of the same layout that opens nowhere takes the place of both; and what was asked for from one page is not another's", async ({ tab }) => {
+  for (const by of ["a document", "an answer"]) {
+    await (by === "an answer" ? tab.comes() : tab.open("/photos"));
+    await tab.click("/photos/1");
+    await tab.over("photo");
+    await tab.page.locator('[data-to="beside"]').hover();
+    await tab.page.waitForTimeout(250);
+    await tab.click("beside");
+    await tab.shows("slow");
+    await tab.over(null);
+    await tab.count("part", 0);
+    expect([by, await tab.same(), tab.documents, tab.why]).toEqual([by, true, [], []]);
+  }
+  await tab.open("/photos");
+  await tab.page.evaluate(() => scrollTo(0, 1600));
+  for (const to of ["/photos/1", "/two"]) {
+    await tab.page.locator(`[data-to="${to}"]`).hover();
+    await tab.page.waitForTimeout(250);
+  }
+  await tab.click("/two");
+  await tab.shows("two");
+  tab.data = [];
+  await tab.page.locator('[data-to="/photos/1"]').hover();
+  await tab.page.waitForTimeout(250);
+  await tab.click("/photos/1");
+  await tab.shows("photo");
+  expect([tab.data, await tab.same(), tab.documents]).toEqual([["/photos/1"], true, []]);
+});
+
 test("a modal of the browser's that closes by a step back takes one step, by Escape too", async ({ tab }) => {
   await tab.open("/two");
   await tab.click("/photos");
@@ -270,6 +330,23 @@ test("a mutation reads both again, and what is typed in either stays; so does re
   await tab.over(null);
   await tab.kept();
   expect([(await tab.page.locator("#stored").textContent()) !== before, tab.data]).toEqual([true, []]);
+});
+
+test("a mutation reads both also where the page over the other is the only one that lists its tag", async ({ tab }) => {
+  await tab.open("/two");
+  await tab.page.locator('[data-to="/held"]').hover();
+  await tab.page.waitForTimeout(250);
+  await tab.click("/held");
+  await tab.shows("held");
+  await tab.page.locator("[data-curtain]").click();
+  await tab.click("/held/one");
+  await tab.over("one");
+  const stored = tab.page.locator("#over-stored");
+  const before = await stored.textContent();
+  tab.data = [];
+  await tab.page.locator("[data-plain]").click();
+  await expect(stored).not.toHaveText(before!);
+  expect(tab.data).toEqual(["/held", "/held/one from /held"]);
 });
 
 test("the page a visitor landed on is read when what is over it is closed, and nothing typed is lost by it", async ({ tab }) => {
@@ -421,10 +498,11 @@ test("a hydrated page of the layout goes to it as to a page, and between two lan
     await tab.click(`/${other}/list/x`);
     await tab.shows("x");
     await tab.over(null);
+    expect(tab.why.pop()).toBe("cold");
   }
 });
 
-test("where one comes from chooses among what the build knows, and says nothing else", async () => {
+test("where one comes from chooses among what the build knows, and says nothing else", async ({ page }) => {
   const ask = async (path: string, from?: string, headers: Record<string, string> = {}) => {
     const answer = await fetch(`${app.base}${path}?__borgo=nav&__borgo_build=${app.build}${from === undefined ? "" : `&__borgo_from=${encodeURIComponent(from)}`}`, { headers: { "X-Borgo-Nav": "1", ...headers } });
     const lines = (await answer.text()).trim().split("\n").map((one) => JSON.parse(one) as unknown[]);
@@ -443,5 +521,17 @@ test("where one comes from chooses among what the build knows, and says nothing 
     const { text, kinds } = await ask("/photos/secret", from);
     expect([kinds, /secret over|the secret/.test(text)]).toEqual([["borgo", "go"], false]);
   }
+  // (and one that comes where nobody asked for one is no answer)
+  await page.route(/two\?.*__borgo=nav/, async (route) => {
+    const answer = await route.fetch();
+    await route.fulfill({ response: answer, body: (await answer.text()).replace('"code":', '"over":["photos/_layout.tsx","modal"],"code":') });
+  });
+  const tab = new Tab(page);
+  await tab.open("/photos");
+  await page.locator('[data-to="/two"]').hover();
+  await page.waitForTimeout(250);
+  await tab.click("/two");
+  await tab.shows("two");
+  expect([tab.why, tab.documents]).toEqual([["over"], ["/two"]]);
   expect((await ask("/photos/secret", "/photos", { cookie: "user=ada" })).text).toContain("the secret over");
 });

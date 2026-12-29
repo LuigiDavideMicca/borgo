@@ -25,9 +25,8 @@
 //                           pages render as without it
 //   BORGO_NAVIGATION=1      with BORGO_ENGINE=2, at `borgo build` and at `borgo start`:
 //                           the templates of a navigation by data between server
-//                           pages, and the endpoint that answers one
-//                           (docs/design/navigation-format.md). In the making:
-//                           no page asks for an answer yet
+//                           pages, the endpoint that answers one and
+//                           the router that asks (docs/design/navigation-format.md)
 //   BORGO_SSR_STATS=<path>  one JSON file per render process, <path>.<pid>.json:
 //                           how many renders each route got from which renderer,
 //                           and the routes handed back to react-dom/server, with why
