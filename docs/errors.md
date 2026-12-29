@@ -356,6 +356,26 @@ A line of the server's log. An island of [another framework](adapter-islands.md)
 
 A warning of the build. A module an island of [another framework](adapter-islands.md#on-the-server) is made of holds something at its top that changes: a `$state`, a `ref()`, a `writable()`, a `createSignal()`, a `let` one of its functions assigns. In the browser a module belongs to one visitor. On the server it is one for all of them, and what a page writes there while it is drawn is in the next visitor's page. Make it inside the component, or pass it as a prop. If it is written only in the browser, by a click or an effect, nothing is wrong. The warning is a help and not a guard: [most ways of making such state](adapter-islands.md#on-the-server) it does not see.
 
+## BORGO_E4170
+
+[`react-compiler.json`](react-compiler.md#turning-it-on) is not what the build can read: it is not JSON, it has a key that is neither `compile` nor `memo`, a list of names is not a list, or a file is not written as its path from the app's root with `/` and its `.ts` or `.tsx`. The message says which. Correct the file, or remove it: without it React Compiler is off.
+
+## BORGO_E4171
+
+[`react-compiler.json`](react-compiler.md#turning-it-on) names a file that is not there, a function its file does not have at its top, or one that cannot be what is asked: neither a component nor a hook, `async`, already in `memo`, or, for `memo`, called as a function in its own file or read above the line it is written on. Usually the function was renamed or moved. The message has each one, and the names the file does have. `borgo build` stops; `borgo dev` says it and builds without that name. Write the new name, take the old one out, or run `borgo compiler` to see what it would name.
+
+## BORGO_E4172
+
+A warning of the build. React Compiler was asked for this function, by name or by a `"use memo"` in it, and does not take it: the message says the line and why, in the compiler's words. The function stays as it is written and works as it did, with nothing gained. Change what the message names - a ref read while drawing, a `finally` without a `catch` - or take the name out of `react-compiler.json`. [What it does not take](react-compiler.md#limits).
+
+## BORGO_E4173
+
+The app asks for [React Compiler](react-compiler.md) and does not have it: the package `oxc-transform-react` is not installed, is of a minor borgo was not tested with, or did not load, which happens when it was installed without optional dependencies or for another platform. Run the line the message gives, `bun add -d oxc-transform-react@0.164.0`. The package is needed where the app is built, not where it runs. To do without it, remove `react-compiler.json`, or leave in it only `memo`.
+
+## BORGO_E4174
+
+A warning of the build. [`react-compiler.json`](react-compiler.md) names a file that no page, island or client component brings to a browser: what is named in it is compiled for nobody. The page that used it exports `hydrate = false` now, the import is gone, or the component is drawn by the server alone. Take the file out of `react-compiler.json`.
+
 ## BORGO_E4201
 
 The page renderer was asked for (`BORGO_SSR=borgo`, or `BORGO_ENGINE=2` for its server pages) and is off for this process: every page renders with `react-dom/server`, as in 1.x and as without the variable. Printed once at boot with the reason: a React the renderer was not compared on, a React whose internals are not shaped as it expects, or a test page it did not render byte for byte like `react-dom/server`. Pages are correct and merely not faster. Install a React the release names, or take `BORGO_SSR=borgo` away (`BORGO_SSR=react` beside `BORGO_ENGINE=2`) to stop the line. [The page renderer](performance.md#the-page-renderer).
