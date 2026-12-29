@@ -48,7 +48,7 @@ func refuseTagged(t reflect.Type, reader string) error {
 	if planOf(t) == untagged {
 		return nil
 	}
-	return &multipartTypeError{fmt.Sprintf("%s: %s has check tags, and only borgo.BindValid enforces them; bind it with BindValid, or take the tags away", reader, t)}
+	return &multipartTypeError{fmt.Sprintf("%s: %s has check tags, and only borgo.BindValid enforces them; bind it with BindValid, or take the tags away [BORGO_E7016]", reader, t)}
 }
 
 // bindTagged is Bind and then the tags of T
@@ -56,7 +56,7 @@ func bindTagged[T any](r *http.Request) (T, error) {
 	plan := planOf(reflect.TypeFor[T]())
 	if plan.err != nil {
 		var none T
-		return none, &multipartTypeError{"borgo.BindValid: " + plan.err.Error()}
+		return none, &multipartTypeError{"borgo.BindValid: " + plan.err.Error() + " [BORGO_E7015]"}
 	}
 	v, err := decodeBody[T](r, bindLimit)
 	if err != nil || plan == untagged {

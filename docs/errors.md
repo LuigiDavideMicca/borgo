@@ -174,6 +174,10 @@ A socket of the link could not be bound. Either a process already answers on it 
 
 The front dialled the render service's socket and the process that answered runs as another user. On Linux the kernel says who listens (`SO_PEERCRED`), whatever the file's mode and whoever renamed what; on macOS and the BSDs the owner of the socket file is read instead. The connection is closed before anything is written on it - the first thing the front would have said is the key - the page is answered `503`, and the line is logged once a minute. Somebody replaced `render.sock`: look at who can write to the directory of `BORGO_LINK_DIR` and at what else mounts it. Both halves run as one user; a render service started as another is this error too.
 
+## BORGO_E3126
+
+The render service that answers this front was built from an `api/` with other routes, shapes or rules than the ones in this binary, so a page's loader may read a field the api no longer sends. The line has both [bridges](typed-bridge.md#two-builds-that-meet), this binary's first. For a minute the pages are served as before, which is the time a deploy takes to replace one half and then the other; past it they are answered `503`, `/readyz` answers `503` with `"failed":["bridge"]`, and `/api` and the files go on. It clears by itself within a second of the two being of one build again. If it does not, one half was never replaced: deploy both from one `borgo build`. A `dist/api` copied by hand beside another build's `.borgo` and `public/assets` is the usual way there.
+
 ## BORGO_E3130
 
 `LISTEN_FDS` is set and cannot be followed: it is not a number, it is more than `1` - borgo has one public port and serves one handed socket, so the `.socket` unit has one `ListenStream=` - or the system is Windows, where no service manager hands a process a socket by descriptor. Unset `LISTEN_FDS` and `LISTEN_PID` and the port is opened by the process itself, from `PORT`. [A restart that refuses nobody](deploy.md#a-restart-that-refuses-nobody).
@@ -525,6 +529,14 @@ An app with [tenants](tenancy.md) has one function that says whose a host is, wi
 ## BORGO_E7014
 
 An app with [tenants](tenancy.md) uses `borgo/jobs` in `api/` or in a package it imports, or calls `borgo.InTenant` there, in `main.go` or in a command under `cmd/` that imports `api/`, and no function of `api/` carries `//borgo:tenant-by-id`. Work with no request names its tenant by id, and without the function a tenant that was removed would be worked for as if it were still there. Write it beside the one under `//borgo:tenant`, answering the same type: `func(ctx context.Context, id string) (borgo.Tenant[Public, Private], error)`, with `borgo.ErrNoTenant` for an id nobody has any more. At run time the same is an error of `InTenant`, and a job waits to be tried again. [Work with no request](tenancy.md#work-with-no-request).
+
+## BORGO_E7015
+
+A `check:"..."` tag asks for something the vocabulary does not have: a rule of another name, a value that is not one (`max=ten`), a rule that means nothing on the field's type (`max` on a bool, `email` on a number), or a tag on a type nothing is checked in - a map, an array, a `time.Time`, a field that is not in the JSON. The message names the type, the field and the tag. The run stops, because a rule that is skipped in silence is one somebody believes in; in a binary that was built without `borgogen`, the first request to the route is answered `500` and the log has the same sentence. [The rules, and what they apply to](typed-bridge.md#rules-written-once-check-tags).
+
+## BORGO_E7016
+
+A struct with `check` tags is read by `borgo.Bind`, `borgo.BindMax`, `borgo.BindMultipart` or `borgo.BindMultipartMax`, none of which looks at the tags: everything the form promises would be a decoration. Bind it with `borgo.BindValid`, or take the tags away. The message has the file and the line, also where the call is in a helper, and says through which generic function the type got there. A multipart form has no tags in 2.0: its handler checks what it was sent. The same call in code `borgogen` does not read - another module's - is answered `500` by the binary, with this in the log. [The rules, and what they apply to](typed-bridge.md#rules-written-once-check-tags).
 
 ## BORGO_E8001
 

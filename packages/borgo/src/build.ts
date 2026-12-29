@@ -57,6 +57,7 @@ import { exitOnSignals, type AssetNames } from "./util";
 import { rendererSwitches } from "./ssr-string/switches";
 import { someSource } from "./app-sources";
 import { rulesTable } from "./rules-table";
+import { bridgeDefine, sourceBridge } from "./bridge";
 import { boundariesJoinPages, boundarySourceMaps, forgetBoundaries, indexBoundaries, keepBoundaryMaps, planBoundaries, writeBoundaryIndex, type BoundaryPlan } from "./boundaries-build";
 import { islandsShownLater } from "./boundaries";
 import {
@@ -2401,13 +2402,14 @@ export async function writeBuildInventory(
   modules: ModulePreloads | null = null,
   clientEntries: ClientEntryIndex | null = null,
   clientEnv: Record<string, string> | null = null,
+  bridge = "",
 ) {
   const hashed: Record<string, number> = {};
   for (const name of Object.keys(vouched?.sizes ?? {}).sort()) hashed[name] = vouched!.sizes[name];
   // one per build: the page cache keys its persisted copies to it, and the
   // hashed names alone do not move when only a loader changed - loaders are
   // stripped from the client chunks (found by hunt 3)
-  const body = { files: [...new Set(files)].sort(), dir: vouched?.dir ?? "", hashed, entries, ...(fonts ? { fonts } : {}), ...(images ? { images } : {}), ...(modules ? { modules } : {}), ...(clientEntries ? { clientEntries } : {}), ...(clientEnv ? { clientEnv } : {}), build: crypto.randomUUID() };
+  const body = { files: [...new Set(files)].sort(), dir: vouched?.dir ?? "", hashed, entries, ...(fonts ? { fonts } : {}), ...(images ? { images } : {}), ...(modules ? { modules } : {}), ...(clientEntries ? { clientEntries } : {}), ...(clientEnv ? { clientEnv } : {}), ...(bridge ? { bridge } : {}), build: crypto.randomUUID() };
   await Bun.write(path, JSON.stringify(body) + "\n");
 }
 
@@ -2937,11 +2939,13 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
       ? { path: join(process.cwd(), APP_ENV_FILE), contents: envClientShim(appEnv) }
       : null;
   let mutations = dev || importsMutations();
+  const bridge = dev ? "" : sourceBridge();
   const define: Record<string, string> = {
     ...buildDefine(dev),
     ...slotsDefine(slots),
     ...tenantsDefine(existsSync(TENANTS_FILE)),
     ...mutationsDefine(mutations),
+    ...bridgeDefine(bridge),
     ...clientEnvDefine(appEnv.metas),
     // theme.ts for the browser (settingsOf), in the pages' bundle and in client/'s
     ...(theme ? { "globalThis.__BORGO_THEME__": JSON.stringify({ default: theme.default, themes: theme.themes, axes: theme.axes }) } : {}),
@@ -3247,6 +3251,7 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
     dev ? null : modulePreloads(shared ? { outputs: graphWithShared(result.metafile, shared) } : result.metafile, (name) => renamedNames.get(name) ?? name),
     clientBuild?.index ?? null,
     clientEnvFingerprint(appEnv.metas),
+    bridge,
   );
   sweepBuildOutput(outDir, previous, staying, staying);
   await Bun.write(buildModePath, buildModeFor(dev));

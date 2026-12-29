@@ -39,7 +39,7 @@ export default defineConfig({
     {
       name: "app",
       dependencies: ["served-app"],
-      testIgnore: /fastrefresh|ssr-string|boundaries-|export|clear-all|isr|borgo-check|i18n-never|i18n-detect|sites|tenants|site-template|client-polish|(?:pwa|theme|overlay|routes|i18n-as-needed|packages|authz-doors|permissions|server-pages|realtime-resume|mutation|dev-frames|dev-inspector|dev-tailwind|dev-monorepo|dev-moves|dev-life)\.e2e\.ts$/,
+      testIgnore: /fastrefresh|ssr-string|boundaries-|export|clear-all|isr|borgo-check|i18n-never|i18n-detect|sites|tenants|site-template|client-polish|(?:pwa|theme|overlay|routes|i18n-as-needed|packages|authz-doors|permissions|server-pages|realtime-resume|mutation|two-builds|dev-frames|dev-inspector|dev-tailwind|dev-monorepo|dev-moves|dev-life)\.e2e\.ts$/,
       use: { baseURL: appURL },
     },
     // an app of its own, built from e2e/fixtures/i18n-never and served on
@@ -112,6 +112,11 @@ export default defineConfig({
     {
       name: "realtime-resume",
       testMatch: /realtime-resume\.e2e\.ts$/,
+    },
+    // e2e/fixtures/two-builds, built twice and started on a port of its own
+    {
+      name: "two-builds",
+      testMatch: /two-builds\.e2e\.ts$/,
     },
     // e2e/fixtures/mutation, an app of its own: useMutation against a server that
     // answers when the spec says so

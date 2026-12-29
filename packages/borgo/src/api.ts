@@ -221,6 +221,12 @@ function withoutContentType(headers: Record<string, string> | undefined) {
   return Object.fromEntries(Object.entries(headers).filter(([name]) => name.toLowerCase() !== "content-type"));
 }
 
+declare global {
+  // the bridge this side was built with: written in by the build, and set by
+  // the render service when it starts (bridge.ts). Empty or absent, none is said
+  var __BORGO_BRIDGE__: string | undefined;
+}
+
 // onSetCookie receives every Set-Cookie header an api response carries, so
 // the front server can forward go's cookies (login, logout) to the browser
 export function makeApiClient(
@@ -295,6 +301,8 @@ export function makeApiClient(
       redirect: "manual" as const,
       headers: {
         ...defaults,
+        // which build is calling, for the front to count the calls of another
+        ...(globalThis.__BORGO_BRIDGE__ ? { "X-Borgo-Bridge": globalThis.__BORGO_BRIDGE__ } : {}),
         // fetch writes the multipart boundary itself
         ...(opts.body !== undefined && !form ? { "Content-Type": "application/json" } : {}),
         // so a type of the caller's would replace it with one that has none,
