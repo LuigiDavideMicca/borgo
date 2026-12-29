@@ -3,9 +3,9 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-// of api/ all but Go's files: the render service runs the routes of api/*.ts,
+// of api/ all but Go's files and the hidden ones: the render service runs the routes of api/*.ts,
 // and they import what they like beside them
-const ROUTES = `        api) mkdir /out/api && cp -r api/. /out/api && find /out/api -name '*.go' -delete && find /out/api -type d -empty -delete ;; \
+const ROUTES = `        api) mkdir /out/api && cp -r api/. /out/api && find /out/api -name '.*' -prune -exec rm -rf {} + && find /out/api -name '*.go' -delete && find /out/api -type d -empty -delete ;; \
 `;
 
 const root = join(import.meta.dir, "..", "..", "..");
@@ -168,13 +168,13 @@ for (const dir of [
 // the copy itself, run: git's own shell on Windows, by its path - "sh" alone may be WSL's
 const SH = process.platform === "win32" ? "C:/Program Files/Git/usr/bin/sh.exe" : "/bin/sh";
 for (const dockerfile of ["packages/create-borgo/templates/base", "packages/create-borgo/templates/full", "packages/create-borgo/templates/minimal", "packages/create-borgo/templates/site", "examples/tasks", "site"]) {
-  test.skipIf(!existsSync(SH))(`${dockerfile}: the image has of api/ what a route can import, and no Go`, () => {
+  test.skipIf(!existsSync(SH))(`${dockerfile}: the image has of api/ what a route can import, no Go and nothing hidden`, () => {
     const text = read(dockerfile, "Dockerfile");
     const loop = /for f in \* \.borgo; do[^]*?\n {4}done/.exec(text)![0].replaceAll("\\\n", "\n");
     for (const typescript of [true, false]) {
       const dir = mkdtempSync(join(tmpdir(), "borgo-image-"));
       try {
-        for (const file of ["pages/index.tsx", "main.go", "go.mod", ".borgo/x.json", "api/tasks.go", "api/in/deep.go", ...(typescript ? ["api/notes.ts", "api/k.json", "api/in/x.ts"] : [])]) {
+        for (const file of ["pages/index.tsx", "main.go", "go.mod", ".borgo/x.json", "api/tasks.go", "api/in/deep.go", "api/.env", "api/in/.env.local", "api/.keys/a.pem", ...(typescript ? ["api/notes.ts", "api/k.json", "api/in/x.ts"] : [])]) {
           mkdirSync(join(dir, "app", file, ".."), { recursive: true });
           writeFileSync(join(dir, "app", file), "x");
         }
