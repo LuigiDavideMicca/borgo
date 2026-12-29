@@ -330,6 +330,20 @@ test("a part changes in place beside forms whose controls are named after what i
   expect(got).toEqual([[], '["a","late","b","c","late 2","d"] ["a","late","b"] ["a","late","b","c","late 2","d"]']);
 });
 
+test("what goes may be a circle, or a form whose controls have the names of ours", async ({ page }) => {
+  await start(page);
+  const got = await run<unknown[]>(page, `${CHANGES}
+    const page = (n) => ["f",
+      ["h", "svg", {}, n > 1 ? ["h", "g", {}] : ["f", ["h", "circle", { r: "3" }], ["h", "radialGradient", { r: "1" }]]],
+      n > 1 ? null : ["f", ...["r", "o", "z", "k", "$l", "$e", "nodeType"].map((name) => ["h", "form", {}, ["h", "input", { name }]]), "end"],
+      ["h", "p", {}, "stays"]];
+    const one = await say(page(1));
+    const p = at("p");
+    const two = await say(page(2));
+    return [one.said, two.said, at("p") === p, here().innerHTML.replace(/<!--.*?-->/g, "")];`);
+  expect(got).toEqual([[], [], true, "<svg><g></g></svg><p>stays</p>"]);
+});
+
 test("a part that comes while the server child it stands in is hidden is there when the child is shown", async ({ page }) => {
   await start(page);
   const got = await run<unknown[]>(page, `

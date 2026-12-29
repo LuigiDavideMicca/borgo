@@ -528,12 +528,15 @@ const touch = (r) => {
 };
 // every node at the top of a list, in order. (`f`: those that move, and with the two comments of a client component what
 // it has drawn between them. Where the page failed and something else is shown in its stead, its nodes are nowhere)
+// (a list of places holds nodes and other places, and a template's what is said of an attribute. A node is told by what no node is without: an svg <circle> has an `r`, and
+// a form answers any name with its control of that name. `opens`: the first comment of a client component)
+const opens = (n) => n.nodeType === 8 && n.$l;
 const flat = (o, f, out = []) => {
   for (const x of o) {
-    if (x.o) flat(x.s?.$d ? [x.s, x.s.$e] : x.o, f, out);
+    if (!x.nodeType) flat(x.s?.$d ? [x.s, x.s.$e] : x.o, f, out);
     else {
       out.push(x);
-      if (x.$l && f?.has(x)) for (let y = x; (y = sib.call(y)) && y !== x.$e; ) f.add(y), out.push(y);
+      if (opens(x) && f?.has(x)) for (let y = x; (y = sib.call(y)) && y !== x.$e; ) f.add(y), out.push(y);
     }
   }
   return out;
@@ -551,7 +554,7 @@ const leaves = (p) => {
   // (a part that waits is not drawn where its place no longer is)
   p.z = 1;
   if (p.c) p.k.forEach(ends);
-  else for (const q of [...(isArray(p.k) ? p.k : p.o), ...(p.e ? p.e.o : [])]) q.r && leaves(q);
+  else for (const q of [...(isArray(p.k) ? p.k : p.o), ...(p.e ? p.e.o : [])]) q.nodeType || !q.o || leaves(q);
 };
 // (the runtime keeps server children by their number; and islands stand in them)
 const gone = (nodes) => {
@@ -693,7 +696,7 @@ function sync(r, f = r.f, x = r.x) {
   const all = flat(r.o, f).reverse();
   for (const n of x) {
     // (server children that are not shown hold what a component drew in them when they were)
-    if (n.$l && up.call(n) === up.call(n.$e)) for (let y; (y = sib.call(n)) && y !== n.$e; ) kit.drop(y);
+    if (opens(n) && up.call(n) === up.call(n.$e)) for (let y; (y = sib.call(n)) && y !== n.$e; ) kit.drop(y);
     kit.drop(n);
   }
   for (const n of all) {
