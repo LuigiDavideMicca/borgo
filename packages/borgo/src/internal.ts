@@ -238,10 +238,12 @@ export function registerNavigator(next: ClientNavigator | null) {
   navigator = next;
 }
 
+// (its shape is said here: an app that is type-checked reads this file, and not tab.ts)
+export const dataPage = () => (globalThis as { __bt?: { r?: (ClientNavigator & HeldPages) | null; f?: PageFrame } }).__bt;
 // (BORGO_NAVIGATION: while a page by data is on screen its router answers, to every copy of this module in the tab - the
 // entry of a server page, the islands', the hydrated pages')
 export function clientNavigator(): ClientNavigator | null {
-  if (globalThis.__BORGO_NAVIGATION__ === true && globalThis.__bt?.r) return globalThis.__bt.r;
+  if (globalThis.__BORGO_NAVIGATION__ === true && dataPage()?.r) return dataPage()!.r!;
   return navigator;
 }
 
@@ -268,7 +270,7 @@ let pagesHeld: HeldPages | null = null;
 export function holdPages(pages: HeldPages | null): void {
   pagesHeld = pages;
 }
-export const heldPages = (): HeldPages | null => (globalThis.__BORGO_NAVIGATION__ === true && globalThis.__bt?.r) || pagesHeld;
+export const heldPages = (): HeldPages | null => (globalThis.__BORGO_NAVIGATION__ === true && dataPage()?.r) || pagesHeld;
 
 // The data a page is rendered with, said to what renders under it: of which
 // address, and asked for when (performance.now()). By context, so that it

@@ -128,7 +128,7 @@ html:active-view-transition-type(back) {
 
 With transitions on and no CSS of the app's own, the browser's default runs: a cross-fade of the whole page, a quarter of a second long. `view-transition-name` on an element - a post's image on the list and on the post, given the same name - moves it from where it was to where it is.
 
-**What is a transition.** A link followed, `navigate()`, a step back or forward through history, and a form whose action answers with another page. Not a page shown again where it was - `revalidate()`, a link to the page on screen, a form that answers on its own page - since nothing moved, and a transition keeps the page from taking input while it runs. A navigation the runtime hands to the browser - another origin, a page with client entries or another content security policy, a page with `hydrate = false` - is a document load, and `@view-transition` is what animates it.
+**What is a transition.** A link followed, `navigate()`, a step back or forward through history, and a form whose action answers with another page. Not a page shown again where it was - `revalidate()`, a link to the page on screen, a form that answers on its own page - since nothing moved, and a transition keeps the page from taking input while it runs. A navigation the runtime hands to the browser - another origin, a page with client entries or another content security policy, a page with `hydrate = false` where [`BORGO_NAVIGATION`](#going-between-server-pages-without-a-document-borgo_navigation1) is not set - is a document load, and `@view-transition` is what animates it.
 
 **Which way it went.** In a browser that takes [types](https://developer.mozilla.org/docs/Web/API/ViewTransition/types), each transition carries one: `forward` for a link, `navigate()`, a form and a step forward through history, `back` for a step back, `replace` for `navigate(to, { replace: true })`. CSS reads it with `:active-view-transition-type()`, as above. A browser without types runs the same transition without one.
 
@@ -318,7 +318,32 @@ Whether a page has boundaries is decided by the build: `borgo build` and `borgo 
 
 A copy of a page kept by the page cache, an export or a CDN keeps the markers and the records it was written with, and works as the first response did: nothing in them belongs to one request. (Each document marks its boundaries with a short random token, so that a comment in HTML the app itself writes — user content through `dangerouslySetInnerHTML` — is never taken for a boundary. It is not a secret and not the CSP nonce.)
 
-Not there yet: client-side navigation to and between server pages is the same full page load `hydrate = false` pages always had.
+Client-side navigation to and between server pages is the full page load `hydrate = false` pages always had, unless the app asks for what follows.
+
+### Going between server pages without a document: `BORGO_NAVIGATION=1`
+
+New in 2.0, off by default, and beside `BORGO_ENGINE=2`: set both at `borgo build` and at `borgo start`. A link to a server page is then answered with the page's **values** instead of its document, and the browser changes the page on screen into the next one. A layout the two pages share stays where it is: its client components keep their state, its fields what is typed in them, its boxes their scroll. What the pages do not share is drawn anew. Under `borgo dev` and in a static export the variable does nothing: documents are loaded there.
+
+There is nothing to write. History, scroll, focus, the title that is said, prefetching, [view transitions](#view-transitions) with `prefers-reduced-motion`, `navigate()` and `revalidate()` do what they do between hydrated pages, and a visitor goes from one kind to the other in the same tab. While the next page has no answer the old one stays; a part under `<Suspense>`, or a slot's `Loading`, shows its fallback where it is new, and where the same part was on screen already it keeps showing that until the new one comes.
+
+**What is kept is decided by place, and in a list by `key`.** A component at the same place of the same layout or page is the same component with new props, as in React; at another address the page's own part is another page, whatever it looks like. A row of a list is known by its key: rows without one, or with the same one twice, are drawn anew. Where the answer is for another visitor - they signed in or out, or are somebody else - nothing is kept.
+
+**Data that changed.** [`useMutation`](mutations.md) and `revalidate()` read the page again and change it where it stands: what is typed, the focus, the scroll and the state of its components stay. The one exception is the page a visitor landed on, as long as nothing else was shown: its first reading draws it anew, and one that a mutation asks for waits until nothing is typed in it. A `<form method="post">` of a server page still posts and loads a document.
+
+**When a document is loaded all the same.** The page is always the one the visitor asked for; how it comes depends:
+
+- the first navigation of a tab is a document, unless the pointer, the finger or the focus was on the link a moment before the click: that page would be slower by data. The ones after it are not;
+- after a deploy, a tab that was open before it: its next navigation is a document, and the tab is up to date;
+- from a server page that has nothing for the browser in it - no client component, no island: it ships no JavaScript;
+- to and from a page with [client entries](client-entries.md) or another [content security policy](security.md#a-pages-own-sources);
+- where the page's loader throws, or it answers with a status of its own such as a 404 without a page;
+- where the page shows something the answer has no form for.
+
+`borgo_navigation_documents_total{reason}` [on `/metrics`](deploy.md#health-and-metrics) counts them. An [interceptor](pages-and-routing.md#a-page-shown-over-the-page-one-came-from) is not asked between server pages: the link opens the page itself.
+
+**An app with sessions of its own has one thing to say.** A page is changed in place only where the next answer is for the same visitor, and borgo knows visitors by its own session. If yours come from another cookie or a header, say who the request is in `api/middleware.go`, with [`borgo.WithSession`](auth-and-sessions.md#a-session-that-did-not-come-in-a-cookie); otherwise all visitors look like one, and the state of a component - never the server's data, which is always the asker's own - can outlive a sign-out that loads no document. The same goes for a sign-in or a sign-out sent with a bare `fetch()`, which borgo does not see: follow it with `await revalidate()` or `navigate()`, or send it with `apiFetch`.
+
+**What an answer holds.** What the document holds, and no more: the values that are drawn, and what client components and [server children](#server-children-are-sent-whether-or-not-they-are-drawn) are passed. It is `?__borgo=nav` of the page's address, behind the same middleware, guards and loaders, private to the asker, or kept like the document of a page with `revalidate`, under a name of its own. Its form is borgo's own and changes without notice: it is no API, and [`/api`](typed-bridge.md) is where another program asks.
 
 ## Scripts that are not React
 

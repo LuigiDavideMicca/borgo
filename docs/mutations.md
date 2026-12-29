@@ -126,7 +126,7 @@ A page says what it reads in its `tags` export, what its layouts' loaders read i
 
 ### A page that has to be loaded
 
-A page without client navigation - `hydrate = false`, with an island that calls `useMutation` - cannot be read again in place: it is reloaded when the server says it is stale, and otherwise left alone. The reload waits until no call of the page is on its way - one that has hung for a minute is not waited for - and **until nothing is typed in the page**: no field has the focus or differs from what it came with. Until then the change stays on screen, with `on`, and the rest of the page is as it was. For a page where people write beside a list they change, leave the page hydrated.
+A page without client navigation - `hydrate = false`, with an island that calls `useMutation` - cannot be read again in place: it is reloaded when the server says it is stale, and otherwise left alone. The reload waits until no call of the page is on its way - one that has hung for a minute is not waited for - and **until nothing is typed in the page**: no field has the focus or differs from what it came with. Until then the change stays on screen, with `on`, and the rest of the page is as it was. For a page where people write beside a list they change, leave the page hydrated, or make it a server page and turn on [navigation between server pages](client-navigation.md#going-between-server-pages-without-a-document-borgo_navigation1), which reads it again where it stands.
 
 ## Testing
 
