@@ -10,10 +10,10 @@ export {
   mount,
   originSaid,
   pageOrigin,
-  redirectUrl,
   tooLargeDetail,
   type ActionOutcome,
   type ClientPageModule,
   type ClientRoute,
   type MountOptions,
 } from "./mount";
+export { redirectUrl } from "./tab";
