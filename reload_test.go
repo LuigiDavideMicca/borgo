@@ -213,6 +213,10 @@ func TestReloadIsTheOldBuildOrTheNew(t *testing.T) {
 			t.Errorf("%s after: %q", p, got)
 		}
 	}
+	// what a call of the public port reads, which says nothing of a build
+	if got := processSites.Load().origins["one"]; got != "https://one-bravo.example" {
+		t.Errorf("the api's sites are the old build's: %s", got)
+	}
 	if got := ask(b, "/away").Header().Get("Location"); got != "/bravo" {
 		t.Errorf("a redirect of the old build: %q", got)
 	}
@@ -408,6 +412,16 @@ func TestReloadRefuses(t *testing.T) {
 	if err := b.adopt(good); err == nil {
 		t.Error("a site file cut in two was taken")
 	}
+	// and one refused after its sites were read: the process goes on with its own
+	writeFileAt(t, siteFile, "{}")
+	b.purges = &purgeConfig{ofSites: true}
+	if err := b.adopt(good); err == nil || !strings.Contains(err.Error(), "sites.ts") {
+		t.Errorf("purges with nowhere to go: %v", err)
+	}
+	b.purges = nil
+	if processSites.Load() != before.site.rules.sites {
+		t.Error("a refused reload moved the sites of the process")
+	}
 	writeFileAt(t, siteFile, fmt.Sprintf(reloadSites, "bravo"))
 	b.reloading.Lock()
 	if err := b.adopt(good); err == nil || !strings.Contains(err.Error(), "under way") {
@@ -528,7 +542,7 @@ func TestReloadDoesNotWaitForTheApi(t *testing.T) {
 func TestReloadNobodyEntersAnEmptyBuild(t *testing.T) {
 	b := &frontBuilds{}
 	ended := map[*servedBuild]*atomic.Bool{}
-	builds := make([]*servedBuild, 2000)
+	builds := make([]*servedBuild, 20000)
 	for i := range builds {
 		builds[i] = &servedBuild{}
 		ended[builds[i]] = &atomic.Bool{}

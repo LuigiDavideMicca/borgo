@@ -260,7 +260,6 @@ func readSiteFile(file string) (bootSite, error) {
 			site.rules.hosts.sites = sites
 		}
 	}
-	processSites.Store(sites)
 	return site, nil
 }
 

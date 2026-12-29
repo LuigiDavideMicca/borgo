@@ -179,8 +179,12 @@ export async function holdReload(s: Serving): Promise<void> {
     server = null;
     for (const child of children) s.adopt(child);
     for (const child of old) s.dismiss(child);
-    markServed(build);
     retire(old, inProcess);
+    try {
+      markServed(build);
+    } catch (error) {
+      say(`the build is served, and .borgo/served.json could not be written (${(error as Error).message}): the next borgo build may take its files away`);
+    }
     say(`serving build ${short(build)}, in ${fmtMs(performance.now() - started)}`);
     const waiting = answer.body.draining ?? 0;
     if (waiting) say(`${waiting} ${waiting === 1 ? "answer" : "answers"} of the build before still on the way, from the processes that began them`);

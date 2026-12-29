@@ -282,7 +282,12 @@ describe.skipIf(!able)("borgo reload", () => {
       for (const file of gone) expect([file, (await get(app, file)).status]).toEqual([file, 404]);
       expect(oneOf((await get(app, "/")).text)).toBe("charlie");
       for (const file of assets((await get(app, "/")).text)) expect((await get(app, file)).status).toBe(200);
-      await stop(app.child);
+      // the processes of the last build are the app's as the first ones were: one that ends takes it down
+      const render = Number(/data-pid="(\d+)"/.exec((await get(app, "/")).text)![1]);
+      expect(render).not.toBe(app.child.pid);
+      process.kill(render, "SIGKILL");
+      await app.child.exited;
+      expect(app.said).toContain("a render process exited");
     });
   }
 

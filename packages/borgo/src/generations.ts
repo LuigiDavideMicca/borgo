@@ -4,7 +4,7 @@
 // last one until it is reloaded or restarted, and a tab opened before that
 // goes on asking for its files after: so what a server has served stays, for
 // one generation, and what was built and never served does not.
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 
 const INVENTORY = ".borgo/build-output.json";
 // written by borgo start, at its boot and at a reload: the build it serves,
@@ -56,5 +56,7 @@ export function markServed(build: string, served = SERVED): void {
   const { build: last, before } = read(served);
   if (!build || last === build) return;
   mkdirSync(".borgo", { recursive: true });
-  writeFileSync(served, JSON.stringify({ build, before: last ?? before ?? "" }) + "\n");
+  // whole or not at all: read half, it would name nothing to keep
+  writeFileSync(`${served}.tmp`, JSON.stringify({ build, before: last ?? before ?? "" }) + "\n");
+  renameSync(`${served}.tmp`, served);
 }
