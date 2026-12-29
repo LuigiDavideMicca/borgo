@@ -51,8 +51,8 @@ const (
 	// how many objects a body may hold, wherever they are in it and whatever its
 	// size: a row costs the render service each field of its shape, sent or not,
 	// so what a list may hold is no bound where lists nest. 10,000 rows of 50
-	// fields are 9 ms of the process that renders the pages, and the 350,000
-	// that fit in 1 MiB were 360 (packages/borgo/src/route.ts has the same number)
+	// texts are some 10 ms of the process that renders the pages, of 50 lists
+	// 30, and the 350,000 rows that fit in 1 MiB were 360 (packages/borgo/src/route.ts has the same number)
 	typeScriptObjects = 10_000
 	// the largest answer, held whole so that a client that reads slowly holds
 	// memory here and no place there
