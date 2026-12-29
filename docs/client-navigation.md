@@ -334,7 +334,7 @@ There is nothing to write. History, scroll, focus, the title that is said, prefe
 
 From `/edit?id=1` to `/edit?id=2` a form that kept its text would send what was written about one record for another. So where the address changes and the form's page or layout stays - another query, or another path under the same layout - every form that posts is drawn anew, with the client components in it, and what was typed in it is gone, as after a document load. borgo does not look at what the form is about.
 
-A form *posts* when it has `method="post"`, or a control with `formMethod="post"`. The controls that belong to it by `form="its-id"` go with it, wherever they stand, and so does one whose form is not on the page. It makes no difference whether the form is in the page, a layout, a slot, a list, a dialog at the end of the document, or in what you give a client component as `children`. A form that gets - a search, a filter - keeps what is typed in it, and so does everything outside a form. The same address read again, by `revalidate()` or after a mutation, leaves every form alone.
+A form *posts* when it has `method="post"`, or a control with `formMethod="post"`. The controls that belong to it by `form="its-id"` go with it, wherever they stand, and so does one whose form is not on the page. It makes no difference whether the form is in the page, a layout, a slot, a list, a dialog at the end of the document, or in what you give a client component as `children`. A form that gets - a search, a filter - keeps what is typed in it, and so does everything outside a form. borgo reads the form and not your code: **a form without `method="post"` that a script of yours sends** (`onSubmit`, `fetch`) is one that gets. Write `method="post"` on it, or give it a `key`. The same address read again, by `revalidate()` or after a mutation, leaves every form alone.
 
 **A form that is about the same thing at every address keeps its text when you say so**, with `data-borgo-keep`:
 
@@ -349,13 +349,13 @@ Say it only of a form that names no record of the page: borgo changes the hidden
 
 **A file and a password are kept nowhere** at another address, with `data-borgo-keep` too, and a password not while it is shown in clear either. Two fields are the client component's that draws them: a password whose value it holds in its state (`value={password}`), and a file field outside any form.
 
-No component is told that a field was emptied: one that sends the form when something in it changes would send it by itself.
+No handler of yours runs for it, neither `change` nor `reset`, nor `blur` when the field the keyboard is in goes away: one that sends or saves the form would do it by itself, half way between two records.
 
 What to know:
 
 - **A form that a client component draws itself is React's.** It keeps its state and what is typed in it, as in React. An editor of one record needs a key: `<Editor key={id} id={id} />`. The same goes for a control that a component draws outside your form, with `form="its-id"` and its value in the component's state, and for a component that takes the form you gave it apart and draws one of its own from the pieces. One that only adds to your form, or shows it twice, is followed.
-- **A part that is still to come shows its fallback** when a form that posts, or a control of one, was in it: until the new one came, the old would send to the wrong record. All of the part is anew then, a form with `data-borgo-keep` in it too. Any other part goes on showing what it had. What you type at an address before a part of the form arrives stays when it does.
-- **A shadow root is not looked into.** A form that a component shows in one needs a `key`.
+- **A part that is still to come shows its fallback** when a form that posts, or a control of one, was in it: until the new one came, the old would send to the wrong record. All of the part is anew then, a form with `data-borgo-keep` in it too. Any other part goes on showing what it had. What you type at an address before a part of the form arrives stays when it does. One case is left to you: a form that only gets while its part is late, and posts once a button in that part comes, keeps what was typed at the address before. Put `method="post"` on the form itself.
+- **What is in no document is not looked into, and is drawn anew whole**: what you give a component that shows it in a shadow root, open or closed, or in an `<iframe>`, and what a component is not showing at that moment, a closed tab. The text of a form that gets goes with it there, `data-borgo-keep` or not. A form that the component itself, or a custom element, makes in its own shadow root stays its own, as below. A page whose HTML has a `<template shadowrootmode>` is loaded as a document.
 - **Another record at the same address** - the visitor changes the project, a cookie says which, and the page calls `revalidate()` - is the same address to borgo, and text stays. Give the form a `key` that names the project.
 - **A form without an `action`, under a page shown over it**, posts to the address in the bar, which is that of the page over it. The browser does that. Give the form an `action`.
 
