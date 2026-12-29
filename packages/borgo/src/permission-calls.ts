@@ -307,6 +307,13 @@ export function readQuestions(file: string, source: string, parse: ParseSync): {
     return node?.type === "Identifier" && asserts.has(meaning(node)!);
   };
 
+  // what .then() is given: a function that uses its argument, or one written elsewhere
+  const hears = (told: Node | undefined): boolean => {
+    if (!told || !FUNCTIONS.has(told.type)) return told?.type === "MemberExpression" || (told?.type === "Identifier" && nameOf(told) !== "undefined");
+    const first = (told.params as Node[])[0];
+    return !!first && (first.type !== "Identifier" || read(first).length > 0);
+  };
+
   type State = { call: Node; name: string; text: string; waited: boolean; list: boolean };
   // whether what a node answers is waited for, by what stands around it
   const judge = (from: Node, state: State): void => {
@@ -314,6 +321,8 @@ export function readQuestions(file: string, source: string, parse: ParseSync): {
     let { waited, list } = state;
     const truthy = `${text} is a promise here, and a promise is always truthy: write await ${text}`;
     const aList = `${text} ${name === "canEach" ? "answers a list, one yes or no for each id," : "is one of a list of answers here,"} and a list is always truthy: read its places${name === "canEach" ? ", or ask can() about one" : ", const [a, b] = await Promise.all([...])"}`;
+    // by the first .then() of the chain: whether what it calls is given the answer and reads it
+    let told: boolean | null = null;
     let at = from;
     for (let node = up(at); node; node = up(at)) {
       const is = (key: string) => node![key] === at;
@@ -330,6 +339,7 @@ export function readQuestions(file: string, source: string, parse: ParseSync): {
         if (waited) return;
         const chained = up(node);
         if (!["then", "catch", "finally"].includes(nameOf(node.property)) || chained?.type !== "CallExpression" || chained.callee !== node) return say(from, truthy);
+        if (told === null && nameOf(node.property) === "then") told = hears((chained.arguments as Node[])[0]);
         // the promise the chain makes stands where the first one did
         at = chained;
         continue;
@@ -394,7 +404,7 @@ export function readQuestions(file: string, source: string, parse: ParseSync): {
         for (const use of uses) judge(use, { ...state, text: waited || list ? text : `${nameOf(node.id)}, which is ${text},`, waited, list });
         return;
       }
-      if (node.type === "ExpressionStatement" || (node.type === "UnaryExpression" && node.operator === "void")) return from.type === "Identifier" ? undefined : say(from, unread(name, text));
+      if (node.type === "ExpressionStatement" || (node.type === "UnaryExpression" && node.operator === "void")) return told || from.type === "Identifier" ? undefined : say(from, unread(name, text));
       // a prop of the browser's own element is a yes; a component's is its own
       if (node.type === "JSXExpressionContainer" && up(node)?.type === "JSXAttribute") {
         const element = up(up(node)!)?.name;
