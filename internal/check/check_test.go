@@ -121,6 +121,12 @@ func TestRefusedTags(t *testing.T) {
 			address `check:"required"`
 		}](), "gives its fields up"},
 		{"a struct embedded through a pointer", reflect.TypeFor[struct{ *address }](), "embed it by value"},
+		{"a named embed through a pointer nothing makes", reflect.TypeFor[struct {
+			*address `json:"at"`
+		}](), "JSON cannot make"},
+		{"the embed option", field(address{}, `json:",embed"`), "in one encoding/json and not in another"},
+		{"the embed option on a name", field(address{}, `json:"at,embed:x"`), "in one encoding/json and not in another"},
+		{"a name of one version", field("", `json:"a'b" check:"max=1"`), "in one version and not in another"},
 		{"two fields of one name", reflect.TypeFor[struct {
 			address
 			City string `json:"city"`

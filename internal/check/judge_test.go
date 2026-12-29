@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/LuigiDavideMicca/borgo/v2/internal/check"
@@ -43,7 +44,12 @@ func inventedType(fields []inventedField) reflect.Type {
 				"*float64": reflect.TypeFor[*float64](), "*bool": reflect.TypeFor[*bool](), "[]bool": reflect.TypeFor[[]bool](),
 			}[f.Type]
 		}
-		out[i] = reflect.StructField{Name: fmt.Sprintf("F%d", i), Type: typ, Tag: reflect.StructTag(fmt.Sprintf("json:%q check:%q", f.Name, f.Tag))}
+		// embedded: its fields are the form's, or it has a name and they are its own
+		_, embedded := strings.CutPrefix(f.Type, "embedded")
+		if embedded {
+			typ = inventedType(f.Fields)
+		}
+		out[i] = reflect.StructField{Anonymous: embedded, Name: fmt.Sprintf("F%d", i), Type: typ, Tag: reflect.StructTag(fmt.Sprintf("json:%q check:%q", f.Name, f.Tag))}
 		if f.Tag == "" {
 			out[i].Tag = reflect.StructTag(fmt.Sprintf("json:%q", f.Name))
 		}

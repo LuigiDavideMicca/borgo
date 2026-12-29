@@ -49,15 +49,19 @@ const tag = (...parts: string[]) => parts.filter(Boolean).join(",");
 const maybe = (word: string) => (random() < 0.5 ? word : "");
 // every field has a rule: a wrong value in one without is not known to the
 // browser's half, and is TypeScript's to refuse
+let made = 0;
 const make = (depth: number): Field[] =>
-  Array.from({ length: 1 + below(4) }, (_, i) => {
+  Array.from({ length: 1 + below(4) }, () => {
     for (;;) {
-      const field = invent(depth, i);
+      const field = invent(depth);
       if (field.tag || field.fields) return field;
     }
   });
-const invent = (depth: number, i: number): Field => {
-    const name = pick(["f", "F", "constructor", "a-b", "f f", "è"]) + i;
+const invent = (depth: number): Field => {
+    // a number of its own: the fields of an embedded struct are the form's
+    const name = pick(["f", "F", "constructor", "a-b", "f f", "è"]) + made++;
+    // name "" is a struct embedded as it is, any other one that has a json name
+    if (depth < 2 && random() < 0.15) return { name: random() < 0.6 ? "" : name, type: "embedded", tag: "", fields: make(depth + 1) };
     const type = pick(["string", "string", "string", "*string", "[]string", "int", "*int", "int8", "[]int16", "uint32", "uint64", "float64", "*float64", "*bool", "[]bool", ...(depth < 2 ? ["struct", "*struct", "[]struct", "[]*struct"] : [])]);
     if (type.endsWith("struct")) return { name, type, tag: type === "struct" ? "" : type === "*struct" ? maybe("required") : tag(maybe("required"), length()), fields: make(depth + 1) };
     if (type.endsWith("string") && type[0] !== "[") return { name, type, tag: tag(maybe("required"), pick([length(), length(), "oneof=free pro", "email", "url", "date", "uuid", "slug", "url,min=9", "email,max=9"])) };
@@ -65,12 +69,12 @@ const invent = (depth: number, i: number): Field => {
     if (type === "*bool") return { name, type, tag: "required" };
     return { name, type, tag: tag(type[0] === "*" ? maybe("required") : "", range(!type.endsWith("float64")), type.endsWith("float64") ? maybe("integer") : "") };
 };
-const fill = (fields: Field[]): Record<string, unknown> => Object.fromEntries(fields.map((f) => [f.name, valueOf(f)]));
+const fill = (fields: Field[]): Record<string, unknown> => Object.fromEntries(fields.flatMap((f) => (f.name ? [[f.name, valueOf(f)]] : Object.entries(fill(f.fields!)))));
 const valueOf = (f: Field): unknown => {
   if (random() < 0.07) return junk();
   const type = f.type.replace("*", "");
   if (type.startsWith("[]")) return some(7, () => (random() < 0.05 ? junk() : valueOf({ ...f, type: type.slice(2) })));
-  return type === "struct" ? fill(f.fields!) : type === "string" ? text() : type === "bool" ? random() < 0.5 : random() < 0.6 ? Math.round(number()) : number();
+  return type === "struct" || type === "embedded" ? fill(f.fields!) : type === "string" ? text() : type === "bool" ? random() < 0.5 : random() < 0.6 ? Math.round(number()) : number();
 };
 
 test(

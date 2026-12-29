@@ -124,6 +124,14 @@
         {"body":"{\"v\":\"\\ud800@b.c\"}"}
       ]
     },
+    "embeddedNamed": {
+      "rules": {"address":{"kind":"object","fields":{"city":{"kind":"text","required":true,"max":5}}}},
+      "cases": [
+        {"body":"{\"address\":{\"city\":\"Rome\"},\"name\":\"x\"}"},
+        {"body":"{\"address\":{\"city\":\"far too long\"}}","refused":{"address.city":["tooLong",5]}},
+        {"body":"{\"city\":\"Rome\"}","refused":{"address.city":["required"]}}
+      ]
+    },
     "float": {
       "rules": {"v":{"kind":"float","min":-0.5,"max":2.5}},
       "cases": [

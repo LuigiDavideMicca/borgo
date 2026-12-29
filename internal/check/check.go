@@ -181,21 +181,32 @@ func structRules(t Type, at string, path []any) (Rules, error) {
 			}
 			name, opts, skip := jsonName(m)
 			inner := m.Type
-			if m.Embedded && inner.Kind() == reflect.Pointer {
+			if inner.Kind() == reflect.Pointer {
 				inner = inner.Elem()
 			}
-			flat := m.Embedded && !skip && name == "" && inner.Kind() == reflect.Struct
-			if skip || !m.Exported && !flat {
+			embedded := m.Embedded && inner.Kind() == reflect.Struct
+			// a struct embedded under a type that is not exported is filled all
+			// the same, through its fields that are, with a json name or without
+			if skip || !m.Exported && !embedded {
 				if has {
 					return fmt.Errorf("%s: has a check tag, and JSON never fills it: it is unexported, or its json tag is \"-\"", where)
 				}
 				continue
 			}
-			if flat {
+			checked := has || tagged(m.Type, map[any]bool{})
+			switch {
+			case slices.Contains(opts, "embed") && (checked || inner.Kind() == reflect.Struct):
+				return fmt.Errorf("%s: json \",embed\" gives the fields inside up to the form in one encoding/json and not in another; embed the struct as Go does, or leave the option out", where)
+			case name == unsure: // with a tag or without: it may be the name of one that has
+				return fmt.Errorf("%s: its json name is one encoding/json takes in one version and not in another; make it of letters, digits and plain punctuation", where)
+			case checked && m.Embedded && !m.Exported && m.Type.Kind() == reflect.Pointer:
+				return fmt.Errorf("%s: a struct with check tags is embedded through a pointer to a type that is not exported, which JSON cannot make; embed it by value", where)
+			}
+			if embedded && name == "" {
 				if has {
 					return fmt.Errorf("%s: an embedded struct gives its fields up to the form, and is no field to check; put the tags on its fields", where)
 				}
-				if m.Type.Kind() == reflect.Pointer && tagged(inner, map[any]bool{}) {
+				if m.Type.Kind() == reflect.Pointer && checked {
 					return fmt.Errorf("%s: a struct with check tags is embedded through a pointer, which is nil when none of its fields is sent; embed it by value", where)
 				}
 				if err := walk(inner, where, index); err != nil {
@@ -207,11 +218,11 @@ func structRules(t Type, at string, path []any) (Rules, error) {
 				name = m.Name
 			}
 			var rule *Rule
-			if has || tagged(m.Type, map[any]bool{}) {
+			if checked {
 				if strings.ContainsAny(name, ".[]") || name == "__proto__" {
 					return fmt.Errorf("%s: a checked field cannot be called %q: an error names the way to a field with dots and brackets", where, name)
 				}
-				if slices.Contains(strings.Split(opts, ","), "string") {
+				if slices.Contains(opts, "string") {
 					return fmt.Errorf("%s: a number written as text (json \",string\") has no check tags; check it in Validate", where)
 				}
 				if rule, err = fieldRule(m.Type, tag, has, where, path); err != nil {
@@ -433,17 +444,27 @@ func hidesCheck(tag string) bool {
 	}
 }
 
+// unsure is the name of a field whose json tag has one that the two
+// encoding/json there are - go 1.27's, and the one GOEXPERIMENT=nojsonv2
+// brings back - read differently
+const unsure = "\x00"
+
+var jsonOption = regexp.MustCompile(`^[\p{L}\p{N}_]*`)
+
 // jsonName reads a field's json tag as encoding/json does: the name, "" for
 // none; the options; and whether the field is left out
-func jsonName(m Member) (name, opts string, skip bool) {
+func jsonName(m Member) (name string, opts []string, skip bool) {
 	tag := reflect.StructTag(m.Tag).Get("json")
 	if tag == "-" {
-		return "", "", true
+		return "", nil, true
 	}
-	name, opts, _ = strings.Cut(tag, ",")
+	name, rest, _ := strings.Cut(tag, ",")
+	for _, opt := range strings.Split(rest, ",") {
+		opts = append(opts, jsonOption.FindString(opt)) // string:x is string
+	}
 	for _, c := range name {
 		if !strings.ContainsRune("!#$%&()*+-./:;<=>?@[]^_{|}~ ", c) && !unicode.IsLetter(c) && !unicode.IsDigit(c) {
-			return "", opts, false
+			return unsure, opts, false
 		}
 	}
 	return name, opts, false

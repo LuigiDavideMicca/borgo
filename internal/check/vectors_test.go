@@ -137,6 +137,11 @@ var vectorForms = map[string]any{
 		Work *address `json:"work" check:"required"`
 		Old  *address `json:"old"`
 	}{},
+	// not exported, and filled all the same: it has a json name
+	"embeddedNamed": struct {
+		address `json:"address"`
+		Name    string `json:"name"`
+	}{},
 	"rows": struct {
 		Lines []line     `json:"lines" check:"required,max=2"`
 		More  []*address `json:"more"`
