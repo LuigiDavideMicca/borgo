@@ -33,6 +33,11 @@ let come: Promise<string> | undefined;
 export function Later() {
   return <p data-later="">{typeof window === "undefined" ? "here" : use((come ??= new Promise((done) => setTimeout(() => done("here"), 400))))}</p>;
 }
+// what a layout gives a component to draw, side by side with what it draws itself
+export function Shell({ children, side }: { children?: ReactNode; side?: ReactNode }) {
+  const [n, set] = useState(0);
+  return <div><button type="button" data-counter="shell" onClick={() => set(n + 1)}>shell {n}</button><aside>{side}</aside>{children}</div>;
+}
 // a form of a component's own: what is in it is React's
 export function Mine({ id }: { id: string }) {
   return <form method="post" data-mine=""><input type="hidden" name="id" value={id} /><input data-mine-note="" /><input type="file" data-mine-file="" /></form>;
@@ -105,6 +110,11 @@ export const Record = ({ name, id }: { name: string; id: string }) => (
       uses("../../", "Go") + `import { Record } from "../../lib/record";\n` + page(name === "[id]" ? "u" : name, `<Record name="page" id={props.id ?? "-"} /><Go to="" again />${["/u", "/u/list", "/u/1", "/u/2", "/u/more/1"].map((to) => link(to)).join("")}`, name === "[id]" ? "export const loader = ({ params }: any) => ({ id: params.id });\n" : "") + data,
     ])),
     "pages/u/more/[id].tsx": page("more") + data,
+    // the same in a layout whose page and slot are given to a client component
+    "pages/v/_layout.tsx": 'import { Shell } from "../../components/Counter";\nexport default function Layout({ children, side }: any) {\n  return <Shell side={side}>{children}</Shell>;\n}\n',
+    "pages/v/(@side)/default.tsx": nothing,
+    "pages/v/(@side)/[id].tsx": 'import { Record } from "../../../lib/record";\nexport const loader = ({ params }: any) => ({ id: params.id });\nexport default ({ id }: any) => <Record name="side" id={id} />;\n',
+    "pages/v/[id].tsx": 'import { Record } from "../../lib/record";\nexport const loader = ({ params }: any) => ({ id: params.id });\n' + page("v", `<Record name="page" id={props.id} />${link("/v/1")}${link("/v/2")}`) + data,
     // forms, where the page stays and its address does not
     "pages/ed/_layout.tsx": `import { Counter } from "../../components/Counter";
 export default function Layout({ children }: any) {

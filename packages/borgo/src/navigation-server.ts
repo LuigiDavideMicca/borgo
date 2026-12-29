@@ -136,33 +136,35 @@ export function navigationServer(record: NavigationRecord, deps: NavigationDeps)
   // the slots a page may be shown in over another one, each in the component that shows it there: here, and in the document
   const places = new Set(Object.keys(record.overs ?? {}).map((key) => key.split(" ")[0]!));
   const placed = (layout: string, shown: Record<string, unknown>) => {
-    // (Kept: it places what the slot has and reads none of it, and a segment is there to be found)
-    for (const slot in shown) if (places.has(`${layout}@${slot}`)) shown[slot] = h(deps.Place, { name: `${layout}@${slot}` }, h(Kept, null, shown[slot]));
+    for (const slot in shown) if (places.has(`${layout}@${slot}`)) shown[slot] = h(deps.Place, { name: `${layout}@${slot}` }, shown[slot]);
   };
+  // (Kept: a layout may hand its page or a slot to a client component, which places it and reads none of it, as in the
+  // document. What stood there without its segment was the same place at every address)
+  const segment = (said: { name: string; address: string; fallback?: unknown }, held: unknown) => h(Kept, null, h(Segment, said, held));
   // the page in its layouts, each under its name: what a document draws (server.ts, composeElement), with a segment where
   // that has a boundary
   const compose = (route: Route, props: Record<string, unknown>, params: RouteParamValues, address: string) => {
     const { page, layouts, slots, bare } = splitLayoutData(props);
     const around = deps.layoutsOf(route);
     const beside = deps.slotsOf(route);
-    let element = h(Segment, { name: route.file, address, fallback: route.module.ErrorBoundary ?? null }, h(route.module.default, page));
+    let element = segment({ name: route.file, address, fallback: route.module.ErrorBoundary ?? null }, h(route.module.default, page));
     for (let i = bare ? -1 : route.layouts.length - 1; i >= 0; i--) {
       const name = around[i] ?? `${i}`;
       const shown = slotProps({ createElement: h, Boundary: deps.Boundary as never, Suspense: React.Suspense }, route, i, slots, 0);
       for (const slot in shown) {
         // (a slot whose file is not known here is anew at every address)
         const file = beside[i]?.[slot];
-        shown[slot] = h(Segment, { name: file ?? `${name}@${slot}`, address: file ? layoutAddress(file.replace(/\.\w+$/, "/"), params) : address }, shown[slot]);
+        shown[slot] = segment({ name: file ?? `${name}@${slot}`, address: file ? layoutAddress(file.replace(/\.\w+$/, "/"), params) : address }, shown[slot]);
       }
       placed(name, shown);
       const given = route.slots?.[i] ? { ...(layouts[i] ?? {}), ...shown } : (layouts[i] ?? null);
-      element = h(Segment, { name, address: layoutAddress(name, params) }, h(route.layouts[i]!.default, given, element));
+      element = segment({ name, address: layoutAddress(name, params) }, h(route.layouts[i]!.default, given, element));
     }
     return element;
   };
   // a page shown over another: what goes in the slot. It is a page, and at another address another one
   const composeOver = ({ slot, module }: Intercept, props: Record<string, unknown>, name: string, address: string) =>
-    h(Segment, { name, address }, slotProps({ createElement: h, Boundary: deps.Boundary as never, Suspense: React.Suspense }, { slots: [{ [slot]: module }] }, 0, [{ [slot]: splitLayoutData(props).page }] as never, 0)[slot]);
+    segment({ name, address }, slotProps({ createElement: h, Boundary: deps.Boundary as never, Suspense: React.Suspense }, { slots: [{ [slot]: module }] }, 0, [{ [slot]: splitLayoutData(props).page }] as never, 0)[slot]);
   const headOf = (head: Head) => {
     const meta = (head.meta ?? []).map((one) => Object.fromEntries(safeHeadAttrs(one)));
     const links = (head.links ?? []).map((one) => safeHeadLink(one)).filter((one) => one !== null).map((one) => Object.fromEntries(one));

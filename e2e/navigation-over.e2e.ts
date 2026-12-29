@@ -573,6 +573,17 @@ test("a slot's page is of its own record: another one is anew, in a slot that a 
   expect([await tab.same(), tab.documents]).toEqual([true, []]);
 });
 
+test("so are they where the layout gives its page and its slot to a client component, which stays", async ({ tab }) => {
+  await comesTo(tab, "/v/2", "/v/1", "v");
+  await tab.press("shell");
+  for (const name of ["page", "side"]) await fillRecord(tab, name);
+  await tab.click("/v/2");
+  await expect(record(tab, "page").locator("b")).toHaveText("2");
+  for (const name of ["page", "side"]) expect(await inRecord(tab, name)).toEqual(NEW("2", name));
+  await tab.count("shell", 1);
+  expect([await tab.same(), tab.documents]).toEqual([true, []]);
+});
+
 test("a slot's page that is of no record stays from page to page, with what is in it", async ({ tab }) => {
   await comesTo(tab, "/u/1", "/u/list", "list");
   for (const name of ["side-default", "modal-default"]) await record(tab, name).locator("textarea").fill("about it"), await tab.press(name);
