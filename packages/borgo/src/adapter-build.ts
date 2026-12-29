@@ -433,7 +433,7 @@ export async function buildAdapterIslands(
             code = one.rewrite(code);
           }
         } catch (error) {
-          problems.push(`${shown(path)}: ${error instanceof Error ? error.message : String(error)}`);
+          problems.push(`${shown(path)}: ${error instanceof Error ? error.message : String(error)} (it is taken for a file of the framework's because it holds ${own.map((one) => JSON.stringify(one.has)).join(" and ")}: a file that only mentions it can write it in two pieces)`);
           return { contents: "export default undefined;", loader: "js" };
         }
         rewritten.set(slashes(path), code);
