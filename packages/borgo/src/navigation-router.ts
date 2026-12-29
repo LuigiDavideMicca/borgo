@@ -360,6 +360,12 @@ async function visit(to: URL, push: Push, keep = false, hops = 0, arriving?: str
               }
             }, (run) => run(), push === "replace" ? push : back ? "back" : "forward"))
           : put(),
+      // (the address of what stands there now, and the one it is going to have, where they are two)
+      at(head: object) {
+        const was = globalThis.__BORGO_OVERS__ && "over" in head ? over?.url : tab.url;
+        const url = to.pathname + to.search;
+        return was && was !== url && [was, url];
+      },
       // the page is checked and is drawn next, in this same task: all that it reads of the tab is put in its place
       before({ head = {}, i18n = null, vt, js }: { head?: Head; i18n?: Language | null; vt?: true; js?: Js }) {
         taken = true;

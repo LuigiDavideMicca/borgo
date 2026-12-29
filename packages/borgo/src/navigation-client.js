@@ -288,8 +288,8 @@ const whole = (key, v) => (isText(v) ? v.toWellFormed() : v);
 const W3 = "http://www.w3.org/";
 const HTML = W3 + "1999/xhtml";
 const SPACES = { svg: W3 + "2000/svg", math: W3 + "1998/Math/MathML" };
-const { appendChild, insertBefore } = Node.prototype;
-const { setAttribute, removeAttribute } = Element.prototype;
+const { appendChild, insertBefore, contains } = Node.prototype;
+const { setAttribute, removeAttribute, getAttribute, querySelectorAll } = Element.prototype;
 const real = (name) => Object.getOwnPropertyDescriptor(Node.prototype, name).get;
 const sib = real("nextSibling");
 const up = real("parentNode");
@@ -609,7 +609,7 @@ function change(p, n, heap) {
     p.n = n;
     return todo.push(() => (t.data = n));
   }
-  if (!same(p, was, n)) return remake(p, n, heap);
+  if (!same(p, was, n) || a.anew?.some((form) => contains.call(form, p.r.el || null))) return remake(p, n, heap);
   p.n = n;
   const { r, s } = p;
   const [kind, x, y, z] = n;
@@ -669,7 +669,7 @@ function change(p, n, heap) {
   } else if (kind === "w") {
     put(heap, s);
     const wait = a.waits.get(x);
-    if (wait) wait.at.push(p);
+    if (wait && !wait.at.includes(p)) wait.at.push(p);
     // (what is there stays while its place waits: a part that waits again at each page would lose what is typed in it)
     if (wait && !("n" in wait)) p.f && change(p.k, y, renew(s.$t));
     else shows(p, wait ? wait.n : y);
@@ -776,6 +776,38 @@ function commit(plan, first) {
   islands()?.();
 }
 
+// ---------------------------------------------------------------- another address of the same page
+// Where a page stays and its address does not (`a.at`: the one before and this one), a form may be of something else than what
+// was written in it: /edit?id=1, and then /edit?id=2. So a form that posts is anew where what it sends of its own is another
+// thing - a hidden field, a button's value - or where it sends it is; and a file and a password stay in no field. What a
+// component draws is React's, and stays as its key says
+const written = (name) => [...querySelectorAll.call(kit.root, name)].filter((el) => !Object.keys(el).some((key) => /^__react/.test(key)) && (!globalThis.__BORGO_OVERS__ || !a.over || cover?.s.m.some(({ n }) => n?.some((n) => contains.call(n, el)))));
+const sends = (url) =>
+  new Map(written("form[method=post i]").map((form) => {
+    const to = getAttribute.call(form, "action");
+    // (none: the address itself; "?/save": its path)
+    return [form, JSON.stringify([
+      !to ? url : /^(\/|[\w+.-]+:)/.test(to) ? to : url.replace(/\?.*/, "") + to,
+      ...[...Reflect.get(HTMLFormElement.prototype, "elements", form)].flatMap(({ type, name, value }) => (/hidden|submit/.test(type) && name && name !== CSRF ? [name, value] : [])),
+    ])];
+  }));
+const moved = (plan) => {
+  if (!a.at) return commit(plan);
+  const [from, url] = a.at;
+  const held = from === url ? [] : written("[type=file],[type=password]");
+  const was = sends(from);
+  commit(plan);
+  for (const el of held) el.value = "";
+  // (a part that comes later is of this address)
+  a.at = [url, url];
+  const anew = [...sends(url)].flatMap(([form, now]) => (was.has(form) && was.get(form) !== now ? [form] : []));
+  if (!anew[0]) return;
+  // (its places are drawn again, and its own fields go back to what the answer says)
+  a.anew = [...(a.anew || []), ...anew];
+  commit(plan);
+  for (const form of anew) HTMLFormElement.prototype.reset.call(form);
+};
+
 // ---------------------------------------------------------------- a page over the page
 // (in an app that has some: navigation-over.ts. Of any other build this is nothing)
 // Another answer, in a slot of the page on screen, as server children of the component that stands around it in the document
@@ -790,7 +822,7 @@ const tells = (of, is) => () => {
 };
 const lay = (of, n) => {
   const mine = (a.over = a);
-  commit(() => {
+  moved(() => {
     const was = cover?.of === of && cover.s;
     if (cover && !was) ends(cover.s);
     const s = was || serverChildren(HTML);
@@ -837,7 +869,7 @@ function page(n, who, still) {
   tree = 0;
   if (old && old.who === who && old.p.r.el === root) {
     try {
-      commit(() => (globalThis.__BORGO_OVERS__ && !mine.under && bare(), change(old.p, n, renew(old.t))));
+      moved(() => (globalThis.__BORGO_OVERS__ && !mine.under && bare(), change(old.p, n, renew(old.t))));
       tree = old;
     } catch (e) {
       // (something was done already: only a document is whole)
@@ -953,6 +985,7 @@ export async function navigate(given, source, tab) {
       const put = () => {
         if (over()) return;
         // (before: the page on screen may be told to go by it, which is drawing nothing in its place)
+        mine.at = tab.at?.(head);
         kit = tab.before?.(head) || kit;
         a = mine;
         if (globalThis.__BORGO_OVERS__ && head.over) return tab.shown?.(head, lay(head.over.join("@"), x));
@@ -977,7 +1010,7 @@ export async function navigate(given, source, tab) {
       } else {
         check(y, wait.space, wait.clients, 0);
         wait.n = y;
-        commit(() => wait.at.forEach((p) => p.z || shows(p, y)));
+        moved(() => wait.at.forEach((p) => p.z || shows(p, y)));
       }
     } else if (kind === "z") {
       if (line.length !== 3 || x !== lines - 1) refuse("count");

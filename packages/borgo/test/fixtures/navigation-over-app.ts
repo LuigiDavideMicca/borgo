@@ -104,10 +104,10 @@ export const Record = ({ name, id }: { name: string; id: string }) => (
     "pages/u/(@side)/[id].tsx": 'import { Record } from "../../../lib/record";\nexport const loader = ({ params }: any) => ({ id: params.id });\nexport default ({ id }: any) => <Record name="side" id={id} />;\n',
     "pages/u/(@modal)/default.tsx": 'import { Record } from "../../../lib/record";\nexport default () => <Record name="modal-default" id="-" />;\n',
     "pages/u/(@modal)/[id].tsx": 'import { Record } from "../../../lib/record";\nexport const loader = ({ params }: any) => ({ id: params.id });\nexport default ({ id }: any) => <Record name="modal" id={id} />;\n',
-    "pages/u/(@modal)/(.)more/[id].tsx": `import { Record } from "../../../../lib/record";\nexport const loader = ({ params }: any) => ({ id: params.id });\nexport default ({ id }: any) => <div data-over="more"><Record name="over" id={id} />${link("/u/more/1")}${link("/u/more/2")}</div>;\n`,
+    "pages/u/(@modal)/(.)more/[id].tsx": `import { Record } from "../../../../lib/record";\nexport const loader = ({ params }: any) => ({ id: params.id });\nexport default ({ id }: any) => <div data-over="more"><Record name="over" id={id} /><form method="post" data-form="over"><input name="note" /></form>${link("/u/more/1")}${link("/u/more/2")}${link("/u/more/1?v=2")}</div>;\n`,
     ...Object.fromEntries(["index", "list", "[id]"].map((name) => [
       `pages/u/${name}.tsx`,
-      uses("../../", "Go") + `import { Record } from "../../lib/record";\n` + page(name === "[id]" ? "u" : name, `<Record name="page" id={props.id ?? "-"} /><Go to="" again />${["/u", "/u/list", "/u/1", "/u/2", "/u/more/1"].map((to) => link(to)).join("")}`, name === "[id]" ? "export const loader = ({ params }: any) => ({ id: params.id });\n" : "") + data,
+      uses("../../", "Go") + `import { Record } from "../../lib/record";\n` + page(name === "[id]" ? "u" : name, `<Record name="page" id={props.id ?? "-"} /><form method="post" data-form="under"><input name="note" /></form><Go to="" again />${["/u", "/u/list", "/u/1", "/u/2", "/u/more/1"].map((to) => link(to)).join("")}`, name === "[id]" ? "export const loader = ({ params }: any) => ({ id: params.id });\n" : "") + data,
     ])),
     "pages/u/more/[id].tsx": page("more") + data,
     // the same in a layout whose page and slot are given to a client component

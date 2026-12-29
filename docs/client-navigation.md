@@ -328,6 +328,14 @@ There is nothing to write. History, scroll, focus, the title that is said, prefe
 
 **What is kept is decided by place, and in a list by `key`.** A component at the same place of the same layout or page is the same component with new props, as in React; at another address the page's own part is another page, whatever it looks like. A row of a list is known by its key: rows without one, or with the same one twice, are drawn anew. Where the answer is for another visitor - they signed in or out, or are somebody else - nothing is kept.
 
+**Another query is the same page.** From `/tasks?sort=due` to `/tasks?sort=name` a filter keeps its text and a row its state. From `/edit?id=1` to `/edit?id=2` that would send what was written about one record for another, so where the address changes - its path under a layout that stays, or its query - what a form *sends* is looked at:
+
+- a form that posts is drawn anew, with the client components in it, when a hidden field of it, the `name` and `value` of its button or its `action` is another one, or when it has no `action`: it posts to the address, and that has changed. The controls that belong to it by `form="its-id"` are emptied with it;
+- a file input and a password are emptied, in whatever form they stand and in none;
+- a form that gets - a search, a filter - keeps what is typed in it, and so does everything outside a form.
+
+What a client component draws is left to React and keeps its state, a file it holds too, unless it stands in a form drawn anew. **`key` is the cure for all the rest**: `<Editor key={id} />`, `<form key={id}>` or `<section key={id}>` is another one when `id` is. The other way round there is no `key` for: a comment that is being written in a form without an `action` is gone when the list beside it goes to `?page=2`. Give that form an `action`. The same address read again, by `revalidate()` or after a mutation, touches nothing of this.
+
 **Data that changed.** [`useMutation`](mutations.md) and `revalidate()` read the page again and change it where it stands: what is typed, the focus, the scroll and the state of its components stay. The one exception is the page a visitor landed on, as long as nothing else was shown: its first reading draws it anew, and one that a mutation asks for waits until nothing is typed in it. A `<form method="post">` of a server page still posts and loads a document.
 
 **When a document is loaded all the same.** The page is always the one the visitor asked for; how it comes depends:

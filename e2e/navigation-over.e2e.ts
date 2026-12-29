@@ -680,6 +680,24 @@ test("the same page of another query: a form that sends something else is anew, 
   expect([await tab.same(), tab.documents]).toEqual([true, []]);
 });
 
+test("over a page only the forms of what is shown there are asked: those of the page under it wait for it", async ({ tab }) => {
+  await comesTo(tab, "/u", "/u/1", "u");
+  await tab.page.locator('[data-form="under"] input').fill("mine");
+  await tab.click("/u/more/1");
+  await tab.over("more");
+  expect(await inForm(tab, "under")).toBe("note=mine");
+  await fillRecord(tab, "over");
+  await tab.page.locator('[data-form="over"] input').fill("mine");
+  await tab.click("/u/more/1?v=2");
+  await expect.poll(() => tab.page.evaluate(() => location.search)).toBe("?v=2");
+  await expect.poll(() => inForm(tab, "over")).toBe("note=");
+  expect([await inForm(tab, "under"), await inRecord(tab, "over")]).toEqual(["note=mine", ["1", "about it", true, 0, "over 1"]]);
+  await tab.page.goBack();
+  await tab.page.goBack();
+  await tab.over(null);
+  expect([await inForm(tab, "under"), await tab.same(), tab.documents]).toEqual(["note=mine", true, []]);
+});
+
 test("a form whose action is another one is anew; another query alone leaves those that say where they send", async ({ tab }) => {
   await onEd(tab);
   await tab.click("/ed?id=2");
