@@ -60,6 +60,8 @@ export type Kinds = {
   on?: Pages;
   // a page was drawn from data in this document
   d?: 1;
+  // whether the page on screen asked for view transitions, where the other kind cannot read it
+  v?: boolean;
   // while a page by data is on screen: what navigate(), revalidate() and a mutation reach (internal.ts), and of which
   // address its data is and since when
   r?: (ClientNavigator & HeldPages) | null;
@@ -69,8 +71,8 @@ declare global {
   var __bt: Kinds | undefined;
   interface Window {
     // the build, and the files of it a tab may ask for: what reads an answer, the hydrated pages' entry, the islands',
-    // and the entry of a server page that has no client component (util.ts, end)
-    __BORGO_NAV__?: [build: string, reader: string, client: string | 0, islands: string | 0, runtime: string | 0];
+    // the entry of a server page that has no client component, and whether the page asked for view transitions (util.ts, end)
+    __BORGO_NAV__?: [build: string, reader: string, client: string | 0, islands: string | 0, runtime: string | 0, animates?: 1];
   }
 }
 export type Stand = [key: string, at: number, url: string, shell: HTMLLinkElement[]];

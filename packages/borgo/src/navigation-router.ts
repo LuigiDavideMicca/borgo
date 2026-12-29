@@ -16,6 +16,7 @@ import {
   writeHead, type Kinds, type Pages, type Push, type Stand,
 } from "./tab";
 import * as tab from "./tab";
+import { commitInTransition, transitionsAvailable } from "./view-transition";
 
 export { navigate };
 
@@ -25,7 +26,7 @@ type Entry = { nav: [table: unknown, wrap: unknown, kit: () => any] };
 type Head = { title?: string; lang?: string; meta?: Record<string, string>[]; links?: Record<string, string>[]; ld?: string[] };
 type Asked = AbortController & { promise: Promise<Response> };
 
-const [build, , client, islands, runtime] = window.__BORGO_NAV__ ?? ["", "", 0, 0, 0];
+const [build, , client, islands, runtime, animates] = window.__BORGO_NAV__ ?? ["", "", 0, 0, 0];
 const file = (name: string): string => new URL(name, import.meta.url) as never;
 const kinds: Kinds = (globalThis.__bt ??= {});
 // milliseconds: measured, with a processor four times slower (docs/design/navigation-format.md, 8)
@@ -211,9 +212,22 @@ async function visit(to: URL, push: Push, keep = false, hops = 0, arriving?: str
         }
         done();
       },
+      // (as between hydrated pages: both asked for it, and it is another page - mount.ts, transitionWanted)
+      around: ({ vt }: { vt?: true }, put: () => void) =>
+        vt && kinds.v && !keep && to.pathname + to.search !== tab.url && transitionsAvailable()
+          ? new Promise<void>((done, no) => commitInTransition(() => {
+              try {
+                put();
+                done();
+              } catch (e) {
+                no(e);
+              }
+            }, (run) => run(), push === "replace" ? push : back ? "back" : "forward"))
+          : put(),
       // the page is checked and is drawn next, in this same task: all that it reads of the tab is put in its place
-      before({ head = {}, i18n = null }: { head?: Head; i18n?: Language | null }) {
+      before({ head = {}, i18n = null, vt }: { head?: Head; i18n?: Language | null; vt?: true }) {
         taken = true;
+        kinds.v = vt;
         kinds.d = 1;
         kinds.r = roads;
         const from = kinds.on !== pages && kinds.on!.quit!();
@@ -353,6 +367,7 @@ export function start(of?: Entry["nav"]): Pages {
     own = of;
     openTab();
     kinds.on = pages;
+    kinds.v = !!animates;
     kinds.r = roads;
     kinds.f = { key: "", url: tab.url, readAt: 0, stale: 0 };
     if (!scrollX && !scrollY) replayScroll();

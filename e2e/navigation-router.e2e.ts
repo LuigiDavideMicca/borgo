@@ -948,6 +948,84 @@ test("a mutation and a navigation: the page that was asked for before the answer
   await expect(page.locator("#stored")).toHaveText(ONE);
 });
 
+// what each transition was told, and which page was on screen before and after its picture; `hold`: the callback waits for it
+const transitions = (page: Page) =>
+  page.addInitScript(() => {
+    const all: unknown[] = ((self as any).pictures = []);
+    const start = document.startViewTransition.bind(document);
+    const name = () => document.querySelector("main")?.getAttribute("data-page");
+    (document as any).startViewTransition = (arg: any) => {
+      const update = arg.update ?? arg, one: unknown[] = [...(arg.types ?? []), name()];
+      all.push(one);
+      const run = () => (update(), void one.push(name(), Math.round(scrollY)));
+      const held = (self as any).hold as Promise<void> | undefined;
+      return start(arg.update ? { ...arg, update: () => (held ? held.then(run) : run()) } : () => (held ? held.then(run) : run()));
+    };
+  });
+const pictures = (page: Page) => page.evaluate(() => (self as any).pictures.splice(0));
+
+test("view transitions: between two pages that ask for them, of either kind, the picture is of the page where it is read", async ({ tab }) => {
+  const { page } = tab;
+  await transitions(page);
+  await tab.open("/vt/a");
+  await tab.goes("/vt/b", "vt-b");
+  expect(await pictures(page)).toEqual([["forward", "vt-a", "vt-b", 0]]);
+  await tab.press("vt-b");
+  await tab.goes("/vt/a", "vt-a");
+  await page.evaluate(() => scrollTo(0, 900));
+  await page.waitForTimeout(150);
+  await tab.goes("/vt/hyd", "vt-hyd");
+  await page.goBack();
+  await tab.shows("vt-a");
+  await expect.poll(tab.scroll).toBe(900);
+  expect(await pictures(page)).toEqual([["forward", "vt-b", "vt-a", 0], ["forward", "vt-a", "vt-hyd", 0], ["back", "vt-hyd", "vt-a", 900]]);
+  // one of the two does not ask; the same page; the visitor asked for less motion
+  await tab.goes("/vt/off", "vt-off");
+  await tab.goes("/vt/a", "vt-a");
+  await tab.goes("/two", "two");
+  await tab.goes("/hyd", "hyd");
+  await tab.goes("/vt/a", "vt-a");
+  await tab.click("/vt/a");
+  await page.waitForTimeout(200);
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await tab.goes("/vt/b", "vt-b");
+  await tab.goes("/vt/hyd", "vt-hyd");
+  await tab.goes("/vt/a", "vt-a");
+  expect([await pictures(page), tab.documents(), await tab.same()]).toEqual([[], [], true]);
+});
+
+test("a navigation that comes between a view transition and its picture has the page, whatever the kinds", async ({ tab }) => {
+  const { page } = tab;
+  await transitions(page);
+  for (const [from, first, then, name] of [
+    ["/vt/a", "/vt/b", "/two", "two"],
+    ["/vt/a", "/vt/hyd", "/two", "two"],
+    ["/vt/a", "/vt/hyd", "/hyd", "hyd"],
+    ["/vt/hyd", "/vt/a", "/two", "two"],
+    ["/vt/hyd", "/vt/a", "/hyd", "hyd"],
+  ] as const) {
+    await tab.open(from);
+    // (the browser does not draw while a transition waits, and gives it up after some seconds: this one is let go of)
+    await page.evaluate(() => void ((self as any).hold = new Promise<void>((go) => ((self as any).go = go))));
+    await tab.click(first);
+    await expect.poll(() => page.evaluate(() => (self as any).pictures.length), first).toBe(1);
+    await page.evaluate(() => delete (self as any).hold);
+    await tab.click(then);
+    await page.waitForTimeout(400);
+    expect([from + first + then, tab.documents()]).toEqual([from + first + then, []]);
+    await page.evaluate(() => (self as any).go());
+    await page.waitForTimeout(200);
+    const way = `${from} ${first} ${then}`;
+    expect([way, await page.evaluate(() => [...document.querySelectorAll("main")].map((el) => el.getAttribute("data-page"))), await tab.same(), tab.documents()]).toEqual([way, [name], true, []]);
+    await tab.at(then);
+    await tab.press(name);
+    await tab.count(name, 1);
+    await tab.goes("/", "home");
+    await tab.press("home");
+    await tab.count("home", 1);
+  }
+});
+
 test("revalidate() of a page whose server is not there leaves it; navigate() goes by data", async ({ tab }) => {
   await tab.open("/");
   await tab.page.locator('[data-go="/two"]').click();

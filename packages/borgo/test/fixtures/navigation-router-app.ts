@@ -9,7 +9,7 @@ const loader = 'import type { LoaderContext } from "borgo-framework";\n';
 export const ROUTER_PATHS = [
   "/", "/two", "/two?q=1", "/two?q=2", "/plain", "/hyd", "/hyd2", "/late", "/broken", "/tall", "/tall#deep", "/tall#later", "/isle", "/entry", "/note.txt", "/sent", "/sent/hyd",
   "/cycle/a", "/cycle/hyd", "/out", "/csp", "/slow", "/slow2", "/slowhyd", "/x/any", "/x/server", "/who", "/en/hello", "/it/hello", "/en/ciao", "/it/ciao", "/throws", "/none/such", "/form",
-  "/in/a", "/in/b", "/in/hyd", "/in/list", "/in/list?keys=cxab", "/in/list?keys=ba", "/tasks", "/tasks2", "/untagged", "/tasksslow",
+  "/in/a", "/in/b", "/in/hyd", "/in/list", "/in/list?keys=cxab", "/in/list?keys=ba", "/tasks", "/tasks2", "/untagged", "/tasksslow", "/vt/a", "/vt/b", "/vt/hyd", "/vt/off",
 ];
 
 export function navigationRouterFiles(): Record<string, string> {
@@ -160,6 +160,12 @@ export function Tasks({ tasks }: { tasks: Record<string, boolean> }) {
 }
 `,
     "pages/tasks.tsx": tasks("tasks"),
+    // pages that ask for view transitions, one hydrated and one that says no
+    "pages/vt/_layout.tsx": "export const viewTransition = true;\nexport default function Layout({ children }: any) {\n  return <section>{children}</section>;\n}\n",
+    "pages/vt/a.tsx": live.replace("../", "../../") + page("vt-a", '<Counter name="vt-a" /><div style={{ height: 2500 }} />') + data,
+    "pages/vt/b.tsx": live.replace("../", "../../") + page("vt-b", '<Counter name="vt-b" />') + data,
+    "pages/vt/hyd.tsx": page("vt-hyd"),
+    "pages/vt/off.tsx": page("vt-off", "", "export const viewTransition = false;\n") + data,
     "pages/tasks2.tsx": tasks("tasks2"),
     "pages/untagged.tsx": tasks("untagged").replace('export const tags = ["tasks"];', ""),
     "pages/tasksslow.tsx": after + tasks("tasksslow").replace("=> {", "=> {\n  await after(400);"),

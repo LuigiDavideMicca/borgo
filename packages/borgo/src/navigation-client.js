@@ -815,7 +815,7 @@ export const clear = (given) => {
   page(null);
   tree = 0;
 };
-// `source`: a stream of bytes. `tab`: { build, csp, held (the templates the tab has, by the name of their set), csrf(), signal, shown(header), load(why, page), go(url) } - and before(header), called
+// `source`: a stream of bytes. `tab`: { build, csp, held (the templates the tab has, by the name of their set), csrf(), signal, shown(header), load(why, page), go(url) } - around(header, put), which calls `put`, and before(header), called
 // when the page is checked and drawn next, which gives the kit back; `whole`: the page on screen is one hydrated whole. `who`: whose the answer is, in the front's word (navigation.go,
 // sayWho) - only a page of the same visitor's is changed into it. `still`: it is that, or nothing (`anew`). One of `load`, `go` or nothing is called, once: `page` says
 // whether the page was drawn before what went wrong
@@ -890,11 +890,16 @@ export async function navigate(given, source, tab) {
       if (over()) return;
       // (a reading nobody asked for takes nothing from the visitor: `still`)
       if (tab.still && tree?.who !== tab.who) refuse("anew");
-      // (before: the page on screen may be told to go by it, which is drawing nothing in its place)
-      kit = tab.before?.(head) || kit;
-      a = mine;
-      page(x, tab.who, tab.still);
-      tab.shown?.(head);
+      const put = () => {
+        if (over()) return;
+        // (before: the page on screen may be told to go by it, which is drawing nothing in its place)
+        kit = tab.before?.(head) || kit;
+        a = mine;
+        page(x, tab.who, tab.still);
+        tab.shown?.(head);
+      };
+      // (around: what draws it may be the browser's to call, between two pictures of the page)
+      await (tab.around ? tab.around(head, put) : put());
     } else if (kind === "w" || kind === "x") {
       if (!mine.drawn) refuse("order");
       if (line.length !== 4 || !count(x, 1)) refuse("frame");

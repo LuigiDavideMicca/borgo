@@ -496,6 +496,12 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
       stop: newest,
       drop: dropAhead,
       quit() {
+        // (between a page by data and the picture of the hydrated one that comes: what is on screen is the first still)
+        if (taken) {
+          const clear = taken[1];
+          taken = currentRoute = currentModule = currentProps = null;
+          return [leaveTab(), clear];
+        }
         const gone = root!;
         root = undefined;
         currentRoute = currentModule = currentProps = null;
@@ -786,7 +792,9 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
   // one. Opt-in: an app that says nothing navigates as it did before 1.4
   function transitionWanted(route: ClientRoute, module: ClientPageModule): boolean {
     if (!flushSync || !transitionsAvailable()) return false;
-    if (!currentRoute || !currentModule || !viewTransitionOf(currentModule, currentRoute.layouts)) return false;
+    if (globalThis.__BORGO_NAVIGATION__ === true && !root) {
+      if (!kinds!.v) return false;
+    } else if (!currentRoute || !currentModule || !viewTransitionOf(currentModule, currentRoute.layouts)) return false;
     return viewTransitionOf(module, route.layouts);
   }
 
@@ -892,6 +900,7 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
     // at once instead of fetching that document twice to discover it
     if (globalThis.__BORGO_NAVIGATION__ === true && !matched && !isApi(to.pathname)) {
       asking(to.pathname + to.search, () => kinds!.n?.stop!());
+      kinds!.v = viewTransitionOf(currentModule!, currentRoute!.layouts);
       const others = await byData!();
       if (seq !== tab.seq) return;
       if (others) return void (await others.visit(to, push, keepScroll, hops + 1, arriving, back));
@@ -1029,8 +1038,10 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
     const transition = !keepScroll && to.pathname + to.search !== tab.url && transitionWanted(matched.route, module);
     // from a page by data: the tab is taken over where it stands, and the page goes as this one comes
     if (globalThis.__BORGO_NAVIGATION__ === true && !root) {
-      taken = kinds!.on!.quit!();
-      enterTab(taken[0]);
+      const from = kinds!.on!.quit!();
+      taken = from;
+      enterTab(from[0]);
+      attachTab((kinds!.on = kinds!.h!));
     }
     takeEntry(push, to.pathname + to.search + to.hash, arriving);
     const moved = to.pathname !== location.pathname || currentRoute !== matched.route || push === true;
@@ -1043,14 +1054,11 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
     if (globalThis.__BORGO_SLOTS__ !== false) overs!.forget();
     shown++;
     const key = tab.key;
-    if (globalThis.__BORGO_NAVIGATION__ === true && taken) {
-      taken[1]();
-      takeRoot!();
-    }
     show(
       () => {
-        // (after a page by data nothing is on screen until this is)
-        if (globalThis.__BORGO_NAVIGATION__ === true && taken) flushSync!(() => root!.render(compose(createElement, matched.route, module, props)));
+        // (after a page by data nothing is on screen until this is. Neither: another page by data came first)
+        if (globalThis.__BORGO_NAVIGATION__ === true && !taken && !root) return;
+        if (globalThis.__BORGO_NAVIGATION__ === true && taken) taken[1](), takeRoot!(), flushSync!(() => root!.render(compose(createElement, matched.route, module, props)));
         else root!.render(compose(createElement, matched.route, module, props));
         if (globalThis.__BORGO_NAVIGATION__ === true) taken = null;
         applyHead(head);

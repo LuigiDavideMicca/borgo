@@ -253,7 +253,7 @@ export function navigationServer(record: NavigationRecord, deps: NavigationDeps)
     build: record.build,
     idFor,
     // what a document says to the tab it is opened in (tab.ts, __BORGO_NAV__)
-    forTab: (req: Request) => [idFor(req), record.client, record.pages ?? 0, record.islands ?? 0, record.runtime ?? 0],
+    forTab: (req: Request, route: Route) => [idFor(req), record.client, record.pages ?? 0, record.islands ?? 0, record.runtime ?? 0, ...(viewTransitionOf(route.module as never, route.layouts as never) ? [1] : [])],
     asked: (url: URL) => url.searchParams.get("__borgo") === "nav",
     // Whoever may not ask at all, before anything of the app has run: another method; an address opened as a page, or
     // taken by a cache, which has no header; another site's page, by the browser's own word
