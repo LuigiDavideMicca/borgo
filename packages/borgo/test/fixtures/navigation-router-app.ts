@@ -9,12 +9,13 @@ const loader = 'import type { LoaderContext } from "borgo-framework";\n';
 export const ROUTER_PATHS = [
   "/", "/two", "/two?q=1", "/two?q=2", "/plain", "/hyd", "/hyd2", "/late", "/broken", "/tall", "/tall#deep", "/tall#later", "/isle", "/entry", "/note.txt", "/sent", "/sent/hyd",
   "/cycle/a", "/cycle/hyd", "/out", "/csp", "/slow", "/slow2", "/slowhyd", "/x/any", "/x/server", "/who", "/en/hello", "/it/hello", "/en/ciao", "/it/ciao", "/throws", "/none/such", "/form",
-  "/in/a", "/in/b", "/in/hyd", "/in/list", "/in/list?keys=cxab", "/in/list?keys=ba",
+  "/in/a", "/in/b", "/in/hyd", "/in/list", "/in/list?keys=cxab", "/in/list?keys=ba", "/tasks", "/tasks2", "/untagged", "/tasksslow",
 ];
 
 export function navigationRouterFiles(): Record<string, string> {
   const page = (name: string, body = "", head = "") => `${head}export default function Page(props: any) {\n  return <main data-page="${name}"><h1>${name}</h1>${body}</main>;\n}\n`;
   const sent = (to: string, more = "") => `import { redirect } from "borgo-framework";\nexport const loader = () => redirect(${JSON.stringify(to)});\nexport default () => null;\n${more}`;
+  const tasks = (name: string) => loader + live.replace("Counter }", "Counter, Go }") + 'import { Tasks } from "../components/Tasks";\nexport const tags = ["tasks"];\nexport const loader = async ({ api }: LoaderContext) => {\n  return { tasks: (await (api as any)("GET /api/tasks")) as Record<string, boolean> };\n};\n' + page(name, `<p id="stored">{JSON.stringify(props.tasks)}</p><Tasks tasks={props.tasks} /><Counter name="${name}" /><Go to="" again /><input id="note" />`) + data;
   return {
     "index.html": '<!DOCTYPE html>\n<html lang="en">\n<head><meta charset="UTF-8" /><title>the app</title><link rel="icon" href="data:," /></head>\n<body>\n<div id="root"><!--app--></div>\n<!--props-->\n<script type="module" src="/assets/client.js"></script>\n</body>\n</html>\n',
     "api/api.go": "package api\n",
@@ -102,6 +103,66 @@ func Sign(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(204)
 }
 `,
+    // what a mutation changes, and how its route answers: `how`
+    "api/tasks.go": `package api
+
+import (
+	"net/http"
+	"sync"
+	"time"
+
+	"github.com/LuigiDavideMicca/borgo/v2"
+)
+
+var tasks = struct {
+	sync.Mutex
+	done map[string]bool
+}{done: map[string]bool{}}
+
+//borgo:route GET /api/tasks
+func Tasks(w http.ResponseWriter, r *http.Request) {
+	tasks.Lock()
+	defer tasks.Unlock()
+	borgo.JSON(w, 200, map[string]any{"one": tasks.done["one"], "two": tasks.done["two"]})
+}
+
+//borgo:route POST /api/tasks/{id}
+func Toggle(w http.ResponseWriter, r *http.Request) {
+	how := r.URL.Query().Get("how")
+	if how == "slow" {
+		time.Sleep(500 * time.Millisecond)
+	}
+	time.Sleep(100 * time.Millisecond)
+	if how == "refused" {
+		http.Error(w, "no", 409)
+		return
+	}
+	tasks.Lock()
+	tasks.done[r.PathValue("id")] = !tasks.done[r.PathValue("id")]
+	tasks.Unlock()
+	tags := []string{"tasks"}
+	if how == "other" {
+		tags = []string{"else"}
+	}
+	if how != "untold" {
+		borgo.InvalidateTags(w, r, tags...)
+	}
+	w.WriteHeader(204)
+}
+`,
+    "components/Tasks.tsx": `"use client";
+import { useMutation, useShown } from "borgo-framework/mutation";
+export function Tasks({ tasks }: { tasks: Record<string, boolean> }) {
+  const shown = useShown(tasks);
+  const toggle = useMutation("POST /api/tasks/{id}" as any, { on: shown as any, optimistic: (now: any, { params }: any) => ({ ...now, [params.id]: !now[params.id] }) } as any) as any;
+  const run = (id: string) => void toggle.run({ params: { id }, query: { how: document.body.dataset.how ?? "" } });
+  return <div>{["one", "two"].map((id) => <button key={id} data-task={id} onClick={() => run(id)}>{id} {String(shown.value[id])}</button>)}<input data-note="" /><b data-mutation="">{toggle.pending ? "pending" : toggle.error ? "refused" : "still"}</b></div>;
+}
+`,
+    "pages/tasks.tsx": tasks("tasks"),
+    "pages/tasks2.tsx": tasks("tasks2"),
+    "pages/untagged.tsx": tasks("untagged").replace('export const tags = ["tasks"];', ""),
+    "pages/tasksslow.tsx": after + tasks("tasksslow").replace("=> {", "=> {\n  await after(400);"),
     "pages/in/_layout.tsx": 'import { As, Side } from "../../components/Side";\nexport default function Layout({ children }: any) {\n  return <section id="in"><Side /><input id="find" /><div id="box" style={{ height: 40, overflow: "auto" }}><div style={{ height: 400 }}>tall</div></div><As user="ada" /><As user="bob" /><As user="" />{children}</section>;\n}\n',
     "pages/in/a.tsx": live.replace("../", "../../") + page("in-a", '<Counter name="in-a" />') + data,
     "pages/in/b.tsx": live.replace("../", "../../") + page("in-b", '<Counter name="in-b" />') + data,

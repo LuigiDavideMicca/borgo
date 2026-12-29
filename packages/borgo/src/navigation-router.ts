@@ -9,6 +9,7 @@
 import { CHANGED } from "./changed";
 // @ts-expect-error no types: it is written for the browser and bundled as it is
 import { clear, navigate } from "./navigation-client.js";
+import { safeDecode } from "./router";
 import {
   arrive, askAhead, asking, attachTab, browserGoes, dropAhead, enterTab, go, isApi, landed, langOf, leaveTab, newest, noteView,
   openTab, readdress, redirectUrl, replayScroll, restoreScroll, savedScroll, scrollToPage, stopWith, takeAhead, takeEntry,
@@ -102,11 +103,14 @@ const prefetch = (to: URL, data: boolean) => {
 const ready = async () => (own ??= ((await import(file(runtime as string))) as Entry).nav);
 
 // ---------------------------------------------------------------- a navigation
-async function visit(to: URL, push: Push, keep = false, hops = 0, arriving?: string, back = false): Promise<void> {
+// `say`: a reading after a mutation, which nobody asked for. It changes the page or changes nothing, and says whether the
+// page has to be loaded for it. `idle`: and nothing on it is the visitor's
+type Say = (load: boolean) => void;
+async function visit(to: URL, push: Push, keep = false, hops = 0, arriving?: string, back = false, say?: Say, idle?: boolean): Promise<void> {
   const seq = newest();
   const current = () => seq === tab.seq;
   const browser = () => {
-    if (current()) away(to.href, push);
+    if (!say && current()) away(to.href, push);
   };
   const hydrated = (by: Pages) => {
     asking(to.pathname + to.search, by.stop!);
@@ -124,12 +128,17 @@ async function visit(to: URL, push: Push, keep = false, hops = 0, arriving?: str
     return browser();
   }
   const asked = (ahead as Asked | undefined) ?? ask(to);
+  const readAt = ahead?.time ?? performance.now();
   asking(to.pathname + to.search, () => asked.abort());
   let res: Response;
+  const late = say && setTimeout(() => asked.abort(), 15_000);
   try {
     [res] = await Promise.all([asked.promise, ready()]);
   } catch {
-    return browser();
+    // (the page is read again, and the server is not there: it stays as it is)
+    return keep ? console.warn("borgo: the page could not be read again, and stays as it was") : browser();
+  } finally {
+    clearTimeout(late);
   }
   if (!current()) return void res.body?.cancel().catch(() => {});
   if (res.redirected) {
@@ -139,7 +148,7 @@ async function visit(to: URL, push: Push, keep = false, hops = 0, arriving?: str
     to = new URL(to.href);
     to.pathname = pathname;
   }
-  if (!res.body || !res.headers.get("content-type")?.startsWith("application/x-borgo-nav")) return browser();
+  if (!res.body || (say && !res.ok) || !res.headers.get("content-type")?.startsWith("application/x-borgo-nav")) return browser();
 
   // the page has taken its place in history
   let taken = false;
@@ -151,7 +160,12 @@ async function visit(to: URL, push: Push, keep = false, hops = 0, arriving?: str
   await new Promise<void>((done) => {
     const load = async (reason: string) => {
       if (asked.signal.aborted) return;
-      if (taken) {
+      if (say) {
+        // (a part of it will not come: it is as old as before)
+        if (taken) stale = performance.now();
+        say(reason !== "error");
+      }
+      else if (taken) {
         // a part of the page on screen will not come: the document has it. Not while the visitor is on the way to
         // another page; if they stay after all, then
         broken = true;
@@ -175,11 +189,12 @@ async function visit(to: URL, push: Push, keep = false, hops = 0, arriving?: str
       signal: asked.signal,
       islands: islands || undefined,
       whole: kinds.on === kinds.h,
+      still: say && !idle,
       who: res.headers.get("x-borgo-who"),
       load,
       go(address: string) {
         const dest = redirectUrl(address);
-        if (current()) {
+        if (current() && !say) {
           if (!dest) browser();
           else {
             // a redirect that names no fragment keeps the one asked for
@@ -200,6 +215,7 @@ async function visit(to: URL, push: Push, keep = false, hops = 0, arriving?: str
       before({ head = {}, i18n = null }: { head?: Head; i18n?: Language | null }) {
         taken = true;
         kinds.d = 1;
+        kinds.r = roads;
         const from = kinds.on !== pages && kinds.on!.quit!();
         if (from) enterTab(from[0]);
         const address = to.pathname + to.search;
@@ -208,6 +224,7 @@ async function visit(to: URL, push: Push, keep = false, hops = 0, arriving?: str
         // (as mount.ts has it: a query that was replaced, or stepped back to, is the page the visitor is in)
         turned = moved && !to.hash && (push === true || to.pathname !== tab.url.split("?")[0]);
         landed(address);
+        kinds.f = { key: address, url: address, readAt, stale: 0 };
         live?.abort();
         live = asked;
         broken = false;
@@ -232,7 +249,7 @@ async function visit(to: URL, push: Push, keep = false, hops = 0, arriving?: str
       shown() {
         // (nothing is asked for that a later one has to give up: what is still to come is this page's)
         stopWith(null);
-        saved = push ? null : savedScroll(tab.key);
+        saved = push || keep ? null : savedScroll(tab.key);
         if (!keep) scrollToPage(push, to.hash, tab.key);
         stood = stand();
         // (a part that comes above what is on screen would move the page, and pass for the visitor's doing)
@@ -259,16 +276,38 @@ async function visit(to: URL, push: Push, keep = false, hops = 0, arriving?: str
 // server pages (boundary.ts, tellPage) and the islands' (boundaries.ts, islandsShownLater)
 const door = (name: "__bl" | "__bi") => (self as unknown as Record<string, ((...said: unknown[]) => void) | undefined>)[name];
 const tell = () => {
-  door("__bl")?.(language, roads);
-  if (language) door("__bi")?.(undefined, language);
+  if (language) door("__bl")?.(language), door("__bi")?.(undefined, language);
 };
-const roads = {
+const waited = async () => {
+  while (tab.going) await tab.going;
+};
+let stale = 0;
+const roads: NonNullable<Kinds["r"]> = {
   // (whoever calls it may have changed what was fetched ahead: a sign-out, above all)
   navigate(to: URL, replace: boolean) {
     dropAhead();
     return go(to, replace ? "replace" : true);
   },
-  revalidate: async () => reload(),
+  // the page on screen is read again, once what the visitor asked for has come
+  async revalidate() {
+    await waited();
+    dropAhead();
+    await visit(new URL(location.href), false, true);
+  },
+  // (after a mutation: HeldPages, internal.ts. The page is known by its address, as every server page is; what is on its
+  // way was asked for before, and is read once more)
+  patterns: () => ["=" + safeDecode(tab.url.split("?")[0]!)],
+  drop(old) {
+    dropAhead();
+    if (old(roads.patterns()[0]!, kinds.f?.key) || tab.going) stale = performance.now();
+    return stale > (kinds.f?.readAt ?? 0);
+  },
+  async read(idle) {
+    await waited();
+    let load = false;
+    if (stale > (kinds.f?.readAt ?? 0)) await visit(new URL(location.href), false, true, 0, undefined, false, (it) => (load = it), idle);
+    return tab.going ? roads.read(idle) : load;
+  },
 };
 
 const pages: Pages = {
@@ -278,7 +317,7 @@ const pages: Pages = {
   quit(): [Stand, () => void] {
     live?.abort();
     live = undefined;
-    door("__bl")?.(null, null);
+    kinds.r = null;
     return [leaveTab(), () => clear(own![2]())];
   },
 };
@@ -314,6 +353,8 @@ export function start(of?: Entry["nav"]): Pages {
     own = of;
     openTab();
     kinds.on = pages;
+    kinds.r = roads;
+    kinds.f = { key: "", url: tab.url, readAt: 0, stale: 0 };
     if (!scrollX && !scrollY) replayScroll();
     attachTab(pages);
     tell();

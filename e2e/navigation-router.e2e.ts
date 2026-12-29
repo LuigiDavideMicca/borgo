@@ -801,7 +801,154 @@ test("a form of a hydrated page answered after a page by data has taken its plac
   await tab.shows("hyd2");
 });
 
-test("navigate() in a client component goes by data; revalidate() loads the page, for now", async ({ tab }) => {
+// ---- what changes the data of the page on screen (step 8)
+class Tasks {
+  constructor(readonly tab: Tab) {}
+  toggle = async (id: string, how = "") => {
+    await this.tab.page.evaluate((how) => void (document.body.dataset.how = how), how);
+    await this.tab.page.locator(`[data-task="${id}"]`).click();
+  };
+  shown = async () => (await this.tab.page.locator("[data-task]").allTextContents()).join();
+  // what the server wrote in the page, outside every client component
+  stored = () => this.tab.page.locator("#stored").textContent();
+  still = () => expect(this.tab.page.locator("[data-mutation]")).not.toHaveText("pending");
+  // (the app is one for all tests)
+  empty = async () => {
+    const now = (await (await fetch(app.base + "/api/tasks")).json()) as Record<string, boolean>;
+    for (const id of Object.keys(now).filter((id) => now[id])) await fetch(`${app.base}/api/tasks/${id}`, { method: "POST", headers: { Origin: app.base } });
+  };
+}
+const NONE = '{"one":false,"two":false}', ONE = '{"one":true,"two":false}';
+
+test("a mutation on a page by data: the change is shown, the page is read again where it stands, and nothing of the visitor's is lost", async ({ tab }) => {
+  const { page } = tab, tasks = new Tasks(tab);
+  await tasks.empty();
+  await tab.open("/");
+  await tab.goes("/tasks", "tasks");
+  await tab.press("tasks");
+  await page.locator("#note").fill("typed");
+  await page.locator("[data-note]").fill("in a component");
+  await page.evaluate(() => { (self as any).was = [...document.querySelectorAll("main, [data-task], #note")]; scrollTo(0, 120); });
+  tab.asked = [];
+  // (the field keeps the focus: the page is changed under who writes)
+  await page.locator("#note").focus();
+  await page.evaluate(() => (document.querySelector('[data-task="one"]') as HTMLElement).click());
+  expect([await tasks.shown(), await tasks.stored()]).toEqual(["one true,two false", NONE]);
+  await expect(page.locator("#stored")).toHaveText(ONE);
+  await tasks.still();
+  expect([await tasks.shown(), tab.data(), tab.documents(), await tab.same(), await tab.scroll()]).toEqual(["one true,two false", ["/tasks"], [], true, 120]);
+  expect(await page.evaluate(() => [(self as any).was.every((el: Element) => el.isConnected), document.activeElement!.id, (document.querySelector("#note") as HTMLInputElement).value, (document.querySelector("[data-note]") as HTMLInputElement).value])).toEqual([true, "note", "typed", "in a component"]);
+  await tab.count("tasks", 1);
+  // refused: taken back, and nothing is read. Nothing of this page's: nothing is read either. Not told: read
+  tab.asked = [];
+  await tasks.toggle("two", "refused");
+  await expect(page.locator("[data-mutation]")).toHaveText("refused");
+  expect([await tasks.shown(), tab.data()]).toEqual(["one true,two false", []]);
+  await tasks.toggle("two", "untold");
+  await expect(page.locator("#stored")).toHaveText('{"one":true,"two":true}');
+  expect([tab.data(), tab.documents()]).toEqual([["/tasks"], []]);
+  // the same page by its own word
+  await tasks.empty();
+  await page.locator('[data-go=""]').click();
+  await expect(page.locator("#stored")).toHaveText(NONE);
+  await tab.count("tasks", 1);
+  expect([await tasks.shown(), tab.documents(), await tab.same()]).toEqual(["one false,two false", [], true]);
+});
+
+test("a mutation on the page a visitor landed on: it is read again once nothing is typed in it, and no document is loaded", async ({ tab }) => {
+  const { page } = tab, tasks = new Tasks(tab);
+  await tasks.empty();
+  await tab.open("/tasks", true);
+  await page.locator("#note").fill("typed");
+  await tasks.toggle("one");
+  await tasks.still();
+  await page.waitForTimeout(400);
+  // (asked for, and let go of: it would have been drawn anew. The change stays on screen)
+  expect([await tasks.shown(), await tasks.stored(), await page.locator("#note").inputValue(), await tab.same()]).toEqual(["one true,two false", NONE, "typed", true]);
+  await page.locator("#note").fill("");
+  await page.locator("#note").blur();
+  await expect(page.locator("#stored")).toHaveText(ONE);
+  expect([await tasks.shown(), tab.documents(), await tab.same()]).toEqual(["one true,two false", [], true]);
+  // and from here on where it stands
+  await tab.press("tasks");
+  await page.locator("#note").fill("typed");
+  await tasks.toggle("one");
+  await expect(page.locator("#stored")).toHaveText(NONE);
+  await tab.count("tasks", 1);
+  expect([await page.locator("#note").inputValue(), tab.documents()]).toEqual(["typed", []]);
+});
+
+test("a page that cannot be read again after a mutation stays as it is; one of another build is loaded, once nothing is typed in it", async ({ tab }) => {
+  const { page } = tab, tasks = new Tasks(tab);
+  await tasks.empty();
+  await tab.open("/");
+  await tab.goes("/tasks", "tasks");
+  await page.locator("#note").fill("typed");
+  const lines = (...all: unknown[]) => all.map((line) => JSON.stringify(line) + "\n").join("");
+  const type = "application/x-borgo-nav; charset=utf-8";
+  const answers: [string, object | null][] = [
+    ["not reached", null],
+    ["an error", { status: 500, contentType: type, body: lines(["borgo", 1, "abcdefgh", app.build, "", {}], ["load", "abcdefgh", "error"]) }],
+    ["an error by its line", { status: 200, contentType: type, body: lines(["borgo", 1, "abcdefgh", app.build, "", {}], ["load", "abcdefgh", "error"]) }],
+    ["sent to a sign-in", { status: 200, contentType: type, body: lines(["borgo", 1, "abcdefgh", app.build, "", {}], ["go", "abcdefgh", "/two"]) }],
+    ["gone", { status: 404, contentType: type, body: lines(["borgo", 1, "abcdefgh", app.build, "_404.tsx", { tpl: "x", t: {} }], ["n", "abcdefgh", "gone"], ["z", "abcdefgh", 2]) }],
+    ["a proxy's page", { status: 200, contentType: "text/html", body: "<h1>wait</h1>" }],
+  ];
+  let how: object | null = null;
+  await page.route("**/tasks?__borgo=nav*", (route) => (how ? route.fulfill(how) : route.abort()));
+  for (const [name, answer] of answers) {
+    how = answer;
+    const asked = tab.data().length;
+    await tasks.toggle("one", "slowish");
+    await expect.poll(() => tab.data().length, name).toBeGreaterThan(asked);
+    await tasks.still();
+    await page.waitForTimeout(100);
+    expect([name, await tasks.stored(), await page.locator("#note").inputValue(), tab.documents(), await tab.same()]).toEqual([name, NONE, "typed", [], true]);
+  }
+  how = { status: 200, contentType: type, body: lines(["borgo", 1, "abcdefgh", "another", "", {}], ["load", "abcdefgh", "build"]) };
+  await tasks.toggle("two");
+  await tasks.still();
+  await page.waitForTimeout(500);
+  expect([await page.locator("#note").inputValue(), tab.documents(), await tab.same()]).toEqual(["typed", [], true]);
+  await page.locator("#note").fill("");
+  await page.locator("#note").blur();
+  await expect.poll(tab.documents).toEqual(["/tasks"]);
+  await expect(page.locator("#stored")).toContainText('"two":true');
+  tab.wrong = [];
+});
+
+test("a mutation and a navigation: the page that was asked for before the answer is read once more, and a reading gives way to a click", async ({ tab }) => {
+  const { page } = tab, tasks = new Tasks(tab);
+  await tasks.empty();
+  await tab.open("/");
+  await tab.goes("/tasks", "tasks");
+  tab.asked = [];
+  // (the loader of the next page runs before the change is stored, and is held up for longer than that takes)
+  await tasks.toggle("one", "slow");
+  await page.waitForTimeout(300);
+  await tab.click("/tasksslow");
+  await tab.shows("tasksslow");
+  await expect(page.locator("#stored")).toHaveText(ONE);
+  await expect.poll(() => tab.data()).toEqual(["/tasksslow", "/tasksslow"]);
+  expect([await tasks.shown(), tab.documents()]).toEqual(["one true,two false", []]);
+  // the reading is on its way, and the visitor goes
+  tab.asked = [];
+  await tasks.toggle("one");
+  await expect.poll(() => tab.data()).toEqual(["/tasksslow"]);
+  await tab.goes("/two", "two");
+  await page.waitForTimeout(600);
+  await tab.shows("two");
+  expect([tab.data(), tab.documents(), await tab.same()]).toEqual([["/tasksslow", "/two"], [], true]);
+  // a change belongs to its page: another one of the same component starts from the server's word
+  await tab.goes("/tasks", "tasks");
+  await tasks.toggle("one", "slow");
+  expect(await tasks.shown()).toBe("one true,two false");
+  await tab.goes("/tasks2", "tasks2");
+  expect(await tasks.shown()).toBe("one false,two false");
+  await expect(page.locator("#stored")).toHaveText(ONE);
+});
+
+test("revalidate() of a page whose server is not there leaves it; navigate() goes by data", async ({ tab }) => {
   await tab.open("/");
   await tab.page.locator('[data-go="/two"]').click();
   await tab.shows("two");
@@ -812,9 +959,16 @@ test("navigate() in a client component goes by data; revalidate() loads the page
   await tab.shows("two");
   expect(await tab.same()).toBe(true);
   await tab.goes("/", "home");
+  await tab.press("home");
   tab.asked = [];
   await tab.page.locator('[data-go=""]').click();
-  await expect.poll(tab.documents).toEqual(["/"]);
+  await expect.poll(() => tab.data()).toEqual(["/"]);
+  await tab.page.route("**/?__borgo=nav*", (route) => route.abort());
+  await tab.page.locator('[data-go=""]').click();
+  await expect.poll(() => tab.data()).toEqual(["/", "/"]);
+  await tab.page.waitForTimeout(200);
+  await tab.count("home", 1);
+  expect([tab.documents(), await tab.same()]).toEqual([[], true]);
 });
 test("a form of a page by data posts and loads a document, with the visitor's token in it", async ({ tab }) => {
   for (const from of ["/form", "/hyd"]) {

@@ -771,7 +771,7 @@ function commit(plan, first) {
 // the answer on screen; and its places, with whose it is
 let shown;
 let tree;
-function page(n, who) {
+function page(n, who, still) {
   // (the runtime has no tree where no client component of the document was drawn, or an error took it)
   if (kit.root === kit.home) throw 0;
   const mine = a;
@@ -785,7 +785,7 @@ function page(n, who) {
       tree = old;
     } catch (e) {
       // (something was done already: only a document is whole)
-      if (!(e instanceof Refusal)) throw e;
+      if (still || !(e instanceof Refusal)) throw e;
     }
   }
   if (!tree) {
@@ -817,7 +817,7 @@ export const clear = (given) => {
 };
 // `source`: a stream of bytes. `tab`: { build, csp, held (the templates the tab has, by the name of their set), csrf(), signal, shown(header), load(why, page), go(url) } - and before(header), called
 // when the page is checked and drawn next, which gives the kit back; `whole`: the page on screen is one hydrated whole. `who`: whose the answer is, in the front's word (navigation.go,
-// sayWho) - only a page of the same visitor's is changed into it. One of `load`, `go` or nothing is called, once: `page` says
+// sayWho) - only a page of the same visitor's is changed into it. `still`: it is that, or nothing (`anew`). One of `load`, `go` or nothing is called, once: `page` says
 // whether the page was drawn before what went wrong
 export async function navigate(given, source, tab) {
   kit = given;
@@ -888,10 +888,12 @@ export async function navigate(given, source, tab) {
         await (tab.islands ? import(file(tab.islands)) : refuse("component"));
       }
       if (over()) return;
+      // (a reading nobody asked for takes nothing from the visitor: `still`)
+      if (tab.still && tree?.who !== tab.who) refuse("anew");
       // (before: the page on screen may be told to go by it, which is drawing nothing in its place)
       kit = tab.before?.(head) || kit;
       a = mine;
-      page(x, tab.who);
+      page(x, tab.who, tab.still);
       tab.shown?.(head);
     } else if (kind === "w" || kind === "x") {
       if (!mine.drawn) refuse("order");

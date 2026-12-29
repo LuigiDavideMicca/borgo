@@ -2,6 +2,7 @@
 // title of a page that arrives, what is fetched ahead, and that the newest navigation wins. mount.ts goes to hydrated
 // pages with it and navigation-ts to pages by data (docs/design/navigation-format.md, 7): the code is here once, and
 // so is the state (openTab), in a tab that runs both.
+import type { ClientNavigator, HeldPages, PageFrame } from "./internal";
 import { safeDecode, safeLang, shownRelOf } from "./router";
 
 export type Push = boolean | "replace";
@@ -59,6 +60,10 @@ export type Kinds = {
   on?: Pages;
   // a page was drawn from data in this document
   d?: 1;
+  // while a page by data is on screen: what navigate(), revalidate() and a mutation reach (internal.ts), and of which
+  // address its data is and since when
+  r?: (ClientNavigator & HeldPages) | null;
+  f?: PageFrame;
 };
 declare global {
   var __bt: Kinds | undefined;
