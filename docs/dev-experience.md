@@ -244,6 +244,7 @@ Nineteen checks, in three groups. A check that has nothing to say about your app
 | typescript routes | project | (2.0) a note: a route of `api/*.ts` has no limit, no session and no permission ([BORGO_E6028](errors.md#borgo_e6028)) |
 | node_modules | project | missing or not installed |
 | app deps | project | `borgo-framework`, `react` and `react-dom` present and consistent, `react` no older than the peer range borgo-framework declares, `go.mod` requiring the Go module of the same major (2.0), and carrying the `borgogen` tool directive |
+| one react | project | (2.0) a package with a `react` of its own, in an app that uses `borgo-framework/permissions`, `/keep` or `/cache` ([BORGO_E4213](errors.md#borgo_e4213)) |
 | images | project | a note: `images/` holds an image the build makes sizes of and `sharp` is not installed, so Bun makes them, without AVIF |
 | social cards | project | a page or a `_layout.tsx` exports `card` and `satori` or `@resvg/resvg-wasm` is not installed: the boot refuses |
 | write access | project | `.borgo`, `public/assets` or `dist` not writable — a read-only checkout, a synced folder, an antivirus |

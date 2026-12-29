@@ -2,7 +2,7 @@
 // besides what it is given: async contexts and fetch. Loaded only by an app
 // that imports borgo-framework/keep, and nothing here is touched in another.
 import { AsyncLocalStorage } from "node:async_hooks";
-import { RequestStore, rawStore } from "./request-store";
+import { RequestStore, nobodys, rawStore } from "./request-store";
 
 // one fill, as the two doors below see it (keep-server.ts makes it)
 export type Watching = {
@@ -11,6 +11,8 @@ export type Watching = {
   store(store: AsyncLocalStorage<unknown>, nothing: unknown): void;
   // one was asked by code of the fill that runs in another async context
   escaped(): void;
+  // one was asked, or a call made, in a render the component started itself
+  apart(): void;
   // the fill is about to call fetch; what it returns is what is told of the answer
   sends(input: unknown, init: RequestInit | undefined): ((res: Response) => void) | null;
 };
@@ -29,7 +31,8 @@ export const fillAmbient = (): Watching | undefined => filling.ambient();
 /** What it holds for nobody: undefined, or the default it was made with. */
 export const nothingIn = (store: AsyncLocalStorage<unknown>): unknown => nobody(() => rawStore(store));
 // the fill the renderer is drawing now, whatever context that runs in (keep-server.ts)
-export const drawing: { fill: (() => Watching | undefined) | null } = { fill: null };
+// `beside`: a value was read where it may be any fill's, of those being drawn
+export const drawing: { fill: (() => Watching | undefined) | null; beside: (() => void) | null } = { fill: null, beside: null };
 
 // what stands in stores an author knows to say nothing of a visitor
 const ignored = new WeakSet<object>();
@@ -42,6 +45,14 @@ AsyncLocalStorage.prototype.getStore = function getStore(this: AsyncLocalStorage
   if (ignored.has(this)) return value;
   const fill = fillHere();
   if (!fill) {
+    // a render the app started itself: a fill's, if it goes on where it began;
+    // and maybe a fill's that somebody else's request goes on with
+    if (nobodys()) {
+      const inside = fillAmbient();
+      if (inside) inside.apart();
+      else if (value !== undefined && value !== nothingIn(this)) drawing.beside?.();
+      return value;
+    }
     // a callback bound to a request (AsyncLocalStorage.snapshot, AsyncResource.bind), called by the fill
     if (value !== undefined) drawing.fill?.()?.escaped();
     return value;
@@ -59,6 +70,7 @@ export const answers: { heard: ((res: Response) => void) | null } = { heard: nul
 const send = globalThis.fetch;
 globalThis.fetch = Object.assign(function fetch(input: Parameters<typeof globalThis.fetch>[0], init?: RequestInit) {
   const told = fillHere()?.sends(input, init);
+  if (nobodys()) fillAmbient()?.apart();
   return send(input, init).then((res) => {
     answers.heard?.(res);
     told?.(res);

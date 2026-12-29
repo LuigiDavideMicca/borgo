@@ -208,7 +208,7 @@ const languages = { ...i18nRuntime(defineI18n({ languages: ["en", "it"], default
 const bare: KeepWiring = {
   asked: true,
   React,
-  renderToReadableStream: reactContexts(React, (await import("react-dom/server")).renderToReadableStream as never).render as never,
+  renderToReadableStream: reactContexts(React, await import("react-dom/server")).render as never,
   dev: false,
   renderer: { engine: () => engine },
   layers: () => undefined,

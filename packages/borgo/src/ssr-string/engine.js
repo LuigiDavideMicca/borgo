@@ -1083,7 +1083,7 @@ function cache(fn) {
     drawnByReact.follow?.();
   }
   return function () {
-    const rq = req !== null ? req : als && drawnByReact.broken === null ? als.here() : undefined;
+    const rq = req !== null ? req : als ? als.here() : undefined;
     if (!rq || rq.dead) return fn.apply(this, arguments);
     let node = (rq.cache ??= new Map()).get(fn);
     if (node === undefined) rq.cache.set(fn, (node = { s: 0, v: undefined, o: null, p: null }));

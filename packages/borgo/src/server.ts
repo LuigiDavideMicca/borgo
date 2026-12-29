@@ -12,7 +12,7 @@ import { createTranslator } from "./messages";
 import { pathToFileURL } from "node:url";
 import { API_RETRIES } from "./api";
 import { reactContexts } from "./react-contexts";
-import { RequestStore, lost } from "./request-store";
+import { RequestStore, drawnByReact, lost } from "./request-store";
 import { PAGE_HEADER, PRIVATE_RENDER_HEADER, permissionScope, permissionSlot, sealPrivate, type PermissionScope } from "./permission-scope";
 import {
   buildAssets,
@@ -128,7 +128,7 @@ import {
 const appRequire = createRequire(join(process.cwd(), "package.json"));
 const React = appRequire("react") as typeof import("react");
 // (what borgo keeps for a request is found again in a page react-dom draws: react-contexts.ts)
-const contexts = reactContexts(React, (appRequire("react-dom/server") as typeof import("react-dom/server")).renderToReadableStream as never);
+const contexts = reactContexts(React, appRequire("react-dom/server") as typeof import("react-dom/server"));
 const renderToReadableStream = contexts.render as unknown as typeof import("react-dom/server").renderToReadableStream;
 const { preload } = appRequire("react-dom") as typeof import("react-dom");
 // what a page is rendered with: react-dom/server, or borgo's own renderer in
@@ -926,7 +926,16 @@ export async function serve({
       permission.current = () => keeping?.permissions() ?? asker();
       permission.lost = lost;
     }
-    return askers ? askers.run(scopeOf(req), answer, req) : answer(req);
+    if (!askers) return answer(req);
+    const scope = scopeOf(req);
+    return askers.run(scope, answer, req).then((res) => {
+      // (a React nobody can be told apart on, found out late: here() says nothing, and no cache may take that for "nobody asked")
+      if (drawnByReact.broken) {
+        scope.heard();
+        scope.seal(res);
+      }
+      return res;
+    });
   };
 
   // the routes of api/*.ts, in an app that has them: one address, which only
@@ -1104,7 +1113,17 @@ export async function serve({
   // borgo-framework/keep, in an app that imports it: every page is loaded by
   // now, and what the app keeps is declared (keep-server.ts)
   const keepSlot = (globalThis as Record<symbol, unknown>)[Symbol.for("borgo.keep")] as import("./keep").KeepSlot | undefined;
-  if (keepSlot || permission.used) contexts.follow(true);
+  if (keepSlot || permission.used) {
+    contexts.follow(true);
+    const why = await contexts.ready();
+    if (why) throw new Error(`borgo: ${why}`);
+  }
+  // (or cache() has asked for it)
+  if (drawnByReact.home) {
+    const { copiesSaid, reactCopies } = await import("./react-copies");
+    const copies = reactCopies(process.cwd());
+    if (copies.length) console.error(`borgo: ${copiesSaid(copies)}. Install one react for all (borgo doctor) [BORGO_E4213]`);
+  }
   const keeping = keepSlot
     ? (await import("./keep-server")).keepServer(keepSlot, {
         asked: rendererSwitches().islandScopeBuild,

@@ -18,7 +18,7 @@ import { reactContexts } from "../src/react-contexts";
 import { RequestStore } from "../src/request-store";
 // @ts-ignore javascript
 import { RC_FN, RX_FN } from "../src/ssr-string/instructions.generated.js";
-import { renderToReadableStream } from "react-dom/server";
+import { renderToReadableStream, renderToString } from "react-dom/server";
 import { collect, engine, GEN } from "./ssr-string/engine";
 
 const slot = (globalThis as Record<symbol, unknown>)[Symbol.for("borgo.keep")] as KeepSlot;
@@ -66,7 +66,7 @@ const SettlesCan = keep("r.settles-can", { revalidate: 60, can: ["t.do" as never
 
 let lines: string[] = [];
 beforeEach(() => ([lines, waiting, flushed] = [[], [], false]));
-const contexts = reactContexts(React, renderToReadableStream as never);
+const contexts = reactContexts(React, { renderToReadableStream, renderToString });
 contexts.follow(true);
 const asks = new RequestStore<PermissionScope>();
 type By = "borgo" | "react-dom";
@@ -172,6 +172,51 @@ for (const world of Object.keys(WORLDS) as World[]) {
     });
   });
 }
+const edge = ((await import("react-dom/server.edge" as string)) as { renderToReadableStream: typeof renderToReadableStream }).renderToReadableStream;
+describe("a render a component starts itself, for a fragment", () => {
+  for (const [build, render] of [["the build borgo draws with", renderToReadableStream], ["another build", edge]] as const) {
+    const id = build === "another build" ? "edge" : "own";
+    const Mail = async ({ children }: { children?: React.ReactNode }) => <pre>{(await new Response(await render(<p>{children}</p>, { onError() {} })).text()).replaceAll("<!-- -->", "")}</pre>;
+    let calls = 0;
+    const InFill = keep(`r.mail-${id}`, { revalidate: 60 }, () => <Mail><Waits><LateRead /></Waits></Mail>);
+    const Fetches = async () => <b>{await (await fetch(`${base}/api/me`)).json()}</b>;
+    const Calls = keep(`r.mail-fetch-${id}`, { revalidate: 60 }, () => <Mail><Fetches /></Mail>);
+    const Quiet = keep(`r.mail-quiet-${id}`, { revalidate: 60 }, () => (calls++, <Mail><b>{calls}</b></Mail>));
+    const Slow = keep(`r.slow-${id}`, { revalidate: 60 }, async () => { calls++; await Bun.sleep(30); return <b>{calls}</b>; });
+    const Whose = async () => <u>{await mayDo().catch(String)}</u>;
+    test(`in a fill, gone on with by another visitor: ${build}`, async () => {
+      const visit = open("borgo's renderer");
+      const first = visit("borgo", <InFill />, "ada");
+      await Bun.sleep(5);
+      await visit("borgo", <Flushes />, "bob");
+      await first;
+      for (const who of ["carl", ""]) expect((await visit("borgo", <InFill />, who)).html).not.toMatch(/bob|ada/);
+    });
+    test(`in a fill, where it reads or calls something: ${build}`, async () => {
+      const visit = open("borgo's renderer");
+      flushed = true;
+      expect((await visit("borgo", <><InFill /></>, "ada")).unkept).toContain("in a render it started itself");
+      expect((await visit("borgo", <Calls />, "ada")).unkept).toContain("in a render it started itself");
+      expect(lines.join()).toContain("do it before that render, and pass it the answer [BORGO_E4210]");
+    });
+    test(`in a fill, where it reads nothing, it is kept: ${build}`, async () => {
+      const visit = open("borgo's renderer");
+      calls = 0;
+      for (const who of ["ada", "bob"]) expect(await visit("borgo", <Quiet />, who)).toEqual({ html: "<pre>&lt;p&gt;&lt;b&gt;1&lt;/b&gt;&lt;/p&gt;</pre>", unkept: null });
+    });
+    test(`in a page: it asks nobody, and what is being drawn meanwhile is not kept, that once: ${build}`, async () => {
+      const visit = open("borgo's renderer");
+      calls = 0;
+      const slow = visit("borgo", <Slow />, "ada");
+      await Bun.sleep(5);
+      const mail = await visit("borgo", <Mail><Reads /><Whose /></Mail>, "bob");
+      expect(mail.html).toContain("nobody to ask");
+      expect((await slow).unkept).toContain("a render that the app started itself read an async context");
+      // drawn in place, then kept
+      expect([calls, (await visit("borgo", <Slow />, "carl")).unkept, calls, (await visit("borgo", <Slow />, "dan")).html, calls]).toEqual([2, null, 3, "<b>3</b>", 3]);
+    });
+  }
+});
 test("a render that does not say whose it is draws none", async () => {
   const server = keepServer(slot, { asked: true, React, renderToReadableStream: renderToReadableStream as never, dev: false, renderer: { engine: () => engine }, layers: () => undefined, tenantOf: null, siteId: null, siteFor: () => null, languages: null, look: null, render: true, api: base, apiDefaults: {}, retries: 0, apiFor: () => null as never });
   await expect(server.around(async () => new Response((await collect(engine.renderToHtml(<Plain />, {}))).html))(new Request("http://localhost/"))).rejects.toThrow("BORGO_E4211");

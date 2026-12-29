@@ -4,6 +4,16 @@
 // of borgo's calls getStore(): it asks here(), which goes through the page
 // that is being drawn, and says nothing when that cannot be known
 // (test/request-store-source.test.ts holds the sources to it).
+//
+// The answer is known in these places, and in no other:
+//   - borgo's own renderer draws: it goes back to the page's context itself
+//   - react-dom, the build borgo loads, draws a page borgo gave it: its tree
+//     says whose, and so does what is awaited there (react-contexts.ts)
+//   - no React render is in progress: a guard, a loader, an action, an api
+//     route. The context is the request's. renderToString of that build is
+//     over before it returns, and is of whoever called it: one of the three
+// Whatever else draws - another build, another renderer, a stream the app
+// starts - draws for nobody, and so does what is awaited in it.
 import { AsyncLocalStorage } from "node:async_hooks";
 
 /** What a request's own async context is, whoever is running. */
@@ -11,6 +21,8 @@ export type Home = <R>(run: () => R) => R;
 
 // as it was before keep-watch.ts watches it: what borgo asks is no read of the app's
 const own = AsyncLocalStorage.prototype.getStore;
+// where no request is: this module is loaded before there is any
+const nobody = AsyncLocalStorage.snapshot() as Home;
 /** What a store that is not borgo's holds where the code runs. */
 export const rawStore = <T>(store: AsyncLocalStorage<T>): T | undefined => own.call(store) as T | undefined;
 
@@ -18,15 +30,24 @@ export const rawStore = <T>(store: AsyncLocalStorage<T>): T | undefined => own.c
 // outside of one, and null in a part of one nobody can say the page of.
 // `broken`: this React cannot be followed, and why
 // `follow`: what is asked of such a page from here on is to be told apart
-export const drawnByReact: { home: (() => Home | null | undefined) | null; broken: string | null; follow: (() => void) | null } = { home: null, broken: null, follow: null };
+// `aside`: runs what is no part of what is being drawn, until it returns
+type DrawnByReact = { home: (() => Home | null | undefined) | null; broken: string | null; follow: (() => void) | null; aside: Home };
+export const drawnByReact: DrawnByReact = { home: null, broken: null, follow: null, aside: (run) => run() };
+/** Whether something draws that nobody can say the page of. */
+export const nobodys = (): boolean => drawnByReact.broken === null && drawnByReact.home?.() === null;
 
 export class RequestStore<T> {
   readonly #store = new AsyncLocalStorage<T>();
+  /** Runs it with that value, which is what here() says in it, inside a part of a page as well. */
   run<R, A extends unknown[]>(value: T, run: (...args: A) => R, ...args: A): R {
-    return this.#store.run(value, run, ...args);
+    const home = drawnByReact.broken === null ? drawnByReact.home?.() : undefined;
+    if (home === undefined) return this.#store.run(value, run, ...args);
+    // from the page's own context: the rest of what is kept for it is asked there too
+    return drawnByReact.aside(() => (home ?? nobody)(() => this.#store.run(value, run, ...args)));
   }
   /** What it holds for the page that is being drawn, or the request that is answered. */
   here(): T | undefined {
+    if (drawnByReact.broken !== null) return undefined;
     const home = drawnByReact.home?.();
     if (home === null) return undefined;
     return home ? home(() => rawStore(this.#store)) : rawStore(this.#store);
@@ -39,6 +60,7 @@ export class RequestStore<T> {
 
 /** Why nobody can say whose request this is, where that is so. */
 export const lost = (): string | null =>
-  drawnByReact.home?.() === null
-    ? "it cannot be told whose page this is: it is asked in a render the app started itself with react-dom/server, or in one React does not say the page of. Ask before that render, and pass it the answer [BORGO_E4213]"
-    : null;
+  drawnByReact.broken ??
+  (nobodys()
+    ? "it cannot be told whose page this is: it is asked in a render the app started itself, an e-mail or a fragment, and that may go on in another visitor's request. Ask before that render, and pass it the answer as a prop [BORGO_E4213]"
+    : null);

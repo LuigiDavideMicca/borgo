@@ -19,7 +19,7 @@ import { can } from "../src/permissions";
 import { collect, engine } from "./ssr-string/engine";
 
 const visitor = new RequestStore<string>();
-const { follow, render } = reactContexts(React, renderToReadableStream as never);
+const { follow, render } = reactContexts(React, { renderToReadableStream, renderToString });
 const who = () => visitor.here() ?? "nobody";
 let waiting: (() => void)[] = [];
 const foreign = (value: unknown = "row") => ({ then: (ok: (v: unknown) => void) => void waiting.push(() => ok(value)) });
@@ -47,7 +47,7 @@ async function withReact<T>(internals: unknown, run: (own: ReturnType<typeof rea
   Object.assign(drawnByReact, { home: null, broken: null, follow: null });
   const said: string[] = [];
   try {
-    return await run(reactContexts({ ...React, [INTERNALS]: internals } as never, renderToReadableStream as never, (line) => void said.push(line)), said);
+    return await run(reactContexts({ ...React, [INTERNALS]: internals } as never, { renderToReadableStream, renderToString }, (line) => void said.push(line)), said);
   } finally {
     Object.assign(drawnByReact, was);
   }
@@ -100,11 +100,17 @@ describe("a React that cannot be followed", () => {
         }
         expect(said).toHaveLength(1);
         expect(said[0]).toContain("BORGO_E4213");
-        // a page that hydrates cannot ask, and is drawn; so is one of borgo's renderer, which asks as ever
+        // a page that hydrates cannot ask, and is drawn
         expect(await visitor.run("bob", async () => new Response(await own.render(<p>x</p>, {})).text())).toBe("<p>x</p>");
-        const page = visitor.run("bob", () => collect(engine.renderToHtml(<Uses row={foreign()}><Both /></Uses>, { layers: { plain: true } })));
+        // nobody is told apart any more, wherever it is asked: in a stream of the app's own, which none refuses, least of all
+        expect(await own.ready()).toBe(drawnByReact.broken);
+        const Mail = async () => <pre>{await new Response(await renderToReadableStream(<Uses row={foreign()}><Both /></Uses>)).text()}</pre>;
+        const page = visitor.run("bob", () => collect(engine.renderToHtml(<><Both /><Mail /></>, { layers: { plain: true } })));
         await settledBy("ada");
-        expect((await page).html.replaceAll("<!-- -->", "")).toBe("<p>row<b>bob</b><i>bob bob bob</i></p>");
+        expect((await page).html).toContain("nobody");
+        expect((await page).html).not.toMatch(/ada|bob/);
+        expect(visitor.run("bob", who)).toBe("nobody");
+        expect(visitor.run("bob", lost)).toContain("does not say whose page react-dom draws");
       });
     });
   }
@@ -114,6 +120,28 @@ describe("a React that cannot be followed", () => {
       expect(await new Response(await own.render(<p>x</p>, { noClient: true })).text()).toBe("<p>x</p>");
     });
   });
+});
+test("a request begun inside a part of a page is that request, whoever draws it, and the rest is the page's", async () => {
+  const [other, was] = [new RequestStore<string>(), who];
+  const both = () => `${was()}-${other.here() ?? "nobody"}`;
+  const Runs = async () => {
+    const now = visitor.run("carl", both);
+    const later = await visitor.run("carl", async () => { await Bun.sleep(1); return both(); });
+    return <b>{now} {later} {await visitor.run("carl", () => (settle(), Bun.sleep(1).then(both)))} {both()}</b>;
+  };
+  // (what stands in the other store is the page's, and not of whoever goes on with it)
+  for (const page of [(tree: React.ReactNode) => visit("bob", tree), (tree: React.ReactNode) => visitor.run("bob", async () => (await collect(engine.renderToHtml(tree, { layers: { plain: true } }))).html as string)]) {
+    const bob = other.run("b", () => page(<Uses row={foreign()}><Runs /></Uses>));
+    await Bun.sleep(5);
+    other.run("a", () => visitor.run("ada", settle));
+    expect((await bob).replaceAll("<!-- -->", "")).toContain("<b>carl-b carl-b carl-b bob-b</b>");
+    // in a render of the app's own nothing but what was begun there
+    const Mail = async () => <pre>{await new Response(await renderToReadableStream(<Uses row={foreign()}><Runs /></Uses>)).text()}</pre>;
+    const mail = other.run("b", () => page(<Mail />));
+    await Bun.sleep(5);
+    other.run("a", () => visitor.run("ada", settle));
+    expect((await mail).replace(/<!-- -->|&lt;!-- --&gt;/g, "")).toContain("carl-nobody carl-nobody carl-nobody nobody-nobody");
+  }
 });
 test("what cache() keeps for a page of borgo's renderer is not given to one of react-dom's it goes on with", async () => {
   const mine = engine.cache(async (name: string) => `${name} of ${who()}`);

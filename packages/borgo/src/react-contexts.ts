@@ -13,20 +13,32 @@
 // there and goes on later is told by `drawn`. A part whose tree says nothing
 // is nobody's: a render the app started by itself.
 //
+// Each build of react-dom, and each renderer of a package, has a dispatcher
+// of its own. Two are known: the one a page of borgo's was seen drawn with,
+// and that of the same build's renderToString. All others draw for nobody.
+// Their tree is never looked at: `page` still says there what the last page
+// react-dom drew has left in it, whoever's that was.
+//
 // None of that is promised by React, so it is tried once before it is relied
-// on. Where it does not hold, the pages in which something could ask whose
-// they are (server pages) are refused, whole: which of their parts goes on in
-// another's context is what could not be known.
+// on. Where it does not hold nothing is answered, an app that has questions
+// does not start, and server pages of one that has them later are refused.
 import { AsyncLocalStorage } from "node:async_hooks";
+import { createRequire } from "node:module";
 import { drawnByReact, rawStore, type Home } from "./request-store";
 
-type Part = { home: Home | null };
+// `ours`: drawn by the build that draws borgo's pages, so that its tree says whose it is
+type Part = { home: Home | null; ours: boolean };
 type Internals = { A: unknown };
+// one dispatcher that was set over another: what to go back to, and in which copy of react
+type Turn = { of: Internals; before: unknown; under: Turn | null; was: Part | null; outside: Part | undefined };
 type Render = (element: any, init: any) => Promise<ReadableStream & { allReady: Promise<void> }>;
+type Server = { renderToReadableStream: unknown; renderToString: unknown };
 
 export type ReactContexts = {
   /** From here on; an app that keeps nothing for a request does without. `asked`: its pages may ask whose they are. */
   follow(asked?: boolean): void;
+  /** Once it was tried: why this React cannot be followed, if it cannot. */
+  ready(): Promise<string | null>;
   /** react-dom's, for pages that are followed. `noClient` in what it is given: a server page. */
   render: Render;
 };
@@ -36,28 +48,36 @@ const PATIENCE = 5_000;
 // one for each React there is: what it says of a part is said of every page
 const made = new WeakMap<object, ReactContexts>();
 
-export function reactContexts(React: typeof import("react"), render: Render, log: (line: string) => void = console.error): ReactContexts {
+const INTERNALS = "__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE";
+// react as the process has loaded it, each copy of it there is by now
+const loaded = (): Internals[] =>
+  Object.entries(createRequire(import.meta.url).cache).flatMap(([file, module]) => (/[\\/]react[\\/]cjs[\\/]react\.\w+\.js$/.test(file) && module?.exports?.[INTERNALS]) || []);
+
+export function reactContexts(React: typeof import("react"), server: Server, log: (line: string) => void = console.error): ReactContexts {
   const known = made.get(React);
   if (known) return known;
+  const render = server.renderToReadableStream as Render;
   let on = false;
   let asked = false;
   let trying: Promise<void> | null = null;
   const page = React.createContext<Home | null>(null) as import("react").Context<Home | null> & { _currentValue: Home | null };
   const drawn = new AsyncLocalStorage<Part>();
-  const internals = (React as unknown as Record<string, Internals>).__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE!;
-  // react-dom/server's, as a page it draws finds it: renderToString of a
-  // component's own has another, and never waits
-  let reactDom: unknown;
+  const internals = (React as unknown as Record<string, Internals>)[INTERNALS]!;
+  // the two dispatchers that are known, as what they draw finds them:
+  // renderToReadableStream's, and renderToString's, which never waits
+  let streams: unknown;
+  let strings: unknown;
   let part: Part | null = null;
+  let turn: Turn | null = null;
 
   const Followed = ({ home, children }: { home: Home | null; children?: import("react").ReactNode }) => {
-    reactDom = internals.A;
-    if (part) part.home = home;
+    streams = internals.A;
+    if (part) [part.home, part.ours] = [home, true];
     return React.createElement(page.Provider, { value: home }, children);
   };
   const homeHere = (): Home | null | undefined => {
     // (borgo's own renderer takes up nothing from inside a part: engine.js, pingTask)
-    if (part) return page._currentValue;
+    if (part) return part.ours ? page._currentValue : null;
     const token = rawStore(drawn);
     return token && token.home;
   };
@@ -70,11 +90,10 @@ export function reactContexts(React: typeof import("react"), render: Render, log
     return home ? home(draw) : draw();
   };
 
-  const install = () => {
+  const Learns = () => ((strings = internals.A), null);
+  const install = (internals: Internals) => {
     let now = internals.A;
     const held = Object.getOwnPropertyDescriptor(internals, "A");
-    let before: unknown;
-    let outside: Part | undefined;
     Object.defineProperty(internals, "A", {
       configurable: true,
       enumerable: true,
@@ -83,19 +102,28 @@ export function reactContexts(React: typeof import("react"), render: Render, log
         const was = now;
         now = next;
         held?.set?.call(internals, next);
-        if (!part) {
-          if (next === null || next !== reactDom) return;
-          before = was;
-          outside = rawStore(drawn);
-          drawn.enterWith((part = { home: null }));
-        } else if (next === before) {
+        if (turn?.of === internals && next === turn.before) {
           // the providers of the last part stay open when react-dom leaves it
-          part.home ??= page._currentValue;
-          part = null;
-          drawn.enterWith(outside as Part);
+          if (part?.ours) part.home ??= page._currentValue;
+          part = turn.was;
+          drawn.enterWith(turn.outside as Part);
+          turn = turn.under;
+        } else if (next !== null) {
+          turn = { of: internals, before: was, under: turn, was: part, outside: rawStore(drawn) };
+          // (a text is drawn by whoever asks for it, in what is being drawn there or in nothing)
+          if (next !== strings) drawn.enterWith((part = { home: null, ours: next === streams }));
         }
       },
     });
+  };
+  const aside: Home = (run) => {
+    const was = part;
+    part = null;
+    try {
+      return run();
+    } finally {
+      part = was;
+    }
   };
 
   // a small page that waits and is taken up from somebody else's context: is it told for what it is?
@@ -123,7 +151,7 @@ export function reactContexts(React: typeof import("react"), render: Render, log
 
   const broke = () => {
     on = false;
-    drawnByReact.broken = `React ${React.version} does not say whose page react-dom draws, so a page of a server component that react-dom draws may not ask who its visitor is, and is refused: use the React version borgo-framework names in its package.json [BORGO_E4213]`;
+    drawnByReact.broken = `React ${React.version} does not say whose page react-dom draws, so nothing may ask who its visitor is - permissions, borgo-framework/keep: use the React version borgo-framework names in its package.json [BORGO_E4213]`;
     log(`borgo: ${drawnByReact.broken}`);
   };
 
@@ -131,12 +159,15 @@ export function reactContexts(React: typeof import("react"), render: Render, log
     asked ||= asks;
     if (on || drawnByReact.broken) return;
     try {
-      install();
+      (server.renderToString as (element: unknown) => string)(React.createElement(Learns));
+      install(internals);
+      // (what another copy of react draws is nobody's; one that is loaded later is not seen, and is said by borgo doctor)
+      for (const other of loaded()) if (other !== internals) install(other);
     } catch {
       return broke();
     }
     on = true;
-    drawnByReact.home = homeHere;
+    Object.assign(drawnByReact, { home: homeHere, aside });
     let patience: ReturnType<typeof setTimeout>;
     const late = new Promise<boolean>((resolve) => (patience = setTimeout(() => resolve(false), PATIENCE)));
     trying = Promise.race([holds().catch(() => false), late]).then((yes) => {
@@ -149,6 +180,7 @@ export function reactContexts(React: typeof import("react"), render: Render, log
 
   const contexts: ReactContexts = {
     follow,
+    ready: async () => (await trying, drawnByReact.broken),
     render(element, init) {
       const go = () => {
         if (drawnByReact.broken && asked && init?.noClient) throw new Error(drawnByReact.broken);

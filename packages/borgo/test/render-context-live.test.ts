@@ -78,6 +78,25 @@ const mine = cache(async () => String(await can("admin.open")));
 export const Mine = async () => <b>{await mine()}</b>;
 export const MineSettles = async () => { await mine(); await new Promise((done) => setTimeout(done, 5)); flush(); await new Promise((done) => setTimeout(done, 100)); return <Mine />; };
 `,
+  // what an app draws by itself, with whichever build of react-dom
+  "lib/mail.tsx": `import * as React from "react";
+import { renderToString } from "react-dom/server";
+import { renderToReadableStream } from "react-dom/server.edge";
+import { prerender } from "react-dom/static";
+import { Own } from "./kept";
+import { May, Row } from "./parts";
+const code = (error: unknown) => "refused " + (/BORGO_E\\d+/.exec(String(error))?.[0] ?? String(error));
+const quiet = { onError() {} };
+export const Mail = async () => <pre>{await renderToReadableStream(<p><Row><Own /></Row></p>, quiet).then((mail) => new Response(mail).text(), code)}, {await prerender(<p><Row><May /></Row></p>, quiet).then(({ prelude }) => new Response(prelude).text(), code)}</pre>;
+const Later = async ({ name }: { name: string }) => { await new Promise((done) => setTimeout(done, 5)); return <i>dear {name}</i>; };
+export const letter = async (name: string) => renderToString(<b>from us</b>) + (await new Response(await renderToReadableStream(<Later name={name} />)).text());
+`,
+  "api/letters.ts": `import { route } from "borgo-framework/server";\nimport { letter } from "../lib/mail";\nexport const mailed = route("GET /api/letter", { handler: () => letter("route") });\n`,
+  "pages/mailed.tsx": kept(`<Mail />`).replace("\n", `\nimport { Mail } from "../lib/mail";\n`),
+  "pages/mailed-kept.tsx": kept(`<Mail />`).replace("\n", `\nimport { Mail } from "../lib/mail";\nexport const revalidate = 3600;\n`),
+  "pages/letter.tsx": `import { letter } from "../lib/mail";\nimport { can } from "borgo-framework/permissions";\nexport const hydrate = false;\nexport const loader = async () => ({ said: await letter(String(await can("admin.open"))) });\nexport const action = async () => ({ said: await letter("action") });\nexport default ({ said, actionData }: { said: string; actionData?: { said: string } }) => <main>{actionData?.said ?? said}</main>;\n`,
+  // a react that says nothing of what it draws
+  "pages/broken.tsx": `import * as React from "react";\nexport const hydrate = false;\nif (process.env.FREEZE_REACT) Object.freeze((React as never)["__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE"]);\nexport default () => <main>whole</main>;\n`,
   // borgo's renderer leaves this one to react-dom, for the hint
   "lib/hint.tsx": `import { preconnect } from "react-dom";\nexport const Hint = () => { preconnect("https://x.example"); return null; };\n`,
   "pages/handed.tsx": `import { Hint } from "../lib/hint";\n${kept(`<Hint /><Row><Own /><May /><Mine /></Row>`)}`,
@@ -180,7 +199,35 @@ describe.skipIf(!able)("a part that waited asks about the visitor of its page", 
       }
       const said = readFileSync(join(dir, "out.log"), "utf8") + readFileSync(join(dir, "err.log"), "utf8");
       expect(said).not.toContain("BORGO_E4213");
+      // a render of the app's own in a page, by another build of react-dom: nobody's, whoever goes on with it. The page made for everybody too
+      const flushes = setInterval(() => void main("/settles", ada!).catch(() => {}), 200);
+      try {
+        for (const path of ["/mailed", "/mailed-kept"]) for (const cookie of [bob!, "", bob!]) {
+          expect([path, await main(path, cookie)]).toEqual([path, "<main><pre>refused BORGO_E4213, refused BORGO_E4213</pre></main>"]);
+        }
+      } finally {
+        clearInterval(flushes);
+      }
+      // and where it asks nothing it is as it was: in a loader, an action, an api route
+      const letter = (name: string) => `<b>from us</b><i>dear ${name}</i>`;
+      const plain = (html = "") => html.replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("<!-- -->", "");
+      expect([plain(await main("/letter", ada!)), plain(await main("/letter", bob!))]).toEqual([`<main>${letter("true")}</main>`, `<main>${letter("false")}</main>`]);
+      const sent = await fetch(`http://127.0.0.1:${port}/letter`, { method: "POST", headers: { cookie: ada!, origin: `http://127.0.0.1:${port}`, "content-type": "application/x-www-form-urlencoded" }, body: "a=1", signal: AbortSignal.timeout(20_000) });
+      expect(plain(await sent.text())).toContain(letter("action"));
+      expect(plain((await (await get("/api/letter")).json()) as string)).toBe(letter("route"));
       await stop(child);
     });
   }
+  test("a react that cannot be followed: an app with questions does not start, and says why", async () => {
+    const [port, apiPort] = await freePorts(2);
+    const child = Bun.spawn([process.execPath, CLI, "start"], { cwd: dir, env: env({ PORT: String(port), API_PORT: String(apiPort), BORGO_ENGINE: "2", FREEZE_REACT: "1" }), stdin: "ignore", stdout: Bun.file(join(dir, "out.log")), stderr: Bun.file(join(dir, "err.log")), windowsHide: true });
+    running.push(child);
+    const said = () => readFileSync(join(dir, "out.log"), "utf8") + readFileSync(join(dir, "err.log"), "utf8");
+    for (const deadline = Date.now() + 30_000; Date.now() < deadline && !(said().includes("BORGO_E4213") && child.exitCode !== null); await Bun.sleep(150)) {
+      expect(await fetch(`http://127.0.0.1:${port}/`, { signal: AbortSignal.timeout(5_000) }).then((res) => res.status < 500, () => false)).toBe(false);
+    }
+    expect(said()).toMatch(/React [\d.]+ does not say whose page react-dom draws, so nothing may ask who its visitor is/);
+    expect(child.exitCode).toBeGreaterThan(0);
+    await stop(child);
+  });
 });

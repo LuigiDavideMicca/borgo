@@ -140,7 +140,7 @@ const question = (action: unknown, resource: unknown) => JSON.stringify([String(
 
 // not a refusal: something this version does not keep. The component is drawn in its place, and that is said once
 class NotKept extends Error {}
-// the visitor who began a fill left, and with them the name their tenant is called by
+// one that came to nothing by no fault of the component's: it is drawn in place this once, and may be kept the next
 class Gone extends Error {}
 
 export type KeepServer = {
@@ -205,7 +205,7 @@ export function keepServer(slot: KeepSlot, wiring: KeepWiring): KeepServer {
     refusal: KeepRefusal | null = null;
     // a part of it failed under a Suspense, which drew its fallback
     failed = false;
-    gone = false;
+    gone: string | null = null;
     // what the page did not provide, and would have been refused if it had
     contexts = new Set<object>();
     stores = new Set<AsyncLocalStorage<unknown>>();
@@ -259,6 +259,9 @@ export function keepServer(slot: KeepSlot, wiring: KeepWiring): KeepServer {
     escaped(): void {
       this.record(asyncContext());
     }
+    apart(): void {
+      this.refuse("render", "read an async context (AsyncLocalStorage), or called fetch, in a render it started itself, where it cannot be told whose they are", "do it before that render, and pass it the answer");
+    }
     // a part that waited is taken up in this fill, or in nothing that may be kept
     resumed(): void {
       if (fillAmbient() !== this) this.refuse("resumed", "waited for something that another request settled, and went on in that one's async context", "wait for a promise of its own");
@@ -307,8 +310,8 @@ export function keepServer(slot: KeepSlot, wiring: KeepWiring): KeepServer {
       const visitor = this.kept.per.has("visitor");
       // the front no longer knows the name it called the tenant by: that request is over
       if (res.status === 421 && watched && named && !res.headers.has(READ_HEADER)) {
-        this.gone = true;
-        throw new Gone(`the visitor ${where(this.kept)} was being drawn for left`);
+        this.gone = "the visitor it was drawn for left";
+        throw new Gone(this.gone);
       }
       const through = (what: string) => `${what} through ${call}`;
       if (res.headers.has("set-cookie")) throw this.refuse("set-cookie", `was answered with a cookie by ${call}, and a copy would lose it`, "call that route from the loader or the guard");
@@ -469,6 +472,9 @@ export function keepServer(slot: KeepSlot, wiring: KeepWiring): KeepServer {
     return html;
   };
 
+  // the fills that are being drawn
+  const drawn = new Set<Fill>();
+
   // The output, as the pieces between the places of its ids; or why there is
   // none. What it throws is the component's own error
   const filled = async (engine: Engine, fill: Fill, props: object, around: Around): Promise<string[] | NotKept> => {
@@ -495,16 +501,19 @@ export function keepServer(slot: KeepSlot, wiring: KeepWiring): KeepServer {
     let html = "";
     try {
       // from a microtask, where no walk of the renderer has its contexts open
+      drawn.add(fill);
       html = await Promise.resolve().then(() => inFill(fill, () => collected(engine, engine.renderToHtml(fill.element(props), options))));
     } catch (error) {
       if (fill.refusal) throw fill.refusal;
-      if (fill.gone) throw new Gone();
+      if (fill.gone) throw new Gone(fill.gone);
       if (error instanceof NotKept) return error;
       if (error instanceof engine.Unsupported) return new NotKept(`the renderer does not take ${error.reason} in it`);
       throw error;
+    } finally {
+      drawn.delete(fill);
     }
     if (fill.refusal) throw fill.refusal;
-    if (fill.gone) throw new Gone();
+    if (fill.gone) throw new Gone(fill.gone);
     if (fill.failed) return new NotKept("a part of it failed, and its fallback was drawn");
     return html.split(token);
   };
@@ -725,7 +734,7 @@ export function keepServer(slot: KeepSlot, wiring: KeepWiring): KeepServer {
       if (error instanceof KeepRefusal) return refused(kept, given, at, error, key);
       // its own visitor's: nothing was found out about the component
       if (error instanceof Gone) {
-        at.unkept ??= `${kept.name}: the visitor it was drawn for left`;
+        at.unkept ??= `${kept.name}: ${error.message}`;
         return inPlace(kept, given, at);
       }
       throw error;
@@ -735,6 +744,9 @@ export function keepServer(slot: KeepSlot, wiring: KeepWiring): KeepServer {
   drawing.fill = () => {
     const owner = engineNow()?.drawing();
     return owner instanceof Fill ? owner : undefined;
+  };
+  drawing.beside = () => {
+    for (const fill of drawn) fill.gone ??= "while it was drawn, a render that the app started itself read an async context (AsyncLocalStorage) that holds a value, and that render may be its own";
   };
   slot.host = {
     draw(kept, given) {
