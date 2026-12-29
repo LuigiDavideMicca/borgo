@@ -22,7 +22,7 @@ import (
 // as ClientIP reads it, with an IPv6 address counted by its /64 - one
 // customer line holds a whole /64, and counted by address it would hold
 // eighteen quintillion separate allowances.
-func ByClient(r *http.Request) string { return clientKey(ClientIP(r)) }
+func ByClient(r *http.Request) string { return clientKey(clientIP(r)) }
 
 // clientKey is the address a limit is counted under
 func clientKey(address string) string {
@@ -392,7 +392,7 @@ func (a *Auth[U]) event(r *http.Request, kind AuthEventKind, username string) {
 			log.Printf("borgo: Auth.OnEvent panicked on %s: %v\n%s", kind, v, debug.Stack())
 		}
 	}()
-	a.OnEvent(r, AuthEvent{Kind: kind, Username: eventName(username), Client: ClientIP(r), At: time.Now()})
+	a.OnEvent(r, AuthEvent{Kind: kind, Username: eventName(username), Client: clientIP(r), At: time.Now()})
 }
 
 // eventName is a username as an event carries it. For a failed sign-in it

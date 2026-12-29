@@ -356,6 +356,37 @@ The page renderer met something it does not take after the first bytes of a page
 
 `BORGO_SSR_STATIC=1` is set and the static-segment transform is off for this process: its parser, `oxc-parser`, could not be loaded (a platform it has no binary for, an install without optional dependencies) or a file could not be transformed. Page modules load as written and render as without the variable. Install with optional dependencies on the platform that runs the app. [The page renderer](performance.md#the-page-renderer).
 
+## BORGO_E4210
+
+A component made with `keep()` of `borgo-framework/keep` read something that is not in its key: the session, a cookie, a permission, a React context the page provides around it, an async context that holds a value of the request; or the app's api answered it with what is one visitor's, or with a cookie; or a prop cannot be part of a key. A copy of it would be shown to others, so none is kept. The line names the component, its file, what it read, through which call, and what to write instead. Under `borgo dev` it is the error of the page. In production the page is served: the component is drawn in its place for that request, as if `keep` were not there, and the line is logged once for each component and cause. A page kept with `revalidate` that has such a component in it is not kept either.
+
+What to do is one of four things. Declare it, `per: ["visitor"]`, `"language"` or `"theme"`, or `can` for a permission: it is then part of the key, and each has a copy of its own. Pass it as a prop. Call a handler that does not ask who is there. Or do not keep that component. An `api/middleware.go` that reads the session of every request marks every answer: [`borgo.IsFill`](api-reference.md#cache-invalidation) says which calls to skip the **read** for. Never skip the **refusal**: `if !borgo.IsFill(r) { requireSession(w, r) }` answers a protected route to nobody, and that answer is then kept for everybody. A middleware that lets a request through only with a session goes on answering `401` to a fill that has none. An async context that says nothing of the visitor, a tracer's, is allowed with `ignoreContext(storage)`.
+
+"Waited for something that another request settled" is a component that waits, with `use()` or as a child, for an object with a `then` of its own that a package shares between requests. Wait for a promise made in the component.
+
+**What no message can tell you: a batch shared by several visitors.** A `DataLoader` made once at the top of a module gathers the keys of every request that is waiting and asks for them all with the session of whichever came first. A kept component that awaits it may be given, and keep, what was read as somebody else. So may any page, kept or not; a copy makes it last. Make one for each request, as DataLoader's own documentation asks: in a kept component with `ctx.once("loader", () => new DataLoader(...))`. The same holds for any value at the top of a module that a request fills, and for a callback a package bound to a request (`AsyncLocalStorage.snapshot`, `AsyncResource.bind`) and calls after an `await`.
+
+## BORGO_E4211
+
+A call of `keep()` that cannot be. Its name is not letters, digits, `_`, `.`, `/` and `-` (64 at most), or another component of the app has it: a name is in the key of its copies, so two components may not share one. Its `revalidate` is no positive number and not `"manual"`, its `tags` are no names, its `per` holds something else than `visitor`, `language` and `theme`. The app runs without `BORGO_ENGINE=2`, whose server pages it is for. Or a kept component is drawn by a render that is no page's of borgo's: it cannot be said who it is for. Or it is called while requests are being answered: call it at the top of a module that a page imports, never inside a component, a loader or a function. The message names the component and the module.
+
+## BORGO_E4212
+
+A module that reaches a browser bundle imports `borgo-framework/keep`: a page that hydrates, a layout such a page shares, a `"use client"` module, an island or a file of `client/`. A component is kept on the server, for the [server pages](client-navigation.md#server-pages-borgo_engine2) of `BORGO_ENGINE=2`. The build names the file. Draw the kept component in a page that exports `hydrate = false`, outside of its client components.
+
+## BORGO_E4213
+
+Something asked whose page is being drawn - `can()` of [`borgo-framework/permissions`](permissions.md), a component made with `keep()` - where borgo cannot tell, and an answer could be another visitor's. It is refused instead. Borgo can tell in a page it draws, and in code that is in no React render: a guard, a loader, an action, an api route. The message says which of these it is.
+
+- **A render your code starts itself**, for an e-mail or a fragment: any stream or prerender of `react-dom`, `renderToString` of `react-dom/server.node`, a renderer of a package. It is no page of borgo's, and one that waits may go on in the request of somebody else. Ask before it, and pass the answer as a prop: `const may = await can("tasks.delete", id)`, then `renderToReadableStream(<Mail may={may} />)`. A render in which nothing asks is as it was, in a component, a loader, an action or an api route. `renderToString` of `react-dom/server` is over before it returns, belongs to whoever calls it, and may ask.
+- **A React that borgo cannot follow**: at start borgo draws a small page with `react-dom/server` that waits and is gone on with from elsewhere, and looks whether it can still tell whose it is. If it cannot, an app that imports `borgo-framework/permissions` or `borgo-framework/keep` does not start, and the message names the version of React. In one that imports them later, when it is already running, each question is refused, and so is every page that exports `hydrate = false` and that `react-dom/server` would draw. Use the version of React that `borgo-framework` names in its `package.json`.
+- **A second React**, a line of the log at start, and a failure of [`borgo doctor`](dev-experience.md): a package is installed with a copy of its own. Borgo refuses what that copy draws if it was loaded when the app started. If it is loaded later borgo does not see it draw, and a question asked in there may be answered with another visitor's. Install one version for all, with `overrides` in `package.json`.
+
+Two things borgo cannot see, and does not refuse, because JavaScript and React give no sign of them. In both, ask before and hand the answer over.
+
+- A callback with no `await`: in `batch.then(() => can("x"))` the function is run by whoever settles the batch, maybe another visitor's request. `await batch`, then ask.
+- An effect or a lifecycle method (`useEffect`, `useLayoutEffect`, `componentDidMount`) of a document that `@react-pdf/renderer`, `ink` or another renderer made with `react-reconciler` draws on the server. They run after the drawing, in a queue all requests share. Pass the answer to the document as a prop.
+
 ## BORGO_E5001
 
 `borgo upgrade` was run outside the root of a borgo app: no `borgo-framework` in `package.json` and no borgo module in `go.mod`. Run it where `package.json` is. [borgo upgrade](dev-experience.md#borgo-upgrade).

@@ -552,7 +552,7 @@ func monitorPath(r *http.Request) string {
 // process read a client's (found by the security matrix of 1.4.1). A mirror
 // deletes the same list at its own door.
 func dropStatedNames(r *http.Request) {
-	for _, name := range [...]string{peerHeader, frontTLSHeader, countryHeader, languageHeader, siteHeader, internalKeyHeader, sessionHeader, pageHeader, localsHeader, sharedRenderHeader, strictRenderHeader, devCallerHeader, tenantHeader, bootHeader} {
+	for _, name := range [...]string{peerHeader, frontTLSHeader, countryHeader, languageHeader, siteHeader, internalKeyHeader, sessionHeader, pageHeader, localsHeader, sharedRenderHeader, strictRenderHeader, devCallerHeader, tenantHeader, bootHeader, fillHeader, purgedHeader} {
 		r.Header.Del(name)
 	}
 }
@@ -1175,6 +1175,7 @@ func newFrontHandler(api http.Handler, opts frontOptions, renderer *url.URL, key
 				pr.Out.Header.Set(siteHeader, id)
 			}
 			stateTenant(pr.In.Context(), pr.Out.Header)
+			statePurged(pr.Out.Header)
 			if data, ok := sessionData(pr.In); ok {
 				pr.Out.Header.Set(sessionHeader, base64.RawURLEncoding.EncodeToString(data))
 			}

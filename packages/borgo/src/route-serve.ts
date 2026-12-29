@@ -13,6 +13,10 @@ import { sessionStated } from "./util";
 export const ROUTE_PATH = "/__borgo/route";
 // on every answer that is a route's own: the front passes no other on
 export const ROUTE_HEADER = "X-Borgo-Route";
+// a call of a component that is drawn to be kept, handed on by the front, and
+// what the route read of the request: keepmark.go, keep-server.ts
+export const FILL_HEADER = "X-Borgo-Fill";
+export const READ_HEADER = "X-Borgo-Read";
 // what a 422 names at most, as internal/check's
 const MAX_REFUSED = 100;
 
@@ -77,10 +81,17 @@ export function routeServer(entries: readonly (readonly [declared: string, route
     });
   }
   return async (req, url) => {
+    let read = "-";
+    const answered = await serve(req, url, () => void (read = "session"));
+    if (req.headers.has(FILL_HEADER)) answered.headers.set(READ_HEADER, read);
+    return answered;
+  };
+  async function serve(req: Request, url: URL, readsSession: () => void): Promise<Response> {
     const route = req.method === "POST" ? table.get(url.searchParams.get("route") ?? "") : undefined;
     if (!route) return new Response("no such route", { status: 404 });
     // whatever the app kept in it, as GetSession reads it: a text too
     const session = sessionStated(req);
+    if (route.session) readsSession();
     if (route.session && !session) return refusal(401, "unauthenticated");
     // the first line is the front's: the path and its wildcards
     const asked = await req.text();
@@ -108,7 +119,10 @@ export function routeServer(entries: readonly (readonly [declared: string, route
       const context = {
         input,
         params: Object.fromEntries(route.params.map((name) => [name, said.params[name] ?? ""])),
-        session: session ? session.value : null,
+        get session() {
+          readsSession();
+          return session ? session.value : null;
+        },
         signal: req.signal,
         ...placeFact(tenantOf?.(req)),
       } as unknown as RouteContext<string, never, undefined>;
@@ -124,5 +138,5 @@ export function routeServer(entries: readonly (readonly [declared: string, route
       report(error, { request: new Request(new URL(at.startsWith("/") && !at.startsWith("//") ? at : "/", "http://localhost"), { method: route.pattern.slice(0, route.pattern.indexOf(" ")) }) });
       return refusal(500, "internal server error", dev ? { dev: safely(() => (error instanceof Error ? error.message : String(error)), "what was thrown cannot be shown") } : {});
     }
-  };
+  }
 }

@@ -100,6 +100,30 @@ const ask = (serve: ReturnType<typeof routeServer>, line: string, body?: string,
 describe("what the render service runs", () => {
   const silent = () => spyOn(console, "error").mockImplementation(() => {});
 
+  test("a call of a kept component is told whether the session was read, and no other call is", async () => {
+    const session = Buffer.from('{"name":"ada"}').toString("base64url");
+    const reads: [string, (c: never) => unknown, string, object?][] = [
+      ["nothing", ({ params, input }: { params: object; input: unknown }) => [params, input], "-"],
+      ["the session", (c: { session: unknown }) => c.session, "session"],
+      ["a destructured one", ({ session: _ }: { session: unknown }) => 1, "session"],
+      ["all of it", (c: object) => ({ ...c, signal: 0 }), "session"],
+      ["after an await", async (c: { session: unknown }) => (await Bun.sleep(1), c.session), "session"],
+      ["and then throws", (c: { session: unknown }) => { void c.session; throw new Error("x"); }, "session"],
+      ["one that asks for it to be there", () => 1, "session", { session: "required" }],
+    ];
+    const quietly = silent();
+    for (const [name, handler, says, more] of reads) {
+      const [line, value, rules] = made("GET /api/x", { ...more, handler });
+      const serve = routeServer([[line, value, rules]], quiet());
+      for (const stated of [{ "X-Borgo-Session": session }, {}] as Record<string, string>[]) {
+        const filled = await ask(serve, line, "", { headers: { ...stated, "X-Borgo-Fill": "1" } });
+        expect([name, filled.headers.get("X-Borgo-Read")]).toEqual([name, says]);
+        expect((await ask(serve, line, "", { headers: stated })).headers.has("X-Borgo-Read")).toBe(false);
+      }
+    }
+    quietly.mockRestore();
+  });
+
   test("a route is found by its whole line, and by nothing near it", async () => {
     let ran = 0;
     const [line, value, rules] = made("POST /api/x", { session: "required", handler: () => ++ran });

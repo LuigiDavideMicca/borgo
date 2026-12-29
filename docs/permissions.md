@@ -230,6 +230,7 @@ A decision that ends in an error fails both, so a broken lookup does not pass fo
 - **Filter a list.** `tasks.list` says whether one may list; which rows come back is the query's.
 - **Take an answer back.** An event stream or a websocket already open keeps the answer it was opened with. `borgo.Can` may be called in it for as long as it is open, and runs your decision each time - about the session it was opened with, whether or not it has been revoked since. `borgo.CanSubscribe` may call `borgo.Can`.
 - **Guard work with no request**, such as a job, or a [`//borgo:export`](middleware-and-authorization.md#calling-go-borgoexport) function, which your own server code calls with no session.
+- **Answer in a render you start yourself.** In a tree your own code gives to a stream or a prerender of `react-dom`, for an e-mail or a fragment, `can()` throws ([BORGO_E4213](errors.md#borgo_e4213)): ask before, and pass the answer as a prop.
 - **Reach into a mounted package.** A package cannot name the app's actions; put `api/middleware.go` or a guard in front of what it mounts.
 
 The reasons behind this shape are in [the design note](design/permissions.md).

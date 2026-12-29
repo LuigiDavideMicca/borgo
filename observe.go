@@ -267,7 +267,7 @@ func accessRecord(r *http.Request, label *routeLabel, names *pathNames, status i
 		slog.Int("status", status),
 		slog.Int64("bytes", bytes),
 		slog.Float64("duration_ms", float64(elapsed.Microseconds())/1000),
-		slog.String("client", ClientIP(r)),
+		slog.String("client", clientIP(r)),
 	)
 	if country {
 		attrs = append(attrs, slog.String("country", Country(r)))

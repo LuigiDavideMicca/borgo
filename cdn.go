@@ -120,6 +120,8 @@ type edgeShare struct {
 	// stale-while-revalidate, 0 for none
 	stale int
 	tags  []string
+	// of a page that only an invalidation drops: whether one of a tag reaches
+	tagged bool
 	// the origin the build's scripts are written under, "" for the page's own
 	assetOrigin string
 	// the csp is borgo's own: the one policy whose nonce shareAtEdge knows how
@@ -170,7 +172,7 @@ func edgeFor(policy *isrPolicy, guarded, languageByCookie bool, assetOrigin stri
 		if !reaches(len(policy.tags) > 0) {
 			return nil
 		}
-		e.seconds = manualEdgeSeconds
+		e.seconds, e.tagged = manualEdgeSeconds, reaches(true)
 		return e
 	}
 	// a year at most, which is also what keeps a revalidate of 1e300 from

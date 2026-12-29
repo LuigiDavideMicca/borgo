@@ -73,6 +73,7 @@ function badApp(): Fixture {
     "go.mod": "module bad\n\ngo 1.21\n\nrequire github.com/LuigiDavideMicca/borgo v0.29.0\n",
     "bunfig.toml": 'preload = ["./setup.ts"]\n',
     Dockerfile: "FROM alpine AS tools\nFROM golang:1.21 AS build\nCOPY --from=oven/bun:1.1 /usr/local/bin/bun /usr/local/bin/bun\nFROM oven/bun:1.1-slim\n",
+    "api/middleware.go": 'package api\n\nimport "github.com/LuigiDavideMicca/borgo/v2"\n\nfunc check(w http.ResponseWriter, r *http.Request) {\n\tif !borgo.IsFill(r) {\n\t\thttp.Error(w, "no", 401)\n\t}\n}\n',
     ".env": `API_TOKEN=${SECRETS.github}\n`,
     ".env.production": [
       `SESSION_SECRET=${SECRETS.weakSession}`,
@@ -168,7 +169,7 @@ describe("the catalogue of checks", () => {
       expect(["high", "medium", "low", "info", "as the tool says"]).toContain(check.severity);
       expect(check.what.length).toBeGreaterThan(10);
     }
-    expect(AUDIT_GROUPS).toEqual(["config", "secrets", "csp", "images", "versions", "deps"]);
+    expect(AUDIT_GROUPS).toEqual(["config", "secrets", "csp", "images", "versions", "code", "deps"]);
   });
 
   test("every id is in the table of docs/security.md with its severity, and the table has no other", () => {
@@ -263,7 +264,7 @@ describe("an app with every mistake", () => {
     const only = JSON.parse((await command(fixture, ["--only", "csp,images", "--json"])).out) as AuditReport;
     expect([...new Set(only.findings.map((f) => f.group))].sort()).toEqual(["csp", "images"]);
     const skip = JSON.parse((await command(fixture, ["--skip", "csp", "--skip", "secrets", "--json"])).out) as AuditReport;
-    expect([...new Set(skip.findings.map((f) => f.group))].sort()).toEqual(["config", "images", "versions"]);
+    expect([...new Set(skip.findings.map((f) => f.group))].sort()).toEqual(["code", "config", "images", "versions"]);
     expect((await command(fixture, ["--only", "nope"])).code).toBe(2);
   });
 

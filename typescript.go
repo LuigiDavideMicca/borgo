@@ -125,9 +125,16 @@ func TypeScript(route TypeScriptRoute) http.HandlerFunc {
 	typeScriptRoutes.Store(pattern, true)
 	route.wildcards = wildcardNames(pattern)
 	return func(w http.ResponseWriter, r *http.Request) {
-		// a handler of TypeScript's says nothing of caches, so this does
-		w.Header().Set("Cache-Control", "no-store")
-		session, signedIn := sessionData(r)
+		// a handler of TypeScript's says nothing of caches, so this does. To a
+		// fill it would say that the answer is one visitor's, and that is said
+		// by what was read
+		if !IsFill(r) {
+			w.Header().Set("Cache-Control", "no-store")
+		}
+		session, signedIn := sessionUnread(r)
+		if route.Session {
+			noteRead(r.Context(), "session")
+		}
 		if route.Session && !signedIn {
 			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthenticated"})
 			return
@@ -272,6 +279,10 @@ func (l *typeScriptLane) ask(r *http.Request, route TypeScriptRoute, session []b
 	req.Header.Set(internalKeyHeader, l.key)
 	req.Header.Set("Content-Type", "application/json")
 	stateTenant(named.Context(), req.Header)
+	filling := IsFill(r)
+	if filling {
+		req.Header.Set(fillHeader, "1")
+	}
 	if session != nil {
 		req.Header.Set(sessionHeader, base64.RawURLEncoding.EncodeToString(session))
 	}
@@ -293,6 +304,9 @@ func (l *typeScriptLane) ask(r *http.Request, route TypeScriptRoute, session []b
 			return 0, nil, fmt.Errorf("the render service has no route %q: it is of another build than this api [BORGO_E3141]", route.Declared)
 		}
 		return 0, nil, fmt.Errorf("the render service answered %d, and not the route", res.StatusCode)
+	}
+	if filling {
+		noteTypeScript(r.Context(), res.Header.Get(readHeader))
 	}
 	answer, err := io.ReadAll(io.LimitReader(res.Body, typeScriptAnswer+1))
 	if err == nil && len(answer) > typeScriptAnswer {

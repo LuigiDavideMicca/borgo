@@ -764,6 +764,7 @@ func CanEach(r *http.Request, action Action, resources []string) []bool {
 }
 
 func askOf(r *http.Request, action Action, resources []string) askedAbout {
+	notePermission(r.Context(), action.name, resources)
 	if m := markOf(r.Context()); m != nil && r.Pattern != "" {
 		m.mu.Lock()
 		m.route = r.Pattern

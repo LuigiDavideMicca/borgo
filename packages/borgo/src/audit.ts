@@ -12,6 +12,7 @@
 import { createHash, randomBytes, scryptSync } from "node:crypto";
 import { closeSync, existsSync, lstatSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, realpathSync, statSync, writeFileSync, type Dirent, type Stats } from "node:fs";
 import { isAbsolute, join, posix, relative, resolve, sep } from "node:path";
+import { asksFill, fillGuards } from "./audit-fill";
 import { asWritten, gitWorkTree, hardenedGit, listedRefused, pathRefused, programOutside, typedRoot, walkTyped } from "./child-env";
 import { banner, c, g, version as BORGO_VERSION } from "./colors";
 import { secretFileReason, SNIFFS } from "./deploy-secrets";
@@ -21,7 +22,7 @@ import { terminalSafe } from "./packages-conventions";
 import { containedPath } from "./upgrade";
 import { CSP_DEFAULT, cspSetting } from "./util";
 
-export const AUDIT_GROUPS = ["config", "secrets", "csp", "images", "versions", "deps"] as const;
+export const AUDIT_GROUPS = ["config", "secrets", "csp", "images", "versions", "code", "deps"] as const;
 export type AuditGroup = (typeof AUDIT_GROUPS)[number];
 export type Severity = "high" | "medium" | "low" | "info";
 const SEVERITIES: Severity[] = ["high", "medium", "low", "info"];
@@ -78,6 +79,7 @@ export const AUDIT_CHECKS: Record<string, { severity: Severity | "as the tool sa
   "versions/borgo-halves-differ": { severity: "medium", what: "package.json and go.mod name two different releases of borgo" },
   "versions/go-directive": { severity: "low", what: "the go line of go.mod is below borgo's floor" },
   "versions/image-unpinned": { severity: "low", what: "the Dockerfile builds from an image with no tag, with latest, or with a tag only a build argument says" },
+  "code/fill-unguarded": { severity: "medium", what: "a middleware in Go lets the call of a kept component (borgo.IsFill) past the check it makes of everybody else" },
   "deps/npm": { severity: "as the tool says", what: "a known vulnerability of an npm dependency, as bun audit reports it (--deps)" },
   "deps/go": { severity: "as the tool says", what: "a known vulnerability of a Go module, as govulncheck reports it (--deps)" },
 };
@@ -2293,6 +2295,34 @@ export function auditGroups(options: Pick<AuditOptions, "only" | "skip" | "deps"
 }
 
 // the preload of every `bun` command: the top of bunfig.toml, before any [section]
+// ---------------------------------------------------------------------------
+// the app's own Go, for the one mistake in it that has a shape
+
+const UNSEEN = "a check inside another function, or written in another shape (a switch, a wrapper), is not seen";
+function codeChecks(env: AuditEnv, notChecked: NotChecked[]): Finding[] {
+  const out: Finding[] = [];
+  let asks = false;
+  const files = new Set([...(env.git.tracked() ?? env.git.present?.()?.files ?? env.listDir?.("") ?? []), ...env.listTree("api", MAX_TRACKED).map((file) => `api/${file}`)]);
+  for (const file of [...files].sort()) {
+    if (!file.endsWith(".go") || file.endsWith("_test.go") || file.endsWith(".gen.go")) continue;
+    const text = env.readFile(file, true);
+    if (text === null || !asksFill(text)) continue;
+    asks = true;
+    for (const { line, text: said } of fillGuards(text)) {
+      out.push(
+        finding(
+          "code/fill-unguarded",
+          `${safe(said, 120)} - the call of a kept component goes past a check that everybody else is held to: what is behind it is answered to nobody signed in, and that answer is kept and shown to everybody. Known by its shape in this file: ${UNSEEN}`,
+          "skip what is only read for a fill (a log, a counter), and never the refusal: a fill without a session is answered 401 as anybody is",
+          { file: safe(file, 160), line, evidence: { said } },
+        ),
+      );
+    }
+  }
+  if (asks && !out.length) notChecked.push({ group: "code", what: "who borgo.IsFill lets through", why: `no check was found that a kept component's call goes past, and ${UNSEEN}: read those by eye` });
+  return out;
+}
+
 function preloadCheck(env: AuditEnv, preloaded: boolean, file: string): Finding[] {
   const lines = (env.readFile(file) ?? "").split(/\r?\n/);
   for (let i = 0; i < lines.length; i++) {
@@ -2332,6 +2362,7 @@ export async function runAudit(env: AuditEnv, options: AuditOptions = {}): Promi
   if (wanted("csp")) findings.push(...cspChecks(env, all, notChecked));
   if (wanted("images")) findings.push(...imageChecks(env, notChecked));
   if (wanted("versions")) findings.push(...versionChecks(env, notChecked));
+  if (wanted("code")) findings.push(...codeChecks(env, notChecked));
   if (wanted("deps")) {
     if (options.deps) findings.push(...depChecks(env, notChecked, options, asked));
     else notChecked.push({ group: "deps", what: "known vulnerabilities of the dependencies", why: "not checked: run with --deps, which asks bun audit and govulncheck - and they ask the network" });

@@ -35,6 +35,13 @@ var (
 // the front does; a value it cannot read trusts nobody here, and is refused
 // at boot by Serve.
 func ClientIP(r *http.Request) string {
+	noteRead(r.Context(), "address")
+	return clientIP(r)
+}
+
+// clientIP is ClientIP for borgo's own: a limit and a log line put nothing of
+// the address in an answer
+func clientIP(r *http.Request) string {
 	clientTrustOnce.Do(func() {
 		// an unreadable list fails closed: no header is believed
 		clientTrust, _ = trustedProxies()

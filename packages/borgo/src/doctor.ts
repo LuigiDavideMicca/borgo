@@ -18,6 +18,7 @@ import { inRange } from "./packages";
 import { contractVersion } from "./packages-build";
 import { terminalSafe } from "./packages-conventions";
 import { API_TYPES, PACKAGE_TYPES_INCLUDE, PAGE_TYPES, filesOfTsc, missingGeneratedTypes } from "./packages-types";
+import { copiesSaid, reactCopies } from "./react-copies";
 import { filePathToPattern, isRouteGroup, isSlotFolder, routeGroups, slotFolder } from "./router";
 // @ts-ignore javascript
 import { PINNED_REACT, pinReason } from "./ssr-string/pinned.js";
@@ -933,6 +934,16 @@ const PARSER_BINDINGS: Record<string, string[]> = {
   win32: ["win32-x64-msvc", "win32-arm64-msvc"],
   freebsd: ["freebsd-x64"],
 };
+// a second react: nothing to the pages, and all to what asks whose page it is (react-contexts.ts)
+export function checkReactCopies(d: DoctorEnv, copies: () => string[] = () => reactCopies(process.cwd())): Check | null {
+  if (!d.exists("package.json") || !installed(d)) return null;
+  const whose = copies();
+  if (!whose.length) return null;
+  const asks = d.listDir(".").some((dir) => !/^(\.|node_modules$|public$|dist$)/.test(dir) && (/\.[jt]sx?$/.test(dir) ? [dir] : d.listTree(dir).filter((file) => /\.[jt]sx?$/.test(file) && !file.includes("node_modules")).map((file) => `${dir}/${file}`)).some((file) => /borgo-framework\/(?:permissions|keep|cache)\b/.test(d.readFile(file) ?? "")));
+  if (!asks) return null;
+  return { name: "one react", ok: false, detail: copiesSaid(whose), fix: "one version of react for all: overrides (resolutions) in package.json, then install again" };
+}
+
 export function checkPageRenderer(d: DoctorEnv, arch: string = process.arch): Check | null {
   if (!d.exists("node_modules")) return null;
   // what `borgo start` would decide: there NODE_ENV is production. The renderer is opt-in (BORGO_SSR=borgo, or
@@ -1158,6 +1169,7 @@ export async function runChecks(env: DoctorEnv): Promise<Check[]> {
     coded("BORGO_E6017", checkImageEncoder(d)),
     coded("BORGO_E6018", checkCardRenderer(d)),
     coded("BORGO_E6026", checkPageRenderer(d)),
+    coded("BORGO_E4213", checkReactCopies(d)),
     coded("BORGO_E6021", checkRouteGroups(d)),
     coded("BORGO_E6022", checkSlots(d)),
     coded("BORGO_E6023", checkGuardExports(d)),
