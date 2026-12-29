@@ -29,7 +29,7 @@ const (
 	purgedHeader = "X-Borgo-Purged"
 	purgedPath   = "/__borgo/purged"
 	purgesHeld   = 1024
-	// on a shared render: for how many seconds the components in it are good,
+	// on a shared render: for how many milliseconds the components in it are good,
 	// "-" for as long as nothing is purged, and their tags
 	keptHeader = "X-Borgo-Kept"
 )
@@ -109,21 +109,22 @@ func (l *purgeLog) since(stated string) (string, []onePurge, bool) {
 // keptParts is what a shared render says of the components in it: the page is
 // made from what they are made from, and is good for as long as the first
 type keptParts struct {
-	tenant  string
-	tags    []string
-	seconds int // negative for no end
-	any     bool
+	tenant string
+	tags   []string
+	lasts  time.Duration // negative for no end
+	any    bool
 }
 
 func keptIn(h http.Header, of *tenant.T) keptParts {
-	seconds, said, found := strings.Cut(h.Get(keptHeader), ";")
+	lasts, said, found := strings.Cut(h.Get(keptHeader), ";")
 	if !found {
 		return keptParts{}
 	}
-	p := keptParts{any: true, seconds: -1}
-	if seconds != "-" {
+	p := keptParts{any: true, lasts: -1}
+	if lasts != "-" {
 		// what cannot be read is old at once
-		p.seconds, _ = strconv.Atoi(seconds)
+		ms, _ := strconv.Atoi(lasts)
+		p.lasts = time.Duration(max(0, ms)) * time.Millisecond
 	}
 	raw, _ := url.PathUnescape(said)
 	json.Unmarshal([]byte(raw), &p.tags)
@@ -138,8 +139,8 @@ func (p keptParts) join(entry *cachedPage) {
 	if !p.any {
 		return
 	}
-	if p.seconds >= 0 {
-		entry.until = entry.storedAt.Add(time.Duration(p.seconds) * time.Second)
+	if p.lasts >= 0 {
+		entry.until = entry.storedAt.Add(p.lasts)
 	}
 	scope := ""
 	if p.tenant != "" {

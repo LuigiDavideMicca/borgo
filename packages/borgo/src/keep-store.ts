@@ -38,11 +38,13 @@ export const KEEP_ENTRIES = 4096;
 export const KEEP_COPY_BYTES = 1 << 20;
 type Held = { copy: Copy; bytes: number };
 // the copies of one component for one tenant, the longest unread first
-type Group = { copies: Map<string, Held>; bytes: number; tenant: string };
+type Group = { copies: Map<string, Held>; bytes: number; tenant: Tenant };
+type Tenant = { bytes: number; count: number; groups: Set<Group> };
 
 export class KeepStore {
   private readonly groups = new Map<string, Group>();
   private readonly where = new Map<string, string>();
+  private readonly tenants = new Map<string, Tenant>();
   bytes = 0;
   /** `most` bytes in all, 0 for no limit. */
   constructor(
@@ -66,6 +68,8 @@ export class KeepStore {
 
   set(key: string, copy: Copy): void {
     this.delete(key);
+    // (a piece is an object of its own beside its letters)
+    const pieces = copy.html.length * 64;
     let chars = key.length;
     let wide = false;
     for (const piece of copy.html) {
@@ -73,13 +77,20 @@ export class KeepStore {
       wide ||= /[^\x00-\xff]/.test(piece);
     }
     // what a string weighs in memory, and about what the rest of an entry does
-    const bytes = chars * (wide ? 2 : 1) + 512;
+    const bytes = chars * (wide ? 2 : 1) + pieces + 512;
     if (bytes > this.each || (this.most > 0 && bytes > this.most)) return;
     const of = `${copy.tenant}\n${copy.name}`;
     let group = this.groups.get(of);
-    if (!group) this.groups.set(of, (group = { copies: new Map(), bytes: 0, tenant: copy.tenant }));
+    if (!group) {
+      let tenant = this.tenants.get(copy.tenant);
+      if (!tenant) this.tenants.set(copy.tenant, (tenant = { bytes: 0, count: 0, groups: new Set() }));
+      this.groups.set(of, (group = { copies: new Map(), bytes: 0, tenant }));
+      tenant.groups.add(group);
+    }
     group.copies.set(key, { copy, bytes });
     group.bytes += bytes;
+    group.tenant.bytes += bytes;
+    group.tenant.count++;
     this.bytes += bytes;
     this.where.set(key, of);
     while (this.where.size > this.entries || (this.most > 0 && this.bytes > this.most)) this.evict();
@@ -89,12 +100,18 @@ export class KeepStore {
     const of = this.where.get(key);
     if (of === undefined) return;
     const group = this.groups.get(of)!;
-    const { bytes } = group.copies.get(key)!;
+    const { bytes, copy } = group.copies.get(key)!;
+    const { tenant } = group;
     group.copies.delete(key);
     group.bytes -= bytes;
+    tenant.bytes -= bytes;
+    tenant.count--;
     this.bytes -= bytes;
     this.where.delete(key);
-    if (group.copies.size === 0) this.groups.delete(of);
+    if (group.copies.size > 0) return;
+    this.groups.delete(of);
+    tenant.groups.delete(group);
+    if (tenant.groups.size === 0) this.tenants.delete(copy.tenant);
   }
 
   purge(purges: readonly Purge[]): void {
@@ -107,17 +124,17 @@ export class KeepStore {
   // The copy longest unread, of the component that holds the most, of the
   // tenant that holds the most: a flood of one name pushes out its own
   private evict(): void {
-    const share = ({ bytes, count }: { bytes: number; count: number }) => (this.most > 0 ? bytes / this.most : 0) + count / this.entries;
-    const tenants = new Map<string, { bytes: number; count: number }>();
-    for (const { tenant, bytes, copies } of this.groups.values()) {
-      const sum = tenants.get(tenant) ?? { bytes: 0, count: 0 };
-      tenants.set(tenant, { bytes: sum.bytes + bytes, count: sum.count + copies.size });
+    const share = (bytes: number, count: number) => (this.most > 0 ? bytes / this.most : 0) + count / this.entries;
+    let [fullest, most]: [Tenant | undefined, Group | undefined] = [undefined, undefined];
+    let of = -1;
+    for (const tenant of this.tenants.values()) {
+      const its = share(tenant.bytes, tenant.count);
+      if (its > of) [fullest, of] = [tenant, its];
     }
-    const fullest = [...tenants].reduce((a, b) => (share(b[1]) > share(a[1]) ? b : a))[0];
-    let most: Group | undefined;
-    for (const group of this.groups.values()) {
-      if (group.tenant !== fullest) continue;
-      if (!most || share({ bytes: group.bytes, count: group.copies.size }) > share({ bytes: most.bytes, count: most.copies.size })) most = group;
+    of = -1;
+    for (const group of fullest!.groups) {
+      const its = share(group.bytes, group.copies.size);
+      if (its > of) [most, of] = [group, its];
     }
     this.delete(most!.copies.keys().next().value!);
   }

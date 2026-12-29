@@ -12,10 +12,11 @@ import { areTags, type Kept, type KeepSlot } from "./keep";
 import { decodeProps, encodeProps, keepKey, KeepRefusal } from "./keep-key";
 import { KeepStore, purgedBy, PurgeCount, type Copy, type Purge } from "./keep-store";
 import { FILL_HEADER, READ_HEADER } from "./route-serve";
-import { answers as fetched, fillHere, ignoreStore, inFill, storeOf, type Watching } from "./keep-watch";
+import { answers as fetched, drawing, fillHere, ignoreStore, inFill, nothingIn, storeOf, type Watching } from "./keep-watch";
 import { createTranslator } from "./messages";
 import { OnlyIfDrawn } from "./only-if-drawn";
 import { PAGE_HEADER, PRIVATE_RENDER_HEADER, permissionSlot, type PermissionAnswer, type PermissionScope } from "./permission-scope";
+import type { ReactContexts } from "./react-contexts";
 import type { ApiClient } from "./api";
 import type { LoaderContext, Route } from "./router";
 import { placeFact } from "./tenants";
@@ -25,7 +26,7 @@ import { countryFrom, envInt, localsFrom, onceFor, pageAddress, requestApiClient
 
 /** On a shared render: a component of it was not kept, so the page is not either. */
 export const UNKEPT_HEADER = "X-Borgo-Unkept";
-/** On a shared render: for how many seconds what is in it is good, and its tags. */
+/** On a shared render: for how many milliseconds what is in it is good, and its tags. */
 export const KEPT_HEADER = "X-Borgo-Kept";
 /** How many purges the front has seen: purgelog.go. */
 export const PURGED_HEADER = "X-Borgo-Purged";
@@ -49,6 +50,8 @@ type Engine = {
   Unsupported: new () => Error & { reason: string };
   renderToHtml(element: unknown, options: object): string | Promise<{ shell: string; rest: AsyncIterable<string> }>;
   around(): Around | null;
+  // whose the render in hand is, as it was given
+  drawing(): unknown;
   storage(): object | null | false;
 };
 
@@ -58,6 +61,8 @@ export type KeepWiring = {
   asked: boolean;
   React: typeof import("react");
   renderToReadableStream: (element: any, init: any) => Promise<ReadableStream>;
+  // of the pages react-dom draws: whose the one in hand is
+  contexts?: Pick<ReactContexts, "here" | "store">;
   dev: boolean;
   // borgo's own (ssr-string/index.ts), or react-dom/server's, which has neither
   renderer: { engine?: () => Engine | null; state?: () => Promise<unknown> };
@@ -86,8 +91,15 @@ export type KeepWiring = {
   fillMs?: number;
 };
 
-// one request, from the moment it is answered
+// One request, from the moment it is answered. The render that draws its page
+// is given it as its owner, and says so: the async context is not taken at its
+// word for whose page a component stands in
 type Asking = {
+  // its own async context
+  home: <R>(run: () => R) => R;
+  // a part of it was drawn in another's
+  astray: boolean;
+  resumed(): void;
   req: Request;
   route: Route | null;
   client: ((type: unknown) => boolean) | null;
@@ -100,6 +112,7 @@ type Asking = {
   until?: number;
   facts?: Facts;
 };
+type Owner = Asking | Watching;
 // one fill, and everybody who waits for it
 type Flight = {
   tenant: string;
@@ -107,7 +120,16 @@ type Flight = {
   // what was purged since it began
   purges: Purge[];
 };
+// All that is known of a request, and the one thing a key is made of. What a
+// fill sends its api, and what its component is given, is made of this too, and
+// never of the request itself
 type Facts = {
+  // what the front calls the tenant and the page for as long as the request is
+  // open: a name for what the key says already, and another at each request
+  names: { tenant: string | null; page: string | null };
+  cookie: string | null;
+  // read anew for each fill: what one component writes on them no other reads
+  theirs: () => { session: unknown; locals: unknown };
   tenant: readonly string[] | undefined;
   siteId: string | undefined;
   site: Site | null;
@@ -121,10 +143,13 @@ const question = (action: unknown, resource: unknown) => JSON.stringify([String(
 
 // not a refusal: something this version does not keep. The component is drawn in its place, and that is said once
 class NotKept extends Error {}
+// the visitor who began a fill left, and with them the name their tenant is called by
+class Gone extends Error {}
 
 export type KeepServer = {
   around(answer: (req: Request) => Promise<Response>): (req: Request) => Promise<Response>;
-  page(route: Route, client?: { has(type: object): boolean }): void;
+  /** The page of the request in hand, and what the render that draws it is given as its `owner`. */
+  page(route: Route, client?: { has(type: object): boolean }): object | undefined;
   /** The scope of the fill that is asking, if one is. */
   permissions(): PermissionScope | undefined;
   /** What a shared render says of the components in it. */
@@ -141,6 +166,9 @@ export function keepServer(slot: KeepSlot, wiring: KeepWiring): KeepServer {
   const h = React.createElement as (type: unknown, props: unknown, ...children: unknown[]) => Element;
   const asking = new AsyncLocalStorage<Asking>();
   ignoreStore(asking);
+  if (wiring.contexts) ignoreStore(wiring.contexts.store);
+  // the page react-dom draws says whose it is itself
+  const askingHere = () => (wiring.contexts ? wiring.contexts.here(asking) : storeOf(asking));
   if (!wiring.asked) {
     const one = slot.declared.values().next().value;
     throw new Error(`borgo-framework/keep is imported${one ? ` and keeps ${where(one)}` : ""}: it is for the server pages of BORGO_ENGINE=2, which is not set [BORGO_E4211]`);
@@ -157,14 +185,21 @@ export function keepServer(slot: KeepSlot, wiring: KeepWiring): KeepServer {
     if (at.facts) return at.facts;
     const { req } = at;
     const tenant = wiring.tenantOf?.(req);
+    const [siteId, site] = [wiring.siteId?.(req), wiring.siteFor(req)];
+    if (siteId !== undefined && site?.id !== siteId) throw new KeepRefusal("site", `the request is for the site ${siteId} and its page for ${site?.id ?? "none"}`, "only the front may ask the render service");
+    const cookie = req.headers.get("cookie");
     // the whole of what the fill is given of the visitor, hashed: no cookie sits in the store
     const visitor = new Bun.CryptoHasher("sha256")
-      .update(JSON.stringify([req.headers.get("cookie"), req.headers.get(SESSION_HEADER), req.headers.get(LOCALS_HEADER)]))
+      .update(JSON.stringify([cookie, req.headers.get(SESSION_HEADER), req.headers.get(LOCALS_HEADER)]))
       .digest("base64url");
+    const named = req.headers.get(TENANT_HEADER);
     return (at.facts = {
+      names: { tenant: named && tenantName(named), page: req.headers.get(PAGE_HEADER) },
+      cookie,
+      theirs: () => ({ session: sessionFrom(req, render), locals: localsFrom(req, render) }),
       tenant: tenant ? [tenant.tenant.id, tenant.tenant.origin, tenant.stamp] : undefined,
-      siteId: wiring.siteId?.(req),
-      site: wiring.siteFor(req),
+      siteId,
+      site,
       language: at.route && languages ? pageLanguage(languages, req, at.route, render) : null,
       look: wiring.look?.(req) ?? null,
       visitor,
@@ -177,6 +212,7 @@ export function keepServer(slot: KeepSlot, wiring: KeepWiring): KeepServer {
     refusal: KeepRefusal | null = null;
     // a part of it failed under a Suspense, which drew its fallback
     failed = false;
+    gone = false;
     // what the page did not provide, and would have been refused if it had
     contexts = new Set<object>();
     stores = new Set<AsyncLocalStorage<unknown>>();
@@ -217,15 +253,23 @@ export function keepServer(slot: KeepSlot, wiring: KeepWiring): KeepServer {
       const { tags, revalidate } = kept.options;
       const list = typeof tags === "function" ? tags(props) : (tags ?? []);
       if (!areTags(list)) throw this.refuse("tags", "has tags that are not a list of names", "return an array of strings");
-      for (const tag of list) this.tags.add(tag.trim().normalize("NFC"));
+      // composed, as a page's are, and as written: go compares bytes, and is given the tag as the app's Go writes it
+      for (const tag of list) this.tags.add(tag.trim().normalize("NFC")).add(tag.trim());
       if (revalidate !== "manual") this.seconds = Math.min(this.seconds, revalidate);
     }
 
-    store(store: AsyncLocalStorage<unknown>): void {
+    store(store: AsyncLocalStorage<unknown>, nothing: unknown): void {
       if (store === engineNow()?.storage()) return;
       if (this.stores.has(store)) return;
-      if (this.outside(() => storeOf(store)) !== undefined) this.record(asyncContext());
+      if (this.outside(() => storeOf(store)) !== nothing) this.record(asyncContext());
       else this.stores.add(store);
+    }
+    escaped(store: AsyncLocalStorage<unknown>): void {
+      if (store !== engineNow()?.storage()) this.record(asyncContext());
+    }
+    // a part that waited is taken up in this fill, or in nothing that may be kept
+    resumed(): void {
+      if (fillHere() !== this) this.refuse("resumed", "waited for something that another request settled, and went on in that one's async context", "wait for a promise of its own");
     }
 
     // a React context read with no provider inside the component
@@ -254,7 +298,7 @@ export function keepServer(slot: KeepSlot, wiring: KeepWiring): KeepServer {
       if (!this.ours.has(url.origin)) return null;
       const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
       const cookie = headers.get("cookie");
-      const theirs = this.kept.per.has("visitor") && cookie === this.at.req.headers.get("cookie");
+      const theirs = this.kept.per.has("visitor") && cookie === this.facts.cookie;
       if (headers.has("authorization") || (cookie !== null && !theirs)) {
         throw this.refuse("credentials", `called ${url.pathname} of this app with a Cookie or an Authorization header written by hand`, "call it with the api it is given");
       }
@@ -262,13 +306,18 @@ export function keepServer(slot: KeepSlot, wiring: KeepWiring): KeepServer {
       // a Go function called by its name (go-call.ts) is given its arguments
       // and no request: it has no visitor to read, and marks nothing
       if (watched && url.pathname.startsWith("/__borgo/export/")) return null;
-      return (res) => this.judge(res, `${init?.method ?? "GET"} ${url.pathname}`, watched);
+      return (res) => this.judge(res, `${init?.method ?? "GET"} ${url.pathname}`, watched, headers.has(TENANT_HEADER));
     }
 
     // What an answer of the app's own api says of itself: Go marks what its
     // handler read, and an answer that is one visitor's says so
-    judge(res: Response, call: string, watched: boolean): void {
+    judge(res: Response, call: string, watched: boolean, named: boolean): void {
       const visitor = this.kept.per.has("visitor");
+      // the front no longer knows the name it called the tenant by: that request is over
+      if (res.status === 421 && watched && named && !res.headers.has(READ_HEADER)) {
+        this.gone = true;
+        throw new Gone(`the visitor ${where(this.kept)} was being drawn for left`);
+      }
       const through = (what: string) => `${what} through ${call}`;
       if (res.headers.has("set-cookie")) throw this.refuse("set-cookie", `was answered with a cookie by ${call}, and a copy would lose it`, "call that route from the loader or the guard");
       // (an answer of the public port is a stranger's: nobody is said in it, and nothing marks it)
@@ -319,17 +368,14 @@ export function keepServer(slot: KeepSlot, wiring: KeepWiring): KeepServer {
 
     // what the component is handed. Anything else of a request answers by refusing
     private context(): Record<string, unknown> {
-      const { kept, facts, at } = this;
+      const { kept, facts } = this;
       const visitor = kept.per.has("visitor");
-      const { req } = at;
-      const headers: Record<string, string> = { ...wiring.apiDefaults, [FILL_HEADER]: [...kept.per].join(",") || "-", [PAGE_HEADER]: (visitor && req.headers.get(PAGE_HEADER)) || "-" };
-      const tenant = req.headers.get(TENANT_HEADER);
-      if (tenant) headers[TENANT_HEADER] = tenantName(tenant);
+      const headers: Record<string, string> = { ...wiring.apiDefaults, [FILL_HEADER]: [...kept.per].join(",") || "-", [PAGE_HEADER]: (visitor && facts.names.page) || "-" };
+      if (facts.tenant && facts.names.tenant) headers[TENANT_HEADER] = facts.names.tenant;
       if (facts.siteId) headers[SITE_HEADER] = facts.siteId;
-      const spoken = req.headers.get(LANGUAGE_HEADER);
-      if (kept.per.has("language") && spoken) headers[LANGUAGE_HEADER] = spoken;
+      if (kept.per.has("language") && facts.language) headers[LANGUAGE_HEADER] = facts.language;
       const given: Record<string, unknown> = {
-        api: requestApiClient(wiring.api, headers, visitor ? req.headers.get("cookie") : null, undefined, wiring.retries, (method, res) => this.judge(res, `${method} ${new URL(res.url || wiring.api).pathname}`, true)),
+        api: requestApiClient(wiring.api, headers, visitor ? facts.cookie : null, undefined, wiring.retries, (method, res) => this.judge(res, `${method} ${new URL(res.url || wiring.api).pathname}`, true, !!facts.tenant)),
         once: onceFor(),
         ...placeFact(facts.site),
       };
@@ -342,7 +388,7 @@ export function keepServer(slot: KeepSlot, wiring: KeepWiring): KeepServer {
       for (const name of ["request", "params", "guarded", "country", "apiUrl"] as const) {
         never(name, name, () => this.refuse(name, `read ${name} of its context, which a kept component has not`, name === "apiUrl" ? "call the api it is given" : "pass what it needs of it as a prop"));
       }
-      if (visitor) Object.assign(given, { session: sessionFrom(req, render), locals: localsFrom(req, render) });
+      if (visitor) Object.assign(given, facts.theirs());
       else for (const name of ["session", "locals"]) never(name, name, () => this.undeclared(`the ${name}`, "visitor"));
       if (!languages) given.t = createTranslator("en", {});
       else if (kept.per.has("language")) Object.assign(given, { lang: facts.language ?? undefined, t: serverTranslator(languages, facts.language!) });
@@ -398,7 +444,8 @@ export function keepServer(slot: KeepSlot, wiring: KeepWiring): KeepServer {
       ...(facts.look ? { theme: facts.look.theme } : {}),
       ...placeFact(facts.site),
     };
-    return h(named(kept, () => kept.draw(props, context)), null);
+    const draw = () => kept.draw(props, context);
+    return h(named(kept, at.astray ? () => at.home(draw) : draw), null);
   };
 
   const rest = (key: string) => {
@@ -438,6 +485,7 @@ export function keepServer(slot: KeepSlot, wiring: KeepWiring): KeepServer {
     const client = fill.at.client;
     const options = {
       noClient: true,
+      owner: fill,
       at: around.fmt,
       identifierPrefix: token,
       bare: fill.bare,
@@ -458,11 +506,13 @@ export function keepServer(slot: KeepSlot, wiring: KeepWiring): KeepServer {
       html = await Promise.resolve().then(() => inFill(fill, () => collected(engine, engine.renderToHtml(fill.element(props), options))));
     } catch (error) {
       if (fill.refusal) throw fill.refusal;
+      if (fill.gone) throw new Gone();
       if (error instanceof NotKept) return error;
       if (error instanceof engine.Unsupported) return new NotKept(`the renderer does not take ${error.reason} in it`);
       throw error;
     }
     if (fill.refusal) throw fill.refusal;
+    if (fill.gone) throw new Gone();
     if (fill.failed) return new NotKept("a part of it failed, and its fallback was drawn");
     return html.split(token);
   };
@@ -543,7 +593,7 @@ export function keepServer(slot: KeepSlot, wiring: KeepWiring): KeepServer {
   // and nobody provided, may be provided here: then it is refused here as well
   const used = (engine: Engine, copy: Copy, at: Asking, around: Around, outside: <R>(run: () => R) => R, id: string): Element | KeepRefusal => {
     for (const context of copy.contexts) if (provides(around.ctx, context)) return contextAbove(context);
-    for (const one of copy.stores) if (outside(() => storeOf(one as AsyncLocalStorage<unknown>)) !== undefined) return asyncContext();
+    for (const one of copy.stores as ReadonlySet<AsyncLocalStorage<unknown>>) if (outside(() => storeOf(one)) !== nothingIn(one)) return asyncContext();
     if (at.shared) {
       at.until = Math.min(at.until ?? Infinity, copy.until);
       for (const tag of copy.tags) (at.tags ??= new Set()).add(tag);
@@ -660,14 +710,20 @@ export function keepServer(slot: KeepSlot, wiring: KeepWiring): KeepServer {
         if (!flights.has(key) && Date.now() >= (copy.rest ?? 0)) renew(key, copy, engine, fill(), props, at, around);
       } else if (!mayKeep) drawn = await drawOnce(engine, fill(), props, around);
       else {
-        const flight = flights.get(key);
         // one that began before a purge is not for who comes after it
-        if (flight && !flight.purges.some(({ tenant }) => !tenant || tenant === flight.tenant)) {
-          drawn = await flight.drawn.catch((error) => {
+        const joined = (flight = flights.get(key!)) => (flight && !flight.purges.some(({ tenant }) => !tenant || tenant === flight.tenant) ? flight : null);
+        let waited: Copy | NotKept | null = null;
+        for (let flight = joined(); flight && !waited; flight = joined()) {
+          waited = await flight.drawn.catch((error) => {
+            if (error instanceof KeepRefusal) throw error;
+            // whoever began it left: the first of those who wait begins another
+            if (error instanceof Gone) return null;
             // not in its words: they may say something of the visitor who began it
-            throw error instanceof KeepRefusal ? error : new Error(`${where(kept)} failed in the request that was drawing it`);
+            const { status } = error as { status?: unknown };
+            throw Object.assign(new Error(`${where(kept)} failed in the request that was drawing it`), Number.isInteger(status) ? { status } : {});
           });
-        } else drawn = await begin(key, engine, fill(), props, around).drawn;
+        }
+        drawn = waited ?? (await begin(key, engine, fill(), props, around).drawn);
       }
       if (drawn instanceof NotKept) return notKept(kept, given, at, drawn.message, key);
       const element = used(engine, drawn, at, around, outside, id);
@@ -675,16 +731,29 @@ export function keepServer(slot: KeepSlot, wiring: KeepWiring): KeepServer {
       return element instanceof KeepRefusal ? refused(kept, given, at, element) : element;
     } catch (error) {
       if (error instanceof KeepRefusal) return refused(kept, given, at, error, key);
+      // its own visitor's: nothing was found out about the component
+      if (error instanceof Gone) {
+        at.unkept ??= `${kept.name}: the visitor it was drawn for left`;
+        return inPlace(kept, given, at);
+      }
       throw error;
     }
   };
 
+  drawing.fill = () => {
+    const owner = engineNow()?.drawing();
+    return owner instanceof Fill ? owner : undefined;
+  };
   slot.host = {
     draw(kept, given) {
       // first: a hook tells whoever calls this outside a render that it is the
       // renderer's, and its value is where the component stands on this page
       const id = React.useId().replace(/[^A-Za-z0-9]/g, "");
-      const outer = fillHere() as Fill | undefined;
+      const engine = engineNow();
+      const around = engine?.around() ?? null;
+      const owner = around && (engine!.drawing() as Owner | null);
+      if (around && !owner) throw new Error(`${where(kept)} is drawn by a render that is no page's of borgo's [BORGO_E4211]`);
+      const outer = around ? (owner instanceof Fill ? owner : undefined) : (fillHere() as Fill | undefined);
       if (outer) {
         // inside another: part of that one's output, held to what that one declares
         try {
@@ -695,33 +764,40 @@ export function keepServer(slot: KeepSlot, wiring: KeepWiring): KeepServer {
           throw error instanceof KeepRefusal ? outer.refuse(error.door, `holds <${kept.name}>: ${error.message}`, error.fix) : error;
         }
       }
-      const at = storeOf(asking);
+      const at = (owner as Asking | null) ?? askingHere();
       if (!at) throw new Error(`${where(kept)} is drawn outside a request [BORGO_E4211]`);
+      if (storeOf(asking) !== at || fillHere()) at.astray = true;
       // borgo export: its api is no front's, and says nothing of what it read
       if (!render) return notKept(kept, given, at, null);
-      const around = engineNow()?.around() ?? null;
+      if (at.astray) return notKept(kept, given, at, "the page waited for something that another request settled, and went on in that one's async context");
       // react-dom draws this page: the renderer is loading, off, or handed it back
       if (!around && !dev) return notKept(kept, given, at, null);
       if (around && !around.plain) return notKept(kept, given, at, "it stands inside a client component, a <select> or the head");
-      const engine = engineNow();
-      return (engine && around && hit(engine, kept, given, at, around, id)) ?? start(kept, given, at, around, AsyncLocalStorage.snapshot() as <R>(run: () => R) => R, id);
+      return (around && hit(engine!, kept, given, at, around, id)) ?? start(kept, given, at, around, AsyncLocalStorage.snapshot() as <R>(run: () => R) => R, id);
     },
   };
 
   return {
     around: (answer) => (req) => {
       const shared = req.headers.get(SHARED_RENDER_HEADER) === "1";
-      const at: Asking = { req, route: null, client: null, shared, unkept: null };
+      const at: Asking = {
+        req, route: null, client: null, shared, unkept: null, astray: false,
+        home: (run) => run(),
+        // told apart where a kept component is drawn: the rest of a page is not keep's
+        resumed: () => {},
+      };
       // the copy everybody is served is not one of the first pages of a process, which react-dom draws
       return shared ? ready().then(() => asking.run(at, answer, req)) : asking.run(at, answer, req);
     },
     page(route, client) {
       const at = storeOf(asking);
-      if (!at) return;
+      if (!at) return undefined;
+      at.home = AsyncLocalStorage.snapshot() as Asking["home"];
       at.route = route;
       at.client = client ? (type) => client.has(type as object) : null;
       // the language is the route's, and the page an error ends in is another
       at.facts = undefined;
+      return at;
     },
     permissions: () => (fillHere() as Fill | undefined)?.scope,
     seal(headers) {
@@ -732,7 +808,7 @@ export function keepServer(slot: KeepSlot, wiring: KeepWiring): KeepServer {
       if (tags.length > TAGS_BYTES) at.unkept ??= `its components have more than ${TAGS_BYTES} bytes of tags`;
       // a header's value is of visible characters
       if (at.unkept) headers.set(UNKEPT_HEADER, at.unkept.replace(/[^\x20-\x7e]/g, "?").slice(0, 300));
-      else if (at.until !== undefined) headers.set(KEPT_HEADER, `${at.until === Infinity ? "-" : Math.max(0, Math.floor((at.until - Date.now()) / 1000))};${tags}`);
+      else if (at.until !== undefined) headers.set(KEPT_HEADER, `${at.until === Infinity ? "-" : Math.max(0, at.until - Date.now())};${tags}`);
     },
   };
 }

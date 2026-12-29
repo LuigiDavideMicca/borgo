@@ -1103,11 +1103,13 @@ export async function serve({
   // borgo-framework/keep, in an app that imports it: every page is loaded by
   // now, and what the app keeps is declared (keep-server.ts)
   const keepSlot = (globalThis as Record<symbol, unknown>)[Symbol.for("borgo.keep")] as import("./keep").KeepSlot | undefined;
+  if (keepSlot) contexts.follow();
   const keeping = keepSlot
     ? (await import("./keep-server")).keepServer(keepSlot, {
         asked: rendererSwitches().islandScopeBuild,
         React,
         renderToReadableStream,
+        contexts,
         dev,
         renderer: renderPageStream as never,
         layers: () => islandLayers,
@@ -1167,7 +1169,7 @@ export async function serve({
     const scope = asker();
     if (route.module.hydrate === false) scope?.late();
     const bounded = route.module.hydrate === false ? boundaryPages.get(route.file) : undefined;
-    keeping?.page(route);
+    let owner = keeping?.page(route);
     const records: (string | BoundaryRecord | 0)[] = [];
     const said: string[] = [];
     return renderDocument(
@@ -1216,7 +1218,7 @@ export async function serve({
               // a client component of this page's table, met in the server layer: recorded with what crosses, and
               // rendered with what the browser will read back. Anything else is a server component
               const table = await bounded.table();
-              keeping?.page(route, table);
+              owner = keeping?.page(route, table);
               // (each call starts the records over: what a render that was given up had recorded is not sent)
               // (elements: a server child crosses as an element the client component can read - count, map, clone,
               // its type, key and props - and not as one opaque slot; the page's entry is built to make them)
@@ -1248,7 +1250,7 @@ export async function serve({
               await (renderPageStream as unknown as { state: () => Promise<unknown> }).state();
               layers = { ...layers, ...made() };
             }
-            init = { ...init, noClient: true, ...(layers ? { layers } : {}), ...(handBack ? { handBack } : {}) } as typeof init;
+            init = { ...init, noClient: true, ...(owner ? { owner } : {}), ...(layers ? { layers } : {}), ...(handBack ? { handBack } : {}) } as typeof init;
             return pageStream((await renderPageStream(element, init, route.file)) as never, pathNeedles, rendered(route.file));
           }
           return pageStream(await renderHydratedStream(element, init, route.file), pathNeedles, rendered(route.file));

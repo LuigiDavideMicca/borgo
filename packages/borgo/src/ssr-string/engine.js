@@ -2454,6 +2454,7 @@ function runTask(r, task) {
 }
 function performWork(r) {
   if (r.dead) return;
+  if (r.owner !== null) r.owner.resumed();
   withState(r, () => {
     const tasks = r.pinged;
     r.pinged = [];
@@ -2525,6 +2526,11 @@ function createRequest(options) {
     raw: (options && options.layers && options.layers.raw) || null,
     layered: !!(options && options.layers),
     bare: (options && options.bare) || null,
+    // whose render this is, for who must not take the async context's word for it (keep-server.ts): given back by
+    // drawing(), and told when a part that waited is taken up
+    owner: (options && options.owner) || null,
+    // written into the middle of a page (at): a preload there comes no sooner than its image
+    part: !!(options && options.at),
     doc: !!(options && options.document),
     cache: null,
     // taken before anything of the app's runs, so that nothing it calls can have changed it; let go in retire()
@@ -2558,7 +2564,7 @@ function flushShell(r) {
     markBoundaries(root, r);
     body = flushSeg(root);
   }
-  let s = flushPreloads(r) + body;
+  let s = r.part ? body : flushPreloads(r) + body;
   if (r.flushedPending > 0) s += r.script + ">requestAnimationFrame(function(){$RT=performance.now()});</script>";
   r.shellSent = true;
   return s;
@@ -2741,5 +2747,5 @@ function internalsShapeOk() {
 
 // what the renderer keeps between requests, for the tests that hold it bounded
 const sizes = () => ({ propNames: pKey1.size, attrNames: ATTR.size, styleNames: styleNames.size });
-return { PINNED_REACT, Unsupported, escapeHtml, useNativeEscape, compileHelpers, cache, RawHtml, ServerRegion, ClientBound, scoping, renderToHtml, around, storage: () => als, internalsShapeOk, sizes };
+return { PINNED_REACT, Unsupported, escapeHtml, useNativeEscape, compileHelpers, cache, RawHtml, ServerRegion, ClientBound, scoping, renderToHtml, around, storage: () => als, drawing: () => (req === null ? null : req.owner), internalsShapeOk, sizes };
 }

@@ -105,6 +105,15 @@ export default () => <main><UserMenu /><TopTasks limit={10} /></main>;
 | **A third-party package** | through the doors above: a React context, an async context, or its arguments |
 | `CsrfField` | always refused in `keep`: a token is one visitor's |
 
+#### Whose render it is
+
+A promise of the platform goes on in the async context it was awaited in. An object with a `then` of its own, as packages that batch make them, calls back from the stack of **whoever settles it**: another visitor's request. A render that waited for one went on in that request, and `session`, `can()` and the key were that visitor's. Two things hold it now, and each holds alone:
+
+- **Borgo's renderer goes back** to the async context its render began in, each time a part that waited is taken up, for every page and with or without `keep`. On a page react-dom draws, whose scheduling is not ours, what borgo keeps for a request is looked up through the page being drawn (`react-contexts.ts`). A store of the app's own is not: there it holds what react-dom left in it.
+- **`keep` asks the render, not the context.** Each render is given its owner, a page's request or a fill, and says it while it draws. A fill taken up in another context is refused; a page's kept component is drawn in place for the page's own request, and nothing is kept; a render with no owner is an error.
+
+**What a fill is given is made of what its key is made of**: one object, `Facts`, read once from the request. A fill has no way to the request itself. The api was once told the language of the request while the key had the language of the page.
+
 A refusal is **recorded on the fill, not only thrown**, so a `try/catch` or a `?? "nobody"` does not hide it. This was tried with a probe: a store read directly, after an `await`, in a timer, set by `enterWith`, and swallowed by a `catch` was recorded each time.
 
 Two facts the probes found, which the build must respect:
@@ -117,6 +126,8 @@ Two facts the probes found, which the build must respect:
 - **A value at the top of a module** (`let current`, a `Map` or a promise filled by a request). JavaScript gives no way to see it read. This is the one real leak left, and it leaks today without any cache.
 - **`r.Header` and `r.Cookies()` read raw in a Go handler.** The cookie is absent, so the logged-out answer is kept: wrong perhaps, never another visitor's.
 - **A package that keeps the request in a global of its own**: the same as the module value.
+- **A batch that serves a fill and a visitor's page together**: a `DataLoader` at the top of a module asks for all with the session of the first. A promise made in the fill and settled from another context would show it, and is also what a healthy database pool does each time a request gives its connection to the next in line: to refuse one is to refuse the other. It is documented (`E4210`), and `ctx.once` is where a batch belongs.
+- **A callback bound to a request** (`AsyncLocalStorage.snapshot`, `AsyncResource.bind`) that a fill calls: refused if it reads a store while the fill is being drawn, not seen after an `await`.
 - **A native addon, or a package holding its own copy of `getStore`** taken before borgo loaded: it finds nothing, and is not named.
 - **A call to the app's own public address** (`fetch("https://this.site/api/me")`): it is a stranger's request and carries no mark. Without a cookie it is answered as nobody; a cookie or an `Authorization` header set by hand on it is refused.
 - **The clock and `Math.random()`**: kept as they came out, as on a kept page.
@@ -187,7 +198,7 @@ So once `RevalidateTag("tasks")` has returned, no later request is given the old
 | Entries | 4,096; one entry at most 1 MiB; key at most 2 KiB |
 | What a visitor can grow | their own keys, through props that come from the URL and through `per: ["visitor"]`. The component holding the most evicts its own oldest, and with tenants the tenant holding the most: a flood of one name does not empty the others |
 | Stampede | one fill per key and process; the rest wait for it |
-| Stale while revalidate | as pages: the old copy is served while one fill replaces it, five seconds' rest after a failure. **Never** for a copy with `visitor` or `can` in its key, for the shared render of a kept page, or **with tenants**: the front's word for a tenant is good for as long as the request that carries it, so there an old copy is a miss |
+| Stale while revalidate | as pages: the old copy is served while one fill replaces it, five seconds' rest after a failure (a visitor who left before the end is none: the next who waits draws it). **Never** for a copy with `visitor` or `can` in its key, for the shared render of a kept page, or **with tenants**: the front's word for a tenant is good for as long as the request that carries it, so there an old copy is a miss |
 | A fill that hangs | 30 seconds, as the render; it frees the key and is not stored |
 | Reload to a new build | new processes, empty stores, an empty page cache. Nothing is shared between builds |
 
@@ -195,7 +206,7 @@ A `per: ["visitor"]` copy can outlive a role that was taken away, by at most `re
 
 ### What is stored
 
-**Now, one string cut where its ids stand**, so that `useId` is the page's own in each place it lands. Until step 4 a kept component is therefore drawn in its place, for each request and with one line of the log, when it holds a client component, an `<Island>` or an `<OnlyIfDrawn>`, or stands inside a client component, a `<select>` or the head. So is every one on the few pages react-dom draws while the renderer loads. A page kept with `revalidate` is not kept with such a component in it.
+**Now, one string cut where its ids stand**, so that `useId` is the page's own in each place it lands. Until step 4 a kept component is therefore drawn in its place, for each request and with one line of the log, when it holds a client component, an `<Island>` or an `<OnlyIfDrawn>`, or stands inside a client component, a `<select>` or the head. An image in it is not preloaded, and the `<!-- -->` React writes between two texts is missing at its edges. In its place too is every one on the few pages react-dom draws while the renderer loads. A page kept with `revalidate` is not kept with such a component in it.
 
 **With step 4**, not one string: **pieces of HTML with the client boundaries and islands between them**, kept as type and props and drawn anew each time by the engine's existing machinery for finished HTML. So ids, tokens and the records at the end of the page are right in each page they land in. `useId` needs a prefix for each use: two separate renders both began at `_R_0_` in the probe. Refused in the first version, by name: a client component *with server children* inside `keep`, and `live` inside `keep`.
 

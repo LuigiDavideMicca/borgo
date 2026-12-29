@@ -32,11 +32,15 @@ const CASES: Record<string, () => React.ReactNode> = {
 const visit = (name: string, tree: React.ReactNode, init: object = {}) => visitor.run(name, async () => new Response(await render(<main>{tree}</main>, init)).text());
 
 test("nothing is followed in an app that keeps nothing for a request", async () => {
-  const names = Object.getOwnPropertyDescriptor((React as any).__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE, "A")!;
-  expect(names.set).toBeUndefined();
+  const setter = () => Object.getOwnPropertyDescriptor((React as any).__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE, "A")!.set;
+  const was = setter();
   expect(await visit("ada", <Now />)).toBe("<main><b>ada</b></main>");
+  expect(setter()).toBe(was as never);
   follow();
+  const followed = setter();
+  expect(followed).not.toBe(was as never);
   follow();
+  expect(setter()).toBe(followed as never);
 });
 for (const [what, make] of Object.entries(CASES)) {
   test(what, async () => {

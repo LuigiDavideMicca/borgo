@@ -236,9 +236,9 @@ async function visit(tree: React.ReactNode, { name = "ada", wiring, headers, bef
   const res = await user.run({ name }, () =>
     tracing.run({ span: `${name}'s span` }, () =>
       server.around(async () => {
-        server.page({ module: {}, layouts: [], pattern: "/page", file: "page.tsx" } as never, clients);
+        const owner = server.page({ module: {}, layouts: [], pattern: "/page", file: "page.tsx" } as never, clients);
         try {
-          return new Response((await collect(engine.renderToHtml(withCsrf(around(<main><Page /></main>), "a-token"), { layers: { plain: true } }))).html);
+          return new Response((await collect(engine.renderToHtml(withCsrf(around(<main><Page /></main>), "a-token"), { layers: { plain: true }, owner }))).html);
         } finally {
           const said = new Headers();
           server.seal(said);
@@ -310,8 +310,8 @@ describe("what a kept component reads without declaring it is refused, and its v
   test("an async context that holds nothing for this visitor is read as empty", async () => {
     const server = keepServer(slot, bare);
     const html = await server.around(async () => {
-      server.page({ module: {}, layouts: [] } as never);
-      return new Response((await collect(engine.renderToHtml(<main><EmptyStore /></main>, { layers: { plain: true } }))).html);
+      const owner = server.page({ module: {}, layouts: [] } as never);
+      return new Response((await collect(engine.renderToHtml(<main><EmptyStore /></main>, { layers: { plain: true }, owner }))).html);
     })(new Request("http://localhost/"));
     expect(await html.text()).toContain("<p>empty</p>");
     kept();
@@ -575,7 +575,11 @@ describe("the key", () => {
     const room = 2048 - '{"a":""}'.length;
     expect(encodeProps({ a: "x".repeat(room) })).toHaveLength(2048);
     for (const over of ["x".repeat(room + 1), "\u20ac".repeat(room / 2), "\n".repeat(room - 1)]) expect(() => encodeProps({ a: over })).toThrow("over 2048 bytes");
-    expect(() => encodeProps({ a: Array.from({ length: 1e6 }, () => 0) })).toThrow("over 2048 bytes");
+    // (refused before it is counted: seconds, if it were)
+    const huge = Array.from({ length: 5e6 }, () => 0);
+    const began = performance.now();
+    expect(() => encodeProps({ a: huge })).toThrow("over 2048 bytes");
+    expect(performance.now() - began).toBeLessThan(300);
   });
 });
 

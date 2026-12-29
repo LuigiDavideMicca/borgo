@@ -48,6 +48,8 @@ const api = Bun.serve({
     const was = data;
     onAsk?.();
     if (gate) await gate;
+    // a tenant is called by the name of an open request, as in tenants.go
+    if (gone.has(req.headers.get("X-Borgo-Tenant") ?? "none")) return Response.json({ error: "the call names no tenant" }, { status: 421 });
     const who = /user=(\w+)/.exec(cookie ?? "")?.[1] ?? "nobody";
     return fails ? Response.json({ error: fails }, { status: 500, headers: { "X-Borgo-Read": "-" } }) : Response.json(url.pathname === "/api/me" ? who : was, { headers: { "X-Borgo-Read": url.pathname === "/api/me" ? "session" : "-", "X-Borgo-Purged": stated() } });
   },
@@ -58,6 +60,7 @@ afterAll(() => {
   api.stop(true);
   permissionSlot().current = before;
 });
+const gone = new Set<string>();
 const held = () => {
   let open = () => {};
   gate = new Promise((done) => (open = done));
@@ -82,12 +85,20 @@ const user = new AsyncLocalStorage<string>();
 const Store = keep("s.store", { revalidate: 60 }, () => <p>{user.getStore() ?? "empty"}</p>);
 const Ids = keep("s.ids", { revalidate: 60 }, () => { const id = React.useId(); return <label htmlFor={id}><input id={id} /></label>; });
 const Throws = keep("s.throws", { revalidate: 60 }, async (_: object, { api }): Promise<React.ReactNode> => { await value("throws", api); throw new Error("the row of ada"); });
+const Refuses = keep("s.refuses", { revalidate: 60 }, async (_: object, { api }): Promise<React.ReactNode> => { await value("refuses", api); throw Object.assign(new Error("the row of ada"), { status: 404, row: "ada's" }); });
+const Fetches = keep("s.fetches", { revalidate: 60 }, async () => <p>{(await fetch(`${base}/api/value`)).status}</p>);
 const Wide = keep("s.wide", { revalidate: 60 }, ({ n }: { n: number }) => (drawn.push("wide"), <p>{n} {"x".repeat(1000)}</p>));
 const Other = keep("s.other", { revalidate: 60 }, () => (drawn.push("other"), <p>other</p>));
 const Whole = keep("s.whole", { revalidate: 60, per: ["visitor"] }, async (_: object, { api, session, locals }): Promise<React.ReactNode> => <p>{await (api as Any)("GET /api/me")} {(session as { is: string } | null)?.is} {(locals as { is?: string } | null)?.is}</p>);
 const Broken = keep("s.broken", { revalidate: 60 }, () => <React.Suspense fallback="wait"><Part /></React.Suspense>);
 const Part = (): React.ReactNode => { if (fails) throw new Error(fails); return "whole"; };
 const Asks = keep("s.asks", { revalidate: 60 }, async (_: object, { api }) => (drawn.push("asks"), <p>{await (api as Any)("GET /api/me")}</p>));
+const Pictured = keep("s.pictured", { revalidate: 60 }, () => <tr><td><img src="/a.png" /></td></tr>);
+const Second = keep("s.second", { revalidate: 1 }, () => <p>x</p>);
+const anonymous = new (AsyncLocalStorage as unknown as new (options: object) => AsyncLocalStorage<string>)({ defaultValue: "anonymous" });
+const WithDefault = keep("s.with-default", { revalidate: 60 }, () => (drawn.push("default"), anonymous.getStore()) && <p>{anonymous.getStore()} {anonymous.run("inside", () => anonymous.getStore())}</p>);
+let bound: (() => unknown) | null = null;
+const CallsBound = keep("s.bound", { revalidate: 60 }, () => <p>{String(bound?.())}</p>);
 const Everything = keep("s.everything", { revalidate: 0.01, tags: ["who"], per: ["visitor", "language"], can: ["t.do" as never] }, async (_: object, { api, t, site, ...rest }): Promise<React.ReactNode> => {
   drawn.push("everything");
   const { tenant, session } = rest as unknown as { tenant: { id: string }; session: { name: string } };
@@ -132,8 +143,8 @@ function open(more: Partial<KeepWiring> = {}) {
     const Page = async () => (before ? (await before(all.apiFor(req) as never), tree) : tree);
     const run = () =>
       server.around(async () => {
-        server.page({ module: {}, layouts: [], pattern: "/page", file: "page.tsx" } as never, { has: () => false });
-        const { html } = await collect(engine.renderToHtml(withCsrf(around(<main><Page /></main>), "t"), { layers: { plain: true } }));
+        const owner = server.page({ module: {}, layouts: [], pattern: "/page", file: "page.tsx" } as never, { has: () => false });
+        const { html } = await collect(engine.renderToHtml(withCsrf(around(<main><Page /></main>), "t"), { layers: { plain: true }, owner }));
         sealed = new Headers();
         if (shared) server.seal(sealed);
         return new Response(html);
@@ -145,6 +156,82 @@ function open(more: Partial<KeepWiring> = {}) {
 const tenants = { tenantOf: (req: Request) => { const id = req.headers.get("tenant")!; return { tenant: { id, origin: `https://${id}.example` }, stamp: "1" }; } };
 beforeEach(() => {
   [epoch, log, down, pulls, data, gate, fails, asked, onAsk, drawn, lines] = ["e1", [], false, 0, "one", null, null, [], null, [], []];
+});
+
+test("an image in a copy is not preloaded from the middle of a table", async () => {
+  expect(await open()(<table><tbody><Pictured /></tbody></table>)).toBe('<table><tbody><tr><td><img src="/a.png"/></td></tr></tbody></table>');
+});
+describe("whoever began a fill", () => {
+  const named = (name: string) => ({ user: name, tenant: "t", more: { "X-Borgo-Tenant": `${name}.stated` } });
+  test("and left takes the fill along, and not the others who wait nor the copy", async () => {
+    const visit = open(tenants);
+    const release = held();
+    const all = ["ada", "bob", "cat", "dan"].map((name) => visit(<One />, named(name)));
+    await Bun.sleep(20);
+    // she leaves, and so does the first who takes over
+    gone.add("ada").add("bob");
+    release();
+    const [ada, bob, ...others] = await Promise.allSettled(all);
+    expect([ada!.status, bob!.status]).toEqual(["rejected", "rejected"].map(() => expect.any(String)));
+    expect(others.map((one) => (one as PromiseFulfilledResult<string>).value)).toEqual(["<p>one</p>", "<p>one</p>"]);
+    drawn = [];
+    expect(await visit(<One />, named("eve"))).toBe("<p>one</p>");
+    expect([drawn, lines]).toEqual([[], []]);
+    gone.clear();
+  });
+  test("again and again: whoever comes next is drawn it once, and it is kept", async () => {
+    const visit = open(tenants);
+    for (let i = 0; i < 5; i++) {
+      gone.add(`left${i}`);
+      await visit(<One />, named(`left${i}`)).catch(() => {});
+    }
+    drawn = [];
+    await visit(<One />, named("eve"));
+    await visit(<One />, named("fay"));
+    expect([drawn, lines]).toEqual([["one"], []]);
+    gone.clear();
+  });
+  test("is not said to have left by a call that names no tenant: that is the component's to put right", async () => {
+    gone.add("none");
+    await open(tenants)(<Fetches />, named("ada")).catch(() => {});
+    gone.clear();
+    expect(lines.join()).toContain("nobody can say what that read");
+  });
+  test("and saw it fail tells the others its status, and nothing it said", async () => {
+    const visit = open();
+    const release = held();
+    const [ada, bob] = [visit(<Refuses />, { user: "ada" }), visit(<Refuses />, { user: "bob" })].map((one) => one.catch((error) => error));
+    await Bun.sleep(20);
+    release();
+    expect(await ada).toMatchObject({ message: "the row of ada", status: 404, row: "ada's" });
+    const told = await bob;
+    expect(told.status).toBe(404);
+    expect(JSON.stringify([told.message, { ...told }])).not.toMatch(/ada/);
+  });
+});
+
+describe("a value of the request's that a fill comes by", () => {
+  test("through the default of an async context, is refused where the visitor has another", async () => {
+    const visit = open();
+    expect(await visit(<WithDefault />)).toBe("<p>anonymous inside</p>");
+    // the default is nothing, and the copy is found with it
+    expect(await visit(<WithDefault />)).toBe("<p>anonymous inside</p>");
+    expect([drawn, lines]).toEqual([["default"], []]);
+    const ada = await anonymous.run("ada", () => visit(<WithDefault />));
+    expect(ada).toBe("<p>ada inside</p>");
+    expect(lines.join()).toContain("async context");
+    lines = [];
+    expect(await anonymous.run("bob", () => open()(<WithDefault />))).toBe("<p>bob inside</p>");
+    expect(lines.join()).toContain("async context");
+  });
+  test("through a callback bound to another request, is refused", async () => {
+    const visit = open();
+    bound = user.run("ada", () => AsyncLocalStorage.bind(() => user.getStore()));
+    await visit(<CallsBound />, { user: "ada" });
+    expect(lines.join()).toContain("<s.bound> (test/keep-store.test.tsx): read an async context");
+    bound = () => "nobody's";
+    expect(await open()(<CallsBound />, { user: "bob" })).toBe("<p>nobody&#x27;s</p>");
+  });
 });
 
 describe("a copy", () => {
@@ -500,12 +587,15 @@ describe("a page that is kept", () => {
     for (const _ of ["drawn", "from its copy"]) {
       await visit(<><Outer /><Row id={1} /></>, { shared: true });
       const [seconds, tags] = seal()!;
-      expect(Number(seconds)).toBeWithin(55, 61);
+      expect(Number(seconds)).toBeWithin(55_000, 60_001);
       expect(JSON.parse(decodeURIComponent(tags!)).sort()).toEqual(["one", "outer", "row:1", "row:7"]);
       expect(sealed.has("X-Borgo-Unkept")).toBe(false);
     }
     await visit(<Manual />, { shared: true });
-    expect(seal()).toEqual(["-", encodeURIComponent('["café"]')]);
+    expect(seal()).toEqual(["-", encodeURIComponent('["caf\u00e9","cafe\u0301"]')]);
+    // a component that is good for a second leaves its page more than none
+    await visit(<Second />, { shared: true });
+    expect(Number(seal()![0])).toBeWithin(500, 1_001);
     await visit(<p />, { shared: true });
     expect([...sealed]).toEqual([]);
   });
@@ -570,6 +660,18 @@ describe("the limits", () => {
     await visit(<Wide n={0} />);
     expect(drawn).toEqual(["wide"]);
   });
+  test("who holds the most is known by what is held now, and not by what was", () => {
+    for (const [store, size] of [[new KeepStore(0, 4), 1], [new KeepStore(6_000), 900]] as const) {
+      for (const key of ["a3", "a1", "a2", "a1", "a2", "a1", "a2"]) {
+        store.set(key, copy("a", "gone", size));
+        if (key !== "a3") store.delete(key);
+      }
+      for (const key of ["b1", "b2", "b3", "b4"]) store.set(key, copy("b", "here", size));
+      expect(store.get("a3")).toBeDefined();
+      for (const key of ["a3", "b1", "b2", "b3", "b4"]) store.delete(key);
+      expect((store as unknown as { tenants: Map<string, unknown> }).tenants.size).toBe(0);
+    }
+  });
   test("bytes, entries, and one that is too large", () => {
     const store = new KeepStore(10_000, 5, 2_000);
     for (let i = 0; i < 100; i++) store.set(`k${i}`, copy("a"));
@@ -587,7 +689,7 @@ describe("the limits", () => {
     tight.set("w", copy("a", "", 1));
     const thin = tight.bytes;
     tight.set("w", { ...copy("a"), html: ["\u4e00"] });
-    expect(tight.bytes).toBe(2 * (thin - 512) + 512);
+    expect(tight.bytes).toBe(2 * (thin - 576) + 576);
   });
   test("the longest unread goes first", () => {
     const store = new KeepStore(0, 3);

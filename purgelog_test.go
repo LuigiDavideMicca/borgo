@@ -66,7 +66,7 @@ func TestATagOfAComponentDropsThePageItIsIn(t *testing.T) {
 
 func TestAPageIsAsOldAsItsFirstComponent(t *testing.T) {
 	keepsComponents(t)
-	for kept, after := range map[string]time.Duration{"5;%5B%5D": 5 * time.Second, "0;%5B%5D": 0, "x;%5B%5D": 0} {
+	for kept, after := range map[string]time.Duration{"5000;%5B%5D": 5 * time.Second, "900;%5B%5D": 900 * time.Millisecond, "0;%5B%5D": 0, "-5;%5B%5D": 0, "x;%5B%5D": 0} {
 		for _, policy := range []*isrPolicy{{manual: true}, {seconds: 60}} {
 			render, n := keptPage(kept, nil)
 			i := newIsr(render, nil, func(string) {})

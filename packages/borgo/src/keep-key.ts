@@ -65,6 +65,8 @@ export function encodeProps(props: unknown): string {
     }
     const proto = Object.getPrototypeOf(value) as unknown;
     if (Array.isArray(value)) {
+      // each item is a byte at least: a million are refused before they are counted
+      if (value.length > left) put(" ".repeat(left + 1));
       if (proto !== Array.prototype || Reflect.ownKeys(value).length !== value.length + 1) return refuse(path, value);
       let out = put("[");
       for (let i = 0; i < value.length; i++) out += (i ? put(",") : "") + write(read(value, i, `${path}[${i}]`), `${path}[${i}]`, depth + 1);

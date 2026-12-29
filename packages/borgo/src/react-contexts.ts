@@ -18,6 +18,8 @@ type Internals = { A: unknown };
 type Render = (element: any, init: any) => Promise<ReadableStream & { allReady: Promise<void> }>;
 
 export type ReactContexts = {
+  /** What it keeps itself. */
+  store: AsyncLocalStorage<unknown>;
   /** What a store of borgo's holds for the page in hand. */
   here<T>(store: AsyncLocalStorage<T>): T | undefined;
   /** From here on; an app that keeps nothing for a request does without. */
@@ -42,6 +44,7 @@ export function reactContexts(React: typeof import("react"), render: Render): Re
   };
 
   return {
+    store: drawn,
     here(store) {
       const home = !on ? null : part ? page._currentValue : drawn.getStore()?.home;
       return home ? home(() => store.getStore()) : store.getStore();
@@ -50,6 +53,7 @@ export function reactContexts(React: typeof import("react"), render: Render): Re
       if (on) return;
       on = true;
       let now = internals.A;
+      const held = Object.getOwnPropertyDescriptor(internals, "A");
       let before: unknown;
       let outside: { home: Home | null } | undefined;
       Object.defineProperty(internals, "A", {
@@ -59,6 +63,7 @@ export function reactContexts(React: typeof import("react"), render: Render): Re
         set(next: unknown) {
           const was = now;
           now = next;
+          held?.set?.call(internals, next);
           if (!part) {
             if (next === null || next !== reactDom) return;
             before = was;
