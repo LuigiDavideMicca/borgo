@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"log"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -656,6 +658,31 @@ func TestAnExportIsToldWhichAnswerAsked(t *testing.T) {
 		}
 		if (strict == "1") != export {
 			t.Errorf("export %v: the route was asked with %q", export, strict)
+		}
+	}
+}
+
+// prerenderPaths runs before the render service of an export is up: the log
+// says so, of an export and of nothing else
+func TestAnExportSaysWhyARouteIsNotAnsweredYet(t *testing.T) {
+	var said strings.Builder
+	log.SetOutput(&said)
+	t.Cleanup(func() { log.SetOutput(os.Stderr); exportAnswers.Store(false) })
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/open/{id}", TypeScript(TypeScriptRoute{Declared: "GET /api/open/{id}"}))
+	nobody := httptest.NewServer(http.NotFoundHandler())
+	u, _ := url.Parse(nobody.URL)
+	nobody.Close()
+	for _, export := range []bool{true, false} {
+		said.Reset()
+		tsFront(t, frontOptions{}, time.Second, func(http.ResponseWriter, *http.Request) {})
+		typeScript.Store(newTypeScriptLane(u, testInternalKey, &http.Transport{}, 0, time.Second, 5*time.Second))
+		exportAnswers.Store(export)
+		if w := tsGet(mux, "/api/open/7"); w.Code != http.StatusServiceUnavailable {
+			t.Errorf("export %v: %d", export, w.Code)
+		}
+		if strings.Contains(said.String(), "GET /api/open/7, a route of TypeScript, was not answered: prerenderPaths names the pages") != export {
+			t.Errorf("export %v: %s", export, said.String())
 		}
 	}
 }

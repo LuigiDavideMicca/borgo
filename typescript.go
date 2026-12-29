@@ -253,6 +253,10 @@ func (l *typeScriptLane) serve(w http.ResponseWriter, r *http.Request, route Typ
 			// net/http has more than one way to put it
 			err = fmt.Errorf("it took longer than %s", l.client.Timeout)
 		}
+		if unreached := (*net.OpError)(nil); exportAnswers.Load() && errors.As(err, &unreached) && unreached.Op == "dial" {
+			// an export starts it once it knows its pages
+			err = fmt.Errorf("prerenderPaths names the pages of an export before what answers these routes is up: call a route of Go there, or read what this one reads (%w)", err)
+		}
 		l.log.say(fmt.Sprintf("borgo: %s %s, a route of TypeScript, was not answered: %v", r.Method, logText(r.URL.Path, logPathMax), err), func(line string) { log.Print(line) })
 		if late {
 			writeJSON(w, http.StatusGatewayTimeout, map[string]string{"error": "the route took too long to answer"})
