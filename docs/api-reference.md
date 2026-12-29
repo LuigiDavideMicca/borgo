@@ -811,6 +811,7 @@ Everything the generated client entries need and nothing an application should w
 | `registerIslands(components, createElement)` | Registers the island components a `hydrate=false` page mounts, plus the app's own `createElement` — React is injected rather than imported so the framework never bundles a second copy. | internal |
 | `withCsrf(element, token)` | Wraps a tree in the CSRF context `CsrfField` reads. | internal |
 | `withSite(element, site)` | New in 1.4. Wraps a tree in the context `useSite` reads: the site of `sites.ts` the page is served for, on the server and in the browser. | internal |
+| `adapterElement(react, names, load)`, `startAdapterIslands(table, url)` | New in 2.0. The browser's half of the [islands of another framework](adapter-islands.md): the `createElement` such an app registers its islands with, and the loader that mounts them. In no bundle of an app without `adapters`. | internal |
 | `withIslandWatch(element, onIsland)` | New in 1.4. Wraps a tree in the context `<Island>` reports itself to while it renders on the server, so a `hydrate = false` page gets the islands entry when its render drew an island anywhere in the tree. | internal |
 | `csrfRuntime()`, `islandRegistry()` | The registries themselves, read by the server and the runtime across module boundaries. | internal |
 | `unsafeMethod(method)` | Whether a method is state-changing, and so subject to the CSRF checks. The safe set is `GET`, `HEAD`, `OPTIONS` and `TRACE`, read by `apiFetch` and by the render service's form-action check; the Go front's `/api` check spells the same four. | internal |
@@ -1156,6 +1157,7 @@ Failing is the point: a directive that is well formed and still does nothing rea
 | Name | Where | Meaning | Stability |
 | --- | --- | --- | --- |
 | `data-borgo-island`, `data-borgo-props`, `data-borgo-client` | DOM | Island hydration markers. | internal |
+| `data-borgo-iid`, `data-borgo-key`, `data-borgo-at`, `data-borgo-islands` | DOM | New in 2.0. On an [island of another framework](adapter-islands.md): the prefix of its ids, the key of its document, where its HTML stands beside a stylesheet; and on the loader's `<script>`, the key it mounts. | internal |
 | `data-borgo-visible` | DOM | Hydration trigger element for `hydrate = "visible"`. | stable |
 | `data-borgo-pending`, `aria-busy="true"` | DOM | New in 1.4. On a form while its enhanced post is on its way. | stable |
 | `/_image` | URL | New in 1.4. The front's resized pictures: `src`, `w` and `f`, nothing else. Never a page. | stable |
