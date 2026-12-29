@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"path/filepath"
 	"regexp"
 	"strings"
 	"sync/atomic"
@@ -250,18 +249,4 @@ func withoutNavigation(query string) string {
 		kept = append(kept, pair)
 	}
 	return strings.Join(kept, "&")
-}
-
-// a file of templates (navigation-build.ts, templatesFile): the one kind of
-// .json another origin's page may read, since BORGO_ASSET_ORIGIN serves it.
-// Anything else called .json - precache.json, a source map, a file of the
-// app's - says nothing to anybody else
-var templatesName = regexp.MustCompile(`^/assets/t-[0-9a-f]{20}\.json$`)
-
-func (ix *assetIndex) templates(p string) bool {
-	if !templatesName.MatchString(p) {
-		return false
-	}
-	_, ours := ix.outputs.recordedSize(filepath.Join(ix.root, filepath.FromSlash(p)))
-	return ours
 }

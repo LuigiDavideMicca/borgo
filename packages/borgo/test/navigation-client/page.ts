@@ -37,6 +37,7 @@ export async function answer(url: string | ReadableStream<Uint8Array>, tab: Tab 
   const source = typeof url === "string" ? (await fetch(url)).body! : url;
   await client.navigate(entry.nav[2](), source, {
     build: "b",
+    held: new Map([["t-0.json", {}]]),
     csrf: () => "the-visitor-token",
     load: (why: string, page: boolean, e?: Error) => said.push(`load ${why} ${page}` + (why === "error" ? " " + (e === undefined ? "by the server" : (e.stack ?? e)) : "")),
     go: (to: string) => said.push("go " + to),
@@ -168,17 +169,17 @@ export async function formatCase(c: FormatCase, tab: FormatTab): Promise<unknown
   });
   const names = new Map<string, number>();
   for (const l of text.split("\n")[0]!.startsWith('["borgo"') ? [JSON.parse(text.split("\n")[0]!)] : []) for (const one of Array.isArray(l[5]?.code) ? l[5].code : []) names.set(one[1] + "|" + one[2], one[0]);
-  // (each file as an address of its own: a table of the components the answer names in it, the templates of the case)
+  // (each file as an address of its own: a table of the components the answer names in it)
   const file = (name: string) => {
     const table = Object.fromEntries([...names].filter(([k]) => k.startsWith(name + "|")).map(([k, ref]) => [k.split("|")[1], ref]));
     const at = `__${++files}`;
     Object.assign(self, { [at]: Object.fromEntries(Object.entries(table).map(([k, ref]) => [k, probe(ref)])) });
-    const [source, type] = /\.js$/.test(name) ? ["export const nav = [self." + at + "];", "text/javascript"] : name === tab.file ? [JSON.stringify(tab.templates), "application/json"] : ["no such file", "text/plain"];
+    const [source, type] = /\.js$/.test(name) ? ["export const nav = [self." + at + "];", "text/javascript"] : ["no such file", "text/plain"];
     return URL.createObjectURL(new Blob([source], { type }));
   };
   const before = read(here());
   let shown = false;
-  const said = await answer(source, { shown: () => (shown = true), build: tab.build, csp: tab.csp, file });
+  const said = await answer(source, { shown: () => (shown = true), build: tab.build, csp: tab.csp, held: new Map([[tab.file, tab.templates]]), file });
   await settle(here);
   if (c.refuse || c.load || c.go) {
     const want = c.go ? "go " + c.go : "load " + (c.refuse ?? c.load);
@@ -222,7 +223,7 @@ export const room = () => {
   }
   return fits;
 };
-// ---- answers given line by line: `feed` says one more line, `end` that there is none. `tab.files`: a module or a file of
+// ---- answers given line by line: `feed` says one more line, `end` that there is none. `tab.files`: a module or a set of
 // templates by its name
 export function byLine(tab: Tab = {}) {
   let to!: ReadableStreamDefaultController<Uint8Array>;
@@ -231,17 +232,13 @@ export function byLine(tab: Tab = {}) {
   const stop = new AbortController();
   // (`of`: what the runtime gives the reader, with something of it changed)
   const { files = {}, spent = 0, of = (kit) => kit, ...more } = tab as { files?: Record<string, unknown>; spent?: number; of?: (kit: any) => any };
-  const file = (name: string) => {
-    const of = files[name];
-    if (typeof of === "string") return of;
-    return URL.createObjectURL(new Blob([JSON.stringify(of ?? {})], { type: "application/json" }));
-  };
+  const file = (name: string) => files[name] as string;
   const done = (async () => {
     const [entry, client] = (await Promise.all([load("/file/entry.js"), load("/file/nav.js")])) as [Entry, { navigate: Navigate }];
     const kit = of(entry.nav[2]()) as { flushSync: (f: () => void) => void };
     // (`spent`: how much of the stack is in use already where React is asked to draw)
     const at = Math.floor(spent && spent * room());
-    await client.navigate(spent ? { ...kit, flushSync: (f: () => void) => void down(at, () => kit.flushSync(f)) } : kit, source, { build: "b", csrf: () => "token", file, signal: stop.signal, load: (why: string, page: boolean, e?: Error) => (said.push(`load ${why} ${page}`), (one.error = e?.stack)), go: (at: string) => said.push("go " + at), ...more });
+    await client.navigate(spent ? { ...kit, flushSync: (f: () => void) => void down(at, () => kit.flushSync(f)) } : kit, source, { build: "b", held: new Map(Object.entries(files)), csrf: () => "token", file, signal: stop.signal, load: (why: string, page: boolean, e?: Error) => (said.push(`load ${why} ${page}`), (one.error = e?.stack)), go: (at: string) => said.push("go " + at), ...more });
   })();
   const one = {
     said,

@@ -50,7 +50,7 @@ export function decode(bytes: Uint8Array, tab: Tab): Drawn | { load: string } | 
   const lines = source.split("\n");
   // what follows the last line end is a line that was cut
   const cut = lines.pop() !== "";
-  const templates: Record<string, Json> = Object.assign(Object.create(null), tab.templates);
+  let templates: Record<string, Json> = Object.assign(Object.create(null), tab.templates);
   type Place = { at: string; space: string; clients: number; fallback?: boolean; list: Json[]; late: string[] };
   const waiting = new Map<number, Place>();
   const seenWaits = new Set<number>();
@@ -300,6 +300,7 @@ export function decode(bytes: Uint8Array, tab: Tab): Drawn | { load: string } | 
       [, , token, , route] = frame as [string, number, string, string, string];
       head = header(frame[5], tab, code);
       named = Object.hasOwn(frame[5], "tpl");
+      if (isObject(frame[5].t)) templates = Object.assign(Object.create(null), frame[5].t);
       continue;
     }
     if (typeof frame[0] !== "string") return refuse("frame");
@@ -365,7 +366,10 @@ function header(given: Record<string, Json>, tab: Tab, code: Set<number>): Json 
   for (const [name, value] of Object.entries(given)) {
     switch (name) {
       case "tpl":
-        if (typeof value !== "string" || !FILE.test(value) || value !== tab.file) refuse("template");
+        if (typeof value !== "string" || !(value === tab.file || Object.hasOwn(given, "t"))) refuse("template");
+        break;
+      case "t":
+        if (!isObject(value) || !Object.hasOwn(given, "tpl")) refuse("template");
         break;
       case "csp":
         if (typeof value !== "string") refuse("frame");

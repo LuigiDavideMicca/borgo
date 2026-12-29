@@ -5,31 +5,29 @@ import { program } from "./ssr-string/run";
 type Left = Record<string, string>;
 const ON = { BORGO_ENGINE: "2", BORGO_NAVIGATION: "1", BORGO_SSR: "", BORGO_STATIC: "" };
 const build = (args: string[], env: Record<string, string> = ON): Promise<Left> => program("navigation-app", args, env, 100_000);
-const record = (left: Left) => JSON.parse(left[".borgo/navigation.json"]!) as { build: string; routes: Record<string, string> };
+const record = (left: Left) => JSON.parse(left[".borgo/navigation.json"]!) as { build: string; routes: Record<string, string>; templates: Record<string, unknown> };
 const names = (left: Left) => Object.keys(left).filter((path) => /\/t-[^/]*\.json$/.test(path)).map((path) => path.split("/").pop()!);
 
 let first: Left;
-test("a page's file holds what everybody is drawn, and its name is in nothing a browser is given", async () => {
+test("a page's set of templates holds what everybody is drawn, and is in nothing that is served", async () => {
   first = await build(["nav-one"]);
   const { routes } = record(first);
   expect(Object.keys(routes)).toEqual(["guarded.tsx", "index.tsx"]);
-  expect(names(first).sort()).toEqual(Object.values(routes).sort());
-  const index = first[`public/assets/${routes["index.tsx"]}`]!;
+  expect(names(first)).toEqual([]);
+  const set = (page: string) => JSON.stringify(record(first).templates[routes[page]!]);
+  const index = set("index.tsx");
   expect(index).toContain("THE LAYOUT");
   expect(index).toContain("EVERYBODY");
   expect(index).not.toContain("FOR SOME");
-  expect(first[`public/assets/${routes["guarded.tsx"]}`]).toContain("BEHIND A GUARD");
-  // a page behind a guard has its words in a file anybody may ask for by name: so nobody is told the name but by an
-  // answer that passed the guard. Everything under public/ is served, .borgo/ is not
-  const told = Object.entries(first).filter(([, text]) => Object.values(routes).some((name) => text.includes(name) || text.includes(name.slice(2, 22)))).map(([path]) => path);
-  expect(told.sort()).toEqual([".borgo/build-output.json", ".borgo/navigation.json"]);
+  expect(set("guarded.tsx")).toContain("BEHIND A GUARD");
+  // (everything under public/ is served, .borgo/ is not)
   expect(first["public/assets/precache.json"]).toContain("/assets/");
   // what reads an answer is one file, whose name the build's record says and nothing a page or the worker asks for
   const { client } = JSON.parse(first[".borgo/navigation.json"]!);
   expect(Object.keys(first).filter((path) => path.includes("/nav-"))).toEqual(["public/assets/" + client]);
   expect(first["public/assets/" + client]).toContain("innerHTML");
   expect(Object.entries(first).filter(([, text]) => text.includes(client)).map(([path]) => path).sort()).toEqual([".borgo/build-output.json", ".borgo/navigation.json"]);
-  expect(Object.entries(first).filter(([path, text]) => path.startsWith("public/") && !/\/t-/.test(path) && /EVERYBODY|BEHIND A GUARD|FOR SOME/.test(text))).toEqual([]);
+  expect(Object.entries(first).filter(([path, text]) => path.startsWith("public/") && /EVERYBODY|BEHIND A GUARD|FOR SOME/.test(text))).toEqual([]);
 }, 120_000);
 
 test("two builds of one source in two folders, with either line end, answer each other's tabs", async () => {

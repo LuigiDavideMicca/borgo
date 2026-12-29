@@ -863,9 +863,15 @@ func (r *reader) first(frame arr, t tab) (token, route string, head any) {
 		switch name {
 		case "tpl":
 			r.named = true
-			if s, ok := value.(string); !ok || !fileRe.MatchString(s) || s != t.File {
+			if s, ok := value.(string); !ok || (s != t.File && given["t"] == nil) {
 				refuse("template")
 			}
+		case "t":
+			set, ok := value.(obj)
+			if !ok || given["tpl"] == nil {
+				refuse("template")
+			}
+			r.templates = set
 		case "csp":
 			csp = str(value, "frame")
 		case "code":

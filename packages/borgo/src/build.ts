@@ -3210,12 +3210,10 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
   // the stylesheet, the fonts and the images are not the bundler's: swept, recorded and vouched for alongside its output
   // (the templates of a navigation are in no list a browser is given - the worker's precache above all: their names are
   // what keeps a guarded page's words from who has not been drawn it)
-  const templateFiles = [...(navigation?.files.keys() ?? [])];
-  for (const name of templateFiles) await Bun.write(`${outDir}/${name}`, navigation!.files.get(name)!);
-  const written = [...emitted, ...(stylesheet ? [stylesheet] : []), ...fontFiles, ...imageFiles, ...contentFiles, ...templateFiles];
+  const written = [...emitted, ...(stylesheet ? [stylesheet] : []), ...fontFiles, ...imageFiles, ...contentFiles];
   wrote.push(...written);
   // the client entries' names were final when they were reported (renamed in buildClientEntries)
-  const hashed = [...hashedOutputNames(result.outputs, outPath), ...hashedOutputNames(clientOutputs), ...fontFiles, ...imageFiles, ...contentFiles, ...templateFiles];
+  const hashed = [...hashedOutputNames(result.outputs, outPath), ...hashedOutputNames(clientOutputs), ...fontFiles, ...imageFiles, ...contentFiles];
   if (stylesheet && stylesheet !== "style.css") hashed.push(stylesheet);
   // entry-point artifacts only: splitting also emits a shared chunk named
   // client-<hash>.js, and a document sent to that one hydrates nothing
@@ -3276,12 +3274,13 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
     const components = Object.values(index).flatMap((page) => [page.entry, ...page.preload]);
     writeModules(genDir, process.cwd(), createRequire(join(process.cwd(), "package.json"))("react"), navigation.compiled);
     writeNavigation(genDir, {
-      build: navigationBuildId(templateFiles, [...components, named(reader!.path)]),
+      build: navigationBuildId(Object.keys(navigation.templates), [...components, named(reader!.path)]),
       client: named(reader!.path),
       ...(hydratedPages && names["client.js"] ? { pages: names["client.js"] } : {}),
       ...(hasIslands && names["islands-client.js"] ? { islands: names["islands-client.js"] } : {}),
       ...(index[""] ? { runtime: index[""].entry } : {}),
       routes: navigation.routes,
+      templates: navigation.templates,
     });
   }
   await Bun.write(buildModePath, buildModeFor(dev));

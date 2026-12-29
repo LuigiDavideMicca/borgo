@@ -97,10 +97,10 @@ describe.skipIf(!canServe)("a navigation by data is answered as its document is,
             if (JSON.stringify(came) !== JSON.stringify(/ |^javascript/.test(at) ? { load: "error" } : { go: at })) no(`not sent to ${at}`);
           }
           // (told: nothing. No file of templates, no component, no file of the app, no word of the app's)
-          if (!("page" in came) && /t-[0-9a-f]{20}|b-|\.tsx|\.js/.test(answer.body)) no("a name is told");
+          if (!("page" in came) && /"tpl"|"t":|b-|\.tsx|\.js/.test(answer.body)) no("a name is told");
         } else if ("load" in came) {
           if (!["hydrate", "entry", "error"].includes(came.load as string) || (came.load === "error" && !path.endsWith("/csv"))) no("a document, for no reason");
-          if (/t-[0-9a-f]{20}|b-|\.tsx|\.js/.test(answer.body)) no("a name is told");
+          if (/"tpl"|"t":|b-|\.tsx|\.js/.test(answer.body)) no("a name is told");
         } else if ("page" in came) {
           pages++;
           if (answer.status !== document.status) no("another status");
@@ -195,10 +195,25 @@ describe.skipIf(!canServe)("a navigation by data is answered as its document is,
     expect((await ask("/open/1", "")).body).not.toContain("__BORGO_NAV__");
   });
 
+  test("a page comes with its set of templates, unless the tab says it has it; a copy that is kept always has it", async () => {
+    const first = await nav("/live");
+    const [, , , , , { tpl, t, code }] = said(first.body)[0]!;
+    expect(Object.keys(t).length).toBeGreaterThan(0);
+    // (the file of its components is told before the first line is read)
+    expect(first.headers.get("x-borgo-code")).toBe(code[0][1]);
+    for (const [held, comes] of [[tpl, false], [`0123456789ab, ${tpl}`, false], ["0123456789ab", true], ["", true], [tpl.slice(1), true]] as const)
+      expect([held, "t" in said((await nav("/live", "", { "X-Borgo-Tpl": held })).body)[0]![5]]).toEqual([held, comes]);
+    const kept = said((await nav("/k/one")).body)[0]![5];
+    const again = await nav("/k/one", "", { "X-Borgo-Tpl": kept.tpl });
+    expect(said(again.body)[0]![5]).toEqual(kept);
+    expect(kept.t).toBeTruthy();
+    expect((await nav("/open/1")).headers.get("x-borgo-code")).toBeNull();
+  });
+
   test("the page's ErrorBoundary, its head, its policy and its transitions are in the answer", async () => {
     const [first] = said((await nav("/head")).body);
     expect(first![5]).toEqual({
-      tpl: expect.stringMatching(/^t-[0-9a-f]{20}\.json$/), csp: "img-src https://img.test", vt: true,
+      tpl: expect.stringMatching(/^[0-9a-f]{12}$/), t: expect.any(Object), csp: "img-src https://img.test", vt: true,
       head: { title: "A </title> of it", lang: "it", meta: [{ name: "description", content: '"quoted" <b>' }, { name: "ok", content: "1" }], links: [{ rel: "canonical", href: "/head" }], ld: ['{"@type":"Thing","name":"\\u003c/script\\u003e"}'] },
     });
     // (a component of the page's table, by its number; a page that exports none says null)

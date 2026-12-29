@@ -47,10 +47,12 @@ class Tab {
     page.on("pageerror", (error) => this.wrong.push(String(error)));
     page.on("console", (one) => one.type() === "error" && !/Failed to load resource/.test(one.text()) && this.wrong.push(one.text()));
   }
-  // opened as a document, with the router there
-  async open(path: string) {
+  // opened as a document, with the router there. (`first`: as it is for a visitor. Otherwise as if a page by data had been
+  // shown in it already, so that a click that comes from nowhere is one more)
+  async open(path: string, first = false) {
     await this.page.goto(app.base + path, { waitUntil: "load" });
     if (await this.page.evaluate(() => !!(self as any).__BORGO_NAV__)) await this.page.waitForFunction(() => (self as any).__bt?.on);
+    if (!first) await this.page.evaluate(() => void ((self as any).__bt && ((self as any).__bt.d = 1)));
     // (the same document as long as this is here)
     await this.mark();
     this.asked = [];
@@ -79,6 +81,29 @@ const test = base.extend<{ tab: Tab }>({
     await use(tab);
     expect(tab.wrong).toEqual([]);
   },
+});
+
+test("the first page by data of a tab is one that was come to before it was clicked: any other is a document, and the next one is not", async ({ tab }) => {
+  const { page } = tab;
+  const over = (to: string) => page.evaluate((to) => document.querySelector(`[data-to="${to}"]`)!.dispatchEvent(new MouseEvent("mouseover", { bubbles: true })), to);
+  // clicked at once, and by the app's code: loaded, and once
+  await tab.open("/", true);
+  await tab.goes("/two", "two");
+  expect([await tab.same(), tab.documents(), tab.data()]).toEqual([false, ["/two"], []]);
+  await tab.open("/", true);
+  await over("/two");
+  await page.waitForTimeout(80);
+  await tab.goes("/two", "two");
+  expect([await tab.same(), tab.documents()]).toEqual([false, ["/two"]]);
+  // come to: by data, and from then on each of them
+  await tab.open("/", true);
+  await over("/two");
+  await page.waitForTimeout(250);
+  await tab.goes("/two", "two");
+  await tab.goes("/", "home");
+  await page.goBack();
+  await tab.shows("two");
+  expect([await tab.same(), tab.documents(), tab.data()]).toEqual([true, [], ["/two", "/", "/two"]]);
 });
 
 test("from page to page by data and back: one document, the head, the focus, the title said, and the components are live", async ({ tab }) => {

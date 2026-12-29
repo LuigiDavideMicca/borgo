@@ -230,7 +230,8 @@ function vacant(at, path) {
 function header(given, tab) {
   for (const name in given) {
     const v = given[name];
-    if (name === "tpl") (isText(v) && FILE.test(v)) || refuse("template");
+    if (name === "tpl") (isText(v) && (hasOwn(given, "t") || tab.held.has(v))) || refuse("template");
+    else if (name === "t") (isObject(v) && hasOwn(given, "tpl")) || refuse("template");
     else if (name === "csp") text(v);
     else if (name === "code") {
       if (!isArray(v)) refuse("frame");
@@ -814,7 +815,7 @@ export const clear = (given) => {
   page(null);
   tree = 0;
 };
-// `source`: a stream of bytes. `tab`: { build, csp, csrf(), signal, shown(header), load(why, page), go(url) } - and before(header), called
+// `source`: a stream of bytes. `tab`: { build, csp, held (the templates the tab has, by the name of their set), csrf(), signal, shown(header), load(why, page), go(url) } - and before(header), called
 // when the page is checked and drawn next, which gives the kit back; `whole`: the page on screen is one hydrated whole. `who`: whose the answer is, in the front's word (navigation.go,
 // sayWho) - only a page of the same visitor's is changed into it. One of `load`, `go` or nothing is called, once: `page` says
 // whether the page was drawn before what went wrong
@@ -844,11 +845,11 @@ export async function navigate(given, source, tab) {
       if (build !== tab.build) refuse("build");
       token = of;
       header(head, tab);
+      if (head.t) tab.held.set(head.tpl, head.t);
       // what the page is made of, asked for while it is on its way
       if (hasOwn(head, "tpl"))
-        files = Promise.all([
-          fetch(file(head.tpl)).then((r) => (r.ok ? r.json() : refuse())).catch(() => refuse("template")),
-          ...[...mine.code.values()].map(async ([ref, name, as]) => {
+        files = Promise.all(
+          [...mine.code.values()].map(async ([ref, name, as]) => {
             try {
               const [table, wrap] = (await import(file(name))).nav;
               const type = as.split(".").reduce((o, key) => (hasOwn(o, key) ? o[key] : 0), table);
@@ -858,7 +859,7 @@ export async function navigate(given, source, tab) {
               refuse("component");
             }
           }),
-        ]);
+        );
       files?.catch(() => {});
       return;
     }
@@ -920,7 +921,8 @@ export async function navigate(given, source, tab) {
   const ready = async () => {
     if (!files) refuse("template");
     if (mine.templates) return;
-    mine.templates = { __proto__: null, ...(await files)[0] };
+    await files;
+    mine.templates ||= { __proto__: null, ...tab.held.get(head.tpl) };
   };
   try {
     let rest = [];

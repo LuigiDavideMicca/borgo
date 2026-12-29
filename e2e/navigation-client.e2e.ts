@@ -474,11 +474,11 @@ test("islands, by the entry a build writes: each works where it stands, in a chi
   expect(got).toEqual([[], "a 2hideb 2c 1", ["up a", "up c", "up b"], [], "next d 1", ["down a", "down c", "down b", "up d"], []]);
 });
 
-test("a visitor with no token yet, and a page whose first component file does not come, load the document: nothing was touched", async ({ page }) => {
+test("a visitor with no token yet, and a page whose component file does not come or whose templates it was not told, load the document: nothing was touched", async ({ page }) => {
   await start(page);
   const got = await run<unknown[]>(page, `
     const was = html(); const out = [];
-    for (const [tab, n] of [[{ csrf: () => undefined }, ["h", "form", {}, ["h", "input", { type: "hidden", name: "__borgo_csrf" }]]], [{ files: { ...files, "app.js": "/file/none.js" } }, "x"], [{ files: { ...files, "t.json": "/file/none.json" } }, "x"]]) {
+    for (const [tab, n] of [[{ csrf: () => undefined }, ["h", "form", {}, ["h", "input", { type: "hidden", name: "__borgo_csrf" }]]], [{ files: { ...files, "app.js": "/file/none.js" } }, "x"], [{ held: new Map() }, "x"]]) {
       const a = byLine({ files, ...tab }); await a.feed(first()); await a.feed(["n", T, n]); await a.end(); out.push(a.said, html() === was);
     }
     return out;`);

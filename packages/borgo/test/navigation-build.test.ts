@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { classifyPages, type ParseSync } from "../src/boundaries";
 import { navigationBuild } from "../src/build";
-import { named, NAVIGATION_FORMAT, navigationBuildId, readNavigation, templateId, templatesFile, templatesOf, writeNavigation, type ModuleDraws, type NavigationIo, type Template } from "../src/navigation-build";
+import { named, NAVIGATION_FORMAT, navigationBuildId, readNavigation, templateId, setName, templatesOf, writeNavigation, type ModuleDraws, type NavigationIo, type Template } from "../src/navigation-build";
 import { rendererSwitches } from "../src/ssr-string/switches";
 import { decode } from "./navigation-format";
 import { engine, transform } from "./ssr-string/engine";
@@ -24,7 +24,7 @@ function app(files: Record<string, string>): NavigationIo {
     resolve: (request) => request.replace(/^.*\//, ""),
   };
 }
-const fileOf = (files: Record<string, string>, layouts: string[] = []) => templatesFile(templatesOf(app(files), { file: "page", layouts })).text;
+const fileOf = (files: Record<string, string>, layouts: string[] = []) => JSON.stringify(templatesOf(app(files), { file: "page", layouts }));
 const REACT = `import { Suspense, Fragment, StrictMode, Activity, memo, forwardRef, createContext } from "react";\n`;
 const PUBLIC = `<h1 id="p">PUBLIC</h1>`;
 const SECRET = `<p id="s">SECRET</p>`;
@@ -188,9 +188,9 @@ test("the id of the build: what the halves share, in no order, and nothing else"
   expect(navigationBuildId([...files].reverse(), [...code, "b-1.js"])).toBe(id);
   const others = [navigationBuildId(["t-1.json", "t-3.json"], code), navigationBuildId(files, ["b-1.js", "b-3.js"]), navigationBuildId(files, code, NAVIGATION_FORMAT + 1), navigationBuildId([...files, "b-1.js"], ["b-2.js"])];
   expect(new Set([id, ...others]).size).toBe(5);
-  // a word of a template is another file, and so another build
-  const of = (word: string) => templatesFile(templatesOf(app({ page: `export default () => <p id="a">${word}</p>;` }), { file: "page", layouts: [] })).name;
-  expect(of("a")).toMatch(/^t-[0-9a-f]{20}\.json$/);
+  // a word of a template is another set, and so another build
+  const of = (word: string) => setName(templatesOf(app({ page: `export default () => <p id="a">${word}</p>;` }), { file: "page", layouts: [] }));
+  expect(of("a")).toMatch(/^[0-9a-f]{12}$/);
   expect(of("a")).not.toBe(of("b"));
   expect(() => named([[0, "a"], [0, "b"]], () => "same")).toThrow("one name");
   expect(named([[0, "a"], [0, "a"]]).size).toBe(1);
@@ -224,10 +224,10 @@ test("the record of a build is read back, and one that is not a record is none",
   const dir = mkdtempSync(join(tmpdir(), "borgo-nav-"));
   try {
     expect(readNavigation(dir)).toBeNull();
-    const record = { build: "0123456789abcdef", client: "nav-abc123.js", routes: { "index.tsx": "t-0123456789abcdef0123.json" } };
+    const record = { build: "0123456789abcdef", client: "nav-abc123.js", routes: { "index.tsx": "0123456789ab" }, templates: { "0123456789ab": { a: [0, "x"] } } };
     writeNavigation(dir, record);
     expect(readNavigation(dir)).toEqual(record);
-    writeNavigation(dir, { ...record, routes: { ...record.routes, "x.tsx": "../../etc" } });
+    writeNavigation(dir, { ...record, routes: { ...record.routes, "x.tsx": "constructor" } });
     expect(readNavigation(dir)).toEqual(record);
     writeFileSync(join(dir, readdirSync(dir)[0]!), "{");
     expect(readNavigation(dir)).toBeNull();

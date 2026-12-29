@@ -36,7 +36,8 @@ The fields of the header, all optional, but a page line needs `tpl`:
 
 | Field | Value |
 | --- | --- |
-| `tpl` | name of the file of templates of the page drawn, `t-<hash>.json`; absent when no page is drawn (2.5) |
+| `tpl` | name of the page's set of templates, 12 hex digits; absent when no page is drawn (2.5) |
+| `t` | the set itself, `{id: template}`: there unless the tab said it has it |
 | `csp` | the policy of the page as today's props answer says it, left out when empty |
 | `code` | `[[number, file, export], ...]`: the client components the page uses. Names of files of the build, never addresses: the tab puts its own asset base before them |
 | `head` | `{title, lang, meta: [{...}], links: [{...}], ld: [text, ...]}`, after the server's filters (`safeHeadAttrs`, `safeHeadLink`). An `href` is `https?://` or starts with one `/` and no backslash after it: `/\host` is another site to a browser |
@@ -97,7 +98,7 @@ A page segment that shows its error is made anew. An `<Island>` whose marker say
 
 The server renders **all** layouts for every navigation and sends them. It does not ask what the tab has: the answer would be the client's word (and half a page of the last user after a sign-in).
 
-**What is drawn for the first time after a document.** The tab has the document's DOM, not a tree of places. It is not walked to guess one: that would bind by position (section 5, invariant 3). The first answer makes its DOM anew, and the client components that stay are **moved** into it, state and all. Each says its own place: the record a component has in the document gets it as a field (written by the server, compared as text). Between two answers the browser has the tree, and changes in place. What is lost on that first navigation - the scroll of an inner box, a field of a server form - is lost on every navigation today.
+**What is drawn for the first time after a document.** The tab has the document's DOM, not a tree of places. It is not walked to guess one: that would bind by position (section 5, invariant 3). The first answer makes the page anew, and its client components start again (section 8, step 7). Between two answers the browser has the tree, and changes in place. What is lost on that first navigation - the state of a layout's component, the scroll of an inner box, a field of a server form - is lost on every navigation today.
 
 ### 2.4 Client components and their server children
 
@@ -124,21 +125,21 @@ Templates are the second output of the pass that writes the HTML pieces of the r
 
 A template's id is 8 characters (48 bits of its SHA-256); two templates with one id stop the build.
 
-Each route has one file, `/assets/t-<hash>.json`, hashed (20 hex digits) and `immutable` like every file of the build. It holds the templates of the page and of its layouts that are drawn **whatever the data is**. Any other comes with the answer as a `d` line, when it is drawn: its literal text may be for some visitors only ("Only administrators see this"), and a public file would say it to everybody. A `d` line may not replace a template of the route's file, and it belongs to its answer: the next one brings its own again.
+Each route has one set, named by a hash of what it holds (12 hex digits). It holds the templates of the page and of its layouts that are drawn **whatever the data is**. The first answer that draws the page brings the set in its header (`t`); the tab keeps it, says in `X-Borgo-Tpl` which sets it has (the last 20), and is then told the name alone. A copy kept for everybody always has the set in it. Any other template comes with the answer as a `d` line, when it is drawn. A `d` line may not replace a template of the set, and it belongs to its answer: the next one brings its own again.
 
-"Whatever the data is" is what the build can prove, and what it cannot prove travels. A template is in the file when it is reached from the page, or from a layout, by these steps alone:
+"Whatever the data is" is what the build can prove, and what it cannot prove travels. A template is in the set when it is reached from the page, or from a layout, by these steps alone:
 
-- the component has **one** `return`, a statement of its body itself, or is an arrow with an expression. A second one anywhere (an early return, a `switch`, a loop, `try`) and nothing of that component is taken. A `throw` is no matter: outside a waiting part it takes the whole answer, which then names no file;
+- the component has **one** `return`, a statement of its body itself, or is an arrow with an expression. A second one anywhere (an early return, a `switch`, a loop, `try`) and nothing of that component is taken. A `throw` is no matter: outside a waiting part it takes the whole answer, which then names no set;
 - from there through elements, fragments, arrays, types and React's own transparent wrappers. Not through `?:`, `&&`, `||`, `??`, a call, a variable, a prop, `Suspense` or `Activity`;
 - into a component named by a tag whose name is bound once in its module, found through imports and barrels. Not one given as a prop or chosen at run time, nor a `"use client"` module, nor a package;
 - into what stands between a component's tags only if that component, by these same rules, draws its `children`, and never writes to them or hands its props on whole;
 - into the page only if every layout around it draws its `children` so. A layout that may show a sign-in form instead hides all that is inside it.
 
-A template drawn both under a condition and not is in the file: everybody sees it. A text imported from another module is a value in a hole, never a literal.
+A template drawn both under a condition and not is in the set. A text imported from another module is a value in a hole, never a literal.
 
-**A page wholly behind a guard has its literal texts in a public file.** Its name cannot be guessed (80 bits) and is told in one place: the header of an answer in which that page was drawn. So `tpl` names the file of the page that was **drawn** (a 401, 403, 404 or error page names its own), and an answer that ends with `load` or `go` instead of a page line has no `tpl`. This holds as long as nothing served lists the names: not `precache.json`, a service worker, a source map, a script or a document. The records that do, `.borgo/navigation.json` and `.borgo/build-output.json`, are not served. Whoever saw the page once can pass the name on, as he can the text. *Tests*: `navigation-app.test.ts` builds an app and looks for every name in everything under `public/`; the endpoint's (step 2): a refused, redirected or failed answer has no `tpl`; the case "a page without the name of its templates".
+**No literal text of a page is in a public file.** The sets are in `.borgo/navigation.json`, which is not served, and leave the server in an answer that draws the page to whoever is asking. (Until step 7 they were files under `/assets/`, protected by a name nobody could guess, and cost a second round trip the first time a route was opened; section 8.) *Tests*: `navigation-app.test.ts` builds an app with a page behind a guard and looks for its words in everything under `public/`; the endpoint's: a refused, redirected or failed answer has neither `tpl` nor `t`; the cases "a set of templates ...".
 
-A file is found by its name in the header, and there is no table of routes in the browser: the patterns of server pages stay out of the bundle, as `X-Borgo-Held` already takes care. The price is one round trip the first time a route is opened, which a prefetch on hover hides.
+There is no table of routes in the browser: the patterns of server pages stay out of the bundle, as `X-Borgo-Held` already takes care.
 
 ### 2.6 What never travels
 
@@ -148,9 +149,9 @@ The document, its `<html>` and `<body>` are the root layout's literals, and stay
 
 ## 3. The bytes
 
-**JSON, by position.** Measured on pages of `site/` and `examples/tasks` (60 tasks) that were built and served; raw bytes / gzip -9. *Answer* is this format with its header; *file* is the templates of the page, loaded once per route and build.
+**JSON, by position.** Measured on pages of `site/` and `examples/tasks` (60 tasks) that were built and served; raw bytes / gzip -9. *Answer* is this format with its header; *set* is the templates of the page, sent once to a tab.
 
-| Page | Document | Props JSON | Answer | File | HTML, µs | Answer, µs |
+| Page | Document | Props JSON | Answer | Set | HTML, µs | Answer, µs |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | site `/` | 61,521 / 15,206 | 2,294 / 880 | 34,937 / 10,390 | 17,041 / 5,399 | 165 | 483 |
 | site `/docs` | 32,428 / 9,101 | 16,733 / 5,983 | 21,934 / 7,630 | 3,197 / 1,484 | 129 | 244 |
@@ -166,7 +167,7 @@ The document, its `<html>` and `<body>` are the root layout's literals, and stay
 | tasks `/en/blog` | 2,253 / 909 | 958 / 556 | 1,716 / 724 | 527 / 290 | 3 | 9 |
 | tasks `/islands` | 3,121 / 1,338 | 482 / 340 | 1,510 / 636 | 856 / 465 | 4 | 14 |
 
-These are the shipped writer's (step 3), with the files the build makes. The two times are the render alone, of the same elements, one after the other in one process; the loaders, the proxy and gzip are the same for both. Making today's props answer of the same data is a `JSON.stringify`: 0.2 to 45 µs. Tasks `/` and `/tasks/1` are hydrated pages and are not navigated by data: they are here as if they were, all their templates in the answer, to compare with what people have now. On a page that small the answer is **larger** than the props.
+These are the shipped writer's (step 3), with the sets the build makes. The two times are the render alone, of the same elements, one after the other in one process; the loaders, the proxy and gzip are the same for both. Making today's props answer of the same data is a `JSON.stringify`: 0.2 to 45 µs. Tasks `/` and `/tasks/1` are hydrated pages and are not navigated by data: they are here as if they were, all their templates in the answer, to compare with what people have now. On a page that small the answer is **larger** than the props.
 
 What this says: against the document, 3% to 71% less after gzip, by how much of the page is prose. Against today's props, more nearly everywhere: 4% to 28% on pages of prose, two to seventeen times where the text is in the code (props leave it in the JavaScript chunk, which a server page does not have), and a little less on a long list, where only the columns that are drawn are sent. To write one takes two to seven times the HTML of the same page, and stays under half a millisecond. **The gain is not bytes. It is that the page is not thrown away, and that no component code is sent.**
 
@@ -195,7 +196,7 @@ What this says: against the document, 3% to 71% less after gzip, by how much of 
 
 ## 4. Requests, builds and caches
 
-`GET <the page's address>&__borgo=nav&__borgo_build=<id>`, with the header `X-Borgo-Nav: 1`, and `__borgo_i18n` as for props. `__borgo_from` is taken and says nothing until step 8: the answer is the whole page, as a document of that address is (decision 20). Answered with
+`GET <the page's address>&__borgo=nav&__borgo_build=<id>`, with the headers `X-Borgo-Nav: 1` and `X-Borgo-Tpl` (the sets of templates the tab has), and `__borgo_i18n` as for props. `__borgo_from` is taken and says nothing until step 8: the answer is the whole page, as a document of that address is (decision 20). Answered with
 
 ```
 Content-Type: application/x-borgo-nav; charset=utf-8
@@ -204,6 +205,7 @@ X-Content-Type-Options: nosniff
 Cross-Origin-Resource-Policy: same-origin
 X-Borgo: nav
 X-Borgo-Who: <18 hex digits, where there is a session or a tenant>
+X-Borgo-Code: <the file of the page's components, where it has any>
 ```
 
 The status is the page's (200, 404, 401, 403), and the answer is applied for those. Any 5xx is a document load.
@@ -222,7 +224,7 @@ The status is the page's (200, 404, 401, 403), and the answer is applied for tho
 
 The header's `head` is what the document's head has of the page, after the same checks; `csp` is the page's own part of the policy as `csp.ts` keys it; `i18n` is what a props answer says, without the messages where the tab says it holds them; `over` waits for step 8.
 
-**The build id** is a hash of the version of this format, the names of all files of templates, and the names of the client components' files: exactly what the two halves must agree on. Neither id of today will do. `build` in the props answer is the name of `client.js`, which a change of a server page leaves as it was, and which an app of server pages alone need not have. `build` in `build-output.json` is random for each build, so two instances that built the same source would never agree. With a hash of content a deploy that changes only a loader or an API keeps open tabs working, which is right: what they are sent is still for the templates they have.
+**The build id** is a hash of the version of this format, the names of all sets of templates, and the names of the client components' files: exactly what the two halves must agree on. Neither id of today will do. `build` in the props answer is the name of `client.js`, which a change of a server page leaves as it was, and which an app of server pages alone need not have. `build` in `build-output.json` is random for each build, so two instances that built the same source would never agree. With a hash of content a deploy that changes only a loader or an API keeps open tabs working, which is right: what they are sent is still for the templates they have.
 
 The id is written in the document, in one of its own scripts, with the names of the files a tab may ask for: `window.__BORGO_NAV__ = [id, nav-….js, client-….js, islands-client-….js, b-runtime-….js]`, a 0 for one the build does not have. A server page with a client component says it, and a hydrated page; one with nothing hydrated does not, nor one that runs client entries. A tab reads it once, at its start: the script goes with the page. It is sent with each request, compared by the server **before it runs a loader**, sent back in the first line, and compared by the tab.
 
@@ -232,7 +234,7 @@ The id is written in the document, in one of its own scripts, with the names of 
 | Tab newer than the server (rollback, or the old instance of a rolling deploy) | the same: ids are equal or not, there is no order between them |
 | A server from before this format | it does not know `__borgo=nav` and answers a document: the content type is not ours, and the address is loaded |
 | Two instances, different builds | each request is decided by the instance that answers. At worst every second link is a document load until the deploy ends |
-| The answer agrees, but `t-*.json` or a component's file is gone or fails | document load. A file of the build is named by its content, so one that arrives is the right one |
+| The answer agrees, but a component's file is gone or fails | document load. A file of the build is named by its content, so one that arrives is the right one |
 | The document that is loaded comes from the other build | it is a whole page with its own id: nothing to do |
 | **Tenants**: a tab of one, of a configuration that is no more, or of a domain that has moved | in an app with tenants the id is a hash of the build and of the stamp of the tenant's configuration: the same `build`, whatever else the two pages have in common |
 | Load after load | a navigation loads a document at most once, and the document needs no second request: there is no loop |
@@ -266,7 +268,7 @@ What it does not defend: whoever controls the server's answer controls the page,
 
 ## 6. When a document is loaded instead
 
-Found by the **browser before asking**: a page without `BORGO_ENGINE=2` or without a build id; a page with nothing hydrated (no entry runs there, and it stays without JavaScript); a link the client router already leaves alone (another origin, `target`, `download`, a modified click, `data-borgo-native`); a page that loaded, or a target that asks for, a client entry (`scripts`) that does not say it can stay (until step 9a, any).
+Found by the **browser before asking**: the first page by data of a tab, unless the visitor came to its link 75 milliseconds before the click or it is a step through history (section 8, the first page); a page without `BORGO_ENGINE=2` or without a build id; a page with nothing hydrated (no entry runs there, and it stays without JavaScript); a link the client router already leaves alone (another origin, `target`, `download`, a modified click, `data-borgo-native`); a page that loaded, or a target that asks for, a client entry (`scripts`) that does not say it can stay (until step 9a, any).
 
 Said by the **server**, with `load` and one of these words: `build`; `element` and `raw` (2.6); `limit`; `hydrate`: the page is hydrated as a whole and belongs to today's router; `entry`: it asks for a client entry that does not say it can stay (until step 9a, any client entry); `error`: the render failed before its first line, or a component gave something this format has no node for. Before the page line nothing was shown. `load` may also be the **last line of an answer whose page line has gone**: a late part goes beyond a limit, draws an element of 2.6, or is the first of its page to need its client components rendered (2.4). The tab loads the document then as for a cut answer.
 
@@ -283,7 +285,7 @@ What the router of hydrated pages does today is what this does too, by the same 
 3. **What is being typed**: attributes and never properties (one but: `muted` is a property too when the element is made, since a browser reads the attribute from its parser only), so a kept field keeps its text, selection and composition; one that nobody touched follows its new default. A `select` whose choice is the visitor's keeps it: an `<option selected>` that comes would take it. A **refresh** nobody asked for (after a mutation) waits until nothing is typed if it would have to make the page anew, which only the first after a document does.
 4. **History and bfcache**: an entry holds its address, not its answer: going back asks again, as with props. A page out of the bfcache comes back alive with its tree, and nothing is asked. While going back, the old page stays until the page line.
 5. **View transitions**: as today, opt-in; the DOM is changed in the callback of `startViewTransition`, **after** the page line was checked. Late parts come after it. A transition that is skipped changes nothing.
-6. **Prefetch**: on hover, focus and touch, with `X-Borgo-Prefetch: 1`, 10 seconds and 16 answers, as today. A prefetched answer is held as it comes, and read, checked and drawn by the click: checking before would need its files too, for a page nobody may open. All are dropped when the window loses the focus or is hidden (who signs out elsewhere has gone there), when an app's code calls `navigate()`, and they go by the visitor's form token, so another token has none.
+6. **Prefetch**: on hover, focus and touch, with `X-Borgo-Prefetch: 1`, 10 seconds and 16 answers, as today. A prefetched answer is held as it comes, and read, checked and drawn by the click. The file of the page's components is fetched with it (and not run): the front of the answer names it in `X-Borgo-Code`. All are dropped when the window loses the focus or is hidden (who signs out elsewhere has gone there), when an app's code calls `navigate()`, and they go by the visitor's form token, so another token has none.
 7. **Overtaken**: each navigation has a number, and a later one aborts the request of the one before. A line of an answer that is no longer the current one is dropped, waiting parts too. Going away from a page that still waits aborts its answer; until the next page is there its parts go on coming.
 8. **Intercepted routes and slots of a layout**: a slot is a segment. `over` names the layout and the slot: only that segment is changed, the page under it stays with its state and its address is remembered. Closing the modal goes back. A reload gives the whole page.
 9. **A mutation during a navigation**: the reading that follows it waits for the navigation. An answer asked for **before** the mutation's answer came does not cover it, so the page is shown and read once more (`docs/design/mutations.md`, the same clock). `X-Borgo-Held` says the route in the header's words, `=/path`, as server pages do.
@@ -304,13 +306,12 @@ What the router of hydrated pages does today is what this does too, by the same 
 
 Each step is up to a day of an agent, is reviewed alone, and leaves the switch off until step 8. The switch is `BORGO_NAVIGATION=1` beside `BORGO_ENGINE=2`; without it a build is byte for byte what it was. It does nothing under `borgo dev` and in an export.
 
-1. **Templates from the build**: the second output of the transform, the files `t-*.json`, which templates are unconditional, the build id. Test: template and values drawn give the DOM of the HTML renderer, for every component of its corpus. *Done*: `navigation-templates.js`, `navigation-build.ts`. The id of the build is a hash of the format's version and of the names of the `t-*.json` and of the components' files, 16 hex digits, in `.borgo/navigation.json` with the file of each route. It is one for LF and CRLF sources but where a client component has a line break inside a quoted JSX attribute: the bundler keeps the CR, the component's file is another one, and tabs of the other build load a document. The files of `examples/tasks` are 268 to 465 bytes gzip, those of `site/` 1.5 to 5.4 kB, and the build of `site/` is about 0.2 s longer (3.1 to 3.2 s).
+1. **Templates from the build**: the second output of the transform, the sets, which templates are unconditional, the build id. Test: template and values drawn give the DOM of the HTML renderer, for every component of its corpus. *Done*: `navigation-templates.js`, `navigation-build.ts`. The id of the build is a hash of the format's version and of the names of the sets and of the components' files, 16 hex digits, in `.borgo/navigation.json` with the set of each route. It is one for LF and CRLF sources but where a client component has a line break inside a quoted JSX attribute: the bundler keeps the CR, the component's file is another one, and tabs of the other build load a document. The files of `examples/tasks` are 268 to 465 bytes gzip, those of `site/` 1.5 to 5.4 kB, and the build of `site/` is about 0.2 s longer (3.1 to 3.2 s).
 2. **The endpoint**: the request, header, id, statuses, `load`, cache keys, cross-origin, tenants, permissions. *Done*, after steps 3 and 4 and so with real pages: `navigation-server.ts` is the door in the render service, `navigation.go` the front's part. How it stands:
    - **It is the props' door with another answer.** `server.ts` asks it where it asks for props, after the same middleware, guards and loaders; `pageParts` in `util.ts` makes the head, the language and the providers of a page for the document and for the answer.
    - **The front does nothing by itself.** The render service says in its table of routes that it answers navigations, and only then does the front know the name. An app without the switch, `borgo dev` and an export are what they were.
    - **The server's modules come from the build too** (`.borgo/navigation-modules.json`): compiled again at boot, a template's number could be another than the one in the browser's file.
    - **A visitor who goes away stops the render**, a part that fails after the page line is `x`, and the front's limits of time, size and number are those of any page.
-   - **A template's file, and no other `.json`, may be read by another origin** when `BORGO_ASSET_ORIGIN` serves it: by the shape of its name and by the record of the build.
 
    Over http, on loopback, 120 requests of each by turns; the front's page cache keeps the site's pages, and "drawn" is an address it has not seen. Bytes are gzip, medians in milliseconds:
 
@@ -387,8 +388,41 @@ Each step is up to a day of an agent, is reviewed alone, and leaves the switch o
    | 1,000, a component in each | another page in the same layout | 84.5 | 84.4 | 40.2 |
 
    Changing in place is never the slower one, and it wins where little changed: 2 to 6 times on long lists. It wins nothing where the page is another one, or nearly every row moves, and there it is kept for what it keeps: the layout, what is typed, the state of components. Nothing is left out for being slow. A hydrated page with the same rows is about twice as fast to change (the checks of the reader, and 0.8 ms for the two files, are in ours); what it paid before is its components' code and the hydration of all of it.
-7. **The first navigation after a document**: places in the records, moving live components (`moveBefore` where the browser has it, `insertBefore` elsewhere: an `iframe` in a component reloads there).
-   **Before step 8's switch: the first page by data of a tab.** In a tab that has not shown such a page, data is slower than a document on loopback (site `/`: 122 ms against 62; the table below). It is to be measured with a latency and a bandwidth as visitors have them, with the files in the cache and without, and explained: how much is the first layout of the text, how much the runtime and the templates that are asked for then. If data is still slower for the first page of a tab, the router lets that one be a document. Nothing is shipped that is slower than what it replaces.
+7. **The first navigation after a document**: *left out, on what was measured.* It would keep the client components of a document alive through the first answer, by moving them into the page made anew. What stands against it:
+
+   - *What it keeps*: the components of the layouts, once per document. A page's own go with it, and from the second page on everything is kept already. In milliseconds nothing: a component that starts again costs 0.05 (1,000 rows made anew: 83 ms with a component in each, 34 without), and a layout has a handful.
+   - *What it costs*: a place in the record of every client component of every document, for tabs that may never go anywhere (500 of them: 829 bytes gzip without, 1,951 with); the tab must know **whose** the document is, which today only an answer says (section 5, 8) - so a word more in each document, and in none that is kept for everybody; and a second way to bind a component to its place, by a name the server writes in two different walks, which is where notes 51 to 54 found their holes. None of the tree React has of a document has the shape of the one an answer makes, so each component would have to stay where the document put it for as long as it lives.
+   - *What is lost without it*, and is lost by a document today: on the first navigation of a tab a menu that was opened closes; and on the page a visitor landed on, the first reading after a change (step 8) starts its components again. From the second on both are kept. The page of the documentation says it.
+
+   It can be added later without a change of the format but one field in the record.
+
+   **The first page by data of a tab, against the document.** Chromium, headless; from the click to the frame that shows the page (the document: its first contentful paint), median of 5, milliseconds. A tab that stands on a page of the app. *Cold*: a page never seen, its component's file not in the cache; *warm*: it was opened before, as a document; *later*: cold, in a tab that has shown a page by data; *come to*: cold, with the mouse on the link 250 ms before the click. Pages: a few words; 40 cards; a text of 80 kB; a table of 500 rows.
+
+   | Latency, bandwidth, processor | Page | Document cold / warm | Data cold | warm | later | come to |
+   | --- | --- | ---: | ---: | ---: | ---: | ---: |
+   | 50 ms, 10 Mbit/s, as it is | a few words | 173 / 181 | 165 | 91 | 164 | 12 |
+   | 50 ms, 10 Mbit/s, as it is | 40 cards | 177 / 173 | 171 | 93 | 167 | 21 |
+   | 50 ms, 10 Mbit/s, as it is | a text | 182 / 181 | 181 | 105 | 177 | 27 |
+   | 50 ms, 10 Mbit/s, as it is | 500 rows | 189 / 181 | 198 | 117 | 187 | 49 |
+   | 50 ms, 10 Mbit/s, 4 times slower | a few words | 213 / 205 | 232 | 146 | 199 | 51 |
+   | 50 ms, 10 Mbit/s, 4 times slower | 40 cards | 241 / 208 | 308 | 152 | 233 | 131 |
+   | 50 ms, 10 Mbit/s, 4 times slower | a text | 355 / 297 | 312 | 235 | 328 | 258 |
+   | 50 ms, 10 Mbit/s, 4 times slower | 500 rows | 433 / 352 | 400 | 375 | 357 | 264 |
+   | 150 ms, 1.6 Mbit/s, as it is | a few words | 373 / 365 | 388 | 202 | 385 | 206 |
+   | 150 ms, 1.6 Mbit/s, as it is | 40 cards | 373 / 369 | 394 | 196 | 390 | 212 |
+   | 150 ms, 1.6 Mbit/s, as it is | a text | 393 / 385 | 405 | 318 | 398 | 213 |
+   | 150 ms, 1.6 Mbit/s, as it is | 500 rows | 397 / 386 | 439 | 234 | 406 | 222 |
+   | 150 ms, 1.6 Mbit/s, 4 times slower | a few words | 405 / 412 | 448 | 252 | 432 | 288 |
+   | 150 ms, 1.6 Mbit/s, 4 times slower | 40 cards | 501 / 404 | 534 | 245 | 494 | 331 |
+   | 150 ms, 1.6 Mbit/s, 4 times slower | a text | 530 / 484 | 587 | 480 | 524 | 443 |
+   | 150 ms, 1.6 Mbit/s, 4 times slower | 500 rows | 570 / 524 | 697 | 519 | 631 | 550 |
+
+   *Where the time went.* The first measurement, before the two changes below, had data 80 ms slower on the first line and 150 on the third: not the drawing, but **two round trips** where a document paints after one and its stylesheet. The answer's first line named the file of templates and the file of the components, and only then were they asked for; a prefetch held the answer without reading it, so a hover saved one of the two. Now the templates come in the answer, and the components' file is named in a header and asked for when the headers are there, by a prefetch too. What is left is that one file, 7 kB for a page not seen before: it is what makes *cold* slower than *warm* by one round trip. With the processor slowed four times the runtime and the reader cost 20 to 60 ms more the first time they run.
+
+   *(The documents measured here ask for their stylesheet again each time, a 304: borgo names it `/assets/style.css`, without a hash. With a hash each document would be one round trip faster, and only the last two columns would still be ahead of it.)*
+
+   **The rule.** The first page by data of a tab is one whose link the visitor came to at least 75 ms before the click - with the mouse, the finger or the keyboard - or a step back or forward, whose files the tab has had. Any other - clicked at once, or `navigate()` from code - is loaded as a document, and what reads an answer is fetched when that document is at rest, as after any. From the second page on all are by data: a page never seen, clicked without coming to it, is then between 76 ms faster and 61 ms slower than its document, by network and length, and keeps the layout alive.
+
 8. **Mutations, intercepted routes, view transitions, loading**: then the measurement above and what follows from it, the switch, the page in `docs/client-navigation.md` (with what an app that has sessions of its own has to say: `WithSession`), and one security review of the whole.
 9. (9a) **An entry that says it can stay**, inside this release: a client entry declares that it outlives a navigation, and a page that has only such entries is navigated by data. What it must settle: how it is said, what the entry is told when a page comes and goes, two pages with different entries, an entry that says nothing (a document, as before). borgo's own site is the first to use it, and its sizes and times are published.
 10. **Later, on its own decision**: actions answered in this format.
@@ -404,7 +438,7 @@ Each step is up to a day of an agent, is reviewed alone, and leaves the switch o
 | the hydrated pages' bundle, without the switch | 100 B | 95 B more (10,360 to 10,455); 15 fewer with slots; 88 more with mutations. Two fixes made since for both kinds of page (the scroll of an entry left by a hash link, and what was fetched ahead before a sign-out) bring it to 10,485; the test allows 1.7.0's 10,488 |
 | the same, with the switch | | 482 B more (11,243 to 11,725); `client-bundle.budget.json` holds it since, as "navigating" |
 | a page with nothing hydrated | 0 | |
-| the place in a record, per component | | 500 rows: 829 bytes without, 1,951 with |
+| the place in a record, per component (left out, step 7) | 0 | 500 rows: 829 bytes without, 1,951 with |
 
 **Time to the first drawing**, milliseconds, median of 9, loopback, Chromium; from the click to the end of the first frame that shows it. The document: from the request, with every file in the cache.
 
@@ -415,7 +449,7 @@ Each step is up to a day of an agent, is reviewed alone, and leaves the switch o
 | 500 rows | 44 | 28 | 8.8 | 2.4 |
 | 500 rows with a client component in each | 74 | 74 | 27 | 5 |
 
-The first three are taken in a tab that has shown such a page before. In one that has not, the first layout of its text costs 55 to 100 ms more, whoever makes the nodes: `innerHTML` and data are within a few ms of each other there, and on loopback the document is faster (home: 62 against 122). What data saves is the document's start and its files, not the drawing, which costs two to four times `innerHTML`. Making one row and cloning it (decision 4) is not needed by these figures. WebKit and Firefox, first page of a tab: home 165 and 95, documents 138 and 120.
+The first three are taken in a tab that has shown such a page before. In one that has not, the first layout of its text costs 55 to 100 ms more, whoever makes the nodes: `innerHTML` and data are within a few ms of each other there. (Measured with files of templates, before step 7.) What data saves is the document's start and its files, not the drawing, which costs two to four times `innerHTML`. Making one row and cloning it (decision 4) is not needed by these figures. WebKit and Firefox, first page of a tab: home 165 and 95, documents 138 and 120.
 
 ## 9. Internal, and it stays so
 
@@ -429,10 +463,10 @@ Each is a fork with a real other side.
 2. **An unknown thing is refused, not skipped.** Skipping is for halves of different ages, and the id excludes those. A skipped node is a wrong page.
 3. **The build id is a hash of what the halves share, not of the deploy.** A deploy of a loader keeps tabs working. The other side: such a deploy cannot force open tabs to load.
 4. **Templates are data, not HTML.** Some more code than `cloneNode` of a parsed template and slower for long lists (it can make one and clone it); in return no parser and no index paths.
-5. **Templates under a condition travel with the answer.** They repeat in every answer that draws them. Few do: of the site's 39 templates the 23 that travel are 1.1 kB gzip together, and the 16 in files 9.4 kB. The other side is publishing texts that only some may see.
+5. **Templates under a condition travel with each answer that draws them.** Few do: of the site's 39 templates the 23 that travel are 1.1 kB gzip together, and the 16 in sets 9.4 kB. The other side is telling a visitor texts that only others may see.
 6. **No projection of rows.** The prototype's sent the columns a component reads and was twice as fast on 200 rows (20.5 against 47.5 µs); it also sends what is read and not drawn.
 7. **Every layout is rendered and sent.** Less work if the tab said what it has; but then the page is a mix of two moments, and of two users after a sign-in.
-8. **The first navigation makes the page anew and moves the components.** Walking the server's DOM saves that work and binds by position.
+8. **The first navigation makes the page anew**, components too (step 7). Walking the server's DOM saves that work and binds by position.
 9. **Another pathname is another page, another query is the same.** Otherwise what was typed at one record shows at the next.
 10. **A header is required, beside the address.** One of the two would do for caches; only the header keeps the address from being a page and from being read by another site.
 11. **Pages with nothing hydrated keep loading documents.** Zero JavaScript is what they were chosen for.
@@ -461,3 +495,6 @@ Each is a fork with a real other side.
 34. **A page that cannot be changed is made anew, and only a page that was touched is a document.** Everything new is made, and every check done, before the first node of the page is changed; what fails until then leaves the old page whole. The price is that a page is held twice for a moment.
 35. **Rows move as React moves them**: one that stood after those before it stays, and the others go to it. Fewer moves are possible (the longest run that stays) at the price of code; a list that is reversed moves all rows but one either way.
 36. **A server child a component draws is one React element for as long as it is there** (`Slot`). A component that is drawn again would otherwise take its server children out and put them back, and what is focused, scrolled or playing in them would be lost. With the switch only: without it documents behave as in 1.7.
+37. **The templates of a page come in the first answer that needs them, and are in no file.** A round trip less the first time a route is opened, and no text of a guarded page in a public file. The price is that a tab gets them again after a document, and a copy the front keeps has them in it: 0.3 to 5.4 kB gzip.
+38. **The first page by data of a tab is one the visitor came to, or a document.** The other side is always data, which on a page never seen and with a slow processor is up to a tenth of a second slower than what it replaces.
+39. **The components of a document are not moved into the first answer** (step 7). They start again once, as at every document today; what it costs to keep them is paid by every document.

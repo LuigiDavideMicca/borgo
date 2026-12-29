@@ -31,7 +31,7 @@ test("the contexts the door calls borgo's own are all there are", () => {
 // the front refuses these before it asks for a render (navigation_test.go): here is the render service by itself, which a
 // second front or a mirror may ask
 test("the render service refuses who may not ask, without the front", () => {
-  const { refused } = navigationServer({ build: "", client: "", routes: {} } as never, new Map(), { React: {} } as never);
+  const { refused } = navigationServer({ build: "", client: "", routes: {}, templates: {} } as never, { React: {} } as never);
   const ask = (headers: Record<string, string>, method = "GET") => refused(new Request("http://app.example/p?__borgo=nav", { method, headers }))?.status;
   const ours = { "X-Borgo-Nav": "1" };
   expect([ask(ours), ask(ours, "HEAD"), ask({ ...ours, "Sec-Fetch-Site": "same-origin" })]).toEqual([undefined, undefined, undefined]);

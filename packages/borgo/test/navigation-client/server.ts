@@ -114,8 +114,6 @@ const server = Bun.serve({
     const u = new URL(req.url);
     const file = /^\/file\/(.+)$/.exec(u.pathname)?.[1];
     if (file) {
-      // (no template of the cases is in a file: each travels with its answer)
-      if (file === "t-0.json") return Response.json({});
       return files.has(file) ? new Response(files.get(file), { headers: { "content-type": "text/javascript" } }) : new Response("", { status: 404 });
     }
     if (u.pathname === "/cases") return Response.json(list);

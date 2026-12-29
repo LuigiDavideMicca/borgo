@@ -27,6 +27,8 @@ type Asked = AbortController & { promise: Promise<Response> };
 const [build, , client, islands, runtime] = window.__BORGO_NAV__ ?? ["", "", 0, 0, 0];
 const file = (name: string): string => new URL(name, import.meta.url) as never;
 const kinds: Kinds = (globalThis.__bt ??= {});
+// milliseconds: measured, with a processor four times slower (docs/design/navigation-format.md, 8)
+const HEAD_START = 75;
 const place = document.getElementById("root")!;
 const title = window.__BORGO_TITLE__ ?? "";
 // what the entry of a page exports: of the one this tab began with, or of the one that is no page's
@@ -70,11 +72,18 @@ try {
 } catch {}
 
 // ---------------------------------------------------------------- the request
+// (what the pages shown were made of: an answer whose set is here comes without it)
+const templates = new Map<string, unknown>();
 function ask(to: URL, ahead = false): Asked {
   const stop = new AbortController();
   return Object.assign(stop, { promise: fetch(`${to.pathname}${to.search}${to.search ? "&" : "?"}__borgo=nav&__borgo_build=${build}${language?.version ? `&__borgo_i18n=${encodeURIComponent(language.version)}` : ""}`, {
-    headers: { "X-Borgo-Nav": "1", ...(ahead ? { "X-Borgo-Prefetch": "1" } : {}) },
+    headers: { "X-Borgo-Nav": "1", "X-Borgo-Tpl": [...templates.keys()].slice(-20).join(), ...(ahead ? { "X-Borgo-Prefetch": "1" } : {}) },
     signal: stop.signal,
+  }).then((res) => {
+    // (the page's components, asked for without waiting for the lines that name them)
+    const href = res.headers.get("x-borgo-code");
+    if (href) document.head.append(Object.assign(document.createElement("link"), { rel: "modulepreload", href: file(href) }));
+    return res;
   }) });
 }
 // (what was asked for with another token was asked for by another visitor)
@@ -106,7 +115,15 @@ async function visit(to: URL, push: Push, keep = false, hops = 0, arriving?: str
   if (hops > 9 || !isPage(to)) return browser();
   // (from a hydrated page it is one that is not theirs)
   if (kinds.on !== kinds.h && kinds.h?.has!(to.pathname)) return hydrated(kinds.h);
-  const asked = (takeAhead(nameOf(to)) as Asked | undefined) ?? ask(to);
+  const ahead = takeAhead(nameOf(to));
+  // THE FIRST PAGE BY DATA OF A TAB is not the slower one: the files of its components are still to come, after its answer, and
+  // a document is on screen without its own. So it is one that was come to a moment before it was clicked, or that a step
+  // through history leads back to; any other is loaded, and what does all this is fetched when that document is at rest
+  if (!kinds.d && push && !keep && !(performance.now() - ahead?.time! > HEAD_START)) {
+    ahead?.abort();
+    return browser();
+  }
+  const asked = (ahead as Asked | undefined) ?? ask(to);
   asking(to.pathname + to.search, () => asked.abort());
   let res: Response;
   try {
@@ -153,6 +170,7 @@ async function visit(to: URL, push: Push, keep = false, hops = 0, arriving?: str
     void navigate(own![2](), res.body!, {
       build,
       csp: window.__BORGO_CSP__,
+      held: templates,
       csrf,
       signal: asked.signal,
       islands: islands || undefined,
@@ -181,6 +199,7 @@ async function visit(to: URL, push: Push, keep = false, hops = 0, arriving?: str
       // the page is checked and is drawn next, in this same task: all that it reads of the tab is put in its place
       before({ head = {}, i18n = null }: { head?: Head; i18n?: Language | null }) {
         taken = true;
+        kinds.d = 1;
         const from = kinds.on !== pages && kinds.on!.quit!();
         if (from) enterTab(from[0]);
         const address = to.pathname + to.search;

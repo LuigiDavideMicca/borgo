@@ -30,6 +30,8 @@ export const borgoContexts = (): ReadonlySet<unknown> => {
 };
 
 export const NAV_HEADER = "X-Borgo-Nav";
+// the names of the sets of templates the tab has
+export const NAV_HELD_HEADER = "X-Borgo-Tpl";
 // on a shared render: the front's page cache must not keep this one, and why (navigation.go)
 export const NAV_PRIVATE_HEADER = "X-Borgo-Nav-Private";
 
@@ -77,12 +79,11 @@ export const layoutAddress = (file: string, params: RouteParamValues): string =>
 export function openNavigation(genDir: string, outDir: string, deps: NavigationDeps): ReturnType<typeof navigationServer> | null {
   const record = readNavigation(genDir);
   if (!record) return null;
-  const files = new Map<string, ReadonlySet<string>>();
-  for (const name of Object.values(record.routes)) files.set(name, new Set(Object.keys(JSON.parse(readFileSync(join(outDir, name), "utf8")))));
-  return navigationServer(record, files, deps);
+  return navigationServer(record, deps);
 }
 
-export function navigationServer(record: NavigationRecord, files: ReadonlyMap<string, ReadonlySet<string>>, deps: NavigationDeps) {
+export function navigationServer(record: NavigationRecord, deps: NavigationDeps) {
+  const sets = new Map(Object.entries(record.templates).map(([name, all]) => [name, new Set(Object.keys(all))]));
   const { React } = deps;
   const h = React.createElement as (...args: any[]) => any;
   const encoder = new TextEncoder();
@@ -158,7 +159,7 @@ export function navigationServer(record: NavigationRecord, files: ReadonlyMap<st
     if (route.module.hydrate !== false) return load(req, "hydrate", status);
     if (routeScripts(route).length) return load(req, "entry", status);
     const tpl = record.routes[route.file];
-    const file = tpl === undefined ? undefined : files.get(tpl);
+    const file = tpl === undefined ? undefined : sets.get(tpl);
     const engine = await deps.engine();
     // (a page the build knew no template file of, or a renderer that is off here: the document is as ever)
     if (!file || !engine) return load(req, "error", status);
@@ -183,6 +184,8 @@ export function navigationServer(record: NavigationRecord, files: ReadonlyMap<st
       build: idFor(req), route: route.file, tpl: tpl!, file,
       ...(components ? { components } : {}),
       header: {
+        // (a copy that is kept is for tabs that have it and tabs that have not)
+        ...(isShared(req) || !req.headers.get(NAV_HELD_HEADER)?.split(/, */).includes(tpl!) ? { t: record.templates[tpl!] } : {}),
         ...(csp ? { csp } : {}),
         ...(Object.keys(head).length ? { head } : {}),
         ...(viewTransitionOf(route.module as never, route.layouts as never) ? { vt: true } : {}),
@@ -204,7 +207,7 @@ export function navigationServer(record: NavigationRecord, files: ReadonlyMap<st
     // the page itself threw: an error like a document's, with its status, its line in the log and its report
     if (facts.thrown) throw facts.thrown.error;
     const gzip = !!pickEncoding(req.headers.get("accept-encoding"), ["gzip"]);
-    const coded: Record<string, string> = gzip ? { "Content-Encoding": "gzip" } : {};
+    const coded: Record<string, string> = { ...(gzip ? { "Content-Encoding": "gzip" } : {}), ...(components?.code[0] && !/^\["load"/m.test(first) ? { "X-Borgo-Code": components.code[0][1] } : {}) };
     const whole = (all: string, more: Record<string, string> = {}) => {
       const bytes = encoder.encode(redact(all));
       const sent = gzip ? Bun.gzipSync(bytes) : bytes;
@@ -267,6 +270,7 @@ export function navigationServer(record: NavigationRecord, files: ReadonlyMap<st
       if (url.searchParams.get("__borgo") !== "nav") return req;
       const headers = new Headers(req.headers);
       headers.delete(NAV_HEADER);
+      headers.delete(NAV_HELD_HEADER);
       return new Request(url.origin + url.pathname + withoutOurs(url.search), { method: req.method, headers, signal: req.signal });
     },
     mayAdd: (name: string): boolean => !OURS.test(name),

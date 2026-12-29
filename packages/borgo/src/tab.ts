@@ -57,6 +57,8 @@ export type Kinds = {
   n?: Pages;
   // whose page is on screen
   on?: Pages;
+  // a page was drawn from data in this document
+  d?: 1;
 };
 declare global {
   var __bt: Kinds | undefined;

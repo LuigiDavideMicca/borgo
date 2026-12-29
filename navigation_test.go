@@ -8,8 +8,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -590,42 +588,6 @@ func TestWithoutNavigationTheNameMeansNothing(t *testing.T) {
 		t.Errorf("key %q", key)
 	}
 	kindsLogged(t, front, []kindCase{{"GET", navTarget("/plain"), nil, kindDocument}})
-}
-
-// BORGO_ASSET_ORIGIN: the page asks another origin for the templates, and for
-// no other .json there
-func TestTheTemplatesAnswerAnotherOriginAndNoOtherJsonDoes(t *testing.T) {
-	const ours, stray = "t-0123456789abcdef0123.json", "t-ffffffffffffffffffff.json"
-	root, outputs := publicTree(t)
-	names := []string{ours, stray, "t-0123.json", "precache.json", "app-abc12345.js.map", "t-0123456789abcdef0123.json.map", "x-t-0123456789abcdef0123.json"}
-	for _, name := range names {
-		if err := os.WriteFile(filepath.Join(root, "assets", name), []byte("{}"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	outputs.sizes[ours], outputs.sizes["precache.json"] = 2, 2
-	ix := newAssetIndex(root, outputs, false)
-	read := func(cross bool, name string) string {
-		ix.crossOrigin = cross
-		w := httptest.NewRecorder()
-		ix.tryServe(w, httptest.NewRequest("GET", "/assets/"+name, nil))
-		if w.Code != 200 {
-			t.Errorf("%s: %d", name, w.Code)
-		}
-		return w.Header().Get("Access-Control-Allow-Origin")
-	}
-	for _, name := range names {
-		if got := read(false, name); got != "" {
-			t.Errorf("%s: a cors header without BORGO_ASSET_ORIGIN", name)
-		}
-		want := ""
-		if name == ours {
-			want = "*"
-		}
-		if got := read(true, name); got != want {
-			t.Errorf("%s: %q, want %q", name, got, want)
-		}
-	}
 }
 
 func TestQueryNameReadsAsTheRenderServiceDoes(t *testing.T) {

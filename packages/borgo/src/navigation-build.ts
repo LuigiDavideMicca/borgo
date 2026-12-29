@@ -121,11 +121,8 @@ export function templatesOf(io: NavigationIo, page: NavigationPage): Record<stri
   return Object.fromEntries([...named(found)].sort(([a], [b]) => (a < b ? -1 : 1)));
 }
 
-// The name is the file's whole protection for a page behind a guard (2.5): 80 bits of its content, and never listed
-export const templatesFile = (templates: Record<string, Template>): { name: string; text: string } => {
-  const text = JSON.stringify(templates) + "\n";
-  return { name: `t-${sha(text).toString("hex").slice(0, 20)}.json`, text };
-};
+// The set by its content: what a tab says it has
+export const setName = (templates: Record<string, Template>): string => sha(JSON.stringify(templates)).toString("hex").slice(0, 12);
 
 // Equal exactly where two builds may answer each other's tabs: the format, the files of templates, the files of the
 // client components. Not the build's own id (random), not client.js (untouched by a server page)
@@ -137,7 +134,7 @@ export const navigationBuildId = (templateFiles: Iterable<string>, componentFile
 const slashes = (path: string) => path.replaceAll("\\", "/");
 
 // `compiled`: the modules as the render process loads them (navigation-modules.ts), by path
-export type NavigationPlan = { routes: Record<string, string>; files: Map<string, string>; all: Map<string, Template>; compiled: Map<string, { source: string } & Compiled> };
+export type NavigationPlan = { routes: Record<string, string>; templates: Record<string, Record<string, Template>>; all: Map<string, Template>; compiled: Map<string, { source: string } & Compiled> };
 
 // Reads the server modules of the pages from disk. `server`: the modules a server component reaches without passing
 // a "use client" (classifyPages), and none but these is followed. Null, and said, where the transform is not to be had
@@ -178,15 +175,14 @@ export async function planNavigation(root: string, pages: readonly NavigationPag
     },
   };
   const routes: Record<string, string> = {};
-  const files = new Map<string, string>();
+  const templates: NavigationPlan["templates"] = {};
   for (const page of [...pages].sort((a, b) => (a.file < b.file ? -1 : 1))) {
-    const { name, text } = templatesFile(templatesOf(io, { file: at(`pages/${page.file}`), layouts: page.layouts.map((f) => at(`pages/${f}`)) }));
-    routes[page.file] = name;
-    files.set(name, text);
+    const drawn = templatesOf(io, { file: at(`pages/${page.file}`), layouts: page.layouts.map((f) => at(`pages/${f}`)) });
+    templates[(routes[page.file] = setName(drawn))] = drawn;
   }
   // every template of the server's modules: a name is one template in the whole build
   const all = named([...followed].flatMap((file) => [...(io.module(file)?.templates.values() ?? [])]));
-  return { routes, files, all, compiled };
+  return { routes, templates, all, compiled };
 }
 
 // The browser half - what asks for an answer, reads it and draws it: one file for the app, of no app's code, which no
@@ -206,7 +202,7 @@ export const navigationDefine = (on: boolean): Record<string, string> => ({ "glo
 
 // `pages`, `islands`, `runtime`: the entry of the hydrated pages, of the islands, and of a server page with no client
 // component, where the app has them
-export type NavigationRecord = { build: string; client: string; pages?: string; islands?: string; runtime?: string; routes: Record<string, string> };
+export type NavigationRecord = { build: string; client: string; pages?: string; islands?: string; runtime?: string; routes: Record<string, string>; templates: Record<string, Record<string, unknown>> };
 export const forgetNavigation = (genDir: string) => {
   rmSync(join(genDir, RECORD), { force: true });
   forgetModules(genDir);
@@ -215,10 +211,10 @@ export const forgetNavigation = (genDir: string) => {
 export const writeNavigation = (genDir: string, record: NavigationRecord) => writeFileSync(join(genDir, RECORD), JSON.stringify(record) + "\n");
 export function readNavigation(genDir: string): NavigationRecord | null {
   try {
-    const { build, client, pages, islands, runtime, routes } = JSON.parse(readFileSync(join(genDir, RECORD), "utf8")) as Partial<NavigationRecord>;
-    if (typeof build !== "string" || !/^[0-9a-f]{16}$/.test(build) || !routes || typeof routes !== "object" || typeof client !== "string" || !/^nav-[a-z0-9]+\.js$/.test(client)) return null;
+    const { build, client, pages, islands, runtime, routes, templates } = JSON.parse(readFileSync(join(genDir, RECORD), "utf8")) as Partial<NavigationRecord>;
+    if (typeof build !== "string" || !/^[0-9a-f]{16}$/.test(build) || !routes || typeof routes !== "object" || !templates || typeof templates !== "object" || typeof client !== "string" || !/^nav-[a-z0-9]+\.js$/.test(client)) return null;
     const script = (name: unknown) => typeof name === "string" && /^[\w.-]+\.js$/.test(name);
-    return { build, client, ...(script(pages) ? { pages } : {}), ...(script(islands) ? { islands } : {}), ...(script(runtime) ? { runtime } : {}), routes: Object.fromEntries(Object.entries(routes).filter(([, name]) => typeof name === "string" && /^t-[0-9a-f]{20}\.json$/.test(name))) };
+    return { build, client, ...(script(pages) ? { pages } : {}), ...(script(islands) ? { islands } : {}), ...(script(runtime) ? { runtime } : {}), routes: Object.fromEntries(Object.entries(routes).filter(([, name]) => typeof name === "string" && Object.hasOwn(templates, name))), templates };
   } catch {
     return null;
   }

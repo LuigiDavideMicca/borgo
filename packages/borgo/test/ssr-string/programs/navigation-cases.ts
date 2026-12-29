@@ -97,7 +97,7 @@ const same = (v: Json): Json => {
 const one = async (name: string, wire: Json, tab: Json, dom?: Json) => {
   const lines = linesOf(wire);
   dom ??= (decode(Buffer.from(lines.map((l) => JSON.stringify(l) + "\n").join("")), tab) as Json).dom;
-  const got = await answerOf(treeOf(lines, tab.templates), { values: table, header: {} }, { onError: (e) => (e as { digest?: string }).digest });
+  const got = await answerOf(treeOf(lines, lines[0][5].t ?? tab.templates), { values: table, header: {} }, { onError: (e) => (e as { digest?: string }).digest });
   let drawn: Json;
   try { drawn = read(got.text); } catch (e) { return void out.wrong.push([name, "refused " + (e as Error).message, got.text.slice(0, 600)]); }
   const a = JSON.stringify(same(drawn.dom)), b = JSON.stringify(same(dom));
