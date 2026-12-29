@@ -32,7 +32,8 @@ RUN bun run build
 RUN mkdir /out \
  && for f in * .borgo; do \
       case "$f" in \
-        node_modules|api|main.go|go.mod|go.sum|Dockerfile|docker-compose.yml|deploy) ;; \
+        api) for r in api/*.ts; do [ ! -f "$r" ] || { mkdir -p /out/api && cp "$r" /out/api/; }; done ;; \
+        node_modules|main.go|go.mod|go.sum|Dockerfile|docker-compose.yml|deploy) ;; \
         *) cp -r "$f" /out/ ;; \
       esac; \
     done \
