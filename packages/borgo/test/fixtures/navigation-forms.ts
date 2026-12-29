@@ -1,6 +1,6 @@
 // Part of the app of e2e/navigation-over.e2e.ts, for e2e/navigation-forms.e2e.ts: every way a form can say which record it
 // is of, in every place a form can stand. A page of each place, /forms/<place>?id=1, with a form of each way in it
-const fields = '<input name="note" /><input type="checkbox" name="tick" /><input type="password" name="pass" /><input type="file" name="file" />';
+const fields = '<input name="note" /><input type="checkbox" name="tick" /><input type="password" name="pass" /><input type="file" name="file" /><Said />';
 const form = (name: string, inside: string, given = 'method="post" action="/api/x"') => `<form ${given} data-form="${name}">${fields}${inside}</form>`;
 const hidden = '<input type="hidden" name="id" value={id} />';
 // (written out in each page, so that where a component is given them they are elements it can read)
@@ -17,6 +17,11 @@ const forms: Record<string, string> = {
   text: form("text", "<p>About {id}</p>"),
   field: form("field", "<Field id={id} />"),
   effect: form("effect", "<Effect id={id} />"),
+  // a control more or less, by a condition and in a list
+  part: form("part", '{id === "1" ? <input type="hidden" name="first" /> : null}'),
+  list: form("list", '{Array.from({ length: Number(id) }, (_, i) => <input key={i} type="hidden" name="row" value="x" />)}'),
+  // (nothing in it but elements: a template of the build and its values)
+  plain: "<Plain id={id} />",
   late: form("late", "<Suspense fallback={<i>waits</i>}><Late id={id} /></Suspense>"),
   bare: form("bare", "", 'method="post"'),
   attached: form("attached", "", 'method="post" action="/api/x" id="attached"') + '<input type="hidden" name="id" form="attached" value={id} />',
@@ -39,6 +44,11 @@ export function Effect({ id }: { id: string }) {
   useEffect(() => set(id), [id]);
   return <input type="hidden" name="id" value={v} />;
 }
+// holds what is typed, as React does
+export function Said() {
+  const [said, say] = useState("");
+  return <textarea name="said" value={said} onChange={(e) => say(e.target.value)} />;
+}
 export const Card = ({ children }: Given) => <div>{children}</div>;
 // puts a ref and a listener of its own on the forms it was given
 export function Cloned({ children }: Given) {
@@ -59,7 +69,7 @@ export const Upload = () => <input type="file" data-upload="own" />;
 `;
 const uses = (up: string) => `import { Suspense, useId } from "react";
 import { CsrfField } from "borgo-framework";
-import { Card, Cloned, Effect, Field, Own, Secret, Spread, Twice, Upload } from "${up}components/Forms";
+import { Card, Cloned, Effect, Field, Own, Said, Secret, Spread, Twice, Upload } from "${up}components/Forms";
 import { Go } from "${up}components/Counter";
 `;
 const loader = 'export const loader = ({ request }: any) => ({ id: new URL(request.url).searchParams.get("id") ?? "0" });\n';
@@ -70,8 +80,16 @@ const late = `${after}async function Late({ id }: { id: string }) {
 }
 async function Whole({ id }: { id: string }) {
   await after(150);
-  return <section>${all}</section>;
+  return <section>${all.replace(forms.bare!, "")}</section>;
 }
+// (a part with a form that sends to the address in it)
+async function Bare({ id }: { id: string }) {
+  await after(400);
+  return <section><b data-id="">{id}</b>${forms.bare}${forms.same}</section>;
+}
+const Plain = ({ id }: { id: string }) => (
+  <form method="post" action="/api/x" data-form="plain"><input name="note" /><input type="checkbox" name="tick" /><input type="password" name="pass" /><input type="file" name="file" /><textarea name="said" /><input type="hidden" name="id" value={id} /></form>
+);
 const Labelled = () => <Field id="all" uid={useId()} />;
 const Server = ({ id }: { id: string }) => <section>${all}</section>;
 `;
@@ -90,6 +108,7 @@ export const navigationForms: Record<string, string> = {
   "pages/forms/spread.tsx": page("spread", `<Spread>${all}</Spread>`),
   "pages/forms/twice.tsx": page("twice", `<Twice>${all}</Twice>`),
   "pages/forms/whole.tsx": page("whole", "<Suspense fallback={<i>waits</i>}><Whole id={id} /></Suspense>"),
+  "pages/forms/bare.tsx": page("bare", "<Suspense fallback={<i>waits</i>}><Bare id={id} /></Suspense>"),
   "pages/forms/layout/_layout.tsx": `${head("../../../")}export default ({ children, id }: any) => <div>${all}{children}</div>;\n`,
   "pages/forms/layout/index.tsx": page("layout", "").replaceAll('"../../', '"../../../'),
   "pages/forms/slot/_layout.tsx": "export default ({ children, side }: any) => <div><aside>{side}</aside>{children}</div>;\n",

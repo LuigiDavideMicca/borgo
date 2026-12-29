@@ -328,13 +328,23 @@ There is nothing to write. History, scroll, focus, the title that is said, prefe
 
 **What is kept is decided by place, and in a list by `key`.** A component at the same place of the same layout or page is the same component with new props, as in React; at another address the page's own part is another page, whatever it looks like, and so is a page [shown over it](pages-and-routing.md) and the page of a slot whose own parameters changed. A row of a list is known by its key: rows without one, or with the same one twice, are drawn anew. Where the answer is for another visitor - they signed in or out, or are somebody else - nothing is kept.
 
-**Another query is the same page.** From `/tasks?sort=due` to `/tasks?sort=name` a filter keeps its text and a row its state. From `/edit?id=1` to `/edit?id=2` that would send what was written about one record for another, so where the address changes - its path under a layout that stays, or its query - what a form *sends* is looked at:
+**Another query is the same page.** From `/tasks?sort=due` to `/tasks?sort=name` a filter keeps its text and a row its state. From `/edit?id=1` to `/edit?id=2` that would send what was written about one record for another. So where the address changes - its query, or its path under a layout that stays - a form that posts keeps what was typed in it only when the server drew **the very same form** for both addresses:
 
-- a form that posts is drawn anew, with the client components in it, when a hidden field of it, the `name` and `value` of its button or its `action` is another one, or when it has no `action`: it posts to the address, and that has changed. The controls that belong to it by `form="its-id"` are emptied with it;
-- a file input and a password are emptied, in whatever form they stand and in none;
-- a form that gets - a search, a filter - keeps what is typed in it, and so does everything outside a form.
+- the same attributes, the same controls with the same values and options, the same buttons, the same text, down to a heading with the record's name, and the same props for the client components in it. The controls that belong to it by `form="its-id"` count too, wherever they are. The form token and the ids of `useId` do not;
+- and it posts to the same place. A form without an `action` posts to the address, so another query is another place.
 
-What a client component draws is left to React and keeps its state, a file it holds too, unless it stands in a form drawn anew. **`key` is the cure for all the rest**: `<Editor key={id} />`, `<form key={id}>` or `<section key={id}>` is another one when `id` is. The other way round there is no `key` for: a comment that is being written in a form without an `action` is gone when the list beside it goes to `?page=2`. Give that form an `action`. The same address read again, by `revalidate()` or after a mutation, touches nothing of this.
+Any other form that posts is drawn anew, with the client components in it. A form *posts* when it has `method="post"`, or a button with `formMethod="post"`. It makes no difference whether the form stands in the page, in a layout, in a slot, in a list or in what you give a client component as `children`. A form that gets - a search, a filter - keeps what is typed in it, and so does everything outside a form.
+
+**A file and a password are never kept** at another address: every one in a form is emptied, whoever drew the form, and a password outside a form too, also while it is shown in clear. Only a file field that a client component draws itself, outside any form, is left to that component: an upload box in a layout keeps its file.
+
+Four things to know:
+
+- **A form that a client component draws itself is React's.** It keeps its state and what is typed in it, as in React. An editor of one record needs a key: `<Editor key={id} id={id} />`. The same goes for a component that takes the form you gave it apart and draws one of its own from the pieces. One that only adds to your form, or shows it twice, is followed.
+- **A part that is still to come counts as a difference**: nobody knows yet what it will hold. A form that posts, with a part under `<Suspense>` in it, is anew at each query. Put the part outside the form if the text must stay. On the first visit nothing is lost: what you type before the part arrives stays when it does.
+- **A form without an `action`** is anew at each query too: a comment that is being written is gone when the list beside it goes to `?page=2`. Give that form an `action`.
+- **A hidden field that a client component fills in an effect** is seen by what the server gave that component. When its props are the same in both answers and it reads the record elsewhere, from the address or from a store, borgo cannot know: give the form a `key`.
+
+`key` settles whatever is left: `<form key={id}>` or `<section key={id}>` is another one when `id` is. The same address read again, by `revalidate()` or after a mutation, touches nothing of this.
 
 **A long page is laid out from the top.** What is on the screen is shown first and the rest a moment after, some 2,000 letters a frame. Until then the browser's "find" does not see the last of it; printing shows all of it at once. An element with a `content-visibility` or a `contain-intrinsic-size` of its own in `style` is left as you wrote it.
 

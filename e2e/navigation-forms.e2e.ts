@@ -75,14 +75,18 @@ class Tab {
         if (el.name === "note" || el.name === "pass") el.value = "mine";
         if (el.name === "file") el.files = files.files;
       }
+      for (const el of document.querySelectorAll<HTMLTextAreaElement>("[data-form] textarea")) {
+        Reflect.set(HTMLTextAreaElement.prototype, "value", "mine", el);
+        el.dispatchEvent(new Event("input", { bubbles: true }));
+      }
     });
-  // what is the visitor's in each form: n(ote) t(ick) p(assword) f(ile)
+  // what is the visitor's in each form: n(ote) t(ick) p(assword) f(ile), and s(aid) in a component
   holds = () =>
     this.page.evaluate(() => {
       const all: Record<string, string[]> = {};
       for (const form of document.querySelectorAll<HTMLFormElement>("[data-form]")) {
         const el = (name: string) => form.querySelector<HTMLInputElement>(`[name=${name}]`)!;
-        (all[form.dataset.form!] ??= []).push((el("note").value && "n") + (el("tick").checked ? "t" : "") + (el("pass").value && "p") + (el("file").files!.length ? "f" : ""));
+        (all[form.dataset.form!] ??= []).push((el("note").value && "n") + (el("tick").checked ? "t" : "") + (el("pass").value && "p") + (el("file").files!.length ? "f" : "") + (el("said").value && "s"));
       }
       return all;
     });
@@ -98,9 +102,10 @@ const test = base.extend<{ tab: Tab }>({
 for (const place of PLACES)
   test(`a form that names another record holds nothing of the one before, and one that is the very same holds what was typed: ${place}`, async ({ tab }) => {
     const times = place === "twice" ? 2 : 1;
-    const each = (of: (name: string) => string) => Object.fromEntries(FORMS.map((name) => [name, Array(times).fill(of(name))]));
-    const full = each(() => "ntpf");
-    const next = each((name) => (["same", "token", "get"].includes(name) ? "nt" : ""));
+    // (what a form without an action does to a part that is still to come has a test of its own)
+    const each = (of: (name: string) => string) => Object.fromEntries(FORMS.filter((name) => place !== "whole" || name !== "bare").map((name) => [name, Array(times).fill(of(name))]));
+    const full = each(() => "ntpfs");
+    const next = each((name) => (["same", "token", "get"].includes(name) ? "nts" : ""));
     const to = place === "over" ? "/forms/over/one" : `/forms/${place}`;
     await tab.comes(...(place === "over" ? ["/forms/over"] : []), `${to}?id=1`);
     await tab.is("1");
@@ -136,6 +141,29 @@ test("what is typed before a late part of the form comes stays, on the first vis
   expect(tab.documents).toBe(0);
 });
 
+test("a tab of another build loads the page, and nothing is written in its forms", async ({ tab }) => {
+  await tab.comes("/forms/page?id=1");
+  await tab.is("1");
+  await tab.fill();
+  await tab.page.route(/__borgo=nav/, (route) => route.continue({ url: route.request().url().replace(/(__borgo_build=)[^&]+/, "$1ffffffffffffffff") }));
+  await tab.goes("/forms/page?id=2");
+  await tab.is("2");
+  expect(Object.values(await tab.holds()).flat().join("")).toBe("");
+  expect(tab.documents).toBe(1);
+});
+
+test("a part that waits with a form without an action in it shows that it waits: the form would send one record to the address of another", async ({ tab }) => {
+  await tab.comes("/forms/bare?id=1");
+  await tab.is("1");
+  await tab.fill();
+  await tab.goes("/forms/bare?id=2");
+  await expect(tab.page.locator("main i")).toHaveText("waits");
+  await expect(tab.page.locator("[data-form]")).toHaveCount(0);
+  await tab.is("2");
+  expect(await tab.holds()).toEqual({ bare: [""], same: [""] });
+  expect(tab.documents).toBe(0);
+});
+
 test("a late form that goes on showing one record is of the next when that comes, whatever was read in between", async ({ tab }) => {
   await tab.comes("/forms/whole?id=1");
   await tab.is("1");
@@ -145,7 +173,7 @@ test("a late form that goes on showing one record is of the next when that comes
   await expect(tab.page.locator("[data-id]")).toHaveText("1");
   await tab.page.evaluate(() => document.querySelector<HTMLElement>("[data-go]")!.click());
   await tab.is("2");
-  expect(await tab.holds()).toMatchObject({ hidden: [""], text: [""], same: ["nt"], get: ["nt"] });
+  expect(await tab.holds()).toMatchObject({ hidden: [""], text: [""], same: ["nts"], get: ["nts"] });
   expect(tab.documents).toBe(0);
 });
 

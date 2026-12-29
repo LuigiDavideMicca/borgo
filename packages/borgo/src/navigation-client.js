@@ -458,10 +458,10 @@ function component(p, [, ref, key, given, all]) {
     if (kind === "c") return made(a.code.get(x)[0], key, given, n[4], at);
     if (kind === "s") return slot(key, at, n.length > 3 && { key: given });
     const kids = each(n.slice(4), at);
-    if (!/^form|input/.test(x) && !given.form) return keyed(x || Symbol.for("react.fragment"), key, given, ...kids);
+    if (!/form|input/.test(x) && !given.form) return keyed(x || Symbol.for("react.fragment"), key, given, ...kids);
     // (React makes it, and another address may have it made anew: `moved`)
     const o = ((p.j ||= {})[at] ||= comment());
-    o.n && differ(o.n, n, o);
+    differ(o.n, n, o);
     if (anew.includes(o)) o.i = (o.i || at) + "~";
     o.n = n;
     return keyed(x, o.i || key, { ...given, borgo: () => o }, ...kids);
@@ -686,8 +686,9 @@ function change(p, n, heap) {
     // (what is there stays while its place waits: a part that waits again at each page would lose what is typed in it)
     if (wait && !("n" in wait)) {
       // (what is still to come is not known to be the same)
+      // (but for a form that would send what it shows of one address to another: what stands in for the part is shown)
+      p.f ? change(p.k, y, renew(s.$t)) : anew.some((form) => flat(p.o, new Set(flat(p.o))).some((n) => contains.call(n, form))) ? remake(p, n, heap) : on && late.add(p);
       hit(home(r));
-      p.f ? change(p.k, y, renew(s.$t)) : on && late.add(p);
     } else shows(p, wait ? wait.n : y);
   } else {
     const [s] = p.o;
@@ -802,7 +803,7 @@ function commit(plan, first) {
 // - all that is in it, and in what belongs to it by `form=` - and else the form is drawn anew. The change itself tells:
 // `hits`, the elements in which something is another, while `on`. A form that a client component draws is React's.
 // A file and a password are kept nowhere
-let hits, on, types;
+let hits, on;
 // (the forms that are drawn again, and what they are known by)
 let anew = [];
 const hit = (el) => on && hits.add(el);
@@ -818,16 +819,14 @@ const known = (el) => {
   for (const key in el) if (/^__reactP/.test(key)) return el[key].borgo?.();
   return el;
 };
-// (a password that is shown is no less one)
+// (a password that is shown is no less one. It is told in a microtask of its own, and an answer takes many)
 const secret = new WeakSet();
-const see = (all) => all.forEach((it) => /^password$/i.test(it.oldValue) && secret.add(it.target));
+new MutationObserver((all) => all.forEach((it) => /^password$/i.test(it.oldValue) && secret.add(it.target))).observe(document, { attributeFilter: ["type"], attributeOldValue: true, subtree: true });
 const select = (css) => [...querySelectorAll.call(kit.root, css)].filter((el) => !globalThis.__BORGO_OVERS__ || !a.over || cover?.s.m.some(({ n }) => n?.some((n) => contains.call(n, el))));
 // (`at`: of the page's own line. A part that comes later is of the address the page has by then)
 const moved = (plan, at) => {
   hits = new Set();
-  on = at;
-  if (at) {
-    see(types.takeRecords());
+  if ((on = at)) {
     for (const el of select("input"))
       // (a file outside any form that a component asked for is the component's)
       if ((secret.has(el) || el.type === "password" || (el.type === "file" && (el.form || known(el)))) && el.value) {
@@ -844,7 +843,7 @@ const moved = (plan, at) => {
   for (const el of hits) el && hits.add(up.call(el)).add(el.form);
   // (where it posts to: with no action the address itself, with "?/save" its path)
   const goes = (form, i) => new URL(getAttribute.call(form, "action") || "", location.origin + at[i]).href;
-  anew = select("form[method=post i],[formmethod=post i]").flatMap((el) => [el, el.form]).filter(
+  anew = select("[method=post i],[formmethod=post i]").flatMap((el) => [el, el.form]).filter(
     (form) => all.includes(form) && (hits.has(form) || (at && goes(form, 0) !== goes(form, 1))),
   );
   anew = anew.flatMap((form) => [form, known(form)]);
@@ -958,7 +957,6 @@ export async function navigate(given, source, tab) {
   const mine = { waits: new Map(), open: 0, slots: new Set(), code: new Map(), nodes: 0, csrf: tab.csrf };
   // (of a page over the page: whether it was asked for, and what this is an answer to - `asks`. The router aborts the one that goes)
   if (globalThis.__BORGO_OVERS__) Object.assign(mine, asks);
-  if (!types) (types = new MutationObserver(see)).observe(document, { attributeFilter: ["type"], attributeOldValue: true, subtree: true });
   const over = () => tab.signal?.aborted || (!(globalThis.__BORGO_OVERS__ && mine.over) && mine.drawn && shown !== mine);
   // (every file of the browser's stands beside this one)
   const file = tab.file || ((name) => new URL(name, import.meta.url));
