@@ -180,7 +180,8 @@ export function withTheme(element: ReactNode, theme: Theme | null, axes: Record<
 // actually drew decides whether a page that ships no bundle gets the islands
 // entry: an island inside a component, a component of a component or a
 // layout is found where reading the page's own source could not find it
-export function withIslandWatch(element: ReactNode, onIsland: () => void) {
+// (with the island of another framework, what adapter-server.ts tells it besides)
+export function withIslandWatch(element: ReactNode, onIsland: import("./adapter-server").IslandWatch) {
   if (!runtime) return element;
   return runtime.react.createElement(runtime.island.Provider, { value: onIsland }, element);
 }
@@ -318,6 +319,9 @@ export function islandRegistry() {
 
 // what the generated .borgo/go.ts calls for each //borgo:export function
 export { callExport } from "./go-call";
+
+// the islands of other frameworks, for the generated entries of an app that has any
+export { adapterElement, startAdapterIslands } from "./adapter-islands";
 
 // images.ts's runtime widths and formats, for an <Image> of a picture named
 // at run time: registered by the server at boot and by the generated client
