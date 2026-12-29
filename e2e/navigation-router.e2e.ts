@@ -35,12 +35,16 @@ base.afterAll(async () => {
 class Tab {
   asked: { kind: "document" | "nav" | "props" | "view"; path: string; ahead: boolean }[] = [];
   wrong: string[] = [];
+  why: string[] = [];
   constructor(readonly page: Page) {
     page.on("request", (request: Request) => {
       const url = new URL(request.url());
       if (url.origin !== app.base) return;
       const kind = request.resourceType() === "document" ? "document" : (url.searchParams.get("__borgo") as "nav" | "props" | "view" | null);
       if (!kind) return;
+      // (why a document is loaded instead: told to the front, and asks for nothing)
+      const why = request.headers()["x-borgo-nav"];
+      if (why && why !== "1") return void this.why.push(why);
       const path = url.pathname + url.search.replace(/[?&]__borgo[^&]*/g, "").replace(/^&/, "?");
       this.asked.push({ kind, path, ahead: request.headers()["x-borgo-prefetch"] === "1" });
     });
@@ -89,7 +93,7 @@ test("the first page by data of a tab is one that was come to before it was clic
   // clicked at once, and by the app's code: loaded, and once
   await tab.open("/", true);
   await tab.goes("/two", "two");
-  expect([await tab.same(), tab.documents(), tab.data()]).toEqual([false, ["/two"], []]);
+  expect([await tab.same(), tab.documents(), tab.data(), tab.why]).toEqual([false, ["/two"], [], ["first"]]);
   await tab.open("/", true);
   await over("/two");
   await page.waitForTimeout(80);
@@ -429,7 +433,7 @@ test("NO LOOP: an answer that breaks off after its page is drawn: the page is lo
     await expect(tab.page.locator("#part")).toHaveText("part");
     await tab.at("/broken");
     await tab.page.waitForTimeout(150);
-    expect([tab.documents(), tab.data()]).toEqual([["/broken"], ["/broken"]]);
+    expect([tab.documents(), tab.data(), tab.why.splice(0)]).toEqual([["/broken"], ["/broken"], ["truncated"]]);
   }
 });
 test("a tab that is offline asks the browser once, and is no page of a loop when it is back", async ({ tab }) => {
@@ -946,6 +950,38 @@ test("a mutation and a navigation: the page that was asked for before the answer
   await tab.goes("/tasks2", "tasks2");
   expect(await tasks.shown()).toBe("one false,two false");
   await expect(page.locator("#stored")).toHaveText(ONE);
+});
+
+test("a slot that waits shows its Loading, and where it waits again what it showed, while the page beside it is there at once", async ({ tab }) => {
+  const { page } = tab;
+  const now = () => page.evaluate(() => [document.querySelector("main")!.dataset.page, document.getElementById("loading")?.textContent, document.getElementById("drawn")?.textContent.replace(/\d+/, ""), (document.getElementById("in-side") as HTMLInputElement | null)?.value]);
+  const drawn = () => page.locator("#drawn").textContent();
+  await tab.open("/");
+  await tab.goes("/seg/a", "seg-a");
+  expect(await now()).toEqual(["seg-a", "loading", undefined, undefined]);
+  await expect(page.locator("#drawn")).toBeVisible();
+  expect(await now()).toEqual(["seg-a", undefined, "drawn ", ""]);
+  await page.locator("#in-side").fill("typed");
+  await tab.press("side");
+  const first = await drawn();
+  await tab.goes("/seg/b", "seg-b");
+  expect([await now(), await drawn()]).toEqual([["seg-b", undefined, "drawn ", "typed"], first]);
+  await expect(page.locator("#drawn")).not.toHaveText(first!);
+  expect(await now()).toEqual(["seg-b", undefined, "drawn ", "typed"]);
+  await tab.count("side", 1);
+  expect([tab.documents(), await tab.same()]).toEqual([[], true]);
+});
+
+test("a document loaded instead is counted by the front, with why", async ({ tab }) => {
+  await tab.open("/");
+  for (const [to, why] of [["/entry", "entry"], ["/throws", "error"]] as const) {
+    await tab.click(to);
+    await expect.poll(tab.documents).toEqual([to]);
+    expect(tab.why.splice(0)).toEqual([why]);
+    await tab.open("/");
+  }
+  // (nobody without the token of the metrics is told)
+  expect((await tab.page.request.get(app.base + "/two?__borgo=nav", { headers: { "X-Borgo-Nav": "first" } })).status()).toBe(204);
 });
 
 // what each transition was told, and which page was on screen before and after its picture; `hold`: the callback waits for it

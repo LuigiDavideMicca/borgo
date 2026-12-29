@@ -37,7 +37,7 @@ const title = window.__BORGO_TITLE__ ?? "";
 let own: Entry["nav"] | undefined;
 // the answer the page on screen is drawn from, while it may still say more; and that it broke off
 let live: Asked | undefined;
-let broken = false;
+let broken = "";
 // the browser is loading a document
 let left = false;
 
@@ -50,13 +50,17 @@ export const csrf = () => {
   return "";
 };
 
-const away = (href: string, push: Push) => {
+// (why: for whoever runs the app - navigation.go, countDocument. Nobody waits for it)
+const away = (href: string, push: Push, why: string) => {
   left = true;
+  because(why);
   browserGoes(href, push);
 };
+const because = (why: string) => void fetch(location.pathname + "?__borgo=nav", { headers: { "X-Borgo-Nav": why }, keepalive: true }).catch(() => {});
 // (to this very address the browser goes by loading it again)
-const reload = () => {
+const reload = (why: string) => {
   left = true;
+  because(why);
   location.reload();
 };
 
@@ -110,14 +114,14 @@ type Say = (load: boolean) => void;
 async function visit(to: URL, push: Push, keep = false, hops = 0, arriving?: string, back = false, say?: Say, idle?: boolean): Promise<void> {
   const seq = newest();
   const current = () => seq === tab.seq;
-  const browser = () => {
-    if (!say && current()) away(to.href, push);
+  const browser = (why: string) => {
+    if (!say && current()) away(to.href, push, why);
   };
   const hydrated = (by: Pages) => {
     asking(to.pathname + to.search, by.stop!);
     return by.visit(to, push, keep, hops + 1, arriving, back) as Promise<void>;
   };
-  if (hops > 9 || !isPage(to)) return browser();
+  if (hops > 9 || !isPage(to)) return browser("address");
   // (from a hydrated page it is one that is not theirs)
   if (kinds.on !== kinds.h && kinds.h?.has!(to.pathname)) return hydrated(kinds.h);
   const ahead = takeAhead(nameOf(to));
@@ -126,7 +130,7 @@ async function visit(to: URL, push: Push, keep = false, hops = 0, arriving?: str
   // through history leads back to; any other is loaded, and what does all this is fetched when that document is at rest
   if (!kinds.d && push && !keep && !(performance.now() - ahead?.time! > HEAD_START)) {
     ahead?.abort();
-    return browser();
+    return browser("first");
   }
   const asked = (ahead as Asked | undefined) ?? ask(to);
   const readAt = ahead?.time ?? performance.now();
@@ -137,7 +141,7 @@ async function visit(to: URL, push: Push, keep = false, hops = 0, arriving?: str
     [res] = await Promise.all([asked.promise, ready()]);
   } catch {
     // (the page is read again, and the server is not there: it stays as it is)
-    return keep ? console.warn("borgo: the page could not be read again, and stays as it was") : browser();
+    return keep ? console.warn("borgo: the page could not be read again, and stays as it was") : browser("network");
   } finally {
     clearTimeout(late);
   }
@@ -145,11 +149,11 @@ async function visit(to: URL, push: Push, keep = false, hops = 0, arriving?: str
   if (res.redirected) {
     // (the front's own word on how the address is written: a slash more or less, and nothing else)
     const { pathname } = new URL(res.url);
-    if (pathname.replace(/\/$/, "") !== to.pathname.replace(/\/$/, "")) return browser();
+    if (pathname.replace(/\/$/, "") !== to.pathname.replace(/\/$/, "")) return browser("answer");
     to = new URL(to.href);
     to.pathname = pathname;
   }
-  if (!res.body || (say && !res.ok) || !res.headers.get("content-type")?.startsWith("application/x-borgo-nav")) return browser();
+  if (!res.body || (say && !res.ok) || !res.headers.get("content-type")?.startsWith("application/x-borgo-nav")) return browser("answer");
 
   // the page has taken its place in history
   let taken = false;
@@ -169,17 +173,17 @@ async function visit(to: URL, push: Push, keep = false, hops = 0, arriving?: str
       else if (taken) {
         // a part of the page on screen will not come: the document has it. Not while the visitor is on the way to
         // another page; if they stay after all, then
-        broken = true;
+        broken = reason;
         done();
         await tab.going;
-        if (broken && live === asked && !left) reload();
+        if (broken && live === asked && !left) reload(broken);
       } else if (current() && reason === "hydrate" && client) {
         // the page is hydrated: what does that is asked for the first time a tab comes to one
         try {
           if (!kinds.h) await import(file(client));
         } catch {}
-        if (current()) kinds.h?.has!(to.pathname) ? await hydrated(kinds.h) : browser();
-      } else browser();
+        if (current()) kinds.h?.has!(to.pathname) ? await hydrated(kinds.h) : browser(reason);
+      } else browser(reason);
       done();
     };
     void navigate(own![2](), res.body!, {
@@ -196,11 +200,11 @@ async function visit(to: URL, push: Push, keep = false, hops = 0, arriving?: str
       go(address: string) {
         const dest = redirectUrl(address);
         if (current() && !say) {
-          if (!dest) browser();
+          if (!dest) browser("url");
           else {
             // a redirect that names no fragment keeps the one asked for
             dest.hash ||= to.hash;
-            if (dest.origin !== location.origin) away(dest.href, push);
+            if (dest.origin !== location.origin) away(dest.href, push, "elsewhere");
             else {
               // (a step through history has its address already: it is put right)
               if (!push && arriving && !taken) readdress(dest.pathname + dest.search + dest.hash, arriving);
@@ -241,7 +245,7 @@ async function visit(to: URL, push: Push, keep = false, hops = 0, arriving?: str
         kinds.f = { key: address, url: address, readAt, stale: 0 };
         live?.abort();
         live = asked;
-        broken = false;
+        broken = "";
         document.body.style.overflowAnchor = "";
         // what the document says to every page stands in the page, and stays when it goes
         for (const el of document.querySelectorAll('script[type="application/json"][id^="borgo-"]')) document.head.appendChild(el);
@@ -354,7 +358,7 @@ export function start(of?: Entry["nav"]): Pages {
   addEventListener("pagehide", () => void (newest(), drop()));
   const stays = () => {
     left = false;
-    if (broken) reload();
+    if (broken) reload(broken);
   };
   addEventListener("pageshow", (event: PageTransitionEvent) => event.persisted && stays());
   // Firefox breaks off what is open as soon as the visitor starts to leave: the page is not loaded again over where they

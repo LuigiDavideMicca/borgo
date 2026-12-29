@@ -9,7 +9,7 @@ const loader = 'import type { LoaderContext } from "borgo-framework";\n';
 export const ROUTER_PATHS = [
   "/", "/two", "/two?q=1", "/two?q=2", "/plain", "/hyd", "/hyd2", "/late", "/broken", "/tall", "/tall#deep", "/tall#later", "/isle", "/entry", "/note.txt", "/sent", "/sent/hyd",
   "/cycle/a", "/cycle/hyd", "/out", "/csp", "/slow", "/slow2", "/slowhyd", "/x/any", "/x/server", "/who", "/en/hello", "/it/hello", "/en/ciao", "/it/ciao", "/throws", "/none/such", "/form",
-  "/in/a", "/in/b", "/in/hyd", "/in/list", "/in/list?keys=cxab", "/in/list?keys=ba", "/tasks", "/tasks2", "/untagged", "/tasksslow", "/vt/a", "/vt/b", "/vt/hyd", "/vt/off",
+  "/in/a", "/in/b", "/in/hyd", "/in/list", "/in/list?keys=cxab", "/in/list?keys=ba", "/tasks", "/tasks2", "/untagged", "/tasksslow", "/vt/a", "/vt/b", "/vt/hyd", "/vt/off", "/seg/a", "/seg/b",
 ];
 
 export function navigationRouterFiles(): Record<string, string> {
@@ -160,6 +160,11 @@ export function Tasks({ tasks }: { tasks: Record<string, boolean> }) {
 }
 `,
     "pages/tasks.tsx": tasks("tasks"),
+    // a slot whose part waits, with its own Loading, beside two pages
+    "pages/seg/_layout.tsx": "export default function Layout({ children, side }: any) {\n  return <section>{children}<aside id=\"seg\">{side}</aside></section>;\n}\n",
+    "pages/seg/(@side)/default.tsx": live.replace("../", "../../../") + after + 'let n = 0;\nasync function Part() {\n  await after(500);\n  return <p><b id="drawn">{`drawn ${++n}`}</b><input id="in-side" /><Counter name="side" /></p>;\n}\nexport const Loading = () => <i id="loading">loading</i>;\nexport default function Side() {\n  return <Part />;\n}\n',
+    "pages/seg/a.tsx": page("seg-a") + data,
+    "pages/seg/b.tsx": page("seg-b") + data,
     // pages that ask for view transitions, one hydrated and one that says no
     "pages/vt/_layout.tsx": "export const viewTransition = true;\nexport default function Layout({ children }: any) {\n  return <section>{children}</section>;\n}\n",
     "pages/vt/a.tsx": live.replace("../", "../../") + page("vt-a", '<Counter name="vt-a" /><div style={{ height: 2500 }} />') + data,

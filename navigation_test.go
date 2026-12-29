@@ -8,6 +8,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -232,6 +235,67 @@ func TestWhoMayNotAskForAnAnswerIsRefusedBeforeAnythingAnswers(t *testing.T) {
 	}
 	if w := navGet(front, "GET", "app.example", navTarget("/news"), navigationHeader, "1", "Sec-Fetch-Site", "same-origin"); !isAnswer(w) {
 		t.Errorf("the page's own: %d %q", w.Code, w.Body.String())
+	}
+}
+
+// why a tab loads a document is counted, by a word of the list and no other,
+// and only of a page of this site. The list holds every word the tab has
+func TestADocumentLoadedInsteadIsCountedByItsReason(t *testing.T) {
+	front, renders := navFront(t, true, frontOptions{})
+	was := navigationDocuments.seen
+	navigationDocuments.seen = nil
+	defer func() { navigationDocuments.seen = was }()
+	tell := func(why string, header ...string) int {
+		w := navGet(front, "GET", "app.example", "/plain?__borgo=nav", append([]string{navigationHeader, why}, header...)...)
+		if w.Code == 204 && (w.Body.Len() > 0 || w.Header().Get("Cache-Control") != "no-store" || w.Header().Get(navigationWho) != "") {
+			t.Errorf("%s: %v %q", why, w.Header(), w.Body.String())
+		}
+		return w.Code
+	}
+	for _, c := range []struct {
+		why, site string
+		status    int
+	}{{"first", "same-origin", 204}, {"first", "", 204}, {"build", "same-origin", 204}, {"build", "cross-site", 400}, {"build", "same-site", 400}, {"a word", "same-origin", 400}, {"First", "same-origin", 400}} {
+		if got := tell(c.why, "Sec-Fetch-Site", c.site); got != c.status {
+			t.Errorf("%s from %q: %d", c.why, c.site, got)
+		}
+	}
+	var b strings.Builder
+	navigationDocuments.write(&b)
+	if got := b.String(); !strings.HasSuffix(got, "counter\nborgo_navigation_documents_total{reason=\"build\"} 1\nborgo_navigation_documents_total{reason=\"first\"} 2\n") {
+		t.Error(got)
+	}
+	if renders.Load() != 0 {
+		t.Errorf("%d renders", renders.Load())
+	}
+	b.Reset()
+	navigationOn.Store(false)
+	if navigationDocuments.write(&b); b.Len() > 0 {
+		t.Error(b.String())
+	}
+	// (of a reading that takes nothing from the visitor, which loads nothing)
+	quiet := []string{"anew"}
+	for file, words := range map[string]string{
+		"navigation-client.js": `refuse\("([a-z0-9]+)"\)`,
+		"navigation-router.ts": `(?:browser\(|, push, )"([a-z]+)"\)`,
+		"navigation-server.ts": `[ .]load\(req, "([a-z]+)"`,
+		"navigation-writer.ts": `(?m)^export type LoadReason = (.*)$`,
+	} {
+		source, err := os.ReadFile("packages/borgo/src/" + file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		found := regexp.MustCompile(words).FindAllStringSubmatch(string(source), -1)
+		if len(found) == 0 {
+			t.Errorf("%s: no word", file)
+		}
+		for _, m := range found {
+			for _, word := range regexp.MustCompile(`[a-z0-9]+`).FindAllString(m[1], -1) {
+				if !slices.Contains(documentReasons, word) && !slices.Contains(quiet, word) {
+					t.Errorf("%s has %q, and the list has not", file, word)
+				}
+			}
+		}
 	}
 }
 

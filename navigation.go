@@ -7,11 +7,14 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 
 	"github.com/LuigiDavideMicca/borgo/v2/internal/tenant"
@@ -80,6 +83,43 @@ func navigationQueryIs(raw string) bool {
 	return navigationOn.Load() && queryName(raw, "__borgo") == navigationDoor
 }
 
+// documentReasons is every word a tab has for loading a document where it had
+// asked for data, or would have (section 6 of the format): of the router, of
+// the server's load line, of the reader's refusals. Any other word
+// is refused: a header is anybody's to write, and a label is kept as long as
+// the process.
+var documentReasons = strings.Fields("first address network answer elsewhere " +
+	"build hydrate entry element raw limit error " +
+	"utf8 json frame order version token truncated count node template holes value key name attribute url html number slot component csp csrf props moved")
+
+type documentCounter struct {
+	mu   sync.Mutex
+	seen map[string]int64
+}
+
+var navigationDocuments documentCounter
+
+func (c *documentCounter) count(why string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.seen == nil {
+		c.seen = map[string]int64{}
+	}
+	c.seen[why]++
+}
+
+func (c *documentCounter) write(b *strings.Builder) {
+	if !navigationOn.Load() {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	b.WriteString("# HELP borgo_navigation_documents_total navigations of a tab that loaded a document where data could have done, by why\n# TYPE borgo_navigation_documents_total counter\n")
+	for _, why := range slices.Sorted(maps.Keys(c.seen)) {
+		fmt.Fprintf(b, "borgo_navigation_documents_total{reason=%q} %d\n", why, c.seen[why])
+	}
+}
+
 // refuseNavigation answers who may not ask: before a cache is read or a page
 // drawn. A browser that opens the address, a link to it, an image, a script
 // and a cache that fetches it send no header; a page of another site that
@@ -88,10 +128,22 @@ func navigationQueryIs(raw string) bool {
 func refuseNavigation(w http.ResponseWriter, r *http.Request) bool {
 	h := w.Header()
 	status, said := 0, ""
+	// a tab that loads a document instead says why, and is told nothing
+	site := r.Header.Get("Sec-Fetch-Site")
+	if why := r.Header.Get(navigationHeader); slices.Contains(documentReasons, why) && (site == "" || site == "same-origin") && r.Method == http.MethodGet {
+		navigationDocuments.count(why)
+		if l := labelOf(r); l != nil {
+			l.kind = kindOther
+		}
+		answersAlone(h)
+		h.Set("Cache-Control", "no-store")
+		w.WriteHeader(http.StatusNoContent)
+		return true
+	}
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		status, said = http.StatusMethodNotAllowed, "a navigation is asked for with GET\n"
 		h.Set("Allow", "GET, HEAD")
-	} else if site := r.Header.Get("Sec-Fetch-Site"); r.Header.Get(navigationHeader) != "1" || (site != "" && site != "same-origin") {
+	} else if r.Header.Get(navigationHeader) != "1" || (site != "" && site != "same-origin") {
 		status, said = http.StatusBadRequest, "this address is asked for by borgo's own navigation, and is no page\n"
 	}
 	if status == 0 {

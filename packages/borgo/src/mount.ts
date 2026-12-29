@@ -900,7 +900,7 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
     // at once instead of fetching that document twice to discover it
     if (globalThis.__BORGO_NAVIGATION__ === true && !matched && !isApi(to.pathname)) {
       asking(to.pathname + to.search, () => kinds!.n?.stop!());
-      kinds!.v = viewTransitionOf(currentModule!, currentRoute!.layouts);
+      if (currentRoute) kinds!.v = viewTransitionOf(currentModule!, currentRoute.layouts);
       const others = await byData!();
       if (seq !== tab.seq) return;
       if (others) return void (await others.visit(to, push, keepScroll, hops + 1, arriving, back));
