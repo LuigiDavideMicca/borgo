@@ -12,7 +12,7 @@ import { asking as reading, clear, navigate, uncover } from "./navigation-client
 import type { Overs } from "./navigation-over";
 import { safeDecode } from "./router";
 import {
-  arrive, askAhead, asking, attachTab, browserGoes, dropAhead, enterTab, fragmentTarget, go, headOf, held as mine, isApi, landed, langOf, leaveTab,
+  arrive, askAhead, asking, attachTab, browserGoes, dropAhead, enterTab, go, headOf, held as mine, isApi, landed, langOf, leaveTab,
   newest, noteView, openTab, plain, readdress, redirectUrl, replayScroll, restoreScroll, savedScroll, scrollToPage, stopWith, takeAhead, takeEntry,
   writeHead, type Kinds, type Pages, type Push, type Stand,
 } from "./tab";
@@ -448,7 +448,7 @@ async function visit(to: URL, push: Push, keep = false, hops = 0, arriving?: str
           return done();
         }
         saved = push || keep ? null : savedScroll(tab.key);
-        laid = inSteps(drawn.takeRecords(), () => keep || scrollToPage(push, to.hash, tab.key), [document.activeElement, headOf(place), fragmentTarget(to.hash)]).catch(reportError);
+        laid = inSteps(drawn.takeRecords(), () => keep || scrollToPage(push, to.hash, tab.key), [document.activeElement, headOf(place)]).catch(reportError);
         drawn.disconnect();
         stood = stand();
         // (a part that comes above what is on screen would move the page, and pass for the visitor's doing)

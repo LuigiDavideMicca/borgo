@@ -915,12 +915,28 @@ test("a long page is on screen before what is below the screen is laid out, and 
 });
 // what a page holds may answer to the names its tab reads: a form's fields are its properties, and an id is the window's
 const waiting = (tab: Tab) => tab.page.evaluate(() => [...document.querySelectorAll("[data-page] *")].filter((el) => /content-visibility: hidden/.test(Element.prototype.getAttribute.call(el, "style") ?? "")).length);
+// what the first frame of the page that comes next looks like: how much of it waits to be laid out, and where `id` is
+const firstFrame = (tab: Tab, name: string, id = "") =>
+  tab.page.evaluate(([name, id]) => {
+    new MutationObserver((_, o) => {
+      if (!document.querySelector(`main[data-page=${name}]`)) return;
+      o.disconnect();
+      requestAnimationFrame(() => ((self as any).frame = [document.querySelectorAll('main [style*="content-visibility: hidden"]').length, Math.round(document.getElementById(id)?.getBoundingClientRect().top ?? -1)]));
+    }).observe(document, { childList: true, subtree: true });
+  }, [name, id] as const);
+const frame = async (tab: Tab): Promise<[number, number]> => {
+  await expect.poll(() => tab.page.evaluate(() => !!(self as any).frame)).toBe(true);
+  return tab.page.evaluate(() => (self as any).frame);
+};
 for (const [to, name] of [["/clash", "clash"], ["/clash/raw", "clash-raw"]] as const)
   test(`a form whose fields have the names of what is read of it is laid out as any other, and nothing stays hidden: ${to}`, async ({ tab }) => {
     await tab.open("/stay/a");
     await tab.page.evaluate(() => scrollTo({ top: 1500, behavior: "instant" }));
+    await firstFrame(tab, name);
     await tab.goes(to, name);
     expect([await tab.scroll(), await tab.focus()]).toEqual([0, "H1"]);
+    // (as any other: in steps too, and not given up for all at once)
+    expect((await frame(tab))[0]).toBeGreaterThan(0);
     await expect.poll(() => waiting(tab)).toBe(0);
     // (and the page is told to its entry, as every page is)
     await expect.poll(() => tab.page.evaluate(() => (self as any).told.at(-1))).toBe(`stay ${to} ${name}`);
@@ -928,6 +944,25 @@ for (const [to, name] of [["/clash", "clash"], ["/clash/raw", "clash-raw"]] as c
     await tab.goes("/two", "two");
     expect([await tab.same(), tab.documents()]).toEqual([true, []]);
   });
+
+test("what fails while a page is laid out in steps leaves nothing hidden, and the page goes on", async ({ tab }) => {
+  await tab.open("/two");
+  await tab.page.evaluate(() => {
+    Element.prototype.getClientRects = () => {
+      throw new Error("no boxes today");
+    };
+  });
+  await firstFrame(tab, "long");
+  await tab.goes("/long", "long");
+  await frame(tab);
+  await expect.poll(() => waiting(tab)).toBe(0);
+  await tab.press("long");
+  await tab.count("long", 1);
+  await tab.goes("/two", "two");
+  expect([await tab.same(), tab.documents()]).toEqual([true, []]);
+  // (and it is said)
+  expect(tab.wrong.splice(0).join()).toContain("no boxes today");
+});
 
 test("what a page says itself of what is not laid out yet stays as it says it", async ({ tab }) => {
   const styles = (): Promise<string[]> => tab.page.evaluate(() => [...document.querySelectorAll("[data-own], [data-size]")].map((el) => el.getAttribute("style")!.replace(/\s/g, "").replace(/;$/, "")));
@@ -945,7 +980,10 @@ test("the keyboard goes to a heading that is below the screen, and a link to a p
   await tab.open("/two");
   await tab.goes("/clash/low", "clash-low");
   expect([await tab.focus(), await tab.scroll()]).toEqual(["H1", 0]);
+  await firstFrame(tab, "clash-seen", "far");
   await tab.goes("/clash/seen#far", "clash-seen");
+  // (with a place to go to nothing waits: what is above it has the height it is going to have)
+  expect(await frame(tab)).toEqual([0, 0]);
   await expect.poll(() => waiting(tab)).toBe(0);
   await expect.poll(() => tab.page.evaluate(() => Math.abs(document.getElementById("far")!.getBoundingClientRect().top) < 5)).toBe(true);
   expect([await tab.same(), tab.documents()]).toEqual([true, []]);
@@ -979,7 +1017,10 @@ test("the ids of a page are not taken for what the tab holds under those names",
     await expect.poll(() => tab.page.evaluate(() => (self as any).told.at(-1))).toBe("stay /clash/ids clash-ids");
     // (also where the page that comes has messages of its own, and islands)
     for (const [to, name] of [["/clash/ids", "clash-ids"], ["/isle", "isle"], ["/clash/ids", "clash-ids"], ["/two", "two"]] as const) {
+      const asks = tab.page.waitForRequest((it) => it.url().includes("__borgo=nav&"));
       await tab.goes(to, name);
+      // (it knows the messages the document came with, and does not ask for them again)
+      expect((await asks).url()).toContain("__borgo_i18n=");
       if (name === "clash-ids") expect(await tab.page.evaluate(() => [...document.querySelectorAll("main h2")].map((el) => el.textContent === el.id))).toEqual(Array(9).fill(true));
     }
     await expect(tab.page).toHaveTitle("Two");
