@@ -420,6 +420,22 @@ function replaceRoots(
   return Buffer.concat(pieces);
 }
 
+// A promise rejected with nobody waiting - void mail.send(...) in a handler, a
+// loader or an action - ends a bun process, and borgo start with it: one
+// request's mail took the site down. Once the app serves, it is one more error
+// of the server's: said, reported, and gone on from. Before that it is a boot
+// that failed, and ends it as it did; so does an uncaught exception, always.
+export function outliveRejections(): void {
+  process.on("unhandledRejection", (error) => {
+    try {
+      console.error("a promise was rejected with nobody waiting for it:", error);
+    } catch {
+      console.error("a promise was rejected with nobody waiting for it");
+    }
+    reportServerError(error);
+  });
+}
+
 // `switches` is resolved by the caller when one can do it earlier (serve-entry,
 // above the try whose catch would otherwise serve a refused value from a bound
 // port); the default still runs before anything here binds (resolveSwitches in util.ts)
@@ -884,7 +900,7 @@ export async function serve({
   let withRoutes = (page: (req: Request) => Promise<Response>) => page;
   if (render && existsSync(tsRoutes)) {
     const { ROUTE_PATH, routeServer } = await import("./route-serve");
-    const { routes: declared } = (await import(pathToFileURL(tsRoutes).href)) as { routes: [string, unknown][] };
+    const { routes: declared } = (await import(pathToFileURL(tsRoutes).href)) as { routes: [string, unknown, import("./rules").Rules?][] };
     const serve = routeServer(declared, { dev, ...(tenanted ? { tenantOf: (req: Request) => tenantOf(req).tenant as import("./tenants").Tenant } : {}) });
     withRoutes = (page) => (req) => {
       const url = new URL(req.url);
