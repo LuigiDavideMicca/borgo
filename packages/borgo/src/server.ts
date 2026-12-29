@@ -57,6 +57,7 @@ import { fontHeadHtml, withFontHead } from "./fonts-build";
 import { setAssetOrigin } from "./asset-origin";
 import { registerImageImports } from "./images-build";
 import { installContent } from "./content-runtime";
+import { proofAnswer } from "./reload-proof";
 import { detectedAddress, detectLanguage, i18nRuntime, pageLanguage, pagePayload, serverTranslator } from "./i18n-server";
 import { placeFact } from "./tenants";
 import { refuseWithTenants, TENANT_HEADER, TENANT_TEMPLATE_ORIGIN, TENANTS_FILE, tenantMemory, tenantName, tenantStyle } from "./tenants-server";
@@ -465,6 +466,7 @@ export async function serve({
   switches = resolveSwitches(process.env, dev),
   boot,
   quiet = false,
+  builds = true,
 }: {
   dev?: boolean;
   switches?: Switches;
@@ -473,7 +475,9 @@ export async function serve({
   boot?: number;
   // no route table and no addresses
   quiet?: boolean;
-} = {}) {
+  // false: a build that cannot be served is refused, and not made again here
+  builds?: boolean;
+} = {}): Promise<import("bun").Server<unknown>> {
   // this process renders behind the go front, which answers the public port
   // and /api: started alone it bound every interface, announced an api
   // "proxied at /api" that nothing proxies any more, and answered /api with
@@ -499,6 +503,7 @@ export async function serve({
   // than served as a document naming a file that is not there
   let assetNames = readAssetNames();
   if (needsBuild(dev, assetNames)) {
+    if (!builds) throw new Error(`the build here is not whole: ${buildReasons(assetNames).join("; ")}`);
     // dev rebuilds on every boot, where a line per boot is noise
     const announce = !dev;
     if (announce) {
@@ -520,6 +525,9 @@ export async function serve({
     }
   }
 
+  // stated on every answer, and on every call to the api
+  const bootStamp = boot ?? Date.now();
+  globalThis.__BORGO_BOOT__ = String(bootStamp);
   // stated in the route table, and on the calls of the loaders (api.ts)
   const bridge = (globalThis.__BORGO_BRIDGE__ = builtBridge());
 
@@ -533,7 +541,7 @@ export async function serve({
 
   registerImageImports(readBuildImages);
   // content.ts's entries, read from what the build wrote when a loader first asks
-  installContent();
+  installContent(process.cwd(), !dev);
   const manifest = pathToFileURL(join(process.cwd(), ".borgo/routes.gen.tsx")).href;
   const { routes, notFound, serverError, pageMiddleware, i18n, redirects, hosts, trailingSlash, sitemap: appSitemap, robots, feeds: appFeeds, llms: appLlms, theme: themeSettings, pwaHead, imagesRuntime, sites, packages: packagesList, packagesChecked, packageFiles, layoutFiles } = (await import(manifest)) as {
     routes: Route[];
@@ -873,7 +881,7 @@ export async function serve({
     : process.env.API_URL || `http://${render ? "127.0.0.1" : "localhost"}:${process.env.API_PORT || 3501}`;
   const apiUrl = `${api}/api`;
   // what every call to the api carries besides the browser's cookies
-  const apiDefaults: Record<string, string> = render ? apiHopHeaders(switches.internalKey) : {};
+  const apiDefaults: Record<string, string> = render ? apiHopHeaders(switches.internalKey, bootStamp) : {};
 
   // dev restarts the api on every .go edit, so a refused connection is routine
   // there; in production it means the api is down, and holding every request
@@ -1542,7 +1550,6 @@ export async function serve({
     console.log(`  ${method} ${path.padEnd(24)} ${statusColor(status)(String(status))} ${c.dim(fmtMs(ms))}`);
   }
 
-  const bootStamp = boot ?? Date.now();
   // the dev channel is the go front's (dev_channel.go): a fresh boot after a
   // code change tells it the changed files and the new page -> chunk map,
   // and it greets every browser with them, the ones reconnecting included
@@ -1568,7 +1575,7 @@ export async function serve({
   if (link && !quiet) {
     console.log(`  the render service listens on ${link.render} (BORGO_LINK_DIR); the key of the link has the fingerprint ${keyFingerprint(switches.internalKey)} - the front prints the same one`);
   }
-  await bindRetry(() => bound(() => Bun.serve({
+  const server = await bindRetry(() => bound(() => Bun.serve({
     ...(link ? { unix: link.render } : { port, ...(hostname ? { hostname } : {}) }),
     // bun's ceiling is out of the way and borgo counts instead: every body
     // read in this process goes through a counter (`runAction`), and
@@ -1603,7 +1610,7 @@ export async function serve({
       // this boot's key did not come through the front, and a loopback
       // listener is reachable by every process on the box
       if (render && internalKeyRejects(req, switches.internalKey)) {
-        return new Response("forbidden", { status: 403 });
+        return proofAnswer(req, url.pathname, switches.internalKey, bootStamp) ?? new Response("forbidden", { status: 403 });
       }
       // read, and nobody's to see: a loader that hands the headers of its
       // request on would hand on the key of both halves
@@ -1777,14 +1784,14 @@ export async function serve({
     }).catch((error) => console.error(`  the go front was not told about this build: ${error instanceof Error ? error.message : error}`));
   }
 
-  if (quiet) return;
+  if (quiet) return server;
   const ready = performance.now() - started;
   // under borgo dev the session says both lines itself, with the go build
   // and the restarts this process cannot see
   const timedBySession = dev && render && process.env[DEV_TIMED_ENV] === "1";
   if (reloading) {
     if (!timedBySession) console.log(`  ${c.sage(g.ok)} rebuilt in ${fmtMs(ready)}`);
-    return;
+    return server;
   }
 
   // (packages) a page a package mounts is named by its package and its own file
@@ -1805,8 +1812,9 @@ export async function serve({
     // the public address is the go front's to print; this one is the cable
     for (const line of renderBanner(link, port, api)) console.log(`  ${c.terracotta(g.arrow)} ${line.what}  ${c.blue(line.where)} ${c.dim(line.note)}`);
     console.log("");
-    return;
+    return server;
   }
   console.log(`  ${c.terracotta(g.arrow)} app  ${c.blue(`http://localhost:${port}`)}`);
   console.log(`  ${c.terracotta(g.arrow)} api  ${c.blue(api)} ${c.dim("go, proxied at /api")}\n`);
+  return server;
 }

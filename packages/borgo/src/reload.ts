@@ -1,0 +1,203 @@
+// borgo reload, on the server's side: borgo start is told that there is a new
+// build, starts render processes on it beside the ones that serve, and hands
+// them to the front (reload.go), which moves every request to them at once.
+// Whatever can go wrong is asked before that, and until then nothing of what
+// is serving has been touched. docs/deploy.md has it for an operator,
+// docs/design/reload-without-restart.md the reasons.
+import { existsSync, readFileSync, statSync } from "node:fs";
+import type { Server, Subprocess } from "bun";
+import { builtBridge } from "./bridge";
+import { buildReasons, rebuildBeforeServing } from "./build";
+import { c, fmtMs, g } from "./colors";
+import { openControl } from "./control";
+import { markServed, readBuildId } from "./generations";
+import { goBuildWasRefused } from "./go-build";
+import { freePorts, INTERNAL_KEY_HEADER } from "./util";
+
+// borgo build's, from its first line to its last: the pages are on record
+// before the Go binary is in its place, and in between the two are of two builds
+export const BUILD_RUNNING = ".borgo/build-running";
+
+export interface Serving {
+  boot: number;
+  bin: string;
+  // the front's internal listener, and this boot's key
+  api: string;
+  key: string;
+  processes: number;
+  // the render service in this process, and the processes beside it
+  server: Server<unknown>;
+  renders: Subprocess[];
+  // one more render process, of a boot and a build; its first message, or its
+  // end, is told to `heard`
+  start(port: number, boot: number, build: string, heard: (said: RenderSaid) => void): Subprocess;
+  // from here a process that ends takes the app with it; before, it does not
+  adopt(child: Subprocess): void;
+  // and this one is no longer needed
+  dismiss(child: Subprocess): void;
+  stopping(): boolean;
+  env: Record<string, string | undefined>;
+}
+export type RenderSaid = { ready: string } | { refused: string };
+
+const BOOT_WAIT = 60_000;
+const short = (build: string) => build.slice(0, 8);
+const binaryOf = (bin: string) => String(Bun.hash(readFileSync(bin)));
+
+// BORGO_SHUTDOWN_TIMEOUT, which the front has read and refused already if it
+// is no duration: "10s", "1m30s"; 0 waits for ever there, and a minute here
+export function graceMs(value: string | undefined): number {
+  const units: Record<string, number> = { h: 3_600_000, m: 60_000, s: 1_000, ms: 1 };
+  let ms = 0;
+  for (const [, n, unit] of (value ?? "10s").matchAll(/([\d.]+)(ms|h|m|s)/g)) ms += Number(n) * units[unit!]!;
+  return ms || 60_000;
+}
+
+// everything that can be told from the disk, in the order an operator would
+// want it said; null when a reload may be tried
+export function refusalOnDisk(was: { bin: string; binary: string; bridge: string }): string | null {
+  if (existsSync(BUILD_RUNNING)) return "a borgo build is running, or was stopped before its end: run borgo build to its end first";
+  const other = rebuildBeforeServing();
+  if (other) return `${other}: run borgo build`;
+  const why = buildReasons();
+  if (why.length) return `the build here is not whole (${why.join("; ")}): run borgo build`;
+  if (goBuildWasRefused(was.bin)) return "the last borgo build failed at its Go side: run it again";
+  if (builtBridge() !== was.bridge) return "the new build has another api (its routes, or the shapes that cross them), and that is in the Go binary, which a reload does not replace: restart borgo start";
+  let now = "";
+  try {
+    now = binaryOf(was.bin);
+  } catch {}
+  if (now !== was.binary) return `${was.bin} is not the program that is running: something changed in Go, or in the routes that api/*.ts declares, and a reload changes the pages alone: restart borgo start`;
+  return null;
+}
+
+// a server that cannot be reloaded answers all the same, with the reason
+export const APART =
+  "the front and the render service are two commands here, joined by BORGO_LINK_DIR, and neither can start processes for the other: replace the render service's container (or restart the command) with the new build - the front finds it on the same socket - and the front's too when Go changed";
+export async function refuseReloads(why: string): Promise<void> {
+  try {
+    process.on("exit", await openControl(async (say) => (say(why), false)));
+  } catch {
+    // borgo reload finds nobody, and says that
+  }
+}
+
+export async function holdReload(s: Serving): Promise<void> {
+  // taken now, moments after the front was started from it. A build that was
+  // put here meanwhile is of a later time than this process
+  const born = Date.now() - process.uptime() * 1_000;
+  const was = { bin: s.bin, bridge: builtBridge(), binary: statSync(s.bin).mtimeMs > born ? "" : binaryOf(s.bin) };
+  const front = async (order?: object): Promise<{ status: number; body: { build?: string; draining?: number; error?: string } }> => {
+    const res = await fetch(`${s.api}/__borgo/reload`, {
+      method: order ? "POST" : "GET",
+      headers: { [INTERNAL_KEY_HEADER]: s.key, "Content-Type": "application/json" },
+      ...(order ? { body: JSON.stringify(order) } : {}),
+      redirect: "manual",
+      signal: AbortSignal.timeout(order ? 120_000 : 5_000),
+    });
+    return { status: res.status, body: (await res.json()) as { build?: string } };
+  };
+  // the front read the build at its own boot, and says which
+  let build = (await front()).body.build ?? "";
+  markServed(build);
+  let boot = s.boot;
+  let server: Server<unknown> | null = s.server;
+  let current = s.renders;
+  let busy = false;
+  // the build before, while it still answers: over when it is done, and `cut`
+  // for a next reload that will not wait any longer
+  let leaving: { over: Promise<void>; cut: () => void } | null = null;
+
+  const retire = (renders: Subprocess[], inProcess: Server<unknown> | null) => {
+    let cut = false;
+    const over = (async () => {
+      for (let wait = 100; !cut && !s.stopping(); wait = Math.min(wait * 2, 1_000)) {
+        await Bun.sleep(wait);
+        const left = await front().then(({ body }) => body.draining ?? 0, () => 1);
+        if (!left) break;
+      }
+      // what a page began and did not wait for has a second more
+      if (!cut) await Bun.sleep(1_000);
+      void inProcess?.stop(true);
+      for (const child of renders) child.kill("SIGKILL");
+    })();
+    leaving = { over, cut: () => (cut = true) };
+    void over.then(() => (leaving = null));
+  };
+
+  const reload = async (say: (line: string) => void): Promise<boolean> => {
+    const started = performance.now();
+    const next = readBuildId();
+    const refused = refusalOnDisk(was);
+    if (refused) return say(refused), false;
+    if (next === build) return say(`build ${short(build)} is being served already`), true;
+    if (leaving) {
+      say("the build before is still finishing its last answers: waiting for it");
+      const { over, cut } = leaving;
+      const late = setTimeout(cut, graceMs(s.env.BORGO_SHUTDOWN_TIMEOUT));
+      await over;
+      clearTimeout(late);
+    }
+    boot = Math.max(Date.now(), boot + 1);
+    const children: Subprocess[] = [];
+    const drop = (why: string) => {
+      for (const child of children) child.kill("SIGKILL");
+      say(why);
+      return false;
+    };
+    const ports = await freePorts(s.processes);
+    const { promise: late, resolve: giveUp } = Promise.withResolvers<RenderSaid>();
+    const timer = setTimeout(() => giveUp({ refused: `the new pages were not ready within ${BOOT_WAIT / 1_000} seconds` }), BOOT_WAIT);
+    const said = await Promise.all(
+      ports.map((port) => {
+        const { promise, resolve } = Promise.withResolvers<RenderSaid>();
+        children.push(s.start(port, boot, next, resolve));
+        return Promise.race([promise, late]);
+      }),
+    );
+    clearTimeout(timer);
+    for (const one of said) {
+      if ("refused" in one) return drop(`the new pages do not start: ${one.refused}`);
+      if (one.ready !== next) return drop("another borgo build has run since: reload again");
+    }
+    const again = refusalOnDisk(was);
+    if (again) return drop(again);
+    if (s.stopping()) return drop("the server is stopping");
+    const order = { render: ports.map((port) => `http://127.0.0.1:${port}`), boot: String(boot), build: next };
+    let answer = await front(order).catch(() => null);
+    // no answer is not a no: the front is asked what it serves
+    for (let tries = 0; !answer && tries < 20; tries++) {
+      await Bun.sleep(500);
+      answer = await front().then((now) => (now.body.build === next ? now : null), () => null);
+    }
+    if (answer?.status !== 200) return drop(answer?.body.error?.replace(/^borgo: /, "") ?? "the front did not take the new pages");
+    // it is done: from here the new processes are the app's
+    const [old, inProcess] = [current, server];
+    build = next;
+    current = children;
+    server = null;
+    for (const child of children) s.adopt(child);
+    for (const child of old) s.dismiss(child);
+    markServed(build);
+    retire(old, inProcess);
+    say(`serving build ${short(build)}, in ${fmtMs(performance.now() - started)}`);
+    const waiting = answer.body.draining ?? 0;
+    if (waiting) say(`${waiting} ${waiting === 1 ? "answer" : "answers"} of the build before still on the way, from the processes that began them`);
+    return true;
+  };
+
+  const close = await openControl(async (say) => {
+    if (busy) return say("another reload is under way"), false;
+    busy = true;
+    const told = (line: string) => {
+      console.log(`  ${c.terracotta(g.change)} reload: ${line}`);
+      say(line);
+    };
+    try {
+      return await reload(told);
+    } finally {
+      busy = false;
+    }
+  });
+  process.on("exit", close);
+}

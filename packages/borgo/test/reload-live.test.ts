@@ -1,0 +1,288 @@
+import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { freePorts } from "../src/util";
+
+// borgo reload on a whole app: a build is changed under a server that answers,
+// under load, and every document that comes back is of one build. The app says
+// a word - its build's - in every place a build reaches: the page, its data,
+// its stylesheet, its content, a redirect, a route in TypeScript.
+const repo = resolve(import.meta.dir, "../../..");
+const CLI = join(repo, "packages/borgo/src/cli.ts");
+const able = existsSync(join(repo, "examples/tasks/node_modules/react"));
+const windows = process.platform === "win32";
+setDefaultTimeout(180_000);
+
+const page = (body: string) => `import { WORD } from "../lib/word";\n${body}`;
+const APP: Record<string, string> = {
+  "package.json": `{"name":"reload-live","private":true,"type":"module"}`,
+  "tsconfig.json": JSON.stringify({ compilerOptions: { jsx: "react-jsx", module: "esnext", moduleResolution: "bundler" } }),
+  "index.html": `<!DOCTYPE html><html lang="en"><head><title>live</title><link rel="stylesheet" href="/assets/style.css" /></head><body><div id="root"><!--app--></div><!--props--><script type="module" src="/assets/client.js"></script></body></html>`,
+  "main.go": `package main\n\nimport (\n\t"github.com/LuigiDavideMicca/borgo/v2"\n\n\t_ "reloadlive/api"\n)\n\nfunc main() { borgo.Serve() }\n`,
+  "api/api.go": `package api
+
+import (
+	"fmt"
+	"io"
+	"net/http"
+	"sync/atomic"
+	"time"
+
+	"github.com/LuigiDavideMicca/borgo/v2"
+)
+
+var asked atomic.Int64
+
+//borgo:route GET /api/count
+func count(w http.ResponseWriter, r *http.Request) { borgo.JSON(w, http.StatusOK, asked.Add(1)) }
+
+//borgo:route POST /api/size
+func size(w http.ResponseWriter, r *http.Request) {
+	n, err := io.Copy(io.Discard, r.Body)
+	fmt.Fprint(w, n, err == nil)
+}
+
+//borgo:route POST /api/purge
+func purge(w http.ResponseWriter, r *http.Request) { borgo.RevalidateTag("counted"); fmt.Fprint(w, "ok") }
+
+//borgo:route GET /api/ticks
+func ticks(w http.ResponseWriter, r *http.Request) {
+	stream, err := borgo.SSE(w, r)
+	if err != nil {
+		return
+	}
+	for n := 0; ; n++ {
+		select {
+		case <-stream.Done():
+			return
+		case <-time.After(100 * time.Millisecond):
+			stream.Send("tick", n)
+		}
+	}
+}
+`,
+  "api/live.ts": `import { route } from "borgo-framework/server";
+import { WORD } from "../lib/word";
+export const word = route("GET /api/word", { handler: async () => (await Bun.sleep(20), WORD) });
+export const slow = route("GET /api/slow", { handler: async () => (await Bun.sleep(1_500), WORD) });
+`,
+
+  "pages/index.tsx": page(`export const loader = async ({ api }: import("borgo-framework").LoaderContext) => ({ data: WORD, ts: await api("GET /api/word"), of: process.pid });
+export default ({ data, ts, of }: { data: string; ts: string; of: number }) => <main data-pid={of}><i>page:{WORD}</i> <i>data:{data}</i> <i>ts:{ts}</i></main>;\n`),
+  "pages/kept.tsx": page(`export const revalidate = 3600;\nexport const tags = ["counted"];
+export const loader = async ({ api }: import("borgo-framework").LoaderContext) => ({ data: WORD, n: await api("GET /api/count") });
+export default ({ data, n }: { data: string; n: number }) => <main><i>page:{WORD}</i> <i>data:{data}</i> n{n}</main>;\n`),
+  "pages/slow.tsx": `import { Suspense, use } from "react";\n` + page(`export const hydrate = false;
+const Late = ({ of }: { of: Promise<string> }) => <i>data:{use(of)}</i>;
+export default () => <main><i>page:{WORD}</i> {"x".repeat(4000)} <Suspense fallback="...">{<Late of={Bun.sleep(1_500).then(() => WORD)} />}</Suspense></main>;\n`),
+  "pages/act.tsx": page(`export const hydrate = false;
+export const action = async ({ request }: import("borgo-framework").ActionContext) => (await request.formData(), await Bun.sleep(800), { did: WORD });
+export default ({ actionData }: { actionData?: { did: string } }) => <main><i>page:{WORD}</i> <i>did:{actionData?.did}</i></main>;\n`),
+};
+const of = (word: string): Record<string, string> => ({
+  "lib/word.ts": `export const WORD = "${word}";\n`,
+  "style.scss": `main { --word: "${word}"; }\n`,
+  "redirects.ts": `import { defineRedirects } from "borgo-framework";\nexport const redirects = defineRedirects([{ from: "/away", to: "/act?${word}", status: 302 }]);\n`,
+});
+
+type App = { child: import("bun").Subprocess; said: string; base: string; api: string };
+describe.skipIf(!able)("borgo reload", () => {
+  let dir = "";
+  const running: import("bun").Subprocess[] = [];
+  const env = (more: Record<string, string> = {}) => {
+    const all: Record<string, string | undefined> = { ...process.env, NODE_ENV: "production", BORGO_HOST: "127.0.0.1", SESSION_SECRET: "reload-secret-0123456789abcdef0123", NO_COLOR: "1", BORGO_METRICS: "1" };
+    for (const name of ["PORT", "API_PORT", "BORGO_RENDER_PORT", "BORGO_RENDER_PROCESSES", "BORGO_RENDER", "BORGO_INTERNAL_KEY", "BORGO_LINK_DIR"]) delete all[name];
+    return { ...all, ...more };
+  };
+  // awaited, never spawnSync: the load goes on while a build or a reload runs
+  const run = async (args: string[], fails = false) => {
+    const child = Bun.spawn(args, { cwd: dir, env: env(), stdin: "ignore", stdout: "pipe", stderr: "pipe", windowsHide: true, timeout: 200_000 });
+    const [out, err, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
+    if ((code !== 0) !== fails) throw new Error(`${args.join(" ")} exited ${code}:\n${out}\n${err}`);
+    return out + err;
+  };
+  const write = (files: Record<string, string>) => {
+    for (const [path, body] of Object.entries(files)) {
+      mkdirSync(join(dir, path, ".."), { recursive: true });
+      writeFileSync(join(dir, path), body);
+    }
+  };
+  const build = (word: string) => (write(of(word)), run([process.execPath, CLI, "build"]));
+  const reload = (fails = false) => run([process.execPath, CLI, "reload"], fails);
+  const start = async (more: Record<string, string> = {}): Promise<App> => {
+    const [port, apiPort] = await freePorts(2);
+    const child = Bun.spawn([process.execPath, CLI, "start"], { cwd: dir, env: env({ PORT: String(port), API_PORT: String(apiPort), ...more }), stdin: "ignore", stdout: "pipe", stderr: "pipe", windowsHide: true });
+    running.push(child);
+    const app: App = { child, said: "", base: `http://127.0.0.1:${port}`, api: `http://127.0.0.1:${apiPort}` };
+    for (const stream of [child.stdout, child.stderr]) void (async () => {
+      const decoder = new TextDecoder();
+      for await (const chunk of stream) app.said += decoder.decode(chunk, { stream: true });
+    })();
+    await until("ready", async () => (await get(app, "/readyz")).status === 200 && existsSync(join(dir, ".borgo/control/reload.sock")), () => app.said);
+    return app;
+  };
+  const get = async (app: App, path: string, init: RequestInit = {}) => {
+    const res = await fetch(app.base + path, { redirect: "manual", ...init, signal: AbortSignal.timeout(20_000) });
+    return { status: res.status, text: await res.text(), headers: res.headers };
+  };
+  const until = async (what: string, ok: () => Promise<boolean> | boolean, said = () => "") => {
+    for (const deadline = Date.now() + 40_000; ; await Bun.sleep(100)) {
+      if (await Promise.resolve().then(ok).catch(() => false)) return;
+      if (Date.now() > deadline) throw new Error(`never: ${what}\n${said()}`);
+    }
+  };
+  const stop = async (child: import("bun").Subprocess) => {
+    if (child.exitCode !== null) return;
+    if (windows) Bun.spawnSync(["taskkill", "/pid", String(child.pid), "/T", "/F"], { windowsHide: true });
+    else child.kill("SIGINT");
+    await child.exited;
+  };
+  // the words a document says, of whatever build
+  const words = (text: string) => [...text.matchAll(/(?:page|data|ts|did):(?:<!-- -->)?([a-z]+)/g)].map((m) => m[1]!);
+  const oneOf = (text: string) => {
+    const said = new Set(words(text));
+    if (said.size !== 1) throw new Error(`of ${[...said].join(" and ") || "no build"}: ${text.slice(-700)}`);
+    return [...said][0]!;
+  };
+  const assets = (text: string) => [...new Set([...text.matchAll(/\/assets\/[\w.-]+\.(?:js|css)/g)].map((m) => m[0]))];
+
+  beforeAll(async () => {
+    dir = mkdtempSync(join(repo, "examples/tasks/borgo-reload-"));
+    write({ ...APP, "go.mod": readFileSync(join(repo, "e2e/fixtures/ts-routes/go.mod"), "utf8").replace("tsroutesfixture", "reloadlive") });
+    copyFileSync(join(repo, "go.sum"), join(dir, "go.sum"));
+    await run(["go", "mod", "tidy"]);
+  }, 200_000);
+
+  afterAll(async () => {
+    for (const child of running) await stop(child);
+    for (let i = 0; dir && existsSync(dir) && i < 40; i++) {
+      try {
+        rmSync(dir, { recursive: true, force: true });
+      } catch {
+        await Bun.sleep(250);
+      }
+    }
+  }, 60_000);
+
+  for (const processes of ["1", "2"]) {
+    test(`no request fails and no document is of two builds, under load: ${processes} render process(es)`, async () => {
+      await build("alpha");
+      const app = await start({ BORGO_RENDER_PROCESSES: processes });
+      const first = await get(app, "/");
+      expect(oneOf(first.text)).toBe("alpha");
+      const kept = oneOf((await get(app, "/kept")).text);
+      expect(kept).toBe("alpha");
+      expect((await get(app, "/kept")).headers.get("x-borgo-cache")).toBe("hit");
+
+      let going = true;
+      const failures: string[] = [];
+      const seen = new Map<string, number>();
+      const count = (of: string) => seen.set(of, (seen.get(of) ?? 0) + 1);
+      const load = async (what: string, one: () => Promise<string>) => {
+        while (going) {
+          try {
+            count(`${what} ${await one()}`);
+          } catch (error) {
+            failures.push(`${what}: ${(error as Error).message}`);
+          }
+        }
+      };
+      const good = async (path: string, init?: RequestInit) => {
+        const res = await get(app, path, init);
+        if (res.status !== 200) throw new Error(`${path} answered ${res.status} ${res.text.slice(0, 200)}`);
+        return res.text;
+      };
+      const slowBody = () =>
+        new ReadableStream<Uint8Array>({
+          async start(to) {
+            for (let i = 0; i < 6; i++) {
+              to.enqueue(new Uint8Array(1_000));
+              await Bun.sleep(120);
+            }
+            to.close();
+          },
+        });
+      const form = { method: "POST", headers: { Origin: app.base, "Content-Type": "application/x-www-form-urlencoded" }, body: "a=1" };
+      const clients = [
+        // a document, and every file it names, which must be there and of its build
+        ...[1, 2, 3].map(() =>
+          load("/", async () => {
+            const text = await good("/");
+            const word = oneOf(text);
+            for (const file of assets(text)) {
+              const body = await good(file);
+              if (file.endsWith(".css") && !body.includes(word)) throw new Error(`${file} of a ${word} page says ${body}`);
+            }
+            return word;
+          }),
+        ),
+        load("/kept", async () => oneOf(await good("/kept"))),
+        ...[1, 2, 3, 4].map(() => load("/slow", async () => oneOf(await good("/slow")))),
+        load("/act", async () => oneOf(await good("/act", form))),
+        load("/api/word", async () => JSON.parse(await good("/api/word"))),
+        ...[1, 2].map(() => load("/api/slow", async () => JSON.parse(await good("/api/slow")))),
+        load("/api/size", async () => ((await good("/api/size", { method: "POST", headers: { Origin: app.base, "Content-Type": "application/octet-stream" }, body: slowBody() })) === "6000 true" ? "whole" : "cut")),
+        load("/away", async () => (await get(app, "/away")).headers.get("location")!.split("?")[1]!),
+      ];
+      // a stream and a socket that were open before, and are never cut
+      const cut = new AbortController();
+      let ticks = 0;
+      let streamOver = false;
+      const stream = await fetch(app.base + "/api/ticks", { signal: cut.signal });
+      void (async () => {
+        for await (const _ of stream.body!) ticks++;
+      })().catch(() => {}).finally(() => (streamOver = true));
+
+      await Bun.sleep(1_000);
+      const built = await build("bravo");
+      expect(built).toContain("borgo reload");
+      // the build is on the disk, and the server is of the one before to the last file
+      const between = await get(app, "/");
+      expect(oneOf(between.text)).toBe("alpha");
+      for (const file of assets(between.text)) expect([file, (await get(app, file)).status]).toEqual([file, 200]);
+      const told = await reload();
+      expect(told).toContain("serving build");
+      // from the answer on, not one request that starts is of the old build
+      const at = ticks;
+      for (let i = 0; i < 30; i++) {
+        expect(oneOf((await get(app, "/")).text)).toBe("bravo");
+        expect(oneOf((await get(app, "/kept")).text)).toBe("bravo");
+        expect((await get(app, "/away")).headers.get("location")).toContain("bravo");
+        expect(JSON.parse((await get(app, "/api/word")).text)).toBe("bravo");
+      }
+      await Bun.sleep(3_000);
+      going = false;
+      await Promise.all(clients);
+      expect(failures).toEqual([]);
+      for (const what of ["/", "/kept", "/slow", "/act", "/api/word", "/api/slow", "/away"]) for (const word of ["alpha", "bravo"]) expect([what, word, (seen.get(`${what} ${word}`) ?? 0) > 0]).toEqual([what, word, true]);
+      expect(seen.get("/api/size cut")).toBeUndefined();
+      expect([streamOver, ticks > at + 10]).toEqual([false, true]);
+      cut.abort();
+
+      // the tab that was open: its files are there, and a purge reaches the new copy
+      for (const file of assets(first.text)) expect([file, (await get(app, file)).status]).toEqual([file, 200]);
+      const rendered = async () => /n<!-- -->(\d+)/.exec((await get(app, "/kept")).text)![1];
+      const copy = await rendered();
+      expect(await rendered()).toBe(copy);
+      expect((await get(app, "/api/purge", { method: "POST", headers: { Origin: app.base } })).text).toBe("ok");
+      expect(await rendered()).not.toBe(copy);
+      // the saved copies are the new build's
+      const id = JSON.parse(readFileSync(join(dir, ".borgo/build-output.json"), "utf8")).build as string;
+      const cache = join(dir, ".borgo/cache/isr");
+      if (existsSync(cache)) for (const name of readdirSync(cache).filter((n) => n.endsWith(".json"))) expect(readFileSync(join(cache, name), "utf8")).toContain(id);
+      expect((await get(app, "/metrics")).text).toContain(`borgo_build_info{build="${id}"} 1`);
+
+      // the third build takes the first one's files, and leaves the second's
+      const second = assets((await get(app, "/")).text);
+      const gone = assets(first.text).filter((file) => !second.includes(file));
+      expect(gone.length).toBeGreaterThan(0);
+      await build("charlie");
+      await reload();
+      await build("delta");
+      for (const file of gone) expect([file, (await get(app, file)).status]).toEqual([file, 404]);
+      expect(oneOf((await get(app, "/")).text)).toBe("charlie");
+      for (const file of assets((await get(app, "/")).text)) expect((await get(app, file)).status).toBe(200);
+      await stop(app.child);
+    });
+  }
+});
