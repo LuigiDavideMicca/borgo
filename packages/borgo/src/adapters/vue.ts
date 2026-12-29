@@ -3,11 +3,51 @@ import { relative } from "node:path";
 import { defineAdapter, type IslandAdapter } from "./index";
 import { propsTypes, styleRefusal, typeArgument } from "./props-types";
 
-const client = `import { createApp, createSSRApp, h, shallowRef } from "vue";
+// Vue trusts the keys of what a component is given: one it does not declare is
+// an attribute of its root element - ".innerHTML" and "onclick" too - and an
+// object that says __v_isVNode is a node of Vue's. Props are data that may come
+// from anywhere, so a component gets the ones it declares, and nothing else
+const given = `
+const declared = new WeakMap();
+// the names of a component's props as Vue reads them: its own, those it extends and those of its mixins
+const namesOf = (component) => {
+  const known = declared.get(component);
+  if (known) return known;
+  const names = new Set();
+  declared.set(component, names);
+  const own = component.props;
+  for (const name of Array.isArray(own) ? own : Object.keys(own ?? {})) names.add(camelize(name));
+  if (typeof component !== "function") for (const other of [component.extends, ...(component.mixins ?? [])]) if (other) for (const name of namesOf(other)) names.add(name);
+  return names;
+};
+// what h() reads for itself, declared or not
+const RESERVED = /^(?:|\\$.*|key|ref|ref_for|ref_key|onVnode[A-Z].*)$/;
+const refuseNodes = (value) => {
+  if (value === null || typeof value !== "object") return;
+  for (const key of Object.keys(value)) {
+    if (key.startsWith("__v_")) throw new Error("a prop holds " + key + ", which is how Vue knows what it made itself: that is not data");
+    refuseNodes(value[key]);
+  }
+};
+const given = (Component, props, warn) => {
+  const names = namesOf(Component.__vccOpts ?? Component);
+  const taken = {};
+  const left = [];
+  for (const key of Object.keys(props)) {
+    const name = camelize(key);
+    if (names.has(name) && !RESERVED.test(name)) refuseNodes((taken[name] = props[key]));
+    else left.push(key);
+  }
+  if (process.env.NODE_ENV !== "production" && left.length) warn(left.join(", ") + (left.length === 1 ? " is not a prop" : " are not props") + " the component declares, and it is not given: a class, an id or a listener does not fall through to its root element");
+  return taken;
+};
+`;
 
-export default (el, Component, props, { id, hydrate, report }) => {
+const client = `import { camelize, createApp, createSSRApp, h, shallowRef } from "vue";
+${given}
+export default (el, Component, props, { id, hydrate, report, warn }) => {
   const now = shallowRef(props);
-  const app = (hydrate ? createSSRApp : createApp)({ render: () => h(Component, now.value) });
+  const app = (hydrate ? createSSRApp : createApp)({ render: () => h(Component, given(Component, now.value, warn), null) });
   app.config.idPrefix = id;
   app.config.errorHandler = report;
   app.mount(el);
@@ -15,11 +55,11 @@ export default (el, Component, props, { id, hydrate, report }) => {
 };
 `;
 
-const server = `import { createSSRApp, h } from "vue";
+const server = `import { camelize, createSSRApp, h } from "vue";
 import { renderToString } from "vue/server-renderer";
-
-export default async (Component, props, { id }) => {
-  const app = createSSRApp({ render: () => h(Component, props) });
+${given}
+export default async (Component, props, { id, warn }) => {
+  const app = createSSRApp({ render: () => h(Component, given(Component, props, warn), null) });
   app.config.idPrefix = id;
   // on the server vue prints what a component throws and goes on without it
   let failed;

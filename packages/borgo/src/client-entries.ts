@@ -464,6 +464,7 @@ export function serverCodeRefusal(file: string, roots: readonly string[], borgoS
     const rel = relative(root, real).replaceAll("\\", "/");
     if (!rel || rel.startsWith("..") || isAbsolute(rel)) continue;
     if (rel.startsWith("node_modules/")) return null;
+    if (/(?:^|\/)\.env(?:\.[^/]*)?$/.test(rel)) return `${rel} holds the server's variables`;
     if (rel.startsWith("pages/")) return `${rel} is a page, whose loader and action are stripped only from the pages' bundle`;
     if (rel === "middleware.ts" || rel === "middleware.tsx") return `${rel} runs on the server alone`;
     if (rel.startsWith("api/")) return `${rel} is a file of the api, which runs on the server alone`;

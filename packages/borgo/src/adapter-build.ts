@@ -10,6 +10,7 @@ import type { BunPlugin } from "bun";
 import type { IslandAdapter } from "./adapters";
 import { ADAPTERS_INDEX, ADAPTERS_SERVER, type AdapterIndex } from "./adapter-server";
 import { buildClientEntries, ClientBundleFailed, sameFile, serverCodeGuard, type ClientBuild, type SharedBuild } from "./client-entries";
+import { checkDefine } from "./client-config";
 import { c, g } from "./colors";
 import { rulesTable } from "./rules-table";
 import { serverRoutes } from "./ts-routes";
@@ -38,6 +39,7 @@ export function checkAdapters(adapters: readonly IslandAdapter[]): readonly Isla
     if (typeof adapter.compile !== "function" || typeof adapter.client !== "string" || typeof adapter.server !== "string" || !adapter.needs || typeof adapter.needs !== "object") {
       throw failed(`${at} (${adapter.name}) lacks one of compile, client, server and needs`);
     }
+    checkDefine(adapter.define, `${at} (${adapter.name})`);
     for (const extension of [...adapter.extensions, ...(adapter.modules ?? [])]) {
       if (TAKEN.includes(extension)) throw failed(`${at} (${adapter.name}) claims every ${extension} file, which are the app's own - an ending of its own, .${adapter.name}${extension}`);
       const other = extensions.get(extension);
@@ -174,6 +176,50 @@ export async function moduleState(code: string): Promise<string[]> {
   return [...found];
 }
 
+// -------------------------------------------------------- what runs as it builds
+
+// The macros a module imports: `with { type: "macro" }`, or "macro:" before
+// the name. Bun runs one while it bundles and writes what it returns into the
+// file, and no plugin is asked about the import
+export async function macrosOf(path: string, code: string): Promise<string[]> {
+  if (!code.includes("macro")) return [];
+  const { parseSync } = await import("oxc-parser");
+  const program = parseSync(path, code).program as unknown as { body: Node[] };
+  const found = new Set<string>();
+  for (const statement of program.body) {
+    const from = statement.source?.value;
+    if (typeof from !== "string") continue;
+    if (from.startsWith("macro:")) found.add(from.slice("macro:".length));
+    else if ((statement.attributes as Node[] | undefined)?.some((one) => (one.key?.name ?? one.key?.value) === "type" && one.value?.value === "macro")) found.add(from);
+  }
+  return [...found];
+}
+
+// why a macro is refused: it is, or imports, code of the server's. Its own graph is read, and nothing of it is written
+async function macroRefusal(file: string, specifier: string): Promise<string[]> {
+  const guard = serverCodeGuard(undefined, undefined, "an island may not reach it, by a macro either");
+  const entry = `import * as macro from ${JSON.stringify(specifier)}; export default macro;`;
+  const read = await Bun.build({
+    entrypoints: ["borgo-macro"],
+    target: "bun",
+    packages: "external",
+    metafile: true,
+    throw: false,
+    plugins: [
+      {
+        name: "borgo-macro",
+        setup(build) {
+          build.onResolve({ filter: /^borgo-macro$/ }, () => ({ path: file, namespace: "borgo-macro" }));
+          build.onLoad({ filter: /.*/, namespace: "borgo-macro" }, () => ({ contents: entry, loader: "ts", resolveDir: dirname(file) }));
+        },
+      },
+      guard.plugin,
+    ],
+  });
+  guard.inspect((read.metafile as { inputs?: Record<string, MetaInput> } | undefined)?.inputs as never);
+  return guard.refused;
+}
+
 // ---------------------------------------------------------------- the build
 
 const DIR = "adapters";
@@ -230,7 +276,8 @@ export async function buildAdapterIslands(
   };
 
   const sheets = new Map<string, string>();
-  const compiled = new Map<string, string>();
+  // as each came from its compiler, imports and all
+  const compiled = new Map<string, { code: string; loader: string }>();
   const stated = new Map<string, readonly string[]>();
   const problems: string[] = [];
   const shown = (path: string) => slashes(relative(root, path));
@@ -255,7 +302,7 @@ export async function buildAdapterIslands(
             if (target === "server") {
               if (done.css?.trim()) sheets.set(slashes(path), absoluteUrls(done.css, dirname(path)));
               stated.set(slashes(path), done.state ?? []);
-              compiled.set(slashes(path), done.loader === "ts" || done.loader === "tsx" ? new Bun.Transpiler({ loader: done.loader }).transformSync(done.code) : done.code);
+              compiled.set(slashes(path), { code: done.code, loader: done.loader ?? "js" });
             }
             return { contents: done.code, loader: done.loader ?? "js" };
           } catch (error) {
@@ -301,6 +348,25 @@ export async function buildAdapterIslands(
       build.onLoad({ filter: /[\\/]env\.ts$/ }, (args) => (envSwap && sameFile(args.path, envSwap.path) ? { contents: envSwap.contents, loader: "ts" } : undefined));
     },
   };
+  // the files of a framework its adapter rewrites for the server, and that each was met
+  const rewrites = used.flatMap((adapter) => (adapter.rewrites ?? []).map((one) => ({ ...one, adapter: adapter.name })));
+  const met = new Set<unknown>();
+  const rewriter: BunPlugin = {
+    name: "borgo-adapters-rewrites",
+    setup(build) {
+      for (const one of rewrites) {
+        build.onLoad({ filter: one.file }, async ({ path }) => {
+          met.add(one);
+          try {
+            return { contents: one.rewrite(await Bun.file(path).text()), loader: "js" };
+          } catch (error) {
+            problems.push(`${shown(path)}: ${error instanceof Error ? error.message : String(error)}`);
+            return { contents: "export default undefined;", loader: "js" };
+          }
+        });
+      }
+    },
+  };
   const server = await Bun.build({
     entrypoints: [join(dir, "server.ts")],
     target: "bun",
@@ -311,13 +377,14 @@ export async function buildAdapterIslands(
     // a file an island imports is written by the browser's build: here it has the same address
     publicPath: "/assets/",
     naming: { asset: "[name]-[hash].[ext]" },
-    plugins: [guard.plugin, ...serverRoutes(), ...rulesTable(), envShim, compiler("server")],
+    plugins: [guard.plugin, ...serverRoutes(), ...rulesTable(), envShim, rewriter, compiler("server")],
     metafile: true,
     ...(dev ? { sourcemap: "inline" as const } : {}),
     throw: false,
   });
   const inputs = (server.metafile as { inputs?: Record<string, MetaInput> } | undefined)?.inputs ?? {};
   guard.inspect(inputs as never);
+  if (server.success && !guard.refused.length) for (const one of rewrites) if (!met.has(one)) problems.push(`the ${one.adapter} adapter rewrites ${one.file} for the server, and the build met no such file`);
   const wrong = problems.length ? problems : guard.refused.length ? guard.refused : server.success ? [] : server.logs.map(format);
   if (wrong.length) throw new ClientBundleFailed(wrong, "the islands of other frameworks failed to build");
 
@@ -326,9 +393,18 @@ export async function buildAdapterIslands(
   for (const [path, input] of Object.entries(inputs)) {
     graph.set(slashes(resolve(path)), (input.imports ?? []).filter((one) => !one.external).map((one) => slashes(resolve(one.path))));
   }
+  const macros: string[] = [];
   for (const path of graph.keys()) {
     if (path.includes("/node_modules/") || path.includes(`/${slashes(genDir)}/`) || !/^[^.]/.test(relative(root, path)) || isAbsolute(relative(root, path))) continue;
-    const code = compiled.get(path) ?? (/\.tsx?$/.test(path) ? new Bun.Transpiler({ loader: path.endsWith("x") ? "tsx" : "ts" }).transformSync(readFileSync(path, "utf8")) : /\.m?js$/.test(path) ? readFileSync(path, "utf8") : "");
+    const source = compiled.get(path) ?? (/\.[mc]?[jt]sx?$/.test(path) ? { code: readFileSync(path, "utf8"), loader: /(?:ts|tsx|jsx)$/.exec(path)?.[0] ?? "js" } : null);
+    if (!source) continue;
+    const asked = await macrosOf(`module.${source.loader}`, source.code);
+    const refused = (await Promise.all(asked.map((specifier) => macroRefusal(path, specifier)))).flat();
+    macros.push(...refused);
+    if (refused.length) continue;
+    // (what is read from here on is read as if its macros were functions: a transpiler runs them)
+    const text = asked.length ? source.code.replace(/\bwith\s*\{\s*["']?type["']?\s*:\s*["']macro["']\s*,?\s*\}/g, "").replace(/(["'])macro:/g, "$1") : source.code;
+    const code = source.loader === "js" ? text : new Bun.Transpiler({ loader: source.loader as "ts" }).transformSync(text);
     const state = [...new Set([...(stated.get(path) ?? []), ...(code ? await moduleState(code) : [])])];
     if (state.length) {
       warn(
@@ -336,6 +412,8 @@ export async function buildAdapterIslands(
       );
     }
   }
+
+  if (macros.length) throw new ClientBundleFailed([...new Set(macros)], "the islands of other frameworks failed to build");
 
   // ---- the stylesheets, one per island
   const cssOf = new Map<string, string[]>();
@@ -366,18 +444,23 @@ export async function buildAdapterIslands(
     for (const { path } of written) if (!kept.has(slashes(path).split("/").pop()!)) rmSync(path, { force: true });
   };
   if (styled.length) {
+    // what a style names is published with it: the same guard
+    const named = serverCodeGuard(undefined, undefined, "a style of an island may not name it");
     const css = await Bun.build({
       entrypoints: styled.map((name) => join(dir, `${name}.css`)),
       outdir: outDir,
       minify: !dev,
       naming: { entry: "island-[name]-[hash].[ext]", asset: "[name]-[hash].[ext]" },
       publicPath: "/assets/",
+      plugins: [named.plugin],
+      metafile: true,
       throw: false,
     });
+    named.inspect((css.metafile as { inputs?: Record<string, MetaInput> } | undefined)?.inputs as never);
     written.push(...css.outputs.map((o) => ({ path: o.path, kind: o.kind, hash: o.hash, size: o.size })));
-    if (!css.success) {
+    if (!css.success || named.refused.length) {
       undo();
-      throw new ClientBundleFailed(css.logs.map(format), "the stylesheets of the islands failed to build");
+      throw new ClientBundleFailed(named.refused.length ? named.refused : css.logs.map(format), "the stylesheets of the islands failed to build");
     }
     for (const name of styled) {
       const file = css.outputs.map((o) => slashes(o.path).split("/").pop()!).find((one) => one.startsWith(`island-${name}-`) && one.endsWith(".css") && !one.slice(`island-${name}-`.length).includes("-"));

@@ -5,11 +5,22 @@ import { annotated, madeAtTop, propsTypes, scriptBlocks, styleRefusal } from "./
 // on the server a rune compiles to the plain value it holds
 const RUNES = ["$state", "$state.raw"];
 
+// a key that begins with $$ is Svelte's own word to a component - its slots,
+// its listeners - and no prop: what comes as data has none
+const data = `
+const data = (props, warn) => {
+  const own = Object.keys(props).filter((key) => key.startsWith("$$"));
+  if (!own.length) return props;
+  if (process.env.NODE_ENV !== "production") warn(own.join(", ") + ": a name that begins with $$ is Svelte's own, and is not given");
+  return Object.fromEntries(Object.entries(props).filter(([key]) => !key.startsWith("$$")));
+};
+`;
+
 const client = `import { hydrate as take, mount, unmount } from "svelte";
 import { createSubscriber } from "svelte/reactivity";
-
-export default (el, Component, props, { id, hydrate }) => {
-  let now = props;
+${data}
+export default (el, Component, props, { id, hydrate, warn }) => {
+  let now = data(props, warn);
   let moved;
   // the component reads its props through this: new ones are read again, and nothing is mounted twice
   const read = createSubscriber((update) => ((moved = update), () => (moved = undefined)));
@@ -21,16 +32,16 @@ export default (el, Component, props, { id, hydrate }) => {
   });
   const app = (hydrate ? take : mount)(Component, { target: el, props: live, ...(hydrate ? {} : { idPrefix: id }) });
   return {
-    update: (next) => ((now = next), moved?.()),
+    update: (next) => ((now = data(next, warn)), moved?.()),
     unmount: () => unmount(app),
   };
 };
 `;
 
 const server = `import { render } from "svelte/server";
-
-export default (Component, props, { id }) => {
-  const { body, head } = render(Component, { props, idPrefix: id });
+${data}
+export default (Component, props, { id, warn }) => {
+  const { body, head } = render(Component, { props: data(props, warn), idPrefix: id });
   return { html: body, head };
 };
 `;

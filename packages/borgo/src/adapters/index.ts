@@ -39,11 +39,16 @@ export type IslandAdapter = {
   compile: (source: IslandSource) => CompiledIsland | Promise<CompiledIsland>;
   // Two modules, as text: borgo writes them into .borgo/, so that what they
   // import is the app's. Each has one default export
-  //   client: (el, Component, props, { id, hydrate }) => unmount
+  //   client: (el, Component, props, { id, hydrate, report, warn }) => unmount
   //           or { unmount, update(props) }
-  //   server: (Component, props, { id }) => { html, head? }, or a promise of it
+  //   server: (Component, props, { id, warn }) => { html, head? }, or a promise of it
+  // The props are data, and may be a stranger's: a half gives the framework
+  // none of the names or shapes it reads as its own
   client: string;
   server: string;
+  // files of the framework rewritten in the server's half. Each must be met by
+  // the build of an app that has an island of this adapter, or the build stops
+  rewrites?: ReadonlyArray<{ file: RegExp; rewrite: (code: string) => string }>;
   // the type of a component's props, as the text of a module that exports
   // `Props`, written into the folder `to`; null where the file does not say
   props?: (source: { path: string; code: string; to: string }) => string | null;

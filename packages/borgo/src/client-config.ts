@@ -78,6 +78,23 @@ const ENV_DEFINE = /^(process\.env|Bun\.env|import\.meta\.env)(\.|\[|$)/;
 // Written out here, not imported: this module is one the browser reaches
 const refused = (message: string): Error => Object.assign(new Error(message), { code: "BORGO_E4001" });
 
+// the define of client.config.ts, and of an adapter it lists
+export function checkDefine(define: unknown, at: string): void {
+  if (define === undefined) return;
+  if (!define || typeof define !== "object" || Array.isArray(define)) {
+    throw refused(`${at}.define is an object of identifiers and the code each is replaced by`);
+  }
+  for (const [key, code] of Object.entries(define)) {
+    if (typeof code !== "string") throw refused(`${at}.define["${key}"] is the code it is replaced by, as a string: JSON.stringify(value)`);
+    if (BORGO_DEFINE.test(key)) throw refused(`${at}.define["${key}"] is borgo's to define`);
+    if (ENV_DEFINE.test(key.replace(/\s+/g, ""))) {
+      throw refused(
+        `${at}.define["${key}"] is a value of the environment, which a define would freeze into a public file - declare it as a client variable of env.ts (defineEnv({ client: { BORGO_PUBLIC_... } })) and import env there`,
+      );
+    }
+  }
+}
+
 export function checkClientConfig(value: unknown, at = "client.config.ts: client"): ClientConfig {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw refused(`${at} is an object: { plugins, define }`);
   const config = value as Record<string, unknown>;
@@ -93,20 +110,7 @@ export function checkClientConfig(value: unknown, at = "client.config.ts: client
       }
     });
   }
-  if (config.define !== undefined) {
-    if (!config.define || typeof config.define !== "object" || Array.isArray(config.define)) {
-      throw refused(`${at}.define is an object of identifiers and the code each is replaced by`);
-    }
-    for (const [key, code] of Object.entries(config.define)) {
-      if (typeof code !== "string") throw refused(`${at}.define["${key}"] is the code it is replaced by, as a string: JSON.stringify(value)`);
-      if (BORGO_DEFINE.test(key)) throw refused(`${at}.define["${key}"] is borgo's to define`);
-      if (ENV_DEFINE.test(key.replace(/\s+/g, ""))) {
-        throw refused(
-          `${at}.define["${key}"] is a value of the environment, which a define would freeze into a public file - declare it as a client variable of env.ts (defineEnv({ client: { BORGO_PUBLIC_... } })) and import env there`,
-        );
-      }
-    }
-  }
+  checkDefine(config.define, at);
   if (config.islands !== undefined && typeof config.islands !== "boolean") throw refused(`${at}.islands is true or false`);
   if (config.adapters !== undefined && !Array.isArray(config.adapters)) throw refused(`${at}.adapters is a list of adapters: [svelte()]`);
   if (config.shared !== undefined) {
