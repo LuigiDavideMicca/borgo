@@ -949,8 +949,19 @@ export async function serve({
   const permissionsFor = (req: Request) => {
     let scope = scopes.get(req) ?? asker();
     if (scope) scopes.set(req, scope);
-    return permissionsOf(() => (scope ??= (heardAsked.add(req), scopeOf(req))));
+    return permissionsOf((asked) => {
+      const running = asker();
+      const route = routing?.here();
+      // (with nobody to ask there is one answer for everybody)
+      keeping?.questioned(asked, scope && running === scope ? "own" : route ? (route === req ? "own" : "another's") : askers ? "another's" : "own");
+      // asked by another request than the one it is about: that one's answer may be made of it
+      if (running && running !== scope) running.heard();
+      if (route && route !== req) heardAsked.add(route);
+      return (scope ??= (heardAsked.add(req), scopeOf(req)));
+    });
   };
+  // the request of a route of api/*.ts, which no page's store holds
+  let routing: RequestStore<Request> | null = null;
 
   // the routes of api/*.ts, in an app that has them: one address, which only
   // the front knows the key of, ahead of everything a page has (route-serve.ts)
@@ -964,7 +975,12 @@ export async function serve({
       const url = new URL(req.url);
       if (url.pathname !== ROUTE_PATH) return page(req);
       if (internalKeyRejects(req, switches.internalKey)) return Promise.resolve(new Response("forbidden", { status: 403 }));
-      return serve(req, url);
+      routing ??= new RequestStore<Request>();
+      return routing.run(req, serve, req, url).then((res) => {
+        // for an answer Go has not heard the question of: another request's, or one of borgo export
+        if (heardAsked.has(req)) res.headers.set(PRIVATE_RENDER_HEADER, "1");
+        return res;
+      });
     };
   }
 
@@ -978,10 +994,11 @@ export async function serve({
           onSetCookie?.(cookies);
         }
       : onSetCookie;
-    const answered = (_method: string, res: Response) => {
+    const answered = (method: string, res: Response) => {
       if (res.headers.has(PRIVATE_RENDER_HEADER)) {
         scope?.heard();
         heardAsked.add(req);
+        if (req.headers.get(STRICT_RENDER_HEADER) === "1") console.error(`  ${c.red(g.err)} ${new URL(req.url).pathname}: ${method} ${new URL(res.url || api).pathname}, which it calls, asks for a permission`);
       }
     };
     return requestApiClient(api, { ...apiDefaults, ...forwardedClient(req, render) }, req.headers.get("cookie"), heard, apiRetries, answered, {

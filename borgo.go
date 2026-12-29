@@ -682,6 +682,10 @@ func serveContext(ctx context.Context, onShutdown func()) error {
 	if srv.Addr, err = apiOnlyAddr(port); err != nil {
 		return err
 	}
+	if on, _ := strconv.ParseBool(os.Getenv("BORGO_API_LOOPBACK")); on && strings.HasPrefix(srv.Addr, "127.0.0.1:") {
+		exportAnswers.Store(true)
+		defer exportAnswers.Store(false)
+	}
 	// borgo export's api, on loopback for its loaders alone: the language
 	// rules of a localePrefix "never" app, which no front is here to read
 	if v := os.Getenv("BORGO_EXPORT_I18N"); v != "" && strings.HasPrefix(srv.Addr, "127.0.0.1:") {

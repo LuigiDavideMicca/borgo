@@ -13,7 +13,7 @@ const CLI = join(repo, "packages/borgo/src/cli.ts");
 const able = existsSync(join(repo, "examples/tasks/node_modules/react"));
 setDefaultTimeout(90_000);
 
-const PARTS = `import { batch, flush, held, called } from "../lib/shared";\n`;
+const PARTS = `import { batch, flush, held, called, stays } from "../lib/shared";\n`;
 // a server page whose component is Part, and one that shows what its loader says
 const drawn = (part: string, more = "") => `import { usePermissions } from "borgo-framework/permissions";\nimport * as React from "react";\n${PARTS}${more}\nexport const hydrate = false;\nconst Part = async () => { ${part} };\nexport default () => <main><Part /></main>;\n`;
 const loads = (loader: string, more = "") => `${PARTS}${more}\nexport const hydrate = false;\nexport const loader = async ({ can, canEach, denied, api }) => { ${loader} };\nexport default ({ said }) => <main>{said}</main>;\n`;
@@ -61,6 +61,9 @@ func login(w http.ResponseWriter, r *http.Request) {
 	borgo.JSON(w, http.StatusOK, true)
 }
 
+//borgo:route GET /api/go-may
+func goMay(w http.ResponseWriter, r *http.Request) { borgo.JSON(w, http.StatusOK, borgo.Can(r, OpenAdmin)) }
+
 //borgo:route DELETE /api/session
 func logout(w http.ResponseWriter, r *http.Request) {
 	borgo.ClearSession(w)
@@ -77,14 +80,25 @@ export const down = route("GET /api/may-down", { handler: ({ can }) => can("stor
   "lib/shared.ts": `let waiting: (() => void)[] = [];
 export const batch = () => ({ then(ok: (row: string) => void) { waiting.push(() => ok("row")); } });
 export const flush = () => { const all = waiting; waiting = []; for (const one of all) one(); };
-export const held: { can?: (action: string) => Promise<boolean> } = {};
+type Can = (action: string) => Promise<boolean>;
+export const held: { can?: Can; kept?: Can; page?: Can; first?: boolean; drawn?: number; leave?: () => void } = {};
+export const stays = () => new Promise<void>((done) => { held.leave = done; });
 // a plain callback, with no await: whoever flushes the batch runs it
 export const called = <T,>(ask: () => Promise<T>) => new Promise<T>((done, no) => batch().then(() => ask().then(done, no)));
 `,
   "lib/kept.tsx": `import { keep } from "borgo-framework/keep";
 import { usePermissions } from "borgo-framework/permissions";
+import { called, held } from "./shared";
 const Inside = async () => { const { can } = usePermissions(); return <i>{String(await can("admin.open"))}</i>; };
 export const Kept = keep("given", { revalidate: 3600, can: ["admin.open"] }, async (_: object, { can }) => <p>{String(await can("admin.open"))} <Inside /></p>);
+// what a module keeps of the visitor a copy was drawn for, and what a copy is made with that is another's
+export const Stash = keep("stash", { revalidate: 3600, can: ["admin.open"] }, async (_: object, { can }) => { held.kept = can as never; return <p>{String(await can("admin.open"))}</p>; });
+const uses = (name: string, ask: () => Promise<unknown>) => keep(name, { revalidate: 3600 }, async () => <p>{String(await ask())}</p>);
+export const Uses = uses("uses", () => held.page!("admin.open"));
+export const UsesFirst = uses("uses.first", () => held.page!("admin.open"));
+export const UsesCaught = uses("uses.caught", () => held.page!("admin.open").catch(() => "caught"));
+export const UsesCalled = uses("uses.called", () => called(() => held.page!("admin.open")));
+export const Counted = keep("counted", { revalidate: 3600 }, async () => { await new Promise((done) => setTimeout(done, 600)); return <p>{held.drawn = (held.drawn ?? 0) + 1}</p>; });
 export const Undeclared = keep("undeclared", { revalidate: 3600 }, async () => <p><Inside /></p>);
 `,
   "pages/index.tsx": drawn(`const { can, canEach } = usePermissions(); return <b>{String(await can("admin.open"))} {(await canEach("doc.read", ["ada1", "bob1"])).join(" ")}</b>;`),
@@ -107,6 +121,16 @@ export const Undeclared = keep("undeclared", { revalidate: 3600 }, async () => <
   "pages/copied.tsx": drawn(`const { can } = usePermissions(); return <b>{String(await can("admin.open"))}</b>;`, `export const revalidate = 3600;`),
   "pages/kept.tsx": drawn(`return <Kept />;`, `import { Kept } from "../lib/kept";`),
   "pages/undeclared.tsx": drawn(`return <Undeclared />;`, `import { Undeclared } from "../lib/kept";`),
+  "pages/counted.tsx": drawn(`return <Counted />;`, `import { Counted } from "../lib/kept";`),
+  "pages/stash.tsx": drawn(`return <Stash />;`, `import { Stash } from "../lib/kept";`),
+  "pages/use-kept.tsx": loads(`return { said: String(await held.kept("admin.open")) };`),
+  "pages/stays.tsx": drawn(`const { can } = usePermissions(); held.page = can; held.first = await can("admin.open"); await stays(); return <b>left</b>;`),
+  "pages/stays-first.tsx": drawn(`const { can } = usePermissions(); held.page = can; await stays(); return <b>left</b>;`),
+  "pages/leave.tsx": loads(`held.leave(); return { said: "ok" };`),
+  ...Object.fromEntries(["Uses", "UsesFirst", "UsesCaught", "UsesCalled"].map((name) => [`pages/${name}.tsx`, drawn(`return <Kept />;`, `import { ${name} as Kept } from "../lib/kept";`)])),
+  "pages/uses-shared.tsx": loads(`return { said: String(await held.page("admin.open")) };`, `export const revalidate = 3600;`),
+  "pages/slow.tsx": loads(`held.page = can; held.first = await can("admin.open"); await new Promise((done) => setTimeout(done, 3000)); return { said: "slow" };`),
+  "pages/use-page.tsx": loads(`return { said: String(await held.page("admin.open")) };`),
   "pages/routed.tsx": loads(`return { said: (await api("GET /api/may")).join(" ") };`),
   "pages/guarded.tsx": `${loads(`return { said: "in" };`)}export const guard = async ({ denied }) => (await called(() => denied("admin.open"))) ?? undefined;\n`,
   // what was a yes before the session went is a no after, to who holds the can of before
@@ -132,19 +156,17 @@ describe.skipIf(!able)("a permission is asked about the visitor it was handed ov
     await child.exited;
   };
 
-  beforeAll(() => {
+  const make = (files: Record<string, string>) => {
     dir = mkdtempSync(join(repo, "examples/tasks/borgo-given-permissions-"));
     const mod = readFileSync(join(repo, "e2e/fixtures/ts-routes/go.mod"), "utf8").replace("tsroutesfixture", "givenpermissions");
-    for (const [path, body] of Object.entries({ ...APP, "go.mod": mod })) {
+    for (const [path, body] of Object.entries({ ...files, "go.mod": mod })) {
       mkdirSync(join(dir, path, ".."), { recursive: true });
       writeFileSync(join(dir, path), body);
     }
     copyFileSync(join(repo, "go.sum"), join(dir, "go.sum"));
     run(["go", "mod", "tidy"]);
-    run([process.execPath, CLI, "build"]);
-  }, 300_000);
-  afterAll(async () => {
-    for (const child of running) await stop(child);
+  };
+  const remove = async () => {
     for (let i = 0; dir && existsSync(dir) && i < 40; i++) {
       try {
         rmSync(dir, { recursive: true, force: true });
@@ -152,6 +174,14 @@ describe.skipIf(!able)("a permission is asked about the visitor it was handed ov
         await Bun.sleep(250);
       }
     }
+  };
+  beforeAll(() => {
+    make(APP);
+    run([process.execPath, CLI, "build"]);
+  }, 300_000);
+  afterAll(async () => {
+    for (const child of running) await stop(child);
+    await remove();
   }, 60_000);
 
   for (const [who, command, more] of [["borgo's renderer", "start", { BORGO_ENGINE: "2" }], ["react-dom/server", "start", { BORGO_ENGINE: "2", BORGO_SSR: "react" }], ["borgo dev", "dev", { BORGO_ENGINE: "2", NODE_ENV: "development" }]] as const) {
@@ -237,6 +267,71 @@ describe.skipIf(!able)("a permission is asked about the visitor it was handed ov
         // (nothing is kept of a page react-dom/server draws)
         if (!("BORGO_SSR" in more)) expect(said).toMatch(/asked the permission .*admin\.open.*and does not declare it/);
       });
+      test("the can of a kept component is over with its drawing", async () => {
+        expect(await main("/stash", ada)).toBe("<p>true</p>");
+        for (const cookie of [ada, bob, ""]) expect(await main("/use-kept", cookie)).toBe("false");
+      });
+      // ada's page is open, and what it was handed is in a module: bob's copy may not be made of her answer
+      const withAda = async (page: string, run: () => Promise<void>) => {
+        const open = get(page, ada).then((res) => res.text());
+        await Bun.sleep(300);
+        try {
+          await run();
+        } finally {
+          await main("/leave", bob);
+          await open;
+        }
+      };
+      test("the can of one visitor's page is not in what is kept for another", async () => {
+        const log = () => readFileSync(join(dir, `${command}-${running.length - 1}.log.err`), "utf8");
+        for (const [page, path, asks] of [["/stays", "/Uses", "uses"], ["/stays-first", "/UsesFirst", "uses.first"], ["/stays", "/UsesCaught", "uses.caught"]] as const) {
+          await withAda(page, async () => {
+            const res = await get(path, bob);
+            // drawn in its place, as a page that keeps nothing: the mistake of borgo dev
+            expect([path, res.status]).toEqual([path, command === "dev" ? 500 : 200]);
+            await res.text();
+          });
+          if (command === "start") for (const cookie of [bob, ""]) expect([path, await main(path, cookie)]).toEqual([path, "<p>false</p>"]);
+          if (command === "start" && !("BORGO_SSR" in more)) expect(log()).toMatch(new RegExp(`<${asks.replace(".", "\\.")}>.*asked can\\("admin\\.open"\\) with a can it was not given.*BORGO_E4210`));
+        }
+      });
+      test("and those who ask of their own meanwhile spoil no copy", async () => {
+        const counted = main("/counted");
+        for (let i = 0; i < 4; i++) {
+          await Bun.sleep(80);
+          await Promise.all([main("/", ada), main("/holds", bob), get("/api/may", ada).then((res) => res.text())]);
+        }
+        const first = await counted;
+        if (command === "start" && !("BORGO_SSR" in more)) expect([first, await main("/counted", bob)]).toEqual(["<p>1</p>", "<p>1</p>"]);
+      });
+      test("nor where another request calls it back, nor in a page kept for everybody", async () => {
+        const flushed = async (path: string, cookie = "") => {
+          const asked = main(path, cookie);
+          for (let i = 0; i < 4; i++) {
+            await Bun.sleep(150);
+            await main("/flush", ada);
+          }
+          return asked;
+        };
+        await withAda("/stays", async () => {
+          expect(await flushed("/UsesCalled", bob)).toBe("<p>true</p>");
+          const res = await get("/uses-shared");
+          expect([res.headers.get("x-borgo-cache") === "hit", res.headers.get("cache-control")]).toEqual([false, "private, no-store"]);
+          await res.text();
+        });
+        expect(await flushed("/UsesCalled", bob)).toBe("<p>false</p>");
+        expect(await main("/uses-shared")).toBe("false");
+      });
+      test("once its visitor has left it is a no, whatever still runs", async () => {
+        const left = new AbortController();
+        const gone = fetch(`http://127.0.0.1:${port}/slow`, { headers: { cookie: ada }, signal: left.signal }).catch(() => {});
+        await Bun.sleep(500);
+        expect(await main("/use-page", bob)).toBe("true");
+        left.abort();
+        await gone;
+        await Bun.sleep(300);
+        expect(await main("/use-page", bob)).toBe("false");
+      });
       test("in a route of api/*.ts, which answers privately", async () => {
         const ask = async (path: string, cookie = "") => (await get(path, cookie)).json();
         expect(await Promise.all([ask("/api/may", ada), ask("/api/may", bob), ask("/api/may")])).toEqual([[true, true, false], [false, false, true], [false, false, false]]);
@@ -250,4 +345,25 @@ describe.skipIf(!able)("a permission is asked about the visitor it was handed ov
       });
     });
   }
+
+  test("borgo export writes no page whose loader calls a route that asks, of either language, and names it", async () => {
+    const first = dir;
+    const asks = (route: string) => loads(`return { said: String(${route}) };`, "export const prerender = true;");
+    const kept = Object.entries(APP).filter(([path]) => !path.startsWith("pages/") && path !== "lib/kept.tsx");
+    try {
+      make({ ...Object.fromEntries(kept), "pages/ts.tsx": asks(`await api("GET /api/may")`), "pages/go.tsx": asks(`await api("GET /api/go-may")`), "pages/still.tsx": asks(`"still"`) });
+      const done = Bun.spawnSync([process.execPath, CLI, "export"], { cwd: dir, env: env({ BORGO_ENGINE: "2" }), stdout: "pipe", stderr: "pipe", windowsHide: true, timeout: 200_000 });
+      const said = `${done.stdout}${done.stderr}`;
+      expect([done.exitCode, existsSync(join(dir, "dist/site"))]).toEqual([1, false]);
+      for (const [page, route] of [["ts", "GET /api/may"], ["go", "GET /api/go-may"]]) {
+        expect(said).toMatch(new RegExp(`/${page}\\s+it asks for a permission, or a route of the api it calls does`));
+        expect(said).toContain(`/${page}: ${route}, which it calls, asks for a permission`);
+      }
+      expect(said).not.toMatch(/\/still\s+it asks/);
+      expect(said).not.toContain("is there a //borgo:permit");
+    } finally {
+      await remove();
+      dir = first;
+    }
+  }, 300_000);
 });

@@ -81,7 +81,7 @@ export function erroredRender(headers: Headers): string | null {
   // can(), denied() and requires() answer no here: the file would hold what
   // somebody who may nothing sees, for everybody
   if (headers.has(PRIVATE_RENDER_HEADER)) {
-    return "it asks for a permission (borgo-framework/permissions): a static host would serve one answer to every visitor - serve it with borgo start";
+    return "it asks for a permission, or a route of the api it calls does: a static host would serve one answer to every visitor - serve it with borgo start";
   }
   const said = headers.get(RENDER_ERRORED_HEADER);
   return said ? `rendered with a failure (${said}): a page is not exported as it failed` : null;

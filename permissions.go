@@ -951,6 +951,11 @@ func (m *permissionMark) ask(questions, limit int) error {
 	return nil
 }
 
+// exportAnswers is whether this is the api of a borgo export, whose only
+// clients are the loaders of the pages it writes: they have no internal
+// listener to call, and are told which answer asked all the same
+var exportAnswers atomic.Bool
+
 // settle is asked as the headers leave: private when the request asked, and
 // otherwise whether a later question comes too late
 func (m *permissionMark) settle(r *http.Request, h http.Header) {
@@ -961,7 +966,7 @@ func (m *permissionMark) settle(r *http.Request, h http.Header) {
 	defer m.mu.Unlock()
 	if m.asked {
 		keepPrivate(h)
-		if m.internal {
+		if m.internal || exportAnswers.Load() {
 			h.Set(privateRenderHeader, "1")
 		}
 	}

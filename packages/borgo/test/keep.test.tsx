@@ -161,6 +161,19 @@ const MayNot = keep("can.other", { revalidate: 60, can: [["tasks.delete", "8"]] 
 const Asks = async ({ id }: { id: string }) => { const { can } = usePermissions(); await Bun.sleep(1); return <p>{String(await can("tasks.delete", id))}</p>; };
 const MayHook = keep("can.hook", { revalidate: 60, can: ({ id }: { id: string }) => [["tasks.delete", id]] }, ({ id }: { id: string }) => <Asks id={id} />);
 const MayHookOther = keep("can.hook-other", { revalidate: 60, can: [["tasks.delete", "8"]] }, () => <Asks id="7" />);
+// what somebody keeps of the can it is given
+let stashed: ((action: string, id: string) => Promise<boolean>) | undefined;
+let whileDrawn: unknown;
+let lent = () => {};
+const Stashes = Object.fromEntries(["finishes", "throws", "hangs"].map((how) => [how, keep(`over.${how}`, { revalidate: 60, can: [["tasks.delete", "7"]] }, async (_: object, ctx) => {
+  stashed ??= ctx.can as never;
+  whileDrawn = await stashed!("tasks.delete", "7");
+  if (how === "throws") throw new Error("no");
+  if (how === "hangs") await Bun.sleep(80);
+  return <p>drawn</p>;
+})]));
+const Lends = keep("lends", { revalidate: 60, can: [["tasks.delete", "7"]] }, async (_: object, ctx) => { stashed = ctx.can as never; await new Promise<void>((over) => { lent = over; }); return <p>lent</p>; });
+const Borrows = keep("borrows", { revalidate: 60 }, async () => <p>{String(await stashed!("tasks.delete", "7").catch(() => "refused"))}</p>);
 // what the page provides: here, of a visitor who may do everything
 const all = permissionsOf(() => ({ ask: async (_: string, ids: unknown[]) => ({ allowed: ids.map(() => true), session: true }) }) as never);
 const Said = keep("language", { revalidate: 60, per: ["language"] }, (_: object, { lang, t }) => <p>{lang} {t("hello")} {useLanguage().lang}</p>);
@@ -238,7 +251,7 @@ let unkept: string | null = null;
 async function visit(tree: React.ReactNode, { name = "ada", wiring, headers, before, around = (one) => one, permissions = {} }: Visit = {}): Promise<string> {
   const all = { ...bare, ...wiring };
   const server = keepServer(slot, all);
-  const asked = { ask: async (action: string, resources: unknown[]) => (questions.push([name, action, ...resources]), { allowed: resources.map((one) => permissions[`${action}/${one}`] === true), session: true }) };
+  const asked = { ask: async (action: string, resources: unknown[]) => (questions.push([name, action, ...resources]), { allowed: resources.map((one) => permissions[`${action}/${one}`] === true), session: true }), heard() {} };
   permissionSlot().current = () => server.permissions() ?? (asked as never);
   const req = new Request("http://localhost/page", { headers: { cookie: `user=${name}`, "X-Borgo-Session": header({ name }), "X-Borgo-Locals": header({ plan: `${name}'s plan` }), ...headers } });
   const Page = async () => (before ? (await before(all.apiFor(req)), tree) : tree);
@@ -383,6 +396,24 @@ describe("what it is given", () => {
       expect(await visit(<MayHook id="7" />, { ...who, around: (tree) => withPermissions(tree, all) as React.ReactElement })).toContain(`<p>${says}</p>`);
     }
     kept();
+  });
+  test("and its can is over with its drawing: finished, failed or given up on", async () => {
+    for (const [how, wiring] of [["finishes", {}], ["throws", {}], ["hangs", { fillMs: 30 }]] as const) {
+      const Stash = Stashes[how]!;
+      stashed = undefined;
+      await visit(<Stash />, { permissions: { "tasks.delete/7": true }, wiring }).catch(() => {});
+      const before = questions.length;
+      expect([how, whileDrawn, await stashed!("tasks.delete", "7"), await stashed!("tasks.list", "1"), questions.length - before]).toEqual([how, true, false, false, 0]);
+    }
+  });
+  test("nor does it answer in another's, while it is drawn", async () => {
+    stashed = undefined;
+    const lends = visit(<Lends />, { permissions: { "tasks.delete/7": true } });
+    await Bun.sleep(20);
+    await visit(<Borrows />, { name: "bob" });
+    refused("borrows", 'asked can("tasks.delete") with a can it was not given');
+    lent();
+    expect(await lends).toContain("<p>lent</p>");
   });
   test("the language, the theme and the site", async () => {
     const it = { wiring: { languages }, headers: {} };

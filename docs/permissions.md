@@ -84,7 +84,7 @@ export async function action({ request, api, denied }: ActionContext) {
 }
 ```
 
-`can`, `canEach` and `denied` are **handed over**: they are members of the context of a guard, a loader and an action, of the second argument of a component made with `keep`, and, `can` and `canEach` alone, of what a route in `api/*.ts` is given. Each is made for one request and answers for it, whoever runs it.
+`can`, `canEach` and `denied` are **handed over**: they are members of the context of a guard, a loader and an action, of the second argument of a component made with `keep`, and, `can` and `canEach` alone, of what a route in `api/*.ts` is given. Each is made for one request and answers for it, whoever runs it. When that request is over - answered, left by its visitor, or given up on by the front - it is a no; so is the one of a kept component once that has been drawn. Inside a [kept component](api-reference.md#borgo-frameworkkeep) it was not given to, it is refused: the copy would hold one visitor's answer ([BORGO_E4210](errors.md#borgo_e4210)).
 
 A [server component](client-navigation.md#server-pages-borgo_engine2) takes them with a hook:
 
@@ -129,14 +129,14 @@ const may = await canEach("tasks.delete", ids);                // a list: read b
 const p = can("x"); …; if (await p) …                          // asked early, awaited where it is read
 ```
 
-A promise handed to a function, `use()`, or a prop of a component is theirs to await. What is followed, and what is not:
+A promise handed to a function, `use()`, or a prop of a component is theirs to await. **A function that asserts awaits nothing**: `invariant(can("x"))` and `assert.ok(can("x"))` always pass, because a promise is truthy. Those of `node:assert`, `invariant` and `tiny-invariant` are refused; one of your own by that name is not seen. Write `invariant(await can("x"))`. What is followed, and what is not:
 
 | Followed | Not followed |
 | --- | --- |
 | The import, under any name, and `import * as` | The import, exported again from a module of yours |
 | The first argument of an exported `loader`, `action` or `guard` of `pages/`, and of each function of `actions` - a declaration, a `const`, `export { x as loader }` | One that a wrapper makes: `export const loader = withUser(async ({ can }) => …)`, unless the argument has its type |
 | The second argument of the component given to `keep()`, what the `handler` of a `route()` is given, and what `usePermissions()` returns | The same, when the function comes from another file |
-| Anywhere, an argument with one of borgo's types: `LoaderContext`, `ActionContext`, `GuardContext`, `KeepContext`, `RouteContext`, `GivenPermissions`, also inside `Pick<…>` or `&`; and what is written `: Guard` or `: Actions` | An argument of a helper with no type, or with one of yours; `import("borgo-framework").LoaderContext` written in place |
+| Anywhere, an argument with one of borgo's types: `LoaderContext`, `ActionContext`, `GuardContext`, `KeepContext`, `RouteContext`, `GivenPermissions`, also inside `Pick<…>` or `&`, and a `type` or an `interface … extends` of the same file made of one; and what is written `: Guard` or `: Actions` | An argument of a helper with no type, or with one another file of yours makes; `import("borgo-framework").LoaderContext` written in place |
 | `{ can }`, `{ can: may }`, `{ ...rest }`, `ctx.can(…)`, `const { can } = ctx`, `const c = ctx` | `ctx` or `can` in an object, an array or a class; `ctx["c" + "an"]`; `let can; can = ctx.can` |
 | A function of the same file that returns a question: `const isAdmin = () => can("admin.open")` | A function of **another** file that does |
 | | A promise assigned to a variable declared earlier, and an answer that is read and not acted on |
@@ -245,7 +245,7 @@ An answer is remembered for the rest of one `GET`, until such a change, so askin
 
 ## Caches
 
-A page or an `/api` answer that asked is its visitor's alone. `Cache-Control` becomes `private, no-store`, over whatever a handler or `middleware.ts` set, and `Expires` and the headers CDNs read are removed (every `…-Cache-Control`, `Surrogate-Control`, cache tags). A page whose loader calls a route that asked is one that asked. A page with [`revalidate`](pages-and-routing.md) that asks is rendered for each visitor and not kept (`X-Borgo-Cache: bypass`), and `borgo export` fails on it by name.
+A page or an `/api` answer that asked is its visitor's alone. `Cache-Control` becomes `private, no-store`, over whatever a handler or `middleware.ts` set, and `Expires` and the headers CDNs read are removed (every `…-Cache-Control`, `Surrogate-Control`, cache tags). A page whose loader calls a route that asked is one that asked. A page with [`revalidate`](pages-and-routing.md) that asks is rendered for each visitor and not kept (`X-Borgo-Cache: bypass`), and `borgo export` fails on it by name. It fails on a page whose loader calls a route that asks as well, in Go or in TypeScript, and the log names the route.
 
 Headers leave before the last part of a stream runs, and cannot be taken back:
 

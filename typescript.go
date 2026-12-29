@@ -290,6 +290,10 @@ func (l *typeScriptLane) ask(r *http.Request, route TypeScriptRoute, session []b
 	if asking != "" {
 		req.Header.Set(pageHeader, asking)
 	}
+	if exportAnswers.Load() {
+		// of a page that is written to a file: there is nobody to ask about
+		req.Header.Set(strictRenderHeader, "1")
+	}
 	filling := IsFill(r)
 	if filling {
 		req.Header.Set(fillHeader, "1")
@@ -317,6 +321,10 @@ func (l *typeScriptLane) ask(r *http.Request, route TypeScriptRoute, session []b
 		return 0, nil, fmt.Errorf("the render service answered %d, and not the route", res.StatusCode)
 	}
 	*later = res.Header.Get(typeScriptHeader) == typeScriptLater
+	// its handler asked, and this process may not have heard the question
+	if res.Header.Get(privateRenderHeader) != "" {
+		markAsked(r.Context())
+	}
 	if filling {
 		noteTypeScript(r.Context(), res.Header.Get(readHeader))
 	}

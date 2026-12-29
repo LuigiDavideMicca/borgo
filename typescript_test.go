@@ -629,3 +629,74 @@ func TestAFillHearsWhatItsRouteAsked(t *testing.T) {
 		t.Errorf("%d, read %q", w.Code, asked)
 	}
 }
+
+// the render service of a borgo export says that a route asked: this process
+// has no internal listener to have heard it on, and the page must be refused
+func TestAnExportIsToldWhichAnswerAsked(t *testing.T) {
+	withPermission(t, thingsDecision, listThings)
+	strict := ""
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/open/{id}", TypeScript(TypeScriptRoute{Declared: "GET /api/open/{id}"}))
+	mux.HandleFunc("GET /api/go", func(w http.ResponseWriter, r *http.Request) { JSON(w, 200, Can(r, listThings)) })
+	mux.HandleFunc("GET /api/still", func(w http.ResponseWriter, r *http.Request) { JSON(w, 200, 1) })
+	tsFront(t, frontOptions{}, time.Second, func(w http.ResponseWriter, r *http.Request) {
+		strict = r.Header.Get(strictRenderHeader)
+		w.Header().Set(privateRenderHeader, "1")
+		tsAnswer(w, "false")
+	})
+	api := Middleware(mux)
+	for _, export := range []bool{true, false} {
+		exportAnswers.Store(export)
+		t.Cleanup(func() { exportAnswers.Store(false) })
+		for path, asks := range map[string]bool{"/api/open/7": true, "/api/go": true, "/api/still": false} {
+			w := visit(api, "GET", path)
+			if said := w.Header().Get(privateRenderHeader) != ""; said != (asks && export) {
+				t.Errorf("export %v, %s: said %v", export, path, said)
+			}
+		}
+		if (strict == "1") != export {
+			t.Errorf("export %v: the route was asked with %q", export, strict)
+		}
+	}
+}
+
+// the path a TypeScript route is asked for at is between the two processes:
+// 403 on the internal listener without the boot key, and nothing at all for
+// the public, whatever it sends
+func TestTypeScriptRoutePathIsBehindTheKey(t *testing.T) {
+	front := tsFront(t, frontOptions{}, time.Second, func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("the render service was asked for %s", r.URL)
+		tsAnswer(w, "1")
+	})
+	reached := 0
+	inside := internalHandler(testInternalKey, nil, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { reached++ }), nil)
+	target := typeScriptPath + "?route=" + url.QueryEscape("GET /api/open/{id}")
+	ask := func(h http.Handler, method, key string) int {
+		r := httptest.NewRequest(method, target, strings.NewReader(`{"at":"/api/open/7","params":{"id":"7"}}`+"\n"))
+		if key != "" {
+			r.Header.Set(internalKeyHeader, key)
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w.Code
+	}
+	for _, method := range []string{"GET", "POST"} {
+		for _, key := range []string{"", "wrong", testInternalKey + "x", testInternalKey[1:]} {
+			if code := ask(inside, method, key); code != http.StatusForbidden {
+				t.Errorf("%s with the key %q on the internal listener: %d", method, key, code)
+			}
+		}
+		// the key is worth nothing on the public port
+		for _, key := range []string{"", "wrong", testInternalKey} {
+			if code := ask(front, method, key); code != http.StatusNotFound && code != http.StatusMethodNotAllowed {
+				t.Errorf("%s with the key %q on the public port: %d", method, key, code)
+			}
+		}
+	}
+	if reached != 0 {
+		t.Errorf("the api was reached %d times without the key", reached)
+	}
+	if ask(inside, "POST", testInternalKey); reached != 1 {
+		t.Error("with the key it goes on")
+	}
+}
