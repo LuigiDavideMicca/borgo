@@ -45,6 +45,11 @@ func size(w http.ResponseWriter, r *http.Request) {
 //borgo:route POST /api/purge
 func purge(w http.ResponseWriter, r *http.Request) { borgo.RevalidateTag("counted"); fmt.Fprint(w, "ok") }
 
+func init() { borgo.CanSubscribe(func(*http.Request, string) bool { return true }) }
+
+//borgo:route POST /api/say
+func say(w http.ResponseWriter, r *http.Request) { borgo.Push("news", "said", 1); fmt.Fprint(w, "ok") }
+
 //borgo:route GET /api/ticks
 func ticks(w http.ResponseWriter, r *http.Request) {
 	stream, err := borgo.SSE(w, r)
@@ -248,6 +253,19 @@ describe.skipIf(!able)("borgo reload", () => {
         for await (const _ of stream.body!) ticks++;
       })().catch(() => {}).finally(() => (streamOver = true));
 
+      const socket = new WebSocket(`${app.base.replace("http", "ws")}/ws?topics=news`, { headers: { Origin: app.base } } as never);
+      let heard = 0;
+      let closed = false;
+      socket.onmessage = () => heard++;
+      socket.onclose = () => (closed = true);
+      const say = async () => {
+        const n = heard;
+        expect((await get(app, "/api/say", { method: "POST", headers: { Origin: app.base } })).text).toBe("ok");
+        await until("the socket hears", () => heard > n);
+      };
+      await until("the socket opens", () => socket.readyState === WebSocket.OPEN);
+      await say();
+
       await Bun.sleep(3_500);
       const built = await build("bravo");
       expect(built).toContain("borgo reload");
@@ -273,6 +291,9 @@ describe.skipIf(!able)("borgo reload", () => {
       expect(seen.get("/api/size cut")).toBeUndefined();
       expect([streamOver, ticks > at + 10]).toEqual([false, true]);
       cut.abort();
+      await say();
+      expect(closed).toBe(false);
+      socket.close();
 
       // the tab that was open: its files are there, and a purge reaches the new copy
       for (const file of assets(first.text)) expect([file, (await get(app, file)).status]).toEqual([file, 200]);
