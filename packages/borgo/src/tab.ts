@@ -436,7 +436,8 @@ export function attachTab(pages: Pages) {
     // included: its resolved address has no hash to tell it by, so it read
     // as a link to the page itself, and every "#" - a menu toggle, a
     // back-to-top - fetched the page's props again
-    if (samePage && (to.hash || anchor!.getAttribute("href")?.trim().startsWith("#"))) return;
+    // Where the page stands now is this entry's: the browser moves it first and says so after
+    if (samePage && (to.hash || anchor!.getAttribute("href")?.trim().startsWith("#"))) return saveScroll();
 
     event.preventDefault();
     // a link to the current page refreshes it like the browser does: a pushed
@@ -456,10 +457,8 @@ export function attachTab(pages: Pages) {
 
   window.addEventListener("popstate", () => {
     if (globalThis.__BORGO_NAVIGATION__ === true && !on) return;
-    // flush under the key of the page being left, or the pending timer saves
-    // the old position under the restored entry's key
+    // or the pending timer saves the old position under the restored entry's key
     clearTimeout(scrollTimer);
-    saveScroll();
     const stamped = history.state?.__borgo;
     const arriving = stamped ?? newKey();
     // where this entry stands against the one being left: a step back or forward
@@ -469,7 +468,9 @@ export function attachTab(pages: Pages) {
     if (location.pathname + location.search === url) {
       // a fragment entry the browser pushed on its own: page and loader data unchanged.
       // Or a step back to the page on screen while another was on its way,
-      // which must not arrive under this address
+      // which must not arrive under this address.
+      // Where it stands now is not what the entry left is saved with: Firefox and Safari have moved the page to the
+      // fragment before they say so. That was saved at the click, or when it came to rest
       if (stamped && going) newest();
       under = null;
       // back from an intercepted page to the page it was shown over
@@ -483,6 +484,8 @@ export function attachTab(pages: Pages) {
       else if (stamped) restoreScroll(savedScroll(key));
       return;
     }
+    // flush under the key of the page being left
+    saveScroll();
     // the page on screen stays the current entry until the destination
     // renders: navigate takes the key then, and a navigation superseded
     // before it renders never takes it at all

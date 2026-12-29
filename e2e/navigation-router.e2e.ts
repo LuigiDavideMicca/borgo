@@ -217,7 +217,7 @@ test("scroll: the top, a hash, and where each entry was left - again once a part
   expect(await tab.same()).toBe(true);
 });
 
-test("a hash of the page on screen is the browser's, and a link to the page itself reads it again in its own entry", async ({ tab, browserName }) => {
+test("a hash of the page on screen is the browser's, and a link to the page itself reads it again in its own entry", async ({ tab }) => {
   await tab.open("/hyd");
   for (const [to, name] of [["/two", "two"], ["/hyd", "hyd"]] as const) {
     await tab.goes(to, name);
@@ -228,9 +228,7 @@ test("a hash of the page on screen is the browser's, and a link to the page itse
     expect(await tab.scroll()).toBeGreaterThan(500);
     await tab.page.goBack();
     await tab.at(to);
-    // (Firefox and WebKit say popstate at the click too, when the page has moved already: where it was before is lost there, on
-    // hydrated pages as it always was and here by the same code)
-    if (browserName === "chromium") await expect.poll(tab.scroll).toBe(0);
+    await expect.poll(tab.scroll).toBe(0);
     await tab.count(name, 1);
     expect(tab.asked.filter((one) => one.kind !== "view" && !one.ahead)).toEqual([]);
     const entries = await tab.page.evaluate(() => history.length);
@@ -240,6 +238,35 @@ test("a hash of the page on screen is the browser's, and a link to the page itse
     expect(await tab.page.evaluate(() => history.length)).toBe(entries);
   }
   expect(await tab.same()).toBe(true);
+});
+
+test("back from a hash is where the page stood at the click, and forward is the hash again, on both kinds of page", async ({ tab }) => {
+  for (const to of ["/two", "/hyd"]) {
+    await tab.open(to);
+    const jump = () => tab.page.evaluate(() => (scrollTo(0, 321), document.querySelector<HTMLElement>('[data-to="#here"]')!.click()));
+    for (let i = 0; i < 2; i++) {
+      await jump();
+      await expect.poll(tab.scroll).toBeGreaterThan(500);
+      const there = await tab.scroll();
+      await tab.page.waitForTimeout(150);
+      await tab.page.goBack();
+      await tab.at(to);
+      await expect.poll(tab.scroll).toBe(321);
+      await tab.page.goForward();
+      await tab.at(`${to}#here`);
+      await expect.poll(tab.scroll).toBe(there);
+      await tab.page.goBack();
+      await expect.poll(tab.scroll).toBe(321);
+    }
+    // by the address and not by a link: where it was last at rest
+    await tab.page.evaluate(() => scrollTo(0, 222));
+    await tab.page.waitForTimeout(150);
+    await tab.page.evaluate(() => void (location.hash = "here"));
+    await expect.poll(tab.scroll).toBeGreaterThan(500);
+    await tab.page.waitForTimeout(150);
+    await tab.page.goBack();
+    await expect.poll(tab.scroll).toBe(222);
+  }
 });
 
 test("a link that is not the router's is left alone", async ({ tab }) => {
