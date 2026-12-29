@@ -314,6 +314,19 @@ export function readQuestions(file: string, source: string, parse: ParseSync): {
     return !!first && (first.type !== "Identifier" || read(first).length > 0);
   };
 
+  // what that function gives back, or throws, which goes to nobody where nobody waits for the .then():
+  // (no) => { if (no) return no }, and what stands after it is done all the same
+  const gives = (told: Node, kind: "ReturnStatement" | "ThrowStatement"): boolean => {
+    const within = (node: unknown): boolean => {
+      if (Array.isArray(node)) return node.some(within);
+      if (!isNode(node) || FUNCTIONS.has(node.type)) return false;
+      return (node.type === kind && !!node.argument) || Object.values(node).some(within);
+    };
+    if (!FUNCTIONS.has(told.type)) return false;
+    const body = told.body as Node;
+    return body.type === "BlockStatement" ? within(body.body) : kind === "ReturnStatement" && ["Identifier", "Literal", "UnaryExpression"].includes(bare(body)!.type);
+  };
+
   type State = { call: Node; name: string; text: string; waited: boolean; list: boolean };
   // whether what a node answers is waited for, by what stands around it
   const judge = (from: Node, state: State): void => {
@@ -323,6 +336,8 @@ export function readQuestions(file: string, source: string, parse: ParseSync): {
     const aList = `${text} ${name === "canEach" ? "answers a list, one yes or no for each id," : "is one of a list of answers here,"} and a list is always truthy: read its places${name === "canEach" ? ", or ask can() about one" : ", const [a, b] = await Promise.all([...])"}`;
     // by the first .then() of the chain: whether what it calls is given the answer and reads it
     let told: boolean | null = null;
+    let lost = false;
+    let thrown = false;
     let at = from;
     for (let node = up(at); node; node = up(at)) {
       const is = (key: string) => node![key] === at;
@@ -339,7 +354,13 @@ export function readQuestions(file: string, source: string, parse: ParseSync): {
         if (waited) return;
         const chained = up(node);
         if (!["then", "catch", "finally"].includes(nameOf(node.property)) || chained?.type !== "CallExpression" || chained.callee !== node) return say(from, truthy);
-        if (told === null && nameOf(node.property) === "then") told = hears((chained.arguments as Node[])[0]);
+        const [then, no] = chained.arguments as Node[];
+        if (thrown && (nameOf(node.property) === "catch" ? then : nameOf(node.property) === "then" && no)) thrown = false;
+        if (told === null && nameOf(node.property) === "then") {
+          told = hears(then);
+          lost = !!then && gives(then, "ReturnStatement");
+          thrown = !!then && gives(then, "ThrowStatement");
+        }
         // the promise the chain makes stands where the first one did
         at = chained;
         continue;
@@ -404,7 +425,7 @@ export function readQuestions(file: string, source: string, parse: ParseSync): {
         for (const use of uses) judge(use, { ...state, text: waited || list ? text : `${nameOf(node.id)}, which is ${text},`, waited, list });
         return;
       }
-      if (node.type === "ExpressionStatement" || (node.type === "UnaryExpression" && node.operator === "void")) return told || from.type === "Identifier" ? undefined : say(from, unread(name, text));
+      if (node.type === "ExpressionStatement" || (node.type === "UnaryExpression" && node.operator === "void")) return (told && !lost && (waited || !thrown)) || from.type === "Identifier" ? undefined : say(from, unread(name, text));
       // a prop of the browser's own element is a yes; a component's is its own
       if (node.type === "JSXExpressionContainer" && up(node)?.type === "JSXAttribute") {
         const element = up(up(node)!)?.name;
