@@ -4,6 +4,8 @@
 // boot prints are the first's to print.
 import { createRequire } from "node:module";
 import { join } from "node:path";
+import { appEnvMetas, clientEnvDriftWarning } from "./env-app";
+import { readBuildId } from "./generations";
 import { registerImageImports } from "./images-build";
 import { watchParent } from "./parent-watch";
 import { installRendererBeforePages, quietRenderer } from "./ssr-string/index";
@@ -17,11 +19,29 @@ if (import.meta.main) {
   watchParent(Number(process.env.BORGO_PARENT_PID || 0), () => process.exit(0));
   // what the renderer says at boot is the first process's to say
   quietRenderer();
-  const { readBuildImages } = await import("./build");
+  const { readBuildClientEnv, readBuildImages } = await import("./build");
   // before any page is imported: a module is loaded once, and an image loaded without it is a path
   registerImageImports(readBuildImages);
   // likewise before any page: the static-segment transform, where the switches ask for it
   await installRendererBeforePages(createRequire(join(process.cwd(), "package.json")));
-  await serve({ dev: false, boot: Number(process.env.BORGO_RENDER_BOOT) || undefined, quiet: true });
+  const boot = Number(process.env.BORGO_RENDER_BOOT) || undefined;
+  // started by borgo reload, on a build that borgo start has checked: it is
+  // that one or nothing, and what goes wrong is told and not only logged
+  const build = process.env.BORGO_RELOAD_BUILD;
+  delete process.env.BORGO_RELOAD_BUILD;
+  try {
+    await serve({ dev: false, boot, quiet: true, builds: !build });
+    if (build) {
+      const drift = clientEnvDriftWarning(readBuildClientEnv(), (await appEnvMetas(process.cwd(), { here: true })).metas);
+      if (drift) throw new Error(`${drift.split(". ")[0]}: borgo start keeps the environment it was started with, so restart it`);
+      process.send?.({ ready: readBuildId() });
+      process.disconnect?.();
+    }
+  } catch (error) {
+    if (!build) throw error;
+    console.error(error);
+    process.send?.({ refused: String((error as Error)?.message ?? error).split("\n")[0]!.slice(0, 500) });
+    process.exit(1);
+  }
   outliveRejections();
 }

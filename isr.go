@@ -377,6 +377,8 @@ type routeTable struct {
 	// and its hosts, nil for none, and trailingSlash = "always"
 	hosts         *hostTable
 	trailingSlash bool
+	// its pages answer navigations by data (navigation.go)
+	navigation bool
 	// sites.ts, as the render service declares it: what borgo dev decides by
 	sites *siteTable
 }
@@ -1063,7 +1065,21 @@ func keyQuery(raw string, policy *isrPolicy) string {
 			}
 		}
 	}
-	return strings.Join(append(append(kept, propsQuery(pairs)...), navigationKey(pairs)...), "&")
+	return strings.Join(append(kept, propsQuery(pairs)...), "&")
+}
+
+// pageQuery is keyQuery of a request, which may be for the answer to a
+// navigation: a third thing, that shares a key with neither
+func pageQuery(r *http.Request, policy *isrPolicy) string {
+	query := keyQuery(r.URL.RawQuery, policy)
+	if policy == nil || !policy.queryDeclared || !asksNavigation(r) {
+		return query
+	}
+	key := navigationKey(r.URL.RawQuery)
+	if query != "" {
+		key = append([]string{query}, key...)
+	}
+	return strings.Join(key, "&")
 }
 
 // propsQuery is what a request for a page's props says beside the page's own
@@ -1104,7 +1120,7 @@ const interceptedFromParam = "__borgo_from"
 // would read as that name. The parameter alone, on a document,
 // means nothing to the render service and is a parameter like any other here:
 // a link that carried it is no way past the page cache.
-func interceptedQuery(raw string) bool {
+func interceptedQuery(raw string, navigates bool) bool {
 	// the common request names it nowhere, escaped or not
 	if raw == "" || (!strings.Contains(raw, interceptedFromParam) && !strings.Contains(raw, "%")) {
 		return false
@@ -1126,7 +1142,7 @@ func interceptedQuery(raw string) bool {
 			}
 		}
 	}
-	return from && (door == "props" || (door == navigationDoor && navigationOn.Load()))
+	return from && (door == "props" || (door == navigationDoor && navigates))
 }
 
 // cacheKeyWith is cacheKey with the query given, which is keyQuery's
@@ -1443,6 +1459,8 @@ type isr struct {
 	log     func(string)
 	now     func() time.Time
 	persist *isrPersist
+	// another build is being served: nothing more is written, or removed
+	retired bool
 	mint    func() string
 	render  sharedRenderer
 }
@@ -1530,7 +1548,7 @@ func (i *isr) handle(w http.ResponseWriter, r *http.Request, policy *isrPolicy) 
 	// a navigation shown over the page it comes from: what is answered depends
 	// on where the visitor was, so it is neither read from the page's copy nor
 	// kept as it - and it is the render service's to answer, whole
-	if interceptedQuery(r.URL.RawQuery) {
+	if interceptedQuery(r.URL.RawQuery, asksNavigation(r)) {
 		return isrBypass
 	}
 	// the host, then the cleaned path: the spelling the policy was looked up
@@ -1552,7 +1570,7 @@ func (i *isr) handle(w http.ResponseWriter, r *http.Request, policy *isrPolicy) 
 	// painted from its first byte, so each is a copy of its own. The two
 	// compose: at most maxLooks copies per language of the page
 	theme := pageTheme(r, policy)
-	keyed, query := r, keyQuery(r.URL.RawQuery, policy)
+	keyed, query := r, pageQuery(r, policy)
 	if policy.notFound {
 		// one copy for every address no page answers: the address asked is
 		// not in its key, and not in what it is rendered from
@@ -1678,13 +1696,14 @@ func (i *isr) regenerate(key string, r *http.Request, policy *isrPolicy, backgro
 	// that is not in the key must not be able to change what everybody gets
 	if policy.queryDeclared {
 		u := *anon.URL
-		u.RawQuery = keyQuery(r.URL.RawQuery, policy)
+		u.RawQuery = pageQuery(r, policy)
 		anon.URL = &u
 	}
 	if policy.notFound {
 		anon = atPath(anon, notFoundSharedPath)
+	} else if asksNavigation(r) {
+		anon = asNavigation(anon)
 	}
-	asNavigation(anon)
 	// the render is part of the trace of the request that asked for it: a
 	// trace of its own to carry, since the render may outlive that request
 	// and the hop it would write belongs to one goroutine
@@ -2256,7 +2275,7 @@ func (i *isr) fileFor(key string) string {
 // saveEntry is fire and forget: a disk that stopped taking writes must not
 // slow a response down, and the cache keeps working from memory - said once.
 func (i *isr) saveEntry(key string, entry *cachedPage) {
-	if i.persist == nil {
+	if i.persist == nil || i.retired {
 		return
 	}
 	// called under the lock by regenerate
@@ -2345,7 +2364,7 @@ func (i *isr) saveEntry(key string, entry *cachedPage) {
 // deletions while every page request blocked on the same mutex (found by the
 // verifier of this phase). The keys are queued and swept after the unlock.
 func (i *isr) forgetSaved(key string) {
-	if i.persist == nil {
+	if i.persist == nil || i.retired {
 		return
 	}
 	delete(i.saveGen, key)
@@ -2364,7 +2383,7 @@ func (i *isr) drain() {
 	for _, key := range sweep {
 		i.diskMu.Lock()
 		i.mu.Lock()
-		newer := i.landed[key]
+		newer := i.landed[key] || i.retired
 		i.mu.Unlock()
 		if !newer {
 			base := i.fileFor(key)

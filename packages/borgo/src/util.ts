@@ -691,8 +691,10 @@ export function countryFrom(req: Request, render: boolean): string {
 // go and inflated here, on the thread that renders, to cross 127.0.0.1. The
 // public port goes on negotiating with the browser as it did. A loader that
 // names an Accept-Encoding of its own in opts.headers replaces this one
-export function apiHopHeaders(internalKey: string): Record<string, string> {
-  return { [INTERNAL_KEY_HEADER]: internalKey, "Accept-Encoding": "identity" };
+// and which boot is calling: the front may be serving a newer build than the
+// one whose page this is, and reads the site and the language by the page's own
+export function apiHopHeaders(internalKey: string, boot?: number): Record<string, string> {
+  return { [INTERNAL_KEY_HEADER]: internalKey, "Accept-Encoding": "identity", ...(boot ? { [BOOT_HEADER]: String(boot) } : {}) };
 }
 
 // what a page request's api calls carry about its client: the peer the

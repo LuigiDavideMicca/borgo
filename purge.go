@@ -193,7 +193,10 @@ type purgeConfig struct {
 	// the secret, never logged: "AccessKey" and its value
 	headerName, headerValue string
 	origins                 []string
-	client                  *http.Client
+	// they are sites.ts's, which another build may change (reload.go)
+	ofSites bool
+	sites   atomic.Pointer[[]string]
+	client  *http.Client
 	// BORGO_MIRRORS, and the key a purge carries to them: mirror_link.go
 	mirrors []mirrorTarget
 }
@@ -255,13 +258,8 @@ func purgeConfigFromEnv() (*purgeConfig, error) {
 	// of each is kept under its own address at the cdn. A process BORGO_SITE
 	// pins answers for one site, and purges that one's
 	if len(cfg.origins) == 0 {
-		if sites := processSites.Load(); sites != nil {
-			for _, id := range sites.ids {
-				if sites.pinned == "" || sites.pinned == id {
-					cfg.origins = append(cfg.origins, sites.origins[id])
-				}
-			}
-		}
+		cfg.origins = purgeOriginsOf(processSites.Load())
+		cfg.ofSites = len(cfg.origins) > 0
 	}
 	for _, t := range []struct {
 		name string
@@ -278,6 +276,18 @@ func purgeConfigFromEnv() (*purgeConfig, error) {
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
 	return cfg, nil
+}
+
+func purgeOriginsOf(sites *siteTable) (origins []string) {
+	if sites == nil {
+		return nil
+	}
+	for _, id := range sites.ids {
+		if sites.pinned == "" || sites.pinned == id {
+			origins = append(origins, sites.origins[id])
+		}
+	}
+	return origins
 }
 
 // purgeTemplateFromEnv reads "METHOD URL" from name and its body from
@@ -386,6 +396,9 @@ func (c *purgeConfig) requests(p Purge) []purgeRequest {
 	origins := []string{""}
 	if t.perOrigin {
 		origins = c.origins
+		if of := c.sites.Load(); of != nil {
+			origins = *of
+		}
 	}
 	var out []purgeRequest
 	for _, origin := range origins {

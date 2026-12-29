@@ -89,6 +89,7 @@ if ((command === "build" || command === "export" || command === "mirror") && !pr
       stdout: "inherit",
       stderr: "inherit",
       stdin: "inherit",
+      windowsHide: true,
       ...(handed.stdio ? { stdio: handed.stdio } : {}),
       env: { ...(await envOutsideFiles(process.cwd(), process.env)), NODE_ENV: "production", ...handed.env, ...(handed.stdio ? { BORGO_SUPERVISOR_PID: String(process.pid) } : {}) },
     });
@@ -129,6 +130,8 @@ switch (command) {
     if (!(await runBorgogen())) failed("codegen", "code generation failed (api types or the go env package)");
     const bin = `dist/${goBinName()}`;
     const goBuild = goBuildBeside(bin);
+    // until the binary is in its place too, the two are of two builds (reload.ts)
+    const over = (await import("./build-running")).markRunning();
     let built: BuildResult;
     try {
       built = await buildAssets(false);
@@ -174,6 +177,7 @@ switch (command) {
       console.error(`  ${c.red(g.err)} go build failed`);
       failed("go", "go build failed");
     }
+    over();
     const binSize = Bun.file(bin).size;
     say(`  ${c.sage(g.ok)} ${bin.padEnd(28)} ${kb(binSize).padStart(9)} ${c.dim("go front binary")}`);
     // (packages) what each package of packages.ts and each one mounted in Go
@@ -186,7 +190,7 @@ switch (command) {
     }
     say(`\n  done in ${c.bold(fmtMs(performance.now() - t0))}`);
     say(
-      `  ${c.dim(`${g.dot} restart borgo start to serve this build ${g.dot} a server left running holds the previous document, whose assets are gone`)}\n`,
+      `  ${c.dim(`${g.dot} a server that is running goes on with the build before: borgo reload when only the pages changed, a restart of borgo start when Go did`)}\n`,
     );
     if (json) {
       print(
@@ -229,6 +233,7 @@ switch (command) {
         stdout: "inherit",
         stderr: "inherit",
         stdin: "inherit",
+        windowsHide: true,
         ...(handed.stdio ? { stdio: handed.stdio } : {}),
         env: {
           ...outside,
@@ -289,12 +294,15 @@ switch (command) {
       const front = Bun.spawn([bin], {
         stdout: "inherit",
         stderr: "inherit",
+        windowsHide: true,
         ...(handed.stdio ? { stdio: handed.stdio } : {}),
         // the front accepts a handed socket from the supervisor that names itself here
         env: { ...frontEnv, ...handed.env, BORGO_PARENT_PID: String(process.pid) },
       });
       letGoOfHandedSocket();
       for (const signal of ["SIGINT", "SIGTERM"] as const) process.on(signal, () => front.kill(signal));
+      const { APART, refuseReloads } = await import("./reload");
+      void refuseReloads(APART);
       process.exit(await front.exited);
     }
     const renderOnly = half.mode === "render";
@@ -375,6 +383,10 @@ switch (command) {
       restampBuiltWorker();
     }
 
+    let reloads: (server: import("bun").Server<unknown>) => Promise<void> = async () => {
+      const { APART, refuseReloads } = await import("./reload");
+      await refuseReloads(APART);
+    };
     if (renderOnly) {
       // no front of this command's to drain: the orchestrator stops both
       // containers, and this one leaves when the front's socket stays down
@@ -403,40 +415,85 @@ switch (command) {
       // a render process is not the front: it gets neither the names of a
       // handed socket nor the descriptor, which is pointed at nothing in it
       const notTheFront = keptFromOthers(process.env);
-      const renders = others.map((port) => {
-        const child = Bun.spawn([process.execPath, join(import.meta.dir, "render-process.ts")], {
+      const startRender = (port: number, ofBoot: number, more: { flags?: string[]; env?: Record<string, string>; ipc?: (said: unknown) => void } = {}) => {
+        const child = Bun.spawn([process.execPath, ...(more.flags ?? []), join(import.meta.dir, "render-process.ts")], {
           stdout: "inherit",
           stderr: "inherit",
+          windowsHide: true,
           ...(notTheFront.stdio ? { stdio: notTheFront.stdio } : {}),
+          ...(more.ipc ? { ipc: more.ipc } : {}),
           env: {
             ...notTheFront.env,
             ...renderEnv({ ...topology, renderPort: port }),
-            BORGO_RENDER_BOOT: String(boot),
+            BORGO_RENDER_BOOT: String(ofBoot),
             BORGO_PARENT_PID: String(process.pid),
+            ...more.env,
           },
         });
+        running.add(child);
+        void child.exited.then(() => running.delete(child));
+        return child;
+      };
+      const adopt = (child: import("bun").Subprocess) => {
+        needed.add(child);
         child.exited.then((code) => {
-          if (stopping) return;
+          if (stopping || !needed.has(child)) return;
           console.error(`  ${c.red(g.err)} a render process exited (${child.signalCode ?? code})`);
           // nothing drains without it: the front goes too
           apiProc?.kill("SIGKILL");
           process.exit(code || 1);
         });
-        return child;
-      });
+      };
+      // every one there is, and those the app does not live without: at a
+      // reload the two differ (reload.ts)
+      let frontAt = 0;
+      const running = new Set<import("bun").Subprocess>();
+      const needed = new Set<import("bun").Subprocess>();
+      const renders = others.map((port) => startRender(port, boot));
+      renders.forEach(adopt);
       process.on("exit", () => {
-        for (const child of renders) child.kill("SIGKILL");
+        for (const child of running) child.kill("SIGKILL");
       });
+      if (topology.link) reloads = async () => void (await (await import("./reload")).refuseReloads("BORGO_LINK_DIR is set: the directory holds the one socket of one render service, and two builds need two. Restart borgo start, or unset it when both halves are this one command"));
+      else {
+        reloads = async (server) => {
+          const { holdReload } = await import("./reload");
+          await holdReload({
+            boot,
+            bin,
+            since: frontAt,
+            api: `http://127.0.0.1:${topology.apiPort}`,
+            key: topology.key,
+            processes: others.length + 1,
+            server,
+            renders,
+            // the environment this command was started with: a .env that was
+            // edited since is not read, by half of the app
+            start: (port, ofBoot, build, heard) => {
+              const child = startRender(port, ofBoot, { flags: ["--no-env-file"], env: { BORGO_RELOAD_BUILD: build }, ipc: (said) => heard(said as Parameters<typeof heard>[0]) });
+              void child.exited.then((code) => heard({ refused: `a render process ended while it was starting (${child.signalCode ?? code}): its error is in the server's log` }));
+              return child;
+            },
+            adopt,
+            dismiss: (child) => void needed.delete(child),
+            stopping: () => stopping,
+            env: process.env,
+          }).catch((error) => console.error(`  ${c.dim(`${g.dot} borgo reload will not find this server: ${(error as Error).message}`)}`));
+        };
+      }
 
       const handed = handOn(process.env);
+      frontAt = Date.now();
       // the api watches this pid: a force-killed start leaves no orphan
       apiProc = Bun.spawn([bin], {
         stdout: "inherit",
         stderr: "inherit",
+        windowsHide: true,
         ...(handed.stdio ? { stdio: handed.stdio } : {}),
         env: {
           ...withoutRenderEnv(process.env),
           ...goFrontEnv(topology),
+          BORGO_RENDER_BOOT: String(boot),
           BORGO_PARENT_PID: String(process.pid),
           ...handed.env,
         },
@@ -467,9 +524,24 @@ switch (command) {
     }
 
     const { outliveRejections, serve } = await import("./server");
-    await framed(() => serve({ dev: false, boot }));
+    const server = await framed(() => serve({ dev: false, boot }));
     outliveRejections();
+    void reloads(server);
     break;
+  }
+
+  // the new build, by the borgo start that is serving this folder: reload.ts
+  case "reload": {
+    const { sendOrder } = await import("./control");
+    console.log(`\n  ${banner("reload")}\n`);
+    try {
+      const served = await sendOrder((line) => console.log(`  ${c.dim(g.dot)} ${line}`));
+      console.log(served ? `\n  ${c.sage(g.ok)} done\n` : `\n  ${c.red(g.err)} not reloaded: the server goes on with the build it had [BORGO_E5006]\n`);
+      process.exit(served ? 0 : 1);
+    } catch (error) {
+      console.error(`  ${c.red(g.err)} ${(error as Error).message} [BORGO_E5007]\n`);
+      process.exit(1);
+    }
   }
 
   case "mirror": {
@@ -498,6 +570,7 @@ switch (command) {
       stdout: "inherit",
       stderr: "inherit",
       stdin: "inherit",
+      windowsHide: true,
       ...(handed.stdio ? { stdio: handed.stdio } : {}),
       env: { ...env, BORGO_PARENT_PID: String(process.pid), ...handed.env },
     });
@@ -705,7 +778,7 @@ switch (command) {
         console.error(`\n  ${c.dim(`${g.dot} a command of a package (borgo <package> <command>) is known once \`borgo build\` or \`borgo dev\` has run: no build of this app is on record`)}`);
       }
     }
-    console.log(`\n  ${banner()}\n\n  usage: borgo <dev|build|start|mirror|export|deploy|pwa|doctor|audit|i18n|font|indexnow|migrate|check|routes|packages|openapi|docs|upgrade|mcp>\n`);
+    console.log(`\n  ${banner()}\n\n  usage: borgo <dev|build|start|reload|mirror|export|deploy|pwa|doctor|audit|i18n|font|indexnow|migrate|check|routes|packages|openapi|docs|upgrade|mcp>\n`);
     // the banner answers --help and --version, which must not exit 1
     process.exit(!command || /^(-h|--help|-v|--version)$/.test(command) ? 0 : 1);
   }

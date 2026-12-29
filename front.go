@@ -367,6 +367,7 @@ func requireInternalKey(key string, next http.Handler) http.Handler {
 		// said, and nobody's to read: a handler that hands its headers on would
 		// hand on the key of this listener
 		r.Header.Del(internalKeyHeader)
+		r = withBuildOfCall(r)
 		// believed only past the key: the render service is restating what
 		// the front saw, and nobody without the key gets this far
 		if peer := r.Header.Get(peerHeader); peer != "" {
@@ -462,6 +463,9 @@ type frontOptions struct {
 	// BORGO_VITALS: the reports of visitors' browsers, answered on /_vitals;
 	// nil leaves the address to the pages
 	vitals *vitalsBook
+	// the build this handler serves, one of several in the life of a front
+	// that is reloaded (reload.go); nil in a test, and under borgo dev
+	served *servedBuild
 }
 
 // front is the public handler: the api and the files in-process, the rest
@@ -548,7 +552,7 @@ func monitorPath(r *http.Request) string {
 // process read a client's (found by the security matrix of 1.4.1). A mirror
 // deletes the same list at its own door.
 func dropStatedNames(r *http.Request) {
-	for _, name := range [...]string{peerHeader, frontTLSHeader, countryHeader, languageHeader, siteHeader, internalKeyHeader, sessionHeader, pageHeader, localsHeader, sharedRenderHeader, strictRenderHeader, devCallerHeader, tenantHeader} {
+	for _, name := range [...]string{peerHeader, frontTLSHeader, countryHeader, languageHeader, siteHeader, internalKeyHeader, sessionHeader, pageHeader, localsHeader, sharedRenderHeader, strictRenderHeader, devCallerHeader, tenantHeader, bootHeader} {
 		r.Header.Del(name)
 	}
 }
@@ -689,6 +693,7 @@ func (f *front) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case f.ws != nil && cleaned == "/ws":
 		setKind(r, kindWebSocket)
 	default:
+		r = f.navigates(r)
 		setKind(r, pageKind(r))
 	}
 	// one spelling per page, before anything routes, caches or counts on it.
@@ -880,8 +885,9 @@ func (f *front) serveGuarded(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// the answer to a navigation, for whoever may ask for one (navigation.go):
-	// behind the app's middleware like the document, ahead of all that answers
-	if asksNavigation(r) {
+	// behind the app's middleware like the document, ahead of all that answers.
+	// (Asked again: the middleware may have written another address)
+	if r = f.navigates(r); asksNavigation(r) {
 		if refuseNavigation(w, r) {
 			return
 		}
@@ -1071,7 +1077,8 @@ func newFrontHandler(api http.Handler, opts frontOptions, renderer *url.URL, key
 		if gate != nil {
 			transport.MaxConnsPerHost += places
 		}
-		typeScript.Store(newTypeScriptLane(renderer, key, renders, places, wait, timeout))
+		lane := newTypeScriptLane(renderer, key, renders, places, wait, timeout)
+		opts.served.whenServing(func() { typeScript.Store(lane) })
 	}
 
 	// the cache has its own conversations with the render service, on the
@@ -1081,8 +1088,10 @@ func newFrontHandler(api http.Handler, opts frontOptions, renderer *url.URL, key
 	}, timeout)
 	// the policy table also names pages for the counters, cache or no cache
 	policies := &policySource{fetch: rc.policies, fetchSite: rc.lastSite}
-	frontPolicies.Store(policies)
-	rc.bridge = newBridgeCheck(policies)
+	opts.served.whenServing(func() { frontPolicies.Store(policies) })
+	rc.bridge = bridgeCheckOf(policies)
+	opts.served.whenServing(rc.bridge.start)
+	opts.served.holds(policies, rc, transport)
 	// and it is told the boot stamp of every shared render too, not only of
 	// what the proxy carried: a render service restarted under a live front
 	// answers cached traffic without the proxy ever seeing a response
@@ -1096,7 +1105,7 @@ func newFrontHandler(api http.Handler, opts frontOptions, renderer *url.URL, key
 		if every > 5*time.Second {
 			every = 5 * time.Second
 		}
-		go watchRenderDown(probe.reachability, opts.renderDownExit, every, nil, func(why string) {
+		go watchRenderDown(probe.reachability, opts.renderDownExit, every, opts.served.over(), func(why string) {
 			log.Print("borgo: " + why)
 			os.Exit(1)
 		})

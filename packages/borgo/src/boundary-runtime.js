@@ -1070,7 +1070,7 @@ export const kit = () => ({ h, Slot, slots, owns, now, drop, flushSync, root, to
 export const travel = (nav) => {
   const files = self.__BORGO_NAV__;
   // (a tab that began with a hydrated page: mount.ts has the links there)
-  if (!files || Object.hasOwn(self, "__bt")) return;
+  if (!files || self.__bt?.on) return;
   const here = () => location.href.split("#")[0];
   const was = here();
   const pop = () => here() !== was && !location.reload();

@@ -140,6 +140,7 @@ func renderGauges() string {
 		b.WriteString(t.render())
 	}
 	b.WriteString(renderLinkMetrics())
+	b.WriteString(renderReloadMetrics())
 	gauge := func(name, help string, value int64) {
 		fmt.Fprintf(&b, "# HELP %s %s\n# TYPE %s gauge\n%s %d\n", name, help, name, name, value)
 	}

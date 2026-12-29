@@ -136,7 +136,7 @@ func (p *policySource) read(done chan struct{}) (*routeTable, bool) {
 	// patterns are split here, once per table, not once per request
 	t := compileRoutes(boot, entries)
 	t.redirects = compileRedirectTable(redirects)
-	t.hosts, t.trailingSlash, t.sites = p.site.hosts, p.site.trailingSlash, p.site.sites
+	t.hosts, t.trailingSlash, t.sites, t.navigation = p.site.hosts, p.site.trailingSlash, p.site.sites, p.site.navigation
 	p.current.Store(t)
 	p.mu.Unlock()
 	close(done)
@@ -158,7 +158,7 @@ func (p *policySource) compiled() *routeTable {
 	if t == nil {
 		t = compileRoutes(p.boot, p.entries)
 		t.redirects = compileRedirectTable(p.redirects)
-		t.hosts, t.trailingSlash, t.sites = p.site.hosts, p.site.trailingSlash, p.site.sites
+		t.hosts, t.trailingSlash, t.sites, t.navigation = p.site.hosts, p.site.trailingSlash, p.site.sites, p.site.navigation
 		p.current.Store(t)
 	}
 	return t
@@ -267,6 +267,8 @@ type renderClient struct {
 	themes atomic.Pointer[themeRules]
 	// whether the build that answers can talk to this one (bridge.go)
 	bridge *bridgeCheck
+	// the build it renders, for as long as it renders; nil in a test
+	served *servedBuild
 }
 
 const policyFetchWait = 2 * time.Second
@@ -321,7 +323,7 @@ func (c *renderClient) policies() (string, []policyEntry, []redirectRule, error)
 	redirects, err := parseRedirectTable(raw)
 	if err == nil {
 		c.mu.Lock()
-		c.site = siteRules{trailingSlash: parseTrailingSlash(raw), sites: tableSites(raw)}
+		c.site = siteRules{trailingSlash: parseTrailingSlash(raw), sites: tableSites(raw), navigation: parseNavigation(raw)}
 		c.site.hosts = parseHostsAt(raw, c.site.sites.defaultOrigin())
 		// a site's own names are its own, as in the site file
 		if c.site.hosts != nil {
@@ -329,7 +331,6 @@ func (c *renderClient) policies() (string, []policyEntry, []redirectRule, error)
 		}
 		c.mu.Unlock()
 		c.languages.store(raw)
-		navigationOn.Store(parseNavigation(raw))
 		c.themes.Store(parseThemeRules(raw))
 		if c.bridge != nil {
 			c.bridge.heard(raw)
@@ -344,6 +345,8 @@ type siteRules struct {
 	trailingSlash bool
 	// sites.ts's names and origins, from the site file alone; nil without one
 	sites *siteTable
+	// whether its pages answer navigations by data, from the table alone
+	navigation bool
 }
 
 // lastSite is what the policies fetch just read beside the table
@@ -365,6 +368,7 @@ func (c *renderClient) shared(anon *http.Request) (int, http.Header, string, err
 		return 0, nil, "", errRendersBusy
 	}
 	defer c.gate.leave()
+	defer c.served.rendering()()
 	target := *c.renderer
 	target.Path = anon.URL.Path
 	target.RawPath = anon.URL.RawPath
@@ -392,7 +396,7 @@ func (c *renderClient) shared(anon *http.Request) (int, http.Header, string, err
 	// sites.ts: the copy is the site's, for every name it answers under, so
 	// it is rendered under the site's origin and never under the name that
 	// happened to ask first
-	if origin := siteOriginOf(anon.Header.Get(siteHeader)); origin != "" {
+	if origin := c.served.originOf(anon.Header.Get(siteHeader)); origin != "" {
 		if u, err := url.Parse(origin); err == nil {
 			req.Host = u.Host
 			req.Header.Set("X-Forwarded-Host", u.Host)

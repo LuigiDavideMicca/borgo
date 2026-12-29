@@ -1,6 +1,7 @@
 package borgo
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -15,7 +16,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 
 	"github.com/LuigiDavideMicca/borgo/v2/internal/tenant"
 )
@@ -28,10 +28,10 @@ import (
 //
 // Everything in this file is asked only while the render service says that it
 // answers navigations: without that, the name means nothing to either process
-// and the request is for the document, as it always was.
-
-// navigationOn is what the last table of the render service said (isr_front.go)
-var navigationOn atomic.Bool
+// and the request is for the document, as it always was. Which of the two it
+// is belongs to a build and not to the process: beside the one that is served
+// stand the one that is being made ready and the one that ends (reload.go),
+// and each reads it in the table of its own pages.
 
 const (
 	navigationDoor   = "nav"
@@ -76,11 +76,43 @@ func queryName(raw, name string) string {
 	return ""
 }
 
-// asksNavigation: the request is for the answer to a navigation
-func asksNavigation(r *http.Request) bool { return navigationQueryIs(r.URL.RawQuery) }
+type navigationAskedKey struct{}
 
-func navigationQueryIs(raw string) bool {
-	return navigationOn.Load() && queryName(raw, "__borgo") == navigationDoor
+// asksNavigation: the request is for the answer to a navigation, of a build
+// that gives them. Decided at the door (navigates), and true to the end of the
+// request whatever is served meanwhile
+func asksNavigation(r *http.Request) bool {
+	on, _ := r.Context().Value(navigationAskedKey{}).(bool)
+	return on
+}
+
+func withNavigation(r *http.Request, on bool) *http.Request {
+	if on == asksNavigation(r) {
+		return r
+	}
+	return r.WithContext(context.WithValue(r.Context(), navigationAskedKey{}, on))
+}
+
+// navigates marks a request that asks for an answer, where the table of this
+// front's pages says that its render service gives them. The first request may
+// be one: the table is read for it
+func (f *front) navigates(r *http.Request) *http.Request {
+	on := false
+	if f.policies != nil && queryName(r.URL.RawQuery, "__borgo") == navigationDoor {
+		t, ok := f.policies.routes()
+		on = ok && t.navigation
+	}
+	return withNavigation(r, on)
+}
+
+// navigationServed: the build that is served answers navigations
+func navigationServed() bool {
+	p := frontPolicies.Load()
+	if p == nil {
+		return false
+	}
+	t := p.current.Load()
+	return t != nil && t.navigation
 }
 
 // documentReasons is every word a tab has for loading a document where it had
@@ -109,11 +141,12 @@ func (c *documentCounter) count(why string) {
 }
 
 func (c *documentCounter) write(b *strings.Builder) {
-	if !navigationOn.Load() {
-		return
-	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	// (a counter that has counted stays: a build without them may be served next)
+	if len(c.seen) == 0 && !navigationServed() {
+		return
+	}
 	b.WriteString("# HELP borgo_navigation_documents_total navigations of a tab that loaded a document where data could have done, by why\n# TYPE borgo_navigation_documents_total counter\n")
 	for _, why := range slices.Sorted(maps.Keys(c.seen)) {
 		fmt.Fprintf(b, "borgo_navigation_documents_total{reason=%q} %d\n", why, c.seen[why])
@@ -203,11 +236,7 @@ func answersAlone(h http.Header) {
 // navigationKey is what a request for an answer says beside the page's own
 // query, in one spelling, as propsQuery says it of props: the build it is
 // drawn for, and the version of the messages the tab holds.
-func navigationKey(pairs []string) []string {
-	raw := strings.Join(pairs, "&")
-	if !navigationQueryIs(raw) {
-		return nil
-	}
+func navigationKey(raw string) []string {
 	key := []string{"__borgo=" + navigationDoor, navigationBuildParam + "=" + url.QueryEscape(queryName(raw, navigationBuildParam))}
 	if held := queryName(raw, heldMessagesParam); held != "" {
 		key = append(key, heldMessagesParam+"="+url.QueryEscape(held))
@@ -217,10 +246,9 @@ func navigationKey(pairs []string) []string {
 
 // asNavigation marks a shared render as one: the copy is rendered for nobody
 // and no header of a visitor's is on it, but it is an answer that is asked for
-func asNavigation(anon *http.Request) {
-	if asksNavigation(anon) {
-		anon.Header.Set(navigationHeader, "1")
-	}
+func asNavigation(anon *http.Request) *http.Request {
+	anon.Header.Set(navigationHeader, "1")
+	return withNavigation(anon, true)
 }
 
 // notTheAnswer is why a shared render is not kept under the name it was asked

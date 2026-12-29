@@ -14,7 +14,7 @@ export const csrfToken = () => csrfCookieValue(document.cookie);
 // what the document says for every page. (Not any element of that id: an app may show the text of others with theirs)
 const says = <T>(id: string): T | null => {
   try {
-    return JSON.parse(document.querySelector(id)!.textContent!) as T;
+    return JSON.parse(document.querySelector<HTMLScriptElement>(id)!.text) as T;
   } catch {
     return null;
   }

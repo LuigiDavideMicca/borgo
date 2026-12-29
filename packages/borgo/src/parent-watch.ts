@@ -224,7 +224,7 @@ export function processStart(pid: number): StartToken | null {
           "-Command",
           `[DateTimeOffset]::new((Get-Process -Id ${pid} -ErrorAction Stop).StartTime).ToUnixTimeMilliseconds()`,
         ],
-        { stdout: "pipe", stderr: "ignore", timeout: 10_000 },
+        { stdout: "pipe", stderr: "ignore", timeout: 10_000, windowsHide: true },
       );
       const ms = Number(out.stdout.toString().trim());
       return out.exitCode === 0 && Number.isFinite(ms) && ms > 0 ? { clock: "ms", value: ms } : null;

@@ -111,6 +111,8 @@ export const ERRORS: Record<string, ErrorEntry> = {
   BORGO_E5002: { where: "cli", meaning: "`borgo audit` was run outside the root of a borgo app, or was given an environment file it cannot read." },
   BORGO_E5003: { where: "cli", meaning: "`borgo audit --accept` names no finding of the app or gives no reason, or borgo-audit.json cannot be read." },
   BORGO_E5005: { where: "cli", meaning: "`borgo audit <path>` was given a path that is, or passes through, a link." },
+  BORGO_E5006: { where: "cli", meaning: "`borgo reload` was refused, and the server goes on with the build it had." },
+  BORGO_E5007: { where: "cli", meaning: "`borgo reload` found no server to ask in this folder, or one it does not trust." },
   BORGO_E5004: { where: "cli", meaning: "A file given to `borgo openapi diff` is not an OpenAPI 3.x document it can read." },
   // 6xxx: the checks of borgo doctor: a failing check carries its own
   BORGO_E6001: { where: "doctor", meaning: "react or react-dom is older than the floor borgo-framework asks for." },

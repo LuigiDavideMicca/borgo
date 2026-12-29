@@ -127,7 +127,7 @@ export type ClientRoute = {
 export function originSaid(said: string | null | undefined, site: Site | null): string | null {
   if (site?.origin) return site.origin;
   try {
-    const parsed: unknown = said ? JSON.parse(said) : null;
+    const parsed: unknown = JSON.parse(said!);
     return typeof parsed === "string" && parsed ? parsed : null;
   } catch {
     return null;
@@ -138,7 +138,7 @@ export function originSaid(said: string | null | undefined, site: Site | null): 
 let origin: string | null | undefined;
 
 export function pageOrigin(): string | null {
-  if (origin === undefined) origin = originSaid(document.querySelector("script#borgo-origin")?.textContent, pageSite());
+  if (origin === undefined) origin = originSaid(document.querySelector<HTMLScriptElement>("script#borgo-origin")?.text, pageSite());
   return origin;
 }
 

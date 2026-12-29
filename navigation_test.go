@@ -81,7 +81,6 @@ func navRenderer(t testing.TB, on bool) (*url.URL, *atomic.Int64) {
 		io.WriteString(w, "<html>"+body+"</html>")
 	}))
 	t.Cleanup(srv.Close)
-	t.Cleanup(func() { navigationOn.Store(false) })
 	u, _ := url.Parse(srv.URL)
 	return u, &renders
 }
@@ -163,9 +162,11 @@ func TestNoQueryOfADocumentIsTheNameOfAnAnswer(t *testing.T) {
 // the key says the page's own query, the build and the messages the tab holds,
 // each in one spelling
 func TestTheKeyOfAnAnswer(t *testing.T) {
-	navigationOn.Store(true)
-	defer navigationOn.Store(false)
 	policy := &isrPolicy{seconds: 60, queryDeclared: true, query: []string{"page"}}
+	keyQuery := func(raw string, policy *isrPolicy) string {
+		r := httptest.NewRequest("GET", "/news?"+raw, nil)
+		return pageQuery(withNavigation(r, queryName(raw, "__borgo") == navigationDoor), policy)
+	}
 	same := []string{
 		"page=1&__borgo=nav&__borgo_build=b&__borgo_i18n=v", "__borgo_i18n=v&__borgo_build=b&utm=9&__borgo=nav&page=1",
 		"%5F_borgo=n%61v&page=1&__borgo_build=b&__borgo_i18n=v&__borgo_from=%2Fx&__borgo_build=other",
@@ -270,7 +271,13 @@ func TestADocumentLoadedInsteadIsCountedByItsReason(t *testing.T) {
 		t.Errorf("%d renders", renders.Load())
 	}
 	b.Reset()
-	navigationOn.Store(false)
+	// (an app without navigations has no such line; and one that has counted keeps it, whatever is served next)
+	navFront(t, false, frontOptions{})
+	if navigationDocuments.write(&b); b.Len() == 0 {
+		t.Error("the count is gone with the build")
+	}
+	b.Reset()
+	navigationDocuments.seen = nil
 	if navigationDocuments.write(&b); b.Len() > 0 {
 		t.Error(b.String())
 	}
@@ -580,8 +587,8 @@ func TestAMirrorKeepsNoAnswer(t *testing.T) {
 	}
 	rig := newMirrorRig(t)
 	rig.get("/plain")
-	navigationOn.Store(true)
-	defer navigationOn.Store(false)
+	// (the origin's pages answer navigations)
+	frontPolicies.Load().current.Load().navigation = true
 	for range 3 {
 		if res, body := rig.get(navTarget("/news")); res.StatusCode != 400 || state(res) == "hit" {
 			t.Errorf("%d %s %q", res.StatusCode, state(res), body)

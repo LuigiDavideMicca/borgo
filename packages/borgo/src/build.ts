@@ -59,6 +59,7 @@ import { someSource } from "./app-sources";
 import { rulesTable } from "./rules-table";
 import { serverRoutes } from "./ts-routes";
 import { bridgeDefine, sourceBridge } from "./bridge";
+import { generationsToKeep, recordedFiles, type Generations } from "./generations";
 import { boundariesJoinPages, boundarySourceMaps, forgetBoundaries, indexBoundaries, keepBoundaryMaps, planBoundaries, readBoundaryIndex, writeBoundaryIndex, type BoundaryPlan } from "./boundaries-build";
 import { islandsShownLater } from "./boundaries";
 import { writeModules } from "./navigation-modules";
@@ -2012,9 +2013,11 @@ function dropStylesheet(inventory: string[] | null = readBuildInventory()): stri
   // the content-named one too, or the orphan stays under the name still being served
   const emitted = readAssetNames()["style.css"];
   const removed: string[] = [];
+  const served = new Set(Object.values(generationsToKeep()).flat());
   for (const name of new Set([...(emitted ? [emitted] : []), "style.css"])) {
     if (!owned.has(name)) continue;
-    for (const suffix of ["", ".gz", ".br"]) rmSync(`${outDir}/${name}${suffix}`, { force: true });
+    // of a build that is being served: the next one names it no more, and it stays
+    if (!served.has(name)) for (const suffix of ["", ".gz", ".br"]) rmSync(`${outDir}/${name}${suffix}`, { force: true });
     removed.push(name);
   }
   return removed;
@@ -2436,13 +2439,14 @@ export async function writeBuildInventory(
   clientEntries: ClientEntryIndex | null = null,
   clientEnv: Record<string, string> | null = null,
   bridge = "",
+  kept: Generations = {},
 ) {
   const hashed: Record<string, number> = {};
   for (const name of Object.keys(vouched?.sizes ?? {}).sort()) hashed[name] = vouched!.sizes[name];
   // one per build: the page cache keys its persisted copies to it, and the
   // hashed names alone do not move when only a loader changed - loaders are
   // stripped from the client chunks (found by hunt 3)
-  const body = { files: [...new Set(files)].sort(), dir: vouched?.dir ?? "", hashed, entries, ...(fonts ? { fonts } : {}), ...(images ? { images } : {}), ...(modules ? { modules } : {}), ...(clientEntries ? { clientEntries } : {}), ...(clientEnv ? { clientEnv } : {}), ...(bridge ? { bridge } : {}), build: crypto.randomUUID() };
+  const body = { files: [...new Set(files)].sort(), dir: vouched?.dir ?? "", hashed, entries, ...(fonts ? { fonts } : {}), ...(images ? { images } : {}), ...(modules ? { modules } : {}), ...(clientEntries ? { clientEntries } : {}), ...(clientEnv ? { clientEnv } : {}), ...(bridge ? { bridge } : {}), ...(Object.keys(kept).length ? { kept } : {}), build: crypto.randomUUID() };
   await Bun.write(path, JSON.stringify(body) + "\n");
 }
 
@@ -2860,7 +2864,7 @@ const assetFiles = (): string[] => {
 async function buildAssetsUnlocked(dev: boolean, envRead?: AppEnv): Promise<BuildResult> {
   // read before the bundle, swept after it succeeds: swept first, one parse
   // error took the last good build with it
-  const previous = readBuildInventory();
+  const previous = recordedFiles();
   const wrote: string[] = [];
   const running: Promise<unknown>[] = [];
   // stopped halfway - ctrl-c, a container taken down - no catch runs, and what
@@ -2868,7 +2872,7 @@ async function buildAssetsUnlocked(dev: boolean, envRead?: AppEnv): Promise<Buil
   // that was not there before is this build's
   const there = new Set(assetFiles());
   const stopped = () => {
-    const recorded = new Set(readBuildInventory() ?? []);
+    const recorded = new Set(recordedFiles() ?? []);
     const ours = (name: string) => !there.has(name) && HASHED_NAME.test(name) && !recorded.has(name.replace(/\.(br|gz)$/, ""));
     // the bundler writes from threads of its own, which end with the process
     // and not before: looked at again until a look finds nothing new
@@ -2893,7 +2897,7 @@ async function buildAssetsUnlocked(dev: boolean, envRead?: AppEnv): Promise<Buil
     // what was still writing beside the step that failed writes no more
     await Promise.allSettled(running);
     // from the disk: past its last step a build has written its own record
-    const recorded = new Set([...FIXED_OUTPUT, ...(readBuildInventory() ?? [])]);
+    const recorded = new Set([...FIXED_OUTPUT, ...(recordedFiles() ?? [])]);
     for (const name of wrote) if (!recorded.has(name)) rmSync(`${outDir}/${name}`, { force: true });
     throw error;
   } finally {
@@ -2932,7 +2936,7 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
   const css = ahead(
     (async () => {
       const wroteCss = await compileCss(dev);
-      const name = await emittedStylesheet(dev, lastNames["style.css"], outDir, wroteCss);
+      const name = await emittedStylesheet(dev, previous?.includes(lastNames["style.css"] ?? "") ? undefined : lastNames["style.css"], outDir, wroteCss);
       if (wroteCss && name) wrote.push(name);
       return name;
     })(),
@@ -3280,6 +3284,8 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
   }
 
   const staying = new Set([...FIXED_OUTPUT, ...written]);
+  // the build that is being served and the one before it (generations.ts)
+  const generations = dev ? {} : generationsToKeep((line) => console.error(`  ${c.yellow("!")} ${line}`));
   if (!dev) await precompressAssets(outDir, packed, new Set(previous?.filter((name) => !staying.has(name))));
 
   // after precompression: .br and .gz go out under the same url and the same
@@ -3299,7 +3305,9 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
     clientBuild?.index ?? null,
     clientEnvFingerprint(appEnv.metas),
     bridge,
+    generations,
   );
+  for (const name of Object.values(generations).flat()) staying.add(name);
   sweepBuildOutput(outDir, previous, staying, staying);
   if (navigation) {
     const index = readBoundaryIndex(genDir);
