@@ -26,7 +26,7 @@ const forms: Record<string, string> = {
   bare: form("bare", "", 'method="post"'),
   attached: form("attached", "", 'method="post" action="/api/x" id="attached"') + '<input type="hidden" name="id" form="attached" value={id} />',
   // the very same in both, and one that asks and sends nothing
-  same: form("same", '<input type="hidden" name="id" value="all" /><p>About them all</p><Field id="all" /><Labelled />'),
+  same: form("same", '<input type="hidden" name="id" value="all" /><p>About them all</p><Field id="all" /><Labelled /><Card><Extra /></Card>'),
   // (the token is the tab's own, in no answer)
   token: form("token", "<CsrfField />"),
   get: form("get", hidden, 'action="/api/x"'),
@@ -34,7 +34,7 @@ const forms: Record<string, string> = {
 export const FORMS = Object.keys(forms);
 export const PLACES = ["page", "rows", "card", "server", "cloned", "spread", "twice", "whole", "layout", "slot", "over"];
 // (one server child more at one of the two: the numbers of those after it are others)
-const all = `<b data-id="">{id}</b>{id === "2" ? <Extra /> : null}${Object.values(forms).join("")}`;
+const all = `<b data-id="">{id}</b>{id === "2" ? <Card><Extra /></Card> : null}${Object.values(forms).join("")}`;
 
 const client = `"use client";
 import { Children, cloneElement, isValidElement, useEffect, useRef, useState, type ReactNode } from "react";
