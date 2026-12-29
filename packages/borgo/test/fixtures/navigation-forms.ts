@@ -76,7 +76,7 @@ const loader = 'export const loader = ({ request }: any) => ({ id: new URL(reque
 const after = "const after = (ms: number) => new Promise((done) => setTimeout(done, ms));\n";
 const late = `${after}async function Late({ id }: { id: string }) {
   await after(250);
-  return <input type="hidden" name="id" data-late="" value={id} />;
+  return <p><input type="hidden" name="id" data-late="" value={id} /></p>;
 }
 async function Whole({ id }: { id: string }) {
   await after(150);

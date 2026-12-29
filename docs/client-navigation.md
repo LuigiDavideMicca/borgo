@@ -341,7 +341,7 @@ Four things to know:
 
 - **A form that a client component draws itself is React's.** It keeps its state and what is typed in it, as in React. An editor of one record needs a key: `<Editor key={id} id={id} />`. The same goes for a component that takes the form you gave it apart and draws one of its own from the pieces. One that only adds to your form, or shows it twice, is followed.
 - **A part that is still to come counts as a difference**: nobody knows yet what it will hold. A form that posts, with a part under `<Suspense>` in it, is anew at each query. Put the part outside the form if the text must stay. On the first visit nothing is lost: what you type before the part arrives stays when it does.
-- **A form without an `action`** is anew at each query too: a comment that is being written is gone when the list beside it goes to `?page=2`. Give that form an `action`.
+- **A form without an `action`** is anew at each query too: a comment that is being written is gone when the list beside it goes to `?page=2`. Give that form an `action`. Where such a form stands inside a part under `<Suspense>`, the part shows its fallback until the new one comes.
 - **A hidden field that a client component fills in an effect** is seen by what the server gave that component. When its props are the same in both answers and it reads the record elsewhere, from the address or from a store, borgo cannot know: give the form a `key`.
 
 `key` settles whatever is left: `<form key={id}>` or `<section key={id}>` is another one when `id` is. The same address read again, by `revalidate()` or after a mutation, touches nothing of this.

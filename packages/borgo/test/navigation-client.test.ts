@@ -21,7 +21,8 @@ test("one place where text is read as markup, and none where it is read as code"
   expect(count(/outerHTML|insertAdjacentHTML|createContextualFragment|setHTML|DOMParser|srcdoc|document\.write|\beval\b|\bFunction\b|setTimeout|<template/g)).toBe(0);
   // what is written on an element that is not an attribute: a sound that is off, the choice a select had, and the file and the
   // password that do not go to another address
-  expect(code.match(/\bel?\.(?!innerHTML|message)\w+ = /g)).toEqual(["el.muted = ", "el.value = ", "el.value = "]);
+  expect(code.match(/\bel?\.(?!innerHTML|message)\w+ = /g)).toEqual(["el.muted = ", "el.value = "]);
+  expect(code.match(/Reflect\.set\(.*/g)).toEqual(['Reflect.set(HTMLInputElement.prototype, "value", "", el);']);
   // and a node is asked nothing by name: a form answers with its control of that name
   expect(count(/\.(nextSibling|previousSibling|parentNode|firstChild|lastChild|remove|append|replaceWith)\b/g)).toBe(0);
 });
