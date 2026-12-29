@@ -45,6 +45,7 @@ class Tab {
   }
   // to an address by data: every page counts as one the tab has shown
   async comes(...to: string[]) {
+    await this.page.context().addCookies([{ name: "borgo_csrf", value: "0123456789abcdef0123456789abcdef", url: app.base }]);
     await this.page.goto(app.base + "/two", { waitUntil: "load" });
     await this.page.waitForFunction(() => (self as any).__bt?.on);
     await this.page.evaluate(() => void ((self as any).__bt.d = { has: () => true, add() {} }));
@@ -99,7 +100,7 @@ for (const place of PLACES)
     const times = place === "twice" ? 2 : 1;
     const each = (of: (name: string) => string) => Object.fromEntries(FORMS.map((name) => [name, Array(times).fill(of(name))]));
     const full = each(() => "ntpf");
-    const next = each((name) => (name === "same" || name === "get" ? "nt" : ""));
+    const next = each((name) => (["same", "token", "get"].includes(name) ? "nt" : ""));
     const to = place === "over" ? "/forms/over/one" : `/forms/${place}`;
     await tab.comes(...(place === "over" ? ["/forms/over"] : []), `${to}?id=1`);
     await tab.is("1");
@@ -115,6 +116,7 @@ for (const place of PLACES)
       await go();
       await tab.is(id);
       expect(await tab.holds(), how).toEqual(next);
+      expect(await tab.page.evaluate(() => [...document.querySelectorAll<HTMLInputElement>("[data-form=token] [name=__borgo_csrf]")].map((el) => el.value))).toEqual(Array(times).fill("0123456789abcdef0123456789abcdef"));
       await tab.fill();
       expect(await tab.holds()).toEqual(full);
     }

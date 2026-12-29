@@ -21,7 +21,9 @@ const forms: Record<string, string> = {
   bare: form("bare", "", 'method="post"'),
   attached: form("attached", "", 'method="post" action="/api/x" id="attached"') + '<input type="hidden" name="id" form="attached" value={id} />',
   // the very same in both, and one that asks and sends nothing
-  same: form("same", '<input type="hidden" name="id" value="all" /><p>About them all</p><Field id="all" />'),
+  same: form("same", '<input type="hidden" name="id" value="all" /><p>About them all</p><Field id="all" /><Labelled />'),
+  // (the token is the tab's own, in no answer)
+  token: form("token", "<CsrfField />"),
   get: form("get", hidden, 'action="/api/x"'),
 };
 export const FORMS = Object.keys(forms);
@@ -31,7 +33,7 @@ const all = `<b data-id="">{id}</b>${Object.values(forms).join("")}`;
 const client = `"use client";
 import { Children, cloneElement, isValidElement, useEffect, useRef, useState, type ReactNode } from "react";
 type Given = { children?: ReactNode };
-export const Field = ({ id }: { id: string }) => <input type="hidden" name="id" value={id} />;
+export const Field = ({ id, uid }: { id: string; uid?: string }) => <input type="hidden" name="id" value={id} id={uid} />;
 export function Effect({ id }: { id: string }) {
   const [v, set] = useState("");
   useEffect(() => set(id), [id]);
@@ -55,7 +57,8 @@ export function Secret({ name }: { name: string }) {
 }
 export const Upload = () => <input type="file" data-upload="own" />;
 `;
-const uses = (up: string) => `import { Suspense } from "react";
+const uses = (up: string) => `import { Suspense, useId } from "react";
+import { CsrfField } from "borgo-framework";
 import { Card, Cloned, Effect, Field, Own, Secret, Spread, Twice, Upload } from "${up}components/Forms";
 import { Go } from "${up}components/Counter";
 `;
@@ -69,6 +72,7 @@ async function Whole({ id }: { id: string }) {
   await after(150);
   return <section>${all}</section>;
 }
+const Labelled = () => <Field id="all" uid={useId()} />;
 const Server = ({ id }: { id: string }) => <section>${all}</section>;
 `;
 const data = "export const hydrate = false;\n";

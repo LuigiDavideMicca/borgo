@@ -566,6 +566,8 @@ const comesTo = async (tab: Tab, first: string, to: string, name: string) => {
   await tab.open(first);
   await known(tab);
   await tab.click(to);
+  // (the two may have one name)
+  await expect.poll(() => tab.page.evaluate(() => location.pathname + location.search)).toBe(to);
   await tab.shows(name);
 };
 

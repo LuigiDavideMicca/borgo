@@ -458,13 +458,13 @@ function component(p, [, ref, key, given, all]) {
     if (kind === "c") return made(a.code.get(x)[0], key, given, n[4], at);
     if (kind === "s") return slot(key, at, n.length > 3 && { key: given });
     const kids = each(n.slice(4), at);
-    if (!/^form|input/.test(x) && !("form" in given)) return keyed(x || Symbol.for("react.fragment"), key, given, ...kids);
+    if (!/^form|input/.test(x) && !given.form) return keyed(x || Symbol.for("react.fragment"), key, given, ...kids);
     // (React makes it, and another address may have it made anew: `moved`)
-    const o = ((p.j ||= {})[at] ||= Object.assign(comment(), { i: "" }));
-    differ((o.n ??= n), n) && hit(o);
-    if (redone.includes(o)) o.i += 1;
+    const o = ((p.j ||= {})[at] ||= comment());
+    o.n && differ(o.n, n, o);
+    if (anew.includes(o)) o.i = (o.i || at) + "~";
     o.n = n;
-    return keyed(x, o.i ? at + o.i : key, { ...given, borgo: () => o }, ...kids);
+    return keyed(x, o.i || key, { ...given, borgo: () => o }, ...kids);
   };
   const c = made(type, key, given, all, "");
   was && was.forEach((s, at) => is.get(at) !== s && ends(s));
@@ -631,7 +631,7 @@ function change(p, n, heap) {
       if (u.r) change(u, n[u.i], heap);
       else {
         const v = joined(u.v, n, 2);
-        if (v !== joined(u.v, was, 2)) hit(u.e), todo.push(() => say(u.e, u.as, v, u.ns, 1));
+        if (v !== joined(u.v, was, 2)) differ(joined(u.v, was, 2), v, u.e), todo.push(() => say(u.e, u.as, v, u.ns, 1));
       }
     }
   } else if (kind === "l" || kind === "k") {
@@ -662,7 +662,7 @@ function change(p, n, heap) {
     ours(n);
     for (const as in { ...old, ...y }) {
       const v = y[as] ?? null;
-      if (v !== (old[as] ?? null)) hit(el), todo.push(() => say(el, as, v, SPACES[x] || r.ns, 1));
+      if (v !== (old[as] ?? null)) differ(old[as], v, el), todo.push(() => say(el, as, v, SPACES[x] || r.ns, 1));
     }
     // (what the visitor chose stays, as what they typed does: a browser goes to another default by itself)
     if (x === "select") {
@@ -692,7 +692,7 @@ function change(p, n, heap) {
   } else {
     const [s] = p.o;
     put(heap, s);
-    differ(was, n) && hit(home(r));
+    differ(was, n, home(r));
     const l = component(p, n);
     pre.push(() => (s.$l = l));
   }
@@ -805,23 +805,22 @@ function commit(plan, first) {
 let hits, on, types;
 // (the forms that are drawn again, and what they are known by)
 let anew = [];
-let redone = [];
 const hit = (el) => on && hits.add(el);
-// (what a component is given, compared whole; but for the ids in it that begin with the number of a server child)
-const said = (n) => JSON.stringify(n).replace(/_s\d+R_/g, "");
-const differ = (was, n) => on && said(was) !== said(n);
+// (whole; but for what an id of useId begins with, the token of the answer or the number of a server child in it)
+const said = (n) => JSON.stringify([n]).replace(/_[a-z\d]+R_/g, "");
+const differ = (was, n, el) => said(was) !== said(n) && hit(el);
 // the waiting parts that go on showing what they had at another address
 const late = new Set();
 // What a form or a control is known by: itself, where it was drawn here; where React made it of what the page gave to a
 // component, what stands for it there (component) - in a prop that is a function, which React writes nowhere and which goes
 // along where the component adds to the element, or shows it twice; and nothing, where the component drew it
 const known = (el) => {
-  for (const key of Object.keys(el)) if (/^__reactP/.test(key)) return el[key].borgo?.();
+  for (const key in el) if (/^__reactP/.test(key)) return el[key].borgo?.();
   return el;
 };
 // (a password that is shown is no less one)
 const secret = new WeakSet();
-const see = (all) => all.forEach((it) => it.oldValue === "password" && secret.add(it.target));
+const see = (all) => all.forEach((it) => /^password$/i.test(it.oldValue) && secret.add(it.target));
 const select = (css) => [...querySelectorAll.call(kit.root, css)].filter((el) => !globalThis.__BORGO_OVERS__ || !a.over || cover?.s.m.some(({ n }) => n?.some((n) => contains.call(n, el))));
 // (`at`: of the page's own line. A part that comes later is of the address the page has by then)
 const moved = (plan, at) => {
@@ -831,7 +830,7 @@ const moved = (plan, at) => {
     see(types.takeRecords());
     for (const el of select("input"))
       // (a file outside any form that a component asked for is the component's)
-      if ((el.type === "file" ? el.form || known(el) : el.type === "password" || secret.has(el)) && el.value) {
+      if ((secret.has(el) || el.type === "password" || (el.type === "file" && (el.form || known(el)))) && el.value) {
         // (as a visitor would: a component that holds what is typed is told)
         Reflect.set(HTMLInputElement.prototype, "value", "", el);
         el.dispatchEvent(new Event("change", { bubbles: true }));
@@ -844,17 +843,15 @@ const moved = (plan, at) => {
   for (const el of select("form,[form]")) hits.has(known(el)) && hits.add(el);
   for (const el of hits) el && hits.add(up.call(el)).add(el.form);
   // (where it posts to: with no action the address itself, with "?/save" its path)
-  const goes = (form, i) => new URL(getAttribute.call(form, "action") || "", new URL(at[i], location)).href;
-  anew = select("form[method=post i],[formmethod=post i]").map((el) => (all.includes(el) ? el : el.form)).filter(
+  const goes = (form, i) => new URL(getAttribute.call(form, "action") || "", location.origin + at[i]).href;
+  anew = select("form[method=post i],[formmethod=post i]").flatMap((el) => [el, el.form]).filter(
     (form) => all.includes(form) && (hits.has(form) || (at && goes(form, 0) !== goes(form, 1))),
   );
-  redone = anew.map(known);
-  if (anew[0]) {
-    // (its places are drawn again, and its own fields go back to what the answer says)
-    commit(plan);
-    for (const form of select("form")) redone.includes(known(form)) && HTMLFormElement.prototype.reset.call(form);
-  }
-  anew = redone = [];
+  anew = anew.flatMap((form) => [form, known(form)]);
+  // (its places are drawn again, and its own fields go back to what the answer says)
+  anew[0] && commit(plan);
+  for (const form of select("form")) anew.includes(known(form)) && HTMLFormElement.prototype.reset.call(form);
+  anew = [];
 };
 
 // ---------------------------------------------------------------- a page over the page
