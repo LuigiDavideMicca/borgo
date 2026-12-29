@@ -70,6 +70,7 @@ import {
   readdress,
   redirectUrl,
   replayScroll,
+  restoreScroll,
   scrollToPage,
   stay,
   stopWith,
@@ -1338,7 +1339,7 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
         applyHead(head);
       },
       () => {
-        if (!samePage) scrollTo(0, 0);
+        if (!samePage) restoreScroll(null);
       },
       observeLinks,
       transition ? "forward" : null,

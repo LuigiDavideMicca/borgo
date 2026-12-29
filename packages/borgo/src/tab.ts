@@ -214,8 +214,9 @@ export const savedScroll = (of: string): string | null => {
 };
 
 export function restoreScroll(saved: string | null) {
-  const [x = 0, y = 0] = (saved || "0,0").split(",").map(Number);
-  scrollTo(x, y);
+  // (at once, as a document is, also in an app that has its scrolling animated. The two are read as numbers there)
+  const [left, top] = (saved || "0,0").split(",") as unknown as number[];
+  scrollTo({ left, top, behavior: "instant" });
 }
 
 // a back/forward or reload that missed bfcache arrives as a full load with
@@ -230,16 +231,13 @@ export const afterRender = (fn: () => void) =>
   requestAnimationFrame(() => requestAnimationFrame(fn));
 
 // the element a fragment names, looked for as the browser does: as written,
-// then decoded - an address holds "#citt%C3%A0" for the id "città"
-const fragmentTarget = (hash: string) =>
-  hash.length > 1 ? (document.getElementById(hash.slice(1)) ?? document.getElementById(safeDecode(hash.slice(1)))) : null;
+// then decoded - an address holds "#citt%C3%A0" for the id "città". (Nothing has the empty id)
+const fragmentTarget = (hash: string) => document.getElementById(hash.slice(1)) ?? document.getElementById(safeDecode(hash.slice(1)));
 
 // where a page that came is read from
 export function scrollToPage(push: Push, hash: string, of: string) {
-  if (push) {
-    const target = fragmentTarget(hash);
-    target ? target.scrollIntoView() : scrollTo(0, 0);
-  } else restoreScroll(savedScroll(of));
+  const target = push && fragmentTarget(hash);
+  target ? target.scrollIntoView({ behavior: "instant" }) : restoreScroll(push ? null : savedScroll(of));
 }
 
 // ---------------------------------------------------------------- a page that came
