@@ -286,7 +286,7 @@ New in 1.4: [a picture named at run time](images.md#a-picture-named-at-run-time)
 | `ImageEncoder`, `RegisterImageEncoder(format, enc)` | An encoder of `"avif"` or `"webp"`, `func(w io.Writer, img image.Image, quality, effort int) error`. Registered before `Serve`. A format `images.ts` lists with no encoder refuses the boot. | stable |
 | `ImageDecoder{Config, Decode, Magic, Sandboxed}`, `RegisterImageDecoder(format, dec)` | A decoder of `"avif"`; JPEG, PNG, GIF and WebP are read by borgo itself. `Sandboxed`, new in 2.0, says the decoder cannot reach outside itself whatever it is handed - Go code, or code run in WebAssembly - and only a decoder that says so is handed the bytes of [a picture of another site](images.md#a-picture-from-another-site); `imagecodec` says it when built with `-tags nodynamic`, or where no libavif of the host was loaded. | stable |
 
-Module `github.com/LuigiDavideMicca/borgo/imagecodec/v2/v2` - a module of its own, so its third-party dependencies are no requirement of borgo's ([what it brings](images.md#the-encoders)) - imported for its side effect (`import _`), registers the AVIF and WebP encoders and the AVIF decoder: libavif with aom and libwebp compiled to WebAssembly and run in the binary, with no cgo. `borgo build`, `dev` and `export` compile with `-tags nodynamic`, which keeps the binary static. Stable.
+Module `github.com/LuigiDavideMicca/borgo/imagecodec/v2` - a module of its own, so its third-party dependencies are no requirement of borgo's ([what it brings](images.md#the-encoders)) - imported for its side effect (`import _`), registers the AVIF and WebP encoders and the AVIF decoder: libavif with aom and libwebp compiled to WebAssembly and run in the binary, with no cgo. `borgo build`, `dev` and `export` compile with `-tags nodynamic`, which keeps the binary static. Stable.
 
 ### File storage: package `storage`
 
@@ -374,7 +374,7 @@ Module `github.com/LuigiDavideMicca/borgo/imagecodec/v2/v2` - a module of its ow
 
 ### Sign-in through a SAML provider: package `saml`
 
-Module `github.com/LuigiDavideMicca/borgo/saml/v2/v2`, new in 1.6 - a module of its own, so that its dependencies are no requirement of borgo's: SAML 2.0, the service provider's half, onto borgo's session. See [signing in through a SAML provider](auth-and-sessions.md#signing-in-through-a-saml-provider-borgosaml).
+Module `github.com/LuigiDavideMicca/borgo/saml/v2`, new in 1.6 - a module of its own, so that its dependencies are no requirement of borgo's: SAML 2.0, the service provider's half, onto borgo's session. See [signing in through a SAML provider](auth-and-sessions.md#signing-in-through-a-saml-provider-borgosaml).
 
 | Symbol | What it is for | Stability |
 | --- | --- | --- |
@@ -393,7 +393,7 @@ Module `github.com/LuigiDavideMicca/borgo/saml/v2/v2`, new in 1.6 - a module of 
 
 ### Sign-in against a directory: package `ldap`
 
-Module `github.com/LuigiDavideMicca/borgo/ldap/v2/v2`, new in 1.6 - a module of its own as well. See [signing in against a directory](auth-and-sessions.md#signing-in-against-a-directory-borgoldap).
+Module `github.com/LuigiDavideMicca/borgo/ldap/v2`, new in 1.6 - a module of its own as well. See [signing in against a directory](auth-and-sessions.md#signing-in-against-a-directory-borgoldap).
 
 | Symbol | What it is for | Stability |
 | --- | --- | --- |
