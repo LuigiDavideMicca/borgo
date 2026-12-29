@@ -34,6 +34,7 @@ ssr-string/index.ts:quiet  setting  whether this process prints
 route.ts:declared,shapes  shared  what the app declares of a route, by the route: nothing of a request
 ssr-string/engine.js:ATTR,styleNames,TAGS,aliases,pKey1,pKey2  shared  by the name of an attribute, a style, a tag or a prop: how it is written, never a value
 ssr-string/engine.js:fmtCache  shared  by the place in a document: no word of a page
+ssr-string/engine.js:bareNames  build  the names of styles as the build of the templates writes them, read by no render
 ssr-string/engine.js:unitless,EMPTY_DEPS,EMPTY_PROPS,emptyContextObject,HintDispatcher,esc  setting  the renderer's own
 ssr-string/engine.js:als  setting  the storage each render has a store of its own in
 ssr-string/drawing.js:KIND  shared  by the name of a tag
@@ -42,17 +43,24 @@ ssr-string/static-runtime.js:regs  setting  the build's modules
 images-build.ts:registered  build  once
 
 # a render
-ssr-string/engine.js:req,seg,lastText,out,fmt,ctxTop,treeId,treeOverflow,curBoundary,curNode,layer,inSlot,holdId,holdOv,idScope,localId,thenIdx,thenState,pendingThenState,pendingThenNode,rendering,suspendedThenable,tracked,trackedIdx,didSchedule,tStack,tTop,allOf,boundSlots,waiting,deep,base,held  request  a register of the render that runs: set where one begins, saved and put back around each wait
+ssr-string/engine.js:req,seg,lastText,out,fmt,ctxTop,treeId,treeOverflow,curBoundary,curNode,layer,inSlot,holdId,holdOv,idScope,localId,thenIdx,thenState,pendingThenState,pendingThenNode,rendering,suspendedThenable,tracked,trackedIdx,didSchedule,tStack,tTop,allOf,boundSlots,waiting,deep,base,held,wire,level,keyed,taking,taken,takenFmt,row  request  a register of the render that runs: set where one begins, saved and put back around each wait
 ssr-string/static-runtime.js:waiting,all,allLoad,allP  setting  whether the build's fallbacks are loaded
 
+navigation-writer.ts:byText,byOps  build  the templates of the build, by their text and by their operations: no value of a page
+navigation-writer.ts:rendered  shared  the pages whose client components are rendered for an answer, by their table: yes or no, about the page's source
+navigation-writer.ts:NOTHING  setting  an empty set, which nothing is put into
+
 # the browser
-boundary-runtime.js:heard,slots,table,wrap,tops,anew,Stopped,told,owns,run,running,outs,rides,reader,toldOf,builtNow,toldBig,seen,saying,led,root,heardBy  browser  what of the document this tab has come to
+boundary-runtime.js:begin,heard,slots,table,wrap,tops,anew,Stopped,told,owns,run,running,outs,rides,reader,toldOf,builtNow,toldBig,seen,saying,led,root,heardBy  browser  what of the document this tab has come to
 client-api.ts:live,shared,loading  browser  this tab's socket
 client.ts:translator  browser  this document's translator
 index.ts:browserClient,saidMissing  browser  this tab's; a loader is handed its own api
 internal.ts:afterNavigation,followed,navigator,pagesHeld  browser  this tab's navigations
-mount.ts:origin,createTranslator,Boundary,shown,SuspenseOf,overs,askedAt,visit,openStale,overNow,readStale  browser  what this tab shows
+mount.ts:origin,createTranslator,Boundary,shown,SuspenseOf,overs,askedAt,visit,openStale,overNow,readStale,kinds,byData,takeRoot,makeRoot,taken,formsHeard  browser  what this tab shows
 mutation.ts:none,noFields,out,last,lastSent,next,reading,readLast,quiet,loading,written,told  browser  this tab's mutations; the server renders each as idle
+navigation-client.js:a,asked,kit,made,heaps,pre,runs,todo,after,left,shown,tree  browser  the page by data this tab shows, and the answer being drawn
+navigation-router.ts:own,live,broken,left,held,language,templates,stale  browser  this tab's navigations; templates and messages are the build's, by name
+tab.ts:key,at,url,under,seq,loading,going,opening,ahead,shell,on,listening,looking  browser  this tab's history and what it fetched ahead, let go at a sign-out
 page-state.ts:site,language,heldMessages  browser  read from this tab's document
 shared-socket.ts:links,waiting,settling,retry,retryAt  browser  a worker of one origin
 theme.ts:themeListeners,rendered,channel  browser  read from this tab's document

@@ -143,6 +143,12 @@ test("a server child is drawn in the contexts of the component that shows it", a
   expect(text).toContain('["h","b",{},"given"]');
 });
 
+test("one element in two places says its key in both", async () => {
+  const same = h("b", { key: "k1" }, "x");
+  const { text } = await answerOf(h("main", null, h("p", null, same), h("p", null, same)));
+  expect(text.match(/\["k",\["k1"/g)?.length).toBe(2);
+});
+
 test("the visitor's csrf token is a fact and not a value", async () => {
   const el = h("form", null, h("input", { type: "hidden", name: "__borgo_csrf", value: "LEAK_token" }));
   const got = await answerOf(el);

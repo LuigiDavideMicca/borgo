@@ -2326,6 +2326,8 @@ function wireLeaf(node) {
     wirePut('["k",[' + keyOf(node.key) + ",");
     keyed = node;
     renderNode(node);
+    // (this once: the same element elsewhere says its key again)
+    keyed = null;
     out += "]]";
     level -= 2;
     return true;
@@ -2484,6 +2486,7 @@ function wireList(children) {
     out = "";
     row = 1;
     renderNode(child);
+    keyed = null;
     const found = row === 1 ? 0 : row;
     row = 0;
     of.push(found);
