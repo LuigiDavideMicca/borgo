@@ -10,6 +10,8 @@ export type ClientPlugin = {
   setup: (build: any) => unknown;
 };
 
+type IslandAdapter = import("./adapters").IslandAdapter;
+
 export type ClientConfig = {
   // run on the files of client/ and what they import, never on pages/ or islands/
   plugins?: readonly ClientPlugin[];
@@ -27,9 +29,12 @@ export type ClientConfig = {
   // the pages import - a .svelte or .vue file loaded by an island - though
   // never a file of pages/ itself. Absent, they run on client/ alone
   islands?: boolean;
+  // (2.0) the frameworks other than React that islands/ is written in too:
+  // [svelte()], from borgo-framework/adapters/svelte. Provisional
+  adapters?: readonly IslandAdapter[];
 };
 
-const KEYS = ["plugins", "define", "shared", "islands"];
+const KEYS = ["plugins", "define", "shared", "islands", "adapters"];
 
 // a module of the app, as `shared` names one: its file from the app root
 const SHARED_FILE = /^\.\/(?:[A-Za-z0-9_@~][A-Za-z0-9._@~-]*\/)*[A-Za-z0-9_@~][A-Za-z0-9._@~-]*\.(?:ts|tsx|js|jsx|mjs)$/;
@@ -77,7 +82,7 @@ export function checkClientConfig(value: unknown, at = "client.config.ts: client
   if (!value || typeof value !== "object" || Array.isArray(value)) throw refused(`${at} is an object: { plugins, define }`);
   const config = value as Record<string, unknown>;
   for (const key of Object.keys(config)) {
-    if (!KEYS.includes(key)) throw refused(`${at} has "${key}", which is neither "plugins" nor "define" nor "shared" nor "islands"`);
+    if (!KEYS.includes(key)) throw refused(`${at} has "${key}", which is neither "plugins" nor "define" nor "shared" nor "islands" nor "adapters"`);
   }
   if (config.plugins !== undefined) {
     if (!Array.isArray(config.plugins)) throw refused(`${at}.plugins is a list of bun plugins`);
@@ -103,6 +108,7 @@ export function checkClientConfig(value: unknown, at = "client.config.ts: client
     }
   }
   if (config.islands !== undefined && typeof config.islands !== "boolean") throw refused(`${at}.islands is true or false`);
+  if (config.adapters !== undefined && !Array.isArray(config.adapters)) throw refused(`${at}.adapters is a list of adapters: [svelte()]`);
   if (config.shared !== undefined) {
     if (!Array.isArray(config.shared)) throw refused(`${at}.shared is a list of packages: ["@smart-state/core"]`);
     const shared = config.shared as unknown[];

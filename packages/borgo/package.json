@@ -9,6 +9,10 @@
   },
   "exports": {
     ".": "./src/index.ts",
+    "./adapters": "./src/adapters/index.ts",
+    "./adapters/solid": "./src/adapters/solid.ts",
+    "./adapters/svelte": "./src/adapters/svelte.ts",
+    "./adapters/vue": "./src/adapters/vue.ts",
     "./boundary": "./src/boundary.ts",
     "./cache": "./src/cache.ts",
     "./client": "./src/client.ts",
