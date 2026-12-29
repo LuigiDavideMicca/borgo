@@ -564,7 +564,8 @@ export function onClientError(handler: (error: unknown, info: unknown) => void) 
 // line and the 500 are as before; this is the way to whatever collects
 // errors. Called once at the top of a module the server loads - the root
 // layout is the usual place - and it does nothing in the browser's bundle
-// beyond keeping a function nobody calls.
+// beyond keeping a function nobody calls. It may be async: when it throws or
+// its promise is rejected, the log says so and it is not told of that.
 //
 //   onServerError((error, { request }) => report(error, request?.url));
 export function onServerError(handler: (error: unknown, context: { request?: Request }) => void) {

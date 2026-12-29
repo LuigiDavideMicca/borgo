@@ -13,6 +13,7 @@ import (
 	"reflect"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/LuigiDavideMicca/borgo/v2/internal/check"
@@ -367,6 +368,9 @@ func bridgeOf(defs []string, records []routeRecord, exports string, topics []str
 	for _, r := range records {
 		rules, _ := json.Marshal(r.Rules)
 		b.say(fmt.Sprintf("%q multipart=%t query=%q rules=%s", r.Pattern, r.Multipart, r.Query, rules))
+		if r.Runtime != "" {
+			b.say("typescript " + strconv.Quote(r.Declared))
+		}
 		b.say("request " + r.Request)
 		b.say("response " + r.Response)
 		for _, status := range sortedKeysOf(r.Errors) {

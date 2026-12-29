@@ -22,6 +22,7 @@
     "./rules": "./src/rules.ts",
     "./tailwind": "./src/tailwind.ts",
     "./runtime": "./src/runtime.ts",
+    "./server": "./src/route.ts",
     "./testing": "./src/testing.ts",
     "./package.json": "./package.json"
   },

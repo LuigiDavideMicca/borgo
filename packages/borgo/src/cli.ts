@@ -466,8 +466,9 @@ switch (command) {
       // serve() reports a missing or broken manifest
     }
 
-    const { serve } = await import("./server");
+    const { outliveRejections, serve } = await import("./server");
     await framed(() => serve({ dev: false, boot }));
+    outliveRejections();
     break;
   }
 

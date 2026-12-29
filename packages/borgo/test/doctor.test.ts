@@ -6,6 +6,7 @@ import {
   checkBun,
   checkBunShim,
   checkSecondBun,
+  checkTypeScriptRoutes,
   checkCardRenderer,
   checkDeps,
   checkImageEncoder,
@@ -885,6 +886,16 @@ describe("checkApiBinary", () => {
     );
     expect(r.ok).toBe(true);
   });
+});
+
+test("checkTypeScriptRoutes names the ones anybody may call without limit", () => {
+  const of = (...routes: object[]) => checkTypeScriptRoutes(fakeEnv({ readFile: (p) => (p === ".borgo/api-routes.json" ? JSON.stringify({ routes }) : null) }));
+  expect(checkTypeScriptRoutes(fakeEnv())).toBeNull();
+  expect(of({ pattern: "GET /api/go" })).toBeNull();
+  const kept = [{ session: "required" }, { limit: "2/1h" }, { permit: "notes.write" }].map((one, i) => ({ runtime: "ts", pattern: `GET /api/${i}`, ...one }));
+  expect(of(...kept)).toMatchObject({ ok: true });
+  const said = of(...kept, { runtime: "ts", pattern: "GET /api/open", session: "none" })!;
+  expect([said.ok, said.info, said.detail]).toEqual([false, true, "GET /api/open: anybody may call it, without limit"]);
 });
 
 describe("checkApiTypes", () => {

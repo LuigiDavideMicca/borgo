@@ -194,6 +194,10 @@ The two variables say a socket was handed over as descriptor 3, and what is ther
 
 A `//borgo:route` in `api/*.go` declares a guard - `permit=` or `limit=` - that this binary was built without: `api/borgo.gen.go`, which mounts them, is older than the directive. The route would answer everybody, so nothing is served. Run `borgo build` (or `borgo dev`), which writes the file again, not `go build` alone. `borgo check` says the same of the app's folder. The comparison needs the sources beside the process: an image that holds the binary alone is not covered. [Permissions](permissions.md#a-guard-the-build-did-not-write).
 
+## BORGO_E3141
+
+The front asked the render service for a route of `api/*.ts` and it has none with that pattern, those guards and those rules of its input. The two are of different builds: a deploy half way, or an image that holds `dist/` of one build and `api/` or `.borgo/` of another. The route is answered `503` and the Go routes go on. Run `borgo build` and start both halves from what it wrote; an image holds `api/*.ts` beside `.borgo/`, see [Upgrading](upgrading.md#the-typed-bridge). [Routes in TypeScript](typed-bridge.md#routes-in-typescript).
+
 ## BORGO_E4001
 
 `client.config.ts` is not what the build can read: a key it does not know, `plugins` that is not a list of Bun plugins, a `define` borgo owns, a `shared` package named twice. The message names the key. [Client entries](client-entries.md).
@@ -329,6 +333,12 @@ A module that reaches a browser bundle imports `borgo-framework/permissions`: a 
 ## BORGO_E4158
 
 A question to `borgo-framework/permissions` whose answer nobody waits for, or nobody reads: `if (can("x"))`, `const ok = can("x")` and then `if (ok)`, `const isAdmin = () => can("x")` and then `if (!isAdmin())`, `rows.filter((r) => can("x", r.id))`, `await denied("x")` as a statement. `can` answers a promise, and a promise is truthy, so each of these lets everybody through. So does the list `canEach` answers, read as one yes or no, `if (await canEach("x", ids))`, and the one `Promise.all` does. So is a question in an async callback of `forEach`, which waits for nobody: what it throws refuses nothing. Also `requires()` called inside a loader, where it only makes a guard, and a question asked as the module loads, which would be about whichever request came first. The line names the file, the line and the column. Write `await can("x")`, or keep the promise and await it where it is read; for several, `const [a, b] = await Promise.all([...])`; for a list, `const may = await canEach("x", ids)` and filter by it. Said by `borgo build`, `borgo dev` and `borgo check`. [Permissions](permissions.md#a-question-has-to-be-awaited).
+
+## BORGO_E4159
+
+Code for the browser reaches a file of `api/` that declares no route, or `borgo-framework/server` itself. In an app with routes in TypeScript a page may import a file of routes, and is given one call for each; every other file under `api/` is the server's, and the build stops rather than send it to a visitor - also when the import goes through a file of `lib/`. The message names the file. Move what both sides need to `lib/`.
+
+The same code when a script made for the browser *would hold a route of api/ as the server runs it*: the build searched what it had made and found one, handler and all. Something reaches `borgo-framework/server` by a way that is not a plain import - a copy of the file, a bundler plugin of the app that rewrites it. Nothing of that build is published. [Routes in TypeScript](typed-bridge.md#routes-in-typescript).
 
 ## BORGO_E4201
 
@@ -474,6 +484,10 @@ The page renderer was asked for (`BORGO_SSR=borgo`, or `BORGO_ENGINE=2`) and wou
 
 tsconfig.json does not include the types borgo writes under .borgo/. TypeScript passes over a folder whose name starts with a dot, whatever `"**/*"` says, so `.borgo/api-types.d.ts` (the api's routes) and `.borgo/page-routes.d.ts` (the pages', since 1.4) are read only where `include` names them. Without them nothing fails: `api()` and `href()` take any string, and a route that does not exist passes the check. `borgo doctor` asks the TypeScript of the app which files it reads, so an `exclude`, and the config an `extends` or a `references` names, count: `".borgo"` alone reads nothing, for a name with a dot in it is a file's to TypeScript. `bunx borgo upgrade --write` adds the lines (step `2.0/generated-types`) where that is enough for them to be read, and says what to write by hand where it is not. [The typed bridge](typed-bridge.md).
 
+## BORGO_E6028
+
+A route of `api/*.ts` has no `limit`, no `session: "required"` and no `permit`. It runs in the process that renders the pages, so a stranger who calls it often enough slows them; `BORGO_MAX_RENDERS` bounds how many run at once, and a limit bounds one caller. A note, not a failure: a route may be meant for everybody. [Routes in TypeScript](typed-bridge.md#routes-in-typescript).
+
 ## BORGO_E7001
 
 A `//borgo:route` directive writes one attribute twice, as two `limit=`. Keep one. [Typed bridge](typed-bridge.md).
@@ -537,6 +551,14 @@ A `check:"..."` tag asks for something the vocabulary does not have: a rule of a
 ## BORGO_E7016
 
 A struct with `check` tags is read by `borgo.Bind`, `borgo.BindMax`, `borgo.BindMultipart` or `borgo.BindMultipartMax`, none of which looks at the tags: everything the form promises would be a decoration. Bind it with `borgo.BindValid`, or take the tags away. The message has the file and the line, also where the call is in a helper. A multipart form has no tags in 2.0: its handler checks what it was sent. The same call where `borgogen` does not see the type - through a generic helper, in another module's code - is answered `500` by the binary, with this in the log. [The rules, and what they apply to](typed-bridge.md#rules-written-once-check-tags).
+
+## BORGO_E7017
+
+A file of `api/*.ts` that imports `borgo-framework/server` holds something the build cannot take as a route. Such a file exports routes and types, and nothing else; each route is `export const name = route("METHOD /api/...", { ... })` at the top of the file, and its pattern, its guards and its `input` are written there - the build reads them and runs nothing, so a value that is computed, spread or imported is not one it can read. The module is imported by its own names, with a plain `import { route } from "borgo-framework/server"`: no `import *`, `import()`, `require` or `as`, no file that hands them on, and in `api/` the module's name in no other text. `route()` in a function, in `lib/`, in `pages/` or in a folder below `api/` is refused with the same code. The message has the file and the line. [Routes in TypeScript](typed-bridge.md#routes-in-typescript).
+
+## BORGO_E7018
+
+A route of `api/*.ts` has the pattern of another route, in Go or in TypeScript. One address has one handler: the message has both places, take one away. [Routes in TypeScript](typed-bridge.md#routes-in-typescript).
 
 ## BORGO_E8001
 

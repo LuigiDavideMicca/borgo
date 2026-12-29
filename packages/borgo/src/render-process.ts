@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { registerImageImports } from "./images-build";
 import { watchParent } from "./parent-watch";
 import { installRendererBeforePages, quietRenderer } from "./ssr-string/index";
-import { serve } from "./server";
+import { outliveRejections, serve } from "./server";
 
 if (import.meta.main) {
   // a stop is the first process's to handle: it goes on until the front has
@@ -23,4 +23,5 @@ if (import.meta.main) {
   // likewise before any page: the static-segment transform, where the switches ask for it
   await installRendererBeforePages(createRequire(join(process.cwd(), "package.json")));
   await serve({ dev: false, boot: Number(process.env.BORGO_RENDER_BOOT) || undefined, quiet: true });
+  outliveRejections();
 }

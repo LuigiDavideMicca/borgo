@@ -922,6 +922,9 @@ test("the export's api is given i18n.ts's languages under localePrefix never, an
   const always = defineI18n({ languages: ["en", "it"], defaultLanguage: "en" });
   expect(exportApiEnv({ BORGO_EXPORT_I18N: "forged" }, 4501, 4000, always).BORGO_EXPORT_I18N).toBeUndefined();
   expect(exportApiEnv({}, 4501, 4000).BORGO_EXPORT_I18N).toBeUndefined();
+  // the lane of the routes written in TypeScript: this export's own, or none
+  expect(exportApiEnv({ BORGO_EXPORT_RENDER: "http://127.0.0.1:1" }, 4501, 4000).BORGO_EXPORT_RENDER).toBeUndefined();
+  expect(exportApiEnv({}, 4501, 4000, null, { url: "http://127.0.0.1:2", key: "k" })).toMatchObject({ BORGO_EXPORT_RENDER: "http://127.0.0.1:2", BORGO_INTERNAL_KEY: "k" });
 });
 
 // a fixed probe name was matched by any top-level [slug] page, answered

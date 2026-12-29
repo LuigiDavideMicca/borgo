@@ -45,7 +45,7 @@ export type ExportPlan = {
 // Under localePrefix "never" it is also given i18n.ts's languages: no front
 // decides one there, and a handler a loader calls reads borgo.Language - the
 // language the run writes, which the render service states to it
-export function exportApiEnv(env: NodeJS.ProcessEnv, apiPort: number, frontPort: number, i18n: I18n | null = null): Record<string, string | undefined> {
+export function exportApiEnv(env: NodeJS.ProcessEnv, apiPort: number, frontPort: number, i18n: I18n | null = null, render?: { url: string; key: string }): Record<string, string | undefined> {
   const out: Record<string, string | undefined> = {
     ...withoutRenderEnv(env),
     API_PORT: String(apiPort),
@@ -57,6 +57,9 @@ export function exportApiEnv(env: NodeJS.ProcessEnv, apiPort: number, frontPort:
   };
   // the shell's own is never passed on: only this export says the rules
   delete out.BORGO_EXPORT_I18N;
+  delete out.BORGO_EXPORT_RENDER;
+  // in an app with routes of api/*.ts: where the export's own render service runs them
+  if (render) Object.assign(out, { BORGO_EXPORT_RENDER: render.url, BORGO_INTERNAL_KEY: render.key });
   if (i18n?.localePrefix === "never") {
     out.BORGO_EXPORT_I18N = JSON.stringify({ i18n: { languages: i18n.languages, defaultLanguage: i18n.defaultLanguage } });
   }
@@ -736,7 +739,7 @@ export async function exportSite(options: { language?: string } = {}): Promise<n
       apiProc = Bun.spawn([apiBin], {
         stdout: "ignore",
         stderr: "inherit",
-        env: exportApiEnv(process.env, apiPort, frontPort, i18n ?? null),
+        env: exportApiEnv(process.env, apiPort, frontPort, i18n ?? null, existsSync(".borgo/ts-routes.json") ? { url: renderBase, key: topology.key } : undefined),
       });
       const probe = `http://127.0.0.1:${apiPort}/`;
       const deadline = Date.now() + 30_000;

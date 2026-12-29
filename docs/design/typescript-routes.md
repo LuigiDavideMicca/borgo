@@ -1,7 +1,24 @@
-<!-- proposal: not built -->
 # Design note: API routes and server functions written in TypeScript
 
-Status: **a proposal, not built.** It covers rows D-4 and G2 of the 2.0 gap list. The decision asked is at the end.
+Status: **built**, for 2.0, as option B - option A without `seal` - with the departures below (`typescript.go`, `cmd/borgogen/tsroutes.go`; `route.ts`, `ts-routes.ts` and `route-serve.ts` in `packages/borgo/src`; documented in [routes in TypeScript](../typed-bridge.md#routes-in-typescript)). It covers rows D-4 and G2 of the 2.0 gap list. The rest of this page is the proposal as it was written on 24 December 2026: where it says `seal`, nothing was built, no token is signed, and the render service holds no secret. The lines it quotes are 1.7's.
+
+What is built otherwise, and why:
+
+- **A route is found by its whole declaration, not by its pattern.** The line the front sends has the guards in it: `POST /api/notes session=required limit=20/1m body=1048576`. A front of the last build cannot run a route that has been given a `permit` since: the line is not in the table, and the answer is `503`. The table is a `Map` private to its module; `Object.freeze` does nothing to a `Map`.
+- **`permit`, `on` and the tenant** are said as a Go route says them, and refused by the same Go code. They came into the tree after this note. borgo makes no Go route state its permission, so it makes none written in TypeScript; tenancy holds for every `/api` request before the mux.
+- **Places of their own.** Half of `BORGO_MAX_RENDERS`, so that slow routes leave the pages theirs. The note asked the question and had no answer to it.
+- **`refuse(status, message)`** was not in the note. Without it a handler could answer `200` or `500` and nothing between.
+- **Fields are required unless they are `optional`**, where a Go struct's are the other way about: a shape has no zero values to fall back to.
+- **The address of the visitor and the request's id are not sent to the handler.** A limit by address is the front's, and nothing in the handler needed them. The trace is sent.
+- **The answer's type is `"unknown"` in `.borgo/api-routes.json`.** TypeScript infers it, and borgogen does not run TypeScript. `api()` and the import have it whole; `borgo openapi diff` and the bridge do not see it change.
+- **A call is one document.** The path and the wildcards go in the first line of the body, as JSON, and the client's bytes follow. In the query, as the note had it, a wildcard of 7,000 bytes that needs escaping was more than the render service's head takes.
+- **What comes out is searched, too.** The note kept handlers from the browser by the way in: the file's stub. A route the build had not seen (an `import *`, a file that hands `route` on) had none. The reader now refuses every way but the plain import, `route.ts` is refused in every bundle, and each script made for a browser is searched for a mark that every route carries.
+- **What is left of that: a name put together as the code runs.** `await import("borgo-framework" + "/server")` in a file of `api/` that a page imports passes the reader, and the module is asked for at run time and is in no script, so the search finds nothing: such a file ships as it is, as one that never names the module does in an app with no route. The route does not work, so nobody has one by accident. Refusing every file of `api/` in every bundle would close both, and break an app that shares a constant from there.
+- **10,000 objects in a body**, counted by the front whatever the shape or `maxBody` say. Rows cost the render service their number times the shape's fields, which bytes do not bound.
+- **No step of `borgo upgrade`.** A file of `api/*.ts` that does not import `borgo-framework/server` is left alone, so none that exists changes meaning.
+- **In an app with such routes, nothing under `api/` reaches the browser** but the calls: another file of it, a `.go` or a `.json` too, stops the build.
+
+What it costs, measured with `bench/ts-route.ts`: about 0.15 ms a call, and less than half the calls a second ([the figures](../../bench/README.md#a-route-in-typescript-beside-the-same-in-go)).
 
 One constraint comes before the design. borgo 2.0 renders with its own engine, and one reason is to stay out of a class of vulnerability: a server that accepts a serialised call from the browser and *revives* it — references, promises, functions, bound arguments — through a general decoder. That decoder is where CVE-2025-55182 was: "unauthenticated remote code execution by exploiting a flaw in how React decodes payloads sent to React Server Function endpoints", CVSS 10.0, in `react-server-dom-webpack`, `-parcel` and `-turbopack`, and "even if your app does not implement any React Server Function endpoints it may still be vulnerable" (https://react.dev/blog/2025/12/03/critical-security-vulnerability-in-react-server-components, read 24 December 2026). Nothing below uses those packages or a decoder of that kind. A call is a JSON document, checked against a schema the route declares, at an address the build printed.
 
@@ -155,4 +172,4 @@ TypeScript on the server stays in loaders and actions. An app that needs an npm 
 
 ## The decision
 
-Does 2.0 get **A** (TypeScript routes in `api/*.ts` as described, with `seal`), **B** (the same without `seal`: server values are refused and always re-derived in the handler), **C** (in-place server functions with generated ids — not recommended), or **D** (nothing: TypeScript on the server stays loaders and actions)?
+**B** was chosen: what a handler needs is `input`, or comes from the verified session, and is looked up and authorised there.

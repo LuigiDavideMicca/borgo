@@ -95,6 +95,8 @@ export type ApiRow = {
   handler: string;
   // (packages) the package whose Mount registered the route, for one that is not the app's own
   package?: string;
+  // "ts" for a route written in api/*.ts, which the render service runs; not there for Go's
+  runtime?: "ts";
   // the import path of the Go package whose code registers the route, as
   // borgogen read it: the app's own api package, or a mounted package. The
   // boot refuses a registration by anything else (BORGO_E9067)
@@ -325,6 +327,7 @@ export function routeTable(input: RoutesInput): RoutesReport {
         path,
         handler: String(r.handler ?? ""),
         ...(typeof r.package === "string" && r.package ? { package: r.package } : {}),
+        ...(r.runtime === "ts" ? { runtime: "ts" as const } : {}),
         ...(typeof r.owner === "string" && r.owner ? { owner: r.owner } : {}),
         ...(typeof r.file === "string" && r.file && typeof r.line === "number" ? { source: { file: r.file, line: r.line } } : {}),
         ...limitOf(r.limit),
@@ -433,7 +436,7 @@ export function formatRoutes(report: RoutesReport, dim: (s: string) => string = 
           ...report.api.map((r) => [
             r.method,
             r.path,
-            (r.package ? `${r.package}: ` : "") + (r.handler || "(closure)"),
+            (r.package ? `${r.package}: ` : "") + (r.handler || "(closure)") + (r.runtime ? " (ts)" : ""),
             // who registers it: the app, or the Go package of a mounted package by its import path
             r.package ? terminalSafe(r.owner ?? `package ${r.package}`, 120) : "app",
             r.source ? `${r.source.file}:${r.source.line}` : "-",

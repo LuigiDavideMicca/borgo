@@ -275,8 +275,10 @@ describe("package.json exports map", () => {
   // Removing an entry from `exports` is breaking, so it happens before 1.0 or
   // never. Re-adding one later is additive, which is why this is the safe
   // order: publish nothing you have no consumer for, add it back on demand.
-  test("./server is not published - nothing ever imported it", () => {
-    expect(Object.keys(pkg.exports)).not.toContain("./server");
+  // 2.0 gave the name to something else that has one: what a file of routes in
+  // api/*.ts imports
+  test("./server is what declares a route in TypeScript, and not the front server", () => {
+    expect(pkg.exports["./server"]).toBe("./src/route.ts");
   });
 
   // once a package declares `exports`, every path not listed is blocked,

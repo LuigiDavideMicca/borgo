@@ -21,6 +21,7 @@ import {
   UNKNOWN_CHANGE,
 } from "./util";
 import { goBuildEnv } from "./go-build";
+import { writeRoutes } from "./ts-routes";
 import { BUNDLE_MS_HEADER, DEV_TIMED_ENV, createStepTimer, timingLine } from "./dev-timings";
 
 const serverEntry = fileURLToPath(new URL("serve-entry.ts", import.meta.url));
@@ -343,12 +344,15 @@ export function watchedSide(file: string, contentDirs: readonly string[] = []): 
   return null;
 }
 
+const ofRoutes = (file: string) => /^api[\\/][^\\/]+(?<!\.d|\.test)\.ts$/.test(file);
+
 // every rebuild a changed file asks for: env.ts is the pages' environment
 // and the source of the go side's env package, so it rebuilds both
 export function rebuildSides(file: string, contentDirs: readonly string[] = []): ("api" | "css" | "app" | "env")[] {
   const side = watchedSide(file, contentDirs);
   if (!side) return [];
-  return file === "env.ts" ? [side, "api"] : [side];
+  // env.ts, and the routes of api/*.ts, which the front mounts
+  return file === "env.ts" || ofRoutes(file) ? [side, "api"] : [side];
 }
 
 // A folder renamed, moved away or sent to the recycle bin is one event, and it
@@ -966,6 +970,9 @@ export async function dev() {
       waitingForApi();
     },
     app: async (files) => {
+      // the table of the routes in TypeScript, which the render service reads
+      // as it starts. One that cannot be read is said by the api's side, next
+      if (files.some(ofRoutes) && !(await writeRoutes().then(() => true, () => false))) return;
       if (goProc) return startFront(files);
       // env.ts rebuilds the api next, which starts the render service too
       if (!files.includes("env.ts")) waitingForApi();

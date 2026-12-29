@@ -775,13 +775,33 @@ export function checkApiTypes(d: DoctorEnv): Check | null {
   // the whole tree: borgogen reads every .go file under api/, at any depth,
   // but the tests and what the go tool itself passes by
   for (const file of d.listTree("api")) {
-    if (!file.endsWith(".go") || file.endsWith("_test.go") || /(^|\/)([._]|testdata\/)/.test(file)) continue;
+    // and the routes written in TypeScript, in files at its top
+    const routes = /^[^/]+\.ts$/.test(file) && (d.readFile(`api/${file}`) ?? "").includes("borgo-framework/server");
+    if ((!file.endsWith(".go") && !routes) || file.endsWith("_test.go") || /(^|\/)([._]|testdata\/)/.test(file)) continue;
     const changed = d.mtime(`api/${file}`);
     if (changed !== null && changed > generated + 1000) {
       return { name, ok: false, detail: `api/${file} is newer than ${types}`, fix };
     }
   }
   return { name, ok: true, detail: "fresh" };
+}
+
+// a route written in TypeScript runs where the pages are rendered: one that
+// anybody may call as often as they like is a way to slow every page
+export function checkTypeScriptRoutes(d: DoctorEnv): Check | null {
+  let records: { runtime?: string; pattern?: string; session?: string; limit?: unknown; permit?: unknown }[];
+  try {
+    records = JSON.parse(d.readFile(".borgo/api-routes.json") ?? "").routes;
+  } catch {
+    return null;
+  }
+  if (!Array.isArray(records)) return null;
+  const routes = records.filter((r) => r?.runtime === "ts");
+  if (!routes.length) return null;
+  const name = "typescript routes";
+  const open = routes.filter((r) => r.session !== "required" && !r.limit && !r.permit).map((r) => r.pattern);
+  if (!open.length) return { name, ok: true, detail: `${routes.length}, each with a limit, a session or a permission` };
+  return { name, ok: false, info: true, detail: `${open.slice(0, 3).join(", ")}${open.length > 3 ? ` and ${open.length - 3} more` : ""}: anybody may call ${open.length === 1 ? "it" : "them"}, without limit`, fix: 'limit: "60/1m" in the route, or session: "required"' };
 }
 
 // a member of a workspace has its packages in the root's folder, or in both
@@ -1131,6 +1151,7 @@ export async function runChecks(env: DoctorEnv): Promise<Check[]> {
     // project
     coded("BORGO_E6013", checkApiBinary(d)),
     coded("BORGO_E6014", checkApiTypes(d)),
+    coded("BORGO_E6028", checkTypeScriptRoutes(d)),
     coded("BORGO_E6027", checkGeneratedTypes(d)),
     coded("BORGO_E6015", checkNodeModules(d)),
     coded("BORGO_E6016", checkDeps(d)),

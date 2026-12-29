@@ -422,6 +422,43 @@ function replaceRoots(
   return Buffer.concat(pieces);
 }
 
+// A promise rejected with nobody waiting - void mail.send(...) in a handler, a
+// loader or an action - ends a bun process, and borgo start with it: one
+// request's mail took the site down. Once the app serves, it is one more error
+// of the server's: said, reported, and gone on from. Before that it is a boot
+// that failed, and ends it as it did; so does an uncaught exception, always.
+//
+// Work that onServerError starts and leaves is told apart from the app's by
+// nothing (a fetch of bun's forgets the AsyncLocalStorage it was made in), and
+// one that fails would be reported, and fail again. So 20 at once are told, and
+// then one in ten seconds, with how many were not: what is not told starts no
+// more work, so a quick loop ends there and a slow one is a trickle.
+const REJECTIONS = 20;
+const REJECTION_EVERY = 10_000;
+export function outliveRejections(): void {
+  let left = REJECTIONS;
+  let filled = performance.now();
+  let untold = 0;
+  process.on("unhandledRejection", (error) => {
+    const more = Math.floor((performance.now() - filled) / REJECTION_EVERY);
+    left = Math.min(REJECTIONS, left + more);
+    filled += more * REJECTION_EVERY;
+    if (!left) {
+      if (!untold++) console.error(`more than ${REJECTIONS} promises were rejected with nobody waiting: one in ${REJECTION_EVERY / 1000} seconds is told from here, to the log and to onServerError`);
+      return;
+    }
+    left--;
+    if (untold) console.error(`${untold} promises rejected with nobody waiting were not told`);
+    untold = 0;
+    try {
+      console.error("a promise was rejected with nobody waiting for it:", error);
+    } catch {
+      console.error("a promise was rejected with nobody waiting for it");
+    }
+    reportServerError(error);
+  });
+}
+
 // `switches` is resolved by the caller when one can do it earlier (serve-entry,
 // above the try whose catch would otherwise serve a refused value from a bound
 // port); the default still runs before anything here binds (resolveSwitches in util.ts)
@@ -881,6 +918,22 @@ export async function serve({
     }
     return askers ? askers.run(scopeOf(req), answer, req) : answer(req);
   };
+
+  // the routes of api/*.ts, in an app that has them: one address, which only
+  // the front knows the key of, ahead of everything a page has (route-serve.ts)
+  const tsRoutes = join(process.cwd(), ".borgo/ts-routes.gen.ts");
+  let withRoutes = (page: (req: Request) => Promise<Response>) => page;
+  if (render && existsSync(tsRoutes)) {
+    const { ROUTE_PATH, routeServer } = await import("./route-serve");
+    const { routes: declared } = (await import(pathToFileURL(tsRoutes).href)) as { routes: [string, unknown, import("./rules").Rules?][] };
+    const serve = routeServer(declared, { dev, ...(tenanted ? { tenantOf: (req: Request) => tenantOf(req).tenant as import("./tenants").Tenant } : {}) });
+    withRoutes = (page) => (req) => {
+      const url = new URL(req.url);
+      if (url.pathname !== ROUTE_PATH) return page(req);
+      if (internalKeyRejects(req, switches.internalKey)) return Promise.resolve(new Response("forbidden", { status: 403 }));
+      return serve(req, url);
+    };
+  }
 
   // the browser's cookies go to go, so handlers see the session during ssr
   // and actions; set-cookie headers coming back are forwarded to the browser
@@ -1593,7 +1646,7 @@ export async function serve({
         }),
       );
     },
-    fetch: asOneRequest(async (req) => {
+    fetch: withRoutes(asOneRequest(async (req) => {
       const t0 = performance.now();
       const url = new URL(req.url);
       // render mode: before the path is even looked at. a request without
@@ -1753,7 +1806,7 @@ export async function serve({
       askers?.getStore()?.seal(response);
       if (heardAsked.has(req)) sealPrivate(response);
       return secure(response);
-    }),
+    })),
   })));
   // the name must go on leading here: a render service whose socket somebody
   // else bound over is reachable by nobody, and ends instead of looking healthy

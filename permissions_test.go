@@ -247,3 +247,16 @@ func TestWhatAMiddlewareStagedForACacheIsTakenBack(t *testing.T) {
 	h.ServeHTTP(w, as("ada"))
 	assertPrivate(t, "middleware", w.Header())
 }
+
+// the mark is on a copy of the request, and the pattern the mux matched is
+// written on that copy: the front counts and logs the route by it
+func TestAnAppThatDecidesPermissionsIsStillCountedByRoute(t *testing.T) {
+	withPermission(t, thingsDecision, listThings)
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/things/{id}", func(http.ResponseWriter, *http.Request) {})
+	r := httptest.NewRequest("GET", "/api/things/7", nil)
+	recoverMiddleware(mux).ServeHTTP(httptest.NewRecorder(), r)
+	if r.Pattern != "GET /api/things/{id}" {
+		t.Errorf("pattern %q", r.Pattern)
+	}
+}

@@ -227,11 +227,23 @@ export function setServerErrorHandler(handler: ((error: unknown, context: { requ
   serverErrorHandler = handler;
 }
 export function reportServerError(error: unknown, context: { request?: Request } = {}) {
+  // a reporter that fails must not become the error it was told about: an async
+  // one whose promise was rejected would be told of that, and so on for ever
   try {
-    serverErrorHandler?.(error, context);
-  } catch {
-    // a reporter that throws must not become the error it was told about
+    void Promise.resolve(serverErrorHandler?.(error, context)).catch(reporterFailed);
+  } catch (failure) {
+    reporterFailed(failure);
   }
+}
+let failureSaid = -Infinity;
+function reporterFailed(failure: unknown) {
+  if (performance.now() - failureSaid < 10_000) return;
+  failureSaid = performance.now();
+  let why = "";
+  try {
+    why = `: ${String((failure as Error)?.message ?? failure).slice(0, 300)}`;
+  } catch {}
+  console.error(`onServerError failed itself, and is not told of it${why}`);
 }
 
 export function registerNavigator(next: ClientNavigator | null) {
