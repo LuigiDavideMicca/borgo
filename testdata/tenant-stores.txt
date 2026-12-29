@@ -26,6 +26,8 @@ mirrorCache.queryNames  shared  the names of the query a page of the build reads
 purgeQueue.waiting      tenant  by what is purged: a tag that holds the scope, or the tenant's own
 frontPolicies           setting the build's table of pages
 frontBridge             setting whether the render service is of this build, asked of its table
+typeScript              setting the way to the render service for the routes of api/*.ts
+typeScriptRoutes        setting their patterns, written by borgogen
 bridgeCheck.own         setting written by borgo build
 policySource.current    setting the build's table of pages
 renderClient.themes     setting theme.ts, the build's

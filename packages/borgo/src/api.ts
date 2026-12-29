@@ -39,7 +39,7 @@ export type ApiErrorOf<K extends string, S extends ApiErrorStatus<K> = ApiErrorS
 // ServeMux's own wildcards: {$} anchors the end and takes no value, and
 // {name...} is the param name, matching the rest of the path
 type ParamName<P extends string> = P extends "$" ? never : P extends `${infer N}...` ? N : P;
-type ParamNames<S extends string> = S extends `${string}{${infer P}}${infer Rest}`
+export type ParamNames<S extends string> = S extends `${string}{${infer P}}${infer Rest}`
   ? ParamName<P> | ParamNames<Rest>
   : never;
 

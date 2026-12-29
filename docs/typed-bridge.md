@@ -710,6 +710,98 @@ New in 2.0. The types check one build against itself. Two builds meet all the sa
 
 What it does not see is a handler that changes what a field *means* and not its type.
 
+## Routes in TypeScript
+
+New in 2.0. A file directly in `api/`, beside the Go ones, may declare API routes in TypeScript:
+
+```ts no-check
+// api/notes.ts
+import { route, shape, field, refuse } from "borgo-framework/server";
+import { db } from "@/lib/db";
+
+/** Keeps a note. */
+export const createNote = route("POST /api/notes/{project}", {
+  input: shape({ title: field.text({ max: 200 }), pinned: field.boolean({ optional: true }) }),
+  session: "required",
+  limit: "20/1m",
+  async handler({ input, params, session }) {
+    const project = await db.projects.of(session.userId, params.project);
+    if (!project) throw refuse(404, "no such project");
+    return { id: await db.notes.insert({ ...input, project: project.id }) };
+  },
+});
+```
+
+It is a route like the Go ones: in the same map, typed by the same bridge, called by the same client. The body's type is the shape's, the answer's is what the handler returns.
+
+```tsx no-check
+const { id } = await api("POST /api/notes/{project}", { params: { project }, body: { title } });
+```
+
+A page may also import it and call it by its name. What the browser is sent is that one call, and nothing of the file: not the handler, not what it imports, not a string of it.
+
+```tsx no-check
+import { createNote } from "@/api/notes";
+
+const { id } = await createNote({ title }, { params: { project } });
+```
+
+**It is the slower lane, and Go stays the fast path.** A Go route is answered by the process that holds the port. A TypeScript one is asked of the render service, over a second connection, and runs on the event loop that renders the pages. The same small answer written both ways ([`bench/ts-route.ts`](../bench/README.md#a-route-in-typescript-beside-the-same-in-go)) costs between one and two tenths of a millisecond more in TypeScript, and the machine answers less than half as many of them a second. That is nothing beside a query to a database. What does matter is a handler that *computes*: 50 ms of JavaScript are 50 ms in which that process renders no page and answers no other route. Write a route in TypeScript when what it needs is an npm package, or code the pages already have in `lib/`; write it in Go when it is hot, when it is heavy, or when nothing speaks for the other.
+
+### What stands in front of it
+
+Everything that stands in front of a Go route, because the front mounts it in the same mux and the render service is asked last: the CSRF check and the rule about other sites, `BORGO_MAX_INFLIGHT`, `api/middleware.go`, the security headers, the counters (with one label more, `runtime="ts"`), the access log, the trace. What a directive says of a Go route, the options say of this one, and the same Go code enforces it:
+
+| option | what it is |
+| --- | --- |
+| `input` | the body, a `shape`. A route without one takes no body, and is answered `400` when it is sent one |
+| `session: "required"` | `401` to a request without a session, from the front. Without it `session` is what there is, or `null` |
+| `limit`, `by`, `store` | [`limit=` of the directive](#a-limit-on-the-directive): `"20/1m"`, and the names of a Go function and a Go variable of `api/` |
+| `permit`, `on` | [the app's permission](permissions.md), by the action's name as `can()` takes it, and the wildcard that holds the id: `permit: "notes.delete", on: "id"`. Your `//borgo:permit` decides, in Go, before the handler is asked |
+| `maxBody` | the largest body in bytes: 1 MiB unless it is said, 8 MiB at most. The front reads the body whole before the render service sees a byte |
+
+In an app with [tenants](tenancy.md) the front finds out whose the request is, as for a Go route, and the handler has it as `tenant`: the public half. The private half does not leave Go.
+
+A handler is given `input`, `params`, `session`, `tenant` and `signal`, which ends when the caller has gone or the front no longer waits. The session has been verified and cannot be written here: `SetSession` is Go's, because the secret is. There is no `can()` inside a handler either; say `permit`, or keep the route in Go.
+
+### The input
+
+`field` has the vocabulary of the [`check` tags](#rules-written-once-check-tags), and is judged by the same rules: `text` (with `min`, `max` and `format`: `email`, `url`, `date`, `uuid`, `slug`), `choice`, `number` (`min`, `max`, `integer`), `boolean`, `list` of one of those, `object` and `objects` of a shape. A field has to be sent, and a text not empty, unless it is `optional`; a list that is not sent is an empty one. `objects` takes 1,000 rows unless its `max` says otherwise, 10,000 at most. What does not fit is a `422` with `fields` and `codes`, the body a Go form is refused with, and `rules("POST /api/notes/{project}")` gives a form of the browser the same rules before it sends.
+
+The handler's `input` is made from the shape, name by name. What else was sent is dropped, and there is no way to turn the check off: what a handler reads has a rule, or it is not there.
+
+**A body holds 10,000 objects at most**, however they nest, and a `null` in a list counts as one; the front counts them and answers `400` before the render service is asked. `maxBody` does not raise it: a megabyte of `{},` is 350,000 rows, and every one of them, judged against every field, is time in which that process renders no page. What a body costs is its objects times the fields of their shape, sent or not: 10,000 rows of 50 texts are 12 ms, and the dearest found, 10,000 rows of 50 lists, 30 ms for 30 KB sent. Give a list of wide rows a small `max`. A larger `maxBody` still costs what it takes to parse: an import of a long file is for Go.
+
+The body is JSON and nothing else. A key is the one of the shape, letter for letter, where Go takes `Title` for `title`; and a value of the wrong type is a `422` here, a `400` in Go. A date is a text that was checked; a file goes to Go's [`Uploads`](#storing-and-serving-borgouploads), or to a page's action. There is no `"use server"`, no function without an address, and nothing that turns what a browser sent back into anything but the values of the shape.
+
+**An address is public.** Importing the function does not make it private: anybody can send that request, with any body the shape lets through. What the caller may do is for `session`, `permit` and the handler to say, and an id in `input` is a claim to look up, not a fact.
+
+### What it answers
+
+What the handler returns, as JSON, with `200` and `Cache-Control: no-store`; `null` for nothing. `throw refuse(404, "no such note")` answers that status, 400 to 499, with `{"error": "no such note"}`, words you chose to send. Any other error is a `500` that says `internal server error` and no more; the error itself goes to the log and to [`onServerError`](api-reference.md). Under `borgo dev` its message is in the answer, as `dev`.
+
+A return type JSON does not carry as it is - a `Date`, a `Map`, a function, a `Response` - does not compile. `return row.at.toISOString()`.
+
+### What the build reads
+
+The declarations are read from the source, not run, as `borgogen` reads Go. So `route()` is called at the top of a file directly in `api/`, as an `export const`, with its pattern and its options written there; a value may be a literal, a `const` of the same file, or a `shape`. A route in a function, in `lib/` or in a folder below `api/`, an option that is computed, an export that is no route: each stops the build with the file and the line ([`BORGO_E7017`](errors.md#borgo_e7017)). So does a pattern that a Go route has ([`BORGO_E7018`](errors.md#borgo_e7018)). Types may be exported. A `.ts` file of `api/` that does not import `borgo-framework/server` is no file of routes, and is left alone as before - but in an app with routes in TypeScript, code for the browser that reaches one, or any other file under `api/`, stops the build ([`BORGO_E4159`](errors.md#borgo_e4159)).
+
+`borgo-framework/server` is imported in one way, `import { route, shape } from "borgo-framework/server"`, by its own names. An `import *`, an `import()`, a `require`, a name changed with `as`, a file that hands the names on, or the name as a text anywhere else in a file of `api/`: each stops the build, because a route the build does not see is one whose handler nothing would keep from the browser. And whatever the way in, every script the build made for a browser is searched for a route as the server runs it; one that holds it is not published.
+
+An image needs what the routes import, so the Dockerfiles of the templates copy all of `api/` but its Go files and the hidden ones, such as a `.env`.
+
+The generated files are the same ones: `.borgo/api-types.d.ts`, `.borgo/api-routes.json` (with `"runtime": "ts"`), `api/borgo.gen.go`. `borgo routes` marks the handler `(ts)`, and `borgo openapi` has the body and the refusals. The answer's type is TypeScript's to infer, so it is in `api()` and not in the document: `response` is `"unknown"` there, and a change of it alone changes neither the bridge nor `borgo openapi diff`.
+
+### When they are slow, and when the render service is down
+
+They have places of their own: half of `BORGO_MAX_RENDERS` at once, 32 unless it is set, 16 of them for one client. Every place of a page is still a page's. One more waits a second for a place and is then answered `503` with `Retry-After`. A handler that has not answered within `BORGO_RENDER_TIMEOUT` is `504`, its place is given back and its `signal` ends. JavaScript cannot be stopped from outside, though: a handler that ignores `signal` goes on in the render service, and one in a loop stops that process. [`BORGO_RENDER_PROCESSES`](performance.md) is the way out of the second; a limit on the route is the way to keep one caller from trying.
+
+With the render service down, or killed in the middle of a call, these routes answer `503`, and the Go ones go on. Under `borgo start` the two halves live and end together, so that is a state of halves started apart. The same while the two halves are of different builds: the render service runs a route only when it has that very declaration, guards included, so a front of the last deploy cannot run one that has been given a `permit` since ([`BORGO_E3141`](errors.md#borgo_e3141)).
+
+A promise the handler starts and does not wait for - `void mail.send(...)` - may be rejected: it is logged, told to [`onServerError`](api-reference.md), and the process goes on. Past 20 at once one in ten seconds is told, so that a reporter whose own work fails is no endless loop.
+
+A loader that wants a route's work calls `api()` as for a Go one, and pays the way there and back; `borgo export` runs the routes its pages' loaders call. Two callers on the server share a function better: put it in `lib/`, and let the route and the loader import it. Called on the server, the imported route says so.
+
 ## What each route reads and answers: api-routes.json
 
 Since 1.5.0 borgogen also writes `.borgo/api-routes.json`: one record per route, for whatever an app builds from its routes - an OpenAPI document, a list for an admin page, a client's query string - without reading the Go itself. Beside the method, the path, the handler's name, its doc comment and the two types of `api-types.d.ts`, each record says what the walk that finds `Bind` and `JSON` sees on its way:
@@ -744,6 +836,7 @@ Since 1.5.0 borgogen also writes `.borgo/api-routes.json`: one record per route,
 - **`errors`**: new in 2.0, [what the route refuses with](#typed-errors-what-a-route-refuses-with): the TypeScript of each body by its status, `"undefined"` for a text body and `"unknown"` for one the walk does not read. Left out of a route that shows none.
 - **`notes`**: new in 2.0, [what the analysis could not follow](#honest-limits) in this route, a sentence each. Left out of a route read whole.
 - **`rules`**: new in 2.0, the [`check` tags](#rules-written-once-check-tags) of the form the route binds, field by field. Left out of a route whose form has none. Beside the routes, `bridge` is [the name of what this build's two sides agreed on](#two-builds-that-meet).
+- **`runtime`** and **`declared`**: new in 2.0, `"ts"` and the declaration in one line, on a [route written in TypeScript](#routes-in-typescript), and left out of every other.
 - **`crossSite`**: new in 1.6, `true` on a route [other sites may post to](security.md#a-route-other-sites-may-post-to), and left out of every other.
 
 The file is a record of the code, not a promise the code is checked against: what it cannot see is left out rather than guessed, as with the types. `version` changes when a field changes meaning; new fields may be added. It is under `.borgo/` with the rest and gitignored by the templates; `bun run build` and `borgo dev` write it.

@@ -26,6 +26,7 @@ The module is the repository root. It has zero runtime dependencies; `golang.org
 | Symbol | What it is for | Stability |
 | --- | --- | --- |
 | `Handle(pattern string, h http.HandlerFunc)` | Registers a handler under a `"METHOD /path"` pattern. Panics on a malformed pattern, a nil handler, a duplicate, or a call after `Serve`. | stable |
+| `TypeScript(route TypeScriptRoute) http.HandlerFunc`, `TypeScriptRoute` | New in 2.0. The handler of a [route written in TypeScript](typed-bridge.md#routes-in-typescript), as `api/borgo.gen.go` mounts it. An app calls neither. | internal |
 | `HandleCrossSite(pattern string, h http.HandlerFunc)` | New in 1.6. `Handle` for a `POST` any site may send: the CSRF check lets it through, and the request comes with no cookies and no session. Panics on another method. See [a route other sites may post to](security.md#a-route-other-sites-may-post-to). | stable |
 | `Serve()` | Mounts every registered route, adds `GET /healthz` unless an app route claims it, listens: under `borgo start` or `borgo dev` on `PORT`, the public port, with `API_PORT` on loopback for the render service; with no render service, an api-only app, on `API_PORT` on every interface, handles signals and graceful shutdown. Blocks, and calls `log.Fatal` if the listener fails. | stable |
 | `ServeContext(ctx) error` | The same server, ended by cancelling `ctx` and returning the error instead of exiting. For embedding in a larger program, and for tests. | stable |
@@ -662,7 +663,7 @@ New in 2.0: [mutations from the browser](mutations.md). An entry of its own, so 
 | `onClientError(handler: (error: unknown, info: unknown) => void)` | Registers the handler that is told of a failure React meets in the browser on a hydrated page: a page that threw while rendering and was caught by its boundary, an error nothing caught, an error React recovered from. One handler; a second call replaces the first. A handler that throws is ignored. | stable |
 | `defineClient(config)` | New in 1.4. Declares, in `client.config.ts`, how the build bundles the [client entries](client-entries.md) of `client/`: `{ plugins?, define?, shared?, islands? }`, Bun bundler plugins run on `client/` and what it imports and never on a page, identifiers replaced by the code each value spells, and since 1.4.1 `shared`, the packages and the modules of the app (`"./widgets/store.ts"`) the entries and the pages' bundle load as [one module](client-entries.md#one-module-for-the-islands-and-the-entries-shared), and `islands: true`, which runs the plugins on [what the islands import](client-entries.md#a-component-of-another-framework-in-an-island-islands) too. Refuses another key, a plugin without a `name` and a `setup`, a value that is not a string, a name starting with `__BORGO_`, and any value of the environment - `process.env.*`, `Bun.env.*`, `import.meta.env.*` - which a define would freeze into a public file, where it is written. | stable |
 | `href(route, params?, options?)` | New in 1.4. The address of a page of the app, from its route as its file names it - `"/blog/[slug]"` - and its params: each value one percent-encoded segment, a list for a catch-all, `options.query` and `options.hash` after the path. With `.borgo/page-routes.d.ts` in the program, `tsc` refuses a route no page has and a param missing, misspelt or of the wrong shape; without it, any string. Throws for a value that can be no segment - empty, `.`, `..`, or holding a slash ([links to pages](pages-and-routing.md#links-to-pages)). | stable |
-| `onServerError(handler: (error: unknown, context: { request?: Request }) => void)` | Registers the handler that is told of a failure while a page is rendered on the server: a page or a loader that threw, a stream that failed after its first byte. The log line and the `500` are unchanged. One handler; a handler that throws is ignored. | stable |
+| `onServerError(handler: (error: unknown, context: { request?: Request }) => void)` | Registers the handler that is told of a failure while a page is rendered on the server: a page or a loader that threw, a stream that failed after its first byte. The log line and the `500` are unchanged. One handler, which may be async; one that fails is a line of the log and is not told of it. | stable |
 
 ### `borgo-framework` — types
 
@@ -759,6 +760,18 @@ Imported by the generated `.borgo/routes.gen.tsx` for `type Route`. Since 0.21 n
 | `Route`, `PageModule`, `LayoutModule`, `LayoutProps`, `LoaderContext`, `ActionContext`, `PrerenderContext`, `Head`, `HeadContext`, `HydrateMode`, `Session`, `Locals` | Type re-exports. | see root entry |
 
 **The subpath itself is internal.** It exists because generated code needs a stable specifier.
+
+### `borgo-framework/server`
+
+New in 2.0. What a file of routes in `api/*.ts` imports: [routes in TypeScript](typed-bridge.md#routes-in-typescript). The server's alone: code for the browser that reaches it stops the build.
+
+| Export | What it is for | Stability |
+| --- | --- | --- |
+| `route(pattern, { input?, session?, limit?, by?, store?, permit?, on?, maxBody?, handler })` | An API route, as an `export const` at the top of a file of `api/`. Imported by the browser's code, it is the call of itself: `createNote(body, { params?, headers?, timeout? })`. | stable |
+| `shape(fields)`, `field.text`, `.choice`, `.number`, `.boolean`, `.list`, `.object`, `.objects` | The body a route takes, in the vocabulary of the [`check` tags](typed-bridge.md#rules-written-once-check-tags). | stable |
+| `refuse(status, message)` | Thrown by a handler: answers that status, 400 to 499, with `{"error": message}`. | stable |
+| `Field`, `Fields`, `Shape`, `Shaped`, `Json`, `RouteContext`, `RouteOptions`, `RouteCall` | Types of the above. | stable |
+| `RouteEntry`, `RouteRefusal`, `Declared`, `declarationOf`, `routeLine`, `MAX_BODY` | What the generated types and the render service read a declaration with. | internal |
 
 ### `borgo-framework/runtime`
 
@@ -939,6 +952,7 @@ The five `BORGO_*_TIMEOUT` entries of 1.0, and `BORGO_HANDLER_TIMEOUT` and `BORG
 | `BORGO_CRON` (on) | New in 1.4. `0` or `false`: this process serves and starts none of the jobs `borgo.Cron` registered - an instance kept out of the schedule. `borgo export` sets it on the api it runs. Refuses a value that is not a boolean. | stable |
 | `BORGO_API_LOOPBACK` | Set to `1` by `borgo export` on the api it runs for the exported pages' loaders: an api alone then listens on `127.0.0.1` instead of every interface. | internal |
 | `BORGO_EXPORT_I18N` | Set by `borgo export` on that api, under `localePrefix: "never"`: i18n.ts's languages, so `borgo.Language` in a handler a loader calls reads the language the export writes. Read only by an api on loopback. | internal |
+| `BORGO_EXPORT_RENDER` | New in 2.0. Set by `borgo export` on that api, in an app with [routes in TypeScript](typed-bridge.md#routes-in-typescript): the address of the render service that runs them for the loaders. Read only by an api on loopback, and refused when it is not `http://127.0.0.1`. | internal |
 | `BORGO_CHANGED` | Carries the changed file **set** into the dev fallback server — newline-separated, because a path may contain a comma or a space but not a newline. Two saves inside one debounce window announce both; carrying only the first meant the browser, which ignores an update naming a page other than the one on screen, could apply nothing at all. | internal |
 | `BORGO_STATIC` | Set to `1` by `borgo export` for the build it drives, and substituted into the client bundle as a `define` rather than read at runtime — it is what compiles the `?__borgo=props` navigation path out of an exported site, where there is no server to ask for props. Not something to set by hand. | internal |
 | `BORGO_DEV` | Set by the dev loop for `serve-entry.ts` and the Go binary. `borgo start` and `borgo export` take it out of their environment and say so: it does not reach a production server. | internal |
@@ -1095,6 +1109,7 @@ These are as much a public API as any function: an app depends on them, and chan
 | --- | --- | --- |
 | `//borgo:route METHOD /path` | Mounts the following package-level handler. Must be the function's doc comment, no space after `//`, and the handler must be `func(http.ResponseWriter, *http.Request)` with no type parameters. | stable |
 | `//borgo:route POST /path cross-site` | New in 1.6. The same, mounted with `borgo.HandleCrossSite`. | stable |
+| `api/*.ts` with `route()` | New in 2.0. No directive: a [route in TypeScript](typed-bridge.md#routes-in-typescript) says the same things as options. | stable |
 | `//borgo:permit` | New in 2.0. Makes the following function of `api` the app's [permission](permissions.md): one per app, `func(context.Context, borgo.Subject, borgo.Action, string) (bool, error)`. | stable |
 | `//borgo:permit-each` | New in 2.0. The same decision about many resources at once: optional, one per app, beside `//borgo:permit`. [A list in one query](permissions.md#a-list-in-one-query). | stable |
 | `//borgo:route DELETE /path/{id} permit=Action on=id` | New in 2.0. The same as `//borgo:route`, mounted with `borgo.Permit`. | stable |

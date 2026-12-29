@@ -86,7 +86,9 @@ type route struct {
 	limit *routeLimit
 	// permit: the permit= of its directive, nil for a route that declares none
 	permit *routePermit
-	pos    token.Position
+	// ts: declared in api/*.ts and run by the render service (tsroutes.go)
+	ts  *tsRoute
+	pos token.Position
 }
 
 type genError struct{ msg string }
@@ -125,6 +127,7 @@ func run(root string) (err error) {
 	// before the load: what it refuses is a package that no longer compiles
 	refuseRemoved(root)
 	refuseTwoBorgos(root)
+	tsRoutes := readTSRoutes(root)
 
 	// no NeedDeps: dependency types come from export data instead of a full
 	// source re-typecheck of the import graph, which dominates wall time
@@ -179,6 +182,10 @@ func run(root string) (err error) {
 	mw := collectMiddleware(pkg)
 	exportFns := collectExports(pkg, decls)
 	sessions := sessionUse(root, pkg)
+	if sessions == "" {
+		sessions = tsSessionUse(tsRoutes)
+	}
+	directives = append(directives, collectTSRoutes(pkg, tsRoutes, append(routes, directives...), permissions)...)
 	routes = append(routes, directives...)
 	// what the packages the app mounts register, read beside the app's own
 	mounted := collectMounted(root, cfg, pkg)
@@ -244,6 +251,13 @@ func run(root string) (err error) {
 			continue
 		}
 		first[r.pattern] = r.pos
+		if r.ts != nil {
+			entry, record := gen.tsRecord(r, unit.pkg.PkgPath)
+			entries[r.pattern] = entry
+			patterns = append(patterns, r.pattern)
+			records = append(records, record)
+			continue
+		}
 		hpkg, hdecls, body := handlerBody(pkg, decls, r, loader)
 		gen.multipart = false
 		flow := statusesOf(hpkg, hdecls, body, loader)
@@ -1204,7 +1218,13 @@ func writeMounting(root, pkgName string, directives []route, scope *types.Scope,
 		if r.crossSite {
 			handle = "HandleCrossSite"
 		}
-		fmt.Fprintf(&out, "\t%s.%s(%q, %s)\n", qualifier, handle, r.pattern, r.limit.wrap(qualifier, r.permit.wrap(qualifier, r.handler.Name())))
+		handler := ""
+		if r.ts != nil {
+			handler = r.ts.handler(qualifier)
+		} else {
+			handler = r.handler.Name()
+		}
+		fmt.Fprintf(&out, "\t%s.%s(%q, %s)\n", qualifier, handle, r.pattern, r.limit.wrap(qualifier, r.permit.wrap(qualifier, handler)))
 	}
 	if mw.present {
 		matcher := "nil"

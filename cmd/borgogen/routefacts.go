@@ -96,6 +96,10 @@ type routeRecord struct {
 	// the action its permit= asks about, by name; left out of a route that
 	// declares none
 	Permit string `json:"permit,omitempty"`
+	// "ts" for a route written in api/*.ts, and the line it was declared with;
+	// left out of every route of Go's
+	Runtime  string `json:"runtime,omitempty"`
+	Declared string `json:"declared,omitempty"`
 	// what the analysis could not follow in this route, one sentence each;
 	// left out of a route read whole
 	Notes []string `json:"notes,omitempty"`

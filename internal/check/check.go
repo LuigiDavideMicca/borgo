@@ -77,6 +77,22 @@ func (r Rules) MarshalJSON() ([]byte, error) {
 	return json.Marshal(byName)
 }
 
+// UnmarshalJSON reads what MarshalJSON writes, for the rules a route written
+// in TypeScript was declared with: read by name, so in no order but the names'.
+func (r *Rules) UnmarshalJSON(raw []byte) error {
+	var byName map[string]Rule
+	if err := json.Unmarshal(raw, &byName); err != nil {
+		return err
+	}
+	*r = Rules{}
+	for name, rule := range byName {
+		rule.Name = name
+		*r = append(*r, rule)
+	}
+	slices.SortFunc(*r, func(a, b Rule) int { return strings.Compare(a.Name, b.Name) })
+	return nil
+}
+
 // Formats are the named formats, each written so that Go's regular
 // expressions and JavaScript's read the same thing in it: every class is
 // spelled out, \u00a0 is how both write a character here, and no expression

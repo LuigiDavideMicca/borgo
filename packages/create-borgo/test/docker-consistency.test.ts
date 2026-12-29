@@ -1,7 +1,12 @@
 import { expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+
+// of api/ all but Go's files and the hidden ones: the render service runs the routes of api/*.ts,
+// and they import what they like beside them
+const ROUTES = `        api) mkdir /out/api && cp -r api/. /out/api && find /out/api -name '.*' -prune -exec rm -rf {} + && find /out/api -name '*.go' -delete && find /out/api -type d -empty -delete ;; \
+`;
 
 const root = join(import.meta.dir, "..", "..", "..");
 const read = (...p: string[]) => readFileSync(join(root, ...p), "utf8").replaceAll("\r\n", "\n");
@@ -57,7 +62,8 @@ for (const dockerfile of [
     // redirects.ts, were files it forgot. Nothing of the app is named here.
     // The example also leaves its go packages db/ and env/ behind
     expect(text).not.toContain("for d in islands");
-    const leftOut = dockerfile[0] === "examples" ? "node_modules|api|db|env|main.go" : "node_modules|api|main.go";
+    const leftOut = dockerfile[0] === "examples" ? "node_modules|db|env|main.go" : "node_modules|main.go";
+    expect(text).toContain(ROUTES);
     expect(text).toContain(`${leftOut}|go.mod|go.sum|Dockerfile|docker-compose.yml) ;; \\`);
     expect(text).toContain("*) cp -r \"$f\" /out/ ;; \\");
     expect(text).toContain("RUN mkdir -p /data/uploads && chown -R bun:bun /data");
@@ -73,7 +79,8 @@ for (const dockerfile of [
 test("templates/site/Dockerfile copies by exclusion and keeps nothing, and compose asks for BORGO_ORIGIN", () => {
   const text = read("packages", "create-borgo", "templates", "site", "Dockerfile");
   expect(text).not.toContain("for d in islands");
-  expect(text).toContain("node_modules|api|main.go|go.mod|go.sum|Dockerfile|docker-compose.yml|deploy) ;; \\");
+  expect(text).toContain(ROUTES);
+  expect(text).toContain("node_modules|main.go|go.mod|go.sum|Dockerfile|docker-compose.yml|deploy) ;; \\");
   expect(text).toContain("*) cp -r \"$f\" /out/ ;; \\");
   expect(text).toContain(" && rm -rf /out/.borgo/cache \\");
   expect(text).not.toContain("/data");
@@ -155,5 +162,32 @@ for (const dir of [
     expect(compose.services.app.ports).toEqual(["127.0.0.1:3000:3000"]);
     expect(text).toContain('"3000:3000"');
     expect(text).toContain("every interface");
+  });
+}
+
+// the copy itself, run: git's own shell on Windows, by its path - "sh" alone may be WSL's
+const SH = process.platform === "win32" ? "C:/Program Files/Git/usr/bin/sh.exe" : "/bin/sh";
+for (const dockerfile of ["packages/create-borgo/templates/base", "packages/create-borgo/templates/full", "packages/create-borgo/templates/minimal", "packages/create-borgo/templates/site", "examples/tasks", "site"]) {
+  test.skipIf(!existsSync(SH))(`${dockerfile}: the image has of api/ what a route can import, no Go and nothing hidden`, () => {
+    const text = read(dockerfile, "Dockerfile");
+    const loop = /for f in \* \.borgo; do[^]*?\n {4}done/.exec(text)![0].replaceAll("\\\n", "\n");
+    for (const typescript of [true, false]) {
+      const dir = mkdtempSync(join(tmpdir(), "borgo-image-"));
+      try {
+        for (const file of ["pages/index.tsx", "main.go", "go.mod", ".borgo/x.json", "api/tasks.go", "api/in/deep.go", "api/.env", "api/in/.env.local", "api/.keys/a.pem", ...(typescript ? ["api/notes.ts", "api/k.json", "api/in/x.ts"] : [])]) {
+          mkdirSync(join(dir, "app", file, ".."), { recursive: true });
+          writeFileSync(join(dir, "app", file), "x");
+        }
+        mkdirSync(join(dir, "out"));
+        const done = Bun.spawnSync([SH, "-ec", loop.replaceAll("/out", "../out")], { cwd: join(dir, "app"), stdout: "pipe", stderr: "pipe", windowsHide: true, timeout: 20_000, env: { ...process.env, PATH: process.platform === "win32" ? "C:\\Program Files\\Git\\usr\\bin" : process.env.PATH } });
+        expect([done.exitCode, done.stderr.toString()]).toEqual([0, ""]);
+        const image = readdirSync(join(dir, "out"), { recursive: true, encoding: "utf8" }).map((path) => path.replaceAll("\\", "/"));
+        expect(image.filter((path) => path.startsWith("api")).sort()).toEqual(typescript ? ["api", "api/in", "api/in/x.ts", "api/k.json", "api/notes.ts"] : []);
+        expect(image).toContain("pages/index.tsx");
+        expect(image).not.toContain("main.go");
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    }
   });
 }

@@ -313,7 +313,9 @@ func warnUnusedDecision(p permissionDecl) {
 func guardedRoutes(qualifier string, routes []route) string {
 	var out []string
 	for _, r := range routes {
-		if r.permit == nil && r.limit == nil {
+		// one of TypeScript's has no directive to be held against: the render
+		// service answers to the guards the front was built with, or not at all
+		if r.permit == nil && r.limit == nil || r.ts != nil {
 			continue
 		}
 		attrs := append([]string(nil), r.attrs...)

@@ -24,13 +24,14 @@ router.ts:shapes  setting  by pattern of a route
 messages.ts:parsed  shared  by the text of a message itself
 messages.ts:formats  shared  by language and the text of a format
 fragment.ts:Fragment  setting  React's own
-internal.ts:runtime,registry,frameContext,clientErrorHandler,serverErrorHandler  setting  registered at boot; what is of one render is behind a context
+internal.ts:runtime,registry,frameContext,clientErrorHandler,serverErrorHandler,failureSaid  setting  registered at boot; what is of one render is behind a context
 server.ts:islandLayers  setting  the build's
 theme.ts:given  setting  theme.ts of the app; a tenant's theme is in what is stated of it
 content.ts:NONE  setting  an empty list
 util.ts:borgogenSaid  build  what borgogen printed
 boundaries.ts:watched,HOOKED  setting  by function and element of the app's source
 ssr-string/index.ts:quiet  setting  whether this process prints
+route.ts:declared,shapes  shared  what the app declares of a route, by the route: nothing of a request
 ssr-string/engine.js:ATTR,styleNames,TAGS,aliases,pKey1,pKey2  shared  by the name of an attribute, a style, a tag or a prop: how it is written, never a value
 ssr-string/engine.js:fmtCache  shared  by the place in a document: no word of a page
 ssr-string/engine.js:unitless,EMPTY_DEPS,EMPTY_PROPS,emptyContextObject,HintDispatcher,esc  setting  the renderer's own

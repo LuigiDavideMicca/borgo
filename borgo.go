@@ -286,7 +286,12 @@ func Middleware(h http.Handler) http.Handler {
 // 500 too; once bytes are committed the panic is only logged.
 func recoverMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// a copy, where the app decides permissions: what the mux writes on it
+		// is given back, as guardRequests does, or the front counts every
+		// request of such an app under /api/*
+		outer := r
 		r, asked := watchPermissions(r)
+		defer func() { outer.Pattern = r.Pattern }()
 		rw := &recoverWriter{ResponseWriter: w, req: r, asked: asked}
 		// watched for one question: was it read before the connection is taken
 		if hasBody(r) {
@@ -682,6 +687,14 @@ func serveContext(ctx context.Context, onShutdown func()) error {
 	if v := os.Getenv("BORGO_EXPORT_I18N"); v != "" && strings.HasPrefix(srv.Addr, "127.0.0.1:") {
 		exportLanguageRules.Store(parseLanguageRules([]byte(v)))
 	}
+	// and the render service of that export, for the routes written in
+	// TypeScript that its loaders call
+	if v := os.Getenv("BORGO_EXPORT_RENDER"); v != "" && strings.HasPrefix(srv.Addr, "127.0.0.1:") && hasTypeScript() {
+		if err := exportTypeScript(v); err != nil {
+			return err
+		}
+		defer typeScript.Store(nil)
+	}
 	// bound here, not in ListenAndServe: a port in use is a refusal like the
 	// others, with the registry untouched and no banner printed
 	// https on this port, when the operator set the pair: not for the api of
@@ -1025,6 +1038,7 @@ func serveFront(ctx context.Context, onShutdown func(), renderer *url.URL, apiPo
 	defer setFrontIsr(nil)
 	defer frontPolicies.Store(nil)
 	defer frontBridge.Store(nil)
+	defer typeScript.Store(nil)
 	metricsOn, err := metricsEnabled()
 	if err != nil {
 		return err

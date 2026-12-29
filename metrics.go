@@ -123,11 +123,14 @@ func (m *metrics) render(now time.Time) string {
 		return cmp.Or(strings.Compare(a.route, b.route), cmp.Compare(a.status, b.status), strings.Compare(a.proto, b.proto))
 	})
 	for _, k := range keys {
+		more := ""
 		if k.proto != "" {
-			fmt.Fprintf(&b, "borgo_http_requests_total{route=\"%s\",status=\"%d\",proto=\"%s\"} %d\n", escapeLabel(k.route), k.status, k.proto, m.requests[k])
-			continue
+			more = `,proto="` + k.proto + `"`
 		}
-		fmt.Fprintf(&b, "borgo_http_requests_total{route=\"%s\",status=\"%d\"} %d\n", escapeLabel(k.route), k.status, m.requests[k])
+		if isTypeScript(k.route) {
+			more += `,runtime="ts"`
+		}
+		fmt.Fprintf(&b, "borgo_http_requests_total{route=\"%s\",status=\"%d\"%s} %d\n", escapeLabel(k.route), k.status, more, m.requests[k])
 	}
 	b.WriteString("# HELP borgo_http_request_duration_seconds request duration by route pattern\n")
 	b.WriteString("# TYPE borgo_http_request_duration_seconds histogram\n")

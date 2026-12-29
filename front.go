@@ -1049,6 +1049,15 @@ func newFrontHandler(api http.Handler, opts frontOptions, renderer *url.URL, key
 	transport.DisableCompression = true
 	// one address for whoever asks, every process of the render service behind it
 	renders := newRenderPool(transport, renderer, opts.renderOthers)
+	// the routes written in TypeScript, on places and connections beside the
+	// pages' own (typescript.go)
+	if hasTypeScript() {
+		places := typeScriptPlaces(maxRenders(opts.maxRenders))
+		if gate != nil {
+			transport.MaxConnsPerHost += places
+		}
+		typeScript.Store(newTypeScriptLane(renderer, key, renders, places, wait, timeout))
+	}
 
 	// the cache has its own conversations with the render service, on the
 	// same transport: the policy table once per boot, shared renders on demand

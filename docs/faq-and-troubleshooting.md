@@ -8,7 +8,10 @@ Questions people actually ask, and symptoms with their one-line fixes. When some
 A single static binary, small memory footprint and real concurrency in production — while Bun still gives you the modern dev loop. The typed bridge ([borgogen](typed-bridge.md)) is what makes the split ergonomic: Go handlers become typed TypeScript calls with no OpenAPI to maintain.
 
 **Can I write API routes in TypeScript?**
-No, by design — the API side is Go. But loaders and actions run in Bun on the server, so server-side TypeScript (aggregation, PDF generation, calling the Go API) has a first-class home. See [pages and routing](pages-and-routing.md).
+Yes, since 2.0: a file `api/*.ts` declares them with `route()`, in the same map as the Go ones, typed by the same bridge and behind the same checks. See [routes in TypeScript](typed-bridge.md#routes-in-typescript). It is the slower lane: such a route runs in the process that renders the pages, one hop behind the port, where a Go route is answered by the process that holds it. So Go stays the way to write an API, and TypeScript the way to put an npm package or the code of `lib/` behind an address. For what a page needs as it renders or a form as it is sent, loaders and actions are still the first place to look: [pages and routing](pages-and-routing.md).
+
+**Is that `"use server"`?**
+No, and there will be none. A function marked in place is called by an id nobody wrote down, with arguments that a general decoder brings back to life; that decoder is where React's worst vulnerability was ([CVE-2025-55182](https://react.dev/blog/2025/12/03/critical-security-vulnerability-in-react-server-components)). Here an address is one you wrote, a call is a JSON document checked against the shape the route declares, and there is nothing that decodes anything else.
 
 **Does my app work without JavaScript?**
 Yes. Pages are server-rendered, forms post natively (the client runtime only *enhances* them when present), and `hydrate = false` pages ship no page JavaScript at all. See [client navigation and hydration](client-navigation.md).

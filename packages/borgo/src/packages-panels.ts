@@ -3,6 +3,7 @@
 // dev branch of the server imports.
 import { existsSync, mkdirSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { serverRoutes } from "./ts-routes";
 import type { PackageRecord } from "./packages";
 import { packageDir } from "./packages-build";
 import { inRoot, packageRoot } from "./packages-root";
@@ -45,7 +46,7 @@ export async function buildDevPanels(list: readonly PackageRecord[], dev: boolea
     if (!inRoot(panel.of, file, appDir)) {
       throw refused("BORGO_E9009", `package ${panel.package}: dev.panels ${panel.id}: the entry ${entry}${file === entry ? "" : `, a link to ${file},`} is outside the package's own folder ${packageRoot(panel.of, appDir)}: a panel is a file of the package, in its root or below it`);
     }
-    const result = await Bun.build({ entrypoints: [entry], target: "browser", format: "esm", minify: false, throw: false });
+    const result = await Bun.build({ entrypoints: [entry], target: "browser", format: "esm", minify: false, plugins: serverRoutes(appDir), throw: false });
     if (!result.success || !result.outputs[0]) throw refused("BORGO_E9009", `package ${panel.package}: the dev panel ${panel.id} did not build: ${result.logs.map(String).join("\n")}`);
     built.push({ panel: { id: panel.id, title: String(panel.title), package: panel.package }, text: await result.outputs[0].text() });
   }
