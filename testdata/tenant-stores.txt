@@ -12,6 +12,7 @@
 # pages
 isr.inflight            tenant  by cache key, which holds the scope
 isr.saveGen             tenant  by cache key
+isr.toSave              tenant  by cache key
 isr.landed              tenant  by cache key
 isr.refused             tenant  by cache key
 isr.noted               tenant  by cache key: what was logged once of a page

@@ -1430,6 +1430,10 @@ type isr struct {
 	// the generation gone before the rename, so an invalidated copy cannot
 	// come back on the next restart and two saves cannot interleave
 	saveGen map[string]uint64
+	// what is still to be written, the newest of each page alone, and how
+	// many are writing (saver)
+	toSave map[string]func()
+	savers int
 	// the keys whose generation above has its files on disk, and the lock
 	// under which files take or leave their final names: taken before mu,
 	// never while holding it. A removal queued by a drop is of the files of
@@ -1460,6 +1464,7 @@ type isr struct {
 func newIsr(render sharedRenderer, persist *isrPersist, logf func(string)) *isr {
 	i := &isr{
 		saveGen:  map[string]uint64{},
+		toSave:   map[string]func(){},
 		landed:   map[string]bool{},
 		inflight: map[string]*flightMeta{},
 		noted:    map[string]bool{},
@@ -2273,6 +2278,7 @@ func (i *isr) fileFor(key string) string {
 
 // saveEntry is fire and forget: a disk that stopped taking writes must not
 // slow a response down, and the cache keeps working from memory - said once.
+// What waits for a slow disk is one write for each page of the cache.
 func (i *isr) saveEntry(key string, entry *cachedPage) {
 	if i.persist == nil || i.retired {
 		return
@@ -2288,7 +2294,7 @@ func (i *isr) saveEntry(key string, entry *cachedPage) {
 		meta.Until = entry.until.UnixMilli()
 	}
 	body := entry.body
-	go func() {
+	i.toSave[key] = func() {
 		meta.Sum = bodySum(body)
 		// unique temp names per save: two saves of one key ms apart must not
 		// share a scratch file either
@@ -2356,7 +2362,36 @@ func (i *isr) saveEntry(key string, entry *cachedPage) {
 			// will unlock after it
 			i.drain()
 		}
-	}()
+	}
+	if i.savers < diskSavers {
+		i.savers++
+		go i.saver()
+	}
+}
+
+// diskSavers is how many copies are written at once. A goroutine of its own
+// for each save was a thread of the system's for each while the disk was slow,
+// and at 10,000 of them the runtime ends the process.
+const diskSavers = 8
+
+// saver writes what waits until nothing does.
+func (i *isr) saver() {
+	for {
+		i.mu.Lock()
+		var save func()
+		for key, next := range i.toSave {
+			save = next
+			delete(i.toSave, key)
+			break
+		}
+		if save == nil {
+			i.savers--
+			i.mu.Unlock()
+			return
+		}
+		i.mu.Unlock()
+		save()
+	}
 }
 
 // forgetSaved is the cache's eviction hook, and it does no io: it is called
@@ -2370,6 +2405,7 @@ func (i *isr) forgetSaved(key string) {
 		return
 	}
 	delete(i.saveGen, key)
+	delete(i.toSave, key)
 	delete(i.landed, key)
 	i.sweep = append(i.sweep, key)
 }
