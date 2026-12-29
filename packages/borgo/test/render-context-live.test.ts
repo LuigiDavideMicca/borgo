@@ -1,0 +1,135 @@
+// Two visitors in one render process, and a part of the page of one that waits
+// for something the other's request settles: a batch of a package, whose
+// thenable calls back whoever waits from where it is flushed. What is asked
+// about the visitor there - can(), here - is asked about the page's own.
+// What the renderer does of it is ssr-string/resume-context.test.tsx.
+import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { freePorts, startEnv } from "../src/util";
+
+const repo = resolve(import.meta.dir, "../../..");
+const CLI = join(repo, "packages/borgo/src/cli.ts");
+const able = existsSync(join(repo, "examples/tasks/node_modules/react"));
+setDefaultTimeout(60_000);
+
+const page = (body: string, more = "") => `import { Row, May, Settles, batch, can } from "../lib/parts";\nexport const hydrate = false;\n${more}\nexport default ({ may }: { may?: boolean }) => <main>${body}</main>;\n`;
+const APP: Record<string, string> = {
+  "package.json": `{"name":"render-context","private":true,"type":"module"}`,
+  "tsconfig.json": JSON.stringify({ compilerOptions: { jsx: "react-jsx", module: "esnext", moduleResolution: "bundler" } }),
+  "index.html": `<!DOCTYPE html><html lang="en"><head><title>live</title></head><body><div id="root"><!--app--></div><!--props--><script type="module" src="/assets/client.js"></script></body></html>`,
+  "main.go": `package main\n\nimport (\n\t"github.com/LuigiDavideMicca/borgo/v2"\n\n\t_ "rendercontext/api"\n)\n\nfunc main() { borgo.Serve() }\n`,
+  "api/api.go": `package api
+
+import (
+	"context"
+	"net/http"
+	"time"
+
+	"github.com/LuigiDavideMicca/borgo/v2"
+)
+
+type User struct { Name string \`json:"name"\` }
+
+var OpenAdmin = borgo.NewAction("admin.open")
+
+//borgo:permit
+func Permit(ctx context.Context, who borgo.Subject, action borgo.Action, resource string) (bool, error) {
+	u, ok := borgo.SubjectAs[User](who)
+	return ok && u.Name == "ada", nil
+}
+
+//borgo:route POST /api/login/{name}
+func login(w http.ResponseWriter, r *http.Request) {
+	if err := borgo.SetSession(w, User{r.PathValue("name")}, time.Hour); err != nil {
+		borgo.Error(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	borgo.JSON(w, http.StatusOK, true)
+}
+`,
+  "lib/parts.tsx": `import * as React from "react";
+import { can } from "borgo-framework/permissions";
+export { can };
+let waiting: ((row: string) => void)[] = [];
+export const batch = () => ({ then(ok: (row: string) => void) { waiting.push(ok); } });
+const flush = () => { const all = waiting; waiting = []; for (const one of all) one("row"); };
+export const Row = ({ children }: { children?: React.ReactNode }) => <section>{React.use(batch() as never)}{children}</section>;
+// asked at once, and again after an await
+export const May = async () => { const first = await can("admin.open"); await new Promise((done) => setTimeout(done, 5)); return <b>{String(first)} {String(await can("admin.open"))}</b>; };
+export const Settles = async () => { await new Promise((done) => setTimeout(done, 5)); flush(); return <May />; };
+`,
+  "pages/index.tsx": page(`<May />`),
+  "pages/row.tsx": page(`<Row><May /></Row>`),
+  "pages/loads.tsx": page(`<b>{String(may)}</b>`, `export const loader = async () => { await batch(); return { may: await can("admin.open") }; };`),
+  "pages/settles.tsx": page(`<Settles />`),
+};
+
+describe.skipIf(!able)("a part that waited asks about the visitor of its page", () => {
+  let dir = "";
+  const running: import("bun").Subprocess[] = [];
+  const env = (more: Record<string, string>) => {
+    const all: Record<string, string | undefined> = { ...process.env, ...startEnv(process.env) };
+    for (const name of ["PORT", "API_PORT", "BORGO_RENDER_PORT", "BORGO_RENDER", "BORGO_SSR", "BORGO_ENGINE", "BORGO_INTERNAL_KEY"]) delete all[name];
+    return { ...all, NODE_ENV: "production", BORGO_HOST: "127.0.0.1", BORGO_RENDER_PROCESSES: "1", BORGO_CSRF: "0", SESSION_SECRET: "render-context-0123456789abcdefgh", NO_COLOR: "1", ...more };
+  };
+  const run = (args: string[]) => {
+    const done = Bun.spawnSync(args, { cwd: dir, env: env({ BORGO_ENGINE: "2" }), stdout: "pipe", stderr: "pipe", windowsHide: true, timeout: 200_000 });
+    if (done.exitCode !== 0) throw new Error(`${args.join(" ")} failed:\n${done.stdout}\n${done.stderr}`);
+  };
+  const stop = async (child: import("bun").Subprocess) => {
+    if (child.exitCode !== null) return;
+    if (process.platform === "win32") Bun.spawnSync(["taskkill", "/pid", String(child.pid), "/T", "/F"], { windowsHide: true });
+    else child.kill("SIGINT");
+    await child.exited;
+  };
+
+  beforeAll(() => {
+    dir = mkdtempSync(join(repo, "examples/tasks/borgo-render-context-"));
+    const mod = readFileSync(join(repo, "e2e/fixtures/ts-routes/go.mod"), "utf8").replace("tsroutesfixture", "rendercontext");
+    for (const [path, body] of Object.entries({ ...APP, "go.mod": mod })) {
+      mkdirSync(join(dir, path, ".."), { recursive: true });
+      writeFileSync(join(dir, path), body);
+    }
+    copyFileSync(join(repo, "go.sum"), join(dir, "go.sum"));
+    run(["go", "mod", "tidy"]);
+    run([process.execPath, CLI, "build"]);
+  }, 300_000);
+  afterAll(async () => {
+    for (const child of running) await stop(child);
+    for (let i = 0; dir && existsSync(dir) && i < 40; i++) {
+      try {
+        rmSync(dir, { recursive: true, force: true });
+      } catch {
+        await Bun.sleep(250);
+      }
+    }
+  }, 60_000);
+
+  for (const [who, more] of [["borgo's renderer", { BORGO_ENGINE: "2" }], ["react-dom/server", { BORGO_SSR: "react" }]] as const) {
+    test(`on a page drawn by ${who}`, async () => {
+      const [port, apiPort] = await freePorts(2);
+      const child = Bun.spawn([process.execPath, CLI, "start"], { cwd: dir, env: env({ PORT: String(port), API_PORT: String(apiPort), ...more }), stdin: "ignore", stdout: Bun.file(join(dir, "out.log")), stderr: Bun.file(join(dir, "err.log")), windowsHide: true });
+      running.push(child);
+      const get = (path: string, cookie = "", method = "GET") => fetch(`http://127.0.0.1:${port}${path}`, { method, headers: cookie ? { cookie } : {}, signal: AbortSignal.timeout(20_000) });
+      const main = async (path: string, cookie: string) => /<main>.*<\/main>/s.exec((await (await get(path, cookie)).text()).replaceAll("<!-- -->", ""))?.[0];
+      for (const deadline = Date.now() + 40_000; !(await get("/readyz").then((res) => res.ok, () => false)); await Bun.sleep(150)) {
+        if (Date.now() > deadline || child.exitCode !== null) throw new Error(`not ready\n${readFileSync(join(dir, "err.log"), "utf8")}`);
+      }
+      const [ada, bob] = await Promise.all(["ada", "bob"].map(async (name) => (await get(`/api/login/${name}`, "", "POST")).headers.getSetCookie().map((one) => one.split(";")[0]).join("; ")));
+      // the renderer is loaded by the first page
+      await main("/", bob!);
+      await Bun.sleep(1_500);
+      expect([await main("/", ada!), await main("/", bob!)]).toEqual(["<main><b>true true</b></main>", "<main><b>false false</b></main>"]);
+      for (const [path, said] of [["/row", (yes: boolean) => `<main><section>row<b>${yes} ${yes}</b></section></main>`], ["/loads", (yes: boolean) => `<main><b>${yes}</b></main>`]] as const) {
+        for (const [waits, settles, yes] of [[bob!, ada!, false], [ada!, bob!, true]] as const) {
+          const page = main(path, waits);
+          await Bun.sleep(300);
+          expect(await main("/settles", settles)).toBe(`<main><b>${!yes} ${!yes}</b></main>`);
+          expect([path, await page]).toEqual([path, said(yes)]);
+        }
+      }
+      await stop(child);
+    });
+  }
+});

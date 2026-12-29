@@ -12,6 +12,7 @@ import { goGuard } from "./export";
 import { createTranslator } from "./messages";
 import { pathToFileURL } from "node:url";
 import { API_RETRIES } from "./api";
+import { reactContexts } from "./react-contexts";
 import { PAGE_HEADER, PRIVATE_RENDER_HEADER, permissionScope, permissionSlot, sealPrivate, type PermissionScope } from "./permission-scope";
 import {
   buildAssets,
@@ -126,7 +127,9 @@ import {
 // the two would be different copies and hooks would break
 const appRequire = createRequire(join(process.cwd(), "package.json"));
 const React = appRequire("react") as typeof import("react");
-const { renderToReadableStream } = appRequire("react-dom/server") as typeof import("react-dom/server");
+// (what borgo keeps for a request is found again in a page react-dom draws: react-contexts.ts)
+const contexts = reactContexts(React, (appRequire("react-dom/server") as typeof import("react-dom/server")).renderToReadableStream as never);
+const renderToReadableStream = contexts.render as unknown as typeof import("react-dom/server").renderToReadableStream;
 const { preload } = appRequire("react-dom") as typeof import("react-dom");
 // what a page is rendered with: react-dom/server, or borgo's own renderer in
 // front of it where the switches ask for it (ssr-string/switches.ts). The
@@ -901,6 +904,7 @@ export async function serve({
   // api decides says so on every page, since the app may import it late
   const permission = permissionSlot();
   let askers: AsyncLocalStorage<PermissionScope> | null = null;
+  const asker = () => (askers ? contexts.here(askers) : undefined);
   const scopeOf = (req: Request): PermissionScope =>
     permissionScope({
       req,
@@ -917,8 +921,9 @@ export async function serve({
   const heardAsked = new WeakSet<Request>();
   const asOneRequest = (answer: (req: Request) => Promise<Response>) => (req: Request): Promise<Response> => {
     if (!askers && (permission.used || (render && req.headers.has(PAGE_HEADER)))) {
-      const store = (askers = new AsyncLocalStorage<PermissionScope>());
-      permission.current = () => keeping?.permissions() ?? store.getStore();
+      askers = new AsyncLocalStorage<PermissionScope>();
+      contexts.follow();
+      permission.current = () => keeping?.permissions() ?? asker();
     }
     return askers ? askers.run(scopeOf(req), answer, req) : answer(req);
   };
@@ -942,7 +947,7 @@ export async function serve({
   // the browser's cookies go to go, so handlers see the session during ssr
   // and actions; set-cookie headers coming back are forwarded to the browser
   const apiFor = (req: Request, onSetCookie?: (cookies: string[]) => void) => {
-    const scope = askers?.getStore();
+    const scope = asker();
     const heard = scope
       ? (cookies: string[]) => {
           scope.changed(cookies);
@@ -964,7 +969,7 @@ export async function serve({
   };
 
   // the app's own Response: its body may be a stream that asks as it runs
-  const appResponse = () => askers?.getStore()?.late();
+  const appResponse = () => asker()?.late();
   const ofTheApp = <T,>(answer: T): T => {
     if (answer instanceof Response) appResponse();
     return answer;
@@ -1122,9 +1127,11 @@ export async function serve({
   // borgo dev's page inspector (dev-inspect.ts): what a build would keep of a
   // page is asked of the table the front reads, one page at a time
   type Inspectable = import("./dev-inspect").InspectedRoute & { source: Route };
+  if (dev) contexts.follow();
   const inspector = dev
     ? (await import("./dev-inspect")).createInspector({
         api,
+        here: contexts.here,
         policyFor: (inspected, why) => {
           const { source } = inspected as Inspectable;
           const [entry] = source === notFound ? (kept404 ? [kept404] : []) : policyOf([source], why);
@@ -1157,7 +1164,7 @@ export async function serve({
     // the n-th is <!--~b<n>.<token>-->, from 1
     // only such a page has a component that can ask: the import is refused in
     // what hydrates (BORGO_E4157)
-    const scope = askers?.getStore();
+    const scope = asker();
     if (route.module.hydrate === false) scope?.late();
     const bounded = route.module.hydrate === false ? boundaryPages.get(route.file) : undefined;
     keeping?.page(route);
@@ -1713,7 +1720,7 @@ export async function serve({
         response = inspector ? await inspector.watch(url, () => handle(req, url)) : await handle(req, url);
         // a component's question that nobody answered, under a Suspense whose
         // fallback the renderer put in its place: nothing has left yet
-        const broken = askers?.getStore()?.broken();
+        const broken = asker()?.broken();
         if (broken && response.status < 500) {
           written = response.headers.getSetCookie();
           void response.body?.cancel().catch(() => {});
@@ -1784,7 +1791,7 @@ export async function serve({
         response.headers.set("Content-Security-Policy", security.cspFor(overlayNonce));
       }
       // last: nothing after this says a cache may keep it
-      askers?.getStore()?.seal(response);
+      asker()?.seal(response);
       if (heardAsked.has(req)) sealPrivate(response);
       return secure(response);
     }))),

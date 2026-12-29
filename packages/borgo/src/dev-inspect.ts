@@ -101,13 +101,15 @@ function pageAddress(url: URL): string {
 export type InspectorOptions = {
   // where the app's own api answers: a call to it is said by its path
   api: string;
+  // what a store holds for the page in hand (react-contexts.ts)
+  here?: <T>(store: AsyncLocalStorage<T>) => T | undefined;
   // the routes it has, "GET /api/tasks/{id}"; borgogen's record when absent
   routes?: () => readonly string[];
   // what a build would keep of the page, or null with the reason said to `why`
   policyFor: (route: InspectedRoute, why: (line: string) => void) => Policy | null;
 };
 
-export function createInspector({ api, routes = apiPatterns(), policyFor }: InspectorOptions) {
+export function createInspector({ api, here = (store) => store.getStore(), routes = apiPatterns(), policyFor }: InspectorOptions) {
   const inside = new AsyncLocalStorage<Record_>();
   const pages = new Map<string, Record_>();
   const own = new URL(api).origin;
@@ -116,7 +118,7 @@ export function createInspector({ api, routes = apiPatterns(), policyFor }: Insp
   // api of a loader, a server component's own fetch, middleware.ts
   const real = globalThis.fetch;
   const watched = async (input: Parameters<typeof fetch>[0], init?: RequestInit): Promise<Response> => {
-    const record = inside.getStore();
+    const record = here(inside);
     if (!record) return real(input, init);
     const call: InspectedCall = { method: (init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase(), path: "", query: [], status: null, ms: 0 };
     try {
