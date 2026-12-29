@@ -82,10 +82,10 @@ async function Whole({ id }: { id: string }) {
   await after(150);
   return <section>${all.replace(forms.bare!, "")}</section>;
 }
-// (a part with a form that sends to the address in it)
+// (a part with a form that sends to the address in it, made by React)
 async function Bare({ id }: { id: string }) {
   await after(400);
-  return <section><b data-id="">{id}</b>${forms.bare}${forms.same}</section>;
+  return <Card><b data-id="">{id}</b>${forms.bare}${forms.same}</Card>;
 }
 const Plain = ({ id }: { id: string }) => (
   <form method="post" action="/api/x" data-form="plain"><input name="note" /><input type="checkbox" name="tick" /><input type="password" name="pass" /><input type="file" name="file" /><textarea name="said" /><input type="hidden" name="id" value={id} /></form>
