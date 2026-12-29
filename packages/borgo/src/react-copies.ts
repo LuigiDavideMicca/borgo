@@ -16,6 +16,8 @@ const manifest = (dir: string): Manifest => {
 };
 // (no app has so many: what stops a folder that is made to go on)
 const MOST = 10_000;
+// nor names so many that are not there, each looked for up to the root of the disk
+const MISSING = 2_000;
 
 /**
  * The packages an app depends on, and those they do, that import a react other
@@ -44,10 +46,12 @@ export function reactCopies(app: string): string[] {
   const others = new Set<string>();
   const looked = new Set([top, own]);
   const next: [dir: string, name: string][] = [[top, ""]];
+  let missing = 0;
   for (const [dir, name] of next) {
     const { dependencies, optionalDependencies, peerDependencies } = manifest(dir);
     for (const one of Object.keys({ ...dependencies, ...optionalDependencies, ...peerDependencies })) {
       const given = find(dir, one);
+      if (!given && ++missing > MISSING) return [...others].sort();
       if (one === "react" && given && given !== own) others.add(name);
       if (one === "react" || !given || looked.has(given) || looked.size > MOST) continue;
       looked.add(given);

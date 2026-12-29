@@ -32,6 +32,12 @@ describe("who has a react of their own", () => {
     // what lies there and that the app does not depend on is no copy of its own
     expect(reactCopies(put({ "": ["react"], [`${nm}/react`]: [], [`${nm}/old`]: ["react"], [`${nm}/old/${nm}/react`]: [] }))).toEqual([]);
   });
+  test("a list of packages that are not there is not gone through to its end", () => {
+    const gone = Array.from({ length: 3_000 }, (_, i) => `gone-${i}`);
+    const app = (missing: string[]) => put({ "": ["react", ...missing, "old"], [`${nm}/react`]: [], [`${nm}/old`]: ["react"], [`${nm}/old/${nm}/react`]: [] });
+    expect(reactCopies(app(gone.slice(0, 1_000)))).toEqual(["old"]);
+    expect(reactCopies(app(gone))).toEqual([]);
+  });
   test("a package with its own folder, at any depth", () => {
     expect(reactCopies(put({
       "": ["react", "old", "@mail/kit"], [`${nm}/react`]: [], [`${nm}/old`]: ["react"], [`${nm}/old/${nm}/react`]: [],
