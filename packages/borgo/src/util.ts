@@ -1719,7 +1719,7 @@ export async function renderPage(
       const bound = options.boundaries?.() ?? null;
       const reacts = islands.rendered > (adapters?.count ?? 0);
       const said = reacts || bound ? (language ? i18nScript(language, nonceAttr) : "") + (site ? siteScript(site, nonceAttr, options.tenantStamp?.(req)) : "") : "";
-      return said + (bound ? boundaryTail(bound, nonceAttr, redactText) : "") + (adapters?.tail(nonceAttr) ?? "") + fill(reacts ? shell.zeroJsEnd.islands : shell.zeroJsEnd.plain);
+      return said + (bound ? boundaryTail(bound, nonceAttr, redactText) : "") + (adapters?.tail(nonceAttr, redactText) ?? "") + fill(reacts ? shell.zeroJsEnd.islands : shell.zeroJsEnd.plain);
     }
     // the origin only to a page whose head is written again in the browser:
     // a site carries its own, and an island reads no head

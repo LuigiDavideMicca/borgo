@@ -18,7 +18,7 @@ export type AdapterIndex = {
   islands: Record<string, { js: string[]; css: string[] }>;
 };
 
-export type AdapterRender = (props: unknown, options: { id: string }) => { html: string; head?: string } | Promise<{ html: string; head?: string }>;
+export type AdapterRender = (props: unknown, options: { id: string; warn: (message: string) => void }) => { html: string; head?: string } | Promise<{ html: string; head?: string }>;
 
 export function readAdapterIndex(dir: string): AdapterIndex | null {
   const file = join(dir, ADAPTERS_INDEX);
@@ -48,6 +48,7 @@ export class DocumentIslands {
   private css = new Set<string>();
   private js = new Set<string>();
   private head = "";
+  private rows = new Map<string, string>();
   // `key`: null on a page React hydrates, where each marker mounts itself
   constructor(
     private index: AdapterIndex,
@@ -65,6 +66,10 @@ export class DocumentIslands {
     this.head += head;
     return true;
   }
+  // on a page that does not hydrate: what the table at its end says of an island
+  row(id: string, name: string, client: string, props: string) {
+    if (this.key) this.rows.set(id, `${JSON.stringify(id)}:[${JSON.stringify(name)},${JSON.stringify(client)},${props}]`);
+  }
   // for <head>, which leaves now: what is drawn from here on brings its own
   headHtml(nonceAttr: string, redact: (text: string) => string): string {
     this.early = false;
@@ -77,12 +82,16 @@ export class DocumentIslands {
       redact(this.head)
     );
   }
-  // the loader's own tag, at the end of a page that does not hydrate
-  tail(nonceAttr: string): string {
-    return this.any && this.key ? `<script type="module" src="${escapeAttr(this.base + this.index.js)}" data-borgo-islands="${this.key}"${nonceAttr}></script>` : "";
+  // the table and the loader's own tag, at the end of a page that does not hydrate
+  tail(nonceAttr: string, redact: (text: string) => string = (text) => text): string {
+    if (!this.any || !this.key) return "";
+    const table = redact(inScript(`{${[...this.rows.values()].join(",")}}`));
+    return `<script type="application/json" data-borgo-islands="${this.key}">${table}</script><script type="module" src="${escapeAttr(this.base + this.index.js)}"${nonceAttr}></script>`;
   }
 }
 
+// JSON as the text of a <script>: nothing in it ends the element (util.ts, scriptJson, whose text is not made yet)
+const inScript = (json: string) => json.replaceAll("<", "\\u003c").replaceAll("\u2028", "\\u2028").replaceAll("\u2029", "\\u2029");
 const escapeAttr = (s: string) => s.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
 
 /**
@@ -98,6 +107,14 @@ export function adapterServerElement(
 ): typeof CreateElement {
   // a render that waits is taken up again from its element: what it waits for is the element's
   const waiting = new WeakMap<object, Promise<{ html: string; head?: string }>>();
+  // what a server half says of its props, in development: once each
+  const said = new Set<string>();
+  const warned = (name: string) => (message: string) => {
+    const line = `borgo: <Island name="${name}">: ${message}`;
+    if (said.has(line) || said.size > 500) return;
+    said.add(line);
+    console.warn(line);
+  };
 
   function Marker(given: { marker: Record<string, string>; props: unknown }) {
     const { marker, props } = given;
@@ -111,7 +128,7 @@ export function adapterServerElement(
       if (!asked) {
         try {
           // what the browser will read, and nothing the page still holds
-          const made = renders[name]!(JSON.parse(marker["data-borgo-props"]!), { id });
+          const made = renders[name]!(JSON.parse(marker["data-borgo-props"]!), { id, warn: warned(name) });
           if (typeof (made as Promise<unknown>).then !== "function") drawn = made as typeof drawn;
           else waiting.set(given, (asked = (made as Promise<typeof drawn>).catch((error) => (options.failed(name, error), { html: "" }))));
         } catch (error) {
@@ -121,6 +138,7 @@ export function adapterServerElement(
       if (asked) drawn = use(asked);
     }
     const files = index.islands[name]!;
+    watch?.adapter?.row(id, name, marker["data-borgo-client"]!, marker["data-borgo-props"]!);
     const early = watch?.adapter?.drawn({ css: files.css, js: marker["data-borgo-client"] === "load" || marker["data-borgo-client"] === "only" ? files.js : [], head: drawn.head ?? "" }) ?? true;
     // the head has left: the sheet comes in front of what it styles, and holds back the script that shows this part
     const html =

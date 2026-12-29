@@ -9,8 +9,32 @@ import type { createElement as CreateElement, useEffect as UseEffect, useId as U
 export type DrawnIsland = { css: string[]; js: string[]; head: string };
 
 // What the document hands to its islands, beside the count of them: the key
-// of its markers, and whether <head> can still take what one brings
-export type IslandWatch = (() => void) & { adapter?: { key: string | null; mine: () => void; drawn: (island: DrawnIsland) => boolean } };
+// of its markers, whether <head> can still take what one brings, and the row
+// of its table each one is
+export type IslandWatch = (() => void) & {
+  adapter?: { key: string | null; mine: () => void; drawn: (island: DrawnIsland) => boolean; row: (id: string, name: string, client: string, props: string) => void };
+};
+
+// What a page that does not hydrate says of its islands, in the last script
+// of its body and nowhere else: by the id of each, its name, when it is taken
+// over, and its props. A marker holds the id. So markup that something put in
+// the page can at most name an island the server drew, with the props it was drawn with
+export type IslandTable = { key: string; rows: Record<string, [name: string, client: string, props: unknown]>; taken: Map<string, Element> };
+
+// The table of a document. More than one element that says to be it is none:
+// borgo writes one, so another was put there by somebody else
+export function readIslandTable(from: ParentNode): IslandTable | null {
+  const found = from.querySelectorAll('script[type="application/json"][data-borgo-islands]');
+  if (!found.length) return null;
+  try {
+    if (found.length > 1) throw new Error("the page holds more than one table of its islands");
+    const rows = JSON.parse(found[0]!.textContent!) as IslandTable["rows"];
+    return { key: found[0]!.getAttribute("data-borgo-islands")!, rows, taken: new Map() };
+  } catch (error) {
+    console.error("borgo: no island of another framework is mounted on this page", error);
+    return null;
+  }
+}
 
 // what an adapter's client half hands back
 type Mounted = (() => unknown) | { unmount: () => unknown; update?: (props: unknown) => void };
@@ -18,7 +42,7 @@ export type AdapterClient = (
   el: Element,
   component: unknown,
   props: unknown,
-  options: { id: string; hydrate: boolean; report: (error: unknown) => void },
+  options: { id: string; hydrate: boolean; report: (error: unknown) => void; warn: (message: string) => void },
 ) => Mounted;
 
 // one row per island: its file, and the stylesheets beside the loader
@@ -28,8 +52,8 @@ export type AdapterIsland = { update: (props: string) => void; unmount: () => vo
 export type AdapterLoader = {
   // one island, in the element that is its own
   mount: (el: Element, name: string, props: string, client: string, id: string) => AdapterIsland;
-  // every island under `root` whose marker carries `key`, that is not mounted yet
-  mountAll: (root: ParentNode, key: string) => void;
+  // every island of `table` whose marker is under `root`, that is not mounted yet
+  mountAll: (root: ParentNode, table: IslandTable | null) => void;
   // every mounted island under `root`, before what holds it is taken away
   unmountAll: (root: Node) => void;
 };
@@ -47,8 +71,10 @@ export function adapterLoader(table: AdapterTable, at: string): AdapterLoader {
     Promise.all(
       names.map((name) => {
         const href = new URL(name, at).href;
-        if ([...document.styleSheets].some((sheet) => sheet.href === href)) return;
-        let link = [...document.querySelectorAll<HTMLLinkElement>('link[rel="stylesheet"]')].find((one) => one.href === href);
+        // by its name, which holds its hash: `at` is where a redirect of the files' origin led, the document's link is not
+        const same = (one: { href: string | null }) => one.href === href || !!one.href?.endsWith(`/assets/${name}`);
+        if ([...document.styleSheets].some(same)) return;
+        let link = [...document.querySelectorAll<HTMLLinkElement>('link[rel="stylesheet"]')].find(same);
         if (!link) {
           link = document.createElement("link");
           link.rel = "stylesheet";
@@ -71,6 +97,7 @@ export function adapterLoader(table: AdapterTable, at: string): AdapterLoader {
       // window's own: the overlay of borgo dev, and whatever the app listens with
       if (typeof reportError === "function") reportError(error);
     };
+    const warn = (message: string) => console.warn(`borgo: <Island name="${name}">: ${message}`);
     const start = async () => {
       // what the server drew: a framework that gives up on it has taken it away by then
       let drawn: Node[] | undefined;
@@ -81,7 +108,7 @@ export function adapterLoader(table: AdapterTable, at: string): AdapterLoader {
         const hydrate = client !== "only" && target.hasChildNodes();
         if (hydrate) drawn = [...target.childNodes];
         else target.textContent = "";
-        mounted = module.island(target, JSON.parse(props), { id, hydrate, report });
+        mounted = module.island(target, JSON.parse(props), { id, hydrate, report, warn });
         if (gone) end();
       } catch (error) {
         if (drawn) inside(el).replaceChildren(...drawn);
@@ -140,13 +167,23 @@ export function adapterLoader(table: AdapterTable, at: string): AdapterLoader {
 
   return {
     mount,
-    mountAll(root, key) {
-      if (!key) return;
+    mountAll(root, page) {
+      if (!page) return;
+      const found = new Map<string, Element | null>();
       for (const el of root.querySelectorAll(MARKER)) {
-        const name = el.getAttribute("data-borgo-island")!;
+        const id = el.getAttribute("data-borgo-iid") ?? "";
+        if (el.getAttribute("data-borgo-key") !== page.key || !Object.hasOwn(page.rows, id)) continue;
+        // two of one id: one of them is not the server's, and which is not known
+        found.set(id, found.has(id) ? null : el);
+      }
+      for (const [id, el] of found) {
+        const [name, client, props] = page.rows[id]!;
+        // the marker an id was mounted in keeps it for as long as it is in the page
+        const before = page.taken.get(id);
         // drawn by a React island: a part of that one's tree, which mounts it
-        if (el.getAttribute("data-borgo-key") !== key || !Object.hasOwn(table, name) || live.has(el) || el.parentElement?.closest(MARKER)) continue;
-        mount(el, name, el.getAttribute("data-borgo-props") || "{}", el.getAttribute("data-borgo-client") ?? "load", el.getAttribute("data-borgo-iid") ?? "");
+        if (!el || !Object.hasOwn(table, name) || live.has(el) || (before && before !== el && before.isConnected) || el.parentElement?.closest(MARKER)) continue;
+        page.taken.set(id, el);
+        mount(el, name, JSON.stringify(props), client, id);
       }
     },
     unmountAll(root) {
@@ -155,20 +192,21 @@ export function adapterLoader(table: AdapterTable, at: string): AdapterLoader {
   };
 }
 
-type AdapterWindow = { __bi?: () => void; __borgoIslands?: Pick<AdapterLoader, "mountAll" | "unmountAll"> };
+type AdapterWindow = { __bi?: () => void; __borgoIslands?: { read: typeof readIslandTable } & Pick<AdapterLoader, "mountAll" | "unmountAll"> };
 
-// The document this loader was asked for by: borgo's own <script>, the last
-// of its body, says the key of its markers. None on a page React hydrates,
-// where each marker mounts itself
+// The islands of the document this loader was asked for by, from the table at
+// its end. None on a page React hydrates, where each marker mounts itself: what
+// says to be a table there is not borgo's, and is not read. (__BORGO_ROUTE__ is
+// a variable of such a page's own script; an element with that id is not one)
 export function startAdapterIslands(table: AdapterTable, at: string): AdapterLoader {
   const loader = adapterLoader(table, at);
-  const own = [...document.querySelectorAll<HTMLScriptElement>("script[data-borgo-islands]")].pop();
-  const key = own?.src === at ? (own.getAttribute("data-borgo-islands") ?? "") : "";
-  const all = () => loader.mountAll(document, key);
-  all();
   const page = self as unknown as AdapterWindow;
+  // a second copy of this file - the files' origin redirects, and two addresses lead to it - leaves the page to the first
+  const own = Object.hasOwn(self, "__BORGO_ROUTE__") || Object.hasOwn(self, "__borgoIslands") ? null : readIslandTable(document);
+  const all = () => loader.mountAll(document, own);
+  all();
   // a navigation that puts another document's body in place of this one's
-  page.__borgoIslands = { mountAll: loader.mountAll, unmountAll: loader.unmountAll };
+  page.__borgoIslands ??= { read: readIslandTable, mountAll: loader.mountAll, unmountAll: loader.unmountAll };
   // server children a client component shows later (boundaries.ts, islandsShownLater)
   // - which React's islands wait for by the same name, before this ran or after
   let theirs = page.__bi;
@@ -213,8 +251,9 @@ export function refuseNotData(name: string, props: unknown): void {
 
 type Hooks = { createElement: typeof CreateElement; useEffect: typeof UseEffect; useId: typeof UseId; useRef: typeof UseRef };
 
-// the marker's attributes, the same on both sides
-export const markerOf = (props: Record<string, unknown>, id: string) => ({ ...props, "data-borgo-iid": id.replace(/[^A-Za-z0-9]/g, "") });
+// The marker's attributes, the same on both sides: the id, and the name for
+// who reads the page - nothing takes it from there, nor when it is mounted, nor its props
+export const markerOf = (props: Record<string, unknown>, id: string) => ({ "data-borgo-island": props["data-borgo-island"] as string, "data-borgo-iid": id.replace(/[^A-Za-z0-9]/g, "") });
 
 /**
  * The createElement <Island> is given in the browser, in an app with
@@ -229,6 +268,8 @@ export function adapterElement({ createElement, useEffect, useId, useRef }: Hook
     const id = useId();
     const name = marker["data-borgo-island"]!;
     const json = marker["data-borgo-props"]!;
+    const latest = useRef(json);
+    latest.current = json;
     refuseNotData(name, props);
     useEffect(() => {
       let gone = false;
@@ -236,7 +277,7 @@ export function adapterElement({ createElement, useEffect, useId, useRef }: Hook
         (loader) => {
           if (gone || !el.current) return;
           // read here and not above: the props may have moved while the loader came
-          live.current = loader.mount(el.current, name, el.current.getAttribute("data-borgo-props") ?? json, marker["data-borgo-client"]!, el.current.getAttribute("data-borgo-iid") ?? "");
+          live.current = loader.mount(el.current, name, latest.current, marker["data-borgo-client"]!, el.current.getAttribute("data-borgo-iid") ?? "");
         },
         (error) => console.error(`borgo: the islands of this page could not be loaded`, error),
       );
