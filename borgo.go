@@ -197,6 +197,14 @@ var errContentType = errors.New("Content-Type must be application/json")
 // BindMax is Bind with an explicit body size limit in bytes; limit <= 0
 // disables the cap.
 func BindMax[T any](r *http.Request, limit int64) (T, error) {
+	if err := refuseTagged(reflect.TypeFor[T](), "borgo.Bind"); err != nil {
+		var none T
+		return none, err
+	}
+	return decodeBody[T](r, limit)
+}
+
+func decodeBody[T any](r *http.Request, limit int64) (T, error) {
 	var v T
 	// required, not merely checked when present: a cross-site fetch can send
 	// a body with no Content-Type and no preflight (a Blob with an empty type
@@ -936,7 +944,7 @@ func serveFront(ctx context.Context, onShutdown func(), renderer *url.URL, apiPo
 		}
 	}()
 	defer serveTLSOn(public, cert)()
-	api := Middleware(mux)
+	api := Middleware(countBridgeSkew(bridge, mux))
 	// read after mountRoutes latched the registry: nothing can register now
 	app := registeredMiddleware()
 	dev, _ := strconv.ParseBool(os.Getenv("BORGO_DEV"))
@@ -1016,6 +1024,7 @@ func serveFront(ctx context.Context, onShutdown func(), renderer *url.URL, apiPo
 	setFrontIsr(pages)
 	defer setFrontIsr(nil)
 	defer frontPolicies.Store(nil)
+	defer frontBridge.Store(nil)
 	metricsOn, err := metricsEnabled()
 	if err != nil {
 		return err
@@ -1536,7 +1545,7 @@ func apiOnlyAddr(port string) (string, error) {
 // the front; /ws is the relay's, behind the same guards, nil when there is
 // none.
 func apiOnlyHandler(security *securityConfig, maxBody int64, app *appMiddleware, mux http.Handler, ws http.Handler) http.Handler {
-	var routed http.Handler = Middleware(mux)
+	var routed http.Handler = Middleware(countBridgeSkew(bridge, mux))
 	if ws != nil {
 		api := routed
 		routed = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

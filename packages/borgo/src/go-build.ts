@@ -1,5 +1,6 @@
 import { copyFileSync, existsSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
+import { sourceBridge } from "./bridge";
 import { parentGone, readParent } from "./parent-watch";
 import { exitOnSignals, stopTree } from "./util";
 
@@ -18,7 +19,9 @@ export const GO_BUILD_TAGS = ["nodynamic"];
 // in GOFLAGS is the app's word on it, and an empty one, -ldflags=, keeps them too
 export function goBuildEnv(
   env: Record<string, string | undefined> = process.env,
-  { symbols = false }: { symbols?: boolean } = {},
+  // the bridge a binary to ship states itself to be of (bridge.go); an app
+  // with -ldflags of its own has one that states none
+  { symbols = false, bridge = symbols ? "" : sourceBridge() }: { symbols?: boolean; bridge?: string } = {},
 ): Record<string, string | undefined> {
   const flags = (env.GOFLAGS ?? "").trim();
   const parts = flags ? flags.split(/\s+/) : [];
@@ -31,7 +34,7 @@ export function goBuildEnv(
   } else {
     parts.push(`-tags=${GO_BUILD_TAGS.join(",")}`);
   }
-  if (!symbols && !/(^|[\s'"])--?ldflags(=|\s|$)/.test(flags)) parts.push("-ldflags=-s");
+  if (!symbols && !/(^|[\s'"])--?ldflags(=|\s|$)/.test(flags)) parts.push(bridge ? `'-ldflags=-s -X=github.com/LuigiDavideMicca/borgo/v2.bridge=${bridge}'` : "-ldflags=-s");
   return { ...env, GOFLAGS: parts.join(" ") };
 }
 

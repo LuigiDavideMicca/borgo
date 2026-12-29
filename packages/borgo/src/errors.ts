@@ -59,6 +59,7 @@ export const ERRORS: Record<string, ErrorEntry> = {
   BORGO_E3123: { where: "boot", meaning: "A socket of the link cannot be bound: another process serves it, or something that is no socket is in its place." },
   BORGO_E3124: { where: "boot", meaning: "The file of BORGO_INTERNAL_KEY_FILE holds no usable key." },
   BORGO_E3125: { where: "front", meaning: "A socket of the link was answered by a process of another user: nothing was sent on it." },
+  BORGO_E3126: { where: "front", meaning: "The render service is from a build whose bridge - routes, shapes, rules - is not this api's." },
   BORGO_E3130: { where: "boot", meaning: "LISTEN_FDS cannot be used: not a number, more than one socket, or not on this system." },
   BORGO_E3131: { where: "boot", meaning: "LISTEN_FDS is set for another process: the socket is not this one's." },
   BORGO_E3132: { where: "boot", meaning: "The descriptor systemd is said to have handed over is not a listening tcp socket." },
@@ -152,6 +153,8 @@ export const ERRORS: Record<string, ErrorEntry> = {
   BORGO_E7012: { where: "codegen", meaning: "An action is not declared as a package-level variable with a name of its own." },
   BORGO_E7013: { where: "codegen", meaning: "The function that says whose a host is, is written twice or of another shape, or a call in api/ names no tenant in an app that has them." },
   BORGO_E7014: { where: "codegen", meaning: "An app with tenants works for one by its id - a job, borgo.InTenant - and has no function that finds a tenant by id." },
+  BORGO_E7015: { where: "codegen", meaning: "A check tag has a rule borgo does not know, or is on a type it cannot be asked of." },
+  BORGO_E7016: { where: "codegen", meaning: "A struct with check tags is read by borgo.Bind, which does not enforce them." },
   // 8xxx: a borgo deploy push that was refused, or did not go through
   BORGO_E8001: { where: "cli", meaning: "`borgo deploy push` was run in a folder that is not in a git repository, or has no commit." },
   BORGO_E8002: { where: "cli", meaning: "`borgo deploy push` was run on a tree with uncommitted changes." },

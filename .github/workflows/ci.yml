@@ -792,6 +792,16 @@ jobs:
             go test -run '^$' -fuzz "^${target}$" -fuzztime 3m .
           done
 
+      - uses: oven-sh/setup-bun@v2
+
+      - run: bun install --frozen-lockfile
+
+      # the browser's check tags against go's; a failure prints its seed
+      - name: fuzz the check tags, browser against go
+        run: bun test ./packages/borgo/test/check-fuzz.test.ts
+        env:
+          BORGO_FUZZ_SECONDS: 600
+
       - uses: actions/upload-artifact@v7
         if: failure()
         with:

@@ -72,17 +72,13 @@ func (p *policySource) routes() (*routeTable, bool) {
 	if t := p.current.Load(); t != nil {
 		return t, true
 	}
-	now := p.now
-	if now == nil {
-		now = time.Now
-	}
 	p.mu.Lock()
 	if p.loaded {
 		t := p.compiled()
 		p.mu.Unlock()
 		return t, true
 	}
-	if !p.failedAt.IsZero() && now().Sub(p.failedAt) < policyRetryAfter {
+	if !p.failedAt.IsZero() && p.clock().Sub(p.failedAt) < policyRetryAfter {
 		p.mu.Unlock()
 		return nil, false
 	}
@@ -100,7 +96,11 @@ func (p *policySource) routes() (*routeTable, bool) {
 	done := make(chan struct{})
 	p.inflight = done
 	p.mu.Unlock()
+	return p.read(done)
+}
 
+// read fetches the table and swaps it in; done is inflight, closed at its end
+func (p *policySource) read(done chan struct{}) (*routeTable, bool) {
 	// a fetch that panics is a fetch that failed: left to unwind, inflight
 	// was never closed and every request waiting on it waited for good
 	boot, entries, redirects, err := func() (boot string, entries []policyEntry, redirects []redirectRule, err error) {
@@ -115,7 +115,12 @@ func (p *policySource) routes() (*routeTable, bool) {
 	p.mu.Lock()
 	p.inflight = nil
 	if err != nil {
-		p.failedAt = now()
+		if p.loaded { // read again for the bridge, and the one there is stays
+			p.mu.Unlock()
+			close(done)
+			return nil, false
+		}
+		p.failedAt = p.clock()
 		if !p.failedOnce {
 			p.failedOnce = true
 			log.Printf("borgo: page policies not read from the render service (%v): pages served fresh until it answers", err)
@@ -136,6 +141,13 @@ func (p *policySource) routes() (*routeTable, bool) {
 	p.mu.Unlock()
 	close(done)
 	return t, true
+}
+
+func (p *policySource) clock() time.Time {
+	if p.now != nil {
+		return p.now()
+	}
+	return time.Now()
 }
 
 // compiled is the loaded table's compiled form, made on the spot for a
@@ -210,7 +222,11 @@ func (p *policySource) lookupPattern(pathname string) (*isrPolicy, string, bool)
 
 // sawBoot is told the stamp every proxied response carried; a different
 // one than the table was read under invalidates the table, not the cache -
-// the same build's copies are still that build's
+// the same build's copies are still that build's. Forgotten at once, and not
+// kept until the new one is in, as the watch of bridge.go keeps it: from here
+// on the renders are the new boot's, and one stored by the old table has a
+// lifetime, an edge header and tags the new build may have taken from it. A
+// page asked meanwhile waits for the reading, or is served fresh
 func (p *policySource) sawBoot(stamp string) {
 	if stamp == "" {
 		return
@@ -249,6 +265,8 @@ type renderClient struct {
 	languages liveLanguageRules
 	// theme.ts's words, read with them (theme.go)
 	themes atomic.Pointer[themeRules]
+	// whether the build that answers can talk to this one (bridge.go)
+	bridge *bridgeCheck
 }
 
 const policyFetchWait = 2 * time.Second
@@ -312,6 +330,9 @@ func (c *renderClient) policies() (string, []policyEntry, []redirectRule, error)
 		c.mu.Unlock()
 		c.languages.store(raw)
 		c.themes.Store(parseThemeRules(raw))
+		if c.bridge != nil {
+			c.bridge.heard(raw)
+		}
 	}
 	return boot, entries, redirects, err
 }

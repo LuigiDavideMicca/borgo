@@ -221,6 +221,83 @@ export async function action({ request, api }: ActionContext) {
 - **The types are `Bind`'s.** borgogen reads `BindValid[T]` as it reads `Bind[T]`: the route's request is `Invite$Request`, every property optional, because that is what the decoder accepts. What `Validate` then refuses is a runtime answer, not a type.
 - **`borgo.Signup` answers in the same shape.** A signup form whose `Validate` returns an `Invalid` is answered `422` with its fields, before the password is hashed.
 
+### Rules written once: check tags
+
+New in 2.0. What a field must be is written beside it, in a `check` tag; `borgo.BindValid` enforces the tags, and borgogen writes the same rules for the page that sends the form. **The browser's check is a courtesy to the person typing, and the server decides**: Go judges every request by the same tags, whatever the page asked or did not ask.
+
+```go
+type Line struct {
+	Name string `json:"name" check:"required,max=80"`
+}
+
+type SignUp struct {
+	Email string  `json:"email" check:"required,email"`
+	Age   int     `json:"age"   check:"min=13,max=130"`
+	Plan  string  `json:"plan"  check:"required,oneof=free pro"`
+	Site  *string `json:"site"  check:"url"`
+	Lines []Line  `json:"lines" check:"max=20"`
+}
+
+type Welcome struct {
+	Email string `json:"email"`
+}
+
+//borgo:route POST /api/signup
+func SignUpHere(w http.ResponseWriter, r *http.Request) {
+	form, err := borgo.BindValid[SignUp](r) // the tags, then Validate() if there is one
+	if err != nil {
+		borgo.BindError(w, err)
+		return
+	}
+	borgo.JSON(w, http.StatusCreated, Welcome{Email: form.Email})
+}
+```
+
+```tsx no-check
+import { api, ApiError, formMessage, type RuleRefusal } from "borgo-framework";
+import { rules } from "@/.borgo/rules"; // written by borgogen, beside go.ts
+
+const signup = rules("POST /api/signup"); // a route without tags does not compile
+
+// one field as it is typed: ["tooLong", 80], ["notEmail"], or null
+const wrong = signup.checkField("email", email);
+
+async function send(form: { email: string; age: number; plan: string }) {
+  const checked = signup.check(form); // the whole body, as it is about to be sent
+  if (!checked.ok) return show(checked.errors);
+  try {
+    await api("POST /api/signup", { body: form });
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 422) return show(error.codes()); // the same shape
+    throw error;
+  }
+}
+const show = (codes: Record<string, RuleRefusal | undefined>) => {
+  for (const [name, refusal] of Object.entries(codes)) say(name, formMessage(refusal!));
+};
+```
+
+| Rule | On | Means |
+| --- | --- | --- |
+| `required` | text, a list, any pointer | there is a value: not `""`, not `[]`, not `null` or absent |
+| `min=`, `max=` | text | its length in characters, not bytes; a line break of a textarea is one |
+| | a number | its value |
+| | a list | how many it holds |
+| `integer` | `float64` | a whole number JavaScript holds exactly |
+| `oneof=free pro` | text, with `required` or without | one of the words, a space between them |
+| `email`, `url`, `date`, `uuid`, `slug` | text | the format; `url` is `http` or `https`, `date` is `YYYY-MM-DD` and a day of the calendar. Each brings a `max` unless you write one: 254, 2048, 10, 36, 255 |
+
+- **An empty text is a field not filled in**, and only `required` refuses it: `check:"email"` takes `""` or an address.
+- **A number is always checked, and one that was not sent is `0`**, as `encoding/json` leaves it: `min=13` refuses a body without `age`. To tell an absent number from a `0`, use a pointer: `Age *int` with `check:"min=13"` takes a body without one, and `check:"required,min=13"` does not.
+- **What the tags reach**: `string`, every integer type, `float64`, `bool`, pointers to them, slices of them, structs by value or by pointer, slices of structs, a struct embedded by value, a generic struct as it is instantiated. A field inside another is named by its way there, `address.city` and `lines[0].name`.
+- **What they do not reach is refused by name, never skipped** ([`BORGO_E7015`](errors.md#borgo_e7015)): a tag in or on a map, an array, a list of lists, `[]byte`, `float32`, an interface, a type that reads its own JSON (`time.Time`, `json.Number`, one with `UnmarshalJSON`), a recursive struct, a struct embedded by pointer, a field left out of the JSON. So is a field of such a struct that `encoding/json` reads differently from one version to the next: the option `embed`, a name in the `json` tag with a character other than letters, digits and plain punctuation. So are a rule that does not exist, one on a type it means nothing on, and a value that is not one. Say those in `Validate()`.
+- **A tag nobody enforces is an error too** ([`BORGO_E7016`](errors.md#borgo_e7016)): borgogen ends with the file and the line when a struct with `check` tags reaches `borgo.Bind`, `BindMax`, `BindMultipart` or `BindMultipartMax`, in the api package or in the packages of the module it reads. That is the early word; the binary refuses every such call, `500` and a line in the log, and is alone in it where the type gets there through a generic helper or in a package borgogen does not read. What neither sees is a body you decode yourself: `json.NewDecoder(r.Body).Decode(&form)` knows no tags.
+- **`Validate()` runs after the tags**, on a value they accepted, and is for what they cannot say: two fields that must agree, a name already taken. What the tags let through may still be `nil`: a pointer without `required`, an element of a `[]*T`.
+- **A refusal** is the `422` of an `Invalid`, with an English sentence per field, and `codes` beside it: `{"codes": {"name": ["tooLong", 80]}, "error": "…", "fields": {"name": "Use at most 80 characters."}}`. Neither repeats anything that was sent. `error.codes()` reads them, and `formMessage(refusal, messages)` says one in your words: `messages` is what [`defineForm`](pages-and-routing.md#typed-form-input) takes. At most 100 fields are named.
+- **What the browser's half does not know**: a field with no tag at all, whose type is TypeScript's to hold; a key in another case, or written twice, which `encoding/json` takes; and `Validate()`. It is stricter than Go on a value the types already refuse: a `Date` where a text goes, an `undefined` inside a list. A route that binds more than one form, or one through a type parameter, has its tags enforced and no `rules()`, and borgogen [says so](#honest-limits).
+- **What a page pays.** Nothing if it does not import `rules`. A page that does is sent the checker and the rules of the routes the app's own sources name as a plain string beside the word `rules` - 1.7 kB gzipped with a form of twelve fields - and no other route's: a route name put together at run time throws in the browser, and the message says why. Those rules are one module, which every page that imports `rules` loads whole: the sign-up page is sent the rules an admin's page names too, and those a file of the server alone names. **Rules are not secrets.** A limit or a list of words that a visitor must not read does not belong in a tag; say it in `Validate()`.
+- **`borgo.Signup`** enforces the tags of its form as `BindValid` does, and so does [an export](middleware-and-authorization.md#calling-go-borgoexport) with the parameters an action or a middleware hands it: the call throws a `GoError` with `status` 422, and its `fields` and `codes` are a form's. A tagged parameter that is a pointer is a form too: `null` for it is refused with 400, as `BindValid` refuses a body that is `null`.
+
 ## How Go types become TypeScript
 
 Fields follow `encoding/json` semantics, because that is what will actually be on the wire. This table is the **response** side — what `json.Marshal` writes. A request body is read by a different, more lenient set of rules, and gets its own declaration; that is the [next section](#the-request-side-what-the-decoder-accepts).
@@ -621,6 +698,18 @@ It is the page's own request: it crosses the proxy, with the session cookie the 
 
 On the server the imported `api` throws, naming the one to use: in a loader or an action, the `api` the context carries, which reaches Go without crossing the proxy.
 
+### Two builds that meet
+
+New in 2.0. The types check one build against itself. Two builds meet all the same: a tab opened before a deploy calls the api of the one after, and a front and a render service in [two containers](deploy.md#two-containers-the-split) are replaced one at a time. So a build has a name for what its two sides agreed on, the **bridge**: twelve hex digits over the routes, the shapes that cross them, what they refuse with, the events of the topics, the exports and the `check` rules. It is `bridge` in `.borgo/api-routes.json`. Renaming a Go type, moving a handler, editing a comment or building on another system leaves it as it was; a field, a type or a limit changed gives another.
+
+- **A browser and an api of two bridges.** Every call of `api()`, of [`useMutation`](mutations.md) and of a loader says the bridge its code was built with, in `X-Borgo-Bridge`. The call is answered like any other - an old tab whose calls still fit goes on working - and counted, by route, in `borgo_bridge_skew_total`. That number falling to nothing after a deploy is when a field nobody reads any more can really go. The next navigation of such a tab loads the page whole, from the new build.
+- **A front and a render service of two bridges.** The front reads the render service's with its route table and says it in the log, both values, once a minute ([`BORGO_E3126`](errors.md#borgo_e3126)). For the first minute nothing else happens, because a deploy looks just like this. After it, pages are answered `503` with a `Retry-After`, and `/readyz` too, with `"failed":["bridge"]`. The process goes on serving `/api` and the files, but **a balancer that follows `/readyz` sends this instance nothing at all**, the api included. In a rolling deploy that is what keeps visitors on the instances that match; with one instance it is the whole site. The front reads the table again once a second, in the background, and the pages are back at the first reading that matches: a deploy that takes less than the minute, by a second or more, refuses no page. Of several render services behind one address only the one that answers with the table is compared, and a pool of two builds may be no more than a line in the log.
+- **Before the deploy**, [`borgo openapi diff`](#comparing-two-documents-borgo-openapi-diff) says which changes break the build that is live, rules included.
+
+`borgo build` puts the bridge into the binary, the render build and the bundle. `borgo dev` puts it nowhere, and neither does a `go build` run by hand or one with `-ldflags` of your own in `GOFLAGS`: where one side does not say, nothing is compared. To say it yourself, add `-X github.com/LuigiDavideMicca/borgo/v2.bridge=<the digits>` to your `-ldflags`.
+
+What it does not see is a handler that changes what a field *means* and not its type.
+
 ## What each route reads and answers: api-routes.json
 
 Since 1.5.0 borgogen also writes `.borgo/api-routes.json`: one record per route, for whatever an app builds from its routes - an OpenAPI document, a list for an admin page, a client's query string - without reading the Go itself. Beside the method, the path, the handler's name, its doc comment and the two types of `api-types.d.ts`, each record says what the walk that finds `Bind` and `JSON` sees on its way:
@@ -654,6 +743,7 @@ Since 1.5.0 borgogen also writes `.borgo/api-routes.json`: one record per route,
 - **`auth`**: how a caller is known - `session` for borgo's session (the `borgo_session` cookie, or what the middleware set with `WithSession`), and `authorization` for a route that reads the `Authorization` header itself.
 - **`errors`**: new in 2.0, [what the route refuses with](#typed-errors-what-a-route-refuses-with): the TypeScript of each body by its status, `"undefined"` for a text body and `"unknown"` for one the walk does not read. Left out of a route that shows none.
 - **`notes`**: new in 2.0, [what the analysis could not follow](#honest-limits) in this route, a sentence each. Left out of a route read whole.
+- **`rules`**: new in 2.0, the [`check` tags](#rules-written-once-check-tags) of the form the route binds, field by field. Left out of a route whose form has none. Beside the routes, `bridge` is [the name of what this build's two sides agreed on](#two-builds-that-meet).
 - **`crossSite`**: new in 1.6, `true` on a route [other sites may post to](security.md#a-route-other-sites-may-post-to), and left out of every other.
 
 The file is a record of the code, not a promise the code is checked against: what it cannot see is left out rather than guessed, as with the types. `version` changes when a field changes meaning; new fields may be added. It is under `.borgo/` with the rest and gitignored by the templates; `bun run build` and `borgo dev` write it.
@@ -765,7 +855,7 @@ borgo openapi --out openapi.json --title "Tasks API" --version 2.1.0 --server ht
 | a path and a method per route | the pattern; `{name...}` is written `{name}` and described as the rest of the path, `{$}` is not written |
 | path parameters | the pattern, each a required string |
 | query parameters | `query`: the names the handler reads, each an optional string |
-| the request body | `request`, the `$Request` shape: no property required, every one nullable, as the decoder accepts. A `BindMultipart` route lists `multipart/form-data` beside `application/json`, a file as `format: binary` |
+| the request body | `request`, the `$Request` shape: no property required, every one nullable, as the decoder accepts, except for what [`check` tags](#rules-written-once-check-tags) say, which is written in JSON Schema's words: `required`, `minLength` and `maxLength`, `minimum`, `minItems`, `enum`, `format`. A `BindMultipart` route lists `multipart/form-data` beside `application/json`, a file as `format: binary` |
 | the responses | `status`, with the response type under each 2xx that carries a body; `errors`, [the refusals borgogen could prove](#typed-errors-what-a-route-refuses-with); `401` where the route answers nobody without a session; `429` for a [`limit=`](#a-limit-on-the-directive); `default` for a route whose status the code does not say |
 | `security` | `session` and `auth`: the `borgo_session` cookie, required or optional, and the `Authorization` header for a route that reads it itself |
 | `components.schemas` | every interface a route reaches, `TaskCreate$Request` spelled `TaskCreate.Request` because OpenAPI takes no `$` in a name |
@@ -804,6 +894,8 @@ bunx borgo openapi diff openapi.json     # fails the job on a break, and on what
 ```
 
 and when a release is cut, or a break is meant, write the file again and commit it with the change: `bunx borgo openapi --out openapi.json`. The diff of that commit is the review of the contract.
+
+This is also the check to run before a deploy, for the tabs that are open during it: a `max=80` that becomes `max=40` is a `maxLength` that went down, and breaks the page that still sends seventy characters. A `format` that appears or goes - `check:"email"` on a field that had none - is one it cannot judge, since a document may write `format` as a remark.
 
 ### The rules
 
@@ -951,6 +1043,8 @@ What it still cannot see, and now says:
 | a call of a **function value** - a field, a parameter, a package variable - that is handed the writer | `a function value is handed the response writer here …` |
 | a **dynamically chosen type**: a variable of type `any`, or of any other interface, handed to `borgo.JSON` or an encoder | `… is handed a value whose static type is an interface …, so this answer is typed unknown` |
 | a handler that is **not a function**, a closure or a conversion of one, or one declared outside the module - `borgo.Limit(…)(h)` mounted by hand is the usual one, and [`limit=`](#a-limit-on-the-directive) is its cure | `the handler of this route is not a function this generator reads …` |
+| a handler that binds **more than one form**, one of them with `check` tags | `… the check tags are enforced, and rules() has none for this route` |
+| a handler that binds through a **type parameter**, `T` or `Page[T]`, where a tag is or may be involved | `… rules() has none for this route: if it has check tags, borgo.BindValid enforces them, and any other Bind answers 500` |
 | a `Validate` that returns `borgo.Refuse`, or one in a package the generator does not read | `… what borgo.BindError answers for this route is left out of its errors` |
 
 A closure of the handler's own, `send := func(…) {…}` called in the same function, is read in place and says nothing. Anything reached through **reflection** is beyond both lists, and beyond a note: there is no call to hang it on.

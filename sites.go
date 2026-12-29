@@ -9,7 +9,6 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"sync"
 	"sync/atomic"
 
 	"github.com/LuigiDavideMicca/borgo/v2/internal/tenant"
@@ -269,31 +268,19 @@ func siteTags(r *http.Request, tags []string) []string {
 	return append(slices.Clone(tags), tag)
 }
 
-// one policy per page and site, made once: the page's, with the site's tag
-// among its tags, so the copy is dropped by it here and at the edge
-var sitePolicies sync.Map // sitePolicyKey -> *isrPolicy
-
-type sitePolicyKey struct {
-	policy *isrPolicy
-	site   string
-}
-
+// sitePolicy is the page's policy with the site's tag among its tags, so the
+// copy is dropped by it here and at the edge. Made for each request: kept by
+// the policy it is made of, there was one more for every table ever read
 func sitePolicy(r *http.Request, policy *isrPolicy) *isrPolicy {
 	if policy != nil {
 		if t := tenant.From(r.Context()); t != nil {
 			return tenantPolicy(t, policy)
 		}
 	}
-	id := Site(r)
-	if policy == nil || id == "" {
+	if policy == nil || Site(r) == "" {
 		return policy
-	}
-	key := sitePolicyKey{policy, id}
-	if held, ok := sitePolicies.Load(key); ok {
-		return held.(*isrPolicy)
 	}
 	own := *policy
 	own.tags = siteTags(r, policy.tags)
-	held, _ := sitePolicies.LoadOrStore(key, &own)
-	return held.(*isrPolicy)
+	return &own
 }

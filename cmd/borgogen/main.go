@@ -253,8 +253,10 @@ func run(root string) (err error) {
 			// collectRoutes and handlerBody said why, where the generator ran
 			said.say(said.where(r.pos) + ": the handler of this route is not a function this generator reads - a function, a closure or a conversion of one, declared in this module - so its request and response types stay unknown")
 		}
-		resp, req := gen.bridgeTypes(hpkg, hdecls, body, loader, flow, said)
+		forms := &routeForms{}
+		resp, req := gen.bridgeTypes(hpkg, hdecls, body, loader, flow, said, forms)
 		if r.signup != nil {
+			forms.add(r.signup, "Signup", r.pos)
 			// decoded by Bind inside Signup: addressable, inbound
 			refuseJSONFile(r.signup, r.pos, "borgo.Signup")
 			var form union
@@ -284,6 +286,10 @@ func run(root string) (err error) {
 		if gen.multipart {
 			// the client builds a FormData for this route instead of JSON
 			entry += "; multipart: true"
+		}
+		rules, note := forms.one()
+		if note != "" {
+			said.say(said.where(r.pos) + ": " + note)
 		}
 		for _, note := range flow.frameworkRefusals(hpkg, loader, r.authed, r.permit != nil, gen.multipart, r.limit) {
 			said.say(note)
@@ -334,12 +340,18 @@ func run(root string) (err error) {
 		records = append(records, routeRecord{
 			Method: method, Path: path, Pattern: r.pattern, Handler: handler, Doc: docOf(body),
 			File: file, Line: line,
-			Response: resp, Request: req, Multipart: gen.multipart,
+			Response: resp, Request: req, Multipart: gen.multipart, Rules: rules,
 			Query: query, Status: status, Session: session, Auth: auth, CrossSite: r.crossSite,
 			Errors: errs, Notes: said.list, Limit: r.limit.record(), Permit: r.permit.record(), Package: unit.owner, Owner: unit.pkg.PkgPath,
 		})
 	}
 	pkg, loader = apiPkg, apiLoader
+	read := []*packages.Package{apiPkg}
+	for _, mp := range mounted {
+		read = append(read, mp.pkg)
+		read = append(read, mp.loader.loaded()...)
+	}
+	refuseTaggedBinds(append(read, apiLoader.loaded()...))
 
 	wsKeys, wsEntries, wsPatterns := collectPushes(pushSources(pkg, loader), gen)
 	// before the defs are written out: the export stubs add the types they
@@ -399,7 +411,9 @@ func run(root string) (err error) {
 	if records == nil {
 		records = []routeRecord{}
 	}
-	writeIfChanged(filepath.Join(root, ".borgo", "api-routes.json"), routeFile{Version: routeFileVersion, Routes: records}.encode())
+	bridge := bridgeOf(gen.defs, records, goTS, wsKeys, wsEntries)
+	writeIfChanged(filepath.Join(root, ".borgo", "api-routes.json"), routeFile{Version: routeFileVersion, Bridge: bridge, Routes: records}.encode())
+	writeRules(root, records)
 	writeIfChanged(filepath.Join(root, ".borgo", "api-packages.json"), encodePackages(mounted))
 	writeMiddlewareCover(root, mw)
 	tenants.write(root)
@@ -817,6 +831,7 @@ func collectExports(pkg *packages.Package, decls map[*types.Func]*ast.FuncDecl) 
 				if why := wireRefusal(sig.Params().At(i).Type(), map[types.Type]bool{}); why != "" {
 					fail("%s: //borgo:export %s: parameter %d is %s, which does not cross as json", pos, fn.Name(), i, why)
 				}
+				rulesOf(sig.Params().At(i).Type(), pos) // enforced by ExportDecode, or refused here
 			}
 			if res.Len() == 2 {
 				if why := wireRefusal(res.At(0).Type(), map[types.Type]bool{}); why != "" {
@@ -1082,7 +1097,7 @@ func exportAdapters(qualifier string, apiPkg *types.Package, scope *types.Scope,
 		for i := 0; i < n; i++ {
 			typ := types.TypeString(sig.Params().At(i+1).Type(), qual)
 			fmt.Fprintf(&b, "\t\tvar borgoA%d %s\n", i, typ)
-			fmt.Fprintf(&b, "\t\tif borgoErr := %s.Unmarshal(borgoArgs[%d], &borgoA%d); borgoErr != nil {\n\t\t\treturn nil, %s.ExportArgument(%q, %d, borgoErr)\n\t\t}\n", jsonAlias, i, i, qualifier, name, i)
+			fmt.Fprintf(&b, "\t\tif borgoErr := %s.ExportDecode(%q, %d, borgoArgs[%d], &borgoA%d); borgoErr != nil {\n\t\t\treturn nil, borgoErr\n\t\t}\n", qualifier, name, i, i, i)
 			call = append(call, fmt.Sprintf("borgoA%d", i))
 		}
 		if sig.Results().Len() == 2 {
@@ -2316,6 +2331,17 @@ func (l *helperLoader) load(path, from string) *helperPkg {
 	return hp
 }
 
+// loaded are the packages read so far
+func (l *helperLoader) loaded() []*packages.Package {
+	var out []*packages.Package
+	for _, hp := range l.cache {
+		if hp != nil {
+			out = append(out, hp.pkg)
+		}
+	}
+	return out
+}
+
 // encodedType returns the type written by a json.NewEncoder(w).Encode(v)
 // chain aimed at an http.ResponseWriter, or nil. Only the inline chain is
 // recognized: once the encoder lives in a variable or targets another writer,
@@ -2383,7 +2409,7 @@ func takesHTTP(fn *types.Func) bool {
 // handler. Helper calls are followed: freely within the same package, and
 // into other packages of the same module when the helper is a package-level
 // function taking a writer or request, capped at maxCrossPkgDepth hops.
-func (g *tsGen) bridgeTypes(pkg *packages.Package, decls map[*types.Func]*ast.FuncDecl, decl *ast.FuncDecl, loader *helperLoader, flow *statusWalker, said *notes) (response, request string) {
+func (g *tsGen) bridgeTypes(pkg *packages.Package, decls map[*types.Func]*ast.FuncDecl, decl *ast.FuncDecl, loader *helperLoader, flow *statusWalker, said *notes, forms *routeForms) (response, request string) {
 	var resp, refused, req union
 	// a body whose status is known to be an error only by the constant a
 	// helper was handed, or by a WriteHeader before it, is a refusal, which
@@ -2420,6 +2446,7 @@ func (g *tsGen) bridgeTypes(pkg *packages.Package, decls map[*types.Func]*ast.Fu
 						refuseJSONFile(inst.TypeArgs.At(0), pkg.Fset.Position(call.Pos()), "borgo."+name)
 					}
 					if name != "JSON" {
+						forms.add(inst.TypeArgs.At(0), name, pkg.Fset.Position(call.Pos()))
 						// Bind declares its own value and decodes into &v, so
 						// the decoder holds the address of everything in it
 						req.add(g.tsType(inst.TypeArgs.At(0), inbound()))
@@ -2455,6 +2482,7 @@ func (g *tsGen) bridgeTypes(pkg *packages.Package, decls map[*types.Func]*ast.Fu
 				if fn == nil {
 					return true
 				}
+				forms.called(pkg.TypesInfo, call)
 				if fn.Pkg() == pkg.Types {
 					walk(pkg, decls, decls[fn], depth)
 					return true

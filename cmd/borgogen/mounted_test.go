@@ -138,6 +138,8 @@ func TestAMountingThatCannotBeReadStopsTheRun(t *testing.T) {
 		{"mountcomputedkind", "BORGO_E9073", []string{"pkg.go:", "the name of a job kind is computed", "jobs.Kind{Name:"}},
 		// a package's words that would be written into TypeScript and onto a terminal
 		{"mounthostileexport", "BORGO_E9073", []string{"pkg.go:", `is not the name of an export`, `\"]);alert(1);//`}},
+		// the check tags of what such an export takes
+		{"mountbadtags", "BORGO_E7015", []string{"pkg.go:18:", `"requird" is not a rule`}},
 		// migrations handed over from somewhere the build cannot read: the lock would say nothing of them
 		{"mountmigrationsunread", "BORGO_E9075", []string{"pkg.go:12:", "m.Migrations", "//go:embed migrations/*.sql"}},
 		// migrations the migrator would refuse: refused at the build, by the same grammar, with the file and its line

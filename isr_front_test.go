@@ -3,6 +3,7 @@ package borgo
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -172,6 +173,30 @@ func TestFrontServesSharedPagesFromItsCache(t *testing.T) {
 	if atomic.LoadInt32(&svc.tables) != 2 {
 		t.Errorf("after a restart the table was read %d times, want 2", svc.tables)
 	}
+}
+
+// a new boot's renders are never judged by the table of the boot before: a
+// page that may no longer be kept would be, here and at an edge, by a lifetime
+// and tags its build does not have. Until the new table is in the page has no
+// policy, and that is so while it cannot be read too
+func TestANewBootIsNotJudgedByTheTableBefore(t *testing.T) {
+	var down atomic.Bool
+	p := &policySource{fetch: func() (string, []policyEntry, []redirectRule, error) {
+		if down.Load() {
+			return "", nil, nil, fmt.Errorf("down")
+		}
+		return "b1", []policyEntry{{pattern: "/news", policy: &isrPolicy{pattern: "/news"}}}, nil, nil
+	}}
+	if p.resolve("/news").policy == nil {
+		t.Fatal("no policy to begin with")
+	}
+	down.Store(true)
+	p.sawBoot("b2")
+	captureLog(t, func() {
+		if route := p.resolve("/news"); route.policy != nil {
+			t.Error("a page of the new boot has the policy of the one before")
+		}
+	})
 }
 
 // a guard's redirect is the render's answer, never a place the cache goes:

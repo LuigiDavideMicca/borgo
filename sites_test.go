@@ -6,11 +6,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+	"weak"
 )
 
 var siteList = map[string]any{
@@ -258,6 +260,24 @@ func TestPurgesReachEverySitesOrigin(t *testing.T) {
 }
 
 // borgo dev: the front may start before the build writes the site file, so
+// a pool of two builds has its table read again and again, and each reading
+// makes the policies anew: those of a table that is gone go with it
+func TestASitesPoliciesGoWithTheirTable(t *testing.T) {
+	r := withSiteID(httptest.NewRequest("GET", "/", nil), "react")
+	policy := &isrPolicy{pattern: "/news", tags: []string{"news"}}
+	if own := sitePolicy(r, policy); len(own.tags) != 2 || len(policy.tags) != 1 || own.pattern != "/news" {
+		t.Fatalf("%+v of %+v", own, policy)
+	}
+	gone := weak.Make(policy)
+	policy = nil
+	for range 5 {
+		runtime.GC()
+	}
+	if gone.Value() != nil {
+		t.Error("the policy of a table that was replaced is still held")
+	}
+}
+
 // the sites and the canonical name come with the route table
 func TestUnderBorgoDevTheSitesComeWithTheTable(t *testing.T) {
 	t.Setenv("BORGO_SITE", "")

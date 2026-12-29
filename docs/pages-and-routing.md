@@ -779,6 +779,8 @@ A failure is `{ errors, values }`: the error of each field that was wrong, and w
 
 A required field with no value is an error; with `optional: true` it gives `undefined`, and its type says so. A text field reads at most 100 000 characters whatever `max` says. `types` of a file is checked against the type the browser said, which is a claim: the Go side sniffs the bytes again when [`borgo.Uploads`](typed-bridge.md#storing-and-serving-borgouploads) stores it. The errors are English sentences; `parse(request, messages)` takes the site's own, one at a time (`DEFAULT_FORM_MESSAGES` has their shape). A schema that is not one - a field that is not made by `field`, a negative length - is refused where it is written.
 
+For a form that goes to a Go route, the rules are [on the Go struct](typed-bridge.md#rules-written-once-check-tags) and need no schema.
+
 ### A form that is on its way
 
 `useActionPending()` says whether an enhanced form's action is on its way: from the moment the form is sent until its answer has been shown, with the action's name and what was sent. Given a name, it is pending only for that action.
