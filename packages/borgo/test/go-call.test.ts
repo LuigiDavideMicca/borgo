@@ -24,6 +24,8 @@ beforeAll(() => {
           return Response.json({});
         case "Missing":
           return Response.json({ error: "no such workspace" });
+        case "Place":
+          return Response.json({ error: "Place: invalid: city", fields: { city: "Use at most 5 characters." }, codes: { city: ["tooLong", 5] } }, { status: 422 });
         case "Boom":
           return Response.json({ error: "Boom panicked; the stack is in the go log" }, { status: 500 });
         case "Html":
@@ -61,6 +63,11 @@ describe("callExport", () => {
     expect(error.message).toBe("no such workspace");
     expect(error.exportName).toBe("Missing");
     expect(error.status).toBe(200);
+  });
+
+  test("an argument its check tags refuse has the fields and the codes of a form's 422", async () => {
+    const error = await callExport<never>("Place", [{ city: "far too long" }]).catch((e) => e as GoError);
+    expect([error.status, error.fields, error.codes]).toEqual([422, { city: "Use at most 5 characters." }, { city: ["tooLong", 5] }]);
   });
 
   test("a contained panic is a GoError too, with its status", async () => {

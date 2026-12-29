@@ -491,6 +491,7 @@ func TestExportsAreGenerated(t *testing.T) {
 		`borgo.Export("Membership", func(borgoCtx borgoctx.Context, borgoArgs []borgojson.RawMessage) (any, error) {`,
 		`return nil, borgo.ExportArity("Membership", 2, len(borgoArgs))`,
 		"var borgoA0 int64",
+		`borgo.ExportDecode("Membership", 0, borgoArgs[0], &borgoA0); borgoErr != nil {`,
 		"return Membership(borgoCtx, borgoA0, borgoA1)",
 		"return nil, Forget(borgoCtx, borgoA0)",
 		"var borgoA0 time.Time",

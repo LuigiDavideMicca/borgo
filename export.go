@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"reflect"
 	"regexp"
 	"runtime/debug"
 	"strings"
@@ -84,15 +85,29 @@ func ExportArity(name string, want, got int) error {
 	return exportCallError{fmt.Sprintf("%s takes %d arguments, the call passed %d: .borgo/go.ts and the running binary disagree, run borgogen and rebuild", name, want, got)}
 }
 
-// ExportArgument is returned by a generated adapter whose argument does not
-// decode into its parameter. Not for hand-written code.
-func ExportArgument(name string, index int, err error) error {
-	return exportCallError{fmt.Sprintf("%s: argument %d does not fit its parameter (%v)", name, index+1, err)}
+// ExportDecode is how a generated adapter reads an argument into its
+// parameter: decoded, and held to the parameter's check tags as BindValid
+// holds a form, since what an action hands on is often what a visitor typed.
+// Not for hand-written code.
+func ExportDecode(name string, index int, arg json.RawMessage, into any) error {
+	v := reflect.ValueOf(into).Elem()
+	plan := planOf(v.Type())
+	err := plan.err
+	if err == nil {
+		err = json.Unmarshal(arg, into)
+	}
+	if err != nil {
+		return exportCallError{fmt.Sprintf("%s: argument %d does not fit its parameter (%v)", name, index+1, err)}
+	}
+	return plan.enforce(v)
 }
 
 type exportAnswer struct {
 	Result json.RawMessage `json:"result,omitempty"`
 	Error  string          `json:"error,omitempty"`
+	// of an argument its check tags refuse, as a form's 422 has them
+	Fields Invalid          `json:"fields,omitempty"`
+	Codes  map[string][]any `json:"codes,omitempty"`
 }
 
 func writeExportAnswer(w http.ResponseWriter, status int, answer exportAnswer) {
@@ -154,6 +169,9 @@ func callExport(ctx context.Context, name string, h ExportHandler, args []json.R
 		var callErr exportCallError
 		if errors.As(err, &callErr) {
 			return http.StatusBadRequest, exportAnswer{Error: callErr.msg}
+		}
+		if tags := (*tagRefusal)(nil); errors.As(err, &tags) {
+			return http.StatusUnprocessableEntity, exportAnswer{Error: name + ": " + tags.Error(), Fields: tags.fields, Codes: tags.codes}
 		}
 		return http.StatusOK, exportAnswer{Error: err.Error()}
 	}

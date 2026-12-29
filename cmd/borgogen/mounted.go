@@ -468,6 +468,9 @@ func (mp *mountedPackage) read(mountAt token.Position) {
 				word(call.Pos(), "an export", name, mountedExportRe, "an exported Go name - a capital letter, then letters, digits and _")
 				rec.Exports = append(rec.Exports, rec.Name+"."+name)
 				if sig, decl := exportedFunc(mp, call); sig != nil {
+					for i := 1; i < sig.Params().Len(); i++ {
+						rulesOf(sig.Params().At(i).Type(), pos)
+					}
 					mp.exports = append(mp.exports, mountedExport{name: name, sig: sig, decl: decl, pos: pos})
 				} else {
 					fmt.Fprintf(os.Stderr, "borgogen: note: %s: package %s: the export %s is not handed over as borgo.Export0..3(function), so it is mounted and has no typed stub in .borgo/go.ts\n", pos, rec.Name, name)

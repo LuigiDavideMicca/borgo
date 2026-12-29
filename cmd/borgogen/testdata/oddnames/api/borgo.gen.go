@@ -17,8 +17,8 @@ func init() {
 			return nil, borgo.ExportArity("Été", 1, len(borgoArgs))
 		}
 		var borgoA0 Città
-		if borgoErr := borgojson.Unmarshal(borgoArgs[0], &borgoA0); borgoErr != nil {
-			return nil, borgo.ExportArgument("Été", 0, borgoErr)
+		if borgoErr := borgo.ExportDecode("Été", 0, borgoArgs[0], &borgoA0); borgoErr != nil {
+			return nil, borgoErr
 		}
 		return Été(borgoCtx, borgoA0)
 	})
@@ -27,24 +27,24 @@ func init() {
 			return nil, borgo.ExportArity("Swap", 5, len(borgoArgs))
 		}
 		var borgoA0 string
-		if borgoErr := borgojson.Unmarshal(borgoArgs[0], &borgoA0); borgoErr != nil {
-			return nil, borgo.ExportArgument("Swap", 0, borgoErr)
+		if borgoErr := borgo.ExportDecode("Swap", 0, borgoArgs[0], &borgoA0); borgoErr != nil {
+			return nil, borgoErr
 		}
 		var borgoA1 string
-		if borgoErr := borgojson.Unmarshal(borgoArgs[1], &borgoA1); borgoErr != nil {
-			return nil, borgo.ExportArgument("Swap", 1, borgoErr)
+		if borgoErr := borgo.ExportDecode("Swap", 1, borgoArgs[1], &borgoA1); borgoErr != nil {
+			return nil, borgoErr
 		}
 		var borgoA2 int
-		if borgoErr := borgojson.Unmarshal(borgoArgs[2], &borgoA2); borgoErr != nil {
-			return nil, borgo.ExportArgument("Swap", 2, borgoErr)
+		if borgoErr := borgo.ExportDecode("Swap", 2, borgoArgs[2], &borgoA2); borgoErr != nil {
+			return nil, borgoErr
 		}
 		var borgoA3 int
-		if borgoErr := borgojson.Unmarshal(borgoArgs[3], &borgoA3); borgoErr != nil {
-			return nil, borgo.ExportArgument("Swap", 3, borgoErr)
+		if borgoErr := borgo.ExportDecode("Swap", 3, borgoArgs[3], &borgoA3); borgoErr != nil {
+			return nil, borgoErr
 		}
 		var borgoA4 bool
-		if borgoErr := borgojson.Unmarshal(borgoArgs[4], &borgoA4); borgoErr != nil {
-			return nil, borgo.ExportArgument("Swap", 4, borgoErr)
+		if borgoErr := borgo.ExportDecode("Swap", 4, borgoArgs[4], &borgoA4); borgoErr != nil {
+			return nil, borgoErr
 		}
 		return nil, Swap(borgoCtx, borgoA0, borgoA1, borgoA2, borgoA3, borgoA4)
 	})

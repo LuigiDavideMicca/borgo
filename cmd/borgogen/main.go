@@ -831,6 +831,7 @@ func collectExports(pkg *packages.Package, decls map[*types.Func]*ast.FuncDecl) 
 				if why := wireRefusal(sig.Params().At(i).Type(), map[types.Type]bool{}); why != "" {
 					fail("%s: //borgo:export %s: parameter %d is %s, which does not cross as json", pos, fn.Name(), i, why)
 				}
+				rulesOf(sig.Params().At(i).Type(), pos) // enforced by ExportDecode, or refused here
 			}
 			if res.Len() == 2 {
 				if why := wireRefusal(res.At(0).Type(), map[types.Type]bool{}); why != "" {
@@ -1096,7 +1097,7 @@ func exportAdapters(qualifier string, apiPkg *types.Package, scope *types.Scope,
 		for i := 0; i < n; i++ {
 			typ := types.TypeString(sig.Params().At(i+1).Type(), qual)
 			fmt.Fprintf(&b, "\t\tvar borgoA%d %s\n", i, typ)
-			fmt.Fprintf(&b, "\t\tif borgoErr := %s.Unmarshal(borgoArgs[%d], &borgoA%d); borgoErr != nil {\n\t\t\treturn nil, %s.ExportArgument(%q, %d, borgoErr)\n\t\t}\n", jsonAlias, i, i, qualifier, name, i)
+			fmt.Fprintf(&b, "\t\tif borgoErr := %s.ExportDecode(%q, %d, borgoArgs[%d], &borgoA%d); borgoErr != nil {\n\t\t\treturn nil, borgoErr\n\t\t}\n", qualifier, name, i, i, i)
 			call = append(call, fmt.Sprintf("borgoA%d", i))
 		}
 		if sig.Results().Len() == 2 {
