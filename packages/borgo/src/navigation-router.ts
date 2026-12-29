@@ -387,7 +387,6 @@ async function visit(to: URL, push: Push, keep = false, hops = 0, arriving?: str
       },
       // the page is checked and is drawn next, in this same task: all that it reads of the tab is put in its place
       before({ head = {}, i18n = null, vt, js }: { head?: Head; i18n?: Language | null; vt?: true; js?: Js }) {
-        taken = true;
         if (globalThis.__BORGO_OVERS__ && arguments[0].over) {
           // the page under it stays: its entries, its scroll, its title, and what is still to come of it
           const url = to.pathname + to.search;
@@ -396,6 +395,7 @@ async function visit(to: URL, push: Push, keep = false, hops = 0, arriving?: str
           moved = over?.url !== url;
           if (moved) overs!.before();
           over?.by.abort();
+          taken = true;
           over = asked.over = { url, by: asked, readAt };
           // (what a mutation waits for: data read since, here too)
           if (stale <= kinds.f!.readAt) kinds.f = { ...kinds.f!, readAt };
@@ -420,6 +420,8 @@ async function visit(to: URL, push: Push, keep = false, hops = 0, arriving?: str
         kinds.f = { key: address, url: address, readAt, stale: 0 };
         live?.abort();
         live = asked;
+        // (and not before: what fails until here has no page on screen yet, and its address is loaded)
+        taken = true;
         broken = "";
         document.body.style.overflowAnchor = "";
         // what the document says to every page stands in the page, and stays when it goes

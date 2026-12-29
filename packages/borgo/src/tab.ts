@@ -258,7 +258,8 @@ export function focusOn(target: HTMLElement) {
   focus.call(target, { preventScroll: true });
 }
 export function arrive(container: Element) {
-  let live = document.getElementById("borgo-announcer");
+  // (an app may show the text of others with their ids)
+  let live = globalThis.__BORGO_NAVIGATION__ === true ? document.querySelector<HTMLElement>("#borgo-announcer[aria-live]") : document.getElementById("borgo-announcer");
   if (!live) {
     live = document.createElement("div");
     live.id = "borgo-announcer";

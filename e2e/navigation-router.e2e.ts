@@ -998,9 +998,9 @@ test("a page that hides what the document answers to is left as any other, or by
     }, "/clash/names?name=" + name);
     await tab.page.waitForFunction(() => location.pathname === "/clash/names" && !!Document.prototype.querySelector.call(document, "[data-page=clash-names] img"));
     // (its own components may be without what they ask the document for, as in a document; and it may have become one just now)
-    await expect(async () => {
-      await tab.page.evaluate(() => void setTimeout(() => (Document.prototype.querySelector.call(document, '[data-to="/two"]') as HTMLElement).click()));
-    }).toPass();
+    await tab.page.waitForTimeout(400);
+    await tab.page.waitForFunction(() => document.readyState === "complete" && !!Document.prototype.querySelector.call(document, "[data-page=clash-names] img"));
+    await tab.page.evaluate(() => void setTimeout(() => (Document.prototype.querySelector.call(document, '[data-to="/two"]') as HTMLElement).click()));
     await tab.shows("two");
     await expect(tab.page).toHaveTitle("Two");
     tab.wrong.length = 0;
