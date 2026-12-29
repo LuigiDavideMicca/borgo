@@ -174,6 +174,8 @@ function check(n, space, clients, stand) {
       if (!isArray(slot) || slot.length !== 4) refuse("node");
       const [number, path, built, held] = slot;
       once(number);
+      // (the answer's own, and nobody's from here)
+      slot[0] = 0;
       const at = JSON.stringify(path);
       if (!isArray(path) || !vacant(z, path) || seen.has(at)) refuse("slot");
       seen.add(at);
@@ -193,6 +195,7 @@ function described(n, clients, stand) {
   if (kind === "s") {
     if (n.length < 3 || n.length > 4) refuse("number");
     once(x);
+    n[1] = 0;
     if (n.length > 3) text(given);
     return check(key, "?", clients, stand);
   }
@@ -390,6 +393,7 @@ function fill(p, n, to, heap) {
     const wait = a.waits.get(x);
     p.s = region(heap);
     p.f = wait && !("n" in wait);
+    late.delete(p);
     p.k = kid(wait && !p.f ? wait.n : y, p.s.$t);
     wait?.at.push(p);
   } else {
@@ -453,7 +457,14 @@ function component(p, [, ref, key, given, all]) {
     if (kind === "a") return each(n.slice(1), at);
     if (kind === "c") return made(a.code.get(x)[0], key, given, n[4], at);
     if (kind === "s") return slot(key, at, n.length > 3 && { key: given });
-    return keyed(x || Symbol.for("react.fragment"), key, given, ...each(n.slice(4), at));
+    const kids = each(n.slice(4), at);
+    if (x !== "form" && !("form" in given)) return keyed(x || Symbol.for("react.fragment"), key, given, ...kids);
+    // (React makes it, and another address may have it made anew: `moved`)
+    const o = ((p.j ||= {})[at] ||= [0]);
+    differ(o[1], n) && hit(o[2]);
+    if (a.anew?.includes(o[2])) o[0]++;
+    o[1] = n;
+    return keyed(x, o[0] ? key + "~" + o[0] : key, { ...given, ref: (el) => el && served.set((o[2] = el), o) }, ...kids);
   };
   const c = made(type, key, given, all, "");
   was && was.forEach((s, at) => is.get(at) !== s && ends(s));
@@ -526,6 +537,7 @@ const renew = (t) => {
   return t;
 };
 const touch = (r) => {
+  hit(home(r));
   if (!runs.has(r)) runs.add(r), (r.f = new Set()), (r.x = new Set());
   return r;
 };
@@ -606,10 +618,11 @@ function change(p, n, heap) {
     if (isArray(n) || isArray(was) || !p.o[0] || n === null || n === "") return remake(p, n, heap);
     const [t] = p.o;
     if (up.call(t) !== home(p.r)) refuse("moved");
+    hit(up.call(t));
     p.n = n;
     return todo.push(() => (t.data = n));
   }
-  if (!same(p, was, n) || a.anew?.some((form) => contains.call(form, p.r.el || null))) return remake(p, n, heap);
+  if (!same(p, was, n) || a.anew?.some((form) => contains.call(form, home(p.r)))) return remake(p, n, heap);
   p.n = n;
   const { r, s } = p;
   const [kind, x, y, z] = n;
@@ -618,7 +631,7 @@ function change(p, n, heap) {
       if (u.r) change(u, n[u.i], heap);
       else {
         const v = joined(u.v, n, 2);
-        if (v !== joined(u.v, was, 2)) todo.push(() => say(u.e, u.as, v, u.ns, 1));
+        if (v !== joined(u.v, was, 2)) hit(u.e), todo.push(() => say(u.e, u.as, v, u.ns, 1));
       }
     }
   } else if (kind === "l" || kind === "k") {
@@ -649,7 +662,7 @@ function change(p, n, heap) {
     ours(n);
     for (const as in { ...old, ...y }) {
       const v = y[as] ?? null;
-      if (v !== (old[as] ?? null)) todo.push(() => say(el, as, v, SPACES[x] || r.ns, 1));
+      if (v !== (old[as] ?? null)) hit(el), todo.push(() => say(el, as, v, SPACES[x] || r.ns, 1));
     }
     // (what the visitor chose stays, as what they typed does: a browser goes to another default by itself)
     if (x === "select") {
@@ -658,7 +671,7 @@ function change(p, n, heap) {
       first && !first.selected && !el.multiple && after.push(() => (el.value = value));
     }
     if (kind === "h") kids(p.e.o, p.e, n, 3, heap);
-    else if (z !== was[3]) todo.push(() => markup(el, z));
+    else if (z !== was[3]) hit(el), todo.push(() => markup(el, z));
   } else if (kind === "g") {
     if (s) {
       put(heap, s);
@@ -671,11 +684,15 @@ function change(p, n, heap) {
     const wait = a.waits.get(x);
     if (wait && !wait.at.includes(p)) wait.at.push(p);
     // (what is there stays while its place waits: a part that waits again at each page would lose what is typed in it)
-    if (wait && !("n" in wait)) p.f && change(p.k, y, renew(s.$t));
-    else shows(p, wait ? wait.n : y);
+    if (wait && !("n" in wait)) {
+      // (what is still to come is not known to be the same)
+      hit(home(r));
+      p.f ? change(p.k, y, renew(s.$t)) : on && late.add(p);
+    } else shows(p, wait ? wait.n : y);
   } else {
     const [s] = p.o;
     put(heap, s);
+    differ(was, n) && hit(home(r));
     const l = component(p, n);
     pre.push(() => (s.$l = l));
   }
@@ -683,7 +700,10 @@ function change(p, n, heap) {
 // what a part waited for, in the place of what stood in for it or of what it showed before
 const shows = (p, n) => {
   const t = renew(p.s.$t);
+  const was = on;
+  on ||= late.delete(p);
   p.f ? remake(p.k, n, t) : change(p.k, n, t);
+  on = was;
   p.f = 0;
 };
 // the nodes of a run, each where the list says: what goes, then from the last to the first what is put before the next one.
@@ -777,35 +797,54 @@ function commit(plan, first) {
 }
 
 // ---------------------------------------------------------------- another address of the same page
-// Where a page stays and its address does not (`a.at`: the one before and this one), a form may be of something else than what
-// was written in it: /edit?id=1, and then /edit?id=2. So a form that posts is anew where what it sends of its own is another
-// thing - a hidden field, a button's value - or where it sends it is; and a file and a password stay in no field. What a
-// component draws is React's, and stays as its key says
-const written = (name) => [...querySelectorAll.call(kit.root, name)].filter((el) => !Object.keys(el).some((key) => /^__react/.test(key)) && (!globalThis.__BORGO_OVERS__ || !a.over || cover?.s.m.some(({ n }) => n?.some((n) => contains.call(n, el)))));
-const sends = (url) =>
-  new Map(written("form[method=post i]").map((form) => {
-    const to = getAttribute.call(form, "action");
-    // (none: the address itself; "?/save": its path)
-    return [form, JSON.stringify([
-      !to ? url : /^(\/|[\w+.-]+:)/.test(to) ? to : url.replace(/\?.*/, "") + to,
-      ...[...Reflect.get(HTMLFormElement.prototype, "elements", form)].flatMap(({ type, name, value }) => (/hidden|submit/.test(type) && name && name !== CSRF ? [name, value] : [])),
-    ])];
-  }));
-const moved = (plan) => {
-  if (!a.at) return commit(plan);
-  const [from, url] = a.at;
-  const held = from === url ? [] : written("[type=file],[type=password]");
-  const was = sends(from);
+// Where a page stays and its address does not (`at`: the one before and this one), what was typed in a form that posts
+// may be of something else: /edit?id=1, and then /edit?id=2. So it is kept where the form is THE VERY SAME in both answers
+// - all that is in it, and in what belongs to it by `form=` - and else the form is drawn anew. The change itself tells:
+// `hits`, the elements in which something is another, while `on`. A form that a client component draws is React's.
+// A file and a password are kept nowhere
+let hits, on, types;
+const hit = (el) => on && hits.add(el);
+// (what a component is given, compared whole; but for the ids in it that begin with the number of a server child)
+const said = (n) => JSON.stringify(n)?.replace(/_s\d+R_/g, "");
+const differ = (was, n) => on && said(was) !== said(n);
+// the waiting parts that go on showing what they had at another address
+const late = new Set();
+// the forms and controls that React made of what a component was given: [its number of times, the node, the element]
+const served = new WeakMap();
+// (a password that is shown is no less one)
+const secret = new WeakSet();
+const see = (all) => all.forEach((it) => it.oldValue === "password" && secret.add(it.target));
+const select = (css) => [...querySelectorAll.call(kit.root, css)].filter((el) => !globalThis.__BORGO_OVERS__ || !a.over || cover?.s.m.some(({ n }) => n?.some((n) => contains.call(n, el))));
+// (`at`: of the page's own line. A part that comes later is of the address the page has by then)
+const moved = (plan, at) => {
+  hits = new Set();
+  on = at;
+  if (at) {
+    see(types.takeRecords());
+    for (const el of select("input"))
+      if ((/file|password/.test(el.type) || secret.has(el)) && el.value) {
+        // (as a visitor would: a component that holds what is typed is told)
+        Reflect.set(HTMLInputElement.prototype, "value", "", el);
+        el.dispatchEvent(new Event("change", { bubbles: true }));
+      }
+  }
+  const all = new Set(select("form"));
   commit(plan);
-  for (const el of held) el.value = "";
-  // (a part that comes later is of this address)
-  a.at = [url, url];
-  const anew = [...sends(url)].flatMap(([form, now]) => (was.has(form) && was.get(form) !== now ? [form] : []));
-  if (!anew[0]) return;
-  // (its places are drawn again, and its own fields go back to what the answer says)
-  a.anew = [...(a.anew || []), ...anew];
-  commit(plan);
-  for (const form of anew) HTMLFormElement.prototype.reset.call(form);
+  on = 0;
+  // (where they stand, and whose they are by `form=`)
+  const own = new Set();
+  for (let el of hits) for (; el; el = up.call(el)) own.add(el).add(el.form);
+  // (where it posts to: with no action the address itself, with "?/save" its path)
+  const goes = (form, url) => new URL(getAttribute.call(form, "action") || "", new URL(url, location)).href;
+  a.anew = [...new Set([...select("form[method=post i]"), ...select("[formmethod=post i]").map((el) => el.form)])].filter(
+    (form) => all.has(form) && (served.has(form) || !Object.keys(form).some((key) => /^__react/.test(key))) && (own.has(form) || (at && goes(form, at[0]) !== goes(form, at[1]))),
+  );
+  if (a.anew[0]) {
+    // (its places are drawn again, and its own fields go back to what the answer says)
+    commit(plan);
+    for (const form of a.anew) HTMLFormElement.prototype.reset.call(served.get(form)?.[2] || form);
+  }
+  a.anew = void 0;
 };
 
 // ---------------------------------------------------------------- a page over the page
@@ -833,7 +872,7 @@ const lay = (of, n) => {
       cover = { of, s, a: mine };
       if (!was) turn = tells(of, kit.h(kit.Slot, { k: s.k, key: s.k }));
     });
-  });
+  }, mine.at);
   return cover.s.m.flatMap(({ n }) => n || []).filter((n) => n.isConnected);
 };
 const bare = () => {
@@ -869,7 +908,7 @@ function page(n, who, still) {
   tree = 0;
   if (old && old.who === who && old.p.r.el === root) {
     try {
-      moved(() => (globalThis.__BORGO_OVERS__ && !mine.under && bare(), change(old.p, n, renew(old.t))));
+      moved(() => (globalThis.__BORGO_OVERS__ && !mine.under && bare(), change(old.p, n, renew(old.t))), mine.at);
       tree = old;
     } catch (e) {
       // (something was done already: only a document is whole)
@@ -912,6 +951,7 @@ export async function navigate(given, source, tab) {
   const mine = { waits: new Map(), open: 0, slots: new Set(), code: new Map(), nodes: 0, csrf: tab.csrf };
   // (of a page over the page: whether it was asked for, and what this is an answer to - `asks`. The router aborts the one that goes)
   if (globalThis.__BORGO_OVERS__) Object.assign(mine, asks);
+  if (!types) (types = new MutationObserver(see)).observe(document, { subtree: true, attributeFilter: ["type"], attributeOldValue: true });
   const over = () => tab.signal?.aborted || (!(globalThis.__BORGO_OVERS__ && mine.over) && mine.drawn && shown !== mine);
   // (every file of the browser's stands beside this one)
   const file = tab.file || ((name) => new URL(name, import.meta.url));
