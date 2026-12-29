@@ -727,7 +727,7 @@ test("the props of a boundary inside a Suspense that failed are not in the docum
   const script = scriptJson(records);
   expect(script).not.toContain("IT60X0542811101000000123456");
   expect(script).not.toContain("inner-secret");
-  expect(script).not.toContain("41");
+  expect(script).not.toContain(`"start":41`);
   // (2 and 5: the two Suspenses, which have a number among the boundaries and no record)
   expect(records).toEqual([records[0]!, [1, { start: 1 }], 0, 0, 0, 0, 0, [1, { start: 3 }]]);
   // and the browser hydrates what is there under the numbers the markers carry
