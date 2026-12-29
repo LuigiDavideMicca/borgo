@@ -575,6 +575,16 @@ test("a sign-out by apiFetch in this tab, from a client component, an island or 
   expect(tab.data("props")).toEqual(["/hyd2", "/hyd2"]);
   tab.wrong = [];
 });
+test("a form of a page by data that posts to a hydrated page is the browser's, in a tab that has hydrated pages too", async ({ tab }) => {
+  // (a visitor with no token yet is given a document of the page with the form)
+  await tab.open("/form");
+  await tab.open("/hyd");
+  await tab.goes("/form", "form");
+  await tab.page.locator("#other").click();
+  await tab.shows("hyd2");
+  await expect(tab.page.locator("#said")).toHaveText("posted");
+  expect(tab.documents()).toEqual(["/hyd2"]);
+});
 
 test("languages: the page, its client components and its islands read the language of the page they are drawn in", async ({ tab }) => {
   for (const from of ["/two", "/hyd", "/isle"]) {

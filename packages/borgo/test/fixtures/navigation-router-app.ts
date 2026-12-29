@@ -97,6 +97,6 @@ export default function Layout({ children }: any) {
     "pages/[lang]/ciao.tsx": 'import { useT } from "borgo-framework";\nexport default function Page() {\n  const t = useT();\n  return <main data-page="ciao"><h1>ciao</h1><i data-hi="page">{t("hi")}</i></main>;\n}\n',
     "pages/throws.tsx": page("throws", "", 'export const loader = () => { throw new Error("no"); };\n') + data,
     "pages/_404.tsx": live + page("none", '<Counter name="none" />') + data,
-    "pages/form.tsx": `import { CsrfField, type ActionContext } from "borgo-framework";\n${live}export const action = async ({ request }: ActionContext) => ({ q: String((await request.formData()).get("q")) });\n${page("form", '<form method="post"><CsrfField /><input name="q" /><button id="send">send</button><b id="said">{props.actionData?.q}</b></form><Counter name="form" />')}${data}`,
+    "pages/form.tsx": `import { CsrfField, type ActionContext } from "borgo-framework";\n${live}export const action = async ({ request }: ActionContext) => ({ q: String((await request.formData()).get("q")) });\n${page("form", '<form method="post"><CsrfField /><input name="q" /><button id="send">send</button><b id="said">{props.actionData?.q}</b></form><form method="post" action="/hyd2"><CsrfField /><button id="other" name="b" value="1">send</button></form><Counter name="form" />')}${data}`,
   };
 }
