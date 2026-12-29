@@ -39,7 +39,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/LuigiDavideMicca/borgo/internal/stopping"
+	"github.com/LuigiDavideMicca/borgo/v2/internal/stopping"
 )
 
 // Kind is one kind of work and how it is done.

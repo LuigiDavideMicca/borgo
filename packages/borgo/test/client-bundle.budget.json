@@ -18,8 +18,8 @@
       "gzip": 11434
     },
     "mutating": {
-      "bytes": 39167,
-      "gzip": 15718
+      "bytes": 39399,
+      "gzip": 15803
     },
     "navigating": {
       "bytes": 26737,

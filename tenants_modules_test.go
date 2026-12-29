@@ -10,13 +10,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/LuigiDavideMicca/borgo/account"
-	"github.com/LuigiDavideMicca/borgo/internal/tenant"
-	"github.com/LuigiDavideMicca/borgo/mail"
-	"github.com/LuigiDavideMicca/borgo/passkey"
-	"github.com/LuigiDavideMicca/borgo/passkey/passkeytest"
-	"github.com/LuigiDavideMicca/borgo/storage"
-	"github.com/LuigiDavideMicca/borgo/totp"
+	"github.com/LuigiDavideMicca/borgo/v2/account"
+	"github.com/LuigiDavideMicca/borgo/v2/internal/tenant"
+	"github.com/LuigiDavideMicca/borgo/v2/mail"
+	"github.com/LuigiDavideMicca/borgo/v2/passkey"
+	"github.com/LuigiDavideMicca/borgo/v2/passkey/passkeytest"
+	"github.com/LuigiDavideMicca/borgo/v2/storage"
+	"github.com/LuigiDavideMicca/borgo/v2/totp"
 )
 
 func two(t *testing.T) (a, b context.Context) {

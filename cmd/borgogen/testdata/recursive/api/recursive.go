@@ -3,7 +3,7 @@ package api
 import (
 	"net/http"
 
-	"github.com/LuigiDavideMicca/borgo"
+	"github.com/LuigiDavideMicca/borgo/v2"
 )
 
 // A named type whose underlying is not a struct is inlined, so a recursive one

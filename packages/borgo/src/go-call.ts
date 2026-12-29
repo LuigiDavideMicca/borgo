@@ -3,16 +3,21 @@
 // the client entries too, so nothing here may pull a server module into a
 // browser bundle; process.env and fetch are only touched when a call is made.
 
+import type { RuleRefusal } from "./rules";
+
 /**
  * An error a Go export returned, or a panic it contained. `message` is the
  * Go error's text; `status` is 200 for a returned error, 400 for a call that
- * did not fit the function (a stale build), 500 for a panic.
+ * did not fit the function (a stale build), 422 for an argument its `check`
+ * tags refuse, with the `fields` and `codes` of a form's 422, 500 for a panic.
  */
 export class GoError extends Error {
   constructor(
     public readonly exportName: string,
     message: string,
     public readonly status: number,
+    public readonly fields: Record<string, string> = {},
+    public readonly codes: Record<string, RuleRefusal> = {},
   ) {
     super(message);
     this.name = "GoError";
@@ -88,8 +93,8 @@ async function answered<T>(name: string, url: string, init: RequestInit, send: t
   } catch {
     throw new Error(`go export ${name}: answered ${res.status} with a body that is not json`);
   }
-  const answer = body as { result?: T; error?: unknown };
-  if (answer && typeof answer.error === "string") throw new GoError(name, answer.error, res.status);
+  const answer = body as { result?: T; error?: unknown; fields?: Record<string, string>; codes?: Record<string, RuleRefusal> };
+  if (answer && typeof answer.error === "string") throw new GoError(name, answer.error, res.status, answer.fields, answer.codes);
   if (!res.ok) throw new Error(`go export ${name}: answered ${res.status}`);
   // an absent result is Go's nil, which json writes as null
   return (answer?.result ?? null) as T;

@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/LuigiDavideMicca/borgo"
+	"github.com/LuigiDavideMicca/borgo/v2"
 )
 
 const testSubmission = "0b5a3c1e-7f2d-4c8a-9e61-3d2b8f4a7c10"

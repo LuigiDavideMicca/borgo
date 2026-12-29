@@ -1,10 +1,10 @@
-module github.com/LuigiDavideMicca/borgo/dbtest
+module github.com/LuigiDavideMicca/borgo/v2/dbtest
 
 go 1.27.5
 
 require (
-	github.com/LuigiDavideMicca/borgo v1.7.0
-	github.com/LuigiDavideMicca/borgo/saml v0.0.0
+	github.com/LuigiDavideMicca/borgo/saml/v2 v2.0.0
+	github.com/LuigiDavideMicca/borgo/v2 v2.0.0
 	github.com/jackc/pgx/v5 v5.13.0
 	modernc.org/sqlite v1.64.0
 )
@@ -32,6 +32,6 @@ require (
 	modernc.org/memory v1.13.2 // indirect
 )
 
-replace github.com/LuigiDavideMicca/borgo => ..
+replace github.com/LuigiDavideMicca/borgo/v2 => ..
 
-replace github.com/LuigiDavideMicca/borgo/saml => ../saml
+replace github.com/LuigiDavideMicca/borgo/saml/v2 => ../saml

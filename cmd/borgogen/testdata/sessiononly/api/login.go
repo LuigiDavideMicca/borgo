@@ -3,7 +3,7 @@ package api
 import (
 	"net/http"
 
-	"github.com/LuigiDavideMicca/borgo"
+	"github.com/LuigiDavideMicca/borgo/v2"
 )
 
 // a session written by hand, and no route borgogen mounts

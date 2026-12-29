@@ -1,6 +1,6 @@
 # Mail
 
-What this covers: sending a letter from an app - the confirmation of an address, a password reset, a receipt, an invitation - through a mail server or a provider's API, after the request and with retries when it is sent through [the queue](jobs.md), without a visitor being able to write its headers. It is package `github.com/LuigiDavideMicca/borgo/mail`, new in 2.0, [provisional](api-stability.md). The standard library alone.
+What this covers: sending a letter from an app - the confirmation of an address, a password reset, a receipt, an invitation - through a mail server or a provider's API, after the request and with retries when it is sent through [the queue](jobs.md), without a visitor being able to write its headers. It is package `github.com/LuigiDavideMicca/borgo/v2/mail`, new in 2.0, [provisional](api-stability.md). The standard library alone.
 
 borgo's core sends no mail and does not import this package: an app that sends none carries none of it.
 
@@ -149,7 +149,7 @@ Nothing is sent to anybody: each letter is a file of the directory, `<time>-<ran
 
 ## In a test: `mailtest.Recorder`
 
-Package `github.com/LuigiDavideMicca/borgo/mail/mailtest` is a `Mailer` that keeps what it is sent:
+Package `github.com/LuigiDavideMicca/borgo/v2/mail/mailtest` is a `Mailer` that keeps what it is sent:
 
 ```go no-check
 func TestSignupSendsAConfirmation(t *testing.T) {

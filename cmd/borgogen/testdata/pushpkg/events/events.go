@@ -4,8 +4,8 @@
 package events
 
 import (
-	"github.com/LuigiDavideMicca/borgo"
-	"github.com/LuigiDavideMicca/borgo/cmd/borgogen/testdata/pushpkg/domain"
+	"github.com/LuigiDavideMicca/borgo/v2"
+	"github.com/LuigiDavideMicca/borgo/v2/cmd/borgogen/testdata/pushpkg/domain"
 )
 
 type Note struct {

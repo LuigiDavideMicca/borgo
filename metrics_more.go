@@ -14,7 +14,7 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"github.com/LuigiDavideMicca/borgo/internal/exposition"
+	"github.com/LuigiDavideMicca/borgo/v2/internal/exposition"
 )
 
 // What the three series of metrics.go do not say: how close the process is
@@ -170,6 +170,7 @@ func renderGauges() string {
 			fmt.Fprintf(&b, "%s{%s=%q} %d\n", name, label, value, values[value])
 		}
 	})
+	bridgeSkew.write(&b, "borgo_bridge_skew_total", "api calls from a page or a render service whose build has another bridge than this one")
 	counter("borgo_render_refusals_total", "page requests answered 503 past BORGO_MAX_RENDERS", rendersRefused.Load())
 	counter("borgo_login_refusals_total", "sign-ins answered 429 by the attempt limit", loginRefusals.Load())
 	gauge("borgo_go_goroutines", "goroutines in the process", int64(runtime.NumGoroutine()))

@@ -2,7 +2,7 @@
 // same-module imports stops at, so its push is never seen.
 package h4
 
-import "github.com/LuigiDavideMicca/borgo"
+import "github.com/LuigiDavideMicca/borgo/v2"
 
 type PFour struct {
 	N int `json:"n"`

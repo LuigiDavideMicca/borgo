@@ -14,9 +14,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/LuigiDavideMicca/borgo/internal/tenant"
-	"github.com/LuigiDavideMicca/borgo/saml"
-	"github.com/LuigiDavideMicca/borgo/saml/samltest"
+	"github.com/LuigiDavideMicca/borgo/saml/v2"
+	"github.com/LuigiDavideMicca/borgo/saml/v2/samltest"
+	"github.com/LuigiDavideMicca/borgo/v2/internal/tenant"
 )
 
 // samlStore is the one of docs/auth-and-sessions.md: a table for the whole app

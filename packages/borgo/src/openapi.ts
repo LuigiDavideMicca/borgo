@@ -12,6 +12,8 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { diffCommand } from "./openapi-diff";
+import { constrain } from "./openapi-rules";
+import type { Rules } from "./rules";
 
 // one route of api-routes.json, as borgogen writes it (cmd/borgogen/routefacts.go)
 export type RouteRecord = {
@@ -25,6 +27,8 @@ export type RouteRecord = {
   response: string;
   request?: string;
   multipart?: boolean;
+  // since 2.0: the check tags of the form it binds
+  rules?: Rules;
   query: string[] | null;
   status: number[] | null;
   session: string;
@@ -435,6 +439,8 @@ export function openapi(file: RouteFile, types: string, options: OpenApiOptions 
   };
   const schemaOf = (ts: string) => TypeParser.schema(ts, ref);
 
+  // the forms with check tags, held to them once every schema is written
+  const ruled: { schema: Schema; rules: Rules }[] = [];
   const paths: Record<string, Record<string, Schema>> = {};
   const schemes = new Set<string>();
   const ids = new Map<string, number>();
@@ -469,6 +475,7 @@ export function openapi(file: RouteFile, types: string, options: OpenApiOptions 
 
     if (record.request) {
       const schema = schemaOf(record.request);
+      if (record.rules) ruled.push({ schema, rules: record.rules });
       // a BindMultipart route reads a JSON body too, every file left empty
       const content: Record<string, Schema> = record.multipart
         ? { "application/json": { schema }, "multipart/form-data": { schema } }
@@ -529,6 +536,9 @@ export function openapi(file: RouteFile, types: string, options: OpenApiOptions 
     const decl = decls.get(name)!;
     schemas[componentName(name)] = schemaOf(decl.body);
   }
+  const resolve = (schema: Schema): Schema => (typeof schema.$ref === "string" ? (schemas[schema.$ref.split("/").pop()!] ?? {}) : schema);
+  const done = new Set<Schema>();
+  for (const { schema, rules } of ruled) constrain(schema, rules, resolve, done);
 
   const securitySchemes: Record<string, Schema> = {};
   if (schemes.has("authorization")) {

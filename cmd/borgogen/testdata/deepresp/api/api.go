@@ -3,7 +3,7 @@ package api
 import (
 	"net/http"
 
-	"github.com/LuigiDavideMicca/borgo/cmd/borgogen/testdata/deepresp/h1"
+	"github.com/LuigiDavideMicca/borgo/v2/cmd/borgogen/testdata/deepresp/h1"
 )
 
 // The chain runs one package further than the cap follows. What sits past it

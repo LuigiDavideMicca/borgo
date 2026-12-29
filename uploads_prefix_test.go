@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/LuigiDavideMicca/borgo/storage"
+	"github.com/LuigiDavideMicca/borgo/v2/storage"
 )
 
 // One store, several kinds of file: each Uploads keeps its own folder of

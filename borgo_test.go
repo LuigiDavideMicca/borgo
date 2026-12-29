@@ -57,7 +57,13 @@ func TestVersionMatchesManifest(t *testing.T) {
 	if !ok || len(manifest) != 1 {
 		t.Fatalf("the release manifest must hold the repository root and nothing else: %v", manifest)
 	}
-	if Version != want {
+	// or the .0.0 of the major after it, until the release writes it there
+	major, _, _ := strings.Cut(want, ".")
+	last, err := strconv.Atoi(major)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if Version != want && Version != fmt.Sprintf("%d.0.0", last+1) {
 		t.Fatalf("borgo.Version = %q, release manifest says %q; bump the constant in borgo.go with the release", Version, want)
 	}
 }

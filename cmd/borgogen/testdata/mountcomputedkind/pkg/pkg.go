@@ -3,8 +3,8 @@ package pkg
 import (
 	"context"
 
-	"github.com/LuigiDavideMicca/borgo"
-	"github.com/LuigiDavideMicca/borgo/jobs"
+	"github.com/LuigiDavideMicca/borgo/v2"
+	"github.com/LuigiDavideMicca/borgo/v2/jobs"
 )
 
 func later() jobs.Kind {

@@ -40,7 +40,7 @@ describe("the go env package", () => {
     const dir = mkdtempSync(join(tmpdir(), "borgo-envgo-"));
     writeFileSync(
       join(dir, "go.mod"),
-      ["module envapp", "", "go 1.27.5", "", "require github.com/LuigiDavideMicca/borgo v0.0.0", "", `replace github.com/LuigiDavideMicca/borgo => ${repo}`, ""].join("\n"),
+      ["module envapp", "", "go 1.27.5", "", "require github.com/LuigiDavideMicca/borgo/v2 v2.0.0", "", `replace github.com/LuigiDavideMicca/borgo/v2 => ${repo}`, ""].join("\n"),
     );
     mkdirSync(join(dir, "env"));
     writeFileSync(join(dir, "env", "env.gen.go"), source);
@@ -246,6 +246,7 @@ test("runBorgogen writes the types of no routes for an app without api/, and dro
   const stale = NO_API_TYPES.replace("  interface ApiRoutes {\n", '  interface ApiRoutes {\n    "GET /api/hello": { response: Greeting };\n');
   writeFileSync(join(dir, ".borgo", "api-types.d.ts"), stale);
   writeFileSync(join(dir, ".borgo", "go.ts"), "// generated\n");
+  writeFileSync(join(dir, ".borgo", "rules.ts"), "// generated\n");
   writeFileSync(join(dir, ".borgo", "middleware.json"), '{"covers":"all"}\n');
   writeFileSync(join(dir, ".borgo", "api-routes.json"), '{"version":1,"routes":[]}\n');
   const cwd = process.cwd();
@@ -257,6 +258,7 @@ test("runBorgogen writes the types of no routes for an app without api/, and dro
   }
   expect(readFileSync(join(dir, ".borgo", "api-types.d.ts"), "utf8")).toBe(NO_API_TYPES);
   expect(existsSync(join(dir, ".borgo", "go.ts"))).toBe(false);
+  expect(existsSync(join(dir, ".borgo", "rules.ts"))).toBe(false);
   expect(existsSync(join(dir, ".borgo", "middleware.json"))).toBe(false);
   expect(existsSync(join(dir, ".borgo", "api-routes.json"))).toBe(false);
 });
@@ -267,10 +269,10 @@ test.skipIf(Bun.which("go") === null)("the types of no routes are borgogen's, by
   const { NO_API_TYPES } = await import("../src/util");
   const dir = mkdtempSync(join(tmpdir(), "borgo-noroutes-"));
   mkdirSync(join(dir, "api"));
-  writeFileSync(join(dir, "api", "api.go"), "package api\n\nimport _ \"github.com/LuigiDavideMicca/borgo\"\n");
-  writeFileSync(join(dir, "go.mod"), `module noroutes\n\ngo 1.27.5\n\nrequire github.com/LuigiDavideMicca/borgo v0.0.0\n\nrequire golang.org/x/image ${readFileSync(join(repo, "go.mod"), "utf8").match(/golang\.org\/x\/image (v\S+)/)![1]} // indirect\n\nreplace github.com/LuigiDavideMicca/borgo => ${repo}\n`);
+  writeFileSync(join(dir, "api", "api.go"), "package api\n\nimport _ \"github.com/LuigiDavideMicca/borgo/v2\"\n");
+  writeFileSync(join(dir, "go.mod"), `module noroutes\n\ngo 1.27.5\n\nrequire github.com/LuigiDavideMicca/borgo/v2 v2.0.0\n\nrequire golang.org/x/image ${readFileSync(join(repo, "go.mod"), "utf8").match(/golang\.org\/x\/image (v\S+)/)![1]} // indirect\n\nreplace github.com/LuigiDavideMicca/borgo/v2 => ${repo}\n`);
   writeFileSync(join(dir, "go.sum"), readFileSync(join(repo, "go.sum")));
-  const proc = Bun.spawnSync({ cmd: ["go", "run", "github.com/LuigiDavideMicca/borgo/cmd/borgogen"], cwd: dir, stdout: "pipe", stderr: "pipe" });
+  const proc = Bun.spawnSync({ cmd: ["go", "run", "github.com/LuigiDavideMicca/borgo/v2/cmd/borgogen"], cwd: dir, stdout: "pipe", stderr: "pipe" });
   if (proc.exitCode !== 0) throw new Error(`borgogen failed:\n${proc.stderr.toString()}`);
   expect(readFileSync(join(dir, ".borgo", "api-types.d.ts"), "utf8").replaceAll("\r\n", "\n")).toBe(NO_API_TYPES);
 });

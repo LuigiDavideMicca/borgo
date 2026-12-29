@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/LuigiDavideMicca/borgo/passkey/passkeytest"
+	"github.com/LuigiDavideMicca/borgo/v2/passkey/passkeytest"
 )
 
 func unhex(t testing.TB, s string) []byte {

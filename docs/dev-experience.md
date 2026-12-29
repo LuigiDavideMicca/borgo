@@ -242,7 +242,7 @@ Nineteen checks, in three groups. A check that has nothing to say about your app
 | api binary | project | `.borgo/api.exe` not opening for writing — a running API, an antivirus, a sync client, a lost permission. A note, not a failure: `dev` kills its own API before the rename and retries |
 | api types | project | `.borgo/api-types.d.ts` missing, or stale against your `api/*.go`; in an app with no `api/`, a file that still declares routes |
 | node_modules | project | missing or not installed |
-| app deps | project | `borgo-framework`, `react` and `react-dom` present and consistent, `react` no older than the peer range borgo-framework declares, and `go.mod` carrying the `borgogen` tool directive |
+| app deps | project | `borgo-framework`, `react` and `react-dom` present and consistent, `react` no older than the peer range borgo-framework declares, `go.mod` requiring the Go module of the same major (2.0), and carrying the `borgogen` tool directive |
 | images | project | a note: `images/` holds an image the build makes sizes of and `sharp` is not installed, so Bun makes them, without AVIF |
 | social cards | project | a page or a `_layout.tsx` exports `card` and `satori` or `@resvg/resvg-wasm` is not installed: the boot refuses |
 | write access | project | `.borgo`, `public/assets` or `dist` not writable — a read-only checkout, a synced folder, an antivirus |
@@ -374,10 +374,11 @@ The order that works: install the new `borgo-framework` (`bun add borgo-framewor
 
 What it rewrites for 2.0:
 
+- The Go module moves to [the path of its major](upgrading.md#the-go-path-ends-in-v2), `github.com/LuigiDavideMicca/borgo/v2`: the lines of `go.mod` and the imports of every Go file of the app, tests and generated files too. The imports need `go` on `PATH`; without it each file is named.
 - `borgo.WriteJSON` becomes `borgo.JSON` in every Go file of the app's module. The files are read as Go, not as text: only a call on the name the file imports borgo under is renamed - a method of yours called `WriteJSON`, a comment and a string are left alone - and nothing else in the file moves, line endings included. It needs `go` on `PATH`; without it the step is left for a person.
 - `--tailwind` and `--front-only` go out of the scripts of `package.json`, and `BORGO_CSRF=1` out of the scripts and the `.env` files.
 - `@import "tailwindcss";` moves to the top of the imports of `style.css` when it stood lower; when every script that runs `borgo dev`, `build`, `start` or `export` passed `--tailwind` and a `style.scss` stands beside it, that file, which 1.x never compiled, is set aside as `style.scss.borgo-1x` - renamed, never deleted, and never over a name that is taken. Delete it when you have looked at it. When some scripts passed the flag and some did not, 1.x compiled one stylesheet for some commands and the other for the rest: nothing is touched, and the plan names the scripts.
-- `react` and `react-dom` move to `^19.3.1`, `borgo-framework` in `package.json` and the Go module in `go.mod` to the target.
+- `react` and `react-dom` move to `^19.3.1`, `borgo-framework` in `package.json` and the Go module in `go.mod`, with borgo's modules beside it, to the target.
 - The block of `AGENTS.md` between borgo's two markers is replaced by this version's. An app with no `AGENTS.md` gets none.
 
 What it asks about the routes, and never rewrites: a folder of `pages/` in parentheses, which is a route group since 2.0 - with every place of the app's code that still names the address the folder had, and every pair of files a group makes one address; a folder named `(@name)`, which is a slot of the layout beside it - and stops the build when no layout is; and a file of `pages/` that exports `guard`, which borgo now calls before the route's loaders. Each is a question only the app can answer - group or segment, slot or segment, a guard or a name of your own - so each stays pending until you say it is settled: `bunx borgo upgrade --confirm 2.0/route-groups`, `2.0/slots`, `2.0/guard-export`.

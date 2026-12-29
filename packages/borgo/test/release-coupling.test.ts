@@ -85,8 +85,12 @@ describe("the tailwind path and the version that ships it", () => {
     ) as Record<string, string>;
     // one version for the module, the framework and the scaffolder
     expect(Object.keys(manifest)).toEqual(["."]);
-    expect(manifest["."]).toBe(readPkg("packages/borgo/package.json").version);
-    expect(manifest["."]).toBe(readPkg("packages/create-borgo/package.json").version);
+    const version = readPkg("packages/borgo/package.json").version;
+    expect(readPkg("packages/create-borgo/package.json").version).toBe(version);
+    // a new major is in the tree before its release: Go takes no path ending
+    // in /v2 at a version that is not v2, so the two change in one commit
+    const nextMajor = `${Number(manifest["."]!.split(".")[0]) + 1}.0.0`;
+    expect([manifest["."], nextMajor]).toContain(version);
   });
 
   // one release-please package, so one version, one tag and one github
@@ -127,7 +131,7 @@ describe("the tailwind path and the version that ships it", () => {
         .split(String.fromCharCode(10))
         .map((line) => line.trim())
         .filter((line) => line.includes("x-release-please-version"));
-      expect(required).toEqual(["github.com/LuigiDavideMicca/borgo v" + version + " // x-release-please-version"]);
+      expect(required).toEqual(["github.com/LuigiDavideMicca/borgo/v2 v" + version + " // x-release-please-version"]);
     }
     // the example requires borgo and imagecodec at the version imagecodec
     // requires: left behind, go build asks for a tidy and ci fails
@@ -136,8 +140,8 @@ describe("the tailwind path and the version that ships it", () => {
       .map((line) => line.trim())
       .filter((line) => line.includes("x-release-please-version"));
     expect(example).toEqual([
-      "github.com/LuigiDavideMicca/borgo v" + version + " // x-release-please-version",
-      "github.com/LuigiDavideMicca/borgo/imagecodec v" + version + " // x-release-please-version",
+      "github.com/LuigiDavideMicca/borgo/imagecodec/v2 v" + version + " // x-release-please-version",
+      "github.com/LuigiDavideMicca/borgo/v2 v" + version + " // x-release-please-version",
     ]);
   });
 

@@ -4,23 +4,23 @@ package api
 import (
 	borgoctx "context"
 	borgojson "encoding/json"
-	borgo "github.com/LuigiDavideMicca/borgo"
+	borgo "github.com/LuigiDavideMicca/borgo/v2"
 	time "time"
 )
 
 func init() {
-	borgo.ExpectMounted("github.com/LuigiDavideMicca/borgo")
+	borgo.ExpectMounted("github.com/LuigiDavideMicca/borgo/v2")
 	borgo.Export("Membership", func(borgoCtx borgoctx.Context, borgoArgs []borgojson.RawMessage) (any, error) {
 		if len(borgoArgs) != 2 {
 			return nil, borgo.ExportArity("Membership", 2, len(borgoArgs))
 		}
 		var borgoA0 int64
-		if borgoErr := borgojson.Unmarshal(borgoArgs[0], &borgoA0); borgoErr != nil {
-			return nil, borgo.ExportArgument("Membership", 0, borgoErr)
+		if borgoErr := borgo.ExportDecode("Membership", 0, borgoArgs[0], &borgoA0); borgoErr != nil {
+			return nil, borgoErr
 		}
 		var borgoA1 string
-		if borgoErr := borgojson.Unmarshal(borgoArgs[1], &borgoA1); borgoErr != nil {
-			return nil, borgo.ExportArgument("Membership", 1, borgoErr)
+		if borgoErr := borgo.ExportDecode("Membership", 1, borgoArgs[1], &borgoA1); borgoErr != nil {
+			return nil, borgoErr
 		}
 		return Membership(borgoCtx, borgoA0, borgoA1)
 	})
@@ -29,8 +29,8 @@ func init() {
 			return nil, borgo.ExportArity("Forget", 1, len(borgoArgs))
 		}
 		var borgoA0 int64
-		if borgoErr := borgojson.Unmarshal(borgoArgs[0], &borgoA0); borgoErr != nil {
-			return nil, borgo.ExportArgument("Forget", 0, borgoErr)
+		if borgoErr := borgo.ExportDecode("Forget", 0, borgoArgs[0], &borgoA0); borgoErr != nil {
+			return nil, borgoErr
 		}
 		return nil, Forget(borgoCtx, borgoA0)
 	})
@@ -39,8 +39,8 @@ func init() {
 			return nil, borgo.ExportArity("Seen", 1, len(borgoArgs))
 		}
 		var borgoA0 time.Time
-		if borgoErr := borgojson.Unmarshal(borgoArgs[0], &borgoA0); borgoErr != nil {
-			return nil, borgo.ExportArgument("Seen", 0, borgoErr)
+		if borgoErr := borgo.ExportDecode("Seen", 0, borgoArgs[0], &borgoA0); borgoErr != nil {
+			return nil, borgoErr
 		}
 		return Seen(borgoCtx, borgoA0)
 	})

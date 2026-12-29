@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/LuigiDavideMicca/borgo/jobs"
+	"github.com/LuigiDavideMicca/borgo/v2/jobs"
 )
 
 // the nonce the fake render service writes, and the inline script it nonces

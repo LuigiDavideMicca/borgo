@@ -6,7 +6,7 @@ import type { Finding, Step } from "../../upgrade";
 
 const SESSION_NAMES = ["SetSession", "GetSession", "Authed", "Auth", "Signup", "CheckSession"];
 const BOOT_NAMES = ["ServeContext", "CheckEnv"];
-const SESSION_MODULES = /\/(oidc|saml|ldap)$/;
+const SESSION_MODULES = /\/(oidc|saml|ldap)(?:\/v\d+)?$/;
 
 const step: Step = {
   id: "2.0/session-secret",
@@ -25,7 +25,7 @@ const step: Step = {
       const use = file.uses.find((u) => SESSION_NAMES.includes(u.name));
       const module = file.imports.find((i) => SESSION_MODULES.test(i.path));
       if (use) where ??= { file: file.file, line: use.line, what: `${file.alias}.${use.name}` };
-      else if (module) where ??= { file: file.file, line: module.line, what: `package ${module.path.split("/").pop()}` };
+      else if (module) where ??= { file: file.file, line: module.line, what: `package ${SESSION_MODULES.exec(module.path)![1]}` };
     }
     // what the generated file says, when the app was built by 2.0 already
     const marked = /UsesSessions\("([^":]+):(\d+): ([^"]+)"\)/.exec(app.read("api/borgo.gen.go") ?? "");

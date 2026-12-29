@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/LuigiDavideMicca/borgo"
-	"github.com/LuigiDavideMicca/borgo/limitpg"
+	"github.com/LuigiDavideMicca/borgo/v2"
+	"github.com/LuigiDavideMicca/borgo/v2/limitpg"
 )
 
 // limitpg is Postgres alone: an empty schema of its own, with the table

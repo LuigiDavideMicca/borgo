@@ -47,7 +47,9 @@ func TestTenantStoresAreDecided(t *testing.T) {
 			if len(pkg.Errors) > 0 {
 				t.Fatalf("%s: %v", pkg.PkgPath, pkg.Errors)
 			}
-			dir := strings.TrimPrefix(strings.TrimPrefix(pkg.PkgPath, modulePath), "/")
+			// the folder: the path without the repository and the major, which
+			// a module of its own has at the end of its name
+			dir := strings.TrimPrefix(strings.Replace(strings.TrimPrefix(pkg.PkgPath, borgoRepo), borgoMajor, "", 1), "/")
 			// commands and what tests are written with serve nobody
 			if pkg.Name == "main" || dir == "borgotest" || strings.HasPrefix(dir, "examples/") || strings.HasPrefix(dir, "e2e/") || strings.Contains(dir, "testdata") {
 				continue
@@ -65,8 +67,6 @@ func TestTenantStoresAreDecided(t *testing.T) {
 	}
 	decidedStores(t, found, filepath.Join("testdata", "tenant-stores.txt"))
 }
-
-const modulePath = "github.com/LuigiDavideMicca/borgo"
 
 func decidedStores(t *testing.T, found map[string]string, list string) {
 	raw, err := os.ReadFile(list)

@@ -10,7 +10,7 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/LuigiDavideMicca/borgo/internal/tenant"
+	"github.com/LuigiDavideMicca/borgo/v2/internal/tenant"
 )
 
 // Setting is the name a policy reads: current_setting('borgo.tenant', true),

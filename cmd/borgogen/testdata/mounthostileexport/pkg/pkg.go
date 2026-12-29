@@ -3,7 +3,7 @@ package pkg
 import (
 	"context"
 
-	"github.com/LuigiDavideMicca/borgo"
+	"github.com/LuigiDavideMicca/borgo/v2"
 )
 
 func total(ctx context.Context) (int, error) { return 0, nil }

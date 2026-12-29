@@ -16,24 +16,24 @@ import (
 	"testing"
 	"time"
 
-	addrapi "github.com/LuigiDavideMicca/borgo/cmd/borgogen/testdata/addressable/api"
-	bytesapi "github.com/LuigiDavideMicca/borgo/cmd/borgogen/testdata/bytes/api"
-	closureapi "github.com/LuigiDavideMicca/borgo/cmd/borgogen/testdata/closurehandle/api"
-	deeph3 "github.com/LuigiDavideMicca/borgo/cmd/borgogen/testdata/deeppush/h3"
-	deeph4 "github.com/LuigiDavideMicca/borgo/cmd/borgogen/testdata/deeppush/h4"
-	embedapi "github.com/LuigiDavideMicca/borgo/cmd/borgogen/testdata/embed/api"
-	ifaceapi "github.com/LuigiDavideMicca/borgo/cmd/borgogen/testdata/ifacetext/api"
-	inboundapi "github.com/LuigiDavideMicca/borgo/cmd/borgogen/testdata/inbound/api"
-	nestedapi "github.com/LuigiDavideMicca/borgo/cmd/borgogen/testdata/nested/api"
-	overrideapi "github.com/LuigiDavideMicca/borgo/cmd/borgogen/testdata/overrideunion/api"
-	recursiveapi "github.com/LuigiDavideMicca/borgo/cmd/borgogen/testdata/recursive/api"
-	requestapi "github.com/LuigiDavideMicca/borgo/cmd/borgogen/testdata/request/api"
-	signupapi "github.com/LuigiDavideMicca/borgo/cmd/borgogen/testdata/signup/api"
-	streamedapi "github.com/LuigiDavideMicca/borgo/cmd/borgogen/testdata/streamed/api"
-	stringoptapi "github.com/LuigiDavideMicca/borgo/cmd/borgogen/testdata/stringopt/api"
-	textapi "github.com/LuigiDavideMicca/borgo/cmd/borgogen/testdata/textmarshal/api"
-	topicapi "github.com/LuigiDavideMicca/borgo/cmd/borgogen/testdata/topic/api"
-	wireapi "github.com/LuigiDavideMicca/borgo/cmd/borgogen/testdata/wire/api"
+	addrapi "github.com/LuigiDavideMicca/borgo/v2/cmd/borgogen/testdata/addressable/api"
+	bytesapi "github.com/LuigiDavideMicca/borgo/v2/cmd/borgogen/testdata/bytes/api"
+	closureapi "github.com/LuigiDavideMicca/borgo/v2/cmd/borgogen/testdata/closurehandle/api"
+	deeph3 "github.com/LuigiDavideMicca/borgo/v2/cmd/borgogen/testdata/deeppush/h3"
+	deeph4 "github.com/LuigiDavideMicca/borgo/v2/cmd/borgogen/testdata/deeppush/h4"
+	embedapi "github.com/LuigiDavideMicca/borgo/v2/cmd/borgogen/testdata/embed/api"
+	ifaceapi "github.com/LuigiDavideMicca/borgo/v2/cmd/borgogen/testdata/ifacetext/api"
+	inboundapi "github.com/LuigiDavideMicca/borgo/v2/cmd/borgogen/testdata/inbound/api"
+	nestedapi "github.com/LuigiDavideMicca/borgo/v2/cmd/borgogen/testdata/nested/api"
+	overrideapi "github.com/LuigiDavideMicca/borgo/v2/cmd/borgogen/testdata/overrideunion/api"
+	recursiveapi "github.com/LuigiDavideMicca/borgo/v2/cmd/borgogen/testdata/recursive/api"
+	requestapi "github.com/LuigiDavideMicca/borgo/v2/cmd/borgogen/testdata/request/api"
+	signupapi "github.com/LuigiDavideMicca/borgo/v2/cmd/borgogen/testdata/signup/api"
+	streamedapi "github.com/LuigiDavideMicca/borgo/v2/cmd/borgogen/testdata/streamed/api"
+	stringoptapi "github.com/LuigiDavideMicca/borgo/v2/cmd/borgogen/testdata/stringopt/api"
+	textapi "github.com/LuigiDavideMicca/borgo/v2/cmd/borgogen/testdata/textmarshal/api"
+	topicapi "github.com/LuigiDavideMicca/borgo/v2/cmd/borgogen/testdata/topic/api"
+	wireapi "github.com/LuigiDavideMicca/borgo/v2/cmd/borgogen/testdata/wire/api"
 )
 
 // wants asserts every want is present in the generated file, whole - each of
@@ -491,6 +491,7 @@ func TestExportsAreGenerated(t *testing.T) {
 		`borgo.Export("Membership", func(borgoCtx borgoctx.Context, borgoArgs []borgojson.RawMessage) (any, error) {`,
 		`return nil, borgo.ExportArity("Membership", 2, len(borgoArgs))`,
 		"var borgoA0 int64",
+		`borgo.ExportDecode("Membership", 0, borgoArgs[0], &borgoA0); borgoErr != nil {`,
 		"return Membership(borgoCtx, borgoA0, borgoA1)",
 		"return nil, Forget(borgoCtx, borgoA0)",
 		"var borgoA0 time.Time",
@@ -644,7 +645,7 @@ func TestMountingAvoidsAPackageLevelBorgo(t *testing.T) {
 	}
 	gen := read(t, filepath.Join(root, "api", "borgo.gen.go"))
 	for _, want := range []string{
-		`import borgoPkg "github.com/LuigiDavideMicca/borgo"`,
+		`import borgoPkg "github.com/LuigiDavideMicca/borgo/v2"`,
 		`borgoPkg.Handle("GET /api/ping", Ping)`,
 	} {
 		if !strings.Contains(gen, want) {

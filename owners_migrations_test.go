@@ -12,7 +12,7 @@ import (
 	"testing"
 	"testing/fstest"
 
-	"github.com/LuigiDavideMicca/borgo/migrate"
+	"github.com/LuigiDavideMicca/borgo/v2/migrate"
 )
 
 // The third review, T-5: the build hashed the directory of .sql files it
@@ -308,7 +308,7 @@ func shopBinary(t *testing.T, module string, files map[string]string) func(env .
 		}
 	}
 	// "go.mod+" is lines more for the app's go.mod: a module beside it
-	write("go.mod", "module "+module+"\n\ngo "+goVersion+"\n\nrequire (\n\t"+borgoImport+" v0.0.0\n"+strings.Join(requires, "\n")+"\n)\n\nreplace "+borgoImport+" => "+filepath.ToSlash(root)+"\n"+files["go.mod+"])
+	write("go.mod", "module "+module+"\n\ngo "+goVersion+"\n\nrequire (\n\t"+borgoImport+" v2.0.0\n"+strings.Join(requires, "\n")+"\n)\n\nreplace "+borgoImport+" => "+filepath.ToSlash(root)+"\n"+files["go.mod+"])
 	write("go.sum", string(sum))
 	for path, text := range files {
 		if path == "go.mod+" {
@@ -430,7 +430,7 @@ func TestABinaryWhosePackageVouchesForItsOwnMigrationsRunsNone(t *testing.T) {
 	}
 	run := shopBinary(t, "example.com/shop", map[string]string{
 		"go.mod+":    "\nrequire example.com/kit v0.0.0\n\nreplace example.com/kit => ./kit\n",
-		"kit/go.mod": "module example.com/kit\n\ngo GOVERSION\n\nrequire BORGO v0.0.0\n",
+		"kit/go.mod": "module example.com/kit\n\ngo GOVERSION\n\nrequire BORGO v2.0.0\n",
 		"kit/kit.go": `package kit
 
 import (

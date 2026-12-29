@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/LuigiDavideMicca/borgo/migrate"
+	"github.com/LuigiDavideMicca/borgo/v2/migrate"
 )
 
 // R5 of the third review: the gate reads the migration, not the code the

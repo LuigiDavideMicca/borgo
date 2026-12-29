@@ -1017,7 +1017,7 @@ describe("project checks", () => {
         "borgo-framework/package.json": '{"version":"0.10.1"}',
         "react/package.json": '{"version":"19.2.0"}',
         "react-dom/package.json": '{"version":"19.1.0"}',
-        "go.mod": "tool github.com/LuigiDavideMicca/borgo/cmd/borgogen",
+        "go.mod": "tool github.com/LuigiDavideMicca/borgo/v2/cmd/borgogen",
       }),
     );
     expect(r!.ok).toBe(false);
@@ -1034,7 +1034,24 @@ describe("project checks", () => {
       }),
     );
     expect(r!.ok).toBe(false);
-    expect(r!.fix).toContain("tool github.com/LuigiDavideMicca/borgo/cmd/borgogen");
+    expect(r!.fix).toContain("tool github.com/LuigiDavideMicca/borgo/v2/cmd/borgogen");
+  });
+
+  test("a go.mod on another major than borgo-framework fails, and names the command that moves it", () => {
+    const at = (framework: string, path: string) =>
+      checkDeps(
+        appFs({
+          "borgo-framework/package.json": `{"version":"${framework}"}`,
+          "react/package.json": '{"version":"19.3.1"}',
+          "react-dom/package.json": '{"version":"19.3.1"}',
+          "go.mod": `module app\n\ngo 1.27.5\n\ntool ${path}/cmd/borgogen\n\nrequire (\n\t${path} v1.7.0\n)\n`,
+        }),
+      )!;
+    const borgo = "github.com/LuigiDavideMicca/borgo";
+    expect(at("2.0.0", borgo)).toMatchObject({ ok: false, detail: expect.stringContaining(`goes with ${borgo}/v2`), fix: expect.stringContaining("borgo upgrade --write") });
+    expect(at("2.0.0", `${borgo}/v2`).ok).toBe(true);
+    expect(at("2.0.0-rc.1", `${borgo}/v2`).ok).toBe(true);
+    expect(at("1.7.0", borgo).ok).toBe(true);
   });
 
   test("sane deps pass", () => {
@@ -1043,7 +1060,7 @@ describe("project checks", () => {
         "borgo-framework/package.json": '{"version":"0.10.1"}',
         "react/package.json": '{"version":"19.3.1"}',
         "react-dom/package.json": '{"version":"19.3.1"}',
-        "go.mod": "module app\n\ngo 1.25.0\n\ntool github.com/LuigiDavideMicca/borgo/cmd/borgogen\n",
+        "go.mod": "module app\n\ngo 1.25.0\n\ntool github.com/LuigiDavideMicca/borgo/v2/cmd/borgogen\n",
       }),
     );
     expect(r!.ok).toBe(true);
@@ -1064,7 +1081,7 @@ describe("project checks", () => {
           "borgo-framework/package.json": '{"version":"1.3.0"}',
           "react/package.json": `{"version":"${version}"}`,
           "react-dom/package.json": `{"version":"${version}"}`,
-          "go.mod": "module app\n\ntool github.com/LuigiDavideMicca/borgo/cmd/borgogen\n",
+          "go.mod": "module app\n\ntool github.com/LuigiDavideMicca/borgo/v2/cmd/borgogen\n",
         }),
       )!;
     const below = `${major}.${minor - 1}.99`;

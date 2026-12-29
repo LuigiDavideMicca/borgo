@@ -5,7 +5,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/LuigiDavideMicca/borgo/mail"
+	"github.com/LuigiDavideMicca/borgo/v2/mail"
 )
 
 func TestTheRecorderKeepsWhatCouldBeSent(t *testing.T) {

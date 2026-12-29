@@ -14,9 +14,9 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/LuigiDavideMicca/borgo/cron"
-	"github.com/LuigiDavideMicca/borgo/jobs"
-	"github.com/LuigiDavideMicca/borgo/migrate"
+	"github.com/LuigiDavideMicca/borgo/v2/cron"
+	"github.com/LuigiDavideMicca/borgo/v2/jobs"
+	"github.com/LuigiDavideMicca/borgo/v2/migrate"
 )
 
 // Packages: Go modules that add to an app. Provisional in 2.0: the names
@@ -698,8 +698,8 @@ func exportArgs(args []json.RawMessage, into ...any) error {
 		return ExportArity("the export", len(into), len(args))
 	}
 	for i, target := range into {
-		if err := json.Unmarshal(args[i], target); err != nil {
-			return ExportArgument("the export", i, err)
+		if err := ExportDecode("the export", i, args[i], target); err != nil {
+			return err
 		}
 	}
 	return nil

@@ -2,10 +2,10 @@ module packagesapp
 
 go 1.27.5
 
-tool github.com/LuigiDavideMicca/borgo/cmd/borgogen
+tool github.com/LuigiDavideMicca/borgo/v2/cmd/borgogen
 
 require (
-	github.com/LuigiDavideMicca/borgo v0.0.0
+	github.com/LuigiDavideMicca/borgo/v2 v2.0.0
 	modernc.org/sqlite v1.64.0
 )
 
@@ -26,4 +26,4 @@ require (
 )
 
 // the spec copies the app to examples/tasks/borgo-*/, three levels under the repo
-replace github.com/LuigiDavideMicca/borgo => ../../..
+replace github.com/LuigiDavideMicca/borgo/v2 => ../../..

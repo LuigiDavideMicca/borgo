@@ -1,6 +1,6 @@
 # Codes from an authenticator app
 
-What this covers: the second step of a sign-in that a phone answers - the six digits an authenticator app shows, which change every thirty seconds - with enrolment, the check at sign-in, a code taken once, and recovery codes for a phone that is lost. It is package `github.com/LuigiDavideMicca/borgo/totp`, new in 2.0, [provisional](api-stability.md): the standard library alone, RFC 6238 over RFC 4226. For the first step see [auth and sessions](auth-and-sessions.md); for a key in place of a code, a passkey.
+What this covers: the second step of a sign-in that a phone answers - the six digits an authenticator app shows, which change every thirty seconds - with enrolment, the check at sign-in, a code taken once, and recovery codes for a phone that is lost. It is package `github.com/LuigiDavideMicca/borgo/v2/totp`, new in 2.0, [provisional](api-stability.md): the standard library alone, RFC 6238 over RFC 4226. For the first step see [auth and sessions](auth-and-sessions.md); for a key in place of a code, a passkey.
 
 The package keeps nothing. A person's secret, the step of the last code taken from them and the hashes of their recovery codes are columns of the app's own tables, and the routes are the app's too: what is here is the arithmetic, the checks around it, and the order to do things in.
 

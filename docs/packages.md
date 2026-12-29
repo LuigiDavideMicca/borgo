@@ -122,7 +122,7 @@ At boot the server is held to the package at the root (`rootPackage`), not to th
 
 A record says which borgo it was written for: `borgo: "^2.0.0"`. A package whose range this borgo is outside of stops `borgo build` ([BORGO_E9011](errors.md#borgo_e9011)) and fails `borgo doctor` ([BORGO_E6024](errors.md#borgo_e6024)), by name. Ranges are the comparators of semver that packages use: `^`, `~`, `>=`, `<`, `x`, spaces for "and", `||` for "or", and `*`. A range or a version that cannot be read is outside: the check fails closed.
 
-Packages begin with borgo 2.0. In borgo's own repository, before the commit that releases 2.0, the tree still carries the version of the last 1.x release; for a package's range that tree counts as `2.0.0`, so a package written for `^2.0.0` builds there and one written for `^1.7.0` does not.
+Packages begin with borgo 2.0: a package written for `^2.0.0` builds, and one written for `^1.7.0` does not.
 
 ## Pages
 

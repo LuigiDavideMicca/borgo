@@ -11,7 +11,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/LuigiDavideMicca/borgo/jobs"
+	"github.com/LuigiDavideMicca/borgo/v2/jobs"
 )
 
 // QueueOptions is how the letters of a Queue are sent. Every zero value is

@@ -36,12 +36,12 @@ func membershipAdapter(ctx context.Context, args []json.RawMessage) (any, error)
 		return nil, ExportArity("Membership", 2, len(args))
 	}
 	var userID int64
-	if err := json.Unmarshal(args[0], &userID); err != nil {
-		return nil, ExportArgument("Membership", 0, err)
+	if err := ExportDecode("Membership", 0, args[0], &userID); err != nil {
+		return nil, err
 	}
 	var slug string
-	if err := json.Unmarshal(args[1], &slug); err != nil {
-		return nil, ExportArgument("Membership", 1, err)
+	if err := ExportDecode("Membership", 1, args[1], &slug); err != nil {
+		return nil, err
 	}
 	switch slug {
 	case "missing":
@@ -52,6 +52,52 @@ func membershipAdapter(ctx context.Context, args []json.RawMessage) (any, error)
 		return make(chan int), nil
 	}
 	return &member{UserID: userID, Role: "admin"}, nil
+}
+
+// What an action hands an export is often what a visitor typed: the tags of
+// the parameter hold there too, and the refusal is a form's
+func TestAnExportHoldsItsArgumentsToTheirTags(t *testing.T) {
+	called := 0
+	place := Export2(func(_ context.Context, n int, f *taggedForm) (int, error) { called++; return n, nil })
+	for args, want := range map[string]int{
+		`[1,{"email":"<b>","age":13}]`:         422,
+		`[1,{"email":"a@b.c","age":13}]`:       200,
+		`[1,null]`:                             400,
+		`[1,{"email":"a@b.c\u0000","age":13}]`: 400,
+		`["x",{"email":"a@b.c","age":13}]`:     400,
+	} {
+		var raw []json.RawMessage
+		if err := json.Unmarshal([]byte(args), &raw); err != nil {
+			t.Fatal(err)
+		}
+		status, answer := callExport(context.Background(), "Place", place, raw)
+		if status != want {
+			t.Errorf("%s: %d %+v, want %d", args, status, answer, want)
+		}
+		if said, _ := json.Marshal(answer); want == 422 && string(said) != `{"error":"Place: invalid: email","fields":{"email":"Enter an email address."},"codes":{"email":["notEmail"]}}` {
+			t.Errorf("%s", said)
+		}
+	}
+	if called != 1 {
+		t.Errorf("called %d times", called)
+	}
+	// what has no tags is told a nil from a value by the function, and a NUL
+	// is no text for it either
+	var none *member
+	if err := ExportDecode("Place", 0, json.RawMessage(`null`), &none); err != nil {
+		t.Errorf("null for a struct without tags: %v", err)
+	}
+	var text string
+	if err := ExportDecode("Place", 0, json.RawMessage(`"a\u0000b"`), &text); err == nil || !strings.Contains(err.Error(), "NUL") {
+		t.Errorf("a NUL in a string: %v", err)
+	}
+	// and a tag nothing can enforce is refused at each call, whoever made the adapter
+	type bad struct {
+		Name string `check:"requird"`
+	}
+	if err := ExportDecode("Place", 0, json.RawMessage(`{}`), new(bad)); err == nil || !strings.Contains(err.Error(), "requird") {
+		t.Errorf("%v", err)
+	}
 }
 
 func TestExportRefusesWhatItCannotMount(t *testing.T) {

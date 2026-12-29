@@ -26,9 +26,9 @@ import (
 	_ "github.com/jackc/pgx/v5/stdlib"
 	_ "modernc.org/sqlite"
 
-	"github.com/LuigiDavideMicca/borgo/cron"
-	"github.com/LuigiDavideMicca/borgo/jobs"
-	"github.com/LuigiDavideMicca/borgo/migrate"
+	"github.com/LuigiDavideMicca/borgo/v2/cron"
+	"github.com/LuigiDavideMicca/borgo/v2/jobs"
+	"github.com/LuigiDavideMicca/borgo/v2/migrate"
 )
 
 // backend is one database the tests run on

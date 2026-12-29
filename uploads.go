@@ -21,8 +21,8 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/LuigiDavideMicca/borgo/internal/tenant"
-	"github.com/LuigiDavideMicca/borgo/storage"
+	"github.com/LuigiDavideMicca/borgo/v2/internal/tenant"
+	"github.com/LuigiDavideMicca/borgo/v2/storage"
 )
 
 // Uploads stores the files a form sent and serves them back. Decoding is

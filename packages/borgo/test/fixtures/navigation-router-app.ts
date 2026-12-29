@@ -35,8 +35,8 @@ export function Counter({ name, children }: { name: string; children?: ReactNode
   }, []);
   return <button data-counter={name} onClick={() => set(n + 1)}>{name} {n}{children}</button>;
 }
-export function Go({ to, again }: { to: string; again?: boolean }) {
-  return <button data-go={to} onClick={() => void (again ? revalidate() : navigate(to))}>go</button>;
+export function Go({ to, again, replace }: { to: string; again?: boolean; replace?: boolean }) {
+  return <button data-go={to} onClick={() => void (again ? revalidate() : navigate(to, { replace }))}>go</button>;
 }
 // (the api has no such route: what is sent may change something all the same)
 export function Sign() {
@@ -88,7 +88,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/LuigiDavideMicca/borgo"
+	"github.com/LuigiDavideMicca/borgo/v2"
 )
 
 //borgo:route POST /api/sign
@@ -106,7 +106,7 @@ func Sign(w http.ResponseWriter, r *http.Request) {
     "pages/in/a.tsx": live.replace("../", "../../") + page("in-a", '<Counter name="in-a" />') + data,
     "pages/in/b.tsx": live.replace("../", "../../") + page("in-b", '<Counter name="in-b" />') + data,
     "pages/in/hyd.tsx": page("in-hyd"),
-    "pages/in/list.tsx": loader + live.replace("../", "../../") + page("in-list", '<input id="filter" /><p id="say">{props.keys.join()}</p><ul>{props.keys.map((key: string) => <li key={key} data-row={key}><Counter name={key} /><input /></li>)}</ul>', 'export const loader = ({ request }: LoaderContext) => ({ keys: [...(new URL(request.url).searchParams.get("keys") ?? "abc")] });\n') + data,
+    "pages/in/list.tsx": loader + live.replace("../", "../../").replace("Counter }", "Counter, Go }") + page("in-list", '<input id="filter" /><Go to="/in/list?keys=c" replace /><p id="say">{props.keys.join()}</p><ul>{props.keys.map((key: string) => <li key={key} data-row={key}><Counter name={key} /><input /></li>)}</ul>', 'export const loader = ({ request }: LoaderContext) => ({ keys: [...(new URL(request.url).searchParams.get("keys") ?? "abc")] });\n') + data,
     "pages/index.tsx": live.replace("Counter }", "Counter, Go, Sign }") + page("home", '<Sign /><Counter name="home"><b>child</b></Counter><Go to="/two" /><Go to="" again /><input name="typed" />', 'export const head = () => ({ title: "Home", meta: [{ name: "description", content: "of home" }] });\n') + data,
     "pages/two.tsx": live + loader + page("two", '<Counter name="two" /><p id="q">{props.q}</p>', 'export const loader = ({ request }: LoaderContext) => ({ q: new URL(request.url).searchParams.get("q") ?? "-" });\nexport const head = () => ({ title: "Two", links: [{ rel: "canonical", href: "/two" }] });\n') + data,
     "pages/plain.tsx": page("plain") + data,

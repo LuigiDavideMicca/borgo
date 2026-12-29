@@ -2301,7 +2301,7 @@ export function clearApiTypes(root = process.cwd()): void {
     mkdirSync(join(root, ".borgo"), { recursive: true });
     writeFileSync(types, NO_API_TYPES);
   }
-  for (const stale of ["go.ts", "middleware.json", "api-routes.json"]) rmSync(join(root, ".borgo", stale), { force: true });
+  for (const stale of ["go.ts", "rules.ts", "middleware.json", "api-routes.json"]) rmSync(join(root, ".borgo", stale), { force: true });
 }
 
 // regenerates .borgo/api-types.d.ts via go.mod's `tool` directive; build and
@@ -2373,7 +2373,7 @@ export async function runBorgogen({ fresh = false, signal }: { fresh?: boolean; 
     // own handler (observed)
     const toolMissing = /no required module provides package|unknown tool|is not a tool/i.test(stderr);
     console.error(
-      `  ${c.red(g.err)} borgogen failed - api types are stale${toolMissing ? ` ${c.dim("(is `tool github.com/LuigiDavideMicca/borgo/cmd/borgogen` in go.mod?)")}` : ""}`,
+      `  ${c.red(g.err)} borgogen failed - api types are stale${toolMissing ? ` ${c.dim("(is `tool github.com/LuigiDavideMicca/borgo/v2/cmd/borgogen` in go.mod?)")}` : ""}`,
     );
     return false;
   }

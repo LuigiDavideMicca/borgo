@@ -20,7 +20,7 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/LuigiDavideMicca/borgo/internal/tenant"
+	"github.com/LuigiDavideMicca/borgo/v2/internal/tenant"
 )
 
 // Front mode: the go binary answers the public port itself. /api and /healthz
@@ -484,8 +484,10 @@ type front struct {
 	assets   *assetIndex
 	isr      *isr
 	policies *policySource
-	proxy    *httputil.ReverseProxy
-	health   http.Handler
+	// whether the render service's build can talk to this one (bridge.go)
+	bridge *bridgeCheck
+	proxy  *httputil.ReverseProxy
+	health http.Handler
 	// /readyz: the status a load balancer reads, in ready.go
 	ready   http.Handler
 	metrics http.Handler
@@ -815,6 +817,7 @@ func (f *front) serveGuarded(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	apart := f.bridge != nil && f.bridge.apart()
 	// one reading of the route table and one match of the path for the
 	// request, where there were three of each: taken by routeOwns when it
 	// has to ask, and otherwise once the path is known not to be a file
@@ -864,6 +867,10 @@ func (f *front) serveGuarded(w http.ResponseWriter, r *http.Request) {
 	if viewNote(r) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	if apart {
+		bridgeApart(w)
 		return
 	}
 	// the answer to a navigation, for whoever may ask for one (navigation.go):
@@ -1060,6 +1067,7 @@ func newFrontHandler(api http.Handler, opts frontOptions, renderer *url.URL, key
 	// the policy table also names pages for the counters, cache or no cache
 	policies := &policySource{fetch: rc.policies, fetchSite: rc.lastSite}
 	frontPolicies.Store(policies)
+	rc.bridge = newBridgeCheck(policies)
 	// and it is told the boot stamp of every shared render too, not only of
 	// what the proxy carried: a render service restarted under a live front
 	// answers cached traffic without the proxy ever seeing a response
@@ -1275,7 +1283,7 @@ func newFrontHandler(api http.Handler, opts frontOptions, renderer *url.URL, key
 		},
 	}
 	rc.gate = gate
-	f = &front{maxURL: opts.maxURL, gate: gate, sending: sendingCap(gate), renders: renderShare(gate), api: api, ws: opts.ws, devCh: opts.devCh, assets: opts.assets, isr: opts.isr, policies: policies, proxy: proxy, health: health, ready: readyz(probe.reachability), metrics: metricsEndpoint, dev: opts.dev, csrf: opts.csrf, trusted: opts.trusted, app: opts.app, cdn: opts.cdn, assetOrigin: opts.assetOrigin, ownCSP: opts.ownCSP, site: opts.site, images: opts.images}
+	f = &front{maxURL: opts.maxURL, gate: gate, sending: sendingCap(gate), renders: renderShare(gate), api: api, ws: opts.ws, devCh: opts.devCh, assets: opts.assets, isr: opts.isr, policies: policies, bridge: rc.bridge, proxy: proxy, health: health, ready: readyz(probe.reachability), metrics: metricsEndpoint, dev: opts.dev, csrf: opts.csrf, trusted: opts.trusted, app: opts.app, cdn: opts.cdn, assetOrigin: opts.assetOrigin, ownCSP: opts.ownCSP, site: opts.site, images: opts.images}
 	if opts.vitals != nil {
 		// a report is filed under the pattern of the page its path is, the
 		// label the counters of requests use, so the two series join on it:

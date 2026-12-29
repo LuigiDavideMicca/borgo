@@ -26,6 +26,14 @@ The app has both `style.scss` and a `style.css` that imports Tailwind. In 1.x `-
 
 A command was given `--tailwind`. It is accepted so that the scripts of 1.x run, and does nothing: a `style.css` whose first import is `@import "tailwindcss";` is compiled by Tailwind on every command. A notice, not a failure. Remove the flag from the scripts; `bunx borgo upgrade --write` does. [Upgrading](upgrading.md#tightened-defaults-and-conventions).
 
+## BORGO_E1006
+
+A Go file of the app, or a package it uses, imports another major of borgo: `github.com/LuigiDavideMicca/borgo`, the path of 1.x, where 2.0 is `github.com/LuigiDavideMicca/borgo/v2`. Raised by the code generation of `borgo build` and `borgo dev`. To Go the two are two modules: it builds both into one binary and says nothing, and what a package registers with the other one - routes, jobs, migrations - is served by nobody. A file of the app is named by file and line, and `bunx borgo upgrade --write` moves it. A package is named with its version: install one made for borgo 2, or remove it; one of your own, in a module beside the app, is moved by the same command in its folder. [Upgrading](upgrading.md#the-go-path-ends-in-v2).
+
+## BORGO_E1007
+
+The binary was built with two majors of borgo, and the boot refuses. The same as [BORGO_E1006](#borgo_e1006), found in what Go wrote into the binary, for a build that did not go through borgogen. `go mod why -m github.com/LuigiDavideMicca/borgo` names what brings the other one in. [Upgrading](upgrading.md#the-go-path-ends-in-v2).
+
 ## BORGO_E2001
 
 The app uses sessions and `SESSION_SECRET` is not set, so the production boot refuses rather than answer the first sign-in with a `500`. Set it to 32 random bytes or more in the environment of the deployment: `openssl rand -base64 48`. [Auth and sessions](auth-and-sessions.md).
@@ -165,6 +173,10 @@ A socket of the link could not be bound. Either a process already answers on it 
 ## BORGO_E3125
 
 The front dialled the render service's socket and the process that answered runs as another user. On Linux the kernel says who listens (`SO_PEERCRED`), whatever the file's mode and whoever renamed what; on macOS and the BSDs the owner of the socket file is read instead. The connection is closed before anything is written on it - the first thing the front would have said is the key - the page is answered `503`, and the line is logged once a minute. Somebody replaced `render.sock`: look at who can write to the directory of `BORGO_LINK_DIR` and at what else mounts it. Both halves run as one user; a render service started as another is this error too.
+
+## BORGO_E3126
+
+The render service that answers this front was built from an `api/` with other routes, shapes or rules than the ones in this binary, so a page's loader may read a field the api no longer sends. The line has both [bridges](typed-bridge.md#two-builds-that-meet), this binary's first. For a minute the pages are served as before, which is the time a deploy takes to replace one half and then the other; past it they are answered `503`, `/readyz` answers `503` with `"failed":["bridge"]`, and this process goes on serving `/api` and the files - to whoever still reaches it: a balancer that follows `/readyz` takes the instance out whole, api included. It clears by itself within a second of the two being of one build again. If it does not, one half was never replaced: deploy both from one `borgo build`. A `dist/api` copied by hand beside another build's `.borgo` and `public/assets` is the usual way there.
 
 ## BORGO_E3130
 
@@ -517,6 +529,14 @@ An app with [tenants](tenancy.md) has one function that says whose a host is, wi
 ## BORGO_E7014
 
 An app with [tenants](tenancy.md) uses `borgo/jobs` in `api/` or in a package it imports, or calls `borgo.InTenant` there, in `main.go` or in a command under `cmd/` that imports `api/`, and no function of `api/` carries `//borgo:tenant-by-id`. Work with no request names its tenant by id, and without the function a tenant that was removed would be worked for as if it were still there. Write it beside the one under `//borgo:tenant`, answering the same type: `func(ctx context.Context, id string) (borgo.Tenant[Public, Private], error)`, with `borgo.ErrNoTenant` for an id nobody has any more. At run time the same is an error of `InTenant`, and a job waits to be tried again. [Work with no request](tenancy.md#work-with-no-request).
+
+## BORGO_E7015
+
+A `check:"..."` tag asks for something the vocabulary does not have: a rule of another name, a value that is not one (`max=ten`), a rule that means nothing on the field's type (`max` on a bool, `email` on a number), or a tag on a type nothing is checked in - a map, an array, a `time.Time`, a field that is not in the JSON, or one that `encoding/json` reads differently from one version to the next (the option `embed`, an odd character in the name). A form is read here, and what a `//borgo:export` function takes. The message names the type, the field and the tag. The run stops, because a rule that is skipped in silence is one somebody believes in; in a binary that was built without `borgogen`, the first request to the route is answered `500` and the log has the same sentence. [The rules, and what they apply to](typed-bridge.md#rules-written-once-check-tags).
+
+## BORGO_E7016
+
+A struct with `check` tags is read by `borgo.Bind`, `borgo.BindMax`, `borgo.BindMultipart` or `borgo.BindMultipartMax`, none of which looks at the tags: everything the form promises would be a decoration. Bind it with `borgo.BindValid`, or take the tags away. The message has the file and the line, also where the call is in a helper. A multipart form has no tags in 2.0: its handler checks what it was sent. The same call where `borgogen` does not see the type - through a generic helper, in another module's code - is answered `500` by the binary, with this in the log. [The rules, and what they apply to](typed-bridge.md#rules-written-once-check-tags).
 
 ## BORGO_E8001
 

@@ -42,6 +42,7 @@ import {
   type AssetInfo,
 } from "./compress";
 import { registerCsrf, registerImageRemote, registerImageRuntime, registerIslands, reportServerError } from "./internal";
+import { builtBridge } from "./bridge";
 import { appEnvMetas, clientEnvDriftWarning, envRefusal } from "./env-app";
 import type { I18n, I18nPayload } from "./i18n";
 import type { CompiledHosts, CompiledRedirect, TrailingSlash } from "./redirects";
@@ -483,6 +484,9 @@ export async function serve({
       console.log(`  ${c.sage(g.ok)} built in ${c.bold(fmtMs(performance.now() - buildStarted))}`);
     }
   }
+
+  // stated in the route table, and on the calls of the loaders (api.ts)
+  const bridge = (globalThis.__BORGO_BRIDGE__ = builtBridge());
 
   // a client variable the bundle froze at one value and this process renders
   // at another hydrates as React's #418 and nothing else: named here, once.
@@ -1650,6 +1654,7 @@ export async function serve({
       if (render && url.pathname === ROUTES_PATH) {
         return Response.json({
           boot: bootStamp,
+          ...(bridge ? { bridge } : {}),
           routes: policyTable,
           redirects: redirects ?? [],
           ...(languageRules ? { i18n: languageRules } : {}),

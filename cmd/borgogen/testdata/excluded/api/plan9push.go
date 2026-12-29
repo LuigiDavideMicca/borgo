@@ -2,7 +2,7 @@
 
 package api
 
-import "github.com/LuigiDavideMicca/borgo"
+import "github.com/LuigiDavideMicca/borgo/v2"
 
 func notifyPlan9(id string) {
 	//borgo:topic plan9:{id}

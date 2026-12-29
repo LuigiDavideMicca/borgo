@@ -3,7 +3,7 @@ package api
 import (
 	"fmt"
 
-	"github.com/LuigiDavideMicca/borgo"
+	"github.com/LuigiDavideMicca/borgo/v2"
 )
 
 type Msg struct {

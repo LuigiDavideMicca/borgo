@@ -15,7 +15,7 @@ import (
 	"time"
 	"weak"
 
-	"github.com/LuigiDavideMicca/borgo/internal/tenant"
+	"github.com/LuigiDavideMicca/borgo/v2/internal/tenant"
 )
 
 // per frame: one blackholed client cannot pin its goroutine and hub slot

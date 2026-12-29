@@ -27,8 +27,9 @@ var removedIn2 = map[string]string{
 // and stops the run on a use of a name 2.0 removed. Only a selector on the
 // file's own import of borgo counts: a method of the app's with the same name
 // is the app's. Tests are read too: they stop compiling as the rest does.
+// An import of another borgo is refused on the same walk, and first.
 func refuseRemoved(root string) {
-	var found []string
+	var found, elsewhere []string
 	fset := token.NewFileSet()
 	filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -51,8 +52,12 @@ func refuseRemoved(root string) {
 			return nil
 		}
 		src, err := os.ReadFile(path)
+		if err != nil {
+			return nil
+		}
+		elsewhere = append(elsewhere, importsAnotherBorgo(fset, root, path, src)...)
 		// the word is nowhere in most files: those are not parsed
-		if err != nil || !mentionsRemoved(src) {
+		if !mentionsRemoved(src) {
 			return nil
 		}
 		// a file that does not parse still gives the tree of what did: read
@@ -96,6 +101,9 @@ func refuseRemoved(root string) {
 		})
 		return nil
 	})
+	if len(elsewhere) > 0 {
+		fail("%s\n\n[BORGO_E1006] see docs/upgrading.md, 2.0 - `borgo upgrade --write` makes this edit", strings.Join(elsewhere, "\n"))
+	}
 	if len(found) > 0 {
 		// the code is docs/errors.md's: a script matches it, not these words
 		fail("%s\n\n[BORGO_E1001] see docs/upgrading.md, 2.0 - `borgo upgrade --write` makes this edit", strings.Join(found, "\n"))

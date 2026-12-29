@@ -75,7 +75,7 @@ func decodeGIF(r io.Reader) (image.Image, error) {
 
 // RegisterImageEncoder makes format one /_image can write, beside the JPEG
 // and PNG it writes itself: "avif" or "webp". Package
-// github.com/LuigiDavideMicca/borgo/imagecodec registers both, from an import
+// github.com/LuigiDavideMicca/borgo/imagecodec/v2 registers both, from an import
 // in main.go; an app may register an encoder of its own instead. Called
 // before Serve, like Handle: images.ts listing a format no encoder writes
 // refuses the boot.

@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	pt "github.com/LuigiDavideMicca/borgo/passkey/passkeytest"
+	pt "github.com/LuigiDavideMicca/borgo/v2/passkey/passkeytest"
 )
 
 const origin = "https://app.example.com"

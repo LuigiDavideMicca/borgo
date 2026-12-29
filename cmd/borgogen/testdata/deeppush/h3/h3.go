@@ -1,8 +1,8 @@
 package h3
 
 import (
-	"github.com/LuigiDavideMicca/borgo"
-	"github.com/LuigiDavideMicca/borgo/cmd/borgogen/testdata/deeppush/h4"
+	"github.com/LuigiDavideMicca/borgo/v2"
+	"github.com/LuigiDavideMicca/borgo/v2/cmd/borgogen/testdata/deeppush/h4"
 )
 
 type PThree struct {

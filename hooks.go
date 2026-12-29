@@ -12,7 +12,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/LuigiDavideMicca/borgo/internal/tenant"
+	"github.com/LuigiDavideMicca/borgo/v2/internal/tenant"
 )
 
 // ---------------------------------------------------------------------------
@@ -60,7 +60,7 @@ func Limit(most int, per time.Duration, key func(*http.Request) string) func(htt
 // and the count are one step: two callers cannot both take the last one.
 //
 // NewMemoryLimitStore is this process's memory; package
-// github.com/LuigiDavideMicca/borgo/limitpg is a table in Postgres, which
+// github.com/LuigiDavideMicca/borgo/v2/limitpg is a table in Postgres, which
 // every instance on that database shares. Any other store - SQLite, Redis -
 // is a type with this one method.
 type LimitStore interface {

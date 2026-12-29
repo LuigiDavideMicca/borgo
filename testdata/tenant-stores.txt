@@ -16,7 +16,6 @@ isr.landed              tenant  by cache key
 isr.refused             tenant  by cache key
 isr.noted               tenant  by cache key: what was logged once of a page
 tenantMemo.policies     tenant  hangs from one tenant's answer: its pages' policies with its tags
-sitePolicies            shared  the policies of sites.ts, which an app with tenants has not
 mirror.counts           shared  a mirror's own counts, by outcome
 mirror.flights          shared  a mirror keeps no page of an app with tenants, and its key is the address with the host
 mirror.refreshing       shared  as mirror.flights
@@ -26,6 +25,8 @@ mirrorCache.paths       shared  as mirror.flights
 mirrorCache.queryNames  shared  the names of the query a page of the build reads, never a value
 purgeQueue.waiting      tenant  by what is purged: a tag that holds the scope, or the tenant's own
 frontPolicies           setting the build's table of pages
+frontBridge             setting whether the render service is of this build, asked of its table
+bridgeCheck.own         setting written by borgo build
 policySource.current    setting the build's table of pages
 renderClient.themes     setting theme.ts, the build's
 isrGzipBuffers          request a buffer, emptied before it is lent
@@ -103,6 +104,8 @@ tenantLookup.flights      tenant  by the host asked about
 # the operator's
 metrics.durations         shared  by route, answered to the operator alone
 metrics.requests          shared  by route, answered to the operator alone
+bridgeSkew                shared  by route, answered to the operator alone
+routeCounter.n            shared  as bridgeSkew
 appMetrics.names          setting registered by the app at boot
 vitalsBook.refusals       shared  by outcome
 vitalsBook.routes         shared  by route
@@ -145,6 +148,9 @@ serverTaken.conns         request by an open connection
 pendingTakes              request by the writer of one request
 multipartShapes           shared  by Go type
 nulFields                 shared  by Go type
+formPlans                 shared  by Go type: its check tags, never a value
+untagged                  shared  what formPlans says of a type without tags
+internal/check:expressions  setting borgo's own table of formats
 unsniffableWarned         shared  what was logged once, by type
 
 # seen by type: what each package-level variable and shared struct can hold
@@ -201,6 +207,7 @@ mirrorCache.dir                   setting a file or a folder of the machine
 runtimeImages.fingerprint         setting a file or a folder of the machine
 runtimeImages.imagesDir           setting a file or a folder of the machine
 runtimeImages.publicDir           setting a file or a folder of the machine
+buildDeps                         setting a function of borgo's own, a variable for its tests
 buildMain                         setting a function of borgo's own, a variable for its tests
 buildTags                         setting a function of borgo's own, a variable for its tests
 captureSubject                    setting a function of borgo's own, a variable for its tests

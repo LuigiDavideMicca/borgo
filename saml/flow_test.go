@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/LuigiDavideMicca/borgo"
-	"github.com/LuigiDavideMicca/borgo/saml/samltest"
+	"github.com/LuigiDavideMicca/borgo/saml/v2/samltest"
+	"github.com/LuigiDavideMicca/borgo/v2"
 )
 
 func TestMain(m *testing.M) {

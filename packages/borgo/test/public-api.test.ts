@@ -95,6 +95,7 @@ const ROOT_VALUES = [
   // error for each field - and the pending state of an enhanced form
   "defineForm",
   "field",
+  "formMessage",
   "DEFAULT_FORM_MESSAGES",
   "useActionPending",
   // 1.4: the address of a page, from its route and its params, checked by tsc

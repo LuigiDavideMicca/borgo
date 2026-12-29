@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/LuigiDavideMicca/borgo/jobs"
+	"github.com/LuigiDavideMicca/borgo/v2/jobs"
 )
 
 // One binary on either database, the choice read from the environment.

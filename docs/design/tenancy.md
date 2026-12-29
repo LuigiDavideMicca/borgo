@@ -98,7 +98,7 @@ The scope is `tenant:<id>`. "Own" is a store that exists once per tenant.
 
 A thing written by one request and spent by another is where a tenant of the first can become a tenant of the second. The rule: **whose it is, and which provider's, are in the key or the signature, and in the value where there is one, and whoever redeems it compares**. A provider - an identity provider, a directory - belongs to a customer, whose administrator can make it say anything, the name of another customer's app included; so what one provider vouched for is worth nothing at another, whatever the two have in common.
 
-`internal/sealed` signs what is left in a cookie, with a key made from `SESSION_SECRET`: a purpose, the tenant, the client of the provider, an end. A cookie alone is no proof of who wrote it, since a page of a sibling subdomain can set one.
+`internal/sealed` - which package `saml`, a module of its own, reaches through package `modules` - signs what is left in a cookie, with a key made from `SESSION_SECRET`: a purpose, the tenant, the client of the provider, an end. A cookie alone is no proof of who wrote it, since a page of a sibling subdomain can set one.
 
 | What is written | Where | Bound to, and compared at |
 | --- | --- | --- |

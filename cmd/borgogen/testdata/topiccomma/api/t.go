@@ -1,6 +1,6 @@
 package api
 
-import "github.com/LuigiDavideMicca/borgo"
+import "github.com/LuigiDavideMicca/borgo/v2"
 
 func notify(id string) {
 	//borgo:topic a,b:{id}

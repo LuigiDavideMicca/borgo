@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/LuigiDavideMicca/borgo/cron"
+	"github.com/LuigiDavideMicca/borgo/v2/cron"
 )
 
 // When a schedule runs next, in the zone it names.

@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/LuigiDavideMicca/borgo"
+	"github.com/LuigiDavideMicca/borgo/v2"
 )
 
 type Tags []string

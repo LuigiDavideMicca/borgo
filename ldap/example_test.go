@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"log"
 
-	"github.com/LuigiDavideMicca/borgo/ldap"
+	"github.com/LuigiDavideMicca/borgo/ldap/v2"
 )
 
 func Example() {

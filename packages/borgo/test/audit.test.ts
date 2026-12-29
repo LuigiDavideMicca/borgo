@@ -131,7 +131,7 @@ function cleanApp(): Fixture {
   const strong = "pV7n" + "Qx2LrT9sYc4HdK8wZb3MfJ6uGa1EoN5iXq0CvB7tRy2U";
   const files: Record<string, string> = {
     "package.json": JSON.stringify({ name: "clean", engines: { bun: `>=${FLOORS.bun}` }, dependencies: { "borgo-framework": `^${BORGO_VERSION}`, react: `^${FLOORS.react}`, "react-dom": `^${FLOORS.react}` } }),
-    "go.mod": `module clean\n\ngo ${FLOORS.go}\n\nrequire github.com/LuigiDavideMicca/borgo v${major}.${minor}.0\n`,
+    "go.mod": `module clean\n\ngo ${FLOORS.go}\n\nrequire github.com/LuigiDavideMicca/borgo/v2 v${major}.${minor}.0\n`,
     Dockerfile: `FROM golang:${FLOORS.go.split(".").slice(0, 2).join(".")} AS build\nCOPY --from=oven/bun:${FLOORS.bun.split(".").slice(0, 2).join(".")} /usr/local/bin/bun /usr/local/bin/bun\nFROM gcr.io/distroless/base-debian12:nonroot\n`,
     ".gitignore": ".env\n.env.*\n!.env.example\nnode_modules\n",
     ".env": `SESSION_SECRET=${strong}\nDB_PATH=app.db\n`,

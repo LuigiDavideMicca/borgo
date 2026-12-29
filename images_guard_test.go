@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/LuigiDavideMicca/borgo/storage"
+	"github.com/LuigiDavideMicca/borgo/v2/storage"
 )
 
 // docs/middleware-and-authorization.md: api/middleware.go runs "for the paths

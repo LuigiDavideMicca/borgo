@@ -19,6 +19,8 @@
 //     },
 //   };
 
+import type { RuleRefusal } from "./rules";
+
 // one field: what it reads from the form, and what it gives
 export type Field<T> = {
   readonly kind: string;
@@ -82,6 +84,13 @@ export const DEFAULT_FORM_MESSAGES: FormMessages = {
   fileTooLarge: (max) => `The file is larger than ${formatBytes(max)}.`,
   fileType: (types) => `The file is not one of: ${types.join(", ")}.`,
 };
+
+// A refusal of rules(route), or one of error.codes(), in words: the English
+// ones, or a site's own, the same it passes to parse
+export function formMessage([code, limit = 0]: RuleRefusal, messages: Partial<FormMessages> = {}): string {
+  const said = messages[code] ?? DEFAULT_FORM_MESSAGES[code];
+  return typeof said === "string" ? said : said(limit);
+}
 
 function formatBytes(n: number): string {
   if (n >= 1024 * 1024) return `${Math.round((n / (1024 * 1024)) * 10) / 10} MB`;

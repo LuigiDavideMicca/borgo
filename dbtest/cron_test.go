@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/LuigiDavideMicca/borgo/cron"
+	"github.com/LuigiDavideMicca/borgo/v2/cron"
 )
 
 // The cron Store, on both backends: the instances of an app share one table,

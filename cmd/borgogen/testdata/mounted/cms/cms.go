@@ -9,8 +9,8 @@ import (
 	"io/fs"
 	"net/http"
 
-	"github.com/LuigiDavideMicca/borgo"
-	"github.com/LuigiDavideMicca/borgo/jobs"
+	"github.com/LuigiDavideMicca/borgo/v2"
+	"github.com/LuigiDavideMicca/borgo/v2/jobs"
 )
 
 //go:embed migrations/*.sql

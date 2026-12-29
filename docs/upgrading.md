@@ -7,7 +7,7 @@ Before 1.0 a minor version could break an app, and each breaking change is liste
 The four artifacts — the Go module, `borgo-framework`, `create-borgo` and `borgogen` — carry one version and are upgraded together:
 
 ```bash
-go get github.com/LuigiDavideMicca/borgo@latest && go mod tidy
+go get github.com/LuigiDavideMicca/borgo/v2@latest && go mod tidy
 bun add borgo-framework@latest
 bun run build
 ```
@@ -20,7 +20,17 @@ Both halves at the same version: a scaffold from 1.0 on pins the Go module in `g
 
 A major: it may break what it needs to, and [API stability](api-stability.md#what-a-major-may-do) says what it owes for each break - a line here with the edit that moves an app across, and a failure that names the fix.
 
-**`bunx borgo upgrade` does the mechanical part.** Install 2.0 (`bun add borgo-framework@^2`), run `bunx borgo upgrade` in the app for the plan, then `bunx borgo upgrade --write`: it renames `borgo.WriteJSON`, takes `--tailwind`, `--front-only` and `BORGO_CSRF=1` out of the scripts, moves the Tailwind import first, raises React, `borgo-framework` and the Go module in the manifests, and prints everything below that is left for a person, by file and line. [borgo upgrade](dev-experience.md#borgo-upgrade) has the rest.
+**`bunx borgo upgrade` does the mechanical part.** Install 2.0 (`bun add borgo-framework@^2`), run `bunx borgo upgrade` in the app for the plan, then `bunx borgo upgrade --write`: it moves the Go module to [its new path](#the-go-path-ends-in-v2), renames `borgo.WriteJSON`, takes `--tailwind`, `--front-only` and `BORGO_CSRF=1` out of the scripts, moves the Tailwind import first, raises React, `borgo-framework` and the Go module in the manifests, and prints everything below that is left for a person, by file and line. [borgo upgrade](dev-experience.md#borgo-upgrade) has the rest.
+
+### The Go path ends in /v2
+
+The Go module is `github.com/LuigiDavideMicca/borgo/v2`. Go asks it of every module from its second major on, and takes no version of one major under the path of another: `github.com/LuigiDavideMicca/borgo` stays 1.x, its `@latest` is the last 1.x, and no `go get -u` crosses from one to the other. The name in the code is still `borgo`. The modules beside it carry the major after their own name: `borgo/imagecodec/v2`, `borgo/saml/v2` and `borgo/ldap/v2`; every other package is below the module: `borgo/v2/jobs`, `borgo/v2/oidc`.
+
+What to do: `bunx borgo upgrade --write`, then `go mod tidy`. It rewrites `go.mod` (the `require` with its version, the `tool` line of borgogen, a `replace` that leads to a folder) and the import of every `.go` file of the app, tests and generated files too, and nothing else in them; run again, it finds nothing. It names, by file and line, what it leaves: a `replace` that leads to a version, a command in a `Dockerfile`, a script or a README that spells the path, and a `go.mod` in a folder of the app, which is moved by the same command run there. `gofmt` may want the imports of a file in another order afterwards; nothing depends on it.
+
+**Two borgos in one build are refused.** To Go, 1.x and 2.x are two modules, and it links both without a word; a package made for 1.x would register its routes, jobs and migrations with a borgo that serves nothing. So `borgo build` and `borgo dev` stop with [`BORGO_E1006`](errors.md#borgo_e1006), naming the package and its version, and a binary built another way refuses to boot with [`BORGO_E1007`](errors.md#borgo_e1007). Install a version of the package made for borgo 2, or remove it; `go mod why -m github.com/LuigiDavideMicca/borgo` names what asks for it.
+
+`borgo doctor` fails while `go.mod` and `borgo-framework` are of two majors. The scope name of the spans borgo exports is `github.com/LuigiDavideMicca/borgo`, as in 1.x: a dashboard that filters on it needs no edit.
 
 ### Tightened defaults and conventions
 
@@ -282,9 +292,13 @@ Regenerate and commit first: `go tool borgogen` (or `bun run build`) rewrites `.
 - **A route that was `unknown` may now have a type.** borgogen follows [four things it used to stop at](typed-bridge.md#honest-limits): an encoder kept in a variable, a method of another package of the module, a helper that is handed the writer inside a struct, and `borgo.JSON(w, status, any(v))`. A call whose result was cast to a type of your own - `(await api("GET /api/report")) as Report` - compiled against `unknown` whatever `Report` was, and now fails with `TS2352` when `Report` is not what the handler writes. The edit: delete the cast and use the generated type, or correct the hand-written one; the handler was always writing what the error now shows.
 - **borgogen says what it could not follow.** Lines beginning `borgogen: note:` are new in the output of `borgo dev` and `bun run build`; they fail nothing. A script that treated any output of borgogen on standard error as a failure should match `borgogen: warning:` or the exit code instead.
 - **`//borgo:route` takes attributes after the path.** A word after the path that is not `cross-site`, `limit=`, `by=`, `store=`, `permit=` or `on=` was refused before 2.0 as a malformed pattern and is refused now as an unknown attribute, with the same file and line; no directive that generated in 1.7 reads differently in 2.0. New: [`limit=5/1m`](typed-bridge.md#a-limit-on-the-directive), which replaces `borgo.Handle(pattern, borgo.Limit(…)(h))` where the types of `h` matter. The route mounted by hand keeps working.
+- **`check:"…"` tags on a struct given to `BindValid` are enforced by Go and generated for the browser** as [`rules(route)`](typed-bridge.md#rules-written-once-check-tags); a `422` made by them has `codes` beside the `fields` it always had. A struct without them is read as before. The tag's name is the one thing to look for: a form that already carries `check:"…"` for a library of your own now stops borgogen, with [`BORGO_E7015`](errors.md#borgo_e7015) or [`BORGO_E7016`](errors.md#borgo_e7016), the file and the line. Rename that library's tag, or say the same in borgo's words. The parameters of a `//borgo:export` function are held to theirs too, with a `GoError` of `status` 422.
+- **The api, the render service and the browser's bundle state [which bridge they were built with](typed-bridge.md#two-builds-that-meet).** Nothing to change for `borgo start` or one container. With the halves in two containers, deploy both from one build: a pair whose api differs is served for a minute and then answers pages `503`. `api()` sends one header more, `X-Borgo-Bridge`; a proxy or a test that lists the headers it lets through needs the name.
+- **`ApiError.body` of a `422` is the whole body, up to 1 MB,** where it was the first 2 kB, so that a long form's `fields()` are all there.
+- **An argument of a `//borgo:export` function is refused when its text holds a NUL character (U+0000)**, a `GoError` with `status` 400 naming the field, as every bound body has been since 1.5. An export that was handed one on purpose - a key made of two parts, binary in a string - takes it as `[]byte`, which crosses as base64.
 - **New, with nothing to change:** [`borgo openapi`](typed-bridge.md#an-openapi-document-borgo-openapi), and [`borgo.Page`, `borgo.Cursor` and `borgo.Paging`](typed-bridge.md#a-list-a-page-at-a-time-borgopage) with `pages()` on the TypeScript side. An `api` package that declares its own type named `Page` or `Cursor` is untouched: the generator's special reading is of `borgo.Page` and `borgo.Cursor` alone.
 
-`.borgo/api-routes.json` gains `file`, `line`, `errors`, `limit` and `notes` per route. They are additions, so `version` stays `1` and a reader written for 1.5 reads the file as before.
+`.borgo/api-routes.json` gains `file`, `line`, `errors`, `limit`, `rules` and `notes` per route, and `bridge` beside them. They are additions, so `version` stays `1` and a reader written for 1.5 reads the file as before.
 
 ## 1.7
 

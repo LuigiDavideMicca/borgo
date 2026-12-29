@@ -413,7 +413,7 @@ A loader or an action calling `api("POST /api/logout")` needs nothing: that clie
 
 ## Signing in through a provider: borgo/oidc
 
-Package `github.com/LuigiDavideMicca/borgo/oidc`, new in 1.4, signs somebody in through an identity provider that speaks OpenID Connect - Google, Microsoft Entra, Okta, Keycloak, Authentik, an organisation's own - and onto borgo's session. It is the authorization code flow with PKCE, a state and a nonce per sign-in, and an id token whose signature, issuer, audience, time and nonce are all checked before a word of it is believed. Standard library only; it began as piazza's sign-in through a provider.
+Package `github.com/LuigiDavideMicca/borgo/v2/oidc`, new in 1.4, signs somebody in through an identity provider that speaks OpenID Connect - Google, Microsoft Entra, Okta, Keycloak, Authentik, an organisation's own - and onto borgo's session. It is the authorization code flow with PKCE, a state and a nonce per sign-in, and an id token whose signature, issuer, audience, time and nonce are all checked before a word of it is believed. Standard library only; it began as piazza's sign-in through a provider.
 
 ```go
 type Member struct {
@@ -530,12 +530,12 @@ New in 1.5.0, `Claims.Tokens` holds what the token endpoint answered beside the 
 
 ## Signing in through a SAML provider: borgo/saml
 
-New in 1.6. Many organisations sign their people in with SAML 2.0 and not with OpenID Connect: Entra ID, Okta, ADFS, Keycloak and Google Workspace all speak it. `github.com/LuigiDavideMicca/borgo/saml` is the app's half, onto borgo's session, in the shape of [`oidc.Flow`](#signing-in-through-a-provider-borgooidc). Where the provider speaks both, take OpenID Connect: it is the simpler of the two, and needs nothing outside the standard library.
+New in 1.6. Many organisations sign their people in with SAML 2.0 and not with OpenID Connect: Entra ID, Okta, ADFS, Keycloak and Google Workspace all speak it. `github.com/LuigiDavideMicca/borgo/saml/v2` is the app's half, onto borgo's session, in the shape of [`oidc.Flow`](#signing-in-through-a-provider-borgooidc). Where the provider speaks both, take OpenID Connect: it is the simpler of the two, and needs nothing outside the standard library.
 
 It is a Go module of its own, so that what it brings - `gosaml2` and `goxmldsig` for the XML signatures, `etree` - is required by the apps that import it and by nobody else:
 
 ```sh
-go get github.com/LuigiDavideMicca/borgo/saml@latest
+go get github.com/LuigiDavideMicca/borgo/saml/v2@latest
 ```
 
 ```go no-check
@@ -616,7 +616,7 @@ func (s store) Take(ctx context.Context, key string) (answer []byte, err error) 
 
 ### Testing it: saml/samltest
 
-`github.com/LuigiDavideMicca/borgo/saml/samltest` is an identity provider for tests. It signs, and encrypts, what a test asks for, the answers an attacker would make included:
+`github.com/LuigiDavideMicca/borgo/saml/v2/samltest` is an identity provider for tests. It signs, and encrypts, what a test asks for, the answers an attacker would make included:
 
 ```go no-check
 idp, _ := samltest.New("https://idp.test/metadata", "https://idp.test/sso")
@@ -633,10 +633,10 @@ answer, _ := idp.Post(samltest.Answer{
 
 ## Signing in against a directory: borgo/ldap
 
-New in 1.6. `github.com/LuigiDavideMicca/borgo/ldap` checks a name and a password against an LDAP directory - OpenLDAP, Active Directory, FreeIPA. It is a module of its own too, for `go-ldap`:
+New in 1.6. `github.com/LuigiDavideMicca/borgo/ldap/v2` checks a name and a password against an LDAP directory - OpenLDAP, Active Directory, FreeIPA. It is a module of its own too, for `go-ldap`:
 
 ```sh
-go get github.com/LuigiDavideMicca/borgo/ldap@latest
+go get github.com/LuigiDavideMicca/borgo/ldap/v2@latest
 ```
 
 There is no flow, since there is no other site: a form of the app's own asks for the name and the password, and its handler asks the directory.

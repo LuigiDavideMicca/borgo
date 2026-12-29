@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/LuigiDavideMicca/borgo/internal/tenant"
+	"github.com/LuigiDavideMicca/borgo/v2/internal/tenant"
 )
 
 // A name a customer brings. Whoever can write a record in its zone is taken

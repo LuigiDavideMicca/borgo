@@ -1,6 +1,6 @@
 # Passkeys
 
-What this covers: signing somebody in with a passkey - a fingerprint, a face or a PIN on their phone or laptop, or a security key - in place of a password or beside one. It is WebAuthn, the server's half: the options a browser is given, and the checks of what it answers. It is package `github.com/LuigiDavideMicca/borgo/passkey`, new in 2.0, [provisional](api-stability.md): its names may still change in a minor, with a migration note.
+What this covers: signing somebody in with a passkey - a fingerprint, a face or a PIN on their phone or laptop, or a security key - in place of a password or beside one. It is WebAuthn, the server's half: the options a browser is given, and the checks of what it answers. It is package `github.com/LuigiDavideMicca/borgo/v2/passkey`, new in 2.0, [provisional](api-stability.md): its names may still change in a minor, with a migration note.
 
 A passkey is a key pair the authenticator makes for one site. The private key never leaves it; the app stores the public one, and a sign-in is a signature over a challenge the server chose. There is nothing to phish and nothing in the database worth stealing. The package is the standard library alone, as the rest of borgo: no dependency came with it.
 

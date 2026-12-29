@@ -358,7 +358,7 @@ jobs:
           cd packages/borgo && bun pm pack --destination "$tmp" && cd "$tmp"
           bun "$GITHUB_WORKSPACE/packages/create-borgo/src/cli.ts" smoke-app
           cd smoke-app
-          echo "replace github.com/LuigiDavideMicca/borgo => $GITHUB_WORKSPACE" >> go.mod
+          echo "replace github.com/LuigiDavideMicca/borgo/v2 => $GITHUB_WORKSPACE" >> go.mod
           tgz="$(ls ../borgo-*.tgz | head -1)"
           sed -i "s#\"borgo-framework\": \"[^\"]*\"#\"borgo-framework\": \"file:$tgz\"#" package.json
           bun install
@@ -390,7 +390,7 @@ jobs:
             cd "$tmp"
             bun "$GITHUB_WORKSPACE/packages/create-borgo/src/cli.ts" "smoke-$t" --template "$t"
             cd "smoke-$t"
-            echo "replace github.com/LuigiDavideMicca/borgo => $GITHUB_WORKSPACE" >> go.mod
+            echo "replace github.com/LuigiDavideMicca/borgo/v2 => $GITHUB_WORKSPACE" >> go.mod
             sed -i "s#\"borgo-framework\": \"[^\"]*\"#\"borgo-framework\": \"file:../$tgz\"#" package.json
             bun install
             go mod tidy
@@ -416,7 +416,7 @@ jobs:
           cd "$tmp"
           bun "$GITHUB_WORKSPACE/packages/create-borgo/src/cli.ts" smoke-site --template site
           cd smoke-site
-          echo "replace github.com/LuigiDavideMicca/borgo => $GITHUB_WORKSPACE" >> go.mod
+          echo "replace github.com/LuigiDavideMicca/borgo/v2 => $GITHUB_WORKSPACE" >> go.mod
           sed -i "s#\"borgo-framework\": \"[^\"]*\"#\"borgo-framework\": \"file:../$tgz\"#" package.json
           bun install
           go mod tidy
@@ -443,7 +443,7 @@ jobs:
           cd "$tmp"
           bun "$GITHUB_WORKSPACE/packages/create-borgo/src/cli.ts" smoke-tw --template base --tailwind
           cd smoke-tw
-          echo "replace github.com/LuigiDavideMicca/borgo => $GITHUB_WORKSPACE" >> go.mod
+          echo "replace github.com/LuigiDavideMicca/borgo/v2 => $GITHUB_WORKSPACE" >> go.mod
           sed -i "s#\"borgo-framework\": \"[^\"]*\"#\"borgo-framework\": \"file:../$tgz\"#" package.json
           bun install
           go mod tidy
@@ -791,6 +791,16 @@ jobs:
           for target in $(go test -list '^Fuzz' . | grep '^Fuzz'); do
             go test -run '^$' -fuzz "^${target}$" -fuzztime 3m .
           done
+
+      - uses: oven-sh/setup-bun@v2
+
+      - run: bun install --frozen-lockfile
+
+      # the browser's check tags against go's; a failure prints its seed
+      - name: fuzz the check tags, browser against go
+        run: bun test ./packages/borgo/test/check-fuzz.test.ts
+        env:
+          BORGO_FUZZ_SECONDS: 600
 
       - uses: actions/upload-artifact@v7
         if: failure()

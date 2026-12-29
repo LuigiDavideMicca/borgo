@@ -369,6 +369,12 @@ describe.skipIf(!hasGo)("an app in the shape of 1.7", () => {
     expect(report).toMatchObject({ version: UPGRADE_REPORT_VERSION, current: "1.7.0", target: "2.0.0", wrote: false, ok: false, applied: [] });
     const lines = report.steps.flatMap((s) => s.findings.map((f) => `${s.id} ${f.kind} ${f.file}:${f.line}`));
     expect(lines).toEqual([
+      "2.0/module-path rewrite api/auth.go:6",
+      "2.0/module-path rewrite api/notes.go:6",
+      "2.0/module-path rewrite api/other.go:6",
+      "2.0/module-path rewrite go.mod:5",
+      "2.0/module-path rewrite go.mod:7",
+      "2.0/module-path rewrite main.go:4",
       "2.0/write-json rewrite api/notes.go:18",
       "2.0/write-json rewrite api/notes.go:22",
       "2.0/write-json rewrite api/other.go:10",
@@ -384,18 +390,20 @@ describe.skipIf(!hasGo)("an app in the shape of 1.7", () => {
       "2.0/react-floor rewrite package.json:13",
       "2.0/react-floor rewrite package.json:14",
       "agents-block rewrite AGENTS.md:5",
-      "versions rewrite go.mod:7",
       "versions rewrite package.json:12",
     ]);
-    expect(report.pending).toEqual({ rewrites: 17, manual: 0, total: 17 });
-    expect(report.commands).toEqual(["bun install", "go mod tidy", "bun run typecheck", "bun run build"]);
+    expect(report.pending).toEqual({ rewrites: 22, manual: 0, total: 22 });
+    expect(report.commands).toEqual(["go mod tidy", "bun install", "bun run typecheck", "bun run build"]);
   }, 120_000);
 
   test("--write makes them, the build's own checks of what 2.0 removed pass, and a second run finds nothing", async () => {
     const root = mechanical("write");
-    // before: the three checks a 2.0 build makes all refuse this app
-    expect(removedByBuild(root)).toContain("borgo.WriteJSON was removed in 2.0");
-    expect(removedByBuild(root)).toContain("b.WriteJSON was removed in 2.0");
+    // before: the checks a 2.0 build makes all refuse this app, the path first
+    expect(removedByBuild(root)).toContain(`api/notes.go:6: ${BORGO} is imported, the path of another major of borgo`);
+    const moved = mechanical("write-moved");
+    await upgrade(moved, { to: "2.0.0", write: true, steps: (await loadSteps()).filter((s) => s.id === "2.0/module-path") });
+    expect(removedByBuild(moved)).toContain("borgo.WriteJSON was removed in 2.0");
+    expect(removedByBuild(moved)).toContain("b.WriteJSON was removed in 2.0");
     // the stylesheet --tailwind handed to Tailwind would be ignored without a word: style.scss is compiled
     expect(stylesheetPipeline(root).kind).toBe("sass");
     const scriptsBefore = JSON.parse(read(root, "package.json")).scripts as Record<string, string>;
@@ -404,7 +412,7 @@ describe.skipIf(!hasGo)("an app in the shape of 1.7", () => {
 
     const report = await upgrade(root, { to: "2.0.0", write: true });
     expect(report.wrote).toBe(true);
-    expect(report.applied.reduce((n, s) => n + s.findings.length, 0)).toBe(17);
+    expect(report.applied.reduce((n, s) => n + s.findings.length, 0)).toBe(22);
     expect(report.steps).toEqual([]);
     expect(report.ok).toBe(true);
     // Tailwind is listed: the package of packages.ts, in the app's line endings
@@ -414,12 +422,14 @@ describe.skipIf(!hasGo)("an app in the shape of 1.7", () => {
 
     // go: renamed on the borgo import alone, bytes and line endings kept
     expect(removedByBuild(root)).not.toContain("removed in 2.0");
+    expect(removedByBuild(root)).not.toContain("BORGO_E1006");
     expect(read(root, "api/notes.go")).toBe(
       crlf(NOTES_GO)
+        .replace(`"${BORGO}"`, `"${BORGO}/v2"`)
         .replace('borgo.WriteJSON(w, http.StatusBadRequest', "borgo.JSON(w, http.StatusBadRequest")
         .replace("borgo.\r\n\t\tWriteJSON(w, 200", "borgo.\r\n\t\tJSON(w, 200"),
     );
-    expect(read(root, "api/other.go")).toBe(ALIAS_GO.replace("b.WriteJSON", "b.JSON"));
+    expect(read(root, "api/other.go")).toBe(ALIAS_GO.replace(`"${BORGO}"`, `"${BORGO}/v2"`).replace("b.WriteJSON", "b.JSON"));
     expect(read(root, "api/other.go")).not.toContain("\r\n");
 
     // the scripts, and nothing else of package.json
@@ -443,7 +453,7 @@ describe.skipIf(!hasGo)("an app in the shape of 1.7", () => {
     expect(read(root, "style.css")).toBe(crlf('/* the shop */\n@charset "utf-8";\n@import "tailwindcss";\n@import "./base.css";\n\nbody { margin: 0; }\n'));
 
     expect(read(root, ".env")).toBe("PORT=3000\nNAME=shop\n");
-    expect(read(root, "go.mod")).toBe(GOMOD_17.replace("v1.7.0", "v2.0.0"));
+    expect(read(root, "go.mod")).toBe(GOMOD_17.replace(`${BORGO}/cmd`, `${BORGO}/v2/cmd`).replace(`${BORGO} v1.7.0`, `${BORGO}/v2 v2.0.0`));
     const agents = read(root, "AGENTS.md");
     expect(agents).toBe(crlf(AGENTS_OLD.replace(`${AGENTS_BEGIN}\nan older block\n${AGENTS_END}`, managedBlock())));
 
@@ -495,8 +505,8 @@ describe.skipIf(!hasGo)("an app in the shape of 1.7", () => {
   test("the command: --json is one object, --check exits 1 while anything is pending, --confirm closes what no file can show", async () => {
     const root = app("command", {
       "package.json": PACKAGE_17.replace('"dev": "BORGO_CSRF=1 borgo dev --tailwind"', '"dev": "borgo dev"').replace("borgo build --tailwind", "borgo build").replace(" --tailwind --front-only", "").replaceAll("^19.3.0", "^19.3.1").replace("^1.7.0", "^2.0.0"),
-      "go.mod": GOMOD_17.replace("v1.7.0", "v2.0.0"),
-      "api/auth.go": AUTH_GO,
+      "go.mod": GOMOD_17.replace(`${BORGO}/cmd`, `${BORGO}/v2/cmd`).replace(`${BORGO} v1.7.0`, `${BORGO}/v2 v2.0.0`),
+      "api/auth.go": AUTH_GO.replace(`"${BORGO}"`, `"${BORGO}/v2"`),
     });
     const run = async (...args: string[]) => {
       const child = Bun.spawn([process.execPath, cli, "upgrade", ...args], { cwd: root, stdout: "pipe", stderr: "pipe", env: { ...process.env, NO_COLOR: "1" } });
@@ -569,6 +579,173 @@ describe.skipIf(!hasGo)("an app in the shape of 1.7", () => {
 
   // an attack: the helper used to be run from a name anybody can work out,
   // in the shared temp folder, when a file of that name was already there
+  test("an app already on /v2 is read as one of 1.x is: its imports, its sessions, the renames of a later release", async () => {
+    if (!hasGo) return;
+    const files = {
+      "package.json": PACKAGE_17.replace("^1.7.0", "^2.0.0"),
+      "go.mod": `module shop\n\ngo 1.27.5\n\nrequire ${BORGO}/v2 v2.0.0\n`,
+      "api/notes.go": `package api\n\nimport "${BORGO}/v2"\n\nfunc Notes() { borgo.WriteJSON(nil, 200, nil) }\n`,
+      "api/named.go": `package api\n\nimport b "${BORGO}/v3"\n\nfunc Named() { b.WriteJSON(nil, 200, nil) }\n`,
+      "api/jobs.go": `package api\n\nimport "${BORGO}/v2/jobs"\n\nvar _ = jobs.Schema\n`,
+    };
+    const v2 = new UpgradeApp(app("facts-v2", files), "2.0.0", "2.1.0");
+    try {
+      const found = (await v2.goFacts(["WriteJSON"]))!;
+      expect(found.map((f) => [f.file, f.alias, f.uses.length])).toEqual([["api/jobs.go", "", 0], ["api/named.go", "b", 1], ["api/notes.go", "borgo", 1]]);
+      await v2.goRename({ WriteJSON: "JSON" });
+      expect(read(v2.root, "api/notes.go")).toContain("borgo.JSON(nil");
+      expect(read(v2.root, "api/named.go")).toContain("b.JSON(nil");
+    } finally {
+      v2.dispose();
+    }
+    // the module of a company sign-in, at the end of whose path the major is
+    for (const module of ["saml", "saml/v2", "ldap/v2", "v2/oidc"]) {
+      const root = app(`session-${module.replace("/", "-")}`, { ...files, "api/notes.go": "package api\n", "api/sso.go": `package api\n\nimport _ "${BORGO}/${module}"\n` });
+      const report = await upgrade(root, { to: "2.0.0" });
+      expect(report.steps.find((s) => s.id === "2.0/session-secret")?.findings[0]?.message).toContain(`package ${/saml|ldap|oidc/.exec(module)![0]}`);
+    }
+  }, 180_000);
+
+  test("the path of the module: go.mod whole, every import by its bytes, the generated files' too, and twice is once", async () => {
+    const root = app("path", {
+      "package.json": PACKAGE_17,
+      "go.mod": crlf(`module github.com/acme/borgo
+
+go 1.27.5
+
+tool (
+	${BORGO}/cmd/borgogen
+	golang.org/x/tools/cmd/stringer
+)
+
+// ${BORGO} is what this app is on: https://${BORGO}
+require (
+	${BORGO} v1.7.0 // x-release-please-version
+	${BORGO}/imagecodec v1.7.0
+	"${BORGO}/saml" v1.6.0 // indirect
+	${BORGO}-extras v1.2.0
+	github.com/acme/borgo-kit v0.3.0
+)
+
+exclude ${BORGO} v1.5.0
+
+replace ${BORGO} v1.7.0 => ../borgo
+
+replace (
+	${BORGO}/saml => ../borgo/saml // ours
+	${BORGO}/imagecodec => github.com/acme/imagecodec v1.7.1
+)
+
+// replace ${BORGO} => ../path/to/borgo
+`),
+      "vendor/modules.txt": "",
+      "main.go": crlf(`package main\n\nimport (\n\t// ${BORGO}\n\t. "${BORGO}"\n\tcodec \`${BORGO}/imagecodec\`\n\t_ "${BORGO}/saml/samltest"\n\t"${BORGO}/jobs" // "${BORGO}"\n\t"${BORGO}-extras/x"\n)\n\nconst scope = "${BORGO}"\n`),
+      "api/borgo.gen.go": `package api\n\nimport "${BORGO}"\n`,
+      "env/env.gen.go": `package env\n\nimport "${BORGO}"\n`,
+      "api/a_test.go": `package api\n\n//go:generate go run ${BORGO}/cmd/borgogen\nimport b "${BORGO}/borgotest"\n`,
+      "tools/go.mod": `module tools\n\nrequire ${BORGO} v1.7.0\n`,
+      "tools/tools.go": `package tools\n\nimport "${BORGO}"\n`,
+      "Dockerfile": `# https://${BORGO}\nRUN go install ${BORGO}/cmd/borgogen@v1.7.0\nRUN git clone https://${BORGO}.git\n`,
+      "README.md": `go mod tidy   # fetches ${BORGO} at the version in go.mod\n\n    go get ${BORGO}@latest\n\nMade with ${BORGO}, https://${BORGO}: go and get it.\n`,
+    });
+    const report = await upgrade(root, { to: "2.0.0", write: true });
+    const step = (r: typeof report) => r.steps.find((s) => s.id === "2.0/module-path")!.findings.map((f) => `${f.kind} ${f.file}:${f.line}`);
+    expect(read(root, "go.mod")).toBe(
+      crlf(`module github.com/acme/borgo
+
+go 1.27.5
+
+tool (
+	${BORGO}/v2/cmd/borgogen
+	golang.org/x/tools/cmd/stringer
+)
+
+// ${BORGO} is what this app is on: https://${BORGO}
+require (
+	${BORGO}/v2 v2.0.0 // x-release-please-version
+	${BORGO}/imagecodec/v2 v2.0.0
+	"${BORGO}/saml/v2" v2.0.0 // indirect
+	${BORGO}-extras v1.2.0
+	github.com/acme/borgo-kit v0.3.0
+)
+
+exclude ${BORGO} v1.5.0
+
+replace ${BORGO}/v2 => ../borgo
+
+replace (
+	${BORGO}/saml/v2 => ../borgo/saml // ours
+	${BORGO}/imagecodec => github.com/acme/imagecodec v1.7.1
+)
+
+// replace ${BORGO}/v2 => ../path/to/borgo
+`),
+    );
+    expect(read(root, "main.go")).toBe(
+      crlf(`package main\n\nimport (\n\t// ${BORGO}\n\t. "${BORGO}/v2"\n\tcodec "${BORGO}/imagecodec/v2"\n\t_ "${BORGO}/saml/v2/samltest"\n\t"${BORGO}/v2/jobs" // "${BORGO}"\n\t"${BORGO}-extras/x"\n)\n\nconst scope = "${BORGO}"\n`),
+    );
+    expect(read(root, "api/borgo.gen.go")).toContain(`"${BORGO}/v2"`);
+    expect(read(root, "env/env.gen.go")).toContain(`"${BORGO}/v2"`);
+    expect(read(root, "api/a_test.go")).toContain(`b "${BORGO}/v2/borgotest"`);
+    expect(read(root, "tools/tools.go")).toContain(`"${BORGO}"`);
+    expect(step(report)).toEqual(["manual Dockerfile:2", "manual README.md:3", "manual api/a_test.go:3", "manual go.mod:25", "manual tools/go.mod:3"]);
+    expect(report.commands.slice(0, 2)).toEqual(["go mod tidy", "go mod vendor"]);
+    const after = snapshot(root);
+    const second = await upgrade(root, { to: "2.0.0", write: true });
+    expect(second.applied).toEqual([]);
+    expect(step(second)).toEqual(step(report));
+    expect(snapshot(root)).toEqual(after);
+
+    // the module is moved by the same command, in its folder
+    await upgrade(join(root, "tools"), { to: "2.0.0", write: true });
+    expect(read(root, "tools/go.mod")).toContain(`${BORGO}/v2 v2.0.0`);
+    expect(read(root, "tools/tools.go")).toContain(`"${BORGO}/v2"`);
+
+    // and what tidy leaves of 1.x once the app is moved is a dependency's
+    const beside = app("path-beside", { "package.json": PACKAGE_17, "go.mod": `module shop\n\nrequire ${BORGO}/v2 v2.0.0\n\nrequire ${BORGO} v1.7.0 // indirect\n` });
+    const left = await upgrade(beside, { to: "2.0.0", write: true });
+    expect(step(left)).toEqual(["manual go.mod:5"]);
+    expect(left.steps[0]!.findings[0]!.message).toContain(`go mod why -m ${BORGO}`);
+    expect(read(beside, "go.mod")).toContain(`${BORGO} v1.7.0 // indirect`);
+  }, 180_000);
+
+  test("with no go on PATH the imports are named, a line for each file, until none is left", async () => {
+    const path = Object.keys(process.env).find((key) => key.toUpperCase() === "PATH")!;
+    const was = process.env[path];
+    process.env[path] = "";
+    try {
+      const root = app("path-no-go", {
+        "package.json": PACKAGE_17,
+        "go.mod": GOMOD_17,
+        "main.go": `package main\n\nimport (\n\t"${BORGO}"\n\t_ "shop/api"\n)\n`,
+        "api/borgo.gen.go": `package api\n\nimport "${BORGO}"\n`,
+      });
+      const paths = async () => (await upgrade(root, { to: "2.0.0", write: true })).steps.find((s) => s.id === "2.0/module-path")?.findings.map((f) => `${f.kind} ${f.file}:${f.line}`);
+      expect(await paths()).toEqual(["manual main.go:4"]);
+      expect(read(root, "go.mod")).toContain(`${BORGO}/v2 v2.0.0`);
+      writeFileSync(join(root, "main.go"), read(root, "main.go").replace(`"${BORGO}"`, `"${BORGO}/v2"`));
+      expect(await paths()).toBeUndefined();
+    } finally {
+      process.env[path] = was;
+    }
+  }, 60_000);
+
+  test("the versions of go.mod: borgo's and its modules', at the major of the target alone, a prerelease too", async () => {
+    const at = async (name: string, mod: string, to: string) => {
+      const root = app(name, { "package.json": PACKAGE_17.replace("^1.7.0", `^${to}`), "go.mod": mod });
+      await upgrade(root, { to, write: true, steps: (await loadSteps()).filter((s) => s.id === "versions") });
+      return read(root, "go.mod");
+    };
+    const v2 = `module shop\n\nrequire (\n\t${BORGO}/v2 v2.0.0\n\t${BORGO}/ldap/v2 v2.0.0 // indirect\n\t${BORGO} v1.7.0 // indirect\n)\n\nreplace ${BORGO}/v2 v2.0.0 => ../borgo\n`;
+    expect(await at("versions-2", v2, "2.1.0")).toBe(v2.replace(`${BORGO}/v2 v2.0.0\n\t`, `${BORGO}/v2 v2.1.0\n\t`).replace("ldap/v2 v2.0.0", "ldap/v2 v2.1.0"));
+    expect(await at("versions-1", GOMOD_17, "1.8.0")).toBe(GOMOD_17.replace("v1.7.0", "v1.8.0"));
+    // another major's path is not given this one's version, which Go refuses
+    expect(await at("versions-over", GOMOD_17, "2.0.0")).toBe(GOMOD_17);
+    const rc = app("versions-rc", { "package.json": PACKAGE_17, "go.mod": GOMOD_17 });
+    await upgrade(rc, { to: "2.0.0-rc.1", write: true });
+    expect(read(rc, "go.mod")).toContain(`${BORGO}/v2 v2.0.0-rc.1`);
+  }, 180_000);
+
   test("a file planted where the helper used to be kept is never run, and nothing of a run stays behind", async () => {
     if (!hasGo) return;
     const hash = Bun.hash(readFileSync(join(import.meta.dir, "../src/upgrade/go-facts.go.txt"))).toString(16);

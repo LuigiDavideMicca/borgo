@@ -256,7 +256,7 @@ func unfollowed(pkg *packages.Package, loader *helperLoader, body *ast.BlockStmt
 		return ""
 	}
 	path := fn.Pkg().Path()
-	if standard(path) || path == borgoPath || strings.HasPrefix(path, borgoPath+"/") || !handsWriter(info, call) {
+	if standard(path) || borgosOwn(path) || !handsWriter(info, call) {
 		return ""
 	}
 	return fn.Pkg().Name() + "." + fn.Name() + " is outside this module and is handed the response writer: its source is not read, so what it answers is not in this route's types"
