@@ -188,6 +188,37 @@ describe("one that was handed over", () => {
     // a helper, a component, a guard that is made, one that takes its own
     for (const source of [`async function helper() { return await can("a"); }`, `export default async () => (await can("a")) && <p />;`, `export const guard = requires("a");`, `export async function loader({ can }) { return await can("a"); }`, `export async function loader(ctx) { return requires("a")(ctx); }`]) expect([source, imported(source)]).toEqual([source, [0]]);
   });
+  test("a type of the file made of a context is one, unless it says a can of its own", () => {
+    const body = `if (!can("a")) return 1;`;
+    for (const [types, refused] of [
+      ["type Ctx = LoaderContext & { user: string };", 1],
+      ["type Mine = LoaderContext;\ntype Ctx = Readonly<Mine>;", 1],
+      ["type Ctx = Mine & { a: 1 };\ninterface Mine extends LoaderContext { user: string }", 1],
+      ["export interface Ctx extends LoaderContext {}", 1],
+      ["type Ctx = LoaderContext & { can(a: string): boolean };", 0],
+      ["interface Ctx extends LoaderContext { can(a: string): boolean }", 0],
+      ['type Ctx = Omit<LoaderContext, "can"> & { can(a: string): boolean };', 0],
+      ["type Ctx = { of: LoaderContext; can(a: string): boolean };", 0],
+      ["type Ctx = { can(a: string): boolean };\nconst x: LoaderContext = y;", 0],
+    ] as const) expect([types, said(`${types}\nasync function helps({ can }: Ctx) { ${body} }`, FRAME).length]).toEqual([types, refused]);
+    // a value of the type's name is the value
+    expect(said(`type mine = LoaderContext;\nexport async function loader({ can }) { const mine = can; if (mine("a")) return 1; }`, FRAME)).toHaveLength(1);
+  });
+  test("an assertion that takes the promise for a yes, and none of the app's own", () => {
+    const loader = (line: string) => `export async function loader({ can }) { ${line} }`;
+    for (const [from, line, refused] of [
+      [`import invariant from "tiny-invariant";`, `invariant(can("a"), "no");`, 1],
+      [`import assert from "node:assert/strict";`, `assert(can("a"));`, 1],
+      [`import * as assert from "node:assert";`, `assert.ok(can("a"));`, 1],
+      [`import { ok, strict } from "assert";`, `ok(can("a"));`, 1],
+      [`import assert from "node:assert";`, `const may = can("a"); assert(may);`, 1],
+      [`import assert from "node:assert";`, `assert(await can("a"));`, 0],
+      [`import assert from "node:assert";`, `await assert.rejects(can("a"));`, 0],
+      [`import invariant from "tiny-invariant";`, `invariant(x, can("a"));`, 0],
+      [`import { invariant } from "../lib/mine";`, `await invariant(can("a"));`, 0],
+      [`import assert from "node:assert";`, `{ const assert = async (x) => x; await assert(can("a")); }`, 0],
+    ] as const) expect([from, line, said(loader(line), from).length]).toEqual([from, line, refused]);
+  });
   // what docs/permissions.md says is not followed: a change of this is one of that
   test("not where nothing says what it is", () => {
     for (const source of [

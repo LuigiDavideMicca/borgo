@@ -52,6 +52,10 @@ const READ_AT_ONCE = new Set(["filter", "some", "every", "find", "findIndex", "f
 const LATER = new Set(["setTimeout", "setInterval", "setImmediate", "queueMicrotask"]);
 const WORDS = new Set(["Boolean", "String", "Number"]);
 const LISTS = new Set(["all", "allSettled"]);
+// and these take what they are given for a yes: a promise always passes
+const ASSERTS = new Set(["assert", "node:assert", "assert/strict", "node:assert/strict", "tiny-invariant", "invariant"]);
+// a type made of a context is one
+const SAME = new Set(["Pick", "Readonly", "Partial", "Required"]);
 
 const bare = (node: unknown): Node | undefined => {
   let at = isNode(node) ? node : undefined;
@@ -124,6 +128,8 @@ export function readQuestions(file: string, source: string, parse: ParseSync): {
       if (node.type === "FunctionExpression" && isNode(node.id)) declare(node, node.id);
     }
   }
+  // (after them: a type may have the name of a value, and it is the value that asks)
+  for (const node of nodes) if (node.type === "TSTypeAliasDeclaration" || node.type === "TSInterfaceDeclaration") declare(scopeOf(node), node.id as Node);
   /** The node that declares what this identifier names. */
   const meaning = (id: Node): Node | undefined => {
     for (let at: Node | undefined = id; at; at = up(at)) {
@@ -153,12 +159,14 @@ export function readQuestions(file: string, source: string, parse: ParseSync): {
   const given = new Set<Node>();
   const brought = new Set<Node>();
   const makers = new Set<Node>();
+  const asserts = new Set<Node>();
   for (const node of program.body as Node[]) {
     if (node.type !== "ImportDeclaration") continue;
     const from = nameOf(node.source);
     for (const one of (node.specifiers as Node[]) ?? []) {
       const [local, name] = [one.local as Node, one.type === "ImportSpecifier" ? nameOf(one.imported) : ""];
       if (from === MODULE) brought.add(local);
+      if (ASSERTS.has(from) && (!name || name === "default" || name === "ok" || name === "strict")) asserts.add(local);
       if (from === MODULE && one.type === "ImportNamespaceSpecifier") spaces.add(local);
       else if (from === MODULE && name && name !== "usePermissions") asks.set(local, name);
       else if ((from === MODULE && name) || (from === "borgo-framework/keep" && name === "keep") || (from === "borgo-framework/server" && name === "route")) hands.set(local, name);
@@ -216,6 +224,26 @@ export function readQuestions(file: string, source: string, parse: ParseSync): {
     isNode(node) &&
     ((node.type === "Identifier" && by.has(meaning(node)!)) ||
       Object.entries(node).some(([key, value]) => key !== "parent" && (Array.isArray(value) ? value : [value]).some((one) => typed(one, by))));
+  // type Ctx = LoaderContext & { user: User }, interface Ctx extends LoaderContext {}: unless it says a can of its own
+  const ownsOne = (members: unknown) => (members as Node[]).some((one) => QUESTIONS.has(nameOf(one.key)));
+  const isContext = (type: unknown): boolean => {
+    if (!isNode(type)) return false;
+    if (type.type === "TSParenthesizedType") return isContext(type.typeAnnotation);
+    if (type.type === "TSIntersectionType") return (type.types as Node[]).some(isContext) && !(type.types as Node[]).some((one) => one.type === "TSTypeLiteral" && ownsOne(one.members));
+    if (type.type !== "TSTypeReference" && type.type !== "TSInterfaceHeritage") return false;
+    let name = (type.typeName ?? type.expression) as Node;
+    if (SAME.has(nameOf(name))) return isContext(((type.typeArguments as Node | undefined)?.params as Node[] | undefined)?.[0]);
+    while (name.type === "TSQualifiedName" || name.type === "MemberExpression") name = (name.left ?? name.object) as Node;
+    return contexts.has(meaning(name)!);
+  };
+  for (let more = contexts.size > 0; more; ) {
+    more = false;
+    for (const node of nodes) {
+      const made =
+        node.type === "TSTypeAliasDeclaration" ? isContext(node.typeAnnotation) : node.type === "TSInterfaceDeclaration" && ((node.extends as Node[]) ?? []).some(isContext) && !ownsOne((node.body as Node).body);
+      if (made && !contexts.has(node.id as Node)) more = !!contexts.add(node.id as Node);
+    }
+  }
   // const admin: Guard = ..., { ... } satisfies Actions
   const madeAs = (value: unknown) => {
     handed(value);
@@ -270,6 +298,13 @@ export function readQuestions(file: string, source: string, parse: ParseSync): {
       asks.set(id, name);
       newNames = true;
     }
+  };
+
+  // invariant(...), assert(...), assert.ok(...): those of the packages, and no function of the app's by that name
+  const isAssert = (callee: unknown): boolean => {
+    const node = bare(callee);
+    if (node?.type === "MemberExpression") return ["ok", "strict"].includes(nameOf(node.property)) && isAssert(node.object);
+    return node?.type === "Identifier" && asserts.has(meaning(node)!);
   };
 
   type State = { call: Node; name: string; text: string; waited: boolean; list: boolean };
@@ -349,6 +384,7 @@ export function readQuestions(file: string, source: string, parse: ParseSync): {
         }
         // handed to somebody: use(), a list's push(), a function of the app's
         if (!waited && WORDS.has(methodOf(node))) return say(from, truthy);
+        if (!waited && (node.arguments as Node[])[0] === at && isAssert(node.callee)) return say(from, truthy);
         return;
       }
       if (node.type === "VariableDeclarator" && is("init")) {
