@@ -64,6 +64,7 @@ func TestEveryMistakeInTheTenantsStopsTheRun(t *testing.T) {
 		{"an event for no tenant", byHost + "var hub = borgo.NewSSEHub()\nfunc f() { hub.Publish(\"a\", 1) }\n", "SSEHub.PublishIn takes the context"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			root, err := os.MkdirTemp("testdata", "tenant-")
 			if err != nil {
 				t.Fatal(err)
@@ -172,6 +173,7 @@ func TestTheCommandsOfAnAppAreReadToo(t *testing.T) {
 		"an own function of the same name":      {byID, map[string]string{"main.go": with + "Revalidate(\"/\") }\n\nfunc Revalidate(string) { borgo.Serve() }\n"}, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			root, err := os.MkdirTemp("testdata", "tenant-")
 			if err != nil {
 				t.Fatal(err)
