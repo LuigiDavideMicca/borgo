@@ -45,6 +45,12 @@ describe("lets a fill past a check", () => {
     "an answer of its own, by a return": inside("if !borgo.IsFill(r)", `if s := session(r); s == nil {\n\tnotSignedIn(w)\n\treturn\n}`) + NEXT,
     "a plain call of next": "if borgo.IsFill(r) {\n\tnext(w, r)\n\treturn\n}\n" + GUARD + "\nnext(w, r)",
     "a status alone": inside("if !borgo.IsFill(r) && r.Header.Get(\"Authorization\") == \"\"", "w.WriteHeader(401)\nreturn") + NEXT,
+    "compared with false": inside("if borgo.IsFill(r) == false", GUARD) + NEXT,
+    "compared with true": inside("if borgo.IsFill(r) != true", GUARD) + NEXT,
+    "in parentheses": inside("if !(borgo.IsFill(r))", GUARD) + NEXT,
+    "a name compared with false": `fill := borgo.IsFill(r)\n${inside("if fill == false", GUARD)}` + NEXT,
+    "allowed, or a fill": `_, ok := borgo.GetSession[User](r)\nallowed := ok || borgo.IsFill(r)\nif !allowed {\n\thttp.Error(w, "no", 401)\n\treturn\n}` + NEXT,
+    "a fill, or allowed": `_, ok := borgo.GetSession[User](r)\nallowed := borgo.IsFill(r) || ok\nif !allowed {\n\thttp.Error(w, "no", 401)\n\treturn\n}` + NEXT,
   };
   for (const [what, body] of Object.entries(cases)) test(what, () => expect(fillGuards(middleware(body))).toHaveLength(1));
   test("by another name of the package, with its line", () => {
@@ -63,6 +69,8 @@ describe("does not, and nothing is said", () => {
     "a fill is answered here, with what is everybody's": `if borgo.IsFill(r) {\n\tborgo.JSON(w, 200, public())\n\treturn\n}\n` + GUARD + NEXT,
     "a fill is refused more": inside("if borgo.IsFill(r)", `http.Error(w, "no", 403)\nreturn`) + "\n" + GUARD + NEXT,
     "written in a text": `log.Println("if !borgo.IsFill(r) { http.Error(w, 401) }")\n` + GUARD + NEXT,
+    "refused more, compared with true": inside("if borgo.IsFill(r) == true", `http.Error(w, "no", 403)\nreturn`) + "\n" + GUARD + NEXT,
+    "a name for the log": `plain := r.Method == "GET" || borgo.IsFill(r)\nif !plain {\n\tcount(r)\n}\n` + GUARD + NEXT,
     "no use of it": GUARD + NEXT,
   };
   for (const [what, body] of Object.entries(cases)) test(what, () => expect(fillGuards(middleware(body))).toEqual([]));
@@ -70,7 +78,7 @@ describe("does not, and nothing is said", () => {
   test("a function that says something of a fill, and answers nobody", () => expect(fillGuards(`package api\nimport "github.com/LuigiDavideMicca/borgo/v2"\nfunc who(r *http.Request) *User {\n\tif borgo.IsFill(r) {\n\t\treturn nil\n\t}\n\tu, ok := borgo.GetSession[User](r)\n\tif !ok {\n\t\treturn nil\n\t}\n\treturn &u\n}\n`)).toEqual([]));
   test("a file made to keep it busy", () => {
     const began = performance.now();
-    for (const body of [",\n".repeat(300_000), "if !borgo.IsFill(r) {\n}\n".repeat(30_000), "if a {".repeat(100_000), "x := borgo.IsFill(r)\n".repeat(30_000), "if ".repeat(200_000), "(".repeat(300_000), "/* ".repeat(300_000), "func ".repeat(200_000) + "{"]) fillGuards(middleware(body));
+    for (const body of [",\n".repeat(300_000), "if !borgo.IsFill(r) {\n}\n".repeat(30_000), "if a {".repeat(100_000), "x := borgo.IsFill(r)\n".repeat(30_000), "x := a || ".repeat(60_000), "x = ".repeat(150_000), "if ".repeat(200_000), "(".repeat(300_000), "/* ".repeat(300_000), "func ".repeat(200_000) + "{"]) fillGuards(middleware(body));
     expect(performance.now() - began).toBeLessThan(10_000);
   });
   test("what a half-written file holds does not stop it", () => {

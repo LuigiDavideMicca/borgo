@@ -71,9 +71,9 @@ export function fillGuards(go: string): FillGuard[] {
   const text = bare(go);
   const blocks = blocksOf(text);
   const out: FillGuard[] = [];
-  // the call itself, or a name it was given
-  const names = [...new Set([...text.matchAll(new RegExp(`\\b(\\w+)\\s*:?=\\s*${call}\\s*\\(`, "g"))].map(([, name]) => name))].slice(0, 20);
-  const asking = new RegExp(`(!\\s*)?(?:${[`${call}\\s*\\([^()]*\\)`, ...names.map((name) => `\\b${name}\\b(?!\\s*:?=)`)].join("|")})`);
+  // the call itself, or a name it was given, also with another reason to go on: ok || borgo.IsFill(r)
+  const names = [...new Set([...text.matchAll(new RegExp(`\\b(\\w+)\\s*:?=(?!=)(?:[^\\n;{}]{0,200}?\\|\\|)?\\s*${call}\\s*\\(`, "g"))].map(([, name]) => name))].slice(0, 20);
+  const asking = new RegExp(`(!\\s*\\(?\\s*)?(?:${[`${call}\\s*\\([^()]*\\)`, ...names.map((name) => `\\b${name}\\b(?!\\s*:?=(?!=))`)].join("|")})(\\s*(?:==\\s*false|!=\\s*true)\\b)?`);
   let looked = 0;
   for (const block of blocks) {
     const condition = /(?:^|\belse\s+)if\b([\s\S]*)$/.exec(block.head)?.[1];
@@ -87,8 +87,9 @@ export function fillGuards(go: string): FillGuard[] {
     if (!func) continue;
     const after = blocks.find((one) => one.from > block.to);
     const others = after && /^\s*else\s*$/.test(text.slice(block.to + 1, after.from - 1)) ? after : null;
-    const forOthers = asks[1] ? block : others;
-    const forFills = asks[1] ? others : block;
+    const not = !asks[1] !== !asks[2];
+    const forOthers = not ? block : others;
+    const forFills = not ? others : block;
     const passed = forFills ? text.slice(forFills.from, forFills.to) : "";
     const hit =
       // only the others are checked
