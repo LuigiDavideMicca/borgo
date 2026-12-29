@@ -2292,6 +2292,7 @@ function renderSpecial(info, type, props) {
 //   needed()           told that they must be
 //   rendered           the client components are rendered here too: see wireComponent
 //   facts              told of what the caller must know: { csrf }
+//   rows(line)         where the app has islands of other frameworks: what the line that draws them says of them, or ""
 function wireAnswer(o) {
   return { ...o, stop: noop, again: false, nodes: 0, waits: 0, lines: 0, sent: new Set(), failed: [] };
 }
@@ -2788,6 +2789,8 @@ function wireLines(r, says, s) {
     w.sent.add(id);
     text += wireLine(r, '["d","' + w.token + '","' + id + '",' + template + "]");
   }
+  const rows = w.rows?.(line);
+  if (rows) text += wireLine(r, '["i","' + w.token + '",' + rows + "]");
   text += wireLine(r, line);
   for (const b of w.failed) text += wireFailed(r, b);
   w.failed.length = 0;

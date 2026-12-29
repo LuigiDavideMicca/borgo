@@ -3266,7 +3266,7 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
   }
   // (what reads an answer is for whoever navigates, so neither a page nor the worker's precache asks for it)
   const overReader = navigation && overs.length ? await navigationOvers(genDir, outDir, overs) : null;
-  const reader = navigation ? await navigationClient(outDir, Object.values(clientBuild?.index ?? {}).some((entry) => entry.stays), overReader && named(overReader.path)) : null;
+  const reader = navigation ? await navigationClient(outDir, Object.values(clientBuild?.index ?? {}).some((entry) => entry.stays), overReader && named(overReader.path), !!adapterBuild) : null;
   const clientOutputs = [...(clientBuild?.outputs ?? []), ...(adapterBuild?.outputs ?? []), ...boundaryOutputs, ...[reader, overReader].flatMap((one) => (one ? [{ path: one.path, kind: one.kind, hash: one.hash, size: one.size }] : []))];
   const emitted = [...assets, ...clientOutputs].map((a) => named(a.path));
   // the chunk graph names what the bundler wrote, renameUnsafeChunks moved some
@@ -3348,7 +3348,7 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
     const components = Object.values(index).flatMap((page) => [page.entry, ...page.preload]);
     writeModules(genDir, process.cwd(), createRequire(join(process.cwd(), "package.json"))("react"), navigation.compiled);
     writeNavigation(genDir, {
-      build: navigationBuildId(Object.keys(navigation.templates), [...components, named(reader!.path), ...Object.values(clientBuild?.index ?? {}).flatMap((entry) => (entry.stays ? [entry.js, ...entry.css] : []))]),
+      build: navigationBuildId(Object.keys(navigation.templates), [...components, named(reader!.path), ...(adapterBuild ? [adapterBuild.loader] : []), ...Object.values(clientBuild?.index ?? {}).flatMap((entry) => (entry.stays ? [entry.js, ...entry.css] : []))]),
       client: named(reader!.path),
       ...(overs.length ? { overs: Object.fromEntries(overs.map((one) => [overKey(one.layout, one.slot, one.target), one.file])) } : {}),
       ...(hydratedPages && names["client.js"] ? { pages: names["client.js"] } : {}),

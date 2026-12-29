@@ -90,6 +90,36 @@ export class DocumentIslands {
   }
 }
 
+// The islands of other frameworks one answer to a navigation drew (navigation-server.ts). There is no document to end
+// with a table: what is said of an island goes in the answer, in a line of its own before the one that draws it. A
+// marker is known by its id, as in a document, and only an island that is in the line is told: one that was drawn and
+// thrown away, or that waits, is not
+export class AnswerIslands {
+  private drawn = new Map<string, { name: string; row: string }>();
+  readonly watch: IslandWatch = Object.assign(() => {}, {
+    adapter: {
+      key: null,
+      mine: () => {},
+      // (its stylesheets are the line's to say)
+      drawn: () => true,
+      row: (id: string, name: string, client: string, props: string) => void this.drawn.set(id, { name, row: `${JSON.stringify(id)}:[${JSON.stringify(name)},${JSON.stringify(client)},${props}]` }),
+    },
+  });
+  constructor(private index: AdapterIndex) {}
+  // (the names of a marker's attributes as JSON writes them: in a text of the page their quotes are escaped)
+  rows = (line: string): string => {
+    const rows = new Set<string>();
+    const css = new Set<string>();
+    for (const [, id] of line.matchAll(/"data-borgo-island":"[^"]*","data-borgo-iid":"([A-Za-z0-9]+)"/g)) {
+      const one = this.drawn.get(id!);
+      if (!one) continue;
+      rows.add(one.row);
+      for (const name of this.index.islands[one.name]!.css) css.add(name);
+    }
+    return rows.size ? `${JSON.stringify(this.index.js)},${JSON.stringify([...css])},{${[...rows].join(",")}}` : "";
+  };
+}
+
 // JSON as the text of a <script>: nothing in it ends the element (util.ts, scriptJson, whose text is not made yet)
 const inScript = (json: string) => json.replaceAll("<", "\\u003c").replaceAll("\u2028", "\\u2028").replaceAll("\u2029", "\\u2029");
 const escapeAttr = (s: string) => s.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");

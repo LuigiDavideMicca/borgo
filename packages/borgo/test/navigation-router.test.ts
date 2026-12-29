@@ -22,12 +22,12 @@ test("the token it asks with is the one csrfCookieValue reads", async () => {
   }
 });
 
-// (docs/design/navigation-format.md, section 10. Decision 53: 790 B of it are the forms of a page whose address changes. Decision 56: 330 are what a page is made of, that must not break the tab. Decision 47: 415 B of it are what puts a page on screen before all of it is laid out)
-const BUDGET = 14_480;
+// (docs/design/navigation-format.md, section 10. Decision 59: 4 B of it are that an island of a layout stays. Decision 53: 790 B of it are the forms of a page whose address changes. Decision 56: 330 are what a page is made of, that must not break the tab. Decision 47: 415 B of it are what puts a page on screen before all of it is laid out)
+const BUDGET = 14_483;
 test(`the reader, the applier and the router are within ${BUDGET} B gzip`, async () => {
   const { navigationDefine } = await import("../src/navigation-build");
-  const weighs = async (entries: boolean, overs = "false") => {
-    const built = await Bun.build({ entrypoints: [at("../src/navigation-router.ts")], minify: true, target: "browser", define: { ...navigationDefine(true), "globalThis.__BORGO_SLOTS__": `${overs !== "false"}`, "globalThis.__BORGO_OVERS__": overs, "globalThis.__BORGO_ENTRIES__": `${entries}`, "process.env.NODE_ENV": '"production"' } });
+  const weighs = async (entries: boolean, overs = "false", adapters = false) => {
+    const built = await Bun.build({ entrypoints: [at("../src/navigation-router.ts")], minify: true, target: "browser", define: { ...navigationDefine(true), "globalThis.__BORGO_SLOTS__": `${overs !== "false"}`, "globalThis.__BORGO_OVERS__": overs, "globalThis.__BORGO_ENTRIES__": `${entries}`, "globalThis.__BORGO_ADAPTERS__": `${adapters}`, "process.env.NODE_ENV": '"production"' } });
     return Bun.gzipSync(Buffer.from(await built.outputs[0]!.text()), { level: 9 }).length;
   };
   expect(await weighs(false)).toBeLessThanOrEqual(BUDGET);
@@ -35,4 +35,6 @@ test(`the reader, the applier and the router are within ${BUDGET} B gzip`, async
   expect(await weighs(true)).toBeLessThanOrEqual(BUDGET + 300);
   // (in an app that has a page shown over another, and in no other: decision 50. It has a file of its own beside)
   expect(await weighs(false, '"nav-over-abcdefgh.js"')).toBeLessThanOrEqual(BUDGET + 1000);
+  // (in an app that has islands of other frameworks, and in no other: decision 58)
+  expect(await weighs(false, "false", true)).toBeLessThanOrEqual(BUDGET + 171);
 });

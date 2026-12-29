@@ -798,10 +798,12 @@ export async function serve({
   const adapters = existsSync(join(".borgo", "adapter-islands.json")) ? await (await import("./adapter-server")).loadAdapters(join(process.cwd(), ".borgo")) : null;
   const islandElement = islandLayers ? scopedIslandElement(React, () => (renderPageStream as unknown as { scoping: () => boolean }).scoping()) : React.createElement;
   let adapterIslands: RenderPageOptions["adapterIslands"];
+  let answerIslands: (() => import("./adapter-server").AnswerIslands) | undefined;
   if (adapters) {
-    const { adapterServerElement, DocumentIslands } = await import("./adapter-server");
+    const { adapterServerElement, AnswerIslands, DocumentIslands } = await import("./adapter-server");
     const base = `${switches.assetOrigin}/assets/`;
     adapterIslands = (key) => new DocumentIslands(adapters.index, base, key);
+    answerIslands = () => new AnswerIslands(adapters.index);
     registerIslands(
       { ...islands, ...Object.fromEntries(Object.keys(adapters.renders).map((name) => [name, () => null])) },
       adapterServerElement(React, adapters, {
@@ -1350,6 +1352,7 @@ export async function serve({
         runLoader,
         permitted: (req, element) => withPermissions(element, permissionsFor(req)),
         ...(keeping ? { keeping } : {}),
+        ...(answerIslands ? { adapterIslands: answerIslands } : {}),
         parts: (req, route, props, params, status, held) => pageParts(req, route, params, status, props, renderOptions, held),
         layoutsOf: (route) => layoutFiles?.[route.file] ?? [],
         slotsOf: (route) => slotFiles?.[route.file] ?? [],

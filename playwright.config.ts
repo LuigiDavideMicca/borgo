@@ -39,7 +39,7 @@ const config = defineConfig({
     {
       name: "app",
       dependencies: ["served-app"],
-      testIgnore: /fastrefresh|adapter-islands|ssr-string|boundaries-|navigation-(?:client|served|router|over|forms)|export|clear-all|isr|borgo-check|i18n-never|i18n-detect|sites|tenants|site-template|client-polish|(?:pwa|theme|overlay|routes|i18n-as-needed|packages|authz-doors|permissions|server-pages|realtime-resume|mutation|two-builds|borgo-reload|borgo-reload-navigation|dev-frames|dev-inspector|dev-tailwind|dev-monorepo|dev-moves|dev-life)\.e2e\.ts$/,
+      testIgnore: /fastrefresh|adapter-islands|ssr-string|boundaries-|navigation-(?:client|served|router|over|forms|adapters)|export|clear-all|isr|borgo-check|i18n-never|i18n-detect|sites|tenants|site-template|client-polish|(?:pwa|theme|overlay|routes|i18n-as-needed|packages|authz-doors|permissions|server-pages|realtime-resume|mutation|two-builds|borgo-reload|borgo-reload-navigation|dev-frames|dev-inspector|dev-tailwind|dev-monorepo|dev-moves|dev-life)\.e2e\.ts$/,
       use: { baseURL: appURL },
     },
     // an app of its own, built from e2e/fixtures/i18n-never and served on
@@ -135,10 +135,11 @@ const config = defineConfig({
       testMatch: /two-builds\.e2e\.ts$/,
     },
     // e2e/fixtures/adapter-islands, an app of its own: islands of svelte, vue and
-    // solid under both renderers, exported and in borgo dev
+    // solid under both renderers, exported and in borgo dev; and between pages that
+    // are navigated by data
     {
       name: "adapter-islands",
-      testMatch: /adapter-islands\.e2e\.ts$/,
+      testMatch: /(?:adapter-islands|navigation-adapters)\.e2e\.ts$/,
     },
     // the same fixture with pages of its own: a tab over a borgo reload
     {

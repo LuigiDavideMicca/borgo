@@ -60,6 +60,8 @@ export type NavigationOptions = {
   own?: ReadonlySet<unknown>;
   // whose render it is (keep-server.ts)
   owner?: unknown;
+  // the islands of other frameworks: of a line that is written, what goes before it (adapter-server.ts, AnswerIslands)
+  rows?: (line: string) => string;
 };
 export type Answer = {
   // the lines, in pieces of whole lines. Leaving the loop, or `return()`, gives the render up
@@ -101,6 +103,7 @@ export function navigationAnswer(engine: Engine, React: DescriberReact, element:
         guard: (type: unknown) => type === OnlyIfDrawn,
         segment: Segment,
         own: options.own ?? NOTHING,
+        rows: options.rows,
         rendered: rendered.has(components.table),
         needed: () => void rendered.add(components.table),
       } as { cancel?: () => void },

@@ -13,7 +13,7 @@ import { gzipStream, pickEncoding } from "./compress";
 import { entriesStay, routeScripts, type ClientEntryIndex } from "./client-entries";
 import { routeCsp } from "./csp";
 import { Kept } from "./kept";
-import { csrfRuntime, pageFrames, withCsrf } from "./internal";
+import { csrfRuntime, pageFrames, withCsrf, withIslandWatch } from "./internal";
 import { overKey, readNavigation, type NavigationRecord } from "./navigation-build";
 import { goAnswer, loadAnswer, navigationAnswer, pageComponents, Segment, type LoadReason, type PageComponents } from "./navigation-writer";
 import { jsonLdTexts, NOT_FOUND_HEADER, safeHeadAttrs, safeHeadLink, slotProps, splitLayoutData, type Head, type Intercept, type Route, type RouteParamValues } from "./router";
@@ -71,6 +71,8 @@ export type NavigationDeps = {
   onError: (req: Request, error: unknown) => void;
   // whose page it is, in an app with tenants: a tab of another's, or of a configuration that is no more, loads a document
   stampFor?: (req: Request) => string;
+  // the islands of other frameworks, in an app that has any: those of one answer (adapter-server.ts)
+  adapterIslands?: () => import("./adapter-server").AnswerIslands;
   // what usePermissions() reads, around a page
   permitted?: (req: Request, element: import("react").ReactNode) => import("react").ReactNode;
   // borgo-framework/keep, in an app that has it: whose the render is, and what the front is told of a shared one
@@ -220,7 +222,9 @@ export function navigationServer(record: NavigationRecord, deps: NavigationDeps)
     // (the token of a form is the tab's own, read where it is: it is in no answer, and not in the render either)
     const owner = deps.keeping?.page(route, components?.table);
     const permitted = deps.permitted ?? ((_: Request, element: import("react").ReactNode) => element);
-    const { lines, facts } = navigationAnswer(engine, React as never, permitted(req, withCsrf(said.around(shown ? composeOver(shown.hit, props, `${shown.layout}@${shown.hit.slot}`, url.pathname) : compose(route, props, params, url.pathname)) as never, "") as never) as never, {
+    const drawing = shown ? composeOver(shown.hit, props, `${shown.layout}@${shown.hit.slot}`, url.pathname) : compose(route, props, params, url.pathname);
+    const others = deps.adapterIslands?.();
+    const { lines, facts } = navigationAnswer(engine, React as never, permitted(req, withCsrf(said.around(others ? withIslandWatch(drawing, others.watch) : drawing) as never, "") as never) as never, {
       build: idFor(req), route: route.file, tpl: tpl!, file,
       ...(components ? { components } : {}),
       header: {
@@ -235,6 +239,7 @@ export function navigationServer(record: NavigationRecord, deps: NavigationDeps)
     }, {
       own: borgoContexts(),
       owner,
+      ...(others ? { rows: others.rows } : {}),
       onError(error) {
         failed = true;
         deps.onError(req, error);

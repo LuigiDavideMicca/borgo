@@ -139,7 +139,8 @@ function check(n, space, clients, stand) {
     for (const as in y) named(as), attribute(x, as, y[as]);
     // (a visitor with no token yet has none here: the document gives them one)
     if (x === "input" && y.name === CSRF && (y.value != null || !a.csrf())) refuse("csrf");
-    if ("data-borgo-island" in y) a.islands = 1;
+    if (globalThis.__BORGO_ADAPTERS__ && ISLAND in y) n.row = a.rows?.[y["data-borgo-iid"]];
+    if (ISLAND in y && (globalThis.__BORGO_ADAPTERS__ ? !n.row : true)) a.islands = 1;
     if (size > 3 && VOID.test(x)) refuse("name");
     if (kind === "r") {
       if (size !== 4 || !isText(z)) refuse("node");
@@ -308,6 +309,9 @@ const say = (el, name, v, ns, kept) => {
   if (name === "muted") el.muted = true;
   if (name === ISLAND) islands()?.(el);
 };
+// An island of another framework: what the answer says of it (its row), and what mounts it (adapter-islands.ts). Only an
+// element that is drawn here is given one: markup in a page has the name of an island, and no row
+const theirs = () => self.__borgoIslands;
 const ISLAND = "data-borgo-island";
 const markup = (el, html) => (el.innerHTML = html);
 // (the islands' entry of the page, which leaves its door there: boundaries.ts, islandsShownLater)
@@ -373,6 +377,7 @@ function fill(p, n, to, heap) {
     const e = element(x, inner);
     ours(n);
     for (const as in y) say(e, as, y[as], inner);
+    if (globalThis.__BORGO_ADAPTERS__ && n.row) theirs().drawn(e, n.row);
     p.e = { o: [], el: e, ns: under(x, inner, SPACES.svg, HTML) };
     if (kind === "r") markup(e, z);
     else n.slice(3).forEach((n) => draw(n, e, p.e.o, p.e, heap));
@@ -601,8 +606,10 @@ const same = (p, was, n) => {
   if (/[lk]/.test(kind)) return /[lk]/.test(was[0]);
   if (kind !== was[0]) return;
   if (kind === "c") return p.c === a.code.get(x)[0] && (y === null ? was[2] === y : was[2] !== null && "" + y === "" + was[2]);
-  // (an island is its own: with another word in its marker it is another one)
-  if (kind === "h") return x === was[1] && (!(ISLAND in y || ISLAND in was[2]) || JSON.stringify(y) === JSON.stringify(was[2]));
+  if (globalThis.__BORGO_ADAPTERS__ && JSON.stringify(n.row) !== JSON.stringify(was.row)) return;
+  // (an island is its own: with another word in its marker, or in its row, it is another one. Not its scope,
+  // which has the token of the answer in it: the one of a layout stays from page to page)
+  if (kind === "h" || (globalThis.__BORGO_ADAPTERS__ && kind === "r")) return x === was[1] && [ISLAND, "data-borgo-client", "data-borgo-props"].every((as) => y[as] === was[2][as]);
   if (kind === "g") return x === was[1] && y === was[2] && n.length === was.length && !p.s?.$d;
   return /[fw]/.test(kind) || x === was[1];
 };
@@ -1027,7 +1034,7 @@ export async function navigate(given, source, tab) {
       a = mine;
       check(x, "", 0, 0);
       // (the islands of a page hydrated whole are that page's: the entry leaves them, as it starts)
-      if (mine.islands && !islands()) {
+      if (mine.islands && (globalThis.__BORGO_ADAPTERS__ ? !islands() || islands().bare : !islands())) {
         self.__bq = tab.whole;
         await (tab.islands ? import(file(tab.islands)) : refuse("component"));
       }
@@ -1047,6 +1054,19 @@ export async function navigate(given, source, tab) {
       };
       // (around: what draws it may be the browser's to call, between two pictures of the page)
       await (tab.around ? tab.around(head, put) : put());
+    } else if (globalThis.__BORGO_ADAPTERS__ && kind === "i") {
+      const all = line[4];
+      if (line.length !== 5 || !isText(x) || !FILE.test(x) || !isArray(y) || !y.every((name) => isText(name) && FILE.test(name)) || !isObject(all)) refuse("frame");
+      mine.rows = Object.assign(mine.rows || { __proto__: null }, all);
+      try {
+        // (loaded by an answer, it looks for no table in the document it finds: that one never asked for it)
+        hasOwn(self, "__borgoIslands") || (self.__borgoIslands = 0);
+        await import(file(x));
+      } catch {
+        refuse("component");
+      }
+      // (what is drawn next is not drawn without its style)
+      await theirs().sheets(y);
     } else if (kind === "w" || kind === "x") {
       if (!mine.drawn) refuse("order");
       if (line.length !== 4 || !count(x, 1)) refuse("frame");
