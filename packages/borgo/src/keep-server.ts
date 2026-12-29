@@ -141,7 +141,12 @@ const question = (action: unknown, resource: unknown) => JSON.stringify([String(
 // not a refusal: something this version does not keep. The component is drawn in its place, and that is said once
 class NotKept extends Error {}
 // one that came to nothing by no fault of the component's: it is drawn in place this once, and may be kept the next
-class Gone extends Error {}
+class Gone extends Error {
+  // `again`: whether the next who asks may well have it, or is drawn it in place for a while
+  constructor(message: string, readonly again = true) {
+    super(message);
+  }
+}
 
 export type KeepServer = {
   around(answer: (req: Request) => Promise<Response>): (req: Request) => Promise<Response>;
@@ -206,6 +211,7 @@ export function keepServer(slot: KeepSlot, wiring: KeepWiring): KeepServer {
     // a part of it failed under a Suspense, which drew its fallback
     failed = false;
     gone: string | null = null;
+    renders = false;
     // what the page did not provide, and would have been refused if it had
     contexts = new Set<object>();
     stores = new Set<AsyncLocalStorage<unknown>>();
@@ -505,7 +511,7 @@ export function keepServer(slot: KeepSlot, wiring: KeepWiring): KeepServer {
       html = await Promise.resolve().then(() => inFill(fill, () => collected(engine, engine.renderToHtml(fill.element(props), options))));
     } catch (error) {
       if (fill.refusal) throw fill.refusal;
-      if (fill.gone) throw new Gone(fill.gone);
+      if (fill.gone) throw new Gone(fill.gone, !fill.renders);
       if (error instanceof NotKept) return error;
       if (error instanceof engine.Unsupported) return new NotKept(`the renderer does not take ${error.reason} in it`);
       throw error;
@@ -513,7 +519,7 @@ export function keepServer(slot: KeepSlot, wiring: KeepWiring): KeepServer {
       drawn.delete(fill);
     }
     if (fill.refusal) throw fill.refusal;
-    if (fill.gone) throw new Gone(fill.gone);
+    if (fill.gone) throw new Gone(fill.gone, !fill.renders);
     if (fill.failed) return new NotKept("a part of it failed, and its fallback was drawn");
     return html.split(token);
   };
@@ -716,7 +722,7 @@ export function keepServer(slot: KeepSlot, wiring: KeepWiring): KeepServer {
         let waited: Copy | NotKept | null = null;
         for (let flight = joined(); flight && !waited; flight = joined()) {
           waited = await flight.drawn.catch((error) => {
-            if (error instanceof KeepRefusal) throw error;
+            if (error instanceof KeepRefusal || (error instanceof Gone && !error.again)) throw error;
             // whoever began it left: the first of those who wait begins another
             if (error instanceof Gone) return null;
             // not in its words: they may say something of the visitor who began it
@@ -734,6 +740,7 @@ export function keepServer(slot: KeepSlot, wiring: KeepWiring): KeepServer {
       if (error instanceof KeepRefusal) return refused(kept, given, at, error, key);
       // its own visitor's: nothing was found out about the component
       if (error instanceof Gone) {
+        if (!error.again && key !== undefined) rest(key);
         at.unkept ??= `${kept.name}: ${error.message}`;
         return inPlace(kept, given, at);
       }
@@ -745,8 +752,9 @@ export function keepServer(slot: KeepSlot, wiring: KeepWiring): KeepServer {
     const owner = engineNow()?.drawing();
     return owner instanceof Fill ? owner : undefined;
   };
-  drawing.beside = () => {
-    for (const fill of drawn) fill.gone ??= "while it was drawn, a render that the app started itself read an async context (AsyncLocalStorage) that holds a value, and that render may be its own";
+  // (while one that began a render is drawn, the others may be waiting for that same render)
+  drawing.beside = (queued) => {
+    if (queued || [...drawn].some((fill) => fill.renders)) for (const fill of drawn) fill.gone ??= "while it was drawn, a render that the app started itself read an async context (AsyncLocalStorage) that holds a value, and that render may be its own";
   };
   slot.host = {
     draw(kept, given) {

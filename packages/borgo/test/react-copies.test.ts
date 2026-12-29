@@ -9,41 +9,55 @@ import { copiesSaid, reactCopies } from "../src/react-copies";
 
 const made: string[] = [];
 afterAll(() => made.forEach((dir) => rmSync(dir, { recursive: true, force: true })));
-// packages by folder, and links to them
-function app(packages: string[], links: Record<string, string> = {}) {
+// packages by folder, each with what it depends on, and links to them
+function put(packages: Record<string, string[]>, links: Record<string, string> = {}) {
   const root = mkdtempSync(join(tmpdir(), "borgo-copies-"));
   made.push(root);
-  for (const one of packages) {
-    mkdirSync(join(root, "node_modules", one), { recursive: true });
-    writeFileSync(join(root, "node_modules", one, "package.json"), "{}");
+  for (const [one, needs] of Object.entries(packages)) {
+    mkdirSync(join(root, one), { recursive: true });
+    writeFileSync(join(root, one, "package.json"), JSON.stringify({ [one.length % 2 ? "dependencies" : "peerDependencies"]: Object.fromEntries(needs.map((name) => [name, "*"])) }));
   }
   for (const [from, to] of Object.entries(links)) {
-    mkdirSync(dirname(join(root, "node_modules", from)), { recursive: true });
-    symlinkSync(join(root, "node_modules", to), join(root, "node_modules", from), "junction");
+    mkdirSync(dirname(join(root, from)), { recursive: true });
+    symlinkSync(join(root, to), join(root, from), "junction");
   }
   return root;
 }
+const nm = "node_modules";
 describe("who has a react of their own", () => {
   test("nobody", () => {
-    expect(reactCopies(app(["react", "react-dom", "@mail/kit"]))).toEqual([]);
-    expect(reactCopies(app([]))).toEqual([]);
-    // one that was installed once and that nobody is given any more is no copy
-    expect(reactCopies(app([".bun/react@19.3.1/node_modules/react", ".bun/react@18.0.0/node_modules/react", ".bun/kit@1.0.0/node_modules/kit"], { react: ".bun/react@19.3.1/node_modules/react", kit: ".bun/kit@1.0.0/node_modules/kit", ".bun/kit@1.0.0/node_modules/react": ".bun/react@19.3.1/node_modules/react" }))).toEqual([]);
+    expect(reactCopies(put({ "": ["react", "react-dom", "@mail/kit"], [`${nm}/react`]: [], [`${nm}/react-dom`]: ["react"], [`${nm}/@mail/kit`]: ["react"] }))).toEqual([]);
+    expect(reactCopies(put({}))).toEqual([]);
+    expect(reactCopies(put({ "": ["gone", "react"], [`${nm}/react`]: [] }))).toEqual([]);
+    // what lies there and that the app does not depend on is no copy of its own
+    expect(reactCopies(put({ "": ["react"], [`${nm}/react`]: [], [`${nm}/old`]: ["react"], [`${nm}/old/${nm}/react`]: [] }))).toEqual([]);
   });
   test("a package with its own folder, at any depth", () => {
-    expect(reactCopies(app(["react", "old", "old/node_modules/react", "@mail/kit", "@mail/kit/node_modules/inner/node_modules/react"]))).toEqual(["inner", "old"]);
+    expect(reactCopies(put({
+      "": ["react", "old", "@mail/kit"], [`${nm}/react`]: [], [`${nm}/old`]: ["react"], [`${nm}/old/${nm}/react`]: [],
+      [`${nm}/@mail/kit`]: ["inner"], [`${nm}/@mail/kit/${nm}/inner`]: ["react", "@mail/kit"], [`${nm}/@mail/kit/${nm}/inner/${nm}/react`]: [],
+    }))).toEqual(["inner", "old"]);
   });
   test("a package of a store of bun's or pnpm's, and one it is given", () => {
     for (const store of [".bun", ".pnpm"]) {
-      const at = (name: string) => `${store}/${name.replace("/", "+")}@1.0.0/node_modules`;
-      const root = app([`${at("react")}/react`, `${store}/react@0.9.0/node_modules/react`, `${at("@mail/kit")}/@mail/kit`, `${at("inner")}/inner`], {
-        react: `${at("react")}/react`, "@mail/kit": `${at("@mail/kit")}/@mail/kit`,
-        [`${at("@mail/kit")}/react`]: `${at("react")}/react`, [`${at("@mail/kit")}/inner`]: `${at("inner")}/inner`, [`${at("inner")}/react`]: `${store}/react@0.9.0/node_modules/react`,
-        // (what goes round in a circle is looked at once)
+      const at = (name: string) => `${nm}/${store}/${name.replace("/", "+")}@1.0.0/${nm}`;
+      expect(reactCopies(put({
+        "": ["react", "@mail/kit"], [`${at("react")}/react`]: [], [`${nm}/${store}/react@0.9.0/${nm}/react`]: [], [`${at("@mail/kit")}/@mail/kit`]: ["react", "inner"], [`${at("inner")}/inner`]: ["react", "@mail/kit"],
+      }, {
+        [`${nm}/react`]: `${at("react")}/react`, [`${nm}/@mail/kit`]: `${at("@mail/kit")}/@mail/kit`,
+        [`${at("@mail/kit")}/react`]: `${at("react")}/react`, [`${at("@mail/kit")}/inner`]: `${at("inner")}/inner`, [`${at("inner")}/react`]: `${nm}/${store}/react@0.9.0/${nm}/react`,
         [`${at("inner")}/@mail/kit`]: `${at("@mail/kit")}/@mail/kit`,
-      });
-      expect(reactCopies(root)).toEqual(["inner"]);
+      }))).toEqual(["inner"]);
     }
+  });
+  test("an app of a workspace, whose packages are at the top of it", () => {
+    const top = { [`${nm}/react`]: [], [`${nm}/kit`]: ["react"], [`${nm}/kit/${nm}/react`]: [], "packages/ui": ["react"] };
+    expect(reactCopies(join(put({ ...top, "apps/web": ["react", "kit"] }), "apps/web"))).toEqual(["kit"]);
+    // the app has one, and what it depends on is given the one at the top
+    const own = put({ ...top, "apps/web": ["react", "kit", "@app/ui"], [`apps/web/${nm}/react`]: [], [`${nm}/plain`]: ["react"] }, { [`${nm}/@app/ui`]: "packages/ui" });
+    expect(reactCopies(join(own, "apps/web"))).toEqual(["@app/ui", "kit"]);
+    // the other app's are not this one's
+    expect(reactCopies(join(put({ ...top, "apps/web": ["react"], "apps/mail": ["kit"] }), "apps/web"))).toEqual([]);
   });
 });
 describe("borgo doctor", () => {

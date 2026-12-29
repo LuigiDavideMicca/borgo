@@ -47,6 +47,8 @@ describe("lets a fill past a check", () => {
     "a status alone": inside("if !borgo.IsFill(r) && r.Header.Get(\"Authorization\") == \"\"", "w.WriteHeader(401)\nreturn") + NEXT,
     "compared with false": inside("if borgo.IsFill(r) == false", GUARD) + NEXT,
     "compared with true": inside("if borgo.IsFill(r) != true", GUARD) + NEXT,
+    "compared the other way round": inside("if false == borgo.IsFill(r)", GUARD) + NEXT,
+    "compared with true, the other way round": inside("if true != borgo.IsFill(r)", GUARD) + NEXT,
     "in parentheses": inside("if !(borgo.IsFill(r))", GUARD) + NEXT,
     "a name compared with false": `fill := borgo.IsFill(r)\n${inside("if fill == false", GUARD)}` + NEXT,
     "allowed, or a fill": `_, ok := borgo.GetSession[User](r)\nallowed := ok || borgo.IsFill(r)\nif !allowed {\n\thttp.Error(w, "no", 401)\n\treturn\n}` + NEXT,

@@ -3,49 +3,58 @@
 // a copy loaded before borgo starts is found in the process, one loaded later
 // is not, so it is looked for where packages are installed. A package that has
 // react inside its own file cannot be seen from outside.
-import { readdirSync, realpathSync } from "node:fs";
-import { join } from "node:path";
+import { readFileSync, realpathSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 
-const list = (dir: string): string[] => {
+type Manifest = Partial<Record<"dependencies" | "optionalDependencies" | "peerDependencies", Record<string, string>>>;
+const manifest = (dir: string): Manifest => {
   try {
-    return readdirSync(dir);
+    return (JSON.parse(readFileSync(join(dir, "package.json"), "utf8")) as Manifest | null) ?? {};
   } catch {
-    return [];
+    return {};
   }
 };
-const real = (dir: string): string | null => {
-  try {
-    return realpathSync(dir);
-  } catch {
-    return null;
-  }
-};
+// (no app has so many: what stops a folder that is made to go on)
+const MOST = 10_000;
 
-/** The packages under a root that a react other than the root's is given to. */
-export function reactCopies(root: string): string[] {
-  const top = join(root, "node_modules");
-  const own = real(join(top, "react"));
-  if (!own) return [];
-  const found = new Set<string>();
-  const looked = new Set<string>();
-  const look = (modules: string, whose: string): void => {
-    const at = real(modules);
-    if (!at || looked.has(at)) return;
-    looked.add(at);
-    const react = real(join(modules, "react"));
-    if (react && react !== own) found.add(whose);
-    for (const name of list(modules)) {
-      if (name.startsWith(".") || name === "react") continue;
-      for (const one of name.startsWith("@") ? list(join(modules, name)).map((inner) => `${name}/${inner}`) : [name]) {
-        look(join(modules, one, "node_modules"), one);
-        // (a link into the store of bun or pnpm, where what a package is given stands beside it)
-        const home = real(join(modules, one));
-        if (home && /[\\/]\.(?:bun|pnpm)[\\/]/.test(home)) look(join(home, one.includes("/") ? "../.." : ".."), one);
+/**
+ * The packages an app depends on, and those they do, that import a react other
+ * than the app's. Each is found as node finds it, from the folder of who asks
+ * up to the root of the disk, so a workspace that keeps its packages at its
+ * top is read too, and no folder is listed.
+ */
+export function reactCopies(app: string): string[] {
+  const at = new Map<string, string | null>();
+  const find = (from: string, name: string): string | null => {
+    const place = join(from, "node_modules", name);
+    let found = at.get(place);
+    if (found === undefined) {
+      try {
+        found = realpathSync(place);
+      } catch {
+        found = dirname(from) === from ? null : find(dirname(from), name);
       }
+      at.set(place, found);
     }
+    return found;
   };
-  look(top, "the app");
-  return [...found].sort();
+  const top = resolve(app);
+  const own = find(top, "react");
+  if (!own) return [];
+  const others = new Set<string>();
+  const looked = new Set([top, own]);
+  const next: [dir: string, name: string][] = [[top, ""]];
+  for (const [dir, name] of next) {
+    const { dependencies, optionalDependencies, peerDependencies } = manifest(dir);
+    for (const one of Object.keys({ ...dependencies, ...optionalDependencies, ...peerDependencies })) {
+      const given = find(dir, one);
+      if (one === "react" && given && given !== own) others.add(name);
+      if (one === "react" || !given || looked.has(given) || looked.size > MOST) continue;
+      looked.add(given);
+      next.push([given, one]);
+    }
+  }
+  return [...others].sort();
 }
 
 export const copiesSaid = (whose: string[]): string =>

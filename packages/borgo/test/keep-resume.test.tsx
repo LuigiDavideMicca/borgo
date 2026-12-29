@@ -204,18 +204,81 @@ describe("a render a component starts itself, for a fragment", () => {
       calls = 0;
       for (const who of ["ada", "bob"]) expect(await visit("borgo", <Quiet />, who)).toEqual({ html: "<pre>&lt;p&gt;&lt;b&gt;1&lt;/b&gt;&lt;/p&gt;</pre>", unkept: null });
     });
-    test(`in a page: it asks nobody, and what is being drawn meanwhile is not kept, that once: ${build}`, async () => {
+    test(`in a page: it asks nobody, and what is being drawn meanwhile is kept: ${build}`, async () => {
       const visit = open("borgo's renderer");
       calls = 0;
       const slow = visit("borgo", <Slow />, "ada");
       await Bun.sleep(5);
       const mail = await visit("borgo", <Mail><Reads /><Whose /></Mail>, "bob");
       expect(mail.html).toContain("nobody to ask");
-      expect((await slow).unkept).toContain("a render that the app started itself read an async context");
-      // drawn in place, then kept
-      expect([calls, (await visit("borgo", <Slow />, "carl")).unkept, calls, (await visit("borgo", <Slow />, "dan")).html, calls]).toEqual([2, null, 3, "<b>3</b>", 3]);
+      expect([await slow, (await visit("borgo", <Slow />, "carl")).html, calls]).toEqual([{ html: "<b>1</b>", unkept: null }, "<b>1</b>", 1]);
+    });
+    // what a fill waits for, begun by it or by another, and read where bob goes on with it
+    let shared: Promise<string> | null = null;
+    const letter = () => render(<p><Waits><LateRead /></Waits></p>, { onError() {} }).then((mail) => new Response(mail).text());
+    const Shares = keep(`r.shares-${id}`, { revalidate: 60 }, async ({ n }: { n: number }) => { const text = await (shared ??= letter()); return <pre>{n} {text}</pre>; });
+    const Timer = keep(`r.timer-${id}`, { revalidate: 60 }, async () => <pre>{await new Promise<string>((done) => setTimeout(() => void letter().then(done), 2))}</pre>);
+    test(`of one that waits for the render of another, and of one begun in a timer, nothing is kept: ${build}`, async () => {
+      const visit = open("borgo's renderer");
+      const first = [visit("borgo", <Shares n={1} />, "ada"), visit("borgo", <Timer />, "ada")];
+      await Bun.sleep(3);
+      first.push(visit("borgo", <Shares n={2} />, "ada"));
+      await Bun.sleep(25);
+      await visit("borgo", <Flushes />, "bob");
+      for (const { unkept } of await Promise.all(first)) expect(unkept).toContain("a render that the app started itself read an async context");
+      shared = null;
+      for (const tree of [<Shares n={1} />, <Shares n={2} />, <Timer />]) { expect((await visit("borgo", tree, "carl")).html).not.toMatch(/bob|ada/); shared = null; }
+    });
+    let drawn = 0;
+    const Again = keep(`r.again-${id}`, { revalidate: 60 }, async () => { drawn++; return <pre>{await letter()}</pre>; });
+    test(`one that was spoiled so is drawn in place for a while, once for each who asks: ${build}`, async () => {
+      const visit = open("borgo's renderer");
+      const all = [1, 2, 3, 4].map(() => visit("borgo", <Again />, "ada"));
+      await Bun.sleep(10);
+      await visit("borgo", <Flushes />, "bob");
+      for (const { unkept } of await Promise.all(all)) expect(unkept).toContain("a render that the app started itself read an async context");
+      expect(drawn).toBe(5);
+      expect((await visit("borgo", <Again />, "carl")).unkept).toContain("a moment ago");
+      expect(drawn).toBe(6);
     });
   }
+  let draws = 0;
+  const List = keep("r.list", { revalidate: 60 }, async () => { draws++; await Bun.sleep(40); return <b>list</b>; });
+  test("one page with an e-mail, asked for over and over, keeps nobody's copy from being made", async () => {
+    const visit = open("borgo's renderer");
+    let [on, asked] = [true, 0];
+    const Invoice = async () => <pre>{(await new Response(await renderToReadableStream(<Reads />)).text()).length}</pre>;
+    const over = (async () => { while (on) { asked++; await visit("borgo", <Invoice />, "mallory"); await Bun.sleep(3); } })();
+    const seen = [];
+    for (let i = 0; i < 10; i++) seen.push(await visit("borgo", <List />, "carl"));
+    on = false;
+    await over;
+    expect([draws, seen.filter((one) => one.unkept !== null)]).toEqual([1, []]);
+    expect(asked).toBeGreaterThan(1);
+  });
+  const internals = (React as any).__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE;
+  const [none, own] = [() => {}, { getCacheForType() {}, getOwner: () => null }];
+  let queue: (() => void)[] = [];
+  const document = (read: () => string) => new Promise<string>((done) => void queue.push(() => {
+    const was = [internals.H, internals.A];
+    [internals.H, internals.A] = [{ useState: none, useReducer: none }, own];
+    try { done(read()); } finally { [internals.H, internals.A] = was; }
+  }));
+  const drain = () => { for (const one of queue.splice(0)) one(); };
+  const read = () => user.getStore() ?? "nobody";
+  const Drains = async () => { const mine = document(read); drain(); return mine; };
+  const Pdf = keep("r.pdf", { revalidate: 60 }, async () => <b>{await document(read)}</b>);
+  test("a renderer whose documents share one queue may draw a fill's in the turn of another visitor's: every fill then is", async () => {
+    const visit = open("borgo's renderer");
+    const first = visit("borgo", <Pdf />, "ada");
+    await Bun.sleep(5);
+    await visit("borgo", <Drains />, "bob");
+    // (drawn in place it waits once more, for a turn that is nobody's in particular)
+    const turns = setInterval(drain, 5);
+    const all = [await first, await visit("borgo", <Pdf />, "carl")].map(({ html, unkept }) => [html, unkept?.slice(0, 80)]);
+    clearInterval(turns);
+    expect(all).toEqual([["<b>nobody</b>", expect.stringContaining("while it was drawn, a render")], ["<b>nobody</b>", undefined]]);
+  });
 });
 test("a render that does not say whose it is draws none", async () => {
   const server = keepServer(slot, { asked: true, React, renderToReadableStream: renderToReadableStream as never, dev: false, renderer: { engine: () => engine }, layers: () => undefined, tenantOf: null, siteId: null, siteFor: () => null, languages: null, look: null, render: true, api: base, apiDefaults: {}, retries: 0, apiFor: () => null as never });

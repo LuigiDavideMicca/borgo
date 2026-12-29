@@ -73,7 +73,7 @@ export function fillGuards(go: string): FillGuard[] {
   const out: FillGuard[] = [];
   // the call itself, or a name it was given, also with another reason to go on: ok || borgo.IsFill(r)
   const names = [...new Set([...text.matchAll(new RegExp(`\\b(\\w+)\\s*:?=(?!=)(?:[^\\n;{}]{0,200}?\\|\\|)?\\s*${call}\\s*\\(`, "g"))].map(([, name]) => name))].slice(0, 20);
-  const asking = new RegExp(`(!\\s*\\(?\\s*)?(?:${[`${call}\\s*\\([^()]*\\)`, ...names.map((name) => `\\b${name}\\b(?!\\s*:?=(?!=))`)].join("|")})(\\s*(?:==\\s*false|!=\\s*true)\\b)?`);
+  const asking = new RegExp(`(!\\s*\\(?\\s*|\\bfalse\\s*==\\s*|\\btrue\\s*!=\\s*)?(?:${[`${call}\\s*\\([^()]*\\)`, ...names.map((name) => `\\b${name}\\b(?!\\s*:?=(?!=))`)].join("|")})(\\s*(?:==\\s*false|!=\\s*true)\\b)?`);
   let looked = 0;
   for (const block of blocks) {
     const condition = /(?:^|\belse\s+)if\b([\s\S]*)$/.exec(block.head)?.[1];

@@ -27,8 +27,12 @@ import { createRequire } from "node:module";
 import { drawnByReact, rawStore, type Home } from "./request-store";
 
 // `ours`: drawn by the build that draws borgo's pages, so that its tree says whose it is
-type Part = { home: Home | null; ours: boolean };
-type Internals = { A: unknown };
+// `queued`: by a renderer whose documents share one queue, as those of react-reconciler do: the first part of one
+// may be drawn in the turn of another's. react-dom/server begins each in the context it was asked for in
+type Part = { home: Home | null; ours: boolean; queued: boolean };
+type Internals = { A: unknown; H?: { useState?: unknown; useReducer?: unknown } | null };
+// (between two components react-reconciler has one function for every hook, that throws; react-dom/server never)
+const queues = ({ H }: Internals): boolean => !H?.useState || H.useState === H.useReducer;
 // one dispatcher that was set over another: what to go back to, and in which copy of react
 type Turn = { of: Internals; before: unknown; under: Turn | null; was: Part | null; outside: Part | undefined };
 type Render = (element: any, init: any) => Promise<ReadableStream & { allReady: Promise<void> }>;
@@ -111,7 +115,10 @@ export function reactContexts(React: typeof import("react"), server: Server, log
         } else if (next !== null) {
           turn = { of: internals, before: was, under: turn, was: part, outside: rawStore(drawn) };
           // (a text is drawn by whoever asks for it, in what is being drawn there or in nothing)
-          if (next !== strings) drawn.enterWith((part = { home: null, ours: next === streams }));
+          if (next !== strings) {
+            drawnByReact.began?.();
+            drawn.enterWith((part = { home: null, ours: next === streams, queued: queues(internals) }));
+          }
         }
       },
     });
@@ -167,7 +174,7 @@ export function reactContexts(React: typeof import("react"), server: Server, log
       return broke();
     }
     on = true;
-    Object.assign(drawnByReact, { home: homeHere, aside });
+    Object.assign(drawnByReact, { home: homeHere, aside, queued: () => (part ?? rawStore(drawn))?.queued !== false });
     let patience: ReturnType<typeof setTimeout>;
     const late = new Promise<boolean>((resolve) => (patience = setTimeout(() => resolve(false), PATIENCE)));
     trying = Promise.race([holds().catch(() => false), late]).then((yes) => {

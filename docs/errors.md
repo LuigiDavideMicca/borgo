@@ -382,6 +382,11 @@ Something asked whose page is being drawn - `can()` of [`borgo-framework/permiss
 - **A React that borgo cannot follow**: at start borgo draws a small page with `react-dom/server` that waits and is gone on with from elsewhere, and looks whether it can still tell whose it is. If it cannot, an app that imports `borgo-framework/permissions` or `borgo-framework/keep` does not start, and the message names the version of React. In one that imports them later, when it is already running, each question is refused, and so is every page that exports `hydrate = false` and that `react-dom/server` would draw. Use the version of React that `borgo-framework` names in its `package.json`.
 - **A second React**, a line of the log at start, and a failure of [`borgo doctor`](dev-experience.md): a package is installed with a copy of its own. Borgo refuses what that copy draws if it was loaded when the app started. If it is loaded later borgo does not see it draw, and a question asked in there may be answered with another visitor's. Install one version for all, with `overrides` in `package.json`.
 
+Two things borgo cannot see, and does not refuse, because JavaScript and React give no sign of them. In both, ask before and hand the answer over.
+
+- A callback with no `await`: in `batch.then(() => can("x"))` the function is run by whoever settles the batch, maybe another visitor's request. `await batch`, then ask.
+- An effect or a lifecycle method (`useEffect`, `useLayoutEffect`, `componentDidMount`) of a document that `@react-pdf/renderer`, `ink` or another renderer made with `react-reconciler` draws on the server. They run after the drawing, in a queue all requests share. Pass the answer to the document as a prop.
+
 ## BORGO_E5001
 
 `borgo upgrade` was run outside the root of a borgo app: no `borgo-framework` in `package.json` and no borgo module in `go.mod`. Run it where `package.json` is. [borgo upgrade](dev-experience.md#borgo-upgrade).

@@ -16,7 +16,10 @@ setDefaultTimeout(60_000);
 const page = (body: string, more = "") => `import { Row, May, Settles, batch, can } from "../lib/parts";\nexport const hydrate = false;\n${more}\nexport default ({ may }: { may?: boolean }) => <main>${body}</main>;\n`;
 const kept = (body: string) => `import { Row, May } from "../lib/parts";\nimport { Own, Fills, Mine, MineSettles } from "../lib/kept";\nexport const hydrate = false;\nexport default () => <main>${body}</main>;\n`;
 const APP: Record<string, string> = {
-  "package.json": `{"name":"render-context","private":true,"type":"module"}`,
+  "package.json": `{"name":"render-context","private":true,"type":"module","dependencies":{"react":"*","old-kit":"*"}}`,
+  // a package with a react of its own, which no page loads; the app's is in a folder above, as in a workspace
+  "node_modules/old-kit/package.json": `{"name":"old-kit","version":"1.0.0","dependencies":{"react":"*"}}`,
+  "node_modules/old-kit/node_modules/react/package.json": `{"name":"react","version":"18.0.0"}`,
   "tsconfig.json": JSON.stringify({ compilerOptions: { jsx: "react-jsx", module: "esnext", moduleResolution: "bundler" } }),
   "index.html": `<!DOCTYPE html><html lang="en"><head><title>live</title></head><body><div id="root"><!--app--></div><!--props--><script type="module" src="/assets/client.js"></script></body></html>`,
   "main.go": `package main\n\nimport (\n\t"github.com/LuigiDavideMicca/borgo/v2"\n\n\t_ "rendercontext/api"\n)\n\nfunc main() { borgo.Serve() }\n`,
@@ -198,7 +201,7 @@ describe.skipIf(!able)("a part that waited asks about the visitor of its page", 
         clearInterval(many);
       }
       const said = readFileSync(join(dir, "out.log"), "utf8") + readFileSync(join(dir, "err.log"), "utf8");
-      expect(said).not.toContain("BORGO_E4213");
+      expect(said.split("\n").filter((line) => line.includes("BORGO_E4213")).map((line) => line.trim())).toEqual(["borgo: old-kit has a react of their own: in what it draws, borgo cannot tell whose page it is, and a question about the visitor may be answered with another's. Install one react for all (borgo doctor) [BORGO_E4213]"]);
       // a render of the app's own in a page, by another build of react-dom: nobody's, whoever goes on with it. The page made for everybody too
       const flushes = setInterval(() => void main("/settles", ada!).catch(() => {}), 200);
       try {

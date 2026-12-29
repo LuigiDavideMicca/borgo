@@ -2,10 +2,12 @@
 // besides what it is given: async contexts and fetch. Loaded only by an app
 // that imports borgo-framework/keep, and nothing here is touched in another.
 import { AsyncLocalStorage } from "node:async_hooks";
-import { RequestStore, nobodys, rawStore } from "./request-store";
+import { RequestStore, drawnByReact, nobodys, rawStore } from "./request-store";
 
 // one fill, as the two doors below see it (keep-server.ts makes it)
 export type Watching = {
+  // a render of its own was begun in it
+  renders: boolean;
   // a store of somebody's was asked in the fill and holds nothing there, but
   // what it holds for nobody
   store(store: AsyncLocalStorage<unknown>, nothing: unknown): void;
@@ -31,8 +33,13 @@ export const fillAmbient = (): Watching | undefined => filling.ambient();
 /** What it holds for nobody: undefined, or the default it was made with. */
 export const nothingIn = (store: AsyncLocalStorage<unknown>): unknown => nobody(() => rawStore(store));
 // the fill the renderer is drawing now, whatever context that runs in (keep-server.ts)
-// `beside`: a value was read where it may be any fill's, of those being drawn
-export const drawing: { fill: (() => Watching | undefined) | null; beside: (() => void) | null } = { fill: null, beside: null };
+// `beside`: a value was read where it may be a fill's, of those being drawn: of
+// one that began a render, or of any (`queued`: that cannot be told)
+export const drawing: { fill: (() => Watching | undefined) | null; beside: ((queued: boolean) => void) | null } = { fill: null, beside: null };
+drawnByReact.began = () => {
+  const fill = fillAmbient();
+  if (fill) fill.renders = true;
+};
 
 // what stands in stores an author knows to say nothing of a visitor
 const ignored = new WeakSet<object>();
@@ -50,7 +57,7 @@ AsyncLocalStorage.prototype.getStore = function getStore(this: AsyncLocalStorage
     if (nobodys()) {
       const inside = fillAmbient();
       if (inside) inside.apart();
-      else if (value !== undefined && value !== nothingIn(this)) drawing.beside?.();
+      else if (value !== undefined && value !== nothingIn(this)) drawing.beside?.(drawnByReact.queued());
       return value;
     }
     // a callback bound to a request (AsyncLocalStorage.snapshot, AsyncResource.bind), called by the fill

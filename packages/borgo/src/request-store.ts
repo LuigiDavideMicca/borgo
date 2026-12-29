@@ -5,13 +5,17 @@
 // that is being drawn, and says nothing when that cannot be known
 // (test/request-store-source.test.ts holds the sources to it).
 //
-// The answer is known in these places, and in no other:
+// It answers in these places, and in no other. In the first two it is known:
 //   - borgo's own renderer draws: it goes back to the page's context itself
 //   - react-dom, the build borgo loads, draws a page borgo gave it: its tree
 //     says whose, and so does what is awaited there (react-contexts.ts)
 //   - no React render is in progress: a guard, a loader, an action, an api
-//     route. The context is the request's. renderToString of that build is
-//     over before it returns, and is of whoever called it: one of the three
+//     route. The context is PRESUMED to be the request's, and is for whatever
+//     is awaited. It is somebody else's in what another request calls back
+//     with no await, and in the effects and lifecycle methods of a renderer
+//     made with react-reconciler (react-pdf, ink): React gives no sign of them
+// renderToString of that build is over before it returns, and is of whoever
+// called it: one of the three.
 // Whatever else draws - another build, another renderer, a stream the app
 // starts - draws for nobody, and so does what is awaited in it.
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -31,8 +35,10 @@ export const rawStore = <T>(store: AsyncLocalStorage<T>): T | undefined => own.c
 // `broken`: this React cannot be followed, and why
 // `follow`: what is asked of such a page from here on is to be told apart
 // `aside`: runs what is no part of what is being drawn, until it returns
-type DrawnByReact = { home: (() => Home | null | undefined) | null; broken: string | null; follow: (() => void) | null; aside: Home };
-export const drawnByReact: DrawnByReact = { home: null, broken: null, follow: null, aside: (run) => run() };
+// `began`: told of each part another than borgo's renderer begins, where it does
+// `queued`: whether what draws here may have been begun by anybody's turn, and not by its own starter's
+type DrawnByReact = { home: (() => Home | null | undefined) | null; broken: string | null; follow: (() => void) | null; aside: Home; began: (() => void) | null; queued: () => boolean };
+export const drawnByReact: DrawnByReact = { home: null, broken: null, follow: null, aside: (run) => run(), began: null, queued: () => true };
 /** Whether something draws that nobody can say the page of. */
 export const nobodys = (): boolean => drawnByReact.broken === null && drawnByReact.home?.() === null;
 

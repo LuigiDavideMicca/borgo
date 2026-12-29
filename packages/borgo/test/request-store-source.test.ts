@@ -23,10 +23,12 @@ const ALLOWED: Record<string, [line: string, why: string][]> = {
     ["turn = { of: internals, before: was, under: turn, was: part, outside: rawStore(drawn) };", "put back when what draws is done"],
     ["const whose = new AsyncLocalStorage<string>();", "the self-check's own"],
     ["return home === undefined ? \"nothing\" : home === null ? \"nobody\" : home(() => rawStore(whose));", "the self-check's own"],
+    ["Object.assign(drawnByReact, { home: homeHere, aside, queued: () => (part ?? rawStore(drawn))?.queued !== false });", "by what kind of renderer: no request's"],
   ],
   "keep-watch.ts": [
     ["export const fillAmbient = (): Watching | undefined => filling.ambient();", "to compare"],
     ["export const nothingIn = (store: AsyncLocalStorage<unknown>): unknown => nobody(() => rawStore(store));", "an app's store, in the context of nobody"],
+    ["const fill = fillAmbient();", "the fill a render is begun in: marked, and nothing is answered with it"],
     ["AsyncLocalStorage.prototype.getStore = function getStore(this: AsyncLocalStorage<unknown>) {", "the app's own read, which is answered as it would be"],
     ["const value = rawStore(this);", "the same"],
     ["const inside = fillAmbient();", "in a render that is nobody's: whatever fill it is, that one is refused, and nothing is answered with it"],
