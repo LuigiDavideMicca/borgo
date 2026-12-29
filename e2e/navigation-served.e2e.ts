@@ -90,6 +90,7 @@ const ask = (page: Page, path: string) =>
       build,
       islands,
       csp,
+      held: new Map(),
       csrf: () => /(?:^|; )(?:__Host-)?borgo_csrf=([^;]+)/.exec(document.cookie)?.[1] ?? "",
       load: (why: string, page: boolean, error?: Error) => out.said.push(`load ${why} ${page}${error ? ` ${error.stack}` : ""}`),
       go: (to: string) => out.said.push(`go ${to}`),

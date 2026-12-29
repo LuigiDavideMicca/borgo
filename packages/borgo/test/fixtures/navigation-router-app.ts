@@ -176,7 +176,7 @@ export function Tasks({ tasks }: { tasks: Record<string, boolean> }) {
     "pages/vt/off.tsx": page("vt-off", "", "export const viewTransition = false;\n") + data,
     "pages/tasks2.tsx": tasks("tasks2"),
     "pages/untagged.tsx": tasks("untagged").replace('export const tags = ["tasks"];', ""),
-    "pages/untaggedslow.tsx": after + tasks("untaggedslow").replace('export const tags = ["tasks"];', "").replace("=> {", "=> {\n  await after(400);"),
+    "pages/untaggedslow.tsx": after + tasks("untaggedslow").replace('export const tags = ["tasks"];', "").replace("=> {", "=> {\n  await after(900);"),
     "pages/tasksslow.tsx": after + tasks("tasksslow").replace("=> {", "=> {\n  await after(400);"),
     "pages/in/_layout.tsx": 'import { As, Side } from "../../components/Side";\nexport default function Layout({ children }: any) {\n  return <section id="in"><Side /><input id="find" /><div id="box" style={{ height: 40, overflow: "auto" }}><div style={{ height: 400 }}>tall</div></div><As user="ada" /><As user="bob" /><As user="" />{children}</section>;\n}\n',
     "pages/in/a.tsx": live.replace("../", "../../") + page("in-a", '<Counter name="in-a" />') + data,

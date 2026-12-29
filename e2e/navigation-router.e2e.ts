@@ -1130,7 +1130,8 @@ test("an answer older than a change does not take the change off the screen, and
   tab.asked = [];
   await page.evaluate(() => void (document.body.dataset.how = "slowother"));
   await page.locator("[data-plain]").click();
-  await page.waitForTimeout(300);
+  // (asked before the change is stored, 600 ms after the click, and there after it)
+  await page.waitForTimeout(100);
   await tab.click("/untaggedslow");
   await tab.shows("untaggedslow");
   await expect.poll(() => tab.data()).toEqual(["/untaggedslow", "/untaggedslow"]);
