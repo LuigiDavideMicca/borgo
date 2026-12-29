@@ -579,3 +579,14 @@ func BenchmarkFrontDoor(b *testing.B) {
 		}
 	})
 }
+
+// the same three words as reload.test.ts, and the same answer
+func TestReloadProof(t *testing.T) {
+	const nonce = "0123456789abcdef0123456789abcdef"
+	if got := reloadProof(testInternalKey, "7", nonce); got != "82845deaeb9884ba6c3a0e3b642c2e4b6b93c18ab1c9702bb6bdce6d09e9e478" {
+		t.Error(got)
+	}
+	if reloadProof(testInternalKey, "7", nonce) == reloadProof(testInternalKey, "8", nonce) {
+		t.Error("one proof for two boots")
+	}
+}

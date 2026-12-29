@@ -285,4 +285,104 @@ describe.skipIf(!able)("borgo reload", () => {
       await stop(app.child);
     });
   }
+
+  test("whatever is wrong is said before anything moves, and the old build goes on", async () => {
+    const extra = join(dir, "pages/extra.tsx");
+    await build("alpha");
+    const app = await start();
+    const pid = async () => /data-pid="(\d+)"/.exec((await get(app, "/")).text)?.[1];
+    const server = await pid();
+    const still = async (told: string, why: string) => {
+      const lines = told.split("\n").filter((line) => line.includes("·") || line.includes("- "));
+      expect([told.includes(why), lines.length]).toEqual([true, 1]);
+      expect(told).toContain("not reloaded");
+      expect(oneOf((await get(app, "/")).text)).toBe("alpha");
+      expect(await pid()).toBe(server);
+    };
+    expect(await reload()).toContain("is being served already");
+
+    // incomplete: a file of the build is gone; and a build that is not over
+    await build("bravo");
+    const inventory = join(dir, ".borgo/build-output.json");
+    const chunk = Object.values(JSON.parse(readFileSync(inventory, "utf8")).entries as Record<string, string>).find((name) => name.startsWith("client-"))!;
+    const at = join(dir, "public/assets", chunk);
+    const bytes = readFileSync(at);
+    rmSync(at);
+    await still(await reload(true), "is missing");
+    writeFileSync(at, bytes);
+    writeFileSync(join(dir, ".borgo/build-running"), "1");
+    await still(await reload(true), "a borgo build is running");
+    rmSync(join(dir, ".borgo/build-running"));
+
+    // built, and it throws when it is imported
+    writeFileSync(extra, `throw new Error("no such table");\nexport default () => null;\n`);
+    await build("bravo");
+    await still(await reload(true), "the new pages do not start: no such table");
+    rmSync(extra);
+
+    // a route of api/*.ts more: the Go binary is another
+    const routes = readFileSync(join(dir, "api/live.ts"), "utf8");
+    writeFileSync(join(dir, "api/live.ts"), routes + `export const more = route("GET /api/more", { handler: () => 1 });\n`);
+    await build("bravo");
+    await still(await reload(true), "restart borgo start");
+    // Go alone changed: the same bridge, another program
+    writeFileSync(join(dir, "api/live.ts"), routes);
+    const go = readFileSync(join(dir, "api/api.go"), "utf8");
+    writeFileSync(join(dir, "api/api.go"), go.replace(`"ok"`, `"done"`));
+    await build("bravo");
+    await still(await reload(true), "is not the program that is running");
+    writeFileSync(join(dir, "api/api.go"), go);
+
+    // and with all of that put right, the same server takes it. Two orders at once: one is told no
+    await build("bravo");
+    const [one, two] = await Promise.all([0, 1].map(() => reload().catch(String)));
+    expect([one!, two!].filter((told) => told.includes("another reload is under way")).length).toBe(1);
+    expect([one!, two!].filter((told) => told.includes("serving build")).length).toBe(1);
+    expect(oneOf((await get(app, "/")).text)).toBe("bravo");
+
+    // the server killed in the middle of the next one, while the new pages are
+    // being imported: nothing of either is left, and the app starts
+    const born = join(dir, "born");
+    writeFileSync(extra, `import { appendFileSync } from "node:fs";
+if (process.argv[1]?.includes("render-process")) {
+  appendFileSync("born", process.pid + "\\n");
+  await Bun.sleep(8_000);
+}
+export const hydrate = false;
+export default () => null;
+`);
+    await build("charlie");
+    const going = reload(true);
+    await until("the new process is importing", () => existsSync(born));
+    app.child.kill("SIGKILL");
+    await app.child.exited;
+    expect(await going).toContain("without an answer");
+    const alive = (pid: number) => {
+      try {
+        return process.kill(pid, 0);
+      } catch {
+        return false;
+      }
+    };
+    await until("the new process ends too", () => readFileSync(born, "utf8").trim().split("\n").every((pid) => !alive(Number(pid))));
+    rmSync(extra);
+    await build("charlie");
+    await until("the port is free", async () => !(await get(app, "/").then(() => true, () => false)));
+    const again = await start();
+    expect(oneOf((await get(again, "/")).text)).toBe("charlie");
+    await stop(again.child);
+    expect(await reload(true)).toContain("no borgo start is serving this folder");
+  });
+
+  // the link is refused on Windows by itself: link.ts
+  test.skipIf(windows)("the halves apart say why not", async () => {
+    const link = join(dir, "link");
+    mkdirSync(link, { recursive: true, mode: 0o700 });
+    const child = Bun.spawn([process.execPath, CLI, "start", "--render"], { cwd: dir, env: env({ BORGO_LINK_DIR: "link", BORGO_INTERNAL_KEY: "k".repeat(40) }), stdin: "ignore", stdout: "ignore", stderr: "pipe", windowsHide: true });
+    running.push(child);
+    let told = "";
+    await until("an answer", async () => (told = await reload(true)).includes("not reloaded"), () => told);
+    expect(told).toContain("two commands here, joined by BORGO_LINK_DIR");
+    await stop(child);
+  });
 });

@@ -21,6 +21,8 @@ export const BUILD_RUNNING = ".borgo/build-running";
 export interface Serving {
   boot: number;
   bin: string;
+  // when the front was started from it
+  since: number;
   // the front's internal listener, and this boot's key
   api: string;
   key: string;
@@ -83,10 +85,9 @@ export async function refuseReloads(why: string): Promise<void> {
 }
 
 export async function holdReload(s: Serving): Promise<void> {
-  // taken now, moments after the front was started from it. A build that was
-  // put here meanwhile is of a later time than this process
-  const born = Date.now() - process.uptime() * 1_000;
-  const was = { bin: s.bin, bridge: builtBridge(), binary: statSync(s.bin).mtimeMs > born ? "" : binaryOf(s.bin) };
+  // taken now, moments after the front was started. One that was put here
+  // meanwhile is of a later time, and is not the one that is running
+  const was = { bin: s.bin, bridge: builtBridge(), binary: statSync(s.bin).mtimeMs > s.since ? "" : binaryOf(s.bin) };
   const front = async (order?: object): Promise<{ status: number; body: { build?: string; draining?: number; error?: string } }> => {
     const res = await fetch(`${s.api}/__borgo/reload`, {
       method: order ? "POST" : "GET",

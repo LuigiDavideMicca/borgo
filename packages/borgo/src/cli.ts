@@ -448,6 +448,7 @@ switch (command) {
       };
       // every one there is, and those the app does not live without: at a
       // reload the two differ (reload.ts)
+      let frontAt = 0;
       const running = new Set<import("bun").Subprocess>();
       const needed = new Set<import("bun").Subprocess>();
       const renders = others.map((port) => startRender(port, boot));
@@ -462,6 +463,7 @@ switch (command) {
           await holdReload({
             boot,
             bin,
+            since: frontAt,
             api: `http://127.0.0.1:${topology.apiPort}`,
             key: topology.key,
             processes: others.length + 1,
@@ -483,6 +485,7 @@ switch (command) {
       }
 
       const handed = handOn(process.env);
+      frontAt = Date.now();
       // the api watches this pid: a force-killed start leaves no orphan
       apiProc = Bun.spawn([bin], {
         stdout: "inherit",
