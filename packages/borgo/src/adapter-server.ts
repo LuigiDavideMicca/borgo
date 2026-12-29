@@ -5,7 +5,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { createElement as CreateElement, use as Use, useContext as UseContext, useId as UseId } from "react";
-import { markerOf, refuseNotData } from "./adapter-islands";
+import { markerOf, refuseNotData, type DrawnIsland, type IslandWatch } from "./adapter-islands";
 import { csrfRuntime } from "./internal";
 
 export const ADAPTERS_INDEX = "adapter-islands.json";
@@ -19,13 +19,6 @@ export type AdapterIndex = {
 };
 
 export type AdapterRender = (props: unknown, options: { id: string }) => { html: string; head?: string } | Promise<{ html: string; head?: string }>;
-
-// an island as one render drew it, told to the document around it
-export type DrawnIsland = { css: string[]; js: string[]; head: string };
-
-// What the document hands to its islands, beside the count of them: the key
-// of its markers, and whether <head> can still take what one brings
-export type IslandWatch = (() => void) & { adapter?: { key: string | null; mine: () => void; drawn: (island: DrawnIsland) => boolean } };
 
 export function readAdapterIndex(dir: string): AdapterIndex | null {
   const file = join(dir, ADAPTERS_INDEX);

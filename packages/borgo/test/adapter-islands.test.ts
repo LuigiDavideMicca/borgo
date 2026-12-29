@@ -13,8 +13,8 @@ import { solid } from "../src/adapters/solid";
 import { svelte } from "../src/adapters/svelte";
 import { vue } from "../src/adapters/vue";
 import { buildAdapterIslands, checkAdapters, checkNeeds, forgetAdapters, listAdapterIslands, moduleState, writeIslandTypes } from "../src/adapter-build";
-import { notData } from "../src/adapter-islands";
-import { adapterServerElement, DocumentIslands, loadAdapters, readAdapterIndex, type IslandWatch } from "../src/adapter-server";
+import { notData, type IslandWatch } from "../src/adapter-islands";
+import { adapterServerElement, DocumentIslands, loadAdapters, readAdapterIndex } from "../src/adapter-server";
 import { generateManifest } from "../src/build";
 import { checkClientConfig } from "../src/client-config";
 import { Island } from "../src/index";
@@ -296,6 +296,18 @@ describe("an app with one of each", () => {
     expect(lines).toContain('    "O": Record<string, unknown>;');
     expect(readFileSync(join(dir, ".borgo/island-props/V.d.ts"), "utf8")).toContain("type Given = { text: string; wait?: number };");
   });
+});
+
+test("the adapter of docs/adapter-islands.md, as it is written there", async () => {
+  const page = readFileSync(join(repo, "docs/adapter-islands.md"), "utf8").replaceAll("\r\n", "\n");
+  const block = (first: string) => new RegExp(`\`\`\`ts no-check\n// ${first}[^\n]*\n([\\s\\S]*?)\`\`\`\n`).exec(page)![1]!;
+  const dir = app({ "adapters/view.ts": block("adapters/view\\.ts"), "islands/Clock.view.ts": block("islands/Clock\\.view\\.ts") });
+  const { view } = (await import(join(dir, "adapters/view.ts"))) as { view: () => IslandAdapter };
+  const made = await build(dir, undefined, [...checkAdapters([view()])]);
+  await within(dir, made.commit);
+  const { renders, index } = (await loadAdapters(join(dir, ".borgo")))!;
+  expect(await renders.Clock!({ zone: "Europe/<Rome" }, { id: "a" })).toEqual({ html: "<time>Europe/Rome</time>" });
+  expect(index.islands.Clock!.js[0]).toMatch(/^Clock-/);
 });
 
 describe("a build that is refused", () => {

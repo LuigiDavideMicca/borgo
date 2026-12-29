@@ -181,7 +181,7 @@ export function withTheme(element: ReactNode, theme: Theme | null, axes: Record<
 // entry: an island inside a component, a component of a component or a
 // layout is found where reading the page's own source could not find it
 // (with the island of another framework, what adapter-server.ts tells it besides)
-export function withIslandWatch(element: ReactNode, onIsland: import("./adapter-server").IslandWatch) {
+export function withIslandWatch(element: ReactNode, onIsland: import("./adapter-islands").IslandWatch) {
   if (!runtime) return element;
   return runtime.react.createElement(runtime.island.Provider, { value: onIsland }, element);
 }

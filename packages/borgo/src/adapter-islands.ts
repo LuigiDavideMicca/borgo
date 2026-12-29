@@ -3,6 +3,13 @@
 // hydrates. No React here, and nothing of an app without adapters imports it.
 import type { createElement as CreateElement, useEffect as UseEffect, useId as UseId, useRef as UseRef } from "react";
 
+// an island as one render drew it, told to the document around it
+export type DrawnIsland = { css: string[]; js: string[]; head: string };
+
+// What the document hands to its islands, beside the count of them: the key
+// of its markers, and whether <head> can still take what one brings
+export type IslandWatch = (() => void) & { adapter?: { key: string | null; mine: () => void; drawn: (island: DrawnIsland) => boolean } };
+
 // what an adapter's client half hands back
 type Mounted = (() => unknown) | { unmount: () => unknown; update?: (props: unknown) => void };
 export type AdapterClient = (

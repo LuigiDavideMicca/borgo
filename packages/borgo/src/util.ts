@@ -1658,7 +1658,7 @@ export async function renderPage(
   // is after every suspense boundary has resolved
   const islands = { rendered: 0 };
   const adapters = options.adapterIslands?.(route.module.hydrate === false ? randomToken() : null);
-  const watch: import("./adapter-server").IslandWatch = () => void islands.rendered++;
+  const watch: import("./adapter-islands").IslandWatch = () => void islands.rendered++;
   if (adapters) watch.adapter = adapters;
   const theme = options.theme?.(req) ?? null;
   const axes = options.axes?.(req);
