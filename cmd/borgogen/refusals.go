@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/LuigiDavideMicca/borgo/v2/internal/check"
 	"golang.org/x/tools/go/packages"
 )
 
@@ -93,6 +94,8 @@ func argType(info *types.Info, call *ast.CallExpr, i int) types.Type {
 const (
 	errorShape  = "{ error: string }"
 	fieldsShape = "{ error: string; fields: Record<string, string> }"
+	// of a form with check tags: codes beside the fields where they refused
+	codesShape = "{ error: string; fields: Record<string, string>; codes?: Record<string, Array<string | number>> }"
 )
 
 // frameworkRefusals adds what borgo's own code answers for this route: the
@@ -136,7 +139,13 @@ func (sw *statusWalker) frameworkRefusals(pkg *packages.Package, loader *helperL
 		sw.refused(500).shape(errorShape)
 	}
 	if len(sw.validated) > 0 {
-		sw.refused(422).shape(fieldsShape)
+		shape := fieldsShape
+		for _, form := range sw.validated {
+			if rules, err := check.Compile(goType{form}); rules != nil || err != nil {
+				shape = codesShape
+			}
+		}
+		sw.refused(422).shape(shape)
 	}
 	return nil
 }

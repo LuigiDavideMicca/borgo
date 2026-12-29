@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/LuigiDavideMicca/borgo/v2/internal/check"
 	"golang.org/x/tools/go/packages"
 )
 
@@ -68,13 +69,16 @@ type routeRecord struct {
 	File string `json:"file"`
 	Line int    `json:"line"`
 	// the TypeScript of api-types.d.ts's entry, as written there
-	Response  string   `json:"response"`
-	Request   string   `json:"request,omitempty"`
-	Multipart bool     `json:"multipart,omitempty"`
-	Query     []string `json:"query"`
-	Status    []int    `json:"status"`
-	Session   string   `json:"session"`
-	Auth      []string `json:"auth"`
+	Response  string `json:"response"`
+	Request   string `json:"request,omitempty"`
+	Multipart bool   `json:"multipart,omitempty"`
+	// the check tags of the form it binds, field by field; left out of a route
+	// whose form has none (rules.go)
+	Rules   check.Rules `json:"rules,omitempty"`
+	Query   []string    `json:"query"`
+	Status  []int       `json:"status"`
+	Session string      `json:"session"`
+	Auth    []string    `json:"auth"`
 	// registered with borgo.HandleCrossSite; left out of every other route
 	CrossSite bool `json:"crossSite,omitempty"`
 	// the package that mounted it through a borgo.Mounter; left out of a
@@ -100,8 +104,10 @@ type routeRecord struct {
 // routeFile is api-routes.json: a version, so a reader can tell a shape it
 // does not know from one it does
 type routeFile struct {
-	Version int           `json:"version"`
-	Routes  []routeRecord `json:"routes"`
+	Version int `json:"version"`
+	// what a build of another commit has to have for the two to talk (rules.go)
+	Bridge string        `json:"bridge"`
+	Routes []routeRecord `json:"routes"`
 }
 
 const routeFileVersion = 1
