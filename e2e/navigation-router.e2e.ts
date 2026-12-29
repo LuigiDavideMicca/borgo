@@ -1213,6 +1213,43 @@ test("view transitions: between two pages that ask for them, of either kind, the
   expect([await pictures(page), tab.documents(), await tab.same()]).toEqual([[], [], true]);
 });
 
+test("a view transition that begins while a page is still being laid out, and a page that comes while one runs", async ({ tab }) => {
+  const { page } = tab;
+  await tab.open("/two");
+  await tab.goes("/vt/off", "vt-off");
+  for (let i = 0; i < 6; i++) {
+    // a transition, and at once a page that is not to be cut
+    await page.evaluate(async () => {
+      const go = async (to: string, name: string) => {
+        document.querySelector<HTMLElement>(`[data-to="${to}"]`)!.click();
+        for (let i = 0; i < 1000 && !document.querySelector(`main[data-page="${name}"]`); i++) await new Promise((r) => setTimeout(r, 2));
+      };
+      await go("/vt/a", "vt-a");
+      await go("/vt/b", "vt-b");
+      await go("/long", "long");
+      (self as any).cut = document.documentElement.matches(":active-view-transition") && document.querySelectorAll('[style*="content-visibility"]').length;
+    });
+    // (0: one ran, and nothing was cut under it)
+    expect(await page.evaluate(() => (self as any).cut)).toBe(0);
+    await tab.press("long");
+    await page.waitForTimeout(400);
+    // the page is cut, and the app begins one of its own on it
+    await tab.goes("/vt/off", "vt-off");
+    const waiting = await page.evaluate(async () => {
+      document.querySelector<HTMLElement>('[data-to="/long"]')!.click();
+      for (let i = 0; i < 1000 && !document.querySelector("main[data-page=long]"); i++) await new Promise((r) => setTimeout(r, 2));
+      const waits = document.querySelectorAll('[style*="content-visibility"]').length;
+      await document.startViewTransition(() => {}).finished;
+      return waits;
+    });
+    expect(waiting).toBeGreaterThan(0);
+    await expect.poll(() => page.evaluate(() => document.querySelectorAll('[style*="content-visibility"]').length)).toBe(0);
+    await tab.press("long");
+    await tab.goes("/vt/off", "vt-off");
+  }
+  expect([await tab.same(), tab.documents()]).toEqual([true, []]);
+});
+
 test("a navigation that comes between a view transition and its picture has the page, whatever the kinds", async ({ tab }) => {
   const { page } = tab;
   await transitions(page);

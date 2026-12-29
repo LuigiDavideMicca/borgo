@@ -195,6 +195,13 @@ const wait = (el: HTMLElement, is: string, high: string) => {
 };
 const show = (el: HTMLElement) => wait(el, "", "");
 async function inSteps(drawn: MutationRecord[], scroll: () => void) {
+  // (not while a view transition runs, whoever began it: WebKit's process ends where a page is cut under one. Nor in a
+  // browser that cannot say so)
+  try {
+    if (document.querySelector(":active-view-transition")) drawn = [];
+  } catch {
+    drawn = [];
+  }
   let rest = [...new Set(drawn.flatMap((it) => [...it.addedNodes] as Element[]).filter((el) => el.localName && el.isConnected).flatMap(cut))].filter(
     (el) => (el as HTMLElement).style && !el.contains(document.activeElement),
   ) as HTMLElement[];
