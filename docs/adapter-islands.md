@@ -76,7 +76,16 @@ It works where a React island does: on a page that hydrates and on one that does
 - **Solid** is refused an object where it would show text, as React refuses one: the server's half fails ([BORGO_E4162](errors.md#borgo_e4162)), and the browser shows nothing for it.
 - **Svelte** is not given a key that begins with `$$`.
 
-What a component does with a value is still its own: `{...rest}` on an element, `v-bind="row"`, `h("p", row.text)` and `<component :is="row.kind">` hand a stranger's keys or shape to the framework by your own word, as `{@html}` hands it a stranger's markup. Name the attributes, and write `h("p", null, String(text))`.
+What a component does with a value is still its own: `{...rest}` on an element, `v-bind="row"` and `h("p", row.text)` hand a stranger's keys or shape to the framework by your own word, as `{@html}` hands it a stranger's markup. Name the attributes, and write `h("p", null, String(text))`.
+
+**A component picked by data is picked by the visitor.** `<component :is="row.kind">`, `<svelte:element this={row.kind}>` and `<Dynamic component={row.kind}>` draw what the value says: any element there is, a `script` or an `iframe` as well as an `h2`, and in Vue any component registered by name. Look it up in a list of the ones you mean:
+
+```ts no-check
+const kinds = { note: Note, quote: Quote };
+const Kind = Object.hasOwn(kinds, row.kind) ? kinds[row.kind] : Note;
+```
+
+What the list does not have to stop, the build does. Vue would compile a template found in such a value, `{ "template": "..." }`, and run it on the server: the compiler is taken out of the server's half, and the island fails instead. A name that is not one, `h2><script`, is refused by all three.
 
 **New props do not mount it again.** On a page React hydrates, a render with other props hands them to the component, which keeps its state.
 
@@ -150,7 +159,8 @@ export default {
 - `client` hands back a function that unmounts, or `{ unmount, update? }`. Without `update`, new props mount it again. Its last argument has `id`, the island's own prefix for generated ids, the same on both sides; `hydrate`, whether there is HTML to take over; `report(error)`, for what fails later; and `warn(message)`, a line of the console with the island's name.
 - `server` returns `{ html, head? }`, or a promise of it. It must throw what it cannot draw, not print it. Its last argument has `id` and `warn`.
 - **The props may be a stranger's.** Ask what the framework reads as its own - a key, a shape of object that is a node, an attribute that falls through - and have both halves leave it out or refuse it.
-- `rewrites` names files of the framework changed on their way into the server's half, `[{ file: /pattern/, rewrite: (code) => code }]`. Each must be met, and one that does not find what it changes must throw: the build stops.
+- `rewrites` changes files of the framework on their way into the server's half, `[{ has: "<!--text-->", at: /^package\/dist\//, rewrite: (code) => code }]`. A file is known by a text it holds, wherever it stands, so that a second copy under another name is changed too; one whose place `at` names and that does not hold the text stops the build, as `rewrite` does when it throws because it did not find what it changes, and as a text no file holds does.
+- `never` names files that may not be there, `[/^package\/compiler\//]`: a framework's compiler, which would make code out of text a prop holds. A package of the framework that calls `Function` or `eval` stops the build too.
 - `props({ path, code, to })` returns the text of a `.d.ts` that exports `Props`.
 - `modules` are other endings it compiles, `define` identifiers replaced in both halves, checked as `define` of `client.config.ts` is: no value of the environment.
 
