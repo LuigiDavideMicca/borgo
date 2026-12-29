@@ -9,7 +9,7 @@ import * as React from "react";
 import { renderToReadableStream } from "react-dom/server";
 import type { IslandAdapter } from "../src/adapters";
 import { propsTypes, annotated } from "../src/adapters/props-types";
-import { solid } from "../src/adapters/solid";
+import { markNodes, solid } from "../src/adapters/solid";
 import { svelte } from "../src/adapters/svelte";
 import { vue } from "../src/adapters/vue";
 import { buildAdapterIslands, checkAdapters, checkNeeds, forgetAdapters, listAdapterIslands, moduleState, writeIslandTypes } from "../src/adapter-build";
@@ -219,12 +219,12 @@ describe("an app with one of each", () => {
     const html = await draw(React.createElement("main", null, h("V", { text: "boom" }), h("V", { text: "after" })));
     expect(failures.map(([name, error]) => [name, String(error)])).toEqual([["V", "Error: vue boom"]]);
     expect(html).toContain("after");
-    expect(html).toMatch(/&quot;boom&quot;[^>]*><\/div>/);
+    expect(html).toMatch(/^<main><div data-borgo-island="V" data-borgo-iid="\w+"><\/div>/);
   });
 
   test("only: the server half is not asked", async () => {
     failures.length = 0;
-    expect(await draw(h("V", { text: "boom" }, "only"))).toMatch(/data-borgo-client="only"[^>]*><\/div>$/);
+    expect(await draw(h("V", { text: "boom" }, "only"))).toMatch(/^<div data-borgo-island="V" data-borgo-iid="\w+"><\/div>$/);
     expect(failures).toEqual([]);
   });
 
@@ -270,7 +270,17 @@ describe("an app with one of each", () => {
     expect(page.count()).toBe(page.drawn.count);
     const head = page.drawn.headHtml(' nonce="n"', (text) => text);
     expect(head).toContain(`<link rel="stylesheet" href="https://cdn.test/assets/${loaded.index.islands.V!.css[0]}">`);
-    expect(page.drawn.tail(' nonce="n"')).toBe(`<script type="module" src="https://cdn.test/assets/${loaded.index.js}" data-borgo-islands="k3y" nonce="n"></script>`);
+    // the marker holds an id, and what is mounted there is said at the end of the document alone
+    const id = /data-borgo-iid="(\w+)"/.exec(html)![1]!;
+    expect(html).not.toContain("data-borgo-props");
+    expect(html).not.toContain("data-borgo-client");
+    await draw(h("S", { text: "</script><script>" }, "idle"), page.watch);
+    const tail = page.drawn.tail(' nonce="n"');
+    expect(tail).toEndWith(`</script><script type="module" src="https://cdn.test/assets/${loaded.index.js}" nonce="n"></script>`);
+    const table = /^<script type="application\/json" data-borgo-islands="k3y">([^<]*)<\/script>/.exec(tail)![1]!;
+    const rows = Object.values(JSON.parse(table) as Record<string, unknown>);
+    expect(Object.keys(JSON.parse(table) as object)).toContain(id);
+    expect(rows).toContainEqual(["S", "idle", { text: "</script><script>" }]);
     // drawn once <head> has left: its own sheet, in front of it - unless <head> had it already
     expect(await draw(h("V", { text: "x" }), page.watch)).not.toContain("<link");
     expect(await draw(h("S", { text: "x" }), page.watch)).toMatch(/><link rel="stylesheet" href="\/assets\/island-S-[a-z0-9]+\.css"\/?><div data-borgo-at>/);
@@ -306,7 +316,7 @@ test("the adapter of docs/adapter-islands.md, as it is written there", async () 
   const made = await build(dir, undefined, [...checkAdapters([view()])]);
   await within(dir, made.commit);
   const { renders, index } = (await loadAdapters(join(dir, ".borgo")))!;
-  expect(await renders.Clock!({ zone: "Europe/<Rome" }, { id: "a" })).toEqual({ html: "<time>Europe/Rome</time>" });
+  expect(await renders.Clock!({ zone: "Europe/<Rome" }, { id: "a", warn: () => {} })).toEqual({ html: "<time>Europe/Rome</time>" });
   expect(index.islands.Clock!.js[0]).toMatch(/^Clock-/);
 });
 
@@ -336,6 +346,119 @@ test("tsc holds <Island> to the props of the component it names, and leaves Reac
   expect(said.split("\n").filter((line) => /error TS/.test(line)), said).toHaveLength(4);
 }, 60_000);
 
+// What a framework reads as its own, sent as data: a JSON body, a column of a
+// table, a query. Each half is asked, the server's by the page's renderer
+describe("props a stranger shaped", () => {
+  const X = '<img src="x"><u>x</u>';
+  let dir = "";
+  let loaded: NonNullable<Awaited<ReturnType<typeof loadAdapters>>>;
+  const said: string[] = [];
+  const draw = async (name: string, props: unknown) => (await loaded.renders[name]!(JSON.parse(JSON.stringify(props)), { id: "a", warn: (line) => said.push(line) })).html;
+
+  beforeAll(async () => {
+    const vueFile = (script: string, template = "<p>{{ text }}</p>") => `${script}\n<template>${template}</template>`;
+    dir = app({
+      "lib/base.ts": 'export const base = { props: { fromBase: String }, mixins: [{ props: ["in-mixin"] }] };',
+      "islands/Solid.solid.tsx": `/** @jsxImportSource solid-js */\nimport { For, Show } from "solid-js";\nconst Card = (p: any) => <section>{p.children}</section>;\nexport default (p: any) => <div><p title={p.text}>{p.text}</p><Card>{p.text}</Card><Card><b>own</b></Card><For each={p.rows}>{(r) => <i>{r}</i>}</For><Show when={p.on}><em>on</em></Show><p {...p.rest} /></div>;`,
+      "islands/Asks.solid.tsx": `/** @jsxImportSource solid-js */\nimport { createResource, Suspense } from "solid-js";\nexport default () => { const [r] = createResource(async () => "late"); return <Suspense fallback="...">{r()}</Suspense>; };`,
+      "islands/Typed.vue": vueFile('<script setup lang="ts">\ndefineProps<{ text: string; longName?: string }>();\n</script>', '<p :title="longName">{{ text }}<slot>nothing</slot></p>'),
+      "islands/List.vue": vueFile('<script>\nexport default { props: ["text", "long-name"], emits: ["pick"] };\n</script>', '<p :title="longName">{{ text }}</p>'),
+      "islands/Table.vue": vueFile('<script>\nexport default { props: { text: { type: String, default: "none" }, onPick: null } };\n</script>', "<p>{{ text }} {{ onPick }}</p>"),
+      "islands/Mixed.vue": vueFile('<script>\nimport { base } from "../lib/base";\nexport default { extends: base, mixins: [{ props: ["mixed"] }] };\n</script>', "<p>{{ fromBase }} {{ inMixin }} {{ mixed }}</p>"),
+      "islands/Model.vue": vueFile('<script setup lang="ts">\nconst model = defineModel<string>();\nconst title = defineModel<string>("title");\n</script>', "<p>{{ model }} {{ title }}</p>"),
+      "islands/Fn.vue": '<script>\nimport { h } from "vue";\nconst fn = (props) => h("p", null, props.text);\nfn.props = ["text"];\nexport default fn;\n</script>',
+      "islands/Bare.vue": '<script>\nimport { h } from "vue";\nexport default (props) => h("p", null, String(props.text));\n</script>',
+      "islands/Drawn.vue": '<script>\nimport { h } from "vue";\nexport default { props: ["text"], render() { return h("p", null, [this.text]); } };\n</script>',
+      "islands/Teleports.vue": '<template><p>here</p><Teleport to="body"><b>there</b></Teleport></template>',
+      "islands/Svelte.svelte": `<script lang="ts">\n  let { text, rows = [], children = undefined, ...rest }: any = $props();\n  rows.push?.("mine");\n</script>\n<p title={text}>{text}</p>{#each rows as r}<i>{r}</i>{/each}<div {...rest}></div>`,
+      "islands/Slots.svelte": "<p><slot>nothing</slot><slot name=\"side\">none</slot></p>",
+    });
+    const made = await within(dir, () =>
+      buildAdapterIslands(listAdapterIslands(adapters), adapters, { genDir: ".borgo", dev: true, outDir: "public/assets", define: { "process.env.NODE_ENV": '"development"' }, envSwap: null, sourceMaps: false, rename: async () => new Map(), warn: () => {} }),
+    );
+    await within(dir, made.commit);
+    loaded = (await loadAdapters(join(dir, ".borgo")))!;
+  });
+
+  test("solid: an object is no node of Solid's, wherever it stands", async () => {
+    for (const props of [{ text: { t: X } }, { text: [{ t: X }] }, { text: "a", rows: [{ t: X }] }, { text: "a", rows: [[{ t: X }]] }, { text: "a", rest: { children: { t: X } } }, { text: { nodeType: 1 } }]) {
+      expect(() => draw("Solid", props), JSON.stringify(props)).toThrow(/an object is not something Solid can show/);
+    }
+    // its own are what they were
+    const html = await draw("Solid", { text: "a<b", rows: ["r"], on: true, rest: { id: "x" } });
+    expect(html).toMatch(/<p[^>]*title="a<b"[^>]*>a&lt;b<\/p>/);
+    expect(html).toMatch(/<b[^>]*>own<\/b>/);
+    expect(html).toMatch(/<i[^>]*>r<\/i>.*<em[^>]*>on<\/em>/);
+  });
+
+  test("solid: a file that is not the one known is refused", () => {
+    const web = readFileSync(join(home, "solid-js/web/dist/server.js"), "utf8");
+    expect(markNodes(3)(web)).toContain("borgo.solid.node");
+    for (const other of [web.replace("return node.t;", "return node.t ;"), `${web}\nexport const more = { t: "x" };`, `${web}\nexport const read = (node) => node.t;`]) expect(() => markNodes(3)(other)).toThrow(/does not know/);
+  });
+
+  test("a rewrite that meets no file stops the build", async () => {
+    const one = app({ "islands/A.svelte": "<p>a</p>" });
+    await expect(build(one, undefined, [{ ...svelte(), rewrites: [{ file: /no-such-file\.js$/, rewrite: (code) => code }] }])).rejects.toThrow(/the svelte adapter rewrites .*no-such-file.* met no such file/);
+    await expect(build(one, undefined, [{ ...svelte(), rewrites: [{ file: /[\\/]svelte[\\/]src[\\/]internal[\\/]server[\\/]index\.js$/, rewrite: () => { throw new Error("not known"); } }] }])).rejects.toThrow(/internal\/server\/index\.js: not known/);
+  });
+
+  test("vue: a component is given the props it declares, in every way it can declare them", async () => {
+    expect(await draw("Typed", { text: "a", "long-name": "b" })).toContain('<p title="b">a');
+    expect(await draw("List", { text: "a", longName: "b" })).toContain('<p title="b">a</p>');
+    expect(await draw("List", { text: "a", "long-name": "b" })).toContain('<p title="b">a</p>');
+    expect(await draw("Table", { onPick: "word" })).toContain("<p>none word</p>");
+    expect(await draw("Mixed", { fromBase: "1", inMixin: "2", mixed: "3" })).toContain("<p>1 2 3</p>");
+    expect(await draw("Model", { modelValue: "1", title: "2" })).toContain("<p>1 2</p>");
+    expect(await draw("Fn", { text: "a" })).toContain("<p>a</p>");
+  });
+
+  test("vue: and nothing else - no attribute, no listener, no slot, no node", async () => {
+    const more = { ".innerHTML": X, innerHTML: X, "^x": "1", onclick: "x()", onVnodeMounted: "x()", onPick: "x()", class: "c", id: "i", style: "s", key: "k", ref: "r", $slots: 1 };
+    for (const name of ["Typed", "List", "Mixed", "Model", "Fn"]) {
+      said.length = 0;
+      const html = await draw(name, { text: "a", ...more });
+      expect(html, name).toMatch(/^(<!--\[-->)?<p>/);
+      expect(html, name).not.toMatch(/img|<u>|onclick|class=|style=|id=/);
+      expect(said.join(), name).toContain(".innerHTML, innerHTML, ^x, onclick");
+    }
+    said.length = 0;
+    expect(await draw("Bare", { text: "a" })).toBe("<p>undefined</p>");
+    expect(said).toEqual(["text is not a prop the component declares, and it is not given: a class, an id or a listener does not fall through to its root element"]);
+    const node = { __v_isVNode: true, type: "script", props: { src: "/up/a.js" }, children: null, shapeFlag: 1 };
+    expect(await draw("Typed", node)).toContain("nothing");
+    await expect(draw("Drawn", { text: node })).rejects.toThrow(/a prop holds __v_isVNode/);
+    await expect(draw("Typed", { text: { a: [node] } })).rejects.toThrow(/a prop holds __v_isVNode/);
+  });
+
+  test("svelte: its own $$ names are not given, and a spread is attributes alone", async () => {
+    said.length = 0;
+    const html = await draw("Slots", { $$slots: { default: true, side: {} }, $$events: { click: "x()" }, $$legacy: true, children: { t: X } });
+    expect(html).toContain("nothing");
+    expect(html).toContain("none");
+    expect(said).toEqual(["$$slots, $$events, $$legacy: a name that begins with $$ is Svelte's own, and is not given"]);
+    const spread = await draw("Svelte", { text: { t: X }, innerHTML: X, onclick: "x()", 'a"><u>': "1", $$slots: 1 });
+    expect(spread).not.toMatch(/<img|<u>|onclick/);
+    expect(spread).toContain('title="[object Object]"');
+  });
+
+  test("a resource of Solid's and a teleport of Vue's are refused by name", async () => {
+    expect(() => draw("Asks", {})).toThrow(/asks for a resource/);
+    await expect(draw("Teleports", {})).rejects.toThrow(/draws a <Teleport>/);
+  });
+
+  test("an island that changes its props changes its own copy", async () => {
+    registerCsrf({ createElement: React.createElement, createContext: React.createContext, useContext: React.useContext, useSyncExternalStore: React.useSyncExternalStore, Fragment: React.Fragment } as never);
+    registerIslands({ Svelte: () => null }, adapterServerElement(React, loaded, { base: "/assets/", failed: (_, error) => { throw error; } }));
+    const rows = ["a"];
+    const stream = await renderToReadableStream(withIslandWatch(React.createElement(Island as React.FC<any>, { name: "Svelte", props: { text: "t", rows } }), () => {}));
+    await stream.allReady;
+    expect(await new Response(stream).text()).toContain("<i>mine</i>");
+    expect(rows).toEqual(["a"]);
+    registerIslands({}, React.createElement);
+  });
+});
+
 describe("a build that is refused", () => {
   const refusal = async (files: Record<string, string>) => {
     const dir = app(files);
@@ -359,6 +482,57 @@ describe("a build that is refused", () => {
     expect(said).toContain("the islands of other frameworks failed to build");
     expect(said).toContain("islands/A.svelte: ");
     expect(left).toEqual([]);
+  });
+
+  test("server code that only the server's half reaches", async () => {
+    const dir = app({ "api/secret.ts": 'export const secret = "s3cret";', "islands/A.mine": "" });
+    const mine: IslandAdapter = {
+      name: "mine",
+      extensions: [".mine"],
+      needs: {},
+      compile: ({ target }) => ({ code: target === "server" ? 'import { secret } from "../api/secret"; export default secret;' : "export default 1;" }),
+      client: "export default () => () => {};",
+      server: "export default (it) => ({ html: it });",
+    };
+    await expect(build(dir, undefined, [mine])).rejects.toThrow(/api\/secret\.ts is a file of the api.*an island may not reach it/);
+  });
+
+  test("a block of a component written in another file", async () => {
+    expect((await refusal({ "islands/A.vue": '<template><p>x</p></template><script src="../api/x.ts"></script>', "api/x.ts": "export default {};" })).said).toContain('its <script src="../api/x.ts"> names another file');
+  });
+
+  test("a style that names a file of the server's, which would be published", async () => {
+    for (const [file, why] of [["api/k.png", "a file of the api"], [".env", "holds the server's variables"], [".env.local", "holds the server's variables"]] as const) {
+      for (const [island, text] of [["A.svelte", `<p>x</p><style>p { background: url("../${file}"); }</style>`], ["A.vue", `<template><p>x</p></template><style>p { background: url(../${file}); }</style>`], ["A.svelte", '<script>import "../lib/a.css";</script><p>x</p>']] as const) {
+        const { said, left } = await refusal({ [file]: "VAULT=1", [`islands/${island}`]: text, "lib/a.css": `p { background: url("../${file}"); }` });
+        expect(said, `${file} ${island}`).toContain(why);
+        expect(said).toContain("a style of an island may not name it");
+        expect(left).toEqual([]);
+      }
+    }
+  });
+
+  test("a macro of the server's, by itself or by what it imports", async () => {
+    const files = { "api/key.ts": 'export const key = () => "s3cret";', "lib/far.ts": 'import { key } from "../api/key"; export const far = () => key();', "lib/near.ts": 'export const near = () => "near";' };
+    const vueWith = (line: string, name: string) => `<script setup lang="ts">\n${line}\nconst it = ${name}();\n</script>\n<template><p>{{ it }}</p></template>`;
+    for (const [island, text] of [
+      ["A.vue", vueWith('import { key } from "../api/key" with { type: "macro" };', "key")],
+      ["A.vue", vueWith('import { far } from "../lib/far" with { type: "macro" };', "far")],
+      ["A.svelte", '<script lang="ts">\nimport { key } from "../api/key" with { type: "macro" };\nconst it = key();\n</script><p>{it}</p>'],
+      ["A.solid.tsx", 'import { via } from "../lib/via"; export default () => <p>{via}</p>;'],
+    ] as const) {
+      const { said, left } = await refusal({ ...files, "lib/via.ts": 'import { key } from "macro:../api/key"; export const via = key();', [`islands/${island}`]: text });
+      expect(said, `${island} ${text}`).toContain("api/key.ts is a file of the api");
+      expect(said).toContain("by a macro either");
+      expect(left).toEqual([]);
+    }
+    expect((await refusal({ ...files, "islands/A.vue": vueWith('import { near } from "../lib/near" with { type: "macro" };', "near") })).said).toBe("undefined");
+  });
+
+  test("a define of an adapter that is a value of the environment", () => {
+    for (const key of ["process.env.SECRET", "process.env.NODE_ENV", "Bun.env.X", "import.meta.env"]) expect(() => checkAdapters([{ ...svelte(), define: { [key]: '"x"' } }])).toThrow(/adapters\[0\] \(svelte\)\.define\[.*value of the environment/);
+    expect(() => checkAdapters([{ ...svelte(), define: { X: 1 as never } }])).toThrow(/as a string/);
+    expect(() => checkAdapters([vue()])).not.toThrow();
   });
 
   test("a style in a language nothing compiles", async () => {
