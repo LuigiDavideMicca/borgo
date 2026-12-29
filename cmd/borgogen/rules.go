@@ -212,7 +212,7 @@ func (f *routeForms) one() (check.Rules, string) {
 	switch {
 	case f.generic && (f.tagged || f.args == 0):
 		return nil, "the form is bound through a type parameter, so which one it is is not read here, and rules() has none for this route: if it has check tags, borgo.BindValid enforces them, and any other Bind answers 500"
-	case f.rules != nil && len(f.types) > 1:
+	case f.rules != nil && (len(f.types) > 1 || f.generic):
 		return nil, "the handler binds more than one form, so which one a body is for is decided at run time: the check tags are enforced, and rules() has none for this route"
 	}
 	return f.rules, ""

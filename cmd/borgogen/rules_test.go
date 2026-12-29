@@ -227,6 +227,15 @@ func either(w http.ResponseWriter, r *http.Request) {
 	borgo.BindValid[Form](r)
 }
 
+//borgo:route POST /api/elsewhere
+func elsewhere(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Query().Has("other") {
+		read[Other](r)
+		return
+	}
+	borgo.BindValid[Form](r)
+}
+
 //borgo:route POST /api/generic
 func generic(w http.ResponseWriter, r *http.Request) { read[Form](r) }
 
@@ -275,13 +284,13 @@ func untagged(w http.ResponseWriter, r *http.Request) { read[Other](r) }
 		t.Fatal(err)
 	}
 	const param = "through a type parameter"
-	for i, want := range []string{"more than one form", param, param, param, param, param} {
+	for i, want := range []string{"more than one form", "more than one form", param, param, param, param, param} {
 		r := routeFileOf(t, root).Routes[i]
 		if r.Rules != nil || !strings.Contains(strings.Join(r.Notes, "\n"), want) {
 			t.Errorf("%s: rules %s, notes %q", r.Pattern, r.Rules, r.Notes)
 		}
 	}
-	if notes := routeFileOf(t, root).Routes[6].Notes; len(notes) > 0 {
+	if notes := routeFileOf(t, root).Routes[7].Notes; len(notes) > 0 {
 		t.Errorf("a form without tags has a note: %q", notes)
 	}
 	if _, err := os.Stat(filepath.Join(root, ".borgo", "rules.ts")); !os.IsNotExist(err) {
