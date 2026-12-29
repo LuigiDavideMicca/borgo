@@ -3,6 +3,7 @@ import type { createElement as CreateElement } from "react";
 import type { createRoot as CreateRoot, hydrateRoot as HydrateRoot, Root } from "react-dom/client";
 import { CSRF_FIELD } from "./index";
 import type { I18nPayload } from "./i18n";
+import { CHANGED } from "./changed";
 import { localizeHead } from "./localize-head";
 import type { createTranslator as CreateTranslator } from "./messages";
 import {
@@ -1200,7 +1201,7 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
       document.removeEventListener("securitypolicyviolation", onRefused);
       window.removeEventListener("beforeunload", onLeave);
     }
-    dropAhead();
+    globalThis.__BORGO_NAVIGATION__ === true ? dispatchEvent(new CustomEvent(CHANGED)) : dropAhead();
     const outcome = actionOutcome(res);
     if (seq !== tab.seq) {
       void res.body?.cancel().catch(() => {});
@@ -1342,6 +1343,7 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
       if (formsHeard) return;
       formsHeard = true;
     }
+    addEventListener(CHANGED, (event) => (event as CustomEvent<boolean>).detail || dropAhead());
     document.addEventListener("submit", (event) => {
       const form = event.target as HTMLFormElement;
       if (nativePass === form) {

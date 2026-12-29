@@ -530,6 +530,52 @@ test("what a hydrated page's data was fetched ahead for goes too, in a tab of bo
   expect(tab.data("props")).toEqual(["/hyd2", "/hyd2"]);
 });
 
+test("a sign-out by apiFetch in this tab, from a client component, an island or a hydrated page: nothing fetched ahead outlives it", async ({ tab }) => {
+  const { page } = tab;
+  const user = (name: string) => page.context().addCookies([{ name: "user", value: name, url: app.base }]);
+  let seen = 0;
+  const sign = async (press: () => Promise<unknown>) => {
+    const answered = page.waitForResponse(/api\/none/);
+    await press();
+    await answered;
+    await page.waitForTimeout(30);
+    // (whoever is here now, and the page is asked for again)
+    await user(`user${String.fromCharCode(97 + seen)}`);
+    await tab.click("/who");
+    await expect(page.locator("#who")).toHaveText(`user${String.fromCharCode(97 + seen++)}`);
+  };
+  for (const from of ["/", "/hyd"]) {
+    await tab.open(from);
+    for (const [to, name] of [["/", "home"], ["/isle", "isle"], ["/hyd", "hyd"]] as const) {
+      // (a mouse left on a link is on the next page's too, and fetches ahead)
+      await page.mouse.move(1, 1);
+      await tab.goes(to, name);
+      // (the page may be the one that was there: drawn again by now)
+      await page.waitForTimeout(150);
+      if (name === "isle") for (let i = 0; i < 6; i++) await page.locator("[data-bell]").click();
+      await page.mouse.move(1, 1);
+      tab.asked = [];
+      await page.locator('[data-to="/who"]').hover();
+      await expect.poll(() => tab.data()).toEqual(["/who"]);
+      await page.waitForTimeout(80);
+      await sign(() => page.evaluate((isle) => document.querySelector<HTMLElement>(isle ? "[data-bell]" : "[data-sign]")!.click(), name === "isle"));
+    }
+    expect([await tab.same(), tab.documents()]).toEqual([true, []]);
+  }
+  // the props of a hydrated page, by the same word
+  await tab.open("/hyd");
+  await page.locator('[data-to="/hyd2"]').hover();
+  await expect.poll(() => tab.data("props")).toEqual(["/hyd2"]);
+  await page.waitForTimeout(80);
+  const answered = page.waitForResponse(/api\/none/);
+  await page.evaluate(() => document.querySelector<HTMLElement>("[data-sign]")!.click());
+  await answered;
+  await page.waitForTimeout(30);
+  await tab.goes("/hyd2", "hyd2");
+  expect(tab.data("props")).toEqual(["/hyd2", "/hyd2"]);
+  tab.wrong = [];
+});
+
 test("languages: the page, its client components and its islands read the language of the page they are drawn in", async ({ tab }) => {
   for (const from of ["/two", "/hyd", "/isle"]) {
     await tab.open(from);

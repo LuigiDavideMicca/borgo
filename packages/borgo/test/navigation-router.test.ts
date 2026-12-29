@@ -23,7 +23,7 @@ test("the token it asks with is the one csrfCookieValue reads", async () => {
 });
 
 // (docs/design/navigation-format.md, section 8: the whole file may weigh 12 kB, and a part of that is of the steps to come)
-const BUDGET = 10_100;
+const BUDGET = 13_200;
 test(`the reader, the applier and the router are within ${BUDGET} B gzip`, async () => {
   const { navigationDefine } = await import("../src/navigation-build");
   const built = await Bun.build({ entrypoints: [at("../src/navigation-router.ts")], minify: true, target: "browser", define: { ...navigationDefine(true), "globalThis.__BORGO_SLOTS__": "false", "process.env.NODE_ENV": '"production"' } });

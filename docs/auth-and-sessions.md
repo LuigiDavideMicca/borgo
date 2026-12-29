@@ -398,7 +398,7 @@ import { apiFetch } from "borgo-framework";
 await apiFetch("/api/logout", { method: "POST" });
 ```
 
-A sign-out like this one, by the app's own call, leaves the page where it is, and what the browser holds for the reader who left with it: the changes of [`useMutation`](mutations.md) without an answer, and the positions of [`subscribe`](realtime.md#who-is-sent-what). Where the page does not go elsewhere with a load or a redirect, call `resubscribe()` after it, and `revalidate()` for the page's own data; the same after a sign-in. After an action that answers with a redirect the changes are forgotten already, and the subscriptions are not.
+A sign-out like this one, by the app's own call, leaves the page where it is, and what the browser holds for the reader who left with it: the changes of [`useMutation`](mutations.md) without an answer, and the positions of [`subscribe`](realtime.md#who-is-sent-what). Where the page does not go elsewhere with a load or a redirect, call `resubscribe()` after it, and `revalidate()` for the page's own data; the same after a sign-in. After an action that answers with a redirect the changes are forgotten already, and the subscriptions are not. What was [fetched ahead](client-navigation.md#prefetching) for a link is dropped by the call itself; with a bare `fetch` it is not, and `revalidate()` is what drops it.
 
 ```ts
 import { apiFetch, resubscribe, revalidate } from "borgo-framework";

@@ -6,6 +6,7 @@
 // EVERY DOUBT IS A DOCUMENT, ONCE. What cannot be answered, read or drawn is left to the browser (away), and a document
 // never comes back here by itself: it asks for an answer when somebody goes somewhere. Between the two kinds of page a
 // navigation counts its hops, as it does for redirects, and after the tenth it is the browser's too
+import { CHANGED } from "./changed";
 // @ts-expect-error no types: it is written for the browser and bundled as it is
 import { clear, navigate } from "./navigation-client.js";
 import {
@@ -270,6 +271,7 @@ export function start(of?: Entry["nav"]): Pages {
     kinds.h?.drop!();
   };
   addEventListener("blur", drop);
+  addEventListener(CHANGED, () => dropAhead());
   document.addEventListener("visibilitychange", drop);
   // the browser goes, and may come back to this very page: what was on its way is not taken up then, and a page that had
   // broken off is loaded again

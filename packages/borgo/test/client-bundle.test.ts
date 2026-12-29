@@ -91,6 +91,7 @@ beforeAll(async () => {
   writeFileSync(join(dir, "islands.ts"), islandsEntry);
   writeFileSync(join(dir, "slotted.ts"), pageEntry(true));
   writeFileSync(join(dir, "mutating.ts"), mutatingEntry);
+  writeFileSync(join(dir, "navigating.ts"), pageEntry(false).replace("hydrateRoot }", "createRoot, hydrateRoot }").replace("mount({", "mount({ createRoot,"));
   // the build's own answers, for an app without slots and for one with them
   const plain = { ...buildDefine(false, {}), ...slotsDefine(false), ...mutationsDefine(false), ...tenantsDefine(false), ...navigationDefine(false) };
   const reactItself = ["react", "react-dom", "react-dom/client"];
@@ -99,6 +100,8 @@ beforeAll(async () => {
     ...(await bundled(["page", "islands"], plain, reactItself)),
     ...(await bundled(["slotted"], { ...buildDefine(false, {}), ...mutationsDefine(false), ...tenantsDefine(false), ...navigationDefine(false), ...slotsDefine(true) }, reactItself)),
     ...(await bundled(["mutating"], { ...plain, ...mutationsDefine(true) }, reactItself)),
+    // with BORGO_NAVIGATION: the same page, that hands the tab to a page by data and takes it back
+    ...(await bundled(["navigating"], { ...plain, ...navigationDefine(true) }, reactItself)),
   };
 });
 
