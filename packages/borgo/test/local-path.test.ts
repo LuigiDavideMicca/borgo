@@ -279,7 +279,7 @@ describe("the guard is wired into the render path", () => {
     // straight into pageStream, and the parts of it rendered apart, which are text of that document's body
     const direct = wired.split("renderToReadableStream(").length - 1;
     expect(direct).toBe(2);
-    expect(wired).toContain('return pageStream(page.body(await renderToReadableStream(page.element as React.ReactNode, { ...init, identifierPrefix: "b" })), pathNeedles, rendered(route.file));');
+    expect(wired).toContain('return pageStream(page.body(await renderToReadableStream(page.element as React.ReactNode, { ...init, noClient: true, identifierPrefix: "b" } as typeof init)), pathNeedles, rendered(route.file));');
     expect(wired).toContain("return reactBoundaries(React, element, made(), records, apart,");
     const pageStream = source.slice(source.indexOf("export function pageStream("));
     expect(pageStream.slice(0, pageStream.indexOf("\n}\n"))).toContain("redactLocalPaths(source, needles, onFound)");

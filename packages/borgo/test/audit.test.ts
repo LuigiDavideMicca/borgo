@@ -264,7 +264,7 @@ describe("an app with every mistake", () => {
     const only = JSON.parse((await command(fixture, ["--only", "csp,images", "--json"])).out) as AuditReport;
     expect([...new Set(only.findings.map((f) => f.group))].sort()).toEqual(["csp", "images"]);
     const skip = JSON.parse((await command(fixture, ["--skip", "csp", "--skip", "secrets", "--json"])).out) as AuditReport;
-    expect([...new Set(skip.findings.map((f) => f.group))].sort()).toEqual(["config", "images", "versions"]);
+    expect([...new Set(skip.findings.map((f) => f.group))].sort()).toEqual(["code", "config", "images", "versions"]);
     expect((await command(fixture, ["--only", "nope"])).code).toBe(2);
   });
 
