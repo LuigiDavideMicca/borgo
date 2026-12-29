@@ -1,4 +1,5 @@
 // The app of e2e/navigation-over.e2e.ts: server pages shown over another one, in a slot of a layout they share
+import { navigationForms } from "./navigation-forms";
 import { navigationRouterFiles } from "./navigation-router-app";
 
 const data = "export const hydrate = false;\n";
@@ -18,6 +19,7 @@ export function navigationOverFiles(): Record<string, string> {
   const from = (...names: string[]) => Object.fromEntries(names.map((name) => [name, base[name]!]));
   return {
     ...from("index.html", "api/api.go", "api/tasks.go", "components/Tasks.tsx", "i18n.ts", "messages/en.json", "messages/it.json", "islands/Bell.tsx", "client/stay.ts", "client/stay.css", "client/_told.ts"),
+    ...navigationForms,
     "components/Counter.tsx":
       base["components/Counter.tsx"]!.replace("{ useEffect,", "{ use, useEffect,") +
       `// closes by itself, as a modal does: Escape is the browser's to answer, and the step back is its own

@@ -682,8 +682,8 @@ test("the same page of another query: a form that sends something else is anew, 
   const now = { ...FILLED, fixed: "note=mine file= fixed 1", bare: "note= bare 0", search: "note=mine tick=true pass= file=", edit: "note=of 2 tick=false file= pick=a far= edit 0", button: "note=" };
   await expect(tab.page.locator('[data-form="late"] [type=hidden]')).toHaveValue("2");
   expect(await forms(tab, ALL)).toEqual({ ...now, late: "note= late 0" });
-  // (what a component draws is React's: it is kept there, and so is the component beside the forms)
-  expect(await loose(tab)).toEqual(["mine", "", "mine", "one.pdf", "ed 1"]);
+  // (what is typed in a form that a component draws is React's, and is kept there; a file is not. And the component beside the forms stays)
+  expect(await loose(tab)).toEqual(["mine", "", "mine", "ed 1"]);
   // (the visitor's token is in it still)
   expect([token.length > 20, await tab.page.locator('[name="__borgo_csrf"]').inputValue()]).toEqual([true, token]);
   expect([await tab.same(), tab.documents]).toEqual([true, []]);

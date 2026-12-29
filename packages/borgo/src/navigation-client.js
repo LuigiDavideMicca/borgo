@@ -458,13 +458,13 @@ function component(p, [, ref, key, given, all]) {
     if (kind === "c") return made(a.code.get(x)[0], key, given, n[4], at);
     if (kind === "s") return slot(key, at, n.length > 3 && { key: given });
     const kids = each(n.slice(4), at);
-    if (x !== "form" && !("form" in given)) return keyed(x || Symbol.for("react.fragment"), key, given, ...kids);
+    if (!/^form|input/.test(x) && !("form" in given)) return keyed(x || Symbol.for("react.fragment"), key, given, ...kids);
     // (React makes it, and another address may have it made anew: `moved`)
-    const o = ((p.j ||= {})[at] ||= [0]);
-    differ(o[1], n) && hit(o[2]);
-    if (a.anew?.includes(o[2])) o[0]++;
-    o[1] = n;
-    return keyed(x, o[0] ? key + "~" + o[0] : key, { ...given, ref: (el) => el && served.set((o[2] = el), o) }, ...kids);
+    const o = ((p.j ||= {})[at] ||= Object.assign(comment(), { i: "" }));
+    differ((o.n ??= n), n) && hit(o);
+    if (redone.includes(o)) o.i += 1;
+    o.n = n;
+    return keyed(x, o.i ? at + o.i : key, { ...given, borgo: () => o }, ...kids);
   };
   const c = made(type, key, given, all, "");
   was && was.forEach((s, at) => is.get(at) !== s && ends(s));
@@ -622,7 +622,7 @@ function change(p, n, heap) {
     p.n = n;
     return todo.push(() => (t.data = n));
   }
-  if (!same(p, was, n) || a.anew?.some((form) => contains.call(form, home(p.r)))) return remake(p, n, heap);
+  if (!same(p, was, n) || anew.some((form) => contains.call(form, home(p.r)))) return remake(p, n, heap);
   p.n = n;
   const { r, s } = p;
   const [kind, x, y, z] = n;
@@ -803,14 +803,22 @@ function commit(plan, first) {
 // `hits`, the elements in which something is another, while `on`. A form that a client component draws is React's.
 // A file and a password are kept nowhere
 let hits, on, types;
+// (the forms that are drawn again, and what they are known by)
+let anew = [];
+let redone = [];
 const hit = (el) => on && hits.add(el);
 // (what a component is given, compared whole; but for the ids in it that begin with the number of a server child)
-const said = (n) => JSON.stringify(n)?.replace(/_s\d+R_/g, "");
+const said = (n) => JSON.stringify(n).replace(/_s\d+R_/g, "");
 const differ = (was, n) => on && said(was) !== said(n);
 // the waiting parts that go on showing what they had at another address
 const late = new Set();
-// the forms and controls that React made of what a component was given: [its number of times, the node, the element]
-const served = new WeakMap();
+// What a form or a control is known by: itself, where it was drawn here; where React made it of what the page gave to a
+// component, what stands for it there (component) - in a prop that is a function, which React writes nowhere and which goes
+// along where the component adds to the element, or shows it twice; and nothing, where the component drew it
+const known = (el) => {
+  for (const key of Object.keys(el)) if (/^__reactP/.test(key)) return el[key].borgo?.();
+  return el;
+};
 // (a password that is shown is no less one)
 const secret = new WeakSet();
 const see = (all) => all.forEach((it) => it.oldValue === "password" && secret.add(it.target));
@@ -822,29 +830,31 @@ const moved = (plan, at) => {
   if (at) {
     see(types.takeRecords());
     for (const el of select("input"))
-      if ((/file|password/.test(el.type) || secret.has(el)) && el.value) {
+      // (a file outside any form that a component asked for is the component's)
+      if ((el.type === "file" ? el.form || known(el) : el.type === "password" || secret.has(el)) && el.value) {
         // (as a visitor would: a component that holds what is typed is told)
         Reflect.set(HTMLInputElement.prototype, "value", "", el);
         el.dispatchEvent(new Event("change", { bubbles: true }));
       }
   }
-  const all = new Set(select("form"));
+  const all = select("form").filter(known);
   commit(plan);
   on = 0;
   // (where they stand, and whose they are by `form=`)
-  const own = new Set();
-  for (let el of hits) for (; el; el = up.call(el)) own.add(el).add(el.form);
+  for (const el of select("form,[form]")) hits.has(known(el)) && hits.add(el);
+  for (const el of hits) el && hits.add(up.call(el)).add(el.form);
   // (where it posts to: with no action the address itself, with "?/save" its path)
-  const goes = (form, url) => new URL(getAttribute.call(form, "action") || "", new URL(url, location)).href;
-  a.anew = [...new Set([...select("form[method=post i]"), ...select("[formmethod=post i]").map((el) => el.form)])].filter(
-    (form) => all.has(form) && (served.has(form) || !Object.keys(form).some((key) => /^__react/.test(key))) && (own.has(form) || (at && goes(form, at[0]) !== goes(form, at[1]))),
+  const goes = (form, i) => new URL(getAttribute.call(form, "action") || "", new URL(at[i], location)).href;
+  anew = select("form[method=post i],[formmethod=post i]").map((el) => (all.includes(el) ? el : el.form)).filter(
+    (form) => all.includes(form) && (hits.has(form) || (at && goes(form, 0) !== goes(form, 1))),
   );
-  if (a.anew[0]) {
+  redone = anew.map(known);
+  if (anew[0]) {
     // (its places are drawn again, and its own fields go back to what the answer says)
     commit(plan);
-    for (const form of a.anew) HTMLFormElement.prototype.reset.call(served.get(form)?.[2] || form);
+    for (const form of select("form")) redone.includes(known(form)) && HTMLFormElement.prototype.reset.call(form);
   }
-  a.anew = void 0;
+  anew = redone = [];
 };
 
 // ---------------------------------------------------------------- a page over the page
@@ -951,7 +961,7 @@ export async function navigate(given, source, tab) {
   const mine = { waits: new Map(), open: 0, slots: new Set(), code: new Map(), nodes: 0, csrf: tab.csrf };
   // (of a page over the page: whether it was asked for, and what this is an answer to - `asks`. The router aborts the one that goes)
   if (globalThis.__BORGO_OVERS__) Object.assign(mine, asks);
-  if (!types) (types = new MutationObserver(see)).observe(document, { subtree: true, attributeFilter: ["type"], attributeOldValue: true });
+  if (!types) (types = new MutationObserver(see)).observe(document, { attributeFilter: ["type"], attributeOldValue: true, subtree: true });
   const over = () => tab.signal?.aborted || (!(globalThis.__BORGO_OVERS__ && mine.over) && mine.drawn && shown !== mine);
   // (every file of the browser's stands beside this one)
   const file = tab.file || ((name) => new URL(name, import.meta.url));

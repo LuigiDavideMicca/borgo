@@ -39,7 +39,7 @@ const config = defineConfig({
     {
       name: "app",
       dependencies: ["served-app"],
-      testIgnore: /fastrefresh|ssr-string|boundaries-|navigation-(?:client|served|router|over)|export|clear-all|isr|borgo-check|i18n-never|i18n-detect|sites|tenants|site-template|client-polish|(?:pwa|theme|overlay|routes|i18n-as-needed|packages|authz-doors|permissions|server-pages|realtime-resume|mutation|two-builds|borgo-reload|borgo-reload-navigation|dev-frames|dev-inspector|dev-tailwind|dev-monorepo|dev-moves|dev-life)\.e2e\.ts$/,
+      testIgnore: /fastrefresh|ssr-string|boundaries-|navigation-(?:client|served|router|over|forms)|export|clear-all|isr|borgo-check|i18n-never|i18n-detect|sites|tenants|site-template|client-polish|(?:pwa|theme|overlay|routes|i18n-as-needed|packages|authz-doors|permissions|server-pages|realtime-resume|mutation|two-builds|borgo-reload|borgo-reload-navigation|dev-frames|dev-inspector|dev-tailwind|dev-monorepo|dev-moves|dev-life)\.e2e\.ts$/,
       use: { baseURL: appURL },
     },
     // an app of its own, built from e2e/fixtures/i18n-never and served on
@@ -83,7 +83,7 @@ const config = defineConfig({
     // ...and from page to page, by its links: an app of both kinds of page, built and served
     {
       name: "navigation-router",
-      testMatch: /navigation-(?:router|over)\.e2e\.ts$/,
+      testMatch: /navigation-(?:router|over|forms)\.e2e\.ts$/,
     },
     // e2e/fixtures/server-pages, built and served with BORGO_ENGINE=2: pages
     // that are never hydrated rendered as server components, their islands
