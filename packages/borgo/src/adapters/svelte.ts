@@ -54,6 +54,7 @@ export function svelte(): IslandAdapter {
     needs: { svelte: "5.7" },
     client,
     server,
+    never: [/^svelte\/(?:src\/)?compiler\//],
     async compile({ path, code, target, dev, root, load, warn }) {
       const { compile, compileModule } = await load("svelte/compiler");
       const common = { filename: path, rootDir: root, generate: target, dev };

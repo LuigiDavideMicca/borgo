@@ -37,13 +37,18 @@ export default (Component, props, { id }) => {
 // what is not known to be closed is not served
 const MARK = 'Symbol.for("borgo.solid.node")';
 const READ = 'if (t === "object") return node.t;';
-export const markNodes = (nodes: number) => (source: string): string => {
+export const markNodes = (source: string): string => {
   let code = source.replaceAll("\r\n", "\n");
+  // the file of solid-js/web, which also draws elements, and that of solid-js
+  const web = code.includes("function ssrElement(");
+  const nodes = web ? 3 : 2;
   const reads = code.split(READ).length - 1;
   const touched = code.match(/\.t\b/g)?.length ?? 0;
   let made = 0;
   code = code.replace(/(\{\s*)(t(?=\s*\})|t: )/g, (_, open, field) => (made++, `${open}[${MARK}]: true, ${field}`));
   if (made !== nodes || reads !== 1 || touched !== 1) throw new Error(`this version of solid-js writes HTML on the server in a way the adapter does not know (${made} of ${nodes} nodes, ${reads} and ${touched} reads of 1), and a prop could be taken for HTML`);
+  // a spread and a <Dynamic> take names from data: the versions that check them
+  if (web && !(code.includes("  checkTag(tag);") && code.includes("attrName(prop, false)") && code.includes("INVALID_NAME.test(raw)"))) throw new Error("this version of solid-js does not check the names of the elements and attributes it writes on the server: update solid-js");
   return code.replace(READ, () => `if (t === "object") { if (node[${MARK}]) return node.t; throw new Error("an object is not something Solid can show (its keys: " + Object.keys(node).slice(0, 5).join(", ") + ")"); }`);
 };
 
@@ -55,9 +60,10 @@ export function solid(): IslandAdapter {
     client,
     server,
     rewrites: [
-      { file: /[\\/]solid-js[\\/]dist[\\/]server\.c?js$/, rewrite: markNodes(2) },
-      { file: /[\\/]solid-js[\\/]web[\\/]dist[\\/]server\.c?js$/, rewrite: markNodes(3) },
+      // what both files put between two texts
+      { has: "<!--!$-->", at: /^solid-js\/(?:web\/)?dist\/server\./, rewrite: markNodes },
     ],
+    never: [/^@babel\/(?:core|parser|standalone)\//, /^babel-(?:preset-solid|plugin-jsx-dom-expressions)\//],
     async compile({ path, code, target, load }) {
       const { transformAsync } = await load("@babel/core");
       const preset = await load("babel-preset-solid");

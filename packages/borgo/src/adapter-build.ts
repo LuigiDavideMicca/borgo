@@ -220,6 +220,73 @@ async function macroRefusal(file: string, specifier: string): Promise<string[]> 
   return guard.refused;
 }
 
+// a file as its package names it, "@vue/shared/dist/x.js": by the name inside package.json, whatever the folder is called
+function packageFiles(): (path: string) => { name: string; file: string } | null {
+  const names = new Map<string, string | null>();
+  const nameOf = (dir: string): string | null => {
+    let name = names.get(dir);
+    if (name === undefined) {
+      try {
+        const read = (JSON.parse(readFileSync(join(dir, "package.json"), "utf8")) as { name?: unknown }).name;
+        name = typeof read === "string" ? read : null;
+      } catch {
+        name = null;
+      }
+      names.set(dir, name);
+    }
+    return name;
+  };
+  return (path) => {
+    if (!path.includes("/node_modules/")) return null;
+    // the package.json of a folder inside a package may have a name too (solid-js/web): the one right below node_modules is the package's
+    const at = path.lastIndexOf("/node_modules/") + 14;
+    const folder = path.slice(0, at) + /^(?:@[^/]+\/)?[^/]+/.exec(path.slice(at))![0];
+    const name = nameOf(folder);
+    return name ? { name, file: `${name}${path.slice(folder.length)}` } : null;
+  };
+}
+
+/**
+ * What would make code out of text in the server's half: a compiler of a
+ * framework's, or a file of its own packages that calls Function or eval. The
+ * props of an island are a stranger's as often as not, and a framework that can
+ * compile will compile them. A library of the app's is the app's to judge.
+ */
+export async function codeFromText(paths: readonly string[], adapters: readonly IslandAdapter[], rewritten: ReadonlyMap<string, string>, shown: (path: string) => string = String): Promise<string[]> {
+  const { parseSync } = await import("oxc-parser");
+  const packageOf = packageFiles();
+  const problems: string[] = [];
+  for (const path of paths) {
+    const own = packageOf(path);
+    if (!own) continue;
+    const forbids = adapters.find((adapter) => adapter.never?.some((one) => one.test(own.file)));
+    if (forbids) {
+      problems.push(`${shown(path)}: a compiler of ${forbids.name}'s in the server's half of the islands, where it could be given a prop to run. What an island imports has to do without it`);
+      continue;
+    }
+    const unknown = adapters.find((adapter) => !rewritten.has(path) && adapter.rewrites?.some((one) => one.at?.test(own.file)));
+    if (unknown) {
+      problems.push(`${shown(path)}: the ${unknown.name} adapter rewrites this file for the server, and does not know the version it is of`);
+      continue;
+    }
+    const theirs = adapters.some((adapter) => Object.hasOwn(adapter.needs, own.name) || own.name.startsWith(`@${adapter.name}/`));
+    if (!theirs || !/\.[cm]?js$/.test(path)) continue;
+    const text = rewritten.get(path) ?? readFileSync(path, "utf8");
+    if (!/(?<![\w$.])(?:Function|eval)\s*\(/.test(text)) continue;
+    let calls = false;
+    const walk = (node: unknown) => {
+      if (calls || !node || typeof node !== "object") return;
+      if (Array.isArray(node)) return void node.forEach(walk);
+      const { type, callee } = node as Node;
+      if ((type === "CallExpression" || type === "NewExpression") && (callee?.name === "Function" || callee?.name === "eval")) calls = true;
+      else Object.values(node).forEach(walk);
+    };
+    walk(parseSync("module.js", text).program.body);
+    if (calls) problems.push(`${shown(path)}: it makes code out of text on the server, in a way the adapters do not know, and could be given a prop to run`);
+  }
+  return problems;
+}
+
 // ---------------------------------------------------------------- the build
 
 const DIR = "adapters";
@@ -348,23 +415,30 @@ export async function buildAdapterIslands(
       build.onLoad({ filter: /[\\/]env\.ts$/ }, (args) => (envSwap && sameFile(args.path, envSwap.path) ? { contents: envSwap.contents, loader: "ts" } : undefined));
     },
   };
-  // the files of a framework its adapter rewrites for the server, and that each was met
-  const rewrites = used.flatMap((adapter) => (adapter.rewrites ?? []).map((one) => ({ ...one, adapter: adapter.name })));
+  // the files of a framework its adapter rewrites for the server, wherever a copy stands, and that each was met
+  const rewrites = adapters.flatMap((adapter) => (adapter.rewrites ?? []).map((one) => ({ ...one, adapter })));
+  const rewritten = new Map<string, string>();
   const met = new Set<unknown>();
   const rewriter: BunPlugin = {
     name: "borgo-adapters-rewrites",
     setup(build) {
-      for (const one of rewrites) {
-        build.onLoad({ filter: one.file }, async ({ path }) => {
-          met.add(one);
-          try {
-            return { contents: one.rewrite(await Bun.file(path).text()), loader: "js" };
-          } catch (error) {
-            problems.push(`${shown(path)}: ${error instanceof Error ? error.message : String(error)}`);
-            return { contents: "export default undefined;", loader: "js" };
+      if (!rewrites.length) return;
+      build.onLoad({ filter: /\.[cm]?js$/ }, async ({ path }) => {
+        let code = await Bun.file(path).text();
+        const own = rewrites.filter((one) => code.includes(one.has));
+        if (!own.length) return undefined;
+        try {
+          for (const one of own) {
+            met.add(one);
+            code = one.rewrite(code);
           }
-        });
-      }
+        } catch (error) {
+          problems.push(`${shown(path)}: ${error instanceof Error ? error.message : String(error)}`);
+          return { contents: "export default undefined;", loader: "js" };
+        }
+        rewritten.set(slashes(path), code);
+        return { contents: code, loader: "js" };
+      });
     },
   };
   const server = await Bun.build({
@@ -384,7 +458,10 @@ export async function buildAdapterIslands(
   });
   const inputs = (server.metafile as { inputs?: Record<string, MetaInput> } | undefined)?.inputs ?? {};
   guard.inspect(inputs as never);
-  if (server.success && !guard.refused.length) for (const one of rewrites) if (!met.has(one)) problems.push(`the ${one.adapter} adapter rewrites ${one.file} for the server, and the build met no such file`);
+  if (server.success && !guard.refused.length) {
+    for (const one of rewrites) if (!one.may && used.includes(one.adapter) && !met.has(one)) problems.push(`the ${one.adapter.name} adapter rewrites the file that holds ${JSON.stringify(one.has)} for the server, and the build met no such file`);
+    problems.push(...(await codeFromText(Object.keys(inputs).map((path) => slashes(resolve(path))), adapters, rewritten, shown)));
+  }
   const wrong = problems.length ? problems : guard.refused.length ? guard.refused : server.success ? [] : server.logs.map(format);
   if (wrong.length) throw new ClientBundleFailed(wrong, "the islands of other frameworks failed to build");
 

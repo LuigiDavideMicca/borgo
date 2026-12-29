@@ -46,9 +46,17 @@ export type IslandAdapter = {
   // none of the names or shapes it reads as its own
   client: string;
   server: string;
-  // files of the framework rewritten in the server's half. Each must be met by
-  // the build of an app that has an island of this adapter, or the build stops
-  rewrites?: ReadonlyArray<{ file: RegExp; rewrite: (code: string) => string }>;
+  // Files of the framework rewritten in the server's half. Each is known by a
+  // text it holds and not by its path, so that a second copy - another version,
+  // under another name, inside somebody's package - is rewritten too. Best is a
+  // string its code writes out, which a minifier keeps. `rewrite` throws for a
+  // file not written as it expects, and the build stops; so it does when no
+  // file holds the text, unless `may` says that a build can do without. `at`: the
+  // files, as "package/path", that may not be there without the text: another version's
+  rewrites?: ReadonlyArray<{ has: string; at?: RegExp; rewrite: (code: string) => string; may?: boolean }>;
+  // Files that may not be in the server's half, as "package/path" by the name in
+  // the package's own package.json: a compiler makes code out of text while a page is drawn
+  never?: readonly RegExp[];
   // the type of a component's props, as the text of a module that exports
   // `Props`, written into the folder `to`; null where the file does not say
   props?: (source: { path: string; code: string; to: string }) => string | null;

@@ -72,6 +72,32 @@ export default async (Component, props, { id, warn }) => {
 };
 `;
 
+const once = (code: string, from: string | RegExp, to: string): string => {
+  const found = typeof from === "string" ? code.split(from).length - 1 : (code.match(new RegExp(from, `${from.flags}g`))?.length ?? 0);
+  if (found !== 1) throw new Error("this version of vue is written in a way the adapter does not know, and data could be taken for a template or for markup on the server");
+  return code.replace(from, () => to);
+};
+
+// On the server Vue compiles the template it finds in a component, while it
+// renders - and a component can come as data, <component :is="row.kind">: code
+// of a stranger's, run by the server. The build has compiled every template of
+// the islands, so the compiler is taken out. The name of an element may come in
+// the same way, and Vue writes it as it is: one that is not a name is refused
+export const serverRenderer = (source: string): string => {
+  let code = source.replaceAll("\r\n", "\n");
+  if (code.includes("@vue/compiler-ssr")) code = once(code, "var compilerSsr = require('@vue/compiler-ssr');\n", "");
+  code = once(code, /^function ssrCompile\(template, instance\) \{\n[^]*?^\}\n/m, 'function ssrCompile() {\n  throw new Error("a component with a template to compile while the page is drawn: a template is compiled by the build, and one that comes as data is not run");\n}\n');
+  return once(code, "let openTag = `<${tag}`;", 'if (!/^[A-Za-z][\\w.:\\-\\u00b7-\\uffff]*$/.test(tag)) throw new Error("not the name of an element: " + JSON.stringify(tag));\n  let openTag = `<${tag}`;');
+};
+
+// "vue" itself is, on a server, the build with a compiler in it: it becomes the one without
+export const withoutCompiler = (source: string): string => {
+  let code = source.replaceAll("\r\n", "\n");
+  code = once(code, "var compilerDom = require('@vue/compiler-dom');\n", "");
+  code = once(code, /^function compileToFunction\(template, options\) \{\n[^]*?^\}\n/m, 'function compileToFunction() {\n  throw new Error("a template is compiled by the build of the islands, not while a page is drawn");\n}\n');
+  return once(code, "runtimeDom.registerRuntimeCompiler(compileToFunction);\n", "");
+};
+
 export type VueAdapterOptions = {
   // false: no component of the app is written with the Options API, and the
   // code for it is left out of the browser's files
@@ -85,6 +111,11 @@ export function vue(options: VueAdapterOptions = {}): IslandAdapter {
     needs: { vue: "3.5" },
     client,
     server,
+    rewrites: [
+      { has: "<!--teleport start-->", at: /^@vue\/server-renderer\/dist\//, rewrite: serverRenderer },
+      { has: "registerRuntimeCompiler(compileToFunction)", at: /^vue\/dist\/vue\.(?!runtime\.)/, rewrite: withoutCompiler, may: true },
+    ],
+    never: [/^@vue\/compiler-/, /^vue\/compiler-sfc\//],
     define: {
       __VUE_OPTIONS_API__: options.optionsApi === false ? "false" : "true",
       __VUE_PROD_DEVTOOLS__: "false",
