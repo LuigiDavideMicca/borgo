@@ -1059,6 +1059,8 @@ function plainTree(n) {
 // A request that has ended (or was abandoned) holds no store: what a timer or a promise it left behind calls later
 // is called afresh, and reads nothing of that request.
 let als = null;
+const hooks = typeof process !== "undefined" && process.getBuiltinModule ? process.getBuiltinModule("node:async_hooks") : null;
+const inPlace = (fn, r) => fn(r);
 const isRef = (v) => (typeof v === "object" && v !== null) || typeof v === "function";
 function cacheStep(node, v) {
   let next;
@@ -1075,8 +1077,7 @@ function cacheStep(node, v) {
 }
 function cache(fn) {
   if (als === null) {
-    const m = typeof process !== "undefined" && process.getBuiltinModule ? process.getBuiltinModule("node:async_hooks") : null;
-    als = m ? new m.AsyncLocalStorage() : false;
+    als = hooks ? new hooks.AsyncLocalStorage() : false;
   }
   return function () {
     const rq = req !== null ? req : als ? als.getStore() : undefined;
@@ -2351,7 +2352,10 @@ function withState(r, fn) {
 function pingTask(r, task) {
   if (r.dead) return;
   r.pinged.push(task);
-  if (r.pinged.length === 1) queueMicrotask(() => performWork(r));
+  // called by whoever settled what the task waited for, which may be another request: a thenable that is no promise
+  // of the platform's calls back from where it is. What waited is drawn in the context its own render began in, or
+  // everything an app keeps in an AsyncLocalStorage would be the other visitor's
+  if (r.pinged.length === 1) queueMicrotask(() => { if (!r.dead) r.home(performWork, r); });
 }
 function failBoundary(r, b, error) {
   if (b.status !== B_PENDING) return;
@@ -2523,6 +2527,8 @@ function createRequest(options) {
     bare: (options && options.bare) || null,
     doc: !!(options && options.document),
     cache: null,
+    // taken before anything of the app's runs, so that nothing it calls can have changed it; let go in retire()
+    home: hooks ? hooks.AsyncLocalStorage.snapshot() : inPlace,
     inHead: false,
     n: 0,
   };
@@ -2574,6 +2580,7 @@ function flushShell(r) {
 function retire(r) {
   r.dead = true;
   r.cache = null;
+  r.home = inPlace;
   r.pinged.length = 0;
   r.root = null;
   r.images.clear();
