@@ -412,9 +412,10 @@ describe("ApiError.fields", () => {
     for (const body of ["null", "7", "<html>", '{"codes":[1]}', '{"fields":{}}']) expect(refused(body).codes()).toEqual({});
   });
 
-  // a hundred refused fields, the most a 422 names, said twice each
+  // a hundred refused fields, the most a 422 names, said twice each, and with
+  // names no 32 kB would hold
   test("a long form's 422 is read whole, another refusal by its head", async () => {
-    const all = Object.fromEntries(Array.from({ length: 100 }, (_, i) => [`lines[${i}].description`, "Use at most 80 characters."]));
+    const all = Object.fromEntries(Array.from({ length: 100 }, (_, i) => [`lines[${i}].${"n".repeat(200)}`, "Use at most 80 characters."]));
     const body = JSON.stringify({ error: "x", fields: all, codes: Object.fromEntries(Object.keys(all).map((k) => [k, ["tooLong", 80]])) });
     const failure = async (status: number) => (await (makeApiClient("http://x", {}, undefined, 0, async () => new Response(body, { status })) as (route: string) => Promise<unknown>)("POST /api/x").catch((e) => e)) as ApiError;
     const refused = await failure(422);
