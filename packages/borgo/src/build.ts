@@ -55,6 +55,8 @@ import { field } from "./forms";
 import { compareRoutes, filePathToPattern, isRouteGroup, isSlotFolder, patternRefusal, routeGroups, slotFolder, slotFolderName, unwrappedSlotName, withoutGroups } from "./router";
 import { exitOnSignals, type AssetNames } from "./util";
 import { rendererSwitches } from "./ssr-string/switches";
+import { someSource } from "./app-sources";
+import { rulesTable } from "./rules-table";
 import { boundariesJoinPages, boundarySourceMaps, forgetBoundaries, indexBoundaries, keepBoundaryMaps, planBoundaries, writeBoundaryIndex, type BoundaryPlan } from "./boundaries-build";
 import { islandsShownLater } from "./boundaries";
 import {
@@ -2576,25 +2578,8 @@ export const mutationsDefine = (mutations: boolean): Record<string, string> => (
 // Whether a source of the app imports borgo-framework/mutation, as far as its
 // text says, before anything is bundled. A guess, and a quick one: what the
 // bundler then found is the answer (bundlesMutations), and where the two
-// differ the pages are bundled again. So what cannot be read - a folder of a
-// database's user beside the sources - is passed over, and no build stops at it
-const NOT_SOURCES = /^(?:public|dist|e2e|tests?)$/;
-export function importsMutations(root = "."): boolean {
-  const readable = <T>(read: () => T, otherwise: T): T => {
-    try {
-      return read();
-    } catch {
-      return otherwise;
-    }
-  };
-  const look = (dir: string, depth: number): boolean =>
-    readable(() => readdirSync(dir, { withFileTypes: true }), []).some((entry) => {
-      const path = `${dir}/${entry.name}`;
-      if (entry.isDirectory()) return depth < 16 && entry.name !== "node_modules" && !entry.name.startsWith(".") && !(depth === 0 && NOT_SOURCES.test(entry.name)) && look(path, depth + 1);
-      return entry.isFile() && /\.[cm]?[jt]sx?$/.test(entry.name) && !/\.(?:test|spec|d)\.[cm]?[jt]sx?$/.test(entry.name) && readable(() => readFileSync(path, "utf8"), "").includes("borgo-framework/mutation");
-    });
-  return look(root, 0);
-}
+// differ the pages are bundled again
+export const importsMutations = (root = "."): boolean => someSource(root, (text) => text.includes("borgo-framework/mutation"));
 
 // whether a bundle holds borgo-framework/mutation, by the graph it was made from
 const MUTATION_MODULE = realPath(join(import.meta.dir, "mutation.ts"));
@@ -3032,7 +3017,7 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
     // dev keeps the entry name fixed: the shell is resolved once at boot
     naming: { entry: dev ? "[name].[ext]" : "[name]-[hash].[ext]", chunk: "[name]-[hash].[ext]" },
     define,
-    plugins: [permissionImportGuard(), ...(shared ? [shared.plugin] : []), ...forIslands, ...forPackages, appTranspile(define, dev, envSwap, saidOfPages, serverWords), imageImportPlugin(imagePlan?.images ?? null)],
+    plugins: [permissionImportGuard(), ...rulesTable(), ...(shared ? [shared.plugin] : []), ...forIslands, ...forPackages, appTranspile(define, dev, envSwap, saidOfPages, serverWords), imageImportPlugin(imagePlan?.images ?? null)],
     // bun's own fast-refresh transform, in place of the babel plugin this
     // codebase carried for it. A test pins what it emits
     reactFastRefresh: dev,
@@ -3178,7 +3163,7 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
       // packages.ts's bundler plugins, as the pages' bundle has them above: a "use client" module that imports what
       // a package's plugin loads builds the same whether its entry is joined to the pages' bundle or apart, as here
       // (client.config.ts's own plugins are the islands' and stay with them: where they exist the entries are apart)
-      plugins: [permissionImportGuard(), ...forPackages, appTranspile(define, dev, envSwap), imageImportPlugin(imagePlan?.images ?? null)],
+      plugins: [permissionImportGuard(), ...rulesTable(), ...forPackages, appTranspile(define, dev, envSwap), imageImportPlugin(imagePlan?.images ?? null)],
       ...boundarySourceMaps(dev, sourceMaps),
       throw: false,
     });

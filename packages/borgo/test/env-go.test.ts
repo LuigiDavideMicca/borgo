@@ -246,6 +246,7 @@ test("runBorgogen writes the types of no routes for an app without api/, and dro
   const stale = NO_API_TYPES.replace("  interface ApiRoutes {\n", '  interface ApiRoutes {\n    "GET /api/hello": { response: Greeting };\n');
   writeFileSync(join(dir, ".borgo", "api-types.d.ts"), stale);
   writeFileSync(join(dir, ".borgo", "go.ts"), "// generated\n");
+  writeFileSync(join(dir, ".borgo", "rules.ts"), "// generated\n");
   writeFileSync(join(dir, ".borgo", "middleware.json"), '{"covers":"all"}\n');
   writeFileSync(join(dir, ".borgo", "api-routes.json"), '{"version":1,"routes":[]}\n');
   const cwd = process.cwd();
@@ -257,6 +258,7 @@ test("runBorgogen writes the types of no routes for an app without api/, and dro
   }
   expect(readFileSync(join(dir, ".borgo", "api-types.d.ts"), "utf8")).toBe(NO_API_TYPES);
   expect(existsSync(join(dir, ".borgo", "go.ts"))).toBe(false);
+  expect(existsSync(join(dir, ".borgo", "rules.ts"))).toBe(false);
   expect(existsSync(join(dir, ".borgo", "middleware.json"))).toBe(false);
   expect(existsSync(join(dir, ".borgo", "api-routes.json"))).toBe(false);
 });

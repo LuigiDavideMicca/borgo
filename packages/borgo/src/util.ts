@@ -2283,7 +2283,7 @@ export function clearApiTypes(root = process.cwd()): void {
     mkdirSync(join(root, ".borgo"), { recursive: true });
     writeFileSync(types, NO_API_TYPES);
   }
-  for (const stale of ["go.ts", "middleware.json", "api-routes.json"]) rmSync(join(root, ".borgo", stale), { force: true });
+  for (const stale of ["go.ts", "rules.ts", "middleware.json", "api-routes.json"]) rmSync(join(root, ".borgo", stale), { force: true });
 }
 
 // regenerates .borgo/api-types.d.ts via go.mod's `tool` directive; build and
