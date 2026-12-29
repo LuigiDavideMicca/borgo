@@ -371,7 +371,7 @@ What to know:
 
 - a page the tab has not shown yet is a document, unless the pointer, the finger or the focus was on its link a moment before the click, as it almost always is: the code of its components is still to come, and by data it would be slower. `navigate()` to such a page is a document too, so the state of the layout is lost there: draw a link to it, or go to a page of the same path with another query, which is known;
 - after a deploy, a tab that was open before it: its next navigation is a document, and the tab is up to date;
-- from a server page that has nothing for the browser in it - no client component, no island: it ships no JavaScript;
+- from a server page that has nothing for the browser in it - no client component, no island: it ships no JavaScript - or only [islands of another framework](adapter-islands.md): it ships no React, and nothing that navigates;
 - to and from a page with a [client entry](client-entries.md) that does not [say it stays](client-entries.md#an-entry-that-stays-onpage), or with another [content security policy](security.md#a-pages-own-sources);
 - where the page's loader throws, or it answers with a status of its own such as a 404 without a page;
 - where the page shows something the answer has no form for.

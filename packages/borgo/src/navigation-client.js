@@ -609,7 +609,7 @@ const same = (p, was, n) => {
   if (globalThis.__BORGO_ADAPTERS__ && JSON.stringify(n.row) !== JSON.stringify(was.row)) return;
   // (an island is its own: with another word in its marker, or in its row, it is another one. Not its scope,
   // which has the token of the answer in it: the one of a layout stays from page to page)
-  if (kind === "h" || (globalThis.__BORGO_ADAPTERS__ && kind === "r")) return x === was[1] && [ISLAND, "data-borgo-client", "data-borgo-props"].every((as) => y[as] === was[2][as]);
+  if (kind === "h") return x === was[1] && [ISLAND, "data-borgo-client", "data-borgo-props"].every((as) => y[as] === was[2][as]);
   if (kind === "g") return x === was[1] && y === was[2] && n.length === was.length && !p.s?.$d;
   return /[fw]/.test(kind) || x === was[1];
 };

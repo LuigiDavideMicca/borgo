@@ -36,5 +36,5 @@ test(`the reader, the applier and the router are within ${BUDGET} B gzip`, async
   // (in an app that has a page shown over another, and in no other: decision 50. It has a file of its own beside)
   expect(await weighs(false, '"nav-over-abcdefgh.js"')).toBeLessThanOrEqual(BUDGET + 1000);
   // (in an app that has islands of other frameworks, and in no other: decision 58)
-  expect(await weighs(false, "false", true)).toBeLessThanOrEqual(BUDGET + 171);
+  expect(await weighs(false, "false", true)).toBeLessThanOrEqual(BUDGET + 166);
 });

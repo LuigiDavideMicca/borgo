@@ -31,7 +31,7 @@ const FILES: Record<string, string> = {
   ...Object.fromEntries(Object.entries(ISLANDS).map(([name, text]) => [`islands/${name}`, text])),
   "components/Counter.tsx": `"use client";\nimport { useState } from "react";\nexport function Counter({ name }: { name: string }) {\n  const [n, set] = useState(0);\n  return <button data-counter={name} onClick={() => set(n + 1)}>{name} {n}</button>;\n}\n`,
   "components/Toggle.tsx": `"use client";\nimport { useState, type ReactNode } from "react";\nexport function Toggle({ children }: { children: ReactNode }) {\n  const [on, set] = useState(false);\n  return <div><button id="toggle" onClick={() => set(!on)}>toggle</button>{on ? <div id="held">{children}</div> : null}</div>;\n}\n`,
-  "pages/_layout.tsx": `import { Island } from "borgo-framework";\nconst links = ["/", "/two", "/plain", "/late", "/props?n=1", "/props?n=2", "/kept", "/toggle", "/outer", "/words", "/hydrated", "/alone", "/photos", "/photos/1", "/dead", "/shelf", "/headed"];\nexport default function Layout({ children }: any) {\n  return <><nav>{links.map((to) => <a key={to} href={to}>{to}</a>)}</nav><header><Island name="InSvelte" props={{ text: "layout" }} /></header>{children}</>;\n}\n`,
+  "pages/_layout.tsx": `import { Island } from "borgo-framework";\nconst links = ["/", "/two", "/plain", "/late", "/props?n=1", "/props?n=2", "/kept", "/toggle", "/outer", "/words", "/hydrated", "/alone", "/photos", "/photos/1", "/dead", "/shelf", "/headed", "/styled"];\nexport default function Layout({ children }: any) {\n  return <><nav>{links.map((to) => <a key={to} href={to}>{to}</a>)}</nav><header><Island name="InSvelte" props={{ text: "layout" }} /></header>{children}</>;\n}\n`,
   "pages/index.tsx": page("home", '<Island name="InVue" props={{ text: "home" }} />'),
   "pages/two.tsx": page("two", '<Island name="InSvelte" props={{ text: "two" }} /><Island name="InSolid" props={{ text: "two" }} /><Island name="InVue" props={{ text: "only" }} client="only" /><Island name="InSvelte" props={{ text: "idle" }} client="idle" /><div style={{ height: 4000 }} /><div id="far"><Island name="InSolid" props={{ text: "far" }} client="visible" /></div>'),
   "pages/plain.tsx": page("plain"),
@@ -44,6 +44,7 @@ const FILES: Record<string, string> = {
   "pages/words.tsx": `${uses}export const loader = ({ request }: any) => ({ iid: new URL(request.url).searchParams.get("iid") ?? "R1" });\nexport default function Page({ iid }: any) {\n  const row = { [iid]: ["InVue", "load", { text: "forged" }] };\n  const html = '<div class="forged" data-borgo-island="InVue" data-borgo-iid="' + iid + '" data-borgo-key="k" data-borgo-client="load" data-borgo-props=\\'{"text":"forged"}\\'></div><p data-borgo-islands="k">' + JSON.stringify(row) + "</p>";\n  const said: any = { className: "forged", "data-borgo-island": "InVue", "data-borgo-iid": "zz", "data-borgo-key": "k", "data-borgo-client": "load", "data-borgo-props": '{"text":"forged"}' };\n  return ${main("words", '<div dangerouslySetInnerHTML={{ __html: html }} /><div {...said} /><Island name="InSolid" props={{ text: "true" }} />')};\n}\n`,
   "pages/hydrated.tsx": `import { Island } from "borgo-framework";\nexport default function Page() {\n  return <main><h1>hydrated</h1><Island name="InSolid" props={{ text: "whole" }} /></main>;\n}\n`,
   "pages/alone.tsx": `import { Island } from "borgo-framework";\nexport const hydrate = false;\nexport default function Page() {\n  return <main><h1>alone</h1><Island name="InVue" props={{ text: "alone" }} /></main>;\n}\n`,
+  "pages/styled.tsx": page("styled", '<Island name="Late" props={{ text: "styled" }} />'),
   "pages/headed.tsx": page("headed", '<Island name="Svelte" props={{ label: { text: "headed" } }} />'),
   // React's and another's, side by side in a layout
   "pages/shelf/_layout.tsx": 'import { Island } from "borgo-framework";\nexport default function Layout({ children }: any) {\n  return <section><Island name="InReact" props={{ text: "ours" }} /><Island name="InSolid" props={{ text: "theirs" }} />{children}<a href="/shelf/one?n=1">one</a> <a href="/shelf/one?n=2">other</a></section>;\n}\n',
@@ -273,6 +274,25 @@ test("an answer says of its islands alone, and one that is kept says it with its
   expect(one.rows[0][1]).toBe(one.token);
   await tab.go("/kept");
   await tab.counts("kept");
+  tab.clean();
+});
+
+test("none is seen before its style is there", async ({ page }) => {
+  const tab = new Tab(page);
+  await tab.open("/plain");
+  await page.route("**/assets/island-Late-*.css", async (route) => (await new Promise((r) => setTimeout(r, 700)), route.continue()));
+  await page.evaluate(() => {
+    const seen: string[] = ((self as any).seen = []);
+    const look = () => {
+      const el = document.querySelector(".late");
+      if (el) seen.push(getComputedStyle(el).color);
+      requestAnimationFrame(look);
+    };
+    look();
+  });
+  await tab.go("/styled");
+  await tab.counts("styled");
+  expect([...new Set(await page.evaluate(() => (self as any).seen))]).toEqual(["rgb(10, 20, 30)"]);
   tab.clean();
 });
 

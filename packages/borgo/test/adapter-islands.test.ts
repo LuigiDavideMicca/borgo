@@ -569,6 +569,24 @@ describe("props a stranger shaped", () => {
   });
 });
 
+// What an answer to a navigation says of them (docs/design/navigation-format.md, 2.2)
+test("an answer says the row of an island in the line that draws it, and of no other", async () => {
+  const { AnswerIslands } = await import("../src/adapter-server");
+  const islands = new AnswerIslands({ js: "loader.js", preload: [], islands: { A: { js: [], css: ["a.css"] }, B: { js: [], css: ["a.css", "b.css"] } } });
+  const adapter = islands.watch.adapter!;
+  adapter.row("one", "A", "load", '{"x":1}');
+  adapter.row("two", "B", "idle", "{}");
+  // rendered, and thrown away
+  adapter.row("gone", "B", "load", '{"secret":1}');
+  const node = (id: string, more = "") => `["r","div",{"data-borgo-island":"A","data-borgo-iid":"${id}"},"${more}"]`;
+  const said = (line: string) => islands.rows(line) && JSON.parse(`[${islands.rows(line)}]`);
+  expect(said(`["f",${node("one")},${node("one")}]`)).toEqual(["loader.js", ["a.css"], { one: ["A", "load", { x: 1 }] }]);
+  expect(said(node("two"))).toEqual(["loader.js", ["a.css", "b.css"], { two: ["B", "idle", {}] }]);
+  // an id no island has, and the words of a marker in a text
+  expect(said(node("three"))).toBe("");
+  expect(said(JSON.stringify(node("gone")))).toBe("");
+});
+
 // What the loader mounts, from the table at the end of a page nothing hydrates
 describe("the table of a page", () => {
   const asked: unknown[] = [];
