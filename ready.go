@@ -250,6 +250,8 @@ func readyz(render func() string) http.Handler {
 			failed, packages, advisory = readyChecks(r.Context())
 			if render != nil && render() != "reachable" {
 				failed = append(failed, "render")
+			} else if b := frontBridge.Load(); render != nil && b != nil && !b.ready() {
+				failed = append(failed, "bridge")
 			}
 			// BORGO_TLS_EXPIRY_READY: a certificate nobody renewed takes the
 			// instance out of rotation two weeks before browsers refuse it

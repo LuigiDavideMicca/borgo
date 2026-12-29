@@ -249,6 +249,8 @@ type renderClient struct {
 	languages liveLanguageRules
 	// theme.ts's words, read with them (theme.go)
 	themes atomic.Pointer[themeRules]
+	// whether the build that answers can talk to this one (bridge.go)
+	bridge *bridgeCheck
 }
 
 const policyFetchWait = 2 * time.Second
@@ -312,6 +314,9 @@ func (c *renderClient) policies() (string, []policyEntry, []redirectRule, error)
 		c.mu.Unlock()
 		c.languages.store(raw)
 		c.themes.Store(parseThemeRules(raw))
+		if c.bridge != nil {
+			c.bridge.heard(raw)
+		}
 	}
 	return boot, entries, redirects, err
 }
