@@ -873,6 +873,7 @@ func (f *front) serveGuarded(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		answersAlone(w.Header())
+		sayWho(w.Header(), r)
 	}
 	// redirects.ts, read with the table just consulted: behind the app's
 	// middleware like every door, ahead of the cache and the render, so a

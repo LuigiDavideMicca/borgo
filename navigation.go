@@ -1,15 +1,21 @@
 package borgo
 
 import (
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"sync/atomic"
+
+	"github.com/LuigiDavideMicca/borgo/internal/tenant"
 )
 
 // The front's part of a navigation by data (docs/design/navigation-format.md,
@@ -28,6 +34,7 @@ var navigationOn atomic.Bool
 const (
 	navigationDoor   = "nav"
 	navigationHeader = "X-Borgo-Nav"
+	navigationWho    = "X-Borgo-Who"
 	// on a shared render, which only the page cache asks for: why this answer
 	// is not to be kept
 	navigationPrivateHeader = "X-Borgo-Nav-Private"
@@ -100,6 +107,37 @@ func refuseNavigation(w http.ResponseWriter, r *http.Request) bool {
 		fmt.Fprint(w, said)
 	}
 	return true
+}
+
+// sayWho names the visitor an answer is for, so that the tab changes the page
+// on screen into it only where that page was the same visitor's, and draws it
+// anew otherwise: after a sign-in, a sign-out, another account. A name nobody
+// can read anything from, and the same whether the answer is drawn for them or
+// kept for everybody: it is said here, of the request, and is in no copy.
+//
+// It is the session as it is written: a renewal keeps the name, and a session
+// that holds something else has another one. CheckSession is not asked, which
+// may read a store: what it refuses is refused by the page itself. Who the
+// app's middleware says the request is, by WithSession, comes before a cookie.
+// An app with sessions of its own that says nothing has one name for all.
+func sayWho(h http.Header, r *http.Request) {
+	h.Del(navigationWho)
+	data, as := sessionAs(r)
+	if !as {
+		envelope, _ := verifiedEnvelope(r)
+		data = envelope.Data
+	}
+	t := tenant.From(r.Context())
+	if len(data) == 0 && t == nil {
+		return
+	}
+	name := hmac.New(sha256.New, []byte("navigation "+os.Getenv("SESSION_SECRET")))
+	if t != nil {
+		name.Write([]byte(t.ID))
+	}
+	name.Write([]byte{0})
+	name.Write(data)
+	h.Set(navigationWho, hex.EncodeToString(name.Sum(nil)[:9]))
 }
 
 // answersAlone takes off what the app's middleware had said of caches for the

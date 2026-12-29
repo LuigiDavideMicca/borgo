@@ -376,6 +376,73 @@ func TestAnAnswerIsItsTenants(t *testing.T) {
 	same("a tenant that is gone", "b.example", 404)
 }
 
+// Whose an answer is, in a word nobody can read: the tab draws a page anew where
+// the one on screen was somebody else's
+func TestAnAnswerSaysWhoseItIs(t *testing.T) {
+	t.Setenv("SESSION_SECRET", strings.Repeat("k", 40))
+	front, _ := navFront(t, true, frontOptions{cdn: true, ownCSP: true})
+	signed := func(name string, age time.Duration) string {
+		w := httptest.NewRecorder()
+		if err := SetSession(w, map[string]string{"name": name}, age); err != nil {
+			t.Fatal(err)
+		}
+		c := w.Result().Cookies()[0]
+		return c.Name + "=" + c.Value
+	}
+	who := func(host, target string, header ...string) string {
+		t.Helper()
+		w := navGet(front, "GET", host, target, append([]string{navigationHeader, "1"}, header...)...)
+		if w.Code != 200 {
+			t.Fatalf("%s: %d", target, w.Code)
+		}
+		return w.Header().Get(navigationWho)
+	}
+	for _, page := range []string{"/news", "/plain", "/news"} {
+		at := navTarget(page)
+		ada, bob := who("app.example", at, "Cookie", signed("ada", time.Hour)), who("app.example", at, "Cookie", signed("bob", time.Hour))
+		if len(ada) != 18 || ada == bob {
+			t.Errorf("%s: ada is %q and bob %q", page, ada, bob)
+		}
+		// (a session written again is the same visitor's)
+		if again := who("app.example", at, "Cookie", signed("ada", 2*time.Hour)); again != ada {
+			t.Errorf("%s: ada is %q, and %q after a renewal", page, ada, again)
+		}
+		if nobody := who("app.example", at); nobody != "" {
+			t.Errorf("%s: nobody is %q", page, nobody)
+		}
+		if forged := who("app.example", at, "Cookie", signed("ada", time.Hour)+"x"); forged == ada {
+			t.Errorf("%s: a cookie nobody signed is ada's", page)
+		}
+	}
+	// (the app's word on who asks, for a request that brings another's cookie too)
+	as := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		front.ServeHTTP(w, WithSession(r, map[string]string{"name": "bot"}))
+	})
+	w := navGet(as, "GET", "app.example", navTarget("/plain"), navigationHeader, "1", "Cookie", signed("ada", time.Hour))
+	if got := w.Header().Get(navigationWho); got == "" || got == who("app.example", navTarget("/plain"), "Cookie", signed("ada", time.Hour)) {
+		t.Errorf("the app said who it is, and the answer says %q", got)
+	}
+	// a document and a file say nothing of it
+	if w := navGet(front, "GET", "app.example", "/plain", "Cookie", signed("ada", time.Hour)); w.Header().Get(navigationWho) != "" {
+		t.Error("a document says whose it is")
+	}
+	s := withShops(t)
+	shops, _ := navFront(t, true, frontOptions{cdn: true, ownCSP: true})
+	of := func(host string) string {
+		return navGet(shops, "GET", host, navTarget("/news"), navigationHeader, "1").Header().Get(navigationWho)
+	}
+	a, b := of("a.example"), of("b.example")
+	if a == "" || a == b {
+		t.Errorf("two tenants: %q and %q", a, b)
+	}
+	// a name that another tenant has now
+	ForgetTenant("a")
+	s.set("a.example", "b")
+	if now := of("a.example"); now != b {
+		t.Errorf("a domain that moved says %q, and its tenant is %q", now, b)
+	}
+}
+
 // many at once, for one page of two tenants: a render in flight is shared by
 // the visitors of one name and door and by nobody else
 func TestAnswersInFlightAreSharedWithinATenantAlone(t *testing.T) {
