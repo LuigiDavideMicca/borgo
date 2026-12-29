@@ -1575,7 +1575,7 @@ export async function serve({
   if (link && !quiet) {
     console.log(`  the render service listens on ${link.render} (BORGO_LINK_DIR); the key of the link has the fingerprint ${keyFingerprint(switches.internalKey)} - the front prints the same one`);
   }
-  const server = await bindRetry(() => bound(() => Bun.serve({
+  const server: import("bun").Server<unknown> = await bindRetry(() => bound(() => Bun.serve({
     ...(link ? { unix: link.render } : { port, ...(hostname ? { hostname } : {}) }),
     // bun's ceiling is out of the way and borgo counts instead: every body
     // read in this process goes through a counter (`runAction`), and
@@ -1610,7 +1610,7 @@ export async function serve({
       // this boot's key did not come through the front, and a loopback
       // listener is reachable by every process on the box
       if (render && internalKeyRejects(req, switches.internalKey)) {
-        return proofAnswer(req, url.pathname, switches.internalKey, bootStamp) ?? new Response("forbidden", { status: 403 });
+        return proofAnswer(req, url.pathname, switches.internalKey, bootStamp, server.port) ?? new Response("forbidden", { status: 403 });
       }
       // read, and nobody's to see: a loader that hands the headers of its
       // request on would hand on the key of both halves

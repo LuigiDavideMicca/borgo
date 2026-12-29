@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -131,9 +131,7 @@ switch (command) {
     const bin = `dist/${goBinName()}`;
     const goBuild = goBuildBeside(bin);
     // until the binary is in its place too, the two are of two builds (reload.ts)
-    const { BUILD_RUNNING } = await import("./reload");
-    mkdirSync(".borgo", { recursive: true });
-    writeFileSync(BUILD_RUNNING, `${process.pid}\n`);
+    const over = (await import("./build-running")).markRunning();
     let built: BuildResult;
     try {
       built = await buildAssets(false);
@@ -179,7 +177,7 @@ switch (command) {
       console.error(`  ${c.red(g.err)} go build failed`);
       failed("go", "go build failed");
     }
-    rmSync(BUILD_RUNNING, { force: true });
+    over();
     const binSize = Bun.file(bin).size;
     say(`  ${c.sage(g.ok)} ${bin.padEnd(28)} ${kb(binSize).padStart(9)} ${c.dim("go front binary")}`);
     // (packages) what each package of packages.ts and each one mounted in Go

@@ -197,6 +197,10 @@ type frontBuilds struct {
 	current atomic.Pointer[servedBuild]
 	// one at a time
 	reloading sync.Mutex
+	// held to move the pointer and to take an order back: one or the other
+	moving sync.Mutex
+	// the boot of the last order that borgo start gave up on
+	takenBack string
 
 	api http.Handler
 	// what no build changes
@@ -319,22 +323,23 @@ func loopbackRender(v string) (*url.URL, error) {
 	return &url.URL{Scheme: "http", Host: "127.0.0.1:" + port}, nil
 }
 
-// proof is what a process that holds the key answers to a nonce. The words in
-// front keep it from being the answer to any other question
-func reloadProof(key, boot, nonce string) string {
+// reloadProof is what a process that holds the key answers to a nonce on the
+// port it listens on: passed on from another port it proves nothing. The words
+// in front keep it from being the answer to any other question
+func reloadProof(key, boot, port, nonce string) string {
 	mac := hmac.New(sha256.New, []byte(key))
-	io.WriteString(mac, "borgo render process\n"+boot+"\n"+nonce)
+	io.WriteString(mac, "borgo render process\n"+boot+"\n"+port+"\n"+nonce)
 	return hex.EncodeToString(mac.Sum(nil))
 }
 
 // proven asks a process for the proof before it is sent the key, and then for
 // its table: the boot and the bridge it says it is of
-func (b *frontBuilds) proven(client *http.Client, u *url.URL, boot string) error {
+func (b *frontBuilds) proven(ctx context.Context, client *http.Client, u *url.URL, boot string) error {
 	var raw [16]byte
 	rand.Read(raw[:])
 	nonce := hex.EncodeToString(raw[:])
 	ask := func(path, name, value string) ([]byte, error) {
-		req, err := http.NewRequest(http.MethodGet, u.String()+path, nil)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String()+path, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -350,7 +355,7 @@ func (b *frontBuilds) proven(client *http.Client, u *url.URL, boot string) error
 		return io.ReadAll(io.LimitReader(res.Body, 4<<20))
 	}
 	said, err := ask(provePath, proveHeader, nonce)
-	if err != nil || !hmac.Equal(said, []byte(reloadProof(b.key, boot, nonce))) {
+	if err != nil || !hmac.Equal(said, []byte(reloadProof(b.key, boot, u.Port(), nonce))) {
 		return reloadRefusal("what answers on " + u.Host + " did not prove that it is a render process of this server")
 	}
 	table, err := ask(routesPath, internalKeyHeader, b.key)
@@ -368,12 +373,15 @@ func (b *frontBuilds) proven(client *http.Client, u *url.URL, boot string) error
 }
 
 // adopt takes on the processes of an order: every question first, the pointer
-// last. An error is a front that goes on as it was
-func (b *frontBuilds) adopt(order reloadOrder) error {
+// last. An error is a front that goes on as it was. ctx is the caller's, who
+// ends those processes when it has not been answered
+func (b *frontBuilds) adopt(ctx context.Context, order reloadOrder) error {
 	if !b.reloading.TryLock() {
 		return reloadRefusal("another reload is under way")
 	}
 	defer b.reloading.Unlock()
+	ctx, done := context.WithTimeout(ctx, reloadWithin)
+	defer done()
 	if len(order.Render) == 0 || len(order.Render) > reloadProcesses || order.Boot == "" || order.Build == "" {
 		return reloadRefusal(fmt.Sprintf("an order names from 1 to %d render processes, their boot and their build", reloadProcesses))
 	}
@@ -395,7 +403,7 @@ func (b *frontBuilds) adopt(order reloadOrder) error {
 	asking := &http.Transport{Proxy: nil, DisableKeepAlives: true}
 	client := &http.Client{Transport: asking, Timeout: reloadProveWait, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	for _, u := range renders {
-		if err := b.proven(client, u, order.Boot); err != nil {
+		if err := b.proven(ctx, client, u, order.Boot); err != nil {
 			return err
 		}
 	}
@@ -409,16 +417,51 @@ func (b *frontBuilds) adopt(order reloadOrder) error {
 		g.drop()
 		return reloadRefusal("the new render processes did not give the table of their pages")
 	}
-	if readBuildOutputs(inventoryFile).build != order.Build {
+	if aBuildRuns() || readBuildOutputs(inventoryFile).build != order.Build {
 		g.drop()
 		return errBuildMoved
+	}
+	b.moving.Lock()
+	defer b.moving.Unlock()
+	if ctx.Err() != nil || b.takenBack == order.Boot {
+		g.drop()
+		return reloadRefusal("borgo start waited for the new pages no longer")
 	}
 	b.serve(g)
 	log.Printf("borgo: serving build %s: reloaded, with no restart", shortBuild(g.id))
 	return nil
 }
 
-var errBuildMoved = reloadRefusal("the build on disk is not the one the new render processes were started from: another borgo build has run since, reload again")
+// giveBack answers borgo start when it has had no answer to an order: whether
+// the processes of that boot are the ones that serve. They are not, and from
+// here they never will be, or they are, and must not be ended
+func (b *frontBuilds) giveBack(boot string) bool {
+	b.moving.Lock()
+	defer b.moving.Unlock()
+	if b.current.Load().boot == boot {
+		return true
+	}
+	b.takenBack = boot
+	return false
+}
+
+// reloadWithin is less than borgo start waits (reload.ts, ANSWER_WAIT): what
+// it has given up on is over here too, even if it is never heard again
+var reloadWithin = 60 * time.Second
+
+// aBuildRuns says that borgo build is writing here, or was stopped before its
+// end: its sites and its pictures are on the disk before its id is. A mark
+// that cannot be read is a mark
+func aBuildRuns() bool {
+	running, err := os.ReadDir(".borgo/build-running")
+	if len(running) > 0 || err != nil && !os.IsNotExist(err) {
+		return true
+	}
+	_, err = os.Lstat(".borgo/build-incomplete")
+	return !os.IsNotExist(err)
+}
+
+var errBuildMoved = reloadRefusal("the build on disk is not the one the new render processes were started from: another borgo build has run since, or is running: reload again")
 
 // prepare reads what the build wrote for the front, as serveFront does at boot
 func (b *frontBuilds) prepare(order reloadOrder, renders []*url.URL, old *servedBuild) (*servedBuild, error) {
@@ -536,7 +579,7 @@ func (b *frontBuilds) order(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			err = reloadRefusal("not an order of borgo start")
 		} else {
-			err = b.adopt(order)
+			err = b.adopt(r.Context(), order)
 		}
 		if err != nil {
 			reloadsRefused.Add(1)
@@ -549,8 +592,20 @@ func (b *frontBuilds) order(w http.ResponseWriter, r *http.Request) {
 		}
 		reloadsServed.Add(1)
 		writeJSON(w, http.StatusOK, b.state())
+	case http.MethodDelete:
+		var order struct {
+			Boot string `json:"boot"`
+		}
+		if json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&order) != nil || order.Boot == "" {
+			writeJSON(w, http.StatusConflict, map[string]string{"error": "not an order of borgo start"})
+			return
+		}
+		writeJSON(w, http.StatusOK, struct {
+			Served bool `json:"served"`
+			reloadState
+		}{b.giveBack(order.Boot), b.state()})
 	default:
-		w.Header().Set("Allow", "GET, POST")
+		w.Header().Set("Allow", "GET, POST, DELETE")
 		w.WriteHeader(http.StatusMethodNotAllowed)
 	}
 }

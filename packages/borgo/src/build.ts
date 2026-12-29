@@ -3240,7 +3240,7 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
 
   const staying = new Set([...FIXED_OUTPUT, ...written]);
   // the build that is being served and the one before it (generations.ts)
-  const generations = dev ? {} : generationsToKeep();
+  const generations = dev ? {} : generationsToKeep((line) => console.error(`  ${c.yellow("!")} ${line}`));
   if (!dev) await precompressAssets(outDir, packed, new Set(previous?.filter((name) => !staying.has(name))));
 
   // after precompression: .br and .gz go out under the same url and the same

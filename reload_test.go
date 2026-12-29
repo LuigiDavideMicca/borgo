@@ -1,10 +1,12 @@
 package borgo
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -29,6 +31,8 @@ type oneBuild struct {
 	hold    chan struct{}
 	holding chan string
 	inside  func(r *http.Request) string
+	// asked for its table, before it answers
+	table   func()
 	sawKey  atomic.Bool
 	renders atomic.Int64
 }
@@ -43,11 +47,15 @@ func newOneBuild(t *testing.T, word, boot string) *oneBuild {
 			b.sawKey.Store(true)
 		}
 		if r.URL.Path == provePath {
-			io.WriteString(w, reloadProof(b.key, b.boot, r.Header.Get(proveHeader)))
+			_, port, _ := net.SplitHostPort(b.server.Listener.Addr().String())
+			io.WriteString(w, reloadProof(b.key, b.boot, port, r.Header.Get(proveHeader)))
 			return
 		}
 		w.Header().Set(bootHeader, b.boot)
 		if r.URL.Path == routesPath {
+			if b.table != nil {
+				b.table()
+			}
 			fmt.Fprintf(w, `{"boot":%s,"bridge":%q,"routes":[{"pattern":"/"},{"pattern":"/held"},{"pattern":"/kept","seconds":60,"tags":["kept"]},{"pattern":"/held-copy","seconds":60,"tags":["kept"]}],"redirects":[{"from":"/away","to":"/%s","status":302}],"i18n":{"localePrefix":"never","languages":["en","%s"],"defaultLanguage":"en","cookie":"lang"}}`, b.boot, b.bridge, b.word, map[string]string{"alpha": "it", "bravo": "de"}[b.word])
 			return
 		}
@@ -205,7 +213,7 @@ func TestReloadIsTheOldBuildOrTheNew(t *testing.T) {
 	if got := ask(b, "/").Body.String(); got != old {
 		t.Fatalf("built and not reloaded: %q", got)
 	}
-	if err := b.adopt(orderOf(bravo, "build-bravo")); err != nil {
+	if err := b.adopt(context.Background(), orderOf(bravo, "build-bravo")); err != nil {
 		t.Fatal(err)
 	}
 	for _, p := range []string{"/", "/kept"} {
@@ -291,7 +299,7 @@ func TestReloadLeavesNoOldCopyOnDisk(t *testing.T) {
 		t.Fatal("nothing was being saved")
 	}
 	secondBuild(t)
-	if err := b.adopt(orderOf(bravo, "build-bravo")); err != nil {
+	if err := b.adopt(context.Background(), orderOf(bravo, "build-bravo")); err != nil {
 		t.Fatal(err)
 	}
 	ask(b, "/kept")
@@ -333,7 +341,7 @@ func TestReloadPurge(t *testing.T) {
 	ask(b, "/kept")
 	secondBuild(t)
 	b.purges = &purgeConfig{path: &purgeTemplate{method: "GET", url: "https://cdn.example/?u={url}", perOrigin: true}, origins: []string{"https://one-alpha.example"}, ofSites: true}
-	if err := b.adopt(orderOf(bravo, "build-bravo")); err != nil {
+	if err := b.adopt(context.Background(), orderOf(bravo, "build-bravo")); err != nil {
 		t.Fatal(err)
 	}
 	ask(b, "/kept")
@@ -399,7 +407,7 @@ func TestReloadRefuses(t *testing.T) {
 		"one good one not": {of(func(o *reloadOrder) { o.Render = []string{good.Render[0], stranger.server.URL} }), "did not prove"},
 		"a build gone by":  {of(func(o *reloadOrder) { o.Build = "build-charlie" }), "reload again"},
 	} {
-		err := b.adopt(c.order)
+		err := b.adopt(context.Background(), c.order)
 		if err == nil || !strings.Contains(err.Error(), c.want) || strings.Contains(err.Error(), "\n") {
 			t.Errorf("%s: %v", name, err)
 		}
@@ -409,13 +417,13 @@ func TestReloadRefuses(t *testing.T) {
 	}
 	// a site file the build left broken, and another reload under way
 	writeFileAt(t, siteFile, "{")
-	if err := b.adopt(good); err == nil {
+	if err := b.adopt(context.Background(), good); err == nil {
 		t.Error("a site file cut in two was taken")
 	}
 	// and one refused after its sites were read: the process goes on with its own
 	writeFileAt(t, siteFile, "{}")
 	b.purges = &purgeConfig{ofSites: true}
-	if err := b.adopt(good); err == nil || !strings.Contains(err.Error(), "sites.ts") {
+	if err := b.adopt(context.Background(), good); err == nil || !strings.Contains(err.Error(), "sites.ts") {
 		t.Errorf("purges with nowhere to go: %v", err)
 	}
 	b.purges = nil
@@ -424,7 +432,7 @@ func TestReloadRefuses(t *testing.T) {
 	}
 	writeFileAt(t, siteFile, fmt.Sprintf(reloadSites, "bravo"))
 	b.reloading.Lock()
-	if err := b.adopt(good); err == nil || !strings.Contains(err.Error(), "under way") {
+	if err := b.adopt(context.Background(), good); err == nil || !strings.Contains(err.Error(), "under way") {
 		t.Errorf("two at once: %v", err)
 	}
 	b.reloading.Unlock()
@@ -466,6 +474,146 @@ func TestReloadRefuses(t *testing.T) {
 	}
 	if got := send(internal.URL, testInternalKey, string(body)); got != 200 || b.current.Load() == before {
 		t.Errorf("the order itself: %d", got)
+	}
+}
+
+// say sends an order as borgo start does
+func say(ctx context.Context, b *frontBuilds, method string, order any) *httptest.ResponseRecorder {
+	raw, _ := json.Marshal(order)
+	w := httptest.NewRecorder()
+	b.order(w, httptest.NewRequest(method, reloadPath, bytes.NewReader(raw)).WithContext(ctx))
+	return w
+}
+
+// a build that began while this one was being read: its files are half there
+func TestReloadRefusesUnderABuild(t *testing.T) {
+	_, bravo, b, _ := twoBuilds(t)
+	secondBuild(t)
+	before := b.current.Load()
+	for _, mark := range []string{".borgo/build-running/7", ".borgo/build-incomplete"} {
+		// at the last question, when all the rest has been read
+		asked := 0
+		bravo.table = func() {
+			if asked++; asked == 2 {
+				writeFileAt(t, mark, "1")
+			}
+		}
+		if err := b.adopt(context.Background(), orderOf(bravo, "build-bravo")); err == nil || !strings.Contains(err.Error(), "reload again") {
+			t.Errorf("%s: %v", mark, err)
+		}
+		if b.current.Load() != before {
+			t.Fatalf("%s: served all the same", mark)
+		}
+		os.Remove(mark)
+	}
+}
+
+// what answers on one port with the proof of another is not sent the key
+func TestReloadProofIsOfOnePort(t *testing.T) {
+	_, bravo, b, _ := twoBuilds(t)
+	secondBuild(t)
+	var told atomic.Bool
+	thief := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get(internalKeyHeader) != "" {
+			told.Store(true)
+		}
+		req, _ := http.NewRequest("GET", bravo.server.URL+r.URL.Path, nil)
+		req.Header = r.Header.Clone()
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			return
+		}
+		defer res.Body.Close()
+		w.Header().Set(bootHeader, res.Header.Get(bootHeader))
+		io.Copy(w, res.Body)
+	}))
+	defer thief.Close()
+	order := orderOf(bravo, "build-bravo")
+	order.Render = append(order.Render, thief.URL)
+	if err := b.adopt(context.Background(), order); err == nil || !strings.Contains(err.Error(), "did not prove") {
+		t.Errorf("a proof that was passed on: %v", err)
+	}
+	if told.Load() {
+		t.Error("the key went to a process that does not hold it")
+	}
+}
+
+// borgo start that gives up ends the processes it started: from then on the
+// front never serves them, and before it says so it is told if they are served
+func TestReloadGivenUp(t *testing.T) {
+	alpha, bravo, b, _ := twoBuilds(t)
+	secondBuild(t)
+	before := b.current.Load()
+	order := orderOf(bravo, "build-bravo")
+	took := func(w *httptest.ResponseRecorder) bool {
+		var said struct {
+			Served *bool `json:"served"`
+		}
+		if json.Unmarshal(w.Body.Bytes(), &said); w.Code != 200 || said.Served == nil {
+			t.Fatalf("%d %s", w.Code, w.Body)
+		}
+		return *said.Served
+	}
+	still := func(what string) {
+		t.Helper()
+		if b.current.Load() != before {
+			t.Fatalf("%s: served all the same", what)
+		}
+	}
+	// the last question is answered, and nobody is waiting any more
+	ctx, leave := context.WithCancel(context.Background())
+	asked := 0
+	bravo.table = func() {
+		if asked++; asked == 2 {
+			leave()
+		}
+	}
+	if w := say(ctx, b, "POST", order); w.Code != 409 {
+		t.Errorf("a caller that has gone: %d", w.Code)
+	}
+	still("a caller that has gone")
+
+	// taken back while the last question is on its way, on a call that never broke
+	asked = 0
+	bravo.table = func() {
+		if asked++; asked == 2 && took(say(context.Background(), b, "DELETE", map[string]string{"boot": bravo.boot})) {
+			t.Error("not served yet, and it says so")
+		}
+	}
+	if w := say(context.Background(), b, "POST", order); w.Code != 409 {
+		t.Errorf("an order taken back: %d", w.Code)
+	}
+	still("an order taken back")
+	// one that comes after it was taken back, slow on its way
+	bravo.table = nil
+	if w := say(context.Background(), b, "POST", order); w.Code != 409 {
+		t.Errorf("an order taken back before it came: %d", w.Code)
+	}
+	still("an order taken back before it came")
+
+	// longer than the front allows itself, which is less than borgo start waits
+	late := newOneBuild(t, "bravo", "3")
+	was := reloadWithin
+	defer func() { reloadWithin = was }()
+	reloadWithin = 100 * time.Millisecond
+	late.table = func() { time.Sleep(80 * time.Millisecond) }
+	if w := say(context.Background(), b, "POST", orderOf(late, "build-bravo")); w.Code != 409 {
+		t.Errorf("too late: %d", w.Code)
+	}
+	still("too late")
+	reloadWithin, late.table = was, nil
+	if w := say(context.Background(), b, "POST", orderOf(late, "build-bravo")); w.Code != 200 {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	// what is served is not taken back, and what never came is not served
+	if !took(say(context.Background(), b, "DELETE", map[string]string{"boot": late.boot})) || b.current.Load() == before {
+		t.Error("the processes that are served are said not to be")
+	}
+	if took(say(context.Background(), b, "DELETE", map[string]string{"boot": alpha.boot})) {
+		t.Error("the processes of the build before are said to be served")
+	}
+	if w := say(context.Background(), b, "DELETE", map[string]string{"boot": ""}); w.Code != 409 {
+		t.Errorf("nothing taken back: %d", w.Code)
 	}
 }
 
@@ -514,7 +662,7 @@ func TestReloadUnderLoad(t *testing.T) {
 		}
 		writeBuild(t, "build-"+word, map[string]string{word + ".js": word})
 		writeFileAt(t, siteFile, fmt.Sprintf(reloadSites, word))
-		if err := b.adopt(orderOf(next, "build-"+word)); err != nil {
+		if err := b.adopt(context.Background(), orderOf(next, "build-"+word)); err != nil {
 			t.Fatal(err)
 		}
 		served.Store(&word)
@@ -588,7 +736,7 @@ func TestReloadOldBuildLate(t *testing.T) {
 	leave()
 	<-left
 	secondBuild(t)
-	if err := b.adopt(orderOf(bravo, "build-bravo")); err != nil {
+	if err := b.adopt(context.Background(), orderOf(bravo, "build-bravo")); err != nil {
 		t.Fatal(err)
 	}
 	if b.state().Draining == 0 {
@@ -670,7 +818,7 @@ func TestReloadLanes(t *testing.T) {
 func TestReloadKeepsTenantsApart(t *testing.T) {
 	_, bravo, b, _ := twoBuilds(t)
 	secondBuild(t)
-	if err := b.adopt(orderOf(bravo, "build-bravo")); err != nil {
+	if err := b.adopt(context.Background(), orderOf(bravo, "build-bravo")); err != nil {
 		t.Fatal(err)
 	}
 	was := tenant.On()
@@ -720,13 +868,13 @@ func BenchmarkFrontDoor(b *testing.B) {
 	})
 }
 
-// the same three words as reload.test.ts, and the same answer
+// the same four words as reload.test.ts, and the same answer
 func TestReloadProof(t *testing.T) {
 	const nonce = "0123456789abcdef0123456789abcdef"
-	if got := reloadProof(testInternalKey, "7", nonce); got != "82845deaeb9884ba6c3a0e3b642c2e4b6b93c18ab1c9702bb6bdce6d09e9e478" {
+	if got := reloadProof(testInternalKey, "7", "4000", nonce); got != "dc373402914f06977b3480c47e178e1cd1af8117a13a1f5ede4438a2311d02f8" {
 		t.Error(got)
 	}
-	if reloadProof(testInternalKey, "7", nonce) == reloadProof(testInternalKey, "8", nonce) {
+	if reloadProof(testInternalKey, "7", "4000", nonce) == reloadProof(testInternalKey, "8", "4000", nonce) {
 		t.Error("one proof for two boots")
 	}
 }

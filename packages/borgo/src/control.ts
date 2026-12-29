@@ -78,6 +78,9 @@ const stat = (path: string) => {
   }
 };
 
+// a server that is alive has the socket: not a fault, and it may end
+class SocketHeld extends Error {}
+
 type Line = { write(text: string): unknown; end(): unknown };
 const dial = (path: string, heard: (text: string) => void, over: () => void) =>
   Bun.connect({ unix: path, socket: { data: (_, bytes) => heard(bytes.toString()), close: over, error: over } });
@@ -96,7 +99,7 @@ async function ownFolder(): Promise<void> {
     const fault = folderFault(left, me, 0);
     if (fault) throw new Error(`${CONTROL_DIR} ${fault}`);
     const answered = await dial(CONTROL_SOCKET, () => {}, () => {}).then((s) => (s.end(), true), () => false);
-    if (answered) throw new Error("another borgo start of this folder has it");
+    if (answered) throw new SocketHeld("another borgo start of this folder has it");
     // listed and not looked at: windows does not let a socket's file be
     const there = readdirSync(CONTROL_DIR);
     const strange = there.find((name) => name !== SOCKET);
@@ -161,13 +164,52 @@ export async function openControl(order: (say: (line: string) => void) => Promis
     listener.stop(true);
     throw new Error(`${CONTROL_DIR} ${swapped}`);
   }
+  // by the time this process ends another may have made the folder its own, one
+  // that could not reach this socket: two containers on a shared disk
+  const folder = () => {
+    const { ino, mtimeMs } = statSync(CONTROL_DIR);
+    return `${ino} ${mtimeMs}`;
+  };
+  const mine = folder();
   return () => {
+    let still = false;
+    try {
+      still = folder() === mine;
+    } catch {}
+    // stopping a listener removes what is at its path, whosever it is
+    if (!still) return;
     listener.stop(true);
     try {
       for (const name of readdirSync(CONTROL_DIR)) if (name === SOCKET) unlinkSync(CONTROL_SOCKET);
       rmdirSync(CONTROL_DIR);
     } catch {}
   };
+}
+
+// openControl for as long as this process lives. While another borgo start of
+// the folder has the socket - the redeploy of docs/deploy.md runs two for a
+// moment - it is left to that one, and asked for again until it is free
+export async function keepControl(order: Parameters<typeof openControl>[0], stopping: () => boolean, said: (line: string) => void): Promise<void> {
+  const open = async () => void process.on("exit", await openControl(order));
+  const later = async () => {
+    for (let wait = 1_000; ; wait = Math.min(wait * 2, 15_000)) {
+      await Bun.sleep(wait);
+      if (stopping()) return;
+      try {
+        await open();
+        return said("borgo reload: it answers for this server from now on, the other borgo start has ended");
+      } catch (error) {
+        if (!(error instanceof SocketHeld)) return said(`borgo reload will not find this server: ${(error as Error).message}`);
+      }
+    }
+  };
+  try {
+    await open();
+  } catch (error) {
+    if (!(error instanceof SocketHeld)) throw error;
+    said("borgo reload: it goes to another borgo start of this folder, which was here first. This server answers it once that one has ended");
+    void later();
+  }
 }
 
 // the other end: says the word and hands on what is answered. An error is a

@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import type { Server, Subprocess } from "bun";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { aBuildRuns, markRunning } from "../src/build-running";
 import { CONTROL_SOCKET, folderFault, openControl, sendOrder } from "../src/control";
 import { generationsToKeep, markServed, recordedFiles } from "../src/generations";
 import { APART, graceMs, holdReload, refuseReloads } from "../src/reload";
@@ -188,8 +190,226 @@ test("a front that is slow to listen is waited for", async () => {
   server.stop(true);
 });
 
+// borgo start beside a front that is played: what it orders, and what becomes
+// of the processes it started, which are real ones and do nothing
+describe("borgo start and the front", () => {
+  const children: Subprocess[] = [];
+  const sleeper = () => {
+    const child = Bun.spawn([process.execPath, "-e", "setTimeout(() => {}, 60000)"], { stdin: "ignore", stdout: "ignore", stderr: "inherit", windowsHide: true });
+    children.push(child);
+    return child;
+  };
+  const servers: Server<unknown>[] = [];
+  const said: string[] = [];
+  const [log, error] = [console.log, console.error];
+  beforeEach(() => {
+    console.log = console.error = (...line: unknown[]) => void said.push(line.join(" "));
+  });
+  afterEach(async () => {
+    Object.assign(console, { log, error });
+    for (const leave of process.listeners("exit").filter((l) => !listeners.has(l))) {
+      (leave as () => void)();
+      process.off("exit", leave as () => void);
+    }
+    for (const child of children.splice(0)) child.kill("SIGKILL"), await child.exited;
+    for (const server of servers.splice(0)) server.stop(true);
+    said.length = 0;
+  });
+  let listeners = new Set<unknown>();
+  beforeEach(() => void (listeners = new Set(process.listeners("exit"))));
+  const built = (build: string) => {
+    for (const folder of ["dist", "public/assets"]) mkdirSync(folder, { recursive: true });
+    for (const [file, body] of Object.entries({ "dist/api": "the program", "public/assets/client.js": "1", ".borgo/build-mode": "production", ".borgo/routes.gen.tsx": "", ".borgo/build-output.json": JSON.stringify({ build, files: ["client.js"] }) })) writeFileSync(file, body);
+  };
+  const served = async (answer: (method: string, body: { boot?: string }) => object | string) => {
+    built("b1");
+    const front = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: async (req) => {
+        const now = answer(req.method, req.method === "GET" ? {} : ((await req.json()) as object));
+        return typeof now === "string" ? new Response(now) : Response.json(now);
+      },
+    });
+    const own = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() });
+    servers.push(front, own);
+    const state = { stopping: false, adopted: [] as Subprocess[], started: [] as Subprocess[], old: sleeper() };
+    await holdReload({
+      boot: 1,
+      bin: "dist/api",
+      since: Date.now() + 60_000,
+      api: `http://127.0.0.1:${front.port}`,
+      key: "k",
+      processes: 1,
+      server: own,
+      renders: [state.old],
+      start: (_port, _boot, build, heard) => {
+        const child = sleeper();
+        state.started.push(child);
+        heard({ ready: build });
+        return child;
+      },
+      adopt: (child) => void state.adopted.push(child),
+      dismiss() {},
+      stopping: () => state.stopping,
+      env: {},
+    });
+    return state;
+  };
+  const reload = async () => {
+    const heard: string[] = [];
+    return { ok: await sendOrder((line) => heard.push(line)), told: heard.join("\n") };
+  };
+
+  test("a stop while the build before is still answering ends none of its processes", async () => {
+    let build = "b1";
+    const state = await served((method) => (method === "POST" ? { build: (build = "b2"), draining: 1 } : { build, draining: 1 }));
+    built("b2");
+    expect((await reload()).ok).toBe(true);
+    await Bun.sleep(300);
+    state.stopping = true;
+    await Bun.sleep(3_000);
+    expect(state.old.exitCode ?? state.old.signalCode).toBeNull();
+  }, 20_000);
+
+  test("without an answer the order is taken back, and the processes end only when the front says it has not taken them", async () => {
+    const asked: string[] = [];
+    let state: Awaited<ReturnType<typeof served>>;
+    state = await served((method, { boot }) => {
+      if (method === "GET") return { build: "b1", draining: 0 };
+      asked.push(`${method} ${boot}`);
+      if (method === "POST") return "cut";
+      expect(state.started[0]!.killed).toBe(false);
+      return asked.length < 4 ? "cut" : { served: false, build: "b1", draining: 0 };
+    });
+    built("b2");
+    const { ok, told } = await reload();
+    expect([ok, told]).toEqual([false, expect.stringContaining("did not take the new pages")]);
+    const boot = asked[0]!.split(" ")[1];
+    expect(asked).toEqual([`POST ${boot}`, ...[1, 2, 3].map(() => `DELETE ${boot}`)]);
+    await state.started[0]!.exited;
+    expect([state.adopted.length, state.old.killed]).toEqual([0, false]);
+  }, 20_000);
+
+  test("without an answer, and the front has taken them: they are the app's", async () => {
+    // another build of the same id would be told apart by its boot alone
+    let mine = "";
+    const state = await served((method, { boot }) => {
+      if (method === "POST") return (mine = boot!), "cut";
+      if (method === "DELETE") return { served: boot === mine, build: "b2", draining: 0 };
+      return { build: mine ? "b2" : "b1", draining: 0 };
+    });
+    built("b2");
+    expect((await reload()).ok).toBe(true);
+    expect(state.adopted).toEqual(state.started);
+    expect(state.started[0]!.killed).toBe(false);
+    expect(JSON.parse(readFileSync(".borgo/served.json", "utf8"))).toEqual({ build: "b2", before: "b1" });
+    await state.old.exited;
+  }, 20_000);
+
+  test("a record that cannot be written is said, and the server is reloaded all the same", async () => {
+    mkdirSync(".borgo/served.json/x", { recursive: true });
+    let build = "b1";
+    await served((method) => (method === "POST" ? { build: (build = "b2"), draining: 0 } : { build, draining: 0 }));
+    expect(said.join("\n")).toContain("the next borgo build does not know that this build is being served");
+    built("b2");
+    expect((await reload()).ok).toBe(true);
+  }, 20_000);
+
+  test("a socket that another borgo start holds is taken when it is free, and not before", async () => {
+    const holder = `import { openControl } from ${JSON.stringify(join(import.meta.dir, "../src/control.ts"))}; await openControl(async (say) => (say("the first"), true)); console.log("held"); setTimeout(() => {}, 30000);`;
+    const child = Bun.spawn([process.execPath, "-e", holder], { cwd: dir, stdout: "pipe", stderr: "inherit", stdin: "ignore", windowsHide: true });
+    children.push(child);
+    await child.stdout.getReader().read();
+    await served(() => ({ build: "b1", draining: 0 }));
+    await Bun.sleep(2_500);
+    expect((await reload()).told).toBe("the first");
+    const lines = () => said.filter((line) => line.includes("borgo reload"));
+    expect(lines()).toHaveLength(1);
+    child.kill("SIGKILL");
+    await child.exited;
+    for (let i = 0; i < 100 && lines().length < 2; i++) await Bun.sleep(100);
+    expect((await reload()).told).toContain("is being served already");
+    expect(lines()).toEqual([expect.stringContaining("another borgo start of this folder"), expect.stringContaining("answers for this server from now on")]);
+  }, 30_000);
+});
+
+test("what a process leaves with is its own socket, not the one that took its place", async () => {
+  close = await openControl(async () => true);
+  // the clock that a folder's time is read from ticks slowly on Windows
+  await Bun.sleep(50);
+  unlinkSync(CONTROL_SOCKET);
+  const other = Bun.listen({ unix: CONTROL_SOCKET, socket: { data: () => {} } });
+  close();
+  close = null;
+  expect(readdirSync(".borgo/control")).toEqual(["reload.sock"]);
+  other.stop(true);
+});
+
+test("a build's mark is its own: two at once, and one that was killed", async () => {
+  const other = async () => {
+    const child = Bun.spawn([process.execPath, "-e", `import { markRunning } from ${JSON.stringify(join(import.meta.dir, "../src/build-running.ts"))}; const over = markRunning(); console.log("begun"); for await (const _ of console) over(), console.log("over");`], { cwd: dir, stdout: "pipe", stderr: "inherit", stdin: "pipe", windowsHide: true });
+    const lines = child.stdout.getReader();
+    await lines.read();
+    return { child, end: async () => (child.stdin.write("\n"), child.stdin.flush(), await lines.read()) };
+  };
+  expect(aBuildRuns()).toBe(false);
+  // the first ends, and the second is still at it
+  const [first, second] = [await other(), await other()];
+  await first.end();
+  expect(aBuildRuns()).toBe(true);
+  await second.end();
+  expect(aBuildRuns()).toBe(false);
+  // the first is killed while the second is at work: whose pages and whose
+  // binary are there nobody can tell, until a build that began after it ends
+  const [killed, whole] = [await other(), await other()];
+  killed.child.kill("SIGKILL");
+  await killed.child.exited;
+  expect(aBuildRuns()).toBe(true);
+  await whole.end();
+  expect(aBuildRuns()).toBe(true);
+  markRunning()();
+  expect(aBuildRuns()).toBe(false);
+  // killed with no other: it stays until a build comes to its end
+  const alone = await other();
+  alone.child.kill("SIGKILL");
+  await alone.child.exited;
+  expect(aBuildRuns()).toBe(true);
+  markRunning()();
+  expect(aBuildRuns()).toBe(false);
+  for (const { child } of [first, second, whole]) child.kill("SIGKILL"), await child.exited;
+}, 30_000);
+
 describe("the files of the builds before", () => {
   const record = (build: string, files: string[], kept = generationsToKeep()) => writeFileSync(".borgo/build-output.json", JSON.stringify({ build, files, kept }));
+  test("who served what cannot be read, or be believed: every generation stays, and it is said", () => {
+    record("c", ["c.js"], { a: ["a.js"], b: ["b.js"] });
+    const said: string[] = [];
+    const keep = () => Object.keys(generationsToKeep((line) => said.push(line))).sort();
+    // nobody has ever served here
+    expect([keep(), said]).toEqual([[], []]);
+    for (const raw of ["", "{", "null", "[]", "{}", `{"build":1,"before":""}`, `{"build":"","before":""}`, `{"build":"b"}`]) {
+      writeFileSync(".borgo/served.json", raw);
+      expect([raw, keep()]).toEqual([raw, ["a", "b", "c"]]);
+    }
+    rmSync(".borgo/served.json");
+    mkdirSync(".borgo/served.json");
+    expect(keep()).toEqual(["a", "b", "c"]);
+    expect(said).toHaveLength(9);
+    expect(said.at(-1)).toContain(".borgo/served.json");
+  });
+  test.skipIf(windows)("the record is there to be read by a build of another user, and is written through no link", () => {
+    writeFileSync("mine", "x");
+    symlinkSync(join(dir, "mine"), ".borgo/served.json.tmp");
+    const was = process.umask(0o077);
+    try {
+      markServed("a");
+    } finally {
+      process.umask(was);
+    }
+    expect(lstatSync(".borgo/served.json").mode & 0o777).toBe(0o644);
+    expect(readFileSync("mine", "utf8")).toBe("x");
+  });
   test("what is served stays, and the one before it; what never was does not", () => {
     expect(recordedFiles()).toBeNull();
     record("a", ["a.js"], {});
@@ -219,15 +439,19 @@ describe("the files of the builds before", () => {
   });
 });
 
-test("a proof is of one key, one boot and one word", async () => {
+test("a proof is of one key, one boot, one port and one word", async () => {
   const nonce = "0123456789abcdef0123456789abcdef";
-  const ask = (path: string, said: string | null, key = "k".repeat(40)) => proofAnswer(new Request("http://127.0.0.1" + path, said === null ? {} : { headers: { [PROVE_HEADER]: said } }), path, key, 7);
-  expect(await ask(PROVE_PATH, nonce)!.text()).toBe(reloadProof("k".repeat(40), "7", nonce));
-  // reload.go's, for the same three
-  expect(reloadProof("0123456789abcdef0123456789abcdef", "7", nonce)).toBe("82845deaeb9884ba6c3a0e3b642c2e4b6b93c18ab1c9702bb6bdce6d09e9e478");
+  const ask = (path: string, said: string | null, key = "k".repeat(40), port: number | undefined = 4000) => proofAnswer(new Request("http://127.0.0.1:9" + path, said === null ? {} : { headers: { [PROVE_HEADER]: said } }), path, key, 7, port);
+  expect(await ask(PROVE_PATH, nonce)!.text()).toBe(reloadProof("k".repeat(40), "7", 4000, nonce));
+  // the port it listens on, and not the one it is called by
+  expect(await ask(PROVE_PATH, nonce, undefined, 4001)!.text()).not.toBe(await ask(PROVE_PATH, nonce)!.text());
+  // reload.go's, for the same four
+  expect(reloadProof("0123456789abcdef0123456789abcdef", "7", 4000, nonce)).toBe("dc373402914f06977b3480c47e178e1cd1af8117a13a1f5ede4438a2311d02f8");
   for (const said of [null, "", "x", nonce + "0", nonce.toUpperCase(), "/etc/passwd"]) expect(ask(PROVE_PATH, said)).toBeNull();
   expect(ask("/", nonce)).toBeNull();
   expect(ask(PROVE_PATH, nonce, "")).toBeNull();
+  // on a socket and on no port there is nothing to be asked for
+  expect(ask(PROVE_PATH, nonce, undefined, 0)).toBeNull();
 });
 
 test("BORGO_SHUTDOWN_TIMEOUT, as Go spells a duration", () => {

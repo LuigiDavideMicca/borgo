@@ -4,19 +4,16 @@
 // Whatever can go wrong is asked before that, and until then nothing of what
 // is serving has been touched. docs/deploy.md has it for an operator,
 // docs/design/reload-without-restart.md the reasons.
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import type { Server, Subprocess } from "bun";
 import { builtBridge } from "./bridge";
 import { buildReasons, rebuildBeforeServing } from "./build";
+import { aBuildRuns } from "./build-running";
 import { c, fmtMs, g } from "./colors";
-import { openControl } from "./control";
+import { keepControl } from "./control";
 import { markServed, readBuildId } from "./generations";
 import { goBuildWasRefused } from "./go-build";
 import { freePorts, INTERNAL_KEY_HEADER } from "./util";
-
-// borgo build's, from its first line to its last: the pages are on record
-// before the Go binary is in its place, and in between the two are of two builds
-export const BUILD_RUNNING = ".borgo/build-running";
 
 export interface Serving {
   boot: number;
@@ -43,6 +40,9 @@ export interface Serving {
 export type RenderSaid = { ready: string } | { refused: string };
 
 const BOOT_WAIT = 60_000;
+// twice what the front allows itself (reload.go, reloadWithin): when this has
+// passed, it is not still at it
+const ANSWER_WAIT = 120_000;
 const short = (build: string) => build.slice(0, 8);
 const binaryOf = (bin: string) => String(Bun.hash(readFileSync(bin)));
 
@@ -58,7 +58,7 @@ export function graceMs(value: string | undefined): number {
 // everything that can be told from the disk, in the order an operator would
 // want it said; null when a reload may be tried
 export function refusalOnDisk(was: { bin: string; binary: string; bridge: string }): string | null {
-  if (existsSync(BUILD_RUNNING)) return "a borgo build is running, or was stopped before its end: run borgo build to its end first";
+  if (aBuildRuns()) return "a borgo build is running, or was stopped before its end: run borgo build to its end first";
   const other = rebuildBeforeServing();
   if (other) return `${other}: run borgo build`;
   const why = buildReasons();
@@ -73,12 +73,22 @@ export function refusalOnDisk(was: { bin: string; binary: string; bridge: string
   return null;
 }
 
+const logged = (line: string) => console.log(`  ${c.dim(`${g.dot} ${line}`)}`);
+// the pages are served whatever becomes of the record
+function recordServed(build: string, say: (line: string) => void): void {
+  try {
+    markServed(build);
+  } catch (error) {
+    say(`.borgo/served.json could not be written (${(error as Error).message}): the next borgo build does not know that this build is being served, and may take its files away. Let the server's user write in .borgo, and start it again`);
+  }
+}
+
 // a server that cannot be reloaded answers all the same, with the reason
 export const APART =
   "the front and the render service are two commands here, joined by BORGO_LINK_DIR, and neither can start processes for the other: replace the render service's container (or restart the command) with the new build - the front finds it on the same socket - and the front's too when Go changed";
 export async function refuseReloads(why: string): Promise<void> {
   try {
-    process.on("exit", await openControl(async (say) => (say(why), false)));
+    await keepControl(async (say) => (say(why), false), () => false, logged);
   } catch {
     // borgo reload finds nobody, and says that
   }
@@ -88,13 +98,13 @@ export async function holdReload(s: Serving): Promise<void> {
   // taken now, moments after the front was started. One that was put here
   // meanwhile is of a later time, and is not the one that is running
   const was = { bin: s.bin, bridge: builtBridge(), binary: statSync(s.bin).mtimeMs > s.since ? "" : binaryOf(s.bin) };
-  const front = async (order?: object): Promise<{ status: number; body: { build?: string; draining?: number; error?: string } }> => {
+  const front = async (order?: object, method = "POST"): Promise<{ status: number; body: { build?: string; draining?: number; served?: boolean; error?: string } }> => {
     const res = await fetch(`${s.api}/__borgo/reload`, {
-      method: order ? "POST" : "GET",
+      method: order ? method : "GET",
       headers: { [INTERNAL_KEY_HEADER]: s.key, "Content-Type": "application/json" },
       ...(order ? { body: JSON.stringify(order) } : {}),
       redirect: "manual",
-      signal: AbortSignal.timeout(order ? 120_000 : 5_000),
+      signal: AbortSignal.timeout(order && method === "POST" ? ANSWER_WAIT : 5_000),
     });
     return { status: res.status, body: (await res.json()) as { build?: string } };
   };
@@ -108,7 +118,7 @@ export async function holdReload(s: Serving): Promise<void> {
   }
   if (!first) return;
   let build = first.body.build ?? "";
-  markServed(build);
+  recordServed(build, logged);
   let boot = s.boot;
   let server: Server<unknown> | null = s.server;
   let current = s.renders;
@@ -125,6 +135,9 @@ export async function holdReload(s: Serving): Promise<void> {
         const left = await front().then(({ body }) => body.draining ?? 0, () => 1);
         if (!left) break;
       }
+      // the front is finishing these answers within the time a stop has, and
+      // needs these processes for them: they end with this one, after it
+      if (s.stopping()) return;
       // what a page began and did not wait for has a second more
       if (!cut) await Bun.sleep(1_000);
       void inProcess?.stop(true);
@@ -146,6 +159,7 @@ export async function holdReload(s: Serving): Promise<void> {
       const late = setTimeout(cut, graceMs(s.env.BORGO_SHUTDOWN_TIMEOUT));
       await over;
       clearTimeout(late);
+      if (s.stopping()) return say("the server is stopping"), false;
     }
     boot = Math.max(Date.now(), boot + 1);
     const children: Subprocess[] = [];
@@ -174,12 +188,17 @@ export async function holdReload(s: Serving): Promise<void> {
     if (s.stopping()) return drop("the server is stopping");
     const order = { render: ports.map((port) => `http://127.0.0.1:${port}`), boot: String(boot), build: next };
     let answer = await front(order).catch(() => null);
-    // no answer is not a no: the front is asked what it serves
-    for (let tries = 0; !answer && tries < 20; tries++) {
-      await Bun.sleep(500);
-      answer = await front().then((now) => (now.body.build === next ? now : null), () => null);
+    // no answer is not a no. The order is taken back, and the front says
+    // whether it had moved: only then are these processes nobody's, or the
+    // app's. Until it says so neither is done; one that never does is gone,
+    // and this process with it
+    for (let wait = 200; !answer; wait = Math.min(wait * 2, 5_000)) {
+      if (s.stopping()) return say("the server is stopping"), false;
+      const back = await front({ boot: order.boot }, "DELETE").catch(() => null);
+      if (typeof back?.body.served === "boolean") answer = back.body.served ? back : { status: 409, body: {} };
+      else await Bun.sleep(wait);
     }
-    if (answer?.status !== 200) return drop(answer?.body.error?.replace(/^borgo: /, "") ?? "the front did not take the new pages");
+    if (answer.status !== 200) return drop(answer.body.error?.replace(/^borgo: /, "") ?? "the front did not take the new pages");
     // it is done: from here the new processes are the app's
     const [old, inProcess] = [current, server];
     build = next;
@@ -188,18 +207,14 @@ export async function holdReload(s: Serving): Promise<void> {
     for (const child of children) s.adopt(child);
     for (const child of old) s.dismiss(child);
     retire(old, inProcess);
-    try {
-      markServed(build);
-    } catch (error) {
-      say(`the build is served, and .borgo/served.json could not be written (${(error as Error).message}): the next borgo build may take its files away`);
-    }
+    recordServed(build, say);
     say(`serving build ${short(build)}, in ${fmtMs(performance.now() - started)}`);
     const waiting = answer.body.draining ?? 0;
     if (waiting) say(`${waiting} ${waiting === 1 ? "answer" : "answers"} of the build before still on the way, from the processes that began them`);
     return true;
   };
 
-  const close = await openControl(async (say) => {
+  await keepControl(async (say) => {
     if (busy) return say("another reload is under way"), false;
     busy = true;
     const told = (line: string) => {
@@ -211,6 +226,5 @@ export async function holdReload(s: Serving): Promise<void> {
     } finally {
       busy = false;
     }
-  });
-  process.on("exit", close);
+  }, s.stopping, logged);
 }
