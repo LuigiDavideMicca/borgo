@@ -26,6 +26,11 @@ test("the token it asks with is the one csrfCookieValue reads", async () => {
 const BUDGET = 13_200;
 test(`the reader, the applier and the router are within ${BUDGET} B gzip`, async () => {
   const { navigationDefine } = await import("../src/navigation-build");
-  const built = await Bun.build({ entrypoints: [at("../src/navigation-router.ts")], minify: true, target: "browser", define: { ...navigationDefine(true), "globalThis.__BORGO_SLOTS__": "false", "process.env.NODE_ENV": '"production"' } });
-  expect(Bun.gzipSync(Buffer.from(await built.outputs[0]!.text()), { level: 9 }).length).toBeLessThanOrEqual(BUDGET);
+  const weighs = async (entries: boolean) => {
+    const built = await Bun.build({ entrypoints: [at("../src/navigation-router.ts")], minify: true, target: "browser", define: { ...navigationDefine(true), "globalThis.__BORGO_SLOTS__": "false", "globalThis.__BORGO_ENTRIES__": `${entries}`, "process.env.NODE_ENV": '"production"' } });
+    return Bun.gzipSync(Buffer.from(await built.outputs[0]!.text()), { level: 9 }).length;
+  };
+  expect(await weighs(false)).toBeLessThanOrEqual(BUDGET);
+  // (in an app that has a client entry that stays, and in no other: section 10, decision 45)
+  expect(await weighs(true)).toBeLessThanOrEqual(BUDGET + 100);
 });

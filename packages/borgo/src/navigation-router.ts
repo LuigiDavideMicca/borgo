@@ -28,6 +28,7 @@ type Asked = AbortController & { promise: Promise<Response> };
 
 const [build, , client, islands, runtime, animates] = window.__BORGO_NAV__ ?? ["", "", 0, 0, 0];
 const file = (name: string): string => new URL(name, import.meta.url) as never;
+const link = (given: Partial<HTMLLinkElement>) => document.head.appendChild(Object.assign(document.createElement("link"), given));
 const kinds: Kinds = (globalThis.__bt ??= {});
 kinds.d ??= new Set();
 // milliseconds: measured, with a processor four times slower (docs/design/navigation-format.md, 8)
@@ -88,26 +89,16 @@ declare global {
   var __BORGO_ENTRIES__: boolean | undefined;
 }
 const sheet = "link[data-borgo-entry]";
-// (a build with no such entry has none of this: navigation-build.ts)
-const stays = globalThis.__BORGO_ENTRIES__ !== false;
+// (a build with no such entry has none of this: navigation-build.ts. Asked where it is used, or the bundler keeps it)
 const sheets = (js: Js = []) =>
-  Promise.all(js.flatMap(([, ...css]) => css).map((name) => {
-    const href = file(name);
-    if ([...document.querySelectorAll<HTMLLinkElement>(sheet)].some((el) => el.href === String(href))) return;
-    return new Promise((done) => {
-      const el = Object.assign(document.createElement("link"), { rel: "stylesheet", href, media: "not all", onload: done, onerror: done });
-      el.dataset.borgoEntry = "";
-      document.head.append(el);
-    });
-  }));
+  Promise.all(js.flatMap(([, ...css]) => css).map((name) => document.querySelector(`${sheet}[href$="/${name}"]`) || new Promise((done) => {
+    link({ rel: "stylesheet", href: file(name), media: "not all", onload: done, onerror: done }).dataset.borgoEntry = "";
+  })));
 // (the page on screen goes, or is changed: what the entries do with it ends, before anything is touched)
 const leave = (js: Js = []) => {
-  const run: Run = (globalThis.__be ??= { stop: new AbortController() });
-  run.later = 1;
-  run.stop.abort();
-  run.stop = new AbortController();
-  const wanted = js.flatMap(([, ...css]) => css.map((name) => String(file(name))));
-  for (const el of document.querySelectorAll<HTMLLinkElement>(sheet)) wanted.includes(el.href) ? (el.media = "") : el.remove();
+  globalThis.__be?.stop.abort();
+  globalThis.__be = { stop: new AbortController(), later: 1 };
+  for (const el of document.querySelectorAll<HTMLLinkElement>(sheet)) js.flat().some((name) => el.href.endsWith("/" + name)) ? (el.media = "") : el.remove();
 };
 // (once every part of the page is there, as a document's scripts run)
 const enter = async (js: Js = []) => {
@@ -115,8 +106,7 @@ const enter = async (js: Js = []) => {
   for (const [name] of js) {
     try {
       const { onPage } = await import(file(name));
-      if (signal.aborted) return;
-      onPage({ url: new URL(location.href), signal });
+      signal.aborted || onPage({ url: new URL(location.href), signal });
     } catch (e) {
       reportError(e);
     }
@@ -134,7 +124,7 @@ function ask(to: URL, ahead = false): Asked {
   }).then((res) => {
     // (the page's components, asked for without waiting for the lines that name them)
     const href = res.headers.get("x-borgo-code");
-    if (href) document.head.append(Object.assign(document.createElement("link"), { rel: "modulepreload", href: file(href) }));
+    if (href) link({ rel: "modulepreload", href: file(href) });
     return res;
   }) });
 }
@@ -249,7 +239,7 @@ async function visit(to: URL, push: Push, keep = false, hops = 0, arriving?: str
       csp: window.__BORGO_CSP__,
       held: templates,
       csrf,
-      sheets: stays ? sheets : undefined,
+      sheets: globalThis.__BORGO_ENTRIES__ !== false ? sheets : undefined,
       signal: asked.signal,
       islands: islands || undefined,
       whole: kinds.on === kinds.h,
@@ -290,7 +280,7 @@ async function visit(to: URL, push: Push, keep = false, hops = 0, arriving?: str
       // the page is checked and is drawn next, in this same task: all that it reads of the tab is put in its place
       before({ head = {}, i18n = null, vt, js }: { head?: Head; i18n?: Language | null; vt?: true; js?: Js }) {
         taken = true;
-        if (stays) leave((entries = js));
+        if (globalThis.__BORGO_ENTRIES__ !== false) leave((entries = js));
         kinds.v = vt;
         kinds.d!.add(to.pathname);
         kinds.r = roads;
@@ -344,7 +334,7 @@ async function visit(to: URL, push: Push, keep = false, hops = 0, arriving?: str
       const still = stood === stand();
       if (taken && live === asked && !broken) {
         document.body.style.overflowAnchor = "";
-        if (stays) void enter(entries);
+        if (globalThis.__BORGO_ENTRIES__ !== false) void enter(entries);
         if (!keep && still) placed(() => (push ? scrollToPage(push, to.hash, tab.key) : restoreScroll(saved)));
       }
       done();
@@ -398,7 +388,7 @@ const pages: Pages = {
     live?.abort();
     live = undefined;
     kinds.r = null;
-    if (stays) leave();
+    if (globalThis.__BORGO_ENTRIES__ !== false) leave();
     return [leaveTab(), () => clear(own![2]())];
   },
 };
