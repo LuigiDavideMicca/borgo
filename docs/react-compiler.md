@@ -20,7 +20,7 @@ A page with a table of 1,000 rows, 4,000 components in all, a note field, a filt
 
 Two things to read in it:
 
-- Compiling everything is no faster than the few that matter, and weighs twice as much more. That is why borgo asks for names.
+- Compiling everything is no faster than compiling the few that matter, and adds 1,339 gzipped bytes instead of 777. That is why borgo asks for names.
 - `memo` and a `useMemo` written by hand do as well here, for 24 bytes. If you know where to put them, put them. The compiler is for the component where you do not, or where the next edit would break them.
 
 ## When it does not
