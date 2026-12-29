@@ -24,7 +24,7 @@ router.ts:shapes  setting  by pattern of a route
 messages.ts:parsed  shared  by the text of a message itself
 messages.ts:formats  shared  by language and the text of a format
 fragment.ts:Fragment  setting  React's own
-internal.ts:runtime,registry,frameContext,clientErrorHandler,serverErrorHandler  setting  registered at boot; what is of one render is behind a context
+internal.ts:runtime,registry,frameContext,clientErrorHandler,serverErrorHandler,failureSaid  setting  registered at boot; what is of one render is behind a context
 server.ts:islandLayers  setting  the build's
 theme.ts:given  setting  theme.ts of the app; a tenant's theme is in what is stated of it
 content.ts:NONE  setting  an empty list
