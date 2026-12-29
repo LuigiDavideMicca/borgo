@@ -66,18 +66,12 @@ func bindTagged[T any](r *http.Request) (T, error) {
 	return v, plan.enforce(rv)
 }
 
-// enforce is what the tags refuse in a decoded value; a nil pointer has none
+// enforce is what the tags refuse in a decoded value, which is no nil pointer
 func (p *formPlan) enforce(v reflect.Value) error {
 	if p.rules == nil {
 		return nil
 	}
-	if v.Kind() == reflect.Pointer {
-		if v.IsNil() {
-			return nil
-		}
-		v = v.Elem()
-	}
-	if refused := p.rules.Check(v); len(refused) > 0 {
+	if refused := p.rules.Check(reflect.Indirect(v)); len(refused) > 0 {
 		return tagsRefused(refused)
 	}
 	return nil

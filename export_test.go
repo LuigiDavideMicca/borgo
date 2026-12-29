@@ -60,10 +60,11 @@ func TestAnExportHoldsItsArgumentsToTheirTags(t *testing.T) {
 	called := 0
 	place := Export2(func(_ context.Context, n int, f *taggedForm) (int, error) { called++; return n, nil })
 	for args, want := range map[string]int{
-		`[1,{"email":"<b>","age":13}]`:     422,
-		`[1,{"email":"a@b.c","age":13}]`:   200,
-		`[1,null]`:                         200,
-		`["x",{"email":"a@b.c","age":13}]`: 400,
+		`[1,{"email":"<b>","age":13}]`:         422,
+		`[1,{"email":"a@b.c","age":13}]`:       200,
+		`[1,null]`:                             400,
+		`[1,{"email":"a@b.c\u0000","age":13}]`: 400,
+		`["x",{"email":"a@b.c","age":13}]`:     400,
 	} {
 		var raw []json.RawMessage
 		if err := json.Unmarshal([]byte(args), &raw); err != nil {
@@ -77,8 +78,18 @@ func TestAnExportHoldsItsArgumentsToTheirTags(t *testing.T) {
 			t.Errorf("%s", said)
 		}
 	}
-	if called != 2 {
+	if called != 1 {
 		t.Errorf("called %d times", called)
+	}
+	// what has no tags is told a nil from a value by the function, and a NUL
+	// is no text for it either
+	var none *member
+	if err := ExportDecode("Place", 0, json.RawMessage(`null`), &none); err != nil {
+		t.Errorf("null for a struct without tags: %v", err)
+	}
+	var text string
+	if err := ExportDecode("Place", 0, json.RawMessage(`"a\u0000b"`), &text); err == nil || !strings.Contains(err.Error(), "NUL") {
+		t.Errorf("a NUL in a string: %v", err)
 	}
 	// and a tag nothing can enforce is refused at each call, whoever made the adapter
 	type bad struct {

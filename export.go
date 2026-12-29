@@ -96,6 +96,12 @@ func ExportDecode(name string, index int, arg json.RawMessage, into any) error {
 	if err == nil {
 		err = json.Unmarshal(arg, into)
 	}
+	if err == nil {
+		err = refuseNul(v)
+	}
+	if err == nil && plan.rules != nil && v.Kind() == reflect.Pointer && v.IsNil() {
+		err = errors.New("null where a form is expected")
+	}
 	if err != nil {
 		return exportCallError{fmt.Sprintf("%s: argument %d does not fit its parameter (%v)", name, index+1, err)}
 	}
