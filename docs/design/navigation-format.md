@@ -40,6 +40,7 @@ The fields of the header, all optional, but a page line needs `tpl`:
 | `t` | the set itself, `{id: template}`: there unless the tab said it has it |
 | `csp` | the policy of the page as today's props answer says it, left out when empty |
 | `code` | `[[number, file, export], ...]`: the client components the page uses. Names of files of the build, never addresses: the tab puts its own asset base before them |
+| `js` | `[[script, sheet, ...], ...]`: the client entries of the page, all of which stay (section 8, step 9). Names of files, as in `code` |
 | `head` | `{title, lang, meta: [{...}], links: [{...}], ld: [text, ...]}`, after the server's filters (`safeHeadAttrs`, `safeHeadLink`). An `href` is `https?://` or starts with one `/` and no backslash after it: `/\host` is another site to a browser |
 | `over` | `[layout, slot]`: an intercepted page, shown in that slot over the page that stays (section 7.7) |
 | `vt` | view transitions, as in the props answer |
@@ -268,9 +269,9 @@ What it does not defend: whoever controls the server's answer controls the page,
 
 ## 6. When a document is loaded instead
 
-Found by the **browser before asking**: a page whose path the tab has not shown, unless the visitor came to its link 75 milliseconds before the click or it is a step through history (section 8, the rule); a page without `BORGO_ENGINE=2` or without a build id; a page with nothing hydrated (no entry runs there, and it stays without JavaScript); a link the client router already leaves alone (another origin, `target`, `download`, a modified click, `data-borgo-native`); a page that loaded, or a target that asks for, a client entry (`scripts`) that does not say it can stay (until step 9a, any).
+Found by the **browser before asking**: a page whose path the tab has not shown, unless the visitor came to its link 75 milliseconds before the click or it is a step through history (section 8, the rule); a page without `BORGO_ENGINE=2` or without a build id; a page with nothing hydrated (no entry runs there, and it stays without JavaScript); a link the client router already leaves alone (another origin, `target`, `download`, a modified click, `data-borgo-native`); a page that loaded, or a target that asks for, a client entry (`scripts`) that does not say it can stay.
 
-Said by the **server**, with `load` and one of these words: `build`; `element` and `raw` (2.6); `limit`; `hydrate`: the page is hydrated as a whole and belongs to today's router; `entry`: it asks for a client entry that does not say it can stay (until step 9a, any client entry); `error`: the render failed before its first line, or a component gave something this format has no node for. Before the page line nothing was shown. `load` may also be the **last line of an answer whose page line has gone**: a late part goes beyond a limit, draws an element of 2.6, or is the first of its page to need its client components rendered (2.4). The tab loads the document then as for a cut answer.
+Said by the **server**, with `load` and one of these words: `build`; `element` and `raw` (2.6); `limit`; `hydrate`: the page is hydrated as a whole and belongs to today's router; `entry`: it asks for a client entry that does not say it can stay; `error`: the render failed before its first line, or a component gave something this format has no node for. Before the page line nothing was shown. `load` may also be the **last line of an answer whose page line has gone**: a late part goes beyond a limit, draws an element of 2.6, or is the first of its page to need its client components rendered (2.4). The tab loads the document then as for a cut answer.
 
 Found by the **browser in the answer**: no answer (a reading nobody asked for gives up after 15 seconds and leaves the page, as today); a 5xx; another content type; any refusal (`utf8`, `json`, `frame`, `order`, `version`, `build`, `token`, `truncated`, `count`, `node`, `template`, `holes`, `value`, `key`, `name`, `attribute`, `url`, `html`, `number`, `slot`, `component`, `limit`, `csp`, `csrf`, `props`); a file of templates or a component that does not load; an exception while the DOM is changed. A page on screen whose nodes another script has moved or taken away (a translation puts each text in an element of its own) is not changed: it is made anew, from the same answer, and no document is loaded.
 
@@ -431,11 +432,47 @@ Each step is up to a day of an agent, is reviewed alone, and leaves the switch o
    - **The page a visitor landed on** has no tree (step 7). `revalidate()` draws it anew at once, since the app asked; a mutation's reading waits until nothing is typed, and then draws it anew without a document. From then on it changes in place.
    - **View transitions**: the header's `vt`; a document says it as the last word of `__BORGO_NAV__`. Between the two kinds the hydrated page's root is made inside the callback, so the picture before has the page by data in it.
    - **Loading per segment** was in the reader already (rule 10 of section 7); an app with a slot that waits holds it now, over two pages.
-   - **What each part weighs** in the chunk, gzip: mutations and `revalidate()` 339 bytes, view transitions 340, the reasons 72. It is 12,778 of 13,200.
-   - **Not built: intercepted routes.** Until then a link that a hydrated page would show over the page opens the page. What it takes: the writer renders the slot's page and says `over`, with the client components of both; the reader changes one slot of a layout and keeps the rest; the router keeps the address under it, closes, steps through history over it, and reads both again after a mutation. For hydrated pages that is 950 bytes gzip of the bundle, 422 are left here: the ceiling has to be raised for it, or a file of its own made that only an app with interceptors has. The second is proposed.
+   - **What each part weighs** in the chunk, gzip: mutations and `revalidate()` 339 bytes, view transitions 340, the reasons 72. It was 12,778 of 13,200 with them.
+   - **Not built: intercepted routes.** Until then a link that a hydrated page would show over the page opens the page. What it takes: the writer renders the slot's page and says `over`, with the client components of both; the reader changes one slot of a layout and keeps the rest; the router keeps the address under it, closes, steps through history over it, and reads both again after a mutation. For hydrated pages that is 950 bytes gzip of the bundle, some 250 are left here: the ceiling has to be raised for it, or a file of its own made that only an app with interceptors has. The second is proposed.
 
    Then one security review of the whole, by somebody else.
-9. (9a) **An entry that says it can stay**, inside this release: a client entry declares that it outlives a navigation, and a page that has only such entries is navigated by data. What it must settle: how it is said, what the entry is told when a page comes and goes, two pages with different entries, an entry that says nothing (a document, as before). borgo's own site is the first to use it, and its sizes and times are published.
+9. (9a) **An entry that says it can stay**: *done.* How it stands:
+
+   - **It exports `onPage`**, and that is how it is said: there is no list to keep beside the code. The build reads the exports of each file of `client/` and gives one that has it a module of borgo's in front (`.borgo/entries/`), which calls it with the page of the document; so it is called in every app, with the switch or without. The record of the build says `stays`.
+   - **It is told of a page** when the page is whole, as a document runs its scripts, with `{url, signal}`. `signal` is aborted before the page goes, and before it is changed in place; then `onPage` is called again. An entry that adds to the page takes it away on `abort`, or finds it done.
+   - **Two pages with different entries**: the header's `js` names each entry's file and sheets, `[[script, sheet, ...], ...]`. A sheet the tab has not is fetched before the page is shown, and applies with it; one the next page does not name goes. What a script did outside `onPage` stays, and the documentation says so.
+   - **An entry that says nothing**, beside others or alone, on the page left or on the one asked for: a document, `entry`. A hydrated page with an entry is a document's as before, both ways.
+   - Its files are part of the build id. The code is in the navigation chunk only where the app has such an entry: 287 B gzip more, 13,237 in all (decision 45).
+
+   **borgo's own site.** It runs on a published borgo 1.7, where nobody calls `onPage`, so the change is not made in `site/`: it was built and measured in a copy, with this branch. What changes there is `client/site.ts`: `dress()`, `reveal()` and `spy()` go in `onPage`, the last two end their observers on `abort`, and the menu closes. It is to be done when the site moves to 2.0. From page to page - docs, home, benchmarks and back - it is one document, with the copy buttons, the table of contents and the sections that arrive. Three faults came to light with it, all mended: a page of islands with no client component did not begin a tab; a page with an svg `<circle>` could not be left without a document; and with `scroll-behavior: smooth` the next page slid to its top.
+
+   | Page | Document, bytes / gzip | Answer |
+   | --- | ---: | ---: |
+   | `/` | 62,080 / 15,710 | 52,500 / 15,581 |
+   | `/docs` | 33,319 / 9,479 | 24,550 / 8,901 |
+   | `/docs/client-navigation` | 90,195 / 24,952 | 89,589 / 24,854 |
+   | `/benchmarks` | 24,383 / 6,099 | 15,287 / 5,408 |
+   | `/changelog` | 162,093 / 48,006 | 158,081 / 47,403 |
+   | `/showcase` | 19,841 / 5,405 | 15,709 / 4,820 |
+
+   The answers are no smaller than the documents: the site's pages are kept for everybody, so each has its templates in it, and most of a page is its text. What is saved is time, in milliseconds as in the table of step 7:
+
+   | Latency, bandwidth, processor | Page | Document cold / warm | Data cold | warm | come to |
+   | --- | --- | ---: | ---: | ---: | ---: |
+   | 50 ms, 10 Mbit/s, as it is | `/docs/client-navigation` | 282 / 234 | 162 | 125 | 80 |
+   | 50 ms, 10 Mbit/s, as it is | `/benchmarks` | 230 / 209 | 127 | 107 | 42 |
+   | 50 ms, 10 Mbit/s, as it is | `/` | 281 / 233 | 177 | 111 | 92 |
+   | 50 ms, 10 Mbit/s, 4 times slower | `/docs/client-navigation` | 701 / 471 | 710 | 358 | 796 |
+   | 50 ms, 10 Mbit/s, 4 times slower | `/benchmarks` | 444 / 400 | 530 | 288 | 532 |
+   | 50 ms, 10 Mbit/s, 4 times slower | `/` | 485 / 380 | 1121 | 374 | 869 |
+   | 150 ms, 1.6 Mbit/s, as it is | `/docs/client-navigation` | 586 / 445 | 419 | 367 | 212 |
+   | 150 ms, 1.6 Mbit/s, as it is | `/benchmarks` | 486 / 410 | 243 | 238 | 76 |
+   | 150 ms, 1.6 Mbit/s, as it is | `/` | 525 / 477 | 376 | 299 | 183 |
+   | 150 ms, 1.6 Mbit/s, 4 times slower | `/docs/client-navigation` | 789 / 589 | 817 | 538 | 787 |
+   | 150 ms, 1.6 Mbit/s, 4 times slower | `/benchmarks` | 589 / 580 | 740 | 524 | 439 |
+   | 150 ms, 1.6 Mbit/s, 4 times slower | `/` | 562 / 588 | 1424 | 740 | 974 |
+
+   On a processor as it is data is ahead in every column, *cold* too: the site has no component of a page to wait for. With one four times slower the first page by data of a tab is behind the document: come to, by 90 to 410 ms in four lines of six, and cold by up to 860. That is the first layout of a page's text in a tab, 55 to 100 ms at full speed whoever makes the nodes (below), and a page of data is measured whole where a document is at its first paint. *Warm* is ahead or level but for the home page on the poor line. The pages after the first were not measured there. **So on a slow telephone the first page by data of this site is a loss**, and the tab cannot know it beforehand: this is the open point of the measurement. The rule of step 7 is not loosened for such an app, which gains less on a fast processor than it would lose on a slow one.
 10. **Later, on its own decision**: actions answered in this format.
 
 **Bytes in the browser**, gzip:
@@ -443,8 +480,8 @@ Each step is up to a day of an agent, is reviewed alone, and leaves the switch o
 | Part | Budget | Measured today |
 | --- | ---: | --- |
 | in the entry of a server page that has one | 0.5 kB | 499 B, of which 285 ask for the router |
-| the navigation chunk, loaded when a link is hovered or in idle time | 13.2 kB | 12,778 B |
-| - reader, applier and changing in place | 9 kB | 7,833 B, of which 1.8 kB change in place |
+| the navigation chunk, loaded when a link is hovered or in idle time | 13.2 kB | 12,950 B; 13,237 in an app with a client entry that stays |
+| - reader, applier and changing in place | 9 kB | 7,921 B, of which 1.8 kB change in place |
 | - router (step 5) | 4.2 kB | the rest. Half of it is `tab.ts`, which a tab with no hydrated page has from nowhere else |
 | the hydrated pages' bundle, without the switch | 100 B | 95 B more (10,360 to 10,455); 15 fewer with slots; 88 more with mutations. Two fixes made since for both kinds of page (the scroll of an entry left by a hash link, and what was fetched ahead before a sign-out) bring it to 10,486; the test allows 1.7.0's 10,488 |
 | the same, with the switch | | 482 B more (11,243 to 11,725); 10,788 against 10,486 for the page of the budget, which holds it as "navigating" |
@@ -513,3 +550,6 @@ Each is a fork with a real other side.
 41. **`revalidate()` does draw it anew**, on the page a visitor landed on. The app has said "now", and without this switch it was a reload. The other side is to wait as for a mutation, and to return a promise that may not settle for minutes.
 42. **The reasons are counted by a request of the tab.** One small request more for a navigation that loads a document. Counting on the server alone would miss what the browser finds, which is what a fault of borgo's would look like.
 43. **Intercepted routes wait**, and would come in a file of their own (step 8).
+44. **An entry stays by exporting `onPage`**, called again after each change of the page in place. The other sides are a word in `scripts` or in the configuration, which can be there without the code that makes it true; and a call for each page only, which would leave what the entry added in a page that has changed under it.
+45. **The code for entries that stay is in the navigation chunk of the apps that have one**, which may weigh 13.3 kB there. A file of its own would save those apps' ceiling of 13.2 and cost them a request.
+46. **A page of islands alone loads the runtime of server pages**, 7 kB gzip, with the switch: without it such an app, borgo's site among them, would never begin to navigate by data. The other side is to ask for it when a link is come to, which costs that link a round trip more.
