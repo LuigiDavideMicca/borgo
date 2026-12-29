@@ -275,7 +275,7 @@ describe.skipIf(!canServe)("a navigation by data is answered as its document is,
   test("a path of the server's disk is taken out of an answer as it is of a document, in a late part too", async () => {
     const name = app.dir.split(/[\\/]/).at(-1)!;
     for (const path of ["/s/where", "/s/where-late"]) {
-      const [document, answer] = [await ask(path), await nav(path)];
+      const [document, answer] = [await ask(path, ""), await nav(path)];
       expect([path, answer.status, answer.body.includes("x"), document.body.includes(name), answer.body.includes(name)]).toEqual([path, 200, true, false, false]);
     }
     expect(said((await nav("/s/where-late")).body).map((line) => line[0]).filter((kind) => kind !== "d")).toEqual(["borgo", "n", "w", "z"]);
