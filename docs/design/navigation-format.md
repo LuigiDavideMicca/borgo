@@ -401,8 +401,8 @@ Each step is up to a day of an agent, is reviewed alone, and leaves the switch o
 | the navigation chunk, loaded when a link is hovered or in idle time | 13.2 kB | 11,895 B |
 | - reader, applier and changing in place | 9 kB | 7,787 B, of which 1.8 kB change in place |
 | - router (step 5) | 4.2 kB | the rest. Half of it is `tab.ts`, which a tab with no hydrated page has from nowhere else |
-| the hydrated pages' bundle, without the switch | 100 B | 95 B more (10,360 to 10,455); 15 fewer with slots; 88 more with mutations |
-| the same, with the switch | | 482 B more (11,243 to 11,725) |
+| the hydrated pages' bundle, without the switch | 100 B | 95 B more (10,360 to 10,455); 15 fewer with slots; 88 more with mutations. Two fixes made since for both kinds of page (the scroll of an entry left by a hash link, and what was fetched ahead before a sign-out) bring it to 10,485; the test allows 1.7.0's 10,488 |
+| the same, with the switch | | 482 B more (11,243 to 11,725); `client-bundle.budget.json` holds it since, as "navigating" |
 | a page with nothing hydrated | 0 | |
 | the place in a record, per component | | 500 rows: 829 bytes without, 1,951 with |
 
