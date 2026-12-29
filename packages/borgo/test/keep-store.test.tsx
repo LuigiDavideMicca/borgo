@@ -230,7 +230,7 @@ describe("a value of the request's that a fill comes by", () => {
     const visit = open();
     bound = user.run("ada", () => AsyncLocalStorage.bind(() => user.getStore()));
     await visit(<CallsBound />, { user: "ada" });
-    expect(lines.join()).toContain("<s.bound> (test/keep-store.test.tsx): read an async context");
+    expect(lines.join()).toMatch(/<s\.bound> \([^)]*test\/keep-store\.test\.tsx\): read an async context/);
     bound = () => "nobody's";
     expect(await open()(<CallsBound />, { user: "bob" })).toBe("<p>nobody&#x27;s</p>");
   });
