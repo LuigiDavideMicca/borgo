@@ -2,6 +2,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { compareDocuments } from "../src/openapi-diff";
 import { bridgeNotes, componentName, declarations, openapi, openapiCommand, type RouteFile, type Schema } from "../src/openapi";
 
 const dirs: string[] = [];
@@ -15,7 +16,7 @@ afterAll(() => {
 // path, every security name defined, and schemas that are JSON Schema.
 // Returns what is wrong, one line each.
 const JSON_TYPES = ["string", "number", "integer", "boolean", "object", "array", "null"];
-const SCHEMA_KEYS = ["type", "properties", "required", "items", "additionalProperties", "anyOf", "const", "format", "description", "$ref", "not"];
+const SCHEMA_KEYS = ["type", "properties", "required", "items", "additionalProperties", "anyOf", "const", "enum", "format", "pattern", "minLength", "maxLength", "minimum", "maximum", "minItems", "maxItems", "description", "$ref", "not"];
 
 function schemaProblems(schema: unknown, at: string, doc: Schema, out: string[]): void {
   if (typeof schema !== "object" || schema === null || Array.isArray(schema)) {
@@ -358,4 +359,88 @@ describe("borgo openapi", () => {
     openapiCommand([], root, (text) => void (second += text));
     expect(second).toBe(out);
   }, 300_000);
+});
+
+describe("the check tags of a form", () => {
+  const TYPES = `export interface Order$Request {
+  id?: string | null;
+  email?: string | null;
+  nick?: string | null;
+  age?: number | null;
+  share?: number | null;
+  plan?: string | null;
+  tags?: Array<string> | null;
+  lines?: Array<Line$Request> | null;
+  ship?: Line$Request | null;
+  free?: string | null;
+}
+export interface Line$Request {
+  name?: string | null;
+}
+
+declare module "borgo-framework" {}
+`;
+  const RULES = {
+    id: { kind: "text", max: 36, format: "uuid" },
+    email: { kind: "text", required: true, max: 254, format: "email" },
+    nick: { kind: "text", min: 3, max: 9 },
+    age: { kind: "i64", min: 13 },
+    share: { kind: "float", optional: true, integer: true, max: 9 },
+    plan: { kind: "text", required: true, oneof: ["free", "pro"] },
+    tags: { kind: "list", of: "text", required: true, max: 3 },
+    lines: { kind: "objects", max: 9, fields: { name: { kind: "text", required: true } } },
+    ship: { kind: "object", optional: true, fields: { name: { kind: "text", required: true } } },
+  };
+  const record = (rules: object) => ({ method: "POST", path: "/api/orders", pattern: "POST /api/orders", handler: "place", response: "unknown", request: "Order$Request", query: [], status: [201], session: "none", auth: [], rules }) as unknown as RouteFile["routes"][number];
+  const document = (rules: object) => openapi({ version: 1, routes: [record(rules), { ...record(rules), method: "PUT", pattern: "PUT /api/orders" }] }, TYPES);
+
+  test("are written in the words of JSON Schema, once for the type", () => {
+    const doc = document(RULES);
+    expect(problems(doc)).toEqual([]);
+    expect((doc.components as { schemas: unknown }).schemas).toEqual({
+      "Line.Request": { type: "object", properties: { name: { type: "string", minLength: 1 } }, required: ["name"] },
+      "Order.Request": {
+        type: "object",
+        properties: {
+          id: { type: ["string", "null"], maxLength: 36, format: "uuid" },
+          email: { type: "string", minLength: 1, maxLength: 254, format: "email" },
+          nick: { anyOf: [{ const: "" }, { type: ["string", "null"], minLength: 3, maxLength: 9 }] },
+          age: { type: "number", minimum: 13 },
+          share: { type: ["integer", "null"], maximum: 9 },
+          plan: { type: "string", enum: ["free", "pro"] },
+          tags: { anyOf: [{ type: "array", items: { type: "string" }, minItems: 1, maxItems: 3 }, { type: "null" }] },
+          lines: { anyOf: [{ type: "array", items: { $ref: "#/components/schemas/Line.Request" }, maxItems: 9 }, { type: "null" }] },
+          ship: { anyOf: [{ $ref: "#/components/schemas/Line.Request" }, { type: "null" }] },
+          free: { type: ["string", "null"] },
+        },
+        required: ["email", "age", "plan", "tags"],
+      },
+    });
+  });
+
+  test("tightened they break the build before, loosened they do not", () => {
+    const classes = (rules: object) => {
+      const report = compareDocuments(document(RULES), document({ ...RULES, ...rules }));
+      return [...new Set(report.changes.map((c) => c.class))].sort();
+    };
+    expect(classes({})).toEqual([]);
+    for (const [name, rules] of Object.entries({
+      "a shorter text": { nick: { kind: "text", min: 3, max: 8 } },
+      "a longer least": { nick: { kind: "text", min: 4, max: 9 } },
+      "a higher least": { age: { kind: "i64", min: 14 } },
+      "a field now asked for": { nick: { kind: "text", required: true, min: 3, max: 9 }, id: { kind: "text", required: true, max: 36, format: "uuid" } },
+      "a choice taken away": { plan: { kind: "text", required: true, oneof: ["free"] } },
+      "fewer lines": { lines: { ...RULES.lines, max: 8 } },
+      "a rule inside a line": { lines: { ...RULES.lines, fields: { name: { kind: "text", required: true, max: 4 } } } },
+    })) {
+      expect([name, classes(rules).includes("breaking")]).toEqual([name, true]);
+    }
+    for (const [name, rules] of Object.entries({
+      "a longer text": { nick: { kind: "text", min: 3, max: 10 } },
+      "a lower least": { age: { kind: "i64", min: 1 } },
+      "one choice more": { plan: { kind: "text", required: true, oneof: ["free", "pro", "team"] } },
+    })) {
+      expect([name, classes(rules)]).toEqual([name, ["non-breaking"]]);
+    }
+  });
 });
