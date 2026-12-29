@@ -24,6 +24,7 @@ import {
   useClientDirective,
   type GraphIo,
   type ParseSync,
+  NAVIGATION,
 } from "../src/boundaries";
 import { boundaryTail, scriptJson } from "../src/util";
 import { OnlyIfDrawn } from "../src/only-if-drawn";
@@ -504,7 +505,8 @@ describe("a page's entry is everything the browser runs for its boundaries", () 
     const runtime = (await Bun.file(join(src, "boundary-runtime.js")).text()).replaceAll("\r\n", "\n");
     // (what bridged contexts between roots, when each boundary was a root, read a class component's fiber)
     expect(runtime).not.toContain("_reactInternals");
-    expect(runtime).not.toMatch(/\bimport\(/);
+    // (with BORGO_NAVIGATION it asks for the router of pages by data: navigation-client.test.ts weighs that)
+    expect(runtime.replace(NAVIGATION, "")).not.toMatch(/\bimport\(/);
     expect(existsSync(join(src, "boundary-nest.js"))).toBe(false);
     const dir = mkdtempSync(join(tmpdir(), "borgo-boundaries-dev-"));
     try {

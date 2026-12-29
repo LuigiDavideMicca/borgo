@@ -96,6 +96,7 @@ export type {
 } from "./packages";
 export { defineClient } from "./client-config";
 export type { ClientConfig, ClientPlugin } from "./client-config";
+export type { EntryPage } from "./client-entries";
 export { defineTheme } from "./theme";
 export { definePwa, openLink } from "./pwa-app";
 export type { InstallWay, PwaConfig } from "./pwa-app";

@@ -3,6 +3,7 @@
 // pre-escaped string; partially static host JSX becomes a template: strings + attribute holes + child slots.
 // Everything it cannot prove byte-identical to what the renderer would write stays untouched.
 import { parseSync } from "oxc-parser";
+import { drawnIn, finished, sameAsHtml } from "./navigation-templates.js";
 export function createTransform(React, engine) {
 const { renderToHtml, compileHelpers } = engine;
 
@@ -68,11 +69,15 @@ function literal(node) {
 // `compact` = { base, runtime }: the build keeps ONE list of fallbacks for all modules. A fallback is then a number
 // (base + its index in this file), the module imports nothing but the two helpers of `compact.runtime`, and the
 // fallback sources are returned as `fallbacks` for the build to put in one lazily imported module.
+// `opts.nav`: the same analysis has a second output, `nav`: of each element that became a string or a template, the
+// template a navigation by data sends (docs/design/navigation-format.md, 2.5), and what each component of the module
+// draws whatever the data is (navigation-templates.js). What cannot be said in one stays JSX, in both outputs.
 function transform(source, filename, runtimePath = "ssr-string/static-runtime", lazy = null, compact = null, opts = null) {
   const fbs = [];
   const CE = compact ? "" : "__ssrCE, ";
   const SN = compact && compact.globals ? "__bS" : "__ssrS", TN = compact && compact.globals ? "__bT" : "__ssrT";
   const fbRef = (fn) => (compact ? "" + (compact.base + fbs.push(fn) - 1) : lazy === null ? fn : `__ssrFB(${fbs.push(fn) - 1})`);
+  const nav = opts && opts.nav ? { made: new Map(), code: new Map() } : null;
   const stats = { jsxElements: 0, hostElements: 0, staticElements: 0, templatedElements: 0, staticRoots: 0, templateRoots: 0, slots: 0, attrHoles: 0 };
   let ast;
   try {
@@ -170,6 +175,44 @@ function transform(source, filename, runtimePath = "ssr-string/static-runtime", 
     }
     return React.createElement(tag, props, ...children);
   };
+  // (nav) an attribute as the template has it, [name, text]; null: not written. REFUSED: this format does not carry it
+  const REFUSED = Symbol("refused");
+  const written = (tag, a) => (tag === "a" && a.name === "href" && a.value === "" ? ' href=""' : compileHelpers.attr(a.name, a.value));
+  const setAttr = (attrs, name, value) => {
+    // two of React's names for one of HTML's (class and className): a parser keeps the first, an object the last
+    if (/^(?:on|nonce$)/i.test(name) || Object.keys(attrs).some((n) => n.toLowerCase() === name.toLowerCase())) return false;
+    attrs[name] = value;
+    return true;
+  };
+  const bareAttr = (attrs, tag, a) => {
+    let pair;
+    try { pair = compileHelpers.bare(() => written(tag, a)); } catch { return false; }
+    return pair === null || setAttr(attrs, pair[0], pair[1]);
+  };
+  // (nav) a static subtree as a template node, when the HTML the renderer wrote for it is that node's and nothing more:
+  // what an <input>, a <select> or a <pre> has of its own shows as a difference, and the element is not taken as static
+  const staticNodes = new Map();
+  const staticNode = (el) => {
+    const tag = hostName(el);
+    const attrs = {};
+    for (const a of attrsOf(el)) if (!bareAttr(attrs, tag, a)) return REFUSED;
+    if (tag === "input" && attrs.name === "__borgo_csrf" && "value" in attrs) return REFUSED;
+    const node = [tag, attrs];
+    for (const c of kids(el)) {
+      if (c.text === "") continue;
+      const kid = c.text !== undefined ? c.text : staticNode(c.el);
+      if (kid === REFUSED) return REFUSED;
+      node.push(kid);
+    }
+    return node;
+  };
+  const inTemplate = (el, html) => {
+    if (nav === null) return true;
+    const node = staticNode(el);
+    if (node === REFUSED || !sameAsHtml(node, html, compileHelpers)) return false;
+    staticNodes.set(el, node);
+    return true;
+  };
   const countHost = (el) => {
     let n = 1;
     for (const c of el.children) if (c.type === "JSXElement") n += countHost(c);
@@ -199,20 +242,29 @@ function transform(source, filename, runtimePath = "ssr-string/static-runtime", 
     if (!ch) return null;
     const has = (list) => attrs.some((a) => list.includes(a.name));
     if (!(info.kind === 0 || info.kind === 2 || (info.kind === 7 && !has(["name", "formAction", "formEncType", "formMethod", "formTarget"])) || (info.kind === 8 && !has(["action", "encType", "method", "target"])))) return null;
-    const isStatic = (c) => { if (!c.el) return false; if (!statics.has(c.el)) { const se = staticElement(c.el, false); statics.set(c.el, se ? renderStatic(se) : null); } return statics.get(c.el) != null; };
+    const isStatic = (c) => { if (!c.el) return false; if (!statics.has(c.el)) { const se = staticElement(c.el, false); const html = se ? renderStatic(se) : null; statics.set(c.el, html !== null && inTemplate(c.el, html) ? html : null); } return statics.get(c.el) != null; };
     const needPush = ch.some((c) => c.expr !== undefined || (c.el && !isStatic(c)));
+    const node = nav === null ? null : [tag, {}];
     let fb = "<" + tag;
+    if (node !== null) {
+      for (const a of attrs) {
+        const name = a.expr ? compileHelpers.name(a.name) : "";
+        // (a value never written, and a hole no template would name)
+        if (a.expr ? name === "" || !setAttr(node[1], name, 0) : !bareAttr(node[1], tag, a)) return null;
+      }
+    }
     const raw = (s2) => { st.buf += s2; st.text = false; };
     raw(info.open);
     for (const a of attrs) {
       if (a.expr) {
         flush(st);
+        if (node !== null) node[1][compileHelpers.name(a.name)] = st.holes.length;
         st.ops.push(tag === "a" && a.name === "href" ? 7 : 4, a.name, st.holes.length);
         fb += jsxAttr(a, `h[${st.holes.length}]`);
         st.holes.push(srcOf(a.expr));
         stats.attrHoles++;
       } else {
-        raw(tag === "a" && a.name === "href" && a.value === "" ? ' href=""' : compileHelpers.attr(a.name, a.value));
+        raw(written(tag, a));
         st.payload++;
         fb += jsxAttr(a);
       }
@@ -234,6 +286,7 @@ function transform(source, filename, runtimePath = "ssr-string/static-runtime", 
         if (st.text === null) { flush(st); st.ops.push(2, e); st.text = true; st.pendingT = true; }
         else { st.buf += st.text ? "<!-- -->" + e : e; st.text = true; }
         st.payload++;
+        if (node !== null) node.push(c.text);
         fb += `{${JSON.stringify(c.text)}}`;
         continue;
       }
@@ -241,18 +294,20 @@ function transform(source, filename, runtimePath = "ssr-string/static-runtime", 
         const html = isStatic(c) ? statics.get(c.el) : null;
         if (html != null) {
           st.buf += html; st.text = false;
+          if (node !== null) node.push(staticNodes.get(c.el));
           st.payload++;
           stats.staticElements += countHost(c.el);
           fb += fbStatic(c.el);
           continue;
         }
         const inner = compile(c.el, st, idx, n);
-        if (inner !== null) { fb += inner; continue; }
+        if (inner !== null) { fb += inner; if (node !== null) node.push(st.node); continue; }
         stats.jsxElements++;
         if (hostName(c.el)) stats.hostElements++;
       }
       // a dynamic child: one slot
       flush(st);
+      if (node !== null) node.push(st.holes.length);
       st.ops.push(3, st.holes.length, idx, n);
       fb += `{h[${st.holes.length}]}`;
       st.holes.push(c.el ? keep(c.el) : srcOf(c.expr, true));
@@ -263,6 +318,7 @@ function transform(source, filename, runtimePath = "ssr-string/static-runtime", 
     st.buf += info.close;
     st.text = false;
     fb += "</" + tag + ">";
+    st.node = node;
     stats.templatedElements++;
     return fb;
   }
@@ -286,6 +342,13 @@ function transform(source, filename, runtimePath = "ssr-string/static-runtime", 
     const v = decodeEntities(lit.value); // null: an entity outside the table, and the element stays as written
     return v === null ? undefined : JSON.stringify(v);
   };
+  // (nav) `as`: what the first output says of the element - its HTML, or its operations - which is what the element that
+  // is drawn carries: the writer of an answer finds the template by it
+  const keepTemplate = (el, holes, node, as) => {
+    const template = finished([holes, node]);
+    nav.made.set(el, template);
+    nav.code.set(as, template);
+  };
   // replacement expression for a JSX element, or null to leave it as JSX
   function tryElement(el) {
     if (!hostName(el)) return null;
@@ -298,7 +361,8 @@ function transform(source, filename, runtimePath = "ssr-string/static-runtime", 
     const se = staticElement(el, false);
     if (se) {
       const html = renderStatic(se);
-      if (html != null) {
+      if (html != null && inTemplate(el, html)) {
+        if (nav !== null) keepTemplate(el, 0, staticNodes.get(el), html);
         const id = `__s${uid++}`;
         stats.staticElements += countHost(el);
         stats.staticRoots++;
@@ -318,6 +382,7 @@ function transform(source, filename, runtimePath = "ssr-string/static-runtime", 
     // nothing static inside (only tags around holes): the plain element is as fast or faster (measured, deep200)
     if (fb === null || st.holes.length === 0 || st.payload === 0) { Object.assign(stats, save); hoisted.length = hl; return null; }
     flush(st);
+    if (nav !== null) keepTemplate(el, st.holes.length, st.node, JSON.stringify(st.ops));
     const id = uid++;
     if (compact) { hoisted.push(`const __t${id} = ${JSON.stringify(st.ops)};`); return `${TN}(__t${id}, [${st.holes.join(", ")}], ${fbRef(`(h) => ${fb}`)}${keySrc !== null ? ", " + keySrc : ""})`; }
     hoisted.push(`const __t${id} = ${JSON.stringify(st.ops)};`, `const __f${id} = ${fbRef(`(h) => ${fb}`)};`);
@@ -368,15 +433,16 @@ function transform(source, filename, runtimePath = "ssr-string/static-runtime", 
   // names are compared, not scopes: a name bound more than once in the file (a parameter that shadows an import,
   // two functions of one name) is trusted for nothing
   const bound = new Map();
-  const bind = (pt) => {
+  const bindIn = (bound, pt) => {
     if (!pt) return;
     if (pt.type === "Identifier") bound.set(pt.name, (bound.get(pt.name) ?? 0) + 1);
-    else if (pt.type === "ObjectPattern") for (const pr of pt.properties) bind(pr.type === "RestElement" ? pr.argument : pr.value);
-    else if (pt.type === "ArrayPattern") for (const e of pt.elements) bind(e);
-    else if (pt.type === "AssignmentPattern") bind(pt.left);
-    else if (pt.type === "RestElement") bind(pt.argument);
-    else if (pt.type === "TSParameterProperty") bind(pt.parameter);
+    else if (pt.type === "ObjectPattern") for (const pr of pt.properties) bindIn(bound, pr.type === "RestElement" ? pr.argument : pr.value);
+    else if (pt.type === "ArrayPattern") for (const e of pt.elements) bindIn(bound, e);
+    else if (pt.type === "AssignmentPattern") bindIn(bound, pt.left);
+    else if (pt.type === "RestElement") bindIn(bound, pt.argument);
+    else if (pt.type === "TSParameterProperty") bindIn(bound, pt.parameter);
   };
+  const bind = (pt) => bindIn(bound, pt);
   const once = (name) => bound.get(name) === 1;
   const candidates = []; // [name | null, fn]
   (function scan(n, parent, key) {
@@ -520,7 +586,8 @@ function transform(source, filename, runtimePath = "ssr-string/static-runtime", 
     if (n.type === "JSXElement") { stats.jsxElements++; if (hostName(n)) stats.hostElements++; }
     for (const k of Object.keys(n)) if (k !== "type" && k !== "start" && k !== "end") count(n[k]);
   })(ast);
-  if (hoisted.length === 0) return { code: source, changed: false, stats };
+  const second = nav === null ? null : { nav: { templates: nav.code, ...drawnIn(ast, { made: nav.made, components, candidates, once, hostName, transparent, reactNames, reactNs, isFn, unwrapFn, bind: bindIn }) } };
+  if (hoisted.length === 0) return { code: source, changed: false, stats, ...second };
   if (compact) {
     // compact.globals: the two helpers are globals the framework installs before it imports the build (no import line
     // per module: with code splitting that line is ~45 B in every page module)
@@ -532,7 +599,7 @@ function transform(source, filename, runtimePath = "ssr-string/static-runtime", 
     return { code: head + hoisted.join("\n") + "\n" + body, changed: true, stats, fallbackCode: "/** @jsxRuntime classic */\n/** @jsx __ce */\nexport const __ssrFallback = (__ce) => [\n" + fbs.join(",\n") + "\n];\n" };
   }
   const head = `import { createElement as __ssrCE } from "react";\nimport { __ssrS, __ssrT, __ssrM } from ${JSON.stringify(runtimePath)};\n`;
-  return { code: head + hoisted.join("\n") + "\n" + body, changed: true, stats };
+  return { code: head + hoisted.join("\n") + "\n" + body, changed: true, stats, ...second };
 }
 
 return transform;

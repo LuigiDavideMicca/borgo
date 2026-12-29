@@ -377,6 +377,8 @@ type routeTable struct {
 	// and its hosts, nil for none, and trailingSlash = "always"
 	hosts         *hostTable
 	trailingSlash bool
+	// its pages answer navigations by data (navigation.go)
+	navigation bool
 	// sites.ts, as the render service declares it: what borgo dev decides by
 	sites *siteTable
 }
@@ -1075,6 +1077,20 @@ func keyQuery(raw string, policy *isrPolicy) string {
 	return strings.Join(append(kept, propsQuery(pairs)...), "&")
 }
 
+// pageQuery is keyQuery of a request, which may be for the answer to a
+// navigation: a third thing, that shares a key with neither
+func pageQuery(r *http.Request, policy *isrPolicy) string {
+	query := keyQuery(r.URL.RawQuery, policy)
+	if policy == nil || !policy.queryDeclared || !asksNavigation(r) {
+		return query
+	}
+	key := navigationKey(r.URL.RawQuery)
+	if query != "" {
+		key = append([]string{query}, key...)
+	}
+	return strings.Join(key, "&")
+}
+
 // propsQuery is what a request for a page's props says beside the page's own
 // query, in one spelling: __borgo=props, and the version of the messages the
 // tab holds, which the answer then leaves out. Nothing for a document. The
@@ -1108,11 +1124,12 @@ const interceptedFromParam = "__borgo_from"
 
 // interceptedQuery reports whether a query is an intercepted navigation's:
 // a request for props ("__borgo=props", the first __borgo as the render
-// service reads it) that names interceptedFromParam, each in any spelling the
-// render service would read as that name. The parameter alone, on a document,
+// service reads it), or for the answer to a navigation where the app has them,
+// that names interceptedFromParam, each in any spelling the render service
+// would read as that name. The parameter alone, on a document,
 // means nothing to the render service and is a parameter like any other here:
 // a link that carried it is no way past the page cache.
-func interceptedQuery(raw string) bool {
+func interceptedQuery(raw string, navigates bool) bool {
 	// the common request names it nowhere, escaped or not
 	if raw == "" || (!strings.Contains(raw, interceptedFromParam) && !strings.Contains(raw, "%")) {
 		return false
@@ -1134,7 +1151,7 @@ func interceptedQuery(raw string) bool {
 			}
 		}
 	}
-	return from && door == "props"
+	return from && (door == "props" || (door == navigationDoor && navigates))
 }
 
 // cacheKeyWith is cacheKey with the query given, which is keyQuery's
@@ -1545,7 +1562,7 @@ func (i *isr) handle(w http.ResponseWriter, r *http.Request, policy *isrPolicy) 
 	// a navigation shown over the page it comes from: what is answered depends
 	// on where the visitor was, so it is neither read from the page's copy nor
 	// kept as it - and it is the render service's to answer, whole
-	if interceptedQuery(r.URL.RawQuery) {
+	if interceptedQuery(r.URL.RawQuery, asksNavigation(r)) {
 		return isrBypass
 	}
 	// the host, then the cleaned path: the spelling the policy was looked up
@@ -1567,11 +1584,16 @@ func (i *isr) handle(w http.ResponseWriter, r *http.Request, policy *isrPolicy) 
 	// painted from its first byte, so each is a copy of its own. The two
 	// compose: at most maxLooks copies per language of the page
 	theme := pageTheme(r, policy)
-	keyed, query := r, keyQuery(r.URL.RawQuery, policy)
+	keyed, query := r, pageQuery(r, policy)
 	if policy.notFound {
 		// one copy for every address no page answers: the address asked is
 		// not in its key, and not in what it is rendered from
 		keyed, query = atPath(r, notFoundSharedPath), ""
+	}
+	// an answer to a navigation under a name no document can have, whatever
+	// else the query says: one with a "#" is refused before (front.go)
+	if asksNavigation(r) {
+		query += "#" + navigationDoor
 	}
 	key := themeKey(languageKey(cacheKeyWith(keyed, policy.anyHost, query), language), theme)
 	// a mirror keys its own copy of the page: it is told which names of the
@@ -1688,11 +1710,13 @@ func (i *isr) regenerate(key string, r *http.Request, policy *isrPolicy, backgro
 	// that is not in the key must not be able to change what everybody gets
 	if policy.queryDeclared {
 		u := *anon.URL
-		u.RawQuery = keyQuery(r.URL.RawQuery, policy)
+		u.RawQuery = pageQuery(r, policy)
 		anon.URL = &u
 	}
 	if policy.notFound {
 		anon = atPath(anon, notFoundSharedPath)
+	} else if asksNavigation(r) {
+		anon = asNavigation(anon)
 	}
 	// the render is part of the trace of the request that asked for it: a
 	// trace of its own to carry, since the render may outlive that request
@@ -1789,13 +1813,13 @@ func (i *isr) regenerate(key string, r *http.Request, policy *isrPolicy, backgro
 			if policy.notFound && status == http.StatusNotFound {
 				storedAs = http.StatusOK
 			}
-			if reason = unstorable(storedAs, header, html); reason == "" {
+			if reason = cmp.Or(notTheAnswer(anon, header), unstorable(storedAs, header, html)); reason == "" {
 				entry = newCachedPage(status, header, html, policy, i.now())
 				parts = keptIn(header, of)
 				parts.join(entry)
 				// the version of the messages is a client's word, not one of the
 				// queries the page declared: among the few a page keeps
-				if strings.Contains(anon.URL.RawQuery, heldMessagesParam+"=") {
+				if strings.Contains(anon.URL.RawQuery, heldMessagesParam+"=") || asksNavigation(anon) {
 					entry.declaredQuery = false
 				}
 			}

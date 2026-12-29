@@ -305,22 +305,31 @@ export default ({ said }: { said: string }) => <h1>{said}</h1>;
     "pages/held.tsx": `import { Suspense } from "react";
 ${RAN(1)}${CAN}
 export const hydrate = false;
-// the shell waits for the slower of the two: the one under Suspense has failed by then
-async function Shell() {
-  await new Promise((done) => setTimeout(done, 400));
+// the shell waits for the slower of the two: the one under Suspense has its answer by then, or has failed. (For the answer
+// itself and not for a time: whoever decides may take longer than any)
+async function Shell({ asked }: { asked: Promise<unknown> }) {
+  await asked;
+  await new Promise((done) => setTimeout(done, 40));
   return <h1>held</h1>;
 }
-async function Part() {
-  return (await can("secret.read")) ? <p>{ran("held")}</p> : <p>not for you</p>;
+async function Part({ told }: { told: () => void }) {
+  try {
+    return (await can("secret.read")) ? <p>{ran("held")}</p> : <p>not for you</p>;
+  } finally {
+    told();
+  }
 }
-export default () => (
-  <main>
-    <Suspense fallback={<p>waiting</p>}>
-      <Part />
-    </Suspense>
-    <Shell />
-  </main>
-);
+export default function Page() {
+  const { promise, resolve } = Promise.withResolvers<void>();
+  return (
+    <main>
+      <Suspense fallback={<p>waiting</p>}>
+        <Part told={resolve} />
+      </Suspense>
+      <Shell asked={promise} />
+    </main>
+  );
+}
 `,
     "pages/slotted/_layout.tsx": `import type { LayoutProps } from "borgo-framework";
 export default ({ children, side }: LayoutProps<() => {}, "side">) => <div>{children}{side}</div>;
@@ -342,8 +351,9 @@ export default ({ actionData }: { actionData?: { may: boolean } }) => <h1>{JSON.
     "pages/stream.tsx": `import { Suspense } from "react";
 ${RAN(1)}${CAN}
 export const hydrate = false;
+// (the shell has left by then: as many turns of the process, and not one that comes at once where it stood still)
 async function Late() {
-  await new Promise((done) => setTimeout(done, 40));
+  for (let turn = 0; turn < 10; turn++) await new Promise((done) => setTimeout(done, 5));
   return (await can("secret.read")) ? <p>{ran("stream")}</p> : <p>not for you</p>;
 }
 export default function Page() {

@@ -9,7 +9,12 @@
 // meets a compiled segment where the page wrote an element writes other bytes: `Types` prints the type of each child.
 import { renderToString } from "react-dom/server";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { FULL, GEN, renderToHtml, report, RUNTIME, transform } from "../engine";
+import { register } from "../navigation-runtime";
+// "navigation" as the second argument: what the transform compiled is drawn from its other output, the templates of
+// a navigation by data and the values of their holes, and must be the same three times over
+const NAV = process.argv[3] === "navigation";
 const N = FULL ? 6000 : 900, PER = 150;
 let seed = +(process.argv[2] ?? 12345);
 const rnd = () => ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296);
@@ -95,7 +100,7 @@ function children(depth: number): string {
 const values = () => [pick(["s", "x<y>&\"z'", "", " sp ", "é"]), Math.floor(rnd() * 100), pick([null, undefined, true, false]), "key" + Math.floor(rnd() * 3), pick(["", "t", 0]), rnd() < 0.5, pick(["a", null]), pick([3.5, "n"]), pick(["/u?a=1&b=2", "", "javascript:x"]), pick([undefined, "u"]), pick([1n as any, "big"]).toString(), pick(["lazy", "z"]), pick([{ color: "blue", width: 3 }, null, { "--v": "1", opacity: 0.5 }])];
 const dir = GEN + "transform-fuzz/";
 rmSync(dir, { recursive: true, force: true }); mkdirSync(dir, { recursive: true });
-const runtime = RUNTIME;
+const runtime = NAV ? fileURLToPath(new URL("../navigation-runtime.ts", import.meta.url)).replace(/\\/g, "/") : RUNTIME;
 let same = 0, diff = 0, fbDiff = 0, bothThrow = 0, changedFns = 0, total = 0, parseFail = 0;
 const stats = { hostElements: 0, staticElements: 0, templatedElements: 0 };
 const shown: string[] = [];
@@ -136,7 +141,8 @@ ${helpers}
 ${comps.join("\n")}
 export const fns = [${fns.map((_f, i) => `() => <P${i} />`).join(", ")}];
 `;
-  const r = transform(src, `m${m}.tsx`, runtime);
+  const r = transform(src, `m${m}.tsx`, runtime, null, null, (NAV ? { nav: true } : null) as never);
+  if (NAV && r.nav) register(r.nav.templates);
   if (r.error) { parseFail++; if (shown.length < 3) shown.push("PARSE " + r.error); total += PER; continue; }
   for (const k of Object.keys(stats) as (keyof typeof stats)[]) stats[k] += (r.stats as any)[k];
   writeFileSync(dir + `m${m}.plain.tsx`, src); writeFileSync(dir + `m${m}.t.tsx`, r.code);

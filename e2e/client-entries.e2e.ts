@@ -27,7 +27,7 @@ const freePort = () =>
 
 const stop = (proc: ChildProcess | undefined) => {
   if (!proc?.pid) return;
-  if (process.platform === "win32") spawnSync("taskkill", ["/pid", String(proc.pid), "/T", "/F"]);
+  if (process.platform === "win32") spawnSync("taskkill", ["/pid", String(proc.pid), "/T", "/F"], { windowsHide: true });
   else proc.kill("SIGINT");
 };
 
@@ -67,6 +67,7 @@ test.describe("a production server", () => {
       cwd: appDir,
       shell: process.platform === "win32",
       encoding: "utf8",
+      windowsHide: true,
       timeout: 360_000,
       env: { ...process.env, NO_COLOR: "1" },
     });
@@ -79,6 +80,7 @@ test.describe("a production server", () => {
       cwd: appDir,
       shell: process.platform === "win32",
       stdio: "ignore",
+      windowsHide: true,
       env: { ...process.env, BORGO_HOST: "127.0.0.1", PORT: String(port), API_PORT: String(apiPort) },
     });
     await ready(base, "the client entries server");
@@ -224,6 +226,7 @@ test.describe("borgo export", () => {
       cwd: appDir,
       shell: process.platform === "win32",
       encoding: "utf8",
+      windowsHide: true,
       timeout: 360_000,
       env: { ...process.env, NO_COLOR: "1" },
     });
@@ -285,6 +288,7 @@ test.describe("borgo dev", () => {
       cwd: appDir,
       shell: process.platform === "win32",
       stdio: "ignore",
+      windowsHide: true,
       env: { ...process.env, BORGO_HOST: "127.0.0.1", PORT: String(port), API_PORT: String(apiPort) },
     });
     await ready(base, "the client entries dev server", 180_000);

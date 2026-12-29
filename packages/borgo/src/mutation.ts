@@ -348,7 +348,7 @@ function run(owner: Owner, sent: Sent): Promise<Result> {
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 let next: Promise<void> | null = null;
 let reading: Promise<boolean> | undefined;
-const readIn = (pages: HeldPages) => (reading = Promise.resolve(reading).then(() => pages.read()));
+const readIn = (pages: HeldPages, idle?: boolean) => (reading = Promise.resolve(reading).then(() => pages.read(idle)));
 // when, among the answers of calls that were out together
 let readLast = -Infinity;
 let quiet: (() => void) | null = null;
@@ -364,6 +364,7 @@ function again(): Promise<void> {
     const pages = heldPages();
     for (let left; pages &&  out && (left = readLast + 1000 - performance.now()) > 0; ) await Promise.race([sleep(left), new Promise<void>((resolve) => (quiet = resolve))]);
     next = null;
+    if (globalThis.__BORGO_OVERS__ === true && pages) pages.again = again;
     if (out) readLast = performance.now();
     if (!pages || (await readIn(pages))) void load();
   })());
@@ -385,7 +386,7 @@ async function load(): Promise<void> {
   do {
     while (busy()) await sleep(out ? 50 : 250);
     // the page may have been left meanwhile, or the deploy taken back
-    if (pages && !(await readIn(pages))) return void (loading = false);
+    if (pages && !(await readIn(pages, true))) return void (loading = false);
   } while (busy());
   loading = false;
   location.reload();

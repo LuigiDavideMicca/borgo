@@ -15,7 +15,7 @@ const root = join(import.meta.dir, "..", "..", "..");
 
 function walk(dir: string, out: string[] = []): string[] {
   for (const name of readdirSync(dir)) {
-    if (name === "node_modules" || name === ".git" || name === "dist") continue;
+    if (name === "node_modules" || name === ".git" || name === ".borgo" || name === "dist") continue;
     const path = join(dir, name);
     if (statSync(path).isDirectory()) walk(path, out);
     else out.push(path);

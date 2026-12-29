@@ -11,20 +11,22 @@ import type { Site } from "./sites";
 // field rendered here later issues one for itself (CsrfField)
 export const csrfToken = () => csrfCookieValue(document.cookie);
 
+// what the document says for every page. (Not any element of that id: an app may show the text of others with theirs)
+const says = <T>(id: string): T | null => {
+  try {
+    return JSON.parse(document.querySelector<HTMLScriptElement>(id)!.text) as T;
+  } catch {
+    return null;
+  }
+};
+
 // The site of sites.ts the document was served for, read once from it: a
 // tab stays on its host, so every page it navigates to is of the same site.
 // Null in an app without sites.ts.
 let site: Site | null | undefined;
 
 export function pageSite(): Site | null {
-  if (site === undefined) {
-    const said = document.getElementById(globalThis.__BORGO_TENANTS__ === true ? "borgo-tenant" : "borgo-site")?.textContent;
-    try {
-      site = said ? (JSON.parse(said) as Site) : null;
-    } catch {
-      site = null;
-    }
-  }
+  if (site === undefined) site = says<Site>(globalThis.__BORGO_TENANTS__ === true ? "script#borgo-tenant" : "script#borgo-site");
   return site;
 }
 
@@ -38,12 +40,7 @@ const heldMessages = new Map<string, Messages>();
 
 export function pageLanguage(): I18nPayload | null {
   if (language === undefined) {
-    const said = document.getElementById("borgo-i18n")?.textContent;
-    try {
-      language = said ? (JSON.parse(said) as I18nPayload) : null;
-    } catch {
-      language = null;
-    }
+    language = says<I18nPayload>("script#borgo-i18n");
     if (language?.version && language.messages) heldMessages.set(language.version, language.messages);
   }
   return language;

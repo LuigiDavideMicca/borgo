@@ -24,6 +24,12 @@ function contextOf(runtime: NonNullable<ReturnType<typeof csrfRuntime>>): Contex
   return context;
 }
 
+/** The context itself, for who must know that it is borgo's (navigation-server.ts); null where nobody asks. */
+export function permissionsContext(): Context<GivenPermissions | null> | null {
+  const runtime = slot.used ? csrfRuntime() : null;
+  return runtime && contextOf(runtime);
+}
+
 /** The element as it is in an app that never imports borgo-framework/permissions. */
 export function withPermissions(element: ReactNode, given: GivenPermissions): ReactNode {
   const runtime = slot.used ? csrfRuntime() : null;

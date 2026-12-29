@@ -214,6 +214,14 @@ func pageKind(r *http.Request) string {
 		return kindProps
 	case "view":
 		return kindView
+	case navigationDoor:
+		// the data of a navigation, as the props are
+		if asksNavigation(r) {
+			if r.Header.Get(prefetchHeader) == "1" {
+				return kindPrefetch
+			}
+			return kindProps
+		}
 	}
 	if speculative(r.Header) {
 		return kindPrefetch

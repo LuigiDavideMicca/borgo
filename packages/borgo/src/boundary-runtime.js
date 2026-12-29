@@ -37,6 +37,14 @@
 import { Component, Fragment, StrictMode, Suspense, createElement as h, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import { createRoot, hydrateRoot } from "react-dom/client";
+// <navigation>
+// WHAT A NAVIGATION BY DATA NEEDS OF THIS RUNTIME (docs/design/navigation-format.md), in an entry built with
+// BORGO_NAVIGATION and in no other: what stands between these two marks, here and below, is cut out of the rest
+// (boundaries.ts, NAVIGATION). An answer is read and drawn by a file of its own (navigation-client.js), which is handed
+// `kit` and makes the comments, the slots and the heaps a document has, by hand and not by scan; they are drawn by what draws a document's
+import { useInsertionEffect } from "react";
+import { flushSync } from "react-dom";
+// </navigation>
 
 const EMPTY = { __html: "" };
 const heard = {};
@@ -215,6 +223,21 @@ function order(t, out = [], x) {
 function useHeap(t, again = "") {
   const hydrating = useHydrating();
   const [boxes] = useState(() => ({}));
+  // <navigation>
+  // (r: draws it again. w: what a line of an answer changes in the document, done once, in the commit that draws the
+  // client components of that line: after the ones that go have cleaned up, before a layout effect of one that comes)
+  // (b: the boxes of what went are let go by that answer: a heap outlives what is in it)
+  const [, turn] = useState();
+  useInsertionEffect(() => {
+    if (t) {
+      const { w } = t;
+      t.r = turn;
+      t.b = boxes;
+      t.w = 0;
+      w && w();
+    }
+  });
+  // </navigation>
   // (once each, when it is first committed)
   useLayoutEffect(() => {
     for (const k in boxes) if (boxes[k].placed) boxes[k].placed(), (boxes[k].placed = 0);
@@ -224,6 +247,9 @@ function useHeap(t, again = "") {
     const s = x.s;
     if (!s) return Array.from({ length: x.n }, (_, i) => draw(x[i]));
     const key = again + s.$k;
+    // <navigation>
+    if (s.$w) return h(Suspense, { key, fallback: null }, h(Heap, { t: s.$t }));
+    // </navigation>
     if (!s.$t) return createPortal((s.$l ||= element(s)), (boxes[key] ||= box(s, s.$e, hydrating)), key);
     return s.data[1] === "m" ? h(StrictMode, { key }, draw(s.$t.p)) : h(InPage, { key, s });
   };
@@ -335,6 +361,10 @@ function place(k) {
   if (f.z) throw Error("borgo: server children of this component failed on the server, whose log has the error");
   running ||= (queueMicrotask(() => (run++, (running = 0))), 1);
   for (const p of [f, ...(f.x || [])]) if (!p.c && p.u !== run) return (p.u = run), p;
+  // <navigation>
+  // (server children of an answer are made for each place anew)
+  if (f.m) return f.m(run);
+  // </navigation>
   const twin = new Map();
   const all = (n) => call(document, "createTreeWalker", n, 128);
   const n = [...(f.t ? f.t.childNodes : f.n.slice(1, -1))].map((n) => {
@@ -464,6 +494,9 @@ function Slot({ k }) {
     unlead(m.l);
     m.h = m.c = 1;
     const is = m.e && space.call(m.e);
+    // <navigation>
+    if (m.o?.(is)) draw(2);
+    else // </navigation>
     if (m.t === 0 && is !== (m.w || home())) (astray(m, is), m.w) ? leave(order(m.q), 3) : (order(m.q).forEach((s) => void (s.$n = is)), (m.w = is), draw(2));
     else if (!drawn) draw(1);
     // when it is taken away, what stands between its two comments now is what is shown the next time
@@ -481,6 +514,11 @@ function Slot({ k }) {
   // name while no entry has set it, and a call that throws here would take the page's tree with it)
   const all = held || [];
   all[0] = adopted || h("template", { key: "t", ref: (t) => { if (t) { now(m); m.f = 0; for (const n of m.n) owns.set(n, owns.get(t)); t.before(...m.n); if (m.i) try { m.i = self.__bi?.(); } catch {} out((m.e = t), m); } else { const t = m.e, first = m.n[0]; if (outs.delete(t) && first && up.call(first)) call(up.call(first), "insertBefore", t, first); for (const n of m.n) drop(n); } } });
+  // <navigation>
+  // (one element for as long as it is this place: a component that is given its children again, as by each answer, would
+  // have them taken out and put back, and what stands in them would lose its focus, its scroll, a frame what it shows)
+  if (!adopted) all[0] = m.j ||= all[0];
+  // </navigation>
   return all;
 }
 
@@ -955,12 +993,18 @@ function InPage({ s }) {
   try {
     fallback = named$(self.__b[s.$k][1][0]);
   } catch {}
+  // <navigation>
+  if (s.$f) fallback = s.$f;
+  // </navigation>
   return h(Stopped || Fragment, Stopped && { s, fallback: fallback || void 0, report: told }, h(Heap, { t: s.$t }));
 }
 // What is shown in the page's stead, between the page's two comments. What stood there - the server's markup, and
 // what the page's client components drew - goes when the first node of it is put there: in the commit that takes
 // the page's components away and before any effect of that commit, as React replaces a hydrated page
 function Fallen({ s, children }) {
+  // <navigation>
+  s.$d = 1;
+  // </navigation>
   const [b] = useState(() => {
     const b = box(s, s.$e);
     const put = b.insertBefore;
@@ -1017,6 +1061,31 @@ function Page() {
   useLayoutEffect(() => (unlead(led), () => void clear.call(root, "")), []);
   return h(Heap, { t: tops });
 }
+// <navigation>
+let begin;
+export const kit = () => ({ h, Slot, slots, owns, now, drop, flushSync, root, tops, call, fragment, home: body.call(document), begin });
+// The router of pages by data (navigation-router.ts), asked for when the page is at rest or a link is come to. Until it
+// is here a link loads a document, and so does a step through history to an entry that an earlier life of this document
+// pushed: at once after a reload or a step back, which are when there are such entries
+export const travel = (nav) => {
+  const files = self.__BORGO_NAV__;
+  // (a tab that began with a hydrated page: mount.ts has the links there)
+  if (!files || self.__bt?.on) return;
+  const here = () => location.href.split("#")[0];
+  const was = here();
+  const pop = () => here() !== was && !location.reload();
+  addEventListener("popstate", pop);
+  let asked;
+  const ask = () => {
+    asked ||= import(new URL(files[1], import.meta.url)).then((router) => {
+      removeEventListener("popstate", pop);
+      pop() || router.start(nav);
+    }, () => 1);
+  };
+  for (const type of ["pointerover", "focusin", "touchstart"]) addEventListener(type, ask);
+  performance.getEntriesByType("navigation")[0]?.type !== "navigate" ? ask() : (self.requestIdleCallback || setTimeout)(ask);
+};
+// </navigation>
 
 const nothing = () => {};
 // WHAT REACT HAS NOT PUT IN ITS PLACE YET IS PUT THERE FIRST. A part of the page that came late is in the document
@@ -1095,6 +1164,13 @@ function start(components, wrapped = (element) => element, stopped, report) {
   // (a slot in a template, or in one, is not in the document: it is never hydrated)
   // (nor is one inside a boundary that is left as it stands: see left)
   if (!anew) for (const k in slots) for (const p of [slots[k], ...(slots[k].x || [])]) if (!p.q.E && p.n && p.n[0].isConnected && !p.g) adopt(p);
+  // <navigation>
+  // A tab that comes to its first page by data from one hydrated whole: there is no client component to hydrate, and the
+  // root is made in the element it is given
+  const at = arguments[4];
+  begin = (at) => flushSync(() => start(components, wrapped, stopped, report, at));
+  if (at) anew = 1, call(at, "appendChild", (firsts[0] = comment()));
+  // </navigation>
   if (!firsts[0]) return;
   // The element the page is the content of: the outermost one with that id AROUND the first client component the
   // runtime found by its own marker - never whatever element of the document answers to the id, which data may be

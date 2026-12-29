@@ -87,7 +87,11 @@ test("the runtime applies jsonLd with the same function, under the head's own ma
   const runtime = readFileSync(join(import.meta.dir, "../src/mount.ts"), "utf8");
   const apply = runtime.slice(runtime.indexOf("function applyHead"), runtime.indexOf("// props prefetched on hover"));
   expect(apply).toContain("jsonLdTexts(head)");
-  expect(apply).toContain('el.type = "application/ld+json"');
-  expect(apply).toContain("el.textContent = text");
-  expect(apply).toContain('querySelectorAll("[data-borgo-head]")');
+  // (what it writes them with is tab.ts, one for both kinds of page)
+  const tab = readFileSync(join(import.meta.dir, "../src/tab.ts"), "utf8");
+  const writes = tab.slice(tab.indexOf("export function writeHead"), tab.indexOf("export const langOf"));
+  expect(apply).toContain("writeHead(");
+  expect(writes).toContain('el.type = "application/ld+json"');
+  expect(writes).toContain("el.textContent = text");
+  expect(writes).toContain('querySelectorAll("[data-borgo-head]")');
 });

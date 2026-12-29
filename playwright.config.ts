@@ -14,7 +14,7 @@ const appURL = `http://localhost:${process.env.BORGO_E2E_PORT}`;
 // the "app" project runs against a production build of examples/tasks; the
 // "dev" project (fast refresh) starts its own dev server from the spec and
 // runs after, so the two builds never race over public/assets
-export default defineConfig({
+const config = defineConfig({
   testDir: "e2e",
   // .e2e.ts, not .spec.ts: `bun test` with no arguments collects *.spec.ts
   // anywhere under the repo, so these files used to load under bun's runner and
@@ -39,7 +39,7 @@ export default defineConfig({
     {
       name: "app",
       dependencies: ["served-app"],
-      testIgnore: /fastrefresh|adapter-islands|ssr-string|boundaries-|export|clear-all|isr|borgo-check|i18n-never|i18n-detect|sites|tenants|site-template|client-polish|(?:pwa|theme|overlay|routes|i18n-as-needed|packages|authz-doors|permissions|server-pages|realtime-resume|mutation|two-builds|borgo-reload|dev-frames|dev-inspector|dev-tailwind|dev-monorepo|dev-moves|dev-life)\.e2e\.ts$/,
+      testIgnore: /fastrefresh|adapter-islands|ssr-string|boundaries-|navigation-(?:client|served|router|over|forms|adapters)|export|clear-all|isr|borgo-check|i18n-never|i18n-detect|sites|tenants|site-template|client-polish|(?:pwa|theme|overlay|routes|i18n-as-needed|packages|authz-doors|permissions|server-pages|realtime-resume|mutation|two-builds|borgo-reload|borgo-reload-navigation|dev-frames|dev-inspector|dev-tailwind|dev-monorepo|dev-moves|dev-life)\.e2e\.ts$/,
       use: { baseURL: appURL },
     },
     // an app of its own, built from e2e/fixtures/i18n-never and served on
@@ -68,6 +68,22 @@ export default defineConfig({
     {
       name: "boundaries",
       testMatch: /boundaries-[a-z]+\.e2e\.ts$/,
+    },
+    // the browser half of navigation by data: every case of the renderer's corpus and of the format as an answer drawn
+    // in the page, beside its document. A server of its own, on a port the system picks
+    {
+      name: "navigation-client",
+      testMatch: /navigation-client\.e2e\.ts$/,
+    },
+    // the same from end to end: an app built and served, whose every page is asked for as a document and as an answer
+    {
+      name: "navigation-served",
+      testMatch: /navigation-served\.e2e\.ts$/,
+    },
+    // ...and from page to page, by its links: an app of both kinds of page, built and served
+    {
+      name: "navigation-router",
+      testMatch: /navigation-(?:router|over|forms)\.e2e\.ts$/,
     },
     // e2e/fixtures/server-pages, built and served with BORGO_ENGINE=2: pages
     // that are never hydrated rendered as server components, their islands
@@ -119,15 +135,16 @@ export default defineConfig({
       testMatch: /two-builds\.e2e\.ts$/,
     },
     // e2e/fixtures/adapter-islands, an app of its own: islands of svelte, vue and
-    // solid under both renderers, exported and in borgo dev
+    // solid under both renderers, exported and in borgo dev; and between pages that
+    // are navigated by data
     {
       name: "adapter-islands",
-      testMatch: /adapter-islands\.e2e\.ts$/,
+      testMatch: /(?:adapter-islands|navigation-adapters)\.e2e\.ts$/,
     },
     // the same fixture with pages of its own: a tab over a borgo reload
     {
       name: "borgo-reload",
-      testMatch: /borgo-reload\.e2e\.ts$/,
+      testMatch: /borgo-reload(?:-navigation)?\.e2e\.ts$/,
     },
     // e2e/fixtures/mutation, an app of its own: useMutation against a server that
     // answers when the spec says so
@@ -225,7 +242,7 @@ export default defineConfig({
   ],
   // BORGO_E2E_NO_APP=1: for a run of the projects that start a server of their
   // own and never ask the example's (the renderer project in the react-release
-  // job of ci.yml), the example is neither built nor started
+  // job of ci.yml), the example is neither built nor started. A run that names only such projects needs no telling (below)
   webServer: process.env.BORGO_E2E_NO_APP === "1" ? undefined : {
     command: "bun run build && bun run start",
     cwd: "examples/tasks",
@@ -267,3 +284,14 @@ export default defineConfig({
     },
   },
 });
+
+// The projects a run names with --project, and whether one of them asks the example, itself or by one it waits for. A
+// name this file does not know - a pattern - may be anything
+const named = process.argv.flatMap((arg, i, all) => (arg === "--project" ? [all[i + 1] ?? ""] : arg.startsWith("--project=") ? [arg.slice(10)] : []));
+const asksExample = (name: string): boolean => {
+  const project = config.projects!.find((one) => one.name === name);
+  return !project || project.use?.baseURL === appURL || !!project.dependencies?.some(asksExample);
+};
+if (named.length && !named.some(asksExample)) config.webServer = undefined;
+
+export default config;

@@ -194,8 +194,12 @@ describe("safeHeadAttrs: the filter both halves render through", () => {
     expect(applyHead).toContain("safeHeadAttrs(meta)");
     expect(applyHead).not.toContain("Object.entries(meta)");
     // and every meta it appends is marked, so the next navigation removes it
-    expect(applyHead).toContain('setAttribute("data-borgo-head", "")');
-    expect(applyHead).toContain('querySelectorAll("[data-borgo-head]")');
+    // (what it writes them with is tab.ts, one for both kinds of page)
+    const tab = readFileSync(join(import.meta.dir, "../src/tab.ts"), "utf8");
+    const writes = tab.slice(tab.indexOf("export function writeHead"), tab.indexOf("export const langOf"));
+    expect(applyHead).toContain("writeHead(");
+    expect(writes).toContain('setAttribute("data-borgo-head", "")');
+    expect(writes).toContain('querySelectorAll("[data-borgo-head]")');
   });
 });
 

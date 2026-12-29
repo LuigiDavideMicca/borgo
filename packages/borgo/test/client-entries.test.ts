@@ -9,6 +9,8 @@ import {
   ClientBundleFailed,
   entryIndexFromMeta,
   entryNameRefusal,
+  entryStays,
+  entriesStay,
   evaluatesCode,
   listClientEntries,
   readClientEntryIndex,
@@ -205,6 +207,31 @@ describe("clientEntryTags", () => {
   test("nothing asked is nothing written, and the base is where the build's files are served", () => {
     expect(clientEntryTags([], index, "")).toBe("");
     expect(clientEntryTags(["b"], index, "", "https://cdn.example.com/assets/")).toContain('src="https://cdn.example.com/assets/b-4.js"');
+  });
+
+  test("an entry that stays says so in the record, and its sheets in the document; a page's entries stay when each of them does", () => {
+    const read = readClientEntryIndex({ on: { js: "on-1.js", preload: [], css: ["on-2.css"], stays: true }, off: { js: "off-1.js", preload: [], css: ["off-2.css"], stays: "yes" } });
+    expect([read.on!.stays, "stays" in read.off!]).toEqual([true, false]);
+    expect(clientEntryTags(["off", "on"], read, "")).toStartWith('<link rel="stylesheet" href="/assets/off-2.css"><link rel="stylesheet" href="/assets/on-2.css" data-borgo-entry>');
+    expect([[], ["on"], ["on", "off"], ["none"], ["toString"]].map((names) => entriesStay(names, read))).toEqual([true, true, false, false, false]);
+  });
+
+  test("an entry says that it stays by exporting onPage, in any way of writing it, and a type is no export", () => {
+    const dir = scratch("borgo-stays-");
+    try {
+      const said = (code: string, name = "a.ts") => (writeFileSync(join(dir, name), code), entryStays(join(dir, name)));
+      expect([
+        said("export function onPage() {}"),
+        said("export const onPage = () => {};", "a.mjs"),
+        said("const go = () => <b />;\nexport { go as onPage };", "a.tsx"),
+        said("function onPage() {}\nonPage();"),
+        said("// export function onPage() {}\nexport default 1;"),
+        said("export type onPage = string;"),
+        said("export function onPage( {"),
+      ]).toEqual([true, true, true, false, false, false, false]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   test("the record is read back with nothing that names a path", () => {
@@ -586,6 +613,34 @@ describe.skipIf(!hasReact)("a real build of client/", () => {
           const devScripts = devFiles.filter((f) => f.endsWith(".js"));
           expect(devScripts.length).toBeGreaterThan(0);
           expect(devScripts.filter((f) => prodFiles.has(f))).toEqual([]);
+        });
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+    120_000,
+  );
+
+  test(
+    "an entry with onPage is built through borgo's own file, which says nothing of itself in a refusal",
+    async () => {
+      const dir = app({
+        "pages/index.tsx": "export default () => <h1>hi</h1>;\n",
+        "client/stay.ts": 'export const onPage = () => { document.title = "told"; };\n',
+        "client/once.ts": "document.title = String(1);\n",
+      });
+      try {
+        await inDir(dir, async () => {
+          await buildAssets(false);
+          const { stay, once } = readBuildClientEntries();
+          expect([stay!.stays, once!.stays]).toEqual([true, undefined]);
+          expect(stay!.js).toMatch(/^stay-[a-z0-9]+\.js$/);
+          const code = readFileSync(join("public/assets", stay!.js), "utf8");
+          expect([code.includes("told"), code.includes("__be"), /export\s*\{[^}]*\bonPage\b/.test(code)]).toEqual([true, true, true]);
+          writeFileSync("client/stay.ts", 'import "../pages/index";\nexport const onPage = () => {};\n');
+          const error = await buildAssets(false).then(() => "", String);
+          expect(error).toContain("client/stay.ts imports ../pages/index");
+          expect(error).not.toContain(".borgo/entries");
         });
       } finally {
         rmSync(dir, { recursive: true, force: true });

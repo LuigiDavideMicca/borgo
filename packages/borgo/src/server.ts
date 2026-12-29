@@ -31,7 +31,7 @@ import {
   readModulePreloads,
   reportBuildFailure,
 } from "./build";
-import { checkRouteScripts, clientEntryTags, routeScripts } from "./client-entries";
+import { checkRouteScripts, clientEntryTags, entriesStay, routeScripts } from "./client-entries";
 import { checkViewTransitions } from "./view-transition";
 import { vitalsScript } from "./vitals";
 import { banner, c, fmtMs, g, statusColor } from "./colors";
@@ -99,6 +99,8 @@ import {
   BOOT_HEADER,
   ROUTES_PATH,
   pageAddress,
+  pageParts,
+  withCookies,
   sessionFrom,
   localsFrom,
   countryFrom,
@@ -184,8 +186,8 @@ function leftPath(from: string): string {
 }
 
 // `held`: a server page with client components - where it stands between its layouts is written for the browser
-// (boundaries.ts, PageHolder)
-function composeElement(route: Route, props: Record<string, unknown>, held = false) {
+// (boundaries.ts, PageHolder). `placed`: a slot another page may be shown in, over this one (navigation-server.ts)
+function composeElement(route: Route, props: Record<string, unknown>, held = false, placed?: (route: Route, layout: number, shown: Record<string, unknown>) => void) {
   if (typeof route.module.default !== "function") {
     throw new Error(`pages/${route.file} must default-export a react component`);
   }
@@ -202,6 +204,7 @@ function composeElement(route: Route, props: Record<string, unknown>, held = fal
     }
     // (2.0) the layout's slots, each an element under its name, beside its own data
     const shown = slotProps({ createElement: React.createElement, Boundary: RouteBoundary, Suspense: React.Suspense }, route, i, slots, 0);
+    placed?.(route, i, shown);
     element = React.createElement(layout.default, route.slots?.[i] ? { ...(layouts[i] ?? {}), ...shown } : (layouts[i] ?? null), element);
   }
   return element;
@@ -548,7 +551,7 @@ export async function serve({
   // content.ts's entries, read from what the build wrote when a loader first asks
   installContent(process.cwd(), !dev);
   const manifest = pathToFileURL(join(process.cwd(), ".borgo/routes.gen.tsx")).href;
-  const { routes, notFound, serverError, pageMiddleware, i18n, redirects, hosts, trailingSlash, sitemap: appSitemap, robots, feeds: appFeeds, llms: appLlms, theme: themeSettings, pwaHead, imagesRuntime, sites, packages: packagesList, packagesChecked, packageFiles, layoutFiles } = (await import(manifest)) as {
+  const { routes, notFound, serverError, pageMiddleware, i18n, redirects, hosts, trailingSlash, sitemap: appSitemap, robots, feeds: appFeeds, llms: appLlms, theme: themeSettings, pwaHead, imagesRuntime, sites, packages: packagesList, packagesChecked, packageFiles, layoutFiles, slotFiles } = (await import(manifest)) as {
     routes: Route[];
     notFound: Route | null;
     serverError: Route | null;
@@ -584,6 +587,7 @@ export async function serve({
     packageFiles?: Record<string, { package: string; file: string }>;
     // each page's layout files, outermost first
     layoutFiles?: Record<string, string[]>;
+    slotFiles?: Record<string, Array<Record<string, string>>>;
   };
   // packages.ts, read once: the tags its packages add to the head, their
   // additions to the policy, their settings - a missing one refuses the boot
@@ -751,7 +755,7 @@ export async function serve({
   // pages have their boundaries whatever renders them - borgo's renderer, or react-dom/server under borgo dev,
   // with BORGO_SSR=react, and for a page that renderer hands back (boundaries-react.ts). A build made without the
   // variable left no index, and nothing below is reached
-  const boundaryPages = new Map<string, { entry: string; preload: string[]; table: () => Promise<WeakMap<object, BoundaryRef>> }>();
+  const boundaryPages = new Map<string, { entry: string; file: string; preload: string[]; values: () => Promise<unknown[]>; table: () => Promise<WeakMap<object, BoundaryRef>> }>();
   {
     const index = readBoundaryIndex(".borgo");
     if (Object.keys(index).length) {
@@ -761,6 +765,8 @@ export async function serve({
         if (!load) continue;
         boundaryPages.set(file, {
           entry: `${switches.assetOrigin}/assets/${one.entry}`,
+          file: one.entry,
+          values: load,
           preload: one.preload.map((name) => `${switches.assetOrigin}/assets/${name}`),
           table: onceLoaded(() => load().then(referenceTable)),
         });
@@ -792,10 +798,12 @@ export async function serve({
   const adapters = existsSync(join(".borgo", "adapter-islands.json")) ? await (await import("./adapter-server")).loadAdapters(join(process.cwd(), ".borgo")) : null;
   const islandElement = islandLayers ? scopedIslandElement(React, () => (renderPageStream as unknown as { scoping: () => boolean }).scoping()) : React.createElement;
   let adapterIslands: RenderPageOptions["adapterIslands"];
+  let answerIslands: (() => import("./adapter-server").AnswerIslands) | undefined;
   if (adapters) {
-    const { adapterServerElement, DocumentIslands } = await import("./adapter-server");
+    const { adapterServerElement, AnswerIslands, DocumentIslands } = await import("./adapter-server");
     const base = `${switches.assetOrigin}/assets/`;
     adapterIslands = (key) => new DocumentIslands(adapters.index, base, key);
+    answerIslands = () => new AnswerIslands(adapters.index);
     registerIslands(
       { ...islands, ...Object.fromEntries(Object.keys(adapters.renders).map((name) => [name, () => null])) },
       adapterServerElement(React, adapters, {
@@ -1045,6 +1053,7 @@ export async function serve({
     themeFor,
     siteFor,
     sharedRender: (req) => Boolean(render) && req.headers.get(SHARED_RENDER_HEADER) === "1",
+    told: (req) => navigation?.told(req) ?? req,
     permissionsFor,
     warn: (line) => console.error(`  ${c.red(g.err)} ${line}`),
   });
@@ -1250,10 +1259,12 @@ export async function serve({
       {
         ...renderOptions,
         sharedRender: shared,
+        // (a page with a script of its own in client/ is loaded whole, and so is every page after it)
+        ...(navigation && entriesStay(routeScripts(route), clientEntries) ? { nav: () => navigation.forTab(req, route), ...(navigation.runtime ? { navEntry: `${switches.assetOrigin}/assets/${navigation.runtime}` } : {}) } : {}),
         // (a number alone is the place of a Suspense or a StrictMode of the server's: a page that drew no client
         // component is sent no script and no entry)
         // (nor is one whose only record is the one that says where the page stands)
-        ...(bounded ? { compose: (r: Route, p: Record<string, unknown>) => composeElement(r, p, r.module.hydrate === false), boundaries: () => (records.some((record) => Array.isArray(record) && !isPageHolder(record)) ? { records, entry: bounded.entry, preload: bounded.preload, said } : null) } : {}),
+        ...(bounded ? { compose: (r: Route, p: Record<string, unknown>) => composeElement(r, p, r.module.hydrate === false, r.module.hydrate === false ? navigation?.placed : undefined), boundaries: () => (records.some((record) => Array.isArray(record) && !isPageHolder(record)) ? { records, entry: bounded.entry, preload: bounded.preload, said } : null) } : {}),
         ...(failed || scope
           ? {
               onError: (error: unknown) => {
@@ -1332,6 +1343,33 @@ export async function serve({
       extraCookies,
     );
   };
+
+  // BORGO_NAVIGATION=1, and a build made with it: the third door of a server page, beside its document and its props
+  const navigation = rendererSwitches().navigation && "loaded" in renderPageStream
+    ? (await import("./navigation-server")).openNavigation(".borgo", "public/assets", {
+        React,
+        engine: (renderPageStream as unknown as { loaded: () => Promise<unknown> }).loaded,
+        runLoader,
+        permitted: (req, element) => withPermissions(element, permissionsFor(req)),
+        ...(keeping ? { keeping } : {}),
+        ...(answerIslands ? { adapterIslands: answerIslands } : {}),
+        parts: (req, route, props, params, status, held) => pageParts(req, route, params, status, props, renderOptions, held),
+        layoutsOf: (route) => layoutFiles?.[route.file] ?? [],
+        slotsOf: (route) => slotFiles?.[route.file] ?? [],
+        components: boundaryPages,
+        Boundary: RouteBoundary,
+        Place: (await import("./navigation-place")).Place,
+        entries: clientEntries,
+        redact: (route) => (text) => redactLocalPathText(text, pathNeedles, () => noteLeak(`pages/${route.file}`, "rendered into its answer to a navigation")),
+        onError: (req, error) => {
+          asker()?.broke(error);
+          if (!isUndecided(error)) (renderOptions.onError ?? console.error)(error);
+        },
+        ...(tenanted ? { stampFor: (req: Request) => tenantOf(req).stamp } : {}),
+        slotFailure: slotFailureOf,
+      })
+    : null;
+  if (rendererSwitches().navigation && !navigation) console.error("borgo: BORGO_NAVIGATION=1 needs a build made with it; going from one server page to another loads a document, as without it");
 
   // production only, like the asset index: dev rebuilds under stable names
   // and a cached page would fight the reload the dev channel just asked for.
@@ -1436,6 +1474,10 @@ export async function serve({
   const middlewareHeaders = new WeakMap<Request, Record<string, string>>();
 
   async function handle(req: Request, url: URL): Promise<Response> {
+    // the door of a navigation by data, where the request is for it (navigation-server.ts)
+    const nav = navigation?.asked(url) ? navigation : null;
+    const unasked = nav?.refused(req);
+    if (unasked) return unasked;
     // decoded form, so files with spaces or unicode resolve and traversal is
     // checked on what will be opened; on windows also ntfs alternate streams
     // (file.css::$DATA) and reserved characters, which alias a file under names
@@ -1491,12 +1533,14 @@ export async function serve({
 
     let pathname = url.pathname;
     if (pageMw) {
-      const decision = await decidePage(pageMw, req, url, {
+      const told = nav?.told(req) ?? req;
+      const decision = await decidePage(pageMw, told, told === req ? url : new URL(told.url), {
         session: sessionFrom(req, render),
         locals: localsFrom(req, render),
         country: countryFrom(req, render),
         site: siteFor(req),
       });
+      if (decision.kind === "respond" && nav) return nav.respond(req, ofTheApp(decision.response));
       if (decision.kind === "respond") return answerForDoor(req, url, ofTheApp(decision.response), sendJson);
       pathname = decision.pathname;
       if (Object.keys(decision.headers).length > 0) middlewareHeaders.set(req, decision.headers);
@@ -1557,9 +1601,11 @@ export async function serve({
         const search = new URLSearchParams(url.search);
         search.delete("__borgo");
         search.delete("__borgo_i18n");
+        if (nav) search.delete("__borgo_build"), search.delete("__borgo_from");
         const location = target + (search.size ? `?${search}` : "");
         const varies = { "Cache-Control": "private, no-store", Vary: "Cookie, Accept-Language" };
         if (wantsProps) return sendJson(req, { redirect: location }, { headers: varies });
+        if (nav) return nav.go(req, location);
         return new Response(null, { status: 307, headers: { Location: location, ...varies } });
       }
     }
@@ -1575,14 +1621,15 @@ export async function serve({
         }
       }
       if (wantsProps) return sendJson(req, { notFound: true }, { status: 404 });
+      if (nav) return navigationNotFound(nav, req, url, []);
       if (notFound && req.headers.get(STRICT_RENDER_HEADER) === "1") return keptRender(req, notFound, {}, 404, false);
       if (notFound) return renderPage(req, notFound, {}, 404);
       return new Response("not found", { status: 404 });
     }
 
-    if (wantsProps) {
-      inspector?.rendering(inspected(matched.route));
-      // (2.0) a navigation from a page that has an interceptor for this one:
+    // (2.0) What a navigation is shown in, over the page it comes from. For both of its doors, by one rule
+    const interceptor = async () => {
+      // a navigation from a page that has an interceptor for this one:
       // asked of this table, from the address the browser says it is leaving
       const from = url.searchParams.get("__borgo_from");
       const leftAt = from ? leftPath(from) : "";
@@ -1603,9 +1650,17 @@ export async function serve({
       ) {
         hit = null;
       }
-      if (hit) {
-        return runPropsRequest(req, interceptedRoute(matched.route, hit, left!.route, left!.params), matched.params, propsOptions, { layout: hit.layout, slot: hit.slot });
-      }
+      return hit && { hit, route: interceptedRoute(matched.route, hit, left!.route, left!.params), origin: left!.route };
+    };
+    if (nav) {
+      asker()?.late();
+      const over = await interceptor();
+      return over ? nav.over(req, url, over.route, matched.params, over.hit, over.origin) : nav.page(req, url, matched.route, matched.params, 200);
+    }
+    if (wantsProps) {
+      inspector?.rendering(inspected(matched.route));
+      const over = await interceptor();
+      if (over) return runPropsRequest(req, over.route, matched.params, propsOptions, { layout: over.hit.layout, slot: over.hit.slot });
       return runPropsRequest(req, matched.route, matched.params, propsOptions);
     }
 
@@ -1622,6 +1677,15 @@ export async function serve({
     if (keeps) return keptRender(req, matched.route, matched.params, 200, shared);
 
     return renderPage(req, matched.route, matched.params, 200);
+  }
+
+  // the app's 404 page as an answer, with what the door that said so had set. One whose own loader says it finds nothing
+  // has nothing left to say it with, as in answerNotFound
+  async function navigationNotFound(nav: NonNullable<typeof navigation>, req: Request, url: URL, cookies: string[]): Promise<Response> {
+    if (!notFound) return withCookies(nav.load(req, "error", 404), cookies);
+    asker()?.late();
+    const page = await nav.page(req, url, notFound, {}, 404, cookies);
+    return page.headers.has(NOT_FOUND_HEADER) ? withCookies(nav.load(req, "error", 404), cookies) : page;
   }
 
   // a document for somebody who keeps it: drained, and marked when it
@@ -1782,6 +1846,8 @@ export async function serve({
           ...(themeSettings ? { theme: themeRules(themeSettings) } : {}),
           ...(hosts ? { hosts } : {}),
           ...(trailingSlash ? { trailingSlash } : {}),
+          // that this process answers a navigation, whose cache keys and refusals are the front's too (navigation.go)
+          ...(navigation ? { navigation: true } : {}),
           // sites.ts's names and origins, for a front that read no site file
           ...(sites ? { sites: compileSites(sites) } : {}),
         });
@@ -1790,6 +1856,7 @@ export async function serve({
       let response: Response;
       // what an action wrote before the page it ends in could not be drawn
       let written: string[] = [];
+      const nav = navigation?.asked(url) ? navigation : null;
       try {
         response = inspector ? await inspector.watch(url, () => handle(req, url)) : await handle(req, url);
         // a component's question that nobody answered, under a Suspense whose
@@ -1807,7 +1874,7 @@ export async function serve({
           // the copy the go front may share is asked for as one: its 404 is
           // rendered like it, for no visitor in particular
           const shared = Boolean(render) && req.headers.get(SHARED_RENDER_HEADER) === "1";
-          response = await answerNotFound(req, url, response, {
+          response = nav ? await navigationNotFound(nav, req, url, response.headers.getSetCookie()) : await answerNotFound(req, url, response, {
             page: notFound ? (cookies) => renderPage(req, notFound, {}, 404, undefined, cookies, shared) : null,
             sendJson,
           });
@@ -1815,7 +1882,7 @@ export async function serve({
         const added = middlewareHeaders.get(req);
         if (added) {
           response = new Response(response.body, response);
-          for (const [name, value] of Object.entries(added)) response.headers.set(name, value);
+          for (const [name, value] of Object.entries(added)) if (!nav || nav.mayAdd(name)) response.headers.set(name, value);
         }
       } catch (error) {
         // the client is already gone: building the 500 document (loader, api
@@ -1829,7 +1896,9 @@ export async function serve({
             console.error(error);
             reportServerError(error, { request: req });
           }
-          if (dev) {
+          if (nav) {
+            response = nav.failed(req, error);
+          } else if (dev) {
             response = new Response(devOverlay(error, req), {
               status: errorStatus(error),
               headers: { "Content-Type": "text/html; charset=utf-8" },
