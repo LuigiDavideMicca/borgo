@@ -217,7 +217,7 @@ test("scroll: the top, a hash, and where each entry was left - again once a part
   expect(await tab.same()).toBe(true);
 });
 
-test("a hash of the page on screen is the browser's, and a link to the page itself reads it again in its own entry", async ({ tab }) => {
+test("a hash of the page on screen is the browser's, and a link to the page itself reads it again in its own entry", async ({ tab, browserName }) => {
   await tab.open("/hyd");
   for (const [to, name] of [["/two", "two"], ["/hyd", "hyd"]] as const) {
     await tab.goes(to, name);
@@ -228,7 +228,9 @@ test("a hash of the page on screen is the browser's, and a link to the page itse
     expect(await tab.scroll()).toBeGreaterThan(500);
     await tab.page.goBack();
     await tab.at(to);
-    await expect.poll(tab.scroll).toBe(0);
+    // (Firefox and WebKit say popstate at the click too, when the page has moved already: where it was before is lost there, on
+    // hydrated pages as it always was and here by the same code)
+    if (browserName === "chromium") await expect.poll(tab.scroll).toBe(0);
     await tab.count(name, 1);
     expect(tab.asked.filter((one) => one.kind !== "view" && !one.ahead)).toEqual([]);
     const entries = await tab.page.evaluate(() => history.length);
@@ -462,6 +464,8 @@ test("a link is fetched ahead when it is hovered, and what was fetched for anoth
   for (const from of ["/two", "/hyd"]) {
     await page.context().clearCookies();
     await tab.open(from);
+    // (a mouse that stands where it stood says nothing in Firefox)
+    await page.mouse.move(1, 1);
     await page.locator('[data-to="/who"]').hover();
     await expect.poll(ahead).toEqual(["nav /who"]);
     await page.locator('[data-to="/who"]').click();
@@ -533,7 +537,7 @@ test("the islands of a hydrated page stay its own when a page with islands was a
   });
   await tab.open("/hyd2");
   const bells = () => tab.page.evaluate(() => (self as any).bells);
-  expect(await bells()).toBe(1);
+  await expect.poll(bells).toBe(1);
   const file = tab.page.waitForResponse(/islands-client/);
   await tab.click("/isle");
   await tab.page.waitForRequest(/islands-client/);
@@ -630,6 +634,19 @@ test("a step through history before the router is there, or where its file never
   await tab.shows("two");
   expect([tab.documents(), tab.data()]).toEqual([["/two"], []]);
   tab.wrong = [];
+});
+test("leaving while parts are on their way is leaving: the page is not loaded again over it", async ({ tab }) => {
+  await tab.page.route("**/note.txt", async (route) => {
+    await new Promise((done) => setTimeout(done, 1200));
+    await route.continue();
+  });
+  for (const from of ["/", "/hyd"]) {
+    await tab.open(from);
+    await tab.goes("/late", "late");
+    await tab.page.evaluate(() => void location.assign("/note.txt"));
+    await tab.page.waitForURL("**/note.txt");
+    expect(tab.documents()).toEqual(["/note.txt"]);
+  }
 });
 test("back from another document: the page is there, alive, from the browser's cache or loaded", async ({ tab }) => {
   for (const from of ["/two", "/hyd"]) {

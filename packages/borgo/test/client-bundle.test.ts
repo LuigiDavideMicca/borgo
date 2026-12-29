@@ -13,6 +13,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { buildDefine, mutationsDefine, slotsDefine } from "../src/build";
+import { navigationDefine } from "../src/navigation-build";
 import { tenantsDefine } from "../src/tenants-server";
 
 // borgo's sources as the entries name them: from the entry's own folder, which is beside src/ (beforeAll). A full
@@ -91,12 +92,12 @@ beforeAll(async () => {
   writeFileSync(join(dir, "slotted.ts"), pageEntry(true));
   writeFileSync(join(dir, "mutating.ts"), mutatingEntry);
   // the build's own answers, for an app without slots and for one with them
-  const plain = { ...buildDefine(false, {}), ...slotsDefine(false), ...mutationsDefine(false), ...tenantsDefine(false) };
+  const plain = { ...buildDefine(false, {}), ...slotsDefine(false), ...mutationsDefine(false), ...tenantsDefine(false), ...navigationDefine(false) };
   const reactItself = ["react", "react-dom", "react-dom/client"];
   ships = await bundled(["page", "islands"], plain);
   own = {
     ...(await bundled(["page", "islands"], plain, reactItself)),
-    ...(await bundled(["slotted"], { ...buildDefine(false, {}), ...slotsDefine(true), ...mutationsDefine(false), ...tenantsDefine(false) }, reactItself)),
+    ...(await bundled(["slotted"], { ...buildDefine(false, {}), ...mutationsDefine(false), ...tenantsDefine(false), ...navigationDefine(false), ...slotsDefine(true) }, reactItself)),
     ...(await bundled(["mutating"], { ...plain, ...mutationsDefine(true) }, reactItself)),
   };
 });
@@ -153,6 +154,8 @@ describe("the client entries of a production build", () => {
     for (const entry of ["page", "islands", "slotted", "mutating"]) expect(own[entry]).not.toContain("__BORGO_MUTATIONS__");
     // nor of tenants, in an app without: not a byte
     for (const entry of ["page", "islands", "slotted", "mutating"]) expect(own[entry]).not.toMatch(/tenant/i);
+    // nor, without BORGO_NAVIGATION, of the way to a page by data
+    for (const entry of ["page", "islands", "slotted", "mutating"]) expect(own[entry]).not.toMatch(/__bt|__BORGO_NAV/);
   });
 });
 

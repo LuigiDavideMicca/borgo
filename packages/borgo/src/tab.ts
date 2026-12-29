@@ -94,10 +94,15 @@ export function openTab(): void {
 }
 
 export const newest = () => {
-  // (let go of first: what is given up may be the other kind of page's, waiting for this one)
-  const stop = loading;
-  loading = null;
-  stop?.();
+  if (globalThis.__BORGO_NAVIGATION__ === true) {
+    // (let go of first: what is given up may be the other kind of page's, waiting for this one)
+    const stop = loading;
+    loading = null;
+    stop?.();
+  } else {
+    loading?.();
+    loading = null;
+  }
   return ++seq;
 };
 // what the newest navigation asked for, and what gives it up
@@ -199,7 +204,7 @@ export const savedScroll = (of: string): string | null => {
   }
 };
 
-export function restoreScroll(of: string, saved = savedScroll(of)) {
+export function restoreScroll(saved: string | null) {
   const [x = 0, y = 0] = (saved || "0,0").split(",").map(Number);
   scrollTo(x, y);
 }
@@ -209,7 +214,7 @@ export function restoreScroll(of: string, saved = savedScroll(of)) {
 // position is replayed; a fresh entry or a hash jump stays where the browser put it
 export function replayScroll() {
   const type = (performance.getEntriesByType?.("navigation")[0] as PerformanceNavigationTiming | undefined)?.type;
-  if (type === "back_forward" || type === "reload") savedScroll(key) && restoreScroll(key);
+  if (type && type !== "navigate" && savedScroll(key)) restoreScroll(savedScroll(key));
 }
 
 export const afterRender = (fn: () => void) =>
@@ -225,7 +230,7 @@ export function scrollToPage(push: Push, hash: string, of: string) {
   if (push) {
     const target = fragmentTarget(hash);
     target ? target.scrollIntoView() : scrollTo(0, 0);
-  } else restoreScroll(of);
+  } else restoreScroll(savedScroll(of));
 }
 
 // ---------------------------------------------------------------- a page that came
@@ -306,9 +311,10 @@ const AHEAD_MAX = 16;
 // a prefetch nobody navigates to keeps its body, and the socket reading it, alive until the tab closes
 export function dropAhead(only?: string) {
   for (const [name, one] of ahead) {
-    if (only !== undefined && name !== only) continue;
-    ahead.delete(name);
-    one.abort();
+    if (only === undefined || name === only) {
+      ahead.delete(name);
+      one.abort();
+    }
   }
 }
 
@@ -474,7 +480,7 @@ export function attachTab(pages: Pages) {
       // an entry the browser has just pushed is its own to scroll: a
       // fragment that names nothing here leaves the page where it was
       if (target) target.scrollIntoView();
-      else if (stamped) restoreScroll(key);
+      else if (stamped) restoreScroll(savedScroll(key));
       return;
     }
     // the page on screen stays the current entry until the destination

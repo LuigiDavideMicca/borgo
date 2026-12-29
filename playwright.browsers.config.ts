@@ -14,6 +14,8 @@ export default defineConfig({
     { name: "boundaries-firefox", testMatch: /boundaries-tree\.e2e\.ts$/, use: { browserName: "firefox" } },
     { name: "navigation-firefox", testMatch: /navigation-client\.e2e\.ts$/, use: { browserName: "firefox" } },
     { name: "navigation-webkit", testMatch: /navigation-client\.e2e\.ts$/, use: { browserName: "webkit" } },
+    { name: "navigation-router-firefox", testMatch: /navigation-router\.e2e\.ts$/, use: { browserName: "firefox" } },
+    { name: "navigation-router-webkit", testMatch: /navigation-router\.e2e\.ts$/, use: { browserName: "webkit" } },
     { name: "boundaries-webkit", testMatch: /boundaries-tree\.e2e\.ts$/, use: { browserName: "webkit" } },
   ],
 });

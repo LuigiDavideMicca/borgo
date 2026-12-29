@@ -224,7 +224,7 @@ async function visit(to: URL, push: Push, keep = false, hops = 0, arriving?: str
       const still = stood === stand();
       if (taken && live === asked && !broken) {
         document.body.style.overflowAnchor = "";
-        if (!keep && still) push ? scrollToPage(push, to.hash, tab.key) : restoreScroll("", saved);
+        if (!keep && still) push ? scrollToPage(push, to.hash, tab.key) : restoreScroll(saved);
       }
       done();
     });
@@ -274,10 +274,16 @@ export function start(of?: Entry["nav"]): Pages {
   // the browser goes, and may come back to this very page: what was on its way is not taken up then, and a page that had
   // broken off is loaded again
   addEventListener("pagehide", () => void (newest(), drop()));
-  addEventListener("pageshow", (event: PageTransitionEvent) => {
-    if (!event.persisted) return;
+  const stays = () => {
     left = false;
     if (broken) reload();
+  };
+  addEventListener("pageshow", (event: PageTransitionEvent) => event.persisted && stays());
+  // Firefox breaks off what is open as soon as the visitor starts to leave: the page is not loaded again over where they
+  // go. A download is no leaving, and says the same: later, then
+  addEventListener("beforeunload", () => {
+    left = true;
+    setTimeout(stays, 10_000);
   });
   if (of) {
     own = of;

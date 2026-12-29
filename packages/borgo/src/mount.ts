@@ -273,6 +273,7 @@ const READ_LIMIT = 15_000;
 let kinds: Kinds | null = null;
 let byData: (() => Promise<Pages | null>) | null = null;
 let takeRoot: (() => void) | null = null;
+let makeRoot: typeof CreateRoot | null = null;
 let taken: [Stand, () => void] | null = null;
 let formsHeard = false;
 
@@ -479,13 +480,13 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
   }
 
   if (globalThis.__BORGO_NAVIGATION__ === true) {
-    const { createRoot } = arguments[0] as MountOptions;
     kinds = globalThis.__bt ??= {};
     byData = () =>
       window.__BORGO_NAV__ && !ownEntries
         ? import(new URL(window.__BORGO_NAV__[1], import.meta.url).href).then((reader) => reader.start(), () => null)
         : Promise.resolve(null);
-    takeRoot = () => enliven((options) => createRoot!(container, options as never));
+    makeRoot = (arguments[0] as MountOptions).createRoot!;
+    takeRoot = () => void hydrate(null);
     kinds.h = {
       visit: navigate,
       prefetch,
@@ -507,18 +508,15 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
     };
   }
 
-  async function hydrate(route: ClientRoute) {
-    const module = await route.load();
-    currentRoute = route;
-    currentModule = module;
-    // the document's props are as old as the document
-    if (globalThis.__BORGO_MUTATIONS__ !== false) framed((currentProps = window.__PROPS__ ??= {}), tab.url, 0);
-    enliven((options) => hydrateRoot(container, compose(createElement, route, module, window.__PROPS__ ?? {}), options as never));
-  }
-
-  // a root to render into, and with it the tab is this page's to move
-  function enliven(make: (options: object) => Root) {
-    root = make({
+  // a root to render into, and with it the tab is this page's to move. No route (BORGO_NAVIGATION): after a page by
+  // data, whose nodes are nothing to hydrate - and it is done when this returns, with nothing waited for
+  async function hydrate(route: ClientRoute | null) {
+    if (globalThis.__BORGO_NAVIGATION__ !== true || route) {
+      const module = await route!.load();
+      currentRoute = route;
+      currentModule = module;
+    }
+    const options = {
       // what no boundary caught, and what react recovered from by itself:
       // told to onClientError, where before only the console heard
       // and the console, and the dev overlay's listener, still hear: these
@@ -529,7 +527,13 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
       onRecoverableError: (error: unknown, info: unknown) => (
         process.env.NODE_ENV !== "production" && window.__BORGO_DEV__ && noteRecovered(error), aloud(error), reportClientError(error, info)
       ),
-    });
+    } as never;
+    if (globalThis.__BORGO_NAVIGATION__ === true && !route) root = makeRoot!(container, options);
+    else {
+      // the document's props are as old as the document
+      if (globalThis.__BORGO_MUTATIONS__ !== false) framed((currentProps = window.__PROPS__ ??= {}), tab.url, 0);
+      root = hydrateRoot(container, compose(createElement, route!, currentModule!, window.__PROPS__ ?? {}), options);
+    }
     attachForms();
     attachTab(globalThis.__BORGO_NAVIGATION__ === true ? (kinds!.on = kinds!.h!) : { visit: navigate, prefetch, ...(globalThis.__BORGO_SLOTS__ !== false ? { close: overs!.close } : {}) });
     observeLinks();
