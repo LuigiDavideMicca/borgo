@@ -133,6 +133,40 @@ func TestApartTheTableIsReadByNoVisitor(t *testing.T) {
 	}
 }
 
+// The watch is its front's: with another front, or none, nothing is read
+func TestTheWatchEndsWithItsFront(t *testing.T) {
+	var reads atomic.Int64
+	ask, _ := bridgedFront(t, ownBridge, 0, func() string { reads.Add(1); return states(otherBridge) })
+	ask("/about")
+	eventually(t, func() bool { return reads.Load() > 2 })
+	frontBridge.Store(nil)
+	time.Sleep(100 * time.Millisecond) // for the reading that was under way
+	was := reads.Load()
+	time.Sleep(200 * time.Millisecond)
+	if n := reads.Load(); n != was {
+		t.Errorf("%d readings after the front was gone", n-was)
+	}
+}
+
+// A pool of two builds changes its mind at every reading, and says so once
+func TestAPoolOfTwoBuildsDoesNotFillTheLog(t *testing.T) {
+	was := bridge
+	bridge = "" // no watch: the readings are made here
+	defer func() { bridge = was }()
+	defer frontBridge.Store(frontBridge.Load())
+	b := newBridgeCheck(nil)
+	b.own = ownBridge
+	said := captureLog(t, func() {
+		for range 500 {
+			b.heard([]byte(`{"bridge":"` + otherBridge + `"}`))
+			b.heard([]byte(`{"bridge":"` + ownBridge + `"}`))
+		}
+	})
+	if n := strings.Count(said, "\n"); n != 2 || !strings.Contains(said, "again from a build") {
+		t.Errorf("%d lines:\n%s", n, said)
+	}
+}
+
 // A page's own first reading of a restarted render service's table is the one
 // there is: the watch does not start a second beside it
 func TestApartTheWatchJoinsNoReading(t *testing.T) {

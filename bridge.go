@@ -53,11 +53,11 @@ type bridgeCheck struct {
 	policies     *policySource
 	grace, every time.Duration
 	since        atomic.Int64 // when the two were first seen apart; 0 while they are not
-	log          sparseLog
+	log, again   sparseLog
 }
 
 func newBridgeCheck(policies *policySource) *bridgeCheck {
-	b := &bridgeCheck{own: bridge, policies: policies, grace: bridgeGrace, every: bridgeEvery, log: sparseLog{every: time.Minute}}
+	b := &bridgeCheck{own: bridge, policies: policies, grace: bridgeGrace, every: bridgeEvery, log: sparseLog{every: time.Minute}, again: sparseLog{every: time.Minute}}
 	frontBridge.Store(b)
 	if b.own != "" {
 		go b.watch()
@@ -90,7 +90,8 @@ func (b *bridgeCheck) heard(table []byte) {
 	}
 	if !isBridge(said.Bridge) || said.Bridge == b.own {
 		if b.since.Swap(0) != 0 {
-			log.Printf("borgo: the render service is again from a build of this api's bridge (%s)", b.own)
+			// a pool of two builds comes and goes with every other answer
+			b.again.say(fmt.Sprintf("borgo: the render service is again from a build of this api's bridge (%s)", b.own), func(line string) { log.Print(line) })
 		}
 		return
 	}
