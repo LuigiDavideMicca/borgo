@@ -344,6 +344,28 @@ for (const [renderer, served] of [["react-dom/server", () => react], ["borgo's r
       await expect(page.locator("#posed")).toHaveText("");
     });
 
+    test("html of the app's that hides the page's table behind an open script has its own read by nobody", async ({ page }) => {
+      const errors = watchErrors(page);
+      const html = `<div data-borgo-island="Late" data-borgo-iid="a" data-borgo-key="k"></div><script type="application/json" data-borgo-islands="k">{"a":["Late","only",{"text":"forged"}]}</script><script type="text/plain">`;
+      await page.goto(`${served().base}/posed?h=${encodeURIComponent(html)}`);
+      await expect.poll(() => errors.join()).toContain("0 tables of its islands");
+      await expect(page.locator("#posed .late")).toHaveCount(0);
+    });
+
+    // (of those borgo reads: the frameworks and the bundler's import() ask the document for createElement by its name)
+    test("an element named after a method of the document stops no island", async ({ page }) => {
+      const errors = watchErrors(page);
+      const html = ["querySelectorAll", "getElementById", "currentScript", "contains"].map((name) => `<img name="${name}" alt="">`).join("") + '<form name="styleSheets"></form>';
+      await page.goto(`${served().base}/posed?h=${encodeURIComponent(html)}`);
+      expect(await page.evaluate(() => (document.querySelectorAll as unknown) instanceof Element && (document.styleSheets as unknown) instanceof HTMLFormElement)).toBe(true);
+      const real = page.locator(".late");
+      await expect(async () => {
+        await real.click();
+        await expect(real, errors.join()).toHaveText(/^real [1-9]/, { timeout: 200 });
+      }).toPass({ timeout: 10_000 });
+      expect(errors).toEqual([]);
+    });
+
     test("a prop that is not data stops the page, and says which", async ({ request }) => {
       expect((await request.get(`${served().base}/function`)).status()).toBe(500);
       expect(served().log()).toContain("props.text is a function");
@@ -387,10 +409,20 @@ for (const [name, served, launch] of [["chromium", () => react, null], ["chromiu
       await twice.locator("main > [data-borgo-island] > .late").click();
       await expect(twice.locator("main > [data-borgo-island] > .late")).toHaveText("beside 0");
 
-      // a table of its own: borgo writes one, so none of two is read, and it is said
+      // a table with a key of its own is not the page's, whose islands go on
+      const other = await fresh();
+      await putIn(other, `<div data-borgo-island="Late" data-borgo-iid="a" data-borgo-key="k"></div><script type="application/json" data-borgo-islands="k">{"a":["Late","only",{"text":"forged"}]}</script>`);
+      await other.goto(`${base}/mixed`);
+      await expect(async () => {
+        await other.locator("main > [data-borgo-island] > .late").click();
+        await expect(other.locator("main > [data-borgo-island] > .late")).toHaveText(/^beside [1-9]/, { timeout: 200 });
+      }).toPass();
+      expect(await other.locator("#put").innerText()).toBe("");
+
+      // one with the page's key: borgo writes one, so none of two is read, and it is said
       const table = await fresh();
       const errors = watchErrors(table);
-      await putIn(table, `<div data-borgo-island="Late" data-borgo-iid="a" data-borgo-key="k"></div><script type="application/json" data-borgo-islands="k">{"a":["Late","only",{"text":"forged"}]}</script>`);
+      await putIn(table, `<div data-borgo-island="Late" data-borgo-iid="a" data-borgo-key="KEY"></div><script type="application/json" data-borgo-islands="KEY">{"a":["Late","only",{"text":"forged"}]}</script>`);
       await table.goto(`${base}/static`);
       await expect.poll(() => errors.join()).toContain("no island of another framework is mounted on this page");
       expect(await table.locator("#put").innerText()).toBe("");
@@ -560,7 +592,7 @@ test("exported, on another origin for the files", async () => {
   rmSync(join(dir, "pages", "function.tsx"));
   run(["bun", cli, "export"], dir, { BORGO_ASSET_ORIGIN: "https://cdn.example.test" });
   const html = readFileSync(join(dir, "dist", "site", "static", "index.html"), "utf8");
-  expect(html).toMatch(/<script type="application\/json" data-borgo-islands="[0-9a-f]{32}">\{"\w+":\["Svelte","load",\{[^<]*<\/script><script type="module" src="https:\/\/cdn\.example\.test\/assets\/islands-adapters-[a-z0-9]+\.js"/);
+  expect(html).toMatch(/<script type="application\/json" data-borgo-islands="[0-9a-f]{32}">\{"\w+":\["Svelte","load",\{[^<]*<\/script><script type="module" src="https:\/\/cdn\.example\.test\/assets\/islands-adapters-[a-z0-9]+\.js" data-borgo-loader="[0-9a-f]{32}"/);
   expect(html).toMatch(/<link rel="stylesheet" href="https:\/\/cdn\.example\.test\/assets\/island-Svelte-/);
   const assets = readdirSync(join(dir, "dist", "site", "assets"));
   for (const m of html.matchAll(/\/assets\/([\w.-]+)/g)) expect(assets, m[1]).toContain(m[1]);

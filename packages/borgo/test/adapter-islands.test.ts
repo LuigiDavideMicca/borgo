@@ -3,17 +3,18 @@
 // are those of e2e/fixtures/client-entries, a member of the workspace; what a
 // browser does with the rest is e2e/adapter-islands.e2e.ts.
 import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import * as React from "react";
 import { renderToReadableStream } from "react-dom/server";
 import type { IslandAdapter } from "../src/adapters";
 import { propsTypes, annotated } from "../src/adapters/props-types";
+import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import { markNodes, solid } from "../src/adapters/solid";
 import { svelte } from "../src/adapters/svelte";
-import { vue } from "../src/adapters/vue";
+import { serverRenderer, vue, withoutCompiler } from "../src/adapters/vue";
 import { buildAdapterIslands, checkAdapters, checkNeeds, forgetAdapters, listAdapterIslands, moduleState, writeIslandTypes } from "../src/adapter-build";
-import { notData, type IslandWatch } from "../src/adapter-islands";
+import { notData, readIslandTable, startAdapterIslands, type IslandWatch } from "../src/adapter-islands";
 import { adapterServerElement, DocumentIslands, loadAdapters, readAdapterIndex } from "../src/adapter-server";
 import { generateManifest } from "../src/build";
 import { checkClientConfig } from "../src/client-config";
@@ -276,7 +277,7 @@ describe("an app with one of each", () => {
     expect(html).not.toContain("data-borgo-client");
     await draw(h("S", { text: "</script><script>" }, "idle"), page.watch);
     const tail = page.drawn.tail(' nonce="n"');
-    expect(tail).toEndWith(`</script><script type="module" src="https://cdn.test/assets/${loaded.index.js}" nonce="n"></script>`);
+    expect(tail).toEndWith(`</script><script type="module" src="https://cdn.test/assets/${loaded.index.js}" data-borgo-loader="k3y" nonce="n"></script>`);
     const table = /^<script type="application\/json" data-borgo-islands="k3y">([^<]*)<\/script>/.exec(tail)![1]!;
     const rows = Object.values(JSON.parse(table) as Record<string, unknown>);
     expect(Object.keys(JSON.parse(table) as object)).toContain(id);
@@ -369,6 +370,10 @@ describe("props a stranger shaped", () => {
       "islands/Fn.vue": '<script>\nimport { h } from "vue";\nconst fn = (props) => h("p", null, props.text);\nfn.props = ["text"];\nexport default fn;\n</script>',
       "islands/Bare.vue": '<script>\nimport { h } from "vue";\nexport default (props) => h("p", null, String(props.text));\n</script>',
       "islands/Drawn.vue": '<script>\nimport { h } from "vue";\nexport default { props: ["text"], render() { return h("p", null, [this.text]); } };\n</script>',
+      "islands/Is.vue": `<script setup>\nimport { defineAsyncComponent, h, resolveDynamicComponent } from "vue";\nconst p = defineProps(["how", "v"]);\nconst Late = defineAsyncComponent(async () => p.v);\nconst Drawn = () => h(p.v);\nconst Found = () => h(resolveDynamicComponent(p.v));\nconst Over = { extends: p.v, props: ["z"] };\nconst Tag = "p";\n</script>\n<template><component v-if="how === 'is'" :is="v" /><component v-else-if="how === 'bind'" v-bind="v" :is="v.is" /><Late v-else-if="how === 'async'" /><Drawn v-else-if="how === 'h'" /><Found v-else-if="how === 'found'" /><Over v-else-if="how === 'extends'" /><p v-else-if="how === 'plain'" :is="v">own</p><p v-else-if="how === 'spread'" v-bind="v">own</p><component v-else-if="how === 'spread2'" :is="Tag" v-bind="v">own</component><p v-else :[v]="'y'">own</p></template>`,
+      "islands/Named.solid.tsx": `/** @jsxImportSource solid-js */\nimport { Dynamic } from "solid-js/web";\nexport default (p: any) => <div>{p.tag ? <Dynamic component={p.tag}>own</Dynamic> : <><p {...p.v}>own</p><Dynamic component="i" {...p.v} /></>}</div>;`,
+      "islands/Tag.svelte": `<script lang="ts">\n  let { tag }: any = $props();\n</script>\n<svelte:element this={tag}>own</svelte:element>`,
+      "islands/Reserved.vue": '<script>\nimport { h } from "vue";\nexport default { props: ["text", "key", "ref", "ref_for", "onVnodeMounted", "$slots"], render() { return h("p", null, Object.keys(this.$props).filter((name) => this.$props[name] !== undefined).join()); } };\n</script>',
       "islands/Teleports.vue": '<template><p>here</p><Teleport to="body"><b>there</b></Teleport></template>',
       "islands/Svelte.svelte": `<script lang="ts">\n  let { text, rows = [], children = undefined, ...rest }: any = $props();\n  rows.push?.("mine");\n</script>\n<p title={text}>{text}</p>{#each rows as r}<i>{r}</i>{/each}<div {...rest}></div>`,
       "islands/Slots.svelte": "<p><slot>nothing</slot><slot name=\"side\">none</slot></p>",
@@ -393,14 +398,16 @@ describe("props a stranger shaped", () => {
 
   test("solid: a file that is not the one known is refused", () => {
     const web = readFileSync(join(home, "solid-js/web/dist/server.js"), "utf8");
-    expect(markNodes(3)(web)).toContain("borgo.solid.node");
-    for (const other of [web.replace("return node.t;", "return node.t ;"), `${web}\nexport const more = { t: "x" };`, `${web}\nexport const read = (node) => node.t;`]) expect(() => markNodes(3)(other)).toThrow(/does not know/);
+    expect(markNodes(web)).toContain("borgo.solid.node");
+    for (const other of [web.replace("return node.t;", "return node.t ;"), `${web}\nexport const more = { t: "x" };`, `${web}\nexport const read = (node) => node.t;`]) expect(() => markNodes(other)).toThrow(/does not know/);
+    // a version that writes the names a spread and a <Dynamic> give it as they come
+    expect(() => markNodes(web.replace("  checkTag(tag);", ""))).toThrow(/does not check the names/);
   });
 
   test("a rewrite that meets no file stops the build", async () => {
     const one = app({ "islands/A.svelte": "<p>a</p>" });
-    await expect(build(one, undefined, [{ ...svelte(), rewrites: [{ file: /no-such-file\.js$/, rewrite: (code) => code }] }])).rejects.toThrow(/the svelte adapter rewrites .*no-such-file.* met no such file/);
-    await expect(build(one, undefined, [{ ...svelte(), rewrites: [{ file: /[\\/]svelte[\\/]src[\\/]internal[\\/]server[\\/]index\.js$/, rewrite: () => { throw new Error("not known"); } }] }])).rejects.toThrow(/internal\/server\/index\.js: not known/);
+    await expect(build(one, undefined, [{ ...svelte(), rewrites: [{ has: "no-such-text", rewrite: (code) => code }] }])).rejects.toThrow(/the svelte adapter rewrites .*no-such-text.* met no such file/);
+    await expect(build(one, undefined, [{ ...svelte(), rewrites: [{ has: "REGEX_VALID_TAG_NAME.test(tag)", rewrite: () => { throw new Error("not known"); } }] }])).rejects.toThrow(/internal\/server\/index\.js: not known/);
   });
 
   test("vue: a component is given the props it declares, in every way it can declare them", async () => {
@@ -431,6 +438,109 @@ describe("props a stranger shaped", () => {
     await expect(draw("Typed", { text: { a: [node] } })).rejects.toThrow(/a prop holds __v_isVNode/);
   });
 
+  test("vue: a name that is Vue's own is not given, declared or not", async () => {
+    said.length = 0;
+    expect(await draw("Reserved", { text: "a", key: "k", ref: "r", ref_for: true, onVnodeMounted: "x()", $slots: { default: 1 }, "": 1 })).toBe("<p>text</p>");
+    expect(said.join()).toContain("key, ref, ref_for, onVnodeMounted, $slots,  are not props");
+  });
+
+  const code = "<u>{{ ({}).constructor.constructor('return 6 * 7')() }}</u>";
+  test("vue: a component that comes as data has no template that runs", async () => {
+    const row = { template: code };
+    for (const v of [row, { name: "b", ...row }, { ...row, components: { x: row } }, { ...row, extends: row }, { ...row, mixins: [row] }, { ...row, compilerOptions: { delimiters: ["[[", "]]"] } }]) {
+      for (const how of ["is", "async", "h", "found"]) await expect(draw("Is", { how, v }), `${how} ${JSON.stringify(v)}`).rejects.toThrow(/a template is compiled by the build/);
+      await expect(draw("Is", { how: "bind", v: { is: v } })).rejects.toThrow(/a template is compiled by the build/);
+    }
+    // where it is not the component's own it is not looked at
+    for (const v of [{ extends: row }, { mixins: [row] }, { components: { x: row } }, { components: { x: row }, name: "x" }]) {
+      for (const how of ["is", "async", "h", "found", "extends"]) expect(await draw("Is", { how, v }).catch((e) => String(e)), `${how} ${JSON.stringify(v)}`).not.toMatch(/42|<u>/);
+    }
+    expect(await draw("Is", { how: "extends", v: row }).catch((e) => String(e))).not.toMatch(/42|<u>/);
+    expect(await draw("Is", { how: "plain", v: row })).toBe("<p>own</p>");
+    expect(await draw("Is", { how: "is", v: "h2" })).toContain("<h2></h2>");
+  });
+
+  test("the name of an element that comes as data does not end its tag", async () => {
+    for (const tag of ["h2><script src=/up/a.js></script><h2", "h2 onclick=x()", "h2/onclick=x()", 'h2"', "h2\nid=x", "", "!--", "/p"]) {
+      for (const how of ["is", "h", "found"]) expect(await draw("Is", { how, v: tag }).catch((e) => String(e)), `vue ${how} ${tag}`).toMatch(/^Error: not the name of an element|^<!--(?:\[-->)?(?:<!--)?/);
+      expect(await draw("Is", { how: "is", v: tag }).catch(() => ""), tag).not.toMatch(/<script|onclick|id=x|<\/p>/);
+      expect(await (async () => draw("Named", { tag }))().catch(() => ""), `solid ${tag}`).not.toMatch(/<script|onclick|id=x/);
+      expect(await (async () => draw("Tag", { tag }))().catch(() => ""), `svelte ${tag}`).not.toMatch(/<script|onclick|id=x/);
+    }
+    for (const tag of ["my-card", "x-caf\u00e9", "svg:rect", "a.b"]) expect(await draw("Is", { how: "is", v: tag })).toContain(`<${tag}></${tag}>`);
+  });
+
+  test("nor does the name of an attribute", async () => {
+    for (const bad of ["a b", "a><script>", 'a"', "a'", "a/onclick", "a=b", "a\nb", "a\rb", "a\tb", "a\fb"]) {
+      const v = { [bad]: "BAD", ok: "1" };
+      for (const how of ["spread", "spread2"]) expect(await draw("Is", { how, v }), `${how} ${bad}`).toMatch(/<p ok="1">own<\/p>/);
+      expect(await draw("Is", { how: "name", v: bad }), bad).toMatch(/<p>own<\/p>/);
+      const html = await draw("Named", { v });
+      expect(html, `solid ${bad}`).not.toContain("BAD");
+      expect(html, `solid ${bad}`).toContain('ok="1"');
+    }
+  });
+
+  test("vue: a file that is not the one known is refused, and each of its four is known", () => {
+    const at = join(dirname(realpathSync(join(home, "vue"))), "@vue/server-renderer/dist");
+    for (const file of ["server-renderer.cjs.js", "server-renderer.cjs.prod.js", "server-renderer.esm-bundler.js", "server-renderer.esm-browser.js"]) {
+      const source = readFileSync(join(at, file), "utf8");
+      const made = serverRenderer(source);
+      expect(made, file).not.toMatch(/compiler-ssr|\bFunction\(/);
+      expect(made, file).toContain("not the name of an element");
+      for (const other of [source.replace("function ssrCompile(template, instance)", "function ssrCompile(template)"), source.replace("let openTag = `<${tag}`;", "let openTag = '<' + tag;")]) expect(() => serverRenderer(other), file).toThrow(/does not know/);
+    }
+    for (const file of ["vue.cjs.js", "vue.cjs.prod.js"]) {
+      const source = readFileSync(join(home, "vue/dist", file), "utf8");
+      expect(withoutCompiler(source), file).not.toMatch(/compiler-dom|new Function|registerRuntimeCompiler\(/);
+      expect(() => withoutCompiler(source.replace("compileToFunction(template, options)", "compileToFunction(t)")), file).toThrow(/does not know/);
+    }
+  });
+
+  test("no compiler is in the server's file, of development or of production", async () => {
+    const files = { "islands/V.vue": "<template><p>v</p></template>", "islands/D.solid.tsx": "/** @jsxImportSource solid-js */\nexport default () => <p>d</p>;", "islands/S.svelte": "<p>s</p>" };
+    const one = app(files);
+    await within(one, (await build(one)).commit);
+    for (const at of [one, dir]) {
+      // (without the map a build of dev ends with: the sources are in it)
+      const text = readFileSync(join(at, ".borgo/adapter-islands.server.js"), "utf8").replace(/\/\/# sourceMappingURL=.*/g, "");
+      expect([...text.matchAll(/.{0,60}(?:(?<![\w$.])Function\(|base(?:Parse|Compile)\(|registerRuntimeCompiler\((?!_compile)).{0,40}/g)].map(([said]) => said)).toEqual([]);
+      expect(text).toContain("a template is compiled by the build");
+    }
+  });
+
+  test("a second copy of a framework, whatever it is called and wherever it stands", async () => {
+    const own = (name: string, file: string) => readFileSync(join(name === "vue-server" ? join(dirname(realpathSync(join(home, "vue"))), "@vue/server-renderer") : join(home, name), file), "utf8");
+    const two = (name: string, main: string, code: string) => ({ "lib/node_modules/two/package.json": JSON.stringify({ name, version: "0.0.1", main }), [`lib/node_modules/two/${main}`]: code, "lib/use.js": 'import * as two from "two";\nexport const use = () => Object.keys(two).length;' });
+    const island = { "islands/V.vue": '<script setup>\nimport { use } from "../lib/use.js";\nconst n = use();\n</script>\n<template><p>{{ n }}</p></template>' };
+    const made = async (files: Record<string, string>) => {
+      const at = app({ ...island, ...files });
+      // what the copies import, from where the installed ones have it
+      const vueAt = dirname(realpathSync(join(home, "vue")));
+      const solidAt = dirname(realpathSync(join(home, "solid-js")));
+      const needed = { "@vue/runtime-dom": vueAt, "@vue/shared": vueAt, "@vue/compiler-ssr": join(realpathSync(join(vueAt, "@vue/server-renderer")), "../.."), seroval: solidAt, "seroval-plugins": solidAt };
+      mkdirSync(join(at, "lib/node_modules/@vue"));
+      for (const [name, from] of Object.entries(needed)) symlinkSync(realpathSync(join(from, name)), join(at, "lib/node_modules", name), "junction");
+      await within(at, (await build(at)).commit);
+      return readFileSync(join(at, ".borgo/adapter-islands.server.js"), "utf8");
+    };
+    const renderer = own("vue-server", "dist/server-renderer.cjs.prod.js");
+    for (const name of ["@vue/server-renderer", "renamed"]) expect((await made(two(name, "dist/server-renderer.cjs.prod.js", renderer))).split("not the name of an element").length, name).toBe(3);
+    // Solid's, in an app whose own islands are Vue's alone
+    expect(await made(two("renamed", "server.js", own("solid-js", "web/dist/server.js")))).toContain("borgo.solid.node");
+    const refused = [
+      ["another version of vue's", two("renamed", "a.js", renderer.replace("let openTag", "let open")), /two\/a\.js: this version of vue/],
+      ["one without the text it is known by", two("@vue/server-renderer", "dist/x.js", "export const renderToString = (template) => template;"), /two\/dist\/x\.js: the vue adapter rewrites this file/],
+      ["solid's, the same", two("solid-js", "web/dist/server.js", "export const ssr = 1;"), /the solid adapter rewrites this file/],
+      ["a compiler", two("@vue/compiler-dom", "index.js", "export const compile = 1;"), /two\/index\.js: a compiler of vue's/],
+      ["svelte's", two("svelte", "src/compiler/index.js", "export const compile = 1;"), /a compiler of svelte's/],
+      ["code out of text", two("@vue/runtime-core", "index.js", "export const run = (text) => new Function(text)();"), /it makes code out of text/],
+    ] as const;
+    for (const [what, files, why] of refused) await expect(made(files), what).rejects.toThrow(why);
+    // a library's own is the app's to judge, and a method or a comment is no call
+    for (const [name, code] of [["templates", "export const run = (text) => new Function(text)();"], ["@vue/shared", "// Function(x)\nexport const isFunction = (x) => typeof x === 'function' && !x.Function('a');"]] as const) expect(await made(two(name, "index.js", code))).toContain("Object.keys");
+  }, 60_000);
+
   test("svelte: its own $$ names are not given, and a spread is attributes alone", async () => {
     said.length = 0;
     const html = await draw("Slots", { $$slots: { default: true, side: {} }, $$events: { click: "x()" }, $$legacy: true, children: { t: X } });
@@ -456,6 +566,87 @@ describe("props a stranger shaped", () => {
     expect(await new Response(stream).text()).toContain("<i>mine</i>");
     expect(rows).toEqual(["a"]);
     registerIslands({}, React.createElement);
+  });
+});
+
+// What the loader mounts, from the table at the end of a page nothing hydrates
+describe("the table of a page", () => {
+  const asked: unknown[] = [];
+  const said: string[] = [];
+  let quiet: ReturnType<typeof spyOn>;
+  const table = { A: { css: [], load: async () => ({ island: (el: Element, props: unknown) => (asked.push([el.id, props]), () => {}) }) } };
+  const marker = (id: string, iid = "a", key = "k", inner = "") => `<div id="${id}" data-borgo-island="A" data-borgo-iid="${iid}" data-borgo-key="${key}">${inner}</div>`;
+  const rows = (key = "k", props: unknown = 1) => `<script type="application/json" data-borgo-islands="${key}">{"a":["A","load",${JSON.stringify(props)}]}</script>`;
+  const tag = (key = "k") => `<script type="text/plain" data-borgo-loader="${key}"></script>`;
+  const mounted = async (body: string, before?: () => void) => {
+    asked.length = said.length = 0;
+    delete (self as any).__borgoIslands;
+    delete (self as any).__bi;
+    document.body.innerHTML = body;
+    before?.();
+    startAdapterIslands(table, "http://127.0.0.1/assets/loader.js");
+    await Bun.sleep(5);
+    return [...asked];
+  };
+  beforeAll(() => {
+    GlobalRegistrator.register({ url: "http://127.0.0.1/" });
+    quiet = spyOn(console, "error").mockImplementation((...all) => void said.push(all.join(" ")));
+  });
+  afterAll(async () => {
+    quiet.mockRestore();
+    await GlobalRegistrator.unregister();
+  });
+
+  test("says what is mounted, where, and with what", async () => {
+    expect(await mounted(marker("one") + rows() + tag())).toEqual([["one", 1]]);
+    expect(said).toEqual([]);
+    expect(await mounted(marker("one") + rows())).toEqual([]);
+  });
+
+  test("a table of another key is not the page's", async () => {
+    expect(await mounted(marker("forged", "a", "x") + rows("x", 2) + marker("one") + rows() + tag())).toEqual([["one", 1]]);
+    // the page's own was swallowed by an open <script>
+    expect(await mounted(marker("forged", "a", "x") + rows("x", 2) + tag())).toEqual([]);
+    expect(said.join()).toContain("0 tables of its islands");
+  });
+
+  test("two tables, or two tags of the loader, are none", async () => {
+    expect(await mounted(marker("one") + rows("k", 2) + rows() + tag())).toEqual([]);
+    expect(said.join()).toContain("2 tables of its islands");
+    expect(await mounted(marker("one", "a", "x") + rows("x", 2) + tag("x") + marker("two") + rows() + tag())).toEqual([]);
+    expect(said.join()).toContain("2 tags of the loader");
+  });
+
+  test("an id the table does not have, one of two markers, or one inside another, is not mounted", async () => {
+    expect(await mounted(marker("one", "b") + marker("two", "toString") + marker("three", "") + rows() + tag())).toEqual([]);
+    expect(await mounted(marker("one") + marker("two") + rows() + tag())).toEqual([]);
+    expect(await mounted(marker("outer", "b", "k", marker("one")) + rows() + tag())).toEqual([]);
+    expect(await mounted(marker("one", "a", "x") + rows() + tag())).toEqual([]);
+  });
+
+  test("an element whose name is a method of the document stands in front of nothing", async () => {
+    const names = ["querySelectorAll", "createElement", "head", "styleSheets", "contains", "getElementById", "currentScript"];
+    // what a browser does for <img name>, on the document and its form
+    const clobber = () => names.forEach((name) => Object.defineProperty(document, name, { configurable: true, value: document.body.firstChild }));
+    const styled = { A: { ...table.A, css: ["island-A-x.css"] } };
+    try {
+      expect(await mounted(marker("one") + rows() + tag(), clobber)).toEqual([["one", 1]]);
+      const loader = startAdapterIslands(styled, "http://127.0.0.1/assets/loader.js");
+      const at = Document.prototype.getElementById.call(document, "one")!;
+      loader.mount(at, "A", "3", "load", "a");
+      await Bun.sleep(5);
+      const link = (Reflect.get(Document.prototype, "head", document) as HTMLHeadElement).lastElementChild as HTMLLinkElement;
+      expect(link.getAttribute("href")).toBe("http://127.0.0.1/assets/island-A-x.css");
+      link.dispatchEvent(new Event("load"));
+      await Bun.sleep(5);
+      expect(asked.at(-1)).toEqual(["one", 3]);
+      const parsed = new DOMParser().parseFromString(rows("k", 4) + tag(), "text/html");
+      Object.defineProperty(parsed, "querySelectorAll", { value: 1 });
+      expect(readIslandTable(parsed)!.rows).toEqual({ a: ["A", "load", 4] } as never);
+      expect(() => loader.unmountAll(document)).not.toThrow();
+    } finally {
+      for (const name of names) delete (document as any)[name];
+    }
   });
 });
 
