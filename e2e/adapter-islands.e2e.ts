@@ -296,6 +296,25 @@ test("among the server children of a client component, shown at once or later", 
   expect(errors).toEqual([]);
 });
 
+test("a module named in shared is one for a react island and one of svelte, and env.ts is its client half on both sides", async ({ page, request }) => {
+  const errors = watchErrors(page);
+  const html = await (await request.get(`${react.base}/shared`)).text();
+  expect(html).toContain('<i id="env">public-name</i>');
+  await page.goto(`${react.base}/shared`);
+  await expect(async () => {
+    await page.locator("#ours").click();
+    await expect(page.locator("#theirs")).toHaveText(/^theirs [1-9]/, { timeout: 200 });
+  }).toPass();
+  await page.locator("#theirs").click();
+  const n = /\d+/.exec(await page.locator("#theirs").innerText())![0];
+  await expect(page.locator("#ours")).toHaveText(`ours ${n}`);
+  await expect(page.locator("#env")).toHaveText("public-name");
+  // the server's variables, their names included, are in no file of theirs
+  const files = [join(react.dir, ".borgo", "adapter-islands.server.js"), ...readdirSync(join(react.dir, "public", "assets")).filter((name) => name.endsWith(".js")).map((name) => join(react.dir, "public", "assets", name))];
+  for (const file of files) expect(readFileSync(file, "utf8"), file).not.toMatch(/VAULT_WORD|vault-default-word/);
+  expect(errors).toEqual([]);
+});
+
 test("a page with no island of theirs has nothing of them", async ({ request }) => {
   for (const path of ["/", "/plain"]) expect(await (await request.get(react.base + path)).text(), path).not.toMatch(/islands-adapters|island-\w+-[a-z0-9]+\.css|data-borgo-key/);
 });
