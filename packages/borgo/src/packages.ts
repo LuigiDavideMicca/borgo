@@ -165,7 +165,7 @@ export const PACKAGE_NAME = /^[a-z][a-z0-9-]{0,39}$/;
 // are here too: no package named "session" declares SESSION_SECRET
 export const RESERVED_PACKAGE_NAMES = [
   "borgo", "app", "api", "pages", "public", "assets", "admin", "internal", "packages", "package",
-  "dev", "build", "start", "mirror", "export", "check", "deploy", "pwa", "doctor", "docs", "i18n", "font", "indexnow", "mcp", "migrate", "openapi", "routes", "upgrade", "help", "version", "test",
+  "dev", "build", "start", "mirror", "export", "check", "deploy", "pwa", "doctor", "docs", "i18n", "font", "indexnow", "mcp", "migrate", "openapi", "routes", "compiler", "upgrade", "help", "version", "test",
   "session", "sessions", "user", "users", "account", "accounts", "auth", "csrf", "database", "db", "schema", "public-schema", "migrations", "jobs", "job", "cron", "storage", "mail", "smtp",
   "node", "bun", "npm", "go", "port", "host", "home", "path", "tz", "lang", "ci", "site", "sites", "origin", "trusted", "render", "front",
   // the prefixes of the databases' own tables, and the one package borgo

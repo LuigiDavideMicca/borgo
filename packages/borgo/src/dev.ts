@@ -343,6 +343,8 @@ export function watchedSide(file: string, contentDirs: readonly string[] = []): 
   if (/^images[\\/].+\.(jpe?g|png|webp|avif|gif)$/i.test(file)) return "app";
   // messages/<lang>.json are read by the render service at boot
   if (/^messages[\\/][^\\/]+\.json$/.test(file)) return "app";
+  // which components React Compiler is asked for
+  if (file === "react-compiler.json") return "app";
   return null;
 }
 

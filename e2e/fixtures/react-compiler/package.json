@@ -1,0 +1,7 @@
+{
+  "name": "react-compiler-fixture",
+  "private": true,
+  "type": "module",
+  "dependencies": { "borgo-framework": "workspace:*", "react": "^19.3.1", "react-dom": "^19.3.1" },
+  "devDependencies": { "oxc-transform-react": "0.164.0" }
+}

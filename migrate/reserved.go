@@ -10,7 +10,7 @@ import "strings"
 // is refused where it is mounted, and the other way.
 const reservedWords = `
 borgo app api pages public assets admin internal packages package
-dev build start mirror export check deploy pwa doctor docs i18n font indexnow mcp migrate openapi routes upgrade help version test
+dev build start mirror export check deploy pwa doctor docs i18n font indexnow mcp migrate openapi routes compiler upgrade help version test
 session sessions user users account accounts auth csrf database db schema public-schema migrations jobs job cron storage mail smtp
 node bun npm go port host home path tz lang ci site sites origin trusted render front
 pg sqlite tailwind
@@ -31,7 +31,7 @@ var reservedNames = map[string]string{}
 
 func init() {
 	commands := map[string]bool{}
-	for _, word := range strings.Fields("dev build start mirror export deploy pwa doctor i18n font indexnow migrate check routes openapi docs upgrade mcp help package packages version") {
+	for _, word := range strings.Fields("dev build start mirror export deploy pwa doctor i18n font indexnow migrate check routes compiler openapi docs upgrade mcp help package packages version") {
 		commands[word] = true
 	}
 	for _, word := range strings.Fields(reservedWords) {

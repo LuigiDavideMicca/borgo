@@ -1,0 +1,14 @@
+{
+  "compile": {
+    "lib/table.tsx": ["Table"],
+    "lib/use-sort.ts": ["useSort"],
+    "islands/Picker.tsx": ["Picker"],
+    "components/Board.tsx": ["Board"],
+    "components/Cleanup.tsx": ["Cleanup"]
+  },
+  "memo": {
+    "lib/table.tsx": ["Row"],
+    "islands/Picker.tsx": ["Item"],
+    "components/Board.tsx": ["Card"]
+  }
+}

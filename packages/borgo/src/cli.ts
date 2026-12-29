@@ -686,6 +686,11 @@ switch (command) {
     process.exit(openapiCommand(process.argv.slice(3)));
   }
 
+  case "compiler": {
+    const { compilerCommand } = await framed(() => import("./react-compiler-cli"));
+    process.exit(await compilerCommand(process.argv.slice(3)));
+  }
+
   case "routes": {
     const { routesCommand } = await framed(() => import("./routes"));
     process.exit(await routesCommand(process.argv.slice(3)));
@@ -778,7 +783,7 @@ switch (command) {
         console.error(`\n  ${c.dim(`${g.dot} a command of a package (borgo <package> <command>) is known once \`borgo build\` or \`borgo dev\` has run: no build of this app is on record`)}`);
       }
     }
-    console.log(`\n  ${banner()}\n\n  usage: borgo <dev|build|start|reload|mirror|export|deploy|pwa|doctor|audit|i18n|font|indexnow|migrate|check|routes|packages|openapi|docs|upgrade|mcp>\n`);
+    console.log(`\n  ${banner()}\n\n  usage: borgo <dev|build|start|reload|mirror|export|deploy|pwa|doctor|audit|i18n|font|indexnow|migrate|check|routes|compiler|packages|openapi|docs|upgrade|mcp>\n`);
     // the banner answers --help and --version, which must not exit 1
     process.exit(!command || /^(-h|--help|-v|--version)$/.test(command) ? 0 : 1);
   }
