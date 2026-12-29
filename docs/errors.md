@@ -354,7 +354,7 @@ A line of the server's log. An island of [another framework](adapter-islands.md)
 
 ## BORGO_E4163
 
-A warning of the build. A module an island of [another framework](adapter-islands.md#on-the-server) is made of holds something at its top that changes: a `$state`, a `ref()`, a `writable()`, a `createSignal()`, a `let` one of its functions assigns. In the browser a module belongs to one visitor. On the server it is one for all of them, and what a page writes there while it is drawn is in the next visitor's page. Make it inside the component, or pass it as a prop. If it is written only in the browser, by a click or an effect, nothing is wrong.
+A warning of the build. A module an island of [another framework](adapter-islands.md#on-the-server) is made of holds something at its top that changes: a `$state`, a `ref()`, a `writable()`, a `createSignal()`, a `let` one of its functions assigns. In the browser a module belongs to one visitor. On the server it is one for all of them, and what a page writes there while it is drawn is in the next visitor's page. Make it inside the component, or pass it as a prop. If it is written only in the browser, by a click or an effect, nothing is wrong. The warning is a help and not a guard: [most ways of making such state](adapter-islands.md#on-the-server) it does not see.
 
 ## BORGO_E4201
 

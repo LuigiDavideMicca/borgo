@@ -70,6 +70,14 @@ It works where a React island does: on a page that hydrates and on one that does
 
 **Props are data.** They are written into the document and read back by the browser: strings, finite numbers, booleans, `null`, lists and plain objects. A function, a `Date`, a `Map`, a React element or `NaN` is refused where it is drawn, by name ([BORGO_E4161](errors.md#borgo_e4161)). An `undefined` field is left out. Whoever opens the page can read them, as they can any island's.
 
+**And data may be a stranger's.** A field of a JSON body or of a `jsonb` column can hold an object where you expect a string, or a key you did not think of. None of it reaches the framework as something of its own:
+
+- **Vue** is given the props the component declares - with `defineProps`, `defineModel` or `props`, in what it `extends` and in its mixins, in kebab-case too - and nothing else. A `class`, an `id` or an `onClick` **does not fall through** to the root element, and `$attrs` is empty: declare the prop and bind it. Under `borgo dev` what was left out is said, by the server and in the browser's console. A value that says it is a node of Vue's is refused.
+- **Solid** is refused an object where it would show text, as React refuses one: the server's half fails ([BORGO_E4162](errors.md#borgo_e4162)), and the browser shows nothing for it.
+- **Svelte** is not given a key that begins with `$$`.
+
+What a component does with a value is still its own: `{...rest}` on an element, `v-bind="row"`, `h("p", row.text)` and `<component :is="row.kind">` hand a stranger's keys or shape to the framework by your own word, as `{@html}` hands it a stranger's markup. Name the attributes, and write `h("p", null, String(text))`.
+
 **New props do not mount it again.** On a page React hydrates, a render with other props hands them to the component, which keeps its state.
 
 ## Styles
@@ -81,9 +89,11 @@ The language is CSS: a `<style lang="scss">` stops the build. The app's styleshe
 ## On the server
 
 - **The framework escapes text**, with its own renderer, and borgo writes what it returns as it is. `{@html}`, `v-html` and `innerHTML` are as dangerous there as anywhere.
-- **A module is one for every visitor.** `export const cart = $state([])`, a `ref()` or a `createSignal()` at the top of a module, a `let` a function assigns: in a browser that is one visitor's, on the server it is everybody's, and what one page writes the next reads. The build names the ones it recognises ([BORGO_E4163](errors.md#borgo_e4163)); a `const cache = new Map()` it does not. Make state inside the component.
+- **A module is one for every visitor.** `export const cart = $state([])`, a `ref()` or a `createSignal()` at the top of a module, a `let` a function assigns: in a browser that is one visitor's, on the server it is everybody's, and what one page writes the next reads. It is the same with any module of a React app; stores are only how these frameworks are more often used. **The build's warning ([BORGO_E4163](errors.md#borgo_e4163)) is a help and not a guard**: it knows a `$state`, a `ref()`, a `reactive()`, a `writable()`, a `createSignal()` or a `createStore()` that is itself the value at the top of a module, imported by its name, and a `let` a function assigns. It says nothing of a `$state` field of a class, `Vue.ref()` through a namespace, a store some function of yours or of a package makes (Pinia, nanostores), one inside an object, an `effectScope()` or a `createRoot()`, a default export, a plain object or a `Map` that is written to. No warning does not mean no shared state.
+
+  What to do instead: make state inside the component; hand what belongs to a visitor in as a prop, from the page's loader; and where two islands of a page must share a store, let its module hold only what is the same for everybody until the browser fills it - in `onMount`, `onMounted`, an effect, none of which runs on the server.
 - **One that fails costs itself.** If the server cannot draw it, the log says why ([BORGO_E4162](errors.md#borgo_e4162)), `onServerError` is told, and the browser mounts it from nothing. If the browser cannot, the server's HTML stays.
-- **No server code.** An island that imports a page, `middleware.ts`, `api/` or a server module of borgo stops the build, as an entry of `client/` does. `env.ts` holds the client variables alone, on both sides. A `process.env.X` written in an island is the server's own while it is drawn there, as in any component: what it prints is in the page.
+- **No server code.** An island that imports a page, `middleware.ts`, `api/` or a server module of borgo stops the build, as an entry of `client/` does. Nor may a style name one of its files, `.env` among them, nor a macro (`with { type: "macro" }`) reach one: what either names is published. `env.ts` holds the client variables alone, on both sides. A `process.env.X` written in an island is the server's own while it is drawn there, as in any component: what it prints is in the page.
 - **borgo's React hooks and `t()` are not there.** Pass the language, the user or the theme as a prop. In the browser, [`borgo-framework/client`](client-entries.md#borgo-without-react-borgo-frameworkclient) has the calls with no React.
 
 What the server half does not take: a resource of Solid (`createResource`) read while rendering, a Vue `<Teleport>` drawn at once, a Vue `async setup` without a `<Suspense>` of its own, Svelte's experimental `await`. Ask for the data in the page's loader and pass it. The `<title>` belongs to the page: `<svelte:head>` may add a `<meta>` or a `<link>`, in the first part of a page only.
@@ -137,10 +147,12 @@ export default {
 ```
 
 - `compile({ path, code, target, dev, root, load, warn })` returns `{ code, loader?, css?, state? }`. `load("svelte/compiler")` imports a package as the app has it. `state` names what the module holds for everybody, where the compiled code no longer shows it.
-- `client` hands back a function that unmounts, or `{ unmount, update? }`. Without `update`, new props mount it again. Its last argument has `id`, the island's own prefix for generated ids, the same on both sides; `hydrate`, whether there is HTML to take over; and `report(error)`, for what fails later.
-- `server` returns `{ html, head? }`, or a promise of it. It must throw what it cannot draw, not print it.
+- `client` hands back a function that unmounts, or `{ unmount, update? }`. Without `update`, new props mount it again. Its last argument has `id`, the island's own prefix for generated ids, the same on both sides; `hydrate`, whether there is HTML to take over; `report(error)`, for what fails later; and `warn(message)`, a line of the console with the island's name.
+- `server` returns `{ html, head? }`, or a promise of it. It must throw what it cannot draw, not print it. Its last argument has `id` and `warn`.
+- **The props may be a stranger's.** Ask what the framework reads as its own - a key, a shape of object that is a node, an attribute that falls through - and have both halves leave it out or refuse it.
+- `rewrites` names files of the framework changed on their way into the server's half, `[{ file: /pattern/, rewrite: (code) => code }]`. Each must be met, and one that does not find what it changes must throw: the build stops.
 - `props({ path, code, to })` returns the text of a `.d.ts` that exports `Props`.
-- `modules` are other endings it compiles, `define` identifiers replaced in both halves.
+- `modules` are other endings it compiles, `define` identifiers replaced in both halves, checked as `define` of `client.config.ts` is: no value of the environment.
 
 The shape may still change in a minor ([what is stable](api-stability.md#what-the-promise-does-not-cover)). [The design note](design/adapter-islands.md) has the reasons and what was rejected.
 

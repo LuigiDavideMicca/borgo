@@ -1157,7 +1157,7 @@ Failing is the point: a directive that is well formed and still does nothing rea
 | Name | Where | Meaning | Stability |
 | --- | --- | --- | --- |
 | `data-borgo-island`, `data-borgo-props`, `data-borgo-client` | DOM | Island hydration markers. | internal |
-| `data-borgo-iid`, `data-borgo-key`, `data-borgo-at`, `data-borgo-islands` | DOM | New in 2.0. On an [island of another framework](adapter-islands.md): the prefix of its ids, the key of its document, where its HTML stands beside a stylesheet; and on the loader's `<script>`, the key it mounts. | internal |
+| `data-borgo-iid`, `data-borgo-key`, `data-borgo-at`, `data-borgo-islands` | DOM | New in 2.0. On an [island of another framework](adapter-islands.md): the prefix of its ids, the key of its document, where its HTML stands beside a stylesheet; and on the `<script type="application/json">` before the loader's, the key of the table of the page's islands. | internal |
 | `data-borgo-visible` | DOM | Hydration trigger element for `hydrate = "visible"`. | stable |
 | `data-borgo-pending`, `aria-busy="true"` | DOM | New in 1.4. On a form while its enhanced post is on its way. | stable |
 | `/_image` | URL | New in 1.4. The front's resized pictures: `src`, `w` and `f`, nothing else. Never a page. | stable |

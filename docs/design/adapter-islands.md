@@ -21,6 +21,7 @@ type IslandAdapter = {
   compile(source): { code, loader?, css?, state? };  // once for the browser, once for the server
   client: string;                        // module text: (el, Component, props, { id, hydrate }) => unmount
   server: string;                        // module text: (Component, props, { id }) => { html, head? }
+  rewrites?: { file: RegExp; rewrite(code): string }[];  // files of the framework changed for the server's half
   props?(source): string | null;         // the component's props, as TypeScript
   define?: Record<string, string>;
 };
@@ -38,7 +39,9 @@ type IslandAdapter = {
 
 **Props cross as data.** What JSON does not carry as it is - a function, a symbol, a `Date`, a `Map`, an element, `NaN` - is refused (`BORGO_E4161`), where a React island on a page without a bundle loses it silently. Both halves are given what was read back from the JSON.
 
-**A marker is borgo's by a key.** On a page that does not hydrate, the loader looks for markers. Each carries a random key of that render, and the loader's own `<script>`, the last of the document, says which. HTML of the app's that copies a marker does not know it.
+**What is mounted is said once, at the end.** On a page that does not hydrate, the last thing in the body is a table - a `<script type="application/json">`, which nothing runs and no policy has a word on - of the islands the server drew: by id, the name, when it is taken over, the props. A marker carries its id and the key of that render, and the loader reads nothing else from it. The key alone was not enough: a page that is [kept](../pages-and-routing.md#cached-pages) has one key for everybody, so sanitised markup that keeps `data-*` could name any island with any props. Now it can name one the page has, with the props it has, and a second marker of an id mounts neither. Two tables in a page are none: borgo writes one. A page React hydrates has no table, and one found there is not read. The loader runs because the document asked for it, and compares no address: an origin of assets that redirects works.
+
+**A framework is given no name or shape it reads as its own.** Props are data, and data may be a stranger's. Vue takes an undeclared key for an attribute of the root element (`.innerHTML`, `onclick`) and an object with `__v_isVNode` for a node; so a component gets its declared props, through the three-argument `h()`, and a value that holds a `__v_` key is refused. Solid's server took any object with a `t` for a node whose HTML is `t`; its own nodes are given a symbol, which JSON cannot carry, and an object without it throws. That is a rewrite of two files of solid-js as they are bundled, and the build stops when they are not written as expected: a version nobody looked at is not served. Refusing in borgo's props what Solid would take for a node was the alternative, and was wrong in both directions - `{ t: 1 }` is good data for a component that reads `row.t`, and what a component builds from its props would not have been seen. Svelte reads `$$slots`, `$$events` and `$$legacy` from the props and calls what it finds: data cannot be called, so nothing got through, and they are left out all the same. Its spread knows no `innerHTML`, drops `on*` and checks names on the server.
 
 **The page is React's.** On a page that hydrates, the marker is an element React owns and whose inside it leaves alone (`dangerouslySetInnerHTML`): an effect mounts, a cleanup unmounts, new props are handed over without mounting again.
 
@@ -47,12 +50,15 @@ type IslandAdapter = {
 | guarantee | who gives it |
 | --- | --- |
 | text in the island's HTML is escaped | the framework's renderer. borgo writes what it returns as it is: `{@html}`, `v-html` and `innerHTML` are as dangerous as anywhere |
-| props in the marker are escaped | borgo's renderers, as an attribute |
-| no server code in the browser's files | the guard of `client/`: a page, `middleware.ts`, `api/`, a server module of borgo stop the build. `env.ts` is its shim in both halves |
+| props are text in the document | borgo: `<` is written `\u003c` in the table |
+| a key or a shape of the props is never the framework's own | the adapter, in both halves. Not what a component spreads or renders by itself |
+| no server code in the browser's files | the guard of `client/`: a page, `middleware.ts`, `api/`, a server module of borgo stop the build, in a style and by way of a macro too. `env.ts` is its shim in both halves |
 | no secret by way of props | nobody: a prop is in the document, as a React island's is |
-| no state of one request in another | the author. A module is shared by all visitors on the server: the build says which `let`, `ref()`, `writable()`, `createSignal()` stand at the top of one (`BORGO_E4163`). A warning, since it cannot be proven either way |
+| no state of one request in another | the author. A module is shared by all visitors on the server: the build says which `let`, `ref()`, `writable()`, `createSignal()` stand at the top of one (`BORGO_E4163`), and misses most other shapes, which [the guide](../adapter-islands.md#on-the-server) lists. A help and not a guard. Evaluating the file anew for each document would close it, at 1.7 ms a document with the three frameworks; a React island's module is shared in the same way, and is not evaluated anew |
 | a failing island costs itself | borgo: a server half that throws is logged and leaves an empty marker the browser mounts; a client half that throws leaves the server's HTML |
-| markup of the app cannot start an island | the key above |
+| markup of the app cannot start an island of its choice | the table above. It can keep one it has the id and the key of from starting |
+
+React's own islands on a page without a bundle still take their name and props from the marker, as in 1.x.
 
 ## Rejected
 
@@ -71,5 +77,5 @@ An app with no adapter: its bundles hold the code they held and weigh the same t
 
 | | test |
 | --- | --- |
-| interface, names, version, two islands of one name; each adapter's render, escape, CSS and props' types; props that are not data; a failure costs one island; the key; renders at the same time; refused imports; an app without adapters | `packages/borgo/test/adapter-islands.test.ts` |
-| react-dom/server, `BORGO_ENGINE=2`, dev; both kinds of page; streaming; navigation; CSS and policy; posed marker; export; reload | `e2e/adapter-islands.e2e.ts`, hydration also in Firefox and WebKit |
+| interface, names, version, two islands of one name; each adapter's render, escape, CSS and props' types; props that are not data, and data shaped as something of a framework's; a failure costs one island; the table; renders at the same time; refused imports; an app without adapters | `packages/borgo/test/adapter-islands.test.ts` |
+| react-dom/server, `BORGO_ENGINE=2`, dev; both kinds of page; streaming; navigation; CSS and policy; posed markers, ids and tables; hostile props; files from an origin that redirects; export; reload | `e2e/adapter-islands.e2e.ts`, hydration, posed markup and hostile props also in Firefox and WebKit |
