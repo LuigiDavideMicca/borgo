@@ -26,6 +26,7 @@ export const middleware: PageMiddleware = (request) => {
   const { pathname } = new URL(request.url);
   if (pathname.startsWith("/m/") || pathname === "/m") return /(?:^|;\\s*)user=[a-z]+/.test(request.headers.get("cookie") ?? "") ? next() : redirect("/login?from=m");
   if (pathname === "/mw/said") return new Response("${SECRET} of the middleware", { status: 451, headers: { "X-Said": "${SECRET}" } });
+  if (pathname === "/mw/back") return redirect("/login?from=" + pathname + new URL(request.url).search);
   if (pathname === "/mw/none") return notFound();
   if (pathname === "/mw/other") return rewrite("/open/9");
   return next({ headers: { "Cache-Control": "public, s-maxage=600", "CDN-Cache-Control": "max-age=600", "Cache-Tag": "cdn", "X-From-Middleware": "1", "Content-Type": "text/html", ETag: '"x"' } });
@@ -54,7 +55,9 @@ export const redirects = defineRedirects([
     "pages/s/part.tsx": `import { Suspense } from "react";\nasync function Bad(): Promise<any> {\n  await new Promise((done) => setTimeout(done, 30));\n  throw new Error("${SECRET} of a part");\n}\n${page("<Suspense fallback={<i>waiting</i>}><Bad /></Suspense>")}`,
     // where a visitor who leaves is seen: whoever is asked for after that says so
     "pages/s/slow.tsx": `import { Suspense } from "react";\nimport { ran } from "../../lib/doors";\nconst after = (ms: number) => new Promise((done) => setTimeout(done, ms));\nasync function Last() {\n  await after(400);\n  ran("slow.last");\n  return <b>last</b>;\n}\nasync function First() {\n  await after(400);\n  ran("slow.first");\n  return <i>first<Suspense fallback="more"><Last /></Suspense></i>;\n}\n${page("<h1>slow</h1><Suspense fallback={<i>waiting</i>}><First /></Suspense>")}`,
-    "pages/form.tsx": `import { CsrfField } from "borgo-framework";\n${page('<form method="post"><CsrfField /><input name="q" /></form>')}`,
+    "pages/form.tsx": `import { CsrfField, type ActionContext } from "borgo-framework";\nexport const action = async ({ request }: ActionContext) => ({ q: String((await request.formData()).get("q")) });\n${page('<form method="post"><CsrfField /><input name="q" /><button>send</button><i>{props.actionData?.q}</i></form>')}`,
+    // what a loader is told of the address: the page's own, whatever it was asked for
+    "pages/s/address.tsx": page("<h1>{props.at}</h1>", 'import type { LoaderContext } from "borgo-framework";\nexport const loader = ({ request }: LoaderContext) => ({ at: new URL(request.url).pathname + new URL(request.url).search });\n'),
     "pages/k/form.tsx": `import { CsrfField } from "borgo-framework";\nexport const revalidate = 300;\n${page('<form method="post"><CsrfField /></form>')}`,
     "pages/k/one.tsx": page("<h1>kept {props.n}</h1><p>{props.q}</p>", 'import type { LoaderContext } from "borgo-framework";\nexport const revalidate = 300;\nexport const loader = ({ request }: LoaderContext) => ({ n: crypto.randomUUID(), q: new URL(request.url).searchParams.get("q") ?? "" });\n'),
     "pages/k/query.tsx": page("<h1>kept {props.n}</h1><p>{props.q}</p>", 'import type { LoaderContext } from "borgo-framework";\nexport const revalidate = 300;\nexport const cacheQuery = ["q"];\nexport const loader = ({ request }: LoaderContext) => ({ n: crypto.randomUUID(), q: new URL(request.url).search });\n'),

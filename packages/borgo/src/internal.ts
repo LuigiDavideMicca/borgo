@@ -84,13 +84,6 @@ export function csrfRuntime() {
   return runtime;
 }
 
-// Every context of borgo's own that something on a page may read (navigation-writer.ts, `own`): the framework provides
-// them around the page, and no component of an app does. Made with the runtime, so asked for again after it
-export const borgoContexts = (): ReadonlySet<unknown> => {
-  const { react, ...contexts } = runtime ?? { react: null };
-  return new Set([...Object.values(contexts), ...(frameContext ? [frameContext] : [])]);
-};
-
 export function withCsrf(element: ReactNode, token: string, onRead?: () => void) {
   if (!runtime) return element;
   const { react, context, read } = runtime;

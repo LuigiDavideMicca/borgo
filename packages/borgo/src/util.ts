@@ -1867,6 +1867,8 @@ export function routeLoaders(wiring: {
   // whether the request is the go front's cache asking for the copy every
   // visitor is served, and where to say that a loader read the country there
   sharedRender?: (req: Request) => boolean;
+  // the request as the page is told of it: a navigation by data asks for the page's own address (navigation-server.ts)
+  told?: (req: Request) => Request;
   warn?: (line: string) => void;
 }): { runLoader: RunLoaderFn; runGuards: NonNullable<ActionOptions["runGuards"]> } {
   const { apiUrl, serverError, apiFor, sessionFor, localsFor, languageFor, translatorFor, countryFor, themeFor, siteFor, sharedRender } = wiring;
@@ -1891,7 +1893,7 @@ export function routeLoaders(wiring: {
     const site = siteFor?.(req) ?? null;
     const shared = sharedRender?.(req) ?? false;
     const ctx: LoaderContext<RouteParamValues> = {
-      request: asked,
+      request: asked === req ? (wiring.told?.(req) ?? req) : asked,
       params,
       api: apiFor(asked, onSetCookie),
       apiUrl,

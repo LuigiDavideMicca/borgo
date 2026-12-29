@@ -12,7 +12,7 @@ import { join } from "node:path";
 import { gzipStream, pickEncoding } from "./compress";
 import { routeScripts } from "./client-entries";
 import { routeCsp } from "./csp";
-import { borgoContexts, withCsrf } from "./internal";
+import { csrfRuntime, pageFrames, withCsrf } from "./internal";
 import { readNavigation, type NavigationRecord } from "./navigation-build";
 import { goAnswer, loadAnswer, navigationAnswer, pageComponents, Segment, type LoadReason, type PageComponents } from "./navigation-writer";
 import { jsonLdTexts, NOT_FOUND_HEADER, safeHeadAttrs, safeHeadLink, slotProps, splitLayoutData, type Head, type Route, type RouteParamValues } from "./router";
@@ -21,11 +21,17 @@ import { fulfilledNow, SHARED_RENDER_HEADER, withCookies, type RunLoaderFn } fro
 import { viewTransitionOf } from "./view-transition";
 import { RENDER_ERRORED_HEADER } from "./isr";
 
+// Every context of borgo's own that something on a page may read (navigation-writer.ts, `own`): the framework provides
+// them around the page, and no component of an app does. (Said here and not beside them: that file is in every browser
+// bundle too)
+export const borgoContexts = (): ReadonlySet<unknown> => {
+  const { react: _, ...contexts } = csrfRuntime() ?? { react: null };
+  return new Set([...Object.values(contexts), pageFrames()].filter(Boolean));
+};
+
 export const NAV_HEADER = "X-Borgo-Nav";
 // on a shared render: the front's page cache must not keep this one, and why (navigation.go)
 export const NAV_PRIVATE_HEADER = "X-Borgo-Nav-Private";
-// what the document says of the build it is of, for the tab: the id, and the file that reads answers
-export const NAV_ATTRIBUTE = "data-borgo-nav";
 
 const SAID: Record<string, string> = {
   "Content-Type": "application/x-borgo-nav; charset=utf-8",
@@ -252,6 +258,15 @@ export function navigationServer(record: NavigationRecord, files: ReadonlyMap<st
       if (req.headers.get(NAV_HEADER) !== "1" || (from !== null && from !== "same-origin")) return text(400, "this address is asked for by borgo's own navigation, and is no page\n");
       return null;
     },
+    // The request as the app is told of it - a loader, a guard, middleware.ts: for the page's own address, as its document
+    // is asked for. A page that draws its address, or that sends to a sign-in with the way back in it, is the same page
+    told(req: Request): Request {
+      const url = new URL(req.url);
+      if (url.searchParams.get("__borgo") !== "nav") return req;
+      const headers = new Headers(req.headers);
+      headers.delete(NAV_HEADER);
+      return new Request(url.origin + url.pathname + withoutOurs(url.search), { method: req.method, headers, signal: req.signal });
+    },
     mayAdd: (name: string): boolean => !OURS.test(name),
     page,
     go,
@@ -262,9 +277,8 @@ export function navigationServer(record: NavigationRecord, files: ReadonlyMap<st
   };
 }
 
-// the names a navigation adds to a page's address
+// the names a navigation adds to a page's address, and nothing else of it: what is left is written as it was
 export const withoutOurs = (search: string): string => {
-  const kept = new URLSearchParams(search);
-  for (const name of ["__borgo", "__borgo_build", "__borgo_from", "__borgo_i18n"]) kept.delete(name);
-  return kept.size ? `?${kept}` : "";
+  const kept = search.slice(1).split("&").filter((pair) => pair && !/^__borgo(?:_build|_from|_i18n)?$/.test([...new URLSearchParams(pair.split("=")[0])][0]?.[0] ?? ""));
+  return kept.length ? `?${kept.join("&")}` : "";
 };

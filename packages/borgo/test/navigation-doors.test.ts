@@ -172,6 +172,15 @@ describe.skipIf(!canServe)("a navigation by data is answered as its document is,
     expect((await ask("/open/1?__borgo=nav", "", { "X-Borgo-Nav": "1" })).body).toContain('"load"');
   });
 
+  test("a loader and middleware.ts are told of the page's own address, written as the visitor wrote it", async () => {
+    for (const query of ["", "?b=2&a=%20x+y&a=&__borgo_x=1", "?x"]) {
+      const answer = await ask(`/s/address${query}${query ? "&" : "?"}%5F_borgo=nav&__borgo_build=${id}&__borgo_i18n=v&__borgo_from=%2Fopen`, "", { "X-Borgo-Nav": "1" });
+      expect(said(answer.body).at(-2)![2][3].at(-1).at(-1)).toBe(`/s/address${query}`);
+    }
+    const sent = await ask(`/mw/back?a=1&__borgo=nav&__borgo_build=${id}`, "", { "X-Borgo-Nav": "1" });
+    expect(outcome(sent.body)).toEqual({ go: "/login?from=/mw/back?a=1" });
+  });
+
   test("the document says the build it is of, and the file that reads an answer", async () => {
     const { client } = readNavigation(`${built!.dir}/.borgo`)!;
     expect((await ask("/live", "")).body).toContain(` data-borgo-nav="${id} ${client}"`);

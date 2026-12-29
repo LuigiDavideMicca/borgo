@@ -2,7 +2,8 @@ import { expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import React from "react";
-import { borgoContexts, csrfRuntime, pageFrames, registerCsrf } from "../src/internal";
+import { csrfRuntime, pageFrames, registerCsrf } from "../src/internal";
+import { borgoContexts } from "../src/navigation-server";
 
 // An answer to a navigation is no answer where a client component reads a context the server's half of the page provides
 // (navigation-writer.ts): the browser has not its value. borgo's own are told apart by name of the thing itself, and the
@@ -10,8 +11,6 @@ import { borgoContexts, csrfRuntime, pageFrames, registerCsrf } from "../src/int
 
 test("the contexts the door calls borgo's own are all there are", () => {
   registerCsrf(React as never);
-  const own = borgoContexts();
-  expect(own.has(pageFrames())).toBe(false); // (made by the page that asks for it: the set is asked for after)
   const { react: _, ...made } = csrfRuntime()!;
   for (const context of [...Object.values(made), pageFrames()]) expect(borgoContexts().has(context)).toBe(true);
 
@@ -24,7 +23,7 @@ test("the contexts the door calls borgo's own are all there are", () => {
     if (calls) where[file.replaceAll("\\", "/")] = calls;
   }
   // those of boundaries-react.ts are of a page react-dom/server draws, which is never an answer, and the two of
-  // ssr-string/ are trials the renderer makes at boot. A new one goes in the set (internal.ts, borgoContexts), or here
+  // ssr-string/ are trials the renderer makes at boot. A new one goes in the set (navigation-server.ts, borgoContexts), or here
   // with its reason
   expect(where).toEqual({ "internal.ts": borgoContexts().size, "boundaries-react.ts": 5, "ssr-string/engine.js": 1, "ssr-string/index.ts": 1 });
 });

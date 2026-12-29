@@ -25,7 +25,7 @@ function tenantFiles() {
   files["pages/index.tsx"] = index.replace('import { useState } from "react";\n', "").replace("  const [clicks, setClicks] = useState(0);\n", "").replace(/ {6}<button id="hydrated"[^]*?<\/button>\n/, "").replace(/ {6}<form method="post">[^]*?<\/form>\n/, "").replace("CsrfField, ", "");
   // (the document of a page with a client component says the build it is of)
   files["components/Name.tsx"] = '"use client";\nimport { useTenant } from "borgo-framework";\nexport const Name = () => <b>{useTenant().data.name}</b>;\n';
-  files["pages/tab.tsx"] = 'import { Name } from "../components/Name";\nexport default () => <main><Name /></main>;\n';
+  files["pages/tab.tsx"] = 'import { Name } from "../components/Name";\nimport { Island } from "borgo-framework";\nexport default () => <main><Name /><Island name="Badge" /><Island name="Badge" /></main>;\n';
   for (const path of Object.keys(files)) if (/^pages\/.*\.tsx$/.test(path) && !/_layout|\(@|static/.test(path)) files[path] += "\nexport const hydrate = false;\n";
   return files;
 }
@@ -94,6 +94,13 @@ describe.skipIf(!canServe)("an answer is of the tenant of its host", () => {
       const said = await nav("globex.localhost", path, ids.acme!);
       expect([path, last(said).slice(0, 1), last(said)[2], marks.globex.concat(marks.acme as never).filter((mark) => said.text.includes(mark))]).toEqual([path, ["load"], "build", []]);
     }
+  });
+
+  // the browser makes the root of an island under it: without one, two bundles of React count their ids from the same start
+  test("an island of an answer has an id scope of its own, and no two answers the same", async () => {
+    const scopes = await Promise.all([1, 2].map(async () => [...(await nav("acme.localhost", "/tab", ids.acme!)).text.matchAll(/data-borgo-iid":"(\w+)"/g)].map((one) => one[1])));
+    expect(scopes.flat().length).toBe(4);
+    expect(new Set(scopes.flat()).size).toBe(4);
   });
 
   test("what a visitor writes of a tenant is not read", async () => {

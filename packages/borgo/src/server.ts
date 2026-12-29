@@ -920,6 +920,7 @@ export async function serve({
     themeFor,
     siteFor,
     sharedRender: (req) => Boolean(render) && req.headers.get(SHARED_RENDER_HEADER) === "1",
+    told: (req) => navigation?.told(req) ?? req,
     warn: (line) => console.error(`  ${c.red(g.err)} ${line}`),
   });
 
@@ -1348,7 +1349,8 @@ export async function serve({
 
     let pathname = url.pathname;
     if (pageMw) {
-      const decision = await decidePage(pageMw, req, url, {
+      const told = nav?.told(req) ?? req;
+      const decision = await decidePage(pageMw, told, told === req ? url : new URL(told.url), {
         session: sessionFrom(req, render),
         locals: localsFrom(req, render),
         country: countryFrom(req, render),
