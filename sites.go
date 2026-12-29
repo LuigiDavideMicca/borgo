@@ -166,8 +166,17 @@ func (t *siteTable) answers(host string) bool {
 
 type requestSiteKey struct{}
 
-func withSiteID(r *http.Request, id string) *http.Request {
-	return r.WithContext(context.WithValue(r.Context(), requestSiteKey{}, id))
+// siteChoice is the site of a request, and the table that decided it: another
+// may be served before the request is answered (reload.go)
+type siteChoice struct {
+	id    string
+	table *siteTable
+}
+
+func withSiteID(r *http.Request, id string) *http.Request { return withSiteOf(r, id, nil) }
+
+func withSiteOf(r *http.Request, id string, table *siteTable) *http.Request {
+	return r.WithContext(context.WithValue(r.Context(), requestSiteKey{}, siteChoice{id, table}))
 }
 
 // Site is the id of the site of sites.ts a request is for, as the front
@@ -177,8 +186,8 @@ func withSiteID(r *http.Request, id string) *http.Request {
 //
 //	if borgo.Site(r) == "react" { ... }
 func Site(r *http.Request) string {
-	id, _ := r.Context().Value(requestSiteKey{}).(string)
-	return id
+	c, _ := r.Context().Value(requestSiteKey{}).(siteChoice)
+	return c.id
 }
 
 // SiteOrigin is the origin of the site a request is for -
@@ -189,7 +198,7 @@ func SiteOrigin(r *http.Request) string {
 	if id == "" {
 		return ""
 	}
-	if t := processSites.Load(); t != nil {
+	if t := sitesFor(r); t != nil {
 		return t.origins[id]
 	}
 	return ""
@@ -212,11 +221,11 @@ var processSites atomic.Pointer[siteTable]
 func withStatedSite(r *http.Request) *http.Request {
 	stated := r.Header.Get(siteHeader)
 	r.Header.Del(siteHeader)
-	t := processSites.Load()
+	t := sitesFor(r)
 	if t == nil || t.origins[stated] == "" {
 		return r
 	}
-	return withSiteID(r, stated)
+	return withSiteOf(r, stated, t)
 }
 
 // serveSite decides the site of a request at the door: false when it was
@@ -249,7 +258,7 @@ func (f *front) serveSite(w http.ResponseWriter, r *http.Request) (*http.Request
 	if l := labelOf(r); l != nil {
 		l.site = id
 	}
-	return withSiteID(r, id), true
+	return withSiteOf(r, id, t), true
 }
 
 // siteTags is a shared answer's tags with its site's

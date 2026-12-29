@@ -16,6 +16,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"strconv"
@@ -199,9 +200,19 @@ var liveImages atomic.Pointer[runtimeImages]
 // when neither turned it on; an error, refusing the boot, when the app named
 // a store or a format that cannot be served
 func newRuntimeImages(file string, isPublic func(string) bool, cdn bool, cacheDir string) (*runtimeImages, error) {
+	return runtimeImagesAfter(nil, file, isPublic, cdn, cacheDir)
+}
+
+// runtimeImagesAfter is newRuntimeImages for a build that follows another in
+// one process: with the same settings it is the last one's, and with others it
+// shares its cache, so that RevalidateImage forgets what either has made
+func runtimeImagesAfter(last *runtimeImages, file string, isPublic func(string) bool, cdn bool, cacheDir string) (*runtimeImages, error) {
 	settings, err := readImageSettings(file)
 	if err != nil {
 		return nil, err
+	}
+	if last != nil && settings != nil && reflect.DeepEqual(last.settings, *settings) {
+		return last, nil
 	}
 	imageStoreMu.Lock()
 	store, access := imageStore, imageAccess
@@ -220,8 +231,10 @@ func newRuntimeImages(file string, isPublic func(string) bool, cdn bool, cacheDi
 	if cacheDir == "" {
 		cacheDir = filepath.Join(".borgo", "cache", "served-images")
 	}
-	cache, err := openImageCache(cacheDir, settings.CacheSize)
-	if err != nil {
+	var cache *imageCache
+	if last != nil {
+		cache = last.cache
+	} else if cache, err = openImageCache(cacheDir, settings.CacheSize); err != nil {
 		return nil, err
 	}
 	workers := runtime.NumCPU() / 2
@@ -871,6 +884,13 @@ func openImageCache(dir string, limit int64) (*imageCache, error) {
 	c.evict()
 	c.mu.Unlock()
 	return c, nil
+}
+
+func (c *imageCache) resize(limit int64) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.limit = limit
+	c.evict()
 }
 
 // touch is get without the picture: the format it is kept in, and whether it is

@@ -159,7 +159,7 @@ func withStatedLanguage(r *http.Request) *http.Request {
 	r.Header.Del(languageHeader)
 	// one of the rules' languages, or nothing: Language promises one of them,
 	// and an app without the rules has no language to state
-	if rules := processLanguageRules.Load(); rules == nil || !slices.Contains(rules.languages, stated) {
+	if rules := languageRulesFor(r); rules == nil || !slices.Contains(rules.languages, stated) {
 		stated = ""
 	}
 	return r.WithContext(context.WithValue(r.Context(), requestLanguageKey{}, &languageMemo{stated: true, value: stated}))
@@ -246,12 +246,21 @@ func languageVariesOnCookie(r *http.Request) bool {
 
 // liveLanguageRules is what the front holds of the rules: the latest route
 // table's, swapped whole when the render service restarts with another
-type liveLanguageRules struct{ p atomic.Pointer[languageRules] }
+type liveLanguageRules struct {
+	p atomic.Pointer[languageRules]
+	// a build that is not the one being served tells the process nothing
+	aside atomic.Bool
+}
 
 func (l *liveLanguageRules) store(raw []byte) {
 	rules := parseLanguageRules(raw)
 	l.p.Store(rules)
-	processLanguageRules.Store(rules)
+	// not while one build takes the place of another (reload.go)
+	frontIsrMu.RLock()
+	defer frontIsrMu.RUnlock()
+	if !l.aside.Load() {
+		processLanguageRules.Store(rules)
+	}
 }
 
 // the rules of the latest route table, for the internal listener, which

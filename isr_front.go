@@ -267,6 +267,8 @@ type renderClient struct {
 	themes atomic.Pointer[themeRules]
 	// whether the build that answers can talk to this one (bridge.go)
 	bridge *bridgeCheck
+	// the build it renders, for as long as it renders; nil in a test
+	served *servedBuild
 }
 
 const policyFetchWait = 2 * time.Second
@@ -364,6 +366,7 @@ func (c *renderClient) shared(anon *http.Request) (int, http.Header, string, err
 		return 0, nil, "", errRendersBusy
 	}
 	defer c.gate.leave()
+	defer c.served.rendering()()
 	target := *c.renderer
 	target.Path = anon.URL.Path
 	target.RawPath = anon.URL.RawPath
@@ -391,7 +394,7 @@ func (c *renderClient) shared(anon *http.Request) (int, http.Header, string, err
 	// sites.ts: the copy is the site's, for every name it answers under, so
 	// it is rendered under the site's origin and never under the name that
 	// happened to ask first
-	if origin := siteOriginOf(anon.Header.Get(siteHeader)); origin != "" {
+	if origin := c.served.originOf(anon.Header.Get(siteHeader)); origin != "" {
 		if u, err := url.Parse(origin); err == nil {
 			req.Host = u.Host
 			req.Header.Set("X-Forwarded-Host", u.Host)

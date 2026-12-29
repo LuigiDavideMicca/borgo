@@ -1002,22 +1002,20 @@ func serveFront(ctx context.Context, onShutdown func(), renderer *url.URL, apiPo
 	assets.crossOrigin = assetOrigin != ""
 	// /_image, when images.ts turns it on: refused here, before a port is
 	// served, when a format it lists has no encoder in this binary
-	images, err := newRuntimeImages(imagesFile, assets.serves, cdn, imageCacheDirFromEnv())
+	builds := &frontBuilds{api: api, key: key, timeout: renderTimeout, purges: purges}
+	images, err := newRuntimeImages(imagesFile, builds.publicFile, cdn, imageCacheDirFromEnv())
 	if err != nil {
 		return err
 	}
-	var imagesHandler http.Handler
 	if images != nil {
-		imagesHandler = images
 		if images.remote != nil {
 			// a pattern of images.ts that names this machine is honoured
 			// under borgo dev and nowhere else
 			images.remote.setDev(dev)
 			images.remote.announce()
 		}
-		liveImages.Store(images)
-		defer liveImages.Store(nil)
 	}
+	defer liveImages.Store(nil)
 	var purging *purging
 	if !dev {
 		purging = startPurges(purges)
@@ -1034,7 +1032,6 @@ func serveFront(ctx context.Context, onShutdown func(), renderer *url.URL, apiPo
 	if !dev {
 		pages = newIsr(nil, isrPersistFromEnv(outputs), func(line string) { log.Print("borgo: " + line) })
 	}
-	setFrontIsr(pages)
 	defer setFrontIsr(nil)
 	defer frontPolicies.Store(nil)
 	defer frontBridge.Store(nil)
@@ -1095,15 +1092,13 @@ func serveFront(ctx context.Context, onShutdown func(), renderer *url.URL, apiPo
 		devCh = newDevChannel()
 		pokes = devCh.pokes()
 	}
-	public.Handler = newFrontHandler(api, frontOptions{
+	builds.opts = frontOptions{
 		csrf:           csrf,
 		security:       security,
 		maxBody:        maxBody,
 		renderDownExit: renderDownExit,
 		servesTLS:      cert != nil,
 		trusted:        trusted,
-		assets:         assets,
-		isr:            pages,
 		metrics:        counters,
 		access:         accessLog,
 		apiPatterns:    patterns,
@@ -1116,13 +1111,20 @@ func serveFront(ctx context.Context, onShutdown func(), renderer *url.URL, apiPo
 		assetOrigin:    assetOrigin,
 		ownCSP:         security != nil && security.ownCSP,
 		mirrors:        mirrors,
-		site:           site,
 		timing:         timing,
-		images:         imagesHandler,
 		vitals:         vitals,
-		renderOthers:   all[1:],
-	}, renderer, key, renderTimeout)
+	}
+	// the build of this boot, and the way in for the ones after it (reload.go)
+	first := &servedBuild{id: outputs.build, boot: os.Getenv("BORGO_RENDER_BOOT"), site: site, assets: assets, pages: pages, images: images}
+	builds.make(first, all)
+	builds.serve(first)
+	public.Handler = builds
 	internal.Handler = internalHandler(key, app, api, pokes)
+	if !dev && link == nil {
+		internal.Handler = builds.orders(internal.Handler)
+	}
+	defer drainingBuild.Store(nil)
+	defer servingBuild.Store(nil)
 	defer armStreamShutdown(public)()
 	defer armStreamShutdown(internal)()
 	renderShown, apiShown := bannerCables(link, internal.Addr, renderer)

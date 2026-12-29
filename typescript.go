@@ -69,6 +69,8 @@ type typeScriptLane struct {
 	url    string
 	key    string
 	log    sparseLog
+	// the calls that are being answered, for a reload to wait for
+	inside atomic.Int64
 }
 
 var (
@@ -135,7 +137,10 @@ func TypeScript(route TypeScriptRoute) http.HandlerFunc {
 			BindError(w, err)
 			return
 		}
-		lane := typeScript.Load()
+		lane := enterLane(r)
+		if lane != nil {
+			defer lane.inside.Add(-1)
+		}
 		if b := frontBridge.Load(); lane == nil || b != nil && b.apart() {
 			typeScriptDown(w)
 			return

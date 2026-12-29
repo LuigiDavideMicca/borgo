@@ -404,3 +404,30 @@ siteTable.byHost          setting sites.ts, which an app with tenants has not
 siteTable.ids             setting sites.ts, which an app with tenants has not
 siteTable.origins         setting sites.ts, which an app with tenants has not
 wsRelayOptions.trusted    setting the environment's
+
+# the build that is served, and the one before it (reload.go)
+servingBuild              setting what the build decides; its page cache is isr's, whose keys hold the scope
+drainingBuild             setting as servingBuild
+frontBuilds.current       setting as servingBuild
+frontBuilds.api           setting the app's routes
+frontBuilds.key           setting this boot's
+servedBuild.boot          setting the boot of its render processes
+servedBuild.handler       setting the front of one build
+servedBuild.id            setting the build's
+servedBuild.starts        setting what a build tells the process when it is served
+appMiddleware.matcher     setting api/middleware.go's
+assetIndex.byURL          setting the files of public/
+buildOutputs.sizes        setting the build's
+frontOptions.apiPatterns  setting the app's routes
+frontOptions.images       setting images.ts
+frontOptions.mirrors      setting the environment's
+frontOptions.renderOthers setting the build's render processes
+frontOptions.trusted      setting the environment's
+frontOptions.ws           setting the relay, whose topics hold the tenant
+purgeConfig.headerName    setting the environment's
+purgeConfig.headerValue   setting the environment's
+purgeConfig.mirrors       setting the environment's
+purgeConfig.origins       setting the environment's, or sites.ts's
+purgeConfig.sites         setting sites.ts, of the build that is served
+typeScriptLane.key        setting this boot's
+typeScriptLane.url        setting the build's first render process

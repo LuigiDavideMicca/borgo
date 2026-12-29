@@ -1,0 +1,581 @@
+package borgo
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/LuigiDavideMicca/borgo/v2/internal/tenant"
+)
+
+// oneBuild is a render process of one build: it says the build's word on every
+// page, proves its key, and calls the api while a page is held
+type oneBuild struct {
+	word, boot, key, bridge string
+	server                  *httptest.Server
+	// a page under /held waits here, and so does a shared render of /held-copy
+	hold    chan struct{}
+	holding chan string
+	inside  func(r *http.Request) string
+	sawKey  atomic.Bool
+	renders atomic.Int64
+}
+
+const reloadSites = `{"sites":{"default":"one","list":[{"id":"one","origin":"https://one-%[1]s.example","hosts":["one-%[1]s.example","app.example"]},{"id":"two","origin":"https://two-%[1]s.example","hosts":["two-%[1]s.example"]}]}}`
+
+func newOneBuild(t *testing.T, word, boot string) *oneBuild {
+	t.Helper()
+	b := &oneBuild{word: word, boot: boot, key: testInternalKey, bridge: bridge, hold: make(chan struct{}), holding: make(chan string, 100)}
+	b.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get(internalKeyHeader) != "" {
+			b.sawKey.Store(true)
+		}
+		if r.URL.Path == provePath {
+			io.WriteString(w, reloadProof(b.key, b.boot, r.Header.Get(proveHeader)))
+			return
+		}
+		w.Header().Set(bootHeader, b.boot)
+		if r.URL.Path == routesPath {
+			fmt.Fprintf(w, `{"boot":%s,"bridge":%q,"routes":[{"pattern":"/"},{"pattern":"/held"},{"pattern":"/kept","seconds":60,"tags":["kept"]},{"pattern":"/held-copy","seconds":60,"tags":["kept"]}],"redirects":[{"from":"/away","to":"/%s","status":302}],"i18n":{"localePrefix":"never","languages":["en","%s"],"defaultLanguage":"en","cookie":"lang"}}`, b.boot, b.bridge, b.word, map[string]string{"alpha": "it", "bravo": "de"}[b.word])
+			return
+		}
+		b.renders.Add(1)
+		if strings.HasPrefix(r.URL.Path, "/held") {
+			b.holding <- r.URL.Path
+			<-b.hold
+		}
+		said := ""
+		if b.inside != nil {
+			said = b.inside(r)
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		fmt.Fprintf(w, "<html>%s %s</html>", b.word, said)
+	}))
+	t.Cleanup(b.server.Close)
+	return b
+}
+
+// writeBuild puts a build on disk as borgo build leaves it
+func writeBuild(t *testing.T, id string, files map[string]string) {
+	t.Helper()
+	sizes := map[string]int{}
+	for name, body := range files {
+		writeFileAt(t, filepath.Join("public", "assets", name), body)
+		sizes[name] = len(body)
+	}
+	raw, _ := json.Marshal(map[string]any{"dir": "public/assets", "hashed": sizes, "build": id})
+	writeFileAt(t, inventoryFile, string(raw))
+}
+
+func writeFileAt(t *testing.T, name, body string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(name), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(name, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// aFrontOf is a front that serves the build on disk by the way of `first`,
+// and its internal listener
+func aFrontOf(t *testing.T, first *oneBuild, id string) (*frontBuilds, *httptest.Server) {
+	t.Helper()
+	t.Setenv("BORGO_CACHE_DIR", filepath.Join(t.TempDir(), "isr"))
+	outputs := readBuildOutputs(inventoryFile)
+	site, err := siteFromBuild(siteFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	api := apiUnderTest()
+	b := &frontBuilds{api: api, key: testInternalKey, timeout: 10 * time.Second}
+	u, _ := url.Parse(first.server.URL)
+	g := &servedBuild{id: id, boot: first.boot, site: site, assets: newAssetIndexLogged(outputs, false)}
+	g.pages = newIsr(nil, isrPersistFromEnv(outputs), func(string) {})
+	b.make(g, []*url.URL{u})
+	b.serve(g)
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/facts", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, "%s %s", SiteOrigin(r), Language(r))
+	})
+	internal := httptest.NewServer(b.orders(internalHandler(testInternalKey, nil, mux, nil)))
+	t.Cleanup(func() {
+		internal.Close()
+		b.current.Load().drop()
+		setFrontIsr(nil)
+		processSites.Store(nil)
+		processLanguageRules.Store(nil)
+		frontPolicies.Store(nil)
+		frontBridge.Store(nil)
+		liveImages.Store(nil)
+		drainingBuild.Store(nil)
+		servingBuild.Store(nil)
+	})
+	return b, internal
+}
+
+func ask(h http.Handler, path string) *httptest.ResponseRecorder {
+	w := httptest.NewRecorder()
+	r := httptest.NewRequest("GET", path, nil)
+	r.Host = "app.example"
+	h.ServeHTTP(w, r)
+	return w
+}
+
+func orderOf(b *oneBuild, id string) reloadOrder {
+	return reloadOrder{Render: []string{b.server.URL}, Boot: b.boot, Build: id}
+}
+
+func twoBuilds(t *testing.T) (alpha, bravo *oneBuild, b *frontBuilds, internal *httptest.Server) {
+	t.Helper()
+	t.Chdir(t.TempDir())
+	was := bridge
+	bridge = "aaaaaaaaaaaa"
+	t.Cleanup(func() { bridge = was })
+	alpha, bravo = newOneBuild(t, "alpha", "1"), newOneBuild(t, "bravo", "2")
+	writeBuild(t, "build-alpha", map[string]string{"a-alpha.js": "alpha"})
+	writeFileAt(t, siteFile, fmt.Sprintf(reloadSites, "alpha"))
+	b, internal = aFrontOf(t, alpha, "build-alpha")
+	facts := func(of *oneBuild) func(*http.Request) string {
+		return func(r *http.Request) string {
+			req, _ := http.NewRequest("GET", internal.URL+"/api/facts", nil)
+			req.Header.Set(internalKeyHeader, testInternalKey)
+			req.Header.Set(bootHeader, of.boot)
+			req.Header.Set(siteHeader, "one")
+			req.Header.Set(languageHeader, map[string]string{"alpha": "it", "bravo": "de"}[of.word])
+			res, err := http.DefaultClient.Do(req)
+			if err != nil {
+				return err.Error()
+			}
+			defer res.Body.Close()
+			said, _ := io.ReadAll(res.Body)
+			return string(said)
+		}
+	}
+	alpha.inside, bravo.inside = facts(alpha), facts(bravo)
+	return alpha, bravo, b, internal
+}
+
+// secondBuild is what borgo build does under a front that is serving
+func secondBuild(t *testing.T) {
+	t.Helper()
+	writeBuild(t, "build-bravo", map[string]string{"b-bravo.js": "bravo"})
+	writeFileAt(t, siteFile, fmt.Sprintf(reloadSites, "bravo"))
+}
+
+func TestReloadIsTheOldBuildOrTheNew(t *testing.T) {
+	alpha, bravo, b, _ := twoBuilds(t)
+	const old, fresh = "<html>alpha https://one-alpha.example it</html>", "<html>bravo https://one-bravo.example de</html>"
+	for _, p := range []string{"/", "/kept"} {
+		if got := ask(b, p).Body.String(); got != old {
+			t.Fatalf("%s before: %q", p, got)
+		}
+	}
+	// two that are with the old build when the new one comes: a page, and a
+	// copy being made for the page cache
+	answers := make(chan string, 2)
+	for _, p := range []string{"/held", "/held-copy"} {
+		go func() { answers <- ask(b, p).Body.String() }()
+		<-alpha.holding
+	}
+	secondBuild(t)
+	// on disk, and not served
+	if got := ask(b, "/").Body.String(); got != old {
+		t.Fatalf("built and not reloaded: %q", got)
+	}
+	if err := b.adopt(orderOf(bravo, "build-bravo")); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{"/", "/kept"} {
+		if got := ask(b, p).Body.String(); got != fresh {
+			t.Errorf("%s after: %q", p, got)
+		}
+	}
+	if got := ask(b, "/away").Header().Get("Location"); got != "/bravo" {
+		t.Errorf("a redirect of the old build: %q", got)
+	}
+	// both builds' files are there: a tab of the old one is still open
+	for _, p := range []string{"/assets/a-alpha.js", "/assets/b-bravo.js"} {
+		if w := ask(b, p); w.Code != 200 {
+			t.Errorf("%s answered %d", p, w.Code)
+		}
+	}
+	if s := b.state(); s.Build != "build-bravo" || s.Draining == 0 {
+		t.Errorf("two answers of the old build are on the way, and the state says %+v", s)
+	}
+	// what they ask of the api now is read by their own build's tables
+	close(alpha.hold)
+	for range 2 {
+		if got := <-answers; got != old {
+			t.Errorf("an answer begun before the swap: %q", got)
+		}
+	}
+	// the copy that was being made is kept nowhere
+	if got := ask(b, "/kept").Body.String(); got != fresh {
+		t.Errorf("/kept: %q", got)
+	}
+	close(bravo.hold)
+	if got := ask(b, "/held-copy").Body.String(); got != fresh {
+		t.Errorf("a copy made by the old build is served by the new: %q", got)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for b.state().Draining != 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("the old build never ends")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if drainingBuild.Load() != nil {
+		t.Error("the old build is held after its last answer")
+	}
+}
+
+// every copy on the disk after a reload is the new build's, whatever was being
+// written when it came
+func TestReloadLeavesNoOldCopyOnDisk(t *testing.T) {
+	_, bravo, b, _ := twoBuilds(t)
+	old := b.current.Load().pages
+	policy := &isrPolicy{seconds: 60, tags: []string{"kept"}}
+	stop := make(chan struct{})
+	var writing sync.WaitGroup
+	for n := range 4 {
+		writing.Add(1)
+		go func() {
+			defer writing.Done()
+			for i := 0; ; i++ {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				key := fmt.Sprintf("http://localhost/p%d-%d", n, i%20)
+				old.mu.Lock()
+				entry := newCachedPage(200, http.Header{"Content-Type": {"text/html"}}, "<html>alpha</html>", policy, time.Now())
+				old.cache.store(key, entry)
+				old.saveEntry(key, entry)
+				old.mu.Unlock()
+				time.Sleep(200 * time.Microsecond)
+			}
+		}()
+	}
+	time.Sleep(100 * time.Millisecond)
+	dir := old.persist.dir
+	if names, _ := os.ReadDir(dir); len(names) == 0 {
+		t.Fatal("nothing was being saved")
+	}
+	secondBuild(t)
+	if err := b.adopt(orderOf(bravo, "build-bravo")); err != nil {
+		t.Fatal(err)
+	}
+	ask(b, "/kept")
+	time.Sleep(50 * time.Millisecond)
+	close(stop)
+	writing.Wait()
+	old.invalidateTag("kept")
+	old.drain()
+	time.Sleep(300 * time.Millisecond)
+	names, _ := os.ReadDir(dir)
+	kept := 0
+	for _, n := range names {
+		raw, _ := os.ReadFile(filepath.Join(dir, n.Name()))
+		if strings.Contains(string(raw), "alpha") {
+			t.Errorf("%s is the old build's: %s", n.Name(), raw)
+		}
+		kept++
+	}
+	if kept != 2 {
+		t.Errorf("%v, and the new build saved one page, of two files", names)
+	}
+}
+
+// a purge during a reload reaches the copies of the build that is served after it
+func TestReloadPurge(t *testing.T) {
+	_, bravo, b, _ := twoBuilds(t)
+	ask(b, "/kept")
+	secondBuild(t)
+	b.purges = &purgeConfig{path: &purgeTemplate{method: "GET", url: "https://cdn.example/?u={url}", perOrigin: true}, origins: []string{"https://one-alpha.example"}, ofSites: true}
+	if err := b.adopt(orderOf(bravo, "build-bravo")); err != nil {
+		t.Fatal(err)
+	}
+	ask(b, "/kept")
+	n := bravo.renders.Load()
+	if w := ask(b, "/kept"); w.Header().Get(cacheStateHeader) != "hit" || bravo.renders.Load() != n {
+		t.Fatalf("not kept: %v", w.Header())
+	}
+	RevalidateTag("kept")
+	if ask(b, "/kept"); bravo.renders.Load() != n+1 {
+		t.Error("a purge by tag went to the build before")
+	}
+	// the cdn's origins are the sites' of the build that is served
+	if got := b.purges.requests(Purge{Kind: purgeKindPath, Value: "/x"}); len(got) != 2 || !strings.Contains(got[0].url, "bravo") {
+		t.Errorf("purges go to %+v", got)
+	}
+}
+
+func TestReloadRefuses(t *testing.T) {
+	_, bravo, b, internal := twoBuilds(t)
+	secondBuild(t)
+	good := orderOf(bravo, "build-bravo")
+	of := func(change func(*reloadOrder)) reloadOrder {
+		o := good
+		change(&o)
+		return o
+	}
+	many := make([]string, reloadProcesses+1)
+	for i := range many {
+		many[i] = fmt.Sprintf("http://127.0.0.1:%d", 20000+i)
+	}
+	stranger := newOneBuild(t, "bravo", "2")
+	stranger.key = strings.Repeat("z", 40)
+	apart := newOneBuild(t, "bravo", "2")
+	apart.bridge = "bbbbbbbbbbbb"
+	unnamed := newOneBuild(t, "bravo", "2")
+	unnamed.bridge = ""
+	moved := httptest.NewServer(http.RedirectHandler(bravo.server.URL+provePath, http.StatusTemporaryRedirect))
+	defer moved.Close()
+	port := strings.TrimPrefix(bravo.server.URL, "http://127.0.0.1")
+	before := b.current.Load()
+	for name, c := range map[string]struct {
+		order reloadOrder
+		want  string
+	}{
+		"no process":       {of(func(o *reloadOrder) { o.Render = nil }), "from 1 to 64"},
+		"too many":         {of(func(o *reloadOrder) { o.Render = many }), "from 1 to 64"},
+		"no build":         {of(func(o *reloadOrder) { o.Build = "" }), "their build"},
+		"one twice":        {of(func(o *reloadOrder) { o.Render = []string{good.Render[0], good.Render[0]} }), "twice"},
+		"by name":          {of(func(o *reloadOrder) { o.Render = []string{"http://localhost" + port} }), "127.0.0.1"},
+		"another machine":  {of(func(o *reloadOrder) { o.Render = []string{"http://10.0.0.1" + port} }), "127.0.0.1"},
+		"a longer host":    {of(func(o *reloadOrder) { o.Render = []string{"http://127.0.0.1" + port + ".example.com"} }), "127.0.0.1"},
+		"a user":           {of(func(o *reloadOrder) { o.Render = []string{"http://127.0.0.1:1@example.com" + port} }), "127.0.0.1"},
+		"a path":           {of(func(o *reloadOrder) { o.Render = []string{bravo.server.URL + "/x"} }), "127.0.0.1"},
+		"https":            {of(func(o *reloadOrder) { o.Render = []string{"https://127.0.0.1" + port} }), "127.0.0.1"},
+		"a socket":         {of(func(o *reloadOrder) { o.Render = []string{"unix:/tmp/x.sock"} }), "127.0.0.1"},
+		"nobody there":     {of(func(o *reloadOrder) { o.Render = []string{"http://127.0.0.1:1"} }), "did not prove"},
+		"another key":      {of(func(o *reloadOrder) { o.Render = []string{stranger.server.URL} }), "did not prove"},
+		"sent elsewhere":   {of(func(o *reloadOrder) { o.Render = []string{moved.URL} }), "did not prove"},
+		"another boot":     {of(func(o *reloadOrder) { o.Boot = "3" }), "did not prove"},
+		"the boot of now":  {of(func(o *reloadOrder) { o.Boot = "1" }), "are serving"},
+		"another bridge":   {of(func(o *reloadOrder) { o.Render = []string{apart.server.URL} }), "another api"},
+		"no bridge":        {of(func(o *reloadOrder) { o.Render = []string{unnamed.server.URL} }), "another api"},
+		"one good one not": {of(func(o *reloadOrder) { o.Render = []string{good.Render[0], stranger.server.URL} }), "did not prove"},
+		"a build gone by":  {of(func(o *reloadOrder) { o.Build = "build-charlie" }), "reload again"},
+	} {
+		err := b.adopt(c.order)
+		if err == nil || !strings.Contains(err.Error(), c.want) || strings.Contains(err.Error(), "\n") {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	if stranger.sawKey.Load() {
+		t.Error("a process that proved nothing was sent the key")
+	}
+	// a site file the build left broken, and another reload under way
+	writeFileAt(t, siteFile, "{")
+	if err := b.adopt(good); err == nil {
+		t.Error("a site file cut in two was taken")
+	}
+	writeFileAt(t, siteFile, fmt.Sprintf(reloadSites, "bravo"))
+	b.reloading.Lock()
+	if err := b.adopt(good); err == nil || !strings.Contains(err.Error(), "under way") {
+		t.Errorf("two at once: %v", err)
+	}
+	b.reloading.Unlock()
+	if b.current.Load() != before || !strings.Contains(ask(b, "/").Body.String(), "alpha https://one-alpha.example it") {
+		t.Error("a reload that was refused changed something")
+	}
+
+	// the address: with the key, on the internal listener, and nowhere else
+	body, _ := json.Marshal(good)
+	send := func(url, key, body string) int {
+		req, _ := http.NewRequest("POST", url+reloadPath, strings.NewReader(body))
+		if key != "" {
+			req.Header.Set(internalKeyHeader, key)
+		}
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		return res.StatusCode
+	}
+	public := httptest.NewServer(b)
+	defer public.Close()
+	if got := send(public.URL, testInternalKey, string(body)); got != 404 {
+		t.Errorf("the public port answered %d", got)
+	}
+	for _, key := range []string{"", "x", testInternalKey + "x"} {
+		if got := send(internal.URL, key, string(body)); got != 403 {
+			t.Errorf("key %q: %d", key, got)
+		}
+	}
+	for _, bad := range []string{"", "[]", `{"render":[],"extra":1}`, strings.Repeat(" ", 20<<10) + string(body)} {
+		if got := send(internal.URL, testInternalKey, bad); got != 409 {
+			t.Errorf("order %.30q: %d", bad, got)
+		}
+	}
+	if b.current.Load() != before {
+		t.Error("one of them was served")
+	}
+	if got := send(internal.URL, testInternalKey, string(body)); got != 200 || b.current.Load() == before {
+		t.Errorf("the order itself: %d", got)
+	}
+}
+
+// every document under load is of one build, none fails, and none that starts
+// after the swap is the old one's
+func TestReloadUnderLoad(t *testing.T) {
+	_, _, b, _ := twoBuilds(t)
+	var served atomic.Pointer[string]
+	first := "alpha"
+	served.Store(&first)
+	stop := make(chan struct{})
+	var load sync.WaitGroup
+	for range 8 {
+		load.Add(1)
+		go func() {
+			defer load.Done()
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				for _, p := range []string{"/", "/kept"} {
+					floor := *served.Load()
+					w := ask(b, p)
+					got := strings.Fields(strings.TrimPrefix(w.Body.String(), "<html>"))
+					if w.Code != 200 || len(got) < 2 || !strings.Contains(got[1], "-"+got[0]+".") {
+						t.Errorf("%s: %d %q", p, w.Code, w.Body.String())
+						return
+					}
+					if got[0] != floor && got[0] != *served.Load() && got[0] < floor {
+						t.Errorf("%s after %s: %q", p, floor, got[0])
+						return
+					}
+				}
+			}
+		}()
+	}
+	for i, word := range []string{"bravo", "charlie", "delta", "echo", "foxtrot", "golf"} {
+		next := newOneBuild(t, word, fmt.Sprint(i+10))
+		next.inside = func(r *http.Request) string {
+			c := httptest.NewRequest("GET", "/", nil)
+			c.Header.Set(siteHeader, "one")
+			c.Header.Set(bootHeader, next.boot)
+			return SiteOrigin(withStatedSite(withBuildOfCall(c)))
+		}
+		writeBuild(t, "build-"+word, map[string]string{word + ".js": word})
+		writeFileAt(t, siteFile, fmt.Sprintf(reloadSites, word))
+		if err := b.adopt(orderOf(next, "build-"+word)); err != nil {
+			t.Fatal(err)
+		}
+		served.Store(&word)
+		time.Sleep(30 * time.Millisecond)
+		// borgo start waits for the build before, and so does this
+		for deadline := time.Now().Add(5 * time.Second); b.state().Draining != 0 && time.Now().Before(deadline); {
+			time.Sleep(time.Millisecond)
+		}
+	}
+	close(stop)
+	load.Wait()
+}
+
+// a stream of the api holds no build
+func TestReloadDoesNotWaitForTheApi(t *testing.T) {
+	for p, of := range map[string]bool{"/api/ticks": true, "/ws": true, "/": false, "/api": false, "/api/../page": false, "/ws/x": false, "/apis": false} {
+		if ofNoBuild(p) != of {
+			t.Errorf("%s: %v", p, !of)
+		}
+	}
+}
+
+// the lane of a TypeScript route is counted before it is used
+func TestReloadLanes(t *testing.T) {
+	was := typeScript.Load()
+	defer typeScript.Store(was)
+	a, c := &typeScriptLane{}, &typeScriptLane{}
+	typeScript.Store(a)
+	r := httptest.NewRequest("GET", "/api/word", nil)
+	if got := enterLane(r); got != a || a.inside.Load() != 1 {
+		t.Fatal("not counted")
+	}
+	old := &servedBuild{lane: a, boot: "1"}
+	drainingBuild.Store(old)
+	defer drainingBuild.Store(nil)
+	typeScript.Store(c)
+	if got := enterLane(r); got != c || old.idle() {
+		t.Error("a call of the public port goes to the build that is served, and the old one has one left")
+	}
+	r.Header.Set(bootHeader, "1")
+	if got := enterLane(withBuildOfCall(r)); got != a || a.inside.Load() != 2 {
+		t.Error("a loader of the old build asks its own processes")
+	}
+	a.inside.Add(-2)
+	if !old.idle() {
+		t.Error("still held")
+	}
+}
+
+// a tenant's copy is its own under the new build as under the old
+func TestReloadKeepsTenantsApart(t *testing.T) {
+	_, bravo, b, _ := twoBuilds(t)
+	secondBuild(t)
+	if err := b.adopt(orderOf(bravo, "build-bravo")); err != nil {
+		t.Fatal(err)
+	}
+	was := tenant.On()
+	tenant.Set(true)
+	defer tenant.Set(was)
+	keyOf := func(id string) string {
+		r := httptest.NewRequest("GET", "/kept", nil)
+		return cacheKey(r.WithContext(tenant.With(context.Background(), &tenant.T{ID: id, Origin: "https://" + id + ".example"})), false)
+	}
+	if keyOf("a") == keyOf("b") {
+		t.Fatal("two tenants, one key")
+	}
+	pages := b.current.Load().pages
+	policy := &isrPolicy{seconds: 60}
+	pages.mu.Lock()
+	pages.cache.store(keyOf("a"), newCachedPage(200, http.Header{}, "a's", policy, time.Now()))
+	other := pages.cache.get(keyOf("b"))
+	pages.mu.Unlock()
+	if other != nil || localIsr() != pages {
+		t.Error("the page cache of the new build mixes tenants, or a purge of a tenant's does not reach it")
+	}
+}
+
+func BenchmarkFrontDoor(b *testing.B) {
+	nothing := http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})
+	builds := &frontBuilds{}
+	builds.current.Store(&servedBuild{handler: nothing})
+	r := httptest.NewRequest("GET", "/page", nil)
+	b.Run("page", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			builds.ServeHTTP(nil, r)
+		}
+	})
+	b.Run("page, every core", func(b *testing.B) {
+		b.RunParallel(func(pb *testing.PB) {
+			for pb.Next() {
+				builds.ServeHTTP(nil, r)
+			}
+		})
+	})
+	b.Run("bare", func(b *testing.B) {
+		var h http.Handler = nothing
+		for b.Loop() {
+			h.ServeHTTP(nil, r)
+		}
+	})
+}

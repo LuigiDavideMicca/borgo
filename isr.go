@@ -1442,6 +1442,8 @@ type isr struct {
 	log     func(string)
 	now     func() time.Time
 	persist *isrPersist
+	// another build is being served: nothing more is written, or removed
+	retired bool
 	mint    func() string
 	render  sharedRenderer
 }
@@ -2249,7 +2251,7 @@ func (i *isr) fileFor(key string) string {
 // saveEntry is fire and forget: a disk that stopped taking writes must not
 // slow a response down, and the cache keeps working from memory - said once.
 func (i *isr) saveEntry(key string, entry *cachedPage) {
-	if i.persist == nil {
+	if i.persist == nil || i.retired {
 		return
 	}
 	// called under the lock by regenerate
@@ -2338,7 +2340,7 @@ func (i *isr) saveEntry(key string, entry *cachedPage) {
 // deletions while every page request blocked on the same mutex (found by the
 // verifier of this phase). The keys are queued and swept after the unlock.
 func (i *isr) forgetSaved(key string) {
-	if i.persist == nil {
+	if i.persist == nil || i.retired {
 		return
 	}
 	delete(i.saveGen, key)
@@ -2357,7 +2359,7 @@ func (i *isr) drain() {
 	for _, key := range sweep {
 		i.diskMu.Lock()
 		i.mu.Lock()
-		newer := i.landed[key]
+		newer := i.landed[key] || i.retired
 		i.mu.Unlock()
 		if !newer {
 			base := i.fileFor(key)
