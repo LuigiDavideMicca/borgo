@@ -14,6 +14,7 @@ import type { BunPlugin } from "bun";
 import { checkClientConfig, isSharedFile, packageOf, type ClientConfig } from "./client-config";
 import { c, g } from "./colors";
 import { rulesTable } from "./rules-table";
+import { serverRoutes } from "./ts-routes";
 
 export const CLIENT_DIR = "client";
 export const CLIENT_CONFIG = "client.config.ts";
@@ -274,7 +275,7 @@ export async function buildSharedModules(
     naming: { entry: "shared-[hash].[ext]", chunk: "shared-[hash].[ext]", asset: "[name]-[hash].[ext]" },
     publicPath: "/assets/",
     define: options.define,
-    plugins: [...(guard ? [guard.plugin] : []), noSecondReact, ...rulesTable(), ...(envShim ? [envShim] : []), ...(locals.length ? (options.plugins ?? []) : [])],
+    plugins: [...(guard ? [guard.plugin] : []), noSecondReact, ...serverRoutes(), ...rulesTable(), ...(envShim ? [envShim] : []), ...(locals.length ? (options.plugins ?? []) : [])],
     metafile: true,
     ...(options.dev ? { sourcemap: "inline" as const } : options.sourceMaps ? { sourcemap: "external" as const } : {}),
     throw: false,
@@ -596,7 +597,7 @@ export async function buildClientEntries(options: ClientBuildOptions, format: (l
     // the env shim first: a plugin of the app must not get env.ts as written
     // the guard before everything: it watches every import, the plugins' own
     // a shared package is sent to its file before a plugin of the app can load it
-    plugins: [guard.plugin, ...rulesTable(), ...(options.shared ? [options.shared.plugin] : []), ...(envShim ? [envShim] : []), ...((config?.plugins ?? []) as BunPlugin[])],
+    plugins: [guard.plugin, ...serverRoutes(), ...rulesTable(), ...(options.shared ? [options.shared.plugin] : []), ...(envShim ? [envShim] : []), ...((config?.plugins ?? []) as BunPlugin[])],
     metafile: true,
     // dev reads the source in the browser's tools; production writes a map
     // only on request, and it is taken out of what is served

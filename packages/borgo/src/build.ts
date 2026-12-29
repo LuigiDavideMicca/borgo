@@ -57,6 +57,7 @@ import { exitOnSignals, type AssetNames } from "./util";
 import { rendererSwitches } from "./ssr-string/switches";
 import { someSource } from "./app-sources";
 import { rulesTable } from "./rules-table";
+import { serverRoutes } from "./ts-routes";
 import { bridgeDefine, sourceBridge } from "./bridge";
 import { boundariesJoinPages, boundarySourceMaps, forgetBoundaries, indexBoundaries, keepBoundaryMaps, planBoundaries, writeBoundaryIndex, type BoundaryPlan } from "./boundaries-build";
 import { islandsShownLater } from "./boundaries";
@@ -3021,7 +3022,7 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
     // dev keeps the entry name fixed: the shell is resolved once at boot
     naming: { entry: dev ? "[name].[ext]" : "[name]-[hash].[ext]", chunk: "[name]-[hash].[ext]" },
     define,
-    plugins: [permissionImportGuard(), ...rulesTable(), ...(shared ? [shared.plugin] : []), ...forIslands, ...forPackages, appTranspile(define, dev, envSwap, saidOfPages, serverWords), imageImportPlugin(imagePlan?.images ?? null)],
+    plugins: [permissionImportGuard(), ...serverRoutes(), ...rulesTable(), ...(shared ? [shared.plugin] : []), ...forIslands, ...forPackages, appTranspile(define, dev, envSwap, saidOfPages, serverWords), imageImportPlugin(imagePlan?.images ?? null)],
     // bun's own fast-refresh transform, in place of the babel plugin this
     // codebase carried for it. A test pins what it emits
     reactFastRefresh: dev,
@@ -3167,7 +3168,7 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
       // packages.ts's bundler plugins, as the pages' bundle has them above: a "use client" module that imports what
       // a package's plugin loads builds the same whether its entry is joined to the pages' bundle or apart, as here
       // (client.config.ts's own plugins are the islands' and stay with them: where they exist the entries are apart)
-      plugins: [permissionImportGuard(), ...rulesTable(), ...forPackages, appTranspile(define, dev, envSwap), imageImportPlugin(imagePlan?.images ?? null)],
+      plugins: [permissionImportGuard(), ...serverRoutes(), ...rulesTable(), ...forPackages, appTranspile(define, dev, envSwap), imageImportPlugin(imagePlan?.images ?? null)],
       ...boundarySourceMaps(dev, sourceMaps),
       throw: false,
     });

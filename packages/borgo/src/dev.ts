@@ -348,7 +348,8 @@ export function watchedSide(file: string, contentDirs: readonly string[] = []): 
 export function rebuildSides(file: string, contentDirs: readonly string[] = []): ("api" | "css" | "app" | "env")[] {
   const side = watchedSide(file, contentDirs);
   if (!side) return [];
-  return file === "env.ts" ? [side, "api"] : [side];
+  // env.ts, and the routes of api/*.ts, which the front mounts
+  return file === "env.ts" || /^api\/[^/]+\.ts$/.test(file) ? [side, "api"] : [side];
 }
 
 // A folder renamed, moved away or sent to the recycle bin is one event, and it

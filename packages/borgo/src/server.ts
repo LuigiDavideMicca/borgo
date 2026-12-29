@@ -878,6 +878,22 @@ export async function serve({
     return askers ? askers.run(scopeOf(req), answer, req) : answer(req);
   };
 
+  // the routes of api/*.ts, in an app that has them: one address, which only
+  // the front knows the key of, ahead of everything a page has (route-serve.ts)
+  const tsRoutes = join(process.cwd(), ".borgo/ts-routes.gen.ts");
+  let withRoutes = (page: (req: Request) => Promise<Response>) => page;
+  if (render && existsSync(tsRoutes)) {
+    const { ROUTE_PATH, routeServer } = await import("./route-serve");
+    const { routes: declared } = (await import(pathToFileURL(tsRoutes).href)) as { routes: [string, unknown][] };
+    const serve = routeServer(declared, { dev, ...(tenanted ? { tenantOf: (req: Request) => tenantOf(req).tenant as import("./tenants").Tenant } : {}) });
+    withRoutes = (page) => (req) => {
+      const url = new URL(req.url);
+      if (url.pathname !== ROUTE_PATH) return page(req);
+      if (internalKeyRejects(req, switches.internalKey)) return Promise.resolve(new Response("forbidden", { status: 403 }));
+      return serve(req, url);
+    };
+  }
+
   // the browser's cookies go to go, so handlers see the session during ssr
   // and actions; set-cookie headers coming back are forwarded to the browser
   const apiFor = (req: Request, onSetCookie?: (cookies: string[]) => void) => {
@@ -1543,7 +1559,7 @@ export async function serve({
         }),
       );
     },
-    fetch: asOneRequest(async (req) => {
+    fetch: withRoutes(asOneRequest(async (req) => {
       const t0 = performance.now();
       const url = new URL(req.url);
       // render mode: before the path is even looked at. a request without
@@ -1698,7 +1714,7 @@ export async function serve({
       askers?.getStore()?.seal(response);
       if (heardAsked.has(req)) sealPrivate(response);
       return secure(response);
-    }),
+    })),
   })));
   // the name must go on leading here: a render service whose socket somebody
   // else bound over is reachable by nobody, and ends instead of looking healthy

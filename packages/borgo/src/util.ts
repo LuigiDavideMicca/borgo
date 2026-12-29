@@ -2283,7 +2283,7 @@ export function clearApiTypes(root = process.cwd()): void {
     mkdirSync(join(root, ".borgo"), { recursive: true });
     writeFileSync(types, NO_API_TYPES);
   }
-  for (const stale of ["go.ts", "rules.ts", "middleware.json", "api-routes.json"]) rmSync(join(root, ".borgo", stale), { force: true });
+  for (const stale of ["go.ts", "rules.ts", "middleware.json", "api-routes.json", "ts-routes.json", "ts-routes.gen.ts"]) rmSync(join(root, ".borgo", stale), { force: true });
 }
 
 // regenerates .borgo/api-types.d.ts via go.mod's `tool` directive; build and
@@ -2337,6 +2337,13 @@ export async function runBorgogen({ fresh = false, signal }: { fresh?: boolean; 
   if (!existsSync("api")) {
     clearApiTypes();
     return true;
+  }
+  // the routes of api/*.ts, which borgogen mounts beside Go's
+  try {
+    await (await import("./ts-routes")).writeRoutes();
+  } catch (error) {
+    console.error(`  ${c.red(g.err)} ${(error as Error).message}`);
+    return false;
   }
   if (signal?.aborted) return false;
   const proc = Bun.spawn(["go", "tool", "borgogen"], { stdout: "ignore", stderr: "pipe" });

@@ -105,22 +105,36 @@ function one(rule: Rule, v: unknown): RuleRefusal | null {
   return [format === "email" ? "notEmail" : format === "url" ? "notUrl" : format === "date" ? "notDate" : "pattern"];
 }
 
-function every(rules: Rules, values: unknown, at: string, errors: Record<string, RuleRefusal>): void {
+// most: how many fields are named before the rest is left unread
+function every(rules: Rules, values: unknown, at: string, errors: Record<string, RuleRefusal>, room: { most: number }): void {
+  const refuse = (name: string, why: RuleRefusal) => {
+    errors[name] = why;
+    room.most--;
+  };
   for (const [name, rule] of Object.entries(rules)) {
+    if (room.most < 1) return;
     const v = values && Object.hasOwn(values, name) ? (values as Record<string, unknown>)[name] : undefined;
     const wrong = one(rule, v);
-    if (wrong) errors[at + name] = wrong;
+    if (wrong) refuse(at + name, wrong);
     else if (!rule.fields || (rule.optional && v == null)) continue;
-    else if (rule.kind === "object") every(rule.fields, v, `${at}${name}.`, errors);
+    else if (rule.kind === "object") every(rule.fields, v, `${at}${name}.`, errors, room);
     else
-      ((v as unknown[] | null | undefined) ?? []).forEach((item, i) => {
+      for (const [i, item] of ((v as unknown[] | null | undefined) ?? []).entries()) {
+        if (room.most < 1) return;
         const where = `${at}${name}[${i}]`;
-        if (item == null) return rule.optional || every(rule.fields!, item, where + ".", errors);
-        const wrong = misfit("object", item);
-        if (wrong) errors[where] = wrong;
-        else every(rule.fields!, item, where + ".", errors);
-      });
+        const wrong = item == null ? null : misfit("object", item);
+        if (wrong) refuse(where, wrong);
+        else if (item != null || !rule.optional) every(rule.fields, item, where + ".", errors, room);
+      }
   }
+}
+
+// what the rules refuse in a body, or null: for a page, and for a route
+// written in TypeScript, whose own judge this is (route-serve.ts)
+export function refusedBy(rules: Rules, values: unknown, most = Infinity): Record<string, RuleRefusal> | null {
+  const errors: Record<string, RuleRefusal> = {};
+  every(rules, values, "", errors, { most });
+  return Object.keys(errors).length ? errors : null;
 }
 
 // for .borgo/rules.ts: a route's rules as what a page asks
@@ -129,11 +143,10 @@ export function routeRules<Name extends string>(rules: Rules | undefined, route 
   if (!rules) throw new Error(`rules("${route}"): no such rules in this bundle - write the route as a plain string where rules() is called, so that the build sees it`);
   return {
     check(values) {
-      const errors: Record<string, RuleRefusal> = {};
       const wrong = values == null ? null : misfit("object", values);
       if (wrong) throw new TypeError("rules(route).check(values) takes the body as an object: { email, name }");
-      every(rules, values, "", errors);
-      return Object.keys(errors).length ? { ok: false, errors: errors as Partial<Record<Name, RuleRefusal>> } : { ok: true };
+      const errors = refusedBy(rules, values);
+      return errors ? { ok: false, errors: errors as Partial<Record<Name, RuleRefusal>> } : { ok: true };
     },
     checkField(name, value) {
       let rule: Rule | undefined;
