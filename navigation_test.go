@@ -255,14 +255,14 @@ func TestADocumentLoadedInsteadIsCountedByItsReason(t *testing.T) {
 	for _, c := range []struct {
 		why, site string
 		status    int
-	}{{"first", "same-origin", 204}, {"first", "", 204}, {"build", "same-origin", 204}, {"build", "cross-site", 400}, {"build", "same-site", 400}, {"a word", "same-origin", 400}, {"First", "same-origin", 400}} {
+	}{{"cold", "same-origin", 204}, {"cold", "", 204}, {"build", "same-origin", 204}, {"build", "cross-site", 400}, {"build", "same-site", 400}, {"a word", "same-origin", 400}, {"Cold", "same-origin", 400}} {
 		if got := tell(c.why, "Sec-Fetch-Site", c.site); got != c.status {
 			t.Errorf("%s from %q: %d", c.why, c.site, got)
 		}
 	}
 	var b strings.Builder
 	navigationDocuments.write(&b)
-	if got := b.String(); !strings.HasSuffix(got, "counter\nborgo_navigation_documents_total{reason=\"build\"} 1\nborgo_navigation_documents_total{reason=\"first\"} 2\n") {
+	if got := b.String(); !strings.HasSuffix(got, "counter\nborgo_navigation_documents_total{reason=\"build\"} 1\nborgo_navigation_documents_total{reason=\"cold\"} 2\n") {
 		t.Error(got)
 	}
 	if renders.Load() != 0 {

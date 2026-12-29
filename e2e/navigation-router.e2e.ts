@@ -51,12 +51,12 @@ class Tab {
     page.on("pageerror", (error) => this.wrong.push(String(error)));
     page.on("console", (one) => one.type() === "error" && !/Failed to load resource/.test(one.text()) && this.wrong.push(one.text()));
   }
-  // opened as a document, with the router there. (`first`: as it is for a visitor. Otherwise as if a page by data had been
-  // shown in it already, so that a click that comes from nowhere is one more)
+  // opened as a document, with the router there. (`first`: as it is for a visitor. Otherwise as if every page had been
+  // shown in it already, so that a click that comes from nowhere is by data)
   async open(path: string, first = false) {
     await this.page.goto(app.base + path, { waitUntil: "load" });
     if (await this.page.evaluate(() => !!(self as any).__BORGO_NAV__)) await this.page.waitForFunction(() => (self as any).__bt?.on);
-    if (!first) await this.page.evaluate(() => void ((self as any).__bt && ((self as any).__bt.d = 1)));
+    if (!first) await this.page.evaluate(() => void ((self as any).__bt && ((self as any).__bt.d = { has: () => true, add() {} })));
     // (the same document as long as this is here)
     await this.mark();
     this.asked = [];
@@ -87,19 +87,19 @@ const test = base.extend<{ tab: Tab }>({
   },
 });
 
-test("the first page by data of a tab is one that was come to before it was clicked: any other is a document, and the next one is not", async ({ tab }) => {
+test("a page by data is one the tab has shown, or that was come to before it was clicked: any other is a document", async ({ tab }) => {
   const { page } = tab;
   const over = (to: string) => page.evaluate((to) => document.querySelector(`[data-to="${to}"]`)!.dispatchEvent(new MouseEvent("mouseover", { bubbles: true })), to);
   // clicked at once, and by the app's code: loaded, and once
   await tab.open("/", true);
   await tab.goes("/two", "two");
-  expect([await tab.same(), tab.documents(), tab.data(), tab.why]).toEqual([false, ["/two"], [], ["first"]]);
+  expect([await tab.same(), tab.documents(), tab.data(), tab.why]).toEqual([false, ["/two"], [], ["cold"]]);
   await tab.open("/", true);
   await over("/two");
   await page.waitForTimeout(80);
   await tab.goes("/two", "two");
   expect([await tab.same(), tab.documents()]).toEqual([false, ["/two"]]);
-  // come to: by data, and from then on each of them
+  // come to: by data, and from then on without that
   await tab.open("/", true);
   await over("/two");
   await page.waitForTimeout(250);
@@ -111,7 +111,12 @@ test("the first page by data of a tab is one that was come to before it was clic
   await tab.shows("two");
   const answer = await again, header = JSON.parse((await answer.text()).split("\n")[0]!)[5];
   expect([answer.request().headers()["x-borgo-tpl"]!.split(",").includes(header.tpl), header.t]).toEqual([true, undefined]);
-  expect([await tab.same(), tab.documents(), tab.data()]).toEqual([true, [], ["/two", "/", "/two"]]);
+  await tab.goes("/two?q=1", "two");
+  expect([await tab.same(), tab.documents(), tab.data()]).toEqual([true, [], ["/two", "/", "/two", "/two?q=1"]]);
+  tab.why.length = 0;
+  // one it has not shown is a document still
+  await tab.goes("/late", "late");
+  expect([await tab.same(), tab.documents(), tab.why]).toEqual([false, ["/late"], ["cold"]]);
 });
 
 test("from page to page by data and back: one document, the head, the focus, the title said, and the components are live", async ({ tab }) => {
@@ -994,7 +999,7 @@ test("a document loaded instead is counted by the front, with why", async ({ tab
     await tab.open("/");
   }
   // (nobody without the token of the metrics is told)
-  expect((await tab.page.request.get(app.base + "/two?__borgo=nav", { headers: { "X-Borgo-Nav": "first" } })).status()).toBe(204);
+  expect((await tab.page.request.get(app.base + "/two?__borgo=nav", { headers: { "X-Borgo-Nav": "cold" } })).status()).toBe(204);
 });
 
 // what each transition was told, and which page was on screen before and after its picture; `hold`: the callback waits for it

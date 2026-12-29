@@ -58,8 +58,8 @@ export type Kinds = {
   n?: Pages;
   // whose page is on screen
   on?: Pages;
-  // a page was drawn from data in this document
-  d?: 1;
+  // the paths of the server pages this document has shown: the files of their components are here
+  d?: Set<string>;
   // whether the page on screen asked for view transitions, where the other kind cannot read it
   v?: boolean;
   // while a page by data is on screen: what navigate(), revalidate() and a mutation reach (internal.ts), and of which

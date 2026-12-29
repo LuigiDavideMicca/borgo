@@ -268,7 +268,7 @@ What it does not defend: whoever controls the server's answer controls the page,
 
 ## 6. When a document is loaded instead
 
-Found by the **browser before asking**: the first page by data of a tab, unless the visitor came to its link 75 milliseconds before the click or it is a step through history (section 8, the first page); a page without `BORGO_ENGINE=2` or without a build id; a page with nothing hydrated (no entry runs there, and it stays without JavaScript); a link the client router already leaves alone (another origin, `target`, `download`, a modified click, `data-borgo-native`); a page that loaded, or a target that asks for, a client entry (`scripts`) that does not say it can stay (until step 9a, any).
+Found by the **browser before asking**: a page whose path the tab has not shown, unless the visitor came to its link 75 milliseconds before the click or it is a step through history (section 8, the rule); a page without `BORGO_ENGINE=2` or without a build id; a page with nothing hydrated (no entry runs there, and it stays without JavaScript); a link the client router already leaves alone (another origin, `target`, `download`, a modified click, `data-borgo-native`); a page that loaded, or a target that asks for, a client entry (`scripts`) that does not say it can stay (until step 9a, any).
 
 Said by the **server**, with `load` and one of these words: `build`; `element` and `raw` (2.6); `limit`; `hydrate`: the page is hydrated as a whole and belongs to today's router; `entry`: it asks for a client entry that does not say it can stay (until step 9a, any client entry); `error`: the render failed before its first line, or a component gave something this format has no node for. Before the page line nothing was shown. `load` may also be the **last line of an answer whose page line has gone**: a late part goes beyond a limit, draws an element of 2.6, or is the first of its page to need its client components rendered (2.4). The tab loads the document then as for a cut answer.
 
@@ -396,32 +396,34 @@ Each step is up to a day of an agent, is reviewed alone, and leaves the switch o
 
    It can be added later without a change of the format but one field in the record.
 
-   **The first page by data of a tab, against the document.** Chromium, headless; from the click to the frame that shows the page (the document: its first contentful paint), median of 5, milliseconds. A tab that stands on a page of the app. *Cold*: a page never seen, its component's file not in the cache; *warm*: it was opened before, as a document; *later*: cold, in a tab that has shown a page by data; *come to*: cold, with the mouse on the link 250 ms before the click. Pages: a few words; 40 cards; a text of 80 kB; a table of 500 rows.
+   **A page by data, against the document.** Chromium, headless; from the click to the frame that shows the page (the document: its first contentful paint), median of 5, milliseconds. A tab that stands on a page of the app. *Cold*: a page never seen, its component's file not in the cache; *warm*: it was opened before, as a document; *later*: cold, in a tab that has shown a page by data; *come to*: cold, with the mouse on the link 250 ms before the click. Pages: a few words; 40 cards; a text of 80 kB; a table of 500 rows.
 
    | Latency, bandwidth, processor | Page | Document cold / warm | Data cold | warm | later | come to |
    | --- | --- | ---: | ---: | ---: | ---: | ---: |
-   | 50 ms, 10 Mbit/s, as it is | a few words | 173 / 181 | 165 | 91 | 164 | 12 |
-   | 50 ms, 10 Mbit/s, as it is | 40 cards | 177 / 173 | 171 | 93 | 167 | 21 |
-   | 50 ms, 10 Mbit/s, as it is | a text | 182 / 181 | 181 | 105 | 177 | 27 |
-   | 50 ms, 10 Mbit/s, as it is | 500 rows | 189 / 181 | 198 | 117 | 187 | 49 |
-   | 50 ms, 10 Mbit/s, 4 times slower | a few words | 213 / 205 | 232 | 146 | 199 | 51 |
-   | 50 ms, 10 Mbit/s, 4 times slower | 40 cards | 241 / 208 | 308 | 152 | 233 | 131 |
-   | 50 ms, 10 Mbit/s, 4 times slower | a text | 355 / 297 | 312 | 235 | 328 | 258 |
-   | 50 ms, 10 Mbit/s, 4 times slower | 500 rows | 433 / 352 | 400 | 375 | 357 | 264 |
-   | 150 ms, 1.6 Mbit/s, as it is | a few words | 373 / 365 | 388 | 202 | 385 | 206 |
-   | 150 ms, 1.6 Mbit/s, as it is | 40 cards | 373 / 369 | 394 | 196 | 390 | 212 |
-   | 150 ms, 1.6 Mbit/s, as it is | a text | 393 / 385 | 405 | 318 | 398 | 213 |
-   | 150 ms, 1.6 Mbit/s, as it is | 500 rows | 397 / 386 | 439 | 234 | 406 | 222 |
-   | 150 ms, 1.6 Mbit/s, 4 times slower | a few words | 405 / 412 | 448 | 252 | 432 | 288 |
-   | 150 ms, 1.6 Mbit/s, 4 times slower | 40 cards | 501 / 404 | 534 | 245 | 494 | 331 |
-   | 150 ms, 1.6 Mbit/s, 4 times slower | a text | 530 / 484 | 587 | 480 | 524 | 443 |
-   | 150 ms, 1.6 Mbit/s, 4 times slower | 500 rows | 570 / 524 | 697 | 519 | 631 | 550 |
+   | 50 ms, 10 Mbit/s, as it is | a few words | 109 / 121 | 164 | 94 | 169 | 15 |
+   | 50 ms, 10 Mbit/s, as it is | 40 cards | 126 / 118 | 174 | 87 | 170 | 22 |
+   | 50 ms, 10 Mbit/s, as it is | a text | 133 / 125 | 181 | 107 | 176 | 28 |
+   | 50 ms, 10 Mbit/s, as it is | 500 rows | 137 / 134 | 190 | 110 | 184 | 38 |
+   | 50 ms, 10 Mbit/s, 4 times slower | a few words | 188 / 177 | 210 | 144 | 192 | 58 |
+   | 50 ms, 10 Mbit/s, 4 times slower | 40 cards | 250 / 176 | 272 | 156 | 251 | 147 |
+   | 50 ms, 10 Mbit/s, 4 times slower | a text | 282 / 237 | 343 | 239 | 311 | 148 |
+   | 50 ms, 10 Mbit/s, 4 times slower | 500 rows | 348 / 355 | 497 | 386 | 396 | 215 |
+   | 150 ms, 1.6 Mbit/s, as it is | a few words | 210 / 225 | 394 | 201 | 386 | 206 |
+   | 150 ms, 1.6 Mbit/s, as it is | 40 cards | 218 / 222 | 404 | 200 | 405 | 209 |
+   | 150 ms, 1.6 Mbit/s, as it is | a text | 225 / 226 | 404 | 330 | 397 | 212 |
+   | 150 ms, 1.6 Mbit/s, as it is | 500 rows | 229 / 226 | 417 | 221 | 416 | 224 |
+   | 150 ms, 1.6 Mbit/s, 4 times slower | a few words | 299 / 273 | 463 | 265 | 434 | 255 |
+   | 150 ms, 1.6 Mbit/s, 4 times slower | 40 cards | 336 / 272 | 514 | 238 | 497 | 313 |
+   | 150 ms, 1.6 Mbit/s, 4 times slower | a text | 316 / 266 | 547 | 424 | 565 | 355 |
+   | 150 ms, 1.6 Mbit/s, 4 times slower | 500 rows | 437 / 384 | 608 | 376 | 573 | 414 |
 
    *Where the time went.* The first measurement, before the two changes below, had data 80 ms slower on the first line and 150 on the third: not the drawing, but **two round trips** where a document paints after one and its stylesheet. The answer's first line named the file of templates and the file of the components, and only then were they asked for; a prefetch held the answer without reading it, so a hover saved one of the two. Now the templates come in the answer, and the components' file is named in a header and asked for when the headers are there, by a prefetch too. What is left is that one file, 7 kB for a page not seen before: it is what makes *cold* slower than *warm* by one round trip. With the processor slowed four times the runtime and the reader cost 20 to 60 ms more the first time they run.
 
-   *(The documents measured here ask for their stylesheet again each time, a 304: borgo names it `/assets/style.css`, without a hash. With a hash each document would be one round trip faster, and only the last two columns would still be ahead of it.)*
+   *(An earlier table here had every document one round trip slower: the app that was measured put its stylesheet in `public/assets/` itself, under a name without a hash, and the browser asked for it again each time. The stylesheet borgo builds has its hash in its name and is not asked for twice.)*
 
-   **The rule.** The first page by data of a tab is one whose link the visitor came to at least 75 ms before the click - with the mouse, the finger or the keyboard - or a step back or forward, whose files the tab has had. Any other - clicked at once, or `navigate()` from code - is loaded as a document, and what reads an answer is fetched when that document is at rest, as after any. From the second page on all are by data: a page never seen, clicked without coming to it, is then between 76 ms faster and 61 ms slower than its document, by network and length, and keeps the layout alive.
+   **The rule.** A page is asked for as data when the tab has shown that path, when the visitor came to its link at least 75 ms before the click - with the mouse, the finger or the keyboard - or on a step back or forward. Any other - clicked at once, or `navigate()` from code - is loaded as a document (`cold`). In the table *cold* and *later* lose to the document in every line, on a processor as it is by 40 to 55 ms on the good line and 175 to 195 on the poor one, and *later* is no better than *cold*: a tab that has shown a page by data has not the file of the next one. *Warm* and *come to* are ahead or level, but for the long text on the poor line (a warm one 104 ms behind, 158 with the slow processor): a document paints its first screen while the rest is on its way, and the page of an answer is read whole. That one is kept as data, since it keeps the layout. What the tab knows is the path and not the route, so the second article of a blog clicked at once is a document too, though its file is there.
+
+   *What the visitor loses by it*: on those navigations, what a document always loses - the state of the layout's components, what is typed in it, the scroll of its boxes - and the tab begins again, with nothing shown. With a mouse, a finger that rests or the Tab key it hardly happens; it does with `navigate()` to a page not seen, and after a form or a guard that sends elsewhere.
 
 8. **Mutations, view transitions, loading**: *done* but for intercepted routes. How it stands:
 
@@ -505,7 +507,7 @@ Each is a fork with a real other side.
 35. **Rows move as React moves them**: one that stood after those before it stays, and the others go to it. Fewer moves are possible (the longest run that stays) at the price of code; a list that is reversed moves all rows but one either way.
 36. **A server child a component draws is one React element for as long as it is there** (`Slot`). A component that is drawn again would otherwise take its server children out and put them back, and what is focused, scrolled or playing in them would be lost. With the switch only: without it documents behave as in 1.7.
 37. **The templates of a page come in the first answer that needs them, and are in no file.** A round trip less the first time a route is opened, and no text of a guarded page in a public file. The price is that a tab gets them again after a document, and a copy the front keeps has them in it: 0.3 to 5.4 kB gzip.
-38. **The first page by data of a tab is one the visitor came to, or a document.** The other side is always data, which on a page never seen and with a slow processor is up to a tenth of a second slower than what it replaces.
+38. **A page the tab has not shown is one the visitor came to, or a document.** The other side is data for it too from the second page on, which keeps the layout alive and is a round trip slower: some 50 ms on a good line, 180 on a poor one.
 39. **The components of a document are not moved into the first answer** (step 7). They start again once, as at every document today; what it costs to keep them is paid by every document.
 40. **A mutation never draws anew a page somebody is typing in**, though it was the visitor who made the change. Their change is on screen already; what waits is the rest of the page.
 41. **`revalidate()` does draw it anew**, on the page a visitor landed on. The app has said "now", and without this switch it was a reload. The other side is to wait as for a mutation, and to return a promise that may not settle for minutes.

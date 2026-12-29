@@ -332,7 +332,7 @@ There is nothing to write. History, scroll, focus, the title that is said, prefe
 
 **When a document is loaded all the same.** The page is always the one the visitor asked for; how it comes depends:
 
-- the first navigation of a tab is a document, unless the pointer, the finger or the focus was on the link a moment before the click: that page would be slower by data. The ones after it are not;
+- a page the tab has not shown yet is a document, unless the pointer, the finger or the focus was on its link a moment before the click, as it almost always is: the code of its components is still to come, and by data it would be slower. `navigate()` to such a page is a document too, so the state of the layout is lost there: draw a link to it, or go to a page of the same path with another query, which is known;
 - after a deploy, a tab that was open before it: its next navigation is a document, and the tab is up to date;
 - from a server page that has nothing for the browser in it - no client component, no island: it ships no JavaScript;
 - to and from a page with [client entries](client-entries.md) or another [content security policy](security.md#a-pages-own-sources);

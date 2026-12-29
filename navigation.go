@@ -88,7 +88,7 @@ func navigationQueryIs(raw string) bool {
 // the server's load line, of the reader's refusals. Any other word
 // is refused: a header is anybody's to write, and a label is kept as long as
 // the process.
-var documentReasons = strings.Fields("first address network answer elsewhere " +
+var documentReasons = strings.Fields("cold address network answer elsewhere " +
 	"build hydrate entry element raw limit error " +
 	"utf8 json frame order version token truncated count node template holes value key name attribute url html number slot component csp csrf props moved")
 
