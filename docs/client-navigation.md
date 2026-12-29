@@ -339,7 +339,9 @@ There is nothing to write. History, scroll, focus, the title that is said, prefe
 - where the page's loader throws, or it answers with a status of its own such as a 404 without a page;
 - where the page shows something the answer has no form for.
 
-`borgo_navigation_documents_total{reason}` [on `/metrics`](deploy.md#health-and-metrics) counts them. An [interceptor](pages-and-routing.md#a-page-shown-over-the-page-one-came-from) is not asked between server pages: the link opens the page itself.
+`borgo_navigation_documents_total{reason}` [on `/metrics`](deploy.md#health-and-metrics) counts them.
+
+A server page may also be [shown over another one](pages-and-routing.md#a-server-page-over-a-server-page), in a slot of a layout they share.
 
 **An app with sessions of its own has one thing to say.** A page is changed in place only where the next answer is for the same visitor, and borgo knows visitors by its own session. If yours come from another cookie or a header, say who the request is in `api/middleware.go`, with [`borgo.WithSession`](auth-and-sessions.md#a-session-that-did-not-come-in-a-cookie); otherwise all visitors look like one, and the state of a component - never the server's data, which is always the asker's own - can outlive a sign-out that loads no document. The same goes for a sign-in or a sign-out sent with a bare `fetch()`, which borgo does not see: follow it with `await revalidate()` or `navigate()`, or send it with `apiFetch`.
 

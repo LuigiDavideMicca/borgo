@@ -42,7 +42,7 @@ The fields of the header, all optional, but a page line needs `tpl`:
 | `code` | `[[number, file, export], ...]`: the client components the page uses. Names of files of the build, never addresses: the tab puts its own asset base before them |
 | `js` | `[[script, sheet, ...], ...]`: the client entries of the page, all of which stay (section 8, step 9). Names of files, as in `code` |
 | `head` | `{title, lang, meta: [{...}], links: [{...}], ld: [text, ...]}`, after the server's filters (`safeHeadAttrs`, `safeHeadLink`). An `href` is `https?://` or starts with one `/` and no backslash after it: `/\host` is another site to a browser |
-| `over` | `[layout, slot]`: an intercepted page, shown in that slot over the page that stays (section 7.7) |
+| `over` | `[layout, slot]`: an intercepted page, shown in that slot over the page that stays (section 7, rule 8). It has no `js`, `head` or `vt`: those are of the page under it |
 | `vt` | view transitions, as in the props answer |
 | `i18n` | the messages, only when the tab said it holds another version |
 
@@ -197,7 +197,7 @@ What this says: against the document, 3% to 71% less after gzip, by how much of 
 
 ## 4. Requests, builds and caches
 
-`GET <the page's address>&__borgo=nav&__borgo_build=<id>`, with the headers `X-Borgo-Nav: 1` and `X-Borgo-Tpl` (the sets of templates the tab has), and `__borgo_i18n` as for props. `__borgo_from` is taken and says nothing until step 8: the answer is the whole page, as a document of that address is (decision 20). Answered with
+`GET <the page's address>&__borgo=nav&__borgo_build=<id>`, with the headers `X-Borgo-Nav: 1` and `X-Borgo-Tpl` (the sets of templates the tab has), and `__borgo_i18n` as for props. `__borgo_from`, the address the tab is on, is there only for a link that may open over it: the server looks both up in its own table and says `over`, or answers the page (decision 20). Answered with
 
 ```
 Content-Type: application/x-borgo-nav; charset=utf-8
@@ -275,7 +275,9 @@ Said by the **server**, with `load` and one of these words: `build`; `element` a
 
 Found by the **browser in the answer**: no answer (a reading nobody asked for gives up after 15 seconds and leaves the page, as today); a 5xx; another content type; any refusal (`utf8`, `json`, `frame`, `order`, `version`, `build`, `token`, `truncated`, `count`, `node`, `template`, `holes`, `value`, `key`, `name`, `attribute`, `url`, `html`, `number`, `slot`, `component`, `limit`, `csp`, `csrf`, `props`); a file of templates or a component that does not load; an exception while the DOM is changed. A page on screen whose nodes another script has moved or taken away (a translation puts each text in an element of its own) is not changed: it is made anew, from the same answer, and no document is loaded.
 
-The last one is the only that can leave half a page on screen, for the time of the load: the applier stops and calls `location.replace`. Each is counted, with its word, in `borgo_navigation_documents_total{reason}`. The tab says it as it goes: `?__borgo=nav` of the address it leaves, with the word in `X-Borgo-Nav` in place of the `1`; the front counts a word of its list, answers 204 and renders nothing, and refuses any other. The browser's own words are `first`, `address` (a file, an api, too many redirects), `network`, `answer` (not one of ours), `elsewhere`. Not counted: a link the router leaves alone, and a page loaded after a mutation, which was no navigation. (`borgo dev` has no navigation by data, so there is no console to tell.)
+`over`: the answer is of a page shown over another, and the slot it goes in is not on the page, or a part of it will not come: the document is that of its address, so the whole page.
+
+An exception while the DOM is changed is the only thing that can leave half a page on screen, for the time of the load: the applier stops and calls `location.replace`. Each is counted, with its word, in `borgo_navigation_documents_total{reason}`. The tab says it as it goes: `?__borgo=nav` of the address it leaves, with the word in `X-Borgo-Nav` in place of the `1`; the front counts a word of its list, answers 204 and renders nothing, and refuses any other. The browser's own words are `cold`, `address` (a file, an api, too many redirects), `network`, `answer` (not one of ours), `elsewhere`, `over`. Not counted: a link the router leaves alone, and a page loaded after a mutation, which was no navigation. (`borgo dev` has no navigation by data, so there is no console to tell.)
 
 ## 7. How it behaves
 
@@ -288,7 +290,7 @@ What the router of hydrated pages does today is what this does too, by the same 
 5. **View transitions**: as today, opt-in; the DOM is changed in the callback of `startViewTransition`, **after** the page line was checked, and scrolled there. Late parts come after it. Both pages must ask, of whichever kind they are, and it must be another page; none runs for a visitor who wants less motion. A navigation that comes before the callback has run takes the page over, and the callback then draws nothing. A transition that is skipped changes nothing.
 6. **Prefetch**: on hover, focus and touch, with `X-Borgo-Prefetch: 1`, 10 seconds and 16 answers, as today. A prefetched answer is held as it comes, and read, checked and drawn by the click. The file of the page's components is fetched with it (and not run): the front of the answer names it in `X-Borgo-Code`. All are dropped when the window loses the focus or is hidden (who signs out elsewhere has gone there), when an app's code calls `navigate()`, and they go by the visitor's form token, so another token has none.
 7. **Overtaken**: each navigation has a number, and a later one aborts the request of the one before. A line of an answer that is no longer the current one is dropped, waiting parts too. Going away from a page that still waits aborts its answer; until the next page is there its parts go on coming.
-8. **Intercepted routes and slots of a layout**: a slot is a segment. `over` names the layout and the slot: only that segment is changed, the page under it stays with its state and its address is remembered. Closing the modal goes back. A reload gives the whole page. *Not built*: between server pages the whole page of the address is answered and shown (step 8).
+8. **Intercepted routes and slots of a layout**: a slot is a segment. `over` names the layout and the slot: only that segment is changed, the page under it stays with its state and its address is remembered. Closing the modal goes back. A reload gives the whole page. It is between two pages of one kind: a server page over a server page, by data; a hydrated one over a hydrated one, as before. From one kind to the other the page itself is shown. Section 8, step 8, says how it stands.
 9. **A mutation during a navigation**: the reading that follows it waits for the navigation. An answer asked for **before** the mutation's answer came does not cover it, so the page is shown and read once more (`docs/design/mutations.md`, the same clock). A reading that a mutation asked for changes the page or leaves it: no server, an error, a redirect, a page that is gone leave it as it is, still marked as old. Where it could only be drawn anew - the page came as a document, another visitor, another build - nothing is touched until nothing is typed in it. `X-Borgo-Held` says the route in the header's words, `=/path`, as server pages do.
 10. **Loading, per segment**: a slot's or a page's `Loading` is the fallback of a waiting part. While a navigation has no answer the old page stays, as today. Where the **same place** waits again the content on screen stays, with what is typed in it, until the new one comes, and the fallback is not shown; if the part fails (`x`), the fallback takes its place.
 11. **Client components**: those that go run their clean-ups before the new nodes are in; all changes of one line are one React commit. One that waits for something in the browser (`use`, `lazy`) and has no `Suspense` of its own holds back only the part it stands in: the page between its layouts, or a waiting part, whose other nodes are shown (decision 17).
@@ -426,19 +428,22 @@ Each step is up to a day of an agent, is reviewed alone, and leaves the switch o
 
    *What the visitor loses by it*: on those navigations, what a document always loses - the state of the layout's components, what is typed in it, the scroll of its boxes - and the tab begins again, with nothing shown. With a mouse, a finger that rests or the Tab key it hardly happens; it does with `navigate()` to a page not seen, and after a form or a guard that sends elsewhere.
 
-8. **Mutations, view transitions, loading**: *done* but for intercepted routes. How it stands:
+8. **Mutations, view transitions, loading**: *done.* How it stands:
 
    - **`revalidate()` and mutations** go by `kinds.r`, which the router puts in `globalThis.__bt` while its page is on screen: every copy of borgo in the tab - the page's entry, the islands', the hydrated pages' - finds it there, and none has to be told. The page is known to a mutation by its address (`=/path`), as a server page is; its components are given the time their data was asked for, so `useMutation` knows which changes an answer covers.
    - **The page a visitor landed on** has no tree (step 7). `revalidate()` draws it anew at once, since the app asked; a mutation's reading waits until nothing is typed, and then draws it anew without a document. From then on it changes in place.
    - **View transitions**: the header's `vt`; a document says it as the last word of `__BORGO_NAV__`. Between the two kinds the hydrated page's root is made inside the callback, so the picture before has the page by data in it.
    - **Loading per segment** was in the reader already (rule 10 of section 7); an app with a slot that waits holds it now, over two pages.
    - **What each part weighs** in the chunk, gzip: mutations and `revalidate()` 339 bytes, view transitions 340, the reasons 72. It was 12,778 of 13,200 with them.
-   - **Not built: intercepted routes.** Until then a link that a hydrated page would show over the page opens the page. What it takes: the writer renders the slot's page and says `over`, with the client components of both; the reader changes one slot of a layout and keeps the rest; the router keeps the address under it, closes, steps through history over it, and reads both again after a mutation. For hydrated pages that is 950 bytes gzip of the bundle, some 250 are left here: the ceiling has to be raised for it, or a file of its own made that only an app with interceptors has. The second is decided. Read in the code before it is begun, and to be settled first:
+   - **Pages over a page** (`navigation-over.ts`, `navigation-place.ts`; `e2e/navigation-over.e2e.ts`):
 
-     1. *The build refuses it today*: an interceptor over a page that says `hydrate = false` is `BORGO_E4006`, since nothing would ever show it. With the switch that refusal has to go, and an app built without the switch has to keep it; so the same app builds or does not by a variable. Proposed: with `BORGO_NAVIGATION=1` only, and the message names it.
-     2. *An interceptor's module is in no plan*: it has no set of templates, no entry and no table of client components (`serverPages` in `build.ts` holds the page, its layouts and its slots). It needs all three, as a page does.
-     3. *The rule of step 7 would undo it*: a photo clicked without being come to would be a document, the whole page, and one come to a moment before would open over the gallery. The tab has to know which of its links open over the page, so the table of interceptors goes to the browser, in that file, and those links are data always.
-     4. *Where it cannot be drawn* the document of the address is loaded, which is the whole page: right, but not what the visitor saw the time before.
+     1. *At the build* an interceptor of a server page has its set of templates, its table of client components and its entry, as a page has. `BORGO_E4006` stands without `BORGO_NAVIGATION=1`, and names it; it stands with it too where every page under the layout hydrates.
+     2. *Where it goes* is a client component of borgo's around the slot (`Place`), in the document as in an answer. What the slot had is that component's children, and what is shown over the page is drawn in their stead: so it is under the providers of the layout, nothing under it is touched, and a page the visitor landed on has it as one an answer drew. A page under such a layout has one client component for it, also where it had none.
+     3. *The tab knows which of its links open there* from a file of its own (`nav-over-<hash>.js`), which an app without interceptors has not: patterns of addresses, from and to, in pairs. Those links are data whether they were come to or not. It is no more than a guess to ask by: the server decides.
+     4. *History*: an entry whose state says over which address, and how many steps up. Back closes it, forward opens it again if the page under it is on screen, and is the page itself from anywhere else, as after a reload. From one to another is one step more. Escape, and a link to the page under it, go back all the steps at once.
+     5. *The keyboard* goes to the first of `[autofocus]` and the headings in it, unless what was drawn took it, and back to where it was. The title, the head, the scripts and the scroll stay those of the page under it.
+     6. *`revalidate()` and a mutation* read both. The page a visitor landed on can only be drawn anew, which would start again what is over it: it is read when that is closed, once nothing is typed in it.
+     7. *What it is not told*: a page over one that another visitor's answer drew is a document, `over`. On a page the visitor landed on nobody can say whose that was; what is shown over it is theirs who ask.
 
    Then one security review of the whole, by somebody else.
 9. (9a) **An entry that says it can stay**: *done.* How it stands:
@@ -447,7 +452,7 @@ Each step is up to a day of an agent, is reviewed alone, and leaves the switch o
    - **It is told of a page** when the page is whole, as a document runs its scripts, with `{url, signal}`. `signal` is aborted before the page goes, and before it is changed in place; then `onPage` is called again. An entry that adds to the page takes it away on `abort`, or finds it done.
    - **Two pages with different entries**: the header's `js` names each entry's file and sheets, `[[script, sheet, ...], ...]`. A sheet the tab has not is fetched before the page is shown, and applies with it; one the next page does not name goes. What a script did outside `onPage` stays, and the documentation says so.
    - **An entry that says nothing**, beside others or alone, on the page left or on the one asked for: a document, `entry`. A hydrated page with an entry is a document's as before, both ways.
-   - Its files are part of the build id. The code is in the navigation chunk only where the app has such an entry: 287 B gzip more, 13,237 in all (decision 45).
+   - Its files are part of the build id. The code is in the navigation chunk only where the app has such an entry: some 290 B gzip more (decision 45).
 
    **borgo's own site.** It runs on a published borgo 1.7, where nobody calls `onPage`, so the change is not made in `site/`: it was built and measured in a copy, with this branch. What changes there is `client/site.ts`: `dress()`, `reveal()` and `spy()` go in `onPage`, the last two end their observers on `abort`, and the menu closes. It is to be done when the site moves to 2.0. From page to page - docs, home, benchmarks and back - it is one document, with the copy buttons, the table of contents and the sections that arrive. Three faults came to light with it, all mended: a page of islands with no client component did not begin a tab; a page with an svg `<circle>` could not be left without a document; and with `scroll-behavior: smooth` the next page slid to its top.
 
@@ -467,17 +472,22 @@ Each step is up to a day of an agent, is reviewed alone, and leaves the switch o
    | 50 ms, 10 Mbit/s, as it is | `/docs/client-navigation` | 282 / 234 | 162 | 125 | 80 |
    | 50 ms, 10 Mbit/s, as it is | `/benchmarks` | 230 / 209 | 127 | 107 | 42 |
    | 50 ms, 10 Mbit/s, as it is | `/` | 281 / 233 | 177 | 111 | 92 |
-   | 50 ms, 10 Mbit/s, 4 times slower | `/docs/client-navigation` | 701 / 471 | 710 | 358 | 796 |
-   | 50 ms, 10 Mbit/s, 4 times slower | `/benchmarks` | 444 / 400 | 530 | 288 | 532 |
-   | 50 ms, 10 Mbit/s, 4 times slower | `/` | 485 / 380 | 1121 | 374 | 869 |
    | 150 ms, 1.6 Mbit/s, as it is | `/docs/client-navigation` | 586 / 445 | 419 | 367 | 212 |
    | 150 ms, 1.6 Mbit/s, as it is | `/benchmarks` | 486 / 410 | 243 | 238 | 76 |
    | 150 ms, 1.6 Mbit/s, as it is | `/` | 525 / 477 | 376 | 299 | 183 |
-   | 150 ms, 1.6 Mbit/s, 4 times slower | `/docs/client-navigation` | 789 / 589 | 817 | 538 | 787 |
-   | 150 ms, 1.6 Mbit/s, 4 times slower | `/benchmarks` | 589 / 580 | 740 | 524 | 439 |
-   | 150 ms, 1.6 Mbit/s, 4 times slower | `/` | 562 / 588 | 1424 | 740 | 974 |
 
-   On a processor as it is data is ahead in every column, *cold* too: the site has no component of a page to wait for. With one four times slower the first page by data of a tab is behind the document: come to, by 90 to 410 ms in four lines of six, and cold by up to 860. That is the first layout of a page's text in a tab, 55 to 100 ms at full speed whoever makes the nodes (below), and a page of data is measured whole where a document is at its first paint. *Warm* is ahead or level but for the home page on the poor line. The pages after the first were not measured there. **So on a slow telephone the first page by data of this site is a loss**, and the tab cannot know it beforehand: this is the open point of the measurement. The rule of step 7 is not loosened for such an app, which gains less on a fast processor than it would lose on a slow one.
+   **With a processor four times slower the first page by data of a tab was behind the document**: home 869 ms, come to, against 485. Where the time went, in a trace: one layout of the whole page's text, 644 ms of 1,026, after some 80 ms of scripts, none of which asked for a layout. A document has as much to lay out and does it in pieces: what the parser has read is on screen after a first layout of 358 ms, and the whole page 860 later. Whole against whole, data was ahead already (1,089 against 1,605). So a page by data does the same now (`inSteps`, decision 47): what is below the screen is `content-visibility: hidden` until the first paint, and is laid out some 2,000 letters a frame after it. All of it is in the page from the start. From the click to the first paint of the new page / to its last layout, median of 5:
+
+   | Four times slower | Page | Document cold | warm | First by data, come to | The one after it | Shown before |
+   | --- | --- | ---: | ---: | ---: | ---: | ---: |
+   | 50 ms, 10 Mbit/s | `/docs/client-navigation` | 660 / 1128 | 458 / 712 | 398 / 857 | 326 / 694 | 192 / 555 |
+   | 50 ms, 10 Mbit/s | `/benchmarks` | 440 / 592 | 308 / 432 | 166 / 289 | 104 / 224 | 119 / 169 |
+   | 50 ms, 10 Mbit/s | `/` | 629 / 1211 | 376 / 642 | 255 / 788 | 203 / 710 | 174 / 513 |
+   | 150 ms, 1.6 Mbit/s | `/docs/client-navigation` | 780 / 1103 | 604 / 836 | 397 / 803 | 346 / 844 | 195 / 606 |
+   | 150 ms, 1.6 Mbit/s | `/benchmarks` | 624 / 761 | 529 / 694 | 145 / 286 | 195 / 380 | 118 / 183 |
+   | 150 ms, 1.6 Mbit/s | `/` | 913 / 1236 | 521 / 876 | 284 / 774 | 188 / 718 | 243 / 501 |
+
+   The first paint is ahead of the document's in every line, so no rule sends slow tabs to documents. The *whole* page is ahead of a document that is cold, and behind one with every file in the cache on two pages of the good line, by 146 ms at most: it is what the steps cost, below the screen. It is a desktop slowed down, and no telephone: none was measured.
 10. **Later, on its own decision**: actions answered in this format.
 
 **Bytes in the browser**, gzip:
@@ -485,7 +495,7 @@ Each step is up to a day of an agent, is reviewed alone, and leaves the switch o
 | Part | Budget | Measured today |
 | --- | ---: | --- |
 | in the entry of a server page that has one | 0.5 kB | 499 B, of which 285 ask for the router |
-| the navigation chunk, loaded when a link is hovered or in idle time | 13.2 kB | 12,950 B; 13,237 in an app with a client entry that stays |
+| the navigation chunk, loaded when a link is hovered or in idle time | 13.35 kB | 13,333 B; some 290 more in an app with a client entry that stays, 970 more in one with a page over another, which has a file of 0.6 kB beside it and its addresses |
 | - reader, applier and changing in place | 9 kB | 7,921 B, of which 1.8 kB change in place |
 | - router (step 5) | 4.2 kB | the rest. Half of it is `tab.ts`, which a tab with no hydrated page has from nowhere else |
 | the hydrated pages' bundle, without the switch | 100 B | 95 B more (10,360 to 10,455); 15 fewer with slots; 88 more with mutations. Two fixes made since for both kinds of page (the scroll of an entry left by a hash link, and what was fetched ahead before a sign-out) bring it to 10,486; the test allows 1.7.0's 10,488 |
@@ -531,7 +541,7 @@ Each is a fork with a real other side.
 17. **A client component that waits in the browser leaves its place empty, and the page is shown.** The server's `Suspense` around it is not drawn again in the browser: its fallback is server markup that has gone. The other side is to keep each fallback for that case; a component that has something to show meanwhile has a `Suspense` of its own.
 18. **What reads an answer is given the runtime by the page's entry, and has none of its own.** A second copy would be a second way to mount a component. The price is 215 bytes in each entry, with the switch.
 19. **A component comes in the entry of its page, runtime included.** A file for each component would be smaller for a tab that has a runtime; it would also be a second way to cut the app's code, with other shared chunks than the documents have.
-20. **`__borgo_from` changes nothing yet.** A page's table of client components does not hold those of the page that would be shown over another. Until step 8 the whole page is answered, which is what a document of that address is; the other side was to refuse, and lose every link inside a gallery.
+20. **`__borgo_from` chooses among what the build knows, and nothing else.** It says which interceptor may answer; who may see the page is asked of the page's guards, as for its document, and of what stands in front of the address that is left. A request with it is never the front's kept copy and makes none, so no word of it is in a key.
 21. **In an app with tenants the id is of the build and of the tenant's configuration.** What a tenant's pages have in the document and not in an answer - its public configuration, its theme - is then never another's or an old one's. The price: a change of a tenant's configuration costs each of its open tabs one document.
 22. **A `Response` of the app's in the page's place is the document's to show.** Its status is said and its body is not. Reading a text or a file of the app's as a page would need a node for it.
 23. **The app's `_500` page is not drawn from an answer.** An error loads the document, which renders the page again: twice the work for a page that fails, and one place where an error becomes a page.
@@ -554,7 +564,13 @@ Each is a fork with a real other side.
 40. **A mutation never draws anew a page somebody is typing in**, though it was the visitor who made the change. Their change is on screen already; what waits is the rest of the page.
 41. **`revalidate()` does draw it anew**, on the page a visitor landed on. The app has said "now", and without this switch it was a reload. The other side is to wait as for a mutation, and to return a promise that may not settle for minutes.
 42. **The reasons are counted by a request of the tab.** One small request more for a navigation that loads a document. Counting on the server alone would miss what the browser finds, which is what a fault of borgo's would look like.
-43. **Intercepted routes wait**, and would come in a file of their own (step 8).
+43. **What only pages over a page need is in a file of their own**, 0.6 kB and the addresses; what the router and the reader do differently is in the chunk of those apps alone (decision 50).
 44. **An entry stays by exporting `onPage`**, called again after each change of the page in place. The other sides are a word in `scripts` or in the configuration, which can be there without the code that makes it true; and a call for each page only, which would leave what the entry added in a page that has changed under it.
 45. **The code for entries that stay is in the navigation chunk of the apps that have one**, which may weigh 13.3 kB there. A file of its own would save those apps' ceiling of 13.2 and cost them a request.
 46. **A page of islands alone loads the runtime of server pages**, 7 kB gzip, with the switch: without it such an app, borgo's site among them, would never begin to navigate by data. The other side is to ask for it when a link is come to, which costs that link a round trip more.
+47. **What is on screen is laid out first**, for 415 bytes in every app with the switch, which is why the ceiling is 13.35 kB. The other sides were the loss, or a rule that makes such pages documents and has to guess at the processor.
+48. **A page is at its place at once, on hydrated pages too**, where the app has `scroll-behavior: smooth`: the next page used to slide to its top through the length of the one before. The app's own scrolling is as it was.
+49. **A page is shown over another of its own kind only.** From a hydrated page a server page would need the hydrated bundle to draw what an answer says, and the reverse a runtime in a page that has none; both open the page itself, which is a page's address after all.
+50. **The chunk of an app with pages over a page may weigh 14.35 kB.** Everything of it in the file beside would be a second way to draw an answer.
+51. **What is over a page the visitor landed on does not wait for that page to be drawn by an answer.** That costs a client component around the slot, and with it the runtime, on every page of such a layout. The other side was a document at the first click of a gallery and a modal at the second.
+52. **Escape closes it, whatever it is drawn as.** A page over another is a dialog to who sees it. A `<dialog>` of the app's that closes by a step back of its own is given a tenth of a second for it, so that the two are one step; a handler that calls `preventDefault` keeps it open.
