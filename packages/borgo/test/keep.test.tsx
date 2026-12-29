@@ -105,6 +105,8 @@ const READS: Record<string, { read: (ctx: Ctx) => unknown; says: string }> = {
   "api-unwatched": { read: ({ api }) => api("GET /api/unmarked"), says: "nobody can say what that read" },
   "api-another-mark": { read: ({ api }) => api("GET /api/another-mark"), says: "nobody can say what that read" },
   "api-permission": { read: ({ api }) => api("GET /api/may"), says: "session" },
+  "fetch-unwatched": { read: async () => (await fetch(`${base}/api/unmarked`)).text(), says: "GET /api/unmarked, and nobody can say what that read" },
+  "fetch-private": { read: async () => (await fetch(`${base}/api/cookie`)).text(), says: "a cookie by GET /api/cookie" },
   "fetch-cookie": { read: async () => (await fetch(`${base}/api/unmarked`, { headers: { Cookie: "user=ada" } })).text(), says: "written by hand" },
   "fetch-authorization": { read: async () => (await fetch(new Request(`${base}/api/unmarked`, { headers: { Authorization: "Bearer ada" } }))).text(), says: "written by hand" },
 };
