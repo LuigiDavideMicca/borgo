@@ -281,7 +281,7 @@ secrets:
 
 **At boot and after a crash.** A socket file left by a process that was killed is replaced. One that somebody answers on is another process's and is never unlinked under it, and a file that is no socket is refused and left ([`BORGO_E3123`](errors.md#borgo_e3123)). The path of each socket is at most 103 bytes ([`BORGO_E3122`](errors.md#borgo_e3122)).
 
-**What to watch.** The render container has no `/metrics`; the front reports the link: `borgo_render_link_errors_total` counts dials of `render.sock` that failed, beside the `503`s the pages got.
+**What to watch.** The render container has no `/metrics`; the front reports the link: `borgo_render_link_errors_total` counts dials of `render.sock` that failed, beside the `503`s the pages got. Deploy both from one build: when the two containers are of builds whose api differs, the front logs [`BORGO_E3126`](errors.md#borgo_e3126), and if that lasts more than a minute it answers pages, and `/readyz`, with `503` [until they match](typed-bridge.md#two-builds-that-meet).
 
 **Limits.** Not on Windows, where a file's mode says nothing about who opens it: `BORGO_LINK_DIR` is refused there and the loopback ports remain ([`BORGO_E3120`](errors.md#borgo_e3120)). Not under `borgo dev`. One render socket per directory, so not with `BORGO_RENDER_PROCESSES` above 1. And not across hosts: a socket is a file, and two machines do not share one - reaching a render service on another host would still mean a key on the wire and a listener on a routable address, which is still neither designed nor tested. A loader that builds its own url from `apiUrl` keeps working: in the split it is a name (`http://api.sock.borgo.invalid`) that the render service's `fetch` sends down the socket.
 
@@ -721,6 +721,8 @@ Since 1.1 the page also says how close the process is to its limits, which is wh
 - `borgo_hijacks_total{result}` — counter, since 2.0: each attempt of a handler to take its connection, by how it ended: `ok`, `committed`, `body`, `cap`, `client`, `shutdown`, `unsupported`
 - `borgo_api_requests_in_flight`, `borgo_overload_refusals_total`, `borgo_handler_timeouts_total` — the [in-flight cap and the handler timeout](#a-cap-on-requests-in-flight-and-a-time-for-a-handler): requests counted against the cap now, requests refused past it, handlers that ran past their time
 - `borgo_panics_total` — counter: handlers that panicked and were answered `500`
+- `borgo_bridge_skew_total{route}` — counter, since 2.0: api calls from a page, or a render service, [built with another bridge](typed-bridge.md#two-builds-that-meet). It rises at a deploy that changed the api and stops when the last old tab is gone. Every client can send the header, so a rise with no deploy behind it is somebody's script
+- `borgo_validation_refusals_total{route}` — counter, since 2.0: forms answered `422` by their [`check` tags](typed-bridge.md#rules-written-once-check-tags)
 - `borgo_login_refusals_total` — counter: sign-ins answered `429` by the attempt limit
 - `borgo_ws_handshake_refusals_total` — counter: websocket handshakes answered `429` past `BORGO_WS_HANDSHAKES_PER_CLIENT` or `BORGO_WS_HANDSHAKES_PER_SESSION` (1.5.0)
 - `borgo_ws_refusals_unlogged_total` — counter: refused `/ws` handshakes whose log line was not written - one line a client in ten seconds, ten a second in all (1.5.0)

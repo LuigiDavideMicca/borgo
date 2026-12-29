@@ -1,7 +1,18 @@
-<!-- proposal: not built -->
 # Design note: validation written once, and a bridge that knows which build it is talking to
 
-Status: **a proposal, not built.** It covers rows D-6 and D-7 of the 2.0 gap list — two limits of the same thing, the typed bridge: its types say what a value *should* be, and neither checks it nor knows which build produced it. The decision asked is at the end, one question in two parts.
+Status: **built**, for 2.0, option A for both halves, with the departures below (`internal/check`, `validate_tags.go`, `cmd/borgogen/rules.go`, `packages/borgo/src/rules.ts` and `rules-table.ts` for the rules; `bridge.go` and `packages/borgo/src/bridge.ts` for the boundary; documented in the typed bridge, [the rules](../typed-bridge.md#rules-written-once-check-tags) and [the two builds](../typed-bridge.md#two-builds-that-meet)). The rest of this page is the proposal as it was written on 25 December 2026; the lines it quotes are 1.7's.
+
+What was built otherwise, and why:
+
+- **No `borgo bridge diff`.** `borgo openapi diff` came into the tree in between, with the rules this note asks for and bounds against a hostile document. `borgo openapi` now writes the tags in JSON Schema's words, and a tightened one is a break there. `--against <ref>` could not have worked: `.borgo/api-routes.json` is not in git.
+- **The bridge is written into the binary by the linker, not into `api/borgo.gen.go`.** That file is committed: a line of it that changes with every shape is a merge conflict between any two branches, and one left stale would have been a mismatch of nothing. A binary `borgo build` did not make states none, and is compared with nothing.
+- **A mismatch at the front waits a minute** before pages stop. Every deploy of two halves passes through one.
+- **No bridge in the answer, and no code in the browser that reads it.** The bridge is in the bundle, so a build with another has a client entry of another name, and the check that pages already make sends the tab to load whole.
+- **`rules` is imported from `.borgo/rules`**, as `go` is from `.borgo/go`, and a page is sent the routes its sources name, not the table: one `rules()` on a sign-up page published what the admin's forms take.
+- **The vocabulary is closed on both sides of the table**: types it cannot reach are refused by name, a multipart form among them. `shape`, for TypeScript routes, waits for those.
+- **`borgo doctor --strict`** says nothing of a `Validate()` that repeats a tag: a method's code is not something borgogen reads.
+
+It covers rows D-6 and D-7 of the 2.0 gap list — two limits of the same thing, the typed bridge: its types say what a value *should* be, and neither checks it nor knows which build produced it. The decision asked is at the end, one question in two parts.
 
 ## What 1.x does, and why
 
