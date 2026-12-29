@@ -180,6 +180,11 @@ switch (command) {
     over();
     const binSize = Bun.file(bin).size;
     say(`  ${c.sage(g.ok)} ${bin.padEnd(28)} ${kb(binSize).padStart(9)} ${c.dim("go front binary")}`);
+    // what react-compiler.json asked for, in an app that has one
+    if (built.reactCompiler) {
+      const { compiled, memo, left } = built.reactCompiler;
+      say(`  ${c.sage(g.ok)} React Compiler: ${compiled} function${compiled === 1 ? "" : "s"} compiled, ${memo} in memo${left ? `, ${left} left as written` : ""}`);
+    }
     // (packages) what each package of packages.ts and each one mounted in Go
     // adds to this build: read here, before it is shipped
     const { packagesReport } = await import("./build");
