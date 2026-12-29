@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -495,6 +496,75 @@ func TestReloadDoesNotWaitForTheApi(t *testing.T) {
 	for p, of := range map[string]bool{"/api/ticks": true, "/ws": true, "/": false, "/api": false, "/api/../page": false, "/ws/x": false, "/apis": false} {
 		if ofNoBuild(p) != of {
 			t.Errorf("%s: %v", p, !of)
+		}
+	}
+}
+
+// a build that is not the current one and is empty stays empty: its processes
+// are ended on that word
+func TestReloadNobodyEntersAnEmptyBuild(t *testing.T) {
+	b := &frontBuilds{}
+	ended := map[*servedBuild]*atomic.Bool{}
+	builds := make([]*servedBuild, 2000)
+	for i := range builds {
+		builds[i] = &servedBuild{}
+		ended[builds[i]] = &atomic.Bool{}
+	}
+	b.current.Store(builds[0])
+	var over atomic.Bool
+	var load sync.WaitGroup
+	for range 8 {
+		load.Go(func() {
+			for !over.Load() {
+				g := b.enter()
+				if ended[g].Load() {
+					t.Error("a request is with a build whose processes were ended")
+				}
+				g.inside.Add(-1)
+			}
+		})
+	}
+	for i := 1; i < len(builds); i++ {
+		b.current.Store(builds[i])
+		for !builds[i-1].idle() {
+		}
+		ended[builds[i-1]].Store(true)
+	}
+	over.Store(true)
+	load.Wait()
+}
+
+// a render of the page cache that nobody waits for any more is waited for all
+// the same, and a table the old build reads late tells the process nothing
+func TestReloadOldBuildLate(t *testing.T) {
+	alpha, bravo, b, _ := twoBuilds(t)
+	old := b.current.Load()
+	ctx, leave := context.WithCancel(context.Background())
+	left := make(chan struct{})
+	go func() {
+		defer close(left)
+		r := httptest.NewRequest("GET", "/held-copy", nil).WithContext(ctx)
+		r.Host = "app.example"
+		b.ServeHTTP(httptest.NewRecorder(), r)
+	}()
+	<-alpha.holding
+	leave()
+	<-left
+	secondBuild(t)
+	if err := b.adopt(orderOf(bravo, "build-bravo")); err != nil {
+		t.Fatal(err)
+	}
+	if b.state().Draining == 0 {
+		t.Error("the old build is over, and a render of its is on the way")
+	}
+	old.policies.read(make(chan struct{}))
+	if got := processLanguageRules.Load().languages; !slices.Contains(got, "de") {
+		t.Errorf("the languages of the process are the old build's: %v", got)
+	}
+	close(alpha.hold)
+	for deadline := time.Now().Add(5 * time.Second); b.state().Draining != 0; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the old build never ends")
 		}
 	}
 }
