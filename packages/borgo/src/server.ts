@@ -952,12 +952,12 @@ export async function serve({
     return permissionsOf((asked) => {
       const running = asker();
       const route = routing?.here();
-      // (with nobody to ask there is one answer for everybody)
-      keeping?.questioned(asked, scope && running === scope ? "own" : route ? (route === req ? "own" : "another's") : askers ? "another's" : "own");
+      const run = keeping?.questioned(asked);
       // asked by another request than the one it is about: that one's answer may be made of it
       if (running && running !== scope) running.heard();
       if (route && route !== req) heardAsked.add(route);
-      return (scope ??= (heardAsked.add(req), scopeOf(req)));
+      const its = (scope ??= (heardAsked.add(req), scopeOf(req)));
+      return run ? { ...its, ask: (action, resources) => run(() => its.ask(action, resources)) } : its;
     });
   };
   // the request of a route of api/*.ts, which no page's store holds

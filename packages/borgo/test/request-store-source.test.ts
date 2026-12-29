@@ -35,7 +35,7 @@ const ALLOWED: Record<string, [line: string, why: string][]> = {
     ["if (nobodys()) fillAmbient()?.apart();", "the same"],
   ],
   "keep-server.ts": [
-    ["const own = fillAmbient() === this;", "compared: whether the can it was given is asked by the fill itself"],
+    ["if (fillAmbient() !== this) permissionSlot().current?.()?.heard();", "compared: whether the can it was given is asked by the fill itself"],
     ["if (this.outside(() => rawStore(store)) !== nothing) this.record(asyncContext());", "an app's store, in the context the fill was asked for in: compared, and refused if anything is there"],
     ["if (fillAmbient() !== this) this.refuse(\"resumed\", \"waited for something that another request settled, and went on in that one's async context\", \"wait for a promise of its own\");", "compared: another's is refused"],
     ["const fill = (fillAmbient() ?? drawing.fill?.()) as Fill | undefined;", "a can that is another's is refused in whatever fill it is, and nothing is answered with it"],

@@ -12,7 +12,7 @@ import { areTags, type Kept, type KeepSlot } from "./keep";
 import { decodeProps, encodeProps, keepKey, KeepRefusal } from "./keep-key";
 import { KeepStore, purgedBy, PurgeCount, type Copy, type Purge } from "./keep-store";
 import { FILL_HEADER, READ_HEADER } from "./route-serve";
-import { answers as fetched, drawing, fillAmbient, fillHere, ignoreStore, inFill, nothingIn, type Watching } from "./keep-watch";
+import { answers as fetched, drawing, fillAmbient, fillHere, ignoreStore, inFill, nothingIn, outOfFill, type Watching } from "./keep-watch";
 import { createTranslator } from "./messages";
 import { OnlyIfDrawn } from "./only-if-drawn";
 import { nobodysPermissions, permissionsOf } from "./given-permissions";
@@ -159,8 +159,8 @@ export type KeepServer = {
   page(route: Route, client?: { has(type: object): boolean }): object | undefined;
   /** The scope of the fill that is asking, if one is. */
   permissions(): PermissionScope | undefined;
-  /** A request's can is asked: throws in a fill, and keeps nothing it may reach where it is not known to be asked by its own request. */
-  questioned(asked: string, by: "own" | "another's"): void;
+  /** A request's can is asked, and answers. In a fill the copy is not kept, and it is asked out of it: what this returns runs it. */
+  questioned(asked: string): <R>(ask: () => R) => R;
   /** What a shared render says of the components in it. */
   seal(headers: Headers): void;
 };
@@ -218,14 +218,14 @@ export function keepServer(slot: KeepSlot, wiring: KeepWiring): KeepServer {
     // a part of it failed under a Suspense, which drew its fallback
     failed = false;
     gone: string | null = null;
-    // its drawing ended, or nobody waits for it any more: whatever of it still
-    // runs, or was kept by somebody, is nobody's
+    // its drawing ended, or was given up on: whatever of it still runs, or was
+    // kept by somebody, is nobody's. Not when its visitor leaves: the drawing
+    // goes on, for the copy and for those who wait for it
     over = false;
     // can, canEach and denied, of what it declares and nothing else
     mine = permissionsOf((asked) => {
-      const own = fillAmbient() === this;
-      questioned(asked, own || this.over ? "own" : "another's", this);
-      if (!own) permissionSlot().current?.()?.heard();
+      questioned(asked, this);
+      if (fillAmbient() !== this) permissionSlot().current?.()?.heard();
       return this.scope;
     });
     renders = false;
@@ -504,19 +504,17 @@ export function keepServer(slot: KeepSlot, wiring: KeepWiring): KeepServer {
   // the fills that are being drawn
   const drawn = new Set<Fill>();
 
-  // The can of a request, or of a fill (`self`), is asked by whoever holds it.
-  // What it answers is one visitor's, and must not end in a copy that does not
-  // say so. In a fill it is not its own it is refused, before anything is
-  // looked up. Where no fill runs, it is known to be its own request's or it is
-  // not: a plain callback of another's runs as that one's, and may be a fill's
-  // that waits for it. It is answered, and what is being drawn is not kept
-  const questioned = (asked: string, by: "own" | "another's", self?: Fill): void => {
+  // The can of a request, or of another fill, is asked while a fill runs: it
+  // was put in a variable, or it is a callback of another page's, a batch's,
+  // that this one runs. Nobody can tell which, so the copy is not kept, for the
+  // answer may be in it, and whoever holds the can is answered. That is written
+  // on the fill before anything is asked, and nothing takes it away. No fill is
+  // marked by what runs outside of it: a visitor could keep the cache empty
+  const questioned = (asked: string, self?: Fill): (<R>(ask: () => R) => R) => {
     const fill = (fillAmbient() ?? drawing.fill?.()) as Fill | undefined;
-    if (fill && !fill.over && fill !== self) {
-      throw fill.refuse("permission", `asked ${asked} with a can it was not given, which answers about one visitor`, "take can from what the component is given, and declare the action in can");
-    }
-    if (by === "own") return;
-    for (const one of drawn) if (one !== self) one.gone ??= "while it was drawn, the can of one request was asked by another, and that may have been for it";
+    if (!fill || fill === self) return (ask) => ask();
+    fill.refuse("permission", `asked ${asked} with a can it was not given, which answers about one visitor, or ran the callback of a page that did`, "take can from what the component is given, and declare the action in can. If it runs what other pages wait for, a batch, that is no mistake, and a later drawing is kept");
+    return outOfFill;
   };
 
   // The output, as the pieces between the places of its ids; or why there is

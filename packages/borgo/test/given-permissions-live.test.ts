@@ -88,7 +88,7 @@ export const called = <T,>(ask: () => Promise<T>) => new Promise<T>((done, no) =
 `,
   "lib/kept.tsx": `import { keep } from "borgo-framework/keep";
 import { usePermissions } from "borgo-framework/permissions";
-import { called, held } from "./shared";
+import { called, flush, held } from "./shared";
 const Inside = async () => { const { can } = usePermissions(); return <i>{String(await can("admin.open"))}</i>; };
 export const Kept = keep("given", { revalidate: 3600, can: ["admin.open"] }, async (_: object, { can }) => <p>{String(await can("admin.open"))} <Inside /></p>);
 // what a module keeps of the visitor a copy was drawn for, and what a copy is made with that is another's
@@ -99,6 +99,12 @@ export const UsesFirst = uses("uses.first", () => held.page!("admin.open"));
 export const UsesCaught = uses("uses.caught", () => held.page!("admin.open").catch(() => "caught"));
 export const UsesCalled = uses("uses.called", () => called(() => held.page!("admin.open")));
 export const Counted = keep("counted", { revalidate: 3600 }, async () => { await new Promise((done) => setTimeout(done, 600)); return <p>{held.drawn = (held.drawn ?? 0) + 1}</p>; });
+// how often each copy was drawn: what a cache that works says once
+const times: Record<string, number> = {};
+export const draws = () => Object.values(times).reduce((a, b) => a + b, 0);
+export const Slow = keep("slow", { revalidate: 3600 }, async ({ q }: { q: string }) => { await new Promise((done) => setTimeout(done, 80)); return <p>{times[q] = (times[q] ?? 0) + 1}</p>; });
+let flushed = 0;
+export const Flusher = keep("flusher", { revalidate: 3600 }, async (_: { q: string }) => { flush(); await new Promise((done) => setTimeout(done, 5)); return <p>{++flushed}</p>; });
 export const Undeclared = keep("undeclared", { revalidate: 3600 }, async () => <p><Inside /></p>);
 `,
   "pages/index.tsx": drawn(`const { can, canEach } = usePermissions(); return <b>{String(await can("admin.open"))} {(await canEach("doc.read", ["ada1", "bob1"])).join(" ")}</b>;`),
@@ -122,6 +128,13 @@ export const Undeclared = keep("undeclared", { revalidate: 3600 }, async () => <
   "pages/kept.tsx": drawn(`return <Kept />;`, `import { Kept } from "../lib/kept";`),
   "pages/undeclared.tsx": drawn(`return <Undeclared />;`, `import { Undeclared } from "../lib/kept";`),
   "pages/counted.tsx": drawn(`return <Counted />;`, `import { Counted } from "../lib/kept";`),
+  "pages/slow-copy.tsx": `import { Slow } from "../lib/kept";\nexport const hydrate = false;\nexport const loader = ({ request }) => ({ q: new URL(request.url).searchParams.get("q") });\nexport default ({ q }) => <main><Slow q={q} /></main>;\n`,
+  "pages/draws.tsx": loads(`return { said: String(draws()) };`, `import { draws } from "../lib/kept";`),
+  "pages/flusher.tsx": `import { Flusher } from "../lib/kept";\nexport const hydrate = false;\nexport const loader = ({ request }) => ({ q: new URL(request.url).searchParams.get("q") });\nexport default ({ q }) => <main><Flusher q={q} /></main>;\n`,
+  // correct pages: an e-mail drawn with the can it was given, and a batch
+  "pages/mail.tsx": loads(`return { said: (await new Response(await renderToReadableStream(<Mail can={can} />)).text()).replace(/<[^>]*>/g, "") };`, `import { renderToReadableStream } from "react-dom/server.edge";\nconst Mail = async ({ can }) => { await new Promise((done) => setTimeout(done, 1)); return <i>{String(await can("admin.open"))}</i>; };`),
+  "pages/batched.tsx": loads(`return { said: String(await called(() => can("admin.open"))) };`),
+  "pages/batched-again.tsx": loads(`held.first = await can("admin.open"); return { said: String(await called(() => can("admin.open"))) };`),
   "pages/stash.tsx": drawn(`return <Stash />;`, `import { Stash } from "../lib/kept";`),
   "pages/use-kept.tsx": loads(`return { said: String(await held.kept("admin.open")) };`),
   "pages/stays.tsx": drawn(`const { can } = usePermissions(); held.page = can; held.first = await can("admin.open"); await stays(); return <b>left</b>;`),
@@ -304,7 +317,44 @@ describe.skipIf(!able)("a permission is asked about the visitor it was handed ov
         const first = await counted;
         if (command === "start" && !("BORGO_SSR" in more)) expect([first, await main("/counted", bob)]).toEqual(["<p>1</p>", "<p>1</p>"]);
       });
-      test("nor where another request calls it back, nor in a page kept for everybody", async () => {
+      if (command === "start" && !("BORGO_SSR" in more))
+        test("correct pages of another visitor cost the copies nothing: an e-mail, a batch that others flush", async () => {
+          expect([await main("/mail", ada), await main("/mail", bob)]).toEqual(["true", "false"]);
+          for (const [what, others] of [["quiet", []], ["mail", ["/mail"]], ["batch", ["/batched", "/flush"]]] as const) {
+            const before = Number(await main("/draws"));
+            let on = true;
+            const all: Promise<unknown>[] = [];
+            const traffic = (async () => {
+              for (; on; await Bun.sleep(30)) for (const path of others) all.push(get(path, bob).then((res) => res.text()));
+            })();
+            const seen: string[] = [];
+            for (let copy = 0; copy < 6; copy++) for (let visit = 0; visit < 4; visit++) seen.push(await main(`/slow-copy?q=${what}${copy}`, visit % 2 ? ada : ""));
+            on = false;
+            await traffic;
+            while (Number((await Promise.race([Promise.all(all).then(() => "0"), Bun.sleep(100).then(() => "1")])))) await main("/flush", ada);
+            expect([what, new Set(seen), Number(await main("/draws")) - before]).toEqual([what, new Set(["<p>1</p>"]), 6]);
+          }
+        });
+      test("a batch of another page's that a kept component runs: that page is answered, and the copy waits for a quieter draw", async () => {
+        for (const [page, cookie, said] of [["/batched", ada, "true"], ["/batched", bob, "false"], ["/batched-again", ada, "true"]] as const) {
+          const path = `/flusher?q=${page}${said}`;
+          const waits = get(page, cookie);
+          await Bun.sleep(300);
+          const flushes = await get(path);
+          const text = await flushes.text();
+          // (of borgo dev: the error of the component's own page, and of no other)
+          expect([page, flushes.status, text.includes("BORGO_E4210")]).toEqual([page, command === "dev" ? 500 : 200, command === "dev"]);
+          const res = await waits;
+          expect([page, res.status, /<main>(.*)<\/main>/.exec(await res.text())?.[1]]).toEqual([page, 200, said]);
+          expect(res.headers.get("cache-control")).toBe("private, no-store");
+          if (command === "start" && !("BORGO_SSR" in more)) {
+            expect(await main(path)).not.toBe(await main(path));
+            await Bun.sleep(5200);
+            expect(await main(path)).toBe(await main(path));
+          }
+        }
+      });
+      test("nor in a page kept for everybody; in a callback another request runs, nobody can tell", async () => {
         const flushed = async (path: string, cookie = "") => {
           const asked = main(path, cookie);
           for (let i = 0; i < 4; i++) {
@@ -319,7 +369,9 @@ describe.skipIf(!able)("a permission is asked about the visitor it was handed ov
           expect([res.headers.get("x-borgo-cache") === "hit", res.headers.get("cache-control")]).toEqual([false, "private, no-store"]);
           await res.text();
         });
-        expect(await flushed("/UsesCalled", bob)).toBe("<p>false</p>");
+        // (the mistake borgo cannot tell from a batch, and docs/permissions.md says: a can of a module, in a callback
+        // that runs outside of the copy. To look for it cost every correct page its copies)
+        expect(await flushed("/UsesCalled", bob)).toBe(command === "start" && !("BORGO_SSR" in more) ? "<p>true</p>" : "<p>false</p>");
         expect(await main("/uses-shared")).toBe("false");
       });
       test("once its visitor has left it is a no, whatever still runs", async () => {

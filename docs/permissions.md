@@ -84,7 +84,11 @@ export async function action({ request, api, denied }: ActionContext) {
 }
 ```
 
-`can`, `canEach` and `denied` are **handed over**: they are members of the context of a guard, a loader and an action, of the second argument of a component made with `keep`, and, `can` and `canEach` alone, of what a route in `api/*.ts` is given. Each is made for one request and answers for it, whoever runs it. When that request is over - answered, left by its visitor, or given up on by the front - it is a no; so is the one of a kept component once that has been drawn. Inside a [kept component](api-reference.md#borgo-frameworkkeep) it was not given to, it is refused: the copy would hold one visitor's answer ([BORGO_E4210](errors.md#borgo_e4210)).
+`can`, `canEach` and `denied` are **handed over**: they are members of the context of a guard, a loader and an action, of the second argument of a component made with `keep`, and, `can` and `canEach` alone, of what a route in `api/*.ts` is given. Each is made for one request and answers for it, whoever runs it. When that request is over - answered, left by its visitor, or given up on by the front - it is a no; so is the one of a kept component once that has been drawn. Asked inside a [kept component](api-reference.md#borgo-frameworkkeep) it was not given to, it answers its own request, and that copy is not kept, for it may hold one visitor's answer ([BORGO_E4210](errors.md#borgo_e4210)).
+
+**The `can` you are given is for the request it came with.** Pass it on: to a helper, to an e-mail or a PDF you render, to the callback of a batch. Do not keep it in a variable of a module. There another visitor's page finds it, and is told what *this* visitor may do for as long as this request is open. Where that page keeps a copy, borgo sees it if the question is asked inside the copy, and not if a callback asks it that runs outside, in whatever request settles the batch: it looks the same as a correct one, so the copy is kept with that answer in it.
+
+A page with `revalidate`, or a kept component, that settles a batch other pages wait in runs their callbacks, and is not kept that time. That is of a batch that keeps a list of functions and calls them. One that gives each page a promise runs nothing of theirs: what follows an `await` goes on in its own request.
 
 A [server component](client-navigation.md#server-pages-borgo_engine2) takes them with a hook:
 
