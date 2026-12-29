@@ -221,6 +221,14 @@ describe("a question", () => {
     expect(warned).toEqual([]);
   });
 
+  test("once the visitor left, what was answered before is a no, and nobody is asked", async () => {
+    const left = new AbortController();
+    const page = scope({ signal: left.signal });
+    expect([await first(page, "a"), asked.length]).toEqual([true, 1]);
+    left.abort();
+    expect([await page.ask("a", [undefined]), await page.ask("b", [1, 2]), asked.length, warned]).toEqual([{ allowed: [false], session: false }, { allowed: [false, false], session: false }, 1, []]);
+  });
+
   test("of a render that is kept is a no, and nobody is asked", async () => {
     const kept = scope({ kept: true });
     expect(await kept.ask("a", [1])).toEqual({ allowed: [false], session: false });
