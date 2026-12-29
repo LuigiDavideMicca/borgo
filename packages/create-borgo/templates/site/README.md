@@ -24,6 +24,7 @@ Open http://localhost:3000. The scaffold wrote a `.env` with `BORGO_ORIGIN=http:
 - `bun run dev` - the site with watch, fast refresh and css hot swap
 - `bun run build` - the stylesheet, the font, the images and the islands into `public/assets/`, and the Go binary into `dist/`
 - `bun run start` - run from the build output, with the page cache on
+- `bun run reload` - move the running server to a new build of its pages, without closing the site (a change in Go takes a restart)
 - `bun run doctor` - diagnose the environment, with a fix beside each failing check
 - `bun run typecheck` - `tsc` over the site
 
