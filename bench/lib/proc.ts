@@ -78,7 +78,7 @@ export function killTree(pid: number): void {
   if (!pid) return;
   try {
     if (process.platform === "win32") {
-      Bun.spawnSync(["taskkill", "/PID", String(pid), "/T", "/F"], { stdout: "ignore", stderr: "ignore" });
+      Bun.spawnSync(["taskkill", "/PID", String(pid), "/T", "/F"], { stdout: "ignore", stderr: "ignore", windowsHide: true });
     } else {
       // negative pid = the process group, which is why spawns below ask for one
       try {
@@ -183,6 +183,7 @@ export function spawnServer(argv: string[], opts: { cwd: string; env: Record<str
     stdin: "ignore",
     stdout: "pipe",
     stderr: "pipe",
+    windowsHide: true,
     // a process group makes the posix tree-kill exact instead of hopeful
     ...(process.platform === "win32" ? {} : { detached: true }),
   }) as Subprocess<"ignore", "pipe", "pipe">;
@@ -222,6 +223,7 @@ export async function run(argv: string[], opts: { cwd: string; env?: Record<stri
     stdin: "ignore",
     stdout: "pipe",
     stderr: "pipe",
+    windowsHide: true,
   });
   recordPid(proc.pid);
   const timeout = opts.timeoutMs ?? 15 * 60_000;

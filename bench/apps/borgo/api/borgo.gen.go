@@ -7,5 +7,6 @@ func init() {
 	borgo.ExpectMounted("benchborgo")
 	borgo.Handle("GET /api/events", EventsHandler)
 	borgo.Handle("GET /api/hello", HelloHandler)
+	borgo.Handle("GET /api/hello-ts", borgo.TypeScript(borgo.TypeScriptRoute{Declared: "GET /api/hello-ts", Session: false, MaxBody: 0}))
 	borgo.Handle("GET /api/items", ItemsHandler)
 }

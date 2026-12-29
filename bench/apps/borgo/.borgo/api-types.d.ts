@@ -21,6 +21,7 @@ declare module "borgo-framework" {
   interface ApiRoutes {
     "GET /api/events": { response: unknown };
     "GET /api/hello": { response: Hello };
+    "GET /api/hello-ts": import("borgo-framework/server").RouteEntry<typeof import("../api/hello_ts").helloTs> & { errors: { 400: { error: string }; 500: { error: string }; 503: { error: string }; 504: { error: string } } };
     "GET /api/items": { response: ItemList };
   }
 }
