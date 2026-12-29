@@ -268,7 +268,7 @@ export const listNotes = route("GET /api/notes", { handler: () => [SECRET] });
     try {
       await writeRoutes(dir);
       const built = await Bun.build({
-        entrypoints: [join(dir, "page.tsx")], target: "browser", throw: false,
+        entrypoints: [join(dir, "page.tsx")], target: "browser", throw: false, sourcemap: "external",
         plugins: [...serverRoutes(dir), { name: "alias", setup: (build) => void build.onResolve({ filter: /^(borgo-framework|@\/)/ }, ({ path }) => (path === "borgo-framework" ? { path: join(dir, "borgo.ts") } : path === "borgo-framework/server" ? { path: join(src, "route.ts") } : { path: join(dir, path.slice(2)) })) }],
       }).catch((error: unknown) => ({ success: false, outputs: [], logs: [error] }));
       return { text: (await Promise.all(built.outputs.map((one) => one.text()))).join("\n"), ok: built.success, said: built.logs.map(String).join("\n") + built.logs.flatMap((one) => ((one as { errors?: unknown[] })?.errors ?? []).map(String)).join("\n") };
