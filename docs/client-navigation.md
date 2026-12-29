@@ -326,7 +326,7 @@ New in 2.0, off by default, and beside `BORGO_ENGINE=2`: set both at `borgo buil
 
 There is nothing to write. History, scroll, focus, the title that is said, prefetching, [view transitions](#view-transitions) with `prefers-reduced-motion`, `navigate()` and `revalidate()` do what they do between hydrated pages, and a visitor goes from one kind to the other in the same tab. While the next page has no answer the old one stays; a part under `<Suspense>`, or a slot's `Loading`, shows its fallback where it is new, and where the same part was on screen already it keeps showing that until the new one comes.
 
-**What is kept is decided by place, and in a list by `key`.** A component at the same place of the same layout or page is the same component with new props, as in React; at another address the page's own part is another page, whatever it looks like. A row of a list is known by its key: rows without one, or with the same one twice, are drawn anew. Where the answer is for another visitor - they signed in or out, or are somebody else - nothing is kept.
+**What is kept is decided by place, and in a list by `key`.** A component at the same place of the same layout or page is the same component with new props, as in React; at another address the page's own part is another page, whatever it looks like, and so is a page [shown over it](pages-and-routing.md) and the page of a slot whose own parameters changed. A row of a list is known by its key: rows without one, or with the same one twice, are drawn anew. Where the answer is for another visitor - they signed in or out, or are somebody else - nothing is kept.
 
 **Another query is the same page.** From `/tasks?sort=due` to `/tasks?sort=name` a filter keeps its text and a row its state. From `/edit?id=1` to `/edit?id=2` that would send what was written about one record for another, so where the address changes - its path under a layout that stays, or its query - what a form *sends* is looked at:
 
@@ -335,6 +335,8 @@ There is nothing to write. History, scroll, focus, the title that is said, prefe
 - a form that gets - a search, a filter - keeps what is typed in it, and so does everything outside a form.
 
 What a client component draws is left to React and keeps its state, a file it holds too, unless it stands in a form drawn anew. **`key` is the cure for all the rest**: `<Editor key={id} />`, `<form key={id}>` or `<section key={id}>` is another one when `id` is. The other way round there is no `key` for: a comment that is being written in a form without an `action` is gone when the list beside it goes to `?page=2`. Give that form an `action`. The same address read again, by `revalidate()` or after a mutation, touches nothing of this.
+
+**A long page is laid out from the top.** What is on the screen is shown first and the rest a moment after, some 2,000 letters a frame. Until then the browser's "find" does not see the last of it; printing shows all of it at once. An element with a `content-visibility` or a `contain-intrinsic-size` of its own in `style` is left as you wrote it.
 
 **Data that changed.** [`useMutation`](mutations.md) and `revalidate()` read the page again and change it where it stands: what is typed, the focus, the scroll and the state of its components stay. The one exception is the page a visitor landed on, as long as nothing else was shown: its first reading draws it anew, and one that a mutation asks for waits until nothing is typed in it. A `<form method="post">` of a server page still posts and loads a document.
 

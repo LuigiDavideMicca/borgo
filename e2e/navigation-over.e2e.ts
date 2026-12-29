@@ -689,6 +689,23 @@ test("the same page of another query: a form that sends something else is anew, 
   expect([await tab.same(), tab.documents]).toEqual([true, []]);
 });
 
+// (docs/client-navigation.md: the cure for what the page does not say by its forms)
+test("what has a key is another one when the key is, whatever it is: an element of the page, a form that gets, a component", async ({ tab }) => {
+  await comesTo(tab, "/ed/more", "/ed?id=1", "index");
+  const seen = () => tab.page.evaluate(() => ['[data-form="keyed"] input', "[data-in-keyed]", '[data-form="search"] input'].map((one) => document.querySelector<HTMLInputElement>(one)!.value).concat(document.querySelector('[data-counter="keyed"]')!.textContent!));
+  await fillForms(tab);
+  await tab.page.locator("[data-in-keyed]").fill("mine");
+  await tab.press("keyed");
+  expect(await seen()).toEqual(["mine", "mine", "mine", "keyed 1"]);
+  await tab.click("/ed?id=1&sort=x");
+  await expect.poll(() => tab.page.evaluate(() => location.search)).toBe("?id=1&sort=x");
+  expect(await seen()).toEqual(["mine", "mine", "mine", "keyed 1"]);
+  await tab.click("/ed?id=2");
+  await expect(tab.page.locator("#id")).toHaveText("2");
+  expect(await seen()).toEqual(["", "", "mine", "keyed 0"]);
+  expect([await tab.same(), tab.documents]).toEqual([true, []]);
+});
+
 test("over a page only the forms of what is shown there are asked: those of the page under it wait for it", async ({ tab }) => {
   await comesTo(tab, "/u", "/u/1", "u");
   await tab.page.locator('[data-form="under"] input').fill("mine");

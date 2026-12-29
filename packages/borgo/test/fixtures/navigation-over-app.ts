@@ -147,9 +147,11 @@ export default function Page({ id, to }: any) {
       <textarea form="ed" name="far" />
       <form method="post" action={"/api/" + to} data-form="sent"><input name="note" /></form>
       <form method="post" action="/api/button" data-form="button"><input name="note" /><button name="id" value={id}>save</button></form>
+      <form key={id} action="/ed" data-form="keyed"><input name="note" /></form>
+      <section key={"s" + id} data-keyed=""><p>words</p><input data-in-keyed="" /></section><Counter key={id + "c"} name="keyed" />
       <Counter name="ed" /><Mine id={id} /><Go to="" again />
       <Suspense fallback={<i id="waits">waits</i>}><Late id={id} /></Suspense>
-      ${["/ed?id=1", "/ed?id=2", "/ed?id=2&to=b", "/ed?id=2&to=b&sort=x", "/ed/more?id=2"].map((to) => link(to)).join("")}
+      ${["/ed?id=1", "/ed?id=1&sort=x", "/ed?id=2", "/ed?id=2&to=b", "/ed?id=2&to=b&sort=x", "/ed/more?id=2"].map((to) => link(to)).join("")}
     </main>
   );
 }

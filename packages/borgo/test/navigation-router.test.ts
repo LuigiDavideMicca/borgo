@@ -22,7 +22,7 @@ test("the token it asks with is the one csrfCookieValue reads", async () => {
   }
 });
 
-// (docs/design/navigation-format.md, section 10. Decision 53: 393 B of it are the forms of a page whose address changes. Decision 47: 415 B of it are what puts a page on screen before all of it is laid out)
+// (docs/design/navigation-format.md, section 10. Decision 53: 393 B of it are the forms of a page whose address changes. Decision 56: 330 are what a page is made of, that must not break the tab. Decision 47: 415 B of it are what puts a page on screen before all of it is laid out)
 const BUDGET = 14_090;
 test(`the reader, the applier and the router are within ${BUDGET} B gzip`, async () => {
   const { navigationDefine } = await import("../src/navigation-build");
