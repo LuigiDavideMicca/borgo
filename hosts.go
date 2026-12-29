@@ -193,6 +193,15 @@ type bootSite struct {
 // line without a to goes to BORGO_ORIGIN, and with neither the boot is
 // refused rather than the line silently dropped
 func siteFromBuild(file string) (bootSite, error) {
+	site, err := readSiteFile(file)
+	if err == nil {
+		processSites.Store(site.rules.sites)
+	}
+	return site, err
+}
+
+// readSiteFile is siteFromBuild for a build that is not served yet
+func readSiteFile(file string) (bootSite, error) {
 	enabled := true
 	if v := os.Getenv("BORGO_HOSTS"); v != "" {
 		if err := envTextRefusal("BORGO_HOSTS", v); err != nil {
@@ -209,7 +218,6 @@ func siteFromBuild(file string) (bootSite, error) {
 	raw, err := os.ReadFile(file)
 	if err != nil {
 		if os.IsNotExist(err) {
-			processSites.Store(nil)
 			if pin := os.Getenv("BORGO_SITE"); pin != "" {
 				return bootSite{}, fmt.Errorf("borgo: BORGO_SITE is %q, and the build has no sites.ts: unset it, or run borgo build", pin)
 			}
@@ -252,7 +260,6 @@ func siteFromBuild(file string) (bootSite, error) {
 			site.rules.hosts.sites = sites
 		}
 	}
-	processSites.Store(sites)
 	return site, nil
 }
 

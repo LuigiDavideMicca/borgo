@@ -676,7 +676,7 @@ func subjectOf(r *http.Request) Subject {
 
 // siteHost is Subject.Host: a name of the site's own table, or its origin's
 func siteHost(r *http.Request) string {
-	id, t := Site(r), processSites.Load()
+	id, t := Site(r), sitesFor(r)
 	if id == "" || t == nil {
 		return ""
 	}

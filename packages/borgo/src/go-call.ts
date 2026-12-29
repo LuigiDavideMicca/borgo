@@ -35,6 +35,11 @@ const connRefused = (err: unknown) => {
 };
 
 /** Not for application code: the generated .borgo/go.ts calls this. */
+declare global {
+  // the boot this render process is of, set by the server (server.ts)
+  var __BORGO_BOOT__: string | undefined;
+}
+
 export async function callExport<T>(name: string, args: unknown[]): Promise<T> {
   const port = env().API_PORT;
   const key = env().BORGO_INTERNAL_KEY;
@@ -60,7 +65,7 @@ export async function callExport<T>(name: string, args: unknown[]): Promise<T> {
   const send = link ? link.fetch : fetch;
   const init = {
     method: "POST",
-    headers: { "Content-Type": "application/json", "X-Borgo-Internal": key },
+    headers: { "Content-Type": "application/json", "X-Borgo-Internal": key, ...(globalThis.__BORGO_BOOT__ ? { "X-Borgo-Boot": globalThis.__BORGO_BOOT__ } : {}) },
     body: JSON.stringify(args),
     // the key stays on loopback: a redirect is never followed with it
     redirect: "manual" as const,

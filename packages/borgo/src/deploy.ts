@@ -79,6 +79,8 @@ export const COMMAND_FLAGS: Record<string, readonly string[]> = {
   // one half alone, of two containers joined by BORGO_LINK_DIR: link.ts
   // linkStartMode reads them, and refuses the two together
   start: ["--front", "--render"],
+  // of the borgo start that serves this folder: reload.ts
+  reload: [],
   export: [],
   doctor: ["--json"],
   mirror: [],

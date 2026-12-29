@@ -57,12 +57,21 @@ type bridgeCheck struct {
 }
 
 func newBridgeCheck(policies *policySource) *bridgeCheck {
-	b := &bridgeCheck{own: bridge, policies: policies, grace: bridgeGrace, every: bridgeEvery, log: sparseLog{every: time.Minute}, again: sparseLog{every: time.Minute}}
+	b := bridgeCheckOf(policies)
+	b.start()
+	return b
+}
+
+func bridgeCheckOf(policies *policySource) *bridgeCheck {
+	return &bridgeCheck{own: bridge, policies: policies, grace: bridgeGrace, every: bridgeEvery, log: sparseLog{every: time.Minute}, again: sparseLog{every: time.Minute}}
+}
+
+// start makes it the front's
+func (b *bridgeCheck) start() {
 	frontBridge.Store(b)
 	if b.own != "" {
 		go b.watch()
 	}
-	return b
 }
 
 // watch reads the table again while the two are apart, so that they are found

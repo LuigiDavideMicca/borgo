@@ -577,7 +577,7 @@ Rendered HTML has its own cache: pages that export `revalidate` are rendered onc
 
 ## systemd, no Docker
 
-Build on the server (`bun install && bun run build`) - and `systemctl restart` the unit after every rebuild, since a running `borgo start` keeps serving the old build's document - then drop in a unit — `borgo deploy init systemd` writes this file as `borgo.service`, with your app's name and ports filled in:
+Build on the server (`bun install && bun run build`) - and after every rebuild [`borgo reload`](#a-new-build-without-a-restart), or `systemctl restart` the unit when Go changed, since a running `borgo start` keeps serving the build it has - then drop in a unit — `borgo deploy init systemd` writes this file as `borgo.service`, with your app's name and ports filled in:
 
 ```ini
 [Unit]
@@ -721,6 +721,8 @@ Since 1.1 the page also says how close the process is to its limits, which is wh
 - `borgo_hijacks_total{result}` — counter, since 2.0: each attempt of a handler to take its connection, by how it ended: `ok`, `committed`, `body`, `cap`, `client`, `shutdown`, `unsupported`
 - `borgo_api_requests_in_flight`, `borgo_overload_refusals_total`, `borgo_handler_timeouts_total` — the [in-flight cap and the handler timeout](#a-cap-on-requests-in-flight-and-a-time-for-a-handler): requests counted against the cap now, requests refused past it, handlers that ran past their time
 - `borgo_panics_total` — counter: handlers that panicked and were answered `500`
+- `borgo_build_info{build}` — gauge, since 2.0: always `1`; the label is the build of the pages being served
+- `borgo_reloads_total{result}` — counter, since 2.0: [reloads](#a-new-build-without-a-restart) the front was asked for, `served` or `refused`. One that was refused earlier, by the checks of the build or because the new pages did not start, never reached the front: it is in the log and in the command's exit code
 - `borgo_bridge_skew_total{route}` — counter, since 2.0: api calls from a page, or a render service, [built with another bridge](typed-bridge.md#two-builds-that-meet). It rises at a deploy that changed the api and stops when the last old tab is gone. Every client can send the header, so a rise with no deploy behind it is somebody's script
 - `borgo_login_refusals_total` — counter: sign-ins answered `429` by the attempt limit
 - `borgo_ws_handshake_refusals_total` — counter: websocket handshakes answered `429` past `BORGO_WS_HANDSHAKES_PER_CLIENT` or `BORGO_WS_HANDSHAKES_PER_SESSION` (1.5.0)
@@ -1093,7 +1095,60 @@ Four more exist for the build, not the runtime: `BORGO_SOURCEMAP=1` asks a produ
 
 `borgo start` exits with the Go binary it launched, the Go binary exits when `borgo start` does, and both exit if their launcher dies — a force-killed deploy script cannot leave a process holding port 3000. One gap is Bun's own: a `SIGTERM` that lands in the first few tens of milliseconds, before Bun has run any of `borgo start`, ends it with the default 143 and no Go binary to stop — none was launched yet.
 
-**A rebuild is not a redeploy: restart the process after one.** `borgo start` resolves the document and the built asset names *once, at boot* — `index.html` is read into the shell it serves and the hashed filenames come from the record that build wrote — and neither is consulted again. Run `bun run build` (or `borgo build`) while a `borgo start` is live and the running process keeps serving the old document, naming chunks the finished build has already swept from `public/assets`; the new bytes are on disk and nothing is using them. Restart it and the boot reads both afresh. The reverse case is handled for you: a `borgo start` that finds no route manifest, a build that did not finish, or a file the build recorded that is missing from `public/assets`, empty, or of another length than recorded, builds before it serves and prints on stdout the cause it verified and how long the build took. So does one that finds assets left by `borgo dev` or `borgo export`, which are unfit to serve for different reasons. The check covers every chunk the record names, not only the entries.
+**A rebuild is not a redeploy: run [`borgo reload`](#a-new-build-without-a-restart) or restart after one.** `borgo start` resolves the document and the built asset names *once, at boot* — `index.html` is read into the shell it serves and the hashed filenames come from the record that build wrote — and neither is consulted again. Run `bun run build` (or `borgo build`) while a `borgo start` is live and the running process keeps serving the old document; the new bytes are on disk and nothing is using them. Since 2.0 the chunks that document names stay on disk beside the new ones, until a reload or a restart has moved the server on and one more build has run; 1.x swept them, and the pages of a server left running lost their scripts. `borgo reload`, or a restart, reads both afresh. The reverse case is handled for you: a `borgo start` that finds no route manifest, a build that did not finish, or a file the build recorded that is missing from `public/assets`, empty, or of another length than recorded, builds before it serves and prints on stdout the cause it verified and how long the build took. So does one that finds assets left by `borgo dev` or `borgo export`, which are unfit to serve for different reasons. The check covers every chunk the record names, not only the entries.
+
+### A new build without a restart
+
+Since 2.0 a running `borgo start` can be moved to a new build of its pages. The port never closes, and no request is dropped.
+
+```bash
+git pull
+bun run build       # the server goes on with the build it has
+bunx borgo reload   # and moves to the new one
+```
+
+```text
+  · serving build 7f3a91c2, in 410ms
+  · 3 answers of the build before still on the way, from the processes that began them
+
+  ✓ done
+```
+
+What happens, in order. The running `borgo start` checks the build on disk. It starts new render processes on it, as many as `BORGO_RENDER_PROCESSES` asks for, and waits until each has loaded every page. Then the front takes them all at once: pages, files, redirects, languages, themes, sites, image settings and the table of cached pages move together. A request that began before goes on with the processes and the files it began with, and those processes end when the last such request has its answer.
+
+**Everything that can fail comes before the move.** A build that is not whole, a page that throws while it is loaded, a build with another api or another Go binary: the reload is refused with one line that says why, the command exits `1`, and the server goes on as it was. [`BORGO_E5006`](errors.md#borgo_e5006) has the list. A server killed in the middle of a reload leaves nothing running; the service manager starts it again, on the new build.
+
+**What a visitor sees.** Nothing. A page on its way arrives whole. An event stream, a websocket and a long call to `/api` are the front's and stay open. A tab that was open keeps working: the files of its build stay on disk, code it loads later included, and its next navigation loads the page whole, from the new build. The files go one generation later: after the next reload, the next build removes them. A build made while no server ever ran here keeps nothing, as before.
+
+Which builds were served is in `.borgo/served.json`, written by the server and readable by every user, so the build may be another user's. When a build finds that file and cannot read it, or finds something else in it, it keeps every build on record and prints a line that says so. The other way round it cannot help you: a server that may not write in `.borgo` leaves no record, or an old one, and the next build may remove the files it is serving. Such a server says so in its log at startup, and has no socket for `borgo reload` either. Give its user the right to write in `.borgo`, or replace the whole folder and restart.
+
+**What it costs.** Until the old build's last answer, memory holds the render processes of both. The page cache starts empty, as after a restart: the copies of the old build are not served by the new one, so the first request for each cached page renders it. The [design note](design/reload-without-restart.md#what-it-takes) has the measurements. An app that never reloads pays some tens of nanoseconds a request.
+
+A visitor who reads a page very slowly holds the old build, and its memory, until the page is over or the next reload. That reload then waits its full time for them, as said below.
+
+#### What a reload does not do
+
+- **It does not change Go.** `api/*.go`, `api/middleware.go`, the front, and the list of routes in `api/*.ts` are in the binary. When any of them changed the reload is refused and says to restart; [a socket held by systemd](#a-restart-that-refuses-nobody) makes that a restart that refuses nobody. The code of a route in `api/*.ts` does change with a reload, as long as the routes stay the same.
+- **It does not read the environment again.** The new processes get the environment the server was started with, and a `.env` that was edited needs a restart. A variable that is [compiled into the browser's code](environment.md) and has another value in the new build is refused: one half of the page would say one thing and one half another.
+- **It does not build, and does not go back.** To go back, check out the version before, build, and reload.
+- **It does not reach the first process.** A fresh `borgo start` renders pages itself. After the first reload it only supervises, but what a page's module started there with no end, such as a `setInterval`, goes on until the restart. Work like that belongs in [a cron](cron.md) or in Go.
+- **Files with a fixed name are read as they are.** `public/robots.txt`, a picture in `public/`, the service worker: they are one file for both builds, and the new one is served from the build on, as it always was. The same holds for a file a loader reads from the disk itself.
+- **It does not work with the halves apart.** With [two containers](#two-containers-the-split), or with `BORGO_LINK_DIR` set at all, there is one socket for one render service, and neither half can start processes for the other. `borgo reload` says so and exits `1`. Replace the render container instead: the front finds the new one on the same socket, and answers `503` for pages in between. In Docker, with one container, the image is the build: replace the container.
+- **It reaches one server.** With [several instances](more-than-one-instance.md), each needs a folder of its own, and is reloaded by the command run in that folder. Of two servers on one folder, the one that was there first answers. The second says so in its log, asks again every few seconds, 15 at most, and answers from when the first has ended. Two containers with one folder on a shared volume are not supported: where a socket cannot be reached from the other container, the second takes the first one's for a dead one and replaces it.
+
+If the build before is still finishing an answer when the next reload comes, that reload waits for it, up to `BORGO_SHUTDOWN_TIMEOUT` (a minute when it is `0`), and then cuts what is left. There are never more than two builds in memory. A stop during that time changes nothing for those answers: they have until `BORGO_SHUTDOWN_TIMEOUT`, like all the others.
+
+#### Who may reload
+
+The user the server runs as, and root. `borgo start` makes the folder `.borgo/control` for that user alone (`0700`), with a socket in it. `borgo reload` says one fixed word on it and prints what comes back. Nothing else can be said there: no path, no address, no command. What is served is what is in the app's folder, so whoever can reload could already change the site by writing there and waiting for a restart.
+
+```bash
+sudo -u www-data bunx borgo reload    # the server runs as www-data
+```
+
+`borgo start` makes no socket, and says so in its log, when `.borgo` can be written in by every user of the machine, or when something that is not borgo's is in the folder's place. The app is served all the same. `borgo reload` sends nothing to a folder that is not the user's own or is open to others.
+
+On Windows file modes mean nothing. The folder gets an access list of one entry instead, its owner, and no entry of the folders above; borgo reads the list back, and makes no socket when the disk does not keep one (FAT, some network shares). Administrators of the machine can take any file over, there as everywhere. If the server runs elevated, the owner may be the group of administrators and not the one user.
 
 ### A restart that refuses nobody
 
@@ -1139,6 +1194,8 @@ until curl -fs -o /dev/null http://localhost:3001/readyz; do sleep 0.5; done
 systemctl reload caddy
 kill -TERM "$OLD_PID"
 ```
+
+Until the old instance has ended, `borgo reload` in this folder goes to the old one. The new one takes over within 15 seconds after that, and writes a line in its log when it has: wait for that line before the next `borgo reload`.
 
 `/readyz` and not `/healthz`: the second answers 200 even while the render service is down, reporting `"status":"degraded"` in a body `curl -f` does not read. See [readiness](#readiness-readyz). With `BORGO_SHUTDOWN_DELAY` set and the proxy probing `/readyz` itself, the `kill` alone is the switch: the old instance fails its probe, serves until the proxy has stopped sending, and exits.
 
