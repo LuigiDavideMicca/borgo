@@ -659,9 +659,14 @@ const fillForms = async (tab: Tab) => {
 const loose = (tab: Tab) => tab.page.evaluate(() => ["[data-loose]", "[data-loose-pass]", "[data-mine-note]"].map((one) => document.querySelector<HTMLInputElement>(one)!.value).concat([...document.querySelector<HTMLInputElement>("[data-mine-file]")!.files!].map((one) => one.name), document.querySelector('[data-counter="ed"]')!.textContent!));
 const forms = async (tab: Tab, names: string[]) => Object.fromEntries(await Promise.all(names.map(async (name) => [name, await inForm(tab, name)] as const)));
 const FILLED = {
-  fixed: "note=mine file=one.pdf fixed 1", relative: "note=mine", bare: "note=mine bare 1", search: "note=mine tick=true pass=secret file=one.pdf",
+  fixed: "note=mine file=one.pdf fixed 1", draft: "note=mine file=one.pdf draft 1", relative: "note=mine", bare: "note=mine bare 1", search: "note=mine tick=true pass=secret file=one.pdf",
   edit: "note=mine tick=true file=one.pdf pick=b far=far edit 1", sent: "note=mine", button: "note=mine", late: "note=mine late 1",
 };
+// (at another address)
+const ANEW = (id: string) => ({
+  fixed: "note= file= fixed 0", draft: "note=mine file= draft 1", relative: "note=", bare: "note= bare 0", search: "note=mine tick=true pass= file=",
+  edit: `note=of ${id} tick=false file= pick=a far= edit 0`, sent: "note=", button: "note=", late: "note= late 0",
+});
 const ALL = Object.keys(FILLED);
 const onEd = async (tab: Tab) => {
   await comesTo(tab, "/ed/more", "/ed?id=1", "index");
@@ -670,7 +675,7 @@ const onEd = async (tab: Tab) => {
   expect(await forms(tab, ALL)).toEqual(FILLED);
 };
 
-test("the same page of another query: a form that sends something else is anew, a file and a password stay nowhere, and the rest is as it was", async ({ tab }) => {
+test("the same page of another query: a form that posts is anew, but for one the app says is the same; a file and a password stay nowhere, and the rest is as it was", async ({ tab }) => {
   await onEd(tab);
   // read again it is the same address, and nothing of it is touched
   tab.data = [];
@@ -681,9 +686,8 @@ test("the same page of another query: a form that sends something else is anew, 
   const token = await tab.page.locator('[name="__borgo_csrf"]').inputValue();
   await tab.click("/ed?id=2");
   await expect(tab.page.locator("#id")).toHaveText("2");
-  const now = { ...FILLED, fixed: "note=mine file= fixed 1", bare: "note= bare 0", search: "note=mine tick=true pass= file=", edit: "note=of 2 tick=false file= pick=a far= edit 0", button: "note=" };
   await expect(tab.page.locator('[data-form="late"] [type=hidden]')).toHaveValue("2");
-  expect(await forms(tab, ALL)).toEqual({ ...now, late: "note= late 0" });
+  expect(await forms(tab, ALL)).toEqual(ANEW("2"));
   // (what is typed in a form that a component draws is React's, and is kept there; a file is not. And the component beside the forms stays)
   expect(await loose(tab)).toEqual(["mine", "", "mine", "ed 1"]);
   // (the visitor's token is in it still)
@@ -726,7 +730,7 @@ test("over a page only the forms of what is shown there are asked: those of the 
   expect([await inForm(tab, "under"), await tab.same(), tab.documents]).toEqual(["note=mine", true, []]);
 });
 
-test("a form whose action is another one is anew; another query alone leaves those that say where they send", async ({ tab }) => {
+test("so are they at any other address, whether or not something in them is another", async ({ tab }) => {
   await onEd(tab);
   await tab.click("/ed?id=2");
   await expect(tab.page.locator('[data-form="late"] [type=hidden]')).toHaveValue("2");
@@ -734,25 +738,26 @@ test("a form whose action is another one is anew; another query alone leaves tho
   await tab.click("/ed?id=2&to=b");
   await expect(tab.page.locator('[data-form="sent"]')).toHaveAttribute("action", "/api/b");
   await tab.page.waitForTimeout(500);
-  const kept = { ...FILLED, fixed: "note=mine file= fixed 1", search: "note=mine tick=true pass= file=" };
-  expect(await forms(tab, ALL)).toMatchObject({ ...kept, fixed: expect.stringMatching(/^note=mine file= /), sent: "note=", bare: "note= bare 0", edit: expect.stringMatching(/^note=mine tick=true file= pick=b far=far /), button: "note=mine", late: expect.stringMatching(/^note=mine /) });
+  const typed = async () => Object.fromEntries(Object.entries(await forms(tab, ALL)).map(([name, all]) => [name, all.replace(/ \w+ \d$/, "")]));
+  const anew = Object.fromEntries(Object.entries(ANEW("2")).map(([name, all]) => [name, all.replace(/ \w+ \d$/, "")]));
+  expect(await typed()).toEqual(anew);
   await fillForms(tab);
   await tab.click("/ed?id=2&to=b&sort=x");
   await expect.poll(() => tab.page.evaluate(() => location.search)).toBe("?id=2&to=b&sort=x");
   await tab.page.waitForTimeout(500);
-  expect(await forms(tab, ["sent", "button", "relative"])).toEqual({ sent: "note=mine", button: "note=mine", relative: "note=mine" });
+  expect(await typed()).toEqual(anew);
 });
 
-test("from page to page of a layout its forms are asked the same: one that sends to the address is anew", async ({ tab }) => {
+test("so are the forms of a layout from page to page of it, but for one the app says is the same", async ({ tab }) => {
   await onEd(tab);
   await tab.click("/ed/more?id=2");
   await tab.shows("more");
-  expect(await forms(tab, ["fixed", "relative", "bare", "search"])).toEqual({ fixed: "note=mine file= fixed 1", relative: "note=", bare: "note= bare 0", search: "note=mine tick=true pass= file=" });
+  expect(await forms(tab, ["fixed", "draft", "relative", "bare", "search"])).toEqual({ fixed: "note= file= fixed 0", draft: "note=mine file= draft 1", relative: "note=", bare: "note= bare 0", search: "note=mine tick=true pass= file=" });
   expect((await loose(tab)).slice(0, 2)).toEqual(["mine", ""]);
   // and a step back is a navigation as any other
   await tab.page.locator('[data-form="bare"] [name=note]').fill("again");
   await tab.page.goBack();
   await tab.shows("index");
-  expect(await forms(tab, ["fixed", "relative", "bare"])).toEqual({ fixed: "note=mine file= fixed 1", relative: "note=", bare: "note= bare 0" });
+  expect(await forms(tab, ["fixed", "draft", "relative", "bare"])).toEqual({ fixed: "note= file= fixed 0", draft: "note=mine file= draft 1", relative: "note=", bare: "note= bare 0" });
   expect([await tab.same(), tab.documents]).toEqual([true, []]);
 });

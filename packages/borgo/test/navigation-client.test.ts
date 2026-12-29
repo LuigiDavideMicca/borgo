@@ -16,7 +16,7 @@ test("one place where text is read as markup, and none where it is read as code"
   expect(count(/innerHTML/g)).toBe(1);
   expect(code).toContain("const markup = (el, html) => (el.innerHTML = html);");
   // (called for the raw node alone, where it is made and where it changes)
-  expect(code.match(/.*\bmarkup\(.*/g)!.map((line) => line.trim())).toEqual(['if (kind === "r") markup(e, z);', "else if (z !== was[3]) hit(el), todo.push(() => markup(el, z));"]);
+  expect(code.match(/.*\bmarkup\(.*/g)!.map((line) => line.trim())).toEqual(['if (kind === "r") markup(e, z);', "else if (z !== was[3]) todo.push(() => markup(el, z));"]);
   expect(code).toContain('if (kind === "h") kids(p.e.o, p.e, n, 3, heap);\n    else if (z !== was[3])');
   expect(count(/outerHTML|insertAdjacentHTML|createContextualFragment|setHTML|DOMParser|srcdoc|document\.write|\beval\b|\bFunction\b|setTimeout|<template/g)).toBe(0);
   // what is written on an element that is not an attribute: a sound that is off, the choice a select had, and the file and the
@@ -28,8 +28,8 @@ test("one place where text is read as markup, and none where it is read as code"
 });
 
 // (6,000 of them before it changed a page in place)
-// (690 B of it are the forms of a page whose address changes: decision 53)
-const BUDGET = 8_700;
+// (670 B of it are the forms of a page whose address changes: decision 53)
+const BUDGET = 8_670;
 test(`the reader and applier are within ${BUDGET} B gzip`, async () => {
   const built = await Bun.build({ entrypoints: ["/reader.js"], files: { "/reader.js": `export { clear, navigate } from ${JSON.stringify(at("../src/navigation-client.js"))};` }, minify: true, target: "browser", define: { "globalThis.__BORGO_OVERS__": "false" } });
   const out = await built.outputs[0]!.text();

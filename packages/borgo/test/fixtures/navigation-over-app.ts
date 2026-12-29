@@ -123,6 +123,7 @@ export default function Layout({ children }: any) {
   return (
     <section>
       <form method="post" action="/api/news" data-form="fixed"><input type="hidden" name="list" value="all" /><input name="note" /><input type="file" name="file" /><Counter name="fixed" /></form>
+      <form method="post" data-borgo-keep="" data-form="draft"><input name="note" /><input type="file" name="file" /><Counter name="draft" /></form>
       <form method="post" action="?/quick" data-form="relative"><input name="note" /></form>
       <form method="POST" data-form="bare"><input name="note" /><Counter name="bare" /></form>
       <form action="/ed" data-form="search"><input name="note" /><input type="checkbox" name="tick" /><input type="password" name="pass" /><input type="file" name="file" /></form>
