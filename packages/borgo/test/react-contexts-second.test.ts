@@ -100,6 +100,19 @@ test("one whose drawing cannot be seen costs every answer: nobody can say what i
   const missing = `{ ...other()[0], __CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE: undefined }`;
   expect(said(second(missing, "other()[1]"))).toMatchObject({ first: "bob,bob", why: [expect.stringContaining("BORGO_E4213"), true], page: "refused aloud", after: "refused aloud", broken: expect.stringContaining("BORGO_E4213") });
 });
+test("a second React bundled into a file of its own, with a page under way when the first is followed, is nobody's there too", () => {
+  expect(said(`
+    const whole = await Bun.build({ entrypoints: [${JSON.stringify(join(import.meta.dir, "ssr-string/bundled-react.cjs"))}], target: "bun", root: ".", outdir: "./whole" });
+    if (!whole.success) throw new Error(whole.logs.join());
+    const [Second, build] = Object.values(createRequire(import.meta.url)(whole.outputs[0].path));
+    if (Second === React) throw new Error("one copy");
+    const first = reactContexts(React, server, log);
+    const second = reactContexts(Second, build, log);
+    const page = bobs(Second, second);
+    first.follow(true);
+    out.page = await page;
+    out.first = await bobs(React, first, { noClient: true });`)).toEqual({ page: "refused,refused", first: "bob,bob" });
+});
 // (watched twice, a part inside a part would be taken for the one around it)
 test("a React that is seen already is not watched a second time for a second build of its", () => {
   const { alone, beside } = said(`

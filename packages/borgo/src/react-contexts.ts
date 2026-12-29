@@ -56,6 +56,8 @@ const PATIENCE = 5_000;
 
 // one for each React there is and each build of react-dom/server it is drawn with
 const made = new WeakMap<object, Map<unknown, ReactContexts>>();
+// ...and those that were handed here: one bundled into a file of another name is not found by `loaded`
+const handed = new Set<Internals>();
 
 const INTERNALS = "__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE";
 // react as the process has loaded it, each copy of it there is by now
@@ -69,6 +71,7 @@ export function reactContexts(React: typeof import("react"), server: Server, log
   const react: object = internals && typeof internals === "object" ? internals : React;
   const builds = made.get(react) ?? new Map<unknown, ReactContexts>();
   made.set(react, builds);
+  if (react === internals) handed.add(internals);
   const known = builds.get(render);
   if (known) return known;
   let on = false;
@@ -196,7 +199,7 @@ export function reactContexts(React: typeof import("react"), server: Server, log
       (server.renderToString as (element: unknown) => string)(React.createElement(Learns));
       install(internals);
       // (what another copy of react draws is nobody's; one that is loaded later is not seen, and is said by borgo doctor)
-      for (const other of loaded()) if (other !== internals) install(other);
+      for (const other of new Set([...loaded(), ...handed])) if (other !== internals) install(other);
     } catch {
       return broke();
     }

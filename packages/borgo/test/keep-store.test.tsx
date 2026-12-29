@@ -75,6 +75,8 @@ let drawn: string[] = [];
 const value = async (name: string, api: unknown) => (drawn.push(name), await (api as Any)("GET /api/value"));
 const One = keep("s.one", { revalidate: 60, tags: ["one"] }, async (_: object, { api }) => <p>{await value("one", api)}</p>);
 const Row = keep("s.row", { revalidate: 60, tags: ({ id }: { id: number }) => [`row:${id}`] }, async ({ id }: { id: number }, { api }) => <p>{id} {await value("row", api)}</p>);
+// (many at once ask nothing of the api: hundreds of connections in one turn are refused by a busy machine)
+const Tagged = keep("s.tagged", { revalidate: 60, tags: ({ id }: { id: number }) => [`row:${id}`] }, ({ id }: { id: number }) => <p>{id}</p>);
 const Brief = keep("s.brief", { revalidate: 0.05, tags: ["brief"] }, async (_: object, { api }) => <p>{await value("brief", api)}</p>);
 const Manual = keep("s.manual", { revalidate: "manual", tags: [" caf\u0065\u0301 "] }, async (_: object, { api }) => <p>{await value("manual", api)}</p>);
 const Mine = keep("s.mine", { revalidate: 0.05, per: ["visitor"] }, async (_: object, { api }) => (drawn.push("mine"), <p>{await (api as Any)("GET /api/me")}</p>));
@@ -615,7 +617,7 @@ describe("a page that is kept", () => {
     await visit(<><One /><Mine /></>, { shared: true });
     expect(sealed.get("X-Borgo-Unkept")).toContain("s.mine is one visitor's");
     expect(sealed.has("X-Borgo-Kept")).toBe(false);
-    await visit(<>{Array.from({ length: 900 }, (_, i) => <Row key={i} id={i} />)}</>, { shared: true });
+    await visit(<>{Array.from({ length: 900 }, (_, i) => <Tagged key={i} id={i} />)}</>, { shared: true });
     expect(sealed.get("X-Borgo-Unkept")).toContain("bytes of tags");
   });
 });
