@@ -1,7 +1,6 @@
-<!-- proposal: not built -->
 # Design note: a component that is kept, and a kept page with live parts
 
-Status: **approved, not built.** Nothing on this page exists yet; steps 1 to 3 are first. It covers row G6 of the 2.0 gap list: a component whose output is reused, and a page kept for everybody with parts drawn for one visitor. Both are for server pages (`hydrate = false`) with `BORGO_ENGINE=2`. The decisions are [at the end](#decisions).
+Status: **approved; steps 1 to 3 of [nine](#how-it-would-be-built) are built**: `keep`, its rule, its store and its purge. `live`, the kept page with live parts, stored client components and prerendering are not: what this page says of them is a plan. It covers row G6 of the 2.0 gap list: a component whose output is reused, and a page kept for everybody with parts drawn for one visitor. Both are for server pages (`hydrate = false`) with `BORGO_ENGINE=2`. The decisions are [at the end](#decisions).
 
 The numbers were measured for this note on 29 December 2026 with Bun 1.5.0, Go 1.27.5 and React 19.3.1, on loopback, on a four-core i7-1165G7 with Windows **busy with other test runs**. Read the ratios, not the microseconds. The probes were small throwaway programs, not borgo.
 
@@ -55,7 +54,7 @@ export default () => <main><UserMenu /><TopTasks limit={10} /></main>;
 - **A visitor's own value as a prop is correct, and a cost.** What a loader fetched is a prop like any other: `<Greeting name={me.name} />` is in the key, so nobody gets another's. It is also one copy for each visitor, pushed into the store by whoever comes. Pass what many visitors share.
 - **The second argument has only what `per` declares**, with `site` or `tenant` always. `session` without `per: ["visitor"]` is a type error, and at run time a refusal.
 - **`live` on a page that is not kept is an ordinary component.** So the page can start without `revalidate` and gain it later. That the kept part plus the live parts equals the whole render is a test, not a hope.
-- **The name is part of the contract**: it is in the key, the error, the log line and the metric. Two components with one name stop the boot. `keep()` called while a request is being answered is refused, because it could close over that request.
+- **The name is part of the contract**: it is in the key, the error and the log line. Two components with one name stop the boot. `keep()` called while a request is being answered is refused, because it could close over that request.
 
 **Against the others.**
 
@@ -137,7 +136,7 @@ BORGO_E4210  <top-tasks> (components/top-tasks.tsx) read the session, and does n
 ```
 
 - **`borgo dev` and tests**: an error, on the overlay.
-- **Production**: the visitor still gets the page. The component is drawn again with the whole context, for this request only, and never kept; one log line per component and door, and a counter. The refusal is remembered for a few seconds for that key, so it does not cost two draws each time. Never for the whole component: one visitor's props must not switch the cache off for all.
+- **Production**: the visitor still gets the page. The component is drawn again with the whole context, for this request only, and never kept; one log line per component and door. The refusal is remembered for a few seconds for that key, so it does not cost two draws each time. Never for the whole component: one visitor's props must not switch the cache off for all.
 - **In the shared render of a kept page** a refusal means the page is not kept either.
 
 **An error thrown inside a fill is never stored.** The visitor whose request began the fill gets that error. Those who waited for the same fill get another one, which names the component and nothing else: a message can carry what the first visitor's data said, and the next request tries again.
@@ -188,15 +187,17 @@ So once `RevalidateTag("tasks")` has returned, no later request is given the old
 | Entries | 4,096; one entry at most 1 MiB; key at most 2 KiB |
 | What a visitor can grow | their own keys, through props that come from the URL and through `per: ["visitor"]`. The component holding the most evicts its own oldest, and with tenants the tenant holding the most: a flood of one name does not empty the others |
 | Stampede | one fill per key and process; the rest wait for it |
-| Stale while revalidate | as pages: the old copy is served while one fill replaces it, five seconds' rest after a failure. **Never** for a copy with `visitor` or `can` in its key |
-| A fill that hangs | the render's own deadline; it frees the key and is not stored |
+| Stale while revalidate | as pages: the old copy is served while one fill replaces it, five seconds' rest after a failure. **Never** for a copy with `visitor` or `can` in its key, for the shared render of a kept page, or **with tenants**: the front's word for a tenant is good for as long as the request that carries it, so there an old copy is a miss |
+| A fill that hangs | 30 seconds, as the render; it frees the key and is not stored |
 | Reload to a new build | new processes, empty stores, an empty page cache. Nothing is shared between builds |
 
 A `per: ["visitor"]` copy can outlive a role that was taken away, by at most `revalidate`; a session that ended is another key at once. Add `can` where the role matters: it is asked every time.
 
 ### What is stored
 
-Not one string: **pieces of HTML with the client boundaries and islands between them**, kept as type and props and drawn anew each time by the engine's existing machinery for finished HTML. So ids, tokens and the records at the end of the page are right in each page they land in. `useId` needs a prefix for each use: two separate renders both began at `_R_0_` in the probe. Refused in the first version, by name: a client component *with server children* inside `keep`, and `live` inside `keep`.
+**Now, one string cut where its ids stand**, so that `useId` is the page's own in each place it lands. Until step 4 a kept component is therefore drawn in its place, for each request and with one line of the log, when it holds a client component, an `<Island>` or an `<OnlyIfDrawn>`, or stands inside a client component, a `<select>` or the head. So is every one on the few pages react-dom draws while the renderer loads. A page kept with `revalidate` is not kept with such a component in it.
+
+**With step 4**, not one string: **pieces of HTML with the client boundaries and islands between them**, kept as type and props and drawn anew each time by the engine's existing machinery for finished HTML. So ids, tokens and the records at the end of the page are right in each page they land in. `useId` needs a prefix for each use: two separate renders both began at `_R_0_` in the probe. Refused in the first version, by name: a client component *with server children* inside `keep`, and `live` inside `keep`.
 
 ## A kept page with live parts
 
@@ -277,9 +278,9 @@ Each step can be merged alone, and does nothing for an app that does not use it.
 
 | | Step | Lines | Its test |
 | --- | --- | --- | --- |
-| 1 | The fill: key, scope, doors in Bun, refusals; `keep` that never stores | 550 | every row of the table of reads, each also swallowed and after an `await` |
-| 2 | The marks in Go, `IsFill`, and the purge log with its number | 350 | an answer that reads late; a gap in the log; a purge racing a lookup |
-| 3 | The store: limits, one fill, stale, tags and lifetimes that travel up | 350 | the output equals the uncached one; floods; purge at every moment of a fill |
+| 1, built | The fill: key, scope, doors in Bun, refusals; `keep` that never stores | 550 | every row of the table of reads, each also swallowed and after an `await` |
+| 2, built | The marks in Go, `IsFill`, and the purge log with its number | 350 | an answer that reads late; a gap in the log; a purge racing a lookup |
+| 3, built | The store: limits, one fill, stale, tags and lifetimes that travel up | 350 | the output equals the uncached one; floods; purge at every moment of a fill |
 | 4 | Stored pieces in the engine; ids; islands and client components in `keep` | 250 | two uses on one page; the comparison with react-dom |
 | 5 | Live parts: the frame, the pieces in Go, one gzip, in place and late | 800 | kept part plus parts equals the whole render, over a corpus; cuts at every byte |
 | 6 | Guards with the verdict first | 200 | nothing leaves before the verdict, looked at on the socket |

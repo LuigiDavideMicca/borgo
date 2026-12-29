@@ -77,6 +77,8 @@ export function encodeProps(props: unknown): string {
     let first = true;
     for (const name of (names as string[]).sort()) {
       const at = /^[A-Za-z_$][\w$]*$/.test(name) ? `${path}.${name}` : `${path}[${JSON.stringify(name).slice(0, 60)}]`;
+      // what React puts on the props of an element with a key, in development, to warn who reads it
+      if (depth === 0 && (Object.getOwnPropertyDescriptor(value, name)?.get as { isReactWarning?: boolean } | undefined)?.isReactWarning) continue;
       const one = read(value, name, at);
       if (one === undefined) continue;
       // JSON.parse makes it a plain property, and spreading that is harmless;

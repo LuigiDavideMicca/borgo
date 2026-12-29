@@ -655,7 +655,7 @@ func varyBeyondEncoding(h http.Header) string {
 
 // transientHeader names what a stored copy must not carry into a replay
 var transientHeader = map[string]bool{
-	bootHeader: true, "Date": true, "Content-Length": true, "Content-Encoding": true,
+	bootHeader: true, keptHeader: true, "Date": true, "Content-Length": true, "Content-Encoding": true,
 	"Transfer-Encoding": true, "Connection": true, "Keep-Alive": true,
 }
 
@@ -672,6 +672,9 @@ type cachedPage struct {
 	headers      [][2]string
 	storedAt     time.Time
 	tags         []string
+	// when the first of the components kept in it is old (purgelog.go); zero
+	// for none
+	until time.Time
 	// the copy's query is one its page declared (cacheQuery): not one of the
 	// few copies a page keeps of queries it never named
 	declaredQuery bool
@@ -788,6 +791,9 @@ func (c *pageCache) holds(key string, entry *cachedPage) bool {
 }
 
 func fresh(entry *cachedPage, policy *isrPolicy, now time.Time) bool {
+	if !entry.until.IsZero() && !now.Before(entry.until) {
+		return false
+	}
 	if policy.manual {
 		return true
 	}
@@ -1751,11 +1757,13 @@ func (i *isr) regenerate(key string, r *http.Request, policy *isrPolicy, backgro
 				i.log(keyLabel(key) + ": the render panicked and was contained (" + fmt.Sprint(p) + ")")
 			}
 		}()
+		began := purges.stated()
 		status, header, html, err := i.render(anon)
 		// the copy is judged, compressed and put together before the lock,
 		// which every hit of every page takes: a page of 200 kB held them all
 		// for as long as its gzip took
 		var entry *cachedPage
+		var parts keptParts
 		reason := ""
 		// a page that answered 5xx did not say it is unshareable: something
 		// under it broke, and that is a render that failed. The last good copy
@@ -1778,6 +1786,8 @@ func (i *isr) regenerate(key string, r *http.Request, policy *isrPolicy, backgro
 			}
 			if reason = unstorable(storedAs, header, html); reason == "" {
 				entry = newCachedPage(status, header, html, policy, i.now())
+				parts = keptIn(header, of)
+				parts.join(entry)
 				// the version of the messages is a client's word, not one of the
 				// queries the page declared: among the few a page keeps
 				if strings.Contains(anon.URL.RawQuery, heldMessagesParam+"=") {
@@ -1788,7 +1798,8 @@ func (i *isr) regenerate(key string, r *http.Request, policy *isrPolicy, backgro
 		i.mu.Lock()
 		defer i.mu.Unlock()
 		// rendered with a configuration that was forgotten meanwhile
-		if staleTenant(of) {
+		// or of a component that was purged: the page's own tags did not say it
+		if staleTenant(of) || parts.purgedSince(began) {
 			meta.doomed = true
 		}
 		if err != nil {
@@ -2144,7 +2155,9 @@ func (i *isr) respond(w http.ResponseWriter, r *http.Request, entry *cachedPage,
 	// A stale answer is one visitor's while the next copy renders: kept by
 	// nobody further out
 	if e := edgeFrom(r); e != nil && state != "stale" {
-		shareAtEdge(h, entry, e.aged(i.now().Sub(entry.storedAt)), fresh)
+		if e = e.aged(i.now().Sub(entry.storedAt)).withParts(entry, i.now()); e != nil {
+			shareAtEdge(h, entry, e, fresh)
+		}
 	}
 	set("Content-Length", strconv.Itoa(len(body)))
 	w.WriteHeader(entry.status)
@@ -2242,6 +2255,8 @@ type savedMeta struct {
 	// without this they came back from a restart as copies of any query,
 	// a few per page: the rest were evicted at boot and their files removed
 	DeclaredQuery bool `json:"declaredQuery,omitempty"`
+	// when the first component kept in it is old, in ms
+	Until int64 `json:"until,omitempty"`
 }
 
 // bodySum is what the meta vouches with: a short content hash, not a
@@ -2269,6 +2284,9 @@ func (i *isr) saveEntry(key string, entry *cachedPage) {
 	delete(i.landed, key)
 	base := i.fileFor(key)
 	meta := savedMeta{Key: key, Status: entry.status, Headers: append([][2]string{}, entry.headers...), StoredAt: entry.storedAt.UnixMilli(), Tags: append([]string{}, entry.tags...), Nonce: entry.nonce, BuildID: i.persist.buildID, Bytes: len(entry.body), DeclaredQuery: entry.declaredQuery}
+	if !entry.until.IsZero() {
+		meta.Until = entry.until.UnixMilli()
+	}
 	body := entry.body
 	go func() {
 		meta.Sum = bodySum(body)
@@ -2490,6 +2508,9 @@ func (i *isr) readSaved(base string) (*cachedPage, string, savedVerdict) {
 		return nil, "", savedSweep
 	}
 	entry := &cachedPage{body: body, nonce: meta.Nonce, status: meta.Status, headers: meta.Headers, storedAt: time.UnixMilli(meta.StoredAt), tags: meta.Tags, declaredQuery: meta.DeclaredQuery}
+	if meta.Until != 0 {
+		entry.until = time.UnixMilli(meta.Until)
+	}
 	entry.compress(entry.header("Content-Type"))
 	return entry, meta.Key, savedLoad
 }

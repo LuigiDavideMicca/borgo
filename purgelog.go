@@ -5,10 +5,14 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
+
+	"github.com/LuigiDavideMicca/borgo/v2/internal/tenant"
 )
 
 // The purges, for the components the render processes keep (keepmark.go). The
@@ -25,6 +29,9 @@ const (
 	purgedHeader = "X-Borgo-Purged"
 	purgedPath   = "/__borgo/purged"
 	purgesHeld   = 1024
+	// on a shared render: for how many seconds the components in it are good,
+	// "-" for as long as nothing is purged, and their tags
+	keptHeader = "X-Borgo-Kept"
 )
 
 // onePurge names what was purged: the tag, or everything when it has none, of
@@ -97,6 +104,90 @@ func (l *purgeLog) since(stated string) (string, []onePurge, bool) {
 		return now, nil, false
 	}
 	return now, append([]onePurge{}, l.last[len(l.last)-int(l.n-n):]...), true
+}
+
+// keptParts is what a shared render says of the components in it: the page is
+// made from what they are made from, and is good for as long as the first
+type keptParts struct {
+	tenant  string
+	tags    []string
+	seconds int // negative for no end
+	any     bool
+}
+
+func keptIn(h http.Header, of *tenant.T) keptParts {
+	seconds, said, found := strings.Cut(h.Get(keptHeader), ";")
+	if !found {
+		return keptParts{}
+	}
+	p := keptParts{any: true, seconds: -1}
+	if seconds != "-" {
+		// what cannot be read is old at once
+		p.seconds, _ = strconv.Atoi(seconds)
+	}
+	raw, _ := url.PathUnescape(said)
+	json.Unmarshal([]byte(raw), &p.tags)
+	if of != nil {
+		p.tenant = of.ID
+	}
+	return p
+}
+
+// join gives a copy the tags and the end of its parts
+func (p keptParts) join(entry *cachedPage) {
+	if !p.any {
+		return
+	}
+	if p.seconds >= 0 {
+		entry.until = entry.storedAt.Add(time.Duration(p.seconds) * time.Second)
+	}
+	scope := ""
+	if p.tenant != "" {
+		scope = tenant.ScopeOf(p.tenant)
+	}
+	// of its own: the list it has is its policy's
+	tags := append([]string{}, entry.tags...)
+	for _, tag := range p.tags {
+		if !contains(tags, scope+tag) {
+			tags = append(tags, scope+tag)
+		}
+	}
+	entry.tags = tags
+}
+
+// purgedSince: one of them was purged after a number, or nobody can say
+func (p keptParts) purgedSince(stated string) bool {
+	if !p.any {
+		return false
+	}
+	_, missed, known := purges.since(stated)
+	if !known {
+		return true
+	}
+	for _, one := range missed {
+		if (one.Tenant == "" || one.Tenant == p.tenant) && (one.Tag == "" || contains(p.tags, one.Tag)) {
+			return true
+		}
+	}
+	return false
+}
+
+// withParts is the decision for a page with components in it: their tags, and
+// no longer than they are good for. Nil where a purge of a tag of theirs would
+// not reach the copy further out
+func (e *edgeShare) withParts(entry *cachedPage, now time.Time) *edgeShare {
+	if entry.until.IsZero() && len(entry.tags) == len(e.tags) {
+		return e
+	}
+	if e.stale == 0 && len(entry.tags) != len(e.tags) && !e.tagged {
+		return nil
+	}
+	own := *e
+	own.tags = entry.tags
+	if !entry.until.IsZero() {
+		own.seconds = max(1, min(own.seconds, int(entry.until.Sub(now)/time.Second)))
+	}
+	return &own
 }
 
 // servePurged answers a render process, past the boot key

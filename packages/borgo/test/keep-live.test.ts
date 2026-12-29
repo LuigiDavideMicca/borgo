@@ -4,14 +4,14 @@
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { freePorts } from "../src/util";
+import { freePorts, startEnv } from "../src/util";
 
 const repo = resolve(import.meta.dir, "../../..");
 const CLI = join(repo, "packages/borgo/src/cli.ts");
 const able = existsSync(join(repo, "examples/tasks/node_modules/react"));
 setDefaultTimeout(60_000);
 
-const page = (body: string, more = "") => `import { Tasks, Mine, Reader, AsksGo, AsksTs, ListTs } from "../lib/kept";\nexport const hydrate = false;\n${more}\nexport default () => <main>${body}</main>;\n`;
+const page = (body: string, more = "") => `import { WORD } from "../lib/word";\nimport { Tasks, Mine, Reader, AsksGo, AsksTs, ListTs } from "../lib/kept";\nexport const hydrate = false;\n${more}\nexport default () => <main>${body}</main>;\n`;
 const APP: Record<string, string> = {
   "package.json": `{"name":"keep-live","private":true,"type":"module"}`,
   "index.html": `<!DOCTYPE html><html lang="en"><head><title>live</title></head><body><div id="root"><!--app--></div><!--props--><script type="module" src="/assets/client.js"></script></body></html>`,
@@ -78,6 +78,10 @@ export const Reader = keep("reader", { revalidate: 3600 }, (_: object, ctx) => <
   "pages/index.tsx": page(`<Tasks list="a" /><Tasks list="b" /><Mine />`),
   "pages/reader.tsx": page(`<Reader />`),
   "pages/asks.tsx": page(`<AsksGo /><AsksTs /><ListTs />`),
+  // answered by one build while the next is served: it asks the api, late, and then draws
+  "pages/late.tsx": page(`<p>{WORD}</p><Tasks list="a" />`, `export const loader = async ({ api }: import("borgo-framework").LoaderContext) => (await Bun.sleep(6_000), await api("GET /api/tasks/{list}", { params: { list: "late" } }), {});`),
+  "lib/word.ts": `export const WORD = "old";\n`,
+  "pages/word.tsx": page(`<p>{WORD}</p><Tasks list="a" />`),
   "pages/shared.tsx": page(`<Tasks list="a" />`, `export const revalidate = "manual";`),
   "pages/shared-mine.tsx": page(`<Mine />`, `export const revalidate = "manual";`),
 };
@@ -88,12 +92,19 @@ describe.skipIf(!able)("kept components, served", () => {
   const env = (more: Record<string, string>) => {
     const all: Record<string, string | undefined> = { ...process.env, NODE_ENV: "production", BORGO_HOST: "127.0.0.1", BORGO_ENGINE: "2", BORGO_CSRF: "0", SESSION_SECRET: "keep-live-secret-0123456789abcdef", NO_COLOR: "1" };
     for (const name of ["PORT", "API_PORT", "BORGO_RENDER_PORT", "BORGO_RENDER_PROCESSES", "BORGO_RENDER", "BORGO_SSR", "BORGO_INTERNAL_KEY"]) delete all[name];
-    return { ...all, ...more };
+    // or borgo start starts itself again, and its pid is not the one here
+    return { ...startEnv(process.env), ...all, NODE_ENV: "production", ...more };
   };
   const run = (args: string[], more = {}) => {
     const done = Bun.spawnSync(args, { cwd: dir, env: env(more), stdout: "pipe", stderr: "pipe", windowsHide: true, timeout: 200_000 });
     if (done.exitCode !== 0) throw new Error(`${args.join(" ")} failed:\n${done.stdout}\n${done.stderr}`);
     return done.stdout.toString().trim();
+  };
+  // the server answers in this process's own loop, so a build beside it is waited for and not blocked on
+  const runAwaited = async (args: string[]) => {
+    const child = Bun.spawn(args, { cwd: dir, env: env({}), stdin: "ignore", stdout: "pipe", stderr: "pipe", windowsHide: true, timeout: 100_000 });
+    const [out, err, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
+    if (code !== 0) throw new Error(`${args.join(" ")} exited ${code}:\n${out}\n${err}`);
   };
   const stop = async (child: import("bun").Subprocess) => {
     if (child.exitCode !== null) return;
@@ -175,4 +186,91 @@ describe.skipIf(!able)("kept components, served", () => {
       await app.stop();
     }
   });
+
+  // the number a list was drawn with, in what a page answered
+  const at = (main: string, list = "a") => Number(new RegExp(`<p>${list} (?:\\w+ )*(\\d+)\\.`).exec(main)?.[1] ?? NaN);
+
+  test("a copy is used again by any process until its tag is purged, and by none after", async () => {
+    const app = await serve({ BORGO_RENDER_PROCESSES: "3" });
+    try {
+      const many = async (path = "/", cookie = "") => (await Promise.all(Array.from({ length: 24 }, () => app.get(path, cookie)))).map((one) => one.main);
+      // the renderer of each process is loaded by its first page
+      await many();
+      await Bun.sleep(1_500);
+      await many();
+      const before = await many();
+      // each process has one of its own
+      expect(new Set(before.map((main) => at(main))).size).toBeLessThanOrEqual(3);
+      expect(await many()).toEqual(expect.arrayContaining(before));
+      const newest = Math.max(...before.flatMap((main) => [at(main), at(main, "b")]));
+      await app.purge("list:a");
+      const after = await many();
+      for (const main of after) {
+        expect(at(main)).toBeGreaterThan(newest);
+        expect(at(main, "b")).toBeLessThanOrEqual(newest);
+      }
+      // one visitor's: a copy, and never another's
+      const [ada, bob] = [await app.login("ada"), await app.login("bob")];
+      for (const [cookie, name] of [[ada, "ada"], [bob, "bob"], [ada, "ada"]] as const) {
+        const all = (await many("/", cookie)).map((main) => /<p>mine .*?<\/p>/.exec(main)?.[0]);
+        expect(new Set(all).size).toBeLessThanOrEqual(3);
+        for (const one of all) expect(one).toContain(`mine ${name} ${name} `);
+      }
+      expect(app.said).not.toContain("E4210");
+    } finally {
+      await app.stop();
+    }
+  });
+
+  test("a kept page goes with the tag of a component in it, and is not kept with one visitor's", async () => {
+    const app = await serve();
+    try {
+      const state = async (path: string) => {
+        const { headers, main } = await app.get(path);
+        for (const ours of ["X-Borgo-Kept", "X-Borgo-Unkept"]) expect(headers.has(ours)).toBe(false);
+        return { cache: headers.get("x-borgo-cache"), main };
+      };
+      const first = await state("/shared");
+      expect(await state("/shared")).toEqual({ cache: "hit", main: first.main });
+      await app.purge("tasks");
+      const next = await state("/shared");
+      expect(next.cache).toBe("miss");
+      expect(at(next.main)).toBeGreaterThan(at(first.main));
+      const ada = await app.login("ada");
+      expect((await app.get("/shared-mine", ada)).main).toContain("mine ada ada ");
+      expect((await state("/shared-mine")).main).toContain("mine nobody  ");
+      expect((await state("/shared-mine")).cache).toBe("bypass");
+      expect(app.said).toContain("a component in it was not kept (mine is one visitor's");
+    } finally {
+      await app.stop();
+    }
+  });
+
+  test("a purge while the build before still answers is heard by both", async () => {
+    const app = await serve();
+    try {
+      const old = at((await app.get("/word")).main);
+      expect(at((await app.get("/word")).main)).toBe(old);
+      writeFileSync(join(dir, "lib/word.ts"), `export const WORD = "new";\n`);
+      await runAwaited([process.execPath, CLI, "build"]);
+      const late = app.get("/late");
+      await Bun.sleep(300);
+      await runAwaited([process.execPath, CLI, "reload"]);
+      await app.get("/reader");
+      await Bun.sleep(1_500);
+      const warm = await app.get("/word");
+      expect(warm.main).toContain("<p>new</p>");
+      await app.purge("tasks");
+      const fresh = (await app.get("/word")).main;
+      expect(at(fresh)).toBeGreaterThan(at(warm.main));
+      // begun before the purge, in the build before; it asked the api after it
+      const left = (await late).main;
+      expect(left).toContain("<p>old</p>");
+      expect(at(left)).toBeGreaterThan(at(warm.main));
+      // and what the build before did to its own copies is nothing to the new one's
+      expect((await app.get("/word")).main).toBe(fresh);
+    } finally {
+      await app.stop();
+    }
+  }, 120_000);
 });

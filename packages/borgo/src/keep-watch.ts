@@ -37,14 +37,17 @@ AsyncLocalStorage.prototype.getStore = function getStore(this: AsyncLocalStorage
   return value;
 };
 
+// told of every answer: the api says on its own what it purged (keep-server.ts)
+export const answers: { heard: ((res: Response) => void) | null } = { heard: null };
+
 // (the global, and not one a module kept before this one loaded: that one sends
 // no cookie of the visitor's either, and is not named)
 const send = globalThis.fetch;
 globalThis.fetch = Object.assign(function fetch(input: Parameters<typeof globalThis.fetch>[0], init?: RequestInit) {
   const told = fillHere()?.sends(input, init);
-  if (!told) return send(input, init);
   return send(input, init).then((res) => {
-    told(res);
+    answers.heard?.(res);
+    told?.(res);
     return res;
   });
 }, send) as typeof globalThis.fetch;
