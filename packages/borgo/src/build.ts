@@ -2887,7 +2887,7 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
   // without the switch has no such entry and no such file: its bundles are what they were
   let boundaries: BoundaryPlan | null = null;
   if (boundariesBuild()) {
-    boundaries = await planBoundaries(process.cwd(), genDir, serverPages, { theme: themeClient, dev, islands: hasIslands, ordered: navigationBuild(dev), runtime: navigationBuild(dev) && hydratedPages });
+    boundaries = await planBoundaries(process.cwd(), genDir, serverPages, { theme: themeClient, dev, islands: hasIslands, ordered: navigationBuild(dev), runtime: navigationBuild(dev) && (hydratedPages || hasIslands) });
     for (const warning of boundaries.classified.warnings) console.warn(`  ${c.terracotta(g.change)} ${warning}`);
     // the islands' entry, now that it is known whether a page has boundaries: an island among their server children
     // may be shown after the entry ran (boundaries.ts, islandsShownLater)

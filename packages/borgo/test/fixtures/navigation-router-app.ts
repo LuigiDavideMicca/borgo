@@ -9,7 +9,7 @@ const loader = 'import type { LoaderContext } from "borgo-framework";\n';
 export const ROUTER_PATHS = [
   "/", "/two", "/two?q=1", "/two?q=2", "/plain", "/hyd", "/hyd2", "/late", "/broken", "/tall", "/tall#deep", "/tall#later", "/isle", "/entry", "/note.txt", "/sent", "/sent/hyd",
   "/cycle/a", "/cycle/hyd", "/out", "/csp", "/slow", "/slow2", "/slowhyd", "/x/any", "/x/server", "/who", "/en/hello", "/it/hello", "/en/ciao", "/it/ciao", "/throws", "/none/such", "/form",
-  "/in/a", "/in/b", "/in/hyd", "/in/list", "/in/list?keys=cxab", "/in/list?keys=ba", "/tasks", "/tasks2", "/untagged", "/tasksslow", "/untaggedslow", "/vt/a", "/vt/b", "/vt/hyd", "/vt/off", "/seg/a", "/seg/b",
+  "/in/a", "/in/b", "/in/hyd", "/in/list", "/in/list?keys=cxab", "/in/list?keys=ba", "/tasks", "/tasks2", "/untagged", "/tasksslow", "/untaggedslow", "/vt/a", "/vt/b", "/vt/hyd", "/vt/off", "/seg/a", "/seg/b", "/isles", "/drawn",
 ];
 
 export function navigationRouterFiles(): Record<string, string> {
@@ -193,6 +193,9 @@ export function Tasks({ tasks }: { tasks: Record<string, boolean> }) {
     "pages/broken.tsx": live + 'import { Suspense } from "react";\n' + after + 'async function Part() {\n  await after(300);\n  return <p id="part">part</p>;\n}\n' + page("broken", '<Counter name="broken" /><Suspense fallback={<i id="waits">waits</i>}><Part /></Suspense>') + data,
     "pages/tall.tsx": live + 'import { Suspense } from "react";\n' + after + 'async function Part() {\n  await after(400);\n  return <h2 id="later">later</h2>;\n}\n' + page("tall", '<Counter name="tall" /><div style={{ height: 2500 }} /><h2 id="deep">deep</h2><div style={{ height: 2500 }} /><Suspense fallback={<i id="waits">waits</i>}><Part /></Suspense><div style={{ height: 2500 }} />') + data,
     "pages/isle.tsx": 'import { Island } from "borgo-framework";\nimport Bell from "../islands/Bell";\n' + live + page("isle", '<Counter name="isle" /><Island name="Bell" component={Bell} props={{ name: "isle" }} />') + data,
+    // (islands and nothing else of the browser's; a drawing and attributes put together, which go with the page)
+    "pages/isles.tsx": 'import { Island } from "borgo-framework";\nimport Bell from "../islands/Bell";\n' + page("isles", '<Island name="Bell" component={Bell} props={{ name: "isles" }} /><div style={{ height: 3000 }} />') + data,
+    "pages/drawn.tsx": page("drawn", '<svg viewBox="0 0 9 9"><g><circle r="3" id={`c-${props.url}`} /></g></svg>') + data,
     "pages/entry.tsx": page("entry", "", 'export const scripts = ["widget"];\n') + data,
     "pages/sent/index.tsx": sent("/two?q=sent", data),
     "pages/sent/hyd.tsx": sent("/hyd", data),

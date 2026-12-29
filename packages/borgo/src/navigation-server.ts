@@ -251,6 +251,8 @@ export function navigationServer(record: NavigationRecord, deps: NavigationDeps)
 
   return {
     build: record.build,
+    // the entry of a page that has no client component, by its file
+    runtime: record.runtime,
     idFor,
     // what a document says to the tab it is opened in (tab.ts, __BORGO_NAV__)
     forTab: (req: Request, route: Route) => [idFor(req), record.client, record.pages ?? 0, record.islands ?? 0, record.runtime ?? 0, ...(viewTransitionOf(route.module as never, route.layouts as never) ? [1] : [])],

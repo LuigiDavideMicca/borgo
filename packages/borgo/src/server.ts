@@ -1144,7 +1144,7 @@ export async function serve({
         ...renderOptions,
         sharedRender: shared,
         // (a page with a script of its own in client/ is loaded whole, and so is every page after it)
-        ...(navigation && !routeScripts(route).length ? { nav: () => navigation.forTab(req, route) } : {}),
+        ...(navigation && !routeScripts(route).length ? { nav: () => navigation.forTab(req, route), ...(navigation.runtime ? { navEntry: `${switches.assetOrigin}/assets/${navigation.runtime}` } : {}) } : {}),
         // (a number alone is the place of a Suspense or a StrictMode of the server's: a page that drew no client
         // component is sent no script and no entry)
         // (nor is one whose only record is the one that says where the page stands)

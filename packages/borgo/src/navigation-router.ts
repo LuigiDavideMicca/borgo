@@ -108,6 +108,17 @@ const prefetch = (to: URL, data: boolean) => {
 };
 const ready = async () => (own ??= ((await import(file(runtime as string))) as Entry).nav);
 
+// (a page is where it is at once, as a document is, also in an app that has its scrolling animated)
+const placed = (put: () => void) => {
+  const root = document.documentElement;
+  const was = root.style.scrollBehavior;
+  root.style.scrollBehavior = "auto";
+  // (read: Chromium scrolls by the style it computed last)
+  void getComputedStyle(root).scrollBehavior;
+  put();
+  root.style.scrollBehavior = was;
+};
+
 // ---------------------------------------------------------------- a navigation
 // `say`: a reading after a mutation, which nobody asked for. It changes the page or changes nothing, and says whether the
 // page has to be loaded for it. `idle`: and nothing on it is the visitor's
@@ -260,8 +271,9 @@ async function visit(to: URL, push: Push, keep = false, hops = 0, arriving?: str
         if (from) {
           from[1]();
           kinds.on = pages;
-          if (!own![2]().tops?.r) own![2]().begin(place);
         }
+        // (nor has a document of islands alone the root the page is drawn in)
+        if (!own![2]().tops?.r) own![2]().begin(place);
         tell();
         return own![2]();
       },
@@ -269,7 +281,7 @@ async function visit(to: URL, push: Push, keep = false, hops = 0, arriving?: str
         // (nothing is asked for that a later one has to give up: what is still to come is this page's)
         stopWith(null);
         saved = push || keep ? null : savedScroll(tab.key);
-        if (!keep) scrollToPage(push, to.hash, tab.key);
+        if (!keep) placed(() => scrollToPage(push, to.hash, tab.key));
         stood = stand();
         // (a part that comes above what is on screen would move the page, and pass for the visitor's doing)
         if (saved && saved !== stood) document.body.style.overflowAnchor = "none";
@@ -284,7 +296,7 @@ async function visit(to: URL, push: Push, keep = false, hops = 0, arriving?: str
       const still = stood === stand();
       if (taken && live === asked && !broken) {
         document.body.style.overflowAnchor = "";
-        if (!keep && still) push ? scrollToPage(push, to.hash, tab.key) : restoreScroll(saved);
+        if (!keep && still) placed(() => (push ? scrollToPage(push, to.hash, tab.key) : restoreScroll(saved)));
       }
       done();
     });

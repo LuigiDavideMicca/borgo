@@ -1494,6 +1494,8 @@ export type RenderPageOptions = {
   security: Security | null;
   // (BORGO_NAVIGATION) what a tab that begins with this page is told: window.__BORGO_NAV__ of tab.ts
   nav?: () => readonly unknown[];
+  // the address of the entry that brings the way to the next page to one of islands alone
+  navEntry?: string;
   // attributes minted onto a fresh csrf cookie (path, samesite, secure)
   csrfCookieAttrs: string;
   // a render whose output may be served to more than one visitor (isr): no
@@ -1723,9 +1725,11 @@ export async function renderPage(
       // page that rendered none ships no javascript at all
       const bound = options.boundaries?.() ?? null;
       // (a tab that goes on by data may come to a hydrated page, which writes its head in the browser and asks for the origin)
-      const tab = bound && options.nav ? navScript(options.nav()) + policy + shell.stateTail.slice(0, -"</script>".length) : undefined;
+      // (one of islands alone is given the entry of a page with no client component of its own: the way to the next page is there)
+      const roads = !bound && islands.rendered && options.nav ? options.navEntry : undefined;
+      const tab = (bound || roads) && options.nav ? navScript(options.nav()) + policy + shell.stateTail.slice(0, -"</script>".length) : undefined;
       const said = islands.rendered || bound ? (language ? i18nScript(language, nonceAttr) : "") + (site ? siteScript(site, nonceAttr, options.tenantStamp?.(req)) : tab && options.origin ? originScript(options.origin, nonceAttr) : "") : "";
-      return said + (bound ? boundaryTail(tab ? { ...bound, nav: tab } : bound, nonceAttr, redactText) : "") + fill(islands.rendered ? shell.zeroJsEnd.islands : shell.zeroJsEnd.plain);
+      return said + (bound ? boundaryTail(tab ? { ...bound, nav: tab } : bound, nonceAttr, redactText) : roads ? `<script${nonceAttr}>${tab!.slice(1)}</script><script type="module" src="${escapeHtml(roads)}"${nonceAttr}></script>` : "") + fill(islands.rendered ? shell.zeroJsEnd.islands : shell.zeroJsEnd.plain);
     }
     // the origin only to a page whose head is written again in the browser:
     // a site carries its own, and an island reads no head

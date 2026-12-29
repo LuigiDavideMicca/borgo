@@ -780,6 +780,31 @@ test("islands: live in every page they come in, and gone with it", async ({ tab 
   }
 });
 
+test("a page of islands alone is the start of a tab like any other, and a page is at its top at once where scrolling is animated", async ({ tab }) => {
+  await tab.open("/isles");
+  await tab.page.addStyleTag({ content: "html { scroll-behavior: smooth }" });
+  await tab.page.locator("[data-bell]").click();
+  await expect(tab.page.locator("[data-bell]")).toHaveText("Hello 1");
+  const down = () => tab.page.evaluate(() => (scrollTo({ top: 1500, behavior: "instant" }), scrollY));
+  for (let i = 0; i < 2; i++) {
+    expect(await down()).toBe(1500);
+    await tab.page.evaluate(() => {
+      new MutationObserver((_, o) => document.querySelector("main[data-page=drawn]") && (o.disconnect(), requestAnimationFrame(() => ((self as any).top0 = scrollY)))).observe(document, { childList: true, subtree: true });
+    });
+    await tab.goes("/drawn", "drawn");
+    await expect.poll(() => tab.page.evaluate(() => (self as any).top0)).toBe(0);
+    await tab.page.goBack();
+    await tab.shows("isles");
+    await expect.poll(tab.scroll).toBe(1500);
+    // (the page itself again: read once more, and at its top)
+    await tab.click("/isles");
+    await expect.poll(tab.scroll).toBe(0);
+    await tab.page.locator("[data-bell]").click();
+    await expect(tab.page.locator("[data-bell]")).toHaveText("Hello 1");
+  }
+  expect([await tab.same(), tab.documents()]).toEqual([true, []]);
+});
+
 test("the islands of a hydrated page stay its own when a page with islands was asked for and given up", async ({ tab }) => {
   await tab.page.route(/islands-client/, async (route) => {
     await new Promise((done) => setTimeout(done, 300));
