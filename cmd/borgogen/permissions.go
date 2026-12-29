@@ -74,9 +74,9 @@ func (p *routePermit) record() string {
 }
 
 const (
-	permitSig  = "func(ctx context.Context, who borgo.Subject, action borgo.Action, resource string) (bool, error)"
+	permitSig     = "func(ctx context.Context, who borgo.Subject, action borgo.Action, resource string) (bool, error)"
 	permitEachSig = "func(ctx context.Context, who borgo.Subject, action borgo.Action, resources []string) ([]bool, error)"
-	permitHelp = "permit= names an action this package declares, as in permit=DeleteTask, and on= the wildcard of the path that holds the id of what the action is on, as in on=id"
+	permitHelp    = "permit= names an action this package declares, as in permit=DeleteTask, and on= the wildcard of the path that holds the id of what the action is on, as in on=id"
 )
 
 var (
