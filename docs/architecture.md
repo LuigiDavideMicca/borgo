@@ -262,6 +262,8 @@ The build also refuses output it would not serve. Importing a file from beside a
 
 The [client entries](client-entries.md) of `client/` are a second `Bun.build` call, after the first, with the plugins of `client.config.ts` and nothing of the pages': hashed in dev too, since their names are looked up per render rather than written into `index.html`, and recorded in `build-output.json` with the chunks and stylesheets each one needs, for the head of the pages that name it in `scripts`.
 
+The [islands of other frameworks](adapter-islands.md), in an app that lists `adapters`, are built before the pages: one file for the server, `.borgo/adapter-islands.server.js`, and a bundle for the browser whose loader the pages' entries name.
+
 `borgo export` is a fourth output path — it drives the same render machinery to write plain HTML into `dist/site/`. See [static export](deploy.md#static-export).
 
 ## How code generation fits

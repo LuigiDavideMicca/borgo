@@ -217,6 +217,10 @@ Four packages beside the core, each to import or not: the root package imports n
 - **[Package `passkey`](passkey.md)**: WebAuthn, the relying party's half.
 - **A job for later**, in [package `jobs`](jobs.md#a-job-for-later): `EnqueueAt` and `EnqueueIn`. And [what a jobs page asks](jobs.md#an-admin-page) - `List`, `Get`, `RunNow`, `Cancel`, and `jobs.Admin`, the same as handlers behind a check of yours. Provisional.
 
+### Islands of other frameworks
+
+Provisional, and off unless `client.config.ts` lists `adapters`: [an island written in Svelte, Vue or Solid](adapter-islands.md), drawn by the server. Nothing changes for an app without the key: a `.vue` or `.svelte` file it has in `islands/` is read by nobody, as before. With it, such a file directly inside `islands/` is an island, and one that shares its name with a `.tsx` stops the build. The file `.borgo/page-routes.d.ts` then types `<Island name props>` for these islands; React's stay as they were.
+
 ### Packages
 
 New in 2.0, and provisional: [packages](packages.md) - a `packages.ts` at the app root that lists code written elsewhere, each package adding pages under a mount, settings, accepted additions to the policy, head tags, and a Go half mounted in `main.go` with `pkg.Mount(borgo.Under("/api/name"), options)`. An app that lists none is unchanged, with five exceptions:

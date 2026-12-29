@@ -1523,6 +1523,9 @@ export type RenderPageOptions = {
   // the scripts of client/ the route's page and layouts ask for, as the
   // tags of its head, each carrying this render's nonce
   entryTags?: (route: Route, nonceAttr: string, preloaded: ReadonlySet<string>) => string;
+  // the islands of other frameworks, in an app that has any: those of one
+  // document, whose markers carry `key` where it does not hydrate
+  adapterIslands?: (key: string | null) => import("./adapter-server").DocumentIslands;
   // the theme the visitor's cookie asks for, in an app with theme.ts: on
   // <html> from the first byte, and what useTheme reads on the server
   theme?: (req: Request) => Theme | null;
@@ -1653,11 +1656,14 @@ export async function renderPage(
   // whether an <Island> rendered, wherever it sits: the page, a layout, a
   // component either of them draws. Read when the stream has ended, which
   // is after every suspense boundary has resolved
-  const islands = { rendered: false };
+  const islands = { rendered: 0 };
+  const adapters = options.adapterIslands?.(route.module.hydrate === false ? randomToken() : null);
+  const watch: import("./adapter-islands").IslandWatch = () => void islands.rendered++;
+  if (adapters) watch.adapter = adapters;
   const theme = options.theme?.(req) ?? null;
   const axes = options.axes?.(req);
   const tree = withCsrf(
-    withTheme(withSite(withI18n(withIslandWatch(compose(route, props), () => (islands.rendered = true)), language), site), theme, axes),
+    withTheme(withSite(withI18n(withIslandWatch(compose(route, props), watch), language), site), theme, axes),
     csrfToken,
     () => (csrf.used = true),
   );
@@ -1682,6 +1688,8 @@ export async function renderPage(
   // the entries of client/ are borgo's own markup, from the build's record:
   // past the redaction, and without a chunk the page's own preloads named
   injected += options.entryTags?.(route, nonceAttr, new Set(preloads)) ?? "";
+  // the islands of other frameworks the first part drew: their stylesheets, in time for it
+  if (adapters) injected += adapters.headHtml(nonceAttr, redactText);
   // the vitals script, borgo's own as well, on every page - one that ships no
   // javascript of its own too: what a visitor waits for is measured where
   // nothing hydrates as much as where something does
@@ -1709,8 +1717,9 @@ export async function renderPage(
       // no props and no client script; islands get their own entry, and a
       // page that rendered none ships no javascript at all
       const bound = options.boundaries?.() ?? null;
-      const said = islands.rendered || bound ? (language ? i18nScript(language, nonceAttr) : "") + (site ? siteScript(site, nonceAttr, options.tenantStamp?.(req)) : "") : "";
-      return said + (bound ? boundaryTail(bound, nonceAttr, redactText) : "") + fill(islands.rendered ? shell.zeroJsEnd.islands : shell.zeroJsEnd.plain);
+      const reacts = islands.rendered > (adapters?.count ?? 0);
+      const said = reacts || bound ? (language ? i18nScript(language, nonceAttr) : "") + (site ? siteScript(site, nonceAttr, options.tenantStamp?.(req)) : "") : "";
+      return said + (bound ? boundaryTail(bound, nonceAttr, redactText) : "") + (adapters?.tail(nonceAttr, redactText) ?? "") + fill(reacts ? shell.zeroJsEnd.islands : shell.zeroJsEnd.plain);
     }
     // the origin only to a page whose head is written again in the browser:
     // a site carries its own, and an island reads no head

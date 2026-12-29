@@ -461,13 +461,20 @@ export function ThemeToggle({ labels = {}, back, className, label = "Theme" }: T
   );
 }
 
-export type IslandProps = {
-  name: string;
-  props?: Record<string, unknown>;
-  client?: "load" | "visible";
-};
+// The islands of other frameworks, each with the type of its props: written
+// by the build into .borgo/page-routes.d.ts
+export interface Islands {}
+// the props of a component that is a function
+export type PropsOfIsland<C> = C extends (props: infer P) => unknown ? (unknown extends P ? {} : P) : Record<string, unknown>;
 
-export function Island({ name, props = {}, client = "load" }: IslandProps) {
+// `client`: when the browser takes the island over. "idle" and "only" (not
+// rendered on the server) are for the islands of other frameworks
+export type IslandProps<N extends string = string> = N extends keyof Islands
+  ? { name: N; client?: "load" | "visible" | "idle" | "only" } & ({} extends Islands[N] ? { props?: Islands[N] } : { props: Islands[N] })
+  : { name: N; props?: Record<string, unknown>; client?: "load" | "visible" };
+
+export function Island<N extends string>(props: IslandProps<N>): import("react").ReactElement;
+export function Island({ name, props = {}, client = "load" }: { name: string; props?: Record<string, unknown>; client?: string }): any {
   const registry = islandRegistry();
   if (!registry) {
     throw new Error("no islands registered - <Island> needs a component in islands/");

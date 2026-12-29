@@ -102,6 +102,10 @@ export const ERRORS: Record<string, ErrorEntry> = {
   BORGO_E4158: { where: "build", meaning: "A question to borgo-framework/permissions is not awaited, or its answer is not read." },
   BORGO_E4159: { where: "build", meaning: "Code for the browser reaches a file of api/ that is not one of routes, or borgo-framework/server, or holds a route as the server runs it." },
   // 42xx: borgo's page renderer stepping aside for react-dom/server: a line of the log, never a failed page
+  BORGO_E4160: { where: "build", meaning: "An island of another framework cannot be built: its adapter, its name, or a package it needs." },
+  BORGO_E4161: { where: "render", meaning: "An island of another framework was given a prop that is not data." },
+  BORGO_E4162: { where: "render", meaning: "An island of another framework failed while it was rendered on the server, and is left to the browser." },
+  BORGO_E4163: { where: "build", meaning: "A module of an island holds state at its top, which the server shares between visitors." },
   BORGO_E4201: { where: "boot", meaning: "The page renderer is off for this process: every page renders with react-dom/server." },
   BORGO_E4202: { where: "render", meaning: "A page was handed back to react-dom/server: it uses something the page renderer does not take." },
   BORGO_E4203: { where: "render", meaning: "The page renderer met something it does not take after the first bytes of a page were sent." },
