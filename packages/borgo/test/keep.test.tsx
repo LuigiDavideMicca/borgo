@@ -16,6 +16,7 @@ import { ignoreContext, keep } from "../src/keep";
 import { decodeProps, encodeProps, keepKey, KeepRefusal, type KeyParts } from "../src/keep-key";
 import { keepServer, type KeepWiring } from "../src/keep-server";
 import { permissionImportGuard } from "../src/permission-imports";
+import { callExport } from "../src/go-call";
 import { permissionSlot } from "../src/permission-scope";
 import { can, canEach, denied } from "../src/permissions";
 import { onceFor } from "../src/util";
@@ -50,6 +51,8 @@ const api = Bun.serve({
       "/api/address": () => Response.json("::1", { headers: { "X-Borgo-Read": "address" } }),
       "/api/language": () => Response.json("it", { headers: { "X-Borgo-Read": "language" } }),
       "/api/may": () => Response.json(true, { headers: { "X-Borgo-Private": "1", "X-Borgo-Read": `session,permission:${encodeURIComponent('["tasks.delete","7"]')}` } }),
+      // a //borgo:export function has its arguments and no request, and marks nothing
+      "/__borgo/export/Total": async () => Response.json({ result: `${(await req.json()).join("+")} ${req.headers.get("cookie")}` }),
       "/api/fails": () => Response.json({ error: "no" }, { status: 500 }),
     };
     const res = (await answers[pathname]?.()) ?? new Response("none", { status: 404 });
@@ -59,7 +62,12 @@ const api = Bun.serve({
   },
 });
 const base = `http://127.0.0.1:${api.port}`;
-afterAll(() => api.stop(true));
+const before = permissionSlot().current;
+afterAll(() => {
+  api.stop(true);
+  // the other files of this process are not of an app that keeps anything
+  permissionSlot().current = before;
+});
 
 // --- what the app's modules hold ---------------------------------------------
 const Friends = React.createContext("no friends");
@@ -153,6 +161,7 @@ const askLanguage = async (_: object, { api }: { api: unknown }) => <p>{await (a
 const AsksLanguage = keep("api.language", { revalidate: 60 }, askLanguage);
 const AsksDeclared = keep("api.language-declared", { revalidate: 60, per: ["language"] }, askLanguage);
 const VisitorAsks = keep("api.permission", { revalidate: 60, per: ["visitor"] }, async (_: object, { api }) => <p>{String(await (api as AnyApi)("GET /api/may"))}</p>);
+const CallsGo = keep("go.export", { revalidate: 60 }, async () => <p>{await callExport<string>("Total", [1, 2])}</p>);
 const Here = keep("site", { revalidate: 60 }, (_: object, { site }) => <p>{site?.id} {useSite()?.id}</p>);
 const Outer = keep("nested.outer", { revalidate: 60 }, () => <div><Tasks head="in" /></div>);
 const OuterOfReader = keep("nested.reader", { revalidate: 60 }, () => <div><Mine /></div>);
@@ -402,6 +411,17 @@ describe("a memory of its own", () => {
     void once("who", async () => "ada's");
     expect(await visit(<Once />)).toContain("the fill&#x27;s");
   });
+});
+
+test("a go export, over the port as over the socket, is given its arguments and nobody", async () => {
+  const { API_PORT, BORGO_INTERNAL_KEY } = process.env;
+  Object.assign(process.env, { API_PORT: String(api.port), BORGO_INTERNAL_KEY: "k".repeat(40) });
+  try {
+    expect(await visit(<CallsGo />)).toContain("<p>1+2 null</p>");
+    kept();
+  } finally {
+    for (const [name, value] of Object.entries({ API_PORT, BORGO_INTERNAL_KEY })) if (value === undefined) delete process.env[name]; else process.env[name] = value;
+  }
 });
 
 describe("a promise made outside", () => {

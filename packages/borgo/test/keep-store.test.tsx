@@ -53,7 +53,11 @@ const api = Bun.serve({
   },
 });
 const base = `http://127.0.0.1:${api.port}`;
-afterAll(() => api.stop(true));
+const before = permissionSlot().current;
+afterAll(() => {
+  api.stop(true);
+  permissionSlot().current = before;
+});
 const held = () => {
   let open = () => {};
   gate = new Promise((done) => (open = done));

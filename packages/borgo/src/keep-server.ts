@@ -258,7 +258,11 @@ export function keepServer(slot: KeepSlot, wiring: KeepWiring): KeepServer {
       if (headers.has("authorization") || (cookie !== null && !theirs)) {
         throw this.refuse("credentials", `called ${url.pathname} of this app with a Cookie or an Authorization header written by hand`, "call it with the api it is given");
       }
-      return (res) => this.judge(res, `${init?.method ?? "GET"} ${url.pathname}`, url.origin === new URL(wiring.api).origin);
+      const watched = url.origin === new URL(wiring.api).origin;
+      // a Go function called by its name (go-call.ts) is given its arguments
+      // and no request: it has no visitor to read, and marks nothing
+      if (watched && url.pathname.startsWith("/__borgo/export/")) return null;
+      return (res) => this.judge(res, `${init?.method ?? "GET"} ${url.pathname}`, watched);
     }
 
     // What an answer of the app's own api says of itself: Go marks what its
