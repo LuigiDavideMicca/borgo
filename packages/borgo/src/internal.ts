@@ -251,7 +251,7 @@ export function registerNavigator(next: ClientNavigator | null) {
 }
 
 // (its shape is said here: an app that is type-checked reads this file, and not tab.ts)
-export const dataPage = () => (globalThis as { __bt?: { r?: (ClientNavigator & HeldPages) | null; f?: PageFrame } }).__bt;
+export const dataPage = () => (Object.hasOwn(globalThis, "__bt") ? (globalThis as { __bt?: { r?: (ClientNavigator & HeldPages) | null; f?: PageFrame } }).__bt : undefined);
 // (BORGO_NAVIGATION: while a page by data is on screen its router answers, to every copy of this module in the tab - the
 // entry of a server page, the islands', the hydrated pages')
 export function clientNavigator(): ClientNavigator | null {

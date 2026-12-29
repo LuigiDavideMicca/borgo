@@ -75,6 +75,11 @@ declare global {
     __BORGO_NAV__?: [build: string, reader: string, client: string | 0, islands: string | 0, runtime: string | 0, animates?: 1];
   }
 }
+// What this tab holds under a name of the window's. (An element with that id answers to the name where nothing else does, and
+// what a page says of itself is often somebody else's text)
+export const held = <N extends keyof typeof globalThis>(name: N): (typeof globalThis)[N] | undefined => (Object.hasOwn(globalThis, name) ? globalThis[name] : undefined);
+// A form's fields are its properties, and hide its own: what is asked of an element of the page is asked through this
+export const plain = <E extends Element>(el: E): E => (el instanceof HTMLFormElement ? (HTMLFormElement.prototype as never) : el);
 export type Stand = [key: string, at: number, url: string, shell: HTMLLinkElement[]];
 let listening = false;
 export function leaveTab(): Stand {
@@ -232,7 +237,7 @@ export const afterRender = (fn: () => void) =>
 
 // the element a fragment names, looked for as the browser does: as written,
 // then decoded - an address holds "#citt%C3%A0" for the id "città". (Nothing has the empty id)
-const fragmentTarget = (hash: string) => document.getElementById(hash.slice(1)) ?? document.getElementById(safeDecode(hash.slice(1)));
+export const fragmentTarget = (hash: string) => document.getElementById(hash.slice(1)) ?? document.getElementById(safeDecode(hash.slice(1)));
 
 // where a page that came is read from
 export function scrollToPage(push: Push, hash: string, of: string) {
@@ -245,8 +250,15 @@ export function scrollToPage(push: Push, hash: string, of: string) {
 // see it change, and put the keyboard at the top of the new page - on its
 // heading, or on main - as a page load would have. tabindex -1 makes a
 // heading focusable from code without putting it in the tab order.
+// (its heading, or main)
+export const headOf = (container: Element) => container.querySelector<HTMLElement>("h1") ?? container.querySelector<HTMLElement>("main, [role=main]");
+export function focusOn(target: HTMLElement) {
+  const { hasAttribute, setAttribute, focus } = plain(target);
+  if (!hasAttribute.call(target, "tabindex")) setAttribute.call(target, "tabindex", "-1");
+  focus.call(target, { preventScroll: true });
+}
 export function arrive(container: Element) {
-  let live = document.getElementById("borgo-announcer");
+  let live = document.querySelector("#borgo-announcer[aria-live]") as HTMLElement | null;
   if (!live) {
     live = document.createElement("div");
     live.id = "borgo-announcer";
@@ -255,14 +267,12 @@ export function arrive(container: Element) {
     live.style.cssText = "position:absolute;width:1px;height:1px;margin:-1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;border:0";
     document.body.appendChild(live);
   }
-  live.textContent = document.title;
+  live.textContent = Reflect.get(Document.prototype, "title", document);
   // somebody already typing in the new page is not moved
   const active = document.activeElement;
   if (active instanceof HTMLElement && container.contains(active) && (active.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName))) return;
-  const target = container.querySelector<HTMLElement>("h1") ?? container.querySelector<HTMLElement>("main, [role=main]");
-  if (!target) return;
-  if (!target.hasAttribute("tabindex")) target.setAttribute("tabindex", "-1");
-  target.focus({ preventScroll: true });
+  const target = headOf(container);
+  if (target) focusOn(target);
 }
 
 // the page view the access log counts: what this page was rendered
@@ -274,7 +284,8 @@ export function noteView(to: URL) {
 type Pairs = Iterable<readonly [string, string]>;
 // title, lang: of a page that has its own, or the shell's. The attributes are ones the server would write
 export function writeHead(title: string, lang: string, tags: ReadonlyArray<readonly ["meta" | "link", Pairs]>, ld: readonly string[]) {
-  document.title = title;
+  // (the names of a page's pictures and forms are the document's properties, and hide its own)
+  Reflect.set(Document.prototype, "title", title, document);
   if (lang) document.documentElement.lang = lang;
   else document.documentElement.removeAttribute("lang");
   for (const el of document.querySelectorAll("[data-borgo-head]")) el.remove();
@@ -309,7 +320,7 @@ export function writeHead(title: string, lang: string, tags: ReadonlyArray<reado
   }
 }
 
-export const langOf = (lang: string | undefined) => safeLang(lang) ?? window.__BORGO_LANG__ ?? "";
+export const langOf = (lang: string | undefined) => safeLang(lang) ?? held("__BORGO_LANG__" as never) ?? "";
 
 // ---------------------------------------------------------------- what is fetched ahead
 export const AHEAD_TTL = 10_000;

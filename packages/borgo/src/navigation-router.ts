@@ -12,8 +12,8 @@ import { asking as reading, clear, navigate, uncover } from "./navigation-client
 import type { Overs } from "./navigation-over";
 import { safeDecode } from "./router";
 import {
-  arrive, askAhead, asking, attachTab, browserGoes, dropAhead, enterTab, go, isApi, landed, langOf, leaveTab, newest, noteView,
-  openTab, readdress, redirectUrl, replayScroll, restoreScroll, savedScroll, scrollToPage, stopWith, takeAhead, takeEntry,
+  arrive, askAhead, asking, attachTab, browserGoes, dropAhead, enterTab, fragmentTarget, go, headOf, held as mine, isApi, landed, langOf, leaveTab,
+  newest, noteView, openTab, plain, readdress, redirectUrl, replayScroll, restoreScroll, savedScroll, scrollToPage, stopWith, takeAhead, takeEntry,
   writeHead, type Kinds, type Pages, type Push, type Stand,
 } from "./tab";
 import * as tab from "./tab";
@@ -28,15 +28,15 @@ type Head = { title?: string; lang?: string; meta?: Record<string, string>[]; li
 // (`left`, `over`: of an answer that may be shown over the page - where it was asked from, and what is shown)
 type Asked = AbortController & { promise: Promise<Response>; left?: string; over?: Over };
 
-const [build, , client, islands, runtime, animates] = window.__BORGO_NAV__ ?? ["", "", 0, 0, 0];
+const [build, , client, islands, runtime, animates] = mine("__BORGO_NAV__" as never) ?? ["", "", 0, 0, 0];
 const file = (name: string): string => new URL(name, import.meta.url) as never;
 const link = (given: Partial<HTMLLinkElement>) => document.head.appendChild(Object.assign(document.createElement("link"), given));
-const kinds: Kinds = (globalThis.__bt ??= {});
+const kinds: Kinds = (globalThis.__bt = mine("__bt") ?? {});
 kinds.d ??= new Set();
 // milliseconds: measured, with a processor four times slower (docs/design/navigation-format.md, 8)
 const HEAD_START = 75;
 const place = document.getElementById("root")!;
-const title = window.__BORGO_TITLE__ ?? "";
+const title = mine("__BORGO_TITLE__" as never) ?? "";
 // what the entry of a page exports: of the one this tab began with, or of the one that is no page's
 let own: Entry["nav"] | undefined;
 // the answer the page on screen is drawn from, while it may still say more; and that it broke off
@@ -72,16 +72,16 @@ const reload = (why: string) => {
 // Every version of the messages this tab was sent through here: an answer in one of them comes without
 const held = new Map<string, unknown>();
 let language: Language | null = null;
-const data = (id: string) => document.getElementById(id);
+const messages = () => document.querySelector<HTMLScriptElement>("script#borgo-i18n");
 function speak(said: Language | null) {
   if (said?.version) said.messages ? held.set(said.version, said.messages) : (said = { ...said, messages: held.get(said.version) });
   language = said;
 }
 try {
-  speak(JSON.parse(data("borgo-i18n")!.textContent!));
+  speak(JSON.parse(messages()!.textContent!));
 } catch {}
 
-const messagesHere = () => data("borgo-i18n") ?? document.head.appendChild(Object.assign(document.createElement("script"), { type: "application/json", id: "borgo-i18n" }));
+const messagesHere = () => messages() ?? document.head.appendChild(Object.assign(document.createElement("script"), { type: "application/json", id: "borgo-i18n" }));
 
 // ---------------------------------------------------------------- the client entries that stay (client-entries.ts)
 // [script, its stylesheets] of each entry the next page asks for. A sheet comes with the page, as in a document, and says
@@ -100,7 +100,7 @@ const sheets = (js: Js = []) =>
   })));
 // (the page on screen goes, or is changed: what the entries do with it ends, before anything is touched)
 const leave = (js: Js = []) => {
-  globalThis.__be?.stop.abort();
+  mine("__be")?.stop.abort();
   globalThis.__be = { stop: new AbortController(), later: 1 };
   for (const el of document.querySelectorAll<HTMLLinkElement>(sheet)) js.flat().some((name) => el.href.endsWith("/" + name)) ? (el.media = "") : el.remove();
 };
@@ -149,6 +149,8 @@ const dropOver = () => {
 // ---------------------------------------------------------------- the request
 // (what the pages shown were made of: an answer whose set is here comes without it)
 const templates = new Map<string, unknown>();
+// (and their files)
+const fetched = new Set<string>();
 function ask(to: URL, ahead = false): Asked {
   const stop = new AbortController();
   return Object.assign(stop, { promise: fetch(`${to.pathname}${to.search}${to.search ? "&" : "?"}__borgo=nav&__borgo_build=${build}${language?.version ? `&__borgo_i18n=${encodeURIComponent(language.version)}` : ""}${globalThis.__BORGO_OVERS__ && origin ? `&__borgo_from=${encodeURIComponent(origin)}` : ""}`, {
@@ -157,7 +159,7 @@ function ask(to: URL, ahead = false): Asked {
   }).then((res) => {
     // (the page's components, asked for without waiting for the lines that name them)
     const href = res.headers.get("x-borgo-code");
-    if (href) link({ rel: "modulepreload", href: file(href) });
+    if (href && !fetched.has(href)) fetched.add(href), link({ rel: "modulepreload", href: file(href) });
     return res;
   }) });
 }
@@ -186,15 +188,20 @@ const ready = async () => (own ??= ((await import(file(runtime as string))) as E
 const PIECE = 600;
 const STEP = 2000;
 // (what begins with text of its own is one piece, and so is a table: its rows cannot wait)
+const of = <K extends keyof HTMLElement>(el: Element, name: K): HTMLElement[K] => Reflect.get(plain(el), name, el);
 const cut = (el: Element): Element[] =>
-  el.textContent!.length < PIECE || !el.childElementCount || el.localName === "table" || (el.firstChild as Text).wholeText?.trim() ? [el] : [...el.children].flatMap(cut);
-const wait = (el: HTMLElement, is: string, high: string) => {
-  el.style.contentVisibility = is;
-  el.style.containIntrinsicHeight = high;
-  el.getAttribute("style") || el.removeAttribute("style");
+  of(el, "textContent")!.length < PIECE || !of(el, "childElementCount") || el.localName === "table" || (of(el, "firstChild") as Text).wholeText?.trim() ? [el] : [...of(el, "children")].flatMap(cut);
+const wait = (el: Element, is: string, high: string) => {
+  const style = of(el, "style"), { getAttribute, removeAttribute } = plain(el);
+  style.contentVisibility = is;
+  style.containIntrinsicHeight = high;
+  getAttribute.call(el, "style") || removeAttribute.call(el, "style");
 };
-const show = (el: HTMLElement) => wait(el, "", "");
-async function inSteps(drawn: MutationRecord[], scroll: () => void) {
+// (and whatever goes wrong, all of it is there and the page goes on)
+async function inSteps(drawn: MutationRecord[], scroll: () => void, seen: (Element | null)[]) {
+  let rest: Element[] = [];
+  const show = (el?: Element) => el && wait(el, "", "");
+  const all = () => rest.splice(0).forEach(show);
   // (not while a view transition runs, whoever began it: WebKit's process ends where a page is cut under one. Nor in a
   // browser that cannot say so)
   try {
@@ -202,22 +209,34 @@ async function inSteps(drawn: MutationRecord[], scroll: () => void) {
   } catch {
     drawn = [];
   }
-  let rest = [...new Set(drawn.flatMap((it) => [...it.addedNodes] as Element[]).filter((el) => el.localName && el.isConnected).flatMap(cut))].filter(
-    (el) => (el as HTMLElement).style && !el.contains(document.activeElement),
-  ) as HTMLElement[];
-  for (const el of rest) wait(el, "hidden", "200px");
-  scroll();
-  // (each look lays out what the one before it has shown)
-  for (let is = 1; is; ) {
-    is = 0;
-    // (what is not drawn at all has no box; what waits may have one of no width)
-    const at = rest.map((el) => el.getClientRects()[0]);
-    rest = rest.filter((el, i) => !(at[i] && at[i].top < innerHeight && at[i].bottom >= 0 && (show(el), (is = 1))));
+  try {
+    // (nor what the keyboard or the visitor is taken to, which must be there; nor what says itself how it is laid out)
+    rest = [...new Set(drawn.flatMap((it) => [...it.addedNodes] as Element[]).filter((el) => el.localName && of(el, "isConnected")).flatMap(cut))].filter(
+      (el) => of(el, "style") && !/content-visib|contain-intr/.test(of(el, "style").cssText) && !seen.some((one) => one && plain(el).contains.call(el, one)),
+    );
+    for (const el of rest) wait(el, "hidden", "200px");
+  } catch {
+    all();
   }
-  while (rest[0]) {
-    // (a tab nobody sees has no frames)
-    await new Promise((done) => (requestAnimationFrame(() => setTimeout(done)), setTimeout(done, 200)));
-    for (let size = 0; rest[0] && size < STEP; show(rest.shift()!)) size += rest[0].textContent!.length;
+  scroll();
+  // (it is printed whole)
+  addEventListener("beforeprint", all);
+  try {
+    // (each look lays out what the one before it has shown)
+    for (let is = 1; is; ) {
+      is = 0;
+      // (what is not drawn at all has no box; what waits may have one of no width)
+      const at = rest.map((el) => plain(el).getClientRects.call(el)[0]);
+      rest = rest.filter((el, i) => !(at[i] && at[i].top < innerHeight && at[i].bottom >= 0 && (show(el), (is = 1))));
+    }
+    while (rest[0]) {
+      // (a tab nobody sees has no frames)
+      await new Promise((done) => (requestAnimationFrame(() => setTimeout(done)), setTimeout(done, 200)));
+      for (let size = 0; rest[0] && size < STEP; show(rest.shift())) size += of(rest[0], "textContent")!.length;
+    }
+  } finally {
+    removeEventListener("beforeprint", all);
+    all();
   }
 }
 
@@ -319,7 +338,7 @@ async function visit(to: URL, push: Push, keep = false, hops = 0, arriving?: str
     if (globalThis.__BORGO_OVERS__) reading({ opens: asked.left, under: keep });
     void navigate(own![2](), res.body!, {
       build,
-      csp: window.__BORGO_CSP__,
+      csp: mine("__BORGO_CSP__" as never),
       held: templates,
       csrf,
       sheets: globalThis.__BORGO_ENTRIES__ !== false ? sheets : undefined,
@@ -342,7 +361,7 @@ async function visit(to: URL, push: Push, keep = false, hops = 0, arriving?: str
               if (!push && arriving && !taken) readdress(dest.pathname + dest.search + dest.hash, arriving);
               // the page on screen, or one drawn already, is sent elsewhere: another page, which takes its entry
               else if (!push || taken) push = "replace";
-              return void visit(dest, push, keep, hops + 1, arriving, back).then(done, done);
+              return void pages.visit(dest, push, keep, hops + 1, arriving, back).then(done);
             }
           }
         }
@@ -406,10 +425,7 @@ async function visit(to: URL, push: Push, keep = false, hops = 0, arriving?: str
         // what the document says to every page stands in the page, and stays when it goes
         for (const el of document.querySelectorAll('script[type="application/json"][id^="borgo-"]')) document.head.appendChild(el);
         speak(i18n);
-        if (i18n) {
-          const el = data("borgo-i18n") ?? document.head.appendChild(document.createElement("script"));
-          Object.assign(el, { type: "application/json", id: "borgo-i18n", textContent: JSON.stringify(language) });
-        }
+        if (i18n) messagesHere().textContent = JSON.stringify(language);
         const tags = <T extends "meta" | "link">(name: T, all: Record<string, string>[] = []) => all.map((one) => [name, Object.entries(one)] as const);
         writeHead(head.title ?? title, langOf(head.lang), [...tags("meta", head.meta), ...tags("link", head.links)], head.ld ?? []);
         if (from) {
@@ -430,7 +446,7 @@ async function visit(to: URL, push: Push, keep = false, hops = 0, arriving?: str
           return done();
         }
         saved = push || keep ? null : savedScroll(tab.key);
-        laid = inSteps(drawn.takeRecords(), () => keep || scrollToPage(push, to.hash, tab.key));
+        laid = inSteps(drawn.takeRecords(), () => keep || scrollToPage(push, to.hash, tab.key), [document.activeElement, headOf(place), fragmentTarget(to.hash)]).catch(reportError);
         drawn.disconnect();
         stood = stand();
         // (a part that comes above what is on screen would move the page, and pass for the visitor's doing)
@@ -457,7 +473,7 @@ async function visit(to: URL, push: Push, keep = false, hops = 0, arriving?: str
 
 // what the files of the page know of the tab, each with a copy of its own where the build makes two of them: the entries of
 // server pages (boundary.ts, tellPage) and the islands' (boundaries.ts, islandsShownLater)
-const door = (name: "__bl" | "__bi") => (self as unknown as Record<string, ((...said: unknown[]) => void) | undefined>)[name];
+const door = (name: "__bl" | "__bi") => mine(name as never) as ((...said: unknown[]) => void) | undefined;
 const tell = () => {
   if (language) door("__bl")?.(language), door("__bi")?.(undefined, language);
 };
@@ -502,7 +518,12 @@ const roads: NonNullable<Kinds["r"]> = {
 };
 
 const pages: Pages = {
-  visit,
+  // (whatever goes wrong on the way, a link leads somewhere. The number is the one it has just taken)
+  visit(to, push, ...more) {
+    const work = visit(to, push, ...more);
+    const seq = tab.seq;
+    return work.catch(() => seq === tab.seq && away(to.href, push, "error"));
+  },
   prefetch,
   stop: newest,
   quit(): [Stand, () => void] {

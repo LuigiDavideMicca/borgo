@@ -913,6 +913,108 @@ test("a long page is on screen before what is below the screen is laid out, and 
   await expect.poll(tab.scroll).toBe(5000);
   expect([await tab.same(), tab.documents()]).toEqual([true, []]);
 });
+// what a page holds may answer to the names its tab reads: a form's fields are its properties, and an id is the window's
+const waiting = (tab: Tab) => tab.page.evaluate(() => [...document.querySelectorAll("[data-page] *")].filter((el) => /content-visibility: hidden/.test(Element.prototype.getAttribute.call(el, "style") ?? "")).length);
+for (const [to, name] of [["/clash", "clash"], ["/clash/raw", "clash-raw"]] as const)
+  test(`a form whose fields have the names of what is read of it is laid out as any other, and nothing stays hidden: ${to}`, async ({ tab }) => {
+    await tab.open("/stay/a");
+    await tab.page.evaluate(() => scrollTo({ top: 1500, behavior: "instant" }));
+    await tab.goes(to, name);
+    expect([await tab.scroll(), await tab.focus()]).toEqual([0, "H1"]);
+    await expect.poll(() => waiting(tab)).toBe(0);
+    // (and the page is told to its entry, as every page is)
+    await expect.poll(() => tab.page.evaluate(() => (self as any).told.at(-1))).toBe(`stay ${to} ${name}`);
+    expect(await tab.page.evaluate(() => [...document.querySelectorAll<HTMLElement>("[data-p]")].at(-1)!.innerText.length)).toBeGreaterThan(3);
+    await tab.goes("/two", "two");
+    expect([await tab.same(), tab.documents()]).toEqual([true, []]);
+  });
+
+test("what a page says itself of what is not laid out yet stays as it says it", async ({ tab }) => {
+  const styles = (): Promise<string[]> => tab.page.evaluate(() => [...document.querySelectorAll("[data-own], [data-size]")].map((el) => el.getAttribute("style")!.replace(/\s/g, "").replace(/;$/, "")));
+  await tab.open("/clash/seen");
+  const said = await styles();
+  expect(said).toHaveLength(4);
+  await tab.open("/two");
+  await tab.goes("/clash/seen", "clash-seen");
+  expect(await styles()).toEqual(said);
+  await expect.poll(() => waiting(tab)).toBe(0);
+  expect([await styles(), await tab.same()]).toEqual([said, true]);
+});
+
+test("the keyboard goes to a heading that is below the screen, and a link to a place in the page to that place", async ({ tab }) => {
+  await tab.open("/two");
+  await tab.goes("/clash/low", "clash-low");
+  expect([await tab.focus(), await tab.scroll()]).toEqual(["H1", 0]);
+  await tab.goes("/clash/seen#far", "clash-seen");
+  await expect.poll(() => waiting(tab)).toBe(0);
+  await expect.poll(() => tab.page.evaluate(() => Math.abs(document.getElementById("far")!.getBoundingClientRect().top) < 5)).toBe(true);
+  expect([await tab.same(), tab.documents()]).toEqual([true, []]);
+});
+
+test("a page is printed whole, also while the rest of it waits to be laid out", async ({ tab }) => {
+  await tab.open("/two");
+  await tab.page.evaluate(() => {
+    new MutationObserver((_, o) => {
+      if (!document.querySelector("main[data-page=long]")) return;
+      o.disconnect();
+      requestAnimationFrame(() => {
+        const waits = () => document.querySelectorAll('main [style*="content-visibility"]').length;
+        const before = waits();
+        dispatchEvent(new Event("beforeprint"));
+        (self as any).printed = [before > 100, waits()];
+      });
+    }).observe(document, { childList: true, subtree: true });
+  });
+  await tab.goes("/long", "long");
+  await expect.poll(() => tab.page.evaluate(() => (self as any).printed)).toEqual([true, 0]);
+});
+
+test("the ids of a page are not taken for what the tab holds under those names", async ({ tab }) => {
+  for (const land of [true, false]) {
+    await tab.open(land ? "/clash/ids" : "/stay/a");
+    tab.why.length = 0;
+    if (!land) await tab.goes("/clash/ids", "clash-ids");
+    await tab.press("ids");
+    await tab.count("ids", 1);
+    await expect.poll(() => tab.page.evaluate(() => (self as any).told.at(-1))).toBe("stay /clash/ids clash-ids");
+    // (also where the page that comes has messages of its own, and islands)
+    for (const [to, name] of [["/clash/ids", "clash-ids"], ["/isle", "isle"], ["/clash/ids", "clash-ids"], ["/two", "two"]] as const) {
+      await tab.goes(to, name);
+      if (name === "clash-ids") expect(await tab.page.evaluate(() => [...document.querySelectorAll("main h2")].map((el) => el.textContent === el.id))).toEqual(Array(9).fill(true));
+    }
+    await expect(tab.page).toHaveTitle("Two");
+    expect([await tab.same(), tab.documents(), tab.why]).toEqual([true, [], []]);
+  }
+});
+
+// (a picture's or a form's `name` is a property of the document, and hides its own)
+test("a page that hides what the document answers to is left as any other, or by a document", async ({ tab }) => {
+  for (const name of ["title", "head", "body", "activeElement", "cookie", "querySelector", "querySelectorAll", "getElementById", "createElement"]) {
+    await tab.open("/two");
+    await tab.page.evaluate((to) => {
+      const link = document.querySelector<HTMLAnchorElement>('[data-to="/plain"]')!;
+      link.href = to;
+      setTimeout(() => link.click());
+    }, "/clash/names?name=" + name);
+    await tab.page.waitForFunction(() => location.pathname === "/clash/names" && !!Document.prototype.querySelector.call(document, "[data-page=clash-names] img"));
+    // (its own components may be without what they ask the document for, as in a document; and it may have become one just now)
+    await expect(async () => {
+      await tab.page.evaluate(() => void setTimeout(() => (Document.prototype.querySelector.call(document, '[data-to="/two"]') as HTMLElement).click()));
+    }).toPass();
+    await tab.shows("two");
+    await expect(tab.page).toHaveTitle("Two");
+    tab.wrong.length = 0;
+  }
+});
+
+test("a page's file is asked for ahead once, however often the page is shown", async ({ tab }) => {
+  await tab.open("/");
+  for (let i = 0; i < 3; i++) await tab.goes("/two", "two"), await tab.goes("/slow", "slow");
+  const files = await tab.page.evaluate(() => [...document.querySelectorAll<HTMLLinkElement>("link[rel=modulepreload]")].map((el) => el.href));
+  expect(files.length).toBe(new Set(files).size);
+  expect(files.length).toBeLessThan(4);
+});
+
 test("between hydrated pages too a page is at its top, or where it was left, at once where scrolling is animated", async ({ tab }) => {
   await tab.open("/hyd");
   await tab.page.addStyleTag({ content: "html { scroll-behavior: smooth }" });

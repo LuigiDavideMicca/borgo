@@ -18,7 +18,7 @@ let site: Site | null | undefined;
 
 export function pageSite(): Site | null {
   if (site === undefined) {
-    const said = document.getElementById(globalThis.__BORGO_TENANTS__ === true ? "borgo-tenant" : "borgo-site")?.textContent;
+    const said = document.querySelector(globalThis.__BORGO_TENANTS__ === true ? "script#borgo-tenant" : "script#borgo-site")?.textContent;
     try {
       site = said ? (JSON.parse(said) as Site) : null;
     } catch {
@@ -38,7 +38,7 @@ const heldMessages = new Map<string, Messages>();
 
 export function pageLanguage(): I18nPayload | null {
   if (language === undefined) {
-    const said = document.getElementById("borgo-i18n")?.textContent;
+    const said = document.querySelector("script#borgo-i18n")?.textContent;
     try {
       language = said ? (JSON.parse(said) as I18nPayload) : null;
     } catch {

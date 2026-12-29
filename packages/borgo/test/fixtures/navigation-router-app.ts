@@ -9,7 +9,7 @@ const loader = 'import type { LoaderContext } from "borgo-framework";\n';
 export const ROUTER_PATHS = [
   "/", "/two", "/two?q=1", "/two?q=2", "/plain", "/hyd", "/hyd2", "/late", "/broken", "/tall", "/tall#deep", "/tall#later", "/isle", "/entry", "/note.txt", "/sent", "/sent/hyd",
   "/cycle/a", "/cycle/hyd", "/out", "/csp", "/slow", "/slow2", "/slowhyd", "/x/any", "/x/server", "/who", "/en/hello", "/it/hello", "/en/ciao", "/it/ciao", "/throws", "/none/such", "/form",
-  "/in/a", "/in/b", "/in/hyd", "/in/list", "/in/list?keys=cxab", "/in/list?keys=ba", "/tasks", "/tasks2", "/untagged", "/tasksslow", "/untaggedslow", "/vt/a", "/vt/b", "/vt/hyd", "/vt/off", "/seg/a", "/seg/b", "/stay/a", "/stay/b", "/stay/slow", "/stay/both", "/isles", "/drawn", "/long",
+  "/in/a", "/in/b", "/in/hyd", "/in/list", "/in/list?keys=cxab", "/in/list?keys=ba", "/tasks", "/tasks2", "/untagged", "/tasksslow", "/untaggedslow", "/vt/a", "/vt/b", "/vt/hyd", "/vt/off", "/seg/a", "/seg/b", "/stay/a", "/stay/b", "/stay/slow", "/stay/both", "/isles", "/drawn", "/long", "/clash", "/clash/raw", "/clash/ids", "/clash/names", "/clash/seen", "/clash/seen#far", "/clash/low",
 ];
 
 export function navigationRouterFiles(): Record<string, string> {
@@ -228,6 +228,13 @@ export function Tasks({ tasks }: { tasks: Record<string, boolean> }) {
     "pages/cycle/hyd.tsx": sent("/cycle/data"),
     "pages/cycle/data.tsx": sent("/cycle/hyd", data),
     "pages/out.tsx": sent("https://elsewhere.test/there", data),
+    // pages whose own content answers to the names a tab reads: a form its fields', the window its elements'
+    "pages/clash/index.tsx": live.replace("../", "../../") + page("clash", '<form><input name="children" /><input name="textContent" /><input name="style" /><input name="firstChild" /><p>{"words of a booking ".repeat(60)}</p></form><div style={{ height: 1500 }} />{Array.from({ length: 20 }, (_, i) => <p key={i} data-p={i}>{"more words ".repeat(70)}</p>)}<Counter name="clash" />', 'export const scripts = ["stay"];\n') + data,
+    "pages/clash/raw.tsx": page("clash-raw", '{Array.from({ length: 12 }, (_, i) => <p key={i} data-p={i}>{"words ".repeat(120)}</p>)}<div dangerouslySetInnerHTML={{ __html: `<form><input name="getClientRects"><input name="childElementCount"><input name="contains"><input name="isConnected"></form>` + "<p data-p>words</p>".repeat(200) }} />', 'export const scripts = ["stay"];\n') + data,
+    "pages/clash/ids.tsx": live.replace("../", "../../") + page("clash-ids", '<Counter name="ids" />{["__be", "__bt", "__bl", "__bi", "__bq", "__BORGO_CSP__", "__BORGO_LANG__", "borgo-i18n", "borgo-announcer"].map((id) => <h2 key={id} id={id}>{id}</h2>)}', 'export const scripts = ["stay"];\n') + data,
+    "pages/clash/seen.tsx": page("clash-seen", '{[0, 1, 2].map((i) => <section key={i} data-own={i} style={{ contentVisibility: "auto", containIntrinsicHeight: "900px", color: "red" }}>{"words ".repeat(200)}</section>)}<section data-size="" style={{ containIntrinsicSize: "auto 700px" }}>{"words ".repeat(200)}</section>{Array.from({ length: 40 }, (_, i) => <section key={i} data-p={i}><p>{"words ".repeat(120)}</p><h2 id={i === 30 ? "far" : undefined}>x</h2></section>)}') + data,
+    "pages/clash/low.tsx": 'export default () => <main data-page="clash-low"><div style={{ height: 3000 }}>tall</div>{Array.from({ length: 9 }, (_, i) => <p key={i} data-p={i}>{"words ".repeat(120)}</p>)}<header><h1>low</h1><p>about it</p></header></main>;\n' + data,
+    "pages/clash/names.tsx": page("clash-names", "{props.name && <img name={props.name} alt={props.name} />}<Counter name=\"names\" />", live.replace("../", "../../") + "export const loader = ({ request }: any) => ({ name: new URL(request.url).searchParams.get(\"name\") });\n") + data,
     "pages/csp.tsx": page("csp", "", 'export const csp = { "img-src": ["https://img.test"] };\n') + data,
     "pages/slow.tsx": after + live + page("slow", '<Counter name="slow" />', "export const loader = async () => { await after(700); return {}; };\n") + data,
     "pages/slow2.tsx": after + live + page("slow2", '<Counter name="slow2" />', "export const loader = async () => { await after(700); return {}; };\n") + data,

@@ -573,7 +573,7 @@ export class ClientBundleFailed extends Error {
 // the ones that come after it, in the same tab, by the router. The app's module is imported as it is
 const wrapped = (file: string) => `export { onPage } from ${JSON.stringify(file)};
 import { onPage } from ${JSON.stringify(file)};
-const page = (globalThis.__be ??= { stop: new AbortController() });
+const page = Object.hasOwn(globalThis, "__be") ? globalThis.__be : (globalThis.__be = { stop: new AbortController() });
 if (!page.later) onPage({ url: new URL(location.href), signal: page.stop.signal });
 `;
 export function entryStays(file: string): boolean {

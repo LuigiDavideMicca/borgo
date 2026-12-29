@@ -2,6 +2,7 @@
 // of it is for the apps that have such a page alone. A file of its own beside the router (navigation-build.ts,
 // navigationOvers), which holds what a tab has to know before it asks: from where, and to where.
 import { safeDecode } from "./router";
+import { focusOn, plain } from "./tab";
 
 const HEAD = "[autofocus], h1, h2, h3, h4";
 
@@ -21,12 +22,11 @@ export function overs(ways: [from: string, to: string][]) {
     },
     opened(nodes: Node[]) {
       const drawn = nodes.filter((node) => node instanceof HTMLElement);
-      if (drawn.some((el) => el.contains(document.activeElement))) return;
-      const target = drawn.map((el) => (el.matches(HEAD) ? el : el.querySelector<HTMLElement>(HEAD))).find((el) => el) ?? drawn[0];
+      if (drawn.some((el) => plain(el).contains.call(el, document.activeElement))) return;
+      const target = drawn.map((el) => (plain(el).matches.call(el, HEAD) ? el : (plain(el).querySelector.call(el, HEAD) as HTMLElement | null))).find((el) => el) ?? drawn[0];
       if (!target) return;
       // (a heading takes the keyboard from code once it says so, and is no stop of the Tab key)
-      if (target.tabIndex < 0 && !target.hasAttribute("tabindex")) target.tabIndex = -1;
-      target.focus({ preventScroll: true });
+      target.tabIndex < 0 ? focusOn(target) : target.focus({ preventScroll: true });
     },
     // the page under it is the page again. (`stays`: another page comes, which says where the keyboard goes)
     closed(stays?: boolean) {

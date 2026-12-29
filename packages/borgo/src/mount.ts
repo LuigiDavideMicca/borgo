@@ -52,6 +52,7 @@ import { showOverlay } from "./client-overlay";
 import {
   afterRender,
   arrive,
+  held,
   askAhead,
   asking,
   attachTab,
@@ -345,7 +346,7 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
   // under them, and a page that asks for them is loaded whole, so that they
   // run against the document it renders
   // (where a page by data is on screen they are of those that stay, and it ends what they do with it: navigation-router.ts)
-  const ownEntries = !(globalThis.__BORGO_NAVIGATION__ === true && globalThis.__bt?.on) && document.querySelector("script[data-borgo-entry]") !== null;
+  const ownEntries = !(globalThis.__BORGO_NAVIGATION__ === true && held("__bt")?.on) && document.querySelector("script[data-borgo-entry]") !== null;
   const loadsEntries = (route: ClientRoute, module: ClientPageModule) =>
     ownEntries || [...route.layouts, module].some((m) => Array.isArray(m.scripts) && m.scripts.length > 0);
   let root: Root | undefined;
@@ -483,7 +484,7 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
   }
 
   if (globalThis.__BORGO_NAVIGATION__ === true) {
-    kinds = globalThis.__bt ??= {};
+    kinds = globalThis.__bt = held("__bt") ?? {};
     byData = () =>
       window.__BORGO_NAV__ && !ownEntries
         ? import(new URL(window.__BORGO_NAV__[1], import.meta.url).href).then((reader) => reader.start(), () => null)
@@ -729,7 +730,7 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
   let ownBuild =
     document.querySelector('script[src*="/assets/client"]')?.getAttribute("src")?.split("?")[0]?.split("/").pop() ?? "";
   // and the tenant it was served for, as it was then: an answer for another is another build's
-  if (globalThis.__BORGO_TENANTS__ === true) ownBuild += `#${document.getElementById("borgo-tenant")?.getAttribute("data-v")}`;
+  if (globalThis.__BORGO_TENANTS__ === true) ownBuild += `#${document.querySelector("script#borgo-tenant")?.getAttribute("data-v")}`;
   const defaultTitle = window.__BORGO_TITLE__ || document.title;
 
   const headOf = (module: ClientPageModule, props: Record<string, unknown>): Head =>

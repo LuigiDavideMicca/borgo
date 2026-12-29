@@ -416,7 +416,7 @@ export const islandsShownLater = (hydrate: string, navigation = false): string[]
   "}) as typeof hydrateRoot;",
   "const mountAll = () => mountIslands({ createElement, hydrateRoot: once, islands });",
   "// (asked for by an answer while a page hydrated whole is on screen: the islands in it are that page's)",
-  "if (!(self as unknown as { __bq?: boolean }).__bq) mountAll();",
+  "if ((self as unknown as { __bq?: boolean }).__bq !== true) mountAll();",
   "(self as unknown as { __bi?: (el?: Element | ((at: Element) => boolean), language?: Parameters<typeof setPageLanguage>[0]) => void }).__bi = (el, language) => {",
   "  if (language) return setPageLanguage(language);",
   '  if (typeof el === "function") {',
