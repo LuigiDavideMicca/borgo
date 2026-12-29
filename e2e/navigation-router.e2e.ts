@@ -909,6 +909,15 @@ test("a page that cannot be read again after a mutation stays as it is; one of a
     await page.waitForTimeout(100);
     expect([name, await tasks.stored(), await page.locator("#note").inputValue(), tab.documents(), await tab.same()]).toEqual([name, NONE, "typed", [], true]);
   }
+  // (nor is it loaded once nothing is typed in it: what was answered is no reason to)
+  await page.locator("#note").fill("");
+  await page.locator("#note").blur();
+  how = answers[2]![1];
+  await tasks.toggle("one");
+  await tasks.still();
+  await page.waitForTimeout(400);
+  expect([await tasks.stored(), tab.documents(), await tab.same()]).toEqual([NONE, [], true]);
+  await page.locator("#note").fill("typed");
   how = { status: 200, contentType: type, body: lines(["borgo", 1, "abcdefgh", "another", "", {}], ["load", "abcdefgh", "build"]) };
   await tasks.toggle("two");
   await tasks.still();
@@ -1020,6 +1029,9 @@ test("view transitions: between two pages that ask for them, of either kind, the
   await tab.goes("/vt/a", "vt-a");
   await tab.goes("/two", "two");
   await tab.goes("/hyd", "hyd");
+  await tab.goes("/two", "two");
+  await tab.goes("/vt/hyd", "vt-hyd");
+  await tab.goes("/two", "two");
   await tab.goes("/vt/a", "vt-a");
   await tab.click("/vt/a");
   await page.waitForTimeout(200);
@@ -1060,6 +1072,62 @@ test("a navigation that comes between a view transition and its picture has the 
     await tab.press("home");
     await tab.count("home", 1);
   }
+});
+
+test("a mutation on a page that a translation has rewritten: it is drawn anew, and not under who types in it", async ({ tab }) => {
+  const { page } = tab, tasks = new Tasks(tab);
+  await tasks.empty();
+  await tab.open("/");
+  await tab.goes("/tasks", "tasks");
+  await page.evaluate(() => {
+    const font = document.createElement("font"), text = document.querySelector("#stored")!.firstChild!;
+    text.replaceWith(font);
+    font.append(text);
+  });
+  await page.locator("#note").fill("typed");
+  await tasks.toggle("one");
+  await tasks.still();
+  await page.waitForTimeout(400);
+  expect([await page.locator("#note").inputValue(), await tasks.stored(), await tasks.shown()]).toEqual(["typed", NONE, "one true,two false"]);
+  await page.locator("#note").fill("");
+  await page.locator("#note").blur();
+  await expect(page.locator("#stored")).toHaveText(ONE);
+  expect([await page.locator("#stored font").count(), tab.documents(), await tab.same()]).toEqual([0, [], true]);
+});
+
+test("an answer older than a change does not take the change off the screen, and a page that comes while one is made is read again", async ({ tab }) => {
+  const { page } = tab, tasks = new Tasks(tab);
+  await tasks.empty();
+  await tab.open("/");
+  await tab.goes("/tasks", "tasks");
+  // (revalidate(): answered at once by the server, and held up until after the change)
+  let first = true;
+  await page.route("**/tasks?__borgo=nav*", async (route) => {
+    if (!first) return route.continue();
+    first = false;
+    const response = await route.fetch();
+    await page.waitForTimeout(500);
+    await route.fulfill({ response });
+  });
+  await page.evaluate(() => {
+    const seen: string[] = ((self as any).seen = []);
+    new MutationObserver(() => seen.push(document.querySelector('[data-task="one"]')!.textContent!)).observe(document.querySelector("main")!, { subtree: true, childList: true, characterData: true });
+  });
+  await page.locator('[data-go=""]').click();
+  await page.waitForTimeout(100);
+  await tasks.toggle("one");
+  await expect(page.locator("#stored")).toHaveText(ONE);
+  expect([...new Set(await page.evaluate(() => (self as any).seen as string[]))]).toEqual(["one true"]);
+  // the page on screen has none of what changed, and the one on its way has
+  await tasks.empty();
+  await tab.goes("/untagged", "untagged");
+  tab.asked = [];
+  await tasks.toggle("one", "slow");
+  await page.waitForTimeout(300);
+  await tab.click("/tasksslow");
+  await tab.shows("tasksslow");
+  await expect(page.locator("#stored")).toHaveText(ONE);
+  await expect.poll(() => tab.data()).toEqual(["/tasksslow", "/tasksslow"]);
 });
 
 test("revalidate() of a page whose server is not there leaves it; navigate() goes by data", async ({ tab }) => {
