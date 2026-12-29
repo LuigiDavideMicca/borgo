@@ -2,6 +2,7 @@ package borgo
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -527,4 +528,104 @@ func TestTheLanesConnectionsAreNotThePages(t *testing.T) {
 	}
 	close(let)
 	all.Wait()
+}
+
+// what a route of TypeScript asks is what borgo.Can(r, ...) would say in its
+// place, for as long as it runs, and to nobody who only has the name
+func TestARouteOfTypeScriptAsksAboutItsRequest(t *testing.T) {
+	permitLog(t)
+	var asked atomic.Int64
+	withPermission(t, func(ctx context.Context, who Subject, action Action, resource string) (bool, error) {
+		asked.Add(1)
+		return thingsDecision(ctx, who, action, resource)
+	}, listThings, eraseThing)
+	internal := internalHandler(testInternalKey, nil, http.NotFoundHandler(), nil)
+	ask := func(name, key string) (int, permitAnswers) {
+		r := httptest.NewRequest("POST", permitPath, strings.NewReader(`{"questions":[{"action":"things.list","resources":[""]},{"action":"things.delete","resources":["7"]}],"changes":0}`))
+		r.Header.Set(internalKeyHeader, key)
+		r.Header.Set(pageHeader, name)
+		w := httptest.NewRecorder()
+		internal.ServeHTTP(w, r)
+		var a permitAnswers
+		json.Unmarshal(w.Body.Bytes(), &a)
+		return w.Code, a
+	}
+	var name string
+	var said permitAnswers
+	front := tsFront(t, frontOptions{trusted: trustAll}, time.Second, func(w http.ResponseWriter, r *http.Request) {
+		name = r.Header.Get(pageHeader)
+		before := asked.Load()
+		for _, key := range []string{"", "wrong"} {
+			if code, a := ask(name, key); code != 403 || len(a.Answers) != 0 || asked.Load() != before {
+				t.Errorf("key %q: %d %+v", key, code, a)
+			}
+		}
+		_, said = ask(name, testInternalKey)
+		tsAnswer(w, "1")
+	})
+	// (after the front, which sets a secret of its own)
+	ada, bob := signedInAs(t, "ada"), signedInAs(t, "bob")
+	for _, c := range []struct {
+		who     *http.Cookie
+		allowed bool
+	}{{ada, true}, {bob, false}, {nil, false}} {
+		r := httptest.NewRequest("GET", "/api/open/7", nil)
+		r.Header.Set(pageHeader, "mine")
+		if c.who != nil {
+			r.AddCookie(c.who)
+		}
+		w := httptest.NewRecorder()
+		front.ServeHTTP(w, r)
+		if len(name) != 32 || len(said.Answers) != 2 || said.Answers[0].Allowed[0] != c.allowed || said.Session != (c.who != nil) {
+			t.Errorf("%v: named %q, answered %+v", c.who, name, said)
+		}
+		assertPrivate(t, "a route that asked", w.Header())
+		// over: the name says nothing to anybody
+		if _, late := ask(name, testInternalKey); late.Answers[0].Allowed[0] || late.Session {
+			t.Errorf("after its end: %+v", late)
+		}
+	}
+}
+
+func TestARouteOfAnAppWithoutADecisionIsNotNamed(t *testing.T) {
+	named := true
+	front := tsFront(t, frontOptions{trusted: trustAll}, time.Second, func(w http.ResponseWriter, r *http.Request) {
+		_, named = r.Header[pageHeader]
+		w.Header().Set(typeScriptHeader, typeScriptLater)
+		w.WriteHeader(503)
+		io.WriteString(w, `{}`)
+	})
+	r := httptest.NewRequest("GET", "/api/open/7", nil)
+	r.Header.Set(pageHeader, "mine")
+	w := httptest.NewRecorder()
+	front.ServeHTTP(w, r)
+	if named || w.Header().Get("Cache-Control") != "no-store" {
+		t.Errorf("named %v, %v", named, w.Header())
+	}
+	// and what could not be decided says when to come again
+	if w.Code != 503 || w.Header().Get("Retry-After") != "1" {
+		t.Errorf("%d %v", w.Code, w.Header())
+	}
+}
+
+// the call of a component that is drawn to be kept is told what its route asked
+func TestAFillHearsWhatItsRouteAsked(t *testing.T) {
+	permitLog(t)
+	withPermission(t, thingsDecision, listThings)
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/open/{id}", TypeScript(TypeScriptRoute{Declared: "GET /api/open/{id}"}))
+	internal := internalHandler(testInternalKey, nil, Middleware(mux), nil)
+	tsFront(t, frontOptions{}, time.Second, func(w http.ResponseWriter, r *http.Request) {
+		q := httptest.NewRequest("POST", permitPath, strings.NewReader(`{"questions":[{"action":"things.list","resources":[""]}]}`))
+		q.Header.Set(internalKeyHeader, testInternalKey)
+		q.Header.Set(pageHeader, r.Header.Get(pageHeader))
+		internal.ServeHTTP(httptest.NewRecorder(), q)
+		w.Header().Set(readHeader, "-")
+		tsAnswer(w, "1")
+	})
+	w := fillGet(internal, "/api/open/7")
+	asked, _ := url.PathUnescape(w.Header().Get(readHeader))
+	if w.Code != 200 || asked != `permission:["things.list",""],session` {
+		t.Errorf("%d, read %q", w.Code, asked)
+	}
 }

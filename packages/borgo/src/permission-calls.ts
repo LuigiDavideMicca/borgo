@@ -437,7 +437,7 @@ export function readQuestions(file: string, source: string, parse: ParseSync): {
   return { mistakes: inOrder(found), imported: inOrder(imported) };
 }
 
-const SKIPPED = new Set(["node_modules", "public", "dist", ".git", ".borgo", "api", "test", "tests", "e2e"]);
+const SKIPPED = new Set(["node_modules", "public", "dist", ".git", ".borgo", "test", "tests", "e2e"]);
 
 function* sourcesOf(dir: string, at = ""): Generator<string> {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {

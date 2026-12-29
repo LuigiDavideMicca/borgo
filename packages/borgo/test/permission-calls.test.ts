@@ -224,12 +224,12 @@ const app = (files: Record<string, string>) => {
   return root;
 };
 
-test("the app's sources are read, and not its tests, its api or what it installed", async () => {
+test("the app's sources are read, its routes in api/ among them, and not its tests or what it installed", async () => {
   const wrong = `${head}export const f = async () => { if (can("a")) x(); };`;
   const root = app({ "pages/deep/x.tsx": wrong, "lib/may.ts": wrong, "test/x.ts": wrong, "pages/x.test.tsx": wrong, "node_modules/a/x.ts": wrong, "pages/node_modules/x.ts": wrong, ".borgo/x.ts": wrong, "pages/fine.tsx": "export default () => null",
     "api/notes.ts": `import { route } from "borgo-framework/server";\nexport const x = route("GET /api/x", { handler: ({ can }) => { if (!can("a")) throw 1; } });` });
   try {
-    expect((await appPermissionMistakes(root)).map((m) => m.file).sort()).toEqual(["lib/may.ts", "pages/deep/x.tsx"]);
+    expect((await appPermissionMistakes(root)).map((m) => m.file).sort()).toEqual(["api/notes.ts", "lib/may.ts", "pages/deep/x.tsx"]);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

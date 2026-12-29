@@ -1,0 +1,253 @@
+// can, canEach and denied as borgo hands them over, in a whole app: two
+// visitors at once, and what one waits for gone on with by the other's
+// request, by a callback that has no await too. By borgo's renderer, by
+// react-dom/server and under borgo dev. The mistakes a promise invites are
+// permission-calls.test.ts, the scope itself permissions.test.ts.
+import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { freePorts, startEnv } from "../src/util";
+
+const repo = resolve(import.meta.dir, "../../..");
+const CLI = join(repo, "packages/borgo/src/cli.ts");
+const able = existsSync(join(repo, "examples/tasks/node_modules/react"));
+setDefaultTimeout(90_000);
+
+const PARTS = `import { batch, flush, held, called } from "../lib/shared";\n`;
+// a server page whose component is Part, and one that shows what its loader says
+const drawn = (part: string, more = "") => `import { usePermissions } from "borgo-framework/permissions";\nimport * as React from "react";\n${PARTS}${more}\nexport const hydrate = false;\nconst Part = async () => { ${part} };\nexport default () => <main><Part /></main>;\n`;
+const loads = (loader: string, more = "") => `${PARTS}${more}\nexport const hydrate = false;\nexport const loader = async ({ can, canEach, denied, api }) => { ${loader} };\nexport default ({ said }) => <main>{said}</main>;\n`;
+const APP: Record<string, string> = {
+  "package.json": `{"name":"given-permissions","private":true,"type":"module"}`,
+  "tsconfig.json": JSON.stringify({ compilerOptions: { jsx: "react-jsx", module: "esnext", moduleResolution: "bundler" } }),
+  "index.html": `<!DOCTYPE html><html lang="en"><head><title>live</title></head><body><div id="root"><!--app--></div><!--props--><script type="module" src="/assets/client.js"></script></body></html>`,
+  "main.go": `package main\n\nimport (\n\t"github.com/LuigiDavideMicca/borgo/v2"\n\n\t_ "givenpermissions/api"\n)\n\nfunc main() { borgo.Serve() }\n`,
+  "api/api.go": `package api
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/LuigiDavideMicca/borgo/v2"
+)
+
+type User struct { Name string \`json:"name"\` }
+
+var OpenAdmin = borgo.NewAction("admin.open")
+var AskStore = borgo.NewAction("store.ask")
+var ReadDoc = borgo.NewActionOn("doc.read")
+
+//borgo:permit
+func Permit(ctx context.Context, who borgo.Subject, action borgo.Action, resource string) (bool, error) {
+	u, ok := borgo.SubjectAs[User](who)
+	switch action {
+	case OpenAdmin:
+		return ok && u.Name == "ada", nil
+	case ReadDoc:
+		return ok && strings.HasPrefix(resource, u.Name), nil
+	}
+	return false, errors.New("the store is down")
+}
+
+//borgo:route POST /api/login/{name}
+func login(w http.ResponseWriter, r *http.Request) {
+	if err := borgo.SetSession(w, User{r.PathValue("name")}, time.Hour); err != nil {
+		borgo.Error(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	borgo.JSON(w, http.StatusOK, true)
+}
+
+//borgo:route DELETE /api/session
+func logout(w http.ResponseWriter, r *http.Request) {
+	borgo.ClearSession(w)
+	borgo.JSON(w, http.StatusOK, true)
+}
+`,
+  "api/may.ts": `import { route } from "borgo-framework/server";
+import { batch, held } from "../lib/shared";
+export const may = route("GET /api/may", { handler: async ({ can, canEach }) => [await can("admin.open"), ...(await canEach("doc.read", ["ada1", "bob1"]))] });
+export const later = route("GET /api/may-later", { handler: ({ can }) => new Promise<boolean>((done) => batch().then(() => done(can("admin.open")))) });
+export const holds = route("GET /api/may-hold", { handler: ({ can }) => { held.can = can as never; return can("admin.open"); } });
+export const down = route("GET /api/may-down", { handler: ({ can }) => can("store.ask") });
+`,
+  "lib/shared.ts": `let waiting: (() => void)[] = [];
+export const batch = () => ({ then(ok: (row: string) => void) { waiting.push(() => ok("row")); } });
+export const flush = () => { const all = waiting; waiting = []; for (const one of all) one(); };
+export const held: { can?: (action: string) => Promise<boolean> } = {};
+// a plain callback, with no await: whoever flushes the batch runs it
+export const called = <T,>(ask: () => Promise<T>) => new Promise<T>((done, no) => batch().then(() => ask().then(done, no)));
+`,
+  "lib/kept.tsx": `import { keep } from "borgo-framework/keep";
+import { usePermissions } from "borgo-framework/permissions";
+const Inside = async () => { const { can } = usePermissions(); return <i>{String(await can("admin.open"))}</i>; };
+export const Kept = keep("given", { revalidate: 3600, can: ["admin.open"] }, async (_: object, { can }) => <p>{String(await can("admin.open"))} <Inside /></p>);
+export const Undeclared = keep("undeclared", { revalidate: 3600 }, async () => <p><Inside /></p>);
+`,
+  "pages/index.tsx": drawn(`const { can, canEach } = usePermissions(); return <b>{String(await can("admin.open"))} {(await canEach("doc.read", ["ada1", "bob1"])).join(" ")}</b>;`),
+  "pages/flush.tsx": drawn(`await new Promise((done) => setTimeout(done, 5)); flush(); const { can } = { can: null }; return <b>flushed</b>;`),
+  "pages/hook.tsx": drawn(`const { can } = usePermissions(); await batch(); return <b>{String(await can("admin.open"))}</b>;`),
+  "pages/called.tsx": drawn(`const { can, denied } = usePermissions(); const [a, no] = await Promise.all([called(() => can("admin.open")), called(() => denied("admin.open"))]); return <b>{String(a)} {String(no?.status ?? null)}</b>;`),
+  // in what react takes up again, after a part that waited
+  "pages/resumed.tsx": drawn(`return <Row><Asks /></Row>;`, `const Row = ({ children }) => <>{React.use(batch())}{children}</>;\nconst Asks = async () => { const { can } = usePermissions(); return <b>{String(await can("admin.open"))}</b>; };`),
+  "pages/late.tsx": drawn(`await new Promise((done) => setTimeout(done, 5)); let said = "answered"; try { usePermissions(); } catch (error) { said = error.message; } return <b>{said.split(":")[0]}</b>;`),
+  "pages/own.tsx": drawn(
+    `const { can } = usePermissions(); const text = async (made) => new Response(await made).text(); const why = (error) => /outside|cannot be told whose/.exec(error.message)?.[0] ?? error.message;
+     let sync = ""; try { sync = renderToString(<Sync />); } catch (error) { sync = why(error); }
+     return <b>{sync}, {await text(renderToReadableStream(<Asks />, { onError() {} })).catch(why)}, {await text(prerender(<Asks />, { onError() {} }).then((one) => one.prelude)).catch(why)}, {(await text(renderToReadableStream(<Given can={can} />))).replace(/<[^>]*>/g, "")}</b>;`,
+    `import { renderToString } from "react-dom/server";\nimport { renderToReadableStream } from "react-dom/server.edge";\nimport { prerender } from "react-dom/static";\nconst Sync = () => { usePermissions(); return "asked"; };\nconst Asks = async () => { const { can } = usePermissions(); return String(await can("admin.open")); };\nconst Given = async ({ can }) => { await batch(); return String(await can("admin.open")); };`,
+  ),
+  "pages/loaded.tsx": loads(`const [a, no, each] = await Promise.all([called(() => can("admin.open")), called(() => denied("admin.open")), called(() => canEach("doc.read", ["ada1", "bob1"]))]); return { said: [a, no?.status ?? null, ...each].join(" ") };`),
+  "pages/holds.tsx": loads(`held.can = can; return { said: String(await can("admin.open")) };`),
+  "pages/held.tsx": loads(`return { said: String(await held.can("admin.open")) };`),
+  "pages/copy.tsx": loads(`return { said: String(await can("admin.open")) };`, `export const revalidate = 3600;`),
+  "pages/copied.tsx": drawn(`const { can } = usePermissions(); return <b>{String(await can("admin.open"))}</b>;`, `export const revalidate = 3600;`),
+  "pages/kept.tsx": drawn(`return <Kept />;`, `import { Kept } from "../lib/kept";`),
+  "pages/undeclared.tsx": drawn(`return <Undeclared />;`, `import { Undeclared } from "../lib/kept";`),
+  "pages/routed.tsx": loads(`return { said: (await api("GET /api/may")).join(" ") };`),
+  "pages/guarded.tsx": `${loads(`return { said: "in" };`)}export const guard = async ({ denied }) => (await called(() => denied("admin.open"))) ?? undefined;\n`,
+  // what was a yes before the session went is a no after, to who holds the can of before
+  "pages/leaves.tsx": `${loads(`return { said: "here" };`)}export const action = async ({ can, api }) => { const before = await can("admin.open"); await api("DELETE /api/session"); return new Response([before, await can("admin.open")].join(" ")); };\n`,
+};
+
+describe.skipIf(!able)("a permission is asked about the visitor it was handed over for", () => {
+  let dir = "";
+  const running: import("bun").Subprocess[] = [];
+  const env = (more: Record<string, string>) => {
+    const all: Record<string, string | undefined> = { ...process.env, ...startEnv(process.env) };
+    for (const name of ["PORT", "API_PORT", "BORGO_RENDER_PORT", "BORGO_RENDER", "BORGO_SSR", "BORGO_ENGINE", "BORGO_INTERNAL_KEY"]) delete all[name];
+    return { ...all, NODE_ENV: "production", BORGO_HOST: "127.0.0.1", BORGO_RENDER_PROCESSES: "1", BORGO_CSRF: "0", SESSION_SECRET: "given-permissions-0123456789abcdef", NO_COLOR: "1", ...more };
+  };
+  const run = (args: string[]) => {
+    const done = Bun.spawnSync(args, { cwd: dir, env: env({ BORGO_ENGINE: "2" }), stdout: "pipe", stderr: "pipe", windowsHide: true, timeout: 200_000 });
+    if (done.exitCode !== 0) throw new Error(`${args.join(" ")} failed:\n${done.stdout}\n${done.stderr}`);
+  };
+  const stop = async (child: import("bun").Subprocess) => {
+    if (child.exitCode !== null) return;
+    if (process.platform === "win32") Bun.spawnSync(["taskkill", "/pid", String(child.pid), "/T", "/F"], { windowsHide: true });
+    else child.kill("SIGINT");
+    await child.exited;
+  };
+
+  beforeAll(() => {
+    dir = mkdtempSync(join(repo, "examples/tasks/borgo-given-permissions-"));
+    const mod = readFileSync(join(repo, "e2e/fixtures/ts-routes/go.mod"), "utf8").replace("tsroutesfixture", "givenpermissions");
+    for (const [path, body] of Object.entries({ ...APP, "go.mod": mod })) {
+      mkdirSync(join(dir, path, ".."), { recursive: true });
+      writeFileSync(join(dir, path), body);
+    }
+    copyFileSync(join(repo, "go.sum"), join(dir, "go.sum"));
+    run(["go", "mod", "tidy"]);
+    run([process.execPath, CLI, "build"]);
+  }, 300_000);
+  afterAll(async () => {
+    for (const child of running) await stop(child);
+    for (let i = 0; dir && existsSync(dir) && i < 40; i++) {
+      try {
+        rmSync(dir, { recursive: true, force: true });
+      } catch {
+        await Bun.sleep(250);
+      }
+    }
+  }, 60_000);
+
+  for (const [who, command, more] of [["borgo's renderer", "start", { BORGO_ENGINE: "2" }], ["react-dom/server", "start", { BORGO_ENGINE: "2", BORGO_SSR: "react" }], ["borgo dev", "dev", { BORGO_ENGINE: "2", NODE_ENV: "development" }]] as const) {
+    describe(who, () => {
+      let port = 0;
+      let [ada, bob] = ["", ""];
+      const get = (path: string, cookie = "", method = "GET", headers: Record<string, string> = {}) => fetch(`http://127.0.0.1:${port}${path}`, { method, headers: { ...headers, ...(cookie ? { cookie } : {}) }, signal: AbortSignal.timeout(20_000) });
+      const main = async (path: string, cookie = "") => {
+        const text = (await (await get(path, cookie)).text()).replaceAll("<!-- -->", "");
+        return /<main>(.*)<\/main>/s.exec(text)?.[1]!.replace(/^<b>(.*)<\/b>$/s, "$1") ?? text.slice(0, 400);
+      };
+      const signIn = async (name: string) => (await get(`/api/login/${name}`, "", "POST")).headers.getSetCookie().map((one) => one.split(";")[0]).join("; ");
+      // bob waits and ada's request goes on with him, and the other way round
+      const crossed = async (ask: (cookie: string) => Promise<unknown>) => {
+        const said = [];
+        for (const [waits, settles] of [[bob, ada], [ada, bob]] as const) {
+          const asked = ask(waits);
+          await Bun.sleep(250);
+          // (one that waits twice)
+          for (let i = 0; i < 3; i++) await main("/flush", settles);
+          said.push(await asked);
+        }
+        return said;
+      };
+
+      beforeAll(async () => {
+        const ports = await freePorts(2);
+        port = ports[0]!;
+        const log = join(dir, `${command}-${running.length}.log`);
+        const child = Bun.spawn([process.execPath, CLI, command], { cwd: dir, env: env({ PORT: String(port), API_PORT: String(ports[1]), ...more }), stdin: "ignore", stdout: Bun.file(log), stderr: Bun.file(`${log}.err`), windowsHide: true });
+        running.push(child);
+        for (const deadline = Date.now() + 60_000; !(await get("/readyz").then((res) => res.ok, () => false)); await Bun.sleep(150)) {
+          if (Date.now() > deadline || child.exitCode !== null) throw new Error(`not ready\n${readFileSync(`${log}.err`, "utf8")}`);
+        }
+        [ada, bob] = await Promise.all([signIn("ada"), signIn("bob")]);
+        // the renderer is loaded by the first page
+        await main("/", bob);
+        await Bun.sleep(1_500);
+      }, 90_000);
+      afterAll(() => stop(running.at(-1)!), 30_000);
+
+      test("in a page's component, two visitors at once", async () => {
+        expect(await Promise.all([main("/", ada), main("/", bob), main("/"), main("/", ada)])).toEqual(["true true false", "false false true", "false false false", "true true false"]);
+      });
+      test("in a component that waited, and in a callback the other's request runs", async () => {
+        expect(await crossed((cookie) => main("/hook", cookie))).toEqual(["false", "true"]);
+        expect(await crossed((cookie) => main("/resumed", cookie))).toEqual(["row<b>false</b>", "row<b>true</b>"]);
+        expect(await crossed((cookie) => main("/called", cookie))).toEqual(["false 403", "true null"]);
+      });
+      test("the hook after an await, and in a render of the component's own, asks nobody; the can it is given does", async () => {
+        expect(await main("/late", ada)).toBe("usePermissions() was called where no component is being drawn");
+        // (another build of react-dom reads what the last one left in the context: the page of whoever was drawn before)
+        const nobody = "outside, cannot be told whose, cannot be told whose";
+        expect(await crossed((cookie) => main("/own", cookie))).toEqual([`${nobody}, false`, `${nobody}, true`]);
+      });
+      test("in a loader and a guard", async () => {
+        expect(await crossed((cookie) => main("/loaded", cookie))).toEqual(["false 403 false true", "true  true false"]);
+        const statuses = crossed(async (cookie) => (await get("/guarded", cookie)).status);
+        expect(await statuses).toEqual([403, 200]);
+      });
+      test("once its request is over it is a no, to whoever kept it", async () => {
+        expect(await main("/holds", ada)).toBe("true");
+        for (const cookie of [ada, bob, ""]) expect(await main("/held", cookie)).toBe("false");
+        expect(await (await get("/api/may-hold", ada)).json()).toBe(true);
+        for (const cookie of [ada, ""]) expect(await main("/held", cookie)).toBe("false");
+      });
+      test("after an action signed the visitor out", async () => {
+        const mine = await signIn("ada");
+        const res = await get("/leaves", mine, "POST", { "Content-Type": "application/x-www-form-urlencoded" });
+        expect([res.status, await res.text()]).toEqual([200, "true false"]);
+      });
+      test("on the copy for everybody it is a no, and none is kept", async () => {
+        for (const path of ["/copy", "/copied"]) for (const [cookie, says] of [["", "false"], [ada, "true"], ["", "false"], [bob, "false"]] as const) {
+          const res = await get(path, cookie);
+          expect([path, res.headers.get("x-borgo-cache") === "hit", res.headers.get("cache-control"), (await res.text()).replaceAll("<!-- -->", "").includes(`>${says}<`)]).toEqual([path, false, "private, no-store", true]);
+        }
+      });
+      test("in a kept component it is of what that one declares", async () => {
+        for (let i = 0; i < 2; i++) expect([await main("/kept", ada), await main("/kept", bob)]).toEqual(["<p>true <i>true</i></p>", "<p>false <i>false</i></p>"]);
+        const page = await main("/undeclared", ada);
+        if (command === "start") expect([page, await main("/undeclared", bob)]).toEqual(["<p><i>true</i></p>", "<p><i>false</i></p>"]);
+        const said = readFileSync(join(dir, `${command}-${running.length - 1}.log.err`), "utf8") + page;
+        // (nothing is kept of a page react-dom/server draws)
+        if (!("BORGO_SSR" in more)) expect(said).toMatch(/asked the permission .*admin\.open.*and does not declare it/);
+      });
+      test("in a route of api/*.ts, which answers privately", async () => {
+        const ask = async (path: string, cookie = "") => (await get(path, cookie)).json();
+        expect(await Promise.all([ask("/api/may", ada), ask("/api/may", bob), ask("/api/may")])).toEqual([[true, true, false], [false, false, true], [false, false, false]]);
+        expect(await crossed((cookie) => ask("/api/may-later", cookie))).toEqual([false, true]);
+        expect((await get("/api/may", ada)).headers.get("cache-control")).toBe("private, no-store");
+        const down = await get("/api/may-down", ada);
+        expect([down.status, down.headers.get("retry-after"), await down.json()]).toEqual([503, "1", { error: "this could not be decided now; retry in a moment" }]);
+        // a page that asks one of them is as private
+        const page = await get("/routed", ada);
+        expect([page.headers.get("cache-control"), await main("/routed", bob)]).toEqual(["private, no-store", "false false true"]);
+      });
+    });
+  }
+});

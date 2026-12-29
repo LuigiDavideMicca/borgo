@@ -9,6 +9,7 @@
 // In a browser's bundle a file of routes is one call for each (the stub of
 // ts-routes.ts) and this module is refused.
 import type { ParamNames } from "./api";
+import type { GivenPermissions } from "./given-permissions";
 import type { PermissionAction } from "./permissions";
 import { FORMATS, type Rule, type Rules } from "./rules";
 import type { Session } from "./router";
@@ -120,7 +121,8 @@ export type RouteContext<P extends string, In, S extends "required" | undefined>
   session: S extends "required" ? Session : Session | null;
   /** Ends when the caller has gone, or the front no longer waits. */
   signal: AbortSignal;
-} & TenantFact;
+} & Pick<GivenPermissions, "can" | "canEach"> &
+  TenantFact;
 
 type Method = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 export type RouteOptions<P extends string, In, S extends "required" | undefined, Out> = {

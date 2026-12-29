@@ -1,7 +1,14 @@
-<!-- proposal: not built -->
 # Design note: `can`, given and not looked up
 
-Status: **proposal**. Recommended: option A below.
+Status: **built**, for 2.0, option A, all three steps (`given-permissions.ts`, `permission-context.ts` and `permission-calls.ts` in `packages/borgo/src`, `openRoute` in `permissions.go`). [Permissions](../permissions.md) says how it is used. The rest of this note is as it was approved; what was built otherwise, and why:
+
+- **Plain functions, not getters.** Made around a function that finds the request's scope when a question is asked, they cost nothing until then, and a context may be spread or taken apart.
+- **A route is given `can` and `canEach`, and no `denied`.** That one answers a `Response`, which a route may not return: it refuses with `throw refuse(403, "…")`. A question nobody could decide is the route's `503` with `Retry-After`.
+- **The front names a route's request as it names a page's**, only in an app with a `//borgo:permit`: 128 random bits made in Go once everything in front of the route has let it through, sent to the render service alone, and taken back when its answer has come. A question needs that name and the key the two processes share, and is asked about whoever `borgo.Can(r, …)` would ask about there. A client's own `X-Borgo-Page` stops at the front, and the render service answers no route without the key.
+- **An answer is not remembered once its request is over.** The first version gave a stashed `can` the yes it had been given while the page was drawn.
+- **`usePermissions()` refuses a render that is nobody's**, as `can` does, before it reads anything. Another build of `react-dom` than the page's reads the same field of a React context, where the page drawn last - another visitor's - may have left its value: a component that rendered a tree of its own was answered with it. React's context alone was not the guarantee this note took it for.
+- **The build reads `api/*.ts`** for `BORGO_E4158`, which it had left out. [What is followed and what is not](../permissions.md#a-question-has-to-be-awaited).
+- **A `can` that is written as JSON is said**, once, wherever it happens and not in `borgo dev` alone.
 
 ## Why
 
@@ -89,7 +96,7 @@ Removing it is possible, as 2.0 is not out, and would close both gaps for permis
 ## Cost
 
 - **Browser**: no byte. The hook is in an entry no bundle takes.
-- **An app without `//borgo:permit`**: three getters on the context of each loader, and no scope. The provider is placed only when something imported `borgo-framework/permissions`.
+- **An app without `//borgo:permit`**: three functions on the context of each loader, and no scope. The provider is placed only when something imported `borgo-framework/permissions`.
 - **An app that asks**: no more questions than now. With 1,000 components in a page, a provider around it is inside the noise of the measurement (3.41 and 3.44 ms with `react-dom`, 2.17 and 2.16 with borgo's renderer; medians of 179 renders on a busy PC).
 - **Code**, estimated: 110 lines in `permissions.ts`, `util.ts`, `server.ts` and `keep-server.ts`, 70 in `permission-calls.ts`, 25 in `testing.ts`, 60 of Go for the routes, and some 300 of tests.
 

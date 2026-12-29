@@ -959,7 +959,7 @@ export async function serve({
   if (render && existsSync(tsRoutes)) {
     const { ROUTE_PATH, routeServer } = await import("./route-serve");
     const { routes: declared } = (await import(pathToFileURL(tsRoutes).href)) as { routes: [string, unknown, import("./rules").Rules?][] };
-    const serve = routeServer(declared, { dev, ...(tenanted ? { tenantOf: (req: Request) => tenantOf(req).tenant as import("./tenants").Tenant } : {}) });
+    const serve = routeServer(declared, { dev, permissionsFor, ...(tenanted ? { tenantOf: (req: Request) => tenantOf(req).tenant as import("./tenants").Tenant } : {}) });
     withRoutes = (page) => (req) => {
       const url = new URL(req.url);
       if (url.pathname !== ROUTE_PATH) return page(req);
