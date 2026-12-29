@@ -951,6 +951,11 @@ func (m *permissionMark) ask(questions, limit int) error {
 	return nil
 }
 
+// exportAnswers is whether this is the api of a borgo export, whose only
+// clients are the loaders of the pages it writes: they have no internal
+// listener to call, and are told which answer asked all the same
+var exportAnswers atomic.Bool
+
 // settle is asked as the headers leave: private when the request asked, and
 // otherwise whether a later question comes too late
 func (m *permissionMark) settle(r *http.Request, h http.Header) {
@@ -961,7 +966,7 @@ func (m *permissionMark) settle(r *http.Request, h http.Header) {
 	defer m.mu.Unlock()
 	if m.asked {
 		keepPrivate(h)
-		if m.internal {
+		if m.internal || exportAnswers.Load() {
 			h.Set(privateRenderHeader, "1")
 		}
 	}
@@ -1088,6 +1093,9 @@ func letsCachesKeep(method string, h http.Header) bool {
 // came from.
 type pageRequest struct {
 	mark *permissionMark
+	// the request of a route of TypeScript (openRoute), and no page's: its
+	// questions are borgo.Can(current, ...), about whoever current says
+	route bool
 	// as it came in, before the app's middleware
 	fresh *http.Request
 	// as the middleware handed it on
@@ -1174,6 +1182,20 @@ func openPage(r *http.Request) (*http.Request, func()) {
 	return r.WithContext(context.WithValue(r.Context(), openPageKey{}, name)), func() { openPages.Delete(name) }
 }
 
+// openRoute names the request of a route of TypeScript for as long as its
+// handler runs, for the can it is handed: "" in an app without a decision.
+// The name is made here for a request that is past everything in front of the
+// route, and goes to the render service alone; a question about it comes back
+// through the internal listener, behind the boot key.
+func openRoute(r *http.Request) (string, func()) {
+	if permissions.Load() == nil {
+		return "", func() {}
+	}
+	name := mintNonce()
+	openPages.Store(name, &pageRequest{mark: markOf(r.Context()), current: r, route: true})
+	return name, func() { openPages.Delete(name) }
+}
+
 type openPageKey struct{}
 
 func openPageName(r *http.Request) string {
@@ -1227,6 +1249,9 @@ const maxJars = 8
 // it is every answer there is, and unless all of them are the same person
 // nobody is asked about. nil is the cookies the request came with.
 func (p *pageRequest) subject(ctx context.Context, changes int, moving bool, jars []string) (Subject, error) {
+	if p.route {
+		return subjectOf(p.current), nil
+	}
 	at := pageMoment{changes, p.calls.Load(), strayCalls.Load() - p.strays}
 	if at == (pageMoment{}) && (safeMethod(p.fresh.Method) || p.covers) {
 		return subjectOf(p.current), nil
@@ -1463,6 +1488,10 @@ func (t *permissionTable) answer(page *pageRequest, q permitQuestions) permitAns
 		if page == nil {
 			said[i] = askedAbout{allowed: make([]bool, len(one.Resources)), failed: errPageEnded}
 			continue
+		}
+		if page.route {
+			// a fill's call says what its route asked, as it does of a Go handler
+			notePermission(page.current.Context(), one.Action, one.Resources)
 		}
 		all.Go(func() {
 			// a name nobody declared is the zero Action, which ask refuses.

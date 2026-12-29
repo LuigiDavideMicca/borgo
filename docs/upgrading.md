@@ -149,6 +149,8 @@ A new app from `create-borgo` starts with these ranges. An app scaffolded earlie
 
 **A component can be kept, and it is opt-in.** `keep` of the new entry [`borgo-framework/keep`](api-reference.md#borgo-frameworkkeep) makes a server component whose output is used again, for its props and what it declares to read, until its time or `RevalidateTag`. What to do: nothing; an app that does not import it runs none of it, and its pages and bundles are the same bytes. If you use it: a middleware in `api/` that reads the session of every request must skip the calls [`borgo.IsFill`](api-reference.md#cache-invalidation) names, and a kept component that reads what it does not declare is not kept, with a line that says why ([`BORGO_E4210`](errors.md#borgo_e4210)).
 
+**A guard, a loader and an action are handed `can`, `canEach` and `denied`**, for an app that says who may do what in Go ([permissions](permissions.md)). What to do: nothing in an app; a test that writes a `LoaderContext` or an `ActionContext` by hand no longer type-checks without the three, and `loaderContext()` of [`borgo-framework/testing`](testing.md#typescript-borgo-frameworktesting) gives them.
+
 ### CLI and tooling
 
 **`borgo start --front-only` is removed.** The flag ran the Bun front alone against an API on another host. Since 0.30 the Go binary is the front and the render service runs behind it on loopback, so the flag has been refused with an explanation ever since; 2.0 takes it out. Passing it stops `borgo start` before anything runs, exit `1`:

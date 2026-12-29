@@ -18,7 +18,7 @@ import { join } from "node:path";
 import { banner, c, g } from "./colors";
 import { blocks, readLimited, unescapeXml } from "./indexnow";
 import { bridgeNotes } from "./openapi";
-import { appPermissionMistakes, mistakeLine } from "./permission-calls";
+import { appQuestions, mistakeLine } from "./permission-calls";
 import { staleGuards } from "./route-attributes";
 import { startEnv } from "./util";
 
@@ -937,9 +937,10 @@ export async function check(argv: readonly string[]): Promise<number> {
   }
   // the app of this folder, before anything of it answers: a guard the
   // generated file does not mount, and a question whose answer nobody reads
+  const questions = await appQuestions();
   const local = [
     ...staleGuards().map((s) => `${s.file}:${s.line} //borgo:route ${s.route} is not in api/borgo.gen.go: a binary built from it serves the route without that guard. Run borgo build [BORGO_E3140]`),
-    ...(await appPermissionMistakes()).map(mistakeLine),
+    ...questions.mistakes.map(mistakeLine),
   ];
   for (const line of local) console.error(`  ${c.red(g.err)} ${line}`);
   let target = parsed.url;
@@ -1012,6 +1013,8 @@ export async function check(argv: readonly string[]): Promise<number> {
   }
   // what borgogen could not follow in the api of this folder: said, never counted
   for (const { pattern, note } of bridgeNotes()) console.log(`  ${c.dim("!")} ${"typed bridge".padEnd(14)} ${pattern}  ${c.dim(note)}`);
+  // nor is a permission asked with the imported can where one is handed over
+  for (const { file, line, column, said } of questions.imported) console.log(`  ${c.dim("!")} ${"permission".padEnd(14)} ${file}:${line}:${column}  ${c.dim(said)}`);
   const pages = reports.reduce((n, r) => n + r.pages.length, 0);
   const summary = `${reports.length > 1 ? `${reports.length} sites, ` : ""}${pages} pages, ${errors} errors, ${warnings} warnings${local.length ? `, ${local.length} errors in the sources` : ""}${reports.every((r) => r.browser === "ran") ? `, checked at ${parsed.widths.join(", ")}px` : ""}`;
   console.log(`\n  ${failed ? c.red(g.err) : c.sage(g.ok)} ${summary}\n`);

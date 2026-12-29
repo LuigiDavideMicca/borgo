@@ -12,9 +12,12 @@ import { areTags, type Kept, type KeepSlot } from "./keep";
 import { decodeProps, encodeProps, keepKey, KeepRefusal } from "./keep-key";
 import { KeepStore, purgedBy, PurgeCount, type Copy, type Purge } from "./keep-store";
 import { FILL_HEADER, READ_HEADER } from "./route-serve";
-import { answers as fetched, drawing, fillAmbient, fillHere, ignoreStore, inFill, nothingIn, type Watching } from "./keep-watch";
+import { answers as fetched, drawing, fillAmbient, fillHere, ignoreStore, inFill, nothingIn, outOfFill, type Watching } from "./keep-watch";
 import { createTranslator } from "./messages";
 import { OnlyIfDrawn } from "./only-if-drawn";
+import { nobodysPermissions, permissionsOf } from "./given-permissions";
+import type { GivenPermissions } from "./permission-types";
+import { withPermissions } from "./permission-context";
 import { PAGE_HEADER, PRIVATE_RENDER_HEADER, permissionSlot, type PermissionAnswer, type PermissionScope } from "./permission-scope";
 import { RequestStore, lost, rawStore } from "./request-store";
 import type { ApiClient } from "./api";
@@ -79,6 +82,8 @@ export type KeepWiring = {
   retries: number;
   // the visitor's own client, for a component drawn in its place
   apiFor: (req: Request) => ApiClient;
+  // what a component that is drawn in place may ask, of its page's visitor
+  permissionsFor?: (req: Request) => GivenPermissions;
   // the origin the app declares, if it does
   origin?: string | null;
   log?: (line: string) => void;
@@ -154,6 +159,8 @@ export type KeepServer = {
   page(route: Route, client?: { has(type: object): boolean }): object | undefined;
   /** The scope of the fill that is asking, if one is. */
   permissions(): PermissionScope | undefined;
+  /** A request's can is asked, and answers. In a fill the copy is not kept, and it is asked out of it: what this returns runs it. */
+  questioned(asked: string): <R>(ask: () => R) => R;
   /** What a shared render says of the components in it. */
   seal(headers: Headers): void;
 };
@@ -211,6 +218,16 @@ export function keepServer(slot: KeepSlot, wiring: KeepWiring): KeepServer {
     // a part of it failed under a Suspense, which drew its fallback
     failed = false;
     gone: string | null = null;
+    // its drawing ended, or was given up on: whatever of it still runs, or was
+    // kept by somebody, is nobody's. Not when its visitor leaves: the drawing
+    // goes on, for the copy and for those who wait for it
+    over = false;
+    // can, canEach and denied, of what it declares and nothing else
+    mine = permissionsOf((asked) => {
+      questioned(asked, this);
+      if (fillAmbient() !== this) permissionSlot().current?.()?.heard();
+      return this.scope;
+    });
     renders = false;
     // what the page did not provide, and would have been refused if it had
     contexts = new Set<object>();
@@ -349,6 +366,10 @@ export function keepServer(slot: KeepSlot, wiring: KeepWiring): KeepServer {
       const nothing = () => {};
       return {
         ask: async (action, resources): Promise<PermissionAnswer> => {
+          if (this.over) {
+            once(`${this.kept.name}\nover`, `borgo: ${where(this.kept)}: its can was asked after it was drawn, and answers no: it is for the component alone`);
+            return { allowed: resources.map(() => false), session: false };
+          }
           const allowed = resources.map((resource) => {
             const answer = this.answers?.said.get(question(action, resource));
             if (answer === undefined) throw this.refuse("permission", `asked the permission ${question(action, resource)}, and does not declare it`, `can: [${resource === undefined ? JSON.stringify(action) : question(action, resource)}]`);
@@ -379,6 +400,7 @@ export function keepServer(slot: KeepSlot, wiring: KeepWiring): KeepServer {
         api: requestApiClient(wiring.api, headers, visitor ? facts.cookie : null, undefined, wiring.retries, (method, res) => this.judge(res, `${method} ${new URL(res.url || wiring.api).pathname}`, true, !!facts.tenant)),
         once: onceFor(),
         ...placeFact(facts.site),
+        ...this.mine,
       };
       const never = (name: string, door: string, refusal: () => KeepRefusal) =>
         Object.defineProperty(given, name, {
@@ -407,7 +429,7 @@ export function keepServer(slot: KeepSlot, wiring: KeepWiring): KeepServer {
       let node: Node = h(named(kept, () => kept.draw(props, this.given)), null);
       if (kept.per.has("language") && facts.language) node = withI18n(node, pagePayload(languages!, facts.language, {}, {})) as Node;
       if (kept.per.has("theme") && facts.look) node = withTheme(node, facts.look.theme, facts.look.axes) as Node;
-      return withSite(node, facts.site);
+      return withPermissions(withSite(node, facts.site), this.mine);
     }
   }
 
@@ -444,6 +466,7 @@ export function keepServer(slot: KeepSlot, wiring: KeepWiring): KeepServer {
       t: facts.language ? serverTranslator(languages!, facts.language) : createTranslator("en", {}),
       ...(facts.look ? { theme: facts.look.theme } : {}),
       ...placeFact(facts.site),
+      ...(wiring.permissionsFor ?? nobodysPermissions)(req),
     };
     const draw = () => kept.draw(props, context);
     return h(named(kept, at.astray ? () => at.home(draw) : draw), null);
@@ -480,6 +503,19 @@ export function keepServer(slot: KeepSlot, wiring: KeepWiring): KeepServer {
 
   // the fills that are being drawn
   const drawn = new Set<Fill>();
+
+  // The can of a request, or of another fill, is asked while a fill runs: it
+  // was put in a variable, or it is a callback of another page's, a batch's,
+  // that this one runs. Nobody can tell which, so the copy is not kept, for the
+  // answer may be in it, and whoever holds the can is answered. That is written
+  // on the fill before anything is asked, and nothing takes it away. No fill is
+  // marked by what runs outside of it: a visitor could keep the cache empty
+  const questioned = (asked: string, self?: Fill): (<R>(ask: () => R) => R) => {
+    const fill = (fillAmbient() ?? drawing.fill?.()) as Fill | undefined;
+    if (!fill || fill === self) return (ask) => ask();
+    fill.refuse("permission", `asked ${asked} with a can it was not given, which answers about one visitor, or ran the callback of a page that did`, "take can from what the component is given, and declare the action in can. If it runs what other pages wait for, a batch, that is no mistake, and a later drawing is kept");
+    return outOfFill;
+  };
 
   // The output, as the pieces between the places of its ids; or why there is
   // none. What it throws is the component's own error
@@ -534,6 +570,8 @@ export function keepServer(slot: KeepSlot, wiring: KeepWiring): KeepServer {
       );
     } catch {
       // its own error: it throws it again where it stands
+    } finally {
+      fill.over = true;
     }
     if (fill.refusal) throw fill.refusal;
   };
@@ -639,6 +677,7 @@ export function keepServer(slot: KeepSlot, wiring: KeepWiring): KeepServer {
       return { html, tenant: facts.tenant?.[0] ?? "", name: kept.name, tags: [...fill.tags], until: began + fill.seconds * 1000, contexts: fill.contexts, stores: fill.stores };
     } finally {
       clearTimeout(timer);
+      fill.over = true;
     }
   };
   const begin = (key: string, engine: Engine, fill: Fill, props: object, around: Around): Flight => {
@@ -812,6 +851,7 @@ export function keepServer(slot: KeepSlot, wiring: KeepWiring): KeepServer {
       return at;
     },
     permissions: () => (fillHere() as Fill | undefined)?.scope,
+    questioned,
     seal(headers) {
       const at = asking.here();
       if (!at) return;

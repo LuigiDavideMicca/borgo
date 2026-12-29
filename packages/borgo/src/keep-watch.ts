@@ -26,6 +26,8 @@ const filling = new RequestStore<Watching>();
 
 /** Runs a fill in a context where nothing of any request is left. */
 export const inFill = <T>(fill: Watching, run: () => T): T => nobody(() => filling.run(fill, run));
+/** What a fill runs and is another request's: nothing of the fill is in it, and what it calls is not judged as the fill's. */
+export const outOfFill = <T>(run: () => T): T => nobody(run);
 /** The fill that is being drawn: a page another's fill goes on with is not in it. */
 export const fillHere = (): Watching | undefined => filling.here();
 /** The fill the code runs in, whatever it draws: to compare. */

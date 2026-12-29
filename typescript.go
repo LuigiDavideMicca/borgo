@@ -45,6 +45,8 @@ const (
 	typeScriptPath = "/__borgo/route"
 	// on an answer that is the route's, and on no other of the render service
 	typeScriptHeader = "X-Borgo-Route"
+	// its value where a permission could not be decided: to ask again is worth it
+	typeScriptLater = "later"
 	// how deep a body may nest: a shape is a few levels, and what is under it
 	// is dropped unread, after JSON.parse has gone down to it
 	typeScriptDepth = 64
@@ -227,16 +229,20 @@ func (l *typeScriptLane) serve(w http.ResponseWriter, r *http.Request, route Typ
 		typeScriptBusy(w, r)
 		return
 	}
+	var later bool
 	status, answer, err := func() (int, []byte, error) {
 		// before the answer is written: the place is the render service's time, not the client's
 		defer l.gate.leave()
-		return l.ask(r, route, session, body)
+		return l.ask(r, route, session, body, &later)
 	}()
 	var ne net.Error
 	switch {
 	case err == nil:
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Content-Length", strconv.Itoa(len(answer)))
+		if later {
+			w.Header().Set("Retry-After", "1")
+		}
 		w.WriteHeader(status)
 		w.Write(answer)
 	case r.Context().Err() != nil:
@@ -246,6 +252,10 @@ func (l *typeScriptLane) serve(w http.ResponseWriter, r *http.Request, route Typ
 		if late {
 			// net/http has more than one way to put it
 			err = fmt.Errorf("it took longer than %s", l.client.Timeout)
+		}
+		if unreached := (*net.OpError)(nil); exportAnswers.Load() && errors.As(err, &unreached) && unreached.Op == "dial" {
+			// an export starts it once it knows its pages
+			err = fmt.Errorf("prerenderPaths names the pages of an export before what answers these routes is up: call a route of Go there, or read what this one reads (%w)", err)
 		}
 		l.log.say(fmt.Sprintf("borgo: %s %s, a route of TypeScript, was not answered: %v", r.Method, logText(r.URL.Path, logPathMax), err), func(line string) { log.Print(line) })
 		if late {
@@ -260,9 +270,11 @@ func (l *typeScriptLane) serve(w http.ResponseWriter, r *http.Request, route Typ
 // has verified - never a header of the client's - and the body, in its first
 // line, the path and its wildcards, whose length a head has no room for; the
 // rest of it is the client's bytes
-func (l *typeScriptLane) ask(r *http.Request, route TypeScriptRoute, session []byte, body []byte) (int, []byte, error) {
+func (l *typeScriptLane) ask(r *http.Request, route TypeScriptRoute, session []byte, body []byte, later *bool) (int, []byte, error) {
 	named, answered := openTenant(r)
 	defer answered()
+	asking, done := openRoute(r)
+	defer done()
 	params := map[string]string{}
 	for _, m := range route.wildcards {
 		params[m] = r.PathValue(m)
@@ -279,6 +291,13 @@ func (l *typeScriptLane) ask(r *http.Request, route TypeScriptRoute, session []b
 	req.Header.Set(internalKeyHeader, l.key)
 	req.Header.Set("Content-Type", "application/json")
 	stateTenant(named.Context(), req.Header)
+	if asking != "" {
+		req.Header.Set(pageHeader, asking)
+	}
+	if exportAnswers.Load() {
+		// of a page that is written to a file: there is nobody to ask about
+		req.Header.Set(strictRenderHeader, "1")
+	}
 	filling := IsFill(r)
 	if filling {
 		req.Header.Set(fillHeader, "1")
@@ -304,6 +323,11 @@ func (l *typeScriptLane) ask(r *http.Request, route TypeScriptRoute, session []b
 			return 0, nil, fmt.Errorf("the render service has no route %q: it is of another build than this api [BORGO_E3141]", route.Declared)
 		}
 		return 0, nil, fmt.Errorf("the render service answered %d, and not the route", res.StatusCode)
+	}
+	*later = res.Header.Get(typeScriptHeader) == typeScriptLater
+	// its handler asked, and this process may not have heard the question
+	if res.Header.Get(privateRenderHeader) != "" {
+		markAsked(r.Context())
 	}
 	if filling {
 		noteTypeScript(r.Context(), res.Header.Get(readHeader))

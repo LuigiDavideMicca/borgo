@@ -13,6 +13,8 @@ import { pathToFileURL } from "node:url";
 import { API_RETRIES } from "./api";
 import { reactContexts } from "./react-contexts";
 import { RequestStore, drawnByReact, lost } from "./request-store";
+import { permissionsOf } from "./given-permissions";
+import { withPermissions } from "./permission-context";
 import { PAGE_HEADER, PRIVATE_RENDER_HEADER, permissionScope, permissionSlot, sealPrivate, type PermissionScope } from "./permission-scope";
 import {
   buildAssets,
@@ -905,6 +907,8 @@ export async function serve({
   const permission = permissionSlot();
   let askers: RequestStore<PermissionScope> | null = null;
   const asker = () => askers?.here();
+  // the scope of each request that has one, for what is handed over with it
+  const scopes = new WeakMap<Request, PermissionScope>();
   const scopeOf = (req: Request): PermissionScope =>
     permissionScope({
       req,
@@ -928,6 +932,7 @@ export async function serve({
     }
     if (!askers) return answer(req);
     const scope = scopeOf(req);
+    scopes.set(req, scope);
     return askers.run(scope, answer, req).then((res) => {
       // (a React nobody can be told apart on, found out late: here() says nothing, and no cache may take that for "nobody asked")
       if (drawnByReact.broken) {
@@ -938,6 +943,26 @@ export async function serve({
     });
   };
 
+  // can, canEach and denied as they are handed over. An app that declares no
+  // permission and imports none has no scope: one is made by the first
+  // question, and Go says that nobody decides
+  const permissionsFor = (req: Request) => {
+    let scope = scopes.get(req) ?? asker();
+    if (scope) scopes.set(req, scope);
+    return permissionsOf((asked) => {
+      const running = asker();
+      const route = routing?.here();
+      const run = keeping?.questioned(asked);
+      // asked by another request than the one it is about: that one's answer may be made of it
+      if (running && running !== scope) running.heard();
+      if (route && route !== req) heardAsked.add(route);
+      const its = (scope ??= (heardAsked.add(req), scopeOf(req)));
+      return run ? { ...its, ask: (action, resources) => run(() => its.ask(action, resources)) } : its;
+    });
+  };
+  // the request of a route of api/*.ts, which no page's store holds
+  let routing: RequestStore<Request> | null = null;
+
   // the routes of api/*.ts, in an app that has them: one address, which only
   // the front knows the key of, ahead of everything a page has (route-serve.ts)
   const tsRoutes = join(process.cwd(), ".borgo/ts-routes.gen.ts");
@@ -945,12 +970,17 @@ export async function serve({
   if (render && existsSync(tsRoutes)) {
     const { ROUTE_PATH, routeServer } = await import("./route-serve");
     const { routes: declared } = (await import(pathToFileURL(tsRoutes).href)) as { routes: [string, unknown, import("./rules").Rules?][] };
-    const serve = routeServer(declared, { dev, ...(tenanted ? { tenantOf: (req: Request) => tenantOf(req).tenant as import("./tenants").Tenant } : {}) });
+    const serve = routeServer(declared, { dev, permissionsFor, ...(tenanted ? { tenantOf: (req: Request) => tenantOf(req).tenant as import("./tenants").Tenant } : {}) });
     withRoutes = (page) => (req) => {
       const url = new URL(req.url);
       if (url.pathname !== ROUTE_PATH) return page(req);
       if (internalKeyRejects(req, switches.internalKey)) return Promise.resolve(new Response("forbidden", { status: 403 }));
-      return serve(req, url);
+      routing ??= new RequestStore<Request>();
+      return routing.run(req, serve, req, url).then((res) => {
+        // for an answer Go has not heard the question of: another request's, or one of borgo export
+        if (heardAsked.has(req)) res.headers.set(PRIVATE_RENDER_HEADER, "1");
+        return res;
+      });
     };
   }
 
@@ -964,10 +994,11 @@ export async function serve({
           onSetCookie?.(cookies);
         }
       : onSetCookie;
-    const answered = (_method: string, res: Response) => {
+    const answered = (method: string, res: Response) => {
       if (res.headers.has(PRIVATE_RENDER_HEADER)) {
         scope?.heard();
         heardAsked.add(req);
+        if (req.headers.get(STRICT_RENDER_HEADER) === "1") console.error(`  ${c.red(g.err)} ${new URL(req.url).pathname}: ${method} ${new URL(res.url || api).pathname}, which it calls, asks for a permission`);
       }
     };
     return requestApiClient(api, { ...apiDefaults, ...forwardedClient(req, render) }, req.headers.get("cookie"), heard, apiRetries, answered, {
@@ -996,6 +1027,7 @@ export async function serve({
     themeFor,
     siteFor,
     sharedRender: (req) => Boolean(render) && req.headers.get(SHARED_RENDER_HEADER) === "1",
+    permissionsFor,
     warn: (line) => console.error(`  ${c.red(g.err)} ${line}`),
   });
 
@@ -1142,6 +1174,7 @@ export async function serve({
         apiDefaults,
         retries: apiRetries,
         apiFor,
+        permissionsFor,
         origin: headOrigin,
       })
     : null;
@@ -1218,6 +1251,7 @@ export async function serve({
           // a page that is never hydrated, with BORGO_ENGINE=2: server components, its islands roots of their own
           // (noClient: nothing in the browser could render a part the renderer refuses after the shell)
           if (route.module.hydrate === false) {
+            element = withPermissions(element, permissionsFor(req));
             let layers: Record<string, unknown> | undefined = islandLayers;
             let handBack: ((why: string) => ReactBoundaries) | undefined;
             if (bounded) {
@@ -1353,6 +1387,7 @@ export async function serve({
     csrfRejects: (req) => csrfRejects(req, { enforced: csrfEnforced, hostOnly: tenanted && (csrfCookieAttrs.includes("Secure") || tenantSecure(req)) }),
     maxBody,
     apiFor,
+    permissionsFor,
     sessionFor: (req) => sessionFrom(req, render),
     localsFor: (req) => localsFrom(req, render),
     languageFor: languages ? (req, route) => pageLanguage(languages, req, route, render) : undefined,

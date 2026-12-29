@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { parseSync } from "oxc-parser";
-import { appPermissionMistakes, permissionMistakes } from "../src/permission-calls";
+import { appPermissionMistakes, permissionMistakes, readQuestions } from "../src/permission-calls";
 import { directivesOf, goTarget, guardedDirective, staleGuards } from "../src/route-attributes";
 import table from "./fixtures/go-files.json";
 
@@ -31,6 +31,15 @@ describe("refused", () => {
     "behind a cast": `if (can("a") as unknown as boolean) return secret;`,
     "behind an optional call": `if (can?.("a")) return secret;`,
     "after .then": `if (can("a").then((x) => x)) return secret;`,
+    "a .then as a statement, that reads nothing": `can("a").then(() => work());`,
+    "one whose argument nobody uses": `can("a").then((x) => work());`,
+    "one that throws where nobody waits": `can("a").then((ok) => { if (!ok) throw no; }); await work();`,
+    "one that answers where nobody waits": `denied("a").then((no) => { if (no) return no; }); await work();`,
+    "one that hands the answer to nobody": `void denied("a").then((no) => no); await work();`,
+    "one that throws past what failed before it": `can("a").catch(no).then((ok) => { if (!ok) throw no; }); await work();`,
+    "one that has only what fails": `can("a").then(undefined, no);`,
+    "one that reads what the .then before it made": `can("a").then(() => 1).then((x) => work(x));`,
+    "a .catch as a statement": `can("a").catch(no);`,
     "a statement of denied": `denied("a");`,
     "a statement of denied, awaited": `await denied("a");`,
     "a statement in Promise.all": `await Promise.all([denied("a"), denied("b")]);`,
@@ -110,6 +119,15 @@ describe("let by", () => {
     "Promise.all of a map that waits": `return Promise.all(rows.map(async (r) => ({ ...r, may: await can("a", r.id) })));`,
     "a spread": `return Promise.all([...rows.map((r) => can("a", r.id)), can("b")]);`,
     ".then, awaited": `return await can("a").then((x) => !x);`,
+    ".then as a statement": `return new Promise((done, no) => { can("a").then(done, no); });`,
+    ".then with a function that reads it": `can("a").then((x) => { if (x) work(); }).catch(no);`,
+    ".then of a list, taken apart": `void Promise.all([can("a"), can("b")]).then(([x, y]) => x && y && work());`,
+    ".then that throws to its own catch": `can("a").then((ok) => { if (!ok) throw no; work(); }).catch(no);`,
+    ".then that calls": `can("a").then((ok) => ok && work());`,
+    ".then that calls with it": `can("a").then((ok) => work(ok));`,
+    ".then that leaves early": `can("a").then((ok) => { if (!ok) return; rows.map((r) => { return r; }); });`,
+    ".then that throws, awaited": `await can("a").then((ok) => { if (!ok) throw no; }); await work();`,
+    ".then with a method": `can("a").then(this.done);`,
     "canEach": `const may = await canEach("a", ids); return rows.filter((_, i) => may[i]);`,
     "canEach, read": `if ((await canEach("a", ids)).every(Boolean)) return secret;`,
     "denied, read at once": `if (await denied("a")) return no;`,
@@ -145,6 +163,107 @@ describe("let by", () => {
   });
 });
 
+describe("one that was handed over", () => {
+  const FRAME = 'import type { LoaderContext, ActionContext, Guard, Actions } from "borgo-framework";\nimport { keep } from "borgo-framework/keep";\nimport { route } from "borgo-framework/server";\n';
+  // each place, with the pattern it is taken by and what is done there
+  const PLACES: Record<string, (takes: string, body: string) => string> = {
+    "a loader": (takes, body) => `export async function loader(${takes}) { ${body} }`,
+    "a loader in a const": (takes, body) => `export const loader = async (${takes}) => { ${body} };`,
+    "a loader exported below": (takes, body) => `async function load(${takes}) { ${body} }\nexport { load as loader };`,
+    "a loader that is another function": (takes, body) => `const load = async (${takes}) => { ${body} };\nexport const loader = load;`,
+    "a guard": (takes, body) => `export const guard = async (${takes}) => { ${body} };`,
+    "an action": (takes, body) => `export async function action(${takes}) { ${body} }`,
+    "one of several actions": (takes, body) => `export const actions = { async remove(${takes}) { ${body} } };`,
+    "a function whose argument says so": (takes, body) => `async function helps(x, ${takes}: Pick<LoaderContext, "can"> & { more: 1 }) { ${body} }`,
+    "one written to be a guard": (takes, body) => `const admin: Guard = async (${takes}) => { ${body} };`,
+    "one that satisfies Actions": (takes, body) => `const all = { remove: async (${takes}) => { ${body} } } satisfies Actions;`,
+    "a kept component": (takes, body) => `const Kept = keep("a", {}, async (props, ${takes}) => { ${body} });`,
+    "a route's handler": (takes, body) => `export const one = route("GET /api/a", { handler: async (${takes}) => { ${body} } });`,
+  };
+  const WRONG = { "read as a yes": `if (!can("a")) return no;`, "in a filter": `return rows.filter((r) => can("a", r.id));`, "kept and read": `const ok = can("a"); return ok ? secret : no;`, "denied, dropped": `await denied("a");`, "a list as one yes": `if (await canEach("a", ids)) return secret;` };
+  const RIGHT = `const no = await denied("a"); if (no) return no; const may = await canEach("a", ids); if (!(await can("b"))) return null; return may[0];`;
+  for (const [place, at] of Object.entries(PLACES)) {
+    test(`to ${place}`, () => {
+      for (const [what, body] of Object.entries(WRONG)) expect([what, said(at("{ can, canEach, denied }", body), FRAME).length]).toEqual([what, 1]);
+      expect(said(at("{ can, canEach, denied }", RIGHT), FRAME)).toEqual([]);
+      for (const [takes, body] of [["{ can: may }", `if (may("a")) return secret;`], ["ctx", `if (ctx.can("a")) return secret;`], ["ctx", `const { can } = ctx; if (can("a")) return secret;`], ["ctx", `const { params, ...more } = ctx; if (more.can("a")) return secret;`], ["ctx", `const c = ctx; if (c.can("a")) return secret;`], ["{ params, ...rest }", `if (rest.can("a")) return secret;`], ["{ can }", `const mine = () => can("a"); if (mine()) return secret;`]]) {
+        expect([takes, body, said(at(takes!, body!), FRAME).length]).toEqual([takes!, body!, 1]);
+      }
+    });
+  }
+  test("the imported one, asked where one is handed over, is said and is no mistake", () => {
+    const top = `import { can, denied, requires } from "borgo-framework/permissions";\nimport * as perms from "borgo-framework/permissions";\n${FRAME}`;
+    const imported = (source: string) => {
+      const { mistakes, imported } = readQuestions("pages/x.tsx", top + source, parseSync as never);
+      return [mistakes.length, ...imported.map((one) => `${one.line - top.split("\n").length + 1} ${one.said.split(",")[0]}`)];
+    };
+    const line = 'can("a") is the imported one';
+    for (const at of Object.values(PLACES)) {
+      expect(imported(at("ctx", `return await can("a");`))).toEqual([0, `1 ${line}`]);
+      expect(imported(at("ctx", `return Promise.all(rows.map(async () => await perms.can("a")));`))).toEqual([0, `1 ${line}`]);
+    }
+    expect(imported(`export async function loader() { return { may: await can("a") }; }`)).toEqual([0, `1 ${line}`]);
+    // a helper, a component, a guard that is made, one that takes its own
+    for (const source of [`async function helper() { return await can("a"); }`, `export default async () => (await can("a")) && <p />;`, `export const guard = requires("a");`, `export async function loader({ can }) { return await can("a"); }`, `export async function loader(ctx) { return requires("a")(ctx); }`]) expect([source, imported(source)]).toEqual([source, [0]]);
+  });
+  test("a type of the file made of a context is one, unless it says a can of its own", () => {
+    const body = `if (!can("a")) return 1;`;
+    for (const [types, refused] of [
+      ["type Ctx = LoaderContext & { user: string };", 1],
+      ["type Mine = LoaderContext;\ntype Ctx = Readonly<Mine>;", 1],
+      ["type Ctx = Mine & { a: 1 };\ninterface Mine extends LoaderContext { user: string }", 1],
+      ["export interface Ctx extends LoaderContext {}", 1],
+      ["type Ctx = LoaderContext & { can(a: string): boolean };", 0],
+      ["interface Ctx extends LoaderContext { can(a: string): boolean }", 0],
+      ['type Ctx = Omit<LoaderContext, "can"> & { can(a: string): boolean };', 0],
+      ["type Ctx = { of: LoaderContext; can(a: string): boolean };", 0],
+      ["type Ctx = { can(a: string): boolean };\nconst x: LoaderContext = y;", 0],
+    ] as const) expect([types, said(`${types}\nasync function helps({ can }: Ctx) { ${body} }`, FRAME).length]).toEqual([types, refused]);
+    // a value of the type's name is the value
+    expect(said(`type mine = LoaderContext;\nexport async function loader({ can }) { const mine = can; if (mine("a")) return 1; }`, FRAME)).toHaveLength(1);
+  });
+  test("an assertion that takes the promise for a yes, and none of the app's own", () => {
+    const loader = (line: string) => `export async function loader({ can }) { ${line} }`;
+    for (const [from, line, refused] of [
+      [`import invariant from "tiny-invariant";`, `invariant(can("a"), "no");`, 1],
+      [`import assert from "node:assert/strict";`, `assert(can("a"));`, 1],
+      [`import * as assert from "node:assert";`, `assert.ok(can("a"));`, 1],
+      [`import { ok, strict } from "assert";`, `ok(can("a"));`, 1],
+      [`import assert from "node:assert";`, `const may = can("a"); assert(may);`, 1],
+      [`import assert from "node:assert";`, `assert(await can("a"));`, 0],
+      [`import assert from "node:assert";`, `await assert.rejects(can("a"));`, 0],
+      [`import invariant from "tiny-invariant";`, `invariant(x, can("a"));`, 0],
+      [`import { invariant } from "../lib/mine";`, `await invariant(can("a"));`, 0],
+      [`import assert from "node:assert";`, `{ const assert = async (x) => x; await assert(can("a")); }`, 0],
+    ] as const) expect([from, line, said(loader(line), from).length]).toEqual([from, line, refused]);
+  });
+  // what docs/permissions.md says is not followed: a change of this is one of that
+  test("not where nothing says what it is", () => {
+    for (const source of [
+      `export const loader = withUser(async ({ can }) => { if (can("a")) return 1; });`,
+      `export async function loader(ctx) { return load(ctx); }\nasync function load({ can }) { if (can("a")) return 1; }`,
+      `export async function loader({ can }) { return load(can); }\nasync function load(may) { if (may("a")) return 1; }`,
+      `export async function loader(ctx) { const all = { ctx }; if (all.ctx.can("a")) return 1; }`,
+      `export async function loader({ can }) { const my = { can }; if (my.can("a")) return 1; }`,
+      `export async function loader(ctx) { let can; can = ctx.can; if (can("a")) return 1; }`,
+      `export async function loader(ctx) { if (ctx["c" + "an"]("a")) return 1; }`,
+    ]) expect([source, said(source, FRAME)]).toEqual([source, []]);
+  });
+  test("and nothing that is somebody else's", () => {
+    // no place of borgo's, a name of another's, one deeper in, a context that is shadowed
+    for (const [file, source] of [
+      ["pages/x.tsx", `function helps({ can }) { if (can("a")) return 1; }`],
+      ["lib/ability.ts", `export async function loader({ can }) { if (can("a")) return 1; }\n// borgo-framework`],
+      ["pages/x.tsx", `export async function loader({ locals: { can } }) { if (can("a")) return 1; }`],
+      ["pages/x.tsx", `export async function loader(ctx) { { const ctx = ability; if (ctx.can("a")) return 1; } }`],
+      ["pages/x.tsx", `export async function loader({ can }) { return rows.map((can) => can("a") ? 1 : 2); }`],
+      ["pages/x.tsx", `import { keep } from "./mine";\nkeep("a", {}, (props, { can }) => can("a") ? 1 : 2);`],
+      ["pages/x.tsx", `import type { LoaderContext } from "./mine";\nfunction a({ can }: LoaderContext) { return can("a") ? 1 : 2; }`],
+      ["pages/x.tsx", `export async function loader() { return { said: "you can, denied" }; }`],
+    ] as const) expect([source, permissionMistakes(file, source, parseSync as never)]).toEqual([source, []]);
+  });
+});
+
 const app = (files: Record<string, string>) => {
   const root = mkdtempSync(join(tmpdir(), "borgo-permission-calls-"));
   for (const [path, source] of Object.entries(files)) {
@@ -154,11 +273,12 @@ const app = (files: Record<string, string>) => {
   return root;
 };
 
-test("the app's sources are read, and not its tests, its api or what it installed", async () => {
+test("the app's sources are read, its routes in api/ among them, and not its tests or what it installed", async () => {
   const wrong = `${head}export const f = async () => { if (can("a")) x(); };`;
-  const root = app({ "pages/deep/x.tsx": wrong, "lib/may.ts": wrong, "test/x.ts": wrong, "pages/x.test.tsx": wrong, "node_modules/a/x.ts": wrong, "pages/node_modules/x.ts": wrong, ".borgo/x.ts": wrong, "pages/fine.tsx": "export default () => null" });
+  const root = app({ "pages/deep/x.tsx": wrong, "lib/may.ts": wrong, "test/x.ts": wrong, "pages/x.test.tsx": wrong, "node_modules/a/x.ts": wrong, "pages/node_modules/x.ts": wrong, ".borgo/x.ts": wrong, "pages/fine.tsx": "export default () => null",
+    "api/notes.ts": `import { route } from "borgo-framework/server";\nexport const x = route("GET /api/x", { handler: ({ can }) => { if (!can("a")) throw 1; } });` });
   try {
-    expect((await appPermissionMistakes(root)).map((m) => m.file).sort()).toEqual(["lib/may.ts", "pages/deep/x.tsx"]);
+    expect((await appPermissionMistakes(root)).map((m) => m.file).sort()).toEqual(["api/notes.ts", "lib/may.ts", "pages/deep/x.tsx"]);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
