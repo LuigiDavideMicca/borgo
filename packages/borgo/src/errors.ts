@@ -64,6 +64,7 @@ export const ERRORS: Record<string, ErrorEntry> = {
   BORGO_E3131: { where: "boot", meaning: "LISTEN_FDS is set for another process: the socket is not this one's." },
   BORGO_E3132: { where: "boot", meaning: "The descriptor systemd is said to have handed over is not a listening tcp socket." },
   BORGO_E3140: { where: "boot", meaning: "A //borgo:route declares a guard this binary was built without: api/borgo.gen.go is older than the directive." },
+  BORGO_E3141: { where: "front", meaning: "The render service has no route of TypeScript with the guards this api was built with." },
   // 4xxx: a build refused, or warned, for what the app declares
   BORGO_E4001: { where: "build", meaning: "client.config.ts is not what the build can read." },
   BORGO_E4002: { where: "build", meaning: "A page file has a catch-all segment that is not the last one." },
@@ -99,6 +100,7 @@ export const ERRORS: Record<string, ErrorEntry> = {
   BORGO_E4156: { where: "build", meaning: "A client component of a server page imports <Island>, which a client component renders directly instead." },
   BORGO_E4157: { where: "build", meaning: "Code for the browser imports borgo-framework/permissions, which asks on the server." },
   BORGO_E4158: { where: "build", meaning: "A question to borgo-framework/permissions is not awaited, or its answer is not read." },
+  BORGO_E4159: { where: "build", meaning: "Code for the browser reaches a file of api/ that is not one of routes, or borgo-framework/server." },
   // 42xx: borgo's page renderer stepping aside for react-dom/server: a line of the log, never a failed page
   BORGO_E4201: { where: "boot", meaning: "The page renderer is off for this process: every page renders with react-dom/server." },
   BORGO_E4202: { where: "render", meaning: "A page was handed back to react-dom/server: it uses something the page renderer does not take." },
@@ -138,6 +140,7 @@ export const ERRORS: Record<string, ErrorEntry> = {
   BORGO_E6025: { where: "doctor", meaning: "Packages write types under .borgo/packages/ and tsconfig.json does not include them." },
   BORGO_E6026: { where: "doctor", meaning: "The page renderer was asked for and would step aside: a react it was not compared on, or no parser for this platform." },
   BORGO_E6027: { where: "doctor", meaning: "tsconfig.json does not include the types borgo writes under .borgo/." },
+  BORGO_E6028: { where: "doctor", meaning: "A route written in TypeScript has no limit, no session and no permission." },
   // 7xxx: a //borgo:route directive borgogen cannot read
   BORGO_E7001: { where: "codegen", meaning: "A //borgo:route directive writes one attribute twice." },
   BORGO_E7002: { where: "codegen", meaning: "An attribute of a //borgo:route directive is not written the way it is read." },
@@ -155,6 +158,8 @@ export const ERRORS: Record<string, ErrorEntry> = {
   BORGO_E7014: { where: "codegen", meaning: "An app with tenants works for one by its id - a job, borgo.InTenant - and has no function that finds a tenant by id." },
   BORGO_E7015: { where: "codegen", meaning: "A check tag has a rule borgo does not know, or is on a type it cannot be asked of." },
   BORGO_E7016: { where: "codegen", meaning: "A struct with check tags is read by borgo.Bind, which does not enforce them." },
+  BORGO_E7017: { where: "codegen", meaning: "A file of api/*.ts declares a route in a way that cannot be read, or exports something that is no route." },
+  BORGO_E7018: { where: "codegen", meaning: "A route of api/*.ts has the pattern of another route." },
   // 8xxx: a borgo deploy push that was refused, or did not go through
   BORGO_E8001: { where: "cli", meaning: "`borgo deploy push` was run in a folder that is not in a git repository, or has no commit." },
   BORGO_E8002: { where: "cli", meaning: "`borgo deploy push` was run on a tree with uncommitted changes." },

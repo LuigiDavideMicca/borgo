@@ -240,7 +240,8 @@ Nineteen checks, in three groups. A check that has nothing to say about your app
 | port 3501 (api) | machine | `API_PORT` already in use, same |
 | disk space | machine | less free space than a build wants |
 | api binary | project | `.borgo/api.exe` not opening for writing — a running API, an antivirus, a sync client, a lost permission. A note, not a failure: `dev` kills its own API before the rename and retries |
-| api types | project | `.borgo/api-types.d.ts` missing, or stale against your `api/*.go`; in an app with no `api/`, a file that still declares routes |
+| api types | project | `.borgo/api-types.d.ts` missing, or stale against your `api/*.go` and the routes of `api/*.ts`; in an app with no `api/`, a file that still declares routes |
+| typescript routes | project | (2.0) a note: a route of `api/*.ts` has no limit, no session and no permission ([BORGO_E6028](errors.md#borgo_e6028)) |
 | node_modules | project | missing or not installed |
 | app deps | project | `borgo-framework`, `react` and `react-dom` present and consistent, `react` no older than the peer range borgo-framework declares, `go.mod` requiring the Go module of the same major (2.0), and carrying the `borgogen` tool directive |
 | images | project | a note: `images/` holds an image the build makes sizes of and `sharp` is not installed, so Bun makes them, without AVIF |
@@ -325,6 +326,7 @@ The command builds nothing. It reads what `borgo build`, or a `borgo dev` sessio
   notFound: { file: string, hydrate: true | false | "visible", layouts: string[] } | null,
   api: Array<{
     method: string, path: string, handler: string, doc?: string,
+    runtime?: "ts",                    // written in api/*.ts, run by the render service
     source?: { file: string, line: number },   // where the handler is written
     limit?: { most: number, per: string, by?: string, store?: string },  // per as Go prints it: "1h0m0s"
     session: "required" | "optional" | "none", auth: string[],

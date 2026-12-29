@@ -27,6 +27,8 @@ export type RouteRecord = {
   response: string;
   request?: string;
   multipart?: boolean;
+  // since 2.0: "ts" for a route written in api/*.ts
+  runtime?: string;
   // since 2.0: the check tags of the form it binds
   rules?: Rules;
   query: string[] | null;
