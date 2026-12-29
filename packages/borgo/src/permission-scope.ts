@@ -220,7 +220,8 @@ export function permissionScope(options: PermissionScopeOptions): PermissionScop
         return { ...(await question("", [""])), ...{ allowed: no(resources).allowed } };
       }
       if (!ids.length) return { allowed: [], session: false };
-      if (!remembers || changes > 0) return question(action, ids as string[]);
+      // (and once the answer has left, whether its request is over is Go's to say: a yes from before is no answer)
+      if (!remembers || changes > 0 || left) return question(action, ids as string[]);
       const key = JSON.stringify([action, ids]);
       let answer = answers.get(key);
       if (!answer) answers.set(key, (answer = question(action, ids as string[])));

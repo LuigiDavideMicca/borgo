@@ -27,7 +27,7 @@ export type KeepOptions<P, K extends KeepPer> = {
 
 type When<K, One extends KeepPer, Given> = One extends K ? Given : unknown;
 /** What a kept component is given besides its props: what `per` names, and no more. */
-export type KeepContext<K extends KeepPer = never> = Pick<LoaderContext, "api" | "once" | "site"> &
+export type KeepContext<K extends KeepPer = never> = Pick<LoaderContext, "api" | "once" | "site" | "can" | "canEach" | "denied"> &
   TenantFact &
   When<K, "visitor", Pick<LoaderContext, "session" | "locals">> &
   When<K, "language", Pick<LoaderContext, "lang" | "t">> &

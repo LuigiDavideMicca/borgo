@@ -20,6 +20,8 @@
 import type { ApiClient } from "./api";
 import { ApiError } from "./api";
 import type { ActionContext, LoaderContext, RouteParamValues } from "./router";
+import { permissionsOf } from "./given-permissions";
+import type { PermissionScope } from "./permission-scope";
 import { onceFor } from "./util";
 import { createTranslator, type Messages } from "./messages";
 // the parity borgo i18n check runs, for an app's own test of its files
@@ -53,6 +55,9 @@ export type ContextInit = {
   // thrown by the function, is what the call throws - an ApiError to stand
   // for a refusal.
   api?: Record<string, Answer>;
+  // what the visitor may do, by action: true, false, or the ids it is true
+  // of. An action that is asked and not listed fails the test with its name.
+  can?: Record<string, boolean | readonly (string | number)[]>;
 };
 
 // the calls a context's api received, in order, for a test that checks them
@@ -87,6 +92,11 @@ export function loaderContext<P extends string | RouteParamValues = Record<strin
     ...(init.lang ? { lang: init.lang } : {}),
     t: createTranslator(init.lang ?? "en", init.messages ?? {}),
     country: init.country ?? "",
+    ...permissionsOf((asked) => ({ ask: async (action: string, resources: unknown[]) => {
+      const may = init.can && Object.hasOwn(init.can, action) ? init.can[action]! : undefined;
+      if (may === undefined) throw new Error(`borgo-framework/testing: ${asked} was asked, and this test does not say what the visitor may: can: { ${JSON.stringify(action)}: true }`);
+      return { allowed: resources.map((id) => (typeof may === "boolean" ? may : may.map(String).includes(String(id)))), session: !!init.session };
+    } }) as unknown as PermissionScope),
     calls,
   };
 }

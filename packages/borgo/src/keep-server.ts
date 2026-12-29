@@ -15,6 +15,7 @@ import { FILL_HEADER, READ_HEADER } from "./route-serve";
 import { answers as fetched, drawing, fillAmbient, fillHere, ignoreStore, inFill, nothingIn, type Watching } from "./keep-watch";
 import { createTranslator } from "./messages";
 import { OnlyIfDrawn } from "./only-if-drawn";
+import { nobodysPermissions, permissionsOf, type GivenPermissions } from "./given-permissions";
 import { PAGE_HEADER, PRIVATE_RENDER_HEADER, permissionSlot, type PermissionAnswer, type PermissionScope } from "./permission-scope";
 import { RequestStore, lost, rawStore } from "./request-store";
 import type { ApiClient } from "./api";
@@ -79,6 +80,8 @@ export type KeepWiring = {
   retries: number;
   // the visitor's own client, for a component drawn in its place
   apiFor: (req: Request) => ApiClient;
+  // what a component that is drawn in place may ask, of its page's visitor
+  permissionsFor?: (req: Request) => GivenPermissions;
   // the origin the app declares, if it does
   origin?: string | null;
   log?: (line: string) => void;
@@ -379,6 +382,7 @@ export function keepServer(slot: KeepSlot, wiring: KeepWiring): KeepServer {
         api: requestApiClient(wiring.api, headers, visitor ? facts.cookie : null, undefined, wiring.retries, (method, res) => this.judge(res, `${method} ${new URL(res.url || wiring.api).pathname}`, true, !!facts.tenant)),
         once: onceFor(),
         ...placeFact(facts.site),
+        ...permissionsOf(() => this.scope!),
       };
       const never = (name: string, door: string, refusal: () => KeepRefusal) =>
         Object.defineProperty(given, name, {
@@ -444,6 +448,7 @@ export function keepServer(slot: KeepSlot, wiring: KeepWiring): KeepServer {
       t: facts.language ? serverTranslator(languages!, facts.language) : createTranslator("en", {}),
       ...(facts.look ? { theme: facts.look.theme } : {}),
       ...placeFact(facts.site),
+      ...(wiring.permissionsFor ?? nobodysPermissions)(req),
     };
     const draw = () => kept.draw(props, context);
     return h(named(kept, at.astray ? () => at.home(draw) : draw), null);

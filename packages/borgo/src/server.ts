@@ -13,6 +13,7 @@ import { pathToFileURL } from "node:url";
 import { API_RETRIES } from "./api";
 import { reactContexts } from "./react-contexts";
 import { RequestStore, drawnByReact, lost } from "./request-store";
+import { permissionsOf } from "./given-permissions";
 import { PAGE_HEADER, PRIVATE_RENDER_HEADER, permissionScope, permissionSlot, sealPrivate, type PermissionScope } from "./permission-scope";
 import {
   buildAssets,
@@ -905,6 +906,8 @@ export async function serve({
   const permission = permissionSlot();
   let askers: RequestStore<PermissionScope> | null = null;
   const asker = () => askers?.here();
+  // the scope of each request that has one, for what is handed over with it
+  const scopes = new WeakMap<Request, PermissionScope>();
   const scopeOf = (req: Request): PermissionScope =>
     permissionScope({
       req,
@@ -928,6 +931,7 @@ export async function serve({
     }
     if (!askers) return answer(req);
     const scope = scopeOf(req);
+    scopes.set(req, scope);
     return askers.run(scope, answer, req).then((res) => {
       // (a React nobody can be told apart on, found out late: here() says nothing, and no cache may take that for "nobody asked")
       if (drawnByReact.broken) {
@@ -936,6 +940,15 @@ export async function serve({
       }
       return res;
     });
+  };
+
+  // can, canEach and denied as they are handed over. An app that declares no
+  // permission and imports none has no scope: one is made by the first
+  // question, and Go says that nobody decides
+  const permissionsFor = (req: Request) => {
+    let scope = scopes.get(req) ?? asker();
+    if (scope) scopes.set(req, scope);
+    return permissionsOf(() => (scope ??= (heardAsked.add(req), scopeOf(req))));
   };
 
   // the routes of api/*.ts, in an app that has them: one address, which only
@@ -996,6 +1009,7 @@ export async function serve({
     themeFor,
     siteFor,
     sharedRender: (req) => Boolean(render) && req.headers.get(SHARED_RENDER_HEADER) === "1",
+    permissionsFor,
     warn: (line) => console.error(`  ${c.red(g.err)} ${line}`),
   });
 
@@ -1142,6 +1156,7 @@ export async function serve({
         apiDefaults,
         retries: apiRetries,
         apiFor,
+        permissionsFor,
         origin: headOrigin,
       })
     : null;
@@ -1353,6 +1368,7 @@ export async function serve({
     csrfRejects: (req) => csrfRejects(req, { enforced: csrfEnforced, hostOnly: tenanted && (csrfCookieAttrs.includes("Secure") || tenantSecure(req)) }),
     maxBody,
     apiFor,
+    permissionsFor,
     sessionFor: (req) => sessionFrom(req, render),
     localsFor: (req) => localsFrom(req, render),
     languageFor: languages ? (req, route) => pageLanguage(languages, req, route, render) : undefined,

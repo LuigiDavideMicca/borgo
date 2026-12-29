@@ -4,6 +4,14 @@
 // everybody in, `.filter(() => can("x"))` keeps every row, and tsc says
 // nothing of either.
 //
+// Also of the can, canEach and denied that are handed over, by the place that
+// hands them: the first argument of an exported loader, action, guard and
+// each of `actions` in pages/, the second of a component given to keep(), the
+// first of a route's handler, what usePermissions() returns, and, whatever the
+// function, an argument whose type names one of borgo's contexts and the
+// first of what is written to be a Guard or Actions. Taken by name, in the
+// pattern or out of it, or as ctx.can.
+//
 // A question is found by what it is called here: an import under another name,
 // `import * as permissions`, `const { can } = permissions`, `const ask = can`,
 // and a function of the same file that answers with one, `const isAdmin = () =>
@@ -14,7 +22,8 @@
 //
 // Not seen: a function of another file that answers with a question, one put
 // in an object, an array or a class, a promise assigned to a variable that was
-// declared before, and an answer that is read and then not acted on.
+// declared before, and an answer that is read and then not acted on. Nor one
+// that was handed on: an argument without its type, a context in an object.
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { extname, join } from "node:path";
 
@@ -24,6 +33,14 @@ type ParseSync = (filename: string, source: string) => { program: Node; errors: 
 const MODULE = "borgo-framework/permissions";
 const QUESTIONS = new Set(["can", "canEach", "denied"]);
 export type PermissionMistake = { file: string; line: number; column: number; said: string };
+
+// what a function is handed one with, by the types that say so
+const CONTEXTS = new Set(["LoaderContext", "ActionContext", "GuardContext", "RouteContext", "KeepContext", "GivenPermissions"]);
+const MAKERS = new Set(["Guard", "Actions"]);
+const HANDED = new Set(["loader", "action", "guard"]);
+// (a file that has none of these words asks nothing)
+const ASKS = /\b(?:can|canEach|denied)\b/;
+export const mayAsk = (file: string, source: string): boolean => source.includes(MODULE) || (ASKS.test(source) && (file.startsWith("pages/") || source.includes("borgo-framework")));
 
 const isNode = (value: unknown): value is Node => typeof value === "object" && value !== null && typeof (value as Node).type === "string";
 const nameOf = (node: unknown): string => (isNode(node) ? String(node.name ?? node.value ?? "") : "");
@@ -63,7 +80,7 @@ function* namesIn(pattern: unknown): Generator<Node> {
 }
 
 export function permissionMistakes(file: string, source: string, parse: ParseSync): PermissionMistake[] {
-  if (!source.includes(MODULE)) return [];
+  if (!mayAsk(file, source)) return [];
   const { program } = parse(file, source);
   const parents = new Map<Node, Node>();
   const nodes: Node[] = [];
@@ -124,18 +141,105 @@ export function permissionMistakes(file: string, source: string, parse: ParseSyn
 
   // what a declared name asks: the module's own, and what stands for one
   const asks = new Map<Node, string>();
+  // what has them by name: the module, and a context
   const spaces = new Set<Node>();
+  // borgo's functions that hand them over, and the types that say so
+  const hands = new Map<Node, string>();
+  const contexts = new Set<Node>();
+  const makers = new Set<Node>();
   for (const node of program.body as Node[]) {
-    if (node.type !== "ImportDeclaration" || nameOf(node.source) !== MODULE) continue;
+    if (node.type !== "ImportDeclaration") continue;
+    const from = nameOf(node.source);
     for (const one of (node.specifiers as Node[]) ?? []) {
-      if (one.type === "ImportNamespaceSpecifier") spaces.add(one.local as Node);
-      else if (one.type === "ImportSpecifier") asks.set(one.local as Node, nameOf(one.imported));
+      const [local, name] = [one.local as Node, one.type === "ImportSpecifier" ? nameOf(one.imported) : ""];
+      if (from === MODULE && one.type === "ImportNamespaceSpecifier") spaces.add(local);
+      else if (from === MODULE && name && name !== "usePermissions") asks.set(local, name);
+      else if ((from === MODULE && name) || (from === "borgo-framework/keep" && name === "keep") || (from === "borgo-framework/server" && name === "route")) hands.set(local, name);
+      if (/^borgo-framework(\/|$)/.test(from)) {
+        if (CONTEXTS.has(name) || one.type === "ImportNamespaceSpecifier") contexts.add(local);
+        if (MAKERS.has(name)) makers.add(local);
+      }
     }
   }
+  /** What a pattern, or a name, takes from something that has them. */
+  const takes = (pattern: unknown): void => {
+    let id = bare(pattern);
+    if (id?.type === "AssignmentPattern") id = bare(id.left);
+    if (id?.type === "Identifier") spaces.add(id);
+    else if (id?.type === "ObjectPattern") {
+      for (const one of id.properties as Node[]) {
+        if (one.type === "RestElement") takes(one.argument);
+        else if (QUESTIONS.has(nameOf(one.key))) for (const name of namesIn(one.value)) asks.set(name, nameOf(one.key));
+      }
+    }
+  };
+  /** The function a value is, or that a name of the module stands for. */
+  const functionOf = (value: unknown): Node | undefined => {
+    const node = bare(value);
+    if (!node || FUNCTIONS.has(node.type)) return node;
+    const declared = node.type === "Identifier" ? up(meaning(node) ?? node) : undefined;
+    return declared?.type === "FunctionDeclaration" ? declared : declared?.type === "VariableDeclarator" ? functionOf(declared.init) : undefined;
+  };
+  const handed = (value: unknown, place = 0) => {
+    const params = functionOf(value)?.params as Node[] | undefined;
+    if (params?.[place]) takes(params[place]);
+  };
+  const membersOf = (value: unknown): Node[] => {
+    let node = bare(value);
+    if (node?.type === "Identifier") node = bare(up(meaning(node) ?? node)?.init);
+    return node?.type === "ObjectExpression" ? (node.properties as Node[]).filter((one) => one.type === "Property") : [];
+  };
+  const exported = (name: string, value: unknown) => {
+    if (HANDED.has(name)) handed(value);
+    else if (name === "actions") for (const one of membersOf(value)) handed(one.value);
+  };
+  if (file.startsWith("pages/")) {
+    for (const node of program.body as Node[]) {
+      if (node.type !== "ExportNamedDeclaration") continue;
+      const made = node.declaration as Node | null;
+      if (made?.type === "FunctionDeclaration") exported(nameOf(made.id), made);
+      else for (const one of (made?.declarations as Node[] | undefined) ?? []) exported(nameOf(one.id), one.init);
+      for (const one of (node.specifiers as Node[]) ?? []) if (!node.source) exported(nameOf(one.exported), one.local);
+    }
+  }
+  const typed = (node: unknown, by: Set<Node>): boolean =>
+    isNode(node) &&
+    ((node.type === "Identifier" && by.has(meaning(node)!)) ||
+      Object.entries(node).some(([key, value]) => key !== "parent" && (Array.isArray(value) ? value : [value]).some((one) => typed(one, by))));
+  // const admin: Guard = ..., { ... } satisfies Actions
+  const madeAs = (value: unknown) => {
+    handed(value);
+    for (const one of membersOf(value)) handed(one.value);
+  };
+  for (const node of nodes) {
+    if (FUNCTIONS.has(node.type)) {
+      for (const param of node.params as Node[]) {
+        const said = param.typeAnnotation ?? (param.type === "AssignmentPattern" ? (param.left as Node).typeAnnotation : undefined);
+        if (contexts.size && typed(said, contexts)) takes(param);
+      }
+    } else if (makers.size && node.type === "VariableDeclarator") {
+      if (typed((node.id as Node).typeAnnotation, makers)) madeAs(node.init);
+    } else if (makers.size && (node.type === "TSSatisfiesExpression" || node.type === "TSAsExpression")) {
+      if (typed(node.typeAnnotation, makers)) madeAs(node.expression);
+    } else if (node.type === "CallExpression") {
+      const callee = bare(node.callee);
+      const by = callee?.type === "Identifier" ? hands.get(meaning(callee)!) : undefined;
+      const given = node.arguments as Node[];
+      if (by === "keep") handed(given[2], 1);
+      else if (by === "route") for (const one of membersOf(given[1])) if (nameOf(one.key) === "handler") handed(one.value);
+    }
+  }
+  const has = (value: unknown): boolean => {
+    const node = bare(value);
+    if (node?.type === "Identifier") return spaces.has(meaning(node)!);
+    const callee = node?.type === "CallExpression" ? bare(node.callee) : undefined;
+    if (callee?.type === "Identifier") return hands.get(meaning(callee)!) === "usePermissions";
+    return callee?.type === "MemberExpression" && nameOf(callee.property) === "usePermissions" && has(callee.object);
+  };
   const asked = (value: unknown): string => {
     const node = bare(value);
     if (node?.type === "Identifier") return asks.get(meaning(node)!) ?? "";
-    if (node?.type === "MemberExpression" && isNode(node.object) && spaces.has(meaning(node.object)!)) return nameOf(node.property);
+    if (node?.type === "MemberExpression" && has(node.object)) return nameOf(node.property);
     return "";
   };
 
@@ -292,8 +396,13 @@ export function permissionMistakes(file: string, source: string, parse: ParseSyn
         if (node.id.type === "Identifier") {
           const name = asked(node.init);
           if (name) stands(node.id, name);
-        } else if (node.id.type === "ObjectPattern" && isNode(node.init) && node.init.type === "Identifier" && spaces.has(meaning(node.init)!)) {
-          for (const one of node.id.properties as Node[]) if (one.type === "Property") stands(one.value, nameOf(one.key));
+          else if (has(node.init) && !spaces.has(node.id)) newNames = !!spaces.add(node.id);
+        } else if (node.id.type === "ObjectPattern" && has(node.init)) {
+          for (const one of node.id.properties as Node[]) {
+            if (one.type === "RestElement") {
+              if (!spaces.has(one.argument as Node)) newNames = !!spaces.add(one.argument as Node);
+            } else for (const name of namesIn(one.value)) stands(name, nameOf(one.key));
+          }
         }
       } else if (node.type === "CallExpression") {
         question(node);
@@ -325,7 +434,7 @@ export async function appPermissionMistakes(root = process.cwd()): Promise<Permi
   if (!existsSync(join(root, "pages"))) return [];
   for (const file of sourcesOf(root)) {
     const source = readFileSync(join(root, file), "utf8");
-    if (source.includes(MODULE)) asking.push({ file, source });
+    if (mayAsk(file, source)) asking.push({ file, source });
   }
   if (!asking.length) return [];
   const { parseSync } = (await import("oxc-parser")) as unknown as { parseSync: ParseSync };

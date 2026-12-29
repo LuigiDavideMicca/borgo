@@ -8,8 +8,8 @@
 
 import type { Permissions } from "./index";
 import type { Guard, GuardContext, RouteParamValues } from "./router";
-import { permissionSlot, type PermissionAnswer, type PermissionScope } from "./permission-scope";
-import { PermissionUndecidedError } from "./undecided";
+import { permissionsOf } from "./given-permissions";
+import { permissionSlot, type PermissionScope } from "./permission-scope";
 
 export { PermissionUndecidedError } from "./undecided";
 
@@ -39,18 +39,7 @@ function here(asked: string): PermissionScope {
   return scope;
 }
 
-// One kept and awaited where it is read may fail before that: whoever awaits
-// it is told, and it is no unhandled rejection of the process's meanwhile
-function kept<T>(asked: Promise<T>): Promise<T> {
-  asked.catch(() => {});
-  return asked;
-}
-
-async function decided(ask: () => Promise<PermissionAnswer>, action: string): Promise<boolean[]> {
-  const answer = await ask();
-  if (answer.undecided) throw new PermissionUndecidedError(action);
-  return answer.allowed;
-}
+const found = permissionsOf(here);
 
 /**
  * Whether whoever made this request may do `action` - to the thing of that
@@ -65,7 +54,7 @@ async function decided(ask: () => Promise<PermissionAnswer>, action: string): Pr
  *     {(await can("tasks.delete", task.id)) && <DeleteButton id={task.id} />}
  */
 export function can<A extends PermissionAction>(action: A, ...resource: On<A, Id>): Promise<boolean> {
-  return kept(decided(async () => here(`can("${action}")`).ask(action, [resource[0]]), action).then((allowed) => allowed[0] === true));
+  return found.can(action, ...resource);
 }
 
 /** An action asked about one thing: declared with `borgo.NewActionOn`. */
@@ -80,7 +69,7 @@ export type PermissionActionOn = [Declared] extends [never] ? string : { [A in D
  *     return { tasks: tasks.map((t, i) => ({ ...t, mayDelete: may[i] })) };
  */
 export function canEach<A extends PermissionActionOn>(action: A, resources: readonly Id[]): Promise<boolean[]> {
-  return kept(decided(async () => here(`canEach("${action}")`).ask(action, [...resources]), action));
+  return found.canEach(action, resources);
 }
 
 /**
@@ -91,14 +80,8 @@ export function canEach<A extends PermissionActionOn>(action: A, resources: read
  *     const no = await denied("tasks.delete", params.id);
  *     if (no) return no;
  */
-export async function denied<A extends PermissionAction>(action: A, ...resource: On<A, Id>): Promise<Response | null> {
-  const answer = await here(`denied("${action}")`).ask(action, [resource[0]]);
-  if (answer.allowed[0] === true) return null;
-  const [status, said] = answer.undecided ? [503, "unavailable"] : answer.session ? [403, "forbidden"] : [401, "unauthenticated"];
-  return new Response(said as string, {
-    status: status as number,
-    headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "private, no-store", ...(status === 503 ? { "Retry-After": "1" } : {}) },
-  });
+export function denied<A extends PermissionAction>(action: A, ...resource: On<A, Id>): Promise<Response | null> {
+  return found.denied(action, ...resource);
 }
 
 /**
@@ -111,7 +94,9 @@ export async function denied<A extends PermissionAction>(action: A, ...resource:
 export function requires<A extends PermissionAction>(action: A, ...resource: On<A, (ctx: GuardContext<any>) => Id>): Guard<any> {
   const of = resource[0] as ((ctx: GuardContext<RouteParamValues>) => Id) | undefined;
   return async (ctx: GuardContext<any>) => {
-    const refused = await (denied as (action: string, resource?: Id) => Promise<Response | null>)(action, of?.(ctx));
+    // (a context written by hand has none to give)
+    const ask = (ctx.denied ?? denied) as (action: string, resource?: Id) => Promise<Response | null>;
+    const refused = await ask(action, of?.(ctx));
     return refused ?? undefined;
   };
 }

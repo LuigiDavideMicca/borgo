@@ -56,3 +56,10 @@ describe("borgo-framework/testing", () => {
     await expect(action(broken)).rejects.toBeInstanceOf(ApiError);
   });
 });
+
+test("what the visitor may is the test's to say", async () => {
+  const { can, canEach, denied } = loaderContext({ can: { "tasks.list": true, "tasks.delete": [7, "8"] }, session: { id: 1 } }) as any;
+  expect([await can("tasks.list"), await can("tasks.delete", "7"), await can("tasks.delete", 9), await canEach("tasks.delete", [8, 9])]).toEqual([true, true, false, [true, false]]);
+  expect([await denied("tasks.list"), (await denied("tasks.delete", 9)).status, (await (actionContext({ can: { "tasks.list": false } }) as any).denied("tasks.list")).status]).toEqual([null, 403, 401]);
+  await expect(can("tasks.edit", 1)).rejects.toThrow('can("tasks.edit") was asked, and this test does not say what the visitor may: can: { "tasks.edit": true }');
+});

@@ -5,6 +5,8 @@ import { afterAll, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { AsyncLocalStorage } from "node:async_hooks";
+import { nobodysPermissions, permissionsOf } from "../src/given-permissions";
 import { PRIVATE_RENDER_HEADER, permissionScope, permissionSlot } from "../src/permission-scope";
 import { can, canEach, denied, PermissionUndecidedError, requires } from "../src/permissions";
 import { isUndecided } from "../src/undecided";
@@ -330,6 +332,7 @@ test("the cookies are worked out once for a change, whatever is asked", async ()
   expect([worked, turns.length]).toEqual([2, 7]);
 });
 
+const ask = can as (action: string, resource?: string | number) => Promise<boolean>;
 describe("can, denied and requires", () => {
   const slot = permissionSlot();
   const within = async <T>(init: Parameters<typeof scope>[0], run: () => Promise<T>) => {
@@ -342,7 +345,6 @@ describe("can, denied and requires", () => {
       slot.current = was;
     }
   };
-  const ask = can as (action: string, resource?: string | number) => Promise<boolean>;
   const refuse = denied as (action: string, resource?: string | number) => Promise<Response | null>;
 
   test("outside a request there is nobody to ask about", async () => {
@@ -410,8 +412,74 @@ describe("can, denied and requires", () => {
   });
 });
 
+describe("the ones that are handed over", () => {
+  type Ask = (action: string, resource?: unknown) => Promise<any>;
+  const slot = permissionSlot();
+
+  test("answer for their own request, whoever runs them", async () => {
+    // Go knows them by the page's name; ada may
+    answer = (turn) => (last!.headers.get("X-Borgo-Page") === "ada" ? yes(turn) : no(turn));
+    const of = (page: string) => permissionScope({ req: new Request("http://localhost/"), api: `http://127.0.0.1:${go.port}`, headers: { "X-Borgo-Page": page }, retries: 0, kept: false, jars: () => [], warn: (line) => warned.push(line) });
+    const [ada, bob] = [of("ada"), of("bob")];
+    const running = new AsyncLocalStorage<typeof ada>();
+    const was = slot.current;
+    slot.current = () => running.getStore();
+    try {
+      const given = permissionsOf(() => ada);
+      let flush = () => {};
+      const batch = { then: (ok: () => void) => void (flush = ok) };
+      const all = Promise.all([new Promise((done) => batch.then(() => done((given.can as Ask)("a")))), running.run(bob, () => (given.denied as Ask)("b")), running.run(bob, () => (given.canEach as Ask)("c", [1, 2]))]);
+      running.run(bob, () => flush());
+      expect(await all).toEqual([true, null, [true, true]]);
+      expect(((await running.run(ada, () => (permissionsOf(() => bob).denied as Ask)("a"))) as Response).status).toBe(403);
+      // the imported one is of whoever runs it
+      expect(await running.run(bob, () => ask("a"))).toBe(false);
+    } finally {
+      slot.current = was;
+    }
+  });
+
+  test("ask Go again once the answer has left, which knows that the request is over", async () => {
+    const one = scope();
+    const { can } = permissionsOf(() => one) as unknown as { can: Ask };
+    expect([await can("a"), await can("a"), asked.length]).toEqual([true, true, 1]);
+    one.seal(html());
+    answer = no;
+    expect([await can("a"), asked.length]).toEqual([false, 2]);
+  });
+
+  test("on a copy that is kept ask nobody, and the copy is not kept", async () => {
+    const one = scope({ kept: true });
+    expect(await (permissionsOf(() => one).can as Ask)("a")).toBe(false);
+    expect([asked.length, sealed(one, html())]).toEqual([0, ["private, no-store", "1"]]);
+  });
+
+  test("a guard asks with the ones of its context, and nobody's throw", async () => {
+    const guard = (requires as (action: string) => (ctx: unknown) => Promise<unknown>)("a");
+    const was = slot.current;
+    slot.current = () => { throw new Error("looked up"); };
+    try {
+      expect(await guard({ ...permissionsOf(() => scope()) })).toBeUndefined();
+    } finally {
+      slot.current = was;
+    }
+    await expect((nobodysPermissions().can as Ask)("a")).rejects.toThrow('can("a") was asked of a context nobody answers for');
+    await expect((nobodysPermissions().denied as Ask)("a")).rejects.toThrow("nobody answers for");
+  });
+});
+
 const probe = `
 import { can, canEach, denied, requires, type PermissionAction } from "borgo-framework/permissions";
+import type { ActionContext, LoaderContext } from "borgo-framework";
+export const handed = async ({ can, canEach, denied }: LoaderContext, action: ActionContext) => {
+  const may: boolean = await can("tasks.list");
+  const all: [boolean[], Response | null] = [await canEach("tasks.delete", [7]), await action.denied("tasks.delete", 7)];
+  // @ts-expect-error no such action
+  await can("tasks.lst");
+  // @ts-expect-error which task?
+  await denied("tasks.delete");
+  return [may, all];
+};
 
 declare module "borgo-framework" {
   interface Permissions {
