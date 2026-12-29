@@ -687,6 +687,14 @@ func serveContext(ctx context.Context, onShutdown func()) error {
 	if v := os.Getenv("BORGO_EXPORT_I18N"); v != "" && strings.HasPrefix(srv.Addr, "127.0.0.1:") {
 		exportLanguageRules.Store(parseLanguageRules([]byte(v)))
 	}
+	// and the render service of that export, for the routes written in
+	// TypeScript that its loaders call
+	if v := os.Getenv("BORGO_EXPORT_RENDER"); v != "" && strings.HasPrefix(srv.Addr, "127.0.0.1:") && hasTypeScript() {
+		if err := exportTypeScript(v); err != nil {
+			return err
+		}
+		defer typeScript.Store(nil)
+	}
 	// bound here, not in ListenAndServe: a port in use is a refusal like the
 	// others, with the registry untouched and no banner printed
 	// https on this port, when the operator set the pair: not for the api of
