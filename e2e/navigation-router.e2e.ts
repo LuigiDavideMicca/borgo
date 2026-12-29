@@ -105,8 +105,12 @@ test("the first page by data of a tab is one that was come to before it was clic
   await page.waitForTimeout(250);
   await tab.goes("/two", "two");
   await tab.goes("/", "home");
+  // (and says which templates it has, which do not come again)
+  const again = page.waitForResponse(/two\?__borgo=nav/);
   await page.goBack();
   await tab.shows("two");
+  const answer = await again, header = JSON.parse((await answer.text()).split("\n")[0]!)[5];
+  expect([answer.request().headers()["x-borgo-tpl"]!.split(",").includes(header.tpl), header.t]).toEqual([true, undefined]);
   expect([await tab.same(), tab.documents(), tab.data()]).toEqual([true, [], ["/two", "/", "/two"]]);
 });
 
@@ -1118,16 +1122,18 @@ test("an answer older than a change does not take the change off the screen, and
   await tasks.toggle("one");
   await expect(page.locator("#stored")).toHaveText(ONE);
   expect([...new Set(await page.evaluate(() => (self as any).seen as string[]))]).toEqual(["one true"]);
-  // the page on screen has none of what changed, and the one on its way has
-  await tasks.empty();
-  await tab.goes("/untagged", "untagged");
+  // taken by the server, whose next word is that nothing changed: that is what is shown
+  await tasks.toggle("one", "lost");
+  await expect.poll(tasks.shown).toBe("one false,two false");
+  await expect.poll(tasks.shown).toBe("one true,two false");
+  // the page on screen has none of what changed, and the one on its way may have
   tab.asked = [];
-  await tasks.toggle("one", "slow");
+  await page.evaluate(() => void (document.body.dataset.how = "slowother"));
+  await page.locator("[data-plain]").click();
   await page.waitForTimeout(300);
-  await tab.click("/tasksslow");
-  await tab.shows("tasksslow");
-  await expect(page.locator("#stored")).toHaveText(ONE);
-  await expect.poll(() => tab.data()).toEqual(["/tasksslow", "/tasksslow"]);
+  await tab.click("/untaggedslow");
+  await tab.shows("untaggedslow");
+  await expect.poll(() => tab.data()).toEqual(["/untaggedslow", "/untaggedslow"]);
 });
 
 test("revalidate() of a page whose server is not there leaves it; navigate() goes by data", async ({ tab }) => {

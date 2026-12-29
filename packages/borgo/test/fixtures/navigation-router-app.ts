@@ -9,7 +9,7 @@ const loader = 'import type { LoaderContext } from "borgo-framework";\n';
 export const ROUTER_PATHS = [
   "/", "/two", "/two?q=1", "/two?q=2", "/plain", "/hyd", "/hyd2", "/late", "/broken", "/tall", "/tall#deep", "/tall#later", "/isle", "/entry", "/note.txt", "/sent", "/sent/hyd",
   "/cycle/a", "/cycle/hyd", "/out", "/csp", "/slow", "/slow2", "/slowhyd", "/x/any", "/x/server", "/who", "/en/hello", "/it/hello", "/en/ciao", "/it/ciao", "/throws", "/none/such", "/form",
-  "/in/a", "/in/b", "/in/hyd", "/in/list", "/in/list?keys=cxab", "/in/list?keys=ba", "/tasks", "/tasks2", "/untagged", "/tasksslow", "/vt/a", "/vt/b", "/vt/hyd", "/vt/off", "/seg/a", "/seg/b",
+  "/in/a", "/in/b", "/in/hyd", "/in/list", "/in/list?keys=cxab", "/in/list?keys=ba", "/tasks", "/tasks2", "/untagged", "/tasksslow", "/untaggedslow", "/vt/a", "/vt/b", "/vt/hyd", "/vt/off", "/seg/a", "/seg/b",
 ];
 
 export function navigationRouterFiles(): Record<string, string> {
@@ -129,7 +129,7 @@ func Tasks(w http.ResponseWriter, r *http.Request) {
 //borgo:route POST /api/tasks/{id}
 func Toggle(w http.ResponseWriter, r *http.Request) {
 	how := r.URL.Query().Get("how")
-	if how == "slow" {
+	if how == "slow" || how == "slowother" {
 		time.Sleep(500 * time.Millisecond)
 	}
 	time.Sleep(100 * time.Millisecond)
@@ -138,10 +138,11 @@ func Toggle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	tasks.Lock()
-	tasks.done[r.PathValue("id")] = !tasks.done[r.PathValue("id")]
+	// (taken, and without effect: the next reading says so)
+	tasks.done[r.PathValue("id")] = tasks.done[r.PathValue("id")] == (how == "lost")
 	tasks.Unlock()
 	tags := []string{"tasks"}
-	if how == "other" {
+	if how == "slowother" {
 		tags = []string{"else"}
 	}
 	if how != "untold" {
@@ -155,8 +156,10 @@ import { useMutation, useShown } from "borgo-framework/mutation";
 export function Tasks({ tasks }: { tasks: Record<string, boolean> }) {
   const shown = useShown(tasks);
   const toggle = useMutation("POST /api/tasks/{id}" as any, { on: shown as any, optimistic: (now: any, { params }: any) => ({ ...now, [params.id]: !now[params.id] }) } as any) as any;
+  // (one that shows no change of its own)
+  const plain = useMutation("POST /api/tasks/{id}" as any) as any;
   const run = (id: string) => void toggle.run({ params: { id }, query: { how: document.body.dataset.how ?? "" } });
-  return <div>{["one", "two"].map((id) => <button key={id} data-task={id} onClick={() => run(id)}>{id} {String(shown.value[id])}</button>)}<input data-note="" /><b data-mutation="">{toggle.pending ? "pending" : toggle.error ? "refused" : "still"}</b></div>;
+  return <div>{["one", "two"].map((id) => <button key={id} data-task={id} onClick={() => run(id)}>{id} {String(shown.value[id])}</button>)}<button data-plain="" onClick={() => void plain.run({ params: { id: "two" }, query: { how: document.body.dataset.how ?? "" } })}>plain</button><input data-note="" /><b data-mutation="">{toggle.pending ? "pending" : toggle.error ? "refused" : "still"}</b></div>;
 }
 `,
     "pages/tasks.tsx": tasks("tasks"),
@@ -173,6 +176,7 @@ export function Tasks({ tasks }: { tasks: Record<string, boolean> }) {
     "pages/vt/off.tsx": page("vt-off", "", "export const viewTransition = false;\n") + data,
     "pages/tasks2.tsx": tasks("tasks2"),
     "pages/untagged.tsx": tasks("untagged").replace('export const tags = ["tasks"];', ""),
+    "pages/untaggedslow.tsx": after + tasks("untaggedslow").replace('export const tags = ["tasks"];', "").replace("=> {", "=> {\n  await after(400);"),
     "pages/tasksslow.tsx": after + tasks("tasksslow").replace("=> {", "=> {\n  await after(400);"),
     "pages/in/_layout.tsx": 'import { As, Side } from "../../components/Side";\nexport default function Layout({ children }: any) {\n  return <section id="in"><Side /><input id="find" /><div id="box" style={{ height: 40, overflow: "auto" }}><div style={{ height: 400 }}>tall</div></div><As user="ada" /><As user="bob" /><As user="" />{children}</section>;\n}\n',
     "pages/in/a.tsx": live.replace("../", "../../") + page("in-a", '<Counter name="in-a" />') + data,
