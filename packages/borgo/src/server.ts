@@ -1692,6 +1692,8 @@ export async function serve({
         return Response.json({
           boot: bootStamp,
           ...(bridge ? { bridge } : {}),
+          // components are kept: the front numbers its purges (purgelog.go)
+          ...(keeping ? { keep: true } : {}),
           routes: policyTable,
           redirects: redirects ?? [],
           ...(languageRules ? { i18n: languageRules } : {}),

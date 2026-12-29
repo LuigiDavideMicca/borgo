@@ -9,6 +9,7 @@ import { LANGUAGE_HEADER } from "./i18n";
 import { pageLanguage, pagePayload, serverTranslator, type I18nRuntime } from "./i18n-server";
 import type { Kept, KeepSlot } from "./keep";
 import { decodeProps, encodeProps, keepKey, KeepRefusal } from "./keep-key";
+import { FILL_HEADER, READ_HEADER } from "./route-serve";
 import { fillHere, ignoreStore, inFill, storeOf, type Watching } from "./keep-watch";
 import { createTranslator } from "./messages";
 import { OnlyIfDrawn } from "./only-if-drawn";
@@ -20,9 +21,6 @@ import { SITE_HEADER, type Site } from "./sites";
 import { TENANT_HEADER, tenantName } from "./tenants-server";
 import { countryFrom, localsFrom, onceFor, pageAddress, requestApiClient, sessionFrom, SESSION_HEADER, LOCALS_HEADER, SHARED_RENDER_HEADER } from "./util";
 
-/** What a fill declares, on its calls to the api: Go says what was read besides (keepmark.go). */
-export const FILL_HEADER = "X-Borgo-Fill";
-export const READ_HEADER = "X-Borgo-Read";
 /** On a shared render: a component of it was not kept, so the page is not either. */
 export const UNKEPT_HEADER = "X-Borgo-Unkept";
 // a component that was refused is not drawn twice for each of its visitors
@@ -218,25 +216,30 @@ export function keepServer(slot: KeepSlot, wiring: KeepWiring): KeepServer {
       if (headers.has("authorization") || (cookie !== null && !theirs)) {
         throw this.refuse("credentials", `called ${url.pathname} of this app with a Cookie or an Authorization header written by hand`, "call it with the api it is given");
       }
-      return (res) => this.judge(res, `${init?.method ?? "GET"} ${url.pathname}`);
+      return (res) => this.judge(res, `${init?.method ?? "GET"} ${url.pathname}`, url.origin === new URL(wiring.api).origin);
     }
 
     // What an answer of the app's own api says of itself: Go marks what its
     // handler read, and an answer that is one visitor's says so
-    judge(res: Response, call: string): void {
+    judge(res: Response, call: string, watched: boolean): void {
       const visitor = this.kept.per.has("visitor");
       const through = (what: string) => `${what} through ${call}`;
       if (res.headers.has("set-cookie")) throw this.refuse("set-cookie", `was answered with a cookie by ${call}, and a copy would lose it`, "call that route from the loader or the guard");
-      const read = (res.headers.get(READ_HEADER) ?? "").split(",").map((one) => one.trim()).filter(Boolean);
-      for (const one of read) {
-        if (one === "session" && !visitor) throw this.undeclared(through("the session"), "visitor");
-        if (one === "language" && !this.kept.per.has("language") && languages) throw this.undeclared(through("the language"), "language");
-        if (one === "country" || one === "address") throw this.refuse(one, `read the visitor's ${one} ${through("").trim()}`, "pass it as a prop, from the loader");
-        if (one.startsWith("permission:")) {
+      // (an answer of the public port is a stranger's: nobody is said in it, and nothing marks it)
+      for (const one of res.headers.get(READ_HEADER)?.split(",") ?? (watched ? ["?"] : [])) {
+        if (one === "session") {
+          if (!visitor) throw this.undeclared(through("the session"), "visitor");
+        } else if (one === "language") {
+          if (!this.kept.per.has("language") && languages) throw this.undeclared(through("the language"), "language");
+        } else if (one === "country" || one === "address") {
+          throw this.refuse(one, `read the visitor's ${one} ${through("").trim()}`, "pass it as a prop, from the loader");
+        } else if (one.startsWith("permission:")) {
           const asked = question(...(JSON.parse(decodeURIComponent(one.slice("permission:".length))) as [string, string]));
           if (!visitor || !this.answers?.said.has(asked)) {
             throw this.refuse("permission", `asked the permission ${asked} ${through("").trim()}, and does not declare it`, `per: ["visitor"] and can: [${asked}]`);
           }
+        } else if (one !== "-") {
+          throw this.refuse("unwatched", `was answered by ${call}, and nobody can say what that read`, "answer it with less than 8 MiB, from this app's api and of the same version of borgo");
         }
       }
       if (visitor) return;
@@ -280,7 +283,7 @@ export function keepServer(slot: KeepSlot, wiring: KeepWiring): KeepServer {
       const spoken = req.headers.get(LANGUAGE_HEADER);
       if (kept.per.has("language") && spoken) headers[LANGUAGE_HEADER] = spoken;
       const given: Record<string, unknown> = {
-        api: requestApiClient(wiring.api, headers, visitor ? req.headers.get("cookie") : null, undefined, wiring.retries, (method, res) => this.judge(res, `${method} ${new URL(res.url || wiring.api).pathname}`)),
+        api: requestApiClient(wiring.api, headers, visitor ? req.headers.get("cookie") : null, undefined, wiring.retries, (method, res) => this.judge(res, `${method} ${new URL(res.url || wiring.api).pathname}`, true)),
         once: onceFor(),
         ...placeFact(facts.site),
       };
@@ -504,6 +507,8 @@ export function keepServer(slot: KeepSlot, wiring: KeepWiring): KeepServer {
       }
       const at = storeOf(asking);
       if (!at) throw new Error(`${where(kept)} is drawn outside a request [BORGO_E4211]`);
+      // borgo export: its api is no front's, and says nothing of what it read
+      if (!render) return notKept(kept, given, at, null);
       const around = engineNow()?.around() ?? null;
       // react-dom draws this page: the renderer is loading, off, or handed it back
       if (!around && !dev) return notKept(kept, given, at, null);

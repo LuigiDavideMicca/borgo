@@ -11,7 +11,7 @@ const CLI = join(repo, "packages/borgo/src/cli.ts");
 const able = existsSync(join(repo, "examples/tasks/node_modules/react"));
 setDefaultTimeout(60_000);
 
-const page = (body: string, more = "") => `import { Tasks, Mine, Reader } from "../lib/kept";\nexport const hydrate = false;\n${more}\nexport default () => <main>${body}</main>;\n`;
+const page = (body: string, more = "") => `import { Tasks, Mine, Reader, AsksGo, AsksTs, ListTs } from "../lib/kept";\nexport const hydrate = false;\n${more}\nexport default () => <main>${body}</main>;\n`;
 const APP: Record<string, string> = {
   "package.json": `{"name":"keep-live","private":true,"type":"module"}`,
   "index.html": `<!DOCTYPE html><html lang="en"><head><title>live</title></head><body><div id="root"><!--app--></div><!--props--><script type="module" src="/assets/client.js"></script></body></html>`,
@@ -58,7 +58,15 @@ func purge(w http.ResponseWriter, r *http.Request) {
 	borgo.JSON(w, http.StatusOK, true)
 }
 `,
+  "api/who.ts": `import { route } from "borgo-framework/server";
+export const who = route("GET /api/ts/who", { handler: ({ session }) => (session as { name?: string } | null)?.name ?? "nobody" });
+export const list = route("GET /api/ts/list", { handler: () => "a list" });
+`,
   "lib/kept.tsx": `import { keep } from "borgo-framework/keep";
+// what a handler reads is said by go, of its own and of TypeScript's
+export const AsksGo = keep("asks-go", { revalidate: 3600 }, async (_: object, { api }) => <p>go {await api("GET /api/me")}.</p>);
+export const AsksTs = keep("asks-ts", { revalidate: 3600 }, async (_: object, { api }) => <p>ts {await api("GET /api/ts/who")}.</p>);
+export const ListTs = keep("list-ts", { revalidate: 3600 }, async (_: object, { api }) => <p>ts {await api("GET /api/ts/list")}.</p>);
 export const Tasks = keep("tasks", { revalidate: 3600, tags: ({ list }: { list: string }) => ["tasks", "list:" + list] }, async ({ list }: { list: string }, { api }) => (
   <p>{list} {await api("GET /api/tasks/{list}", { params: { list } })}.</p>
 ));
@@ -69,6 +77,7 @@ export const Reader = keep("reader", { revalidate: 3600 }, (_: object, ctx) => <
 `,
   "pages/index.tsx": page(`<Tasks list="a" /><Tasks list="b" /><Mine />`),
   "pages/reader.tsx": page(`<Reader />`),
+  "pages/asks.tsx": page(`<AsksGo /><AsksTs /><ListTs />`),
   "pages/shared.tsx": page(`<Tasks list="a" />`, `export const revalidate = "manual";`),
   "pages/shared-mine.tsx": page(`<Mine />`, `export const revalidate = "manual";`),
 };
@@ -154,8 +163,13 @@ describe.skipIf(!able)("kept components, served", () => {
         const { status, main } = await app.get("/", cookie);
         expect([status, main]).toEqual([200, expect.stringMatching(new RegExp(`^<main><p>a \\d+\\.</p><p>b \\d+\\.</p><p>mine ${name} ${name === "nobody" ? "" : name} \\d+\\.</p></main>$`))]);
         expect((await app.get("/reader", cookie)).main).toBe(`<main><p>reader ${name}.</p></main>`);
+        const { main: asks, headers } = await app.get("/asks", cookie);
+        expect(asks).toBe(`<main><p>go ${name === "nobody" ? "" : name}.</p><p>ts ${name}.</p><p>ts a list.</p></main>`);
+        for (const ours of ["X-Borgo-Read", "X-Borgo-Purged", "X-Borgo-Unkept"]) expect(headers.has(ours)).toBe(false);
       }
-      expect(app.said.split("BORGO_E4210")).toHaveLength(2);
+      expect(app.said.split("BORGO_E4210")).toHaveLength(4);
+      expect(app.said).toContain("<asks-go> (lib/kept.tsx): read the session through GET /api/me, and does not declare it");
+      expect(app.said).toContain("<asks-ts> (lib/kept.tsx): read the session through GET /api/ts/who, and does not declare it");
       expect(app.said).toContain("<reader> (lib/kept.tsx): read the session, and does not declare it");
     } finally {
       await app.stop();

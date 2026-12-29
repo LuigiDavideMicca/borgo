@@ -1624,6 +1624,13 @@ func internalHandler(key string, app *appMiddleware, api http.Handler, pokes htt
 	// the parent of each call: a span of its own, and the call's time counted
 	// toward the render's Server-Timing
 	identified := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == purgedPath {
+			servePurged(w, r)
+			return
+		}
+		if purges.on.Load() {
+			w = &purgeStating{ResponseWriter: w}
+		}
 		started := time.Now()
 		// believed whatever address the request carries: requireInternalKey
 		// has put the visitor's in RemoteAddr by now, and the id and the
@@ -1634,7 +1641,7 @@ func internalHandler(key string, app *appMiddleware, api http.Handler, pokes htt
 		sw := &statusWriter{ResponseWriter: w}
 		if _, asked, ok := statedTenant(sw, r); ok {
 			r = asked
-			inner.ServeHTTP(sw, r)
+			watchFill(sw, r, inner)
 		}
 		took := time.Since(started)
 		countRenderCall(r, took)

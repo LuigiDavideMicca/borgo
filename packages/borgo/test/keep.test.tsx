@@ -40,6 +40,7 @@ const api = Bun.serve({
       "/api/tasks": () => Response.json(["wash", "iron"]),
       "/api/me": () => Response.json({ name: who }, { headers: { "X-Borgo-Read": "session" } }),
       "/api/unmarked": () => Response.json({ name: who }),
+      "/api/another-mark": () => Response.json({ name: who }, { headers: { "X-Borgo-Read": "-,shoe-size" } }),
       "/api/slow-me": async () => (await Bun.sleep(30), Response.json({ name: who }, { headers: { "X-Borgo-Read": "session" } })),
       "/api/cookie": () => Response.json(1, { headers: { "Set-Cookie": "a=1" } }),
       "/api/private": () => Response.json(1, { headers: { "X-Borgo-Private": "1" } }),
@@ -51,7 +52,10 @@ const api = Bun.serve({
       "/api/may": () => Response.json(true, { headers: { "X-Borgo-Private": "1", "X-Borgo-Read": `session,permission:${encodeURIComponent('["tasks.delete","7"]')}` } }),
       "/api/fails": () => Response.json({ error: "no" }, { status: 500 }),
     };
-    return answers[pathname]?.() ?? new Response("none", { status: 404 });
+    const res = (await answers[pathname]?.()) ?? new Response("none", { status: 404 });
+    // as keepmark.go marks the answer of every call of a fill
+    if (pathname !== "/api/unmarked" && req.headers.has("X-Borgo-Fill") && !res.headers.has("X-Borgo-Read")) res.headers.set("X-Borgo-Read", "-");
+    return res;
   },
 });
 const base = `http://127.0.0.1:${api.port}`;
@@ -90,6 +94,8 @@ const READS: Record<string, { read: (ctx: Ctx) => unknown; says: string }> = {
   "api-vary": { read: ({ api }) => api("GET /api/vary"), says: "one visitor's" },
   "api-country": { read: ({ api }) => api("GET /api/country"), says: "the visitor's country" },
   "api-address": { read: ({ api }) => api("GET /api/address"), says: "the visitor's address" },
+  "api-unwatched": { read: ({ api }) => api("GET /api/unmarked"), says: "nobody can say what that read" },
+  "api-another-mark": { read: ({ api }) => api("GET /api/another-mark"), says: "nobody can say what that read" },
   "api-permission": { read: ({ api }) => api("GET /api/may"), says: "session" },
   "fetch-cookie": { read: async () => (await fetch(`${base}/api/unmarked`, { headers: { Cookie: "user=ada" } })).text(), says: "written by hand" },
   "fetch-authorization": { read: async () => (await fetch(new Request(`${base}/api/unmarked`, { headers: { Authorization: "Bearer ada" } }))).text(), says: "written by hand" },
@@ -546,6 +552,12 @@ describe("what a browser is sent", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+});
+
+test("borgo export draws it in its place, without a word", async () => {
+  expect(await visit(<Tasks head="x" />, { wiring: { render: false } })).toContain("wash");
+  expect(calls.map((one) => one.fill)).toEqual([null]);
+  expect(lines).toEqual([]);
 });
 
 test("an app that imports none of it loads none of it", () => {

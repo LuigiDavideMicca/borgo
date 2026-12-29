@@ -598,6 +598,9 @@ func unstorable(status int, h http.Header, html string) string {
 	if errored := h.Get(renderErroredHeader); errored != "" {
 		return "the render errored (" + errored + ") and completed as its fallback"
 	}
+	if why := h.Get(unkeptHeader); why != "" {
+		return "a component in it was not kept (" + logText(why, 300) + ")"
+	}
 	if h.Get(privateRenderHeader) != "" {
 		return "the page asked for a permission, and the answer is its visitor's alone"
 	}
@@ -1816,7 +1819,12 @@ func (i *isr) regenerate(key string, r *http.Request, policy *isrPolicy, backgro
 			if meta.doomed {
 				return
 			}
-			i.refused[key] = isrRefusal{at: i.now(), tags: policy.tags}
+			refusal := isrRefusal{at: i.now(), tags: policy.tags}
+			if header.Get(unkeptHeader) != "" {
+				// it may be of one moment, and "manual" would hold it for good
+				refusal.cool = renderFailureCool
+			}
+			i.refused[key] = refusal
 			i.trimRefused()
 			i.cache.remove(key, true)
 			return
