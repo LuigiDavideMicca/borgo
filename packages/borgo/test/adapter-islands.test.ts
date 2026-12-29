@@ -310,6 +310,32 @@ test("the adapter of docs/adapter-islands.md, as it is written there", async () 
   expect(index.islands.Clock!.js[0]).toMatch(/^Clock-/);
 });
 
+test("tsc holds <Island> to the props of the component it names, and leaves React's as they were", async () => {
+  const dir = app({
+    "islands/S.svelte": `<script lang="ts">\n  let { text, n = 0 }: { text: string; n?: number } = $props();\n</script>\n<p>{text}{n}</p>`,
+    "islands/V.vue": '<script setup lang="ts">\ndefineProps<{ text: string }>();\n</script>\n<template><p>{{ text }}</p></template>',
+    "islands/D.solid.tsx": "/** @jsxImportSource solid-js */\nexport default (props: { text: string }) => <p>{props.text}</p>;",
+    "islands/R.tsx": "export default () => null;",
+    "pages/index.tsx": "export default () => null;",
+    "client.config.ts": 'import { defineClient } from "borgo-framework";\nimport { solid } from "borgo-framework/adapters/solid";\nimport { svelte } from "borgo-framework/adapters/svelte";\nimport { vue } from "borgo-framework/adapters/vue";\nexport const client = defineClient({ adapters: [svelte(), vue(), solid()] });\n',
+    "tsconfig.json": JSON.stringify({ compilerOptions: { strict: true, noEmit: true, jsx: "react-jsx", target: "esnext", lib: ["esnext", "dom", "dom.iterable"], module: "esnext", moduleResolution: "bundler", allowImportingTsExtensions: true, skipLibCheck: true }, files: [".borgo/page-routes.d.ts", "probe.tsx"] }),
+    "probe.tsx": [
+      'import { Island } from "borgo-framework";',
+      'const name: string = "x";',
+      'export const fine = [<Island name="S" props={{ text: "a", n: 1 }} client="idle" />, <Island name="V" props={{ text: "a" }} client="only" />, <Island name="D" props={{ text: "a" }} />, <Island name="R" props={{ any: 1 }} />, <Island name={name} />];',
+      'export const a = <Island name="S" props={{ text: 1 }} />;',
+      'export const b = <Island name="V" />;',
+      'export const c = <Island name="D" props={{ txt: "a" }} />;',
+      'export const d = <Island name="R" client="idle" />;',
+    ].join("\n"),
+  });
+  await within(dir, () => generateManifest(false));
+  const run = Bun.spawnSync([process.execPath, join(repo, "node_modules/typescript/bin/tsc"), "-p", dir], { cwd: dir, stdout: "pipe", stderr: "pipe", windowsHide: true });
+  const said = run.stdout.toString() + run.stderr.toString();
+  expect([...said.matchAll(/probe\.tsx\((\d+),/g)].map((m) => Number(m[1])), said).toEqual([4, 5, 6, 7]);
+  expect(said.split("\n").filter((line) => /error TS/.test(line)), said).toHaveLength(4);
+}, 60_000);
+
 describe("a build that is refused", () => {
   const refusal = async (files: Record<string, string>) => {
     const dir = app(files);

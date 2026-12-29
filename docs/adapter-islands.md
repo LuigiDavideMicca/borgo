@@ -66,7 +66,7 @@ export default function Poll({ title }: { title: string }) {
 
 It works where a React island does: on a page that hydrates and on one that does not, in a layout, in a part that streams in later, inside a React island, among the server children of a [client component](client-navigation.md#use-client-in-a-server-page). A [kept component](client-navigation.md#server-pages-borgo_engine2) that draws one is not kept, as with any `<Island>`.
 
-**Props are typed** by the component: `$props()` with a type in Svelte, `defineProps<...>()` in Vue, the parameter of the function in Solid. The build writes them to `.borgo/`, through the `.borgo/page-routes.d.ts` your `tsconfig.json` already names. A component that says no type takes any props. In a Solid file, `/** @jsxImportSource solid-js */` at the top tells the editor and `tsc` whose JSX it is.
+**Props are typed** by the component: `$props()` with a type in Svelte, `defineProps<...>()` in Vue, the parameter of the function in Solid. The build writes them to `.borgo/`, through the `.borgo/page-routes.d.ts` your `tsconfig.json` already names. A component that says no type takes any props. In a Solid file, `/** @jsxImportSource solid-js */` at the top tells the editor and `tsc` whose JSX it is, and a `.css` it imports needs the `declare module "*.css"` any TypeScript project has.
 
 **Props are data.** They are written into the document and read back by the browser: strings, finite numbers, booleans, `null`, lists and plain objects. A function, a `Date`, a `Map`, a React element or `NaN` is refused where it is drawn, by name ([BORGO_E4161](errors.md#borgo_e4161)). An `undefined` field is left out. Whoever opens the page can read them, as they can any island's.
 
@@ -146,4 +146,4 @@ The shape may still change in a minor ([what is stable](api-stability.md#what-th
 
 ## What it costs
 
-An app without `adapters` is built and served as before, byte for byte. With them, a page that draws none is unchanged too. A page that draws one downloads a loader of 2 kB, the framework's runtime and the component; on a `hydrate = false` page without a React island, no React. [Figures](performance.md#islands-of-another-framework).
+An app without `adapters` is built and served as before: the same code, of the same size. With them, a page that draws none is unchanged too. A page that draws one downloads a loader of 2 kB, the framework's runtime and the component; on a `hydrate = false` page without a React island, no React. [Figures](performance.md#islands-of-another-framework).

@@ -65,7 +65,7 @@ type IslandAdapter = {
 
 ## Cost
 
-An app with no adapter: its bundles are byte for byte what they were, the boot looks for one file, a render does nothing more. Measured figures are in [performance](../performance.md#islands-of-another-framework).
+An app with no adapter: its bundles hold the code they held and weigh the same to the byte (the minifier gives some names in another order, since it counts the letters of borgo's source, types included), the boot looks for one file, a render does nothing more. Measured figures are in [performance](../performance.md#islands-of-another-framework).
 
 ## What is tested
 
