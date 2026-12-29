@@ -2,6 +2,8 @@
 
 Status: **built**, for 2.0, option A for both halves, with the departures below (`internal/check`, `validate_tags.go`, `cmd/borgogen/rules.go`, `packages/borgo/src/rules.ts` and `rules-table.ts` for the rules; `bridge.go` and `packages/borgo/src/bridge.ts` for the boundary; documented in the typed bridge, [the rules](../typed-bridge.md#rules-written-once-check-tags) and [the two builds](../typed-bridge.md#two-builds-that-meet)). The rest of this page is the proposal as it was written on 25 December 2026; the lines it quotes are 1.7's.
 
+The two halves are held together by `testdata/check-vectors.json`, which both read, and by `packages/borgo/test/check-fuzz.test.ts`, which makes forms and bodies up and compares the verdicts: three seconds in every run, ten minutes in the weekly one.
+
 What was built otherwise, and why:
 
 - **No `borgo bridge diff`.** `borgo openapi diff` came into the tree in between, with the rules this note asks for and bounds against a hostile document. `borgo openapi` now writes the tags in JSON Schema's words, and a tightened one is a break there. `--against <ref>` could not have worked: `.borgo/api-routes.json` is not in git.

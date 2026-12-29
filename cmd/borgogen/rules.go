@@ -316,15 +316,13 @@ type bridgeText struct {
 }
 
 var (
-	defName  = regexp.MustCompile(`(?m)^export (?:interface|type) ([\p{L}_$][\p{L}\p{Nd}_$]*)(?: = | )`)
-	tsWord   = regexp.MustCompile(`"(?:[^"\\]|\\.)*"|[\p{L}_$][\p{L}\p{Nd}_$]*(?:\??:)?`)
-	tsRemark = regexp.MustCompile(`(?m)^\s*//.*\n`)
+	defName = regexp.MustCompile(`(?m)^export (?:interface|type) ([\p{L}_$][\p{L}\p{Nd}_$]*)(?: = | )`)
+	tsWord  = regexp.MustCompile(`"(?:[^"\\]|\\.)*"|[\p{L}_$][\p{L}\p{Nd}_$]*(?:\??:)?`)
 )
 
 func newBridgeText(defs []string) *bridgeText {
 	b := &bridgeText{defs: map[string]string{}, seen: map[string]int{}}
 	for _, def := range defs {
-		def = tsRemark.ReplaceAllString(def, "")
 		at := defName.FindStringSubmatchIndex(def)
 		if at == nil {
 			continue
