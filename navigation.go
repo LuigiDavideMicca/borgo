@@ -54,26 +54,17 @@ func parseNavigation(raw []byte) bool {
 }
 
 // queryName is the first value of a name in a query as the render service
-// reads it (URLSearchParams): names and values decoded, a pair that does not
-// decode taken as written, and ";" no separator, which net/url drops the pair for.
+// comes to read it. The proxy sends a query on without the pairs that net/url
+// cannot read - a ";" in one, a "%" that begins no escape, more of them than it
+// takes - so this reads it with net/url as well, and not in a way of its own:
+// one that saw a name the other did not would have the answer of one kind kept
+// or refused as the other
 func queryName(raw, name string) string {
-	if raw == "" || (!strings.Contains(raw, "__borgo") && !strings.Contains(raw, "%")) {
+	if !strings.Contains(raw, "__borgo") && !strings.Contains(raw, "%") {
 		return ""
 	}
-	for _, pair := range strings.Split(raw, "&") {
-		key, value, _ := strings.Cut(pair, "=")
-		if decoded, err := url.QueryUnescape(key); err == nil {
-			key = decoded
-		}
-		if key != name {
-			continue
-		}
-		if decoded, err := url.QueryUnescape(value); err == nil {
-			value = decoded
-		}
-		return value
-	}
-	return ""
+	query, _ := url.ParseQuery(raw)
+	return query.Get(name)
 }
 
 type navigationAskedKey struct{}

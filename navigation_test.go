@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
 	"net/url"
 	"os"
 	"regexp"
@@ -662,14 +663,51 @@ func TestWithoutNavigationTheNameMeansNothing(t *testing.T) {
 	kindsLogged(t, front, []kindCase{{"GET", navTarget("/plain"), nil, kindDocument}})
 }
 
+type roundTrip func(*http.Request) (*http.Response, error)
+
+func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
 func TestQueryNameReadsAsTheRenderServiceDoes(t *testing.T) {
-	for raw, want := range map[string]string{
-		"": "", "__borgo=nav": "nav", "a=1&__borgo=nav": "nav", "%5F%5Fborgo=n%61v": "nav", "__borgo=x&__borgo=nav": "x", "__borgo": "", "__borgo&__borgo=nav": "",
-		"__borgo=nav;a=1": "nav;a=1", "a=1;__borgo=nav": "", "__borgo=nav%": "nav%", "__borgo=n+v": "n v", "x__borgo=nav": "", "__borgo=NAV": "NAV",
-	} {
-		if got := queryName(raw, "__borgo"); got != want {
-			t.Errorf("%q: %q, want %q", raw, got, want)
+	raw, err := os.ReadFile("packages/borgo/test/fixtures/navigation-query.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var file struct{ Cases [][3]*string }
+	if err := json.Unmarshal(raw, &file); err != nil || len(file.Cases) < 30 {
+		t.Fatalf("%d cases, %v", len(file.Cases), err)
+	}
+	// what the render service is sent, by the proxy the front has
+	var got string
+	proxy := &httputil.ReverseProxy{
+		Rewrite: func(*httputil.ProxyRequest) {},
+		Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
+			got = r.URL.RawQuery
+			return &http.Response{StatusCode: 200, Header: http.Header{}, Body: http.NoBody, Request: r}, nil
+		}),
+	}
+	send := func(query string) string {
+		r := httptest.NewRequest("GET", "http://render/", nil)
+		r.URL.RawQuery = query
+		proxy.ServeHTTP(httptest.NewRecorder(), r)
+		return got
+	}
+	for _, c := range file.Cases {
+		query, sent, want := *c[0], *c[0], *c[2]
+		if c[1] != nil {
+			sent = *c[1]
 		}
+		if got := send(query); got != sent {
+			t.Errorf("%q is sent as %q, want %q", query, got, sent)
+		}
+		if got := queryName(query, "__borgo"); got != want {
+			t.Errorf("%q: %q, want %q", query, got, want)
+		}
+	}
+	// more pairs than are read at all: none is
+	many := "__borgo=nav" + strings.Repeat("&a", 20_000)
+	first, _ := url.ParseQuery(send(many))
+	if got := queryName(many, "__borgo"); got != first.Get("__borgo") {
+		t.Errorf("of too many pairs %q, and %q is sent", got, first.Get("__borgo"))
 	}
 }
 
