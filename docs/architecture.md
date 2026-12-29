@@ -85,12 +85,13 @@ The order is what keeps the promise that a failed reload changes nothing:
 1. `borgo start` checks the disk: no build is running, the build is whole, the [bridge](typed-bridge.md) and the Go binary are the ones it runs (`reload.ts`).
 2. It starts the new render processes on free loopback ports, with a new boot stamp. Each loads every page before it says it is ready, and says which build it loaded.
 3. It checks the disk again, since a build may have run meanwhile, and gives the front the addresses, on the internal listener and behind the boot key.
-4. The front takes loopback addresses alone, 64 at most, and asks each for a proof: an HMAC of a random word, the boot stamp and the key. The key itself is sent only to a process that has answered right. Then it reads the new table and the new files.
-5. The pointer moves, under the lock by which purges reach the page cache: a purge meets the old copies or the new ones. The old cache can write no file from here on, not even for a render that was on its way, and its files are removed.
+4. The front takes loopback addresses alone, 64 at most, and asks each for a proof: an HMAC, under the key, of a random word, the boot stamp and the port the process listens on. The key itself is sent only to a process that has answered right. Then it reads the new table and the new files.
+5. It looks once more for a build that is running, and whether `borgo start` still waits. The front gives itself 60 seconds for all of this and `borgo start` waits 120 for the answer. If none comes, `borgo start` takes the order back, and the front says whether it had moved: only then are the new processes ended, or kept. One lock covers the taking back and the move, so it is always one or the other.
+6. The pointer moves, under the lock by which purges reach the page cache: a purge meets the old copies or the new ones. The old cache can write no file from here on, not even for a render that was on its way, and its files are removed.
 
-The old build then drains. The front counts the requests inside each build, and the renders its page cache asked for. A call under `/api/` and the `/ws` socket are not counted, because they need no render process and may last for days; a call to a [route in TypeScript](typed-bridge.md#routes-in-typescript) is, for as long as it runs. A loader of an old page that calls the api says its boot stamp, and the api reads that request's site and language by the old build's tables. At zero the old processes are ended.
+The old build then drains. The front counts the requests inside each build, and the renders its page cache asked for. A call under `/api/` and the `/ws` socket are not counted, because they need no render process and may last for days; a call to a [route in TypeScript](typed-bridge.md#routes-in-typescript) is, for as long as it runs. A loader of an old page that calls the api says its boot stamp, and the api reads that request's site and language by the old build's tables. At zero the old processes are ended. When the server is stopped before that, they stay until the front has finished, and end with `borgo start`.
 
-The files of the browser need the same care for longer, since a tab may be open for hours. The build's record names the files of the generations before it (`kept`), and `.borgo/served.json` which builds a server has served. A build keeps the files of the last two that were served, and removes only names it finds in its own record.
+The files of the browser need the same care for longer, since a tab may be open for hours. The build's record names the files of the generations before it (`kept`), and `.borgo/served.json` which builds a server has served. A build keeps the files of the last two that were served, and removes only names it finds in its own record. No `served.json` means that nobody has served here; one that cannot be read or believed keeps every build on record. While `borgo build` works it has a mark of its own in `.borgo/build-running/`, which it alone removes. The mark of a build that was killed stays until a build that began after it comes to its end.
 
 What was refused and why, and what a reload leaves out, is in [deploy](deploy.md#a-new-build-without-a-restart).
 
@@ -234,6 +235,9 @@ Since 2.0 the request may say which page the browser is leaving, in `__borgo_fro
     islands-client.tsx        the smaller entry for zero-js pages that use islands
     build-mode                "dev", "production" or "export" - which build wrote public/assets
     build-incomplete          present while a build runs, and after one that died partway
+    build-running/            a mark for each borgo build at work, until its Go binary is in place
+    served.json               written by borgo start: the build it serves and the one before
+    control/                  the socket of borgo reload, while borgo start runs
     cache/images/             the sizes of each image of images/, reused while its bytes and settings are unchanged
   api/
     borgo.gen.go              init() { borgo.Handle(...) } for every //borgo:route (borgogen)

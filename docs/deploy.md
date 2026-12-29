@@ -1120,7 +1120,11 @@ What happens, in order. The running `borgo start` checks the build on disk. It s
 
 **What a visitor sees.** Nothing. A page on its way arrives whole. An event stream, a websocket and a long call to `/api` are the front's and stay open. A tab that was open keeps working: the files of its build stay on disk, code it loads later included, and its next navigation loads the page whole, from the new build. The files go one generation later: after the next reload, the next build removes them. A build made while no server ever ran here keeps nothing, as before.
 
+Which builds were served is in `.borgo/served.json`, written by the server and readable by every user, so the build may be another user's. When a build finds that file and cannot read it, or finds something else in it, it keeps every build on record and prints a line that says so. The other way round it cannot help you: a server that may not write in `.borgo` leaves no record, or an old one, and the next build may remove the files it is serving. Such a server says so in its log at startup, and has no socket for `borgo reload` either. Give its user the right to write in `.borgo`, or replace the whole folder and restart.
+
 **What it costs.** Until the old build's last answer, memory holds the render processes of both. The page cache starts empty, as after a restart: the copies of the old build are not served by the new one, so the first request for each cached page renders it. The [design note](design/reload-without-restart.md#what-it-takes) has the measurements. An app that never reloads pays some tens of nanoseconds a request.
+
+A visitor who reads a page very slowly holds the old build, and its memory, until the page is over or the next reload. That reload then waits its full time for them, as said below.
 
 #### What a reload does not do
 
@@ -1130,9 +1134,9 @@ What happens, in order. The running `borgo start` checks the build on disk. It s
 - **It does not reach the first process.** A fresh `borgo start` renders pages itself. After the first reload it only supervises, but what a page's module started there with no end, such as a `setInterval`, goes on until the restart. Work like that belongs in [a cron](cron.md) or in Go.
 - **Files with a fixed name are read as they are.** `public/robots.txt`, a picture in `public/`, the service worker: they are one file for both builds, and the new one is served from the build on, as it always was. The same holds for a file a loader reads from the disk itself.
 - **It does not work with the halves apart.** With [two containers](#two-containers-the-split), or with `BORGO_LINK_DIR` set at all, there is one socket for one render service, and neither half can start processes for the other. `borgo reload` says so and exits `1`. Replace the render container instead: the front finds the new one on the same socket, and answers `503` for pages in between. In Docker, with one container, the image is the build: replace the container.
-- **It reaches one server.** With [several instances](more-than-one-instance.md), each is reloaded by its own command.
+- **It reaches one server.** With [several instances](more-than-one-instance.md), each needs a folder of its own, and is reloaded by the command run in that folder. Of two servers on one folder, the one that was there first answers. The second says so in its log, asks again every few seconds, 15 at most, and answers from when the first has ended. Two containers with one folder on a shared volume are not supported: where a socket cannot be reached from the other container, the second takes the first one's for a dead one and replaces it.
 
-If the build before is still finishing an answer when the next reload comes, that reload waits for it, up to `BORGO_SHUTDOWN_TIMEOUT` (a minute when it is `0`), and then cuts what is left. There are never more than two builds in memory.
+If the build before is still finishing an answer when the next reload comes, that reload waits for it, up to `BORGO_SHUTDOWN_TIMEOUT` (a minute when it is `0`), and then cuts what is left. There are never more than two builds in memory. A stop during that time changes nothing for those answers: they have until `BORGO_SHUTDOWN_TIMEOUT`, like all the others.
 
 #### Who may reload
 
@@ -1190,6 +1194,8 @@ until curl -fs -o /dev/null http://localhost:3001/readyz; do sleep 0.5; done
 systemctl reload caddy
 kill -TERM "$OLD_PID"
 ```
+
+Until the old instance has ended, `borgo reload` in this folder goes to the old one. The new one takes over within 15 seconds after that, and writes a line in its log when it has: wait for that line before the next `borgo reload`.
 
 `/readyz` and not `/healthz`: the second answers 200 even while the render service is down, reporting `"status":"degraded"` in a body `curl -f` does not read. See [readiness](#readiness-readyz). With `BORGO_SHUTDOWN_DELAY` set and the proxy probing `/readyz` itself, the `kill` alone is the switch: the old instance fails its probe, serves until the proxy has stopped sending, and exits.
 

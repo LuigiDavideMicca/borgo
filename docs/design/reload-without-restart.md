@@ -21,13 +21,14 @@ And one case needs none of this: a page that is **content** — a row in a datab
 
 `borgo build` runs under a live server and leaves alone the files that server has served. `borgo reload` says one word on a socket that only the server's user can open. The supervisor checks the build, starts new render processes on it, and gives them to the front, which proves them, builds its side of the new build and moves one pointer. The old build finishes what it began and its processes end.
 
-The code is in files of its own: `reload.go` in the front; `reload.ts` (the supervisor's side), `control.ts` (the socket), `generations.ts` (the files kept for open tabs) and `reload-proof.ts` in the package.
+The code is in files of its own: `reload.go` in the front; `reload.ts` (the supervisor's side), `control.ts` (the socket), `generations.ts` (the files kept for open tabs), `build-running.ts` (the marks of `borgo build`) and `reload-proof.ts` in the package.
 
 ### Where it differs from the proposal
 
 - **One pointer, and not four.** The proposal swapped the render pool, the route table, the asset index and the page cache's build id. By the time it was built a front held more of a build than that: languages, themes, redirects, sites, picture settings, the origins purges go to, the lane of the routes in TypeScript, a counter of renders. Four stores one after another are four moments at which a request can see half of each. The front now builds a whole second handler with the code that runs at boot, and moves one pointer to it. The guarantee "the old build or the new" is then one line of code to check, and a thing a later release adds to a build is moved with it unless somebody takes care not to.
 - **The old build knows it is old.** A loader of an old page calls the api after the swap, and says which site and language its page is in. The internal listener reads that by the tables of the build that asks, told by its boot stamp.
-- **The key is not sent to find out who holds it.** The proposal asked each new address for its table *with the key*. A process that had taken the port would have been given it. Each address now answers a random word with an HMAC first.
+- **An order can be taken back.** `borgo start` ends the new processes when a reload fails. With no answer from the front it does not know whether it failed, so it asks, and what it takes back can never be served after.
+- **The key is not sent to find out who holds it.** The proposal asked each new address for its table *with the key*. A process that had taken the port would have been given it. Each address now answers a random word with an HMAC first, good for its own port alone.
 - **The page cache starts empty, and the old copies leave the disk.** The proposal counted on the build id in each saved copy. A render of the old build that ended after the swap could still have written its copy over the new one under the same name. The old cache is closed for writing in the same step that moves the pointer.
 - **The control socket is in a folder of its own**, `.borgo/control/reload.sock`, and not `.borgo/control.sock`. On Linux and macOS the folder's mode is then what guards it, from before the socket exists. On Windows a file mode guards nothing, so the folder gets an access list that names its owner alone.
 - **`.env` is not read again.** The proposal let the new render processes read it while the front kept the old. That is an app with two environments. The new processes get the environment of the server.
@@ -37,7 +38,7 @@ The code is in files of its own: `reload.go` in the front; `reload.ts` (the supe
 
 ### What it takes
 
-About 450 lines of Go in `reload.go` and 100 in the files around it, where the proposal said 250; 380 of TypeScript in the four new files and 170 around them, where it said 350. The difference is the tables that were added since, the access list on Windows, the proof, and an old build that must go on being asked by its own rules. No dependency was added.
+About 490 lines of Go in `reload.go` and 100 in the files around it, where the proposal said 250; 470 of TypeScript in the five new files and 170 around them, where it said 350. The difference is the tables that were added since, the access list on Windows, the proof, and an old build that must go on being asked by its own rules, and, after the review, the order that can be taken back, the socket that changes hands and a mark for each build. No dependency was added.
 
 Measured on 29 December 2026 on a laptop with 8 threads (Windows 11, Go 1.27.5, Bun 1.5.0) in use for other work, with the example app of the repository (28 files in `pages/`). The time is what the command prints, from the check to the new build being served. Memory is the working set of all the processes of the app, sampled about twice a second, so a short peak may be higher.
 
@@ -81,6 +82,18 @@ The proposal's attack list, and what came of each. An independent review is a se
 6. **The files of older builds.** The front serves names its index holds. The files of a build two generations old are off the disk after the next build, and answer `404`. A build removes only names on its own record.
 7. **A copy that outlives its build.** Four writers saving pages of the old build across the swap: none was on disk after. A render of the old build that ended after the swap was not served, and a late purge of the old cache took no file of the new one.
 
+The independent review, of 29 December 2026, found no way for a stranger or another account to order a reload, read the key, or get a page of another build or tenant. It found seven faults in what a reload promises. Each has a test that failed before its fix:
+
+1. A `served.json` that could not be read counted as "nobody was ever served", and `borgo build` removed the files of the live server. Only a file that is not there says that now. Anything else keeps every build on record and is said. The file is `0644` whatever the umask, is not written through a link, and one that cannot be written no longer keeps the control socket from opening.
+2. A stop while the old build was finishing its answers ended its processes after a second or two. They stay now until the front has finished.
+3. After the redeploy with two instances the new one never had the socket. It asks again now until the old one has ended. It never takes the socket from a live one.
+4. The front did not look for a build that was running, and could take that build's sites under the id of another. It looks at its last check.
+5. The end of one `borgo build` removed the mark of another that was still running. Each has its own now.
+6. The proof could be passed on from one port to another. It holds the port now.
+7. The front could move to processes `borgo start` had already ended. The two now agree through one lock, and the front's time is half of what `borgo start` waits. With no answer, `borgo start` does not decide by itself.
+
+Of its notes, a server's exit now leaves a socket that is not its own, and the two others are documented: a slow reader holds the old build, and two containers on one folder are not supported.
+
 Four more, found while it was built:
 
 - The sites of the new build were read by the api before the swap, and stayed if the reload was refused. Found by taking the line that stores them out and seeing every test pass. Fixed.
@@ -90,6 +103,7 @@ Four more, found while it was built:
 
 ## Known limits
 
+- A server that cannot write in `.borgo` leaves no record of what it serves, and no build can know. It says so at startup.
 - Files with a fixed name in `public/` are one file for both builds, and so is what a loader reads from disk by itself. So is a module an old page imports by a path it computes, for the first time, after the build has changed the source.
 - What a module of a page started in the first process, with no end to it, goes on until a restart.
 - A request to `/api/` that `api/middleware.go` rewrites to a page is not counted among the answers the old build waits for: one that is still being rendered a second after everything else has ended is cut.

@@ -377,9 +377,9 @@ The page renderer met something it does not take after the first bytes of a page
 `borgo reload` was refused and nothing changed: the server answers with the build it had, and the command exits `1`. The line above says why, one of these.
 
 - **`dist/api` is not the program that is running**, or **the new build has another api**. Something changed in Go, or in the routes `api/*.ts` declares, and both are in the Go binary, which a reload does not replace. Restart `borgo start`.
-- **The build here is not whole**, **a borgo build is running, or was stopped before its end**, or **the last build failed at its Go side**. Run `borgo build` to its end, then reload.
+- **The build here is not whole**, **a borgo build is running, or was stopped before its end**, or **the last build failed at its Go side**. Run `borgo build` to its end, then reload. After two builds at once, one of them killed, that is one more build, and it is asked for.
 - **The new pages do not start.** A page, or something it imports, throws while it is loaded; the message is there, and the stack is in the server's log. The old pages never stopped.
-- **Another borgo build has run since.** The files changed while the new processes were starting: reload again.
+- **Another borgo build has run since, or is running.** The files changed while the new processes were starting: reload again.
 - **Another reload is under way.** One at a time.
 - **The front and the render service are two commands**, or **`BORGO_LINK_DIR` is set.** There is no reload there: [what to do instead](deploy.md#what-a-reload-does-not-do).
 
@@ -387,7 +387,7 @@ The page renderer met something it does not take after the first bytes of a page
 
 ## BORGO_E5007
 
-`borgo reload` found no server to ask, and exits `1`. A `borgo start` that serves this folder listens on `.borgo/control/reload.sock`: run the command in the app's root, on the machine or in the container that serves it. If the server is up and there is no socket, the reason is in its log at startup.
+`borgo reload` found no server to ask, and exits `1`. A `borgo start` that serves this folder listens on `.borgo/control/reload.sock`: run the command in the app's root, on the machine or in the container that serves it. If the server is up and there is no socket, the reason is in its log at startup. If another server on the same folder has just ended, the one that is left takes the socket within 15 seconds, and says so in its log.
 
 When the message says the folder belongs to somebody else, or is open to other users, nothing was sent. The folder is made by `borgo start` for its own user alone; run `borgo reload` as that user (`sudo -u www-data bunx borgo reload`), or as root. [Who may reload](deploy.md#who-may-reload).
 
