@@ -4,7 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CONTROL_SOCKET, folderFault, openControl, sendOrder } from "../src/control";
 import { generationsToKeep, markServed, recordedFiles } from "../src/generations";
-import { APART, graceMs, refuseReloads } from "../src/reload";
+import { APART, graceMs, holdReload, refuseReloads } from "../src/reload";
+import { freePorts } from "../src/util";
 import { proofAnswer, PROVE_HEADER, PROVE_PATH, reloadProof } from "../src/reload-proof";
 
 const windows = process.platform === "win32";
@@ -160,6 +161,31 @@ test("a server that cannot be reloaded says why", async () => {
     process.off("exit", leave as () => void);
   }
   expect(existsSync(".borgo/control")).toBe(false);
+});
+
+test("a front that is slow to listen is waited for", async () => {
+  mkdirSync("dist");
+  writeFileSync("dist/api", "the program");
+  const [port] = await freePorts(1);
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() });
+  const none = () => {
+    throw new Error("not asked for");
+  };
+  const held = holdReload({ boot: 1, bin: "dist/api", since: Date.now(), api: `http://127.0.0.1:${port}`, key: "k", processes: 1, server, renders: [], start: none, adopt: none, dismiss: none, stopping: () => false, env: {} });
+  await Bun.sleep(400);
+  expect(existsSync(".borgo/control")).toBe(false);
+  const front = Bun.serve({ hostname: "127.0.0.1", port: port!, fetch: () => Response.json({ build: "b1", draining: 0 }) });
+  await held;
+  expect(JSON.parse(readFileSync(".borgo/served.json", "utf8"))).toEqual({ build: "b1", before: "" });
+  // it is heard, and says what is wrong with the empty folder here
+  const heard: string[] = [];
+  expect(await sendOrder((line) => heard.push(line))).toBe(false);
+  expect(heard.join()).toContain("run borgo build");
+  const leave = process.listeners("exit").at(-1) as () => void;
+  leave();
+  process.off("exit", leave);
+  front.stop(true);
+  server.stop(true);
 });
 
 describe("the files of the builds before", () => {

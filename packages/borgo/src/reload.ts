@@ -98,8 +98,16 @@ export async function holdReload(s: Serving): Promise<void> {
     });
     return { status: res.status, body: (await res.json()) as { build?: string } };
   };
-  // the front read the build at its own boot, and says which
-  let build = (await front()).body.build ?? "";
+  // the front read the build at its own boot, and says which. It was started a
+  // moment ago and may not listen yet: a first start reads a cold binary. One
+  // that never does ends this process
+  let first = await front().catch(() => null);
+  for (let wait = 50; !first && !s.stopping(); wait = Math.min(wait * 2, 1_000)) {
+    await Bun.sleep(wait);
+    first = await front().catch(() => null);
+  }
+  if (!first) return;
+  let build = first.body.build ?? "";
   markServed(build);
   let boot = s.boot;
   let server: Server<unknown> | null = s.server;
