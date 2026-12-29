@@ -499,6 +499,15 @@ test("a hydrated page of the layout goes to it as to a page, and between two lan
     await tab.shows("x");
     await tab.over(null);
     expect(tab.why.pop()).toBe("cold");
+    // (nor from one that is over the page: in the other language it is a page, and what was over this one is gone)
+    await tab.open(`/${from}/list`);
+    await tab.click(`/${from}/list/x`);
+    await tab.over("x");
+    await tab.click(`/${other}/list/x`);
+    await tab.shows("x");
+    await tab.over(null);
+    await expect(tab.page.locator("#hi")).toHaveText(other === "en" ? "Hello" : "Ciao");
+    expect([tab.why.pop(), await tab.page.locator("html").getAttribute("lang")]).toEqual(["cold", other]);
   }
 });
 

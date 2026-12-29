@@ -22,8 +22,8 @@ test("the token it asks with is the one csrfCookieValue reads", async () => {
   }
 });
 
-// (docs/design/navigation-format.md, section 10, decision 47: 415 B of it are what puts a page on screen before all of it is laid out)
-const BUDGET = 13_375;
+// (docs/design/navigation-format.md, section 10. Decision 53: 393 B of it are the forms of a page whose address changes. Decision 47: 415 B of it are what puts a page on screen before all of it is laid out)
+const BUDGET = 14_090;
 test(`the reader, the applier and the router are within ${BUDGET} B gzip`, async () => {
   const { navigationDefine } = await import("../src/navigation-build");
   const weighs = async (entries: boolean, overs = "false") => {

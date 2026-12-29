@@ -258,7 +258,7 @@ export function focusOn(target: HTMLElement) {
   focus.call(target, { preventScroll: true });
 }
 export function arrive(container: Element) {
-  let live = document.querySelector("#borgo-announcer[aria-live]") as HTMLElement | null;
+  let live = document.getElementById("borgo-announcer");
   if (!live) {
     live = document.createElement("div");
     live.id = "borgo-announcer";
@@ -267,12 +267,19 @@ export function arrive(container: Element) {
     live.style.cssText = "position:absolute;width:1px;height:1px;margin:-1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;border:0";
     document.body.appendChild(live);
   }
-  live.textContent = Reflect.get(Document.prototype, "title", document);
+  live.textContent = globalThis.__BORGO_NAVIGATION__ === true ? Reflect.get(Document.prototype, "title", document) : document.title;
   // somebody already typing in the new page is not moved
   const active = document.activeElement;
   if (active instanceof HTMLElement && container.contains(active) && (active.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName))) return;
-  const target = headOf(container);
-  if (target) focusOn(target);
+  if (globalThis.__BORGO_NAVIGATION__ === true) {
+    const target = headOf(container);
+    if (target) focusOn(target);
+    return;
+  }
+  const target = container.querySelector<HTMLElement>("h1") ?? container.querySelector<HTMLElement>("main, [role=main]");
+  if (!target) return;
+  if (!target.hasAttribute("tabindex")) target.setAttribute("tabindex", "-1");
+  target.focus({ preventScroll: true });
 }
 
 // the page view the access log counts: what this page was rendered
@@ -285,7 +292,8 @@ type Pairs = Iterable<readonly [string, string]>;
 // title, lang: of a page that has its own, or the shell's. The attributes are ones the server would write
 export function writeHead(title: string, lang: string, tags: ReadonlyArray<readonly ["meta" | "link", Pairs]>, ld: readonly string[]) {
   // (the names of a page's pictures and forms are the document's properties, and hide its own)
-  Reflect.set(Document.prototype, "title", title, document);
+  if (globalThis.__BORGO_NAVIGATION__ === true) Reflect.set(Document.prototype, "title", title, document);
+  else document.title = title;
   if (lang) document.documentElement.lang = lang;
   else document.documentElement.removeAttribute("lang");
   for (const el of document.querySelectorAll("[data-borgo-head]")) el.remove();
@@ -320,7 +328,7 @@ export function writeHead(title: string, lang: string, tags: ReadonlyArray<reado
   }
 }
 
-export const langOf = (lang: string | undefined) => safeLang(lang) ?? held("__BORGO_LANG__" as never) ?? "";
+export const langOf = (lang: string | undefined) => safeLang(lang) ?? (globalThis.__BORGO_NAVIGATION__ === true ? held("__BORGO_LANG__" as never) : window.__BORGO_LANG__) ?? "";
 
 // ---------------------------------------------------------------- what is fetched ahead
 export const AHEAD_TTL = 10_000;

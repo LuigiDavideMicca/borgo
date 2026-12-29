@@ -138,7 +138,7 @@ export function originSaid(said: string | null | undefined, site: Site | null): 
 let origin: string | null | undefined;
 
 export function pageOrigin(): string | null {
-  if (origin === undefined) origin = originSaid(document.getElementById("borgo-origin")?.textContent, pageSite());
+  if (origin === undefined) origin = originSaid(document.querySelector("script#borgo-origin")?.textContent, pageSite());
   return origin;
 }
 
