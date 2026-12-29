@@ -329,6 +329,8 @@ export function watchedSide(file: string, contentDirs: readonly string[] = []): 
   // every file of client/ goes into its entries' bundle, a stylesheet too:
   // the css swap compiles style.scss alone
   if (/^client[\\/]/.test(file)) return "app";
+  // so does one beside the islands: an island of another framework imports its own
+  if (/^islands[\\/].+\.css$/.test(file)) return "app";
   if (/\.(scss|css)$/.test(file)) return "css";
   if (/\.(tsx?|html)$/.test(file)) return "app";
   // a component of vue, svelte or jsx, wherever it sits, is compiled into an

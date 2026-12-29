@@ -360,7 +360,7 @@ const RESIDUE: Array<Residue & { test: RegExp }> = [
 // BORGO_ASSET_ORIGIN; an entry of client/ is javascript too; and so is the page's own entry when its server
 // components draw "use client" boundaries (BORGO_ENGINE=2), which the document names after their props (self.__b)
 export const shipsNoScript = (html: string): boolean =>
-  !/<script\b[^>]*(?:src="(?:https?:\/\/[^"/]+)?\/assets\/islands-client|data-borgo-entry=)/.test(html) && !/<script\b[^>]*>self\.__b=/.test(html);
+  !/<script\b[^>]*(?:src="(?:https?:\/\/[^"/]+)?\/assets\/islands-(?:client|adapters)|data-borgo-entry=)/.test(html) && !/<script\b[^>]*>self\.__b=/.test(html);
 
 export function requestResidue(html: string): Residue[] {
   return RESIDUE.filter((r) => r.test.test(html)).map(({ what, why }) => ({ what, why }));

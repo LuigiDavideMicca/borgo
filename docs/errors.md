@@ -340,6 +340,22 @@ Code for the browser reaches a file of `api/` that declares no route, or `borgo-
 
 The same code when a script made for the browser *would hold a route of api/ as the server runs it*: the build searched what it had made and found one, handler and all. Something reaches `borgo-framework/server` by a way that is not a plain import - a copy of the file, a bundler plugin of the app that rewrites it. Nothing of that build is published. [Routes in TypeScript](typed-bridge.md#routes-in-typescript).
 
+## BORGO_E4160
+
+An [island of another framework](adapter-islands.md) cannot be built. The message says which of these it is: an entry of `adapters` in `client.config.ts` that is not an adapter (`svelte` for `svelte()`), two adapters for one ending, a package the framework needs that is missing or older than the adapter takes, two files of `islands/` that would be one island, or a name an island cannot have.
+
+## BORGO_E4161
+
+An `<Island>` of [another framework](adapter-islands.md) was given a prop that is not data. Its props are written into the document and read back by the browser, so a function, a `Date`, a `Map`, a class instance, a React element, a `bigint` or `NaN` would arrive as something else or not at all. The message names the prop. Pass what it is made of - a date as its ISO string, a handler not at all: the island has its own.
+
+## BORGO_E4162
+
+A line of the server's log. An island of [another framework](adapter-islands.md) threw while it was rendered on the server. The page was sent with that island empty, and the browser mounts it from nothing. The error follows the line, and `onServerError` is told of it. If the component cannot be rendered without a window, draw it with `client="only"`.
+
+## BORGO_E4163
+
+A warning of the build. A module an island of [another framework](adapter-islands.md#on-the-server) is made of holds something at its top that changes: a `$state`, a `ref()`, a `writable()`, a `createSignal()`, a `let` one of its functions assigns. In the browser a module belongs to one visitor. On the server it is one for all of them, and what a page writes there while it is drawn is in the next visitor's page. Make it inside the component, or pass it as a prop. If it is written only in the browser, by a click or an effect, nothing is wrong. The warning is a help and not a guard: [most ways of making such state](adapter-islands.md#on-the-server) it does not see.
+
 ## BORGO_E4201
 
 The page renderer was asked for (`BORGO_SSR=borgo`, or `BORGO_ENGINE=2` for its server pages) and is off for this process: every page renders with `react-dom/server`, as in 1.x and as without the variable. Printed once at boot with the reason: a React the renderer was not compared on, a React whose internals are not shaped as it expects, or a test page it did not render byte for byte like `react-dom/server`. Pages are correct and merely not faster. Install a React the release names, or take `BORGO_SSR=borgo` away (`BORGO_SSR=react` beside `BORGO_ENGINE=2`) to stop the line. [The page renderer](performance.md#the-page-renderer).

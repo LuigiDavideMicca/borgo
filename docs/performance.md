@@ -188,6 +188,21 @@ The machine is the laptop below, and other work was running on it all along, so 
 
 **Not yet a baseline.** The one run made so far was on a laptop that was running other test suites and benchmarks at the same time - an 11th Gen Intel Core i7-1165G7, 8 threads, 32 GB, Windows 11 Pro, Bun 1.5.0, Go 1.27.5, `examples/tasks` - and its figures say more about that load than about borgo: time to ready 15.1, 15.7, 22.0, 46.8 and 54.9 s (median 22.0 s); a page edit 5.4, 6.1, 6.1, 10.3 and 15.0 s (median 6.1 s); a Go edit 55.8 and 89.0 s, two runs before the script's deadline stopped it. They are written here so that nobody takes them for the number: run the script on a machine at rest, and put its medians in this place.
 
+## Islands of another framework
+
+What [`adapters`](adapter-islands.md) cost, on a laptop other work was running on, two rounds of nine starts and 2,000 requests each: read the ratios.
+
+| what | before | after |
+| --- | --- | --- |
+| the browser's bundles of the example, an app without adapters (gzipped or not) | 32 files, 316 kB | the same code, 316 kB, the same to the byte |
+| the start of an app without adapters, until `/readyz` answers | 284 and 227 ms | 248 and 296 ms: noise |
+| a page of it, through the go front | 0.70 and 0.55 ms | 0.59 and 0.66 ms: noise |
+| the start of an app with Svelte, Vue and Solid | | 266 and 286 ms |
+| a page with one Svelte island | | 0.68 and 0.56 ms |
+| a page with eight islands of the three | | 0.93 and 0.78 ms |
+
+What the browser downloads, gzipped, once for a page however many islands it has: the loader, 2 kB, and the runtime of each framework the page draws - Solid 6.7 kB, Svelte 25 kB, Vue 28.5 kB. A `hydrate = false` page without a React island downloads no React, which is 69 kB.
+
 ## Unit costs measured on the 1.7 branch
 
 The same laptop as below, at other work: read the ratios.

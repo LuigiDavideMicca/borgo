@@ -10,6 +10,7 @@
 #   FILE:NAME,NAME  build    of borgo build, or of borgo dev
 
 # the server
+adapters/vue.ts:declared shared the names of the props a component of the build declares, by the component
 card-routes.ts:recentFailures  tenant  the key holds what the front stated of the tenant
 card-render.ts:fontFiles  setting  the font files of the app, by path
 card-render.ts:timeoutMs,loadDelay,worker,nextJob,drawing,waiting  shared  one card is drawn at a time, whoever it is of

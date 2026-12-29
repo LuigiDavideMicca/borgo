@@ -794,7 +794,25 @@ export async function serve({
     saidHandedBack.add(key);
     console.error(boundariesByReactNotice(file, why));
   };
-  registerIslands(islands, islandLayers ? scopedIslandElement(React, () => (renderPageStream as unknown as { scoping: () => boolean }).scoping()) : React.createElement);
+  // the islands of other frameworks, in a build that has any (adapter-server.ts)
+  const adapters = existsSync(join(".borgo", "adapter-islands.json")) ? await (await import("./adapter-server")).loadAdapters(join(process.cwd(), ".borgo")) : null;
+  const islandElement = islandLayers ? scopedIslandElement(React, () => (renderPageStream as unknown as { scoping: () => boolean }).scoping()) : React.createElement;
+  let adapterIslands: RenderPageOptions["adapterIslands"];
+  if (adapters) {
+    const { adapterServerElement, DocumentIslands } = await import("./adapter-server");
+    const base = `${switches.assetOrigin}/assets/`;
+    adapterIslands = (key) => new DocumentIslands(adapters.index, base, key);
+    registerIslands(
+      { ...islands, ...Object.fromEntries(Object.keys(adapters.renders).map((name) => [name, () => null])) },
+      adapterServerElement(React, adapters, {
+        base,
+        failed: (name, error) => {
+          console.error(`borgo: the island ${name} failed on the server, and is left to the browser [BORGO_E4162]`, error);
+          reportServerError(error, {});
+        },
+      }, islandElement),
+    );
+  } else registerIslands(islands, islandElement);
   registerCsrf({
     createElement: React.createElement,
     createContext: React.createContext,
@@ -1134,6 +1152,7 @@ export async function serve({
     // /assets/ and resolves against the entry's own origin
     entryTags: (route, nonceAttr, preloaded) =>
       clientEntryTags(routeScripts(route), clientEntries, nonceAttr, `${switches.assetOrigin}/assets/`, preloaded),
+    ...(adapterIslands ? { adapterIslands } : {}),
     ...(themeFor ? { theme: themeFor } : {}),
     ...(themeSettings?.axes ? { axes: (req: Request) => lookFromCookie(req.headers.get("cookie")).axes } : {}),
     ...(headScript ? { themeScript: headScript } : {}),

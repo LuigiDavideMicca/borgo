@@ -284,7 +284,7 @@ test("BROWSER_MODULES is what the browser entry points of borgo reach", async ()
   const reached = new Set<string>();
   for (const env of ["production", "development"]) {
     const result = await Bun.build({
-      entrypoints: ["index", "client", "internal", "mutation", "runtime", "router", "refresh-runtime"].map((m) => join(src, `${m}.ts`)),
+      entrypoints: ["index", "client", "internal", "adapter-islands", "mutation", "runtime", "router", "refresh-runtime"].map((m) => join(src, `${m}.ts`)),
       target: "browser",
       external: ["react", "react-dom", "react-dom/client", "react-refresh", "react-refresh/runtime"],
       define: { "process.env.NODE_ENV": JSON.stringify(env) },
