@@ -194,6 +194,19 @@ async function load(page: () => unknown, change?: ((records: (string | BoundaryR
 const sameNodes = (before: Element[]) => before.every((el) => el.isConnected);
 const click = (el: Element | null) => React.act(async () => (el as HTMLElement).click());
 
+test("a slot that begins with a hidden field is hydrated, and what was typed beside it before stays", async () => {
+  // (React goes past a hidden field that is not said to be one, and by its name)
+  for (const name of [{ name: "id" }, {}, { name: "" }]) {
+    const Page = () =>
+      h("form", { method: "post" },
+        h(Card, { title: "card" }, h("input", { type: "hidden", value: "7", ...name }), h("input", { name: "note" }), h("input", { type: "hidden", name: "last", value: "8" })));
+    const { before } = await load(Page, null, () => void (document.querySelector<HTMLInputElement>("[name=note]")!.value = "typed"));
+    expect([errors, reported]).toEqual([[], []]);
+    expect(sameNodes(before)).toBe(true);
+    expect([...document.querySelectorAll("input")].map((el) => [el.type, el.getAttribute("name"), el.value])).toEqual([["hidden", name.name ?? null, "7"], ["text", "note", "typed"], ["hidden", "last", "8"]]);
+  }
+});
+
 test("useId agrees across boundaries: a trigger finds its panel by the id the server wrote, in every boundary, and no two boundaries share an id", async () => {
   const Page = () =>
     h("main", null,
