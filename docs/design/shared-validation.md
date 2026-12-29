@@ -10,8 +10,12 @@ What was built otherwise, and why:
 - **The bridge is written into the binary by the linker, not into `api/borgo.gen.go`.** That file is committed: a line of it that changes with every shape is a merge conflict between any two branches, and one left stale would have been a mismatch of nothing. A binary `borgo build` did not make states none, and is compared with nothing.
 - **A mismatch at the front waits a minute** before pages stop. Every deploy of two halves passes through one.
 - **No bridge in the answer, and no code in the browser that reads it.** The bridge is in the bundle, so a build with another has a client entry of another name, and the check that pages already make sends the tab to load whole.
-- **`rules` is imported from `.borgo/rules`**, as `go` is from `.borgo/go`, and a page is sent the routes its sources name, not the table: one `rules()` on a sign-up page published what the admin's forms take.
+- **`rules` is imported from `.borgo/rules`**, as `go` is from `.borgo/go`, and the browser is sent the routes the app's sources name, not the table. One module holds them for every page: a module per route would mean rewriting the app's `rules("…")` calls at build time, to spare bytes of what is no secret.
 - **The vocabulary is closed on both sides of the table**: types it cannot reach are refused by name, a multipart form among them. `shape`, for TypeScript routes, waits for those.
+- **The parameters of a `//borgo:export` function** are held to their tags as a form is: what an action hands on is what a visitor typed.
+- **`defineForm` has no `check` and `checkField`, and there is no counter of refused forms.** The first was a second way to say the rules in the browser, for forms whose action decides anyway; the second is the `422`s of `borgo_http_requests_total`.
+- **A tagged form that reaches a plain `Bind` through a generic helper is refused by the binary alone.** borgogen reads the calls that name their type.
+- **`/readyz` fails while the two halves are apart**, so a balancer that follows it takes the instance out, api included: in a rolling deploy the visitors stay on the ones that match.
 - **`borgo doctor --strict`** says nothing of a `Validate()` that repeats a tag: a method's code is not something borgogen reads.
 
 It covers rows D-6 and D-7 of the 2.0 gap list — two limits of the same thing, the typed bridge: its types say what a value *should* be, and neither checks it nor knows which build produced it. The decision asked is at the end, one question in two parts.

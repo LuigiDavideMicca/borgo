@@ -779,7 +779,7 @@ A failure is `{ errors, values }`: the error of each field that was wrong, and w
 
 A required field with no value is an error; with `optional: true` it gives `undefined`, and its type says so. A text field reads at most 100 000 characters whatever `max` says. `types` of a file is checked against the type the browser said, which is a claim: the Go side sniffs the bytes again when [`borgo.Uploads`](typed-bridge.md#storing-and-serving-borgouploads) stores it. The errors are English sentences; `parse(request, messages)` takes the site's own, one at a time (`DEFAULT_FORM_MESSAGES` has their shape). A schema that is not one - a field that is not made by `field`, a negative length - is refused where it is written.
 
-Since 2.0 the same schema can be asked in the component, before anything is sent: `note.check(formData)` is `parse` without the promise, and `note.checkField("title", value)` is what is wrong with one field, or `null`, for a value as a component holds it - a text, `true` for a checked box, an array for a group. It is a courtesy to the person typing: the action's `parse` runs on every post and is what decides. A page that asks in the browser is sent the schema and the parser, about 2 kB gzipped; one where only the action reads the schema still ships neither. For a form that goes to a Go route, the rules are [on the Go struct](typed-bridge.md#rules-written-once-check-tags) and need no schema.
+For a form that goes to a Go route, the rules are [on the Go struct](typed-bridge.md#rules-written-once-check-tags) and need no schema.
 
 ### A form that is on its way
 

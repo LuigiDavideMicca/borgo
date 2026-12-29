@@ -1,7 +1,8 @@
 // What of .borgo/rules.ts a page is sent. borgogen writes the rules of every
-// route, one a line; a browser is given those a source of the app asks for,
-// so that a sign-in page is neither the size of the whole table nor the place
-// to read what the admin's forms take.
+// route, one a line; a browser is given those a source of the app asks for.
+// They are one module for the whole build: a page that imports it has the
+// rules every other page names, and a server's file that names one counts too.
+// It is about size: rules are no secret, and the docs say so.
 import { existsSync } from "node:fs";
 import { someSource } from "./app-sources";
 
