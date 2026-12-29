@@ -2,11 +2,8 @@ package borgo
 
 import (
 	"fmt"
-	"maps"
 	"net/http"
 	"reflect"
-	"slices"
-	"strings"
 	"sync"
 
 	"github.com/LuigiDavideMicca/borgo/v2/internal/check"
@@ -98,37 +95,6 @@ func tagsRefused(refused []check.Refused) error {
 		}
 	}
 	return e
-}
-
-// routeCounter counts by the pattern a route is registered under, so what a
-// visitor sends never makes a label. Past maxMetricRoutes the rest is "other"
-type routeCounter struct {
-	mu sync.Mutex
-	n  map[string]int64
-}
-
-func (c *routeCounter) add(route string) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if _, known := c.n[route]; route == "" || !known && len(c.n) >= maxMetricRoutes {
-		route = "other"
-	}
-	if c.n == nil {
-		c.n = map[string]int64{}
-	}
-	c.n[route]++
-}
-
-func (c *routeCounter) write(b *strings.Builder, name, help string) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if len(c.n) == 0 {
-		return
-	}
-	fmt.Fprintf(b, "# HELP %s %s\n# TYPE %s counter\n", name, help, name)
-	for _, route := range slices.Sorted(maps.Keys(c.n)) {
-		fmt.Fprintf(b, "%s{route=\"%s\"} %d\n", name, escapeLabel(route), c.n[route])
-	}
 }
 
 var tagRefusals routeCounter

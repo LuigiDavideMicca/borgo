@@ -72,17 +72,13 @@ func (p *policySource) routes() (*routeTable, bool) {
 	if t := p.current.Load(); t != nil {
 		return t, true
 	}
-	now := p.now
-	if now == nil {
-		now = time.Now
-	}
 	p.mu.Lock()
 	if p.loaded {
 		t := p.compiled()
 		p.mu.Unlock()
 		return t, true
 	}
-	if !p.failedAt.IsZero() && now().Sub(p.failedAt) < policyRetryAfter {
+	if !p.failedAt.IsZero() && p.clock().Sub(p.failedAt) < policyRetryAfter {
 		p.mu.Unlock()
 		return nil, false
 	}
@@ -100,7 +96,11 @@ func (p *policySource) routes() (*routeTable, bool) {
 	done := make(chan struct{})
 	p.inflight = done
 	p.mu.Unlock()
+	return p.read(done)
+}
 
+// read fetches the table and swaps it in; done is inflight, closed at its end
+func (p *policySource) read(done chan struct{}) (*routeTable, bool) {
 	// a fetch that panics is a fetch that failed: left to unwind, inflight
 	// was never closed and every request waiting on it waited for good
 	boot, entries, redirects, err := func() (boot string, entries []policyEntry, redirects []redirectRule, err error) {
@@ -115,7 +115,12 @@ func (p *policySource) routes() (*routeTable, bool) {
 	p.mu.Lock()
 	p.inflight = nil
 	if err != nil {
-		p.failedAt = now()
+		if p.loaded { // read again for the bridge, and the one there is stays
+			p.mu.Unlock()
+			close(done)
+			return nil, false
+		}
+		p.failedAt = p.clock()
 		if !p.failedOnce {
 			p.failedOnce = true
 			log.Printf("borgo: page policies not read from the render service (%v): pages served fresh until it answers", err)
@@ -136,6 +141,13 @@ func (p *policySource) routes() (*routeTable, bool) {
 	p.mu.Unlock()
 	close(done)
 	return t, true
+}
+
+func (p *policySource) clock() time.Time {
+	if p.now != nil {
+		return p.now()
+	}
+	return time.Now()
 }
 
 // compiled is the loaded table's compiled form, made on the spot for a

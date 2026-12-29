@@ -1058,8 +1058,7 @@ func newFrontHandler(api http.Handler, opts frontOptions, renderer *url.URL, key
 	// the policy table also names pages for the counters, cache or no cache
 	policies := &policySource{fetch: rc.policies, fetchSite: rc.lastSite}
 	frontPolicies.Store(policies)
-	rc.bridge = &bridgeCheck{own: bridge, policies: policies, log: sparseLog{every: time.Minute}}
-	frontBridge.Store(rc.bridge)
+	rc.bridge = newBridgeCheck(policies)
 	// and it is told the boot stamp of every shared render too, not only of
 	// what the proxy carried: a render service restarted under a live front
 	// answers cached traffic without the proxy ever seeing a response
