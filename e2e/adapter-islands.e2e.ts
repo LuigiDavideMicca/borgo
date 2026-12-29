@@ -166,8 +166,9 @@ async function shaped(page: Page, base: string, paths = ["/shaped", "/shaped-hyd
           const said = `${path} ${name} ${client}: ${what}`;
           await page.goto(`${base}${path}?i=${name}&c=${client}&p=${encodeURIComponent(JSON.stringify(given))}`);
           // one beside it is taken over: so was this one, or it has failed
+          // (not by the mouse: under borgo dev the overlay stands over a page with an island that failed)
           await expect(async () => {
-            await page.locator(".late").click();
+            await page.locator(".late").dispatchEvent("click");
             await expect(page.locator(".late")).toHaveText(/^beside [1-9]/, { timeout: 200 });
           }, said).toPass({ timeout: 15_000 });
           const found = await page.evaluate(() => {
