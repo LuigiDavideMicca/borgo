@@ -4,6 +4,7 @@
 // it, and the go front caches the answer as it caches a page.
 import type { ApiClient } from "./api";
 import type { Site } from "./sites";
+import type { TenantFact } from "./tenants";
 import { readIsrPolicy } from "./isr";
 
 export type ChangeFrequency = "always" | "hourly" | "daily" | "weekly" | "monthly" | "yearly" | "never";
@@ -84,7 +85,7 @@ export type SitemapContext = {
   apiUrl: string;
   // in an app with sites.ts: the site whose file this is, written under its origin
   site?: Site;
-};
+} & TenantFact;
 
 export type SitemapConfig = {
   // https://example.com, what every address is written under; i18n.ts's origin when absent

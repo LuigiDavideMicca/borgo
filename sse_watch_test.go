@@ -105,15 +105,6 @@ func TestAStreamOpenedOnAGoneClientIsOver(t *testing.T) {
 	waitFor(t, func() bool { return isClosed(stream.Done()) }, "the stream of a gone client to end")
 }
 
-func isClosed(ch <-chan struct{}) bool {
-	select {
-	case <-ch:
-		return true
-	default:
-		return false
-	}
-}
-
 // what an open stream costs the process while it waits: goroutines and
 // stack per stream, reported as metrics, opening and closing a thousand
 func BenchmarkSSEOpenStreams(b *testing.B) {

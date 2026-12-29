@@ -365,24 +365,35 @@ export function navigate(to: string | URL, options: { replace?: boolean } = {}):
 export const CSRF_FIELD = "__borgo_csrf";
 export const CSRF_HEADER = "X-CSRF-Token";
 
+// What borgo's two cookies are called where they are Secure: a browser takes this name
+// from the host itself alone, never from a page of a sibling subdomain. The
+// bare names are for plain http, and are read over https until 3.0
+export const HOST_PREFIX = "__Host-";
+
 /**
  * Reads borgo's CSRF token out of a cookie header (or `document.cookie`), for
  * a hand-rolled `fetch` that posts a form body: send it as `CSRF_FIELD`.
  *
  * Conflicting duplicates read as `""`, like the Go side with two session
  * cookies: the browser cannot verify a token to break the tie, and guessing
- * may echo one an attacker planted. Identical duplicates read normally.
+ * may echo one an attacker planted. Identical duplicates read normally. Over
+ * https the cookie is `__Host-borgo_csrf`, and a bare one beside it is not read.
  */
 export function csrfCookieValue(header: string | null): string {
+  return tokenNamed(header, HOST_PREFIX + CSRF_COOKIE) ?? tokenNamed(header, CSRF_COOKIE) ?? "";
+}
+
+// null: no cookie of that name
+function tokenNamed(header: string | null, name: string): string | null {
   let value: string | null = null;
   for (const part of (header ?? "").split(";")) {
     const eq = part.indexOf("=");
-    if (eq === -1 || part.slice(0, eq).trim() !== CSRF_COOKIE) continue;
+    if (eq === -1 || part.slice(0, eq).trim() !== name) continue;
     const found = part.slice(eq + 1).trim();
     if (value !== null && value !== found) return "";
     value = found;
   }
-  return value ?? "";
+  return value;
 }
 
 // The token of this browser, issued here when no page has issued one yet:
@@ -395,17 +406,16 @@ export function csrfCookieValue(header: string | null): string {
 // of them to replace cannot be told from here.
 export function browserCsrfToken(): string {
   const held = csrfCookieValue(document.cookie);
-  if (held || hasCsrfCookie(document.cookie)) return held;
+  // there, and not readable
+  if (held || /(^|;)\s*(__Host-)?borgo_csrf\s*=/.test(document.cookie)) return held;
   const bytes = crypto.getRandomValues(new Uint8Array(16));
   const token = Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
-  document.cookie = `${CSRF_COOKIE}=${token}; Path=/; SameSite=Lax${location.protocol === "https:" ? "; Secure" : ""}`;
+  const https = location.protocol === "https:";
+  document.cookie = `${https ? HOST_PREFIX : ""}${CSRF_COOKIE}=${token}; Path=/; SameSite=Lax${https ? "; Secure" : ""}`;
   // read back: a browser that refuses cookies holds none, and the token is
   // only worth echoing when it does
   return csrfCookieValue(document.cookie);
 }
-
-const hasCsrfCookie = (header: string) =>
-  header.split(";").some((part) => part.indexOf("=") !== -1 && part.slice(0, part.indexOf("=")).trim() === CSRF_COOKIE);
 
 /**
  * `fetch` with borgo's CSRF header attached on unsafe methods: a plain

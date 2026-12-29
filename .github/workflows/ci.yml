@@ -6,7 +6,7 @@ on:
   pull_request:
   schedule:
     # the weekly jobs: bun-latest, govulncheck, bun audit, the long fuzz, the
-    # race detector on the other two platforms
+    # race detector on windows (macos has its own workflow, macos.yml)
     - cron: "23 5 * * 1"
   # the weekly jobs by hand, without waiting for monday
   workflow_dispatch:
@@ -606,41 +606,6 @@ jobs:
           # not built here (playwright.config.ts)
           BORGO_E2E_NO_APP: "1"
 
-  # borgo dev supervises the api on macOS too, and the watchdog's darwin branch
-  # cannot be reached from the ubuntu job: /proc answers there, kern.proc.pid
-  # only answers here. This is the only place the sysctl reading, the struct
-  # offsets it hardcodes and the zombie cases actually run. A separate job, so
-  # it runs beside the pipeline rather than in front of it, and scoped to the
-  # go tests that need a darwin kernel - everything else already runs on ubuntu
-  # and would only buy flakier runners.
-  go-macos:
-    if: github.event_name == 'push' || github.event_name == 'pull_request'
-    runs-on: macos-latest
-    # most of its failures are no runner turning up in time: it says what it
-    # finds, and the pipeline does not fail with it
-    continue-on-error: true
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v7
-
-      - uses: actions/setup-go@v7
-        with:
-          go-version: stable
-
-      - name: build go core
-        run: |
-          go build ./...
-          go vet ./...
-
-      - name: watchdog tests
-        run: go test -race -timeout 20m -count=1 -run '^(TestProcess|TestWaitParentExit|TestKinfo|TestProcStat|TestHelper)' .
-
-      # a mac's disk folds case and gives a path back as it was asked, where
-      # ubuntu's does not fold and windows answers its own spelling: the
-      # guard of a file in public/ is only tested for that here
-      - name: public files on a disk that folds case
-        run: go test -race -count=1 -run '^(TestAGuardedFileIsGuardedUnderEveryNameTheDiskAnswersTo|TestASegmentIsSpelledAsItsDirectoryHoldsIt)$' .
-
   # Windows is a platform borgo claims, and nothing above runs its branches:
   # the parent watchdog that replaces a signal nobody delivers, the console
   # setup, the static guards for names NTFS reads as another file. The go
@@ -791,19 +756,13 @@ jobs:
           (cd bench && bun audit)
           (cd bench/site && bun audit)
 
-  # the race detector on the platforms the push jobs do not give it: ubuntu
-  # runs it on every push, macos on the watchdog tests alone, windows not at
-  # all. Weekly and not per push, for the reason go-macos gives: these
-  # runners are the slow and the flaky ones, and a race in code all three
-  # share is found on ubuntu first
-  race:
+  # the race detector on windows, which the push jobs do not give it: ubuntu
+  # runs it on every push, macos has it in macos.yml. Weekly and not per push:
+  # these runners are the slow and the flaky ones, and a race in code all
+  # three share is found on ubuntu first
+  race-windows:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
-    continue-on-error: ${{ matrix.os == 'macos-latest' }}
+    runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
 

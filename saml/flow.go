@@ -3,10 +3,7 @@ package saml
 import (
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
 	"crypto/subtle"
-	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,6 +15,8 @@ import (
 	"time"
 
 	"github.com/LuigiDavideMicca/borgo"
+	"github.com/LuigiDavideMicca/borgo/internal/sealed"
+	"github.com/LuigiDavideMicca/borgo/internal/tenant"
 )
 
 // Flow is a sign-in through a SAML provider put on borgo's session, in the
@@ -89,18 +88,45 @@ type trip struct {
 	Next    string `json:"x"`
 }
 
-// what waits in the Store for that browser
+// what waits in the Store for that browser, and who may take it: the tenant
+// and the client of the provider it was accepted for
 type waiting struct {
 	Request   string    `json:"r"`
 	Assertion Assertion `json:"a"`
+	Tenant    string    `json:"t,omitempty"`
+	EntityID  string    `json:"e"`
+	ACSURL    string    `json:"u"`
 }
 
-func key(parts ...string) string {
-	h := sha256.New()
-	for _, p := range parts {
-		fmt.Fprintf(h, "%d:%s", len(p), p)
+// storeKey is the name of something in the Store, which every tenant and every
+// provider of the app may share: it holds whose it is and for which client of
+// which provider, so that what was accepted at one is nowhere at another
+func (p *Provider) storeKey(ctx context.Context, what string, parts ...string) (string, error) {
+	return sealed.Key(ctx, "saml "+what, append([]string{p.cfg.EntityID, p.cfg.ACSURL}, parts...)...)
+}
+
+func tenantOf(r *http.Request) string {
+	t, _ := borgo.TenantOf(r)
+	return t.ID
+}
+
+// here refuses, in an app with tenants, a request under another name than the
+// one the provider answers to: the Provider is one tenant's, and an app that
+// picked the wrong one signs nobody in
+func (p *Provider) here(r *http.Request) error {
+	if !tenant.On() {
+		return nil
 	}
-	return hex.EncodeToString(h.Sum(nil))
+	u, err := url.Parse(p.cfg.ACSURL)
+	if err != nil || tenantOf(r) == "" || !strings.EqualFold(hostname(r.Host), u.Hostname()) {
+		return ErrState
+	}
+	return nil
+}
+
+func hostname(hostport string) string {
+	u := url.URL{Host: hostport}
+	return strings.TrimSuffix(u.Hostname(), ".")
 }
 
 // callback is the address of Callback: the ACS's, its last segment changed
@@ -111,7 +137,21 @@ func (p *Provider) callback() *url.URL {
 
 func (f *Flow[U]) cookie(value string, maxAge int) *http.Cookie {
 	u := f.Provider.callback()
-	return &http.Cookie{Name: cookieName, Value: value, Path: u.Path, MaxAge: maxAge, HttpOnly: true, Secure: u.Scheme == "https", SameSite: http.SameSiteLaxMode}
+	c := &http.Cookie{Name: f.cookieName(), Value: value, Path: u.Path, MaxAge: maxAge, HttpOnly: true, Secure: u.Scheme == "https", SameSite: http.SameSiteLaxMode}
+	if c.Secure {
+		c.Path = "/"
+	}
+	return c
+}
+
+// over https the name is one no page of a sibling subdomain can set, which a
+// browser grants to a cookie of the whole host alone. With no path to tell one
+// provider's from another's, the name does it
+func (f *Flow[U]) cookieName() string {
+	if f.Provider.callback().Scheme == "https" {
+		return "__Host-" + cookieName + sealed.Suffix(f.Provider.cfg.EntityID, f.Provider.cfg.ACSURL)
+	}
+	return cookieName
 }
 
 // safeNext is a path of this site, or "": never another host, by any of
@@ -156,8 +196,13 @@ func (f *Flow[U]) Start(w http.ResponseWriter, r *http.Request) {
 		f.fail(w, r, err)
 		return
 	}
-	raw, _ := json.Marshal(trip{Request: id, Next: f.next(r.URL.Query().Get("next"))})
-	http.SetCookie(w, f.cookie(base64.RawURLEncoding.EncodeToString(raw), int(tripAge/time.Second)))
+	kept, err := sealed.Seal(r.Context(), "saml sign-in", trip{Request: id, Next: f.next(r.URL.Query().Get("next"))}, time.Now().Add(tripAge), f.Provider.cfg.EntityID, f.Provider.cfg.ACSURL)
+	if err != nil {
+		borgo.Log(r).Error("saml: the sign-in could not begin", "err", err)
+		f.fail(w, r, err)
+		return
+	}
+	http.SetCookie(w, f.cookie(kept, int(tripAge/time.Second)))
 	http.Redirect(w, r, to, http.StatusSeeOther)
 }
 
@@ -167,6 +212,11 @@ func (f *Flow[U]) Start(w http.ResponseWriter, r *http.Request) {
 // and the browser is sent to Callback.
 func (f *Flow[U]) ACS(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
+	if err := f.Provider.here(r); err != nil {
+		borgo.Log(r).Warn("saml: an answer was posted under another name than the provider's ACSURL, and was refused")
+		f.fail(w, r, err)
+		return
+	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxBody)
 	if err := r.ParseForm(); err != nil {
 		f.fail(w, r, invalid("the form could not be read"))
@@ -185,7 +235,7 @@ func (f *Flow[U]) ACS(w http.ResponseWriter, r *http.Request) {
 		f.fail(w, r, ErrState)
 		return
 	}
-	raw, err := json.Marshal(waiting{Request: request, Assertion: a})
+	raw, err := json.Marshal(waiting{Request: request, Assertion: a, Tenant: tenantOf(r), EntityID: f.Provider.cfg.EntityID, ACSURL: f.Provider.cfg.ACSURL})
 	if err != nil {
 		f.fail(w, r, err)
 		return
@@ -193,7 +243,12 @@ func (f *Flow[U]) ACS(w http.ResponseWriter, r *http.Request) {
 	// the store holds the token's hash: whoever reads it there cannot come
 	// back with it
 	token := rand.Text()
-	if err := f.Provider.cfg.Store.Put(ctx, key("waiting", token), raw, f.Provider.now().Add(waitAge)); err != nil {
+	at, err := f.Provider.storeKey(ctx, "waiting", token)
+	if err != nil {
+		f.fail(w, r, err)
+		return
+	}
+	if err := f.Provider.cfg.Store.Put(ctx, at, raw, f.Provider.now().Add(waitAge)); err != nil {
 		borgo.Log(r).Error("saml: the answer could not be kept", "err", err)
 		f.fail(w, r, fmt.Errorf("%w: %v", ErrUnavailable, err))
 		return
@@ -207,16 +262,22 @@ func (f *Flow[U]) ACS(w http.ResponseWriter, r *http.Request) {
 func (f *Flow[U]) Callback(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	var t trip
-	if c, err := r.Cookie(cookieName); err == nil {
-		if raw, err := base64.RawURLEncoding.DecodeString(c.Value); err == nil {
-			_ = json.Unmarshal(raw, &t)
-		}
+	if c, err := r.Cookie(f.cookieName()); err == nil && !sealed.Open(r.Context(), "saml sign-in", c.Value, &t, time.Now(), f.Provider.cfg.EntityID, f.Provider.cfg.ACSURL) {
+		t = trip{}
 	}
 	// the half of the sign-in this browser kept is spent, whatever happens
 	http.SetCookie(w, f.cookie("", -1))
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
-	raw, err := f.Provider.cfg.Store.Take(ctx, key("waiting", r.URL.Query().Get("t")))
+	at, err := f.Provider.storeKey(ctx, "waiting", r.URL.Query().Get("t"))
+	if err == nil {
+		err = f.Provider.here(r)
+	}
+	if err != nil {
+		f.fail(w, r, err)
+		return
+	}
+	raw, err := f.Provider.cfg.Store.Take(ctx, at)
 	if err != nil {
 		borgo.Log(r).Error("saml: the answer could not be read back", "err", err)
 		f.fail(w, r, fmt.Errorf("%w: %v", ErrUnavailable, err))
@@ -224,6 +285,12 @@ func (f *Flow[U]) Callback(w http.ResponseWriter, r *http.Request) {
 	}
 	var got waiting
 	if raw == nil || json.Unmarshal(raw, &got) != nil {
+		f.fail(w, r, ErrState)
+		return
+	}
+	// the key says it already; a Store that answers with another row does not
+	if got.Tenant != tenantOf(r) || got.EntityID != f.Provider.cfg.EntityID || got.ACSURL != f.Provider.cfg.ACSURL {
+		borgo.Log(r).Warn("saml: an answer accepted for another tenant or another provider was refused")
 		f.fail(w, r, ErrState)
 		return
 	}

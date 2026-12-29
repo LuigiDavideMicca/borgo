@@ -51,7 +51,7 @@ docs/                    the user documentation. Every snippet in it is compiled
 e2e/                     playwright specs, named *.e2e.ts so `bun test` does not collect them
                          (it cannot run them), run against a production build of examples/tasks.
 scripts/                 check-doc-links.ts — the docs gate.
-.github/workflows        ci.yml (everything below), release-please.yml, publish.yml (run by hand).
+.github/workflows        ci.yml (everything below), macos.yml (the macOS jobs), release-please.yml, publish.yml (run by hand).
 ```
 
 Two rules follow from the layout. **No package an app links into its binary may import anything outside the standard library** — that is the promise "zero deps" is shorthand for, and it is about the *runtime*, not about `go.mod`. `golang.org/x/tools` is in `go.mod` because `cmd/borgogen` lives in this module and needs it; it is a build-time tool, so nothing it imports reaches a deployed api binary. A new requirement is acceptable only if `cmd/borgogen` is the only thing that imports it; anything the root package needs must come from the standard library. And `packages/borgo` is the only package apps import, so its `exports` map is the whole public TypeScript surface; see docs/api-reference.md before adding to it.
@@ -100,7 +100,7 @@ The rest of the `ci` job, in the order it runs after the steps above, has no roo
 Two more jobs run beside `ci`, not after it:
 
 - **`docker`** — `docker build -f examples/tasks/Dockerfile -t borgo-tasks .`.
-- **`go-macos`** — `go build`, `go vet` and the watchdog's darwin tests (`go test -race -count=1 -run '^(TestProcess|TestWaitParentExit|TestKinfo|TestProcStat|TestHelper)' .`) on `macos-latest`. It is the only place the `kern.proc.pid` sysctl reading, the struct offsets it hardcodes and the zombie cases execute; the ubuntu job takes the `/proc` branch. The job exists in the working tree but has not yet run on GitHub — it arrived in a commit that is not pushed — so treat it as unproven until its first green run, and if you touch `watchdog_*.go` run those tests on a Mac yourself.
+- **`go-macos`** — `go build`, `go vet` and the watchdog's darwin tests (`go test -race -count=1 -run '^(TestProcess|TestWaitParentExit|TestKinfo|TestProcStat|TestHelper)' .`) on `macos-latest`, in `.github/workflows/macos.yml`: on every push to `main`, and by hand on a branch. It is not in `ci` because GitHub often has no macOS runner to give, and the cancelled job would turn the whole pipeline red. It is the only place the `kern.proc.pid` sysctl reading, the struct offsets it hardcodes and the zombie cases execute; the ubuntu job takes the `/proc` branch. Pull requests do not run it: if you touch `watchdog_*.go`, run the workflow on your branch, or those tests on a Mac.
 
 ## Commits and releases
 

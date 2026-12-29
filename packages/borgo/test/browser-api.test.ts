@@ -60,7 +60,7 @@ describe("api, in the browser", () => {
     await untyped("POST /api/tasks", { body: {} });
     const echoed = sent[0].headers["x-csrf-token"];
     expect(echoed).toMatch(/^[0-9a-f]{32}$/);
-    expect((g.document as { cookie: string }).cookie).toStartWith(`borgo_csrf=${echoed}; Path=/; SameSite=Lax`);
+    expect((g.document as { cookie: string }).cookie).toStartWith(`__Host-borgo_csrf=${echoed}; Path=/; SameSite=Lax`);
   });
 
   // the failure direction: a browser that keeps no cookies. The request still

@@ -71,7 +71,7 @@ export function cardRoutes(w: CardWiring): CardRoutes {
     if (!isCard(card)) throw new Error(`${at} is made with defineCard from "borgo-framework"`);
     checkCard(card, at);
     if (w.perSite && card.origin !== undefined) {
-      throw new Error(`${at}: origin - with sites.ts a card is drawn at the origin of the site it is asked for; leave origin out of defineCard`);
+      throw new Error(`${at}: origin - with sites.ts, and with tenants, a card is drawn at the origin of the site or the tenant it is asked for; leave origin out of defineCard`);
     }
     const origin = cardOrigin(card, w.i18n?.origin, w.sitemap?.origin, w.origin);
     if (!origin) throw new Error(`${at}: a card is named by an absolute address - set origin in its defineCard, in i18n.ts or in sitemap.ts, ${SET_ORIGIN}`);
@@ -193,7 +193,7 @@ export async function answerCard(req: Request, url: URL, cards: CardRoutes, w: C
   if ("missing" in found) return text(`not found: ${found.missing}`, 404);
   // at the origin, not at the Host this request named: nothing of who asked reaches the loader
   const asked = new Request(found.origin + found.path, w.headers ? { headers: w.headers } : undefined);
-  const key = found.origin + found.path;
+  const key = found.origin + found.path + (w.headers?.["X-Borgo-Tenant"]?.split(".")[1] ?? "");
   const failed = recentFailures.get(key);
   if (failed !== undefined && Date.now() - failed < FAILURE_MEMORY_MS) return text("the card was not drawn", 500);
   try {

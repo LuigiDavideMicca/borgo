@@ -148,7 +148,7 @@ describe("apiFetch", () => {
     cookie("");
     (globalThis as { location?: unknown }).location = { origin: "https://app.test", protocol: "https:" };
     await apiFetch("https://app.test/api/logout", { method: "POST" });
-    expect((globalThis as unknown as { document: { cookie: string } }).document.cookie).toMatch(/^borgo_csrf=[0-9a-f]{32}; Path=\/; SameSite=Lax; Secure$/);
+    expect((globalThis as unknown as { document: { cookie: string } }).document.cookie).toMatch(/^__Host-borgo_csrf=[0-9a-f]{32}; Path=\/; SameSite=Lax; Secure$/);
   });
 
   test("conflicting duplicates read as absent here as well, not as a guess", async () => {

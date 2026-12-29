@@ -81,6 +81,8 @@ type Info struct {
 	ID   int64  `json:"id"`
 	Kind string `json:"kind"`
 	Key  string `json:"key"`
+	// Job.Tenant
+	Tenant string `json:"tenant,omitempty"`
 	// one of the seven states
 	State string `json:"state"`
 	// runs so far, the one going on included
@@ -142,6 +144,7 @@ func scanInfo(sq *queries, row scanner, more ...any) (Info, error) {
 	if err := row.Scan(dest...); err != nil {
 		return i, err
 	}
+	i.Tenant, i.Key = ofRow(i.Key)
 	i.RunAt, i.CreatedAt, i.UpdatedAt, i.FinishedAt = sq.at(runAt), sq.at(created), sq.at(updated), sq.at(finished)
 	if i.RunAt.Year() >= 9000 {
 		// the time that does not come is the table's way to hold a job
@@ -188,6 +191,13 @@ func (q *Queue) List(ctx context.Context, o ListOptions) (Page, error) {
 		where = append(where, "state = "+arg(o.State))
 	default:
 		return Page{}, fmt.Errorf("%w: %q", ErrUnknownState, o.State)
+	}
+	of, err := mine(ctx)
+	if err != nil {
+		return Page{}, err
+	}
+	if of != "" {
+		where = append(where, "key like "+arg(of+"%"))
 	}
 	if o.Kind != "" {
 		where = append(where, "kind = "+arg(o.Kind))
@@ -261,6 +271,9 @@ func (q *Queue) Get(ctx context.Context, id int64) (Detail, bool, error) {
 	if err != nil {
 		return Detail{}, false, err
 	}
+	if own, err := q.owns(ctx, sq, id); !own {
+		return Detail{}, false, err
+	}
 	var history string
 	info, err := scanInfo(sq, q.db.QueryRowContext(ctx, "select "+infoColumns(sq.now)+", history from borgo_jobs where id = "+sq.mark(1), id), &history)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -280,6 +293,7 @@ func (q *Queue) Get(ctx context.Context, id int64) (Detail, bool, error) {
 		if err := rows.Scan(&w.ID, &w.Kind, &w.Key, &w.State); err != nil {
 			return Detail{}, false, err
 		}
+		_, w.Key = ofRow(w.Key)
 		d.After = append(d.After, w)
 		if d.State == StateWaiting {
 			d.WaitsFor = append(d.WaitsFor, w.ID)
@@ -323,6 +337,9 @@ func (q *Queue) Cancel(ctx context.Context, id int64) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	if own, err := q.owns(ctx, sq, id); !own {
+		return false, err
+	}
 	var waiting int
 	var awaited bool
 	err = q.db.QueryRowContext(ctx, sq.cancel, id).Scan(&waiting, &awaited)
@@ -350,6 +367,9 @@ func (q *Queue) Cancel(ctx context.Context, id int64) (bool, error) {
 func (q *Queue) one(ctx context.Context, which func(*queries) string, id int64) (bool, error) {
 	sq, err := q.queries()
 	if err != nil {
+		return false, err
+	}
+	if own, err := q.owns(ctx, sq, id); !own {
 		return false, err
 	}
 	res, err := q.db.ExecContext(ctx, which(sq), id)

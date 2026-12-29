@@ -95,12 +95,20 @@ func CanPublish(check TopicCheck) {
 // this process; FanOutForget hands it to the others.
 //
 //	borgo.Disconnect(func(me Me, _ []string) bool { return me.UserID == removed })
+//
+// In an app with tenants it closes nothing and says so in the log: an account
+// is one tenant's, and DisconnectIn takes the context that says whose.
 func Disconnect[T any](match func(session T, topics []string) bool) int {
 	relay := processRelay.Load()
-	if relay == nil {
+	if relay == nil || unnamedTenant("Disconnect", "DisconnectIn") {
 		return 0
 	}
-	return relay.disconnect(func(raw json.RawMessage, topics []string) bool {
+	return relay.disconnect(matching(match))
+}
+
+// matching is the app's match on a session as it is kept
+func matching[T any](match func(session T, topics []string) bool) func(json.RawMessage, []string) bool {
+	return func(raw json.RawMessage, topics []string) bool {
 		// no session, or one stored as null, which would decode into any T
 		if len(raw) == 0 || string(raw) == "null" {
 			return false
@@ -110,7 +118,7 @@ func Disconnect[T any](match func(session T, topics []string) bool) int {
 			return false
 		}
 		return match(session, topics)
-	})
+	}
 }
 
 // Subscribers reports who holds a topic right now: the session of every
@@ -131,9 +139,13 @@ func Disconnect[T any](match func(session T, topics []string) bool) int {
 //	}
 func Subscribers[T any](topic string) []T {
 	relay := processRelay.Load()
-	if relay == nil {
+	if relay == nil || unnamedTenant("Subscribers", "SubscribersIn") {
 		return nil
 	}
+	return subscribersOf[T](relay, topic)
+}
+
+func subscribersOf[T any](relay *wsRelay, topic string) []T {
 	var out []T
 	for _, raw := range relay.sessionsOn(topic) {
 		// no session, or one stored as null, which would decode into any T
@@ -155,7 +167,7 @@ func Subscribers[T any](topic string) []T {
 // process it is zero.
 func SubscriberCount(topic string) int {
 	relay := processRelay.Load()
-	if relay == nil {
+	if relay == nil || unnamedTenant("SubscriberCount", "SubscriberCountIn") {
 		return 0
 	}
 	return relay.holds(topic)

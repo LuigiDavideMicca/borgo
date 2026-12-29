@@ -19,6 +19,8 @@ import (
 	"sync"
 	"time"
 	"unicode"
+
+	"github.com/LuigiDavideMicca/borgo/internal/tenant"
 )
 
 // Front mode: the go binary answers the public port itself. /api and /healthz
@@ -544,7 +546,7 @@ func monitorPath(r *http.Request) string {
 // process read a client's (found by the security matrix of 1.4.1). A mirror
 // deletes the same list at its own door.
 func dropStatedNames(r *http.Request) {
-	for _, name := range [...]string{peerHeader, frontTLSHeader, countryHeader, languageHeader, siteHeader, internalKeyHeader, sessionHeader, pageHeader, localsHeader, sharedRenderHeader, strictRenderHeader, devCallerHeader} {
+	for _, name := range [...]string{peerHeader, frontTLSHeader, countryHeader, languageHeader, siteHeader, internalKeyHeader, sessionHeader, pageHeader, localsHeader, sharedRenderHeader, strictRenderHeader, devCallerHeader, tenantHeader} {
 		r.Header.Del(name)
 	}
 }
@@ -650,6 +652,11 @@ func (f *front) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.metrics.ServeHTTP(w, r)
 		return
 	}
+	// a proxy that asks whether to order a certificate: on a name of its own
+	// making, which is no tenant's
+	if serveTenantAsk(w, r, f.trusted) {
+		return
+	}
 	// hosts of redirects.ts: before anything reads the request, so a name the
 	// site moved away from is answered by this and nothing else
 	if f.serveHost(w, r, cleaned) {
@@ -659,6 +666,10 @@ func (f *front) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// site answers under is answered here and goes no further
 	r, ok := f.serveSite(w, r)
 	if !ok {
+		return
+	}
+	// or whose it is, in an app with tenants, which has no sites.ts
+	if w, r, ok = serveTenant(w, r, f.trusted); !ok {
 		return
 	}
 	// the reports of the vitals script, the front's own like /metrics: no
@@ -903,10 +914,14 @@ func (f *front) serveGuarded(w http.ResponseWriter, r *http.Request) {
 				// decision whether BORGO_CDN is on or not
 				// nor a kept 404: it is the answer to this address for this
 				// visitor, and a cache further out keys on the address
-				if (f.cdn || fromMirror(r) != nil) && !r.URL.Query().Has("__borgo") && !kept404 {
+				// Nor a mirror, in an app with tenants: it keeps the pages of
+				// one site, and knows no tenant
+				if (f.cdn || fromMirror(r) != nil) && !r.URL.Query().Has("__borgo") && !kept404 && (fromMirror(r) == nil || !tenant.On()) && !staleTenant(tenant.From(r.Context())) {
 					reaches := purgeReaches
 					if fromMirror(r) != nil {
 						reaches = func(tagged bool) bool { return mirrorPurgeReaches(f.cdn, tagged) }
+					} else if tenant.On() {
+						reaches = tenantPurgeReaches
 					}
 					r = withEdge(r, edgeFor(policy, f.app != nil && f.app.covers(cleaned), languageVariesOnCookie(r), f.assetOrigin, f.ownCSP, reaches))
 				}
@@ -977,6 +992,8 @@ func (f *front) serveGuarded(w http.ResponseWriter, r *http.Request) {
 	}
 	r, answered := openPage(r)
 	defer answered()
+	r, forTenant := openTenant(r)
+	defer forTenant()
 	f.proxy.ServeHTTP(proxied(w, r), r)
 	traceOf(r).hopDone()
 }
@@ -1133,6 +1150,7 @@ func newFrontHandler(api http.Handler, opts frontOptions, renderer *url.URL, key
 			if id := Site(pr.In); id != "" {
 				pr.Out.Header.Set(siteHeader, id)
 			}
+			stateTenant(pr.In.Context(), pr.Out.Header)
 			if data, ok := sessionData(pr.In); ok {
 				pr.Out.Header.Set(sessionHeader, base64.RawURLEncoding.EncodeToString(data))
 			}
@@ -1170,6 +1188,7 @@ func newFrontHandler(api http.Handler, opts frontOptions, renderer *url.URL, key
 			res.Header.Del(countryHeader)
 			res.Header.Del(languageHeader)
 			res.Header.Del(siteHeader)
+			res.Header.Del(tenantHeader)
 			// a proxied event stream ends with the server, like borgo.SSE's
 			// own: Shutdown waits for every active request, and this one is a
 			// ReverseProxy copy loop no latch reached, so with

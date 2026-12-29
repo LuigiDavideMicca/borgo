@@ -148,6 +148,8 @@ export const ERRORS: Record<string, ErrorEntry> = {
   BORGO_E7010: { where: "codegen", meaning: "The permit= or on= of a //borgo:route directive does not name an action, or what it is on." },
   BORGO_E7011: { where: "codegen", meaning: "The function an app decides permissions with is missing, written twice, or of another shape." },
   BORGO_E7012: { where: "codegen", meaning: "An action is not declared as a package-level variable with a name of its own." },
+  BORGO_E7013: { where: "codegen", meaning: "The function that says whose a host is, is written twice or of another shape, or a call in api/ names no tenant in an app that has them." },
+  BORGO_E7014: { where: "codegen", meaning: "An app with tenants works for one by its id - a job, borgo.InTenant - and has no function that finds a tenant by id." },
   // 8xxx: a borgo deploy push that was refused, or did not go through
   BORGO_E8001: { where: "cli", meaning: "`borgo deploy push` was run in a folder that is not in a git repository, or has no commit." },
   BORGO_E8002: { where: "cli", meaning: "`borgo deploy push` was run on a tree with uncommitted changes." },

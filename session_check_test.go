@@ -119,7 +119,7 @@ func TestASessionWithoutIssuedAtReadsAsTheEpoch(t *testing.T) {
 	// what every borgo before 0.30 wrote: exp and data, nothing else
 	envelope := fmt.Sprintf(`{"exp":%d,"data":{"user":"ada"}}`, time.Now().Add(time.Hour).Unix())
 	payload := base64.RawURLEncoding.EncodeToString([]byte(envelope))
-	cookie := &http.Cookie{Name: sessionCookie, Value: payload + "." + sessionSign(payload, checkSecret)}
+	cookie := &http.Cookie{Name: sessionCookie, Value: payload + "." + sessionSign(payload, "", checkSecret)}
 
 	var seen SessionInfo
 	withCheck(t, func(_ *http.Request, s SessionInfo) bool {

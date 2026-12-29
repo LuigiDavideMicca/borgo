@@ -352,6 +352,13 @@ describe("renderPage: csrf token and cookies", () => {
     expect(res.headers.getSetCookie()).toEqual([]);
   });
 
+  test("over https the cookie is __Host-, and a bare one is replaced and never adopted", async () => {
+    const set = async (cookie: string) => (await render({ ...opts(), csrfCookieAttrs: "Path=/; SameSite=Lax; Secure" }, { req: get({ cookie }) })).headers.getSetCookie();
+    expect(await set("borgo_csrf=tossed")).toEqual(["__Host-borgo_csrf=t0; Path=/; SameSite=Lax; Secure"]);
+    expect(await set("borgo_csrf=tossed; __Host-borgo_csrf=own")).toEqual([]);
+    expect(await set("__Host-borgo_session=s")).toEqual(["__Host-borgo_csrf=t0; Path=/; SameSite=Lax; Secure"]);
+  });
+
   test("ambiguous duplicate tokens read as none: a fresh one is minted", async () => {
     const res = await render(opts(), { req: get({ cookie: "borgo_csrf=a; borgo_csrf=b" }) });
     expect(res.headers.getSetCookie()).toEqual(["borgo_csrf=t0; Path=/; SameSite=Lax"]);

@@ -32,6 +32,7 @@ import (
 	"errors"
 	"fmt"
 	"hash"
+	"log"
 	"net/url"
 	"strconv"
 	"strings"
@@ -39,6 +40,8 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/LuigiDavideMicca/borgo/internal/tenant"
 )
 
 // Algorithm is the hash the code is made with, spelled as an authenticator
@@ -400,7 +403,12 @@ func NewMemoryStore() *MemoryStore {
 }
 
 // Advance is Store's.
-func (m *MemoryStore) Advance(_ context.Context, user string, step int64) (bool, error) {
+func (m *MemoryStore) Advance(ctx context.Context, user string, step int64) (bool, error) {
+	scope, err := tenant.Scope(ctx)
+	if err != nil {
+		return false, err
+	}
+	user = scope + user
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if last, kept := m.last[user]; kept && step <= last {
@@ -412,10 +420,25 @@ func (m *MemoryStore) Advance(_ context.Context, user string, step int64) (bool,
 
 // Forget drops what is kept for a user: one whose account is deleted, or
 // who enrols again.
+//
+// In an app with tenants it is ForgetContext, which knows whose the user is.
 func (m *MemoryStore) Forget(user string) {
+	if err := m.ForgetContext(context.Background(), user); err != nil {
+		log.Printf("totp: MemoryStore.Forget forgot nobody: %v", err)
+	}
+}
+
+// ForgetContext is Forget for a user of the tenant of ctx.
+func (m *MemoryStore) ForgetContext(ctx context.Context, user string) error {
+	scope, err := tenant.Scope(ctx)
+	if err != nil {
+		return err
+	}
+	user = scope + user
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	delete(m.last, user)
+	return nil
 }
 
 // escape is a value of the address as authenticator apps read it: a space

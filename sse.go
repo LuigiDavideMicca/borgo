@@ -14,6 +14,8 @@ import (
 	"sync/atomic"
 	"time"
 	"weak"
+
+	"github.com/LuigiDavideMicca/borgo/internal/tenant"
 )
 
 // per frame: one blackholed client cannot pin its goroutine and hub slot
@@ -347,6 +349,9 @@ func (s *SSEStream) watch(r *http.Request) {
 	if latch := shutdownLatch(r); latch != nil {
 		add(latch.onTrip(e, s.end))
 	}
+	if t := tenant.From(r.Context()); t != nil {
+		add(watchTenant(s, t))
+	}
 }
 
 // Send writes one named event with data encoded as JSON. The event name must
@@ -450,6 +455,10 @@ type SSEHub struct {
 	began bool
 	// the history of a hub Keep was called on, and its streams: sse_keep.go
 	kept *hubHistory
+	// in an app with tenants, the hub of each inside this one, and in such a
+	// hub whose it is: tenants_realtime.go
+	tenants tenantHubs
+	of      string
 }
 
 func NewSSEHub() *SSEHub {
@@ -476,6 +485,9 @@ func (h *SSEHub) subsSet() map[chan []byte]struct{} {
 // up skip messages instead of blocking the publisher. A payload that will not
 // encode is logged and dropped. Publishing to a closed hub does nothing.
 func (h *SSEHub) Publish(event string, data any) {
+	if h.of == "" && unnamedTenant("SSEHub.Publish", "SSEHub.PublishIn") {
+		return
+	}
 	frame, err := sseFrame(event, data)
 	if err != nil {
 		log.Printf("borgo: sse publish: %v", err)
@@ -511,6 +523,9 @@ func (h *SSEHub) Publish(event string, data any) {
 // It is a sample: a client can connect or drop the instant after it returns.
 // On a closed hub it reads 0 from the moment Close returns.
 func (h *SSEHub) Subscribers() int {
+	if h.of == "" && unnamedTenant("SSEHub.Subscribers", "SSEHub.SubscribersIn") {
+		return 0
+	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.kept != nil {
@@ -534,6 +549,9 @@ func (h *SSEHub) Close() {
 	}
 	h.shut = true
 	close(h.closedChan())
+	for _, held := range h.tenants.byID {
+		held.hub.Close()
+	}
 	// here and not in each handler, so Subscribers is 0 the moment Close returns
 	clear(h.subs)
 	if h.kept != nil {
@@ -545,6 +563,13 @@ func (h *SSEHub) Close() {
 // ServeHTTP streams hub events to one client until it disconnects, the server
 // shuts down, or the hub is closed.
 func (h *SSEHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	h, leave, ok := h.forTenant(w, r)
+	if !ok {
+		return
+	}
+	if leave != nil {
+		defer leave()
+	}
 	stream, err := SSE(w, r)
 	if err != nil {
 		return

@@ -29,6 +29,8 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+
+	"github.com/LuigiDavideMicca/borgo/internal/tenant"
 )
 
 // ISR on the go front: a shared html cache for pages that declare themselves
@@ -112,8 +114,8 @@ type policyEntry struct {
 	pattern string
 	// what the page says it reads, kept or not: InvalidateTags compares them
 	// with what a mutation dropped, for the browser that shows the page
-	tags []string
-	policy  *isrPolicy // nil: not cacheable
+	tags   []string
+	policy *isrPolicy // nil: not cacheable
 }
 
 // normalizeTag is the one spelling of a tag on both sides of the bridge:
@@ -686,6 +688,13 @@ type pageCache struct {
 	budget int64
 	// how many copies each page keeps of its queries, by the key without one
 	queries map[string]int
+	// what each tenant holds, by its id; nil in an app without tenants
+	held map[string]heldPages
+}
+
+type heldPages struct {
+	copies int
+	bytes  int64
 }
 
 // maxQueryCopies is how many copies one page keeps of its queries, when it
@@ -796,7 +805,14 @@ func (c *pageCache) oldestQuery(base string) string {
 
 // evictOne drops the copy that matters least: a query's before a page's,
 // each by how long it went unread. The copy just stored is the last resort
+//
+// With tenants it is one of the tenant that holds the most: what one can
+// fill, by asking for its own pages, takes no other's copy.
 func (c *pageCache) evictOne() {
+	if len(c.held) > 0 {
+		c.remove(c.leastOf(c.fullest()), true)
+		return
+	}
 	if len(c.queries) > 0 {
 		if key := c.oldestQuery(""); key != "" {
 			c.remove(key, true)
@@ -804,6 +820,58 @@ func (c *pageCache) evictOne() {
 		}
 	}
 	c.remove(c.order.Front().Value.(*cacheItem).key, true)
+}
+
+// count keeps what a tenant holds; a key of no tenant is of an app without
+func (c *pageCache) count(key string, copies int, bytes int64) {
+	id, _ := tenant.Split(key)
+	if id == "" {
+		return
+	}
+	if c.held == nil {
+		c.held = map[string]heldPages{}
+	}
+	of := c.held[id]
+	of.copies, of.bytes = of.copies+copies, of.bytes+bytes
+	if of.copies <= 0 {
+		delete(c.held, id)
+		return
+	}
+	c.held[id] = of
+}
+
+// fullest is the tenant that holds the largest part of the cache, by number
+// or by weight
+func (c *pageCache) fullest() string {
+	id, most := "", -1.0
+	for of, held := range c.held {
+		part := float64(held.copies) / maxCachedPages
+		if c.budget > 0 {
+			part = max(part, float64(held.bytes)/float64(c.budget))
+		}
+		if part > most || part == most && of < id {
+			id, most = of, part
+		}
+	}
+	return id
+}
+
+// leastOf is the copy of a tenant that matters least, in evictOne's order
+func (c *pageCache) leastOf(id string) string {
+	scope, oldest := tenant.ScopeOf(id), ""
+	for el := c.order.Front(); el != nil; el = el.Next() {
+		item := el.Value.(*cacheItem)
+		if !strings.HasPrefix(item.key, scope) {
+			continue
+		}
+		if _, query := queryBase(item.key); query && !item.entry.declaredQuery {
+			return item.key
+		}
+		if oldest == "" {
+			oldest = item.key
+		}
+	}
+	return oldest
 }
 
 func (c *pageCache) store(key string, entry *cachedPage) {
@@ -827,6 +895,7 @@ func (c *pageCache) store(key string, entry *cachedPage) {
 		c.queries[base]++
 	}
 	c.bytes += entry.weight()
+	c.count(key, 1, entry.weight())
 	el := c.order.PushBack(&cacheItem{key: key, entry: entry})
 	c.pages[key] = el
 	for _, tag := range entry.tags {
@@ -851,6 +920,7 @@ func (c *pageCache) remove(key string, notify bool) {
 	c.order.Remove(el)
 	delete(c.pages, key)
 	c.bytes -= entry.weight()
+	c.count(key, -1, -entry.weight())
 	if base, query := queryBase(key); query && !entry.declaredQuery {
 		if c.queries[base]--; c.queries[base] <= 0 {
 			delete(c.queries, base)
@@ -869,9 +939,9 @@ func (c *pageCache) remove(key string, notify bool) {
 	}
 }
 
-func (c *pageCache) invalidatePath(path string) int {
+func (c *pageCache) invalidatePath(scope, path string) int {
 	dropped := 0
-	matches := pathMatcher(path)
+	matches := pathMatcherOf(scope, path)
 	for key := range c.pages {
 		if matches(key) {
 			c.remove(key, true)
@@ -1066,7 +1136,11 @@ func cacheKeyWith(r *http.Request, anyHost bool, query string) string {
 	// the path as written, in its one spelling: decoded, an escaped "?" would
 	// read as the start of the query and share a key with it
 	key := scheme + "://" + cacheHost(r.Host, scheme) + keyHostSep + canonicalPath(r.URL.EscapedPath())
-	if anyHost {
+	if t := tenant.From(r.Context()); t != nil {
+		// before anyHost: a page that is the same under every name is still
+		// not the same for every customer
+		key = tenantKeyHost(t, anyHost) + keyHostSep + canonicalPath(r.URL.EscapedPath())
+	} else if anyHost {
 		key = keyHostSep + canonicalPath(r.URL.EscapedPath())
 	} else if id := Site(r); id != "" {
 		// sites.ts: the site, not the name it was asked under - every name of
@@ -1219,6 +1293,46 @@ func pathMatcher(path string) func(key string) bool {
 		key = keyPath(key)
 		return asWritten(key) || asDecoded(decoded(key))
 	}
+}
+
+// pathMatcherOf is pathMatcher among the keys that start with scope
+func pathMatcherOf(scope, path string) func(key string) bool {
+	matches := pathMatcher(path)
+	if scope == "" {
+		return matches
+	}
+	return func(key string) bool { return strings.HasPrefix(key, scope) && matches(key) }
+}
+
+// tagsOfTenants is a tag as every tenant that has a copy, a refusal or a
+// render under way with it has it
+func (i *isr) tagsOfTenants(tag string) []string {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	found := map[string]bool{}
+	see := func(t string) {
+		if _, own := tenant.Split(t); own == tag && own != t {
+			found[t] = true
+		}
+	}
+	for t := range i.cache.byTag {
+		see(t)
+	}
+	for _, ref := range i.refused {
+		for _, t := range ref.tags {
+			see(t)
+		}
+	}
+	for _, meta := range i.inflight {
+		for _, t := range meta.tags {
+			see(t)
+		}
+	}
+	out := make([]string, 0, len(found))
+	for t := range found {
+		out = append(out, t)
+	}
+	return out
 }
 
 // isPathOf: k is the path p, or a query of it
@@ -1550,7 +1664,8 @@ func (i *isr) regenerate(key string, r *http.Request, policy *isrPolicy, backgro
 	// registered before the render starts: an invalidation arriving while
 	// the render is in flight dooms it, or the copy it read from the old
 	// data would be stored after the drop and rise again
-	meta := &flightMeta{tags: policy.tags, done: make(chan struct{})}
+	of := tenant.From(r.Context())
+	meta := &flightMeta{tags: policy.tags, done: make(chan struct{}), doomed: staleTenant(of)}
 	i.inflight[key] = meta
 	anon := anonymised(r)
 	// rendered with the query the copy is keyed on, and no other: a parameter
@@ -1573,6 +1688,11 @@ func (i *isr) regenerate(key string, r *http.Request, policy *isrPolicy, backgro
 	// render: the host is in the key, and the site follows from the host
 	if id := Site(r); id != "" {
 		anon.Header.Set(siteHeader, id)
+	}
+	// and the tenant, which is in the key as well: decided for the request
+	// that asked, and not again for a render that outlives it
+	if of != nil {
+		anon = anon.WithContext(tenant.With(anon.Context(), of))
 	}
 	if language := keyLanguage(key); language != "" {
 		// the one thing the render is told about who asked: which of the
@@ -1662,6 +1782,10 @@ func (i *isr) regenerate(key string, r *http.Request, policy *isrPolicy, backgro
 		}
 		i.mu.Lock()
 		defer i.mu.Unlock()
+		// rendered with a configuration that was forgotten meanwhile
+		if staleTenant(of) {
+			meta.doomed = true
+		}
 		if err != nil {
 			meta.err = err
 			if background {
@@ -2019,15 +2143,19 @@ func (i *isr) respond(w http.ResponseWriter, r *http.Request, entry *cachedPage,
 	}
 }
 
-func (i *isr) invalidatePath(path string) int {
+func (i *isr) invalidatePath(path string) int { return i.invalidatePathOf("", path) }
+
+// invalidatePathOf is invalidatePath among the copies of one tenant, whose
+// scope its keys start with; "" is every copy
+func (i *isr) invalidatePathOf(scope, path string) int {
 	path = revalidatePath(path)
 	i.mu.Lock()
 	defer i.drain()
 	defer i.mu.Unlock()
-	dropped := i.cache.invalidatePath(path)
+	dropped := i.cache.invalidatePath(scope, path)
 	// a refusal is state about the data too: the operator saying "this
 	// changed" is what lets a page turned personal be tried again
-	matches := pathMatcher(path)
+	matches := pathMatcherOf(scope, path)
 	for key := range i.refused {
 		if matches(key) {
 			delete(i.refused, key)

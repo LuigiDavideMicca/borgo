@@ -370,6 +370,28 @@ describe("answerCard", () => {
     expect(lines).toEqual([expect.stringContaining("pages/broken.tsx: the card of /broken was not drawn - it threw: boom")]);
   });
 
+  test("a card that failed for one tenant is drawn for another", async () => {
+    let broken = true;
+    const page = route("tenant.tsx", { card: card({ origin }) });
+    const cards = cardRoutes(wiring([page]));
+    let runs = 0;
+    const ask = (said: string, minted = "4f2a") =>
+      answerCard(new Request("http://x/og/tenant.png"), new URL("http://x/og/tenant.png"), cards, {
+        runLoader: async () => {
+          runs++;
+          if (broken) throw new Error("boom");
+          return Response.redirect("http://x/login", 302);
+        },
+        contextFor: () => ctx, root: APP, publicDir, warn: () => {}, headers: { "X-Borgo-Tenant": `${minted}.${said}` },
+      });
+    expect((await ask("YQ"))!.status).toBe(500);
+    broken = false;
+    expect((await ask("Yg"))!.status).toBe(404);
+    // the first is remembered, whatever name its next page was minted
+    expect((await ask("YQ", "77aa"))!.status).toBe(500);
+    expect(runs).toBe(2);
+  });
+
   test("a card answers GET and HEAD only", async () => {
     const cards = cardRoutes(wiring([route("a.tsx", { card: card({ origin }) })]));
     const res = await answerCard(new Request("http://x/og/a.png", { method: "POST" }), new URL("http://x/og/a.png"), cards, {} as never);
