@@ -1,6 +1,6 @@
 # Design: islands of other frameworks
 
-Status: built in 2.0, provisional. The guide is [Islands of another framework](../client-entries.md#islands-of-another-framework); this note records the choices, what was rejected, the cost and what is tested.
+Status: built in 2.0, provisional. The guide is [Islands of another framework](../adapter-islands.md); this note records the choices, what was rejected, the cost and what is tested.
 
 ## The problem
 
@@ -18,7 +18,7 @@ type IslandAdapter = {
   extensions: readonly string[];         // the files of islands/ that are its islands, and what they import
   modules?: readonly string[];           // other files it compiles, never an island by themselves
   needs: readonly string[];              // packages the app must have, with the range it takes
-  compile(source): { code, loader?, css? };  // once for the browser, once for the server
+  compile(source): { code, loader?, css?, state? };  // once for the browser, once for the server
   client: string;                        // module text: (el, Component, props, { id, hydrate }) => unmount
   server: string;                        // module text: (Component, props, { id }) => { html, head? }
   props?(source): string | null;         // the component's props, as TypeScript
@@ -71,8 +71,5 @@ An app with no adapter: its bundles are byte for byte what they were, the boot l
 
 | | test |
 | --- | --- |
-| interface, names, version, two islands of one name | `adapter-islands.test.ts` |
-| each adapter: compile, render, escape, CSS, props' types | `adapter-frameworks.test.ts` |
-| props that are not data; failure costs one island; the key; state between requests | `adapter-server.test.ts` |
-| app without adapters: same bytes | `adapter-islands.test.ts` |
+| interface, names, version, two islands of one name; each adapter's render, escape, CSS and props' types; props that are not data; a failure costs one island; the key; renders at the same time; refused imports; an app without adapters | `packages/borgo/test/adapter-islands.test.ts` |
 | react-dom/server, `BORGO_ENGINE=2`, dev; both kinds of page; streaming; navigation; CSS and policy; posed marker; export; reload | `e2e/adapter-islands.e2e.ts`, hydration also in Firefox and WebKit |

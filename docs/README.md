@@ -25,6 +25,7 @@ What a visitor sees, and what the browser does with it.
 | [The typed bridge](typed-bridge.md) | Go API routes, borgogen, typed request bodies, type overrides, honest limits |
 | [Client navigation and hydration](client-navigation.md) | client-side transitions, prefetching, scroll restoration, code splitting, hydration modes, islands |
 | [Mutations from the browser](mutations.md) | `useMutation` and `useShown`: a change on screen before its answer, taken back when it is refused, and the pages it made old read again by tag |
+| [Islands of another framework](adapter-islands.md) | an island written in Svelte, Vue or Solid: drawn by the server, hydrated, styled in the head; writing an adapter. Provisional |
 | [Client entries](client-entries.md) | `client/`: scripts that are not React - a Vue, Solid or Svelte widget, plain DOM code - bundled by borgo with the plugins of `client.config.ts`, hashed, under the nonce, on the pages that name them in `scripts` |
 | [Light and dark](theme.md) | `theme.ts`: light, dark or the visitor's system, chosen by the visitor and painted from the first byte with no script in the head; `useTheme()`, `<ThemeToggle />` that works without JavaScript, and a cached page kept in one copy per theme |
 | [Fonts](fonts.md) | `fonts.ts`: font files of the app, served under hashed names and preloaded, a fallback face fitted to each so the swap moves nothing, and no request to a font host; `borgo font add` to download one |
@@ -75,6 +76,7 @@ The loop, the tools and the tests.
 | [Testing your app](testing.md) | handlers, loaders and actions called from a test: `borgotest` and `borgo-framework/testing`; and `borgo check`, the production build crawled for broken links, redirect chains, a missing canonical, hreflang or og tag, refusals of the policy, and pages wider than a phone |
 | [In a monorepo](monorepo.md) | (2.0) an app as a member of a workspace: the install, TypeScript and Go shared between apps, what `borgo dev` watches of them, deploying one app |
 | [Packages](packages.md) | provisional in 2.0: `packages.ts`, a package's pages behind the app's guards, settings, additions to the policy, head tags, the Go `Mount`, `packages.lock.json` - what the app accepts of each -, what the build prints, what a package cannot do and what the checks do not constrain |
+| [Design: islands of other frameworks](design/adapter-islands.md) | the choices, what was rejected, what is guaranteed and by whom |
 | [Design: packages](design/packages.md) | the decisions and the threat model behind them; the earlier note is [here](design/plugins.md) |
 
 ## Operate

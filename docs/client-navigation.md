@@ -180,6 +180,8 @@ On a `hydrate = false` page each island hydrates independently — through a sma
 
 An `<Island>` can sit anywhere the page renders: in the page, in a layout, or in a component either of them draws, however deep — a theme toggle inside the site's header component, rendered by `pages/_layout.tsx`, hydrates on every `hydrate = false` page under that layout. Whether a document gets the islands entry is decided by its render: the entry is written after the body, once the render has finished, including boundaries that streamed in late, and only if an `<Island>` was drawn. A `hydrate = false` page whose render drew none ships no JavaScript at all.
 
+An island can be written in Svelte, Vue or Solid too, drawn by the server in the same way: [islands of another framework](adapter-islands.md).
+
 The tradeoff, stated: island modules are registered eagerly, so their code rides with the client entry (and the islands entry loads React). `client="visible"` defers the hydration *work*, not the download. Props must be JSON-serializable — they are inlined into the island's HTML marker, and one island with an unreadable marker is skipped without stopping the others on the page.
 
 ### Server pages: `BORGO_ENGINE=2`
@@ -320,7 +322,7 @@ Not there yet: client-side navigation to and between server pages is the same fu
 
 ## Scripts that are not React
 
-A widget written in Vue, Solid or Svelte, or plain DOM code, is a [client entry](client-entries.md): a file of `client/` that borgo bundles with the plugins of `client.config.ts`, loaded by the pages that name it in `export const scripts = ["widgets"]`. An entry runs once per document, so a link from a page that loaded one, or to a page that asks for one, is a full page load rather than a client navigation.
+A widget written in Vue, Solid or Svelte, or plain DOM code, is a [client entry](client-entries.md): a file of `client/` that borgo bundles with the plugins of `client.config.ts`, loaded by the pages that name it in `export const scripts = ["widgets"]`. An entry runs once per document, so a link from a page that loaded one, or to a page that asks for one, is a full page load rather than a client navigation. An [island of another framework](adapter-islands.md) is not: it is mounted and taken away with its page.
 
 ## When the client cannot cope
 
