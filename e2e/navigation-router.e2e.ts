@@ -632,11 +632,20 @@ test("a layout that stays keeps its nodes, its component, what is typed, chosen,
   await tab.shows("in-b");
   expect(await used(page)).toEqual(USED);
   expect(await page.evaluate(() => (self as any).ran.join())).toBe("+two,-two,+in-a,-in-a,+in-b,-in-b,+in-a,-in-a,+in-b");
-  // what has the focus and is not typed in, a link of the menu above all, keeps it too; of a page that went it goes to the
-  // new one's title
+  // what has the focus and is not typed in - a link of the menu, above all - is of a layout that stayed, and the visitor
+  // is in another page: the focus goes to its title, and so does a click for another query. A query that is replaced leaves it
+  const side = () => page.evaluate(() => document.activeElement!.hasAttribute("data-side"));
   await page.locator("[data-side]").focus();
   await tab.goes("/in/list", "in-list");
-  expect(await page.evaluate(() => document.activeElement!.hasAttribute("data-side"))).toBe(true);
+  expect([await tab.focus(), await tab.said(), (await kept(page, IN)).length]).toEqual(["H1", "the app", 5]);
+  await page.locator("[data-side]").focus();
+  await tab.goes("/in/list?keys=ba", "in-list");
+  await expect(page.locator("#say")).toHaveText("b,a");
+  expect(await tab.focus()).toBe("H1");
+  await page.locator("[data-side]").focus();
+  await page.locator('[data-go="/in/list?keys=c"]').dispatchEvent("click");
+  await expect(page.locator("#say")).toHaveText("c");
+  expect(await side()).toBe(true);
   await page.locator("#filter").focus();
   await tab.goes("/in/b", "in-b");
   expect(await tab.focus()).toBe("H1");

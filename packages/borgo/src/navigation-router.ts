@@ -129,6 +129,7 @@ async function visit(to: URL, push: Push, keep = false, hops = 0, arriving?: str
   let saved: string | null = null;
   let stood = "";
   let moved = false;
+  let turned = false;
   const stand = () => `${scrollX},${scrollY}`;
   await new Promise<void>((done) => {
     const load = async (reason: string) => {
@@ -185,6 +186,8 @@ async function visit(to: URL, push: Push, keep = false, hops = 0, arriving?: str
         const address = to.pathname + to.search;
         takeEntry(push, address + to.hash, arriving);
         moved = address !== tab.url;
+        // (as mount.ts has it: a query that was replaced, or stepped back to, is the page the visitor is in)
+        turned = moved && !to.hash && (push === true || to.pathname !== tab.url.split("?")[0]);
         landed(address);
         live?.abort();
         live = asked;
@@ -215,8 +218,7 @@ async function visit(to: URL, push: Push, keep = false, hops = 0, arriving?: str
         stood = stand();
         // (a part that comes above what is on screen would move the page, and pass for the visitor's doing)
         if (saved && saved !== stood) document.body.style.overflowAnchor = "none";
-        // (what has the focus still is in a layout that stayed, and keeps it: the title is said)
-        if (moved && !to.hash) arrive(document.activeElement === document.body ? place : document.createElement("i"));
+        if (turned) arrive(place);
         attachTab(pages);
         if (moved) noteView(to);
         done();
