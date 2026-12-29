@@ -9,7 +9,7 @@ const loader = 'import type { LoaderContext } from "borgo-framework";\n';
 export const ROUTER_PATHS = [
   "/", "/two", "/two?q=1", "/two?q=2", "/plain", "/hyd", "/hyd2", "/late", "/broken", "/tall", "/tall#deep", "/tall#later", "/isle", "/entry", "/note.txt", "/sent", "/sent/hyd",
   "/cycle/a", "/cycle/hyd", "/out", "/csp", "/slow", "/slow2", "/slowhyd", "/x/any", "/x/server", "/who", "/en/hello", "/it/hello", "/en/ciao", "/it/ciao", "/throws", "/none/such", "/form",
-  "/in/a", "/in/b", "/in/hyd", "/in/list", "/in/list?keys=cxab", "/in/list?keys=ba", "/tasks", "/tasks2", "/untagged", "/tasksslow", "/untaggedslow", "/vt/a", "/vt/b", "/vt/hyd", "/vt/off", "/seg/a", "/seg/b", "/isles", "/drawn",
+  "/in/a", "/in/b", "/in/hyd", "/in/list", "/in/list?keys=cxab", "/in/list?keys=ba", "/tasks", "/tasks2", "/untagged", "/tasksslow", "/untaggedslow", "/vt/a", "/vt/b", "/vt/hyd", "/vt/off", "/seg/a", "/seg/b", "/stay/a", "/stay/b", "/stay/slow", "/stay/both", "/isles", "/drawn",
 ];
 
 export function navigationRouterFiles(): Record<string, string> {
@@ -21,6 +21,23 @@ export function navigationRouterFiles(): Record<string, string> {
     "api/api.go": "package api\n",
     "public/note.txt": "a file\n",
     "client/widget.ts": 'document.documentElement.dataset.widget = "1";\nexport {};\n',
+    // two that say they stay, each with what it was told; their own code runs once
+    "client/stay.ts": 'import "./stay.css";\nimport { told } from "./_told";\ntold.push("stay runs");\nexport const onPage = told.page("stay");\n',
+    "client/stay.css": "h1 { letter-spacing: 3px; }\n",
+    "client/other.ts": 'import "./other.css";\nimport { told } from "./_told";\ntold.push("other runs");\nexport function onPage(page: Parameters<ReturnType<typeof told.page>>[0]) {\n  told.page("other")(page);\n  throw new Error("other fails");\n}\n',
+    "client/other.css": "h1 { padding-left: 7px; }\n",
+    "client/_told.ts": `import type { EntryPage } from "borgo-framework";
+const list = ((self as any).told ??= []) as string[];
+export const told = {
+  push: (one: string) => void list.push(one),
+  page: (name: string) => ({ url, signal }: EntryPage) => {
+    const main = document.querySelector("main")!;
+    list.push(name + " " + url.pathname + url.search + " " + main.dataset.page + (main.querySelector("#part") ? " whole" : ""));
+    const mark = main.appendChild(document.createElement("em"));
+    signal.addEventListener("abort", () => (mark.remove(), list.push(name + " leaves " + document.querySelector("main")!.dataset.page)));
+  },
+};
+`,
     "i18n.ts": 'import { defineI18n } from "borgo-framework";\nexport const i18n = defineI18n({ languages: ["en", "it"], defaultLanguage: "en" });\n',
     "messages/en.json": '{ "hi": "Hello" }\n',
     "messages/it.json": '{ "hi": "Ciao" }\n',
@@ -196,6 +213,10 @@ export function Tasks({ tasks }: { tasks: Record<string, boolean> }) {
     // (islands and nothing else of the browser's; a drawing and attributes put together, which go with the page)
     "pages/isles.tsx": 'import { Island } from "borgo-framework";\nimport Bell from "../islands/Bell";\n' + page("isles", '<Island name="Bell" component={Bell} props={{ name: "isles" }} /><div style={{ height: 3000 }} />') + data,
     "pages/drawn.tsx": page("drawn", '<svg viewBox="0 0 9 9"><g><circle r="3" id={`c-${props.url}`} /></g></svg>') + data,
+    "pages/stay/a.tsx": live.replace("../", "../../").replace("Counter }", "Counter, Go }") + page("stay-a", '<Counter name="stay-a" /><Go to="" again />', 'export const scripts = ["stay"];\n') + data,
+    "pages/stay/b.tsx": live.replace("../", "../../") + page("stay-b", '<Counter name="stay-b" />', 'export const scripts = ["other", "stay"];\n') + data,
+    "pages/stay/slow.tsx": 'import { Suspense } from "react";\n' + after + 'async function Part() { await after(400); return <i id="part">part</i>; }\n' + page("stay-slow", "<Suspense fallback={<i>wait</i>}><Part /></Suspense>", 'export const scripts = ["stay"];\n') + data,
+    "pages/stay/both.tsx": page("stay-both", "", 'export const scripts = ["stay", "widget"];\n') + data,
     "pages/entry.tsx": page("entry", "", 'export const scripts = ["widget"];\n') + data,
     "pages/sent/index.tsx": sent("/two?q=sent", data),
     "pages/sent/hyd.tsx": sent("/hyd", data),

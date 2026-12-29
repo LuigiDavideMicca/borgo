@@ -335,7 +335,7 @@ There is nothing to write. History, scroll, focus, the title that is said, prefe
 - a page the tab has not shown yet is a document, unless the pointer, the finger or the focus was on its link a moment before the click, as it almost always is: the code of its components is still to come, and by data it would be slower. `navigate()` to such a page is a document too, so the state of the layout is lost there: draw a link to it, or go to a page of the same path with another query, which is known;
 - after a deploy, a tab that was open before it: its next navigation is a document, and the tab is up to date;
 - from a server page that has nothing for the browser in it - no client component, no island: it ships no JavaScript;
-- to and from a page with [client entries](client-entries.md) or another [content security policy](security.md#a-pages-own-sources);
+- to and from a page with a [client entry](client-entries.md) that does not [say it stays](client-entries.md#an-entry-that-stays-onpage), or with another [content security policy](security.md#a-pages-own-sources);
 - where the page's loader throws, or it answers with a status of its own such as a 404 without a page;
 - where the page shows something the answer has no form for.
 
@@ -347,7 +347,7 @@ There is nothing to write. History, scroll, focus, the title that is said, prefe
 
 ## Scripts that are not React
 
-A widget written in Vue, Solid or Svelte, or plain DOM code, is a [client entry](client-entries.md): a file of `client/` that borgo bundles with the plugins of `client.config.ts`, loaded by the pages that name it in `export const scripts = ["widgets"]`. An entry runs once per document, so a link from a page that loaded one, or to a page that asks for one, is a full page load rather than a client navigation.
+A widget written in Vue, Solid or Svelte, or plain DOM code, is a [client entry](client-entries.md): a file of `client/` that borgo bundles with the plugins of `client.config.ts`, loaded by the pages that name it in `export const scripts = ["widgets"]`. An entry runs once per document, so unless it [says it stays](client-entries.md#an-entry-that-stays-onpage) a link from a page that loaded one, or to a page that asks for one, is a full page load rather than a client navigation.
 
 ## When the client cannot cope
 

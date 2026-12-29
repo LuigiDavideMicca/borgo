@@ -239,6 +239,9 @@ function header(given, tab) {
         if (!isArray(one) || one.length !== 3 || !count(one[0]) || a.code.has(one[0]) || !FILE.test(one[1]) || !/\.js$/.test(one[1]) || !isText(one[1]) || !isText(one[2])) refuse("component");
         a.code.set(one[0], one);
       }
+    } else if (name === "js") {
+      if (!isArray(v)) refuse("frame");
+      for (const one of v) if (!isArray(one) || !one.length || !one.every((file, i) => isText(file) && FILE.test(file) && file.endsWith(i ? ".css" : ".js"))) refuse("component");
     } else if (name === "head") {
       if (!isObject(v)) refuse("frame");
       for (const tag of [...(v.meta || []), ...(v.links || [])]) {
@@ -851,8 +854,9 @@ export async function navigate(given, source, tab) {
       if (head.t) tab.held.set(head.tpl, head.t);
       // what the page is made of, asked for while it is on its way
       if (hasOwn(head, "tpl"))
-        files = Promise.all(
-          [...mine.code.values()].map(async ([ref, name, as]) => {
+        files = Promise.all([
+          tab.sheets?.(head.js),
+          ...[...mine.code.values()].map(async ([ref, name, as]) => {
             try {
               const [table, wrap] = (await import(file(name))).nav;
               const type = as.split(".").reduce((o, key) => (hasOwn(o, key) ? o[key] : 0), table);
@@ -862,7 +866,7 @@ export async function navigate(given, source, tab) {
               refuse("component");
             }
           }),
-        );
+        ]);
       files?.catch(() => {});
       return;
     }

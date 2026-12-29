@@ -10,7 +10,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { gzipStream, pickEncoding } from "./compress";
-import { routeScripts } from "./client-entries";
+import { entriesStay, routeScripts, type ClientEntryIndex } from "./client-entries";
 import { routeCsp } from "./csp";
 import { csrfRuntime, pageFrames, withCsrf } from "./internal";
 import { readNavigation, type NavigationRecord } from "./navigation-build";
@@ -59,6 +59,8 @@ export type NavigationDeps = {
   // the client components of a page: the values of its table, and its entry
   components: ReadonlyMap<string, { file: string; values: () => Promise<readonly unknown[]> }>;
   Boundary: unknown;
+  // the scripts of client/, as the build wrote them
+  entries: ClientEntryIndex;
   redact: (route: Route) => (text: string) => string;
   onError: (req: Request, error: unknown) => void;
   // whose page it is, in an app with tenants: a tab of another's, or of a configuration that is no more, loads a document
@@ -157,7 +159,8 @@ export function navigationServer(record: NavigationRecord, deps: NavigationDeps)
     // before a loader runs: what it would draw is not for this tab
     if (url.searchParams.get("__borgo_build") !== idFor(req)) return load(req, "build", status);
     if (route.module.hydrate !== false) return load(req, "hydrate", status);
-    if (routeScripts(route).length) return load(req, "entry", status);
+    const entries = routeScripts(route);
+    if (!entriesStay(entries, deps.entries)) return load(req, "entry", status);
     const tpl = record.routes[route.file];
     const file = tpl === undefined ? undefined : sets.get(tpl);
     const engine = await deps.engine();
@@ -187,6 +190,7 @@ export function navigationServer(record: NavigationRecord, deps: NavigationDeps)
         // (a copy that is kept is for tabs that have it and tabs that have not)
         ...(isShared(req) || !req.headers.get(NAV_HELD_HEADER)?.split(/, */).includes(tpl!) ? { t: record.templates[tpl!] } : {}),
         ...(csp ? { csp } : {}),
+        ...(entries.length ? { js: entries.map((name) => [deps.entries[name]!.js, ...deps.entries[name]!.css]) } : {}),
         ...(Object.keys(head).length ? { head } : {}),
         ...(viewTransitionOf(route.module as never, route.layouts as never) ? { vt: true } : {}),
         ...(said.told ? { i18n: said.told } : {}),

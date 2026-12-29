@@ -381,6 +381,12 @@ function header(given: Record<string, Json>, tab: Tab, code: Set<number>): Json 
           code.add(one[0]);
         }
         break;
+      case "js":
+        if (!Array.isArray(value)) return refuse("frame");
+        for (const one of value) {
+          if (!Array.isArray(one) || !one.length || !one.every((file, i) => typeof file === "string" && FILE.test(file) && file.endsWith(i ? ".css" : ".js"))) return refuse("component");
+        }
+        break;
       case "head":
         if (!isObject(value)) return refuse("frame");
         for (const list of [value.meta, value.links]) {

@@ -361,6 +361,52 @@ test("a page that sends elsewhere is followed, across both kinds and in the addr
   }
 });
 
+test("a client entry that stays is told of each page and of its end, its sheet is there with its pages alone, and one that does not stay costs a document", async ({ tab }) => {
+  const { page } = tab;
+  const told = () => page.evaluate(() => (self as any).told.splice(0));
+  const tells = async (all: string[]) => {
+    await expect.poll(() => page.evaluate(() => (self as any).told)).toEqual(all);
+    await told();
+  };
+  const look = () => page.evaluate(() => [getComputedStyle(document.querySelector("h1")!).letterSpacing, getComputedStyle(document.querySelector("h1")!).paddingLeft, document.querySelectorAll("em").length]);
+  await tab.open("/stay/a");
+  expect([await told(), await look()]).toEqual([["stay runs", "stay /stay/a stay-a"], ["3px", "0px", 1]]);
+  // read again: the page is the same, and its entry begins again with it
+  await tab.press("stay-a");
+  await page.locator("[data-go]").click();
+  await tells(["stay leaves stay-a", "stay /stay/a stay-a"]);
+  await tab.press("stay-a");
+  const n = await page.locator("[data-counter]").textContent();
+  await page.locator("[data-go]").click();
+  await tells(["stay leaves stay-a", "stay /stay/a stay-a"]);
+  expect([await page.locator("[data-counter]").textContent(), await look()]).toEqual([n, ["3px", "0px", 1]]);
+  // one more entry, whose sheet is there when the page is, and whose error is its own
+  await page.evaluate(() => {
+    new MutationObserver((_, o) => document.querySelector("main[data-page=stay-b]") && (o.disconnect(), ((self as any).seen = getComputedStyle(document.querySelector("h1")!).paddingLeft))).observe(document, { childList: true, subtree: true });
+  });
+  await tab.goes("/stay/b", "stay-b");
+  await tells(["stay leaves stay-a", "other runs", "other /stay/b stay-b", "stay /stay/b stay-b"]);
+  expect([await page.evaluate(() => (self as any).seen), await look()]).toEqual(["7px", ["3px", "7px", 2]]);
+  // (a browser may say it twice, to the console too)
+  await expect.poll(() => tab.wrong.length).toBeGreaterThan(0);
+  // none of them, by data and hydrated
+  await tab.goes("/two", "two");
+  expect([await told(), await look()]).toEqual([["other leaves stay-b", "stay leaves stay-b"], ["normal", "0px", 0]]);
+  // (told once every part is there, as a document's script runs)
+  await tab.goes("/stay/slow", "stay-slow");
+  await tells(["stay /stay/slow stay-slow whole"]);
+  await tab.goes("/hyd", "hyd");
+  expect([await told(), await look()]).toEqual([["stay leaves stay-slow"], ["normal", "0px", 0]]);
+  // given up before it was whole: never told
+  await tab.goes("/stay/slow", "stay-slow");
+  await tab.goes("/two", "two");
+  await page.waitForTimeout(600);
+  expect([await told(), await tab.same(), tab.documents()]).toEqual([[], true, []]);
+  await tab.goes("/stay/both", "stay-both");
+  expect([await tab.same(), tab.documents(), tab.why]).toEqual([false, ["/stay/both"], ["entry"]]);
+  expect([...new Set(tab.wrong.splice(0).map((one) => one.replace(/^Error: /, "")))]).toEqual(["other fails"]);
+});
+
 test("a step back to a page that sends elsewhere now shows that one, in the same entry", async ({ tab }) => {
   for (const [to, name] of [["/hyd", "hyd"], ["/tall", "tall"]] as const) {
     await tab.open("/");

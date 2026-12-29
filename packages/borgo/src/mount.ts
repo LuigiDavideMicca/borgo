@@ -343,7 +343,8 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
   // client/'s entries ran against this document: another page cannot be put
   // under them, and a page that asks for them is loaded whole, so that they
   // run against the document it renders
-  const ownEntries = document.querySelector("script[data-borgo-entry]") !== null;
+  // (where a page by data is on screen they are of those that stay, and it ends what they do with it: navigation-router.ts)
+  const ownEntries = !(globalThis.__BORGO_NAVIGATION__ === true && globalThis.__bt?.on) && document.querySelector("script[data-borgo-entry]") !== null;
   const loadsEntries = (route: ClientRoute, module: ClientPageModule) =>
     ownEntries || [...route.layouts, module].some((m) => Array.isArray(m.scripts) && m.scripts.length > 0);
   let root: Root | undefined;

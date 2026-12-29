@@ -187,12 +187,13 @@ export async function planNavigation(root: string, pages: readonly NavigationPag
 
 // The browser half - what asks for an answer, reads it and draws it: one file for the app, of no app's code, which no
 // document loads before its page is drawn. In the id of the build: the tab that has another one loads a document
-export async function navigationClient(outdir: string) {
+// `entries`: whether the app has a client entry that stays (client-entries.ts)
+export async function navigationClient(outdir: string, entries = false) {
   const built = await Bun.build({
     entrypoints: [fileURLToPath(new URL("./navigation-router.ts", import.meta.url))],
     outdir, minify: true, target: "browser", naming: "nav-[hash].[ext]", throw: false,
     // (its pages have no slots of their own that a link opens a page in: section 8, step 8)
-    define: { ...navigationDefine(true), "globalThis.__BORGO_SLOTS__": "false", "process.env.NODE_ENV": '"production"' },
+    define: { ...navigationDefine(true), "globalThis.__BORGO_SLOTS__": "false", "globalThis.__BORGO_ENTRIES__": `${entries}`, "process.env.NODE_ENV": '"production"' },
   });
   if (!built.success) throw new Error("the browser half of navigation by data did not build: " + built.logs.join("\n"));
   return built.outputs[0]!;

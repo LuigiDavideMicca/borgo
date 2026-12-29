@@ -892,6 +892,26 @@ func (r *reader) first(frame arr, t tab) (token, route string, head any) {
 				}
 				r.code[ref] = true
 			}
+		case "js":
+			list, ok := value.(arr)
+			if !ok {
+				refuse("frame")
+			}
+			for _, one := range list {
+				one, ok := one.(arr)
+				if !ok || len(one) == 0 {
+					refuse("component")
+				}
+				for i, file := range one {
+					ending := ".css"
+					if i == 0 {
+						ending = ".js"
+					}
+					if name := str(file, "component"); !fileRe.MatchString(name) || !strings.HasSuffix(name, ending) {
+						refuse("component")
+					}
+				}
+			}
 		case "head":
 			said, ok := value.(obj)
 			if !ok {

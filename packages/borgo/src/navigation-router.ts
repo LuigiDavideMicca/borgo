@@ -78,6 +78,51 @@ try {
   speak(JSON.parse(data("borgo-i18n")!.textContent!));
 } catch {}
 
+// ---------------------------------------------------------------- the client entries that stay (client-entries.ts)
+// [script, its stylesheets] of each entry the next page asks for. A sheet comes with the page, as in a document, and says
+// nothing until the page is there; one of an entry the page does not ask for goes
+type Js = [js: string, ...css: string[]][];
+type Run = { stop: AbortController; later?: 1 };
+declare global {
+  var __be: Run | undefined;
+  var __BORGO_ENTRIES__: boolean | undefined;
+}
+const sheet = "link[data-borgo-entry]";
+// (a build with no such entry has none of this: navigation-build.ts)
+const stays = globalThis.__BORGO_ENTRIES__ !== false;
+const sheets = (js: Js = []) =>
+  Promise.all(js.flatMap(([, ...css]) => css).map((name) => {
+    const href = file(name);
+    if ([...document.querySelectorAll<HTMLLinkElement>(sheet)].some((el) => el.href === String(href))) return;
+    return new Promise((done) => {
+      const el = Object.assign(document.createElement("link"), { rel: "stylesheet", href, media: "not all", onload: done, onerror: done });
+      el.dataset.borgoEntry = "";
+      document.head.append(el);
+    });
+  }));
+// (the page on screen goes, or is changed: what the entries do with it ends, before anything is touched)
+const leave = (js: Js = []) => {
+  const run: Run = (globalThis.__be ??= { stop: new AbortController() });
+  run.later = 1;
+  run.stop.abort();
+  run.stop = new AbortController();
+  const wanted = js.flatMap(([, ...css]) => css.map((name) => String(file(name))));
+  for (const el of document.querySelectorAll<HTMLLinkElement>(sheet)) wanted.includes(el.href) ? (el.media = "") : el.remove();
+};
+// (once every part of the page is there, as a document's scripts run)
+const enter = async (js: Js = []) => {
+  const { signal } = globalThis.__be!.stop;
+  for (const [name] of js) {
+    try {
+      const { onPage } = await import(file(name));
+      if (signal.aborted) return;
+      onPage({ url: new URL(location.href), signal });
+    } catch (e) {
+      reportError(e);
+    }
+  }
+};
+
 // ---------------------------------------------------------------- the request
 // (what the pages shown were made of: an answer whose set is here comes without it)
 const templates = new Map<string, unknown>();
@@ -169,6 +214,7 @@ async function visit(to: URL, push: Push, keep = false, hops = 0, arriving?: str
 
   // the page has taken its place in history
   let taken = false;
+  let entries: Js | undefined;
   let saved: string | null = null;
   let stood = "";
   let moved = false;
@@ -203,6 +249,7 @@ async function visit(to: URL, push: Push, keep = false, hops = 0, arriving?: str
       csp: window.__BORGO_CSP__,
       held: templates,
       csrf,
+      sheets: stays ? sheets : undefined,
       signal: asked.signal,
       islands: islands || undefined,
       whole: kinds.on === kinds.h,
@@ -241,8 +288,9 @@ async function visit(to: URL, push: Push, keep = false, hops = 0, arriving?: str
             }, (run) => run(), push === "replace" ? push : back ? "back" : "forward"))
           : put(),
       // the page is checked and is drawn next, in this same task: all that it reads of the tab is put in its place
-      before({ head = {}, i18n = null, vt }: { head?: Head; i18n?: Language | null; vt?: true }) {
+      before({ head = {}, i18n = null, vt, js }: { head?: Head; i18n?: Language | null; vt?: true; js?: Js }) {
         taken = true;
+        if (stays) leave((entries = js));
         kinds.v = vt;
         kinds.d!.add(to.pathname);
         kinds.r = roads;
@@ -296,6 +344,7 @@ async function visit(to: URL, push: Push, keep = false, hops = 0, arriving?: str
       const still = stood === stand();
       if (taken && live === asked && !broken) {
         document.body.style.overflowAnchor = "";
+        if (stays) void enter(entries);
         if (!keep && still) placed(() => (push ? scrollToPage(push, to.hash, tab.key) : restoreScroll(saved)));
       }
       done();
@@ -349,6 +398,7 @@ const pages: Pages = {
     live?.abort();
     live = undefined;
     kinds.r = null;
+    if (stays) leave();
     return [leaveTab(), () => clear(own![2]())];
   },
 };

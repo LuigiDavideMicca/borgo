@@ -3200,7 +3200,7 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
     }
   }
   // (what reads an answer is for whoever navigates, so neither a page nor the worker's precache asks for it)
-  const reader = navigation ? await navigationClient(outDir) : null;
+  const reader = navigation ? await navigationClient(outDir, Object.values(clientBuild?.index ?? {}).some((entry) => entry.stays)) : null;
   const clientOutputs = [...(clientBuild?.outputs ?? []), ...boundaryOutputs, ...(reader ? [{ path: reader.path, kind: reader.kind, hash: reader.hash, size: reader.size }] : [])];
   const emitted = [...assets, ...clientOutputs].map((a) => named(a.path));
   // the chunk graph names what the bundler wrote, renameUnsafeChunks moved some
@@ -3276,7 +3276,7 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
     const components = Object.values(index).flatMap((page) => [page.entry, ...page.preload]);
     writeModules(genDir, process.cwd(), createRequire(join(process.cwd(), "package.json"))("react"), navigation.compiled);
     writeNavigation(genDir, {
-      build: navigationBuildId(Object.keys(navigation.templates), [...components, named(reader!.path)]),
+      build: navigationBuildId(Object.keys(navigation.templates), [...components, named(reader!.path), ...Object.values(clientBuild?.index ?? {}).flatMap((entry) => (entry.stays ? [entry.js, ...entry.css] : []))]),
       client: named(reader!.path),
       ...(hydratedPages && names["client.js"] ? { pages: names["client.js"] } : {}),
       ...(hasIslands && names["islands-client.js"] ? { islands: names["islands-client.js"] } : {}),
