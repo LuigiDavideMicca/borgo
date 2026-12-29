@@ -57,6 +57,8 @@ import { exitOnSignals, type AssetNames } from "./util";
 import { rendererSwitches } from "./ssr-string/switches";
 import { boundariesJoinPages, boundarySourceMaps, forgetBoundaries, indexBoundaries, keepBoundaryMaps, planBoundaries, readBoundaryIndex, writeBoundaryIndex, type BoundaryPlan } from "./boundaries-build";
 import { islandsShownLater } from "./boundaries";
+import { writeModules } from "./navigation-modules";
+import { createRequire } from "node:module";
 import { forgetNavigation, navigationBuildId, navigationClient, planNavigation, writeNavigation, type NavigationPlan } from "./navigation-build";
 import {
   PACKAGES_FILE,
@@ -3280,6 +3282,7 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
   sweepBuildOutput(outDir, previous, staying, staying);
   if (navigation) {
     const components = Object.values(readBoundaryIndex(genDir)).flatMap((page) => [page.entry, ...page.preload]);
+    writeModules(genDir, process.cwd(), createRequire(join(process.cwd(), "package.json"))("react"), navigation.compiled);
     writeNavigation(genDir, { build: navigationBuildId(templateFiles, [...components, named(reader!.path)]), client: named(reader!.path), routes: navigation.routes });
   }
   await Bun.write(buildModePath, buildModeFor(dev));

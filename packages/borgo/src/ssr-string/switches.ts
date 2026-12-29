@@ -23,10 +23,11 @@
 //                           alone: a page that hydrates stays react-dom/server's.
 //                           With BORGO_SSR=react it brings nothing, and the
 //                           pages render as without it
-//   BORGO_NAVIGATION=1      with BORGO_ENGINE=2, at `borgo build`: the templates of a
-//                           navigation by data between server pages
+//   BORGO_NAVIGATION=1      with BORGO_ENGINE=2, at `borgo build` and at `borgo start`:
+//                           the templates of a navigation by data between server
+//                           pages, and the endpoint that answers one
 //                           (docs/design/navigation-format.md). In the making:
-//                           nothing reads them yet
+//                           no page asks for an answer yet
 //   BORGO_SSR_STATS=<path>  one JSON file per render process, <path>.<pid>.json:
 //                           how many renders each route got from which renderer,
 //                           and the routes handed back to react-dom/server, with why
@@ -47,6 +48,8 @@ export type RendererSwitches = {
   islandScope: boolean;
   islandScopeBuild: boolean;
   navigationBuild: boolean;
+  // ...and the render process of what that build made answers a navigation (navigation-server.ts). An export has none
+  navigation: boolean;
 };
 
 // What BORGO_SSR may be. One spelling each: a value that is neither is a mistake somebody should hear of at boot,
@@ -83,5 +86,6 @@ export function rendererSwitches(env: Record<string, string | undefined> = proce
     islandScope: renderer === "string" && engine,
     islandScopeBuild: engine,
     navigationBuild: engine && env.BORGO_NAVIGATION === "1",
+    navigation: renderer === "string" && engine && env.BORGO_NAVIGATION === "1" && env.BORGO_STATIC !== "1",
   };
 }

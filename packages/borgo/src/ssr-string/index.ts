@@ -75,6 +75,8 @@ export type StringSsr = ((element: unknown, init: Init, routeKey?: string) => Pr
   // denied: the routes that are react-dom/server's right now, and why; refusals: every route that was ever handed
   // back by this process, how often, and when it is tried again
   state(): Promise<{ off: string | null; denied: Record<string, string>; refusals: Record<string, Refusal> }>;
+  // the renderer itself, for what is not a document (navigation-server.ts): null where it is off for this process
+  engine(): Promise<Engine | null>;
   // true while the renderer is in the server layer of a page whose islands are roots of their own: <Island> asks
   scoping(): boolean;
   // something the framework saw on a route, counted for BORGO_SSR_STATS
@@ -336,6 +338,10 @@ export function createStringSsr(
       await (booted ??= boot());
       return { off, denied: deniedNow(), refusals: Object.fromEntries(refusals) };
     },
+    engine: async () => {
+      await (booted ??= boot());
+      return off === null ? engine : null;
+    },
     scoping: () => decided && off === null && engine.scoping() === true,
     note,
   });
@@ -352,7 +358,8 @@ export function pageRenderer(React: typeof import("react"), ReactDOM: unknown, r
 // later: files loaded as written because their transform was not in the cache yet
 type Segments = { files: number; changed: number; cached: number; later: number; failed: number; ms: number; hostElements: number; staticElements: number; templatedElements: number };
 type Transformed = { code: string; changed: boolean; stats: { hostElements: number; staticElements: number; templatedElements: number } };
-type Transform = (source: string, path: string, runtime: string) => Transformed;
+// (the last three: ssr-string/transform.js, and navigation-build.ts for the last)
+type Transform = (source: string, path: string, runtime: string, ...more: [] | [null, null, { nav: true }]) => Transformed & { nav?: unknown };
 const INSTALLED = Symbol.for("borgo.ssr.static-segments");
 const segmentTotals = (): Segments | null => ((globalThis as any)[INSTALLED]?.totals as Segments | undefined) ?? null;
 
@@ -607,7 +614,9 @@ export function installStaticSegments(
 
 // for `borgo start` and its render processes, before the route manifest (and
 // with it every page) is imported
-export function installRendererBeforePages(appRequire: (id: string) => any): void {
+export async function installRendererBeforePages(appRequire: (id: string) => any): Promise<void> {
+  // (first: what it does not know goes on to the next)
+  if (rendererSwitches().navigation) (await import("../navigation-modules")).installNavigationModules(appRequire);
   if (!rendererSwitches().staticSegments) return;
   installStaticSegments(appRequire("react"), appRequire("react-dom"));
 }

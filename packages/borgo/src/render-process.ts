@@ -21,6 +21,6 @@ if (import.meta.main) {
   // before any page is imported: a module is loaded once, and an image loaded without it is a path
   registerImageImports(readBuildImages);
   // likewise before any page: the static-segment transform, where the switches ask for it
-  installRendererBeforePages(createRequire(join(process.cwd(), "package.json")));
+  await installRendererBeforePages(createRequire(join(process.cwd(), "package.json")));
   await serve({ dev: false, boot: Number(process.env.BORGO_RENDER_BOOT) || undefined, quiet: true });
 }

@@ -1,6 +1,6 @@
 // The templates of a navigation by data at `borgo build` (docs/design/navigation-format.md, 2.5 and 4): per server
 // page a file of the templates every visitor of the page is drawn, and the id of what the two halves of a build must
-// agree on. Only with BORGO_ENGINE=2 and BORGO_NAVIGATION=1 (ssr-string/switches.ts), and nothing reads it yet.
+// agree on. Only with BORGO_ENGINE=2 and BORGO_NAVIGATION=1 (ssr-string/switches.ts), read by navigation-server.ts.
 //
 // What each module draws is the transform's to say (ssr-string/navigation-templates.js); here it is followed from the
 // page and its layouts through the modules they import. The rule is the same: what is not shown to be drawn whatever
@@ -10,6 +10,7 @@ import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { forgetModules, segmentRuntime, type Compiled } from "./navigation-modules";
 import { makeTransform } from "./ssr-string/index";
 // @ts-ignore javascript
 import { pinReason } from "./ssr-string/pinned.js";
@@ -135,7 +136,8 @@ export const navigationBuildId = (templateFiles: Iterable<string>, componentFile
 
 const slashes = (path: string) => path.replaceAll("\\", "/");
 
-export type NavigationPlan = { routes: Record<string, string>; files: Map<string, string>; all: Map<string, Template> };
+// `compiled`: the modules as the render process loads them (navigation-modules.ts), by path
+export type NavigationPlan = { routes: Record<string, string>; files: Map<string, string>; all: Map<string, Template>; compiled: Map<string, { source: string } & Compiled> };
 
 // Reads the server modules of the pages from disk. `server`: the modules a server component reaches without passing
 // a "use client" (classifyPages), and none but these is followed. Null, and said, where the transform is not to be had
@@ -151,6 +153,7 @@ export async function planNavigation(root: string, pages: readonly NavigationPag
   const followed = new Set(server.map(at));
   const base = `${at(".")}/`;
   const modules = new Map<string, ModuleDraws | null>();
+  const compiled: NavigationPlan["compiled"] = new Map();
   const io: NavigationIo = {
     resolve(request, from) {
       try {
@@ -165,8 +168,10 @@ export async function planNavigation(root: string, pages: readonly NavigationPag
       known = null;
       // (what the render process loads through the transform, and what leads to it)
       if (followed.has(file) && file.startsWith(base) && !file.includes("/node_modules/")) {
-        const made = transform(readFileSync(file, "utf8"), file, "", null, null, { nav: true });
+        const source = readFileSync(file, "utf8");
+        const made = transform(source, file, segmentRuntime(), null, null, { nav: true });
         if (made.nav) known = made.nav as ModuleDraws;
+        compiled.set(file, { source, ...(made as Compiled) });
       }
       modules.set(file, known);
       return known;
@@ -180,7 +185,8 @@ export async function planNavigation(root: string, pages: readonly NavigationPag
     files.set(name, text);
   }
   // every template of the server's modules: a name is one template in the whole build
-  return { routes, files, all: named([...followed].flatMap((file) => [...(io.module(file)?.templates.values() ?? [])])) };
+  const all = named([...followed].flatMap((file) => [...(io.module(file)?.templates.values() ?? [])]));
+  return { routes, files, all, compiled };
 }
 
 // The browser half that reads an answer and draws it: one file for the app, of no app's code, which no document loads by
@@ -192,7 +198,10 @@ export async function navigationClient(outdir: string) {
 }
 
 export type NavigationRecord = { build: string; client: string; routes: Record<string, string> };
-export const forgetNavigation = (genDir: string) => rmSync(join(genDir, RECORD), { force: true });
+export const forgetNavigation = (genDir: string) => {
+  rmSync(join(genDir, RECORD), { force: true });
+  forgetModules(genDir);
+};
 // in .borgo/, which nobody is served: the one place that says which file is whose
 export const writeNavigation = (genDir: string, record: NavigationRecord) => writeFileSync(join(genDir, RECORD), JSON.stringify(record) + "\n");
 export function readNavigation(genDir: string): NavigationRecord | null {
