@@ -39,7 +39,7 @@ export default defineConfig({
     {
       name: "app",
       dependencies: ["served-app"],
-      testIgnore: /fastrefresh|ssr-string|boundaries-|navigation-client|export|clear-all|isr|borgo-check|i18n-never|i18n-detect|sites|tenants|site-template|client-polish|(?:pwa|theme|overlay|routes|i18n-as-needed|packages|authz-doors|permissions|server-pages|realtime-resume|mutation|dev-frames|dev-inspector|dev-tailwind|dev-monorepo|dev-moves|dev-life)\.e2e\.ts$/,
+      testIgnore: /fastrefresh|ssr-string|boundaries-|navigation-(?:client|served)|export|clear-all|isr|borgo-check|i18n-never|i18n-detect|sites|tenants|site-template|client-polish|(?:pwa|theme|overlay|routes|i18n-as-needed|packages|authz-doors|permissions|server-pages|realtime-resume|mutation|dev-frames|dev-inspector|dev-tailwind|dev-monorepo|dev-moves|dev-life)\.e2e\.ts$/,
       use: { baseURL: appURL },
     },
     // an app of its own, built from e2e/fixtures/i18n-never and served on
@@ -74,6 +74,11 @@ export default defineConfig({
     {
       name: "navigation-client",
       testMatch: /navigation-client\.e2e\.ts$/,
+    },
+    // the same from end to end: an app built and served, whose every page is asked for as a document and as an answer
+    {
+      name: "navigation-served",
+      testMatch: /navigation-served\.e2e\.ts$/,
     },
     // e2e/fixtures/server-pages, built and served with BORGO_ENGINE=2: pages
     // that are never hydrated rendered as server components, their islands

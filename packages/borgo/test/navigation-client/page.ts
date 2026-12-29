@@ -2,37 +2,13 @@
 // document in a frame and an answer drawn here by what `borgo build` ships, and each is a text the other is held to.
 import * as React from "react";
 import { encode, type Tab as FormatTab } from "../navigation-format";
+import { read } from "./read";
 
 type Tab = Record<string, unknown>;
 type Navigate = (kit: unknown, source: ReadableStream<Uint8Array>, tab: Tab) => Promise<void>;
 type Entry = { nav: [unknown[], unknown, () => unknown] };
 const w = window as unknown as { said: string[] };
 
-// ---- a page as a text: elements with their languages, attributes, what a field holds, texts side by side as one.
-// No comment, no script, nothing of the renderer's own, and useId's values by the place they first come at
-export function read(root: Node): string {
-  const kids = (of: Node): unknown[] => {
-    const out: unknown[] = [];
-    for (const n of Array.from(of.childNodes)) {
-      if (n.nodeType === 3) {
-        if (typeof out.at(-1) === "string") out[out.length - 1] += (n as Text).data;
-        else if ((n as Text).data) out.push((n as Text).data);
-      }
-      if (n.nodeType !== 1) continue;
-      const e = n as Element;
-      const name = Element.prototype.getAttribute;
-      if (/^(script|template)$/.test(e.localName) || (e.localName === "div" && /S:/.test(name.call(e, "id") ?? "")) || (e.localName === "link" && name.call(e, "rel") === "preload")) continue;
-      // (rows that came late came in a table of their own, which React's script leaves behind)
-      if (e.localName === "table" && e.hasAttribute("hidden") && !e.querySelector("td")) continue;
-      const attrs = Array.from(Object.getOwnPropertyDescriptor(Element.prototype, "attributes")!.get!.call(e) as NamedNodeMap).map((a) => `${a.namespaceURI?.split("/").at(-1) ?? ""}|${a.name}=${a.value}`).sort();
-      const field = /^(input|textarea|select)$/.test(e.localName) ? [(e as HTMLInputElement).value, (e as HTMLInputElement).checked ?? null] : [];
-      out.push([(e.namespaceURI ?? "").split("/").at(-1) + ":" + e.localName, attrs, ...field, ...kids(e)]);
-    }
-    return out;
-  };
-  const ids = new Map<string, number>();
-  return JSON.stringify(kids(root)).replace(/[\w-]*?_?[Rr]_[0-9a-zH]*_/g, (id) => (ids.has(id) || ids.set(id, ids.size), "ID" + ids.get(id)));
-}
 export const settle = async (root: () => Node | null) => {
   for (let last = "", same = 0, i = 0; same < 3 && i < 200; i++) {
     await new Promise((r) => setTimeout(r, 6));
