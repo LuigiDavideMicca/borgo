@@ -26,7 +26,9 @@ import (
 // page, proves its key, and calls the api while a page is held
 type oneBuild struct {
 	word, boot, key, bridge string
-	server                  *httptest.Server
+	// built with BORGO_NAVIGATION
+	navigation bool
+	server     *httptest.Server
 	// a page under /held waits here, and so does a shared render of /held-copy
 	hold    chan struct{}
 	holding chan string
@@ -56,7 +58,7 @@ func newOneBuild(t *testing.T, word, boot string) *oneBuild {
 			if b.table != nil {
 				b.table()
 			}
-			fmt.Fprintf(w, `{"boot":%s,"bridge":%q,"routes":[{"pattern":"/"},{"pattern":"/held"},{"pattern":"/kept","seconds":60,"tags":["kept"]},{"pattern":"/held-copy","seconds":60,"tags":["kept"]}],"redirects":[{"from":"/away","to":"/%s","status":302}],"i18n":{"localePrefix":"never","languages":["en","%s"],"defaultLanguage":"en","cookie":"lang"}}`, b.boot, b.bridge, b.word, map[string]string{"alpha": "it", "bravo": "de"}[b.word])
+			fmt.Fprintf(w, `{"boot":%s,"navigation":%t,"bridge":%q,"routes":[{"pattern":"/"},{"pattern":"/held"},{"pattern":"/kept","seconds":60,"tags":["kept"]},{"pattern":"/held-copy","seconds":60,"tags":["kept"]}],"redirects":[{"from":"/away","to":"/%s","status":302}],"i18n":{"localePrefix":"never","languages":["en","%s"],"defaultLanguage":"en","cookie":"lang"}}`, b.boot, b.navigation, b.bridge, b.word, map[string]string{"alpha": "it", "bravo": "de"}[b.word])
 			return
 		}
 		b.renders.Add(1)
@@ -67,6 +69,11 @@ func newOneBuild(t *testing.T, word, boot string) *oneBuild {
 		said := ""
 		if b.inside != nil {
 			said = b.inside(r)
+		}
+		if b.navigation && r.URL.Query().Get("__borgo") == navigationDoor {
+			w.Header().Set("Content-Type", navigationType)
+			fmt.Fprintf(w, "[\"borgo\",%q]\n", b.word)
+			return
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		fmt.Fprintf(w, "<html>%s %s</html>", b.word, said)
@@ -261,6 +268,82 @@ func TestReloadIsTheOldBuildOrTheNew(t *testing.T) {
 	}
 	if drainingBuild.Load() != nil {
 		t.Error("the old build is held after its last answer")
+	}
+}
+
+// Whether navigations are answered is the word of a build, and beside the one
+// that is served there are two more: the one being made ready, which may still
+// be refused, and the one that ends. None of them speaks for another
+func TestReloadBetweenBuildsWithAndWithoutNavigation(t *testing.T) {
+	t.Setenv("SESSION_SECRET", strings.Repeat("s", 32))
+	for _, first := range []bool{true, false} {
+		t.Run(fmt.Sprintf("from %t to %t", first, !first), func(t *testing.T) {
+			alpha, bravo, b, _ := twoBuilds(t)
+			alpha.navigation, bravo.navigation = first, !first
+			get := func(p string, header ...string) *httptest.ResponseRecorder {
+				r := httptest.NewRequest("GET", p, nil)
+				r.Host = "app.example"
+				for i := 0; i+1 < len(header); i += 2 {
+					r.Header.Set(header[i], header[i+1])
+				}
+				w := httptest.NewRecorder()
+				b.ServeHTTP(w, WithSession(r, map[string]string{"name": "ada"}))
+				return w
+			}
+			// an answer says whose it is, is kept apart from the page's copy and is refused to a link; without navigations all
+			// of it is the document
+			is := func(what, word string, on bool) {
+				t.Helper()
+				for _, p := range []string{"/", "/kept"} {
+					w := get(navTarget(p), navigationHeader, "1")
+					if isAnswer(w) != on || (w.Header().Get(navigationWho) != "") != on || !strings.Contains(w.Body.String(), word) {
+						t.Errorf("%s, %s: %v %q", what, p, w.Header(), w.Body.String())
+					}
+					if w := get(navTarget(p)); (w.Code == 400) != on {
+						t.Errorf("%s, %s opened: %d", what, p, w.Code)
+					}
+					if w := get(p); !strings.HasPrefix(w.Body.String(), "<html>"+word) {
+						t.Errorf("%s, the document of %s: %q", what, p, w.Body.String())
+					}
+				}
+			}
+			is("before", "alpha", first)
+			secondBuild(t)
+			// while the new one is read, and once it was refused: its second table says another boot
+			asked, boot := 0, bravo.boot
+			bravo.table = func() {
+				asked++
+				is(fmt.Sprintf("while it is read, %d", asked), "alpha", first)
+				if asked == 2 {
+					bravo.boot = "9"
+				}
+			}
+			if err := b.adopt(context.Background(), orderOf(bravo, "build-bravo")); err == nil {
+				t.Fatal("served, by processes that changed under it")
+			}
+			if asked < 2 {
+				t.Fatalf("its table was read %d times", asked)
+			}
+			is("refused", "alpha", first)
+			bravo.boot, bravo.table = boot, nil
+			// one that began before ends as what it was asked for, and the page cache's render too
+			late := make(chan *httptest.ResponseRecorder, 2)
+			for _, p := range []string{"/held", "/held-copy"} {
+				go func() { late <- get(navTarget(p), navigationHeader, "1") }()
+				<-alpha.holding
+			}
+			if err := b.adopt(context.Background(), orderOf(bravo, "build-bravo")); err != nil {
+				t.Fatal(err)
+			}
+			is("after", "bravo", !first)
+			close(alpha.hold)
+			for range 2 {
+				if w := <-late; isAnswer(w) != first || (w.Header().Get(navigationWho) != "") != first || !strings.Contains(w.Body.String(), "alpha") {
+					t.Errorf("begun before the swap: %v %q", w.Header(), w.Body.String())
+				}
+			}
+			is("and then", "bravo", !first)
+		})
 	}
 }
 

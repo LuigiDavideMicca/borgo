@@ -693,6 +693,7 @@ func (f *front) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case f.ws != nil && cleaned == "/ws":
 		setKind(r, kindWebSocket)
 	default:
+		r = f.navigates(r)
 		setKind(r, pageKind(r))
 	}
 	// one spelling per page, before anything routes, caches or counts on it.
@@ -702,6 +703,12 @@ func (f *front) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// comes before the app's middleware, whose matcher must see one spelling
 	// /_image is never a page and has one spelling: its picture is in the query
 	if !inProcess(cleaned) && cleaned != imagePath {
+		// no address has a "#" in it: what follows one is the browser's own. One written on the wire is kept in the query
+		// here and cut off by the render service, so the two would read two addresses
+		if strings.Contains(r.URL.RawQuery, "#") {
+			http.Error(w, "a # in an address is refused: write %23", http.StatusBadRequest)
+			return
+		}
 		spelled, slash, status := f.pageSpelling(r, cleaned)
 		if redirectToSpelling(w, r, spelled, status) {
 			setKind(r, kindRedirect)
@@ -876,6 +883,16 @@ func (f *front) serveGuarded(w http.ResponseWriter, r *http.Request) {
 	if apart {
 		bridgeApart(w)
 		return
+	}
+	// the answer to a navigation, for whoever may ask for one (navigation.go):
+	// behind the app's middleware like the document, ahead of all that answers.
+	// (Asked again: the middleware may have written another address)
+	if r = f.navigates(r); asksNavigation(r) {
+		if refuseNavigation(w, r) {
+			return
+		}
+		answersAlone(w.Header())
+		sayWho(w.Header(), r)
 	}
 	// redirects.ts, read with the table just consulted: behind the app's
 	// middleware like every door, ahead of the cache and the render, so a

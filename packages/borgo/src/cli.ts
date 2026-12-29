@@ -518,7 +518,7 @@ switch (command) {
     // and, where the switches of ssr-string ask for it, a page's static markup
     // is made strings as its module is loaded: before the manifest, for the
     // same reason
-    (await import("./ssr-string/index")).installRendererBeforePages(createRequire(join(process.cwd(), "package.json")));
+    await (await import("./ssr-string/index")).installRendererBeforePages(createRequire(join(process.cwd(), "package.json")));
     // `borgo build` printed these on a machine this operator may never have seen
     try {
       const manifest = pathToFileURL(join(process.cwd(), ".borgo/routes.gen.tsx")).href;

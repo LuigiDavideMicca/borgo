@@ -112,6 +112,10 @@ export type GraphIo = {
   resolve: (request: string, from: string) => string | null;
   parse: ParseSync;
   requires?: (source: string) => string[];
+  // a navigation by data (navigation-build.ts): the client modules of a page in the order of these names, which is the
+  // same on every system. Their paths are not: what comes between a folder and a file sorts before the capitals on one
+  // and after them on another, and the order is the order of the bundle, and in its name
+  order?: (file: string) => string;
 };
 
 export type ClientModule = { file: string; names: string[] };
@@ -254,7 +258,8 @@ export function classifyPages(pages: readonly { file: string; roots: readonly st
     }
     const modules: ClientModule[] = [];
     let borgo = false;
-    for (const file of [...taken.keys()].sort()) {
+    const { order } = io;
+    for (const file of order ? [...taken.keys()].sort((a, b) => (order(a) < order(b) ? -1 : 1)) : [...taken.keys()].sort()) {
       client.add(file);
       if (!factsOf(file).esm) {
         throw new BoundaryBuildError(`${where(file)} begins with "use client" and has no import or export statement (a CommonJS file): which components it exports cannot be read from it, so it cannot be a boundary - import the package's ES module build, or wrap what you use of it in a "use client" module of the app`);
@@ -321,6 +326,8 @@ export function serverManifestSource(pages: Record<string, PageBoundaries>, spec
 // (islandsShownLater, below): the statement an app without islands is not sent
 export const ISLANDS_ASK = "if (m.i) try { m.i = self.__bi?.(); } catch {}";
 
+// what an entry holds for a navigation by data, and an entry built without BORGO_NAVIGATION nothing of
+export const NAVIGATION = /^[ \t]*\/\/ <navigation>\n[^]*?\/\/ <\/navigation>\n/gm;
 // what boundary-runtime.js holds only for server children that cross as elements: whole lines, between two marks
 export const ELEMENTS = /^[ \t]*\/\/ <elements>\n[^]*?^[ \t]*\/\/ <\/elements>\n/m;
 
@@ -335,9 +342,10 @@ export const ELEMENTS = /^[ \t]*\/\/ <elements>\n[^]*?^[ \t]*\/\/ <\/elements>\n
 // (makeRouteBoundary), whose notice stands for an error no error boundary of the app caught. `devReport`: the
 // file of dev-report.ts, under borgo dev - that error is shown in the overlay, and one nothing caught as on a
 // hydrated page. (By their files, as the client modules are: the same modules the app's own imports reach)
-export function boundaryEntrySource(page: PageBoundaries, runtime: string, specifier: (file: string) => string, options: { theme?: string | null; islands?: boolean; elements?: boolean; stopped?: string; devReport?: string } = {}): string {
+export function boundaryEntrySource(page: PageBoundaries, runtime: string, specifier: (file: string) => string, options: { theme?: string | null; islands?: boolean; elements?: boolean; stopped?: string; devReport?: string; navigation?: boolean } = {}): string {
   if (options.islands === false && !runtime.includes(ISLANDS_ASK)) throw new Error(`boundary-runtime.js no longer asks for the islands shown later as boundaries.ts names it (${ISLANDS_ASK})`);
-  const asked = options.islands === false ? runtime.replace(ISLANDS_ASK, () => "") : runtime;
+  const of = options.navigation ? runtime : runtime.replace(NAVIGATION, "");
+  const asked = options.islands === false ? of.replace(ISLANDS_ASK, () => "") : of;
   if (options.elements && !ELEMENTS.test(asked)) throw new Error("boundary-runtime.js no longer marks what makes elements of server children as boundaries.ts reads it (// <elements> ... // </elements>)");
   const body = (options.elements ? asked : asked.replace(new RegExp(ELEMENTS, "gm"), "")).replace(/^export /gm, "");
   const imports: string[] = [];
@@ -356,11 +364,12 @@ export function boundaryEntrySource(page: PageBoundaries, runtime: string, speci
         // (Fragment and useSyncExternalStore are the runtime's own imports, above)
         'import { createContext, useContext } from "react";',
         'import { preload } from "react-dom";',
-        `import { ${options.theme ? "configureTheme, " : ""}registerCsrf, registerImageRuntime${options.stopped ? ", reportClientError" : ""} } from "borgo-framework/internal";`,
-        'import { wrapBoundary } from "borgo-framework/boundary";',
+        `import { ${options.theme ? "configureTheme, " : ""}${options.navigation ? "csrfRuntime, " : ""}registerCsrf, registerImageRuntime${options.stopped ? ", reportClientError" : ""} } from "borgo-framework/internal";`,
+        `import { ${options.navigation ? "tellPage, " : ""}wrapBoundary } from "borgo-framework/boundary";`,
         'import { imagesRuntime } from "./images-runtime.gen";',
         "registerImageRuntime(imagesRuntime);",
-        "registerCsrf({ createElement: h, createContext, useContext, useSyncExternalStore, Fragment, preload });",
+        // (once in a tab: contexts made again by the entry of another page would take the state of what a layout keeps)
+        `${options.navigation ? "csrfRuntime() || " : ""}registerCsrf({ createElement: h, createContext, useContext, useSyncExternalStore, Fragment, preload });`,
         ...(options.theme ? [`configureTheme(${options.theme});`] : []),
       ]
     : [];
@@ -376,7 +385,12 @@ export function boundaryEntrySource(page: PageBoundaries, runtime: string, speci
   // imports borgo-framework and so may have set one (the same call a hydrated page makes), and in borgo dev the overlay
   const tells = [...(page.borgo ? ["reportClientError(e, i)"] : []), ...(dev ? ["window.__BORGO_DEV__ && reportBoundaryError(e, i)"] : [])];
   const more = options.stopped ? `, ${page.borgo ? "wrapBoundary" : "undefined"}, makeRouteBoundary${tells.length ? `, (e, i) => void (${tells.join(", ")})` : ""}` : page.borgo ? ", wrapBoundary" : "";
-  return ["// @ts-nocheck", "// generated by borgo - do not edit", body.trimEnd(), ...imports, ...borgo, ...stopped, `boot([${table.join(", ")}]${more});`, ""].join("\n");
+  // (an entry of a navigation is asked for its client components too, by an answer that draws them in a tab that runs the
+  // entry of another page already: that one's runtime is the tab's, and this one starts nothing)
+  const start = options.navigation
+    ? [`export const nav = [[${table.join(", ")}], ${page.borgo ? "wrapBoundary" : "undefined"}, kit];`, ...(page.borgo ? ["self.__bl = tellPage;"] : []), `if (self.__bv !== 1) (self.__bv = 1), boot(nav[0]${more}), travel(nav);`]
+    : [`boot([${table.join(", ")}]${more});`];
+  return ["// @ts-nocheck", "// generated by borgo - do not edit", body.trimEnd(), ...imports, ...borgo, ...stopped, ...start, ""].join("\n");
 }
 
 // What the islands' entry (.borgo/islands-client.tsx) ends with in an app whose server pages have boundaries, in
@@ -385,7 +399,32 @@ export function boundaryEntrySource(page: PageBoundaries, runtime: string, speci
 // islands' entry to look again (self.__bi, boundary-runtime.js), and no island is hydrated a second time. A global
 // and not an import: the two entries may be two bundles (borgo dev), and either may run first.
 // `hydrate`: the name the entry hydrates an island by
-export const islandsShownLater = (hydrate: string): string[] => [
+// `navigation`: it is told of the islands an answer drew too - an element, that its root is to be made anew (what the
+// server wrote in it has no comment between two texts); a function, that those it says yes to go; and the language of the one
+// that comes, which this entry's copy of borgo would read once and keep
+export const islandsShownLater = (hydrate: string, navigation = false): string[] => navigation ? [
+  'import { createRoot, type Root } from "react-dom/client";',
+  'import { setPageLanguage } from "borgo-framework/runtime";',
+  "const roots = new Map<Element, Root>();",
+  "const drawn = new WeakSet<Element>();",
+  "const once = ((el: Element, tree: Parameters<typeof hydrateRoot>[1]) => {",
+  "  if (roots.has(el)) return;",
+  `  if (!drawn.has(el)) return void roots.set(el, ${hydrate}(el, tree));`,
+  '  const root = createRoot(el, { identifierPrefix: el.getAttribute("data-borgo-iid") ?? "" });',
+  "  roots.set(el, root);",
+  "  root.render(tree);",
+  "}) as typeof hydrateRoot;",
+  "const mountAll = () => mountIslands({ createElement, hydrateRoot: once, islands });",
+  "// (asked for by an answer while a page hydrated whole is on screen: the islands in it are that page's)",
+  "if ((self as unknown as { __bq?: boolean }).__bq !== true) mountAll();",
+  "(self as unknown as { __bi?: (el?: Element | ((at: Element) => boolean), language?: Parameters<typeof setPageLanguage>[0]) => void }).__bi = (el, language) => {",
+  "  if (language) return setPageLanguage(language);",
+  '  if (typeof el === "function") {',
+  "    for (const [at, root] of roots) if (el(at)) roots.delete(at), root.unmount();",
+  "  } else if (el) drawn.add(el);",
+  "  else mountAll();",
+  "};",
+] : [
   "// an island among server children that a client component of the page shows later: the page's boundaries ask",
   "// for it when they show them, and no island is hydrated twice",
   "const mounted = new WeakSet<Element>();",
@@ -416,11 +455,12 @@ const hasOwn = Object.prototype.hasOwnProperty;
 
 // The table of a page as the server reads it: a component -> its reference, by identity. No name and no path
 // comes from a request: a reference is found only for a value the page's own modules exported
-export function referenceTable(values: readonly unknown[]): WeakMap<object, BoundaryRef> {
+// `list`: told of each reference as it is given
+export function referenceTable(values: readonly unknown[], list: BoundaryRef[] = []): WeakMap<object, BoundaryRef> {
   const table = new WeakMap<object, BoundaryRef>();
   const holds = (v: unknown): v is object => v !== null && (typeof v === "function" || typeof v === "object");
   values.forEach((value, i) => {
-    if (holds(value) && !table.has(value)) table.set(value, i);
+    if (holds(value) && !table.has(value)) table.set(value, i), list.push(i);
   });
   // then what each holds under a name of its own: <Dialog.Title>, <Tabs.List>. After every export, so that a
   // component exported by itself is found as itself
@@ -430,7 +470,7 @@ export function referenceTable(values: readonly unknown[]): WeakMap<object, Boun
       const desc = Object.getOwnPropertyDescriptor(value, key);
       const inner = desc && "value" in desc ? desc.value : undefined;
       if (!holds(inner) || table.has(inner)) continue;
-      if (typeof inner === "function" || (inner as { $$typeof?: unknown }).$$typeof !== undefined) table.set(inner, [i, key]);
+      if (typeof inner === "function" || (inner as { $$typeof?: unknown }).$$typeof !== undefined) table.set(inner, [i, key]), list.push([i, key]);
     }
   });
   return table;
@@ -704,6 +744,19 @@ const componentName = (type: unknown): string => {
 export const PageHolder = ({ children }: { children?: import("react").ReactNode }): import("react").ReactNode => children;
 export const isPageHolder = (record: unknown): boolean => Array.isArray(record) && record[0] === -1;
 
+// every slot is told how many client components stand around it (`in`), whoever asks for it: the describer, or crossProps
+// for a <Kept> or an <OnlyIfDrawn> that stands in a prop. The renderer makes one before it counts the component it is for
+const counting = (slot: SlotFn, deep: { n: number }): SlotFn => {
+  const counted: SlotFn = (node, guarded) => {
+    const made = slot(node, guarded);
+    const held = (made[1] as { props?: { s?: { in?: number } } } | null)?.props?.s;
+    if (held && typeof held === "object") held.in = deep.n;
+    return made;
+  };
+  if (slot.watch) counted.watch = slot.watch;
+  return counted;
+};
+
 export function boundaryLayers(
   table: WeakMap<object, BoundaryRef>,
   records: (string | BoundaryRecord | 0)[],
@@ -743,6 +796,8 @@ export function boundaryLayers(
       if (type === null || (typeof type !== "function" && typeof type !== "object")) return null;
       const ref = table.get(type);
       if (ref === undefined) return null;
+      deep.n = depth;
+      slot = counting(slot, deep);
       if (!describe) {
         const crossed = crossProps(props, slot, componentName(type));
         return { n: records.push(boundaryRecord(ref, crossed, depth)) - 1, props: crossed.local };
@@ -759,7 +814,6 @@ export function boundaryLayers(
       looking.drew = waiting ? waiting.drew : new WeakMap();
       looking.again = waiting !== undefined;
       let crossed: Crossed;
-      deep.n = depth;
       try {
         crossed = crossProps(props, slot, componentName(type), watching((node, s) => describe(node, s, looking), slot));
       } catch (thrown) {
@@ -769,7 +823,7 @@ export function boundaryLayers(
       let n: number;
       if (waiting === undefined) n = records.push(boundaryRecord(ref, crossed, depth)) - 1;
       else records[(n = waiting.n)] = boundaryRecord(ref, crossed, depth);
-      return looking.lazy ? { n, props: crossed.local, own: (given) => void (late = given) } : { n, props: crossed.local };
+      return looking.lazy ? { n, props: crossed.local, own: (given) => void (late = counting(given, deep)) } : { n, props: crossed.local };
     },
     // an element that holds markup the app wrote, among server children that wait (ssr-string/drawing.js, bare): recorded
     // under its tag, with its props but for a function, which the server writes nothing of either
@@ -804,6 +858,44 @@ export function boundaryLayers(
     },
   };
 }
+
+// What crosses to the client components of a page in an answer of a navigation by data (engine.js, wireComponent): what
+// crosses in a document, by the same walk, but for the server children, which are described to the end (describer,
+// `whole`) - there are no nodes for the browser to make the rest of. Nothing is recorded: each stands in the answer
+// `numbers`: what each reference is called there
+export function navigationLayers(table: WeakMap<object, BoundaryRef>, React: DescriberReact, numbers: ReadonlyMap<string, number>) {
+  const deep = { n: 0 };
+  const inner: Inner = new WeakMap();
+  const whole: Whole = (l, ref, crossed) => void inner.set(l, { ref: numbers.get(String(ref))!, crossed });
+  const describe = describer(table, React, Infinity, false, deep, whole);
+  const drew = new WeakMap<object, WeakMap<object, unknown>>();
+  return {
+    // what an answer calls a client component of the page: null for what is none
+    number: (type: unknown): number | null => (type !== null && (typeof type === "function" || typeof type === "object") ? (numbers.get(String(table.get(type))) ?? null) : null),
+    has: (type: unknown): boolean => type !== null && (typeof type === "function" || typeof type === "object") && table.has(type),
+    bound(type: unknown, props: unknown, slot: SlotFn, _inside?: boolean, _reading?: () => boolean, depth = 1): { ref: number; crossed: Crossed; inner: Inner } | null {
+      if (type === OnlyIfDrawn) throw new BoundaryGuardError();
+      if (type === null || (typeof type !== "function" && typeof type !== "object")) return null;
+      const ref = table.get(type);
+      if (ref === undefined) return null;
+      // (a server component among its children that waits: see boundaryLayers, WAITED FOR)
+      const waited = typeof props === "object" && props !== null ? drew.get(props) : undefined;
+      const looking: Looking = { reading: () => true, slot, lazy: false, drew: waited ?? new WeakMap(), again: waited !== undefined };
+      deep.n = depth;
+      slot = counting(slot, deep);
+      looking.slot = slot;
+      try {
+        return { ref: numbers.get(String(ref))!, crossed: crossProps(props, slot, componentName(type), (node, s) => describe(node, s, looking)), inner };
+      } catch (thrown) {
+        if (waited === undefined && typeof props === "object" && props !== null && thrown !== null && typeof thrown === "object" && typeof (thrown as { then?: unknown }).then === "function") drew.set(props, looking.drew!);
+        throw thrown;
+      }
+    },
+  };
+}
+// of an element that stands for a client component among server children: what crossed to it
+export type Inner = WeakMap<object, { ref: number; crossed: Crossed }>;
+type Whole = (element: object, ref: BoundaryRef, crossed: Crossed) => void;
 
 // One boundary of a document, as the page's script carries it: [reference, props?, slots?], shortest first
 export type BoundaryRecord =
@@ -990,7 +1082,9 @@ type Looking = { reading: () => boolean; slot: SlotFn; lazy: boolean; drew?: Wea
 // the server components seen to call a hook, for as long as the process has them (describer, ONCE)
 const HOOKED = new WeakSet<object>();
 
-export function describer(table: WeakMap<object, BoundaryRef>, React: DescriberReact, depth: number, why = false, deep = { n: 0 }): (node: unknown, slot: SlotFn, looking?: Looking) => Described {
+// `whole`: described to the end, for an answer that has no nodes to read the rest from (navigationLayers): no text and no
+// element is a slot for its length or its depth. A Suspense and markup the app wrote are kept, and drawn by the server
+export function describer(table: WeakMap<object, BoundaryRef>, React: DescriberReact, depth: number, why = false, deep = { n: 0 }, whole?: Whole): (node: unknown, slot: SlotFn, looking?: Looking) => Described {
   const h = React.createElement as (type: unknown, props: unknown, ...children: unknown[]) => unknown;
   const internals = (React as unknown as Record<string, { H: unknown } | undefined>)[INTERNALS];
   const text = (v: unknown) => typeof v === "string" || typeof v === "number";
@@ -1002,14 +1096,11 @@ export function describer(table: WeakMap<object, BoundaryRef>, React: DescriberR
   // calls a hook; c: it is a class; s: it stands under a Suspense and is waited for there; k: the page wrapped
   // it in <Kept>; o: any other)
   // what the described elements around what is being described say it is an element of - SVG, MathML, HTML - and ""
-  // where there is none: the slot is told (`d`), for a renderer that writes it apart (ssr-string/drawing.js) - and how
-  // many client components stand around it (`in`)
+  // where there is none: the slot is told (`d`), for a renderer that writes it apart (ssr-string/drawing.js)
   let around = "";
   const amid = (element: unknown): void => {
-    const held = (element as { props?: { s?: { d?: string; in?: number } } } | null)?.props?.s;
-    if (!held || typeof held !== "object") return;
-    held.in = deep.n;
-    if (around) held.d = around;
+    const held = (element as { props?: { s?: { d?: string } } } | null)?.props?.s;
+    if (around && held && typeof held === "object") held.d = around;
   };
   const opaque = (v: unknown, slot: SlotFn, given: unknown = v, cause = "o", guarded?: boolean): Described => {
     const [k, element] = guarded ? slot(given, true) : slot(given);
@@ -1374,6 +1465,7 @@ export function describer(table: WeakMap<object, BoundaryRef>, React: DescriberR
         return opaque(v, slot);
       }
       if (crossed.dropped) return opaque(v, slot);
+      if (whole && rest.dangerouslySetInnerHTML != null) return opaque(v, slot);
       // (children that are undefined are there, for a component that asks: [5])
       if (children === undefined) return { w: "children" in o.props ? [type, key, crossed.wire ?? 0, [5]] : crossed.wire ? [type, key, crossed.wire] : key !== 0 ? [type, key] : [type], l: v };
       // (dangerouslySetInnerHTML beside children is React's error to say, where it renders the element)
@@ -1382,7 +1474,7 @@ export function describer(table: WeakMap<object, BoundaryRef>, React: DescriberR
       // the text stands in the markup and not a second time in the script, S4-2. Not where the node is not what
       // was written: a textarea, a pre, a title)
       const texts = onlyText(children);
-      if (texts ? NOT_AS_WRITTEN.test(type) || NEVER_OF_NODES.test(type) || !longer(children, ONCE) : d + 1 < depth) {
+      if (whole || texts ? NOT_AS_WRITTEN.test(type) || NEVER_OF_NODES.test(type) || !longer(children, ONCE) : d + 1 < depth) {
         const was = around;
         around = inside(type, was);
         let c: Described;
@@ -1465,6 +1557,7 @@ export function describer(table: WeakMap<object, BoundaryRef>, React: DescriberR
       const c = describe(o.props.children, slot, d, calls, looking, under);
       return { w: [1, key, o.props.children === undefined ? [5] : c.w], l: c.l === o.props.children ? v : h(type, key === 0 ? null : keyed, c.l) };
     }
+    if (type === SUSPENSE && whole) return opaque(v, slot);
     if (type === SUSPENSE) {
       // (under: what a Suspense of the server's holds, and its fallback, wait for nothing here)
       const f = describe(o.props.fallback, slot, d, calls, looking, true);
@@ -1490,7 +1583,9 @@ export function describer(table: WeakMap<object, BoundaryRef>, React: DescriberR
           if (!inner.wire) w.pop();
         }
       }
-      return { w, l: h(type, { ...inner.local, ...keyed }) };
+      const l = h(type, { ...inner.local, ...keyed });
+      whole?.(l as object, table.get(type as object)!, inner);
+      return { w, l };
     }
     // <Kept>, among the children at any level: what it holds is kept, and nothing of it is called or written here
     if (type === Kept) return opaque(v, slot, o.props.children, "k");

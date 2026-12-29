@@ -279,11 +279,12 @@ export function createSecurity(
 export const boundaryTail = (
   // `said`: what a development server said of the page while it wrote it (nesting.ts), for the browser's half
   // to show; a production server says nothing
-  bound: { records: readonly unknown[]; entry: string; preload: readonly string[]; said?: readonly string[] },
+  // `nav`: what a tab that goes from page to page by data starts with (navScript), a statement of the same script
+  bound: { records: readonly unknown[]; entry: string; preload: readonly string[]; said?: readonly string[]; nav?: string },
   nonceAttr: string,
   redactText: (text: string) => string = (text) => text,
 ): string =>
-  `<script${nonceAttr}>self.__b=${recordsLiteral(bound.records, redactText)}${bound.said && bound.said.length ? ";self.__bn=" + redactText(scriptJson(bound.said)) : ""}</script>` +
+  `<script${nonceAttr}>self.__b=${recordsLiteral(bound.records, redactText)}${bound.said && bound.said.length ? ";self.__bn=" + redactText(scriptJson(bound.said)) : ""}${bound.nav ?? ""}</script>` +
   bound.preload.map((href) => `<link rel="modulepreload" href="${escapeHtml(href)}"${nonceAttr}>`).join("") +
   `<script type="module" src="${escapeHtml(bound.entry)}"${nonceAttr}></script>`;
 
@@ -1483,6 +1484,7 @@ const originScript = (origin: string, nonceAttr: string) =>
   `<script type="application/json" id="${ORIGIN_SCRIPT_ID}"${nonceAttr}>${scriptJson(origin)}</script>`;
 // the nonce of the response, like every other script of the document,
 // json or not: a policy that names the nonce is read the same on every tag
+const navScript = (nav: readonly unknown[]) => `;window.__BORGO_NAV__=${scriptJson(nav)}`;
 const i18nScript = (language: I18nPayload, nonceAttr: string) =>
   `<script type="application/json" id="${I18N_SCRIPT_ID}"${nonceAttr}>${scriptJson(language)}</script>`;
 
@@ -1494,6 +1496,10 @@ export type RenderPageOptions = {
   boundaries?: () => { records: readonly unknown[]; entry: string; preload: readonly string[] } | null;
   shell: ShellParts;
   security: Security | null;
+  // (BORGO_NAVIGATION) what a tab that begins with this page is told: window.__BORGO_NAV__ of tab.ts
+  nav?: () => readonly unknown[];
+  // the address of the entry that brings the way to the next page to one of islands alone
+  navEntry?: string;
   // attributes minted onto a fresh csrf cookie (path, samesite, secure)
   csrfCookieAttrs: string;
   // a render whose output may be served to more than one visitor (isr): no
@@ -1573,7 +1579,7 @@ export type RenderStream = AsyncIterable<Uint8Array> & {
 // whether a promise has already settled as fulfilled, asked without waiting
 // on it: a reaction attached to a settled promise runs before the
 // continuation of an await queued after it. A pending or rejected one is no
-const fulfilledNow = async (promise: Promise<unknown> | undefined): Promise<boolean> => {
+export const fulfilledNow = async (promise: Promise<unknown> | undefined): Promise<boolean> => {
   if (!promise) return false;
   let fulfilled = false;
   promise.then(
@@ -1583,6 +1589,21 @@ const fulfilledNow = async (promise: Promise<unknown> | undefined): Promise<bool
   await Promise.resolve();
   return fulfilled;
 };
+
+// What stands around a page whoever draws it - its document, or the answer to a navigation: the language, the head as
+// the page and its cards say it, and the contexts a component reads
+export type PageParts = Pick<RenderPageOptions, "site" | "i18n" | "origin" | "cardHead" | "theme" | "axes">;
+export function pageParts(req: Request, route: Route, params: RouteParamValues, status: number, props: Record<string, unknown>, options: PageParts, held?: string | null) {
+  const site = options.site?.(req) ?? null;
+  // (the page is drawn here with its messages; what is said to a tab that holds them goes without)
+  const language = options.i18n?.(req, route, params) ?? null;
+  const told = held ? (options.i18n?.(req, route, params, held) ?? null) : language;
+  const localized = localizeHead(resolveHead(route.module, props, headContextOf(language, site, options.origin ?? null)), language);
+  const head = options.cardHead && status === 200 ? options.cardHead(req, route, localized, props, language, params) : localized;
+  const theme = options.theme?.(req) ?? null;
+  const axes = options.axes?.(req);
+  return { site, language, told, head, theme, axes, around: (element: import("react").ReactNode) => withTheme(withSite(withI18n(element, language), site), theme, axes) };
+}
 
 const gatherBody = async (chunks: AsyncIterable<Uint8Array>): Promise<Uint8Array> => {
   const parts: Uint8Array[] = [];
@@ -1613,7 +1634,6 @@ export async function renderPage(
 
   const csrfCookieAttrs = options.tenantSecure?.(req) && !attrs.includes("Secure") ? `${attrs}; Secure` : attrs;
   const shell = options.shellFor?.(req) ?? options.shell;
-  const site = options.site?.(req) ?? null;
   const apiCookies = [...extraCookies];
   const loaded = await runLoader(req, route, params, (c) => apiCookies.push(...c));
   // a loader may short-circuit with a response, e.g. redirect() as a guard
@@ -1650,9 +1670,7 @@ export async function renderPage(
   // render already in flight would be walked to the end for nobody
   const propsJson = route.module.hydrate === false ? "" : redactText(scriptJson(props));
 
-  const language = options.i18n?.(req, route, params) ?? null;
-  const localized = localizeHead(resolveHead(route.module, props, headContextOf(language, site, options.origin ?? null)), language);
-  const head = options.cardHead && status === 200 ? options.cardHead(req, route, localized, props, language, params) : localized;
+  const { site, language, head, theme, axes, around } = pageParts(req, route, params, status, props, options);
   // whether an <Island> rendered, wherever it sits: the page, a layout, a
   // component either of them draws. Read when the stream has ended, which
   // is after every suspense boundary has resolved
@@ -1660,10 +1678,8 @@ export async function renderPage(
   const adapters = options.adapterIslands?.(route.module.hydrate === false ? randomToken() : null);
   const watch: import("./adapter-islands").IslandWatch = () => void islands.rendered++;
   if (adapters) watch.adapter = adapters;
-  const theme = options.theme?.(req) ?? null;
-  const axes = options.axes?.(req);
   const tree = withCsrf(
-    withTheme(withSite(withI18n(withIslandWatch(compose(route, props), watch), language), site), theme, axes),
+    around(withIslandWatch(compose(route, props), watch)),
     csrfToken,
     () => (csrf.used = true),
   );
@@ -1712,14 +1728,21 @@ export async function renderPage(
   // what renders in the browser is told the language too: the islands of a
   // page without a bundle, and the page that hydrates. Written once the body
   // has streamed: only then is it known whether an island rendered
+  // the policy this document was served under, when the page adds to it:
+  // a client navigation to a page under another one is the browser's
+  const policy = pageCsp.key ? `;window.__BORGO_CSP__=${scriptJson(pageCsp.key)}` : "";
   const end = (): string => {
     if (route.module.hydrate === false) {
       // no props and no client script; islands get their own entry, and a
       // page that rendered none ships no javascript at all
       const bound = options.boundaries?.() ?? null;
       const reacts = islands.rendered > (adapters?.count ?? 0);
-      const said = reacts || bound ? (language ? i18nScript(language, nonceAttr) : "") + (site ? siteScript(site, nonceAttr, options.tenantStamp?.(req)) : "") : "";
-      return said + (bound ? boundaryTail(bound, nonceAttr, redactText) : "") + (adapters?.tail(nonceAttr, redactText) ?? "") + fill(reacts ? shell.zeroJsEnd.islands : shell.zeroJsEnd.plain);
+      // (a tab that goes on by data may come to a hydrated page, which writes its head in the browser and asks for the origin)
+      // (one of islands alone is given the entry of a page with no client component of its own: the way to the next page is there)
+      const roads = !bound && reacts && options.nav ? options.navEntry : undefined;
+      const tab = (bound || roads) && options.nav ? navScript(options.nav()) + policy + shell.stateTail.slice(0, -"</script>".length) : undefined;
+      const said = reacts || bound ? (language ? i18nScript(language, nonceAttr) : "") + (site ? siteScript(site, nonceAttr, options.tenantStamp?.(req)) : tab && options.origin ? originScript(options.origin, nonceAttr) : "") : "";
+      return said + (bound ? boundaryTail(tab ? { ...bound, nav: tab } : bound, nonceAttr, redactText) : roads ? `<script${nonceAttr}>${tab!.slice(1)}</script><script type="module" src="${escapeHtml(roads)}"${nonceAttr}></script>` : "") + (adapters?.tail(nonceAttr, redactText) ?? "") + fill(reacts ? shell.zeroJsEnd.islands : shell.zeroJsEnd.plain);
     }
     // the origin only to a page whose head is written again in the browser:
     // a site carries its own, and an island reads no head
@@ -1731,10 +1754,7 @@ export async function renderPage(
     // middleware.ts may have rewritten it, and _404 and _500 answer at
     // addresses of other pages. The client hydrates what it is told was
     // rendered, not what it would have matched
-    // the policy this document was served under, when the page adds to it:
-    // a client navigation to a page under another one is the browser's
-    const policy = pageCsp.key ? `;window.__BORGO_CSP__=${scriptJson(pageCsp.key)}` : "";
-    return `${said}${fill(shell.endProps[0])}${tag}window.__PROPS__=${propsJson};window.__BORGO_ROUTE__=${scriptJson(route.file)}${policy}${shell.stateTail}${fill(shell.endProps[1])}`;
+    return `${said}${fill(shell.endProps[0])}${tag}window.__PROPS__=${propsJson};window.__BORGO_ROUTE__=${scriptJson(route.file)}${policy}${options.nav ? navScript(options.nav()) : ""}${shell.stateTail}${fill(shell.endProps[1])}`;
   };
 
   // the shell is rendered: a field in it has been read by now
@@ -1872,6 +1892,8 @@ export function routeLoaders(wiring: {
   // whether the request is the go front's cache asking for the copy every
   // visitor is served, and where to say that a loader read the country there
   sharedRender?: (req: Request) => boolean;
+  // the request as the page is told of it: a navigation by data asks for the page's own address (navigation-server.ts)
+  told?: (req: Request) => Request;
   // what the request may ask of borgo-framework/permissions
   permissionsFor?: (req: Request) => GivenPermissions;
   warn?: (line: string) => void;
@@ -1898,7 +1920,7 @@ export function routeLoaders(wiring: {
     const site = siteFor?.(req) ?? null;
     const shared = sharedRender?.(req) ?? false;
     const ctx: LoaderContext<RouteParamValues> = {
-      request: asked,
+      request: asked === req ? (wiring.told?.(req) ?? req) : asked,
       params,
       api: apiFor(asked, onSetCookie),
       apiUrl,

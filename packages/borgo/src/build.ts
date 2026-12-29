@@ -60,8 +60,11 @@ import { rulesTable } from "./rules-table";
 import { serverRoutes } from "./ts-routes";
 import { bridgeDefine, sourceBridge } from "./bridge";
 import { generationsToKeep, recordedFiles, type Generations } from "./generations";
-import { boundariesJoinPages, boundarySourceMaps, forgetBoundaries, indexBoundaries, keepBoundaryMaps, planBoundaries, writeBoundaryIndex, type BoundaryPlan } from "./boundaries-build";
+import { boundariesJoinPages, boundarySourceMaps, forgetBoundaries, indexBoundaries, keepBoundaryMaps, planBoundaries, readBoundaryIndex, writeBoundaryIndex, type BoundaryPlan } from "./boundaries-build";
 import { islandsShownLater } from "./boundaries";
+import { writeModules } from "./navigation-modules";
+import { createRequire } from "node:module";
+import { forgetNavigation, navigationBuildId, navigationClient, navigationDefine, navigationOvers, overKey, planNavigation, writeNavigation, type NavigationPlan, type Over } from "./navigation-build";
 import {
   PACKAGES_FILE,
   PACKAGES_SUMMARY,
@@ -1602,12 +1605,20 @@ export async function generateManifest(dev = false, imagesConfig?: Promise<Image
   // the interceptors of the layouts above each page: asked for by a navigation
   // from it, so the 404 page, which no navigation is from, has none
   const interceptsOf = new Map<string, ReturnType<SlotPlan["intercepts"]>>();
+  const isServerPage = (file: string) => parseHydrate(sources.get(file)!) === "false";
   for (const { file } of pageFiles) {
     const found = slotPlan.intercepts(file);
     for (const one of found) {
-      if (parseHydrate(sources.get(one.target)!) === "false") {
+      if (!isServerPage(one.target)) continue;
+      if (!rendererSwitches().navigationBuild) {
         throw new Error(
-          `pages/${one.file} intercepts pages/${one.target}, which says hydrate = false: a page that ships no JavaScript is never reached by a client navigation, so nothing is ever shown in its place - delete the interceptor, or let the page hydrate [BORGO_E4006]`,
+          `pages/${one.file} intercepts pages/${one.target}, which says hydrate = false: a page that ships no JavaScript is never reached by a client navigation, so nothing is ever shown in its place - delete the interceptor, let the page hydrate, or build and start with BORGO_ENGINE=2 and BORGO_NAVIGATION=1, which go from one such page to another without loading it [BORGO_E4006]`,
+        );
+      }
+      // from a hydrated page a server page is a page of its own: only another server page has it over itself
+      if (!pageFiles.some((page) => isServerPage(page.file) && slotPlan.intercepts(page.file).some((it) => it.file === one.file))) {
+        throw new Error(
+          `pages/${one.file} intercepts pages/${one.target}, which says hydrate = false, and every page under its layout hydrates: such a page is shown over one that says hydrate = false too, so nothing is ever shown in its place - delete the interceptor, or let pages/${one.target} hydrate [BORGO_E4006]`,
         );
       }
     }
@@ -1621,18 +1632,19 @@ export async function generateManifest(dev = false, imagesConfig?: Promise<Image
   ].sort();
   const slotName = (file: string) => `slot${slotModules.indexOf(file)}`;
   const slotImport = (file: string) => `import * as ${slotName(file)} from "../pages/${file.replace(/\.tsx$/, "")}";`;
-  const slotsField = (file: string) => {
+  // (`client`: what the bundle of the hydrated pages holds. An interceptor of a server page is drawn on the server)
+  const slotsField = (file: string, client = false) => {
     const shown = shownSlots(file);
     if (!shown) return "";
     const layer = (slots: Record<string, string>) => {
       const entries = Object.entries(slots).map(([name, slot]) => `${JSON.stringify(name)}: ${slotName(slot)}`);
       return entries.length ? `{ ${entries.join(", ")} }` : "{}";
     };
-    return `, slots: [${shown.map(layer).join(", ")}]${interceptsField(file)}`;
+    return `, slots: [${shown.map(layer).join(", ")}]${interceptsField(file, client)}`;
   };
-  const interceptsField = (file: string) => {
-    const found = interceptsOf.get(file);
-    if (!found) return "";
+  const interceptsField = (file: string, client: boolean) => {
+    const found = interceptsOf.get(file)?.filter((one) => !client || !isServerPage(one.target));
+    if (!found?.length) return "";
     return `, intercepts: [${found.map((one) => `{ layout: ${one.layout}, slot: ${JSON.stringify(one.slot)}, target: ${JSON.stringify(one.target)}, module: ${slotName(one.file)} }`).join(", ")}]`;
   };
 
@@ -1733,7 +1745,7 @@ export async function generateManifest(dev = false, imagesConfig?: Promise<Image
     ...slotModules.filter((file) => clientSlotFiles.has(file)).map(slotImport),
     "",
     'export const frames: Record<string, Pick<ClientRoute, "layouts" | "slots" | "intercepts">> = {',
-    ...rows.map((file) => `  ${JSON.stringify(file)}: { layouts: [${chainFor(file)}]${slotsField(file)} },`),
+    ...rows.map((file) => `  ${JSON.stringify(file)}: { layouts: [${chainFor(file)}]${slotsField(file, true)} },`),
     "};",
     adapterIslands.length ? "export const islands = { ...ours, ...adapters };" : "export { islands };",
     "",
@@ -1752,7 +1764,7 @@ export async function generateManifest(dev = false, imagesConfig?: Promise<Image
   const clientEntry = (pattern: string, file: string, fixed?: Record<string, string>) => {
     const importPath = `../pages/${file.replace(/\.tsx$/, "")}`;
     const fixes = fixed ? `, fixed: ${JSON.stringify(fixed)}` : "";
-    return `{ pattern: ${JSON.stringify(pattern)}, file: ${JSON.stringify(file)}, hydrate: ${hydrateOf.get(file)}, load: () => import(${JSON.stringify(importPath)}), layouts: [${chainFor(file)}]${slotsField(file)}${fixes} }`;
+    return `{ pattern: ${JSON.stringify(pattern)}, file: ${JSON.stringify(file)}, hydrate: ${hydrateOf.get(file)}, load: () => import(${JSON.stringify(importPath)}), layouts: [${chainFor(file)}]${slotsField(file, true)}${fixes} }`;
   };
 
   const clientPages = pages.filter((p) => hydrateOf.get(p.file) !== "false");
@@ -1760,7 +1772,7 @@ export async function generateManifest(dev = false, imagesConfig?: Promise<Image
   const clientSlotFiles = new Set(
     [...clientPages.map((p) => p.file), ...(files.includes("_404.tsx") && hydrateOf.get("_404.tsx") !== "false" ? ["_404.tsx"] : [])].flatMap((file) => [
       ...(shownSlots(file) ?? []).flatMap((layer) => Object.values(layer)),
-      ...(interceptsOf.get(file) ?? []).map((one) => one.file),
+      ...(interceptsOf.get(file) ?? []).filter((one) => !isServerPage(one.target)).map((one) => one.file),
     ]),
   );
   const clientManifest = [
@@ -1854,7 +1866,7 @@ export async function generateManifest(dev = false, imagesConfig?: Promise<Image
     ...(dev ? ['import "./refresh";'] : []),
     `import { Component, Fragment, ${slots ? "Suspense, " : ""}createContext, createElement, useContext, useSyncExternalStore } from "react";`,
     'import { flushSync, preload } from "react-dom";',
-    'import { hydrateRoot } from "react-dom/client";',
+    `import { ${navigationBuild(dev) ? "createRoot, " : ""}hydrateRoot } from "react-dom/client";`,
     'import { registerCsrf, registerImageRuntime, registerIslands } from "borgo-framework/internal";',
     ...remoteImport,
     ...themeImport,
@@ -1869,7 +1881,7 @@ export async function generateManifest(dev = false, imagesConfig?: Promise<Image
     "registerCsrf({ createElement, createContext, useContext, useSyncExternalStore, Fragment, preload });",
     ...themeLines,
     // (mount registers the islands again after an edit, with the createElement it was given)
-    `mount({ createElement${adapterIslands.length ? ": islandElement" : ""}, hydrateRoot, Component, ${slots ? "Suspense, " : ""}routes, notFound, flushSync${trailingSlash === "always" ? ", trailingSlash: true" : ""} });`,
+    `mount({ createElement${adapterIslands.length ? ": islandElement" : ""}, hydrateRoot, Component, ${slots ? "Suspense, " : ""}routes, notFound, flushSync${navigationBuild(dev) ? ", createRoot" : ""}${trailingSlash === "always" ? ", trailingSlash: true" : ""} });`,
     "",
   ].join("\n");
   await writeIfChanged(`${genDir}/client.tsx`, entry);
@@ -1903,7 +1915,7 @@ export async function generateManifest(dev = false, imagesConfig?: Promise<Image
             'const scoped = ((el: Element, tree: Parameters<typeof hydrateRoot>[1]) => hydrateRoot(el, tree, { identifierPrefix: el.getAttribute("data-borgo-iid") ?? "" })) as typeof hydrateRoot;',
           ]
         : []),
-      ...(shown ? islandsShownLater(scoped ? "scoped" : "hydrateRoot") : [`mountIslands({ createElement, hydrateRoot${scoped ? ": scoped" : ""}, islands });`]),
+      ...(shown ? islandsShownLater(scoped ? "scoped" : "hydrateRoot", navigationBuild(dev)) : [`mountIslands({ createElement, hydrateRoot${scoped ? ": scoped" : ""}, islands });`]),
       "",
     ].join("\n");
   };
@@ -1917,9 +1929,29 @@ export async function generateManifest(dev = false, imagesConfig?: Promise<Image
         .filter((file) => hydrateOf.get(file) === "false")
         .map((file) => ({
           file,
+          layouts: layoutsFor(file).map((dir) => `${dir ? dir + "/" : ""}_layout.tsx`),
           roots: [file, ...layoutsFor(file).map((dir) => `${dir ? dir + "/" : ""}_layout.tsx`), ...(shownSlots(file) ?? []).flatMap((layer) => Object.values(layer))].map((f) => `pages/${f}`),
         }))
     : [];
+  // BORGO_NAVIGATION=1: what is shown over a server page in the place of another one. Each is drawn by itself, so it has
+  // its templates, its components and its entry as a page has (navigation-build.ts)
+  const overs: Over[] = [];
+  if (navigationBuild(dev))
+    for (const from of pages) {
+      if (hydrateOf.get(from.file) !== "false") continue;
+      for (const { layout, slot, file, target } of interceptsOf.get(from.file) ?? []) {
+        if (hydrateOf.get(target) !== "false") continue;
+        const dir = layoutsFor(from.file)[layout]!;
+        const name = `${dir ? dir + "/" : ""}_layout.tsx`;
+        let over = overs.find((one) => one.file === file && one.target === target && one.layout === name);
+        if (!over) overs.push((over = { file, target, layout: name, slot, ways: [] }));
+        // (between two pages of one language: router.ts, interceptFor)
+        const to = pages.filter((to) => to.file === target && (to.fixed?.lang ?? null) === (from.fixed?.lang ?? null)).map((to) => to.pattern);
+        const way = over.ways.find((one) => one.to.join("\n") === to.join("\n"));
+        if (way) way.from.push(from.pattern);
+        else if (to.length) over.ways.push({ from: [from.pattern], to });
+      }
+    }
   // whether any page is hydrated as a whole: with the islands, what the pages' own bundle is for
   const hydratedPages = [...pages.map((p) => p.file), ...(files.includes("_404.tsx") ? ["_404.tsx"] : [])].some((file) => hydrateOf.get(file) !== "false");
   // what packages.ts adds beside the route table: each package's .d.ts files,
@@ -1937,7 +1969,7 @@ export async function generateManifest(dev = false, imagesConfig?: Promise<Image
     }
   }
 
-  return { hasIslands: islandFiles.length > 0, hydratedPages, pwa, theme, slots, serverPages, themeClient: themeClient ? JSON.stringify(themeClient) : null, islandsEntry, adapterIslands };
+  return { hasIslands: islandFiles.length > 0, hydratedPages, pwa, theme, slots, serverPages, overs, themeClient: themeClient ? JSON.stringify(themeClient) : null, islandsEntry, adapterIslands };
 }
 
 // packages.ts as the last generateManifest of this process read it: what the
@@ -2579,6 +2611,9 @@ export const islandScopeBuild = (dev: boolean, env: NodeJS.ProcessEnv = process.
 // ...and the "use client" modules of such a page are boundaries, under dev as well: there react-dom/server renders
 // the page, and its boundaries are the same ones (boundaries-react.ts)
 export const boundariesBuild = (env: NodeJS.ProcessEnv = process.env): boolean => rendererSwitches(env).islandScopeBuild;
+// BORGO_NAVIGATION=1 beside it: the templates of a navigation by data (navigation-build.ts). Not under dev, and not in
+// an export, where nobody answers one
+export const navigationBuild = (dev: boolean, env: NodeJS.ProcessEnv = process.env): boolean => !dev && env.BORGO_STATIC !== "1" && rendererSwitches(env).navigationBuild;
 
 // what the last build was, for the server: it writes an island's scope only into a document whose bundle reads it
 const islandScopePath = `${genDir}/island-scope`;
@@ -2902,18 +2937,22 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
   const clientConfig = await readClientConfig();
   // React Compiler, in an app that has its file and in no other: the module is not even read (react-compiler.ts)
   const compiler = existsSync("react-compiler.json") ? await (await import("./react-compiler")).openReactCompiler({ dev, warn: (line) => console.warn(`  ${c.terracotta(g.change)} ${line}`) }) : null;
-  const { hasIslands, hydratedPages, pwa, theme, slots, serverPages, themeClient, islandsEntry, adapterIslands } = await generateManifest(dev, imagesRead, clientConfig);
+  const { hasIslands, hydratedPages, pwa, theme, slots, serverPages, overs, themeClient, islandsEntry, adapterIslands } = await generateManifest(dev, imagesRead, clientConfig);
   // BORGO_ENGINE=2: the "use client" modules of the server pages, an entry per page that has one. A build
   // without the switch has no such entry and no such file: its bundles are what they were
   let boundaries: BoundaryPlan | null = null;
+  const drawnAlone = [...serverPages, ...[...new Set(overs.map((one) => one.file))].map((file) => ({ file, layouts: [], roots: [`pages/${file}`] }))];
   if (boundariesBuild()) {
-    boundaries = await planBoundaries(process.cwd(), genDir, serverPages, { theme: themeClient, dev, islands: hasIslands || adapterIslands.length > 0 });
+    boundaries = await planBoundaries(process.cwd(), genDir, drawnAlone, { theme: themeClient, dev, islands: hasIslands || adapterIslands.length > 0, ordered: navigationBuild(dev), runtime: navigationBuild(dev) && (hydratedPages || hasIslands), places: serverPages.filter((page) => overs.some((one) => page.layouts.includes(one.layout))).map((page) => page.file) });
     for (const warning of boundaries.classified.warnings) console.warn(`  ${c.terracotta(g.change)} ${warning}`);
     // the islands' entry, now that it is known whether a page has boundaries: an island among their server children
     // may be shown after the entry ran (boundaries.ts, islandsShownLater)
     await writeIfChanged(`${genDir}/islands-client.tsx`, islandsEntry(hasIslands && boundaries.entries.size > 0));
   }
   else forgetBoundaries(genDir);
+  forgetNavigation(genDir);
+  let navigation: NavigationPlan | null = null;
+  if (navigationBuild(dev)) navigation = await planNavigation(process.cwd(), drawnAlone, boundaries!.classified.server);
   const lastNames = readAssetNames();
   // sass starts a process and loads itself: beside the fonts, the images and
   // the content, which ask nothing of it
@@ -2973,6 +3012,7 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
     ...slotsDefine(slots),
     ...tenantsDefine(existsSync(TENANTS_FILE)),
     ...mutationsDefine(mutations),
+    ...navigationDefine(navigationBuild(dev), overs.length > 0),
     ...bridgeDefine(bridge),
     ...clientEnvDefine(appEnv.metas),
     // theme.ts for the browser (settingsOf), in the pages' bundle and in client/'s
@@ -3231,7 +3271,10 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
   // both kinds of bundle are made: what became of every function that was asked for
   const compilerSaid = compiler ? await import("./react-compiler") : null;
   for (const line of compilerSaid?.compilerWarnings(compiler!) ?? []) console.warn(`  ${c.terracotta(g.change)} ${line}`);
-  const clientOutputs = [...(clientBuild?.outputs ?? []), ...(adapterBuild?.outputs ?? []), ...boundaryOutputs];
+  // (what reads an answer is for whoever navigates, so neither a page nor the worker's precache asks for it)
+  const overReader = navigation && overs.length ? await navigationOvers(genDir, outDir, overs) : null;
+  const reader = navigation ? await navigationClient(outDir, Object.values(clientBuild?.index ?? {}).some((entry) => entry.stays), overReader && named(overReader.path), !!adapterBuild) : null;
+  const clientOutputs = [...(clientBuild?.outputs ?? []), ...(adapterBuild?.outputs ?? []), ...boundaryOutputs, ...[reader, overReader].flatMap((one) => (one ? [{ path: one.path, kind: one.kind, hash: one.hash, size: one.size }] : []))];
   const emitted = [...assets, ...clientOutputs].map((a) => named(a.path));
   // the chunk graph names what the bundler wrote, renameUnsafeChunks moved some
   const renamedNames = new Map(result.outputs.map((o) => [named(o.path), named(outPath(o.path))]));
@@ -3240,6 +3283,8 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
   for (const { name, bytes } of pwa?.files ?? []) imageFiles.push(name), await Bun.write(`${outDir}/${name}`, bytes);
   writeBuiltPublic(MANIFEST_PATH, pwa?.manifest ?? null);
   // the stylesheet, the fonts and the images are not the bundler's: swept, recorded and vouched for alongside its output
+  // (the templates of a navigation are in no list a browser is given - the worker's precache above all: their names are
+  // what keeps a guarded page's words from who has not been drawn it)
   const written = [...emitted, ...(stylesheet ? [stylesheet] : []), ...fontFiles, ...imageFiles, ...contentFiles];
   wrote.push(...written);
   // the client entries' names were final when they were reported (renamed in buildClientEntries)
@@ -3260,7 +3305,7 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
   sweepBuildOutput(outDir, null, written, packed);
 
   if (!dev) {
-    const files = [...result.outputs.map((o) => outPath(o.path)), ...clientOutputs.map((o) => o.path)]
+    const files = [...result.outputs.map((o) => outPath(o.path)), ...clientOutputs.map((o) => o.path).filter((path) => path !== reader?.path && path !== overReader?.path)]
       .filter((path) => path.endsWith(".js"))
       .map((path) => "/assets/" + named(path));
     // the emitted name: cache.addAll rejects as a whole on one missing url, and
@@ -3305,6 +3350,21 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
   );
   for (const name of Object.values(generations).flat()) staying.add(name);
   sweepBuildOutput(outDir, previous, staying, staying);
+  if (navigation) {
+    const index = readBoundaryIndex(genDir);
+    const components = Object.values(index).flatMap((page) => [page.entry, ...page.preload]);
+    writeModules(genDir, process.cwd(), createRequire(join(process.cwd(), "package.json"))("react"), navigation.compiled);
+    writeNavigation(genDir, {
+      build: navigationBuildId(Object.keys(navigation.templates), [...components, named(reader!.path), ...(adapterBuild ? [adapterBuild.loader] : []), ...Object.values(clientBuild?.index ?? {}).flatMap((entry) => (entry.stays ? [entry.js, ...entry.css] : []))]),
+      client: named(reader!.path),
+      ...(overs.length ? { overs: Object.fromEntries(overs.map((one) => [overKey(one.layout, one.slot, one.target), one.file])) } : {}),
+      ...(hydratedPages && names["client.js"] ? { pages: names["client.js"] } : {}),
+      ...(hasIslands && names["islands-client.js"] ? { islands: names["islands-client.js"] } : {}),
+      ...(index[""] ? { runtime: index[""].entry } : {}),
+      routes: navigation.routes,
+      templates: navigation.templates,
+    });
+  }
   await Bun.write(buildModePath, buildModeFor(dev));
   await Bun.write(islandScopePath, islandScopeBuild(dev) ? "1\n" : "0\n");
 

@@ -109,6 +109,9 @@ metrics.durations         shared  by route, answered to the operator alone
 metrics.requests          shared  by route, answered to the operator alone
 bridgeSkew                shared  by route, answered to the operator alone
 routeCounter.n            shared  as bridgeSkew
+navigationDocuments       shared  by a word of a fixed list, answered to the operator alone
+documentCounter.seen      shared  as navigationDocuments
+documentReasons           shared  the words, which nothing changes
 appMetrics.names          setting registered by the app at boot
 vitalsBook.refusals       shared  by outcome
 vitalsBook.routes         shared  by route

@@ -115,8 +115,8 @@ type tenantFlight struct {
 	// slow when it is to wait with a flood's, asked when its turn has come,
 	// done when it is answered
 	slow, asked, done chan struct{}
-	t           *tenant.T
-	err         error
+	t                 *tenant.T
+	err               error
 }
 
 // tenants is the app's; nil in an app without //borgo:tenant

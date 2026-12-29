@@ -4,6 +4,7 @@
 // component of another framework. Nothing here may import React, and a test
 // bundles the entry with React unresolvable to hold that.
 import { CSRF_COOKIE, clientNavigator, unsafeMethod } from "./internal";
+import { CHANGED } from "./changed";
 import { announceTheme, lookOfChoice, paintLook, readChoice, themeCookie, type ThemeChoice } from "./theme";
 import type { PublishArgs, TopicEventName, TopicEvents } from "./index";
 
@@ -433,11 +434,18 @@ export function apiFetch(input: RequestInfo | URL, init?: RequestInit): Promise<
   // the url already, so the comparison is exact
   const sameOrigin =
     typeof location === "undefined" || new URL(request.url).origin === location.origin;
-  if (sameOrigin && unsafeMethod(request.method) && !request.headers.has(CSRF_HEADER)) {
-    const token = typeof document === "undefined" ? "" : browserCsrfToken();
+  if (!sameOrigin || !unsafeMethod(request.method) || typeof document === "undefined") return fetch(request);
+  if (!request.headers.has(CSRF_HEADER)) {
+    const token = browserCsrfToken();
     if (token) request.headers.set(CSRF_HEADER, token);
   }
-  return fetch(request);
+  // It may be a sign-out, or change what a page was fetched ahead with: whoever holds such pages lets them go (tab.ts).
+  // An event of the window, since an island and a client entry call a copy of this file that knows of no page; and before
+  // whoever waits for the answer goes on
+  const changed = (detail: boolean) => dispatchEvent(new CustomEvent(CHANGED, { detail }));
+  const sent = fetch(request);
+  sent.then((res) => changed(res.headers.has("X-Borgo-Stale")), () => changed(false));
+  return sent;
 }
 
 // Paints the page in a theme and keeps the choice for the pages after it -

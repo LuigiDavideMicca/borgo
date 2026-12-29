@@ -79,6 +79,7 @@ The loop, the tools and the tests.
 | [Packages](packages.md) | provisional in 2.0: `packages.ts`, a package's pages behind the app's guards, settings, additions to the policy, head tags, the Go `Mount`, `packages.lock.json` - what the app accepts of each -, what the build prints, what a package cannot do and what the checks do not constrain |
 | [Design: islands of other frameworks](design/adapter-islands.md) | the choices, what was rejected, what is guaranteed and by whom |
 | [Design: packages](design/packages.md) | the decisions and the threat model behind them; the earlier note is [here](design/plugins.md) |
+| [Design: navigation by data](design/navigation-format.md) | decided, not built: what a navigation between two server pages will send, how it is read, when a document is loaded instead, what must hold for security, the steps |
 
 ## Operate
 

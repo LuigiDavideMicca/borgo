@@ -131,6 +131,7 @@ const INTERNAL_VALUES = [
   "callExport",
   // what navigate() and revalidate() reach, and what the runtime fills
   "clientNavigator",
+  "dataPage",
   "csrfRuntime",
   // 2.0: what the runtime tells borgo-framework/mutation of the data the browser holds
   "heldPages",

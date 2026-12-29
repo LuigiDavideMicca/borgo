@@ -251,7 +251,12 @@ export function registerNavigator(next: ClientNavigator | null) {
   navigator = next;
 }
 
-export function clientNavigator() {
+// (its shape is said here: an app that is type-checked reads this file, and not tab.ts)
+export const dataPage = () => (globalThis as { __bt?: { r?: (ClientNavigator & HeldPages) | null; f?: PageFrame } }).__bt;
+// (BORGO_NAVIGATION: while a page by data is on screen its router answers, to every copy of this module in the tab - the
+// entry of a server page, the islands', the hydrated pages')
+export function clientNavigator(): ClientNavigator | null {
+  if (globalThis.__BORGO_NAVIGATION__ === true && dataPage()?.r) return dataPage()!.r!;
   return navigator;
 }
 
@@ -269,15 +274,18 @@ export type HeldPages = {
   // Never rejects and never leaves the page: one that fails, or takes longer
   // than a reading may, stays marked. True when the server is of another
   // deploy than the document: its data is not for this page, which has to be
-  // loaded, and stays marked until it is
-  read(): Promise<boolean>;
+  // loaded, and stays marked until it is. idle: nothing is typed in it, and
+  // no call is out: a page by data may be drawn anew
+  read(idle?: boolean): Promise<boolean>;
+  // (a page by data that was not read, since another was shown over it: asks for that once it may be, as after a mutation)
+  again?: () => void;
 };
 
 let pagesHeld: HeldPages | null = null;
 export function holdPages(pages: HeldPages | null): void {
   pagesHeld = pages;
 }
-export const heldPages = (): HeldPages | null => pagesHeld;
+export const heldPages = (): HeldPages | null => (globalThis.__BORGO_NAVIGATION__ === true && dataPage()?.r) || pagesHeld;
 
 // The data a page is rendered with, said to what renders under it: of which
 // address, and asked for when (performance.now()). By context, so that it

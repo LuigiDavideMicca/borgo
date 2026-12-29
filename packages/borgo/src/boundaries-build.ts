@@ -29,8 +29,11 @@ export type BoundaryPlan = {
 
 // Reads the graph of each server page from disk, writes the server's manifest and one entry per page that has a
 // boundary. `pages`: each server page with the files it is rendered from (itself, its layouts, its slots),
-// relative to the app's root. `islands`: whether the app has islands - false, and no entry asks for them
-export async function planBoundaries(root: string, genDir: string, pages: readonly { file: string; roots: readonly string[] }[], options: { theme?: string | null; dev?: boolean; islands?: boolean } = {}): Promise<BoundaryPlan> {
+// relative to the app's root. `islands`: whether the app has islands - false, and no entry asks for them. `ordered`: the
+// entries are one on every system (navigation-build.ts). `runtime`: one entry more, of no page and under no name (""): what
+// a tab that began with a hydrated page draws a server page with. `places`: the pages where another may be shown over them
+// (navigation-place.ts): one client component more, which no module of theirs imports
+export async function planBoundaries(root: string, genDir: string, pages: readonly { file: string; roots: readonly string[] }[], options: { theme?: string | null; dev?: boolean; islands?: boolean; ordered?: boolean; runtime?: boolean; places?: readonly string[] } = {}): Promise<BoundaryPlan> {
   forgetBoundaries(genDir);
   let parse: ParseSync;
   try {
@@ -54,6 +57,7 @@ export async function planBoundaries(root: string, genDir: string, pages: readon
         }
       },
       parse,
+      ...(options.ordered ? { order: where } : {}),
       requires: (source) => {
         try {
           return scanner.scanImports(source).map((i) => i.path);
@@ -71,6 +75,7 @@ export async function planBoundaries(root: string, genDir: string, pages: readon
     return isAbsolute(rel) || /^[A-Za-z]:/.test(rel) ? slashes(file) : rel.startsWith(".") ? rel : `./${rel}`;
   };
   const own = (file: string) => fileURLToPath(new URL(file, import.meta.url));
+  for (const file of options.places ?? []) (classified.pages[file] ??= { modules: [], borgo: false }).modules.push({ file: own("./navigation-place.ts"), names: ["Place"] });
   const runtime = readFileSync(own("./boundary-runtime.js"), "utf8").replaceAll("\r\n", "\n");
   mkdirSync(genAbs, { recursive: true });
   writeFileSync(join(genAbs, MANIFEST), serverManifestSource(classified.pages, specifier));
@@ -78,8 +83,13 @@ export async function planBoundaries(root: string, genDir: string, pages: readon
   const taken = new Set<string>();
   for (const file of Object.keys(classified.pages).sort()) {
     const name = boundaryEntryName(file, taken);
-    writeFileSync(join(genAbs, `${name}.tsx`), boundaryEntrySource(classified.pages[file]!, runtime, specifier, { theme: options.theme, islands: options.islands, elements: true, stopped: own("./route-boundary.ts"), ...(options.dev ? { devReport: own("./dev-report.ts") } : {}) }));
+    writeFileSync(join(genAbs, `${name}.tsx`), boundaryEntrySource(classified.pages[file]!, runtime, specifier, { theme: options.theme, islands: options.islands, elements: true, stopped: own("./route-boundary.ts"), navigation: options.ordered, ...(options.dev ? { devReport: own("./dev-report.ts") } : {}) }));
     entries.set(file, `${genDir}/${name}.tsx`);
+  }
+  if (options.runtime) {
+    const name = boundaryEntryName("runtime", taken);
+    writeFileSync(join(genAbs, `${name}.tsx`), boundaryEntrySource({ modules: [], borgo: false }, runtime, specifier, { islands: options.islands, elements: true, stopped: own("./route-boundary.ts"), navigation: true }));
+    entries.set("", `${genDir}/${name}.tsx`);
   }
   return { classified, entries };
 }

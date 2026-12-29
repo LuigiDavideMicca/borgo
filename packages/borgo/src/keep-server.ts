@@ -47,7 +47,7 @@ const REFUSED_MOST = 1_024;
 
 type Element = import("react").ReactElement;
 type Node = import("react").ReactNode;
-type Around = { ctx: { context: object; parent: Around["ctx"] } | null; fmt: { mode: number; scope: number }; plain: boolean };
+type Around = { ctx: { context: object; parent: Around["ctx"] } | null; fmt: { mode: number; scope: number }; plain: boolean; wire?: boolean };
 type Engine = {
   RawHtml: unknown;
   Unsupported: new () => Error & { reason: string };
@@ -823,6 +823,11 @@ export function keepServer(slot: KeepSlot, wiring: KeepWiring): KeepServer {
       if (at.astray) return notKept(kept, given, at, "the page waited for something that another request settled, and went on in that one's async context");
       // react-dom draws this page: the renderer is loading, off, or handed it back
       if (!around && !dev) return notKept(kept, given, at, null);
+      // (what is kept is HTML, and an answer to a navigation holds none: the component is drawn into it as any other)
+      if (around?.wire) {
+        at.unkept ??= `${kept.name} is not kept in an answer to a navigation`;
+        return inPlace(kept, given, at);
+      }
       if (around && !around.plain) return notKept(kept, given, at, "it stands inside a client component, a <select> or the head");
       return (around && hit(engine!, kept, given, at, around, id)) ?? start(kept, given, at, around, AsyncLocalStorage.snapshot() as <R>(run: () => R) => R, id);
     },

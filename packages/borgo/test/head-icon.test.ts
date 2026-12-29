@@ -81,7 +81,12 @@ test("the links of index.html with the same rel step aside, and no other", () =>
 test("the browser runtime takes the shell's links out by the same rule, and puts them back", () => {
   const runtime = readFileSync(join(import.meta.dir, "../src/mount.ts"), "utf8");
   const apply = runtime.slice(runtime.indexOf("function applyHead"), runtime.indexOf("// props prefetched on hover"));
-  expect(apply).toContain("shownRels(head)");
-  expect(apply).toContain('link[rel]:not([data-borgo-head])');
-  expect(apply).toContain("document.head.appendChild(el)");
+  // (what it writes them with is tab.ts, one for both kinds of page)
+  const tab = readFileSync(join(import.meta.dir, "../src/tab.ts"), "utf8");
+  const writes = tab.slice(tab.indexOf("export function writeHead"), tab.indexOf("export const langOf"));
+  expect(apply).toContain("safeHeadLink(link)");
+  expect(apply).toContain("writeHead(");
+  expect(writes).toContain('shown.add(shownRelOf(el.getAttribute("rel")))');
+  expect(writes).toContain('link[rel]:not([data-borgo-head])');
+  expect(writes).toContain("document.head.appendChild(el)");
 });

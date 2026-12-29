@@ -78,7 +78,9 @@ For the calls that change something, with the change on screen before the answer
 
 Links scrolled into the viewport get their route chunk prefetched. Hovering, focusing or touching a link additionally prefetches its loader props — hovering waits a beat first, so sweeping the pointer across a list of fifty links does not fire fifty requests at your server; focus and touch are immediate, because both are deliberate.
 
-Prefetched props are kept for ten seconds, consumed by the navigation that follows, and dropped whenever a form action mutates something — so a hover-then-click usually renders with zero waiting, and never renders data the mutation just invalidated. The cache is bounded, and anything evicted has its response body cancelled rather than left dangling.
+Prefetched props are kept for ten seconds, consumed by the navigation that follows, and dropped whenever a form action mutates something, or a call of `apiFetch` or `api()` that is not a `GET` is answered — so a hover-then-click usually renders with zero waiting, and never renders data the mutation just invalidated. The cache is bounded, and anything evicted has its response body cancelled rather than left dangling.
+
+The same rule covers a sign-in or a sign-out that does not leave the page: sent with `apiFetch`, `api()` or `useMutation`, from a component, an island or a client entry, it leaves no page behind that was fetched for the visitor of before. A call that borgo does not see - a bare `fetch` with the token put in by hand, an `XMLHttpRequest`, a library of its own - says nothing, and a page hovered in the ten seconds before it can still be shown: follow it with `await revalidate()` or `navigate()`, which drop them too. Do the same after a sign-out sent with `useMutation` to a handler that [invalidates tags](mutations.md): only the pages of those tags are dropped then.
 
 The props asked for ahead carry `X-Borgo-Prefetch: 1`, and once a navigation has put a page on screen at a new address the runtime sends `GET /that/page?__borgo=view` - the path without its query, answered `204` by the go front with nothing rendered. The two are how the [access log](deploy.md#request-ids-and-logs) tells a page somebody went to from a link somebody's pointer crossed, including the click that rendered props a hover had already fetched.
 
@@ -126,7 +128,7 @@ html:active-view-transition-type(back) {
 
 With transitions on and no CSS of the app's own, the browser's default runs: a cross-fade of the whole page, a quarter of a second long. `view-transition-name` on an element - a post's image on the list and on the post, given the same name - moves it from where it was to where it is.
 
-**What is a transition.** A link followed, `navigate()`, a step back or forward through history, and a form whose action answers with another page. Not a page shown again where it was - `revalidate()`, a link to the page on screen, a form that answers on its own page - since nothing moved, and a transition keeps the page from taking input while it runs. A navigation the runtime hands to the browser - another origin, a page with client entries or another content security policy, a page with `hydrate = false` - is a document load, and `@view-transition` is what animates it.
+**What is a transition.** A link followed, `navigate()`, a step back or forward through history, and a form whose action answers with another page. Not a page shown again where it was - `revalidate()`, a link to the page on screen, a form that answers on its own page - since nothing moved, and a transition keeps the page from taking input while it runs. A navigation the runtime hands to the browser - another origin, a page with client entries or another content security policy, a page with `hydrate = false` where [`BORGO_NAVIGATION`](#going-between-server-pages-without-a-document-borgo_navigation1) is not set - is a document load, and `@view-transition` is what animates it.
 
 **Which way it went.** In a browser that takes [types](https://developer.mozilla.org/docs/Web/API/ViewTransition/types), each transition carries one: `forward` for a link, `navigate()`, a form and a step forward through history, `back` for a step back, `replace` for `navigate(to, { replace: true })`. CSS reads it with `:active-view-transition-type()`, as above. A browser without types runs the same transition without one.
 
@@ -318,11 +320,75 @@ Whether a page has boundaries is decided by the build: `borgo build` and `borgo 
 
 A copy of a page kept by the page cache, an export or a CDN keeps the markers and the records it was written with, and works as the first response did: nothing in them belongs to one request. (Each document marks its boundaries with a short random token, so that a comment in HTML the app itself writes — user content through `dangerouslySetInnerHTML` — is never taken for a boundary. It is not a secret and not the CSP nonce.)
 
-Not there yet: client-side navigation to and between server pages is the same full page load `hydrate = false` pages always had.
+Client-side navigation to and between server pages is the full page load `hydrate = false` pages always had, unless the app asks for what follows.
+
+### Going between server pages without a document: `BORGO_NAVIGATION=1`
+
+New in 2.0, off by default, and beside `BORGO_ENGINE=2`: set both at `borgo build` and at `borgo start`. A link to a server page is then answered with the page's **values** instead of its document, and the browser changes the page on screen into the next one. A layout the two pages share stays where it is: its client components keep their state, its fields what is typed in them ([a form that posts](#a-form-that-posts-is-drawn-anew-at-another-address) apart), its boxes their scroll. What the pages do not share is drawn anew. Under `borgo dev` and in a static export the variable does nothing: documents are loaded there.
+
+There is nothing to write. History, scroll, focus, the title that is said, prefetching, [view transitions](#view-transitions) with `prefers-reduced-motion`, `navigate()` and `revalidate()` do what they do between hydrated pages, and a visitor goes from one kind to the other in the same tab. While the next page has no answer the old one stays; a part under `<Suspense>`, or a slot's `Loading`, shows its fallback where it is new, and where the same part was on screen already it keeps showing that until the new one comes.
+
+**What is kept is decided by place, and in a list by `key`.** A component at the same place of the same layout or page is the same component with new props, as in React; at another address the page's own part is another page, whatever it looks like, and so is a page [shown over it](pages-and-routing.md) and the page of a slot whose own parameters changed. A row of a list is known by its key: rows without one, or with the same one twice, are drawn anew. Where the answer is for another visitor - they signed in or out, or are somebody else - nothing is kept.
+
+**Another query is the same page.** From `/tasks?sort=due` to `/tasks?sort=name` a filter keeps its text and a row its state.
+
+#### A form that posts is drawn anew at another address
+
+From `/edit?id=1` to `/edit?id=2` a form that kept its text would send what was written about one record for another. So where the address changes and the form's page or layout stays - another query, or another path under the same layout - every form that posts is drawn anew, with the client components in it, and what was typed in it is gone, as after a document load. borgo does not look at what the form is about.
+
+A form *posts* when it has `method="post"`, or a control with `formMethod="post"`. The controls that belong to it by `form="its-id"` go with it, wherever they stand, and so does one whose form is not on the page. It makes no difference whether the form is in the page, a layout, a slot, a list, a dialog at the end of the document, or in what you give a client component as `children`. A form that gets - a search, a filter - keeps what is typed in it, and so does everything outside a form. borgo reads the form and not your code: **a form without `method="post"` that a script of yours sends** (`onSubmit`, `fetch`) is one that gets. Write `method="post"` on it, or give it a `key`. The same address read again, by `revalidate()` or after a mutation, leaves every form alone.
+
+**A form that is about the same thing at every address keeps its text when you say so**, with `data-borgo-keep`:
+
+```tsx
+// app-wide, in a layout: the draft goes along from page to page
+<form method="post" action="/api/chat" data-borgo-keep>
+  <textarea name="message" />
+</form>
+```
+
+Say it only of a form that names no record of the page: borgo changes the hidden fields and the action of such a form as the new page says, and leaves the text.
+
+**A file and a password are kept nowhere** at another address, with `data-borgo-keep` too, and a password not while it is shown in clear either. Two fields are the client component's that draws them: a password whose value it holds in its state (`value={password}`), and a file field outside any form.
+
+No handler of yours runs for it, neither `change` nor `reset`, nor `blur` when the field the keyboard is in goes away: one that sends or saves the form would do it by itself, half way between two records. The one exception is a listener of yours on `window` itself, in the capture phase, added before the change: it still hears `reset`, `blur` and `focusout`, so nothing that sends or saves belongs there.
+
+What to know:
+
+- **A form that a client component draws itself is React's.** It keeps its state and what is typed in it, as in React. An editor of one record needs a key: `<Editor key={id} id={id} />`. The same goes for a control that a component draws outside your form, with `form="its-id"` and its value in the component's state, and for a component that takes the form you gave it apart and draws one of its own from the pieces. One that only adds to your form, or shows it twice, is followed.
+- **A part that is still to come shows its fallback** when a form that posts, or a control of one, was in it: until the new one came, the old would send to the wrong record. All of the part is anew then, a form with `data-borgo-keep` in it too. Any other part goes on showing what it had. What you type at an address before a part of the form arrives stays when it does. One case is left to you: a form that only gets while its part is late, and posts once a button in that part comes, keeps what was typed at the address before. Put `method="post"` on the form itself.
+- **What is in no document is not looked into, and is drawn anew whole**: what you give a component that shows it in a shadow root, open or closed, or in an `<iframe>`, and what a component is not showing at that moment, a closed tab. The text of a form that gets goes with it there, `data-borgo-keep` or not. A form that the component itself, or a custom element, makes in its own shadow root stays its own, as below. A page whose HTML has a `<template shadowrootmode>` is loaded as a document.
+- **Another record at the same address** - the visitor changes the project, a cookie says which, and the page calls `revalidate()` - is the same address to borgo, and text stays. Give the form a `key` that names the project.
+- **A form without an `action`, under a page shown over it**, posts to the address in the bar, which is that of the page over it. The browser does that. Give the form an `action`.
+
+`key` settles whatever is left: `<form key={id}>` or `<section key={id}>` is another one when `id` is.
+
+**A long page is laid out from the top.** What is on the screen is shown first and the rest a moment after, some 2,000 letters a frame. Until then the browser's "find" does not see the last of it; printing shows all of it at once. An element with a `content-visibility` or a `contain-intrinsic-size` of its own in `style` is left as you wrote it.
+
+**Data that changed.** [`useMutation`](mutations.md) and `revalidate()` read the page again and change it where it stands: what is typed, the focus, the scroll and the state of its components stay. The one exception is the page a visitor landed on, as long as nothing else was shown: its first reading draws it anew, and one that a mutation asks for waits until nothing is typed in it. A `<form method="post">` of a server page still posts and loads a document.
+
+**When a document is loaded all the same.** The page is always the one the visitor asked for; how it comes depends:
+
+- a page the tab has not shown yet is a document, unless the pointer, the finger or the focus was on its link a moment before the click, as it almost always is: the code of its components is still to come, and by data it would be slower. `navigate()` to such a page is a document too, so the state of the layout is lost there: draw a link to it, or go to a page of the same path with another query, which is known;
+- after a deploy, a tab that was open before it: its next navigation is a document, and the tab is up to date;
+- from a server page that has nothing for the browser in it - no client component, no island: it ships no JavaScript - or only [islands of another framework](adapter-islands.md): it ships no React, and nothing that navigates;
+- to and from a page with a [client entry](client-entries.md) that does not [say it stays](client-entries.md#an-entry-that-stays-onpage), or with another [content security policy](security.md#a-pages-own-sources);
+- where the page's loader throws, or it answers with a status of its own such as a 404 without a page;
+- where the page shows something the answer has no form for.
+
+`borgo_navigation_documents_total{reason}` [on `/metrics`](deploy.md#health-and-metrics) counts them.
+
+A server page may also be [shown over another one](pages-and-routing.md#a-server-page-over-a-server-page), in a slot of a layout they share.
+
+**An app with sessions of its own has one thing to say.** A page is changed in place only where the next answer is for the same visitor, and borgo knows visitors by its own session. If yours come from another cookie or a header, say who the request is in `api/middleware.go`, with [`borgo.WithSession`](auth-and-sessions.md#a-session-that-did-not-come-in-a-cookie); otherwise all visitors look like one, and the state of a component - never the server's data, which is always the asker's own - can outlive a sign-out that loads no document. The same goes for a sign-in or a sign-out sent with a bare `fetch()`, which borgo does not see: follow it with `await revalidate()` or `navigate()`, or send it with `apiFetch`.
+
+**What an answer holds.** What the document holds, and no more: the values that are drawn, and what client components and [server children](#server-children-are-sent-whether-or-not-they-are-drawn) are passed. It is `?__borgo=nav` of the page's address, behind the same middleware, guards and loaders, private to the asker, or kept like the document of a page with `revalidate`, under a name of its own. Its form is borgo's own and changes without notice: it is no API, and [`/api`](typed-bridge.md) is where another program asks.
+
+**Components that are kept.** What [`keep`](api-reference.md#borgo-frameworkkeep) stores is HTML, and an answer has none: in one the component is drawn for whoever asks, with what it would be given in a document. So a page with `revalidate` that holds such a component is kept as a document, and its answer is drawn each time.
 
 ## Scripts that are not React
 
-A widget written in Vue, Solid or Svelte, or plain DOM code, is a [client entry](client-entries.md): a file of `client/` that borgo bundles with the plugins of `client.config.ts`, loaded by the pages that name it in `export const scripts = ["widgets"]`. An entry runs once per document, so a link from a page that loaded one, or to a page that asks for one, is a full page load rather than a client navigation. An [island of another framework](adapter-islands.md) is not: it is mounted and taken away with its page.
+A widget written in Vue, Solid or Svelte, or plain DOM code, is a [client entry](client-entries.md): a file of `client/` that borgo bundles with the plugins of `client.config.ts`, loaded by the pages that name it in `export const scripts = ["widgets"]`. An entry runs once per document, so unless it [says it stays](client-entries.md#an-entry-that-stays-onpage) a link from a page that loaded one, or to a page that asks for one, is a full page load rather than a client navigation. An [island of another framework](adapter-islands.md) is not: it is mounted and taken away with its page.
 
 ## When the client cannot cope
 

@@ -1,6 +1,7 @@
 package borgo
 
 import (
+	"net/http/httptest"
 	"sync/atomic"
 	"testing"
 )
@@ -64,8 +65,34 @@ func TestIsrADocumentThatNamesWhereItComesFromIsStillTheKeptCopy(t *testing.T) {
 	}
 }
 
+// The answer to a navigation (BORGO_NAVIGATION) says where it comes from as a request for props does, and is kept no more
+// than those: whatever is written there, no copy is made of it, and it is given none
+func TestIsrAnAnswerThatNamesWhereItComesFromIsNeverTheKeptCopy(t *testing.T) {
+	render, n := countingRenderer(plainPage("[]"))
+	i := newIsr(render, nil, func(string) {})
+	policy := &isrPolicy{seconds: 300}
+	for _, on := range []bool{true, false} {
+		before := atomic.LoadInt32(n)
+		for _, path := range []string{"/photos/7?__borgo=nav&__borgo_from=%2Fphotos", "/photos/7?__borgo_from=x&__borgo=nav", "/photos/7?__borgo=nav&%5F_borgo_from="} {
+			w := httptest.NewRecorder()
+			outcome := i.handle(w, withNavigation(httptest.NewRequest("GET", path, nil), on), policy)
+			if on && (outcome != isrBypass || w.Body.Len() != 0) {
+				t.Errorf("%s: outcome %v, %q", path, outcome, w.Body.String())
+			}
+			// (without the switch it is a document, and the name a name like any other)
+			if !on && outcome != isrServed {
+				t.Errorf("%s without navigation: outcome %v", path, outcome)
+			}
+		}
+		if on && atomic.LoadInt32(n) != before {
+			t.Errorf("%d renders for the cache", atomic.LoadInt32(n)-before)
+		}
+	}
+}
+
 func TestInterceptedQuery(t *testing.T) {
 	for raw, want := range map[string]bool{
+		"__borgo=nav&__borgo_from=/a":             false,
 		"":                                        false,
 		"__borgo=props":                           false,
 		"__borgo=props&__borgo_from=%2Fa":         true,
@@ -80,7 +107,7 @@ func TestInterceptedQuery(t *testing.T) {
 		"__borgo=x&__borgo=props&__borgo_from=/a": false,
 		"q=50%25": false,
 	} {
-		if got := interceptedQuery(raw); got != want {
+		if got := interceptedQuery(raw, false); got != want {
 			t.Errorf("interceptedQuery(%q) = %v, want %v", raw, got, want)
 		}
 	}

@@ -171,6 +171,7 @@ func renderGauges() string {
 			fmt.Fprintf(&b, "%s{%s=%q} %d\n", name, label, value, values[value])
 		}
 	})
+	navigationDocuments.write(&b)
 	bridgeSkew.write(&b, "borgo_bridge_skew_total", "api calls from a page or a render service whose build has another bridge than this one")
 	counter("borgo_render_refusals_total", "requests answered 503 past BORGO_MAX_RENDERS: pages, and routes written in TypeScript", rendersRefused.Load())
 	counter("borgo_login_refusals_total", "sign-ins answered 429 by the attempt limit", loginRefusals.Load())

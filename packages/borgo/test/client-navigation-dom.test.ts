@@ -93,7 +93,8 @@ beforeAll(async () => {
     replace: (to: string) => void went.push(`replace ${to}`),
     reload: () => void went.push("reload"),
   });
-  (globalThis as { scrollTo: unknown }).scrollTo = (x: number, y: number) => void scrolled.push(`${x},${y} on ${shown()}`);
+  // (at once, whatever the page says of its scrolling)
+  (globalThis as { scrollTo: unknown }).scrollTo = ({ left, top, behavior }: ScrollToOptions) => void scrolled.push(`${Number(left)},${Number(top)}${behavior === "instant" ? "" : " slowly"} on ${shown()}`);
   Element.prototype.scrollIntoView = function (this: Element) {
     scrolled.push(`#${this.id} on ${shown()}`);
   };

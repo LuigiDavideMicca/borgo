@@ -156,7 +156,7 @@ test("language and t read what the server wrote of the page", () => {
   const script = `
     globalThis.document = {
       documentElement: { lang: "it" },
-      getElementById: (id) => (id === "borgo-i18n" ? { textContent: ${JSON.stringify(JSON.stringify(payload))} } : null),
+      querySelector: (what) => (what === "script#borgo-i18n" ? { text: ${JSON.stringify(JSON.stringify(payload))} } : null),
     };
     const client = await import(${JSON.stringify(join(SRC, "client.ts"))});
     console.log(JSON.stringify([client.language(), client.t("tasks.title"), client.t("tasks.count", { count: 3 })]));

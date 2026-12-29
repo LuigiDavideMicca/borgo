@@ -569,6 +569,24 @@ describe("props a stranger shaped", () => {
   });
 });
 
+// What an answer to a navigation says of them (docs/design/navigation-format.md, 2.2)
+test("an answer says the row of an island in the line that draws it, and of no other", async () => {
+  const { AnswerIslands } = await import("../src/adapter-server");
+  const islands = new AnswerIslands({ js: "loader.js", preload: [], islands: { A: { js: [], css: ["a.css"] }, B: { js: [], css: ["a.css", "b.css"] } } });
+  const adapter = islands.watch.adapter!;
+  adapter.row("one", "A", "load", '{"x":1}');
+  adapter.row("two", "B", "idle", "{}");
+  // rendered, and thrown away
+  adapter.row("gone", "B", "load", '{"secret":1}');
+  const node = (id: string, more = "") => `["r","div",{"data-borgo-island":"A","data-borgo-iid":"${id}"},"${more}"]`;
+  const said = (line: string) => islands.rows(line) && JSON.parse(`[${islands.rows(line)}]`);
+  expect(said(`["f",${node("one")},${node("one")}]`)).toEqual(["loader.js", ["a.css"], { one: ["A", "load", { x: 1 }] }]);
+  expect(said(node("two"))).toEqual(["loader.js", ["a.css", "b.css"], { two: ["B", "idle", {}] }]);
+  // an id no island has, and the words of a marker in a text
+  expect(said(node("three"))).toBe("");
+  expect(said(JSON.stringify(node("gone")))).toBe("");
+});
+
 // What the loader mounts, from the table at the end of a page nothing hydrates
 describe("the table of a page", () => {
   const asked: unknown[] = [];
@@ -622,6 +640,51 @@ describe("the table of a page", () => {
     expect(await mounted(marker("one") + marker("two") + rows() + tag())).toEqual([]);
     expect(await mounted(marker("outer", "b", "k", marker("one")) + rows() + tag())).toEqual([]);
     expect(await mounted(marker("one", "a", "x") + rows() + tag())).toEqual([]);
+  });
+
+  // (docs/design/navigation-format.md, decision 58: raw html can hold a table, and the tag of a loader that never ran)
+  test("of a document that was fetched, the table is the one its answer names, and no tag is believed", () => {
+    const read = (body: string, key: string) => readIslandTable(new DOMParser().parseFromString(body, "text/html"), key);
+    const forged = marker("one", "a", "x") + rows("x", 2) + tag("x");
+    const own = marker("two") + rows() + tag();
+    expect(read(own, "k")!.rows).toEqual({ a: ["A", "load", 1] } as never);
+    expect(read(forged + own, "k")!.rows).toEqual({ a: ["A", "load", 1] } as never);
+    // what comes after it is text of the forged one's
+    for (const open of ["<textarea>", "<!--", '<script type="text/plain">']) {
+      const swallowed = forged + open + own.replaceAll("</script>", "");
+      expect(read(swallowed, "k")).toBeNull();
+      // (as a document the browser opened, where the tag has to have run)
+      expect(readIslandTable(new DOMParser().parseFromString(swallowed, "text/html"))!.rows).toEqual({ a: ["A", "load", 2] } as never);
+    }
+    // twice is none, and an answer that names no key has none
+    expect(read(rows("k", 2) + own, "k")).toBeNull();
+    expect(read(own, "")).toBeNull();
+  });
+
+  test("a loader that a navigation asked for reads nothing of the page it finds, and mounts what it is handed", async () => {
+    const before = () => void ((self as any).__borgoIslands = 0);
+    expect(await mounted(marker("one") + rows() + tag(), before)).toEqual([]);
+    const { drawn } = (self as any).__borgoIslands;
+    const ask = (self as any).__bi;
+    // React's islands are still to be asked for: what is there answers for the others alone
+    expect(ask.bare).toBe(true);
+    const el = document.getElementById("one")!;
+    drawn(el, ["A", "load", { x: 1 }]);
+    ask(undefined, { lang: "it" });
+    ask(el);
+    await Bun.sleep(5);
+    expect(asked).toEqual([]);
+    ask();
+    ask();
+    await Bun.sleep(5);
+    expect(asked).toEqual([["one", { x: 1 }]]);
+    const heard: unknown[] = [];
+    (self as any).__bi = (...all: unknown[]) => void heard.push(all);
+    expect(ask.bare).toBe(false);
+    ask(el);
+    ask(undefined, "it");
+    ask();
+    expect(heard).toEqual([[el], [undefined, "it"], []]);
   });
 
   test("an element whose name is a method of the document stands in front of nothing", async () => {

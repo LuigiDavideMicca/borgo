@@ -270,6 +270,8 @@ The status is sent. These are the consequences, not defects to hide:
 
 The format on `2.0/navigation` fits: a live part is its waiting part. The kept answer holds the lines up to the header, template and page; each part arrives as `["w", token, number, node]` or `["x", ...]` if it failed; the front writes the closing `["z", ...]`, because only it knows how many lines went. Two things must be agreed with that branch: the header's `code` must list the client components of *every* part the page can draw, since it leaves first; and the kept answer stays under its own key (`navigationKey`). `X-Borgo-Who` is said per request and is in no copy, as there.
 
+**Now, with steps 1 to 3 and the navigation together**: in an answer to a navigation a kept component is drawn in its place, for whoever asks, and the log says nothing of it, since nothing is wrong with the component. The shared render of an answer says so to the front (`X-Borgo-Unkept`), so that answer is not kept, while the document is: the copy would have neither the component's time nor its tags. To keep nodes beside the HTML belongs with step 4, which cuts what is kept into pieces, or with step 7.
+
 ## Made at build
 
 - **`revalidate` with `prerender = true`**, or a page that needs no api: `borgo build` draws the shared copy and writes it in the format the page cache already saves on disk, for each language, theme and site, with `prerenderPaths` for a dynamic route. `borgo start` finds it as a saved copy: the first visitor after a deploy waits for nothing. A page that fails there fails the build, by name. Only with `BORGO_ENGINE=2`: in 1.x the pair means something else to `borgo export` and must not begin to need an api at build. Not for tenants: the build does not know them.
