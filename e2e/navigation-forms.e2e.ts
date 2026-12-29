@@ -146,7 +146,9 @@ test("a tab of another build loads the page, and nothing is written in its forms
   await tab.is("1");
   await tab.fill();
   await tab.page.route(/__borgo=nav/, (route) => route.continue({ url: route.request().url().replace(/(__borgo_build=)[^&]+/, "$1ffffffffffffffff") }));
-  await tab.goes("/forms/page?id=2");
+  // (the page this is asked in goes)
+  await tab.page.evaluate(() => void setTimeout(() => document.querySelector<HTMLElement>('[data-to="/forms/page?id=2"]')!.click()));
+  await tab.page.waitForURL("**/forms/page?id=2", { waitUntil: "load" });
   await tab.is("2");
   expect(Object.values(await tab.holds()).flat().join("")).toBe("");
   expect(tab.documents).toBe(1);

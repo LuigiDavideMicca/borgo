@@ -20,7 +20,7 @@ const forms: Record<string, string> = {
   // a control more or less, by a condition and in a list
   part: form("part", '{id === "1" ? <input type="hidden" name="first" /> : null}'),
   list: form("list", '{Array.from({ length: Number(id) }, (_, i) => <input key={i} type="hidden" name="row" value="x" />)}'),
-  // (nothing in it but elements: a template of the build and its values)
+  // (an attribute in a template of the build)
   plain: "<Plain id={id} />",
   late: form("late", "<Suspense fallback={<i>waits</i>}><Late id={id} /></Suspense>"),
   bare: form("bare", "", 'method="post"'),
@@ -33,7 +33,8 @@ const forms: Record<string, string> = {
 };
 export const FORMS = Object.keys(forms);
 export const PLACES = ["page", "rows", "card", "server", "cloned", "spread", "twice", "whole", "layout", "slot", "over"];
-const all = `<b data-id="">{id}</b>${Object.values(forms).join("")}`;
+// (one server child more at one of the two: the numbers of those after it are others)
+const all = `<b data-id="">{id}</b>{id === "2" ? <Extra /> : null}${Object.values(forms).join("")}`;
 
 const client = `"use client";
 import { Children, cloneElement, isValidElement, useEffect, useRef, useState, type ReactNode } from "react";
@@ -88,8 +89,9 @@ async function Bare({ id }: { id: string }) {
   return <Card><b data-id="">{id}</b>${forms.bare}${forms.same}</Card>;
 }
 const Plain = ({ id }: { id: string }) => (
-  <form method="post" action="/api/x" data-form="plain"><input name="note" /><input type="checkbox" name="tick" /><input type="password" name="pass" /><input type="file" name="file" /><textarea name="said" /><input type="hidden" name="id" value={id} /></form>
+  <form method="post" action="/api/x" data-form="plain"><input name="note" /><input type="checkbox" name="tick" /><input type="password" name="pass" /><input type="file" name="file" /><textarea name="said" /><p title={id}>about it</p></form>
 );
+const Extra = () => <hr />;
 const Labelled = () => <Field id="all" uid={useId()} />;
 const Server = ({ id }: { id: string }) => <section>${all}</section>;
 `;
