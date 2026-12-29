@@ -9,6 +9,7 @@
   },
   "exports": {
     ".": "./src/index.ts",
+    "./adapter-islands": "./src/adapter-islands.ts",
     "./adapters": "./src/adapters/index.ts",
     "./adapters/solid": "./src/adapters/solid.ts",
     "./adapters/svelte": "./src/adapters/svelte.ts",

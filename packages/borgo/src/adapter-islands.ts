@@ -1,6 +1,8 @@
 // The browser's half of the islands of other frameworks: the loader every
 // page with one asks for, and the marker <Island> draws on a page React
-// hydrates. No React here, and nothing of an app without adapters imports it.
+// hydrates. No React here, and nothing of an app without adapters imports it: a
+// subpath of its own (borgo-framework/adapter-islands, internal), since a module the pages' bundle
+// reads and drops still moves the names its minifier gives.
 import type { createElement as CreateElement, useEffect as UseEffect, useId as UseId, useRef as UseRef } from "react";
 
 // an island as one render drew it, told to the document around it

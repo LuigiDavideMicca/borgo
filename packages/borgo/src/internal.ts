@@ -320,9 +320,6 @@ export function islandRegistry() {
 // what the generated .borgo/go.ts calls for each //borgo:export function
 export { callExport } from "./go-call";
 
-// the islands of other frameworks, for the generated entries of an app that has any
-export { adapterElement, startAdapterIslands } from "./adapter-islands";
-
 // images.ts's runtime widths and formats, for an <Image> of a picture named
 // at run time: registered by the server at boot and by the generated client
 // entries, from the one value the build wrote, so both sides write the same

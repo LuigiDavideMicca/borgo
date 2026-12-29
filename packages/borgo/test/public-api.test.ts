@@ -153,9 +153,6 @@ const INTERNAL_VALUES = [
   "withI18n",
   // 1.4: told when an <Island> renders, so a page without a bundle gets the islands entry
   "withIslandWatch",
-  // 2.0: the islands of other frameworks, for the entries of an app that has any
-  "adapterElement",
-  "startAdapterIslands",
   // 1.4: the theme of the document, for useTheme on the server
   "withTheme",
   // 1.4: an exported page takes the visitor's theme from the cookie, and
