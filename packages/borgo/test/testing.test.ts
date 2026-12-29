@@ -64,10 +64,12 @@ test("what the visitor may is the test's to say", async () => {
   await expect(can("tasks.edit", 1)).rejects.toThrow('can("tasks.edit") was asked, and this test does not say what the visitor may: can: { "tasks.edit": true }');
 });
 
-test("a loader that returns can itself is told that it does not reach the browser", () => {
+test("a loader that returns can itself is told that it does not reach the browser", async () => {
   const warned = spyOn(console, "warn").mockImplementation(() => {});
   try {
-    const { can, denied } = loaderContext({ can: { a: true } });
+    // (a module of its own: the line is said once for each process)
+    const { nobodysPermissions } = (await import(`../src/given-permissions${"?told"}`)) as typeof import("../src/given-permissions");
+    const { can, denied } = nobodysPermissions();
     expect([JSON.stringify({ a: 1, can }), JSON.stringify({ denied })]).toEqual(['{"a":1}', "{}"]);
     expect(warned.mock.calls.map(String)).toEqual([expect.stringContaining("Return its answer")]);
   } finally {

@@ -6,7 +6,7 @@
 // render an app starts itself they would be another visitor's. There nothing
 // is read (request-store.ts, lost).
 import type { Context, ReactNode } from "react";
-import type { GivenPermissions } from "./given-permissions";
+import type { GivenPermissions } from "./permission-types";
 import { csrfRuntime } from "./internal";
 import { permissionSlot } from "./permission-scope";
 import { lost } from "./request-store";

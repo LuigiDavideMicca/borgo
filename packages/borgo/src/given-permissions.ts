@@ -4,18 +4,9 @@
 // what borgo-framework/permissions asks through once it has found out whose
 // request is running. Apart from that entry, whose import says that the app
 // asks by itself (permission-scope.ts, `used`).
-import type { can, canEach, denied } from "./permissions";
 import type { PermissionAnswer, PermissionScope } from "./permission-scope";
+import type { GivenPermissions } from "./permission-types";
 import { PermissionUndecidedError } from "./undecided";
-
-export type GivenPermissions = {
-  /** Whether this visitor may do the action. The same as `can` of `borgo-framework/permissions`, for the request it is handed with. Await it. */
-  can: typeof can;
-  /** `can` about a list: an answer for each id, in their order. */
-  canEach: typeof canEach;
-  /** The 401, 403 or 503 to return to who may not, `null` to who may. */
-  denied: typeof denied;
-};
 
 // One kept and awaited where it is read may fail before that: whoever awaits
 // it is told, and it is no unhandled rejection of the process's meanwhile

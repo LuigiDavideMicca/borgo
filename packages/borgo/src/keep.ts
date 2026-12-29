@@ -6,7 +6,7 @@ import type { AsyncLocalStorage } from "node:async_hooks";
 import type { ReactNode } from "react";
 import { ignoreStore } from "./keep-watch";
 import { permissionSlot } from "./permission-scope";
-import type { PermissionAction } from "./permissions";
+import type { PermissionAction } from "./permission-types";
 import type { LoaderContext } from "./router";
 import type { TenantFact } from "./tenants";
 

@@ -11,22 +11,14 @@
 // An entry of its own, and refused by every bundle for a browser
 // (permission-imports.ts): a check a browser runs is one its user can edit.
 
-import type { Permissions } from "./index";
 import type { Guard, GuardContext, RouteParamValues } from "./router";
-import { permissionsOf, type GivenPermissions } from "./given-permissions";
+import { permissionsOf } from "./given-permissions";
 import { readPermissions } from "./permission-context";
 import { permissionSlot, type PermissionScope } from "./permission-scope";
+import type { GivenPermissions, Id, On, PermissionAction, PermissionActionOn } from "./permission-types";
 
+export type { PermissionAction, PermissionActionOn } from "./permission-types";
 export { PermissionUndecidedError } from "./undecided";
-
-type Declared = keyof Permissions & string;
-/** An action of the app's: a name `api/` declares with `borgo.NewAction` or `borgo.NewActionOn`. */
-export type PermissionAction = [Declared] extends [never] ? string : Declared;
-
-// what a question names besides the action: borgogen writes true for an action
-// on one thing. In an app whose types were not generated yet, either will do
-type On<A extends string, R> = A extends keyof Permissions ? (Permissions[A] extends true ? [resource: R] : []) : [resource?: R];
-type Id = string | number;
 
 const slot = permissionSlot();
 // read by the server at every request: an app that never imports this file
@@ -62,9 +54,6 @@ const found = permissionsOf(here);
 export function can<A extends PermissionAction>(action: A, ...resource: On<A, Id>): Promise<boolean> {
   return found.can(action, ...resource);
 }
-
-/** An action asked about one thing: declared with `borgo.NewActionOn`. */
-export type PermissionActionOn = [Declared] extends [never] ? string : { [A in Declared]: Permissions[A] extends true ? A : never }[Declared];
 
 /**
  * `can` about a list: an answer for each id, in their order, for one call to

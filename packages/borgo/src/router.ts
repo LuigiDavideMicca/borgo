@@ -1,5 +1,5 @@
 import { cspOf, type Csp } from "./csp";
-import type { GivenPermissions } from "./given-permissions";
+import type { GivenPermissions } from "./permission-types";
 import { isUndecided } from "./undecided";
 import type { Theme } from "./theme";
 import type { Site } from "./sites";

@@ -18,6 +18,7 @@ card-worker.ts:renderer,fonts  setting  the drawing library, and the app's font 
 compress.ts:foldingOf  setting  by an index of the build's files
 compress.ts:gzipPool,gzipPumps  request  a compressor, reset before it is lent
 csp.ts:exported,routeCspMemo  setting  by module of the app
+given-permissions.ts:told  shared  whether the log has had one line, which names nobody
 router.ts:notices  setting  by the createElement of a renderer
 router.ts:slotFailures,guardedByRequest  request  by request
 router.ts:shapes  setting  by pattern of a route

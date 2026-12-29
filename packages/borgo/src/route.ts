@@ -9,8 +9,7 @@
 // In a browser's bundle a file of routes is one call for each (the stub of
 // ts-routes.ts) and this module is refused.
 import type { ParamNames } from "./api";
-import type { GivenPermissions } from "./given-permissions";
-import type { PermissionAction } from "./permissions";
+import type { GivenPermissions, PermissionAction } from "./permission-types";
 import { FORMATS, type Rule, type Rules } from "./rules";
 import type { Session } from "./router";
 import type { TenantFact } from "./tenants";
