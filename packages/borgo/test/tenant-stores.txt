@@ -18,6 +18,7 @@ card-worker.ts:renderer,fonts  setting  the drawing library, and the app's font 
 compress.ts:foldingOf  setting  by an index of the build's files
 compress.ts:gzipPool,gzipPumps  request  a compressor, reset before it is lent
 csp.ts:exported,routeCspMemo  setting  by module of the app
+given-permissions.ts:told  shared  whether the log has had one line, which names nobody
 router.ts:notices  setting  by the createElement of a renderer
 router.ts:slotFailures,guardedByRequest  request  by request
 router.ts:shapes  setting  by pattern of a route
@@ -81,3 +82,6 @@ packages-build.ts:registered  build  once
 packages-lock.ts:lockMode  build  borgo packages
 route-attributes.ts:OS,ARCH,UNIX  build  what go calls its systems
 tailwind.ts:made  build  borgo build
+keep-watch.ts:filling  request  the fill an async context is of
+keep-watch.ts:ignored  setting  the app's own async contexts, by the object
+react-contexts.ts:made  setting  one follower for each React, by the object; whose page is drawn is on the page itself

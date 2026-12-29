@@ -17,11 +17,12 @@ describe.skipIf(!able)("a TypeScript route and a Go one, through the public port
   let dir = "";
   let port = 0;
   let renderPort = 0;
+  let apiPort = 0;
   let said = "";
   let app: import("bun").Subprocess | null = null;
   const base = () => `http://127.0.0.1:${port}`;
   const env = () => ({
-    ...process.env, NODE_ENV: "production", BORGO_HOST: "127.0.0.1", PORT: String(port), BORGO_RENDER_PORT: String(renderPort), BORGO_METRICS: "1", BORGO_ACCESS_LOG: "1", NO_COLOR: "1",
+    ...process.env, NODE_ENV: "production", BORGO_HOST: "127.0.0.1", PORT: String(port), API_PORT: String(apiPort), BORGO_RENDER_PORT: String(renderPort), BORGO_METRICS: "1", BORGO_ACCESS_LOG: "1", NO_COLOR: "1",
     SESSION_SECRET: "ts-routes-secret-0123456789abcdef", BORGO_MAX_INFLIGHT: String(PLACES), BORGO_MAX_RENDERS: "4", BORGO_RENDER_TIMEOUT: "4s", BORGO_INTERNAL_KEY: "the-key-of-this-boot-0123456789abcdef",
   });
   const run = (args: string[]) => {
@@ -50,7 +51,7 @@ describe.skipIf(!able)("a TypeScript route and a Go one, through the public port
   };
 
   beforeAll(async () => {
-    [port, renderPort] = (await freePorts(2)) as [number, number];
+    [port, renderPort, apiPort] = (await freePorts(3)) as [number, number, number];
     dir = mkdtempSync(join(repo, "examples/tasks/borgo-ts-routes-"));
     cpSync(join(repo, "e2e/fixtures/ts-routes"), dir, { recursive: true });
     copyFileSync(join(repo, "go.sum"), join(dir, "go.sum"));

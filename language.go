@@ -207,6 +207,7 @@ func SetLanguage(r *http.Request, tag string) *http.Request {
 // calls reads the language of the loader's page. "" in an app without such
 // an i18n.ts, and before the front has read the route table. New in 1.4.
 func Language(r *http.Request) string {
+	noteRead(r.Context(), "language")
 	if m := languageMemoOf(r); m != nil {
 		return m.get()
 	}

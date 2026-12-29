@@ -762,7 +762,9 @@ Everything that stands in front of a Go route, because the front mounts it in th
 
 In an app with [tenants](tenancy.md) the front finds out whose the request is, as for a Go route, and the handler has it as `tenant`: the public half. The private half does not leave Go.
 
-A handler is given `input`, `params`, `session`, `tenant` and `signal`, which ends when the caller has gone or the front no longer waits. The session has been verified and cannot be written here: `SetSession` is Go's, because the secret is. There is no `can()` inside a handler either; say `permit`, or keep the route in Go.
+A handler is given `input`, `params`, `session`, `tenant`, `can`, `canEach` and `signal`, which ends when the caller has gone or the front no longer waits. The session has been verified and cannot be written here: `SetSession` is Go's, because the secret is.
+
+`await can("notes.edit", id)` asks [the app's permission](permissions.md) about whoever made the request, as `borgo.Can(r, …)` does in Go and as `permit` does in front: use `permit` where a no is the end of it, and `can` where the answer changes what is returned, with `throw refuse(403, "…")` for a no of your own. It answers while the handler runs, and is a no afterwards. An answer that asked leaves as `private, no-store`. Where nobody could decide the route is a `503` with `Retry-After`.
 
 ### The input
 

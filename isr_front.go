@@ -320,6 +320,9 @@ func (c *renderClient) policies() (string, []policyEntry, []redirectRule, error)
 	if err != nil {
 		return "", nil, nil, err
 	}
+	if tableKeeps(raw) {
+		purges.start()
+	}
 	redirects, err := parseRedirectTable(raw)
 	if err == nil {
 		c.mu.Lock()
@@ -410,6 +413,7 @@ func (c *renderClient) shared(anon *http.Request) (int, http.Header, string, err
 	req.Header.Del("X-Forwarded-For")
 	req.Header.Set(internalKeyHeader, c.key)
 	req.Header.Set(sharedRenderHeader, "1")
+	statePurged(req.Header)
 	// about nobody, in an app whose pages may ask: the render service answers
 	// every question of it with a no
 	req.Header.Del(pageHeader)

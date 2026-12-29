@@ -7,12 +7,19 @@ import { formMessage } from "./forms";
 import { reportServerError } from "./internal";
 import { declarationOf, isShape, RouteRefusal, routeLine, type RouteContext } from "./route";
 import { refusedBy, type Rule, type Rules } from "./rules";
+import { nobodysPermissions } from "./given-permissions";
+import type { GivenPermissions } from "./permission-types";
 import { placeFact, type Tenant } from "./tenants";
+import { isUndecided } from "./undecided";
 import { sessionStated } from "./util";
 
 export const ROUTE_PATH = "/__borgo/route";
 // on every answer that is a route's own: the front passes no other on
 export const ROUTE_HEADER = "X-Borgo-Route";
+// a call of a component that is drawn to be kept, handed on by the front, and
+// what the route read of the request: keepmark.go, keep-server.ts
+export const FILL_HEADER = "X-Borgo-Fill";
+export const READ_HEADER = "X-Borgo-Read";
 // what a 422 names at most, as internal/check's
 const MAX_REFUSED = 100;
 
@@ -45,7 +52,7 @@ function made(rules: [string, Rule][], values: unknown): Record<string, unknown>
 const answer = (status: number, body: string) => new Response(body, { status, headers: { "Content-Type": "application/json", [ROUTE_HEADER]: "1" } });
 const refusal = (status: number, error: string, more = {}) => answer(status, JSON.stringify({ error, ...more }));
 
-export type Served = { dev: boolean; report?: typeof reportServerError; say?: (line: string) => void; tenantOf?: (req: Request) => Tenant };
+export type Served = { dev: boolean; report?: typeof reportServerError; say?: (line: string) => void; tenantOf?: (req: Request) => Tenant; permissionsFor?: (req: Request) => GivenPermissions };
 
 // what a handler throws may throw again when it is looked at
 const safely = <T>(look: () => T, otherwise: T): T => {
@@ -56,7 +63,7 @@ const safely = <T>(look: () => T, otherwise: T): T => {
   }
 };
 
-export function routeServer(entries: readonly (readonly [declared: string, route: unknown, rules?: Rules])[], { dev, report = reportServerError, say = console.error, tenantOf }: Served): (req: Request, url: URL) => Promise<Response> {
+export function routeServer(entries: readonly (readonly [declared: string, route: unknown, rules?: Rules])[], { dev, report = reportServerError, say = console.error, tenantOf, permissionsFor = nobodysPermissions }: Served): (req: Request, url: URL) => Promise<Response> {
   const table = new Map<string, { pattern: string; params: string[]; session: boolean; rules?: Rules; handler: (context: never) => unknown }>();
   for (const [line, value, rules] of entries) {
     const found = declarationOf(value);
@@ -77,10 +84,17 @@ export function routeServer(entries: readonly (readonly [declared: string, route
     });
   }
   return async (req, url) => {
+    let read = "-";
+    const answered = await serve(req, url, () => void (read = "session"));
+    if (req.headers.has(FILL_HEADER)) answered.headers.set(READ_HEADER, read);
+    return answered;
+  };
+  async function serve(req: Request, url: URL, readsSession: () => void): Promise<Response> {
     const route = req.method === "POST" ? table.get(url.searchParams.get("route") ?? "") : undefined;
     if (!route) return new Response("no such route", { status: 404 });
     // whatever the app kept in it, as GetSession reads it: a text too
     const session = sessionStated(req);
+    if (route.session) readsSession();
     if (route.session && !session) return refusal(401, "unauthenticated");
     // the first line is the front's: the path and its wildcards
     const asked = await req.text();
@@ -105,11 +119,17 @@ export function routeServer(entries: readonly (readonly [declared: string, route
       input = shaped(route.rules, sent);
     }
     try {
+      const { can, canEach } = permissionsFor(req);
       const context = {
         input,
         params: Object.fromEntries(route.params.map((name) => [name, said.params[name] ?? ""])),
-        session: session ? session.value : null,
+        get session() {
+          readsSession();
+          return session ? session.value : null;
+        },
         signal: req.signal,
+        can,
+        canEach,
         ...placeFact(tenantOf?.(req)),
       } as unknown as RouteContext<string, never, undefined>;
       const answered = await route.handler(context as never);
@@ -118,11 +138,17 @@ export function routeServer(entries: readonly (readonly [declared: string, route
     } catch (error) {
       if (safely(() => error instanceof RouteRefusal, false)) return refusal((error as RouteRefusal).status, (error as RouteRefusal).message);
       if (req.signal.aborted) return new Response(null, { status: 499 });
+      // a permission nobody decided: the reason is in the front's log
+      if (safely(() => isUndecided(error), false)) {
+        const later = refusal(503, "this could not be decided now; retry in a moment");
+        later.headers.set(ROUTE_HEADER, "later");
+        return later;
+      }
       safely(() => console.error(error), undefined);
       // the visitor's address, and none of what the two processes say to each other
       const { at } = said;
       report(error, { request: new Request(new URL(at.startsWith("/") && !at.startsWith("//") ? at : "/", "http://localhost"), { method: route.pattern.slice(0, route.pattern.indexOf(" ")) }) });
       return refusal(500, "internal server error", dev ? { dev: safely(() => (error instanceof Error ? error.message : String(error)), "what was thrown cannot be shown") } : {});
     }
-  };
+  }
 }

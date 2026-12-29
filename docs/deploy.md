@@ -1106,7 +1106,7 @@ Since 2.0 a running `borgo start` can be moved to a new build of its pages. The 
 ```bash
 git pull
 bun run build       # the server goes on with the build it has
-bunx borgo reload   # and moves to the new one
+bun run reload      # and moves to the new one (the script is `borgo reload`)
 ```
 
 ```text

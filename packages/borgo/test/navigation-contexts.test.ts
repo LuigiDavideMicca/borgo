@@ -3,6 +3,8 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import React from "react";
 import { csrfRuntime, pageFrames, registerCsrf } from "../src/internal";
+import { permissionSlot } from "../src/permission-scope";
+import { withPermissions } from "../src/permission-context";
 import { borgoContexts, navigationServer } from "../src/navigation-server";
 
 // An answer to a navigation is no answer where a client component reads a context the server's half of the page provides
@@ -12,7 +14,19 @@ import { borgoContexts, navigationServer } from "../src/navigation-server";
 test("the contexts the door calls borgo's own are all there are", () => {
   registerCsrf(React as never);
   const { react: _, ...made } = csrfRuntime()!;
-  for (const context of [...Object.values(made), pageFrames()]) expect(borgoContexts().has(context)).toBe(true);
+  // (what usePermissions() reads is made in an app that asks, and there it is one of them)
+  const slot = permissionSlot();
+  const was = slot.used;
+  slot.used = false;
+  const none = borgoContexts().size;
+  slot.used = true;
+  const all = borgoContexts();
+  const { type } = withPermissions("a page", {} as never) as any;
+  slot.used = was;
+  // (React 19: a context is its own provider)
+  expect(all.has(type)).toBe(true);
+  expect(all.size).toBe(none + 1);
+  for (const context of [...Object.values(made), pageFrames()]) expect(all.has(context)).toBe(true);
 
   const src = join(import.meta.dir, "../src");
   const where: Record<string, number> = {};
@@ -22,10 +36,10 @@ test("the contexts the door calls borgo's own are all there are", () => {
     const calls = readFileSync(join(src, file), "utf8").split("\n").filter((line) => !/^\s*(\/\/|\*)/.test(line) && /\.createContext\s*[<(]/.test(line)).length;
     if (calls) where[file.replaceAll("\\", "/")] = calls;
   }
-  // those of boundaries-react.ts are of a page react-dom/server draws, which is never an answer, and the two of
-  // ssr-string/ are trials the renderer makes at boot. A new one goes in the set (navigation-server.ts, borgoContexts), or here
+  // those of boundaries-react.ts are of a page react-dom/server draws, which is never an answer, and those of
+  // ssr-string/ and of react-contexts.ts are trials made at boot. A new one goes in the set (navigation-server.ts, borgoContexts), or here
   // with its reason
-  expect(where).toEqual({ "internal.ts": borgoContexts().size, "boundaries-react.ts": 5, "ssr-string/engine.js": 1, "ssr-string/index.ts": 1 });
+  expect(where).toEqual({ "internal.ts": none, "permission-context.ts": 1, "react-contexts.ts": 1, "boundaries-react.ts": 5, "ssr-string/engine.js": 1, "ssr-string/index.ts": 1 });
 });
 
 // the front refuses these before it asks for a render (navigation_test.go): here is the render service by itself, which a

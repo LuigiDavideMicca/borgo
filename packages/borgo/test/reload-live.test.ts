@@ -480,6 +480,9 @@ export default () => null;
 
   test("borgo start killed at any moment of a reload leaves no process, and a socket the next one takes over", async () => {
     await build("alpha");
+    // one that was seen to end is not asked about again: windows gives its number to another program
+    let ended = 0;
+    const living = () => bornHere().slice(ended).filter(alive);
     for (let i = 0; i < 20; i++) {
       const app = await start();
       // the socket of the one that was killed is there from the first moment
@@ -492,12 +495,14 @@ export default () => null;
       app.child.kill("SIGKILL");
       await app.child.exited;
       await order;
-      for (const deadline = Date.now() + 5_000; bornHere().some(alive) && Date.now() < deadline; ) await Bun.sleep(50);
-      expect([i, bornHere().filter(alive)]).toEqual([i, []]);
+      for (const deadline = Date.now() + 5_000; living().length && Date.now() < deadline; ) await Bun.sleep(50);
+      const born = bornHere().length;
+      expect([i, living()]).toEqual([i, []]);
+      ended = born;
     }
     await Bun.sleep(5_000);
     expect(bornHere().length).toBeGreaterThan(5);
-    expect(bornHere().filter(alive)).toEqual([]);
+    expect(living()).toEqual([]);
   }, 900_000);
 
   // Three users: a server, whoever builds, and the group they share. It takes

@@ -58,6 +58,8 @@ export type NavigationOptions = {
   // the contexts of borgo's own that a page is wrapped in: a server component may read them anywhere, for no component
   // of an app provides one
   own?: ReadonlySet<unknown>;
+  // whose render it is (keep-server.ts)
+  owner?: unknown;
 };
 export type Answer = {
   // the lines, in pieces of whole lines. Leaving the loop, or `return()`, gives the render up
@@ -92,6 +94,7 @@ export function navigationAnswer(engine: Engine, React: DescriberReact, element:
       fragment: true,
       identifierPrefix: token,
       onError: options.onError,
+      owner: options.owner,
       wire: wire = {
         token, build: page.build, route: page.route, header, find, file: page.file, facts,
         bound: navigationLayers(components.table, React, components.numbers),

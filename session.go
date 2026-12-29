@@ -395,6 +395,13 @@ func GetSession[T any](r *http.Request) (T, bool) {
 // the same bytes GetSession would - without the render service ever holding
 // the key that made them trustworthy.
 func sessionData(r *http.Request) (json.RawMessage, bool) {
+	noteRead(r.Context(), "session")
+	return sessionUnread(r)
+}
+
+// sessionUnread is sessionData for a caller that says itself whether the
+// session was read (keepmark.go)
+func sessionUnread(r *http.Request) (json.RawMessage, bool) {
 	if sessionWithheld(r) {
 		return nil, false
 	}

@@ -13,7 +13,7 @@
 // parameter: a path the app has a route for is that route's pattern, and of
 // any other, as of the names of a query, only what reads as a word is said. A
 // call to another origin is that origin alone.
-import { AsyncLocalStorage } from "node:async_hooks";
+import { RequestStore } from "./request-store";
 import { timingSafeEqual } from "node:crypto";
 import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
@@ -108,7 +108,7 @@ export type InspectorOptions = {
 };
 
 export function createInspector({ api, routes = apiPatterns(), policyFor }: InspectorOptions) {
-  const inside = new AsyncLocalStorage<Record_>();
+  const inside = new RequestStore<Record_>();
   const pages = new Map<string, Record_>();
   const own = new URL(api).origin;
 
@@ -116,7 +116,7 @@ export function createInspector({ api, routes = apiPatterns(), policyFor }: Insp
   // api of a loader, a server component's own fetch, middleware.ts
   const real = globalThis.fetch;
   const watched = async (input: Parameters<typeof fetch>[0], init?: RequestInit): Promise<Response> => {
-    const record = inside.getStore();
+    const record = inside.here();
     if (!record) return real(input, init);
     const call: InspectedCall = { method: (init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase(), path: "", query: [], status: null, ms: 0 };
     try {
@@ -163,7 +163,7 @@ export function createInspector({ api, routes = apiPatterns(), policyFor }: Insp
 
     // the page the request in hand came to
     rendering(route: InspectedRoute) {
-      const record = inside.getStore();
+      const record = inside.here();
       if (record) record.route = route;
     },
 

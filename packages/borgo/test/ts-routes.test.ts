@@ -5,6 +5,7 @@ import { dirname, join, resolve } from "node:path";
 import { parseSync } from "oxc-parser";
 import { rebuildSides } from "../src/dev";
 import { field, refuse, route, routeLine, shape, declarationOf } from "../src/route";
+import { permissionsOf } from "../src/given-permissions";
 import { ROUTE_HEADER, ROUTE_PATH, routeServer, shaped, type Served } from "../src/route-serve";
 import { refusedBy, type RuleRefusal, type Rules } from "../src/rules";
 import { readRoutes, serverRoutes, writeRoutes } from "../src/ts-routes";
@@ -100,6 +101,30 @@ const ask = (serve: ReturnType<typeof routeServer>, line: string, body?: string,
 describe("what the render service runs", () => {
   const silent = () => spyOn(console, "error").mockImplementation(() => {});
 
+  test("a call of a kept component is told whether the session was read, and no other call is", async () => {
+    const session = Buffer.from('{"name":"ada"}').toString("base64url");
+    const reads: [string, (c: never) => unknown, string, object?][] = [
+      ["nothing", ({ params, input }: { params: object; input: unknown }) => [params, input], "-"],
+      ["the session", (c: { session: unknown }) => c.session, "session"],
+      ["a destructured one", ({ session: _ }: { session: unknown }) => 1, "session"],
+      ["all of it", (c: object) => ({ ...c, signal: 0 }), "session"],
+      ["after an await", async (c: { session: unknown }) => (await Bun.sleep(1), c.session), "session"],
+      ["and then throws", (c: { session: unknown }) => { void c.session; throw new Error("x"); }, "session"],
+      ["one that asks for it to be there", () => 1, "session", { session: "required" }],
+    ];
+    const quietly = silent();
+    for (const [name, handler, says, more] of reads) {
+      const [line, value, rules] = made("GET /api/x", { ...more, handler });
+      const serve = routeServer([[line, value, rules]], quiet());
+      for (const stated of [{ "X-Borgo-Session": session }, {}] as Record<string, string>[]) {
+        const filled = await ask(serve, line, "", { headers: { ...stated, "X-Borgo-Fill": "1" } });
+        expect([name, filled.headers.get("X-Borgo-Read")]).toEqual([name, says]);
+        expect((await ask(serve, line, "", { headers: stated })).headers.has("X-Borgo-Read")).toBe(false);
+      }
+    }
+    quietly.mockRestore();
+  });
+
   test("a route is found by its whole line, and by nothing near it", async () => {
     let ran = 0;
     const [line, value, rules] = made("POST /api/x", { session: "required", handler: () => ++ran });
@@ -178,6 +203,25 @@ describe("what the render service runs", () => {
     expect([res.status, await res.json()]).toEqual([404, { error: "no such note" }]);
     expect(() => refuse(500, "x")).toThrow();
     expect(() => refuse(200, "x")).toThrow();
+  });
+
+  test("a handler asks about its own request, and one that nobody could decide is told to come again", async () => {
+    const asked: string[] = [];
+    const permissionsFor = (req: Request) => permissionsOf(() => ({ ask: async (action: string, ids: unknown[]) => {
+      asked.push(`${req.headers.get("X-Borgo-Page")} ${action} ${ids}`);
+      return { allowed: ids.map((id) => id !== "9"), undecided: action === "down", session: true };
+    } }) as never);
+    const [line, value, rules] = made("GET /api/x/{id}", { handler: async ({ can, canEach, params }: { can: Function; canEach: Function; params: { id: string } }) =>
+      params.id === "0" ? can("down") : [await can("notes.edit", params.id), await canEach("notes.edit", [params.id, "9"])] });
+    const serve = routeServer([[line, value, rules]], quiet({ permissionsFor }));
+    const said = await Promise.all(["ada", "bob"].map(async (page) => (await ask(serve, line, "", { headers: { "X-Borgo-Page": page }, params: { id: "7" } })).json()));
+    expect(said).toEqual([[true, [true, false]], [true, [true, false]]]);
+    expect(asked.filter((one) => one.startsWith("ada")).length).toBe(2);
+    const later = await ask(serve, line, "", { params: { id: "0" } });
+    expect([later.status, later.headers.get(ROUTE_HEADER), await later.text()]).toEqual([503, "later", '{"error":"this could not be decided now; retry in a moment"}']);
+    // and is handed no denied: a route refuses with refuse()
+    const [bare, handler, none] = made("GET /api/y", { handler: (ctx: object) => "denied" in ctx });
+    expect(await (await ask(routeServer([[bare, handler, none]], quiet()), bare)).json()).toBe(false);
   });
 
   test("a handler that throws: a fixed sentence, and the reporter is told", async () => {

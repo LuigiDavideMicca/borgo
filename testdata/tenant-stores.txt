@@ -12,6 +12,7 @@
 # pages
 isr.inflight            tenant  by cache key, which holds the scope
 isr.saveGen             tenant  by cache key
+isr.toSave              tenant  by cache key
 isr.landed              tenant  by cache key
 isr.refused             tenant  by cache key
 isr.noted               tenant  by cache key: what was logged once of a page
@@ -435,3 +436,7 @@ purgeConfig.origins       setting the environment's, or sites.ts's
 purgeConfig.sites         setting sites.ts, of the build that is served
 typeScriptLane.key        setting this boot's
 typeScriptLane.url        setting the build's first render process
+fillMark.read             request   what the api was asked of the visitor, while it answers one call
+purgeLog.epoch            setting   the process's
+purgeLog.last             shared    each purge names its tenant, and only the render processes read them
+purges                    shared    each purge names its tenant, and only the render processes read them

@@ -17,6 +17,7 @@ import { csrfRuntime, pageFrames, withCsrf } from "./internal";
 import { overKey, readNavigation, type NavigationRecord } from "./navigation-build";
 import { goAnswer, loadAnswer, navigationAnswer, pageComponents, Segment, type LoadReason, type PageComponents } from "./navigation-writer";
 import { jsonLdTexts, NOT_FOUND_HEADER, safeHeadAttrs, safeHeadLink, slotProps, splitLayoutData, type Head, type Intercept, type Route, type RouteParamValues } from "./router";
+import { permissionsContext } from "./permission-context";
 import { errorStatus } from "./undecided";
 import { fulfilledNow, SHARED_RENDER_HEADER, withCookies, type RunLoaderFn } from "./util";
 import { viewTransitionOf } from "./view-transition";
@@ -27,7 +28,7 @@ import { RENDER_ERRORED_HEADER } from "./isr";
 // bundle too)
 export const borgoContexts = (): ReadonlySet<unknown> => {
   const { react: _, ...contexts } = csrfRuntime() ?? { react: null };
-  return new Set([...Object.values(contexts), pageFrames()].filter(Boolean));
+  return new Set([...Object.values(contexts), pageFrames(), permissionsContext()].filter(Boolean));
 };
 
 export const NAV_HEADER = "X-Borgo-Nav";
@@ -70,6 +71,10 @@ export type NavigationDeps = {
   onError: (req: Request, error: unknown) => void;
   // whose page it is, in an app with tenants: a tab of another's, or of a configuration that is no more, loads a document
   stampFor?: (req: Request) => string;
+  // what usePermissions() reads, around a page
+  permitted?: (req: Request, element: import("react").ReactNode) => import("react").ReactNode;
+  // borgo-framework/keep, in an app that has it: whose the render is, and what the front is told of a shared one
+  keeping?: { page(route: Route, client?: { has(type: object): boolean }): unknown; seal(headers: Headers): void };
   slotFailure: (req: Request) => string | null;
 };
 // `told`: the language as the tab is told of it, without the messages it holds
@@ -213,7 +218,9 @@ export function navigationServer(record: NavigationRecord, deps: NavigationDeps)
     const csp = routeCsp(route).key;
     let failed = false;
     // (the token of a form is the tab's own, read where it is: it is in no answer, and not in the render either)
-    const { lines, facts } = navigationAnswer(engine, React as never, withCsrf(said.around(shown ? composeOver(shown.hit, props, `${shown.layout}@${shown.hit.slot}`, url.pathname) : compose(route, props, params, url.pathname)) as never, ""), {
+    const owner = deps.keeping?.page(route, components?.table);
+    const permitted = deps.permitted ?? ((_: Request, element: import("react").ReactNode) => element);
+    const { lines, facts } = navigationAnswer(engine, React as never, permitted(req, withCsrf(said.around(shown ? composeOver(shown.hit, props, `${shown.layout}@${shown.hit.slot}`, url.pathname) : compose(route, props, params, url.pathname)) as never, "") as never) as never, {
       build: idFor(req), route: route.file, tpl: tpl!, file,
       ...(components ? { components } : {}),
       header: {
@@ -227,6 +234,7 @@ export function navigationServer(record: NavigationRecord, deps: NavigationDeps)
       },
     }, {
       own: borgoContexts(),
+      owner,
       onError(error) {
         failed = true;
         deps.onError(req, error);
@@ -253,7 +261,9 @@ export function navigationServer(record: NavigationRecord, deps: NavigationDeps)
       for await (const more of lines) all += more;
       const slot = deps.slotFailure(req);
       const why = facts.csrf ? "it holds a form with a token, which a document that is kept may not" : /\n\["load"/.test(all) ? "it draws no page" : "";
-      return whole(all, { ...(failed ? { [RENDER_ERRORED_HEADER]: "a part of the answer threw" } : slot ? { [RENDER_ERRORED_HEADER]: slot } : {}), ...(why ? { [NAV_PRIVATE_HEADER]: why } : {}) });
+      const kept = new Headers();
+      deps.keeping?.seal(kept);
+      return whole(all, { ...Object.fromEntries(kept), ...(failed ? { [RENDER_ERRORED_HEADER]: "a part of the answer threw" } : slot ? { [RENDER_ERRORED_HEADER]: slot } : {}), ...(why ? { [NAV_PRIVATE_HEADER]: why } : {}) });
     }
     let ahead: Promise<IteratorResult<string>> | null = lines.next();
     if ((await fulfilledNow(ahead)) && (await ahead).done) return whole(first);

@@ -18,6 +18,8 @@ import { LANGUAGE_HEADER, localizeHead, type I18nPayload } from "./i18n";
 import { createTranslator, type Translate } from "./messages";
 import { errorStatus, errorText, isUndecided } from "./undecided";
 import { actionNameOf, reportServerError, withCsrf, withI18n, withIslandWatch, withSite, withTheme } from "./internal";
+import { nobodysPermissions } from "./given-permissions";
+import type { GivenPermissions } from "./permission-types";
 import { PAGE_HEADER } from "./permission-scope";
 import { SITE_HEADER, type Site } from "./sites";
 import { placeFact } from "./tenants";
@@ -1883,6 +1885,8 @@ export function routeLoaders(wiring: {
   sharedRender?: (req: Request) => boolean;
   // the request as the page is told of it: a navigation by data asks for the page's own address (navigation-server.ts)
   told?: (req: Request) => Request;
+  // what the request may ask of borgo-framework/permissions
+  permissionsFor?: (req: Request) => GivenPermissions;
   warn?: (line: string) => void;
 }): { runLoader: RunLoaderFn; runGuards: NonNullable<ActionOptions["runGuards"]> } {
   const { apiUrl, serverError, apiFor, sessionFor, localsFor, languageFor, translatorFor, countryFor, themeFor, siteFor, sharedRender } = wiring;
@@ -1921,6 +1925,7 @@ export function routeLoaders(wiring: {
       country,
       ...(theme ? { theme } : {}),
       ...placeFact(site),
+      ...(wiring.permissionsFor ?? nobodysPermissions)(req),
     };
     if (!shared) return ctx;
     return Object.defineProperty(ctx, "country", {
@@ -2001,6 +2006,7 @@ export type ActionOptions = {
   countryFor?: (req: Request) => string;
   // the site of sites.ts the request is for; absent without one
   siteFor?: (req: Request) => Site | null;
+  permissionsFor?: (req: Request) => GivenPermissions;
   runLoader: RunLoaderFn;
   // the layouts' loaders alone, before an action: a Response refuses it
   runGuards?: (
@@ -2139,6 +2145,7 @@ export async function runAction(
         country: countryFor(req),
         action: actionName ?? "default",
         ...placeFact(options.siteFor?.(req)),
+        ...(options.permissionsFor ?? nobodysPermissions)(req),
       });
       if (result instanceof Response) {
         options.onAppResponse?.();

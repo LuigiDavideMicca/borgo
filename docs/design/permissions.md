@@ -28,11 +28,12 @@ func PermitEach(ctx context.Context, who borgo.Subject, action borgo.Action, res
 | API route | `//borgo:route DELETE /api/tasks/{id} permit=DeleteTask on=id`, or `borgo.Permit(DeleteTask, "id")(handler)` | 401 without a session, 403 with one, as `borgo.Authed` writes them |
 | Anything in Go that has the request | `borgo.Can(r, DeleteTask, id)` | `false` |
 | Page or layout | `export const guard = requires("tasks.read", ({ params }) => params.id)` | 401 or 403, before any loader, action, slot or interceptor of the route runs |
-| Loader, action, server component | `await can("tasks.delete", id)` | `false` |
+| Guard, loader, action, kept component, route of `api/*.ts` | `await can("tasks.delete", id)`, from what it is given | `false` |
+| Server component | `const { can } = usePermissions()`, then the same | `false` |
 | The same, about a list | `await canEach("tasks.delete", ids)`, `borgo.CanEach(r, DeleteTask, ids)` | `false` in its place |
 | The same, as an answer | `await denied("tasks.delete", id)` | the 401 or 403 to return, or `null` |
 
-`can`, `canEach`, `denied` and `requires` are `borgo-framework/permissions`, an entry a browser bundle refuses ([BORGO_E4157](../errors.md#borgo_e4157)). There is no `<Permitted>` component: written in a client component it would send what it hides ([server children](../client-navigation.md#server-children-are-sent-whether-or-not-they-are-drawn)), and in a server component it is `{(await can("x")) && <X />}`.
+They are handed over, made for one request ([why](given-permissions.md)). `requires`, `usePermissions`, and a `can`, `canEach` and `denied` that look the request up are `borgo-framework/permissions`, an entry a browser bundle refuses ([BORGO_E4157](../errors.md#borgo_e4157)). There is no `<Permitted>` component: written in a client component it would send what it hides ([server children](../client-navigation.md#server-children-are-sent-whether-or-not-they-are-drawn)), and in a server component it is `{(await can("x")) && <X />}`.
 
 ## How a render asks
 
@@ -51,7 +52,7 @@ Two other ways were weighed. Rendering the whole answer in a second pass after a
 
 **The decision sees the same at every door.** Its context keeps the end and the deadline of the request and borgo's trace, and hides every other value, in an API handler too: there the middleware's values would be present, and in a page's question they could not all be. A rule that refuses by such a value refuses nobody, so reading one is logged in production as well, once for each route.
 
-Which request a call belongs to is followed with `AsyncLocalStorage`, so a component takes no argument. In an app whose Go half decides it is on from the first page, not from the first import. An answer is remembered for the rest of one `GET`, until a change.
+A question asked with what a guard, a loader, an action, a component or a route was given is that request's. Of the imported ones, which request a call belongs to is followed with `AsyncLocalStorage`. In an app whose Go half decides it is on from the first page, not from the first import. An answer is remembered for the rest of one `GET`, until a change.
 
 ## What fails, fails closed
 

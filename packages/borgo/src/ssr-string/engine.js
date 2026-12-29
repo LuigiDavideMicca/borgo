@@ -4,6 +4,7 @@
 // A factory over the APP's react and react-dom: borgo resolves both from the app.
 // test/ssr-string compares it with react-dom/server byte for byte; a react version that is not listed in
 // PINNED_REACT (pinned.js) leaves it off (index.ts).
+import { RequestStore, drawnByReact } from "../request-store.ts";
 import { bare, drawingOf, drawnAs, kept } from "./drawing.js";
 import { attributesOf, bracketsIn, keyOf, LIMITS, namesScript, neverInAnAnswer, textOf, unescaped } from "./navigation-lines.js";
 import { PINNED_REACT, pinReason } from "./pinned.js";
@@ -358,7 +359,8 @@ let curBoundary = null;
 let curNode = null;
 // hooks state
 // ---- layers (one engine for server components and client components)
-// 0 = classic: everything is hydrated (rounds 1-2). 1 = server layer: never hydrated, no text separators, document
+// 0 = classic: everything is hydrated (rounds 1-2). 1 = server layer: never hydrated, no text separators
+// (but among the server children of a client component, whose nodes the browser reads back one by one), document
 // elements in place. 2 = client layer: inside a client boundary, hydration markers on.
 let layer = 0;
 // true while the walk is among the server children of a client boundary (a slot, drawn or not): layers.bound is told
@@ -413,7 +415,18 @@ function newSeg(last, embedded) {
 const CTX_DEPTH = Symbol("borgo.ssr.providers");
 // (a server component among the server children of a client component that was not rendered: what it reads may be that
 // component's to give, so the client components are rendered after all - wireComponent)
-const readCtx = (c) => (wire !== null && wireGiven(c) ? wireAgain() : c[CTX_DEPTH] > 0 ? c._currentValue : c._currentValue2);
+// (bare: a render of a kept component is told of a context read with no provider of its own - keep-server.ts)
+const readCtx = (c) => {
+  if (wire !== null && wireGiven(c)) return wireAgain();
+  if (c[CTX_DEPTH] > 0) return c._currentValue;
+  if (req !== null && req.bare !== null) req.bare(c);
+  return c._currentValue2;
+};
+// where the walk is now, for a component that is drawn apart from it and written here: the providers open around it
+// (a list, never changed), what a tag is written as, whether markup made apart may stand here at all, and whether this
+// is an answer to a navigation, where no markup may. Null while nothing is being rendered here
+const around = () =>
+  req === null ? null : { ctx: ctxTop, fmt, wire: req.wire !== null, plain: layer === 1 && inSlot === false && !waiting && !req.inHead && fmt.sel === null && fmt.un === null };
 function switchTo(target) {
   while (ctxTop !== target) {
     const c = ctxTop.context;
@@ -438,7 +451,7 @@ function enterCtx(node) {
 function pushText(text) {
   if (text === "") return;
   out += lastText ? "<!-- -->" + esc(text) : esc(text);
-  lastText = true;
+  lastText = layer !== 1 || inSlot !== false;
 }
 
 // The browser draws the boundaries of one holder - the page, a slot, a StrictMode the server wrote - in the order
@@ -702,7 +715,7 @@ function renderNode(node) {
   if (t === "string") {
     if (node !== "") {
       out += lastText ? "<!-- -->" + esc(node) : esc(node);
-      lastText = true;
+      lastText = layer !== 1 || inSlot !== false;
     }
     return;
   }
@@ -970,14 +983,14 @@ function runOps(ops, h) {
   for (let i = 0; i < ops.length; ) {
     switch (ops[i]) {
       case 0: out += ops[i + 1]; lastText = false; i += 2; break;
-      case 1: out += ops[i + 1]; lastText = true; i += 2; break;
-      case 2: out += lastText ? "<!-- -->" + ops[i + 1] : ops[i + 1]; lastText = true; i += 2; break;
+      case 1: out += ops[i + 1]; lastText = layer !== 1 || inSlot !== false; i += 2; break;
+      case 2: out += lastText ? "<!-- -->" + ops[i + 1] : ops[i + 1]; lastText = layer !== 1 || inSlot !== false; i += 2; break;
       case 3: {
         const v = h[ops[i + 1]];
         const tv = typeof v;
         if (tv === "string" || tv === "number") {
           // a text hole: no tree context, no call
-          if (v !== "") { out += lastText ? "<!-- -->" + esc("" + v) : esc("" + v); lastText = true; }
+          if (v !== "") { out += lastText ? "<!-- -->" + esc("" + v) : esc("" + v); lastText = layer !== 1 || inSlot !== false; }
           i += 4;
           break;
         }
@@ -1090,6 +1103,8 @@ function plainTree(n) {
 // A request that has ended (or was abandoned) holds no store: what a timer or a promise it left behind calls later
 // is called afresh, and reads nothing of that request.
 let als = null;
+const hooks = typeof process !== "undefined" && process.getBuiltinModule ? process.getBuiltinModule("node:async_hooks") : null;
+const inPlace = (fn, r) => fn(r);
 const isRef = (v) => (typeof v === "object" && v !== null) || typeof v === "function";
 function cacheStep(node, v) {
   let next;
@@ -1106,11 +1121,12 @@ function cacheStep(node, v) {
 }
 function cache(fn) {
   if (als === null) {
-    const m = typeof process !== "undefined" && process.getBuiltinModule ? process.getBuiltinModule("node:async_hooks") : null;
-    als = m ? new m.AsyncLocalStorage() : false;
+    als = hooks ? new RequestStore() : false;
+    // (a part of a page of react-dom's that goes on from this renderer's work is not of the request drawn here)
+    drawnByReact.follow?.();
   }
   return function () {
-    const rq = req !== null ? req : als ? als.getStore() : undefined;
+    const rq = req !== null ? req : als ? als.here() : undefined;
     if (!rq || rq.dead) return fn.apply(this, arguments);
     let node = (rq.cache ??= new Map()).get(fn);
     if (node === undefined) rq.cache.set(fn, (node = { s: 0, v: undefined, o: null, p: null }));
@@ -2916,7 +2932,7 @@ function flushLate(r) {
 // another bundle's React start where these do)
 function scoping() { return req !== null && (req.plain || req.wire !== null) && layer === 1; }
 function withState(r, fn) {
-  if (als && als.getStore() !== r) return als.run(r, withState, r, fn);
+  if (als && als.ambient() !== r) return als.run(r, withState, r, fn);
   // enter the renderer: save what the outer world had, install ours
   const prevH = Internals.H, prevD = DOMInternals.d;
   const sReq = req, sSeg = seg, sOut = out, sLast = lastText, sFmt = fmt, sCtx = ctxTop, sId = treeId, sOv = treeOverflow, sB = curBoundary, sNode = curNode, sLayer = layer, sScope = idScope, sIn = inSlot, sUn = waiting, sDeep = deep, sBase = base, sHold = holdId, sHoldOv = holdOv, sWire = wire, sLevel = level, sKeyed = keyed, sTaking = taking;
@@ -2940,7 +2956,10 @@ function withState(r, fn) {
 function pingTask(r, task) {
   if (r.dead) return;
   r.pinged.push(task);
-  if (r.pinged.length === 1) queueMicrotask(() => performWork(r));
+  // called by whoever settled what the task waited for, which may be another request: a thenable that is no promise
+  // of the platform's calls back from where it is. What waited is drawn in the context its own render began in, or
+  // everything an app keeps in an AsyncLocalStorage would be the other visitor's
+  if (r.pinged.length === 1) queueMicrotask(() => { if (!r.dead) r.home(performWork, r); });
 }
 function failBoundary(r, b, error) {
   if (b.status !== B_PENDING) return;
@@ -3042,6 +3061,7 @@ function runTask(r, task) {
 }
 function performWork(r) {
   if (r.dead) return;
+  if (r.owner !== null) r.owner.resumed();
   withState(r, () => {
     const tasks = r.pinged;
     r.pinged = [];
@@ -3113,8 +3133,16 @@ function createRequest(options) {
     raw: (options && options.layers && options.layers.raw) || null,
     wire: (options && options.wire && wireAnswer(options.wire)) || null,
     layered: !!(options && options.layers),
+    bare: (options && options.bare) || null,
+    // whose render this is, for who must not take the async context's word for it (keep-server.ts): given back by
+    // drawing(), and told when a part that waited is taken up
+    owner: (options && options.owner) || null,
+    // written into the middle of a page (at): a preload there comes no sooner than its image
+    part: !!(options && options.at),
     doc: !!(options && options.document),
     cache: null,
+    // taken before anything of the app's runs, so that nothing it calls can have changed it; let go in retire()
+    home: hooks ? hooks.AsyncLocalStorage.snapshot() : inPlace,
     inHead: false,
     n: options && options.wire ? 1 : 0, // (0 is no number of an answer)
   };
@@ -3145,7 +3173,7 @@ function flushShell(r) {
     markBoundaries(root, r);
     body = flushSeg(root);
   }
-  let s = flushPreloads(r) + body;
+  let s = r.part ? body : flushPreloads(r) + body;
   if (r.flushedPending > 0) s += r.script + ">requestAnimationFrame(function(){$RT=performance.now()});</script>";
   r.shellSent = true;
   return s;
@@ -3167,6 +3195,7 @@ function flushShell(r) {
 function retire(r) {
   r.dead = true;
   r.cache = null;
+  r.home = inPlace;
   r.pinged.length = 0;
   r.root = null;
   r.images.clear();
@@ -3189,7 +3218,7 @@ function renderToHtml(element, options) {
     seg = root;
     out = "";
     lastText = false;
-    fmt = options && options.fragment ? FMT_HTML0 : ROOT_FMT; // fragment: the caller wrote <html>/<body> itself
+    fmt = options && options.at ? options.at : options && options.fragment ? FMT_HTML0 : ROOT_FMT; // fragment: the caller wrote <html>/<body> itself; at: where around() was
     ctxTop = null;
     treeId = 1;
     treeOverflow = "";
@@ -3355,5 +3384,5 @@ function internalsShapeOk() {
 
 // what the renderer keeps between requests, for the tests that hold it bounded
 const sizes = () => ({ propNames: pKey1.size, attrNames: ATTR.size, styleNames: styleNames.size });
-return { PINNED_REACT, Unsupported, escapeHtml, useNativeEscape, compileHelpers, cache, RawHtml, ServerRegion, ClientBound, scoping, renderToHtml, wireWord, internalsShapeOk, sizes };
+return { PINNED_REACT, Unsupported, escapeHtml, useNativeEscape, compileHelpers, cache, RawHtml, ServerRegion, ClientBound, scoping, renderToHtml, wireWord, around, drawing: () => (req === null ? null : req.owner), internalsShapeOk, sizes };
 }

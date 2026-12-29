@@ -156,7 +156,9 @@ const MARGIN = 24;
 // which the server does. Put in: a view transition that is under way is waited for, one that ours stands behind is told
 // to end, and a react-dom whose names are not the ones read here is said; server children shown in a drawing and written
 // for HTML, or the reverse, are said; and a component that is not drawn for its place says that and not another cause)
-const BUDGET = { opaque: 5799 + MARGIN, elements: 7300 + MARGIN };
+// (29/12: 5,829 and 7,330, +30 both. A slot that begins with a hidden field is hydrated: React goes past one it is not
+// told of, by its type and its name, and drew the slot again without what was typed in it)
+const BUDGET = { opaque: 5829 + MARGIN, elements: 7330 + MARGIN };
 
 const dir = mkdtempSync(join(tmpdir(), "borgo-entry-budget-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));

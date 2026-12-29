@@ -838,6 +838,7 @@ func forgetTenantHere(name string) {
 	if tenant.Refusal(name) != "" {
 		return
 	}
+	purges.note(name, "")
 	if i := localIsr(); i != nil {
 		i.invalidateTag(tenantTag(name))
 	}
@@ -926,11 +927,14 @@ func RevalidateIn(ctx context.Context, path string) error {
 	if !strings.HasPrefix(path, "/") {
 		return fmt.Errorf("borgo.RevalidateIn: %q is not a path: a page is named as it is requested, starting with /", path)
 	}
-	tag := everyTenantTag
+	tag, of := everyTenantTag, ""
 	if t := tenant.From(ctx); t != nil {
-		tag = tenantTag(t.ID)
+		tag, of = tenantTag(t.ID), t.ID
 	} else {
 		scope = ""
+	}
+	if revalidatePath(path) == "/*" {
+		purges.note(of, "")
 	}
 	if i := localIsr(); i != nil {
 		i.invalidatePathOf(scope, path)
@@ -953,13 +957,15 @@ func RevalidateTagIn(ctx context.Context, tag string) error {
 	if tag = normalizeTag(tag); tag == "" {
 		return fmt.Errorf("borgo.RevalidateTagIn: an empty tag names no pages")
 	}
-	if tenant.From(ctx) != nil {
+	if t := tenant.From(ctx); t != nil {
+		purges.note(t.ID, tag)
 		if i := localIsr(); i != nil {
 			i.invalidateTag(scope + tag)
 		}
 		emitPurge(purgeKindTag, scope+tag)
 		return nil
 	}
+	purges.note("", tag)
 	if i := localIsr(); i != nil {
 		for _, of := range i.tagsOfTenants(tag) {
 			i.invalidateTag(of)

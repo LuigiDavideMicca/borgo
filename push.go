@@ -197,6 +197,9 @@ func Revalidate(path string) error {
 	if !strings.HasPrefix(path, "/") {
 		return fmt.Errorf("borgo.Revalidate: %q is not a path: a page is named as it is requested, starting with /", path)
 	}
+	if revalidatePath(path) == "/*" {
+		purges.note("", "")
+	}
 	if i := localIsr(); i != nil {
 		i.invalidatePath(path)
 	}
@@ -228,6 +231,7 @@ func RevalidateTag(tag string) error {
 	if normalizeTag(tag) == "" {
 		return fmt.Errorf("borgo.RevalidateTag: an empty tag names no pages")
 	}
+	purges.note("", normalizeTag(tag))
 	if i := localIsr(); i != nil {
 		i.invalidateTag(tag)
 	}

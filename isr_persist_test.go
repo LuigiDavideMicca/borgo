@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -277,4 +278,69 @@ func TestIsrACopyRenderedAgainAtOnceKeepsItsFile(t *testing.T) {
 	i.mu.Unlock()
 	i.drain()
 	waitForPairs(t, dir, 0)
+}
+
+// A disk that stops answering holds a few writers, not one for each copy: a
+// thread of the system's each, they ended the process at 10,000
+func TestIsrASlowDiskHoldsFewWriters(t *testing.T) {
+	i := newIsr(nil, &isrPersist{dir: t.TempDir(), buildID: "b"}, func(string) {})
+	policy := &isrPolicy{seconds: 60}
+	save := func(key, body string) {
+		i.mu.Lock()
+		defer i.mu.Unlock()
+		entry := newCachedPage(200, http.Header{"Content-Type": {"text/html"}}, body, policy, time.Now())
+		i.cache.store(key, entry)
+		i.saveEntry(key, entry)
+	}
+	key := func(n int) string { return fmt.Sprintf("http://localhost/p%d", n) }
+	const pages, times = 100, 5
+	before := runtime.NumGoroutine()
+	i.diskMu.Lock()
+	for round := range times {
+		for n := range pages {
+			save(key(n), fmt.Sprintf("<html>%d of %d</html>", round, n))
+		}
+	}
+	if more := runtime.NumGoroutine() - before; more > diskSavers {
+		t.Errorf("%d writers wait for the disk, want %d at most", more, diskSavers)
+	}
+	i.mu.Lock()
+	i.cache.remove(key(0), true)
+	waiting := len(i.toSave)
+	i.mu.Unlock()
+	if waiting > pages {
+		t.Errorf("%d writes wait, for %d pages", waiting, pages)
+	}
+	i.diskMu.Unlock()
+	i.drain()
+	// each page's newest copy lands, and the dropped one's does not
+	read := func(n int) string {
+		body, _ := os.ReadFile(i.fileFor(key(n)) + ".html")
+		return string(body)
+	}
+	deadline := time.Now().Add(20 * time.Second)
+	for n := 1; n < pages; n++ {
+		want := fmt.Sprintf("<html>%d of %d</html>", times-1, n)
+		for read(n) != want {
+			if time.Now().After(deadline) {
+				t.Fatalf("page %d on disk is %q, want %q", n, read(n), want)
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
+	for {
+		i.mu.Lock()
+		left := i.savers
+		i.mu.Unlock()
+		if left == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%d writers never end", left)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if got := read(0); got != "" {
+		t.Errorf("a dropped page is on disk: %q", got)
+	}
 }

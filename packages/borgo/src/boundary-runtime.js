@@ -139,7 +139,7 @@ function adopt(m) {
     else {
       const tag = named.call(n);
       const p = { key: i, suppressHydrationWarning: true };
-      if (tag === "input") { p.defaultValue = n.getAttribute("value") ?? undefined; p.defaultChecked = n.defaultChecked; }
+      if (tag === "input") { p.defaultValue = n.getAttribute("value") ?? undefined; p.defaultChecked = n.defaultChecked; if (n.type === "hidden") { p.type = "hidden"; p.name = n.getAttribute("name"); } }
       else if (tag === "textarea") p.defaultValue = n.defaultValue;
       // (asked of the node itself: a form that answers with a control of that name holds that control)
       else if (n.firstChild) p.dangerouslySetInnerHTML = EMPTY;

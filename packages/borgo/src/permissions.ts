@@ -1,26 +1,24 @@
-// `import { can, denied, requires } from "borgo-framework/permissions"`: the
-// app's own decision (//borgo:permit in api/), asked from a guard, a loader,
-// an action or a server component. The decision is Go's: this file only
-// carries the question, for the session Go itself stated on the request.
+// `import { requires, usePermissions } from "borgo-framework/permissions"`: the
+// app's own decision (//borgo:permit in api/), asked from a guard or a server
+// component. The decision is Go's: this file only carries the question, for
+// the session Go itself stated on the request. A guard, a loader, an action
+// and a route are handed can, canEach and denied (given-permissions.ts). The
+// ones exported here find out whose request is running, and throw where that
+// cannot be known. In two places nothing says that it cannot, and they answer
+// about whoever runs them: a plain callback that another request calls back,
+// and the effects of a renderer made with react-reconciler.
 //
 // An entry of its own, and refused by every bundle for a browser
 // (permission-imports.ts): a check a browser runs is one its user can edit.
 
-import type { Permissions } from "./index";
 import type { Guard, GuardContext, RouteParamValues } from "./router";
-import { permissionSlot, type PermissionAnswer, type PermissionScope } from "./permission-scope";
-import { PermissionUndecidedError } from "./undecided";
+import { permissionsOf } from "./given-permissions";
+import { readPermissions } from "./permission-context";
+import { permissionSlot, type PermissionScope } from "./permission-scope";
+import type { GivenPermissions, Id, On, PermissionAction, PermissionActionOn } from "./permission-types";
 
+export type { PermissionAction, PermissionActionOn } from "./permission-types";
 export { PermissionUndecidedError } from "./undecided";
-
-type Declared = keyof Permissions & string;
-/** An action of the app's: a name `api/` declares with `borgo.NewAction` or `borgo.NewActionOn`. */
-export type PermissionAction = [Declared] extends [never] ? string : Declared;
-
-// what a question names besides the action: borgogen writes true for an action
-// on one thing. In an app whose types were not generated yet, either will do
-type On<A extends string, R> = A extends keyof Permissions ? (Permissions[A] extends true ? [resource: R] : []) : [resource?: R];
-type Id = string | number;
 
 const slot = permissionSlot();
 // read by the server at every request: an app that never imports this file
@@ -30,6 +28,8 @@ slot.used = true;
 function here(asked: string): PermissionScope {
   const scope = slot.current?.();
   if (!scope) {
+    const why = slot.lost?.();
+    if (why) throw new Error(`borgo-framework/permissions: ${asked}: ${why}`);
     throw new Error(
       `borgo-framework/permissions: ${asked} was asked outside a request - ask from a guard, a loader, an action or a server component, where there is somebody to ask about`,
     );
@@ -37,18 +37,7 @@ function here(asked: string): PermissionScope {
   return scope;
 }
 
-// One kept and awaited where it is read may fail before that: whoever awaits
-// it is told, and it is no unhandled rejection of the process's meanwhile
-function kept<T>(asked: Promise<T>): Promise<T> {
-  asked.catch(() => {});
-  return asked;
-}
-
-async function decided(ask: () => Promise<PermissionAnswer>, action: string): Promise<boolean[]> {
-  const answer = await ask();
-  if (answer.undecided) throw new PermissionUndecidedError(action);
-  return answer.allowed;
-}
+const found = permissionsOf(here);
 
 /**
  * Whether whoever made this request may do `action` - to the thing of that
@@ -63,11 +52,8 @@ async function decided(ask: () => Promise<PermissionAnswer>, action: string): Pr
  *     {(await can("tasks.delete", task.id)) && <DeleteButton id={task.id} />}
  */
 export function can<A extends PermissionAction>(action: A, ...resource: On<A, Id>): Promise<boolean> {
-  return kept(decided(async () => here(`can("${action}")`).ask(action, [resource[0]]), action).then((allowed) => allowed[0] === true));
+  return found.can(action, ...resource);
 }
-
-/** An action asked about one thing: declared with `borgo.NewActionOn`. */
-export type PermissionActionOn = [Declared] extends [never] ? string : { [A in Declared]: Permissions[A] extends true ? A : never }[Declared];
 
 /**
  * `can` about a list: an answer for each id, in their order, for one call to
@@ -78,7 +64,23 @@ export type PermissionActionOn = [Declared] extends [never] ? string : { [A in D
  *     return { tasks: tasks.map((t, i) => ({ ...t, mayDelete: may[i] })) };
  */
 export function canEach<A extends PermissionActionOn>(action: A, resources: readonly Id[]): Promise<boolean[]> {
-  return kept(decided(async () => here(`canEach("${action}")`).ask(action, [...resources]), action));
+  return found.canEach(action, resources);
+}
+
+/**
+ * `can`, `canEach` and `denied` for a server component: those of the page it
+ * is drawn in, whoever goes on with the drawing. In a component given to
+ * `keep`, those of what that one declares. As any hook, at the top of the
+ * component and before the first `await`.
+ *
+ *     async function Task({ id }: { id: string }) {
+ *       const { can } = usePermissions();
+ *       const task = await load(id);
+ *       return <li>{task.title} {(await can("tasks.delete", id)) && <DeleteButton id={id} />}</li>;
+ *     }
+ */
+export function usePermissions(): GivenPermissions {
+  return readPermissions();
 }
 
 /**
@@ -89,14 +91,8 @@ export function canEach<A extends PermissionActionOn>(action: A, resources: read
  *     const no = await denied("tasks.delete", params.id);
  *     if (no) return no;
  */
-export async function denied<A extends PermissionAction>(action: A, ...resource: On<A, Id>): Promise<Response | null> {
-  const answer = await here(`denied("${action}")`).ask(action, [resource[0]]);
-  if (answer.allowed[0] === true) return null;
-  const [status, said] = answer.undecided ? [503, "unavailable"] : answer.session ? [403, "forbidden"] : [401, "unauthenticated"];
-  return new Response(said as string, {
-    status: status as number,
-    headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "private, no-store", ...(status === 503 ? { "Retry-After": "1" } : {}) },
-  });
+export function denied<A extends PermissionAction>(action: A, ...resource: On<A, Id>): Promise<Response | null> {
+  return found.denied(action, ...resource);
 }
 
 /**
@@ -109,7 +105,9 @@ export async function denied<A extends PermissionAction>(action: A, ...resource:
 export function requires<A extends PermissionAction>(action: A, ...resource: On<A, (ctx: GuardContext<any>) => Id>): Guard<any> {
   const of = resource[0] as ((ctx: GuardContext<RouteParamValues>) => Id) | undefined;
   return async (ctx: GuardContext<any>) => {
-    const refused = await (denied as (action: string, resource?: Id) => Promise<Response | null>)(action, of?.(ctx));
+    // (a context written by hand has none to give)
+    const ask = (ctx.denied ?? denied) as (action: string, resource?: Id) => Promise<Response | null>;
+    const refused = await ask(action, of?.(ctx));
     return refused ?? undefined;
   };
 }

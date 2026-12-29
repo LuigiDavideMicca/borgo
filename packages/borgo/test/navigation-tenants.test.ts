@@ -26,6 +26,10 @@ function tenantFiles() {
   // (the document of a page with a client component says the build it is of)
   files["components/Name.tsx"] = '"use client";\nimport { useTenant } from "borgo-framework";\nexport const Name = () => <b>{useTenant().data.name}</b>;\n';
   files["pages/tab.tsx"] = 'import { Name } from "../components/Name";\nimport { Island } from "borgo-framework";\nexport default () => <main><Name /><Island name="Badge" /><Island name="Badge" /></main>;\n';
+  // (a component that is kept for each tenant, in a page of each request and in one that is kept itself)
+  files["lib/kept.tsx"] = 'import { keep } from "borgo-framework/keep";\nexport const Named = keep("named", { revalidate: 3600 }, (_: object, { tenant }) => <b>{(tenant as any).data.name}</b>);\n';
+  files["pages/keeps.tsx"] = 'import { Named } from "../lib/kept";\nexport default () => <main><Named /></main>;\n';
+  files["pages/keeps-all.tsx"] = files["pages/keeps.tsx"] + "export const revalidate = 300;\n";
   for (const path of Object.keys(files)) if (/^pages\/.*\.tsx$/.test(path) && !/_layout|\(@|static/.test(path)) files[path] += "\nexport const hydrate = false;\n";
   return files;
 }
@@ -63,7 +67,7 @@ describe.skipIf(!canServe)("an answer is of the tenant of its host", () => {
     if (built) await removeApp(built.dir);
   }, 60_000);
 
-  const paths = ["/", "/static", "/account", "/photos", "/photos/1"];
+  const paths = ["/", "/static", "/account", "/photos", "/photos/1", "/keeps", "/keeps-all"];
 
   test("every page of the one and of the other, kept or not, many at once", async () => {
     expect(ids.acme).toMatch(/^[0-9a-f]{16}$/);

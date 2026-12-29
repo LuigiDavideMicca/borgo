@@ -600,6 +600,9 @@ func unstorable(status int, h http.Header, html string) string {
 	if errored := h.Get(renderErroredHeader); errored != "" {
 		return "the render errored (" + errored + ") and completed as its fallback"
 	}
+	if why := h.Get(unkeptHeader); why != "" {
+		return "a component in it was not kept (" + logText(why, 300) + ")"
+	}
 	if h.Get(privateRenderHeader) != "" {
 		return "the page asked for a permission, and the answer is its visitor's alone"
 	}
@@ -654,7 +657,7 @@ func varyBeyondEncoding(h http.Header) string {
 
 // transientHeader names what a stored copy must not carry into a replay
 var transientHeader = map[string]bool{
-	bootHeader: true, "Date": true, "Content-Length": true, "Content-Encoding": true,
+	bootHeader: true, keptHeader: true, "Date": true, "Content-Length": true, "Content-Encoding": true,
 	"Transfer-Encoding": true, "Connection": true, "Keep-Alive": true,
 }
 
@@ -671,6 +674,9 @@ type cachedPage struct {
 	headers      [][2]string
 	storedAt     time.Time
 	tags         []string
+	// when the first of the components kept in it is old (purgelog.go); zero
+	// for none
+	until time.Time
 	// the copy's query is one its page declared (cacheQuery): not one of the
 	// few copies a page keeps of queries it never named
 	declaredQuery bool
@@ -787,6 +793,9 @@ func (c *pageCache) holds(key string, entry *cachedPage) bool {
 }
 
 func fresh(entry *cachedPage, policy *isrPolicy, now time.Time) bool {
+	if !entry.until.IsZero() && !now.Before(entry.until) {
+		return false
+	}
 	if policy.manual {
 		return true
 	}
@@ -1438,6 +1447,10 @@ type isr struct {
 	// the generation gone before the rename, so an invalidated copy cannot
 	// come back on the next restart and two saves cannot interleave
 	saveGen map[string]uint64
+	// what is still to be written, the newest of each page alone, and how
+	// many are writing (saver)
+	toSave map[string]func()
+	savers int
 	// the keys whose generation above has its files on disk, and the lock
 	// under which files take or leave their final names: taken before mu,
 	// never while holding it. A removal queued by a drop is of the files of
@@ -1468,6 +1481,7 @@ type isr struct {
 func newIsr(render sharedRenderer, persist *isrPersist, logf func(string)) *isr {
 	i := &isr{
 		saveGen:  map[string]uint64{},
+		toSave:   map[string]func(){},
 		landed:   map[string]bool{},
 		inflight: map[string]*flightMeta{},
 		noted:    map[string]bool{},
@@ -1772,11 +1786,13 @@ func (i *isr) regenerate(key string, r *http.Request, policy *isrPolicy, backgro
 				i.log(keyLabel(key) + ": the render panicked and was contained (" + fmt.Sprint(p) + ")")
 			}
 		}()
+		began := purges.stated()
 		status, header, html, err := i.render(anon)
 		// the copy is judged, compressed and put together before the lock,
 		// which every hit of every page takes: a page of 200 kB held them all
 		// for as long as its gzip took
 		var entry *cachedPage
+		var parts keptParts
 		reason := ""
 		// a page that answered 5xx did not say it is unshareable: something
 		// under it broke, and that is a render that failed. The last good copy
@@ -1799,6 +1815,8 @@ func (i *isr) regenerate(key string, r *http.Request, policy *isrPolicy, backgro
 			}
 			if reason = cmp.Or(notTheAnswer(anon, header), unstorable(storedAs, header, html)); reason == "" {
 				entry = newCachedPage(status, header, html, policy, i.now())
+				parts = keptIn(header, of)
+				parts.join(entry)
 				// the version of the messages is a client's word, not one of the
 				// queries the page declared: among the few a page keeps
 				if strings.Contains(anon.URL.RawQuery, heldMessagesParam+"=") || asksNavigation(anon) {
@@ -1809,7 +1827,8 @@ func (i *isr) regenerate(key string, r *http.Request, policy *isrPolicy, backgro
 		i.mu.Lock()
 		defer i.mu.Unlock()
 		// rendered with a configuration that was forgotten meanwhile
-		if staleTenant(of) {
+		// or of a component that was purged: the page's own tags did not say it
+		if staleTenant(of) || parts.purgedSince(began) {
 			meta.doomed = true
 		}
 		if err != nil {
@@ -1840,7 +1859,12 @@ func (i *isr) regenerate(key string, r *http.Request, policy *isrPolicy, backgro
 			if meta.doomed {
 				return
 			}
-			i.refused[key] = isrRefusal{at: i.now(), tags: policy.tags}
+			refusal := isrRefusal{at: i.now(), tags: policy.tags}
+			if header.Get(unkeptHeader) != "" {
+				// it may be of one moment, and "manual" would hold it for good
+				refusal.cool = renderFailureCool
+			}
+			i.refused[key] = refusal
 			i.trimRefused()
 			i.cache.remove(key, true)
 			return
@@ -2160,7 +2184,9 @@ func (i *isr) respond(w http.ResponseWriter, r *http.Request, entry *cachedPage,
 	// A stale answer is one visitor's while the next copy renders: kept by
 	// nobody further out
 	if e := edgeFrom(r); e != nil && state != "stale" {
-		shareAtEdge(h, entry, e.aged(i.now().Sub(entry.storedAt)), fresh)
+		if e = e.aged(i.now().Sub(entry.storedAt)).withParts(entry, i.now()); e != nil {
+			shareAtEdge(h, entry, e, fresh)
+		}
 	}
 	set("Content-Length", strconv.Itoa(len(body)))
 	w.WriteHeader(entry.status)
@@ -2258,6 +2284,8 @@ type savedMeta struct {
 	// without this they came back from a restart as copies of any query,
 	// a few per page: the rest were evicted at boot and their files removed
 	DeclaredQuery bool `json:"declaredQuery,omitempty"`
+	// when the first component kept in it is old, in ms
+	Until int64 `json:"until,omitempty"`
 }
 
 // bodySum is what the meta vouches with: a short content hash, not a
@@ -2274,6 +2302,7 @@ func (i *isr) fileFor(key string) string {
 
 // saveEntry is fire and forget: a disk that stopped taking writes must not
 // slow a response down, and the cache keeps working from memory - said once.
+// What waits for a slow disk is one write for each page of the cache.
 func (i *isr) saveEntry(key string, entry *cachedPage) {
 	if i.persist == nil || i.retired {
 		return
@@ -2285,8 +2314,11 @@ func (i *isr) saveEntry(key string, entry *cachedPage) {
 	delete(i.landed, key)
 	base := i.fileFor(key)
 	meta := savedMeta{Key: key, Status: entry.status, Headers: append([][2]string{}, entry.headers...), StoredAt: entry.storedAt.UnixMilli(), Tags: append([]string{}, entry.tags...), Nonce: entry.nonce, BuildID: i.persist.buildID, Bytes: len(entry.body), DeclaredQuery: entry.declaredQuery}
+	if !entry.until.IsZero() {
+		meta.Until = entry.until.UnixMilli()
+	}
 	body := entry.body
-	go func() {
+	i.toSave[key] = func() {
 		meta.Sum = bodySum(body)
 		// unique temp names per save: two saves of one key ms apart must not
 		// share a scratch file either
@@ -2354,7 +2386,36 @@ func (i *isr) saveEntry(key string, entry *cachedPage) {
 			// will unlock after it
 			i.drain()
 		}
-	}()
+	}
+	if i.savers < diskSavers {
+		i.savers++
+		go i.saver()
+	}
+}
+
+// diskSavers is how many copies are written at once. A goroutine of its own
+// for each save was a thread of the system's for each while the disk was slow,
+// and at 10,000 of them the runtime ends the process.
+const diskSavers = 8
+
+// saver writes what waits until nothing does.
+func (i *isr) saver() {
+	for {
+		i.mu.Lock()
+		var save func()
+		for key, next := range i.toSave {
+			save = next
+			delete(i.toSave, key)
+			break
+		}
+		if save == nil {
+			i.savers--
+			i.mu.Unlock()
+			return
+		}
+		i.mu.Unlock()
+		save()
+	}
 }
 
 // forgetSaved is the cache's eviction hook, and it does no io: it is called
@@ -2368,6 +2429,7 @@ func (i *isr) forgetSaved(key string) {
 		return
 	}
 	delete(i.saveGen, key)
+	delete(i.toSave, key)
 	delete(i.landed, key)
 	i.sweep = append(i.sweep, key)
 }
@@ -2506,6 +2568,9 @@ func (i *isr) readSaved(base string) (*cachedPage, string, savedVerdict) {
 		return nil, "", savedSweep
 	}
 	entry := &cachedPage{body: body, nonce: meta.Nonce, status: meta.Status, headers: meta.Headers, storedAt: time.UnixMilli(meta.StoredAt), tags: meta.Tags, declaredQuery: meta.DeclaredQuery}
+	if meta.Until != 0 {
+		entry.until = time.UnixMilli(meta.Until)
+	}
 	entry.compress(entry.header("Content-Type"))
 	return entry, meta.Key, savedLoad
 }

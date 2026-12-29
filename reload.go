@@ -522,6 +522,7 @@ func (i *isr) retire() {
 		keys[key] = true
 	}
 	i.saveGen, i.landed, i.sweep = map[string]uint64{}, map[string]bool{}, nil
+	clear(i.toSave)
 	i.mu.Unlock()
 	for key := range keys {
 		base := i.fileFor(key)

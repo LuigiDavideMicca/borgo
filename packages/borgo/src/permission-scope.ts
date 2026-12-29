@@ -37,6 +37,8 @@ type Slot = {
   // borgo-framework/permissions was imported by something of the app's
   used: boolean;
   current: (() => PermissionScope | undefined) | null;
+  // why there is none, where a page is being drawn and nobody can say whose
+  lost?: () => string | null;
 };
 
 // the front's name for the page's request, handed back with its questions and
@@ -98,6 +100,8 @@ export function permissionScope(options: PermissionScopeOptions): PermissionScop
   // worked out once for a change, not for each question
   let jars: string[] | null = null;
   const set: string[] = [];
+  // the visitor left, or the front stopped waiting: it is over, whatever still runs
+  const over = () => left || req.signal.aborted;
   // a request that may change something remembers nothing: what it changed may
   // be what the next question is about
   const remembers = req.method === "GET" || req.method === "HEAD";
@@ -111,7 +115,7 @@ export function permissionScope(options: PermissionScopeOptions): PermissionScop
   };
 
   const unanswered = (): { undecided?: true } => {
-    if (left) return {};
+    if (over()) return {};
     open = true;
     return { undecided: true };
   };
@@ -209,7 +213,7 @@ export function permissionScope(options: PermissionScopeOptions): PermissionScop
       // before anything that can fail: a page is private for having asked,
       // whatever it was told
       asked = true;
-      if (kept) return no(resources);
+      if (kept || req.signal.aborted) return no(resources);
       const ids = resources.map(idOf);
       const wrong = ids.indexOf(null);
       if (typeof action !== "string" || wrong !== -1) {
@@ -218,7 +222,8 @@ export function permissionScope(options: PermissionScopeOptions): PermissionScop
         return { ...(await question("", [""])), ...{ allowed: no(resources).allowed } };
       }
       if (!ids.length) return { allowed: [], session: false };
-      if (!remembers || changes > 0) return question(action, ids as string[]);
+      // (and once the answer has left, whether its request is over is Go's to say: a yes from before is no answer)
+      if (!remembers || changes > 0 || over()) return question(action, ids as string[]);
       const key = JSON.stringify([action, ids]);
       let answer = answers.get(key);
       if (!answer) answers.set(key, (answer = question(action, ids as string[])));

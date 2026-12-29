@@ -75,10 +75,12 @@ export type StringSsr = ((element: unknown, init: Init, routeKey?: string) => Pr
   // denied: the routes that are react-dom/server's right now, and why; refusals: every route that was ever handed
   // back by this process, how often, and when it is tried again
   state(): Promise<{ off: string | null; denied: Record<string, string>; refusals: Record<string, Refusal> }>;
-  // the renderer itself, for what is not a document (navigation-server.ts): null where it is off for this process
-  engine(): Promise<Engine | null>;
+  // the renderer itself once it is loaded, for what is not a document (navigation-server.ts): null where it is off for this process
+  loaded(): Promise<Engine | null>;
   // true while the renderer is in the server layer of a page whose islands are roots of their own: <Island> asks
   scoping(): boolean;
+  // the renderer itself, for what is drawn apart from a page (keep-server.ts); null while it loads and where it is off
+  engine(): Engine | null;
   // something the framework saw on a route, counted for BORGO_SSR_STATS
   note(routeKey: string, what: "undrawn" | "handedBack"): void;
 };
@@ -338,11 +340,12 @@ export function createStringSsr(
       await (booted ??= boot());
       return { off, denied: deniedNow(), refusals: Object.fromEntries(refusals) };
     },
-    engine: async () => {
+    loaded: async () => {
       await (booted ??= boot());
       return off === null ? engine : null;
     },
     scoping: () => decided && off === null && engine.scoping() === true,
+    engine: () => (decided && off === null ? engine : null),
     note,
   });
 }

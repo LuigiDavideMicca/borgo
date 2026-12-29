@@ -818,19 +818,23 @@ describe("what stands in no client boundary is react-dom/server's bytes", () => 
     const bare = (html: string, token: string) => html.replaceAll(`<!--~b1.${token}-->`, "").replaceAll(`<!--~c1.${token}-->`, "").replaceAll(`<!--~/b1.${token}-->`, "").replaceAll(`<!--~/c1.${token}-->`, "");
     return { react, ours, handed, oursBare: bare(ours, layers.token), handedBare: bare(handed, layers2.token), records, records2 };
   };
+  // borgo's renderer leaves out what React writes between two texts for a hydration that never comes; a client component's stay
+  const unseparated = (html: string) => html.split(/(<button.*?<\/button>)/).map((part, i) => (i % 2 ? part : part.replaceAll("<!-- -->", ""))).join("");
   test("a page with no boundary: the document is react-dom/server's, byte for byte, and no record is written", async () => {
     const w = await written(false);
-    expect(w.ours).toBe(w.react);
+    expect(w.react).toContain("<!-- -->");
+    expect(w.ours).toBe(w.react.replaceAll("<!-- -->", ""));
     expect(w.handed).toBe(w.react);
     expect(w.records.filter((r) => typeof r !== "string")).toEqual([]);
     expect(w.records2.filter((r) => typeof r !== "string")).toEqual([]);
   });
   test("a page whose boundary holds nothing a server component wrote: react-dom/server's bytes and two comments", async () => {
     const w = await written(true);
-    expect(w.oursBare).toBe(w.react);
+    expect(w.oursBare).toBe(unseparated(w.react));
+    expect(w.oursBare).toContain("likes <!-- -->4");
     expect(w.handedBare).toBe(w.react);
-    expect(w.ours.length - w.react.length).toBe(w.handed.length - w.react.length);
-    expect(w.ours.length - w.react.length).toBeLessThan(40);
+    expect(w.ours.length - unseparated(w.react).length).toBe(w.handed.length - w.react.length);
+    expect(w.handed.length - w.react.length).toBeLessThan(40);
   });
 });
 
