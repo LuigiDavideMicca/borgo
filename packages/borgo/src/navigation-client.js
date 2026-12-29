@@ -457,7 +457,7 @@ function component(p, [, ref, key, given, all]) {
     if (!/form|input/.test(x) && !given.form) return keyed(x || Symbol.for("react.fragment"), key, given, ...kids);
     // (React makes it, and another address has it made anew: `moved`)
     const o = ((p.j ||= {})[at] ||= comment());
-    if (anew.includes(o)) o.i = (o.i || at) + "~";
+    if (anew.includes(o) || away(o)) o.i = (o.i || at) + "~";
     return keyed(x, o.i || key, { ...given, borgo: () => o }, ...kids);
   };
   const c = made(type, key, given, all, "");
@@ -616,7 +616,7 @@ function change(p, n, heap) {
     p.n = n;
     return todo.push(() => (t.data = n));
   }
-  if (!same(p, was, n) || among(anew, home(p.r))) return remake(p, n, heap);
+  if (!same(p, was, n) || among(anew, home(p.r)) || away(home(p.r))) return remake(p, n, heap);
   p.n = n;
   const { r, s } = p;
   const [kind, x, y, z] = n;
@@ -678,7 +678,7 @@ function change(p, n, heap) {
     const waits = wait && !("n" in wait);
     // (what is there stays while its place waits: a part that waits again at each page would lose what is typed in it.
     // But a form that is to be anew does not: what stands in for the part is shown, and what it held goes)
-    if (waits && !p.f && anew.some(among.bind(0, holds(p)))) return remake(p, n, heap);
+    if (waits && !p.f && holds(p).some((n) => away(n) || anew.some((el) => contains.call(n, el)))) return remake(p, n, heap);
     put(heap, s);
     if (wait && !wait.at.includes(p)) wait.at.push(p);
     waits ? p.f && change(p.k, y, renew(s.$t)) : shows(p, wait ? wait.n : y);
@@ -803,9 +803,13 @@ const known = (el) => {
 // document too - and what the elements React makes in them are known by
 const holds = (p) => [...Object.values(p.j || {}), ...flat(p.o, new Set(flat(p.o))), ...inside(p).flatMap(holds)];
 const among = (all, el) => all.some((n) => contains.call(n, el));
+// What is not in the document, while the page goes to another address, is not looked into and is drawn anew whole: a shadow
+// root, open or closed, a frame, and what a component is not showing. (`there`: the marks of what is in it)
+let there;
+const away = (n) => there && !there.includes(n) && (!n || kit.call(n, "getRootNode") !== document);
 // (a password that is shown is no less one. It is told in a microtask of its own, and an answer takes many)
 new MutationObserver((all) => all.forEach((it) => /^password$/i.test(it.oldValue) && (it.target.$p = 1))).observe(document, { attributeFilter: ["type"], attributeOldValue: true, subtree: true });
-// (in the whole document: a dialog stands at its end. In no shadow root. A page over the page is all there is to it)
+// (in the whole document: a dialog stands at its end. A page over the page is all there is to it)
 const select = (css) => {
   const all = [...kit.call(document, "querySelectorAll", css)];
   if (!globalThis.__BORGO_OVERS__ || !a.over) return all;
@@ -817,33 +821,36 @@ const posting = () => {
   const forms = [...select("form[method=post i]"), ...select("[formmethod=post i]").map((el) => el.form)].filter((el) => el && known(el) && getAttribute.call(el, "data-borgo-keep") === null);
   return [...forms, ...select("[form]").filter((el) => el.form === null || forms.includes(el.form))];
 };
-// All as the answer says it. No handler of the app hears of it: one that sends the form would send it by itself
+// No handler of the app hears of what is done here: one that sends the form would send it by itself
 const quiet = (e) => e.stopImmediatePropagation();
-const back = (all) => {
-  addEventListener("reset", quiet, true);
+const hush = (does) => ["reset"].forEach((on) => does(on, quiet, true));
+// All as the answer says it
+const back = (all) =>
   all.forEach((form) => {
     const id = form.form === null && getAttribute.call(form, "form");
     // (a control without its form has one for the time of it)
     id && kit.call(kit.root, "prepend", (form = Object.assign(element("form", HTML), { id })));
-    form.localName === "form" && kit.call(form, "reset");
+    form instanceof HTMLFormElement && kit.call(form, "reset");
     if (id) kit.drop(form);
   });
-  removeEventListener("reset", quiet, true);
-};
 // (a part that comes later is of the address the page has by then)
 const moved = (plan, at) => {
   if (!at) return commit(plan);
   for (const el of select("input"))
     // (React writes what a component holds as the default too: that is the component's, and so is a file it asked for outside any form)
     if (el.value !== el.defaultValue && (el.$p || el.type === "password" || (el.type === "file" && (el.form || known(el))))) Reflect.set(HTMLInputElement.prototype, "value", "", el);
-  const were = select("form,[form]");
+  const were = select("form,input,[form]");
   const go = (all) => {
-    back(all);
+    hush(addEventListener);
     anew = all.flatMap((el) => [el, known(el) || el]);
+    there = were.map(known);
     try {
+      back(all);
       commit(plan);
     } finally {
+      hush(removeEventListener);
       anew = [];
+      there = 0;
     }
   };
   const old = posting();

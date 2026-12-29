@@ -259,6 +259,72 @@ test("a part shows that it waits when a control of a form outside is in it, thou
   expect(tab.documents).toBe(0);
 });
 
+// what each form of a root that is not the document says, by its name: its record, and what is the visitor's
+const apart = (tab: Tab, fill = false) =>
+  tab.page.evaluate((fill) => {
+    const files = new DataTransfer();
+    files.items.add(new File(["ONE"], "one.pdf"));
+    const roots: ParentNode[] = [document, ...((self as any).roots ?? [])];
+    return Object.fromEntries(roots.flatMap((root) => [...root.querySelectorAll<HTMLFormElement>("[data-apart]")]).map((form) => {
+      const el = (name: string) => form.querySelector<HTMLInputElement>(`[name=${name}]`);
+      if (fill) {
+        el("note")!.value = "mine";
+        if (el("pass")) (el("pass")!.value = "secret"), (el("file")!.files = files.files);
+      }
+      return [form.dataset.apart!, [el("id")!.value, el("note")!.value, el("pass")?.value || "", el("file")?.files!.length ? "file" : ""].join("")];
+    }));
+  }, fill);
+
+test("what is in no document is drawn anew whole: a shadow root, open, closed or in another, a frame, and what a component does not show", async ({ tab }) => {
+  await tab.comes("/forms/apart?id=1");
+  const { page } = tab;
+  const each = (says: string, asks = says) => Object.fromEntries(["open", "closed", "nested", "read", "frame", "shut", "shut read", "deep", "frame deep", "shut deep"].flatMap((name) => [[name, says], [name + " asks", asks]]));
+  await expect.poll(() => apart(tab)).toEqual(each("1"));
+  for (const id of ["2", "1"]) {
+    const was = id === "2" ? "1" : "2";
+    await apart(tab, true);
+    expect(await apart(tab)).toEqual(each(was + "minesecretfile", was + "mine"));
+    for (const one of await page.locator("[data-shut]").all()) await one.click();
+    await tab.goes(`/forms/apart?id=${id}`);
+    await expect(page.locator("[data-id]")).toHaveText(id);
+    for (const one of await page.locator("[data-shut]").all()) await one.click();
+    expect(await apart(tab)).toEqual(each(id));
+  }
+  // read again at the same address nothing of it is touched
+  await apart(tab, true);
+  const asked = tab.data;
+  await page.locator("[data-go]").click();
+  await expect.poll(() => tab.data).toBeGreaterThan(asked);
+  await page.waitForTimeout(500);
+  expect(await apart(tab)).toEqual(each("1minesecretfile", "1mine"));
+  expect(tab.documents).toBe(0);
+});
+
+test("a part with a shadow root in it waits at another address", async ({ tab }) => {
+  await tab.comes("/forms/rooted?id=1");
+  await tab.is("1");
+  await expect.poll(async () => Object.keys(await apart(tab)).length).toBe(4);
+  await apart(tab, true);
+  await tab.goes("/forms/rooted?id=2");
+  await expect(tab.page.locator("main i")).toHaveText("waits");
+  await tab.is("2");
+  await expect.poll(async () => Object.values(await apart(tab)).filter((one) => one !== "1minesecretfile" && one !== "1mine")).toEqual(["2", "2", "2", "2"]);
+  expect(tab.documents).toBe(0);
+});
+
+test("a page whose HTML declares a shadow root is a document, at each address", async ({ tab }) => {
+  await tab.comes();
+  await tab.page.goto(app.base + "/forms/declared?id=1", { waitUntil: "load" });
+  const at = tab.page.locator("[data-declared] [name=note]");
+  await at.fill("mine");
+  tab.documents = 0;
+  await tab.page.evaluate(() => void setTimeout(() => document.querySelector<HTMLElement>('[data-to="/forms/declared?id=2"]')!.click()));
+  await tab.page.waitForURL("**/forms/declared?id=2", { waitUntil: "load" });
+  await expect(tab.page.locator("[data-declared] [name=id]")).toHaveValue("2");
+  await expect(at).toHaveValue("");
+  expect(tab.documents).toBe(1);
+});
+
 test("a dialog at the end of the document is of the page over the page or of the one under it, and goes with its own", async ({ tab }) => {
   await tab.comes("/forms/over", "/forms/over/one?id=1");
   await tab.is("1");

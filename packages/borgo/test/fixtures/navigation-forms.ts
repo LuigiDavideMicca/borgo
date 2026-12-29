@@ -89,6 +89,31 @@ export function Dialog({ children }: Given) {
   useEffect(() => set(true), []);
   return up ? createPortal(<div role="dialog">{children}</div>, document.body) : null;
 }
+// in a root of its own, and in a frame; and one whose children are shown when asked for
+export function Shadow({ children, mode = "open" }: Given & { mode?: "open" | "closed" }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [root, set] = useState<ShadowRoot | null>(null);
+  useEffect(() => {
+    const root = ref.current!.attachShadow({ mode });
+    ((self as any).roots ??= []).push(root);
+    set(root);
+  }, []);
+  return <div ref={ref}>{root && createPortal(children, root as any)}</div>;
+}
+export function Frame({ children }: Given) {
+  const ref = useRef<HTMLIFrameElement>(null);
+  const [body, set] = useState<HTMLElement | null>(null);
+  useEffect(() => {
+    const { body } = ref.current!.contentDocument!;
+    ((self as any).roots ??= []).push(body);
+    set(body);
+  }, []);
+  return <><iframe ref={ref} />{body && createPortal(children, body)}</>;
+}
+export function Shut({ children }: Given) {
+  const [open, set] = useState(true);
+  return <div><button type="button" data-shut="" onClick={() => set(!open)}>shut</button>{open ? children : null}</div>;
+}
 export const Read = ({ children }: Given) => <Dialog><Cloned>{children}</Cloned></Dialog>;
 // sends the form it stands in, or its own, as soon as something in it is another
 const send = (e: { target: EventTarget | null; currentTarget: any }) => ((e.target as HTMLInputElement).form ?? e.currentTarget).requestSubmit();
@@ -100,11 +125,13 @@ export function SendsOwn({ id }: { id: string }) {
 export const Hears = ({ children }: Given) => <div onReset={send} onChange={send}>{children}</div>;
 export const Upload = () => <input type="file" data-upload="own" />;
 `;
-const uses = (up: string) => `import { Suspense, useId } from "react";
+const uses = (up: string) => `import { createElement, Suspense, useId } from "react";
 import { CsrfField } from "borgo-framework";
-import { Card, Cloned, Dialog, Draft, Effect, Far, Field, Hears, Own, Read, Said, Secret, Sends, SendsOwn, Spread, Still, Twice, Upload } from "${up}components/Forms";
+import { Card, Cloned, Dialog, Draft, Effect, Far, Field, Frame, Hears, Own, Read, Said, Secret, Sends, SendsOwn, Shadow, Shut, Spread, Still, Twice, Upload } from "${up}components/Forms";
 import { Go } from "${up}components/Counter";
 `;
+// (what a page finds in no document: known by a name)
+const apart = (name: string) => `<form method="post" action="/api/x" data-apart="${name}"><input type="hidden" name="id" value={id} /><textarea name="note" /><input type="file" name="file" /><input type="password" name="pass" /><p>about it</p></form><form data-apart="${name} asks"><input type="hidden" name="id" value={id} /><textarea name="note" /></form>`;
 const loader = 'export const loader = ({ request }: any) => ({ id: new URL(request.url).searchParams.get("id") ?? "0" });\n';
 const after = "const after = (ms: number) => new Promise((done) => setTimeout(done, ms));\n";
 const late = `${after}async function Late({ id, ms = 250 }: { id: string; ms?: number }) {
@@ -132,6 +159,12 @@ async function Keyed({ id }: { id: string }) {
   await after(2000);
   return <form key={id} id="waited" method="post" action="/api/x"><input type="hidden" name="id" data-late="" value={id} /></form>;
 }
+async function Rooted({ id }: { id: string }) {
+  await after(2000);
+  return <><b data-id="">{id}</b><Shadow>${apart("part")}</Shadow><Shadow><Cloned>${apart("part read")}</Cloned></Shadow></>;
+}
+// (a part crosses as one piece, and not as elements)
+const Of = ({ children }: any) => <Suspense fallback={null}><section>{children}</section></Suspense>;
 const Plain = ({ id }: { id: string }) => (
   <form method="post" action="/api/x" data-form="plain"><input name="note" /><input type="checkbox" name="tick" /><input type="password" name="pass" /><input type="file" name="file" /><textarea name="said" /><p title={id}>about it</p></form>
 );
@@ -168,6 +201,12 @@ export const navigationForms: Record<string, string> = {
   "pages/forms/read.tsx": page("read", `<Read>${all}</Read>`),
   // (the forms of a part that is still to come, at the end of the document)
   "pages/forms/waits.tsx": page("waits", "<Suspense fallback={<i>waits</i>}><Dialog><Whole id={id} /></Dialog><Held id={id} /></Suspense>"),
+  "pages/forms/apart.tsx": page("apart", `<b data-id="">{id}</b><Shadow>${apart("open")}</Shadow><Shadow mode="closed">${apart("closed")}</Shadow><Shadow><section><Shadow mode="closed">${apart("nested")}</Shadow></section></Shadow>
+    <Shadow mode="closed"><Cloned>${apart("read")}</Cloned></Shadow><Frame>${apart("frame")}</Frame><Shut>${apart("shut")}</Shut><Shut><Cloned>${apart("shut read")}</Cloned></Shut>
+    <Shadow><Of>${apart("deep")}</Of></Shadow><Frame><Of>${apart("frame deep")}</Of></Frame><Shut><Of>${apart("shut deep")}</Of></Shut>`),
+  "pages/forms/rooted.tsx": page("rooted", "<Suspense fallback={<i>waits</i>}><Rooted id={id} /></Suspense>"),
+  // (borgo writes no such template by data)
+  "pages/forms/declared.tsx": page("declared", `<b data-id="">{id}</b><div data-declared="">{createElement("template", { shadowrootmode: "open" }, <form method="post"><input type="hidden" name="id" value={id} /><textarea name="note" /></form>)}</div>`),
   // controls that stand outside: the form is another by its key, late, or theirs is; and it is a layout's
   "pages/forms/outside/_layout.tsx": `${head("../../../")}export default ({ children }: any) => <div><form id="above" method="post" action="/api/x"><textarea name="note" /></form>{children}</div>;\n`,
   "pages/forms/outside/index.tsx": page("outside", `<b data-id="">{id}</b><form key={id} id="keyed" method="post" action="/api/x">${hidden}</form><Suspense fallback={<u>waits</u>}><Keyed id={id} /></Suspense><form id="stays" method="post" action="/api/x"><textarea name="note" /></form><form id="asks"></form><form id="held" method="post" data-borgo-keep></form>

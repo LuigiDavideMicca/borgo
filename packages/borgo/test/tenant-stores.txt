@@ -58,7 +58,7 @@ index.ts:browserClient,saidMissing  browser  this tab's; a loader is handed its 
 internal.ts:afterNavigation,followed,navigator,pagesHeld  browser  this tab's navigations
 mount.ts:origin,createTranslator,Boundary,shown,SuspenseOf,overs,askedAt,visit,openStale,overNow,readStale,kinds,byData,takeRoot,makeRoot,taken,formsHeard  browser  what this tab shows
 mutation.ts:none,noFields,out,last,lastSent,next,reading,readLast,quiet,loading,written,told  browser  this tab's mutations; the server renders each as idle
-navigation-client.js:a,asked,kit,made,heaps,pre,runs,todo,after,left,shown,tree,cover,turn,asks,anew  browser  the page by data this tab shows, and the answer being drawn
+navigation-client.js:a,asked,kit,made,heaps,pre,runs,todo,after,left,shown,tree,cover,turn,asks,anew,there  browser  the page by data this tab shows, and the answer being drawn
 navigation-router.ts:own,live,broken,left,held,language,templates,fetched,stale,over,overs,origin,pages  browser  this tab's navigations; templates and messages are the build's, by name
 tab.ts:key,at,url,under,seq,loading,going,opening,ahead,shell,on,listening,looking  browser  this tab's history and what it fetched ahead, let go at a sign-out
 page-state.ts:site,language,heldMessages  browser  read from this tab's document

@@ -28,8 +28,8 @@ test("one place where text is read as markup, and none where it is read as code"
 });
 
 // (6,000 of them before it changed a page in place)
-// (670 B of it are the forms of a page whose address changes: decision 53)
-const BUDGET = 8_670;
+// (770 B of it are the forms of a page whose address changes: decision 53)
+const BUDGET = 8_740;
 test(`the reader and applier are within ${BUDGET} B gzip`, async () => {
   const built = await Bun.build({ entrypoints: ["/reader.js"], files: { "/reader.js": `export { clear, navigate } from ${JSON.stringify(at("../src/navigation-client.js"))};` }, minify: true, target: "browser", define: { "globalThis.__BORGO_OVERS__": "false" } });
   const out = await built.outputs[0]!.text();
