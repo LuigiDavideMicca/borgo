@@ -93,7 +93,17 @@ func writeFileAt(t *testing.T, name, body string) {
 // and its internal listener
 func aFrontOf(t *testing.T, first *oneBuild, id string) (*frontBuilds, *httptest.Server) {
 	t.Helper()
-	t.Setenv("BORGO_CACHE_DIR", filepath.Join(t.TempDir(), "isr"))
+	// not t.TempDir: a copy may still be on its way to the disk at the end
+	cache, err := os.MkdirTemp("", "borgo-reload-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		for tries := 0; os.RemoveAll(cache) != nil && tries < 100; tries++ {
+			time.Sleep(20 * time.Millisecond)
+		}
+	})
+	t.Setenv("BORGO_CACHE_DIR", filepath.Join(cache, "isr"))
 	outputs := readBuildOutputs(inventoryFile)
 	site, err := siteFromBuild(siteFile)
 	if err != nil {
@@ -247,6 +257,7 @@ func TestReloadIsTheOldBuildOrTheNew(t *testing.T) {
 func TestReloadLeavesNoOldCopyOnDisk(t *testing.T) {
 	_, bravo, b, _ := twoBuilds(t)
 	old := b.current.Load().pages
+	ask(b, "/kept")
 	policy := &isrPolicy{seconds: 60, tags: []string{"kept"}}
 	stop := make(chan struct{})
 	var writing sync.WaitGroup
@@ -283,10 +294,22 @@ func TestReloadLeavesNoOldCopyOnDisk(t *testing.T) {
 	time.Sleep(50 * time.Millisecond)
 	close(stop)
 	writing.Wait()
+	// a write that was on its way ends by taking its own temporary files away;
+	// under those names nothing is ever read
+	var names []os.DirEntry
+	for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		names, _ = os.ReadDir(dir)
+		if !slices.ContainsFunc(names, func(n os.DirEntry) bool { return strings.Contains(n.Name(), ".tmp.") }) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("temporary files are left")
+		}
+	}
+	// a purge the old cache hears of late takes nothing of the new one's away
 	old.invalidateTag("kept")
 	old.drain()
-	time.Sleep(300 * time.Millisecond)
-	names, _ := os.ReadDir(dir)
+	names, _ = os.ReadDir(dir)
 	kept := 0
 	for _, n := range names {
 		raw, _ := os.ReadFile(filepath.Join(dir, n.Name()))
@@ -419,7 +442,7 @@ func TestReloadRefuses(t *testing.T) {
 			t.Errorf("key %q: %d", key, got)
 		}
 	}
-	for _, bad := range []string{"", "[]", `{"render":[],"extra":1}`, strings.Repeat(" ", 20<<10) + string(body)} {
+	for _, bad := range []string{"", "[]", strings.TrimSuffix(string(body), "}") + `,"extra":1}`, strings.Repeat(" ", 20<<10) + string(body)} {
 		if got := send(internal.URL, testInternalKey, bad); got != 409 {
 			t.Errorf("order %.30q: %d", bad, got)
 		}
@@ -558,8 +581,11 @@ func TestReloadOldBuildLate(t *testing.T) {
 		t.Error("the old build is over, and a render of its is on the way")
 	}
 	old.policies.read(make(chan struct{}))
-	if got := processLanguageRules.Load().languages; !slices.Contains(got, "de") {
+	if got := processLanguageRules.Load(); got == nil || !slices.Contains(got.languages, "de") {
 		t.Errorf("the languages of the process are the old build's: %v", got)
+	}
+	if got := old.originOf("one"); got != "https://one-alpha.example" {
+		t.Errorf("a late render of the old build says it is at %s", got)
 	}
 	close(alpha.hold)
 	for deadline := time.Now().Add(5 * time.Second); b.state().Draining != 0; time.Sleep(time.Millisecond) {
@@ -594,6 +620,36 @@ func TestReloadLanes(t *testing.T) {
 	if !old.idle() {
 		t.Error("still held")
 	}
+
+	// and a lane that is not the current one and is empty stays empty
+	lanes := make([]typeScriptLane, 2000)
+	ended := map[*typeScriptLane]*atomic.Bool{}
+	for i := range lanes {
+		ended[&lanes[i]] = &atomic.Bool{}
+	}
+	typeScript.Store(&lanes[0])
+	r = httptest.NewRequest("GET", "/api/word", nil)
+	var over atomic.Bool
+	var load sync.WaitGroup
+	for range 8 {
+		load.Go(func() {
+			for !over.Load() {
+				lane := enterLane(r)
+				if ended[lane].Load() {
+					t.Error("a call goes to a process that was ended")
+				}
+				lane.inside.Add(-1)
+			}
+		})
+	}
+	for i := 1; i < len(lanes); i++ {
+		typeScript.Store(&lanes[i])
+		for lanes[i-1].inside.Load() != 0 {
+		}
+		ended[&lanes[i-1]].Store(true)
+	}
+	over.Store(true)
+	load.Wait()
 }
 
 // a tenant's copy is its own under the new build as under the old

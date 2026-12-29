@@ -72,7 +72,27 @@ The long sequence is the render service's. `serve()` in `packages/borgo/src/serv
 
 **7. Bind.** `Bun.serve` on `127.0.0.1` and the render port, with no websocket handler at all — the topic relay and the dev channel are the front's since 0.30 — and no socket deadline at all. That is not a relaxation: bun's `idleTimeout` bounds the response write as well as the inbound read, so on the public port it used to cut a document that streamed longer than it had, and borgo had to keep re-arming it by hand for every request that provably had nothing left to send. The deadlines that matter moved to where the browser actually is — the front's read, read-header and write timeouts, and a header deadline on the render hop — and the only client of this listener is the front, on loopback, which has its own.
 
-The route table is then printed and the server is live. Nothing about the table can change afterwards: adding a page means a restart, which in dev is what the watcher does for you.
+The route table is then printed and the server is live. Nothing about the table can change afterwards in this process: a new page is a new process, which in dev is what the watcher does for you and in production what [`borgo reload`](#a-reload) does.
+
+### A reload
+
+`borgo reload` moves a running server to another build of its pages. A page is code, so the unit that moves is the build, whole: nothing in a process is ever swapped for a newer version of itself.
+
+In the front, everything it holds of a build hangs from one value (`servedBuild`, `reload.go`): the render processes and the connections to them, the table of pages with its redirects, languages and themes, `site.json`, the index of files, the picture settings, the page cache. A new build is a second such value, put together beside the first by the same code that runs at boot. Then one pointer moves. A request reads the pointer once, so it cannot see half of each.
+
+The order is what keeps the promise that a failed reload changes nothing:
+
+1. `borgo start` checks the disk: no build is running, the build is whole, the [bridge](typed-bridge.md) and the Go binary are the ones it runs (`reload.ts`).
+2. It starts the new render processes on free loopback ports, with a new boot stamp. Each loads every page before it says it is ready, and says which build it loaded.
+3. It checks the disk again, since a build may have run meanwhile, and gives the front the addresses, on the internal listener and behind the boot key.
+4. The front takes loopback addresses alone, 64 at most, and asks each for a proof: an HMAC of a random word, the boot stamp and the key. The key itself is sent only to a process that has answered right. Then it reads the new table and the new files.
+5. The pointer moves, under the lock by which purges reach the page cache: a purge meets the old copies or the new ones. The old cache can write no file from here on, not even for a render that was on its way, and its files are removed.
+
+The old build then drains. The front counts the requests inside each build, and the renders its page cache asked for. A call under `/api/` and the `/ws` socket are not counted, because they need no render process and may last for days; a call to a [route in TypeScript](typed-bridge.md#routes-in-typescript) is, for as long as it runs. A loader of an old page that calls the api says its boot stamp, and the api reads that request's site and language by the old build's tables. At zero the old processes are ended.
+
+The files of the browser need the same care for longer, since a tab may be open for hours. The build's record names the files of the generations before it (`kept`), and `.borgo/served.json` which builds a server has served. A build keeps the files of the last two that were served, and removes only names it finds in its own record.
+
+What was refused and why, and what a reload leaves out, is in [deploy](deploy.md#a-new-build-without-a-restart).
 
 ## The path of a request
 
@@ -362,7 +382,7 @@ Go edits go through a scratch binary: the build writes `.borgo/next-api` while t
 
 **The route table is compiled, not a trie.** Since 2.0 the render service reads its table once (`compileRoutes`): a page without a param is found by its address in a map, and the pages with one are kept by depth and first segment, in the order `matchRoute` would have tried them, which stays the definition of which page answers. One lookup takes about a microsecond at 20 routes and at 2,000 alike (`bun scripts/route-match.ts`); the scan it replaced took about a hundred at 2,000. A table of thousands of routes that all start with a `[param]` at the same depth is still walked one by one. The browser's router and the build still use the scan, on tables they read once or twice.
 
-**Everything is resolved at boot, including the route table.** Adding, renaming or deleting a page requires a restart. There is no watch mode in production, by design.
+**Everything is resolved at boot, including the route table.** Adding, renaming or deleting a page takes a build and a [`borgo reload`](#a-reload), or a restart. There is no watch mode in production, by design.
 
 **One process per port.** Neither listener is bound with port reuse, so you cannot run two borgo apps behind one port. Scale horizontally with several instances behind your reverse proxy, each with its own port.
 

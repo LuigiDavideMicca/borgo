@@ -538,10 +538,10 @@ switch (command) {
     console.log(`\n  ${banner("reload")}\n`);
     try {
       const served = await sendOrder((line) => console.log(`  ${c.dim(g.dot)} ${line}`));
-      console.log(served ? `\n  ${c.sage(g.ok)} done\n` : `\n  ${c.red(g.err)} not reloaded: the server goes on with the build it had\n`);
+      console.log(served ? `\n  ${c.sage(g.ok)} done\n` : `\n  ${c.red(g.err)} not reloaded: the server goes on with the build it had [BORGO_E5006]\n`);
       process.exit(served ? 0 : 1);
     } catch (error) {
-      console.error(`  ${c.red(g.err)} ${(error as Error).message}\n`);
+      console.error(`  ${c.red(g.err)} ${(error as Error).message} [BORGO_E5007]\n`);
       process.exit(1);
     }
   }
