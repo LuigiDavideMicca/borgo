@@ -425,8 +425,29 @@ function replaceRoots(
 // request's mail took the site down. Once the app serves, it is one more error
 // of the server's: said, reported, and gone on from. Before that it is a boot
 // that failed, and ends it as it did; so does an uncaught exception, always.
+//
+// Work that onServerError starts and leaves is told apart from the app's by
+// nothing (a fetch of bun's forgets the AsyncLocalStorage it was made in), and
+// one that fails would be reported, and fail again. So 20 at once are told, and
+// then one in ten seconds, with how many were not: what is not told starts no
+// more work, so a quick loop ends there and a slow one is a trickle.
+const REJECTIONS = 20;
+const REJECTION_EVERY = 10_000;
 export function outliveRejections(): void {
+  let left = REJECTIONS;
+  let filled = performance.now();
+  let untold = 0;
   process.on("unhandledRejection", (error) => {
+    const more = Math.floor((performance.now() - filled) / REJECTION_EVERY);
+    left = Math.min(REJECTIONS, left + more);
+    filled += more * REJECTION_EVERY;
+    if (!left) {
+      if (!untold++) console.error(`more than ${REJECTIONS} promises were rejected with nobody waiting: one in ${REJECTION_EVERY / 1000} seconds is told from here, to the log and to onServerError`);
+      return;
+    }
+    left--;
+    if (untold) console.error(`${untold} promises rejected with nobody waiting were not told`);
+    untold = 0;
     try {
       console.error("a promise was rejected with nobody waiting for it:", error);
     } catch {

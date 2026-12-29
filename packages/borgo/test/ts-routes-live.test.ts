@@ -25,9 +25,22 @@ export const word = route("GET /api/ts/{word}", { handler: ({ params }) => "ts s
 export const pid = route("GET /api/pid", { handler: async () => (await Bun.sleep(60), process.pid) });
 export const slow = route("GET /api/slow", { handler: async () => (await Bun.sleep(3_000), process.pid) });
 export const stray = route("GET /api/stray", { handler: () => (void Promise.reject(new Error("mail of a route")), 1) });
+export const boom = route("GET /api/boom", { handler: (): number => { throw new Error("a plain 500"); } });
 export const thrown = route("GET /api/thrown", { handler: () => (setTimeout(() => { throw new Error("nobody catches this"); }, 1), 1) });
 `,
-  "lib/told.ts": `import { onServerError } from "borgo-framework";\nonServerError((error) => console.error("TOLD", (error as Error).message));\nif (process.env.NO_DATABASE) void Promise.reject(new Error("no database"));\n`,
+  "lib/told.ts": `import { onServerError } from "borgo-framework";\nconst fails = () => fetch("http://127.0.0.1:1/errors");
+const reporters: Record<string, () => unknown> = {
+  "is async and rejects": async () => { await fails(); },
+  "throws": () => { throw new Error("no way out"); },
+  "returns what throws when waited for": () => ({ then() { throw new Error("no way out"); } }),
+  "starts work of its own that rejects": () => { void fails(); },
+  "starts two of them": () => { void fails(); void fails(); },
+};
+onServerError((error) => {
+  console.error("TOLD", (error as Error).message);
+  return reporters[process.env.REPORTER ?? ""]?.() as void;
+});
+if (process.env.NO_DATABASE) void Promise.reject(new Error("no database"));\n`,
   "pages/index.tsx": page(`export const prerender = !!process.env.EXPORTING;\nexport const loader = async ({ api }: import("borgo-framework").LoaderContext) => ({ told: [await api("GET /api/go/{word}", { params: { word: "hello" } }), await api("GET /api/ts/{word}", { params: { word: "hello" } })] });`),
   "pages/stray.tsx": `import "../lib/told";\n` + page(`export const prerender = false;\nexport const loader = async () => (void Promise.reject(new Error("mail of a loader")), { told: "loaded" });\nexport const action = async () => (void Promise.reject(new Error("mail of an action")), { ok: true });`),
 };
@@ -126,6 +139,30 @@ describe.skipIf(!able)("TypeScript routes, served and exported", () => {
       expect(app.child.exitCode).not.toBe(0);
       expect(app.said).toContain("nobody catches this");
     }, 120_000);
+  }
+
+  for (const reporter of ["is async and rejects", "throws", "returns what throws when waited for", "starts work of its own that rejects", "starts two of them"]) {
+    test(`an onServerError that ${reporter} is no loop`, async () => {
+      const [port, apiPort] = await freePorts(2);
+      const base = `http://127.0.0.1:${port}`;
+      const app = start([process.execPath, CLI, "start"], { PORT: String(port), API_PORT: String(apiPort), REPORTER: reporter });
+      await until("ready", async () => (await get(base + "/readyz")).status === 200, () => app.said);
+      const before = app.said.length;
+      expect((await get(base + "/api/stray")).status).toBe(200);
+      expect((await get(base + "/api/boom")).status).toBe(500);
+      await Bun.sleep(4_000);
+      const said = app.said.slice(before);
+      const told = said.split("TOLD ").length - 1;
+      const count = (words: string) => said.split(words).length - 1;
+      if (reporter.startsWith("starts")) {
+        // 20 rejections, and the 500
+        expect([told, count("more than 20 promises")]).toEqual([21, 1]);
+      } else expect([told, count("onServerError failed itself, and is not told of it: ")]).toEqual([2, 1]);
+      expect(said.length).toBeLessThan(40_000);
+      expect((await get(base + "/stray")).status).toBe(200);
+      // ended by what started it, before the next one
+      await stop(app.child);
+    });
   }
 
   test("a rejection while the app starts is a boot that failed", async () => {
