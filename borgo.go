@@ -1030,6 +1030,7 @@ func serveFront(ctx context.Context, onShutdown func(), renderer *url.URL, apiPo
 	defer setFrontIsr(nil)
 	defer frontPolicies.Store(nil)
 	defer frontBridge.Store(nil)
+	defer typeScript.Store(nil)
 	metricsOn, err := metricsEnabled()
 	if err != nil {
 		return err
