@@ -31,6 +31,7 @@ content.ts:NONE  setting  an empty list
 util.ts:borgogenSaid  build  what borgogen printed
 boundaries.ts:watched,HOOKED  setting  by function and element of the app's source
 ssr-string/index.ts:quiet  setting  whether this process prints
+route.ts:declared  shared  what the app declares of a route, by the route: nothing of a request
 ssr-string/engine.js:ATTR,styleNames,TAGS,aliases,pKey1,pKey2  shared  by the name of an attribute, a style, a tag or a prop: how it is written, never a value
 ssr-string/engine.js:fmtCache  shared  by the place in a document: no word of a page
 ssr-string/engine.js:unitless,EMPTY_DEPS,EMPTY_PROPS,emptyContextObject,HintDispatcher,esc  setting  the renderer's own

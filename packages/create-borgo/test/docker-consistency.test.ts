@@ -3,6 +3,9 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+// how a template's image takes the routes of api/*.ts and leaves Go's files
+const ROUTES = "        api) for r in api/*.ts; do [ ! -f \"$r\" ] || { mkdir -p /out/api && cp \"$r\" /out/api/; }; done ;; \\\n";
+
 const root = join(import.meta.dir, "..", "..", "..");
 const read = (...p: string[]) => readFileSync(join(root, ...p), "utf8").replaceAll("\r\n", "\n");
 
@@ -57,7 +60,9 @@ for (const dockerfile of [
     // redirects.ts, were files it forgot. Nothing of the app is named here.
     // The example also leaves its go packages db/ and env/ behind
     expect(text).not.toContain("for d in islands");
-    const leftOut = dockerfile[0] === "examples" ? "node_modules|api|db|env|main.go" : "node_modules|api|main.go";
+    const leftOut = dockerfile[0] === "examples" ? "node_modules|api|db|env|main.go" : "node_modules|main.go";
+    // of api/ the routes written in TypeScript, which the render service runs; the example has none
+    expect(text.includes(ROUTES)).toBe(dockerfile[0] !== "examples");
     expect(text).toContain(`${leftOut}|go.mod|go.sum|Dockerfile|docker-compose.yml) ;; \\`);
     expect(text).toContain("*) cp -r \"$f\" /out/ ;; \\");
     expect(text).toContain("RUN mkdir -p /data/uploads && chown -R bun:bun /data");
@@ -73,7 +78,8 @@ for (const dockerfile of [
 test("templates/site/Dockerfile copies by exclusion and keeps nothing, and compose asks for BORGO_ORIGIN", () => {
   const text = read("packages", "create-borgo", "templates", "site", "Dockerfile");
   expect(text).not.toContain("for d in islands");
-  expect(text).toContain("node_modules|api|main.go|go.mod|go.sum|Dockerfile|docker-compose.yml|deploy) ;; \\");
+  expect(text).toContain(ROUTES);
+  expect(text).toContain("node_modules|main.go|go.mod|go.sum|Dockerfile|docker-compose.yml|deploy) ;; \\");
   expect(text).toContain("*) cp -r \"$f\" /out/ ;; \\");
   expect(text).toContain(" && rm -rf /out/.borgo/cache \\");
   expect(text).not.toContain("/data");
