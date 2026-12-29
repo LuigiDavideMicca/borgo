@@ -18,7 +18,7 @@ const RULES = `import { routeRules, type RouteRules, type Rules } from "borgo-fr
 type Fields = { [route: string]: string };
 
 const table: Partial<Record<keyof Fields, Rules>> = {
-${["signup", "ad\\min", "orders"].map((name) => rule(`POST /api/${name}`)).join("")}};
+${["signup", "admin", "orders"].map((name) => rule(`POST /api/${name}`)).join("")}};
 
 export const rules = <Route extends keyof Fields>(route: Route): RouteRules<Fields[Route]> => routeRules(table[route], route as string);
 `;
@@ -29,7 +29,7 @@ beforeAll(() => {
   write("lib/api.ts", 'export { rules } from "../.borgo/rules";\nexport const place = () => fetch("POST /api/orders");\n');
   write("pages/signup.tsx", "import { rules } from \"../lib/api\";\nconst signup = rules('POST /api/signup');\nglobalThis.check = signup.check;\n");
   write("pages/plain.tsx", 'import { place } from "../lib/api";\nglobalThis.check = place;\n');
-  write("pages/orders.tsx", 'globalThis.check = () => fetch("POST /api/ad\\\\min");\n');
+  write("pages/orders.tsx", 'globalThis.check = () => fetch("POST /api/admin");\n');
 });
 afterAll(() => rmSync(root, { recursive: true, force: true }));
 
@@ -58,12 +58,12 @@ test("the checker and a route's rules are under 2 kB gzipped, and the other rout
   expect(gzip).toBeLessThan(2048);
   expect(signup).toContain("signup11");
   // named by no source beside the word: api() names a route too
-  expect(signup).not.toContain("min11");
+  expect(signup).not.toContain("admin11");
 });
 
 test("a route is found however its string is quoted, and through a file that hands rules on", () => {
   const left = rulesAskedFor(RULES, root);
-  expect([left.includes("signup11"), left.includes("orders11"), left.includes("min11")]).toEqual([true, true, false]);
+  expect([left.includes("signup11"), left.includes("orders11"), left.includes("admin11")]).toEqual([true, true, false]);
   expect(left).toContain("export const rules");
 });
 

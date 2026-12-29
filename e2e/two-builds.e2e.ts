@@ -66,20 +66,22 @@ const stop = async () => {
   if (ended.exitCode === null) await gone;
 };
 
+// windows holds the files of a process for a moment after its end
+const onceLetGo = async (change: () => void) => {
+  for (let tries = 0; ; tries++) {
+    try {
+      return change();
+    } catch (error) {
+      if (tries === 60) throw error;
+      await new Promise((r) => setTimeout(r, 250));
+    }
+  }
+};
+
 test.afterAll(async () => {
   test.setTimeout(60_000);
   await stop();
-  for (const dir of dirs) {
-    for (let tries = 0; ; tries++) {
-      try {
-        rmSync(dir, { recursive: true, force: true });
-        break;
-      } catch (error) {
-        if (tries === 60) throw error;
-        await new Promise((r) => setTimeout(r, 250));
-      }
-    }
-  }
+  for (const dir of dirs) await onceLetGo(() => rmSync(dir, { recursive: true, force: true }));
 });
 
 const metric = async (name: string) => (await (await fetch(base + "/metrics")).text()).split("\n").filter((line) => line.startsWith(name));
@@ -99,7 +101,7 @@ test("the browser and the server say the same of a form, from one struct", async
   await expect(page.locator("#typing")).toHaveText("notEmail");
   await fill(page, "nobody", "<b>far too long</b>");
   const both = "email: Enter an email address. | lines[0].name: This field is required. | note: Use at most 10 characters.";
-  for (const id of ["#here", "#there"]) expect((await page.locator(id).textContent())!.split(" | ").sort().join(" | ")).toBe(both);
+  for (const id of ["#here", "#there"]) await expect.poll(async () => (await page.locator(id).textContent())!.split(" | ").sort().join(" | ")).toBe(both);
   expect(await metric("borgo_validation_refusals_total")).toEqual(['borgo_validation_refusals_total{route="POST /api/orders"} 1']);
   // one build: nobody is behind
   expect(await metric("borgo_bridge_skew_total")).toEqual([]);
@@ -133,7 +135,7 @@ test("a front beside the render service of the other build says so, and a deploy
   const [here, there] = [built(first, "api-routes.json").bridge, built(second, "build-output.json").bridge];
   expect(here).toMatch(/^[0-9a-f]{12}$/);
   expect(there).toMatch(/^[0-9a-f]{12}$/);
-  copyFileSync(join(first, "dist", binary), join(second, "dist", binary));
+  await onceLetGo(() => copyFileSync(join(first, "dist", binary), join(second, "dist", binary)));
   await start(second);
   expect((await fetch(base + "/readyz")).status).toBe(200);
   expect(readFileSync(log, "utf8")).toContain(`from another build than this api (bridge ${here} here, ${there} there) [BORGO_E3126]`);

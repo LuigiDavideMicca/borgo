@@ -104,8 +104,31 @@ func TestTaggedFormsAreRefusedByEveryOtherBind(t *testing.T) {
 			t.Errorf("%s: %d %s", name, status, body)
 		}
 	}
+	// and a form that comes as one, which never reaches Bind
+	r := httptest.NewRequest("POST", "/api/form", strings.NewReader("--x\r\nContent-Disposition: form-data; name=\"email\"\r\n\r\nno\r\n--x--\r\n"))
+	r.Header.Set("Content-Type", "multipart/form-data; boundary=x")
+	if _, err := BindMultipart[taggedForm](r); err == nil || !strings.Contains(err.Error(), "BORGO_E7016") {
+		t.Errorf("a multipart form with tags: %v", err)
+	}
 	if status, _ := answerTo(t, Bind[[]taggedForm], `[]`); status != 500 {
 		t.Errorf("a list of them: %d", status)
+	}
+}
+
+// encoding/json takes a key in any case, and the last of two: the tags judge
+// what came of it, so no spelling of a body gets past them
+func TestTheTagsJudgeWhatWasDecoded(t *testing.T) {
+	for body, want := range map[string]int{
+		`{"EMAIL":"no","age":13,"again":"x"}`:                  422,
+		`{"email":"a@b.c","Email":"no","age":13,"again":"x"}`:  422,
+		`{"email":"a@b.c","email":"no","age":13,"again":"x"}`:  422,
+		`{"email":"no","email":"a@b.c","age":13,"again":"x"}`:  204,
+		`{"\u0065mail":"a@b.c","age":13,"AGE":1,"again":"x"}`:  422,
+		`{"email":"a@b.c","age":13,"again":"x","extra":"<b>"}`: 204,
+	} {
+		if status, answer := answerTo(t, BindValid[taggedForm], body); status != want {
+			t.Errorf("%s: %d %s, want %d", body, status, answer, want)
+		}
 	}
 }
 
