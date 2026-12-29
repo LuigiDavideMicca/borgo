@@ -80,6 +80,10 @@ const Ids = keep("s.ids", { revalidate: 60 }, () => { const id = React.useId(); 
 const Throws = keep("s.throws", { revalidate: 60 }, async (_: object, { api }): Promise<React.ReactNode> => { await value("throws", api); throw new Error("the row of ada"); });
 const Wide = keep("s.wide", { revalidate: 60 }, ({ n }: { n: number }) => (drawn.push("wide"), <p>{n} {"x".repeat(1000)}</p>));
 const Other = keep("s.other", { revalidate: 60 }, () => (drawn.push("other"), <p>other</p>));
+const Whole = keep("s.whole", { revalidate: 60, per: ["visitor"] }, async (_: object, { api, session, locals }): Promise<React.ReactNode> => <p>{await (api as Any)("GET /api/me")} {(session as { is: string } | null)?.is} {(locals as { is?: string } | null)?.is}</p>);
+const Broken = keep("s.broken", { revalidate: 60 }, () => <React.Suspense fallback="wait"><Part /></React.Suspense>);
+const Part = (): React.ReactNode => { if (fails) throw new Error(fails); return "whole"; };
+const Asks = keep("s.asks", { revalidate: 60 }, async (_: object, { api }) => (drawn.push("asks"), <p>{await (api as Any)("GET /api/me")}</p>));
 const Everything = keep("s.everything", { revalidate: 0.01, tags: ["who"], per: ["visitor", "language"], can: ["t.do" as never] }, async (_: object, { api, t, site, ...rest }): Promise<React.ReactNode> => {
   drawn.push("everything");
   const { tenant, session } = rest as unknown as { tenant: { id: string }; session: { name: string } };
@@ -201,6 +205,30 @@ describe("a copy", () => {
     for (const name of ["ada", "bob", "ada"]) expect(await visit(<Mine />, { user: name })).toBe(`<p>${name}</p>`);
     for (const may of [true, false, true, false]) expect(await visit(<May />, { may })).toBe(`<p>${may}</p>`);
     expect(drawn.filter((one) => one === "may")).toHaveLength(2);
+  });
+  test("of one visitor holds all that the fill is given of them", async () => {
+    const visit = open();
+    const word = (value: string) => Buffer.from(JSON.stringify({ is: value })).toString("base64url");
+    const as = (cookie: string, session: string, locals: string) => ({ more: { cookie, "X-Borgo-Session": word(session), "X-Borgo-Locals": word(locals) } });
+    for (const [cookie, session, locals] of [["user=ada", "s1", "l1"], ["user=bob", "s1", "l1"], ["user=ada", "s2", "l1"], ["user=ada", "s1", "l2"], ["user=ada", "s1", "l1"]] as const) {
+      expect(await visit(<Whole />, as(cookie, session, locals))).toBe(`<p>${cookie.slice(5)} ${session} ${locals}</p>`);
+    }
+  });
+  test("with a part that failed is not kept, though the page is whole", async () => {
+    const visit = open();
+    fails = "no";
+    expect(await visit(<Broken />, { shared: true })).toContain("wait");
+    expect(sealed.get("X-Borgo-Unkept")).toContain("s.broken was not kept");
+    fails = null;
+    expect(await visit(<Broken />)).toContain("whole");
+    expect(lines.join()).toContain("a part of it failed");
+  });
+  test("of a component that was refused a moment ago is not tried for each visitor", async () => {
+    const visit = open();
+    await visit(<Asks />);
+    drawn = [];
+    for (let i = 0; i < 3; i++) await visit(<Asks />);
+    expect(drawn).toEqual(["asks", "asks", "asks"]);
   });
   test("of one tenant is no other's", async () => {
     const visit = open(tenants);
@@ -374,6 +402,48 @@ describe("a purge", () => {
       purge({});
     }
   });
+  test("during a fill, heard of through another component: it is not stored either", async () => {
+    const visit = open();
+    const release = held();
+    const first = visit(<Outer />);
+    await Bun.sleep(20);
+    data = "new";
+    purge({ tag: "row:7" });
+    await visit(<Other />);
+    release();
+    expect(await first).toBe("<div><p>one</p><p>7 one</p></div>");
+    expect(await visit(<Outer />)).toBe("<div><p>new</p><p>7 new</p></div>");
+  });
+  test("during a fill that is not of it: the newer of the two is what stays", async () => {
+    const visit = open();
+    const release = held();
+    const first = visit(<One />);
+    await Bun.sleep(20);
+    gate = null;
+    data = "new";
+    purge({ tag: "another" });
+    expect(await visit(<One />)).toBe("<p>new</p>");
+    release();
+    expect(await first).toBe("<p>one</p>");
+    expect(await visit(<One />)).toBe("<p>new</p>");
+  });
+  test("of a site's tag is of every component of the site", async () => {
+    const visit = open({ siteId: (req) => req.headers.get("site")!, siteFor: (req) => ({ id: req.headers.get("site")!, origin: "https://x.example" }) as never });
+    const both = async () => [await visit(<One />, { more: { site: "s1" } }), await visit(<One />, { more: { site: "s2" } })];
+    await both();
+    data = "two";
+    purge({ tag: "site:s1" });
+    expect(await both()).toEqual(["<p>two</p>", "<p>one</p>"]);
+  });
+  test("that another server speaks of is not heard", async () => {
+    const other = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response("", { headers: { "X-Borgo-Purged": "e1.99" } }) });
+    const visit = open();
+    await visit(<One />);
+    await fetch(other.url);
+    await visit(<One />);
+    expect([pulls, drawn]).toEqual([0, ["one"]]);
+    other.stop(true);
+  });
   test("that this process hears of only after the fill ended", async () => {
     const visit = open();
     onAsk = () => {
@@ -437,6 +507,12 @@ describe("a page that is kept", () => {
   });
   test("is not, with what is one visitor's in it, or more tags than a header holds", async () => {
     const visit = open();
+    // the copy of whoever has no cookie is there, and is that visitor's all the same
+    await visit(<Whole />);
+    await visit(<Whole />, { shared: true });
+    expect(sealed.get("X-Borgo-Unkept")).toContain("s.whole is one visitor's");
+    await visit(<May />, { shared: true });
+    expect(sealed.get("X-Borgo-Unkept")).toContain("s.may is one visitor's (can)");
     await visit(<><One /><Mine /></>, { shared: true });
     expect(sealed.get("X-Borgo-Unkept")).toContain("s.mine is one visitor's");
     expect(sealed.has("X-Borgo-Kept")).toBe(false);

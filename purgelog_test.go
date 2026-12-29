@@ -44,7 +44,9 @@ func TestATagOfAComponentDropsThePageItIsIn(t *testing.T) {
 	log := keepsComponents(t)
 	render, _ := keptPage(keptSaid(`["one","caf\u00e9, too"]`), nil)
 	i := newIsr(render, nil, func(string) {})
-	policy := &isrPolicy{manual: true, tags: []string{"page"}}
+	// with room behind it: another page's copy would be given the tags written there
+	room := append(make([]string, 0, 8), "page")
+	policy := &isrPolicy{manual: true, tags: room}
 	for _, tag := range []string{"one", "café, too", "page"} {
 		cacheState(t, i, policy, "/p")
 		if got := cacheState(t, i, policy, "/p"); got != "hit" {
@@ -57,8 +59,8 @@ func TestATagOfAComponentDropsThePageItIsIn(t *testing.T) {
 			t.Errorf("after %s: %q", tag, got)
 		}
 	}
-	if len(policy.tags) != 1 {
-		t.Errorf("the page's policy grew: %q", policy.tags)
+	if behind := room[:8]; strings.Join(behind, "") != "page" {
+		t.Errorf("written into the page's policy: %q", behind)
 	}
 }
 
@@ -212,7 +214,12 @@ func TestACdnKeepsAPageNoLongerThanItsComponents(t *testing.T) {
 func TestASharedRenderIsStatedTheNumber(t *testing.T) {
 	log := keepsComponents(t)
 	var seen, kept string
+	table := `{"boot":1,"routes":[]}`
 	renderer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == routesPath {
+			w.Write([]byte(table))
+			return
+		}
 		seen, kept = r.Header.Get(purgedHeader), r.Header.Get(sharedRenderHeader)
 	}))
 	defer renderer.Close()
@@ -224,5 +231,15 @@ func TestASharedRenderIsStatedTheNumber(t *testing.T) {
 	}
 	if seen != log.stated() || kept != "1" {
 		t.Errorf("stated %q, the log is at %q", seen, log.stated())
+	}
+	// it is the route table of a build that keeps components that starts the log
+	log.on.Store(false)
+	for _, keeps := range []bool{false, true} {
+		if keeps {
+			table = `{"boot":1,"keep":true,"routes":[]}`
+		}
+		if _, _, _, err := c.policies(); err != nil || log.on.Load() != keeps {
+			t.Errorf("a table that says %v: %v, %v", keeps, log.on.Load(), err)
+		}
 	}
 }

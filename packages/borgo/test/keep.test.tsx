@@ -149,6 +149,10 @@ const Unsaid = keep("language.undeclared", { revalidate: 60 }, (_: object, ctx) 
 const UnsaidHook = keep("language.hook", { revalidate: 60 }, () => <p>{useLanguage().lang}</p>);
 const Painted = keep("theme", { revalidate: 60, per: ["theme"] }, (_: object, { theme }) => <p>{theme} {useTheme().theme}</p>);
 const Unpainted = keep("theme.undeclared", { revalidate: 60 }, () => <p>{useTheme().theme}</p>);
+const askLanguage = async (_: object, { api }: { api: unknown }) => <p>{await (api as AnyApi)("GET /api/language")}</p>;
+const AsksLanguage = keep("api.language", { revalidate: 60 }, askLanguage);
+const AsksDeclared = keep("api.language-declared", { revalidate: 60, per: ["language"] }, askLanguage);
+const VisitorAsks = keep("api.permission", { revalidate: 60, per: ["visitor"] }, async (_: object, { api }) => <p>{String(await (api as AnyApi)("GET /api/may"))}</p>);
 const Here = keep("site", { revalidate: 60 }, (_: object, { site }) => <p>{site?.id} {useSite()?.id}</p>);
 const Outer = keep("nested.outer", { revalidate: 60 }, () => <div><Tasks head="in" /></div>);
 const OuterOfReader = keep("nested.reader", { revalidate: 60 }, () => <div><Mine /></div>);
@@ -432,6 +436,16 @@ describe("what is not kept, and is no mistake", () => {
     await expect(visit(<Throws />)).rejects.toThrow("the row of ada");
     kept();
   });
+  test("what the api says was read is refused where it is another thing that was declared", async () => {
+    const it = { wiring: { languages }, headers: { "X-Borgo-Language": "it" } };
+    await visit(<AsksLanguage />, it);
+    refused("api.language", "the language through GET /api/language");
+    lines = [];
+    await visit(<AsksDeclared />, it);
+    kept();
+    await visit(<VisitorAsks />);
+    refused("api.permission", 'the permission ["tasks.delete","7"]');
+  });
   test("a page react-dom draws has it in its place, and says it was not kept", async () => {
     expect(await visit(<Tasks head="x" />, { wiring: { renderer: {} } })).toContain('<ul title="x">');
     expect(unkept).toContain("react-dom");
@@ -444,6 +458,9 @@ describe("borgo dev", () => {
     const Reader = Readers["read.session.in-a-catch"]!;
     await expect(visit(<Reader />, { wiring })).rejects.toThrow(/<read\.session\.in-a-catch>.*the session.*per: \["visitor"\].*BORGO_E4210/s);
     await expect(visit(React.createElement(Tasks, { head: new Date(0) } as never), { wiring })).rejects.toThrow("props.head is a Date, so its output is not kept. Fix: pass its ISO string");
+  });
+  test("so it is for an async context, which there is no copy to look at again", async () => {
+    await expect(visit(React.createElement(Readers["read.a-async-context.directly"]!), { wiring })).rejects.toThrow("async context");
   });
   test("one that keeps the rule is drawn as it is", async () => {
     expect(await visit(<Tasks head="x" />, { wiring })).toContain('<ul title="x">');
