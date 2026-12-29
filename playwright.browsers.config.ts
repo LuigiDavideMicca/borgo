@@ -10,6 +10,8 @@ import base from "./playwright.config";
 // times over, and all four parts pass in both browsers, with four workers and with five)
 export default defineConfig({
   ...base,
+  // (each has a server of its own)
+  webServer: undefined,
   projects: [
     { name: "boundaries-firefox", testMatch: /boundaries-tree\.e2e\.ts$/, use: { browserName: "firefox" } },
     { name: "navigation-firefox", testMatch: /navigation-client\.e2e\.ts$/, use: { browserName: "firefox" } },

@@ -14,7 +14,7 @@ const appURL = `http://localhost:${process.env.BORGO_E2E_PORT}`;
 // the "app" project runs against a production build of examples/tasks; the
 // "dev" project (fast refresh) starts its own dev server from the spec and
 // runs after, so the two builds never race over public/assets
-export default defineConfig({
+const config = defineConfig({
   testDir: "e2e",
   // .e2e.ts, not .spec.ts: `bun test` with no arguments collects *.spec.ts
   // anywhere under the repo, so these files used to load under bun's runner and
@@ -225,7 +225,7 @@ export default defineConfig({
   ],
   // BORGO_E2E_NO_APP=1: for a run of the projects that start a server of their
   // own and never ask the example's (the renderer project in the react-release
-  // job of ci.yml), the example is neither built nor started
+  // job of ci.yml), the example is neither built nor started. A run that names only such projects needs no telling (below)
   webServer: process.env.BORGO_E2E_NO_APP === "1" ? undefined : {
     command: "bun run build && bun run start",
     cwd: "examples/tasks",
@@ -267,3 +267,14 @@ export default defineConfig({
     },
   },
 });
+
+// The projects a run names with --project, and whether one of them asks the example, itself or by one it waits for. A
+// name this file does not know - a pattern - may be anything
+const named = process.argv.flatMap((arg, i, all) => (arg === "--project" ? [all[i + 1] ?? ""] : arg.startsWith("--project=") ? [arg.slice(10)] : []));
+const asksExample = (name: string): boolean => {
+  const project = config.projects!.find((one) => one.name === name);
+  return !project || project.use?.baseURL === appURL || !!project.dependencies?.some(asksExample);
+};
+if (named.length && !named.some(asksExample)) config.webServer = undefined;
+
+export default config;
