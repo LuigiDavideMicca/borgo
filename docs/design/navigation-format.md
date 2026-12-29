@@ -1,6 +1,6 @@
 # Design note: the format of navigation by data
 
-Status: **decided, and being built**: steps 1, 3 and 4 of section 8 are done, behind a switch, and nothing asks for an answer yet. This is what the feature is built from. A reference reader and writer exist for the tests alone (`packages/borgo/test/navigation-format.ts`, `internal/navigation/format_test.go`), and both are held to one file of cases, `packages/borgo/test/fixtures/navigation-format.json`. Where the text and the cases differ, it is a bug of one of the two.
+Status: **decided, and being built**: steps 1 to 4 of section 8 are done, behind a switch: a server page answers a navigation, and nothing in a page asks for one yet. This is what the feature is built from. A reference reader and writer exist for the tests alone (`packages/borgo/test/navigation-format.ts`, `internal/navigation/format_test.go`), and both are held to one file of cases, `packages/borgo/test/fixtures/navigation-format.json`. Where the text and the cases differ, it is a bug of one of the two.
 
 Going from one server page (`hydrate = false`, `BORGO_ENGINE=2`) to another loads a document today. With navigation by data the server renders the same components and sends the **values** they drew; the browser has the literal parts as **templates** from the build, makes or changes the DOM in place, and the client components that stay keep their state.
 
@@ -193,7 +193,7 @@ What this says: against the document, 3% to 71% less after gzip, by how much of 
 
 ## 4. Requests, builds and caches
 
-`GET <the page's address>&__borgo=nav&__borgo_build=<id>`, with the header `X-Borgo-Nav: 1`, and `__borgo_from` / `__borgo_i18n` as for props. Answered with
+`GET <the page's address>&__borgo=nav&__borgo_build=<id>`, with the header `X-Borgo-Nav: 1`, and `__borgo_i18n` as for props. `__borgo_from` is taken and says nothing until step 8: the answer is the whole page, as a document of that address is (decision 20). Answered with
 
 ```
 Content-Type: application/x-borgo-nav; charset=utf-8
@@ -203,11 +203,25 @@ Cross-Origin-Resource-Policy: same-origin
 X-Borgo: nav
 ```
 
-The status is the page's (200, 404, 401, 403), and the answer is applied for those. Any 5xx is a document load. `__borgo=nav` without the header is a 400 of plain text and renders nothing.
+The status is the page's (200, 404, 401, 403), and the answer is applied for those. Any 5xx is a document load.
+
+**Who may ask** is decided by the front, behind the app's own middleware and before a cache, a moved address or the render service, and again by the render service:
+
+| Request | Answer |
+| --- | --- |
+| without `X-Borgo-Nav: 1`: opened, linked to, an image, a cache that fetches it | 400, plain text, `no-store`; nothing is rendered |
+| with the header and a `Sec-Fetch-Site` that is not `same-origin` | the same |
+| a method that is not GET or HEAD | 405 |
+
+**What answers in the page's place**, and where the document would say it: another build, before any loader runs, is `load build`; `hydrate` and `entry` too are told before a loader. A redirect - of `redirects.ts`, of the app's middleware, of a guard, of a loader, of the language - is `go` with a 200, and a relative one is read from the page's address. `notFound()`, and an address no page has, are the app's 404 page as an answer. Any other `Response` of the app's is `load error` with its status, its cookies and nothing else of it. An error is `load error` with the document's status, 500 or 503: the app's `_500` page is the document's to show. An answer that draws no page has `""` for its route and names no file.
+
+**What the app is told** is the page's own address: a loader, a guard and `middleware.ts` see neither the four names a navigation adds nor its header, so a page that draws its address, or sends to a sign-in with the way back in it, is the document's.
+
+The header's `head` is what the document's head has of the page, after the same checks; `csp` is the page's own part of the policy as `csp.ts` keys it; `i18n` is what a props answer says, without the messages where the tab says it holds them; `over` waits for step 8.
 
 **The build id** is a hash of the version of this format, the names of all files of templates, and the names of the client components' files: exactly what the two halves must agree on. Neither id of today will do. `build` in the props answer is the name of `client.js`, which a change of a server page leaves as it was, and which an app of server pages alone need not have. `build` in `build-output.json` is random for each build, so two instances that built the same source would never agree. With a hash of content a deploy that changes only a loader or an API keeps open tabs working, which is right: what they are sent is still for the templates they have.
 
-The id is written in the document, sent with each request, compared by the server **before it runs a loader**, sent back in the first line, and compared by the tab.
+The id is written in the document, on the script of the page's entry with the name of the file that reads answers (`data-borgo-nav="<id> <nav-….js>"`), so only a page with a client component says it. It is sent with each request, compared by the server **before it runs a loader**, sent back in the first line, and compared by the tab.
 
 | Situation | What happens |
 | --- | --- |
@@ -217,13 +231,14 @@ The id is written in the document, sent with each request, compared by the serve
 | Two instances, different builds | each request is decided by the instance that answers. At worst every second link is a document load until the deploy ends |
 | The answer agrees, but `t-*.json` or a component's file is gone or fails | document load. A file of the build is named by its content, so one that arrives is the right one |
 | The document that is loaded comes from the other build | it is a whole page with its own id: nothing to do |
+| **Tenants**: a tab of one, of a configuration that is no more, or of a domain that has moved | in an app with tenants the id is a hash of the build and of the stamp of the tenant's configuration: the same `build`, whatever else the two pages have in common |
 | Load after load | a navigation loads a document at most once, and the document needs no second request: there is no loop |
 
 ### Caches
 
-- The page cache of the front (`isr.go`) keeps an answer only where it would keep the page's props, under its own key: `propsQuery` returns `__borgo=nav` as it does `__borgo=props`, with the build id. The token in a kept answer is then shared, as the one of a kept document is: it tells answers apart and is no secret.
-- Every check that reads **HTML** to decide whether a page may be shared (`csrfFieldRe`, nonces) reads nothing here. The format carries neither, and the writer reports "this drew a `CsrfField`" as a fact, not a pattern.
-- A CDN, a mirror and a service worker never keep one: `no-store`, and the tests on `Has("__borgo")` that are there.
+- The page cache of the front (`isr.go`) keeps an answer only where it would keep the page's props, under its own key: the page's query as the page declares it, `__borgo=nav`, the build id and the version of the messages, each in one spelling (`navigationKey`), and after them a `#`, which no query can hold, so no address of a document has the key of an answer. It never keeps one that draws no page - an id a visitor made up is not a copy each - nor a render that is not of the kind that was asked for (`notTheAnswer`). The token in a kept answer is then shared, as the one of a kept document is: it tells answers apart and is no secret.
+- Every check that reads **HTML** to decide whether a page may be shared (`csrfFieldRe`, nonces) reads nothing here. The format carries neither, and the writer reports "this drew a `CsrfField`" as a fact, not a pattern. It is complete when the last line is out, and a shared render is read to its end before anything of it is sent.
+- A CDN, a mirror and a service worker never keep one: `no-store`, and the tests on `Has("__borgo")` that are there. What the app's middleware or `next({ headers })` says of caches and of the content is said of the document, and does not reach the answer.
 - `Vary` is not what holds this: the address is another one, and without the header it answers nothing.
 
 ## 5. Security: what must hold
@@ -235,10 +250,10 @@ Each has its reason and its test. *Case* names are of the shared file; a *step* 
 3. **What binds two things names both.** A late part, a slot, an end: number and token, each used once, checked. Nothing is bound by what is next to it, by order or by count. The security reviews of the document's markers kept finding this one class of hole; here there are no markers, and this keeps it so. *Cases*: all under "bindings".
 4. **A tag, an attribute and a URL are allowed or refused as in the document.** One function on the server (`sanitizeURL`, the attribute names) for both outputs, and the reader refuses again: `on*`, `nonce`, `javascript:` whole or joined from parts, the elements of 2.6. `style` goes through `setAttribute`, so the page's policy decides on it as on the document's. *Cases*: "hostile values". `navigation-writer.test.ts`: attributes and values drawn both ways.
 5. **The policy is the document's.** A tab cannot change its `Content-Security-Policy`. Another `csp` than the tab's is a document load. No nonce travels: a component's file is loaded by `import()` from the tab's own asset base. *Cases*: "another policy", "a component from another site".
-6. **Permissions are asked again for each answer**, by the same guards and the same `can`. Undecided is a 503, and the document load shows the error page; refused is the page's own 401 or 403. An answer that asked is refused by the page cache, as today. Prefetching asks too, and gets the same answer. *Step 2*: `permissions` tests with the third door.
-7. **An answer is nobody else's.** `private, no-store`, its own key in the front's cache with scheme and host or the site's id as for props, so no other visitor, tenant or site is served one. *Step 2*: the two-tenant and two-visitor tests of the props endpoint, run on `nav`.
-8. **An answer is never a document, nor a document an answer.** Opened as a page, the address gives a 400 in plain text (a browser does not send the header); the type is not one a browser shows and `nosniff` holds it. A document read as an answer fails at its first line. *Cases*: "a document in place of an answer", "today's props". *Step 2*: a request without the header.
-9. **Another site cannot read one.** The header makes a cross-origin request ask first, which borgo's front refuses without `cors`; `same-origin` resource policy holds `<script>` and `<img>`. A line is an array and does nothing as a script; its type is not a script's either. *Step 2*.
+6. **Permissions are asked again for each answer**, by the same guards and the same `can`. Undecided is a 503, and the document load shows the error page; refused is the page's own 401 or 403. An answer that asked is refused by the page cache, as today. Prefetching asks too, and gets the same answer. *Test*: `navigation-doors.test.ts` asks 96 addresses of one app - guards, layouts, slots, loaders, the app's middleware in Go and in TypeScript, `//borgo:permit` that says yes, no and nothing - as seven visitors, each address as a document and as an answer. Whatever refuses the one refuses the other, with its status; nothing ran for the answer that did not run for the document; a refusal names no file, no component and no word of the page's.
+7. **An answer is nobody else's.** `private, no-store`, its own key in the front's cache with scheme and host or the site's id as for props, so no other visitor, tenant or site is served one. A copy asked for by a shared render is of nobody. *Test*: `navigation-tenants.test.ts`, two tenants and a third that comes and goes, kept pages and not, many at once, a name nobody has, a store that is down; `navigation_test.go`, the front alone, 200 requests of two tenants for one page by both doors.
+8. **An answer is never a document, nor a document an answer.** Opened as a page, the address gives a 400 in plain text (a browser does not send the header); the type is not one a browser shows and `nosniff` holds it. A document read as an answer fails at its first line. *Cases*: "a document in place of an answer", "today's props". *Test*: `navigation_test.go`: both orders, a cache that keeps by address and ignores `Vary`, a mirror, queries written to be taken for the other one, a render service that sends the wrong kind; without the header, in both test files.
+9. **Another site cannot read one.** The header makes a cross-origin request ask first, which borgo's front refuses without `cors`; `same-origin` resource policy holds `<script>` and `<img>`. A browser's `Sec-Fetch-Site` that names another site is refused even with the header, so an app that lets another origin write it opens nothing by that. An answer sets no `borgo_csrf` cookie and holds no token: the field is drawn without a value and the tab fills it. *Test*: `navigation-served.e2e.ts`, a page of another site that asks in four ways; `navigation-doors.test.ts`.
 10. **An error says a digest.** `["x",...]` takes `[\w-]{0,64}` and refuses anything else, `load` a word from a fixed list; the reason is in the server's log. `borgo dev` loads the document, which has the overlay. *Case*: "an error's words in place of a digest".
 11. **Being sent elsewhere is checked twice.** `go` is `https?://` or starts with one `/`, with no backslash, space or control character. To another origin it is a plain navigation of the browser's. *Cases*: "sent to ...".
 12. **Hostile data costs a refusal, not a page.** Limits before recursion; tables without a prototype or read with `hasOwn`. *Cases*: "limits", "a template by the name of a method", "a slot into a prototype", "`__proto__` in the props".
@@ -286,7 +301,28 @@ What the router of hydrated pages does today is what this does too, by the same 
 Each step is up to a day of an agent, is reviewed alone, and leaves the switch off until step 8. The switch is `BORGO_NAVIGATION=1` beside `BORGO_ENGINE=2`; without it a build is byte for byte what it was. It does nothing under `borgo dev` and in an export.
 
 1. **Templates from the build**: the second output of the transform, the files `t-*.json`, which templates are unconditional, the build id. Test: template and values drawn give the DOM of the HTML renderer, for every component of its corpus. *Done*: `navigation-templates.js`, `navigation-build.ts`. The id of the build is a hash of the format's version and of the names of the `t-*.json` and of the components' files, 16 hex digits, in `.borgo/navigation.json` with the file of each route. It is one for LF and CRLF sources but where a client component has a line break inside a quoted JSX attribute: the bundler keeps the CR, the component's file is another one, and tabs of the other build load a document. The files of `examples/tasks` are 268 to 465 bytes gzip, those of `site/` 1.5 to 5.4 kB, and the build of `site/` is about 0.2 s longer (3.1 to 3.2 s).
-2. **The endpoint without a page**: the request, header, id, statuses, `load`, cache keys, cross-origin, tenants, permissions. `BORGO_ASSET_ORIGIN`: `crossOriginAsset` in `static.go` does not know `.json` yet. It answers `["load",token,"error"]` for every page. All of section 4 and invariants 6 to 9 are testable here.
+2. **The endpoint**: the request, header, id, statuses, `load`, cache keys, cross-origin, tenants, permissions. *Done*, after steps 3 and 4 and so with real pages: `navigation-server.ts` is the door in the render service, `navigation.go` the front's part. How it stands:
+   - **It is the props' door with another answer.** `server.ts` asks it where it asks for props, after the same middleware, guards and loaders; `pageParts` in `util.ts` makes the head, the language and the providers of a page for the document and for the answer.
+   - **The front does nothing by itself.** The render service says in its table of routes that it answers navigations, and only then does the front know the name. An app without the switch, `borgo dev` and an export are what they were.
+   - **The server's modules come from the build too** (`.borgo/navigation-modules.json`): compiled again at boot, a template's number could be another than the one in the browser's file.
+   - **A visitor who goes away stops the render**, a part that fails after the page line is `x`, and the front's limits of time, size and number are those of any page.
+   - **A template's file, and no other `.json`, may be read by another origin** when `BORGO_ASSET_ORIGIN` serves it: by the shape of its name and by the record of the build.
+
+   Over http, on loopback, 120 requests of each by turns; the front's page cache keeps the site's pages, and "drawn" is an address it has not seen. Bytes are gzip, medians in milliseconds:
+
+   | Page | Document | Answer | Kept: document, answer | Drawn: document, answer |
+   | --- | ---: | ---: | ---: | ---: |
+   | site `/` | 16,185 | 10,836 | 0.44, 0.41 | 4.7, 3.7 |
+   | site `/benchmarks` | 6,281 | 3,862 | 0.32, 0.32 | 2.7, 1.9 |
+   | site `/changelog` | 48,919 | 46,808 | 0.37, 0.34 | 4.3, 4.0 |
+   | site `/docs/pages-and-routing` | 40,207 | 38,760 | 0.36, 0.33 | 5.2, 4.5 |
+   | site `/privacy` | 5,580 | 1,388 | 0.28, 0.26 | 2.0, 1.5 |
+   | tasks `/about` | 1,003 | 814 | | 0.47, 0.49 |
+   | tasks `/en/blog` | 909 | 882 | | 0.34, 0.37 |
+
+   A page that is mostly raw HTML saves nothing but its layouts. Drawn beside their documents in Chromium, under the policy the front sends: 63 pages of an app made for it, 76 of `site/` (its root layout without its client entry, or each would be `load entry`) and 9 of `examples/tasks`, with no difference but the site's count of who is there.
+
+   Left to step 5, and found by drawing the real pages: the tab's part of an answer's header has to be in place **before** the page is drawn (`shown` is called after), since an island reads the language as it starts; and the islands' entry reads the language of the document once and keeps it, as a bundle of its own, so it has to be told of the next page's. The attribute with the id goes with the page's nodes at the first navigation: the tab reads it when it starts.
 3. **The writer**: nodes, slots, waiting parts, `x`, `go`, head. Test: this file of cases with the real writer; for each page of the corpus the drawn answer equals the document's DOM; invariant 1. Sizes published again. *Done*: `navigation-writer.ts`, `ssr-string/navigation-lines.js` and, in `ssr-string/engine.js`, what `wire` is asked at. It is one walk with the HTML renderer - components, hooks, contexts, `Suspense`, errors, what waits and is taken up again, `useId`, keys - and it parts at six places, each held to the document by a test:
    - **a leaf** (`wireLeaf`): a text, nothing, a template's id;
    - **an element without a template** (`wireHost`): the document's own functions write its tag, and the attributes are read back from that text, so that a rule for an attribute, an address, a form field exists once. *Test*: 20 elements by 54 props by 27 values, both ways;
@@ -294,7 +330,7 @@ Each step is up to a day of an agent, is reviewed alone, and leaves the switch o
    - **a client component** (`wireComponent`): what crosses is `crossProps` and the describer of `boundaries.ts`, told to describe to the end; the component is rendered only for 2.4;
    - **the flush** (`wireFlush`): which templates travel is decided from what is in the line, so that what a failed part had drawn leaves nothing behind.
 
-   Tests: `navigation-writer.test.ts` draws the renderer's corpus and 69 cases more, as written and compiled, and the pages of `examples/tasks`, from the answer and from the document, and compares the two trees. The document's bytes are what they were, and its time is within what two runs of one renderer differ by. Left to step 2: the header's `head`, `csp`, `vt`, `i18n` and `over` are taken as they are given, and which contexts are borgo's own is the caller's to say.
+   Tests: `navigation-writer.test.ts` draws the renderer's corpus and 69 cases more, as written and compiled, and the pages of `examples/tasks`, from the answer and from the document, and compares the two trees. The document's bytes are what they were, and its time is within what two runs of one renderer differ by. Left to step 2: the header's `head`, `csp`, `vt`, `i18n` and `over` are taken as they are given, and which contexts are borgo's own is the caller's to say (`borgoContexts`, held to the source by `navigation-contexts.test.ts`).
 4. **The reader and applier, first drawing**: all kinds, limits, one `innerHTML`; no router. Test: the cases in Chromium, Firefox and WebKit; the stack; half-applied failures. *Done*: `navigation-client.js`, one file of the app's build (`nav-<hash>.js`), named in `.borgo/navigation.json` and in the build's id, asked for by no document and not in the worker's precache. How it stands:
    - **It mounts nothing.** It checks a line whole, makes the nodes in a fragment, and writes by hand what `boundary-runtime.js` finds in a document: comments, slots, heaps. That runtime draws them, in the one React root the page has; between the marks `<navigation>` it holds what a document does not need, and the build cuts that out without the switch.
    - **The nodes are changed in React's own commit**, in an insertion effect: after the clean-ups of the components that go, before a layout effect of one that comes.
@@ -307,7 +343,8 @@ Each step is up to a day of an agent, is reviewed alone, and leaves the switch o
 5. **The router**: `mount.ts` taken apart so that both kinds of page share history, scroll, focus, prefetch and overtaking. No change for hydrated pages, and their bundle may not grow by more than 100 bytes.
 6. **Changing in place**: places, lists, conditions, client components kept or not. Test: random pairs of answers; the DOM after a change equals the DOM drawn anew, and kept nodes are the same objects.
 7. **The first navigation after a document**: places in the records, moving live components (`moveBefore` where the browser has it, `insertBefore` elsewhere: an `iframe` in a component reloads there).
-8. **Mutations, intercepted routes, view transitions, loading**: then the switch, the page in `docs/client-navigation.md`, and one security review of the whole.
+   **Before step 8's switch: the first page by data of a tab.** In a tab that has not shown such a page, data is slower than a document on loopback (site `/`: 122 ms against 62; the table below). It is to be measured with a latency and a bandwidth as visitors have them, with the files in the cache and without, and explained: how much is the first layout of the text, how much the runtime and the templates that are asked for then. If data is still slower for the first page of a tab, the router lets that one be a document. Nothing is shipped that is slower than what it replaces.
+8. **Mutations, intercepted routes, view transitions, loading**: then the measurement above and what follows from it, the switch, the page in `docs/client-navigation.md`, and one security review of the whole.
 9. (9a) **An entry that says it can stay**, inside this release: a client entry declares that it outlives a navigation, and a page that has only such entries is navigated by data. What it must settle: how it is said, what the entry is told when a page comes and goes, two pages with different entries, an entry that says nothing (a document, as before). borgo's own site is the first to use it, and its sizes and times are published.
 10. **Later, on its own decision**: actions answered in this format.
 
@@ -316,9 +353,10 @@ Each step is up to a day of an agent, is reviewed alone, and leaves the switch o
 | Part | Budget | Measured today |
 | --- | ---: | --- |
 | in the entry of a server page that has one | 0.5 kB | 215 B (7,301 to 7,516) |
-| the navigation chunk, loaded when a link is hovered or in idle time | 9 kB | the prototype's was 6.4 kB with no checks and three walks; the whole reader of the reference is 4.2 kB |
+| the navigation chunk, loaded when a link is hovered or in idle time | 12 kB | the prototype's was 6.4 kB with no checks and three walks; the whole reader of the reference is 4.2 kB |
 | - reader and applier | 6 kB | 5,985 B; 12,960 minified |
-| - router | 3 kB | part of `mount.ts`, which is 13.7 kB whole |
+| - router (step 5) | 3 kB | part of `mount.ts`, which is 13.7 kB whole |
+| - changing in place (step 6) | 3 kB | |
 | a page with nothing hydrated | 0 | |
 | the place in a record, per component | | 500 rows: 829 bytes without, 1,951 with |
 
@@ -360,3 +398,9 @@ Each is a fork with a real other side.
 17. **A client component that waits in the browser leaves its place empty, and the page is shown.** The server's `Suspense` around it is not drawn again in the browser: its fallback is server markup that has gone. The other side is to keep each fallback for that case; a component that has something to show meanwhile has a `Suspense` of its own.
 18. **What reads an answer is given the runtime by the page's entry, and has none of its own.** A second copy would be a second way to mount a component. The price is 215 bytes in each entry, with the switch.
 19. **A component comes in the entry of its page, runtime included.** A file for each component would be smaller for a tab that has a runtime; it would also be a second way to cut the app's code, with other shared chunks than the documents have.
+20. **`__borgo_from` changes nothing yet.** A page's table of client components does not hold those of the page that would be shown over another. Until step 8 the whole page is answered, which is what a document of that address is; the other side was to refuse, and lose every link inside a gallery.
+21. **In an app with tenants the id is of the build and of the tenant's configuration.** What a tenant's pages have in the document and not in an answer - its public configuration, its theme - is then never another's or an old one's. The price: a change of a tenant's configuration costs each of its open tabs one document.
+22. **A `Response` of the app's in the page's place is the document's to show.** Its status is said and its body is not. Reading a text or a file of the app's as a page would need a node for it.
+23. **The app's `_500` page is not drawn from an answer.** An error loads the document, which renders the page again: twice the work for a page that fails, and one place where an error becomes a page.
+24. **An answer says nothing of caches but `no-store`, whatever the app says.** An app that wants its public pages at a CDN has them there as documents; an answer at a CDN would be one more thing that can be given for the page.
+25. **`Sec-Fetch-Site` is read too.** The header alone is enough while no app lets other origins write it. An app that puts its own `Access-Control-Allow-Headers` in front of its pages would open its visitors' pages to them, which its documents are not.
