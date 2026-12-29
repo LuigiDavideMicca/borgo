@@ -244,6 +244,9 @@ func checkMultipartShape(t reflect.Type) error {
 	if t.Kind() != reflect.Struct {
 		return &multipartTypeError{fmt.Sprintf("borgo.BindMultipart: %s is not a struct", t)}
 	}
+	if err := refuseTagged(t, "borgo.BindMultipart"); err != nil {
+		return err
+	}
 	if embedsFile(t) {
 		return &multipartTypeError{fmt.Sprintf("borgo.BindMultipart: %s embeds borgo.File; a file is a field of its own, named by its json tag", t)}
 	}

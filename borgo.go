@@ -197,6 +197,14 @@ var errContentType = errors.New("Content-Type must be application/json")
 // BindMax is Bind with an explicit body size limit in bytes; limit <= 0
 // disables the cap.
 func BindMax[T any](r *http.Request, limit int64) (T, error) {
+	if err := refuseTagged(reflect.TypeFor[T](), "borgo.Bind"); err != nil {
+		var none T
+		return none, err
+	}
+	return decodeBody[T](r, limit)
+}
+
+func decodeBody[T any](r *http.Request, limit int64) (T, error) {
 	var v T
 	// required, not merely checked when present: a cross-site fetch can send
 	// a body with no Content-Type and no preflight (a Blob with an empty type

@@ -170,6 +170,7 @@ func renderGauges() string {
 			fmt.Fprintf(&b, "%s{%s=%q} %d\n", name, label, value, values[value])
 		}
 	})
+	tagRefusals.write(&b, "borgo_validation_refusals_total", "forms answered 422 by the check tags of their struct")
 	counter("borgo_render_refusals_total", "page requests answered 503 past BORGO_MAX_RENDERS", rendersRefused.Load())
 	counter("borgo_login_refusals_total", "sign-ins answered 429 by the attempt limit", loginRefusals.Load())
 	gauge("borgo_go_goroutines", "goroutines in the process", int64(runtime.NumGoroutine()))
