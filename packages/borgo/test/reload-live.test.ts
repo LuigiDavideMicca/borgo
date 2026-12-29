@@ -64,7 +64,7 @@ func ticks(w http.ResponseWriter, r *http.Request) {
   "api/live.ts": `import { route } from "borgo-framework/server";
 import { WORD } from "../lib/word";
 export const word = route("GET /api/word", { handler: async () => (await Bun.sleep(20), WORD) });
-export const slow = route("GET /api/slow", { handler: async () => (await Bun.sleep(1_500), WORD) });
+export const slow = route("GET /api/slow", { handler: async () => (await Bun.sleep(3_000), WORD) });
 `,
 
   "pages/index.tsx": page(`export const loader = async ({ api }: import("borgo-framework").LoaderContext) => ({ data: WORD, ts: await api("GET /api/word"), of: process.pid });
@@ -74,7 +74,7 @@ export const loader = async ({ api }: import("borgo-framework").LoaderContext) =
 export default ({ data, n }: { data: string; n: number }) => <main><i>page:{WORD}</i> <i>data:{data}</i> n{n}</main>;\n`),
   "pages/slow.tsx": `import { Suspense, use } from "react";\n` + page(`export const hydrate = false;
 const Late = ({ of }: { of: Promise<string> }) => <i>data:{use(of)}</i>;
-export default () => <main><i>page:{WORD}</i> {"x".repeat(4000)} <Suspense fallback="...">{<Late of={Bun.sleep(1_500).then(() => WORD)} />}</Suspense></main>;\n`),
+export default () => <main><i>page:{WORD}</i> {"x".repeat(4000)} <Suspense fallback="...">{<Late of={Bun.sleep(3_000).then(() => WORD)} />}</Suspense></main>;\n`),
   "pages/act.tsx": page(`export const hydrate = false;
 export const action = async ({ request }: import("borgo-framework").ActionContext) => (await request.formData(), await Bun.sleep(800), { did: WORD });
 export default ({ actionData }: { actionData?: { did: string } }) => <main><i>page:{WORD}</i> <i>did:{actionData?.did}</i></main>;\n`),
@@ -144,6 +144,14 @@ describe.skipIf(!able)("borgo reload", () => {
     if (said.size !== 1) throw new Error(`of ${[...said].join(" and ") || "no build"}: ${text.slice(-700)}`);
     return [...said][0]!;
   };
+  const pidOf = (text: string) => Number(/data-pid="(\d+)"/.exec(text)![1]);
+  const alive = (pid: number) => {
+    try {
+      return process.kill(pid, 0);
+    } catch {
+      return false;
+    }
+  };
   const assets = (text: string) => [...new Set([...text.matchAll(/\/assets\/[\w.-]+\.(?:js|css)/g)].map((m) => m[0]))];
 
   beforeAll(async () => {
@@ -178,7 +186,8 @@ describe.skipIf(!able)("borgo reload", () => {
       const failures: string[] = [];
       const seen = new Map<string, number>();
       const count = (of: string) => seen.set(of, (seen.get(of) ?? 0) + 1);
-      const load = async (what: string, one: () => Promise<string>) => {
+      const load = async (what: string, one: () => Promise<string>, after = 0) => {
+        await Bun.sleep(after);
         while (going) {
           try {
             count(`${what} ${await one()}`);
@@ -217,10 +226,16 @@ describe.skipIf(!able)("borgo reload", () => {
           }),
         ),
         load("/kept", async () => oneOf(await good("/kept"))),
-        ...[1, 2, 3, 4].map(() => load("/slow", async () => oneOf(await good("/slow")))),
+        // three seconds each and begun apart: whenever the swap is, some are half way
+        ...[0, 700, 1_400, 2_100].map((after) => load("/slow", async () => {
+            const text = await good("/slow");
+            if (words(text).length !== 2 || !text.includes("</html>")) throw new Error(`cut: ${text.slice(-200)}`);
+            return oneOf(text);
+          }, after),
+        ),
         load("/act", async () => oneOf(await good("/act", form))),
         load("/api/word", async () => JSON.parse(await good("/api/word"))),
-        ...[1, 2].map(() => load("/api/slow", async () => JSON.parse(await good("/api/slow")))),
+        ...[0, 1_500].map((after) => load("/api/slow", async () => JSON.parse(await good("/api/slow")), after)),
         load("/api/size", async () => ((await good("/api/size", { method: "POST", headers: { Origin: app.base, "Content-Type": "application/octet-stream" }, body: slowBody() })) === "6000 true" ? "whole" : "cut")),
         load("/away", async () => (await get(app, "/away")).headers.get("location")!.split("?")[1]!),
       ];
@@ -233,7 +248,7 @@ describe.skipIf(!able)("borgo reload", () => {
         for await (const _ of stream.body!) ticks++;
       })().catch(() => {}).finally(() => (streamOver = true));
 
-      await Bun.sleep(1_000);
+      await Bun.sleep(3_500);
       const built = await build("bravo");
       expect(built).toContain("borgo reload");
       // the build is on the disk, and the server is of the one before to the last file
@@ -250,7 +265,7 @@ describe.skipIf(!able)("borgo reload", () => {
         expect((await get(app, "/away")).headers.get("location")).toContain("bravo");
         expect(JSON.parse((await get(app, "/api/word")).text)).toBe("bravo");
       }
-      await Bun.sleep(3_000);
+      await Bun.sleep(4_500);
       going = false;
       await Promise.all(clients);
       expect(failures).toEqual([]);
@@ -274,16 +289,19 @@ describe.skipIf(!able)("borgo reload", () => {
 
       // the third build takes the first one's files, and leaves the second's
       const second = assets((await get(app, "/")).text);
+      const pids = new Set<number>();
+      for (let i = 0; i < 20; i++) pids.add(pidOf((await get(app, "/")).text));
       const gone = assets(first.text).filter((file) => !second.includes(file));
       expect(gone.length).toBeGreaterThan(0);
       await build("charlie");
       await reload();
+      await until("the processes of the build before end", () => ![...pids].some(alive));
       await build("delta");
       for (const file of gone) expect([file, (await get(app, file)).status]).toEqual([file, 404]);
       expect(oneOf((await get(app, "/")).text)).toBe("charlie");
       for (const file of assets((await get(app, "/")).text)) expect((await get(app, file)).status).toBe(200);
       // the processes of the last build are the app's as the first ones were: one that ends takes it down
-      const render = Number(/data-pid="(\d+)"/.exec((await get(app, "/")).text)![1]);
+      const render = pidOf((await get(app, "/")).text);
       expect(render).not.toBe(app.child.pid);
       process.kill(render, "SIGKILL");
       await app.child.exited;
@@ -295,7 +313,7 @@ describe.skipIf(!able)("borgo reload", () => {
     const extra = join(dir, "pages/extra.tsx");
     await build("alpha");
     const app = await start();
-    const pid = async () => /data-pid="(\d+)"/.exec((await get(app, "/")).text)?.[1];
+    const pid = async () => pidOf((await get(app, "/")).text);
     const server = await pid();
     const still = async (told: string, why: string) => {
       const lines = told.split("\n").filter((line) => line.includes("·") || line.includes("- "));
@@ -362,13 +380,6 @@ export default () => null;
     app.child.kill("SIGKILL");
     await app.child.exited;
     expect(await going).toContain("without an answer");
-    const alive = (pid: number) => {
-      try {
-        return process.kill(pid, 0);
-      } catch {
-        return false;
-      }
-    };
     await until("the new process ends too", () => readFileSync(born, "utf8").trim().split("\n").every((pid) => !alive(Number(pid))));
     rmSync(extra);
     await build("charlie");
