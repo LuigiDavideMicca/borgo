@@ -222,7 +222,11 @@ func (p *policySource) lookupPattern(pathname string) (*isrPolicy, string, bool)
 
 // sawBoot is told the stamp every proxied response carried; a different
 // one than the table was read under invalidates the table, not the cache -
-// the same build's copies are still that build's
+// the same build's copies are still that build's. Forgotten at once, and not
+// kept until the new one is in, as the watch of bridge.go keeps it: from here
+// on the renders are the new boot's, and one stored by the old table has a
+// lifetime, an edge header and tags the new build may have taken from it. A
+// page asked meanwhile waits for the reading, or is served fresh
 func (p *policySource) sawBoot(stamp string) {
 	if stamp == "" {
 		return
