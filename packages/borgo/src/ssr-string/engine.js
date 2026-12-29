@@ -356,7 +356,8 @@ let curBoundary = null;
 let curNode = null;
 // hooks state
 // ---- layers (one engine for server components and client components)
-// 0 = classic: everything is hydrated (rounds 1-2). 1 = server layer: never hydrated, no text separators, document
+// 0 = classic: everything is hydrated (rounds 1-2). 1 = server layer: never hydrated, no text separators
+// (but among the server children of a client component, whose nodes the browser reads back one by one), document
 // elements in place. 2 = client layer: inside a client boundary, hydration markers on.
 let layer = 0;
 // true while the walk is among the server children of a client boundary (a slot, drawn or not): layers.bound is told
@@ -430,7 +431,7 @@ function enterCtx(node) {
 function pushText(text) {
   if (text === "") return;
   out += lastText ? "<!-- -->" + esc(text) : esc(text);
-  lastText = true;
+  lastText = layer !== 1 || inSlot !== false;
 }
 
 // The browser draws the boundaries of one holder - the page, a slot, a StrictMode the server wrote - in the order
@@ -693,7 +694,7 @@ function renderNode(node) {
   if (t === "string") {
     if (node !== "") {
       out += lastText ? "<!-- -->" + esc(node) : esc(node);
-      lastText = true;
+      lastText = layer !== 1 || inSlot !== false;
     }
     return;
   }
@@ -940,14 +941,14 @@ function runOps(ops, h) {
   for (let i = 0; i < ops.length; ) {
     switch (ops[i]) {
       case 0: out += ops[i + 1]; lastText = false; i += 2; break;
-      case 1: out += ops[i + 1]; lastText = true; i += 2; break;
-      case 2: out += lastText ? "<!-- -->" + ops[i + 1] : ops[i + 1]; lastText = true; i += 2; break;
+      case 1: out += ops[i + 1]; lastText = layer !== 1 || inSlot !== false; i += 2; break;
+      case 2: out += lastText ? "<!-- -->" + ops[i + 1] : ops[i + 1]; lastText = layer !== 1 || inSlot !== false; i += 2; break;
       case 3: {
         const v = h[ops[i + 1]];
         const tv = typeof v;
         if (tv === "string" || tv === "number") {
           // a text hole: no tree context, no call
-          if (v !== "") { out += lastText ? "<!-- -->" + esc("" + v) : esc("" + v); lastText = true; }
+          if (v !== "") { out += lastText ? "<!-- -->" + esc("" + v) : esc("" + v); lastText = layer !== 1 || inSlot !== false; }
           i += 4;
           break;
         }
