@@ -1,0 +1,31 @@
+// What the router of pages by data (src/navigation-router.ts) shares and weighs. What it does is e2e/navigation-router.e2e.ts's
+import { expect, test } from "bun:test";
+import { fileURLToPath } from "node:url";
+import { csrfCookieValue } from "../src/client-api";
+
+const at = (path: string) => fileURLToPath(new URL(path, import.meta.url));
+
+test("the token it asks with is the one csrfCookieValue reads", async () => {
+  const had = { window: globalThis.window, document: globalThis.document, Node: globalThis.Node, Element: globalThis.Element };
+  const page = { cookie: "", getElementById: () => null };
+  Object.assign(globalThis, { window: {}, document: page, Node: class {}, Element: class {} });
+  try {
+    const { csrf } = (await import("../src/navigation-router")) as unknown as { csrf: () => string };
+    const names = ["borgo_csrf", "__Host-borgo_csrf", "x_borgo_csrf", "borgo_csrf2", "other"];
+    const values = ["a", "b", "", "a=b"];
+    const ones = names.flatMap((name) => values.map((value) => `${name}=${value}`));
+    const all = ["", "borgo_csrf", " borgo_csrf = a ; other=1", "borgo_csrf=a;borgo_csrf=a", "borgo_csrf=a; borgo_csrf=b; borgo_csrf=a"];
+    for (const one of ones) for (const two of ones) all.push(one, `${one}; ${two}`, `x=1; ${one}; y; ${two}; __Host-borgo_csrf=a`);
+    for (page.cookie of all) expect([page.cookie, csrf()]).toEqual([page.cookie, csrfCookieValue(page.cookie)]);
+  } finally {
+    Object.assign(globalThis, had);
+  }
+});
+
+// (docs/design/navigation-format.md, section 8: the whole file may weigh 12 kB, and a part of that is of the steps to come)
+const BUDGET = 10_100;
+test(`the reader, the applier and the router are within ${BUDGET} B gzip`, async () => {
+  const { navigationDefine } = await import("../src/navigation-build");
+  const built = await Bun.build({ entrypoints: [at("../src/navigation-router.ts")], minify: true, target: "browser", define: { ...navigationDefine(true), "globalThis.__BORGO_SLOTS__": "false", "process.env.NODE_ENV": '"production"' } });
+  expect(Bun.gzipSync(Buffer.from(await built.outputs[0]!.text()), { level: 9 }).length).toBeLessThanOrEqual(BUDGET);
+});

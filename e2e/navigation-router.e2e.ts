@@ -588,3 +588,60 @@ test("an address of both kinds is the page the server says", async ({ tab }) => 
   await tab.at("/none/such");
   await tab.goes("/slowhyd", "slowhyd");
 });
+
+// (borgo's documents are no-store, which the browsers do not keep, and the headless ones keep none: told by the events)
+test("a page the browser kept: what was fetched ahead is gone, what was on its way is not taken up, and a page that had broken off is loaded, once", async ({ tab }) => {
+  const { page } = tab;
+  const left = () => page.evaluate(() => dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true })));
+  const back = () => page.evaluate(() => dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true })));
+  for (const from of ["/", "/hyd"]) {
+    await tab.open(from);
+    await tab.goes("/two", "two");
+    await page.locator('[data-to="/who"]').hover();
+    await expect.poll(() => tab.data()).toEqual(["/two", "/who"]);
+    await left();
+    await page.context().addCookies([{ name: "user", value: "ada", url: app.base }]);
+    await back();
+    await tab.click("/who");
+    await expect(page.locator("#who")).toHaveText("ada");
+    // a click whose answer was on its way
+    await tab.click("/slow");
+    await page.waitForTimeout(80);
+    await left();
+    await back();
+    await page.waitForTimeout(900);
+    await tab.shows("who");
+    await tab.goes("/two", "two");
+    await tab.press("two");
+    await tab.count("two", 1);
+    expect([await tab.same(), tab.documents()]).toEqual([true, []]);
+    await page.context().clearCookies();
+  }
+  // the connection of an answer is closed with the page: the parts still to come do not, and it is loaded again
+  await page.route(/broken\?.*__borgo=nav/, async (route) => {
+    const res = await route.fetch();
+    const lines = (await res.text()).split("\n");
+    await route.fulfill({ response: res, body: lines.slice(0, lines.findIndex((line) => line.startsWith('["n"')) + 1).join("\n") + "\n" });
+  });
+  await tab.open("/");
+  // (the visitor has clicked on already, and leaves by it)
+  await page.route("**/note.txt", () => new Promise(() => {}));
+  await page.evaluate(() => {
+    const seen = new MutationObserver(() => {
+      if (document.querySelector("main")?.dataset.page !== "broken") return;
+      seen.disconnect();
+      document.querySelector<HTMLElement>('[data-to="/note.txt"]')!.click();
+      // (from the page itself: Playwright waits for the page it is on the way to)
+      setTimeout(() => {
+        stop();
+        for (const type of ["pagehide", "pageshow"]) dispatchEvent(new PageTransitionEvent(type, { persisted: true }));
+      }, 400);
+    });
+    seen.observe(document, { childList: true, subtree: true });
+  });
+  await tab.click("/broken");
+  await expect.poll(tab.documents).toEqual(["/note.txt", "/broken"]);
+  await expect(page.locator("#part")).toHaveText("part");
+  await page.waitForTimeout(150);
+  expect(tab.documents()).toEqual(["/note.txt", "/broken"]);
+});
