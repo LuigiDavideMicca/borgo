@@ -424,7 +424,7 @@ describe("props a stranger shaped", () => {
     }
     said.length = 0;
     expect(await draw("Bare", { text: "a" })).toBe("<p>undefined</p>");
-    expect(said).toEqual(["text is not a prop the component declares, and it is not given: a class, an id or a listener does not fall through to its root element"]);
+    expect(said).toEqual(["text is not a prop the component declares, and is not given: a class, an id or a listener does not fall through to its root element"]);
     const node = { __v_isVNode: true, type: "script", props: { src: "/up/a.js" }, children: null, shapeFlag: 1 };
     expect(await draw("Typed", node)).toContain("nothing");
     await expect(draw("Drawn", { text: node })).rejects.toThrow(/a prop holds __v_isVNode/);

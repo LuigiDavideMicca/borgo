@@ -38,7 +38,7 @@ const given = (Component, props, warn) => {
     if (names.has(name) && !RESERVED.test(name)) refuseNodes((taken[name] = props[key]));
     else left.push(key);
   }
-  if (process.env.NODE_ENV !== "production" && left.length) warn(left.join(", ") + (left.length === 1 ? " is not a prop" : " are not props") + " the component declares, and it is not given: a class, an id or a listener does not fall through to its root element");
+  if (process.env.NODE_ENV !== "production" && left.length) warn(left.join(", ") + (left.length === 1 ? " is not a prop the component declares, and is" : " are not props the component declares, and are") + " not given: a class, an id or a listener does not fall through to its root element");
   return taken;
 };
 `;
