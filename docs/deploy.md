@@ -1120,7 +1120,7 @@ What happens, in order. The running `borgo start` checks the build on disk. It s
 
 **What a visitor sees.** Nothing. A page on its way arrives whole. An event stream, a websocket and a long call to `/api` are the front's and stay open. A tab that was open keeps working: the files of its build stay on disk, code it loads later included, and its next navigation loads the page whole, from the new build. The files go one generation later: after the next reload, the next build removes them. A build made while no server ever ran here keeps nothing, as before.
 
-**What it costs.** Until the old build's last answer, memory holds the render processes of both. The page cache starts empty, as after a restart: the copies of the old build are not served by the new one, so the first request for each cached page renders it. An app that never reloads pays about 15 nanoseconds a request.
+**What it costs.** Until the old build's last answer, memory holds the render processes of both. The page cache starts empty, as after a restart: the copies of the old build are not served by the new one, so the first request for each cached page renders it. The [design note](design/reload-without-restart.md#what-it-takes) has the measurements. An app that never reloads pays some tens of nanoseconds a request.
 
 #### What a reload does not do
 

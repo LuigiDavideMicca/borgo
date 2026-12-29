@@ -323,6 +323,11 @@ describe.skipIf(!able)("borgo reload", () => {
       expect(await pid()).toBe(server);
     };
     expect(await reload()).toContain("is being served already");
+    // the two addresses of a reload are no addresses of the public port, and nothing without the key
+    for (const path of ["/__borgo/reload", "/__borgo/prove"]) {
+      for (const init of [{}, { method: "POST", headers: { Origin: app.base, "X-Borgo-Internal": "x", "X-Borgo-Prove": "0".repeat(32) }, body: "{}" }]) expect([path, (await get(app, path, init)).status]).toEqual([path, 404]);
+    }
+    expect((await fetch(app.api + "/__borgo/reload", { method: "POST", body: "{}" })).status).toBe(403);
 
     // incomplete: a file of the build is gone; and a build that is not over
     await build("bravo");

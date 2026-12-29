@@ -39,7 +39,17 @@ The code is in files of its own: `reload.go` in the front; `reload.ts` (the supe
 
 About 450 lines of Go in `reload.go` and 100 in the files around it, where the proposal said 250; 380 of TypeScript in the four new files and 170 around them, where it said 350. The difference is the tables that were added since, the access list on Windows, the proof, and an old build that must go on being asked by its own rules. No dependency was added.
 
-MEASURES
+Measured on 29 December 2026 on a laptop with 8 threads (Windows 11, Go 1.27.5, Bun 1.5.0) in use for other work, with the example app of the repository (28 files in `pages/`). The time is what the command prints, from the check to the new build being served. Memory is the working set of all the processes of the app, sampled about twice a second, so a short peak may be higher.
+
+| Render processes | A reload | Memory before | Peak, two builds | After |
+| --- | --- | --- | --- | --- |
+| 1 | 163 to 210 ms | 83 MB | 233 MB | 129 MB |
+| 2 | 194 to 204 ms | 137 MB | 321 MB | 173 MB |
+| 4 | 244 to 284 ms | 241 MB | 452 MB | 256 MB |
+
+After the first reload there is one process more than before: the first one, which rendered pages and now only supervises. It accounts for the 46 MB on one render process.
+
+An app that never reloads pays one read of the pointer, one count in and one out per page or file: 13 to 20 ns on one core, about 30 ns with 8 threads on it at once (`BenchmarkFrontDoor`), and no allocation. The three static benchmarks show no difference beyond their own noise, and neither does the time from `borgo start` to the first page: 180 ms with it and 196 ms without on one render process, 204 and 236 on two.
 
 ## What was not chosen
 
@@ -71,10 +81,11 @@ The proposal's attack list, and what came of each. An independent review is a se
 6. **The files of older builds.** The front serves names its index holds. The files of a build two generations old are off the disk after the next build, and answer `404`. A build removes only names on its own record.
 7. **A copy that outlives its build.** Four writers saving pages of the old build across the swap: none was on disk after. A render of the old build that ended after the swap was not served, and a late purge of the old cache took no file of the new one.
 
-Three more, found while it was built:
+Four more, found while it was built:
 
 - The sites of the new build were read by the api before the swap, and stayed if the reload was refused. Found by taking the line that stores them out and seeing every test pass. Fixed.
 - A request could enter the old build between the look at the pointer and the count. The count now comes first and the pointer is looked at again.
+- A front that was slow to listen at its first start, from a binary the disk had not read yet, was asked once and given up on: the app was served and could not be reloaded. It is waited for now.
 - On Windows a socket left by a killed server cannot be looked at (`EACCES`), and every reload of the next server failed until the folder was removed by hand. The folder is now listed and the socket removed without looking at it.
 
 ## Known limits
