@@ -407,8 +407,6 @@ export class ReactCompiler {
         continue;
       }
       if (outcome.kind !== "bailout" && outcome.kind !== "optedOut") continue;
-      // "use no memo" written in a function nobody named is an answer, not news
-      if (outcome.kind === "optedOut" && !chosen.some((one) => one.name === name)) continue;
       const at = result.errors.flatMap((error) => (error.message === outcome.reason ? (error.labels[0] ? [error.labels[0].start] : []) : [])).find((start) => start >= outcome.start && start < outcome.end);
       fates.push({ file, name, line: at === undefined ? line : lineAt(given, at), what: "left", why: outcome.kind === "optedOut" ? `it says "${outcome.reason ?? "use no memo"}"` : (outcome.reason ?? "the compiler does not say why") });
     }

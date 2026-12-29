@@ -239,4 +239,27 @@ test.describe("borgo dev", () => {
     }).toPass({ timeout: 40_000 });
     writeFileSync(file, before);
   });
+
+  // there the client components are a bundle of their own
+  test("a client component of a server page, under BORGO_ENGINE=2", async ({ page }) => {
+    test.setTimeout(240_000);
+    const engine = await startDev("react-compiler", { BORGO_ENGINE: "2" }, packages);
+    try {
+      const errors = watchErrors(page);
+      await page.goto(`${engine.base}/still`);
+      await expect(async () => {
+        await page.locator(".board button").click();
+        await expect(page.locator(".board button")).not.toHaveText("board 0", { timeout: 200 });
+      }).toPass({ timeout: 30_000 });
+      const before = await drawn(page);
+      await page.locator(".board button").click();
+      await expect(page.locator(".board button")).toHaveText(/board [2-9]/);
+      expect(await since(page, before, "Card")).toBe(0);
+      expect(errors.filter((line) => !/React DevTools/.test(line))).toEqual([]);
+      engine.edit("components/Board.tsx", 'className="card">{text}', 'className="card">{text} CARD-1');
+      await expect(page.locator(".card").first()).toHaveText("a CARD-1", { timeout: 30_000 });
+    } finally {
+      engine.stop();
+    }
+  });
 });

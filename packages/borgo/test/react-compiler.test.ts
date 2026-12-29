@@ -340,6 +340,16 @@ describe("a build", () => {
     expect(built.out).toMatch(/names components\/Board\.tsx, which is in no page's.*\[BORGO_E4174\]/);
   }, 120_000);
 
+  test("the client components of an app without a hydrated page, which are a bundle of their own", () => {
+    const dir = fixture("react-compiler", { "react-compiler.json": '{ "compile": { "components/Board.tsx": ["Board"] }, "memo": { "components/Board.tsx": ["Card"] } }' });
+    rmSync(join(dir, "pages/index.tsx"));
+    rmSync(join(dir, "islands"), { recursive: true });
+    put(dir, { "pages/still.tsx": 'import { Board } from "../components/Board";\nexport const hydrate = false;\nexport default function Still() { return <Board title="t" cards={["a"]} />; }\n' });
+    const built = build(dir, "production", { BORGO_ENGINE: "2" });
+    expect(built.report, built.out).toEqual({ compiled: 1, memo: 1, left: 0 });
+    expect(cached(dir)).toBe(true);
+  }, 120_000);
+
   test("borgo dev: compiled too, and still known to fast refresh", () => {
     const dir = fixture("react-compiler");
     const built = build(dir, "dev");
@@ -383,6 +393,21 @@ describe("a build", () => {
     }
   }, 200_000);
 
+  test("a component of the workspace beside the app, named by its path", () => {
+    const dir = fixture("react-compiler", {
+      "pages/index.tsx": 'import { Named } from "../../borgo-react-compiler-beside/named";\nexport default function Page() { return <Named a="x" />; }\n',
+      "react-compiler.json": '{ "compile": { "../borgo-react-compiler-beside/named.tsx": ["Named"] } }',
+    });
+    const beside = join(dir, "../borgo-react-compiler-beside");
+    dirs.push(beside);
+    put(beside, { "named.tsx": "export const Named = ({ a }: { a: string }) => <b title={a}>{a}</b>;\n" });
+    for (const mode of ["production", "dev"] as const) {
+      const built = build(dir, mode);
+      expect(built.report, built.out).toEqual({ compiled: 1, memo: 0, left: 0 });
+      expect(cached(dir)).toBe(true);
+    }
+  }, 200_000);
+
   test("what stops a build says its code: a name that is gone, a compiler that is not there", () => {
     expect(build(fixture("react-compiler", { "react-compiler.json": '{ "compile": { "lib/table.tsx": ["Tabel"] } }' })).out).toMatch(/FAILED .*no function Tabel at its top: it has Head, Row, Table.*BORGO_E4171/s);
     const dir = fixture("react-compiler");
@@ -398,11 +423,11 @@ test("a save of react-compiler.json is one borgo dev builds again for, and no ot
 
 describe("borgo compiler", () => {
   const files = {
-    "pages/index.tsx": `import Panel from "../ui"; import { Nested } from "../lib/nested"; import { useState } from "react"; import { useBlocker } from "borgo-framework"; export default function Home() { useState(0); useBlocker(false); return <main><Panel items={[]}/><Nested/></main>; }`,
+    "pages/index.tsx": `import Panel from "../ui"; import { Nested } from "../lib/nested"; import { useState } from "react"; export default function Home() { useState(0); return <main><Panel items={[]}/><Nested/></main>; }`,
     "pages/still.tsx": `import { Hidden } from "../lib/hidden"; import { Sent } from "../lib/sent"; export const hydrate = false; export default function Still() { return <main><Hidden/><Sent/></main>; }`,
     "ui/index.ts": `export { Panel as default } from "./panel";`,
-    "ui/panel.tsx": `import { Fragment } from "react"; import { useFilter } from "../lib/use-filter"; import { Row } from "./row"; import { Loose, Wrapping } from "./row";
-export const Panel = ({ items }: { items: string[] }) => { const { text, set } = useFilter(); return <section><input value={text} onChange={(e) => set(e.target.value)}/>{items.map((one) => <Fragment key={one}><Row one={one}/><Loose onPick={() => set(one)}/><Wrapping>{one}</Wrapping></Fragment>)}</section>; };`,
+    "ui/panel.tsx": `import { Fragment } from "react"; import { useFilter } from "../lib/use-filter"; import { Row } from "./row"; import { Loose, Wrapping } from "./row"; import { useActionPending } from "borgo-framework";
+export const Panel = ({ items }: { items: string[] }) => { useActionPending(); const { text, set } = useFilter(); return <section><input value={text} onChange={(e) => set(e.target.value)}/>{items.map((one) => <Fragment key={one}><Row one={one}/><Loose onPick={() => set(one)}/><Wrapping>{one}</Wrapping></Fragment>)}</section>; };`,
     "ui/row.tsx": `export function Row({ one }: { one: string }) { return <li>{one}</li>; }\nexport function Loose({ onPick }: any) { return <li onClick={onPick}/>; }\nexport function Wrapping({ children }: any) { return <li>{children}</li>; }`,
     "lib/use-filter.ts": `import { useState } from "react"; import { useInner } from "./use-inner"; export function useFilter() { useInner(); const [text, set] = useState(""); return { text, set }; }`,
     "lib/use-inner.ts": `import { useRef } from "react"; export function useInner() { return useRef(0); }`,
@@ -442,7 +467,7 @@ export function Stateless({ items }: any) { return <ul>{items.map((x: any) => <C
     const dir = app(files);
     const said = cli(dir);
     expect(said.code, said.out).toBe(0);
-    expect(said.out).toMatch(/ui\/panel\.tsx Panel - holds state \(useFilter\) above a list \(about \d+ bytes gzipped\)/);
+    expect(said.out).toMatch(/ui\/panel\.tsx Panel - holds state \(useActionPending, useFilter\) above a list \(about \d+ bytes gzipped\)/);
     expect(said.out).toContain("borgo compiler --write");
     expect(existsSync(join(dir, "react-compiler.json"))).toBe(false);
     put(dir, { "react-compiler.json": '{ "compile": { "ui/panel.tsx": ["Mine"] }, "memo": { "ui/mine.tsx": ["Own"] } }' });
