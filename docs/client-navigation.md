@@ -322,29 +322,44 @@ Client-side navigation to and between server pages is the full page load `hydrat
 
 ### Going between server pages without a document: `BORGO_NAVIGATION=1`
 
-New in 2.0, off by default, and beside `BORGO_ENGINE=2`: set both at `borgo build` and at `borgo start`. A link to a server page is then answered with the page's **values** instead of its document, and the browser changes the page on screen into the next one. A layout the two pages share stays where it is: its client components keep their state, its fields what is typed in them, its boxes their scroll. What the pages do not share is drawn anew. Under `borgo dev` and in a static export the variable does nothing: documents are loaded there.
+New in 2.0, off by default, and beside `BORGO_ENGINE=2`: set both at `borgo build` and at `borgo start`. A link to a server page is then answered with the page's **values** instead of its document, and the browser changes the page on screen into the next one. A layout the two pages share stays where it is: its client components keep their state, its fields what is typed in them ([a form that posts](#a-form-that-posts-is-drawn-anew-at-another-address) apart), its boxes their scroll. What the pages do not share is drawn anew. Under `borgo dev` and in a static export the variable does nothing: documents are loaded there.
 
 There is nothing to write. History, scroll, focus, the title that is said, prefetching, [view transitions](#view-transitions) with `prefers-reduced-motion`, `navigate()` and `revalidate()` do what they do between hydrated pages, and a visitor goes from one kind to the other in the same tab. While the next page has no answer the old one stays; a part under `<Suspense>`, or a slot's `Loading`, shows its fallback where it is new, and where the same part was on screen already it keeps showing that until the new one comes.
 
 **What is kept is decided by place, and in a list by `key`.** A component at the same place of the same layout or page is the same component with new props, as in React; at another address the page's own part is another page, whatever it looks like, and so is a page [shown over it](pages-and-routing.md) and the page of a slot whose own parameters changed. A row of a list is known by its key: rows without one, or with the same one twice, are drawn anew. Where the answer is for another visitor - they signed in or out, or are somebody else - nothing is kept.
 
-**Another query is the same page.** From `/tasks?sort=due` to `/tasks?sort=name` a filter keeps its text and a row its state. From `/edit?id=1` to `/edit?id=2` that would send what was written about one record for another. So where the address changes - its query, or its path under a layout that stays - a form that posts keeps what was typed in it only when the server drew **the very same form** for both addresses:
+**Another query is the same page.** From `/tasks?sort=due` to `/tasks?sort=name` a filter keeps its text and a row its state.
 
-- the same attributes, the same controls with the same values and options, the same buttons, the same text, down to a heading with the record's name, and the same props for the client components in it. The controls that belong to it by `form="its-id"` count too, wherever they are. The form token and the ids of `useId` do not;
-- and it posts to the same place. A form without an `action` posts to the address, so another query is another place.
+#### A form that posts is drawn anew at another address
 
-Any other form that posts is drawn anew, with the client components in it. A form *posts* when it has `method="post"`, or a button with `formMethod="post"`. It makes no difference whether the form stands in the page, in a layout, in a slot, in a list or in what you give a client component as `children`. A form that gets - a search, a filter - keeps what is typed in it, and so does everything outside a form.
+From `/edit?id=1` to `/edit?id=2` a form that kept its text would send what was written about one record for another. So where the address changes and the form's page or layout stays - another query, or another path under the same layout - every form that posts is drawn anew, with the client components in it, and what was typed in it is gone, as after a document load. borgo does not look at what the form is about.
 
-**A file and a password are never kept** at another address: every one in a form is emptied, whoever drew the form, and a password outside a form too, also while it is shown in clear. Only a file field that a client component draws itself, outside any form, is left to that component: an upload box in a layout keeps its file.
+A form *posts* when it has `method="post"`, or a control with `formMethod="post"`. The controls that belong to it by `form="its-id"` go with it, wherever they stand, and so does one whose form is not on the page. It makes no difference whether the form is in the page, a layout, a slot, a list, a dialog at the end of the document, or in what you give a client component as `children`. A form that gets - a search, a filter - keeps what is typed in it, and so does everything outside a form. The same address read again, by `revalidate()` or after a mutation, leaves every form alone.
 
-Four things to know:
+**A form that is about the same thing at every address keeps its text when you say so**, with `data-borgo-keep`:
 
-- **A form that a client component draws itself is React's.** It keeps its state and what is typed in it, as in React. An editor of one record needs a key: `<Editor key={id} id={id} />`. The same goes for a component that takes the form you gave it apart and draws one of its own from the pieces. One that only adds to your form, or shows it twice, is followed.
-- **A part that is still to come counts as a difference**: nobody knows yet what it will hold. A form that posts, with a part under `<Suspense>` in it, is anew at each query. Put the part outside the form if the text must stay. On the first visit nothing is lost: what you type before the part arrives stays when it does.
-- **A form without an `action`** is anew at each query too: a comment that is being written is gone when the list beside it goes to `?page=2`. Give that form an `action`. Where such a form stands inside a part under `<Suspense>`, the part shows its fallback until the new one comes.
-- **A hidden field that a client component fills in an effect** is seen by what the server gave that component. When its props are the same in both answers and it reads the record elsewhere, from the address or from a store, borgo cannot know: give the form a `key`.
+```tsx
+// app-wide, in a layout: the draft goes along from page to page
+<form method="post" action="/api/chat" data-borgo-keep>
+  <textarea name="message" />
+</form>
+```
 
-`key` settles whatever is left: `<form key={id}>` or `<section key={id}>` is another one when `id` is. The same address read again, by `revalidate()` or after a mutation, touches nothing of this.
+Say it only of a form that names no record of the page: borgo changes the hidden fields and the action of such a form as the new page says, and leaves the text.
+
+**A file and a password are kept nowhere** at another address, with `data-borgo-keep` too, and a password not while it is shown in clear either. Two fields are the client component's that draws them: a password whose value it holds in its state (`value={password}`), and a file field outside any form.
+
+No component is told that a field was emptied: one that sends the form when something in it changes would send it by itself.
+
+What to know:
+
+- **A form that a client component draws itself is React's.** It keeps its state and what is typed in it, as in React. An editor of one record needs a key: `<Editor key={id} id={id} />`. The same goes for a control that a component draws outside your form, with `form="its-id"` and its value in the component's state, and for a component that takes the form you gave it apart and draws one of its own from the pieces. One that only adds to your form, or shows it twice, is followed.
+- **A part that is still to come shows its fallback** when a form that posts, or a control of one, was in it: until the new one came, the old would send to the wrong record. All of the part is anew then, a form with `data-borgo-keep` in it too. Any other part goes on showing what it had. What you type at an address before a part of the form arrives stays when it does.
+- **A shadow root is not looked into.** A form that a component shows in one needs a `key`.
+- **Another record at the same address** - the visitor changes the project, a cookie says which, and the page calls `revalidate()` - is the same address to borgo, and text stays. Give the form a `key` that names the project.
+- **A form without an `action`, under a page shown over it**, posts to the address in the bar, which is that of the page over it. The browser does that. Give the form an `action`.
+
+`key` settles whatever is left: `<form key={id}>` or `<section key={id}>` is another one when `id` is.
 
 **A long page is laid out from the top.** What is on the screen is shown first and the rest a moment after, some 2,000 letters a frame. Until then the browser's "find" does not see the last of it; printing shows all of it at once. An element with a `content-visibility` or a `contain-intrinsic-size` of its own in `style` is left as you wrote it.
 

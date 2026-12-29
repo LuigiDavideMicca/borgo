@@ -1151,6 +1151,7 @@ Failing is the point: a directive that is well formed and still does nothing rea
 | `data-borgo-head` | DOM | Meta tags the client runtime owns and replaces. | internal |
 | `data-borgo-entry` | DOM | On the `<script>` of each [client entry](client-entries.md) a document loads, naming it. The runtime reads it to tell a document that loaded one. New in 1.4. | internal |
 | `data-borgo-native` | `<form>`, `<a>` | Opts a form out of enhanced submission; new in 1.6, a link out of client navigation and prefetching. | stable |
+| `data-borgo-keep` | `<form>` | New in 2.0. With `BORGO_NAVIGATION=1`, a form that posts [keeps what is typed in it](client-navigation.md#a-form-that-posts-is-drawn-anew-at-another-address) when the address changes and its page or layout stays; files and passwords go all the same. | stable |
 | `?__borgo=props` | URL | Asks a page for its loader props as JSON. The answer names the build that made it, and a tab running another build loads the page whole. | internal |
 | `__borgo_from` | URL | Beside `?__borgo=props` or `?__borgo=nav`: the address the browser is leaving, when a layout above that page has an interceptor for the page asked (2.0). The render service decides from its own table; the front never caches such a request. | internal |
 | `data-borgo-error` | DOM | On the `<main role="alert">` of the default notice shown for a page that threw. | internal |
