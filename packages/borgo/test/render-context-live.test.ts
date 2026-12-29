@@ -14,6 +14,7 @@ const able = existsSync(join(repo, "examples/tasks/node_modules/react"));
 setDefaultTimeout(60_000);
 
 const page = (body: string, more = "") => `import { Row, May, Settles, batch, can } from "../lib/parts";\nexport const hydrate = false;\n${more}\nexport default ({ may }: { may?: boolean }) => <main>${body}</main>;\n`;
+const kept = (body: string) => `import { Row, May } from "../lib/parts";\nimport { Own, Fills, Mine, MineSettles } from "../lib/kept";\nexport const hydrate = false;\nexport default () => <main>${body}</main>;\n`;
 const APP: Record<string, string> = {
   "package.json": `{"name":"render-context","private":true,"type":"module"}`,
   "tsconfig.json": JSON.stringify({ compilerOptions: { jsx: "react-jsx", module: "esnext", moduleResolution: "bundler" } }),
@@ -39,6 +40,12 @@ func Permit(ctx context.Context, who borgo.Subject, action borgo.Action, resourc
 	return ok && u.Name == "ada", nil
 }
 
+//borgo:route GET /api/me
+func me(w http.ResponseWriter, r *http.Request) {
+	u, _ := borgo.GetSession[User](r)
+	borgo.JSON(w, http.StatusOK, u.Name)
+}
+
 //borgo:route POST /api/login/{name}
 func login(w http.ResponseWriter, r *http.Request) {
 	if err := borgo.SetSession(w, User{r.PathValue("name")}, time.Hour); err != nil {
@@ -53,12 +60,30 @@ import { can } from "borgo-framework/permissions";
 export { can };
 let waiting: ((row: string) => void)[] = [];
 export const batch = () => ({ then(ok: (row: string) => void) { waiting.push(ok); } });
-const flush = () => { const all = waiting; waiting = []; for (const one of all) one("row"); };
+export const flush = () => { const all = waiting; waiting = []; for (const one of all) one("row"); };
 export const Row = ({ children }: { children?: React.ReactNode }) => <section>{React.use(batch() as never)}{children}</section>;
 // asked at once, and again after an await
 export const May = async () => { const first = await can("admin.open"); await new Promise((done) => setTimeout(done, 5)); return <b>{String(first)} {String(await can("admin.open"))}</b>; };
 export const Settles = async () => { await new Promise((done) => setTimeout(done, 5)); flush(); return <May />; };
 `,
+  "lib/kept.tsx": `import { cache } from "borgo-framework/cache";
+import { keep } from "borgo-framework/keep";
+import { can } from "borgo-framework/permissions";
+import { flush } from "./parts";
+const name = (session: unknown) => (session as { name?: string } | null)?.name ?? "nobody";
+export const Own = keep("own", { revalidate: 3600, per: ["visitor"] }, async (_: object, { session, api }) => <p>own {name(session)} {await api("GET /api/me")}</p>);
+export const Fills = keep("fills", { revalidate: 3600, per: ["visitor"] }, async (_: object, { session }) => { await new Promise((done) => setTimeout(done, 20)); flush(); return <i>filled for {name(session)}</i>; });
+// one answer for a page, asked first where the other's page goes on from
+const mine = cache(async () => String(await can("admin.open")));
+export const Mine = async () => <b>{await mine()}</b>;
+export const MineSettles = async () => { await mine(); await new Promise((done) => setTimeout(done, 5)); flush(); await new Promise((done) => setTimeout(done, 100)); return <Mine />; };
+`,
+  // borgo's renderer leaves this one to react-dom, for the hint
+  "lib/hint.tsx": `import { preconnect } from "react-dom";\nexport const Hint = () => { preconnect("https://x.example"); return null; };\n`,
+  "pages/handed.tsx": `import { Hint } from "../lib/hint";\n${kept(`<Hint /><Row><Own /><May /><Mine /></Row>`)}`,
+  "pages/handed-kept.tsx": `import { Hint } from "../lib/hint";\nexport const revalidate = 3600;\n${kept(`<Hint /><Row><Own /></Row>`)}`,
+  "pages/fills.tsx": kept(`<Fills />`),
+  "pages/mine.tsx": kept(`<MineSettles />`),
   "pages/index.tsx": page(`<May />`),
   "pages/row.tsx": page(`<Row><May /></Row>`),
   "pages/loads.tsx": page(`<b>{String(may)}</b>`, `export const loader = async () => { await batch(); return { may: await can("admin.open") }; };`),
@@ -106,10 +131,10 @@ describe.skipIf(!able)("a part that waited asks about the visitor of its page", 
     }
   }, 60_000);
 
-  for (const [who, more] of [["borgo's renderer", { BORGO_ENGINE: "2" }], ["react-dom/server", { BORGO_SSR: "react" }]] as const) {
+  for (const [who, command, more] of [["borgo's renderer", "start", { BORGO_ENGINE: "2" }], ["react-dom/server", "start", { BORGO_ENGINE: "2", BORGO_SSR: "react" }], ["borgo dev", "dev", { BORGO_ENGINE: "2", NODE_ENV: "development" }]] as const) {
     test(`on a page drawn by ${who}`, async () => {
       const [port, apiPort] = await freePorts(2);
-      const child = Bun.spawn([process.execPath, CLI, "start"], { cwd: dir, env: env({ PORT: String(port), API_PORT: String(apiPort), ...more }), stdin: "ignore", stdout: Bun.file(join(dir, "out.log")), stderr: Bun.file(join(dir, "err.log")), windowsHide: true });
+      const child = Bun.spawn([process.execPath, CLI, command], { cwd: dir, env: env({ PORT: String(port), API_PORT: String(apiPort), ...more }), stdin: "ignore", stdout: Bun.file(join(dir, "out.log")), stderr: Bun.file(join(dir, "err.log")), windowsHide: true });
       running.push(child);
       const get = (path: string, cookie = "", method = "GET") => fetch(`http://127.0.0.1:${port}${path}`, { method, headers: cookie ? { cookie } : {}, signal: AbortSignal.timeout(20_000) });
       const main = async (path: string, cookie: string) => /<main>.*<\/main>/s.exec((await (await get(path, cookie)).text()).replaceAll("<!-- -->", ""))?.[0];
@@ -129,6 +154,32 @@ describe.skipIf(!able)("a part that waited asks about the visitor of its page", 
           expect([path, await page]).toEqual([path, said(yes)]);
         }
       }
+      // a page react-dom draws, gone on with by the fill of another's component, or by another's cache()
+      const [first, second] = [">own bob bob</p><b>false false</b><b>false</b>", ">own ada ada</p><b>true true</b><b>true</b>"];
+      for (const [waits, settles, name, says] of [[bob!, ada!, "ada", first], [ada!, bob!, "bob", second]] as const) {
+        for (const path of ["/fills", "/mine"]) {
+          const page = main("/handed", waits);
+          await Bun.sleep(300);
+          const other = await main(path, settles);
+          if (path === "/fills" && command === "start") expect(other).toBe(`<main><i>filled for ${name}</i></main>`);
+          // (a copy that was there settles nothing: the next flush does)
+          await main("/settles", settles);
+          expect([path, await page]).toEqual([path, `<main><section>row<p${says}</section></main>`]);
+        }
+      }
+      // the copy everybody would be given is made for nobody, and there is none. (Each draw of it waits)
+      const many = setInterval(() => void main("/settles", ada!).catch(() => {}), 200);
+      try {
+        for (const cookie of ["", bob!, ""]) {
+          const res = await get("/handed-kept", cookie);
+          expect(await res.text().then((text) => text.replaceAll("<!-- -->", ""))).toContain(`<p>own ${cookie ? "bob bob" : "nobody "}</p>`);
+          expect(res.headers.get("x-borgo-cache")).not.toBe("hit");
+        }
+      } finally {
+        clearInterval(many);
+      }
+      const said = readFileSync(join(dir, "out.log"), "utf8") + readFileSync(join(dir, "err.log"), "utf8");
+      expect(said).not.toContain("BORGO_E4213");
       await stop(child);
     });
   }

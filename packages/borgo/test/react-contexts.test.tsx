@@ -1,17 +1,26 @@
 // What borgo keeps for a request, read on a page react-dom draws: the page's,
 // whoever settles what a part of it waited for (react-contexts.ts). The same
 // of borgo's renderer is ssr-string/resume-context.test.tsx.
+import { describe, expect, test } from "bun:test";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { expect, test } from "bun:test";
 import * as React from "react";
+import * as ReactDOM from "react-dom";
+// @ts-ignore javascript
+import { createEngine } from "../src/ssr-string/engine.js";
+// @ts-ignore javascript
+import { RC_FN, RX_FN } from "../src/ssr-string/instructions.generated.js";
 import { renderToReadableStream, renderToString } from "react-dom/server";
 import { DEV_CALLER_HEADER } from "../src/dev-errors";
 import { DEV_INSPECT_PATH } from "../src/dev-inspect";
 import { reactContexts } from "../src/react-contexts";
+import { RequestStore, drawnByReact, lost } from "../src/request-store";
+import { permissionSlot } from "../src/permission-scope";
+import { can } from "../src/permissions";
+import { collect, engine } from "./ssr-string/engine";
 
-const visitor = new AsyncLocalStorage<string>();
-const { here, follow, render } = reactContexts(React, renderToReadableStream as never);
-const who = () => here(visitor) ?? "nobody";
+const visitor = new RequestStore<string>();
+const { follow, render } = reactContexts(React, renderToReadableStream as never);
+const who = () => visitor.here() ?? "nobody";
 let waiting: (() => void)[] = [];
 const foreign = (value: unknown = "row") => ({ then: (ok: (v: unknown) => void) => void waiting.push(() => ok(value)) });
 const settle = () => { for (const one of waiting.splice(0)) one(); };
@@ -31,16 +40,120 @@ const CASES: Record<string, () => React.ReactNode> = {
 };
 const visit = (name: string, tree: React.ReactNode, init: object = {}) => visitor.run(name, async () => new Response(await render(<main>{tree}</main>, init)).text());
 
+const INTERNALS = "__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE";
+// (the state of the module is one for a process, and a React of a test's own is not what the others run on)
+async function withReact<T>(internals: unknown, run: (own: ReturnType<typeof reactContexts>, said: string[]) => Promise<T>): Promise<T> {
+  const was = { ...drawnByReact };
+  Object.assign(drawnByReact, { home: null, broken: null, follow: null });
+  const said: string[] = [];
+  try {
+    return await run(reactContexts({ ...React, [INTERNALS]: internals } as never, renderToReadableStream as never, (line) => void said.push(line)), said);
+  } finally {
+    Object.assign(drawnByReact, was);
+  }
+}
 test("nothing is followed in an app that keeps nothing for a request", async () => {
-  const setter = () => Object.getOwnPropertyDescriptor((React as any).__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE, "A")!.set;
-  const was = setter();
-  expect(await visit("ada", <Now />)).toBe("<main><b>ada</b></main>");
-  expect(setter()).toBe(was as never);
-  follow();
-  const followed = setter();
-  expect(followed).not.toBe(was as never);
-  follow();
-  expect(setter()).toBe(followed as never);
+  const internals = { A: null };
+  await withReact(internals, async (own) => {
+    expect(await visitor.run("ada", async () => new Response(await own.render(<Now />, {})).text())).toBe("<b>ada</b>");
+    expect(Object.getOwnPropertyDescriptor(internals, "A")).toEqual({ value: null, writable: true, enumerable: true, configurable: true });
+    expect(drawnByReact.home).toBeNull();
+  });
+});
+follow();
+const settledBy = async (name: string) => { await Bun.sleep(5); visitor.run(name, settle); };
+test("a render the app starts itself inside a page is nobody's, and a question there is refused", async () => {
+  const [slot, was] = [permissionSlot(), { ...permissionSlot() }];
+  const asks = new RequestStore<string>();
+  Object.assign(slot, { current: () => { const name = asks.here(); return name && { ask: async () => ({ allowed: [name === "ada"], session: true }) }; }, lost });
+  try {
+    const Asks = async () => <u>{await (can as (action: string) => Promise<boolean>)("t.do").then(String, (error: Error) => error.message)}</u>;
+    const Mail = async ({ row }: { row: unknown }) => <pre>{await new Response(await renderToReadableStream(<Uses row={row}><Both /><Asks /></Uses>)).text()}</pre>;
+    for (const row of [foreign(), Promise.resolve("row")]) {
+      const bob = asks.run("bob", () => visit("bob", <><Both /><Asks /><Mail row={row} /></>));
+      await Bun.sleep(5);
+      asks.run("ada", () => visitor.run("ada", settle));
+      const [own, mail] = (await bob).split("<pre>");
+      expect(own).toContain("bob");
+      expect(own).toContain("<u>false</u>");
+      expect(mail).not.toMatch(/ada|bob|true/);
+      expect(mail).toContain("can(&amp;quot;t.do&amp;quot;): it cannot be told whose page this is");
+      expect(mail).toContain("BORGO_E4213");
+    }
+  } finally {
+    Object.assign(slot, { lost: undefined }, was);
+  }
+});
+describe("a React that cannot be followed", () => {
+  const cases: Record<string, unknown> = { "its internals are missing": undefined, "are frozen": Object.freeze({ A: null, H: null }), "never have the dispatcher set": { A: null, H: null } };
+  for (const [what, internals] of Object.entries(cases)) {
+    test(what, async () => {
+      await withReact(internals, async (own, said) => {
+        own.follow(true);
+        own.follow(true);
+        // a server page is refused, whether or not it asks yet
+        for (const _ of ["the first", "and the next"]) {
+          const page = visitor.run("bob", () => own.render(<Uses row={foreign()}><Now /></Uses>, { noClient: true }));
+          page.catch(() => {});
+          await settledBy("ada");
+          await expect(page).rejects.toThrow(`React ${React.version} does not say whose page react-dom draws`);
+        }
+        expect(said).toHaveLength(1);
+        expect(said[0]).toContain("BORGO_E4213");
+        // a page that hydrates cannot ask, and is drawn; so is one of borgo's renderer, which asks as ever
+        expect(await visitor.run("bob", async () => new Response(await own.render(<p>x</p>, {})).text())).toBe("<p>x</p>");
+        const page = visitor.run("bob", () => collect(engine.renderToHtml(<Uses row={foreign()}><Both /></Uses>, { layers: { plain: true } })));
+        await settledBy("ada");
+        expect((await page).html.replaceAll("<!-- -->", "")).toBe("<p>row<b>bob</b><i>bob bob bob</i></p>");
+      });
+    });
+  }
+  test("in an app that asks nothing, every page is drawn", async () => {
+    await withReact(undefined, async (own) => {
+      own.follow();
+      expect(await new Response(await own.render(<p>x</p>, { noClient: true })).text()).toBe("<p>x</p>");
+    });
+  });
+});
+test("what cache() keeps for a page of borgo's renderer is not given to one of react-dom's it goes on with", async () => {
+  const mine = engine.cache(async (name: string) => `${name} of ${who()}`);
+  const Mine = async () => { const first = await mine("row"); await Bun.sleep(1); return <b>{first}, {await mine("row")}</b>; };
+  const bob = visit("bob", <Uses row={foreign()}><Mine /></Uses>);
+  await Bun.sleep(5);
+  const Settles = async () => { await mine("row"); await Bun.sleep(1); settle(); return <Mine />; };
+  const ada = await visitor.run("ada", () => collect(engine.renderToHtml(<Settles />, { layers: { plain: true } })));
+  expect(ada.html.replaceAll("<!-- -->", "")).toBe("<b>row of ada, row of ada</b>");
+  expect((await bob).replaceAll("<!-- -->", "")).toBe("<main><p>row<b>row of bob, row of bob</b></p></main>");
+});
+test("the first function cache() is given has its pages followed", async () => {
+  const was = drawnByReact.follow;
+  let asked = 0;
+  drawnByReact.follow = () => void asked++;
+  try {
+    const own = createEngine(React, ReactDOM, RC_FN, RX_FN);
+    expect(asked).toBe(0);
+    own.cache(() => {});
+    own.cache(() => {});
+    expect(asked).toBe(1);
+  } finally {
+    drawnByReact.follow = was;
+  }
+});
+test("a part of the page that borgo draws apart is of that page; and a callback bound elsewhere asks about the page that calls it", async () => {
+  const bound = visitor.run("ada", () => AsyncLocalStorage.bind(who));
+  const Apart = () => <>{bound()}<Drawn /></>;
+  const Drawn = async () => <pre>{await new Response(await render(<Both />, {})).text()}</pre>;
+  const bob = visit("bob", <Uses row={foreign()}><Apart /></Uses>);
+  await settledBy("ada");
+  expect((await bob).match(/bob/g)).toHaveLength(5);
+  expect(await bob).not.toMatch(/ada|nobody/);
+});
+test("a page of borgo's that is taken up inside a part of react-dom's is its own", async () => {
+  const bob = visitor.run("bob", () => collect(engine.renderToHtml(<Uses row={foreign()}><Both /></Uses>, { layers: { plain: true } })));
+  await Bun.sleep(5);
+  const Now2 = () => { settle(); return <Both />; };
+  expect((await visit("ada", <Now2 />)).replaceAll("<!-- -->", "")).toBe("<main><b>ada</b><i>ada ada ada</i></main>");
+  expect((await bob).html.replaceAll("<!-- -->", "")).toBe("<p>row<b>bob</b><i>bob bob bob</i></p>");
 });
 for (const [what, make] of Object.entries(CASES)) {
   test(what, async () => {
@@ -81,7 +194,7 @@ test("a page nobody waits for any more", async () => {
 test("borgo dev's inspector says the call of a part that waited of its own page", async () => {
   const { createInspector } = await import("../src/dev-inspect");
   const api = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response("ok") });
-  const inspector = createInspector({ api: api.url.origin, here, routes: () => ["GET /api/bob", "GET /api/ada"], policyFor: () => null });
+  const inspector = createInspector({ api: api.url.origin, routes: () => ["GET /api/bob", "GET /api/ada"], policyFor: () => null });
   try {
     const Asks = async ({ path }: { path: string }) => <i>{await (await fetch(new URL(path, api.url))).text()}</i>;
     const watched = (name: string, tree: React.ReactNode) => inspector.watch(new URL(`http://localhost/${name}`), async () => {

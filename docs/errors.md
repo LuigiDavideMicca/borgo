@@ -374,6 +374,13 @@ A call of `keep()` that cannot be. Its name is not letters, digits, `_`, `.`, `/
 
 A module that reaches a browser bundle imports `borgo-framework/keep`: a page that hydrates, a layout such a page shares, a `"use client"` module, an island or a file of `client/`. A component is kept on the server, for the [server pages](client-navigation.md#server-pages-borgo_engine2) of `BORGO_ENGINE=2`. The build names the file. Draw the kept component in a page that exports `hydrate = false`, outside of its client components.
 
+## BORGO_E4213
+
+Something asked whose page is being drawn - `can()` of [`borgo-framework/permissions`](permissions.md), a component made with `keep()` - where borgo cannot tell, and an answer could be another visitor's. It is refused instead. There are two cases, and the message says which.
+
+- **A render your code starts itself**: `renderToReadableStream` of `react-dom/server` called in a page, for an e-mail or a fragment. It is no page of borgo's, and one that waits may go on in the request of somebody else. Ask before it, and pass the answer as a prop: `const may = await can("tasks.delete", id)`, then `renderToReadableStream(<Mail may={may} />)`. `renderToString` in a component is of that component's page, and may ask.
+- **A React that borgo cannot follow**: at start borgo draws a small page with `react-dom/server` that waits and is gone on with from elsewhere, and looks whether it can still tell whose it is. If it cannot, the log says so once with the version of React, and every page that exports `hydrate = false` and that `react-dom/server` would draw is refused, in an app that uses permissions or `keep`: which part of it goes on elsewhere is what cannot be known. Pages that hydrate, and the pages of [borgo's own renderer](client-navigation.md#server-pages-borgo_engine2), go on as ever. Use the version of React that `borgo-framework` names in its `package.json`.
+
 ## BORGO_E5001
 
 `borgo upgrade` was run outside the root of a borgo app: no `borgo-framework` in `package.json` and no borgo module in `go.mod`. Run it where `package.json` is. [borgo upgrade](dev-experience.md#borgo-upgrade).

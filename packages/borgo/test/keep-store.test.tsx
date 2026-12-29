@@ -1,6 +1,7 @@
 // What borgo-framework/keep holds, for how long, and what a purge does to it.
 // What a component may read is keep.test.tsx; the same with Go's front, a
 // reload and more than one process is keep-live.test.ts.
+import { reactContexts } from "../src/react-contexts";
 import { afterAll, beforeEach, describe, expect, test } from "bun:test";
 import { AsyncLocalStorage } from "node:async_hooks";
 import * as React from "react";
@@ -94,6 +95,7 @@ const Broken = keep("s.broken", { revalidate: 60 }, () => <React.Suspense fallba
 const Part = (): React.ReactNode => { if (fails) throw new Error(fails); return "whole"; };
 const Asks = keep("s.asks", { revalidate: 60 }, async (_: object, { api }) => (drawn.push("asks"), <p>{await (api as Any)("GET /api/me")}</p>));
 const Pictured = keep("s.pictured", { revalidate: 60 }, () => <tr><td><img src="/a.png" /></td></tr>);
+const Fraction = keep("s.fraction", { revalidate: 60.00051 }, () => <p>x</p>);
 const Second = keep("s.second", { revalidate: 1 }, () => <p>x</p>);
 const anonymous = new (AsyncLocalStorage as unknown as new (options: object) => AsyncLocalStorage<string>)({ defaultValue: "anonymous" });
 const WithDefault = keep("s.with-default", { revalidate: 60 }, () => (drawn.push("default"), anonymous.getStore()) && <p>{anonymous.getStore()} {anonymous.run("inside", () => anonymous.getStore())}</p>);
@@ -113,7 +115,7 @@ let lines: string[] = [];
 const wiring: KeepWiring = {
   asked: true,
   React,
-  renderToReadableStream: (await import("react-dom/server")).renderToReadableStream as never,
+  renderToReadableStream: reactContexts(React, (await import("react-dom/server")).renderToReadableStream as never).render as never,
   dev: false,
   renderer: { engine: () => engine },
   layers: () => undefined,
@@ -596,6 +598,9 @@ describe("a page that is kept", () => {
     // a component that is good for a second leaves its page more than none
     await visit(<Second />, { shared: true });
     expect(Number(seal()![0])).toBeWithin(500, 1_001);
+    // go reads a whole number, and takes anything else for none
+    await visit(<Fraction />, { shared: true });
+    expect(seal()![0]).toMatch(/^\d+$/);
     await visit(<p />, { shared: true });
     expect([...sealed]).toEqual([]);
   });

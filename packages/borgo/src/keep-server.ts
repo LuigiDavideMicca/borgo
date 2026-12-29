@@ -12,11 +12,11 @@ import { areTags, type Kept, type KeepSlot } from "./keep";
 import { decodeProps, encodeProps, keepKey, KeepRefusal } from "./keep-key";
 import { KeepStore, purgedBy, PurgeCount, type Copy, type Purge } from "./keep-store";
 import { FILL_HEADER, READ_HEADER } from "./route-serve";
-import { answers as fetched, drawing, fillHere, ignoreStore, inFill, nothingIn, storeOf, type Watching } from "./keep-watch";
+import { answers as fetched, drawing, fillAmbient, fillHere, ignoreStore, inFill, nothingIn, type Watching } from "./keep-watch";
 import { createTranslator } from "./messages";
 import { OnlyIfDrawn } from "./only-if-drawn";
 import { PAGE_HEADER, PRIVATE_RENDER_HEADER, permissionSlot, type PermissionAnswer, type PermissionScope } from "./permission-scope";
-import type { ReactContexts } from "./react-contexts";
+import { RequestStore, lost, rawStore } from "./request-store";
 import type { ApiClient } from "./api";
 import type { LoaderContext, Route } from "./router";
 import { placeFact } from "./tenants";
@@ -52,7 +52,6 @@ type Engine = {
   around(): Around | null;
   // whose the render in hand is, as it was given
   drawing(): unknown;
-  storage(): object | null | false;
 };
 
 // what server.ts knows of the app, and of a request
@@ -61,8 +60,6 @@ export type KeepWiring = {
   asked: boolean;
   React: typeof import("react");
   renderToReadableStream: (element: any, init: any) => Promise<ReadableStream>;
-  // of the pages react-dom draws: whose the one in hand is
-  contexts?: Pick<ReactContexts, "here" | "store">;
   dev: boolean;
   // borgo's own (ssr-string/index.ts), or react-dom/server's, which has neither
   renderer: { engine?: () => Engine | null; state?: () => Promise<unknown> };
@@ -164,11 +161,7 @@ export function keepServer(slot: KeepSlot, wiring: KeepWiring): KeepServer {
   const engineNow = () => wiring.renderer.engine?.() ?? null;
   const ready = async () => void (await wiring.renderer.state?.());
   const h = React.createElement as (type: unknown, props: unknown, ...children: unknown[]) => Element;
-  const asking = new AsyncLocalStorage<Asking>();
-  ignoreStore(asking);
-  if (wiring.contexts) ignoreStore(wiring.contexts.store);
-  // the page react-dom draws says whose it is itself
-  const askingHere = () => (wiring.contexts ? wiring.contexts.here(asking) : storeOf(asking));
+  const asking = new RequestStore<Asking>();
   if (!wiring.asked) {
     const one = slot.declared.values().next().value;
     throw new Error(`borgo-framework/keep is imported${one ? ` and keeps ${where(one)}` : ""}: it is for the server pages of BORGO_ENGINE=2, which is not set [BORGO_E4211]`);
@@ -259,17 +252,16 @@ export function keepServer(slot: KeepSlot, wiring: KeepWiring): KeepServer {
     }
 
     store(store: AsyncLocalStorage<unknown>, nothing: unknown): void {
-      if (store === engineNow()?.storage()) return;
       if (this.stores.has(store)) return;
-      if (this.outside(() => storeOf(store)) !== nothing) this.record(asyncContext());
+      if (this.outside(() => rawStore(store)) !== nothing) this.record(asyncContext());
       else this.stores.add(store);
     }
-    escaped(store: AsyncLocalStorage<unknown>): void {
-      if (store !== engineNow()?.storage()) this.record(asyncContext());
+    escaped(): void {
+      this.record(asyncContext());
     }
     // a part that waited is taken up in this fill, or in nothing that may be kept
     resumed(): void {
-      if (fillHere() !== this) this.refuse("resumed", "waited for something that another request settled, and went on in that one's async context", "wait for a promise of its own");
+      if (fillAmbient() !== this) this.refuse("resumed", "waited for something that another request settled, and went on in that one's async context", "wait for a promise of its own");
     }
 
     // a React context read with no provider inside the component
@@ -593,7 +585,7 @@ export function keepServer(slot: KeepSlot, wiring: KeepWiring): KeepServer {
   // and nobody provided, may be provided here: then it is refused here as well
   const used = (engine: Engine, copy: Copy, at: Asking, around: Around, outside: <R>(run: () => R) => R, id: string): Element | KeepRefusal => {
     for (const context of copy.contexts) if (provides(around.ctx, context)) return contextAbove(context);
-    for (const one of copy.stores as ReadonlySet<AsyncLocalStorage<unknown>>) if (outside(() => storeOf(one)) !== nothingIn(one)) return asyncContext();
+    for (const one of copy.stores as ReadonlySet<AsyncLocalStorage<unknown>>) if (outside(() => rawStore(one)) !== nothingIn(one)) return asyncContext();
     if (at.shared) {
       at.until = Math.min(at.until ?? Infinity, copy.until);
       for (const tag of copy.tags) (at.tags ??= new Set()).add(tag);
@@ -764,9 +756,9 @@ export function keepServer(slot: KeepSlot, wiring: KeepWiring): KeepServer {
           throw error instanceof KeepRefusal ? outer.refuse(error.door, `holds <${kept.name}>: ${error.message}`, error.fix) : error;
         }
       }
-      const at = (owner as Asking | null) ?? askingHere();
-      if (!at) throw new Error(`${where(kept)} is drawn outside a request [BORGO_E4211]`);
-      if (storeOf(asking) !== at || fillHere()) at.astray = true;
+      const at = (owner as Asking | null) ?? asking.here();
+      if (!at) throw new Error(`${where(kept)}: ${lost() ?? "it is drawn outside a request [BORGO_E4211]"}`);
+      if (asking.ambient() !== at) at.astray = true;
       // borgo export: its api is no front's, and says nothing of what it read
       if (!render) return notKept(kept, given, at, null);
       if (at.astray) return notKept(kept, given, at, "the page waited for something that another request settled, and went on in that one's async context");
@@ -790,7 +782,7 @@ export function keepServer(slot: KeepSlot, wiring: KeepWiring): KeepServer {
       return shared ? ready().then(() => asking.run(at, answer, req)) : asking.run(at, answer, req);
     },
     page(route, client) {
-      const at = storeOf(asking);
+      const at = asking.here();
       if (!at) return undefined;
       at.home = AsyncLocalStorage.snapshot() as Asking["home"];
       at.route = route;
@@ -801,14 +793,14 @@ export function keepServer(slot: KeepSlot, wiring: KeepWiring): KeepServer {
     },
     permissions: () => (fillHere() as Fill | undefined)?.scope,
     seal(headers) {
-      const at = storeOf(asking);
+      const at = asking.here();
       if (!at) return;
       // the page is good for as long as the shortest of them, and is made from what they are
       const tags = encodeURIComponent(JSON.stringify([...(at.tags ?? [])]));
       if (tags.length > TAGS_BYTES) at.unkept ??= `its components have more than ${TAGS_BYTES} bytes of tags`;
       // a header's value is of visible characters
       if (at.unkept) headers.set(UNKEPT_HEADER, at.unkept.replace(/[^\x20-\x7e]/g, "?").slice(0, 300));
-      else if (at.until !== undefined) headers.set(KEPT_HEADER, `${at.until === Infinity ? "-" : Math.max(0, at.until - Date.now())};${tags}`);
+      else if (at.until !== undefined) headers.set(KEPT_HEADER, `${at.until === Infinity ? "-" : Math.max(0, Math.floor(at.until - Date.now()))};${tags}`);
     },
   };
 }

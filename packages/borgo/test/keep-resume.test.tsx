@@ -1,8 +1,9 @@
 // A kept component in a page, or a fill, that waited for something another
 // visitor's request settled: docs/design/component-cache.md, "Whose render it
-// is". Twice: with borgo's renderer as it is, which goes back to the context
-// of the page, and with one that does not. keep does not lean on the first
-// alone: it asks the render that is drawing whose it is.
+// is". By borgo's renderer as it is, which goes back to the context of the
+// page, and by one that does not: keep does not lean on the first alone, it
+// asks the render that is drawing whose it is. And by react-dom, which draws
+// some pages of a server of either: each kind settled from each.
 import { afterAll, beforeEach, describe, expect, test } from "bun:test";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -12,8 +13,9 @@ import * as ReactDOM from "react-dom";
 import { registerCsrf, withCsrf } from "../src/internal";
 import { keep, type KeepSlot } from "../src/keep";
 import { keepServer, type KeepWiring } from "../src/keep-server";
-import { permissionSlot } from "../src/permission-scope";
+import { permissionSlot, type PermissionScope } from "../src/permission-scope";
 import { reactContexts } from "../src/react-contexts";
+import { RequestStore } from "../src/request-store";
 // @ts-ignore javascript
 import { RC_FN, RX_FN } from "../src/ssr-string/instructions.generated.js";
 import { renderToReadableStream } from "react-dom/server";
@@ -28,7 +30,7 @@ const source = readFileSync(join(import.meta.dir, "../src/ssr-string/engine.js")
 const back = "r.home(performWork, r)";
 const LOST = join(GEN, `engine-lost-${process.pid}.js`);
 mkdirSync(GEN, { recursive: true });
-writeFileSync(LOST, source.replace(back, "performWork(r)").replaceAll('from "./', 'from "../../../src/ssr-string/'));
+writeFileSync(LOST, source.replace(back, "performWork(r)").replaceAll(/from "(\.\.?\/)/g, 'from "../../../src/ssr-string/$1'));
 const lost = (await import(LOST)).createEngine(React, ReactDOM, RC_FN, RX_FN);
 
 type Any = (...args: unknown[]) => Promise<any>;
@@ -58,31 +60,38 @@ const FillWaitsLate = keep("r.fill-late", { revalidate: 60 }, () => <Waits><Late
 const Holds = keep("r.holds", { revalidate: 60 }, () => <Waits><Plain /></Waits>);
 const Plain = keep("r.plain", { revalidate: 60 }, () => <b>plain</b>);
 
+const mayDo = async () => { const scope = permissionSlot().current!(); return scope ? String((await scope.ask("t.do", [undefined])).allowed[0]) : "nobody to ask"; };
+const Allowed = async () => { const first = await mayDo(); await Bun.sleep(1); return <u>{first} {await mayDo()}</u>; };
+const SettlesCan = keep("r.settles-can", { revalidate: 60, can: ["t.do" as never] }, async () => { await Bun.sleep(10); flushed = true; flush(); return <i>{await mayDo()}</i>; });
+
 let lines: string[] = [];
 beforeEach(() => ([lines, waiting, flushed] = [[], [], false]));
 const contexts = reactContexts(React, renderToReadableStream as never);
-contexts.follow();
-type With = "borgo's renderer" | "one that loses the context" | "react-dom/server";
-function open(by: With) {
-  const chosen = by === "one that loses the context" ? lost : by === "react-dom/server" ? null : engine;
+contexts.follow(true);
+const asks = new RequestStore<PermissionScope>();
+type By = "borgo" | "react-dom";
+// one server, whose pages either may draw
+function open(world: World) {
+  const drawing = world === "borgo's renderer" ? engine : world === "one that loses the context" ? lost : null;
   const wiring: KeepWiring = {
-    asked: true, React, renderToReadableStream: contexts.render as never, contexts, dev: false, renderer: { engine: () => chosen }, layers: () => undefined, tenantOf: null, siteId: null, siteFor: () => null, languages: null, look: null, render: true, api: base, apiDefaults: {}, retries: 0,
+    asked: true, React, renderToReadableStream: contexts.render as never, dev: drawing === null, renderer: { engine: () => drawing }, layers: () => undefined, tenantOf: null, siteId: null, siteFor: () => null, languages: null, look: null, render: true, api: base, apiDefaults: {}, retries: 0,
     apiFor: (req) => (async (route: string) => (await fetch(base + route.split(" ")[1], { headers: { cookie: req.headers.get("cookie") ?? "" } })).json()) as never,
     log: (line) => void lines.push(line),
   };
   const server = keepServer(slot, wiring);
-  permissionSlot().current = () => server.permissions();
-  return async (tree: React.ReactNode, who = "", shared = false) => {
+  permissionSlot().current = () => server.permissions() ?? asks.here();
+  return async (by: By, tree: React.ReactNode, who = "", shared = false) => {
     const req = new Request("http://localhost/page", { headers: { "X-Borgo-Purged": "e.0", ...(shared ? { "X-Borgo-Shared": "1" } : {}), ...(who ? { cookie: `user=${who}`, "X-Borgo-Session": Buffer.from(JSON.stringify({ name: who })).toString("base64url") } : {}) } });
     const said = new Headers();
     const run = () => server.around(async () => {
       const owner = server.page({ module: {}, layouts: [], pattern: "/page", file: "page.tsx" } as never, { has: () => false });
       const page = withCsrf(<main>{tree}</main>, "t");
-      const html = chosen ? (await collect(chosen.renderToHtml(page, { layers: { plain: true }, owner }))).html : await new Response(await contexts.render(page, {})).text();
+      const html = by === "borgo" ? (await collect(drawing.renderToHtml(page, { layers: { plain: true }, owner }))).html : await new Response(await contexts.render(page, { noClient: true, onError() {} })).text();
       server.seal(said);
       return new Response(html);
     })(req);
-    const html = await (await (who ? user.run(who, run) : run())).text();
+    const scope = { ask: async (_: string, of: unknown[]) => ({ allowed: of.map(() => who === "ada"), session: who !== "" }) } as unknown as PermissionScope;
+    const html = await (await asks.run(scope, () => (who ? user.run(who, run) : run()))).text();
     return { html: html.replaceAll("<!-- -->", "").replace(/^<main>|<\/main>$/g, ""), unkept: said.get("X-Borgo-Unkept") };
   };
 }
@@ -90,51 +99,76 @@ const Flushes = async () => { await Bun.sleep(5); flushed = true; flush(); retur
 
 test("the renderer that loses the context is the other one but for that", () => expect(source.split(back)).toHaveLength(2));
 
-for (const by of ["borgo's renderer", "one that loses the context", "react-dom/server"] as const) {
-  describe(by, () => {
+const WORLDS = { "borgo's renderer": ["borgo", "react-dom"], "one that loses the context": ["borgo", "react-dom"], "borgo dev, where react-dom draws all": ["react-dom"] } as const;
+type World = keyof typeof WORLDS;
+for (const world of Object.keys(WORLDS) as World[]) {
+  const dev = world.startsWith("borgo dev");
+  for (const by of WORLDS[world]) for (const other of WORLDS[world]) describe(`${world}: a page of ${by}'s, settled from one of ${other}'s`, () => {
+    // (what is asked with can() has the renderer's way back alone, and no second check)
+    const alone = by === "borgo" && world === "one that loses the context";
+    const Asks = alone ? () => null : Allowed;
+    const no = alone ? "" : "<u>false false</u>";
     test("a visitor's part is that visitor's, whoever settles what the page waits for", async () => {
-      const visit = open(by);
-      const bob = visit(<Waits><Own /></Waits>, "bob");
+      const visit = open(world);
+      const bob = visit(by, <Waits><Own /><Asks /></Waits>, "bob");
       await Bun.sleep(5);
-      await visit(<><Own /><Flushes /></>, "ada");
-      expect((await bob).html).toBe("<b>bob bob</b>");
-      expect((await visit(<Own />, "bob")).html).toBe("<b>bob bob</b>");
-      expect((await visit(<Own />, "ada")).html).toBe("<b>ada ada</b>");
+      await visit(other, <><Own /><Flushes /></>, "ada");
+      expect((await bob).html).toBe(`<b>bob bob</b>${no}`);
+      for (const who of ["bob", "ada"]) expect((await visit(by, <Own />, who)).html).toBe(`<b>${who} ${who}</b>`);
       // said, where it had to be told apart
-      expect(lines.some((line) => line.includes("another request"))).toBe(by !== "borgo's renderer");
+      if (!dev) expect(lines.some((line) => line.includes("another request"))).toBe(by === "react-dom" || world !== "borgo's renderer");
     });
-    test("and when a fill of another's settles it", async () => {
-      const visit = open(by);
-      const bob = visit(<Waits><Own /></Waits>, "bob");
+    for (const [what, Settler, says] of [["one of hers", Settles, "ada"], ["one that asks what she may", SettlesCan, "true"]] as const) {
+      test(`and when a fill of another's settles it: ${what}`, async () => {
+        const visit = open(world);
+        const bob = visit(by, <Waits><Own /><Asks /></Waits>, "bob");
+        await Bun.sleep(5);
+        expect((await visit(other, <Settler />, "ada")).html).toBe(`<i>${says}</i>`);
+        expect((await bob).html).toBe(`<b>bob bob</b>${no}`);
+        for (const who of ["bob", "ada"]) expect((await visit(by, <Own />, who)).html).toBe(`<b>${who} ${who}</b>`);
+      });
+      test(`the shared render of a page has nobody's, and is not kept: ${what}`, async () => {
+        const visit = open(world);
+        const page = visit(by, <Waits><Own /><Asks /></Waits>, "", true);
+        await Bun.sleep(5);
+        await visit(other, <Settler />, "ada");
+        expect(await page).toEqual({ html: `<b>nobody nobody</b>${no}`, unkept: expect.stringContaining("r.own") });
+      });
+    }
+    test("the shared render, settled by a page", async () => {
+      const visit = open(world);
+      const page = visit(by, <Waits><Own /></Waits>, "", true);
       await Bun.sleep(5);
-      expect((await visit(<Settles />, "ada")).html).toBe("<i>ada</i>");
-      expect((await bob).html).toBe("<b>bob bob</b>");
-    });
-    test("the shared render of a page has nobody's, and is not kept", async () => {
-      const visit = open(by);
-      const page = visit(<Waits><Own /></Waits>, "", true);
-      await Bun.sleep(5);
-      await visit(<Flushes />, "ada");
+      await visit(other, <Flushes />, "ada");
       expect(await page).toEqual({ html: "<b>nobody nobody</b>", unkept: expect.stringContaining("r.own") });
     });
-    // (there is no fill in a page of react-dom's, and what an app keeps in an AsyncLocalStorage of its own is what react-dom makes of it)
-    if (by !== "react-dom/server") for (const [what, Fill] of [["reads at once", FillWaits], ["reads after an await", FillWaitsLate]] as const) {
-      test(`a fill that another's request goes on with keeps nothing of it: ${what}`, async () => {
-        const visit = open(by);
-        const first = visit(<Fill />);
+    if (!alone) test("a call the page makes with its visitor's cookie is not held to the fill's rules", async () => {
+      const visit = open(world);
+      const Calls = async () => <u>{await (await fetch(`${base}/api/me`, { headers: { cookie: "user=bob" } })).json()}</u>;
+      const bob = visit(by, <Waits><Calls /></Waits>, "bob");
+      await Bun.sleep(5);
+      const ada = await visit(other, <Settles />, "ada");
+      expect([ada.html, (await bob).html]).toEqual(["<i>ada</i>", "<u>bob</u>"]);
+    });
+    // (a page react-dom draws has no fill but in borgo dev; and what an app keeps there in an AsyncLocalStorage of its own is what react-dom makes of it)
+    if (by === "borgo" || dev) for (const [what, Fill] of [["reads at once", FillWaits], ["reads after an await", FillWaitsLate]] as const) for (const [whose, Settler] of [["a page", Flushes], ["a fill", Settles]] as const) {
+      test(`a fill that ${whose} of another's goes on with keeps nothing of it: ${what}`, async () => {
+        const visit = open(world);
+        const text = (page: Promise<{ html: string }>) => page.then(({ html }) => html, String);
+        const first = text(visit(by, <Fill />));
         await Bun.sleep(5);
-        await visit(<Flushes />, "ada");
-        expect((await first).html).not.toContain("ada");
-        for (const who of ["", "bob"]) expect((await visit(<Fill />, who)).html).not.toContain("ada");
+        await visit(other, <Settler />, "ada");
+        expect(await first).not.toContain("ada");
+        for (const who of ["", "bob"]) expect(await text(visit(by, <Fill />, who))).not.toContain("ada");
       });
     }
     test("one inside a fill is of that fill", async () => {
-      const visit = open(by);
-      const first = visit(<Holds />);
+      const visit = open(world);
+      const first = visit(by, <Holds />);
       await Bun.sleep(5);
-      await visit(<Flushes />, "ada");
+      await visit(other, <Flushes />, "ada");
       expect((await first).html).toBe("<b>plain</b>");
-      expect((await visit(<Holds />)).html).toBe("<b>plain</b>");
+      expect((await visit(by, <Holds />)).html).toBe("<b>plain</b>");
     });
   });
 }

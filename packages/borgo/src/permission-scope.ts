@@ -37,6 +37,8 @@ type Slot = {
   // borgo-framework/permissions was imported by something of the app's
   used: boolean;
   current: (() => PermissionScope | undefined) | null;
+  // why there is none, where a page is being drawn and nobody can say whose
+  lost?: () => string | null;
 };
 
 // the front's name for the page's request, handed back with its questions and

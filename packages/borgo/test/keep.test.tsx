@@ -17,6 +17,7 @@ import { decodeProps, encodeProps, keepKey, KeepRefusal, type KeyParts } from ".
 import { keepServer, type KeepWiring } from "../src/keep-server";
 import { permissionImportGuard } from "../src/permission-imports";
 import { callExport } from "../src/go-call";
+import { reactContexts } from "../src/react-contexts";
 import { permissionSlot } from "../src/permission-scope";
 import { can, canEach, denied } from "../src/permissions";
 import { onceFor } from "../src/util";
@@ -207,7 +208,7 @@ const languages = { ...i18nRuntime(defineI18n({ languages: ["en", "it"], default
 const bare: KeepWiring = {
   asked: true,
   React,
-  renderToReadableStream: (await import("react-dom/server")).renderToReadableStream as never,
+  renderToReadableStream: reactContexts(React, (await import("react-dom/server")).renderToReadableStream as never).render as never,
   dev: false,
   renderer: { engine: () => engine },
   layers: () => undefined,
@@ -580,6 +581,11 @@ describe("the key", () => {
     const began = performance.now();
     expect(() => encodeProps({ a: huge })).toThrow("over 2048 bytes");
     expect(performance.now() - began).toBeLessThan(300);
+    // so with names, and none of them is read
+    let read = 0;
+    const wide = Object.defineProperty(Object.fromEntries(Array.from({ length: 3_000 }, (_, i) => [`n${i}`, 0])), "a", { enumerable: true, get: () => ++read });
+    expect(() => encodeProps({ a: wide })).toThrow("over 2048 bytes");
+    expect(read).toBe(0);
   });
 });
 

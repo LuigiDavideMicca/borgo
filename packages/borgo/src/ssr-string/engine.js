@@ -4,6 +4,7 @@
 // A factory over the APP's react and react-dom: borgo resolves both from the app.
 // test/ssr-string compares it with react-dom/server byte for byte; a react version that is not listed in
 // PINNED_REACT (pinned.js) leaves it off (index.ts).
+import { RequestStore, drawnByReact } from "../request-store.ts";
 import { bare, drawingOf, drawnAs, kept } from "./drawing.js";
 import { PINNED_REACT, pinReason } from "./pinned.js";
 import { StaticHtml, Template } from "./static-runtime.js";
@@ -1077,10 +1078,12 @@ function cacheStep(node, v) {
 }
 function cache(fn) {
   if (als === null) {
-    als = hooks ? new hooks.AsyncLocalStorage() : false;
+    als = hooks ? new RequestStore() : false;
+    // (a part of a page of react-dom's that goes on from this renderer's work is not of the request drawn here)
+    drawnByReact.follow?.();
   }
   return function () {
-    const rq = req !== null ? req : als ? als.getStore() : undefined;
+    const rq = req !== null ? req : als && drawnByReact.broken === null ? als.here() : undefined;
     if (!rq || rq.dead) return fn.apply(this, arguments);
     let node = (rq.cache ??= new Map()).get(fn);
     if (node === undefined) rq.cache.set(fn, (node = { s: 0, v: undefined, o: null, p: null }));
@@ -2329,7 +2332,7 @@ function flushLate(r) {
 // one here - no scope of its own, and no useId of the marker's, which would move the ids React counts after it
 function scoping() { return req !== null && req.plain && layer === 1; }
 function withState(r, fn) {
-  if (als && als.getStore() !== r) return als.run(r, withState, r, fn);
+  if (als && als.ambient() !== r) return als.run(r, withState, r, fn);
   // enter the renderer: save what the outer world had, install ours
   const prevH = Internals.H, prevD = DOMInternals.d;
   const sReq = req, sSeg = seg, sOut = out, sLast = lastText, sFmt = fmt, sCtx = ctxTop, sId = treeId, sOv = treeOverflow, sB = curBoundary, sNode = curNode, sLayer = layer, sScope = idScope, sIn = inSlot, sUn = waiting, sDeep = deep, sBase = base, sHold = holdId, sHoldOv = holdOv;
@@ -2747,5 +2750,5 @@ function internalsShapeOk() {
 
 // what the renderer keeps between requests, for the tests that hold it bounded
 const sizes = () => ({ propNames: pKey1.size, attrNames: ATTR.size, styleNames: styleNames.size });
-return { PINNED_REACT, Unsupported, escapeHtml, useNativeEscape, compileHelpers, cache, RawHtml, ServerRegion, ClientBound, scoping, renderToHtml, around, storage: () => als, drawing: () => (req === null ? null : req.owner), internalsShapeOk, sizes };
+return { PINNED_REACT, Unsupported, escapeHtml, useNativeEscape, compileHelpers, cache, RawHtml, ServerRegion, ClientBound, scoping, renderToHtml, around, drawing: () => (req === null ? null : req.owner), internalsShapeOk, sizes };
 }

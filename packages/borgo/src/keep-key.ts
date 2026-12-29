@@ -74,6 +74,8 @@ export function encodeProps(props: unknown): string {
     }
     if ((proto !== Object.prototype && proto !== null) || (value as { $$typeof?: unknown }).$$typeof !== undefined) return refuse(path, value);
     const names = Reflect.ownKeys(value);
+    // (so are names)
+    if (names.length > left) put(" ".repeat(left + 1));
     if (names.some((name) => typeof name !== "string")) return refuse(path, value);
     let out = put("{");
     let first = true;

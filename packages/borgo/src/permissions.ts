@@ -30,6 +30,8 @@ slot.used = true;
 function here(asked: string): PermissionScope {
   const scope = slot.current?.();
   if (!scope) {
+    const why = slot.lost?.();
+    if (why) throw new Error(`borgo-framework/permissions: ${asked}: ${why}`);
     throw new Error(
       `borgo-framework/permissions: ${asked} was asked outside a request - ask from a guard, a loader, an action or a server component, where there is somebody to ask about`,
     );

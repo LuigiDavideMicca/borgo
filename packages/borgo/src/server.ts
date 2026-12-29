@@ -2,7 +2,6 @@ import { BUNDLE_MS_HEADER, DEV_TIMED_ENV } from "./dev-timings";
 import { jarsAfter } from "./cookie-jar";
 import { errorStatus, errorText, isUndecided } from "./undecided";
 import { LINK_API_ORIGIN, claimSocket, frontServesTLS, installLink, keepSocket, keyFingerprint, ownerOnly, renderBanner, secureCookieAttrs } from "./link";
-import { AsyncLocalStorage } from "node:async_hooks";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join } from "node:path";
@@ -13,6 +12,7 @@ import { createTranslator } from "./messages";
 import { pathToFileURL } from "node:url";
 import { API_RETRIES } from "./api";
 import { reactContexts } from "./react-contexts";
+import { RequestStore, lost } from "./request-store";
 import { PAGE_HEADER, PRIVATE_RENDER_HEADER, permissionScope, permissionSlot, sealPrivate, type PermissionScope } from "./permission-scope";
 import {
   buildAssets,
@@ -903,8 +903,8 @@ export async function serve({
   // that does not is followed by nothing (permission-scope.ts). A front whose
   // api decides says so on every page, since the app may import it late
   const permission = permissionSlot();
-  let askers: AsyncLocalStorage<PermissionScope> | null = null;
-  const asker = () => (askers ? contexts.here(askers) : undefined);
+  let askers: RequestStore<PermissionScope> | null = null;
+  const asker = () => askers?.here();
   const scopeOf = (req: Request): PermissionScope =>
     permissionScope({
       req,
@@ -921,9 +921,10 @@ export async function serve({
   const heardAsked = new WeakSet<Request>();
   const asOneRequest = (answer: (req: Request) => Promise<Response>) => (req: Request): Promise<Response> => {
     if (!askers && (permission.used || (render && req.headers.has(PAGE_HEADER)))) {
-      askers = new AsyncLocalStorage<PermissionScope>();
-      contexts.follow();
+      askers = new RequestStore<PermissionScope>();
+      contexts.follow(true);
       permission.current = () => keeping?.permissions() ?? asker();
+      permission.lost = lost;
     }
     return askers ? askers.run(scopeOf(req), answer, req) : answer(req);
   };
@@ -1103,13 +1104,12 @@ export async function serve({
   // borgo-framework/keep, in an app that imports it: every page is loaded by
   // now, and what the app keeps is declared (keep-server.ts)
   const keepSlot = (globalThis as Record<symbol, unknown>)[Symbol.for("borgo.keep")] as import("./keep").KeepSlot | undefined;
-  if (keepSlot) contexts.follow();
+  if (keepSlot || permission.used) contexts.follow(true);
   const keeping = keepSlot
     ? (await import("./keep-server")).keepServer(keepSlot, {
         asked: rendererSwitches().islandScopeBuild,
         React,
         renderToReadableStream,
-        contexts,
         dev,
         renderer: renderPageStream as never,
         layers: () => islandLayers,
@@ -1133,7 +1133,6 @@ export async function serve({
   const inspector = dev
     ? (await import("./dev-inspect")).createInspector({
         api,
-        here: contexts.here,
         policyFor: (inspected, why) => {
           const { source } = inspected as Inspectable;
           const [entry] = source === notFound ? (kept404 ? [kept404] : []) : policyOf([source], why);
@@ -1228,7 +1227,7 @@ export async function serve({
               const apart = async (part: unknown, identifierPrefix: string) => {
                 // (progressiveChunkSize: never in two parts, however long - nothing in a template runs what puts
                 // the second in its place)
-                const stream = await renderToReadableStream(part as React.ReactNode, { ...init, progressiveChunkSize: Infinity, identifierPrefix, bootstrapScripts: undefined, bootstrapModules: undefined, bootstrapScriptContent: undefined });
+                const stream = await renderToReadableStream(part as React.ReactNode, { ...init, noClient: true, progressiveChunkSize: Infinity, identifierPrefix, bootstrapScripts: undefined, bootstrapModules: undefined, bootstrapScriptContent: undefined } as typeof init);
                 await stream.allReady;
                 return new Response(stream).text();
               };
@@ -1242,7 +1241,7 @@ export async function serve({
                 // no renderer of borgo's for server pages in this process (borgo dev, BORGO_SSR=react, a start
                 // without BORGO_ENGINE=2 of a build made with it)
                 const page = handBack("BORGO_SSR=react");
-                return pageStream(page.body(await renderToReadableStream(page.element as React.ReactNode, { ...init, identifierPrefix: "b" })), pathNeedles, rendered(route.file));
+                return pageStream(page.body(await renderToReadableStream(page.element as React.ReactNode, { ...init, noClient: true, identifierPrefix: "b" } as typeof init)), pathNeedles, rendered(route.file));
               }
               // the first pages of a process are react-dom/server's while the renderer loads; a page with
               // boundaries waits for it instead, once: it would be the same page, but with boundaries the browser
