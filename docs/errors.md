@@ -50,6 +50,18 @@ A variable that `env.ts` declares is missing or not valid; the message lists eac
 
 `BORGO_SSR` is set to something that names no renderer, and `borgo build` and `borgo start` stop rather than pick one. `BORGO_SSR=borgo` asks for borgo's own page renderer, which is opt-in; `BORGO_SSR=react`, or no variable at all, is `react-dom/server` for every page, as in 1.x. The value `string` of the previews is spelled `borgo`. [The page renderer](performance.md#the-page-renderer).
 
+## BORGO_E2005
+
+`"borgo"` in `package.json` says something that is not a setting: another key than `engine` and `navigation`, an engine that is neither `"intarsio"` nor `"react"`, or `"navigation": true` without `"engine": "intarsio"`. The message names what was found. Write `"borgo": { "engine": "intarsio" }`, with `"navigation": true` beside it if you want it, or take the key out. [Turning Intarsio on](intarsio.md#turn-it-on).
+
+## BORGO_E2006
+
+`borgo start` was told of another engine than the one its build was made with: a variable that says something else, or `--intarsio` on a build made without it. A start follows its build, so it needs neither. Take the variable the message names out of the environment of `borgo start`, or run `borgo build` with it. [Turning Intarsio on](intarsio.md#a-start-follows-its-build).
+
+## BORGO_E2007
+
+`.borgo/engine.json` is damaged: `borgo build` writes there which engine it was made with, and `borgo start` does not guess when it cannot read it. Run `borgo build` again. If the file came with an image or a copy, copy the whole of `.borgo/` from one build. [Turning Intarsio on](intarsio.md#a-start-follows-its-build).
+
 ## BORGO_E2101
 
 `borgo.Keep` was given a pattern that names no topic a history can be kept for: empty, `*` alone - every topic of the app, the ones written for one person among them - a star that is not the last character, or a start no topic can have (a comma, padding, more than 128 characters, bytes that are not UTF-8). A pattern is a topic, or the start of one followed by one star: `"feed"`, `"room:*"`. The process stops where `Keep` is called. [Realtime](realtime.md#a-topic-that-can-be-resumed).

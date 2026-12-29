@@ -54,7 +54,8 @@ import { localizeRoutes, patternToKey, type LocalizedRoute } from "./localized";
 import { field } from "./forms";
 import { compareRoutes, filePathToPattern, isRouteGroup, isSlotFolder, patternRefusal, routeGroups, slotFolder, slotFolderName, unwrappedSlotName, withoutGroups } from "./router";
 import { exitOnSignals, type AssetNames } from "./util";
-import { rendererSwitches } from "./ssr-string/switches";
+import { writeRecord } from "./engine-record";
+import { engineWords, rendererSwitches } from "./ssr-string/switches";
 import { someSource } from "./app-sources";
 import { rulesTable } from "./rules-table";
 import { serverRoutes } from "./ts-routes";
@@ -3367,6 +3368,8 @@ async function buildAssetsInto(dev: boolean, previous: string[] | null, wrote: s
   }
   await Bun.write(buildModePath, buildModeFor(dev));
   await Bun.write(islandScopePath, islandScopeBuild(dev) ? "1\n" : "0\n");
+  // what borgo start follows; a build of borgo dev is no start's
+  writeRecord(dev ? null : engineWords());
 
   // before the mark comes off, so a refused build is rebuilt by the next boot, not served
   const faults = assetChannelFaults(bundleSources(outDir), publicAssetUrls("public"), bundledAssetNames(assets));

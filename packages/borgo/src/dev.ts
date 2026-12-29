@@ -21,6 +21,7 @@ import {
   UNKNOWN_CHANGE,
 } from "./util";
 import { goBuildEnv } from "./go-build";
+import { INTARSIO_FLAG } from "./ssr-string/switches";
 import { writeRoutes } from "./ts-routes";
 import { BUNDLE_MS_HEADER, DEV_TIMED_ENV, createStepTimer, timingLine } from "./dev-timings";
 
@@ -848,7 +849,7 @@ export async function dev() {
     previous?.kill();
     await previous?.exited;
     // not "bun": killing a PATH shim leaves the real server on the port
-    const proc = Bun.spawn([process.execPath, serverEntry], {
+    const proc = Bun.spawn([process.execPath, serverEntry, ...process.argv.filter((arg) => arg === INTARSIO_FLAG)], {
       stdout: "inherit",
       stderr: "inherit",
       env: {

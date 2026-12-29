@@ -99,7 +99,7 @@ export function createStringSsr(
   React: typeof import("react"),
   ReactDOM: unknown,
   renderToReadableStream: Render,
-  options: { statsPrefix?: string; log?: (line: string) => void; now?: () => number } = {},
+  options: { statsPrefix?: string; waits?: () => boolean; log?: (line: string) => void; now?: () => number } = {},
 ): StringSsr {
   const log = options.log ?? ((line: string) => console.error(line));
   const now = options.now ?? Date.now;
@@ -257,6 +257,7 @@ export function createStringSsr(
   };
   // The first render starts the boot and does not wait for it: that page, and the ones that arrive while the
   // renderer loads, are react-dom/server's. A timer, so that the page being answered goes out first.
+  // (options.waits: where a page is not one of many, it waits, and none is another renderer's than the rest)
   const warm = () => {
     booted ??= new Promise<void>((resolve) => setTimeout(() => void boot().then(resolve), 1));
   };
@@ -276,6 +277,7 @@ export function createStringSsr(
     return made.body(await renderToReadableStream(made.element, { ...init, identifierPrefix: "b" }));
   };
   async function render(element: unknown, init: Init, routeKey?: string): Promise<Rendered> {
+    if (!decided && options.waits?.()) await (booted ??= boot());
     if (!decided) {
       warm();
       warming++;
@@ -355,7 +357,7 @@ export function createStringSsr(
 export function pageRenderer(React: typeof import("react"), ReactDOM: unknown, renderToReadableStream: Render): StringSsr | Render {
   const switches = rendererSwitches();
   if (switches.renderer !== "string") return renderToReadableStream;
-  return createStringSsr(React, ReactDOM, renderToReadableStream, { statsPrefix: switches.statsPrefix });
+  return createStringSsr(React, ReactDOM, renderToReadableStream, { statsPrefix: switches.statsPrefix, waits: () => rendererSwitches().waits });
 }
 
 // later: files loaded as written because their transform was not in the cache yet

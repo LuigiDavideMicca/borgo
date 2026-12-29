@@ -4,6 +4,7 @@ import { randomBytes } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { banner, c, g } from "./colors";
+import { INTARSIO_FLAG } from "./ssr-string/switches";
 
 export type DeployContext = {
   name: string;
@@ -72,16 +73,17 @@ export type InitArgv = { ok: true; target?: string; force: boolean } | { ok: fal
 // parseInitArgv, which skips `--tailwind` alone and refuses `--debug`
 export const GLOBAL_FLAGS = ["--tailwind", "--debug"] as const;
 export const COMMAND_FLAGS: Record<string, readonly string[]> = {
-  dev: [],
+  // --intarsio: the engine of the app, ssr-string/switches.ts. A start takes it from its build
+  dev: [INTARSIO_FLAG],
   // production source maps, kept out of what is served: build.ts
   // --json: the report in place of the table, build-report.ts
-  build: ["--sourcemap", "--json"],
+  build: ["--sourcemap", "--json", INTARSIO_FLAG],
   // one half alone, of two containers joined by BORGO_LINK_DIR: link.ts
   // linkStartMode reads them, and refuses the two together
-  start: ["--front", "--render"],
+  start: ["--front", "--render", INTARSIO_FLAG],
   // of the borgo start that serves this folder: reload.ts
   reload: [],
-  export: [],
+  export: [INTARSIO_FLAG],
   doctor: ["--json"],
   mirror: [],
 };

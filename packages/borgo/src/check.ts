@@ -20,6 +20,7 @@ import { blocks, readLimited, unescapeXml } from "./indexnow";
 import { bridgeNotes } from "./openapi";
 import { appQuestions, mistakeLine } from "./permission-calls";
 import { staleGuards } from "./route-attributes";
+import { INTARSIO_FLAG } from "./ssr-string/switches";
 import { startEnv } from "./util";
 
 export type Severity = "error" | "warning";
@@ -85,7 +86,7 @@ export type CheckArgv =
   | { ok: false; reason: string };
 
 export const CHECK_USAGE =
-  "borgo check [http://127.0.0.1:3000] [--max-pages 500] [--widths 360,393,430] [--no-browser | --browser] [--ignore /_u/] [--fragments error|warn|off] [--site <id> | --host <name> | --all-sites] [--strict] [--json]";
+  "borgo check [http://127.0.0.1:3000] [--max-pages 500] [--widths 360,393,430] [--no-browser | --browser] [--ignore /_u/] [--fragments error|warn|off] [--site <id> | --host <name> | --all-sites] [--strict] [--json] [--intarsio]";
 export const PHONE_WIDTHS = [360, 393, 430];
 const TIMEOUT_MS = 20_000;
 const HTML_BYTES = 10 * 1024 * 1024;
@@ -108,7 +109,7 @@ export function parseCheckArgv(argv: readonly string[]): CheckArgv {
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]!;
     const value = () => (arg.includes("=") ? arg.slice(arg.indexOf("=") + 1) : argv[++i]);
-    if (arg === "--tailwind" || arg === "--debug") continue;
+    if (arg === "--tailwind" || arg === "--debug" || arg === INTARSIO_FLAG) continue;
     if (arg === "--help" || arg === "-h") help = true;
     else if (arg === "--strict") strict = true;
     else if (arg === "--json") json = true;
@@ -856,13 +857,13 @@ function stopTree(child: ChildProcess) {
 
 // `borgo start` of this app, on this machine and ports nobody else holds:
 // the production build, served the way it will be
-async function startHere(log: (line: string) => void): Promise<{ target: string; stop: () => void } | { error: string }> {
+async function startHere(log: (line: string) => void, flags: string[]): Promise<{ target: string; stop: () => void } | { error: string }> {
   const port = await freePort();
   // a port just given back may be handed out again
   let apiPort = await freePort();
   while (apiPort === port) apiPort = await freePort();
   const out: string[] = [];
-  const child = spawn(process.execPath, [import.meta.dir + "/cli.ts", "start"], {
+  const child = spawn(process.execPath, [import.meta.dir + "/cli.ts", "start", ...flags], {
     cwd: process.cwd(),
     stdio: ["ignore", "pipe", "pipe"],
     env: {
@@ -946,7 +947,7 @@ export async function check(argv: readonly string[]): Promise<number> {
   let target = parsed.url;
   let stop = () => {};
   if (!target) {
-    const started = await startHere(log);
+    const started = await startHere(log, argv.filter((arg) => arg === INTARSIO_FLAG));
     if ("error" in started) {
       console.log(`  ${c.red(g.err)} ${started.error}\n`);
       return 2;
