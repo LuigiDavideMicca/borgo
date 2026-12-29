@@ -448,7 +448,7 @@ async function visit(to: URL, push: Push, keep = false, hops = 0, arriving?: str
           return done();
         }
         saved = push || keep ? null : savedScroll(tab.key);
-        laid = inSteps(drawn.takeRecords(), () => keep || scrollToPage(push, to.hash, tab.key), [document.activeElement, headOf(place)]).catch(reportError);
+        laid = inSteps(drawn.takeRecords(), () => keep || scrollToPage(push, to.hash, saved), [document.activeElement, headOf(place)]).catch(reportError);
         drawn.disconnect();
         stood = stand();
         // (a part that comes above what is on screen would move the page, and pass for the visitor's doing)
@@ -466,7 +466,7 @@ async function visit(to: URL, push: Push, keep = false, hops = 0, arriving?: str
       if (taken && live === asked && !broken) {
         document.body.style.overflowAnchor = "";
         if (globalThis.__BORGO_ENTRIES__ !== false) void enter(entries);
-        if (!keep && still) push ? scrollToPage(push, to.hash, tab.key) : restoreScroll(saved);
+        if (!keep && still) push ? scrollToPage(push, to.hash, saved) : restoreScroll(saved);
       }
       done();
     });

@@ -72,6 +72,7 @@ import {
   redirectUrl,
   replayScroll,
   restoreScroll,
+  savedScroll,
   scrollToPage,
   stay,
   stopWith,
@@ -1056,7 +1057,7 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
     landed(to.pathname + to.search);
     if (globalThis.__BORGO_SLOTS__ !== false) overs!.forget();
     shown++;
-    const key = tab.key;
+    const saved = push ? null : savedScroll(tab.key);
     show(
       () => {
         // (after a page by data nothing is on screen until this is. Neither: another page by data came first)
@@ -1068,7 +1069,7 @@ export function mount({ createElement, hydrateRoot, Component, routes, notFound,
       },
       () => {
         // else the browser keeps the current position
-        if (!keepScroll) scrollToPage(push, to.hash, key);
+        if (!keepScroll) scrollToPage(push, to.hash, saved);
       },
       () => {
         // a new page was put on screen without the browser loading one:

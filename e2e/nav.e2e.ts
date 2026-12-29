@@ -93,6 +93,41 @@ test("scroll position restores on back and forward", async ({ page, request }) =
   }
 });
 
+// the position goes back two frames after the page is drawn, and on a slow machine those take long. A page that is
+// shorter than the one it follows is moved by the browser at once, and that is saved under its entry after 100 ms: where
+// it was must have been read before
+test("a step back goes where the page was when the frames after it are slow", async ({ page, request }) => {
+  const ids = await seedTasks(request, "slow frames seed", 25);
+  try {
+    await page.addInitScript(() => {
+      const frame = window.requestAnimationFrame.bind(window);
+      window.requestAnimationFrame = (then) => frame(() => setTimeout(() => then(performance.now()), 300));
+    });
+    await page.goto("/");
+    await page.addStyleTag({ content: "main { min-height: 3000px; } html { overflow-anchor: none; }" });
+    await page.waitForTimeout(700);
+    await page.evaluate(() => window.scrollTo(0, 200));
+    const scrollY = () => page.evaluate(() => window.scrollY).catch(() => NaN);
+    await expect.poll(() => page.evaluate(() => sessionStorage.getItem(`borgo:scroll:${history.state.__borgo}`))).toBe("0,200");
+    await page.locator('ul a[href^="/tasks/"]').first().dispatchEvent("click");
+    await expect(page.locator("a", { hasText: "Back home" })).toBeVisible();
+    await expect.poll(scrollY).toBe(0);
+    // what the browser does to a page that is shorter, at a moment the test knows: when the page is there again
+    await page.evaluate(() => {
+      new MutationObserver((_, seen) => {
+        if (!document.querySelector('ul a[href^="/tasks/"]')) return;
+        seen.disconnect();
+        window.scrollTo(0, 90);
+        setTimeout(() => ((window as any).__settled = window.scrollY), 1500);
+      }).observe(document.body, { childList: true, subtree: true });
+    });
+    await page.goBack();
+    await expect.poll(() => page.evaluate(() => (window as any).__settled)).toBe(200);
+  } finally {
+    await deleteTasks(request, ids);
+  }
+});
+
 // going back renders the destination only when its props arrive, and until
 // then the page being left is still on screen and still scrollable. A scroll
 // of that page in the meantime must be saved as its own position: saved under

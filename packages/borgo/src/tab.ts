@@ -239,10 +239,11 @@ export const afterRender = (fn: () => void) =>
 // then decoded - an address holds "#citt%C3%A0" for the id "città". (Nothing has the empty id)
 export const fragmentTarget = (hash: string) => document.getElementById(hash.slice(1)) ?? document.getElementById(safeDecode(hash.slice(1)));
 
-// where a page that came is read from
-export function scrollToPage(push: Push, hash: string, of: string) {
+// where a page that came is read from. (`saved`: read before the page is drawn. The browser moves a page that got shorter,
+// and that is saved as this entry's place after 100 ms, which on a slow machine is before the frames this waits for)
+export function scrollToPage(push: Push, hash: string, saved: string | null) {
   const target = push && fragmentTarget(hash);
-  target ? target.scrollIntoView({ behavior: "instant" }) : restoreScroll(push ? null : savedScroll(of));
+  target ? target.scrollIntoView({ behavior: "instant" }) : restoreScroll(saved);
 }
 
 // ---------------------------------------------------------------- a page that came
