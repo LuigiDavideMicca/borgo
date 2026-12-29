@@ -220,9 +220,11 @@ test("a component's own form is React's, but for a file and a password; a passwo
 test("a control that stands outside its form goes with it: the form is another one, late, a layout's, or not there yet", async ({ tab }) => {
   await tab.comes("/forms/outside?id=1");
   const { page } = tab;
-  const seen = () => page.evaluate(() => [...document.querySelectorAll<HTMLTextAreaElement>("main textarea, #above textarea")].map((el) => `${el.getAttribute("form") ?? el.form!.getAttribute("id")}=${el.value}`).concat([...document.querySelectorAll<HTMLInputElement>("main [type=checkbox]")].filter((el) => el.checked).map((el) => el.getAttribute("form")!)));
-  const empty = ["above=", "stays=", "keyed=", "waited=", "asks=mine", "held=mine", "nowhere=", "keyed=", "asks=mine", "keyed=", "asks", "held"];
+  const seen = () => page.evaluate(() => [...document.querySelectorAll<HTMLTextAreaElement>("main textarea, #above textarea")].map((el) => `${el.getAttribute("form") ?? el.form?.getAttribute("id")}=${el.value}`).concat([...document.querySelectorAll<HTMLInputElement>("main [type=checkbox]")].filter((el) => el.checked).map((el) => el.getAttribute("form")!)));
+  const empty = ["above=", "stays=", "keyed=", "waited=", "asks=mine", "held=mine", "nowhere=", "keyed=", "asks=mine", "keyed=", "stays=", "asks", "held"];
   for (const id of ["2", "1"]) {
+    // (one that is a form's at the second address and no form's at the first: there it goes with the form it had)
+    empty[10] = id === "2" ? "stays=" : "undefined=";
     const waited = page.locator("#waited [name=id]");
     await expect(waited).toHaveValue(id === "2" ? "1" : "2");
     await page.evaluate(() => {

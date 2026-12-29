@@ -828,7 +828,7 @@ const hush = (does) => ["reset", "blur", "focusout", "change"].forEach((on) => d
 // All as the answer says it
 const back = (all) =>
   all.forEach((form) => {
-    const id = form.form === null && getAttribute.call(form, "form");
+    const id = !all.includes(form.form) && getAttribute.call(form, "form");
     // (a control without its form has one for the time of it)
     id && kit.call(kit.root, "prepend", (form = Object.assign(element("form", HTML), { id })));
     form instanceof HTMLFormElement && kit.call(form, "reset");
@@ -840,7 +840,7 @@ const moved = (plan, at) => {
   for (const el of select("input"))
     // (React writes what a component holds as the default too: that is the component's, and so is a file it asked for outside any form)
     if (el.value !== el.defaultValue && (el.$p || el.type === "password" || (el.type === "file" && (el.form || known(el))))) Reflect.set(HTMLInputElement.prototype, "value", "", el);
-  const were = select("form,input,[form]");
+  const were = select("form,input,textarea,select,[form]");
   const go = (all) => {
     hush(addEventListener);
     anew = all.flatMap((el) => [el, known(el) || el]);
