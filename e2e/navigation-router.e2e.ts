@@ -407,6 +407,28 @@ test("a client entry that stays is told of each page and of its end, its sheet i
   expect([...new Set(tab.wrong.splice(0).map((one) => one.replace(/^Error: /, "")))]).toEqual(["other fails"]);
 });
 
+test("an entry that comes by data first is told once, and not of a page that has gone while it came", async ({ tab }) => {
+  const { page } = tab;
+  const told = () => page.evaluate(() => (self as any).told ?? []);
+  await tab.open("/two");
+  await tab.goes("/stay/a", "stay-a");
+  await expect.poll(told).toEqual(["stay runs", "stay /stay/a stay-a"]);
+  await page.waitForTimeout(100);
+  expect(await told()).toHaveLength(2);
+  await page.route(/assets\/stay-[^/]*\.js/, async (route) => {
+    await new Promise((done) => setTimeout(done, 400));
+    await route.continue();
+  });
+  await tab.open("/two");
+  const file = page.waitForResponse(/assets\/stay-[^/]*\.js/);
+  await tab.goes("/stay/a", "stay-a");
+  await tab.goes("/two", "two");
+  await file;
+  await expect.poll(told).toEqual(["stay runs"]);
+  await page.waitForTimeout(100);
+  expect([await told(), await tab.same()]).toEqual([["stay runs"], true]);
+});
+
 test("a step back to a page that sends elsewhere now shows that one, in the same entry", async ({ tab }) => {
   for (const [to, name] of [["/hyd", "hyd"], ["/tall", "tall"]] as const) {
     await tab.open("/");
