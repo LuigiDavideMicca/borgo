@@ -536,6 +536,8 @@ test("clicks one after the other: the last one's page is shown, and the others a
     await tab.click("/slow");
     await tab.page.waitForTimeout(100);
     await tab.click("/slowhyd");
+    // (its first answer says that it is another kind of page, and only then its data is asked for)
+    await expect.poll(() => tab.asked.some((one) => one.path === "/slowhyd" && one.kind === "props")).toBe(true);
     await tab.page.waitForTimeout(100);
     await tab.click("/slow2");
     await tab.page.waitForTimeout(100);
@@ -1601,6 +1603,8 @@ test("an address of both kinds is the page the server says", async ({ tab }) => 
   await tab.goes("/x/any", "slug");
   expect(await tab.same()).toBe(true);
   await tab.goes("/x/server", "xserver");
+  // (a document, from here)
+  await tab.page.waitForFunction(() => (self as any).__bt?.on);
   await tab.press("xserver");
   await tab.count("xserver", 1);
   await tab.goes("/none/such", "none");
