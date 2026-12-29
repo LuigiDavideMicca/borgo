@@ -498,7 +498,7 @@ Each step is up to a day of an agent, is reviewed alone, and leaves the switch o
 | Part | Budget | Measured today |
 | --- | ---: | --- |
 | in the entry of a server page that has one | 0.504 kB | 503 B, of which 285 ask for the router |
-| the navigation chunk, loaded when a link is hovered or in idle time | 14.09 kB | 14,087 B; some 270 more in an app with a client entry that stays, 930 more in one with a page over another, which has a file of 0.6 kB beside it and its addresses |
+| the navigation chunk, loaded when a link is hovered or in idle time | 14.09 kB | 14,085 B; some 270 more in an app with a client entry that stays, 930 more in one with a page over another, which has a file of 0.6 kB beside it and its addresses |
 | - reader, applier and changing in place | 9 kB | 8,330 B, of which 1.8 kB change in place and 0.4 are the forms (decision 53) |
 | - router (step 5) | 4.2 kB | the rest. Half of it is `tab.ts`, which a tab with no hydrated page has from nowhere else |
 | the hydrated pages' bundle, without the switch | 100 B | 95 B more (10,360 to 10,455); 15 fewer with slots; 88 more with mutations. Two fixes made since for both kinds of page (the scroll of an entry left by a hash link, and what was fetched ahead before a sign-out) bring it to 10,486; the test allows 1.7.0's 10,488. After the security review 10,484 |

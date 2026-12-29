@@ -28,7 +28,7 @@ type oneBuild struct {
 	word, boot, key, bridge string
 	// built with BORGO_NAVIGATION
 	navigation bool
-	server                  *httptest.Server
+	server     *httptest.Server
 	// a page under /held waits here, and so does a shared render of /held-copy
 	hold    chan struct{}
 	holding chan string

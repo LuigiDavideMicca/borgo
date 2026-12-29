@@ -28,7 +28,7 @@ type Head = { title?: string; lang?: string; meta?: Record<string, string>[]; li
 // (`left`, `over`: of an answer that may be shown over the page - where it was asked from, and what is shown)
 type Asked = AbortController & { promise: Promise<Response>; left?: string; over?: Over };
 
-const [build, , client, islands, runtime, animates] = mine("__BORGO_NAV__" as never) ?? ["", "", 0, 0, 0];
+const [build, , client, islands, runtime, animates] = (mine("__BORGO_NAV__" as never) as Window["__BORGO_NAV__"]) ?? ["", "", 0, 0, 0];
 const file = (name: string): string => new URL(name, import.meta.url) as never;
 const link = (given: Partial<HTMLLinkElement>) => document.head.appendChild(Object.assign(document.createElement("link"), given));
 const kinds: Kinds = (globalThis.__bt = mine("__bt") ?? {});
@@ -361,7 +361,7 @@ async function visit(to: URL, push: Push, keep = false, hops = 0, arriving?: str
               if (!push && arriving && !taken) readdress(dest.pathname + dest.search + dest.hash, arriving);
               // the page on screen, or one drawn already, is sent elsewhere: another page, which takes its entry
               else if (!push || taken) push = "replace";
-              return void pages.visit(dest, push, keep, hops + 1, arriving, back).then(done);
+              return void pages.visit(dest, push, keep, hops + 1, arriving, back).then(done as () => void);
             }
           }
         }

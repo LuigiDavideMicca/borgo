@@ -115,10 +115,10 @@ test("nothing in the files of the renderers reads HTML back: no reader, no rebui
   // the browser's half, nor a node made by it but a comment and a fragment - React makes every element
   const runtime = src("boundary-runtime.js").replace(/^\s*\/\/.*$/gm, "");
   expect(runtime).not.toMatch(/outerHTML|\.innerHTML|srcdoc|setHTMLUnsafe|getHTML|parseHTML|insertAdjacentHTML|DOMParser|createContextualFragment|createHTMLDocument|document\.write|\bwriteln\b|createElement\(|createElementNS|setAttribute|\beval\b|new Function/);
-  // A METHOD CALLED BY ITS NAME AS A STRING is one of these seven, each written out: never a name that is computed
+  // A METHOD CALLED BY ITS NAME AS A STRING is one of these eight, each written out: never a name that is computed
   const byName = [...runtime.matchAll(/(?<![.\w$])call\(\s*[^,()]+,\s*([^,)]+)/g)].map((m) => m[1]!.trim());
   expect(byName.length).toBeGreaterThan(5);
-  for (const name of byName) expect(['"addEventListener"', '"createComment"', '"createDocumentFragment"', '"createTreeWalker"', '"cloneNode"', '"insertBefore"', '"removeChild"'], name).toContain(name);
+  for (const name of byName) expect(['"addEventListener"', '"appendChild"', '"createComment"', '"createDocumentFragment"', '"createTreeWalker"', '"cloneNode"', '"insertBefore"', '"removeChild"'], name).toContain(name);
   // ...and a member called by a computed name is the listener React gave a boundary, and nothing else
   const computed = [...runtime.matchAll(/[\w$.]+\[[^\]]*\]\s*(?:\?\.)?\(/g)].map((m) => m[0]).filter((c) => !/^(first|then)\.L\[key\]\?\.\($/.test(c));
   expect(computed).toEqual(["Object.getPrototypeOf(n)[method].call("].filter((c) => computed.includes(c)));
